@@ -11360,27 +11360,8 @@ export function createRenderer(options){
             /**
              * @param {number} level
              * @param {{ left: number, top: number, right: number, bottom: number }} [part]
-             *     of the level alone; absent, all of it
              */
-            const soiled = (level, part)=>{
-                const before = entry.dirtyRects.get(level);
-                if (part && (!entry.dirtyLevels.has(level) || before))
-                {
-                    entry.dirtyRects.set(level, before ? {
-                        left: Math.min(before.left, part.left),
-                        top: Math.min(before.top, part.top),
-                        right: Math.max(before.right, part.right),
-                        bottom: Math.max(before.bottom, part.bottom),
-                    } : part);
-                }
-                else
-                {
-                    entry.dirtyRects.delete(level);
-                }
-                entry.dirtyLevels.add(level);
-                entry.dirty = true;
-                contentVersion++;
-            };
+            const soiled = (level, part)=>soil(entry, level, part);
             /**
              * Whether an unlock leaves the GPU's copy as it is: a managed
              * texture's does after a read-only lock or one that asked for no
@@ -11493,15 +11474,14 @@ export function createRenderer(options){
          * else has nothing to invalidate.
          *
          * @param {any} resource  A texture, or the surface of its top level.
+         * @param {{ left: number, top: number, right: number, bottom: number }} [part]  of it
          */
-        markDirty(resource){
+        markDirty(resource, part){
             const tracked = textures.get(resource);
             if (tracked)
             {
-                tracked.dirtyLevels.add((surfaceFaces.get(resource) ?? 0) * tracked.levels
-                    + (surfaceLevels.get(resource) ?? 0));
-                tracked.dirty = true;
-                contentVersion++;
+                soil(tracked, (surfaceFaces.get(resource) ?? 0) * tracked.levels
+                    + (surfaceLevels.get(resource) ?? 0), part);
                 return;
             }
             // A render target that is not a texture level: its bytes go up
@@ -11511,6 +11491,30 @@ export function createRenderer(options){
             if ((desc.Usage & D3DUSAGE.RENDERTARGET) !== 0 && !FORMAT_INFO[desc.Format].depth)
             {
                 dirtyTargets.add(resource);
+            }
+        },
+
+        /**
+         * `markDirty` of what the call being made wrote itself, a texture's taken up now: in the
+         * graphics worker those bytes are lent for this call alone, and the program may write
+         * there again before the draw that samples them is played.
+         *
+         * @param {any} resource
+         * @param {{ left: number, top: number, right: number, bottom: number }} [part]  of it
+         */
+        takeUp(resource, part){
+            this.markDirty(resource, part);
+            if (textures.has(resource))
+            {
+                sendFilled();
+                try
+                {
+                    uploadIfDirty(resource.container ?? resource);
+                }
+                catch (e){
+                    // Still dirty, and tried again by the draw that samples it.
+                    failure(e);
+                }
             }
         },
 
@@ -13124,6 +13128,33 @@ export function createRenderer(options){
         endCounting(pass, slot);
         figures.draws++;
         counters.programmable++;
+    }
+
+    /**
+     * A level of a texture written, to go up at its next use.
+     *
+     * @param {any} entry @param {number} level
+     * @param {{ left: number, top: number, right: number, bottom: number }} [part]
+     *     of the level alone; absent, all of it
+     */
+    function soil(entry, level, part){
+        const before = entry.dirtyRects.get(level);
+        if (part && (!entry.dirtyLevels.has(level) || before))
+        {
+            entry.dirtyRects.set(level, before ? {
+                left: Math.min(before.left, part.left),
+                top: Math.min(before.top, part.top),
+                right: Math.max(before.right, part.right),
+                bottom: Math.max(before.bottom, part.bottom),
+            } : part);
+        }
+        else
+        {
+            entry.dirtyRects.delete(level);
+        }
+        entry.dirtyLevels.add(level);
+        entry.dirty = true;
+        contentVersion++;
     }
 
     /** An upload's texels out of the store, onto the queue. @param {any} command */
