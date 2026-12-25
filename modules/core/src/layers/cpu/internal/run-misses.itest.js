@@ -333,6 +333,48 @@ for (const checkReads of [undefined, true])
     });
 }
 
+for (const [where, code] of /** @type {[string, number][]} */ ([['below 4 GiB', CODE],
+    ['past it', 0x140000000]]))
+{
+    test(`a region whose data never lies in the run leaves for it a few times, not for ever: code ${
+        where}`, async()=>{
+        const memory = await createMemory({ memory: { hot: 2 ** 30, window: 2 ** 31 } });
+        const h = createCorkHost({ memoryBudget: testAccount(), engine, run: memory,
+            memorySize: 2 ** 30, bits: 64, space: 2 ** 33, trapPort: PORT, entryVector: 0x7000,
+            ...code > 2 ** 32 ? { codeBase: 2 ** 32 } : {}, initialStack: START,
+            stack: /** @type {any} */ (THREAD_STACK), closedBelow: FRAME,
+            cork: { sliceMs: Infinity, hashSlots: 1 << 16, hotThreshold: 1, worker: false,
+                clock: 'virtual' } });
+        for (const at of [code, ABOVE + NEAR, THREAD_STACK[0]])
+        {
+            assert.ok(h.back(at, at + FRAME));
+        }
+        // L: inc dword [rbx]; dec ecx; jnz L; hlt
+        h.writePhysical(code, Uint8Array.of(0xff, 0x03, 0xff, 0xc9, 0x75, 0xfa, 0xf4));
+        h.writeReg64('rbx', BigInt(ABOVE + NEAR));
+        h.writeReg64('rsp', BigInt(THREAD_STACK[1] - 0x100));
+        const TIMES = 20_000;
+        const misses = [];
+        for (let lap = 0; lap < 3; lap++)
+        {
+            h.writeReg32('ecx', TIMES);
+            h.writeReg64('rip', BigInt(code));
+            h.wake();
+            while (!h.halted())
+            {
+                h.runSlice(1000);
+                h.cork().noteHot(code, 0);
+                await h.cork().translatePending();
+            }
+            misses.push(h.corkFigures().runMisses);
+        }
+        assert.equal(h.readU32(ABOVE + NEAR), 3 * TIMES);
+        assert.ok(misses[0] > 0 && misses[0] < 40, `${misses}`);
+        assert.deepEqual(misses.slice(1), [misses[0], misses[0]]);
+        memory.close();
+    });
+}
+
 for (const [bits, home] of /** @type {const} */ ([[32, false], [64, false], [32, true],
     [64, true]]))
 {

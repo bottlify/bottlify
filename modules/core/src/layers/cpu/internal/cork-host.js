@@ -6388,6 +6388,10 @@ export function createCorkHost(config){
     return host;
 }
 
+/** What a runtime is told of an address of code, its first argument: each code block's knows its
+ * own addresses alone, as offsets in the block. */
+const BY_RIP = ['noteHot', 'missAt', 'runMissed', 'forcedStep', 'interpretedAt', 'refusedFirst'];
+
 /**
  * A space's two code blocks (cork's `spaceLayout`), each translated by a
  * runtime of its own: the image's, from past 4 GiB, and the one below 4 GiB,
@@ -6424,6 +6428,7 @@ function twoBlockRuntime(image, low){
         low.untestedFrom(page, last));
     /** @type {Record<string, any>} */
     const own = {
+        ...Object.fromEntries(BY_RIP.map(name=>[name, byRip(name)])),
         /** @param {number} at @param {number} top */
         entryOf: (at, top)=>{
             if (!below(at))
@@ -6443,7 +6448,6 @@ function twoBlockRuntime(image, low){
             }
             return exit;
         },
-        noteHot: byRip('noteHot'),
         translateAt: (/** @type {number} */ at, /** @type {number} */ top)=>{
             if (!below(at))
             {
@@ -6452,9 +6456,6 @@ function twoBlockRuntime(image, low){
             const entry = low.translateAt(at, top);
             return entry < 0 ? entry : entry + LOW_ENTRY;
         },
-        refusedFirst: byRip('refusedFirst'),
-        missAt: byRip('missAt'),
-        runMissed: byRip('runMissed'),
         stacksLoose: ()=>image.stacksLoose() || low.stacksLoose(),
         /** @param {string} said */
         stackOff: said=>{
@@ -6468,8 +6469,6 @@ function twoBlockRuntime(image, low){
         /** @param {number} address @param {number} length @param {number[]} written */
         takeWrites: (address, length, written)=>
             image.takeWrites?.(address, length, written, untestedFrom),
-        forcedStep: byRip('forcedStep'),
-        interpretedAt: byRip('interpretedAt'),
         translatePending: ()=>Promise.all([image.translatePending(), low.translatePending()]),
         /** @param {number} address @param {number} length @param {boolean} [guest] */
         stored: (address, length, guest)=>{
@@ -6560,7 +6559,6 @@ function codeBlockRuntime(runtime, codeBase){
     }
     /** @param {number} at */
     const inside = at=>at >= codeBase && at - codeBase < 2 ** 32;
-    const byRip = new Set(['noteHot', 'missAt', 'forcedStep', 'interpretedAt', 'refusedFirst']);
     // Each method made once: run is asked for at every slice.
     /** @type {Map<string | symbol, any>} */
     const made = new Map();
@@ -6587,7 +6585,7 @@ function codeBlockRuntime(runtime, codeBase){
             return (/** @type {number} */ at, /** @type {number} */ top)=>(inside(at)
                 ? value.call(target, at - codeBase, top) : -1);
         }
-        if (byRip.has(/** @type {string} */ (key)))
+        if (BY_RIP.includes(/** @type {string} */ (key)))
         {
             return (/** @type {number} */ at, /** @type {any[]} */ ...rest)=>(inside(at)
                 ? value.call(target, at - codeBase, ...rest) : undefined);
