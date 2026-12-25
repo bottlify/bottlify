@@ -187,12 +187,11 @@ export const SLOT_STRIDE = ENGINE_BYTES + DEVICE_BYTES;
 export const slotOffset = slot=>GLOBAL_BYTES + slot * SLOT_STRIDE;
 
 /**
- * The arenas: the voices' mirrors in one, the queues' rings in the other, Cellar spans of the
- * run's memory that grow a step at a time (`run.spans`), so an output holds what its sounds take.
- * Any process's mixer places its own there and gives them back as they close; a thread said gone
- * has its spans given back by the run's repair. The mirrors have the bottle's share
- * (`reservedOf`), and one that does not fit plays through a queue; the rings have room for every
- * slot's, a span taking a block of a power of two, so no mirror leaves a queue without one.
+ * The arenas: the voices' mirrors in one, the queues' rings in the other, Cellar spans that grow a
+ * step at a time (`run.spans`), so an output holds what its sounds take. The mirrors have the
+ * bottle's share (`reservedOf`), and one that does not fit plays through a queue; the rings have
+ * room for every slot's, a span taking a block of a power of two, so no mirror leaves a queue
+ * without one. A thread said gone has its spans given back by the run's repair.
  */
 export const ARENA_STEP = 1 << 20;
 const RING_BLOCK = 2 ** Math.ceil(Math.log2(RING_BYTES));
