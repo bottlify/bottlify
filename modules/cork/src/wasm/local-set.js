@@ -191,6 +191,7 @@ export class LocalSet {
 
     clear(){
         chunkAt(this.chunk).fill(0, this.at, this.at + this.length);
+        return this;
     }
 
     copy(){

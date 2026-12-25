@@ -37,6 +37,7 @@ export const CHECKS = [
     'tools/checks/check-wide-addresses.mjs',
     'tools/checks/check-guest-pointers.mjs',
     'tools/checks/check-byte-atomics.mjs',
+    'tools/checks/check-engine-promises.mjs',
     'tools/checks/check-copies.mjs',
     'tools/checks/emit-digest.mjs --check',
     'tools/checks/check-code-width.mjs',

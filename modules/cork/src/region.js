@@ -24,6 +24,7 @@ import { atWorkspaceEnd, openTables, closeTables, i32Room, i32Table, lastingI32T
 import { RUNTIME_HELPERS, helperAt, helperInstructions } from './helpers.js';
 import { FNV_OFFSET, POSITION_OFFSET } from './hash.js';
 import { decode, decodeScratch, DecodeWorkspace, isX87Opcode } from './decode/decoder.js';
+import { flagsWritten } from './decode/flag-word.js';
 import { whole } from './whole.js';
 import { PageSet } from './page-set.js';
 import { switchTable64 } from './region-switch64.js';
@@ -1432,7 +1433,7 @@ function switchTable(read, block, blocks, looks, most = SWITCH_ENTRIES){
             continue;
         }
         let at = looked.length - 2;
-        while (at >= 0 && looked[at].flagsWritten === 0)
+        while (at >= 0 && flagsWritten(looked[at]) === 0)
         {
             at--;
         }
@@ -2155,8 +2156,9 @@ function recordedBlocks(blocks, read, mode){
 /**
  * The bytes a region read (`sources`), as `read` answers: zeros past them.
  * @param {{ start: number, bytes: Uint8Array }[]} sources
+ * @param {(address: number) => number} [past]
  */
-function readOf(sources){
+export function readOf(sources, past = undefined){
     let [last] = sources;
     return (/** @type {number} */ address)=>{
         if (last === undefined || address < last.start || address >= last.start + last.bytes.length)
@@ -2170,7 +2172,7 @@ function readOf(sources){
             }
             if (k === sources.length)
             {
-                return 0;
+                return past === undefined ? 0 : past(address);
             }
             last = sources[k];
         }

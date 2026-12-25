@@ -17,21 +17,10 @@
 import { keyOf } from './entries.js';
 
 /** The words of a block's entry: its address, its region's entry, the tops. */
-export const WORDS = 3;
+const WORDS = 3;
 
 /** @param {Uint32Array} words @param {number} at  the entry's index */
 const blockAt = (words, at)=>keyOf(words[at * WORDS], words[at * WORDS + 2] >>> 4);
-
-/**
- * Block `at` of `words` written, it and its owner as `keyOf` packs them.
- *
- * @param {Uint32Array} words @param {number} at @param {number} block @param {number} owner
- */
-export const putBlock = (words, at, block, owner)=>{
-    words[at * WORDS] = Math.floor(block / 16);
-    words[at * WORDS + 1] = Math.floor(owner / 16);
-    words[at * WORDS + 2] = (block % 16) << 4 | owner % 16;
-};
 
 export class StoredBlocks {
     /**
@@ -73,6 +62,21 @@ export class StoredBlocks {
         return blocks.sorted() ? blocks : blocks.sortedCopy();
     }
 
+    /** A block put after the rows of others, as `fromRows` reads them.
+     * @param {import('./record-words.js').WordPage} rows @param {number} eip
+     * @param {number} top @param {number} owner  its region's entry @param {number} ownerTop */
+    static putRow(rows, eip, top, owner, ownerTop){
+        rows.put(eip);
+        rows.put(owner);
+        rows.put(top << 4 | ownerTop);
+    }
+
+    /** Rows in any order, the last of a block's standing. The page stays the caller's.
+     * @param {import('./record-words.js').WordPage} rows */
+    static fromRows(rows){
+        return new StoredBlocks(rows.words.subarray(0, rows.next)).sortedCopy();
+    }
+
     /** Whether each block is past the one before it. */
     sorted(){
         for (let at = 1; at < this.size; at++)
@@ -87,44 +91,32 @@ export class StoredBlocks {
 
     /** The same blocks sorted, the last of a block kept where it came twice. */
     sortedCopy(){
-        const { size, words: from } = this;
-        const blocks = new Float64Array(size);
-        for (let at = 0; at < size; at++)
+        const from = this.words;
+        const order = new Uint32Array(this.size);
+        for (let at = 0; at < order.length; at++)
         {
-            blocks[at] = blockAt(from, at);
+            order[at] = at;
         }
-        blocks.sort();
+        order.sort((a, b)=>blockAt(from, a) - blockAt(from, b) || a - b);
+        const words = new Uint32Array(from.length);
         let kept = 0;
-        for (let at = 0; at < size; at++)
+        for (let index = 0; index < order.length; index++)
         {
-            if (at === 0 || blocks[at] !== blocks[kept - 1])
+            const at = order[index];
+            if (index + 1 < order.length && blockAt(from, order[index + 1]) === blockAt(from, at))
             {
-                blocks[kept++] = blocks[at];
+                continue;
             }
-        }
-        // Each row to its block's place: the last of a block is what stays there.
-        const words = new Uint32Array(kept * WORDS);
-        for (let at = 0; at < size; at++)
-        {
-            let low = 0;
-            for (let high = kept - 1; low < high;)
-            {
-                const middle = (low + high) >>> 1;
-                if (blocks[middle] < blockAt(from, at))
-                {
-                    low = middle + 1;
-                }
-                else
-                {
-                    high = middle;
-                }
-            }
+            // Word by word: a view of each row was most of what this made.
             for (let word = 0; word < WORDS; word++)
             {
-                words[low * WORDS + word] = from[at * WORDS + word];
+                words[kept * WORDS + word] = from[at * WORDS + word];
             }
+            kept++;
         }
-        return new StoredBlocks(words);
+        // Cut to what was kept only when a block came twice: a map's own blocks
+        // never do, and a record's repeats are rare.
+        return new StoredBlocks(kept === this.size ? words : words.slice(0, kept * WORDS));
     }
 
     /**

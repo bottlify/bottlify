@@ -26,7 +26,8 @@ import { FRAME_CHECK, deltaOf } from '@bottlify/cellar';
  * same bit) leaves a miss of the hash there to the host, which counts it.
  * NO_EXECUTE marks a page that reads but runs nothing -- the null range: a
  * fetch there leaves the wasm tier for the host, which faults it, and nothing
- * there is translated.
+ * there is translated. Beside INACCESSIBLE, past that range, it is the host's mark of
+ * a page closed for a while (the core's `holdPages`), and says nothing more here.
  *
  * WATCH and WRITTEN are a watched page's two states (`takeWrites`): armed, or
  * written since it was armed. A store that finds WATCH up turns it into WRITTEN

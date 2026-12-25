@@ -14,7 +14,9 @@
  * or the whole program, to the variant that holds; the old code goes.
  */
 
-import { FRAME_SEAM, frameBits } from '@bottlify/cellar';
+import {
+    FRAME_CHECK, FRAME_CLOSED, FRAME_OUT, FRAME_SEAM, frameBits,
+} from '@bottlify/cellar';
 import { planRegion, seamStop } from '../emit/memory.js';
 import { FrameFallback, regionMark } from '../emit/region.js';
 import { recorded } from '../region.js';
@@ -42,9 +44,6 @@ const HELD_OWN = 64;
  * half as many instructions again for good.
  */
 const HELD_SPAN = 2 ** 25;
-/** Accesses of a flat region the interpreter made in place of the run, in one span, before the
- * region reads the frame table. */
-const RUN_MISSES = 8;
 /** The pages of the low 4 GiB, all a stack lies on. */
 const LOW_PAGES = 2 ** 32 / GUEST_PAGE;
 const LAST_LOW_PAGE = 0xfffff;
@@ -138,7 +137,7 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
         }
         if (going.length)
         {
-            unpublish(going);
+            unpublish(going, 'form');
         }
         return going;
     };
@@ -173,12 +172,28 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
      * @param {{ wide?: boolean, narrow?: boolean, floats?: boolean,
      *     frameFallback?: number, ownWindows?: boolean }} one
      */
-    const precisionJob = one=>({
-        ...(one.wide === true ? { precision: /** @type {const} */ ('wide') }
-            : one.narrow === true ? { precision: /** @type {const} */ ('narrow'),
-                ...(one.floats === true ? { floats: true } : {}) } : {}),
-        ...(one.frameFallback ? { frameFallback: one.frameFallback } : {}),
-        ...(one.ownWindows === true ? { ownWindows: true } : {}) });
+    const precisionJob = one=>{
+        /** @type {{ precision?: 'wide' | 'narrow', floats?: boolean, frameFallback?: number,
+         *     ownWindows?: boolean }} */
+        const job = {};
+        if (one.wide === true || one.narrow === true)
+        {
+            job.precision = one.wide === true ? 'wide' : 'narrow';
+        }
+        if (one.wide !== true && one.narrow === true && one.floats === true)
+        {
+            job.floats = true;
+        }
+        if (one.frameFallback)
+        {
+            job.frameFallback = one.frameFallback;
+        }
+        if (one.ownWindows === true)
+        {
+            job.ownWindows = true;
+        }
+        return job;
+    };
     /**
      * Whether regions test the pages they read (`checkReads`): from the
      * start when asked, or from the program's first fault on a page it cannot
@@ -262,6 +277,7 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
         }
         readsChecked = true;
         counts.readSwitches++;
+        counts.readSwitchesBy.faulted.switched++;
         codeShared?.raise(SharedSwitch.READS_CHECKED);
         dropWrapped();
     };
@@ -274,7 +290,7 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
     const dropWhere = which=>{
         const going = [...regions].filter(which);
         counts.formChanges += going.length;
-        rt.unpublish(going);
+        rt.unpublish(going, 'form');
     };
 
     /**
@@ -338,6 +354,8 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
             return;
         }
         holed = false;
+        const { holed: gone } = counts.readSwitchesBy;
+        gone.returned += gone.switched > 0 ? 1 : 0;
         if (!mapped)
         {
             dropWhere(record=>!readsChecked && !record.wrapped || record.loose !== loose);
@@ -353,6 +371,7 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
         if (!mapped)
         {
             counts.readSwitches++;
+            counts.readSwitchesBy.holed.switched++;
             dropWhere(record=>record.wrapped === true || record.loose === true);
         }
     };
@@ -405,7 +424,7 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
         }
         if (going.length > 0)
         {
-            unpublish(going);
+            unpublish(going, 'form');
         }
     };
 
@@ -419,6 +438,30 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
         const stop = seamStops.get(keyOf(entry, top));
         return stop !== undefined && !stops?.includes(stop);
     };
+    /** Whether a region reads frames taken to have no closed page (`settleEntry`).
+     * @param {RegionRecord} record */
+    const takesOpen = record=>((record.frameFallback ?? 0) & FrameFallback.CLOSED) === 0
+        && (!record.flat || ((record.frameFallback ?? 0) & FrameFallback.TABLE) !== 0);
+    /** Whether a frame of the process has a closed page and lies in the RAM. */
+    const hasClosed = ()=>{
+        const table = frameTableOf(memory, layout);
+        for (let frame = 0; frame < table.length; frame++)
+        {
+            if ((frameBits(table, frame) & (FRAME_CHECK | FRAME_CLOSED | FRAME_OUT))
+                === (FRAME_CHECK | FRAME_CLOSED))
+            {
+                return true;
+            }
+        }
+        return false;
+    };
+    /** Has a region ask which pages of a frame are closed from now on: once, by its key.
+     * @param {RegionRecord} record */
+    const asksClosed = record=>{
+        const key = keyOf(record.entry, record.entryTop);
+        frameFallbacks.set(key, (frameFallbacks.get(key) ?? 0) | FrameFallback.CLOSED);
+        counts.framesClosed++;
+    };
     /**
      * A region left held at its own entry, which a page lent to the graphics thread does at
      * each store for as long as the program runs. So the count stands apart from what one
@@ -427,11 +470,18 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
      */
     const heldWindow = record=>{
         if (record.flat && !((record.frameFallback ?? 0) & FrameFallback.TABLE)
-            || (record.entryMisses = (record.entryMisses ?? 0) + 1) !== HELD_OWN)
+            || (record.entryMisses = (record.entryMisses ?? 0) + 1) % HELD_OWN !== 0)
         {
             return;
         }
-        return stopAtSeam(record);
+        // Looked for each so many leaves: the page may close after the first of them.
+        if (takesOpen(record) && hasClosed())
+        {
+            asksClosed(record);
+            unpublish([record], 'form');
+            return record;
+        }
+        return record.entryMisses === HELD_OWN ? stopAtSeam(record) : undefined;
     };
     /** @param {RegionRecord} record */
     const stopAtSeam = record=>{
@@ -470,7 +520,7 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
             if (i > 0)
             {
                 seamStops.set(keyOf(record.entry, record.entryTop), block.instructions[i].eip);
-                unpublish([record]);
+                unpublish([record], 'form');
                 return record;
             }
         }
@@ -482,15 +532,16 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
     let heldSpan = 0;
     /** @param {RegionRecord} record */
     const countHeld = record=>{
-        if (record.ownWindows || !rt.facts.holds(record.facts, heldAddress))
+        if (record.ownWindows && !takesOpen(record)
+            || !rt.facts.holds(record.facts, heldAddress))
         {
             return;
         }
         record.heldMisses = record.heldSpan === heldSpan ? (record.heldMisses ?? 0) + 1 : 1;
         record.heldSpan = heldSpan;
         // The key last: it is a number past 31 bits, an object of the heap each time.
-        if (record.heldMisses >= HELD_OWN
-            && !ownKeys.has(keyOf(record.entry, record.entryTop)))
+        if (record.heldMisses >= HELD_OWN && (takesOpen(record)
+            || !ownKeys.has(keyOf(record.entry, record.entryTop))))
         {
             leaving.push(record);
         }
@@ -506,7 +557,6 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
      * @returns {RegionRecord[]}  those that went, one a top it is entered at
      */
     const runMissed = (eip, mark)=>{
-        const span = Math.floor(rt.corkRetired / HELD_SPAN);
         counts.runMisses++;
         const going = [...byPage.get(eip >>> 12) ?? []].filter(record=>{
             if (!record.flat || regionMark(record.entry) !== mark
@@ -515,25 +565,59 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
             {
                 return false;
             }
-            record.runMisses = record.runSpan === span ? (record.runMisses ?? 0) + 1 : 1;
-            record.runSpan = span;
-            return record.runMisses >= RUN_MISSES;
+            record.runMisses = (record.runMisses ?? 0) + 1;
+            return settings.tableAfter > 0 && record.runMisses >= settings.tableAfter;
         });
         for (const record of going)
         {
             const key = keyOf(record.entry, record.entryTop);
+            const times = (tabled.get(key)?.times ?? 0) + 1;
             frameFallbacks.set(key, (frameFallbacks.get(key) ?? 0) | FrameFallback.TABLE);
+            tabled.set(key, { times,
+                until: rt.corkRetired + settings.tableWait * 4 ** (times - 1) });
             counts.tabled++;
         }
         if (going.length > 0)
         {
-            unpublish(going);
+            unpublish(going, 'form');
         }
         return going;
     };
+    /** The regions gone to the frame table: how often each did, and when it is tried flat again.
+     * @type {Map<number, { times: number, until: number }>} */
+    const tabled = new Map();
+    /** The running regions to be formed flat again, each in the place of the one that runs. */
+    const flatWanted = new Set();
+    let flatAskedAt = 0;
+    /** Asks for those that run and whose time has come, the pages they missed may be home: looked
+     * for a quarter of `tableWait` apart. */
+    const askFlat = ()=>{
+        if (tabled.size === 0 || settings.tableWait === 0 || mapped
+            || rt.corkRetired - flatAskedAt < settings.tableWait / 4)
+        {
+            return;
+        }
+        flatAskedAt = rt.corkRetired;
+        for (const record of regions)
+        {
+            if ((record.frameFallback ?? 0) & FrameFallback.TABLE && rt.entered.lately(record.entry)
+                && rt.corkRetired >= (tabled.get(keyOf(record.entry, record.entryTop))?.until
+                    ?? Infinity))
+            {
+                flatWanted.add(record);
+            }
+        }
+    };
+    /** A region is made flat from here on, until it misses again. @param {RegionRecord} record */
+    const flatAgain = record=>{
+        const key = keyOf(record.entry, record.entryTop);
+        frameFallbacks.set(key, (frameFallbacks.get(key) ?? 0) & ~FrameFallback.TABLE);
+        counts.flatAgain++;
+    };
     /** A window can fail for a branch never taken, or lie over a seam of the frames that
      * none of its accesses crosses: every turn of its loop then left to the host.
-     * Rebuild frequent misses with each access a window of its own. One of a flat region's
+     * Rebuild frequent misses with each access a window of its own - first asking the pages of
+     * a frame, where the process has closed ones (`FrameFallback.CLOSED`). One of a flat region's
      * while the program has memory off the run is a miss of that first (`runMissed`): rebuilt
      * so, the region reached the frame table with none of its accesses grouped.
      * @param {number} eip @param {number} [mark]  of the flat region that left (`regionMark`)
@@ -552,13 +636,31 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
         }
         const going = leaving;
         leaving = [];
-        for (const record of going)
-        {
-            ownKeys.add(keyOf(record.entry, record.entryTop));
-            counts.windowsOwn++;
-        }
-        unpublish(going);
+        formOtherwise(going);
         return leaving;
+    };
+    /** The regions that kept leaving held go, each to be formed again otherwise.
+     * @param {RegionRecord[]} going */
+    const formOtherwise = going=>{
+        const closed = going.some(takesOpen) && hasClosed();
+        const again = going.filter(record=>{
+            const key = keyOf(record.entry, record.entryTop);
+            if (closed && takesOpen(record))
+            {
+                asksClosed(record);
+                return true;
+            }
+            if (ownKeys.has(key))
+            {
+                // It means its exits: counted from nothing, the frames are looked over seldom.
+                record.heldMisses = 0;
+                return false;
+            }
+            ownKeys.add(key);
+            counts.windowsOwn++;
+            return true;
+        });
+        unpublish(again, 'form');
     };
 
     /**
@@ -581,7 +683,7 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
         }
         if (going.length > 0)
         {
-            unpublish(going);
+            unpublish(going, 'form');
         }
     };
     /** The shape misses by the address left at, for the diagnostics: how many, at which
@@ -636,7 +738,7 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
         }
         checkedKeys.add(keyOf(record.entry, record.entryTop));
         counts.shapeChecked++;
-        unpublish([record]);
+        unpublish([record], 'form');
         return record;
     };
     /** Whether a formed x87 region is to be translated checked.
@@ -672,7 +774,7 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
         readsFaulted,
         precisionMissed,
         floatMissed,
-        heldMissed, runMissed, heldWindow, seamStops, spansSeam,
+        askFlat, flatAgain, flatWanted, heldMissed, runMissed, heldWindow, seamStops, spansSeam,
         ownKeys, frameFallbacks, frameMissed,
         shapeMissed,
         shapeTargets,

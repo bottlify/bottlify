@@ -50,9 +50,12 @@ export const CallStack = Object.freeze({
     SITE: 2576,
     // In a run that counts, whether a region's `ret` was counted as it left (`countReturn`).
     COUNTED: 2580,
+    // The work charged to turns past the instructions they retired (`chargeWork`), all told
+    // and wrapping: what its host reads of it is how much it went up by.
+    WORK: 2584,
     // One more than `LIMIT` of them: over all that wait, where the host enters more code
     // meanwhile, lies an address no code is at.
-    STACK: 2584,
+    STACK: 2592,
     // A deeper call leaves for the host, which enters its callee with the stack empty: the
     // wasm stack stays bounded, at the most the stack holds, less `SHORT`.
     LIMIT: 256,
@@ -173,7 +176,16 @@ export function addGuestCall(context, sampled){
         b.localGet(word).i64const(32n).op(I64.shrU).op(I64.wrap).i32const(0xffff).op(I32.and);
         pass();
         b.localGet(word).op(I64.wrap);
-        b.returnCallIndirect(context.regionType, 0);
+        if (context.crossTailCalls === false)
+        {
+            // The callee may be another instance's, and a plain call into one is sound. It
+            // keeps this function's frame while the guest call waits.
+            b.callIndirect(context.regionType, 0).return();
+        }
+        else
+        {
+            b.returnCallIndirect(context.regionType, 0);
+        }
         b.end(); // through the transfer
     }
     b.localGet(target);

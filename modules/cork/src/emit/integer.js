@@ -39,10 +39,10 @@ import { Exit, Local, STATE_PARAMS, controlName, keepsFlags } from './region.js'
 import {
     addressUnasked, armsKnown, belowFourGiB, checkAccess,
     emitStaleExit, leftUnwritten, looseStackStore, noteStore, plannedDelta, stackAccess,
-    stackLow, windowAddress, placedAddress, placedPointer, takeFrame, inFrame, leadOf, fixedEnd,
+    stackLow, windowAddress, placedPointer, takeFrame, inFrame, placedIn, leadOf, fixedEnd,
     isMm, isXmm, wrapsRead, ram, ramAt, registersChanged, RARE,
 } from './memory.js';
-import { Mechanism } from '../runtime/layout.js';
+import { Mechanism, NULL_RANGE } from '../runtime/layout.js';
 import { STORE_FLAGS } from '../runtime/pages.js';
 import { emitSimd } from './simd.js';
 import { SIMD } from '../wasm/simd.js';
@@ -190,16 +190,23 @@ const samples = e=>e.context.profileCalls === true
  * @param {E} e @param {number} site @param {number} [target]
  */
 export function profileCall(e, site, target = undefined){
-    const { b, context } = e;
     if (samples(e))
     {
-        sampleCall(context, b, Local.t1, ()=>b.i32const(site | 0),
-            ()=>(target === undefined ? b.localGet(Local.count) : b.i32const(target | 0)));
+        sampleLeaving(e, site, target);
     }
+}
+
+/** @param {E} e @param {number} site @param {number | undefined} target */
+function sampleLeaving({ context, b }, site, target){
+    sampleCall(context, b, Local.t1, ()=>b.i32const(site | 0),
+        ()=>(target === undefined ? b.localGet(Local.count) : b.i32const(target | 0)));
 }
 
 /** The options of an access only written, `noteStore` after it (`checkAccess`): one object for all. */
 export const STORE_ONLY = Object.freeze({ store: true, through: true });
+/** So in long mode, where the address is whole (`windowAddress`), and a read's there. */
+const STORE_WINDOW = Object.freeze({ store: true, window: true });
+const READ_WINDOW = Object.freeze({ window: true });
 /** Of an operand whose every access goes by `accessAddress`, as `readOp`'s and `writeOp`'s do. */
 export const THROUGH = Object.freeze({ through: true });
 
@@ -276,22 +283,18 @@ function callAndReturn(e, next, target, mechanism, site = undefined){
     // What the block wrote so far: the stores wait for the whole body, and a
     // local no way to this call wrote since the state block last held it is
     // left out (`fillDeferred`).
-    /** @type {import('./region.js').CallSite | undefined} */
     const call = e.b.written === null ? undefined
-        : { block: e.blockIndex, written: e.b.written.copy() };
+        : e.callSites.take(e.blockIndex, e.b.written.copy());
     if (call !== undefined)
     {
-        call.previous = e.callSites[e.blockIndex];
         // Without path stores no flow says which of the record's fields are read past
         // the return; that no flag is says none is, as at a way out (`exitWithKind`).
         call.emptied = !e.pathStores && (e.flagsLiveAt(next) & ARITH_FLAGS) === 0;
-        e.callSites[e.blockIndex] = call;
         if (e.pathStores)
         {
             call.must = e.segment?.must.copy() ?? localSet();
             call.exposed = e.segment?.exposed;
             call.after = localSet();
-            e.sites.push(call);
         }
     }
     e.storeMemoryState(call);
@@ -392,6 +395,10 @@ function returnToCall(e, popped = 0){
  * a guest one). */
 const PREDICT_CHAIN = 8;
 
+/** The addresses that begin a block of the region, in a list anew.
+ * @param {E} e @param {readonly number[]} targets */
+const blocksHere = (e, targets)=>targets.filter(target=>e.labels.has(target));
+
 /**
  * An indirect call whose callees the runtime predicted, with the ones formed
  * into the region: the target compared with each (`PREDICT_CHAIN` of them
@@ -406,9 +413,15 @@ const PREDICT_CHAIN = 8;
  */
 function predictCall(e){
     const { exit } = e.region.blocks[e.blockIndex];
-    const callees = exit.kind === 'indirect' && exit.predicted
-        ? exit.targets.filter(target=>e.labels.has(target)) : [];
     const whole = farPastPrediction(e);
+    if (exit.kind === 'indirect' && exit.predicted)
+    {
+        compareCallees(e, blocksHere(e, exit.targets), whole);
+    }
+}
+
+/** @param {E} e @param {number[]} callees @param {boolean} whole */
+function compareCallees(e, callees, whole){
     if (callees.length === 0)
     {
         return;
@@ -426,7 +439,7 @@ function predictCall(e){
     // compares where a chain took twelve. A chain goes from the highest
     // address down: from the lowest up, the same eight callees cost 3 to 4 %
     // more of the loop in V8's code, for no reason found in what is emitted.
-    const sorted = [...callees].sort((one, two)=>one - two);
+    const sorted = callees.sort((one, two)=>one - two);
     comparePredicted(e, sorted, 0, sorted.length, whole);
     if (e.staleCheck)
     {
@@ -1848,7 +1861,7 @@ function returnLong(e, instruction){
     // its other code block, the return made and a far exit there.
     openBeyond(e, Local.t64b);
     e.exitBefore(instruction.eip, e.layout.codeBase === undefined ? Exit.FAULT
-        : Exit.UNTRANSLATED, e.layout.codeBase === undefined ? 13 : 0);
+        : Exit.UNTRANSLATED, e.layout.codeBase === undefined ? 13 : RARE);
     if (closeBeyond(e))
     {
         addStack(e, popped);
@@ -1871,7 +1884,7 @@ function leaveLong(e, size){
     const { b } = e;
     b.localGet(registerLocal(e, 5));
     windowAddress(e);
-    checkAccess(e, size, { window: true });
+    checkAccess(e, size, READ_WINDOW);
     b.localGet(registerLocal(e, 5)).i64const(size).op(I64.add)
         .localSet(registerLocal(e, 4));
     b.localGet(Local.addr);
@@ -1989,7 +2002,7 @@ function swapQuad(e, reg){
  *
  * @param {E} e @param {Operand} operand
  */
-function fixedAddress(e, operand){
+export function fixedAddress(e, operand){
     if ((operand.base ?? -1) >= 0 || (operand.index ?? -1) >= 0 || operand.addressSize === 16
         || operand.segment === 4 || operand.segment === 5)
     {
@@ -2007,7 +2020,7 @@ function fixedAddress(e, operand){
  * Computes a memory operand's address into the `addr` local, once. Only the call knows
  * whether the code after it asks for that local: `through` where it does not, every
  * access going by `accessAddress`, and then an address off esp that no test asks for
- * either (`addressUnasked`) is not computed.
+ * either (`addressUnasked`), or off a sum of registers it shares (`sharesBase`), is not computed.
  *
  * @param {E} e @param {Operand} operand
  * @param {{ store?: boolean, through?: boolean }} [options]  `store` when the operand is
@@ -2022,6 +2035,14 @@ export function prepare(e, operand, options){
             && operand.segment !== 4 && operand.segment !== 5
             && operand.addressSize !== (isLong(e) ? 32 : 16);
         e.fixedNext = fixedAddress(e, operand);
+        const shared = options?.through === true && sharesBase(e, operand);
+        e.shared = shared ? operand : null;
+        if (shared && addressUnasked(e, operand.size, options?.store === true))
+        {
+            leftUnwritten(e, Local.addr);
+            checkAccess(e, operand.size, options);
+            return;
+        }
         if (!isLong(e))
         {
             if (options?.through !== true || stackOffset(e, operand) === null
@@ -2062,13 +2083,66 @@ const HELD_ACCESS = { store: false, window: false, whole: false };
  */
 export function accessAddress(e, operand){
     const disp = stackOffset(e, operand);
-    if (disp === null)
+    if (disp !== null)
+    {
+        e.b.localGet(registerLocal(e, 4));
+        return e.layout.ramBase + disp;
+    }
+    if (e.shared !== operand)
     {
         e.b.localGet(Local.addr);
         return e.layout.ramBase;
     }
-    e.b.localGet(registerLocal(e, 4));
-    return e.layout.ramBase + disp;
+    const { base = -1, index = -1, scale = 1, disp: own = 0 } = operand;
+    const near = own >= 0 && own < NULL_RANGE ? 0 : Math.floor(own / SHARED_REACH) * SHARED_REACH;
+    pushSum(e, base, index, scale, near);
+    return e.layout.ramBase + own - near;
+}
+
+/** How far apart the accesses may lie that go off one sum of their registers and a distance. */
+const SHARED_REACH = 4096;
+
+/**
+ * Whether an access goes off its registers' sum with its displacement in the instruction, as
+ * the others off the same registers do: a flat process's, taken by a group whose look has
+ * passed. Its address is then past the null range and inside the run, so what lies up to that
+ * range below it is the sum unwrapped, and the sum's low 32 bits are the whole of it. An access
+ * with a look of its own has its address in `addr` for it, and goes by that.
+ *
+ * @param {E} e @param {Operand} operand
+ */
+function sharesBase(e, operand){
+    const { base = -1, index = -1, segment = -1, addressSize, size, disp = 0 } = operand;
+    return operand.kind === 'mem' && e.frames === null && e.layout.runBase !== undefined
+        && e.memPlan?.access != null && size <= 8 && (base >= 0 || index >= 0)
+        && segment !== 4 && segment !== 5 && addressSize !== (isLong(e) ? 32 : 16)
+        // Off rsp alone a loose module looks nowhere: as `stackOffset`, no thread's stack
+        // lies where the sum would wrap.
+        && (base !== 4 || index >= 0 || disp >= 0 && disp < NULL_RANGE);
+}
+
+/**
+ * Pushes the low 32 bits of an address's registers and a distance.
+ *
+ * @param {E} e @param {number} base @param {number} index @param {number} scale
+ * @param {number} by
+ */
+function pushSum(e, base, index, scale, by){
+    const { b } = e;
+    const long = isLong(e);
+    if (base >= 0)
+    {
+        b.localGet(registerLocal(e, base));
+        long && b.op(I64.wrap);
+    }
+    if (index >= 0)
+    {
+        b.localGet(registerLocal(e, index));
+        long && b.op(I64.wrap);
+        scale > 1 && b.i32const(Math.log2(scale)).op(I32.shl);
+        base >= 0 && b.op(I32.add);
+    }
+    by !== 0 && b.i32const(by | 0).op(I32.add);
 }
 
 /**
@@ -2136,7 +2210,8 @@ function windowed(e, operand, store){
                 // A space's: the constant whole, past 4 GiB for an image there.
                 b.i64const(disp).localSet(e.space.whole);
             }
-            return 'whole';
+            // Flat code finds a page by the low half alone, which past 4 GiB is another's.
+            return e.space.flat && disp + size > 2 ** 32 ? 'window' : 'whole';
         }
         return 'low';
     }
@@ -2221,8 +2296,8 @@ export function emitAddress64(e, operand, withSegment = true){
     }
     if (withSegment && (operand.segment === 4 || operand.segment === 5))
     {
-        atState(e.context, b).load('i64',
-            { offset: operand.segment === 4 ? e.layout.fsBase : /** @type {number} */ (e.layout.gsBase) })
+        atState(e.context, b).loadAt('i64',
+            operand.segment === 4 ? e.layout.fsBase : /** @type {number} */ (e.layout.gsBase))
             .op(I64.add);
     }
 }
@@ -2286,7 +2361,7 @@ export function emitAddress(e, operand, withSegment){
     }
     else if (withSegment && wrap && operand.segment === 5)
     {
-        atState(e.context, b).load('i32', { offset: /** @type {number} */ (e.layout.gsBase) })
+        atState(e.context, b).loadAt('i32', /** @type {number} */ (e.layout.gsBase))
             .op(I32.add);
     }
 }
@@ -2347,7 +2422,7 @@ export function readOp(e, operand){
         case 'mem':
             if (operand.size === 8)
             {
-                b.localGet(Local.addr).load('i64', ram(e));
+                b.load('i64', ramAt(accessAddress(e, operand)));
                 return;
             }
             b.load(loadKind(operand.size), ramAt(accessAddress(e, operand)));
@@ -2403,22 +2478,17 @@ export function writeOp(e, operand, pushValue, exact = false){
  * across the computation so multi-step values need no closure.
  * @param {E} e @param {Operand} operand
  */
-function beginWrite(e, operand){
+export function beginWrite(e, operand){
     if (operand.kind !== 'mem')
     {
         return 0;
     }
     noteStore(e, operand.size);
-    if (operand.size === 8)
-    {
-        e.b.localGet(Local.addr);
-        return e.layout.ramBase;
-    }
     return accessAddress(e, operand);
 }
 
 /** @param {E} e @param {Operand} operand @param {number} offset @param {boolean} [exact] */
-function finishWrite(e, operand, offset, exact = false){
+export function finishWrite(e, operand, offset, exact = false){
     switch (operand.kind)
     {
         case 'reg':
@@ -2486,6 +2556,22 @@ export function writeReg(e, reg, size, high, exact = false){
     b.op(I32.or).localSet(local);
 }
 
+/** Whether an instruction names a register, or a place in memory it reaches.
+ * @param {Instruction} instruction @param {number} reg */
+function names({ op, operands }, reg){
+    for (let k = 0; k < operands.length; k++)
+    {
+        const operand = operands[k];
+        if (operand.kind === 'reg' ? operand.reg === reg
+            : operand.kind === 'mem' ? op !== 'lea' || operand.base === reg || operand.index === reg
+                : operand.kind !== 'imm')
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 /**
  * Whether an instruction soon after the current one in its block widens the
  * register's low `size` bytes into the whole register (`movzx`/`movsx` of it
@@ -2519,10 +2605,7 @@ function widenedNext(e, reg, size){
         // Between them only what neither names the register nor can leave
         // (no memory, no fault, nothing it reads or writes unnamed).
         if (!PASSED_OVER.has(next.op) || next.faults !== 'none' || next.prefixes.rep
-            || next.op === 'imul' && next.operands.length < 2
-            || next.operands.some(operand=>operand.kind === 'reg' ? operand.reg === reg
-                : operand.kind === 'mem' ? next.op !== 'lea' || operand.base === reg
-                    || operand.index === reg : operand.kind !== 'imm'))
+            || next.op === 'imul' && next.operands.length < 2 || names(next, reg))
         {
             return false;
         }
@@ -2607,7 +2690,7 @@ function push(e, size){
         if (!looseStackStore(e, size))
         {
             // Not loose: the window `windowAddress` left to the test.
-            checkAccess(e, size, { store: true, window: true });
+            checkAccess(e, size, STORE_WINDOW);
             noteStore(e, size);
         }
         b.localGet(Local.addr).localGet(size === 8 ? Local.t64b : Local.t2)
@@ -3014,6 +3097,16 @@ function msbOf(e, local, size){
     b.i32const(SIGN_BITS[widthCode(size)]).op(I32.and).i32const(0).op(I32.ne);
 }
 
+/** The count modulo the width, which a rotation is by: none at all for a count of the width,
+ * though the flags are still written from the value. @param {E['b']} b @param {number} size */
+function pushTurns(b, size){
+    b.localGet(Local.count);
+    if (size < 4)
+    {
+        b.i32const(size * 8).op(I32_EXTRA.remU);
+    }
+}
+
 /**
  * rol/ror: CF and OF eagerly, the rest untouched.
  *
@@ -3071,30 +3164,21 @@ function rotate(e, instruction, flagsLive){
         return true;
     }
     const sign = SIGN_BITS[widthCode(size)];
-    // The rotation is by the count modulo the width -- none at all for a
-    // count of the width, though the flags are still written from the value.
-    const pushN = ()=>{
-        b.localGet(Local.count);
-        if (size < 4)
-        {
-            b.i32const(bits).op(I32_EXTRA.remU);
-        }
-    };
     const offset = beginWrite(e, dst);
     readOp(e, dst);
     if (size === 4)
     {
-        pushN();
+        pushTurns(b, size);
         b.op(op === 'rol' ? I32_EXTRA.rotl : I32_EXTRA.rotr);
     }
     else
     {
         b.localSet(Local.t2);
         b.localGet(Local.t2);
-        pushN();
+        pushTurns(b, size);
         b.op(op === 'rol' ? I32.shl : I32.shrU);
         b.localGet(Local.t2).i32const(bits);
-        pushN();
+        pushTurns(b, size);
         b.op(I32.sub).op(op === 'rol' ? I32.shrU : I32.shl);
         b.op(I32.or);
         mask(e, size);
@@ -4129,7 +4213,7 @@ function bitTestLong(e, instruction, flagsLive){
         b.localGet(LONG_WIDE).i64const(Math.log2(bits)).op(I64.shrS)
             .i64const(Math.log2(size)).op(I64.shl).op(I64.add);
         windowAddress(e);
-        checkAccess(e, size, { window: true });
+        checkAccess(e, size, READ_WINDOW);
     }
     else
     {
@@ -4643,6 +4727,40 @@ function shortString(e, instruction){
     e.close();
 }
 
+/** A repeated string instruction's work: a unit of the budget for 16 bytes copied or filled, as
+ * `crt.js` charges a routine's: about an instruction's time where they are in the caches. */
+const WORK_SHIFT = 4;
+/** The elements taken one by one between two charges of them, a power of two. */
+const WORK_ELEMENTS = 1024;
+
+/**
+ * A repeated string instruction goes on past the run it just made, or is done. Going on it is
+ * charged the units in `t1`; and, the budget spent, it is left where it stands, as a processor's
+ * interrupt leaves one: the next turn goes on at the same instruction, not counted till it is
+ * done. Without it a turn of copies had no end: one instruction each, whatever they moved. One
+ * that ends within its first run pays nothing for it, and each entry makes a run, so one begun
+ * again and again ends.
+ *
+ * @param {E} e @param {Instruction} instruction
+ */
+function goOnCharged(e, instruction){
+    const { b } = e;
+    b.localGet(registerLocal(e, 1)).op(isLong(e) ? I64.eqz : I32.eqz);
+    b.brIf(e.depthOf('done'));
+    e.chargeWork(Local.t1);
+    b.localGet(Local.budget).i32const(0).op(I32.leS);
+    e.openGuard('turnOver');
+    e.exitBefore(instruction.eip, Exit.BUDGET);
+    e.close();
+    b.br(e.depthOf('again'));
+}
+
+/** The bytes a bulk run moved, in `t1`, as its units, and on to `goOnCharged`. @param {E} e */
+function ranBulk(e){
+    e.b.localGet(Local.t1).i32const(WORK_SHIFT).op(I32.shrU).localSet(Local.t1);
+    e.b.br(e.depthOf('ran'));
+}
+
 /**
  * A `rep movs` or `rep stos` takes, per turn of its loop, every element that
  * lies wholly on the current page of each pointer the way DF goes (as far as
@@ -4697,7 +4815,7 @@ function bulkString(e, instruction){
         up();
         b.select();
         // The run lies on the pointer's page, so in its frame.
-        inFrame(e, pointer, ()=>placedAddress(e));
+        placedIn(e, pointer);
     };
     if (movs)
     {
@@ -4739,7 +4857,7 @@ function bulkString(e, instruction){
             .localSet(pointer);
     }
     b.localGet(ecx).localGet(Local.t0).op(I32.sub).localSet(ecx);
-    b.br(e.depthOf('again'));
+    ranBulk(e);
     e.close();
 }
 
@@ -4751,8 +4869,7 @@ function bulkString(e, instruction){
  * the pointers moved by the whole run. A pointer past 4 GiB, an element
  * across a page, a flagged page, a copy whose destination lies just ahead of
  * its source the way it goes, and a `stos` of a value that is not one byte
- * repeated take the per-element path after it. No budget is looked at: long
- * mode counts a `rep` as one instruction, run whole.
+ * repeated take the per-element path after it.
  *
  * @param {E} e @param {Instruction} instruction
  * @param {number} step  the local holding the step, the element's size or its negative
@@ -4839,7 +4956,7 @@ function bulkRunLong(e, instruction, step){
         up();
         b.select();
         // The run lies on the pointer's page, so in its frame.
-        inFrame(e, pointer, ()=>placedAddress(e));
+        placedIn(e, pointer);
     };
     lowest(Local.addr);
     if (movs)
@@ -4858,7 +4975,7 @@ function bulkRunLong(e, instruction, step){
             .op(I64.add).localSet(pointer);
     }
     b.localGet(rcx).localGet(Local.t0).op(I64.extendU).op(I64.sub).localSet(rcx);
-    b.br(e.depthOf('again'));
+    ranBulk(e);
     e.close();
 }
 
@@ -4932,6 +5049,12 @@ function bulkScan(e, instruction){
         .localGet(Local.pflags).op(I32.ne);
     b.brIf(e.depthOf('pass'));
     e.close();
+    // Many passed to the last with no stop: charged, an element an instruction's time whatever
+    // its size. The turn is ended where the element after them goes on.
+    b.localGet(Local.t0).i32const(WORK_ELEMENTS / 4).op(I32.geU);
+    e.openGuard('manyPassed');
+    e.chargeWork(Local.t0);
+    e.close();
     e.close();
     // The bytes passed, signed the way the step goes, then their magnitude.
     b.localGet(Local.addr).localGet(edi).op(I32.sub).localSet(Local.t0);
@@ -5003,6 +5126,7 @@ function stringInstruction(e, instruction){
         e.openLoop('again');
         b.localGet(ecx).op(pointerOps.eqz);
         b.brIf(e.depthOf('done'));
+        e.open('ran', EMPTY);
         if (bulky)
         {
             bulkString(e, instruction);
@@ -5142,13 +5266,39 @@ function stringInstruction(e, instruction){
             }
             b.brIf(e.depthOf('done'));
         }
-        b.br(e.depthOf('again'));
+        // The count's low bits come round once in so many; past a page passed over the turn may
+        // be over already.
+        b.localGet(ecx);
+        if (long)
+        {
+            b.op(I64.wrap);
+        }
+        b.i32const(WORK_ELEMENTS - 1).op(I32.and);
+        if (!long && compare && !fsSource)
+        {
+            b.i32const(0).op(I32.ne).localGet(Local.budget).i32const(0).op(I32.gtS).op(I32.and);
+        }
+        b.brIf(e.depthOf('again'));
+        b.i32const(WORK_ELEMENTS).localSet(Local.t1);
+        e.close();
+        goOnCharged(e, instruction);
         e.close();
         e.close();
         e.pending = null;
     }
     return true;
 }
+
+/** The entries of a table that lead to a block here, by number. @param {E} e
+ * @param {readonly number[]} entries */
+const armsOf = (e, entries)=>entries.map((_, i)=>i).filter(i=>e.labels.has(entries[i]));
+
+/** By a table's entry, the depth of its arm. @param {E} e @param {readonly number[]} entries
+ * @param {number[]} arms */
+const armDepths = (e, entries, arms)=>entries.map((_, i)=>{
+    const k = arms.indexOf(i);
+    return e.depthOf(k < 0 ? 'switchOut' : controlName('entry', k));
+});
 
 /**
  * A switch's jump at 32 bits whose table read goes untested (`wrapsRead`) and
@@ -5173,24 +5323,20 @@ function casesByEntry(e){
     {
         return false;
     }
-    const taken = table.entries.map(target=>e.labels.has(target));
-    if (!taken.some(Boolean))
+    const arms = armsOf(e, table.entries);
+    if (arms.length === 0)
     {
         return false;
     }
     // Charged once, at the block's depth, for every way out below.
     e.charge();
     e.open('switchOut', EMPTY);
-    const arms = table.entries.map((_, i)=>i).filter(i=>taken[i]);
     for (let k = arms.length - 1; k >= 0; k--)
     {
         e.open(controlName('entry', k), EMPTY);
     }
     b.localGet(registerLocal(e, table.index));
-    b.brTable(table.entries.map((_, i)=>{
-        const k = arms.indexOf(i);
-        return k < 0 ? e.depthOf('switchOut') : e.depthOf(controlName('entry', k));
-    }), e.depthOf('switchOut'));
+    b.brTable(armDepths(e, table.entries, arms), e.depthOf('switchOut'));
     for (let k = 0; k < arms.length; k++)
     {
         e.close();
@@ -5247,17 +5393,20 @@ export function keepSwitchIndex(e, instruction){
  * @param {E} e
  */
 function switchCases(e){
-    const { b } = e;
     const table = e.region.blocks[e.blockIndex].exit.table;
-    if (table === undefined)
+    if (table !== undefined)
     {
-        return;
+        openCases(e, table, blocksHere(e, [...new Set(table.entries)]));
     }
-    const cases = [...new Set(table.entries)].filter(target=>e.labels.has(target));
+}
+
+/** @param {E} e @param {import('../region.js').SwitchTable} table @param {number[]} cases */
+function openCases(e, table, cases){
     if (cases.length === 0)
     {
         return;
     }
+    const { b } = e;
     // Charged once, at the block's depth, for every way out below.
     e.charge();
     e.open('switchOut', EMPTY);

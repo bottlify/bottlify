@@ -17,13 +17,17 @@ import { machine, observe, piece, random, translateUntil, untilTranslatorsLoaded
     from '../testing/seeded-pieces.js';
 import { moduleDigest } from './cache.js';
 import { PATIENCE_MS, createClaims, ticketOf } from './claims.js';
-import { formBatch } from './first-batch.js';
+import { bytesPerCall } from '../../../../tools/fixtures/allocation.mjs';
+import { eachKey, formBatch } from './first-batch.js';
+import { ANY_TOP, keyOf } from './entries.js';
+import { summaryOf } from './summary.js';
 import { relinkBatch, relinkPages } from './emit-built.js';
 import { createLiveBytes } from './live-bytes.js';
 import { ownLayout, pageFlagsAt, pagesFor, tablesSize } from './layout.js';
 import { PageRuns } from './page-runs.js';
 import { PageFlag } from './pages.js';
 import { formRegion } from '../region.js';
+import { resultOf, resultsOf } from '../testing/batch-results.fixture.js';
 
 /** @returns {Promise<any>} */
 const runOf = ()=>createMemory({ memory: { hot: 64 << 20 } });
@@ -345,20 +349,20 @@ test('what is written as a translator reads it costs a region, not an answer', (
         // when read anew where nothing was.
         const again = relinkBatch({ jobs, ram: { ...ram, pages: read }, form: { maxBlocks: 128 } },
             layout, { simd: true, tailCalls: true }, {}, undefined, over);
-        assert.ok(again.results.every(one=>one.ok || one.message !== 'changed'));
+        assert.ok(resultsOf(again).every(one=>one.ok || one.message !== 'changed'));
         // What a later writing changed is not emitted, and all the rest is.
-        const { results, module } = relinkBatch({ jobs, ram: { ...ram, pages: read },
+        const anew = relinkBatch({ jobs, ram: { ...ram, pages: read },
             form: { maxBlocks: 128 } }, layout, { simd: true, tailCalls: true });
-        if (results.every(one=>one.ok))
+        if (resultsOf(anew).every(one=>one.ok))
         {
-            assert.equal(moduleDigest(again.module), moduleDigest(module));
+            assert.equal(moduleDigest(again.module), moduleDigest(anew.module));
             unchanged++;
         }
         jobs.forEach((job, i)=>{
             const now = formRegion(createLiveBytes(ram, null).read, job.entry, { maxBlocks: 128,
                 stops: job.stops, translatable: address=>
                     /** @type {number[]} */ (job.formable).includes(address >>> 12) });
-            const result = results[i];
+            const result = resultOf(anew.rows, i);
             assert.equal(result.ok || result.message !== 'changed', now.hash === job.hash,
                 `round ${round}, the region at ${job.entry.toString(16)}`);
             changed += now.hash === job.hash ? 0 : 1;
@@ -367,6 +371,26 @@ test('what is written as a translator reads it costs a region, not an answer', (
     assert.ok(formed > 400 && changed > 20 && changed < formed / 2 + formed / 3,
         `${formed} regions formed, ${changed} written since`);
     assert.ok(unchanged >= 10, `${unchanged} batches with nothing written since`);
+});
+
+test('the keys a region has entries at are its blocks\', at its own top with x87 in it', async()=>{
+    const code = piece(3, 40, 7).code;
+    const region = formRegion(at=>code[at - 0x2000] ?? 0xf4, 0x2000, {});
+    const summary = summaryOf(region, 5);
+    const keysOf = (/** @type {boolean} */ x87)=>{
+        /** @type {number[]} */
+        const keys = [];
+        eachKey({ summary, entryTop: 5, x87 }, key=>keys.push(key));
+        return keys;
+    };
+    assert.ok(region.entries.length > 1);
+    assert.deepEqual(keysOf(true), region.entries.map(start=>keyOf(start, 5)));
+    assert.deepEqual(keysOf(false), region.entries.map(start=>keyOf(start, ANY_TOP)));
+    const first = { summary, entryTop: 5, x87: false };
+    let sum = 0;
+    const each = (/** @type {number} */ key)=>{ sum += key % 16; };
+    const made = await bytesPerCall(()=>eachKey(first, each));
+    assert.ok(made < 8 && sum > 0, `${made} bytes a region`);
 });
 
 test('a process of one executor, its stacks told as runs, forms what bits of them have formed',

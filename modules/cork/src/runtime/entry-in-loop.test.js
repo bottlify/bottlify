@@ -17,6 +17,7 @@ import { readFileSync } from 'node:fs';
 import { formRegion } from '../region.js';
 import { emitBatch } from './emit-built.js';
 import { ownLayout } from './layout.js';
+import { resultsOf } from '../testing/batch-results.fixture.js';
 
 const IMAGE = readFileSync(new URL('../../bench/micro/images/game-x87.bin', import.meta.url));
 const BASE = 0x401000;
@@ -29,7 +30,7 @@ test('a region entered inside its own loop has an entry at its entry', ()=>{
     const batch = emitBatch([{ region, entryTop: 4 }], ownLayout({ ramSize: 64 << 20 }),
         { simd: true, tailCalls: true, defaultNaNNegative: false },
         { hash: true, trapPort: 0xb077, resume: true, callReturn: true });
-    const result = batch.results[0];
+    const result = resultsOf(batch)[0];
     assert.ok(result.ok);
     const built = result.region;
     const cut = new Set(built.cut);

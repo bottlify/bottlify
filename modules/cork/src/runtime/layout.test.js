@@ -144,5 +144,7 @@ test('frameRuns counts the runs of frames with one delta, the frames away and th
     assert.deepEqual({ ...runs, largest: runs.largest.map(one=>one.frames) },
         { mapped: 7, away: 1, runs: 3, deltas: 3, largest: [4, 2, 1],
             kinds: { own: [0, 0], lent: [0, 0], shared: [0, 0], unknown: [0, 0],
-                past: [7, 3], null: [table.length - 8, 1] } });
+                past: [7, 3], null: [table.length - 8, 1] }, home: undefined });
+    // In one run a guest address has its home as far from the run's start as from zero.
+    assert.equal(frameRuns(memory, { ...layout, runBase: layout.ramBase + 0x300000 }).home, 2);
 });
