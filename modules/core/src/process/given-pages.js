@@ -9,6 +9,16 @@ const PAGE_BYTES = 65536;
 /** How many more pages are given out before those who hold them are counted again: 8 MiB. */
 const STEP = 128;
 
+/** The pages of a list by holder, together. @param {Map<number, number>} counts */
+const together = counts=>{
+    let pages = 0;
+    for (const count of counts.values())
+    {
+        pages += count;
+    }
+    return pages;
+};
+
 /**
  * How much of the run's memory was ever given out, and who held it as that last grew: a page the
  * engine holds is one the program has not, whether or not a byte of it is written. The tab pays
@@ -42,20 +52,13 @@ export function givenPages(pages){
         seen = touched;
         const { frames, placed, marks, taken } = pages.holders();
         // The frames' pages are among those placed with no mark, the cache's among the marked.
-        let marked = 0;
-        marks.forEach(count=>{
-            marked += count;
-        });
-        let takenPages = 0;
-        taken.forEach(count=>{
-            takenPages += count;
-        });
+        const marked = together(marks);
         const cache = marked > 0 ? marks.get(markOfCache()) ?? 0 : 0;
         most.atBytes = touched * PAGE_BYTES;
         most.frames = frames * PAGE_BYTES;
         most.cache = cache * PAGE_BYTES;
         most.placed = (placed - frames + marked - cache) * PAGE_BYTES;
-        most.taken = takenPages * PAGE_BYTES;
+        most.taken = together(taken) * PAGE_BYTES;
         most.free = touchedFree * PAGE_BYTES;
         return { touched, touchedFree };
     };
