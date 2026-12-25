@@ -49,6 +49,14 @@ const functionOf = scope=>{
     return at;
 };
 
+const ARITHMETIC = new Set(['+', '-', '*', '/', '%', '**', '&', '|', '^', '<<', '>>']);
+/** Whether an expression says itself that it is a bigint. @param {any} node @returns {boolean} */
+const isBig = node=>node.type === 'Literal' ? typeof node.bigint === 'string'
+    : node.type === 'CallExpression' ? node.callee.name === 'BigInt'
+        || (node.callee.object?.name === 'BigInt' && /^as(?:Ui|I)ntN$/.test(node.callee.property.name))
+        : node.type === 'BinaryExpression' && ARITHMETIC.has(node.operator)
+            && (isBig(node.left) || isBig(node.right));
+
 /** The object an expression makes, by JavaScriptCore's name, or null. @param {any} node @param {any} parent */
 function madeBy(node, parent){
     switch (node.type)
@@ -63,10 +71,18 @@ function madeBy(node, parent){
             return node.expressions.length > 0 ? 'string' : null;
         case 'Literal':
             return node.regex ? 'RegExp' : null;
+        case 'BinaryExpression':
+            // By its text alone: of two names, whether they are bigints is not known.
+            return ARITHMETIC.has(node.operator) && [node.left, node.right].some(isBig)
+                ? 'BigInt' : null;
         case 'NewExpression':
             return node.callee.name ?? null;
         case 'CallExpression': {
             const name = node.callee.property?.name;
+            if (isBig(node))
+            {
+                return 'BigInt';
+            }
             return name === 'subarray' ? 'Uint8Array' : LISTS.has(name) ? 'Array' : null;
         }
         default:

@@ -3962,7 +3962,8 @@ export function createFileFunctions(host){
     const QWORD_END = 1n << 64n;
 
     /** A 64-bit quantity from its two halves. @param {number} lowPart @param {number} highPart */
-    const pack64 = (lowPart, highPart)=>(BigInt(highPart >>> 0) << 32n) | BigInt(lowPart >>> 0);
+    const pack64 = (lowPart, highPart)=>(highPart === 0 ? BigInt(lowPart >>> 0)
+        : (BigInt(highPart >>> 0) << 32n) | BigInt(lowPart >>> 0));
 
     /**
      * Whether a lock asked for over `start` and `length` collides with one

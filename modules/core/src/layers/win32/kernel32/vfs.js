@@ -1069,11 +1069,24 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
          */
         stat(path){
             const entry = statAt(path);
-            return entry
-                ? { exists: true, isDirectory: Boolean(entry.directory), size: entry.size,
-                    modified: entry.modified ?? 0, ...linked(entry), ...marks(entry),
-                    ...setBy(entry) }
-                : null;
+            if (!entry)
+            {
+                return null;
+            }
+            const { modified, attributes } = entry;
+            /** @type {NonNullable<ReturnType<typeof this.stat>>} */
+            const seen = { exists: true, isDirectory: Boolean(entry.directory), size: entry.size,
+                modified: modified ?? 0 };
+            if (entry.links > 1 || entry.readOnly || entry.hidden || entry.junction
+                || entry.reparseTag)
+            {
+                Object.assign(seen, linked(entry), marks(entry));
+            }
+            if (typeof attributes === 'number')
+            {
+                seen.attributes = attributes;
+            }
+            return seen;
         },
 
         /**
