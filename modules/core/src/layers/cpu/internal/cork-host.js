@@ -224,6 +224,15 @@ const hex = (value, width = 8)=>(value >>> 0).toString(16).padStart(width, '0');
  */
 const spacesHere = new WeakMap();
 
+/** A read for a report (`look`) of a page that is on the disk, or never filled. */
+export class NotInMemory extends Error {
+    /** @param {number} address */
+    constructor(address){
+        super(`0x${address.toString(16)} is not in memory`);
+        this.name = 'NotInMemory';
+    }
+}
+
 /**
  * One ask of `call` (a `map`, `source` or `fault` of a space's frames) for Cellar's
  * `withRoom`: every space of this thread settled first, so each gives for the demand
@@ -1064,7 +1073,7 @@ export function createCorkHost(config){
             machineBudget.give(bytes);
             return null;
         }
-        from.placed(run.page, executorPages);
+        from.placed(run.page, executorPages, from.named('tables'));
         return { at: run.page * 65536, cleared: run.given.length === 0 };
     };
     /** Gives an executor's pages back, its worker past its last write. @param {number} index */
@@ -1292,15 +1301,18 @@ export function createCorkHost(config){
         while (faultIn(frame));
         throw noPage(address);
     };
+    /** Whether what is read now is for a report, of what is in memory alone (`look`). */
+    let looking = false;
     /**
      * The refused access of a frame that does not come back. The frame table does not say
      * whether the host meant to write: told as a read.
      *
      * @param {number} address
      */
-    const noPage = address=>Object.assign(new Error(`cpu: no page at 0x${address.toString(16)}`),
-        { vector: PAGE_FAULT, address, code: 'GUEST_ACCESS', length: 1, mode: 'read',
-            ...inPageAt(address) });
+    const noPage = address=>looking ? new NotInMemory(address)
+        : Object.assign(new Error(`cpu: no page at 0x${address.toString(16)}`),
+            { vector: PAGE_FAULT, address, code: 'GUEST_ACCESS', length: 1, mode: 'read',
+                ...inPageAt(address) });
     /** Whether frame `frame` is paged out, trimmed or not filled yet. @param {number} frame */
     const isAway = frame=>frames !== null && (ramWords[entryWord(frame)] & FRAME_AWAY) !== 0;
     /** A space's memory: every frame of it given its own place in the run's memory. */
@@ -1714,8 +1726,9 @@ export function createCorkHost(config){
         return at - again.since < AGAIN_MS;
     };
     /** The frames programs' accesses wait for with no page to be had: since when, and when the
-     * run was last asked for one; `said` after a second, that a run which stands is no riddle.
-     * @type {Map<number, { since: number, asked: number, said?: boolean }>} */
+     * run was last asked for one, and why it gave none; `said` after a second, that a run which
+     * stands is no riddle.
+     * @type {Map<number, { since: number, asked: number, why: string, said?: boolean }>} */
     const short = new Map();
     /**
      * An access of the program's whose frame gets no page (`why`) looks again in a while: on
@@ -1728,7 +1741,8 @@ export function createCorkHost(config){
      */
     const roomLater = (frame, why)=>{
         const at = performance.now();
-        const wait = short.get(frame) ?? { since: at, asked: at };
+        const wait = short.get(frame) ?? { since: at, asked: at, why };
+        wait.why = why;
         if (at - wait.since >= ROOM_MS)
         {
             short.delete(frame);
@@ -1778,6 +1792,10 @@ export function createCorkHost(config){
      * @param {number} frame @param {boolean} [slice]
      */
     const faultIn = (frame, slice = false)=>{
+        if (looking)
+        {
+            return false;
+        }
         if (slice && frameLater)
         {
             // The access already waits for its frame outside this slice.
@@ -1800,12 +1818,14 @@ export function createCorkHost(config){
             let answer = faultOf(opened, frame);
             if (answer === 'later' || (answer === 'failed' && readsOut()))
             {
+                // Between two askings what the last one was refused for still holds.
                 const room = !slice || asksRoom(frame) ? roomFor(1, ()=>faultOf(opened, frame))
-                    : { refused: 'none yet' };
-                if (typeof room === 'object')
+                    : null;
+                if (room === null || typeof room === 'object')
                 {
-                    const why = `frame 0x${frame.toString(16)} of the space was given no page:`
-                        + ` ${room.refused}`;
+                    const why = room === null ? /** @type {any} */ (short.get(frame)).why
+                        : `frame 0x${frame.toString(16)} of the space was given no page:`
+                            + ` ${room.refused}`;
                     if (!slice)
                     {
                         lose(why);
@@ -6051,6 +6071,27 @@ export function createCorkHost(config){
                 placed(from);
             }
             return bound;
+        },
+        /**
+         * What `work` reads for a report: a page that is not in memory is not brought back nor
+         * room waited for, its read a `NotInMemory`. The program may have stopped for want of
+         * just that, and a report that waits for it is never read.
+         *
+         * @template T
+         * @param {() => T} work
+         * @returns {T}
+         */
+        look(work){
+            const before = looking;
+            looking = true;
+            try
+            {
+                return work();
+            }
+            finally
+            {
+                looking = before;
+            }
         },
         /**
          * A process answering a synchronous request may need to evict a

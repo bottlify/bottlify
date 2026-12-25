@@ -29,7 +29,7 @@ export class ImageBytes extends ByteOwner {
         {
             return new Uint8Array(length);
         }
-        const at = run.place(length + 8);
+        const at = run.place(length + 8, { name: 'image' });
         try
         {
             const buffer = bufferReaching(run.memory, at + 8 + length);

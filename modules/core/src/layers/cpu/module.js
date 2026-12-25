@@ -831,7 +831,8 @@ export function createCpuModule(){
                 get memory(){
                     return runOf().memory;
                 },
-                /** @param {number} bytes @param {{ wait: boolean }} [options]  as the run's `place` */
+                /** @param {number} bytes
+                 * @param {{ wait?: boolean, name?: string }} [options]  as the run's `place` */
                 place(bytes, options){
                     const run = runOf();
                     const at = run.place(bytes, options);
@@ -1705,6 +1706,12 @@ export function createCpuModule(){
                 /** @param {number} at @param {number} length @param {unknown} [other] */
                 shareFrames: (at, length, other)=>
                     state.host?.shareFrames?.(at, length, other) ?? null,
+                /**
+                 * `work` done for a report: it reads what is in memory, and waits for no page.
+                 *
+                 * @template T @param {() => T} work @returns {T}
+                 */
+                look: work=>(state.host?.look ? state.host.look(work) : work()),
                 /**
                  * `work` with this thread outside its section of the space, so what it
                  * puts out is free at once: no guest memory may be borrowed meanwhile.

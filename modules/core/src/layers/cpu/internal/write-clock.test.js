@@ -6,6 +6,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { testRun } from '../testing.fixture.js';
 import { createWriteClock } from './write-clock.js';
@@ -191,8 +193,6 @@ test('a page the engine cannot watch is taken at every look', ()=>{
 });
 
 test('a watch of a page costs a few words, not a closure and a page array', async()=>{
-    const { setFlagsFromString } = await import('node:v8');
-    const { runInNewContext } = await import('node:vm');
     setFlagsFromString('--expose-gc');
     const gc = runInNewContext('gc');
     const clock = clockOver(marks());
@@ -435,7 +435,7 @@ function clockShortOfRoom(engine){
     const clock = createWriteClock({ take: engine.take, epochs: ()=>engine.epochs }, {
         memory: testRun.memory,
         place(bytes, options){
-            assert.deepEqual(options, { wait: false }, 'a look waits for no room');
+            assert.deepEqual(options, { wait: false, name: 'writes' }, 'a look waits for no room');
             if (!given.room())
             {
                 given.refused++;
@@ -566,3 +566,36 @@ test('a page armed while a run went on, with no room to note it, is taken until 
         watch.take(0x700000, 4 * 4096);
         assert.deepEqual(watch.take(0x700000, 4 * 4096), []);
     });
+
+test('blocks placed as the memory grew eighty times keep none of its old buffers', async()=>{
+    setFlagsFromString('--expose-gc');
+    const gc = runInNewContext('gc');
+    const memory = new WebAssembly.Memory({ initial: 1, maximum: 100, shared: true });
+    let last = 0;
+    const engine = marks();
+    const clock = createWriteClock({ take: engine.take, epochs: ()=>engine.epochs }, { memory,
+        place(){
+            // Each block on a page the memory grew by just now.
+            last = memory.grow(1) * 65536;
+            return last;
+        } });
+    /** @type {WeakRef<ArrayBufferLike>[]} */
+    const buffers = [];
+    /** @type {import('./write-clock.js').WriteWatch[]} */
+    const watches = [];
+    for (let k = 0; k < 80; k++)
+    {
+        watches.push(clock.watch(k << 20, 4096));
+        buffers.push(new WeakRef(memory.buffer));
+    }
+    await new Promise(resolve=>setImmediate(resolve));
+    gc();
+    const alive = buffers.filter(one=>one.deref() !== undefined).length;
+    assert.ok(alive <= 8, `${alive} buffers of 80 alive`);
+    for (let k = 0; k < 80; k++)
+    {
+        assert.equal(watches[k].take(k << 20, 4096).length, 0);
+        engine.tested(k << 8);
+        assert.deepEqual([...watches[k].take(k << 20, 4096)], [k << 8], 'and each works still');
+    }
+});

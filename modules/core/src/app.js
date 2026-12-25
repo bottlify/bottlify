@@ -3682,13 +3682,14 @@ const journalOf = tables=>tables.find(table=>table.name === 'system-log')
  * life: a word per drive letter, raised by every change to the drive, and the
  * sharing every open is settled against (`volume-link.js`).
  *
- * @param {{ memory: WebAssembly.Memory, place: (bytes: number) => number,
+ * @param {{ memory: WebAssembly.Memory,
+ *     place: (bytes: number, options?: { name?: string }) => number,
  *     identity: import('@bottlify/cellar').Identity }} run
  * @returns {{ revisions: Int32Array, sharing: any, sharingMemory: Int32Array }}
  */
 function volumeMemory(run){
     const sharingMemory = createSharingMemory(run);
-    const revisionsAt = run.place(26 * 4);
+    const revisionsAt = run.place(26 * 4, { name: 'drives' });
     const revisions = new Int32Array(bufferReaching(run.memory, revisionsAt + 26 * 4),
         revisionsAt, 26).fill(0);
     return { revisions,
@@ -3757,6 +3758,19 @@ export function flatBytesOf(hot, byLength = runsJavaScriptCore()){
         ? GUEST_SPACE : 0;
 }
 
+/** What the run's cache keeps of a bottle a program fills: Doom 3 has 1.5 MB of translations live
+ * in its level, and the index and the segments' rounding take as much again. */
+const CACHE_FLOOR = 4 << 20;
+
+/**
+ * The bytes of a bottle of `hot` no program is given, the cache's: none where there is no disk
+ * for what the program is given past its RAM, as they would be taken from its limit.
+ *
+ * @param {number} hot @param {boolean} disk
+ */
+export const cacheFloorOf = (hot, disk)=>(disk
+    ? Math.min(CACHE_FLOOR, Math.floor(hot / 64 / 65536) * 65536) : 0);
+
 /** The threads one run names at once in its memory's identities: every worker, with room. */
 const RUN_THREADS = 256;
 
@@ -3779,7 +3793,8 @@ export async function runMemoryOf(options){
     // Named, it is had on any engine.
     const flat = options.cork?.config?.flatSpace;
     const window = flat === false ? 0 : flatBytesOf(hot, flat === true ? false : undefined);
-    const run = await createMemory({ memory: { hot, window }, threads: RUN_THREADS,
+    const run = await createMemory({ memory: { hot, window, cacheFloor: cacheFloorOf(hot, disk) },
+        threads: RUN_THREADS,
         diskRoom: disk ? undefined : 0, watchLeft: options.watchLeft === true });
     markGuest(noteBuffer({ layer: 'cpu', purpose: 'guest memory', kind: 'guest' }, run.memory));
     return run;
@@ -3985,7 +4000,7 @@ async function startApp(options, onFailure){
     // memory and that turn - the page's link, the pacing - is made once, for every
     // machine of the run on this thread (`onRunMemory`).
     const turnBell = openDoorbell(createDoorbell({ memory: run.memory,
-        at: run.place(doorbellBytes()) }));
+        at: run.place(doorbellBytes(), { name: 'turn' }) }));
     // Only settlement matters. Mapping the wake reason to void costs another promise per turn.
     const turn = /** @type {() => Promise<void>} */ (turnBell.turn);
     const nap = napOn(turnBell);

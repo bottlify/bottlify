@@ -48,7 +48,7 @@ export function enginePacing({ run, link, turn, concurrency = 1, threaded, hidde
             signalled: ()=>!link.closed() && link.pump() > 0, yieldMs, inbound: link }) };
     }
     // Placed before the buffer is asked for, which the place may grow.
-    const postedAt = run.place(4);
+    const postedAt = run.place(4, { name: 'pace' });
     const posted = { buffer: /** @type {SharedArrayBuffer} */ (
         /** @type {unknown} */ (bufferReaching(run.memory, postedAt + 4))), index: postedAt / 4 };
     return {

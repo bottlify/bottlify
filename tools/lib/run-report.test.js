@@ -7,7 +7,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { flatBytesOf } from '../../modules/core/src/app.js';
-import { describeBatchRooms, describeBuffers, describeCauses, describeFrames, describeRun,
+import { describeAway, describeBatchRooms, describeBuffers, describeCauses, describeFrames,
+    describeRun,
     describeRelinkTook, describeRelinkWave, describeRelinked,
     describeNeed, describeShare, describeWakes,
     describeLinks,
@@ -308,6 +309,19 @@ test('the line of a flat process\'s run says why it was left and how its frames 
     assert.match(line, /^its run left after 12 instructions: so \(then 328 frames off/);
     assert.match(line, /167 of them .* in 2 pieces: 118 at 0x400000, 49 at 0x10000;/);
     assert.match(line, /; now 3 frames off/);
+});
+
+test('the line of a program\'s homes says whose pages lie in them', ()=>{
+    const line = (/** @type {any} */ away)=>describeAway([{ name: 'cpu',
+        metrics: { frames: { away } } }]);
+    assert.equal(line({ frames: 3, cache: 0, placed: 246, taken: 1, free: 2,
+        names: { emit: 21, tables: 224, '': 1 } }), 'homes: 252 frames away, theirs held by'
+        + ' tables 224, emit 21, frames 3, placed with no name 1, taken 1; 2 free');
+    assert.equal(line({ frames: 0, cache: 0, placed: 0, taken: 0, free: 0, names: {} }),
+        'homes: 0 frames away');
+    assert.equal(line(null), 'homes: the process has none');
+    assert.equal(line(undefined), 'homes: not measured');
+    assert.equal(describeAway(undefined), 'homes: not measured');
 });
 
 test('the line of what relinks took says how much of it was not entered lately', ()=>{
