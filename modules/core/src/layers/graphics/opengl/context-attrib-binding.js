@@ -93,6 +93,8 @@ export function installAttribBindingCalls(context, kernel){
 
     let places = initialPlaces();
     let points = initialPoints();
+    /** Whether any attribute may read through a point (`viaBinding`): most programs' none. */
+    let anyBound = false;
 
     /**
      * The record an attribute's draws read: the conventional array an index
@@ -174,7 +176,10 @@ export function installAttribBindingCalls(context, kernel){
             point.buffer = record.buffer;
             point.offset = record.pointer;
             point.stride = stride;
-            resyncPoint(index);
+            if (anyBound)
+            {
+                resyncPoint(index);
+            }
         },
 
         /**
@@ -202,6 +207,7 @@ export function installAttribBindingCalls(context, kernel){
         restore(saved){
             places = saved.places.map((/** @type {AttribPlace} */ place)=>({ ...place }));
             points = saved.points.map((/** @type {BindingPoint} */ point)=>({ ...point }));
+            anyBound = places.some(place=>place.viaBinding);
             places.forEach((_, index)=>resync(index));
         },
     };
@@ -255,7 +261,7 @@ export function installAttribBindingCalls(context, kernel){
         points[point] = { buffer, offset, stride, divisor: points[point].divisor };
         if (point < GENERIC_ATTRIBS && places[point].binding === point)
         {
-            places[point].viaBinding = true;
+            places[point].viaBinding = anyBound = true;
         }
         resyncPoint(point);
         return 0;
@@ -302,6 +308,7 @@ export function installAttribBindingCalls(context, kernel){
             record.type = type;
             record.normalised = kind === 'float' && normalised ? 1 : 0;
             record.integer = kind === 'int' ? 1 : 0;
+            anyBound = true;
             places[index] = { ...places[index], relative, long: kind === 'long' ? 1 : 0,
                 viaBinding: true };
             resync(index);
@@ -322,6 +329,7 @@ export function installAttribBindingCalls(context, kernel){
             {
                 return;
             }
+            anyBound = true;
             places[index] = { ...places[index], binding: point, viaBinding: true };
             resync(index);
         },
@@ -382,7 +390,7 @@ export function installAttribBindingCalls(context, kernel){
             points[point] = { ...points[point], divisor: divisor >>> 0 };
             if (point < GENERIC_ATTRIBS && places[point].binding === point)
             {
-                places[point].viaBinding = true;
+                places[point].viaBinding = anyBound = true;
             }
             resyncPoint(point);
         },

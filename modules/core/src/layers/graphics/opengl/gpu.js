@@ -696,6 +696,8 @@ const NO_CONTEXT = Object.freeze({});
  *     `keep` at `offset`, `length` bytes;
  *     `ring`, as a command ring's draw names them (`kept-ranges.js` RingIndices)
  * @property {readonly import('./gpu-layout.js').ArrayRequest[]} arrays
+ * @property {number} [shape]  the same as long as `arrays` differs only in where the arrays
+ *     lie, and no other list's: a layout made of it is kept (`createLayoutPlanner`)
  * @property {(address: number, length: number) => ByteSource} read   client memory
  * @property {import('./kept-ranges.js').Keep | null} [keep]  client ranges the
  *     side that draws keeps (`kept-ranges.js`); null where it reads them each draw
@@ -1140,6 +1142,8 @@ export function createGpuRenderer(services){
         // way: built fresh, or the previous draw's block handed back because
         // nothing it depends on has moved.
         uniformsBuilt: 0, uniformsReused: 0,
+        // A draw's arrays laid out: moved, where they had the shape of the draw before.
+        layouts: { kept: 0, made: 0 },
         // A draw's pipeline key: built, or a recent draw's named again.
         keysBuilt: 0, keysReused: 0,
         programUniformsBuilt: 0, programUniformsReused: 0,
@@ -3807,7 +3811,7 @@ export function createGpuRenderer(services){
         /** @type {import('./wgsl.js').UnitState[]} */ (Object.freeze(stateUnits.slice(0, count))));
 
     /** The layout of the draw being laid out, the last one while its arrays lie the same. */
-    const layoutOf = createLayoutPlanner();
+    const layoutOf = createLayoutPlanner(stats.layouts);
 
     /**
      * The state of the draw being recorded, filled in place by `drawStateOf`: what it names
@@ -6942,7 +6946,7 @@ export function createGpuRenderer(services){
         // Before any refusal: the side that does not draw keeps the same ranges, and knows
         // nothing of the arrays (`keepRing`).
         const keptList = request.indices?.bytes === null ? keptIndices(request) : null;
-        const layout = layoutOf(request.arrays);
+        const layout = layoutOf(request.arrays, request.shape);
         if (!layout)
         {
             stats.fallbacks++;

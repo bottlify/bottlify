@@ -2645,6 +2645,17 @@
    ]
   },
   {
+   "path": "tools/lib/draw-differences.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "In what does each draw of a capture differ from the draw before it: pipeline, buffers, textures, uniforms, what the pass sets (`graphics-replay.mjs --differences`)",
+   "command": "",
+   "tests": [
+    "tools/lib/draw-differences.test.js"
+   ]
+  },
+  {
    "path": "tools/lib/submit-bytes.mjs",
    "category": "lib",
    "kind": "library",
