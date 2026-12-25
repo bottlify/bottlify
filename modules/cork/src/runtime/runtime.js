@@ -428,7 +428,7 @@ export function createCorkRuntime(env){
                     this.noteHot(record.entry, record.entryTop, 256);
                 }
             }
-            if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && kind === 'untranslated')
+            if (kind === 'untranslated')
             {
                 untranslatedBy[far ? 'far' : VECTOR_NAMES[code >>> 8] ?? 'other']++;
             }
