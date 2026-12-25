@@ -104,7 +104,7 @@ import { SITE, callsOut, guestOf, inlineReturns, sited, withBlocks } from '../re
 import {
     analyseX87, floatCondition, prepareX87, sameState, x87BlockEnd, x87BlockStart,
     x87Edge, x87EntryCheck, x87Epilogue, x87LoadRegisters, x87Normalise,
-    x87Prologue, x87StoreRegisters, x87DropExact, instructionFacts,
+    x87Prologue, x87StoreRegisters, x87DropExact, RegionFacts,
 } from './x87.js';
 import { isX87 } from './x87-stack.js';
 import { atan2 } from '../host-math.js';
@@ -1541,7 +1541,7 @@ export function emitRegion(context, region, options = {}){
  * @property {import('../region.js').Region} region  the same in its emitting order
  * @property {import('./x87.js').X87Analysis} x87
  * @property {ReturnType<typeof planFlags>} flags
- * @property {ReturnType<typeof instructionFacts>} use
+ * @property {RegionFacts} use
  * @property {typeof RECORD_FIELDS} recordFields
  * @property {LocalSet} recordLocals
  * @property {Int32Array} copyIndex
@@ -2091,6 +2091,7 @@ class KeptLists {
     lows = new RegisterTable();
     pendingLows = new RegisterTable();
     layout = new Layout();
+    use = new RegionFacts();
     /** @type {FrameAccess | null} */
     frames = null;
     options = { entryTop: 0, checked: false, precision: /** @type {X87Precision} */ ('mixed'),
@@ -2324,7 +2325,7 @@ export class RegionEmitter extends Reused {
         this.returns = planned?.returns ?? inlineReturns(region);
         /** A call out of this region is a wasm call it goes on after: no MMX state
          * to carry across one (the x87 stack goes through the state block). */
-        this.use = planned?.use ?? instructionFacts(region, context.leaveOut);
+        this.use = planned?.use ?? this.kept.use.over(region, context.leaveOut);
         this.callReturn = context.callReturn === true && !this.use.hasMmx;
         /** Whether the block's call returned here and went on. */
         this.returned = false;
@@ -2778,14 +2779,14 @@ export class RegionEmitter extends Reused {
             const { xmm, mm } = this.use;
             for (let k = 0; k < xmm.length; k++)
             {
-                this.xmmLocals.set(xmm[k], this.localTypes.length + STATE_PARAMS);
+                this.xmmLocals.set(xmm.items[k], this.localTypes.length + STATE_PARAMS);
                 this.localTypes.push(ValType.v128);
             }
             // Mixed code can reach any mantissa through the x87 stack.
             const mixed = this.x87Plan?.hasMmx === true;
             for (let k = 0; k < (mixed ? 8 : mm.length); k++)
             {
-                this.mmLocals.set(mixed ? k : mm[k], this.localTypes.length + STATE_PARAMS);
+                this.mmLocals.set(mixed ? k : mm.items[k], this.localTypes.length + STATE_PARAMS);
                 this.localTypes.push(ValType.i64);
             }
         }

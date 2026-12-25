@@ -55,6 +55,7 @@
  * faults, and precision and rounding control.
  */
 
+import { KeptList } from '../kept-list.js';
 import { CF, PF, ZF, AF, SF, OF } from '../decode/table.js';
 import { Body, EMPTY, ValType } from '../wasm/encoder.js';
 import { I32, floatConditionOf } from './flags.js';
@@ -1345,54 +1346,86 @@ function x87WriteSingles(e, commit){
 }
 
 /**
- * A call may return in place only without MMX. Both functions need the
- * same answer before planning their loops and the x87 stack.
- * @param {import('../region.js').Region} region @param {Set<string>} leaveOut
+ * What a region's instructions are, looked over once: filled for one region after another, and
+ * kept by who asks for as long as its region is emitted.
  */
-export function instructionFacts(region, leaveOut){
-    /** @type {number[]} */
-    const mm = [];
-    /** @type {number[]} */
-    const xmm = [];
-    let fixed = false;
-    let fixedReads = 0;
-    let ret = false;
-    let controlWritten = false;
-    let active = false;
-    let load = false;
-    let store = false;
-    for (let i = 0; i < region.blocks.length; i++)
-    {
-        const { instructions } = region.blocks[i];
-        ret ||= instructions[instructions.length - 1]?.op === 'ret';
-        for (let n = 0; n < instructions.length; n++)
+export class RegionFacts {
+    /** The registers it names, in the order it first does. @type {KeptList<number>} */
+    mm = new KeptList();
+    /** @type {KeptList<number>} */
+    xmm = new KeptList();
+    /** Whether an operand lies at an address of the code's own, and how many are read there. */
+    fixed = false;
+    fixedReads = 0;
+    ret = false;
+    /** Whether it writes the x87 control word. */
+    controlWritten = false;
+    hasMmx = false;
+    active = false;
+    /** Whether it both loads and stores a quadword integer by the x87. */
+    exact = false;
+
+    /**
+     * A call may return in place only without MMX. Both functions need the
+     * same answer before planning their loops and the x87 stack.
+     * @param {import('../region.js').Region} region @param {Set<string>} leaveOut
+     */
+    over(region, leaveOut){
+        this.clear();
+        let mmSeen = 0;
+        let xmmSeen = 0;
+        let active = false;
+        let load = false;
+        let store = false;
+        for (let i = 0; i < region.blocks.length; i++)
         {
-            const ins = instructions[n];
-            for (let k = 0; k < ins.operands.length; k++)
+            const { instructions } = region.blocks[i];
+            this.ret ||= instructions[instructions.length - 1]?.op === 'ret';
+            for (let n = 0; n < instructions.length; n++)
             {
-                const operand = ins.operands[k];
-                const { kind, reg } = operand;
-                if (kind === 'mem' && (operand.base ?? -1) < 0 && (operand.index ?? -1) < 0)
+                const ins = instructions[n];
+                for (let k = 0; k < ins.operands.length; k++)
                 {
-                    fixed = true;
-                    fixedReads += Number(k > 0);
+                    const operand = ins.operands[k];
+                    const { kind, reg } = operand;
+                    if (kind === 'mem' && (operand.base ?? -1) < 0 && (operand.index ?? -1) < 0)
+                    {
+                        this.fixed = true;
+                        this.fixedReads += Number(k > 0);
+                    }
+                    else if (kind === 'xmm' && reg !== undefined && !(xmmSeen & 1 << reg))
+                    {
+                        xmmSeen |= 1 << reg;
+                        this.xmm.push(reg);
+                    }
+                    else if (kind === 'mm' && reg !== undefined && !(mmSeen & 1 << reg))
+                    {
+                        mmSeen |= 1 << reg;
+                        this.mm.push(reg);
+                    }
                 }
-                const list = kind === 'xmm' ? xmm : kind === 'mm' ? mm : null;
-                if (list !== null && reg !== undefined && !list.includes(reg))
-                {
-                    list.push(reg);
-                }
+                this.controlWritten ||= CONTROL_WRITERS.has(ins.op);
+                active ||= isX87(ins);
+                load ||= quadwordLoad(ins);
+                store ||= quadwordStore(ins);
             }
-            controlWritten ||= CONTROL_WRITERS.has(ins.op);
-            active ||= isX87(ins);
-            load ||= quadwordLoad(ins);
-            store ||= quadwordStore(ins);
         }
+        this.hasMmx = mmSeen !== 0 && !leaveOut.has('mmx');
+        this.active = active && !leaveOut.has('x87');
+        this.exact = load && store;
+        return this;
     }
-    return { mm, xmm, fixed, fixedReads, ret, controlWritten,
-        hasMmx: mm.length > 0 && !leaveOut.has('mmx'),
-        active: active && !leaveOut.has('x87'), exact: load && store };
+
+    clear(){
+        this.mm.clear();
+        this.xmm.clear();
+        this.fixed = this.ret = this.controlWritten = false;
+        this.fixedReads = 0;
+        this.hasMmx = this.active = this.exact = false;
+    }
 }
+/** What `analyseX87` looks over for who has no facts of its own. */
+const ASKED = new RegionFacts();
 
 /** @param {Instruction} instruction */
 const quadwordLoad = ({ op, operands })=>op === 'fild' && operands[1].size === 8;
@@ -1412,12 +1445,12 @@ const quadwordStore = ({ op, operands })=>(op === 'fistp' || op === 'fisttp')
  * @param {import('../region.js').Region} region
  * @param {Set<string>} leaveOut @param {number} entryTop @param {boolean} checked
  * @param {boolean} [callReturn]  a call that leaves the region is a wasm call (`trackRegion`)
- * @param {ReturnType<typeof instructionFacts>} [use]
+ * @param {RegionFacts} [use]
  * @param {Pick<Map<number, number>, 'get' | 'has'>} [index]
  * @returns {X87Analysis}
  */
 export function analyseX87(region, leaveOut, entryTop, checked, callReturn = false,
-    use = instructionFacts(region, leaveOut), index = blockIndex(region.blocks))
+    use = ASKED.over(region, leaveOut), index = blockIndex(region.blocks))
 {
     if (!use.active)
     {
