@@ -24,6 +24,8 @@
  * compressed texture report a false zero.
  */
 
+import { wordsOf } from '../../internal/buffer-words.js';
+
 /** `copyBufferToTexture` requires the source pitch to be a multiple of this. */
 export const COPY_BYTES_PER_ROW_ALIGNMENT = 256;
 /** The bytes before texels to be made blocks, which say what they are: a uniform binding's
@@ -181,20 +183,44 @@ function blockInfoOf(format){
  * Rows from `offset` in `data` into a mapped (zeroed) staging buffer at `at`, each at the pitch
  * a copy asks for.
  *
- * @param {Uint8Array} packed @param {number} at
+ * @param {Pick<Place, 'bytes' | 'words'>} staging @param {number} at
  * @param {Uint8Array} data @param {number} offset
  * @param {number} rows @param {number} bytesPerRow @param {number} alignedBytesPerRow
  */
-export function repackRows(packed, at, data, offset, rows, bytesPerRow, alignedBytesPerRow){
+export function repackRows(staging, at, data, offset, rows, bytesPerRow, alignedBytesPerRow){
     if (bytesPerRow === alignedBytesPerRow || rows === 1)
     {
-        putPart(packed, at, data, offset, rows * bytesPerRow);
+        putPart(staging.bytes, at, data, offset, rows * bytesPerRow);
+        return;
+    }
+    // Word by word, where they lie on words: a view for each row was a load's largest garbage.
+    const from = data.byteOffset + offset;
+    const into = staging.bytes.byteOffset + at;
+    if (((from | into | bytesPerRow | alignedBytesPerRow) & 3) === 0)
+    {
+        const words = wordsOf(data.buffer);
+        for (let row = 0; row < rows; row++)
+        {
+            putWords(staging.words, into + row * alignedBytesPerRow >>> 2, words,
+                (from + row * bytesPerRow) / 4, bytesPerRow >>> 2);
+        }
         return;
     }
     for (let row = 0; row < rows; row++)
     {
-        putPart(packed, at + row * alignedBytesPerRow, data, offset + row * bytesPerRow,
+        putPart(staging.bytes, at + row * alignedBytesPerRow, data, offset + row * bytesPerRow,
             bytesPerRow);
+    }
+}
+
+/**
+ * @param {Uint32Array} into @param {number} at @param {Uint32Array} from @param {number} start
+ * @param {number} count
+ */
+function putWords(into, at, from, start, count){
+    for (let k = 0; k < count; k++)
+    {
+        into[at + k] = from[start + k];
     }
 }
 
@@ -282,7 +308,7 @@ export function createTextureUploader(options){
         const outPitch = aligned(columns * bytesPerBlock);
         const bytes = ENCODE_HEAD + height * pitch;
         const staging = options.staging(bytes);
-        repackRows(staging.bytes, staging.offset + ENCODE_HEAD, data, request.offset ?? 0, height,
+        repackRows(staging, staging.offset + ENCODE_HEAD, data, request.offset ?? 0, height,
             bytesPerRow, pitch);
         origin.x = request.origin?.x ?? 0;
         origin.y = request.origin?.y ?? 0;
@@ -359,7 +385,7 @@ export function createTextureUploader(options){
         const alignedBytesPerRow = aligned(bytesPerRow);
         const bytes = rows * layers * alignedBytesPerRow;
         const staging = options.staging(bytes);
-        repackRows(staging.bytes, staging.offset, data, offset, rows * layers, bytesPerRow,
+        repackRows(staging, staging.offset, data, offset, rows * layers, bytesPerRow,
             alignedBytesPerRow);
         source.buffer = staging.buffer;
         source.offset = staging.offset;

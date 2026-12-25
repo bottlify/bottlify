@@ -26,7 +26,8 @@
  *                                    (`shown.js`), a place of the run's memory: the next
  *                                    goes once the one sent last was, read at each present
  *                                    and waited on while a frame is in flight
- *   leaving()                        the page goes for good: the devices are destroyed
+ *   leaving(at)                      where the page says that it goes for good: the devices
+ *                                    are destroyed then
  *   frames(mode)                     that thread could not take a picture: 'pixels' from
  *                                    here on
  *   bring(api)                       loads what plays an API's roots (`apis.js`), answered
@@ -86,6 +87,7 @@
  * and it moves between the two GPU devices without its bytes being read back.
  */
 
+import { whenLeaving } from '../../../system/leaving.js';
 import { bufferTotals } from '../buffer-totals.js';
 import { PLAYED_APIS } from './apis.js';
 import { createBackend } from '../webgpu/backend.js';
@@ -445,6 +447,8 @@ export function serveGraphics(scope, deps){
      * @type {import('./shown.js').Shown | null}
      */
     let shownBy = null;
+    /** Listens for the page's going no more. @type {(() => void) | null} */
+    let deafToLeaving = null;
     /** Whether a wait on its bell is out. */
     let watching = false;
     /** Frames presented that a newer one replaced before they were sent. */
@@ -1324,12 +1328,17 @@ export function serveGraphics(scope, deps){
         ...controls(own),
         ...screenOn.answers,
         /**
-         * The page goes for good. Its GPU objects are destroyed, which some browsers keep past
-         * the page otherwise; the rest of the run ends with its threads.
+         * Where the page says that it goes for good. Its GPU objects are destroyed then, which
+         * some browsers keep past the page otherwise; the rest of the run ends with its threads.
+         *
+         * @param {number} at  a place of the run's memory (`system/leaving.js`)
          */
-        leaving(){
-            screenOn.destroy();
-            opened?.then(({ device })=>device.destroy(), ()=>{});
+        leaving(at){
+            deafToLeaving?.();
+            deafToLeaving = whenLeaving(/** @type {WebAssembly.Memory} */ (runMemory), at, ()=>{
+                screenOn.destroy();
+                opened?.then(({ device })=>device.destroy(), ()=>{});
+            });
         },
         /** @param {number} id @param {number} at */
         async client(id, at){
@@ -1520,8 +1529,9 @@ export function serveGraphics(scope, deps){
         }
     }, ()=>{});
 
-    /** Lets go of the showing thread's bell: a wait on it holds a node thread alive. */
+    /** Lets go of the bells it waits on: a wait on one holds a node thread alive. */
     const close = ()=>{
+        deafToLeaving?.();
         clearInterval(frozen);
         // The device outlives this thread only where a test made it.
         opened?.then(({ backend })=>backend.dispose(), ()=>{});

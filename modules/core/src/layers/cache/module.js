@@ -24,6 +24,7 @@ import { ChannelClosed, createReader, openClient, openKeeperClient, reserveFlags
     from '@bottlify/cellar';
 import { cacheWrites, dropCommitted, largeRooms } from './writes.js';
 import { createScratches, heldLine } from './scratch.js';
+import { NamesHeld } from '../../system/names-held.js';
 
 /** @typedef {import('./scratch.js').Scratch} Scratch */
 /** @typedef {import('./scratch.js').Held} Held */
@@ -440,25 +441,22 @@ export function ownedSpace(reader, { prefix, release }){
  *
  * @param {Reader} reader @param {string} prefix @param {() => boolean} out  whether the
  *     owner has not gone yet: a hold after it went is refused
- * @returns {{ space: CacheSpace, held: Set<string>, holds: Map<string, { length: number }>,
+ * @returns {{ space: CacheSpace, held: Set<string>, holds: NamesHeld<{ length: number }>,
  *     releaseHolds: () => void }}
  */
 function ownerNames(reader, prefix, out){
     const names = cacheSpace(reader, prefix.slice(0, -1), { onlyCopy: true, disk: 'run' });
     /** @type {Set<string>} */
     const held = new Set();
-    /** @type {Map<string, { length: number, release: () => void }>} */
-    const holds = new Map();
+    /** @type {NamesHeld<{ length: number, release: () => void }>} */
+    const holds = new NamesHeld();
     return {
         held,
         holds,
         releaseHolds(){
             // A standalone owner has no keeper release. On a run's reader
             // the names still need freeing after the keeper took the bytes back.
-            for (const hold of holds.values())
-            {
-                hold.release();
-            }
+            holds.forEach(hold=>hold.release());
             holds.clear();
         },
         space: {
@@ -510,14 +508,13 @@ function ownerNames(reader, prefix, out){
 /**
  * The memory an owner holds, as it counts it: how many holds, and their bytes.
  *
- * @param {Map<string, { length: number }>} holds
+ * @param {NamesHeld<{ length: number }>} holds
  */
 function holdingOf(holds){
     let bytes = 0;
-    for (const { length } of holds.values())
-    {
+    holds.forEach(({ length })=>{
         bytes += length;
-    }
+    });
     return { holds: holds.size, bytes };
 }
 

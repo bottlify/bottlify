@@ -99,6 +99,9 @@ export const ENDLESS = {
     // A game's level: draws by many shaders, each with textures and samplers of its own.
     'd3d9-scene': { program: ()=>d3d9SceneProgram({ draws: 96, kinds: 96, textures: 96,
         materials: 4 }), graphics: true, settle: 9000 },
+    // The same where a big game's memory lies: past 1 GiB each address is a number V8 boxes.
+    'd3d9-scene-high': { program: ()=>d3d9SceneProgram({ draws: 96, kinds: 96, textures: 96,
+        materials: 4, high: true }), graphics: true, settle: 9000 },
     'd3d9-high': { program: ()=>framesProgram({ frames, draws, queries: 0, immediate: true,
         high: true }), graphics: true },
 };

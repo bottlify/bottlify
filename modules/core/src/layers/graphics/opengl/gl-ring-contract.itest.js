@@ -35,7 +35,7 @@ import { createCorkHost } from '../../cpu/internal/cork-host.js';
 import { runToHalt } from '../../cpu/internal/halt.fixture.js';
 import * as cork from '../../../../../cork/src/index.js';
 import { TEB_GL_CONTEXT } from '../seam/routines/assemble.js';
-import { GL_BLOCK, GL_DOUBT } from '../seam/block.js';
+import { GL_BLOCK, GL_DOUBT, SHADOW } from '../seam/block.js';
 import { commandCode } from '../seam/routines/command.js';
 import { isDraw, whyLeft } from './draws-left.js';
 import { GL_COMMANDS } from './commands.js';
@@ -470,8 +470,8 @@ function once(processor, name, one){
     direct.table[name].handler(values);
     poison();
     const guest = wordsAt(processor);
-    const reason = isDraw(name) ? whyLeft(name, values, guest,
-        guest.u32(TEBS[0] + TEB_GL_CONTEXT)) : null;
+    const reason = isDraw(name) ? whyLeft(name, values,
+        blockWords(guest, guest.u32(TEBS[0] + TEB_GL_CONTEXT))) : null;
     const trapped = processor.run(name, values, 0);
     if (reason !== null && (reason === 'not known') !== (trapped === null))
     {
@@ -548,12 +548,13 @@ function once(processor, name, one){
 }
 
 /** The program's memory by its words. @param {ReturnType<typeof machine>} processor */
-const wordsAt = processor=>{
-    const word = (/** @type {number} */ at)=>new DataView(
-        processor.host.readPhysical(at, 4).slice().buffer);
-    return { u32: (/** @type {number} */ at)=>word(at).getUint32(0, true),
-        i32: (/** @type {number} */ at)=>word(at).getInt32(0, true) };
-};
+const wordsAt = processor=>({ u32: (/** @type {number} */ at)=>new DataView(
+    processor.host.readPhysical(at, 4).slice().buffer).getUint32(0, true) });
+
+/** A context's block as `whyLeft` takes it. @param {ReturnType<typeof wordsAt>} guest
+ * @param {number} block  zero with none */
+const blockWords = (guest, block)=>(block === 0 ? null : { at: 0,
+    words: Uint32Array.from({ length: SHADOW.SIZE >> 2 }, (_, k)=>guest.u32(block + k * 4)) });
 
 /**
  * What a draw's routine checks in the first thread's block (`GL_BLOCK`), or

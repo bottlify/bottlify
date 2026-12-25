@@ -71,7 +71,8 @@ import { packImage } from './context-pixels.js';
 import { createCommandReader, placeCommandRing } from '../seam/shadow.js';
 import { TEB_GL_CONTEXT } from '../seam/routines/assemble.js';
 import { DEVICE_RING_BYTES, GL_BLOCK, GL_BOUND, GL_DOUBT, GL_POINTERS,
-    GL_PROOFS, GL_REPEATS } from '../seam/block.js';
+    GL_PROOFS, GL_REPEATS, SHADOW
+} from '../seam/block.js';
 import { verifyWords } from './block-words.js';
 import { keepStore } from '../seam/routines/proof.js';
 import { createDrawsLeft, isDraw } from './draws-left.js';
@@ -835,6 +836,13 @@ export function createOpengl(services){
     /** And of these, the ones of runs whose binds and pointers were left out too. */
     let ringUnbound = 0;
     const drawsLeft = createDrawsLeft();
+    /** A block's words where its reader has them by address alone, copied by each. */
+    const COPIED = { words: new Int32Array(SHADOW.SIZE >> 2), at: 0 };
+    /** @param {number} block */
+    const copied = block=>{
+        guest.i32s(block, COPIED.words.length, COPIED.words);
+        return COPIED;
+    };
     /** The calls that wrote a parameter what it held, of rings gone, and how often what the
      * routines kept of them was made unknown (`GL_REPEATS`). */
     let repeatsLeft = 0;
@@ -3088,7 +3096,7 @@ export function createOpengl(services){
         const told = left ? (/** @type {number[]} */ args)=>{
             const context = current();
             const ring = context && rings.get(context);
-            left(args, guest, ring?.block ?? 0);
+            left(args, ring ? ring.reader.blockInPlace() ?? copied(ring.block) : null);
             return taken(args);
         } : taken;
         const stored = services.remote && READS_STORES.test(name)
