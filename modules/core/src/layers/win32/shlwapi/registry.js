@@ -64,10 +64,9 @@ const STGM_READWRITE = 0x2;
 /** The most of a value read for a Boolean; a longer one says neither yes nor no. */
 const BOOL_VALUE_LIMIT = 0x100;
 
+/** @typedef {Parameters<typeof asCaller>[0] & RegistryParts} RegistryHost */
 /**
- * @typedef {Object} RegistryHost
- * @property {() => any} [callerThread]  With `answering`, the bridge's: `asCaller`'s.
- * @property {<T>(thread: any, work: () => T) => T} [answering]
+ * @typedef {Object} RegistryParts
  * @property {import('../common/guest.js').Guest} guest
  * @property {() => Record<string, { handler: (args: number[]) => any }>} [advapi32]
  * @property {(bytes: number) => number} [allocate]

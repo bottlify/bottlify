@@ -25,7 +25,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
         w.fold();
         w.exit();
     });
-    for (const placement of [undefined, 'beside'])
+    for (const placement of /** @type {const} */ ([undefined, 'beside']))
     {
         test(`a program of one thread, placed ${placement ?? 'as ever'}, ${bits} bits`,
             { timeout: 60_000 }, async t=>{
