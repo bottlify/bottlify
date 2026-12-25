@@ -899,6 +899,7 @@ export function createGraphicsModule(){
                     // draws: kept blocks are four to eight times less to upload
                     // and to hold, and spare the program decoding every texture.
                     compressedTextures: blocksFor(caps).on,
+                    astcTextures: blocksFor(caps).astc,
                     videoMemory: card.memory,
                     // Asked for only when this build has a GPU, as Direct3D 9's
                     // is: a device made in a headless assembly still keeps and
@@ -959,6 +960,7 @@ export function createGraphicsModule(){
                     // The answer Direct3D 8 gets. DXT is legal whatever it is
                     // (CheckDeviceFormat): a device told no decodes the blocks.
                     compressedTextures: blocksFor(caps).on,
+                    astcTextures: blocksFor(caps).astc,
                     videoMemory: card.memory,
                     backend: device && !remote ? api.backend() : undefined,
                     // Nothing drawn on purpose: an occlusion query answers that
