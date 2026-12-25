@@ -1207,10 +1207,10 @@ export function installTextureCalls(context, kernel){
      * @param {number} height
      * @param {number} format
      * @param {number} type
-     * @param {boolean} [kept]  the level keeps them: made in the run's cache
-     * @returns {Uint8Array | null | 'refused' | 'no room'}
+     * @returns {Uint8Array | null | 'refused' | 'no room'} the texels, held in the run's cache:
+     *     the level's, or let go of by the caller (`letGoOf`)
      */
-    function readPixels(pixels, width, height, format, type, kept = false){
+    function readPixels(pixels, width, height, format, type){
         if (pixels === null || pixels === 0 || width === 0 || height === 0)
         {
             return null;
@@ -1246,9 +1246,7 @@ export function installTextureCalls(context, kernel){
             }
             return null;
         }
-        // Kept by the level: made where it is kept, in the run's cache.
-        const into = kept && kernel.keepTexels ? keptTexels('glTexImage', width * height * 4)
-            : undefined;
+        const into = keptTexels('glTexImage', width * height * 4);
         if (into === null)
         {
             return 'no room';
@@ -1578,7 +1576,7 @@ export function installTextureCalls(context, kernel){
         // glTexImage2D holds the pixels as they were, not the pointer.
         const texels = pixels !== null && typeof pixels === 'object' && 'stored' in pixels
             ? pixels.stored
-            : legacyLayout ? readPixels(pixels, width, height, format, type, true)
+            : legacyLayout ? readPixels(pixels, width, height, format, type)
                 : readNewLayout(pixels, width, height, format, type);
         if (texels === 'no room')
         {
@@ -1597,6 +1595,8 @@ export function installTextureCalls(context, kernel){
             type, texels === 'refused' ? null : legacyLayout ? texels
                 : texels && { stored: texels }] : NO_ARGS))
         {
+            // The list keeps a copy.
+            texels instanceof Uint8Array && letGoOf(texels);
             return;
         }
         const image = /** @type {NonNullable<ReturnType<typeof imageTarget>>} */ (
@@ -1892,6 +1892,10 @@ export function installTextureCalls(context, kernel){
             ? pixels.stored
             : legacyLayout ? readPixels(pixels, width, height, format, type)
                 : readNewLayout(pixels, width, height, format, type);
+        if (texels === 'no room')
+        {
+            return;
+        }
         if (texels === 'refused')
         {
             diverge(`glTexSubImage2D with format ${format} and type ${type} was accepted and`
@@ -1901,16 +1905,20 @@ export function installTextureCalls(context, kernel){
             texels === 'refused' ? null : legacyLayout ? texels
                 : texels && { stored: texels }] : NO_ARGS))
         {
+            // The list keeps a copy.
+            texels instanceof Uint8Array && letGoOf(texels);
             return;
         }
         if (texels instanceof Uint8Array)
         {
             conformTexels(texels, existing.baseFormat);
-            if (!writeSubImage(name, existing, x0, y0, width, height, texels))
+            const written = writeSubImage(name, existing, x0, y0, width, height, texels);
+            letGoOf(texels);
+            if (written)
             {
-                return;
+                markDirty(image.texture, levelKey(level, image.face),
+                    { x: x0, y: y0, width, height });
             }
-            markDirty(image.texture, levelKey(level, image.face), { x: x0, y: y0, width, height });
         }
     }
 
