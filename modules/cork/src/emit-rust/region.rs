@@ -1345,7 +1345,11 @@ impl<'a> Emitter<'a> {
             self.b.get(local::LABEL).i32(2 * count as i32).op(op::GE_U);
             self.open_guard(name::ANY);
             (0..PARAMS).for_each(|param| { self.b.get(param); });
-            self.b.return_call(copies);
+            if self.cfg.tail_calls {
+                self.b.return_call(copies);
+            } else {
+                self.b.call(copies).leave();
+            }
             self.close();
         }
         self.defer(Fix::Bases);

@@ -109,7 +109,7 @@ export function rustEmitter(memory, place, { room, module, counts = false } = {}
             | (precision === 'narrow' ? 1024 : 0)
             | (context.features.defaultNaNNegative ? 0 : 2048)
             | (precision === 'narrow' && options.floats ? 4096 : 0)
-            | (context.atomic === true ? 8192 : 0),
+            | (context.atomic === true ? 8192 : 0) | (context.features.tailCalls ? 16384 : 0),
         layout.ramBase, layout.ramSize, pageFlagsAt(layout), mmuAt(layout), usedAt(layout),
         layout.tables + Tables.STALE_LOW, layout.regs, (layout.runTop ?? 0) - layout.regs,
         context.stateBase ?? 0, context.tablesBase ?? 0, context.materialise, context.codeHit,
