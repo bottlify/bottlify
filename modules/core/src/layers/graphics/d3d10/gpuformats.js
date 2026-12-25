@@ -16,6 +16,7 @@
  * says so rather than picking a neighbour.
  */
 
+import { ASTC_BLOCKS } from '../webgpu/internal/astc.js';
 import { DXGI_FORMAT } from './constants.js';
 
 /**
@@ -113,6 +114,17 @@ export const COMPRESSED_FORMAT = Object.freeze({
     [DXGI_FORMAT.BC7_UNORM_SRGB]: {
         format: 'bc7-rgba-unorm-srgb', decoded: 'rgba8unorm-srgb', conversion: 'bc7',
     },
+});
+
+/**
+ * What `webgpu/internal/astc.js` calls the blocks of the formats it takes.
+ *
+ * @type {Readonly<Record<number, import('../webgpu/internal/astc.js').BlockKind>>}
+ */
+const S3TC_KINDS = Object.freeze({
+    [DXGI_FORMAT.BC1_UNORM]: 'dxt1', [DXGI_FORMAT.BC1_UNORM_SRGB]: 'dxt1',
+    [DXGI_FORMAT.BC2_UNORM]: 'dxt3', [DXGI_FORMAT.BC2_UNORM_SRGB]: 'dxt3',
+    [DXGI_FORMAT.BC3_UNORM]: 'dxt5', [DXGI_FORMAT.BC3_UNORM_SRGB]: 'dxt5',
 });
 
 /**
@@ -247,6 +259,8 @@ const BIND_DEPTH_STENCIL = 0x40;
  * @property {string[]} viewFormats   What else a view of it may be.
  * @property {import('./blocks.js').Conversion | null} conversion
  *           How the program's bytes become the texture's, or null for as they are.
+ * @property {import('../webgpu/internal/astc.js').BlockKind} [blocks]
+ *           The program's blocks, which the uploader makes ASTC's of: no `convertTexels`.
  * @property {boolean} depth          A depth format: a draw writes it, an upload cannot.
  */
 
@@ -260,7 +274,7 @@ function srgbTwin(format){
     {
         return format.slice(0, format.length - suffix.length);
     }
-    return TEXEL_BYTES[format + suffix] || format.startsWith('bc') ? format + suffix : null;
+    return TEXEL_BYTES[format + suffix] || /^(bc|astc)/.test(format) ? format + suffix : null;
 }
 
 /**
@@ -271,6 +285,7 @@ function srgbTwin(format){
  *
  * @typedef {object} GpuFormatOptions
  * @property {boolean} [compressed]
+ * @property {boolean} [astc]  BC1 to BC3 are kept as ASTC's blocks, for want of BC; absent, not
  * @property {boolean} [depth32Stencil]
  * @property {boolean} [formatsTier1]
  * @property {boolean} [sixteenBitStandIn]  keep the 16-bit normalised formats
@@ -352,6 +367,13 @@ export function textureStorage(dxgiFormat, bindFlags, options = {}){
             depth: isDepthFormat(format),
         };
     };
+    const blocks = S3TC_KINDS[typed];
+    if (blocks && options.astc && !options.compressed)
+    {
+        const { format, conversion } = COMPRESSED_FORMAT[typed];
+        return { ...kept(format.endsWith('-srgb') ? `${ASTC_BLOCKS}-srgb` : ASTC_BLOCKS,
+            conversion), blocks };
+    }
     if (typed === DXGI_FORMAT.A8_UNORM)
     {
         return kept('rgba8unorm', 'a8');

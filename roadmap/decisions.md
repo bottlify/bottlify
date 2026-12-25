@@ -3595,5 +3595,6 @@ colour stays within two steps of 255 where a block has one alpha and six elsewhe
 steps in place of eight. Made pictures against BC3's own decode: colour 44 to 54 dB, a smooth alpha
 45, one cut out exact, a normal kept in green and alpha 0.9 degrees further off on the mean (BC3
 itself is 0.4 off its source). What a texture holds is not guessed at: all go one way. DXT1's
-fourth colour has no place in ASTC, and a texture with it is RGBA8. Direct3D 10 and 11 decode still.
+fourth colour has no place in ASTC, and a texture with it is RGBA8. So is a volume or a shared
+texture of Direct3D 10 and 11.
 Not seen on a phone. *2026-12-25.*

@@ -1114,6 +1114,7 @@ export function createGraphicsModule(){
                     divergence: config?.divergence,
                     // The answer the other APIs get.
                     compressedTextures: blocksFor(caps).on,
+                    astcTextures: blocksFor(caps).astc,
                     // A timestamp query is read against the program's own timers,
                     // which run on the guest's clock, as the raster does.
                     now: config?.guestNow,
