@@ -6838,8 +6838,10 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                     return 0;
                 }
                 const at = wholeAddress(rect);
-                return (x | 0) >= guest.i32(at) && (x | 0) < guest.i32(at + 8)
-                    && (y | 0) >= guest.i32(at + 4) && (y | 0) < guest.i32(at + 12) ? 1 : 0;
+                const across = x | 0;
+                const down = y | 0;
+                return across >= guest.i32(at) && across < guest.i32(at + 8)
+                    && down >= guest.i32(at + 4) && down < guest.i32(at + 12) ? 1 : 0;
             },
         },
 

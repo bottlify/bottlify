@@ -508,6 +508,10 @@ export function createSystemFunctions(host){
         return 1;
     };
 
+    /** A string to its terminator. @param {number} at @param {boolean} wide */
+    const wholeText = (at, wide)=>program.text(wholeAddress(at), wide,
+        MAX_STRING * (wide ? 2 : 1));
+
     /**
      * lstrcmp in one form: the sign of CompareString's answer.
      *
@@ -524,9 +528,8 @@ export function createSystemFunctions(host){
             }
             const width = wide ? 2 : 1;
             return compareAscii(program, wholeAddress(first), -1, wholeAddress(second), -1, width,
-                flags) ?? compareStrings(
-                program.text(wholeAddress(first), wide, MAX_STRING * width),
-                program.text(wholeAddress(second), wide, MAX_STRING * width), flags) - 2;
+                flags) ?? compareStrings(wholeText(first, wide), wholeText(second, wide),
+                flags) - 2;
         }),
     });
 

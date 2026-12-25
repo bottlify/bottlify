@@ -899,13 +899,8 @@ export function createInputRouter(
         },
 
         /**
-         * The whole keyboard as 256 bytes, one per virtual key, in the form
-         * GetKeyboardState fills its caller's array: the high bit of a byte
-         * says the key is down and the low bit the toggle for CapsLock,
-         * NumLock and ScrollLock.
-         *
-         * A copy, because the array is written into guest memory and then
-         * keeps changing here.
+         * The whole keyboard as GetKeyboardState fills its caller's array, a byte a virtual
+         * key: the high bit says it is down, the low one the toggle of a lock key.
          *
          * @param {Uint8Array} [state]  the caller's 256 bytes, to be filled again
          */

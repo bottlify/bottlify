@@ -388,7 +388,7 @@ const sortedIndex = (list, value)=>{
 
 /**
  * @typedef {Object} FreeSpan
- * @property {number} base
+ * @property {number} address
  * @property {number} size
  * @property {number} bin   Which size class holds it.
  * @property {number} at    Its index in that class, so it can be removed without a search.
@@ -408,9 +408,6 @@ const sortedIndex = (list, value)=>{
 const SMALL_CLASSES = 128;
 const SMALL_LIMIT = SMALL_CLASSES * ALIGNMENT;
 const BINS = SMALL_CLASSES + 32;
-
-/** How many null entries the address maps carry before they are rebuilt. */
-const STALE_LIMIT = 65536;
 
 /** The power of two at or below `size`, past 4 GiB too (a 64-bit space's spans). @param {number} size */
 const log2Floor = size=>(size < 2 ** 32 ? 31 - Math.clz32(size) : Math.floor(Math.log2(size)));
@@ -471,25 +468,41 @@ export function heapRunEnd(allocator, page, arenaBase, arenaEnd, isReservation, 
     return first > page && first + PAGE_SIZE <= arenaEnd ? first : arenaEnd;
 }
 
-/** The blocks of a run of the address index (`createAddressIndex`) before it is split. */
-const ADDRESS_RUN = 512;
+/** Half the blocks a run of the address index (`createAddressIndex`) has room for: few, as
+ * they are moved at every block placed or freed. */
+const ADDRESS_RUN = 48;
 
 /**
  * Blocks in address order, kept as sorted runs: placing or freeing one moves
  * the blocks of its run alone, and the block at or below an address is two
- * binary searches away.
+ * binary searches away. Nothing is made but the runs, however the addresses
+ * come and go: a map of them makes its table anew over and over.
+ *
+ * @template {{ address: number }} HeapBlock
  */
 export function createAddressIndex(){
-    /** @type {HeapBlock[][]} */
-    const runs = [];
+    /**
+     * A run: its blocks in order, `count` of them, in an array that keeps its length, since
+     * one that shrinks and grows gives its storage up and makes it again.
+     *
+     * @typedef {{ count: number, blocks: (HeapBlock | null)[] }} Run
+     */
+    /** @returns {Run} */
+    const newRun = ()=>({ count: 0, blocks: new Array(2 * ADDRESS_RUN).fill(null) });
+    /** Never none: only the first may be empty, when there is no other. @type {Run[]} */
+    const runs = [newRun()];
+    /** Runs emptied, for the next split. @type {Run[]} */
+    const spare = [];
+    /** @param {Run} run @param {number} at  below its count */
+    const blockAt = (run, at)=>/** @type {HeapBlock} */ (run.blocks[at]);
     /** The last run whose first block starts at or below `address`, or -1. @param {number} address */
     const runOf = address=>{
         let low = 0;
-        let high = runs.length;
+        let high = runs[0].count === 0 ? 0 : runs.length;
         while (low < high)
         {
             const mid = (low + high) >>> 1;
-            if (runs[mid][0].address <= address)
+            if (blockAt(runs[mid], 0).address <= address)
             {
                 low = mid + 1;
             }
@@ -500,14 +513,14 @@ export function createAddressIndex(){
         }
         return low - 1;
     };
-    /** The first block of `run` starting above `address`. @param {HeapBlock[]} run @param {number} address */
+    /** The first block of `run` starting above `address`. @param {Run} run @param {number} address */
     const after = (run, address)=>{
         let low = 0;
-        let high = run.length;
+        let high = run.count;
         while (low < high)
         {
             const mid = (low + high) >>> 1;
-            if (run[mid].address <= address)
+            if (blockAt(run, mid).address <= address)
             {
                 low = mid + 1;
             }
@@ -518,68 +531,98 @@ export function createAddressIndex(){
         }
         return low;
     };
+    /** The upper half of a full run into one of its own after it. @param {number} at */
+    const split = at=>{
+        const run = runs[at];
+        const upper = spare.pop() ?? newRun();
+        for (let from = ADDRESS_RUN; from < run.count; from++)
+        {
+            upper.blocks[from - ADDRESS_RUN] = run.blocks[from];
+            run.blocks[from] = null;
+        }
+        upper.count = run.count - ADDRESS_RUN;
+        run.count = ADDRESS_RUN;
+        // Moved by hand everywhere here: a splice answers an array each time.
+        runs.push(upper);
+        for (let to = runs.length - 1; to > at + 1; to--)
+        {
+            runs[to] = runs[to - 1];
+        }
+        runs[at + 1] = upper;
+    };
+    /** Takes an empty run out, the last there is staying. @param {number} at */
+    const drop = at=>{
+        if (runs.length === 1)
+        {
+            return;
+        }
+        spare.push(runs[at]);
+        for (let to = at + 1; to < runs.length; to++)
+        {
+            runs[to - 1] = runs[to];
+        }
+        runs.pop();
+    };
     /** Where the walk `above` began stands (`next`). */
     let lastRun = 0;
     let lastIndex = 0;
     const index = {
         /** @param {HeapBlock} block */
         insert(block){
-            if (runs.length === 0)
-            {
-                runs.push([block]);
-                return;
-            }
             const at = Math.max(runOf(block.address), 0);
             const run = runs[at];
-            // Moved by hand here and in `remove`: a splice answers an array each time.
-            let to = run.length;
-            for (const place = after(run, block.address); to > place; to--)
+            const { blocks } = run;
+            const place = after(run, block.address);
+            for (let to = run.count; to > place; to--)
             {
-                run[to] = run[to - 1];
+                blocks[to] = blocks[to - 1];
             }
-            run[to] = block;
-            if (run.length > ADDRESS_RUN * 2)
+            blocks[place] = block;
+            run.count++;
+            if (run.count === blocks.length)
             {
-                runs.splice(at + 1, 0, run.splice(ADDRESS_RUN));
+                split(at);
             }
         },
         /** @param {number} address */
         remove(address){
             const at = runOf(address);
-            if (at < 0)
+            const run = runs[Math.max(at, 0)];
+            const held = at < 0 ? -1 : after(run, address) - 1;
+            if (held < 0 || blockAt(run, held).address !== address)
             {
                 return;
             }
-            const run = runs[at];
-            const held = after(run, address) - 1;
-            if (held >= 0 && run[held].address === address)
+            const { blocks } = run;
+            run.count--;
+            for (let to = held; to < run.count; to++)
             {
-                for (let to = held + 1; to < run.length; to++)
-                {
-                    run[to - 1] = run[to];
-                }
-                run.pop();
-                if (run.length === 0)
-                {
-                    runs.splice(at, 1);
-                }
+                blocks[to] = blocks[to + 1];
+            }
+            blocks[run.count] = null;
+            if (run.count === 0)
+            {
+                drop(at);
             }
         },
         /** @param {number} address @returns {HeapBlock | undefined} */
         atOrBefore(address){
             const at = runOf(address);
-            if (at < 0)
-            {
-                return undefined;
-            }
-            const run = runs[at];
-            return run[after(run, address) - 1];
+            return at < 0 ? undefined : blockAt(runs[at], after(runs[at], address) - 1);
         },
+        /** The block starting at `address`. @param {number} address
+         * @returns {HeapBlock | undefined} */
+        at(address){
+            const block = index.atOrBefore(address);
+            return block?.address === address ? block : undefined;
+        },
+        /** The first block, from which `next` goes on. @returns {HeapBlock | undefined} */
+        first: ()=>index.above(-1),
         /** The first block starting above `address`, from which `next` goes on.
          * @param {number} address @returns {HeapBlock | undefined} */
         above(address){
             lastRun = Math.max(runOf(address), 0);
-            lastIndex = runs.length === 0 ? 0 : after(runs[lastRun], address);
+            lastIndex = after(runs[lastRun], address);
             return index.here();
         },
         /** The block after the one last answered, with none placed or freed between: walked by
@@ -591,12 +634,12 @@ export function createAddressIndex(){
         /** The block at the walk's place, a run's end being the next one's start.
          * @returns {HeapBlock | undefined} */
         here(){
-            if (lastIndex >= (runs[lastRun]?.length ?? 0))
+            if (lastRun < runs.length && lastIndex >= runs[lastRun].count)
             {
                 lastRun++;
                 lastIndex = 0;
             }
-            return runs[lastRun]?.[lastIndex];
+            return lastRun < runs.length ? blockAt(runs[lastRun], lastIndex) : undefined;
         },
     };
     return index;
@@ -609,10 +652,10 @@ const LARGER = 'larger than the arena';
  * An allocator over one byte range.
  *
  * Free space is kept in size classes -- a stack of spans per class, taken
- * last in first out -- and coalesced through two maps that find a span by
- * where it ends and where it begins, so a block freed between two free
+ * last in first out -- and coalesced by address, in the one kind of index the
+ * live blocks are found by too, so a block freed between two free
  * neighbours becomes one span with them and a later request the size of all
- * three still fits. Every step is a lookup or a push: a free list walked in
+ * three still fits. Every step is a binary search or a push: a free list walked in
  * address order cost a walk over every span per call, and a program that had
  * loaded a level had thousands, which made an allocation of sixteen bytes
  * the most expensive thing it did.
@@ -656,21 +699,9 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
 {
     /** The size classes below the split and past it. @type {FreeSpan[][][]} */
     const parts = [0, 1].map(()=>Array.from({ length: BINS }, ()=>[]));
-    // Three maps by address, and none of them is ever deleted from: an entry
-    // that goes away is set to null and stays. Deleting a key from a large
-    // map and setting it again -- which is what freeing a block and handing
-    // the same address out again does, and what a program does all day --
-    // cost tens of microseconds a time in the engine underneath, growing
-    // with the map, where writing over a key that is there costs nothing.
-    // The maps are rebuilt without their nulls once those outnumber the
-    // entries, so a long run does not keep every address it ever used.
-    /** @type {Map<number, FreeSpan | null>} */
-    let byBase = new Map();
-    /** @type {Map<number, FreeSpan | null>} */
-    let byEnd = new Map();
-    /** @type {Map<number, HeapBlock | null>} */
-    let live = new Map();
-    let stale = 0;
+    /** The free spans by address, for the neighbours of a block that goes.
+     * @type {ReturnType<typeof createAddressIndex<FreeSpan>>} */
+    const byBase = createAddressIndex();
     // The live blocks by address, for the block an interior address falls in:
     // VirtualAlloc's commit, VirtualQuery, VirtualProtect and VirtualFree each
     // ask, and a walk over every block (and every null left behind) cost 50 to
@@ -678,41 +709,9 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
     // runs of at most twice ADDRESS_RUN blocks: one sorted array moved every
     // block above the one placed or freed, and a title with a quarter of a
     // million live blocks spent half its engine thread in those moves.
-    const byAddress = createAddressIndex();
-    /** @param {HeapBlock} block */
-    const placed = block=>{
-        live.set(block.address, block);
-        byAddress.insert(block);
-    };
+    /** @type {ReturnType<typeof createAddressIndex<HeapBlock>>} */
+    const live = createAddressIndex();
     let liveBlocks = 0;
-    let liveSpans = 0;
-    /**
-     * @template T
-     * @param {Map<number, T | null>} map
-     * @returns {Map<number, T | null>}
-     */
-    const compacted = map=>{
-        /** @type {Map<number, T | null>} */
-        const kept = new Map();
-        // Not by its entries: each would be an array, of tens of thousands.
-        map.forEach((value, key)=>{
-            if (value !== null)
-            {
-                kept.set(key, value);
-            }
-        });
-        return kept;
-    };
-    const forget = ()=>{
-        stale++;
-        if (stale >= STALE_LIMIT && stale > liveBlocks + 2 * liveSpans)
-        {
-            byBase = compacted(byBase);
-            byEnd = compacted(byEnd);
-            live = compacted(live);
-            stale = 0;
-        }
-    };
     /**
      * The first address in the arena that has never been inside a block.
      *
@@ -848,16 +847,14 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
         const part = spanBase < split ? 0 : 1;
         const bins = parts[part];
         const bin = binOf(spanSize);
-        const span = spareSpans.pop() ?? { base: 0, size: 0, bin: 0, at: 0, part: 0 };
-        span.base = spanBase;
+        const span = spareSpans.pop() ?? { address: 0, size: 0, bin: 0, at: 0, part: 0 };
+        span.address = spanBase;
         span.size = spanSize;
         span.bin = bin;
         span.at = bins[bin].length;
         span.part = part;
         bins[bin].push(span);
-        byBase.set(spanBase, span);
-        byEnd.set(spanBase + spanSize, span);
-        liveSpans++;
+        byBase.insert(span);
         freeBytes += spanSize;
     };
 
@@ -870,12 +867,9 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
             bin[span.at] = last;
             last.at = span.at;
         }
-        byBase.set(span.base, null);
-        byEnd.set(span.base + span.size, null);
-        liveSpans--;
+        byBase.remove(span.address);
         freeBytes -= span.size;
         spareSpans.push(span);
-        forget();
     };
 
     /**
@@ -926,7 +920,7 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
             for (let at = 0; at < bins[bin].length; at++)
             {
                 const one = bins[bin][at];
-                if (one.size >= need && (lowest === null || one.base < lowest.base))
+                if (one.size >= need && (lowest === null || one.address < lowest.address))
                 {
                     lowest = one;
                 }
@@ -1020,17 +1014,17 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
     const returnSpan = (address, capacity, owner)=>{
         let spanBase = address;
         let spanEnd = address + capacity;
-        const before = byEnd.get(spanBase);
-        if (before)
+        const before = byBase.atOrBefore(spanBase);
+        if (before && before.address + before.size === spanBase)
         {
             remove(before);
-            spanBase = before.base;
+            spanBase = before.address;
         }
-        const after = byBase.get(spanEnd);
+        const after = byBase.at(spanEnd);
         if (after)
         {
             remove(after);
-            spanEnd = after.base + after.size;
+            spanEnd = after.address + after.size;
         }
         insert(spanBase, spanEnd - spanBase);
         if (unback !== undefined)
@@ -1095,13 +1089,13 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
         const part = past ? 1 : 0;
         const exact = alignment > least ? fit(room, part) : null;
         const span = fit(room + (alignment > least ? alignment - least : 0), part)
-            ?? (exact !== null && roundUp(exact.base, alignment) + room
-                <= exact.base + exact.size ? exact : null);
+            ?? (exact !== null && roundUp(exact.address, alignment) + room
+                <= exact.address + exact.size ? exact : null);
         if (span === null)
         {
             return refuse('no free span', bytes);
         }
-        const start = roundUp(span.base, alignment);
+        const start = roundUp(span.address, alignment);
         const end = start + capacity;
         const reuse = !reserving && ofHeap(owner);
         if (kept.size > 0 && !reuse)
@@ -1116,11 +1110,11 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
         {
             takeKept(start, end, true, own);
         }
-        const spanEnd = span.base + span.size;
+        const spanEnd = span.address + span.size;
         remove(span);
-        if (start > span.base)
+        if (start > span.address)
         {
-            insert(span.base, start - span.base);
+            insert(span.address, start - span.address);
         }
         if (end < spanEnd)
         {
@@ -1130,7 +1124,7 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
         const block = { address: start, size: bytes, capacity, owner, fresh: false, recycledTo: 0 };
         settle(block, start, end, reserving);
         handedTo = Math.max(handedTo, end);
-        placed(block);
+        live.insert(block);
         liveBlocks++;
         return start;
     };
@@ -1185,15 +1179,8 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
             {
                 return false;
             }
-            let span = null;
-            for (const candidate of byBase.values())
-            {
-                if (candidate && candidate.base <= start && candidate.base + candidate.size >= end)
-                {
-                    span = candidate;
-                    break;
-                }
-            }
+            const below = byBase.atOrBefore(start);
+            const span = below && below.address + below.size >= end ? below : null;
             if (span !== null && kept.size > 0)
             {
                 takeKept(start, end, false, false);
@@ -1202,11 +1189,11 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
             {
                 return false;
             }
-            const spanEnd = span.base + span.size;
+            const spanEnd = span.address + span.size;
             remove(span);
-            if (start > span.base)
+            if (start > span.address)
             {
-                insert(span.base, start - span.base);
+                insert(span.address, start - span.address);
             }
             if (end < spanEnd)
             {
@@ -1220,7 +1207,7 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
             {
                 handedTo = Math.max(handedTo, end);
             }
-            placed(block);
+            live.insert(block);
             liveBlocks++;
             return true;
         },
@@ -1230,21 +1217,19 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
          * @returns {boolean} false when the address is not the start of a live block
          */
         free(address){
-            const block = live.get(address);
+            const block = live.at(address);
             if (!block)
             {
                 return false;
             }
-            live.set(address, null);
-            byAddress.remove(address);
+            live.remove(address);
             liveBlocks--;
-            forget();
             returnSpan(block.address, block.capacity, block.owner);
             return true;
         },
 
         /** @param {number} address @returns {HeapBlock | null} */
-        block: address=>live.get(address) ?? null,
+        block: address=>live.at(address) ?? null,
 
         /** Gives back every frame kept for a heap's next blocks: HeapCompact, HeapDestroy. */
         giveBackKept: ()=>keepTo(0),
@@ -1259,7 +1244,7 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
          * @returns {HeapBlock | null}
          */
         blockContaining(address){
-            const block = byAddress.atOrBefore(address);
+            const block = live.atOrBefore(address);
             return block !== undefined && address < block.address + block.capacity ? block : null;
         },
 
@@ -1269,7 +1254,7 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
          * @param {number} address
          * @returns {HeapBlock | null}
          */
-        blockAtOrBefore: address=>byAddress.atOrBefore(address) ?? null,
+        blockAtOrBefore: address=>live.atOrBefore(address) ?? null,
 
         /**
          * The first live block starting above an address.
@@ -1277,10 +1262,10 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
          * @param {number} address
          * @returns {HeapBlock | null}
          */
-        blockAbove: address=>byAddress.above(address) ?? null,
+        blockAbove: address=>live.above(address) ?? null,
         /** The one after the last `blockAbove` or `nextBlock` answered.
          * @returns {HeapBlock | null} */
-        nextBlock: ()=>byAddress.next() ?? null,
+        nextBlock: ()=>live.next() ?? null,
 
         /**
          * Adjusts the reported size within the original reservation. Allowing
@@ -1291,7 +1276,7 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
          * @returns {boolean} whether the block could stay where it is
          */
         resize(address, bytes, trim = false){
-            const block = live.get(address);
+            const block = live.at(address);
             if (!block || bytes > block.capacity)
             {
                 return false;
@@ -1314,12 +1299,9 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
         freeSpans(){
             /** @type {{ base: number, size: number }[]} */
             const spans = [];
-            for (const span of byBase.values())
+            for (let span = byBase.first(); span; span = byBase.next())
             {
-                if (span)
-                {
-                    spans.push({ base: span.base, size: span.size });
-                }
+                spans.push({ base: span.address, size: span.size });
             }
             return spans;
         },
@@ -1327,9 +1309,9 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
         /** @param {any} owner @returns {number[]} */
         owned(owner){
             const addresses = [];
-            for (const block of live.values())
+            for (let block = live.first(); block; block = live.next())
             {
-                if (block !== null && block.owner === owner)
+                if (block.owner === owner)
                 {
                     addresses.push(block.address);
                 }
@@ -1340,9 +1322,9 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
         /** @param {any} owner @param {number} header */
         ownedBytes(owner, header){
             let bytes = 0;
-            for (const block of live.values())
+            for (let block = live.first(); block; block = live.next())
             {
-                if (block !== null && block.owner === owner)
+                if (block.owner === owner)
                 {
                     bytes += block.size + header;
                 }
@@ -1370,20 +1352,17 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
             let used = 0;
             /** @type {any} */
             let highest = null;
-            for (const block of live.values())
+            for (let block = live.first(); block; block = live.next())
             {
-                used += block ? block.capacity : 0;
-                if (block && (highest === null || block.address > highest.address))
-                {
-                    highest = block;
-                }
+                used += block.capacity;
+                highest = block;
             }
             let free = 0;
             let largestFree = 0;
-            for (const span of byBase.values())
+            for (let span = byBase.first(); span; span = byBase.next())
             {
-                free += span ? span.size : 0;
-                largestFree = Math.max(largestFree, span ? span.size : 0);
+                free += span.size;
+                largestFree = Math.max(largestFree, span.size);
             }
             // A large free total next to a small largest span is
             // fragmentation, and it is the reason an allocation fails while
@@ -1411,16 +1390,13 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
         owners(count = 5){
             /** @type {Map<any, { owner: any, bytes: number, blocks: number }>} */
             const byOwner = new Map();
-            for (const block of live.values())
+            for (let block = live.first(); block; block = live.next())
             {
-                if (block)
-                {
-                    const entry = byOwner.get(block.owner)
-                        ?? { owner: block.owner, bytes: 0, blocks: 0 };
-                    entry.bytes += block.capacity;
-                    entry.blocks++;
-                    byOwner.set(block.owner, entry);
-                }
+                const entry = byOwner.get(block.owner)
+                    ?? { owner: block.owner, bytes: 0, blocks: 0 };
+                entry.bytes += block.capacity;
+                entry.blocks++;
+                byOwner.set(block.owner, entry);
             }
             return [...byOwner.values()].sort((a, b)=>b.bytes - a.bytes).slice(0, count);
         },
