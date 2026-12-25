@@ -330,6 +330,8 @@ const EMITTED = {
     // A `ret` past the code's 4 GiB is the instruction's rare case, not one that leaves first.
     278: '1435940af8cae515',
     293: '1435940af8cae515',
+    // A way out in a loop within one instruction stores what the loop writes past it too.
+    295: 'e54d7b217bf71053',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */
