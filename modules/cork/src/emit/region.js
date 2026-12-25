@@ -326,7 +326,7 @@ const LOCAL_USES = { scratch: 0, second: 5, whole: 10, address: 11, to: 12, from
     runAt: 14, runEnd: 15, runDelta: 16, stackLimit: 17, stackMissed: 18, frameEntry: 19,
     fixedBits: 20, frameMiss: 21, frameWhy: 22, pageLow: 23, pageHigh: 24, openPage: 25,
     pagesShut: 26, runAway: 27, crtSize: 28, stackFrom: 29, stackRoom: 30, runTop: 31,
-    switchIndex: 32 };
+    switchIndex: 32, stackWas: 33 };
 
 /** The mark of the region's end, before its epilogue (`markBlock`). */
 export const BLOCK_MARK_END = 0xfff;
@@ -1546,6 +1546,23 @@ function movesStackAnywhere(instruction){
 }
 
 /**
+ * Whether an instruction that moves esp anywhere takes it from ebp, as a function lets its
+ * frame go: `leave`, `mov esp, ebp`, `lea esp, [ebp - 12]`.
+ *
+ * @param {import('../decode/decoder.js').Instruction} instruction
+ */
+function letsFrameGo({ op, operands }){
+    if (op === 'leave')
+    {
+        return true;
+    }
+    const [to, from] = operands;
+    return from !== undefined && to.kind === 'reg' && to.size !== 2 && (op === 'mov'
+        ? from.kind === 'reg' && from.reg === 5
+        : op === 'lea' && from.kind === 'mem' && from.base === 5 && (from.index ?? -1) < 0);
+}
+
+/**
  * Whether accesses through esp are plain ones in a space's one run (`flatLayout`): esp is held
  * to what the run's memory reaches wherever it is moved anywhere, not at each access.
  *
@@ -2196,7 +2213,7 @@ export class RegionEmitter extends Reused {
         this.fixedFrames = spareMap();
         /** By frame, the pages its fixed accesses reach (`fixedFrameMiss`). @type {Map<number, Set<number>>} */
         this.fixedPages = spareMap();
-        this.lazyLocals = i32Table(LOCAL_USES.switchIndex + 1).fill(-1);
+        this.lazyLocals = i32Table(LOCAL_USES.stackWas + 1).fill(-1);
         /** Flat over a run, the end of what the code reads at addresses of its own, looked
          * at once as the function is entered (`reaches`): 0 where it looks at each. */
         this.fixedReach = 0;
@@ -3988,9 +4005,25 @@ export class RegionEmitter extends Reused {
         b.localGet(this.lazyLocal(type, 'stackRoom')).op(wide ? I64.gtU : I32.gtU);
     }
 
-    /** Pushes whether esp lies off the thread's stack, the whole of rsp. */
-    offStack(){
+    /** The local that keeps esp as it was before an instruction lets a frame go. */
+    stackWas(){
+        return this.lazyLocal(this.width.bits === 64 ? ValType.i64 : ValType.i32, 'stackWas');
+    }
+
+    /** Pushes whether esp may lie off the thread's stack, the whole of rsp.
+     * @param {boolean} frameGone  it was moved off ebp (`letsFrameGo`): up by less than 64 KiB it
+     *     is where an `add esp` of a constant brings it, which nothing looks at; past that the
+     *     host looks, a frame so large being rare */
+    offStack(frameGone){
         const { b } = this;
+        if (frameGone)
+        {
+            const wide = this.width.bits === 64;
+            b.localGet(registerLocal(this, 4)).localGet(this.stackWas())
+                .op(wide ? I64.sub : I32.sub);
+            wide ? b.i64const(NULL_RANGE).op(I64.geU) : b.i32const(NULL_RANGE).op(I32.geU);
+            return;
+        }
         this.pushStackLow();
         offStack(b, this.context, this.layout);
         if (this.width.bits === 64)
@@ -7209,6 +7242,13 @@ export class RegionEmitter extends Reused {
                 this.owedBytes = 0;
             }
             keepSwitchIndex(this, instruction);
+            const looseMove = movesStackAnywhere(instruction)
+                && looseInRun(this.context, this.frames !== null);
+            const frameGone = looseMove && letsFrameGo(instruction);
+            if (frameGone)
+            {
+                this.b.localGet(registerLocal(this, 4)).localSet(this.stackWas());
+            }
             const done = emitInstruction(this, instruction, flagsLive);
             if (this.owing)
             {
@@ -7274,12 +7314,11 @@ export class RegionEmitter extends Reused {
                 this.staleCheck = false;
                 emitStaleExit(this, instruction.eip + instruction.length);
             }
-            if (looseInRun(this.context, this.frames !== null)
-                && movesStackAnywhere(instruction))
+            if (looseMove)
             {
                 // Stores through esp are plain ones, seen neither by a closed page nor by the
                 // code they write over: off the thread's stack the host has them tested.
-                this.offStack();
+                this.offStack(frameGone);
                 this.openGuard('stackFar', EMPTY);
                 this.exitAt(instruction.eip + instruction.length, Exit.UNTRANSLATED, RARE);
                 this.close();
