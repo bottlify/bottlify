@@ -137,7 +137,19 @@ impl Emitter<'_> {
         }
     }
 
+    /// The flags of the page whose index is on the stack, one looked at in the common case.
     fn page_flags(&mut self, access: Access) {
+        let table = self.cfg.page_flags;
+        if self.cfg.arm_host && !self.cfg.placed && table & 0xfffff == 0 {
+            // An arm64 takes such an address in one `orr`, as an offset in two instructions.
+            self.b.i32(table as i32).op(op::OR).at(access, 0);
+            return;
+        }
+        self.page_flags_apart(access);
+    }
+
+    /// The same past a first look.
+    fn page_flags_apart(&mut self, access: Access) {
         self.add_range();
         self.b.at(access, self.cfg.page_flags);
     }
@@ -327,9 +339,9 @@ impl Emitter<'_> {
         self.open_access_guard(name::ANY, EMPTY);
         if size > 1 {
             self.page_index(0);
-            self.page_flags(LOAD_8U);
+            self.page_flags_apart(LOAD_8U);
             self.page_index(size as i32 - 1);
-            self.page_flags(LOAD_8U);
+            self.page_flags_apart(LOAD_8U);
             self.b.op(op::OR).set(local::PFLAGS);
         }
         self.b.get(local::PFLAGS).i32(self.cfg.shut).op(op::AND);
