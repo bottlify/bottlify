@@ -57,7 +57,9 @@ pub mod op {
     pub const DIV_U_64: u8 = 0x80;
     pub const REM_S_64: u8 = 0x81;
     pub const REM_U_64: u8 = 0x82;
+    pub const AND_64: u8 = 0x83;
     pub const OR_64: u8 = 0x84;
+    pub const XOR_64: u8 = 0x85;
     pub const SHL_64: u8 = 0x86;
     pub const SHR_S_64: u8 = 0x87;
     pub const SHR_U_64: u8 = 0x88;
@@ -72,10 +74,12 @@ pub struct Access(pub u8, pub u8);
 pub const LOAD: Access = Access(0x28, 2);
 pub const LOAD_8U: Access = Access(0x2d, 0);
 pub const LOAD_16U: Access = Access(0x2f, 1);
+pub const LOAD_I64: Access = Access(0x29, 3);
 pub const LOAD_F64: Access = Access(0x2b, 3);
 pub const STORE: Access = Access(0x36, 2);
 pub const STORE_8: Access = Access(0x3a, 0);
 pub const STORE_16: Access = Access(0x3b, 1);
+pub const STORE_I64: Access = Access(0x37, 3);
 
 pub fn leb_length(value: u32) -> usize {
     match value {

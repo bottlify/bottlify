@@ -26,6 +26,7 @@ mod edges;
 mod flags;
 mod form;
 mod integer;
+mod locked;
 mod memory;
 mod module;
 mod plan;

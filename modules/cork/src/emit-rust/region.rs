@@ -81,7 +81,10 @@ pub mod lazy {
     pub const SCRATCH_I64: usize = 14;
     pub const SCRATCH_F32: usize = 15;
     pub const SCRATCH_F64: usize = 16;
-    pub const COUNT: usize = 17;
+    /// And the value under it, where an atomic takes two.
+    pub const SECOND: usize = 17;
+    pub const SECOND_I64: usize = 18;
+    pub const COUNT: usize = 19;
 }
 
 /// The return stack, in the state page.
@@ -204,8 +207,8 @@ const LIVE: u16 = 0x8000;
 #[derive(Clone, Copy, PartialEq)]
 pub enum Pushed {
     Nothing,
-    /// The code of an access left before.
-    Held,
+    /// The code of an access of so many bytes left before.
+    Held(u8),
     /// The vector in a local.
     Vector(u32),
 }
@@ -946,7 +949,7 @@ impl<'a> Emitter<'a> {
         let heads = if layout.looped { layout.loops } else { T::none() };
         let plan = plan_windows(arena, &region,
             Asked { sources, edges: Some(&layout.edges), heads,
-                check_reads: cfg.check_reads, alone: cfg.watch_writes });
+                check_reads: cfg.check_reads, alone: cfg.watch_writes || cfg.own_windows });
         let owed_in = owed_into(arena, &region, &layout.edges);
         let (live_in, live_after) = plan_flags(arena, &region, &layout.edges, &sources);
         // Flat over a run, addresses of the code's own are looked at at once where it reads many.
@@ -1169,7 +1172,7 @@ impl<'a> Emitter<'a> {
     pub fn lazy(&mut self, which: usize) -> u32 {
         if self.lazy[which] < 0 {
             self.lazy[which] = self.new_local(match which {
-                lazy::SCRATCH_I64 => I64,
+                lazy::SCRATCH_I64 | lazy::SECOND_I64 => I64,
                 lazy::SCRATCH_F32 => F32,
                 lazy::SCRATCH_F64 => F64,
                 _ => I32,
@@ -1190,7 +1193,7 @@ impl<'a> Emitter<'a> {
         self.b.block(kind);
     }
 
-    fn open_loop(&mut self, id: u32) {
+    pub fn open_loop(&mut self, id: u32) {
         if self.segment.is_some() && self.loop_at < 0 {
             self.loop_at = self.controls.n as i32;
             self.loop_points = self.points.n;
@@ -3308,7 +3311,7 @@ impl<'a> Emitter<'a> {
         let sources = Sources { start_of, descriptors, longest: descriptors.len() };
         self.plans[CHECKED_PLAN] = plan_windows(self.arena, &region,
             Asked { sources, edges: None, heads: T::none(),
-                check_reads: self.cfg.check_reads, alone: false });
+                check_reads: self.cfg.check_reads, alone: self.cfg.own_windows });
     }
 
     /// Opens a turn's way back: the budget is looked at, the result owed is paid.
@@ -4059,9 +4062,7 @@ impl<'a> Emitter<'a> {
             Pushed::Nothing => {
                 self.b.i32(exit::STALE as i32).i32(code as i32);
             }
-            Pushed::Held => {
-                self.b.i32((exit::UNTRANSLATED | 1 << 8) as i32);
-            }
+            Pushed::Held(size) => self.push_held(size),
             Pushed::Vector(from) => {
                 self.b.get(from).i32(8).op(op::SHL).i32(exit::UNTRANSLATED as i32).op(op::OR);
             }

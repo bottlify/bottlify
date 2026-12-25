@@ -7,7 +7,7 @@
 //! rest - the integer instructions compilers write less often: a condition's value, wide products
 //! and quotients, rotates, bits, exchanges, and a frame let go.
 
-use crate::body::{op, EMPTY, LOAD_F64};
+use crate::body::{op, EMPTY, LOAD, LOAD_F64, STORE};
 use crate::decode::{Ins, Operand, CF, DF, IMM, MEM, NONE, OF, REG, ZF};
 use crate::flags;
 use crate::integer::load_of;
@@ -120,6 +120,38 @@ impl Emitter<'_> {
                 self.write_own(0, size, true);
                 self.close();
             }
+            CMPXCHG8B => {
+                self.prepare(dst, PLAIN);
+                let ram = self.cfg.ram_base;
+                for (part, offset) in [(local::T1, ram), (local::T2, ram + 4)] {
+                    self.b.get(local::ADDR);
+                    self.load_guest(LOAD, offset);
+                    self.b.set(part);
+                }
+                if live {
+                    self.eager_write(ZF);
+                }
+                self.b.get(local::T1);
+                self.push_register(0);
+                self.b.op(op::EQ).get(local::T2);
+                self.push_register(2);
+                self.b.op(op::EQ).op(op::AND);
+                self.open_if(name::ANY, EMPTY);
+                self.note_store(8);
+                for (r, offset) in [(3, ram), (1, ram + 4)] {
+                    self.b.get(local::ADDR);
+                    self.push_register(r);
+                    self.store_guest(STORE, offset);
+                }
+                if live {
+                    self.b.get(local::FLAGS).i32(ZF as i32).op(op::OR).set(local::FLAGS);
+                }
+                self.b.otherwise().get(local::T1);
+                self.write_own(0, 4, false);
+                self.b.get(local::T2);
+                self.write_own(2, 4, false);
+                self.close();
+            }
             CLD | STD => {
                 self.b.get(local::FLAGS);
                 if one.op == CLD {
@@ -149,7 +181,7 @@ impl Emitter<'_> {
         self.b.get(whole);
     }
 
-    fn write_own(&mut self, reg: i8, size: u8, exact: bool) {
+    pub fn write_own(&mut self, reg: i8, size: u8, exact: bool) {
         self.finish_write(&Operand { kind: REG, reg, size, ..NONE }, 0, exact);
     }
 
@@ -500,17 +532,23 @@ impl Emitter<'_> {
         }
     }
 
+    /// The address of the bit a register names, anywhere from the operand's, signed; the register
+    /// stays in `T2`.
+    pub fn bit_address(&mut self, dst: &Operand, which: &Operand, size: u8) {
+        self.emit_address(dst);
+        self.read_op(which);
+        if size == 2 {
+            self.b.i32(16).op(op::SHL).i32(16).op(op::SHR_S);
+        }
+        self.b.tee(local::T2).i32(if size == 2 { 4 } else { 5 }).op(op::SHR_S)
+            .i32(if size == 2 { 1 } else { 2 }).op(op::SHL).op(op::ADD).set(local::ADDR);
+    }
+
     fn bit(&mut self, one: &Ins, live: bool) {
         let (dst, which, size) = (&one.ops[0], &one.ops[1], one.size);
         let bits = size as i32 * 8;
         if dst.kind == MEM && which.kind != IMM {
-            self.emit_address(dst);
-            self.read_op(which);
-            if size == 2 {
-                self.b.i32(16).op(op::SHL).i32(16).op(op::SHR_S);
-            }
-            self.b.tee(local::T2).i32(if size == 2 { 4 } else { 5 }).op(op::SHR_S)
-                .i32(if size == 2 { 1 } else { 2 }).op(op::SHL).op(op::ADD).set(local::ADDR);
+            self.bit_address(dst, which, size);
             self.check_access(size, false);
             self.b.get(local::T2).i32(bits - 1).op(op::AND).set(local::COUNT);
         } else {

@@ -34,6 +34,15 @@ const GRANULE: i32 = 32;
 /// An offset of a shared base is at most so far below the address it is of.
 const SHARED_REACH: i64 = 4096;
 
+/// How a window takes a frame with a closed page: its pages are tested by the caller after, here,
+/// the window in two pages, or nowhere, and it leaves.
+#[derive(Clone, Copy, PartialEq)]
+enum Pages {
+    Tested,
+    Test,
+    Leave,
+}
+
 /// What an exit says of an access it left before.
 const HELD: u32 = 1;
 
@@ -74,7 +83,7 @@ impl Emitter<'_> {
 
     /// Adds the frame's delta to the address on the stack, under the value to store of the type
     /// `above`.
-    fn framed(&mut self, above: Option<u8>, displacement: u32) {
+    pub fn framed(&mut self, above: Option<u8>, displacement: u32) {
         let (lifted, count) = if above.is_some() && self.armed >= 0 { self.b.lift() } else { ([0; 6], 0) };
         let top = above.filter(|_| count == 0).map(|kind| self.lazy(match kind {
             I64 => lazy::SCRATCH_I64,
@@ -85,6 +94,25 @@ impl Emitter<'_> {
         if let Some(top) = top {
             self.b.set(top);
         }
+        self.add_delta(displacement);
+        if let Some(top) = top {
+            self.b.get(top);
+        }
+        self.b.raw(&lifted[..count]);
+    }
+
+    /// The same under the two values a compare-exchange takes.
+    pub fn framed_twice(&mut self, wide: bool) {
+        let (top, under) = if wide { (lazy::SCRATCH_I64, lazy::SECOND_I64) }
+            else { (lazy::SCRATCH, lazy::SECOND) };
+        let (top, under) = (self.lazy(top), self.lazy(under));
+        self.b.set(top).set(under);
+        self.add_delta(0);
+        self.b.get(under).get(top);
+    }
+
+    /// Adds its frame's delta to the address on the stack.
+    fn add_delta(&mut self, displacement: u32) {
         if self.armed >= 0 {
             self.b.get(self.armed as u32).op(op::ADD);
         } else {
@@ -97,10 +125,17 @@ impl Emitter<'_> {
             self.load_mmu();
             self.b.i32(!FRAME_ENTRY_BITS).op(op::AND).op(op::ADD);
         }
-        if let Some(top) = top {
-            self.b.get(top);
+    }
+
+    /// Pushes the base of an address in the process's range, and answers its offset.
+    pub fn fixed_place(&mut self, address: u32) -> u32 {
+        if self.cfg.placed {
+            self.b.ranged = true;
+            self.b.get(RANGE);
+            return address;
         }
-        self.b.raw(&lifted[..count]);
+        self.b.i32(address as i32);
+        0
     }
 
     /// The guest address on the stack made the place in the memory a helper is given.
@@ -324,7 +359,7 @@ impl Emitter<'_> {
         if self.wraps_read(store) {
             if !self.cfg.flat {
                 if self.armed < 0 {
-                    self.take_frame_entry(size);
+                    self.take_frame_entry(size, Pages::Test);
                 }
             } else if !(stack && self.loose)
                 && !(fixed >= NULL_RANGE && self.reaches(fixed + size as i64)) {
@@ -368,7 +403,7 @@ impl Emitter<'_> {
         }
         self.close();
         if self.armed < 0 && !self.cfg.flat {
-            self.take_frame_entry(size);
+            self.take_frame_entry(size, Pages::Tested);
         }
     }
 
@@ -405,19 +440,19 @@ impl Emitter<'_> {
         self.load_mmu();
     }
 
-    fn take_frame_entry(&mut self, size: u8) {
+    fn take_frame_entry(&mut self, size: u8, pages: Pages) {
         let entry = self.lazy(lazy::FRAME_ENTRY);
         self.load_entry();
         self.b.tee(entry).i32(FRAME_CHECK | FRAME_SEAM).op(op::AND);
         self.open_access_guard(name::ANY, EMPTY);
-        self.settle_entry(size as i64, entry);
+        self.settle_entry(size as i64, entry, pages);
         self.open_guard(name::ANY);
         let eip = self.current().eip;
         self.block_retired -= 1;
         self.charge();
         self.b.i32(eip as i32).set(local::EIP);
         let live = self.flags_live_at(eip as u64);
-        self.exit_with_kind(exit::FAULT, 0, live, Pushed::Held);
+        self.exit_with_kind(exit::FAULT, 0, live, Pushed::Held(size));
         self.block_retired += 1;
         self.close();
         self.close();
@@ -425,20 +460,56 @@ impl Emitter<'_> {
     }
 
     /// Pushes whether the frame may not be read as one, and takes the seam's bit off its delta.
-    fn settle_entry(&mut self, width: i64, entry: u32) {
+    /// A frame with a closed page is asked for its delta, where the region is made for one: the
+    /// answer's low bit says no.
+    fn settle_entry(&mut self, width: i64, entry: u32, pages: Pages) {
         self.b.get(entry).i32(FRAME_CHECK).op(op::AND);
-        if width > 1 {
-            self.b.get(local::ADDR).i32(16).op(op::SHL)
-                .i32(((0x10000 - width) << 16) as i32).op(op::GT_U).op(op::OR);
+        if pages == Pages::Leave || !self.cfg.closed {
+            if width > 1 {
+                self.crosses_frame(width);
+                self.b.op(op::OR);
+            }
+            self.b.get(entry).i32(FRAME_SEAM).op(op::XOR).set(entry);
+            return;
         }
-        self.b.get(entry).i32(FRAME_SEAM).op(op::XOR).set(entry);
+        let last = width as i32 - 1;
+        self.b.when(I32).get(local::ADDR).i32(if pages == Pages::Test { !last } else { last })
+            .get(entry).call(self.cfg.frame_entry)
+            .otherwise().get(entry).i32(FRAME_SEAM).op(op::XOR);
+        if width > 1 {
+            self.crosses_frame(width);
+            self.b.op(op::OR);
+        }
+        self.b.end().tee(entry).i32(1).op(op::AND);
     }
 
-    fn open_window(&mut self, width: i64, first: u32, kind: u8) {
+    /// Pushes whether so many bytes at the address local run past the end of its frame.
+    fn crosses_frame(&mut self, width: i64) {
+        self.b.get(local::ADDR).i32(16).op(op::SHL)
+            .i32(((0x10000 - width) << 16) as i32).op(op::GT_U);
+    }
+
+    /// Pushes the code of an access left before it for its frame: held, or a fault where the
+    /// page it lies in is known to be the closed one.
+    pub fn push_held(&mut self, size: u8) {
+        const LEFT: i32 = (exit::UNTRANSLATED | HELD << 8) as i32;
+        const FAULTED: i32 = (exit::FAULT | 13 << 8) as i32;
+        if !self.cfg.closed {
+            self.b.i32(LEFT);
+        } else if size == 1 {
+            self.b.i32(FAULTED);
+        } else {
+            self.b.i32(LEFT).i32(FAULTED)
+                .get(local::ADDR).i32(20).op(op::SHL).i32((0x1000 - size as i32) << 20)
+                .op(op::GT_U).op(op::SELECT);
+        }
+    }
+
+    fn open_window(&mut self, width: i64, first: u32, kind: u8, pages: Pages) {
         self.load_entry();
         self.b.tee(first).i32(FRAME_CHECK | FRAME_SEAM).op(op::AND);
         self.open_access_guard(name::ANY, kind);
-        self.settle_entry(width, first);
+        self.settle_entry(width, first, pages);
     }
 
     /// Tests, after a store no plan answers for, whether it was into code.
@@ -554,7 +625,8 @@ impl Emitter<'_> {
                 self.plans[which].row_mut(row.origin).local = delta;
             }
             let window = if previous == delta { self.lazy(lazy::RUN_DELTA) } else { delta as u32 };
-            self.open_window(row.width as i64, window, EMPTY);
+            let pages = if reads { Pages::Test } else { Pages::Tested };
+            self.open_window(row.width as i64, window, EMPTY, pages);
             self.leave_window_if(at, shared);
             self.close();
             if window != delta as u32 {
@@ -713,7 +785,7 @@ impl Emitter<'_> {
                 self.stream_pages(width as i32, stream.store);
             }
             if !self.cfg.flat {
-                self.stream_frame(k, width);
+                self.stream_frame(k, width, if whole { Pages::Tested } else { Pages::Leave });
                 self.b.op(op::OR);
             }
         }
@@ -744,13 +816,13 @@ impl Emitter<'_> {
         self.b.i32(self.cfg.shut | if store { HAS_CODE } else { 0 }).op(op::AND).op(op::OR);
     }
 
-    fn stream_frame(&mut self, k: usize, width: i64) {
+    fn stream_frame(&mut self, k: usize, width: i64, pages: Pages) {
         if self.streams.streams[k].local < 0 {
             let made = self.new_local(I32);
             self.streams.streams[k].local = made as i32;
         }
         let first = self.streams.streams[k].local as u32;
-        self.open_window(width, first, I32);
+        self.open_window(width, first, I32, pages);
         self.b.otherwise().i32(0);
         self.close();
     }

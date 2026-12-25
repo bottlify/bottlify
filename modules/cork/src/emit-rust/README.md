@@ -20,6 +20,7 @@ and the JavaScript emits it.
 | `plan.rs`, `memory.rs` | which accesses are tested together, and an access |
 | `region.rs` | the function around the instructions: entries, exits, state, calls |
 | `integer.rs`, `rest.rs`, `flags.rs` | the integer instructions, and those written less often |
+| `locked.rs` | those no other executor may come between, as the host's atomics |
 
 ## Adding a layer
 

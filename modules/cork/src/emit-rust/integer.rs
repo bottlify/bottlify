@@ -41,7 +41,7 @@ pub fn load_of(size: u8) -> crate::body::Access {
     }
 }
 
-fn store_of(size: u8) -> crate::body::Access {
+pub fn store_of(size: u8) -> crate::body::Access {
     match size {
         1 => STORE_8,
         2 => STORE_16,
@@ -55,7 +55,7 @@ impl Emitter<'_> {
         let one = *self.current();
         let (dst, src) = (&one.ops[0], &one.ops[1]);
         if self.cfg.atomic && one.memory && (one.lock || one.op == XCHG) {
-            self.nope(crate::Why::Form, one.op as u32);
+            self.locked(&one, live);
             return;
         }
         match one.op {

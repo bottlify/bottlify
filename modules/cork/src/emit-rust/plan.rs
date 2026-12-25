@@ -120,7 +120,7 @@ impl Values {
             }
             CLD | STD => return,
             // What the planner has no word for may have done anything.
-            SAL | HLT | OUT | LEAVE | XCHG | XADD | CMPXCHG | BTS | BTR | BTC => {
+            SAL | HLT | OUT | LEAVE | XCHG | XADD | CMPXCHG | CMPXCHG8B | BTS | BTR | BTC => {
                 (0..REGS as i8).for_each(|r| self.bump(r));
                 return;
             }

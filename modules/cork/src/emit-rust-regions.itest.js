@@ -106,14 +106,78 @@ test('where the Rust runs out of room the region is the JavaScript\'s, and the n
     assert.ok(sum(0) > 0 && sum(1) > 0, `${sum(0)} taken, ${sum(1)} out of room`);
 });
 
+/** Each instruction that may be locked, by its opcode bytes, the modrm's middle field and what
+ * follows it, at a byte and at a word or dword. */
+const LOCKED = /** @type {{ wide: number[], narrow?: number[], middle: number,
+ *     after?: number[] }[]} */ ([
+    // add, or, adc, sbb, and, sub, xor with a register and with an immediate.
+        ...[0, 1, 2, 3, 4, 5, 6].flatMap(op=>[
+            { wide: [op * 8 + 1], narrow: [op * 8], middle: 1 },
+            { wide: [0x83], narrow: [0x80], middle: op, after: [0x05] }]),
+        { wide: [0xff], narrow: [0xfe], middle: 0 }, { wide: [0xff], narrow: [0xfe], middle: 1 },
+        { wide: [0xf7], narrow: [0xf6], middle: 2 }, { wide: [0xf7], narrow: [0xf6], middle: 3 },
+        // xchg, xadd and cmpxchg; ah to bh among their bytes.
+        ...[0x87, 0x0fc1, 0x0fb1].flatMap(op=>[1, 6].map(middle=>({ middle,
+            wide: op > 255 ? [0x0f, op & 255] : [op],
+            narrow: op > 255 ? [0x0f, op - 1 & 255] : [op - 1] }))),
+        // bts, btr and btc.
+        ...[5, 6, 7].flatMap(op=>[{ wide: [0x0f, 0x83 + op * 8], middle: 1 },
+            { wide: [0x0f, 0xba], middle: op, after: [0x0d] }]),
+        // cmpxchg8b.
+        { wide: [0x0f, 0xc7], middle: 1 },
+    ]);
+/** [ebx], [esp + 8], [ebx + esi * 4 + 0x1234], an address, and fs:[ebx]: the prefix, the modrm
+ * without its middle field, and the rest. */
+const PLACES = [{ prefix: [], modrm: 0x03, rest: [] },
+    { prefix: [], modrm: 0x44, rest: [0x24, 8] },
+    { prefix: [], modrm: 0x84, rest: [0xb3, 0x34, 0x12, 0, 0] },
+    { prefix: [], modrm: 0x05, rest: [0, 0x20, 0x40, 0] },
+    { prefix: [0x64], modrm: 0x03, rest: [] }];
+/** Nothing after that reads a flag; all but the half carry, by seta, setg and setp; the carry,
+ * by adc. */
+const READERS = [[0x31, 0xd2], [0x0f, 0x97, 0xc2, 0x0f, 0x9f, 0xc6, 0x0f, 0x9a, 0xc1],
+    [0x83, 0xd2, 0]];
+
+test('every locked instruction, by width, place and flags read: taken, and the same', ()=>{
+    const programs = LOCKED.flatMap(({ wide, narrow, middle, after = [] })=>
+        PLACES.flatMap(({ prefix, modrm, rest })=>READERS.flatMap(reader=>
+            [[[], wide], [[0x66], wide], ...narrow ? [[[], narrow]] : []].map(([size, opcode])=>
+                [0xf0, ...prefix, ...size, ...opcode, modrm | middle << 3, ...rest, ...after,
+                    ...reader, 0xc3]))));
+    const regions = programs.map(code=>
+        formRegion(address=>code[address - 0x80000] ?? 0xf4, 0x80000));
+    for (const atomic of [true, false])
+    {
+        SETS.forEach((set, which)=>{
+            const { layout, features, options, job } = batchOptions({ ...set, atomic });
+            if (set.precise)
+            {
+                return;
+            }
+            const emit = ()=>regions.map(region=>Buffer.from(emitBatch(
+                [{ region, entryTop: 0, copies: false, ...job }], layout, features,
+                options).module));
+            emitFirstBy(null);
+            const wanted = emit();
+            const { emitter, told } = rustEmitter(memory, 1024);
+            emitFirstBy(emitter);
+            const got = emit();
+            emitFirstBy(null);
+            const differ = got.findIndex((module, k)=>!module.equals(wanted[k]));
+            assert.equal(differ, -1, `set ${which}: ${programs[differ]?.map(byte=>
+                byte.toString(16)).join(' ')}`);
+            assert.deepEqual([...told.why], [], `set ${which}`);
+            assert.equal(told.taken.regions, regions.length);
+        });
+    }
+});
+
 test('seeded x87 programs, entered at any top under each precision: every one taken, the same',
     ()=>{
         // Exact x87 state is the JavaScript's alone.
         const sets = SETS.filter(({ precise })=>!precise).map(batchOptions);
         const precisions = /** @type {const} */ (['mixed', 'wide', 'narrow', 'narrow', undefined]);
         const met = new Set();
-        // A locked instruction among several executors is the JavaScript's alone.
-        let locked = 0;
         const asked = Array.from({ length: X87_SEEDS }, (_, seed)=>{
             const code = integerProgram(seed + 1, undefined, 0.3 + seed % 7 * 0.1,
                 seed % 3 * 0.1);
@@ -121,9 +185,6 @@ test('seeded x87 programs, entered at any top under each precision: every one ta
             region.blocks.forEach(({ instructions })=>instructions.forEach(({ op })=>
                 op[0] === 'f' && met.add(op)));
             const { layout, features, options, job } = sets[seed % sets.length];
-            locked += Number(options.atomic === true && region.blocks.some(({ instructions })=>
-                instructions.some(({ op, prefixes, operands })=>operands.some(({ kind })=>
-                    kind === 'mem') && (prefixes.lock || op === 'xchg'))));
             return (floats = seed % 4 > 0)=>{
                 const { module, rows, bodies } = emitBatch([{ region, ...job,
                     copies: seed % 2 === 0, entryTop: (seed >> 1) % 8, checked: seed % 3 === 0,
@@ -152,7 +213,7 @@ test('seeded x87 programs, entered at any top under each precision: every one ta
         {
             emitFirstBy(null);
         }
-        assert.ok([...told.why.keys()].every(why=>why.startsWith('form: ')), [...told.why].join());
-        assert.equal(told.taken.regions, X87_SEEDS - locked);
+        assert.deepEqual([...told.why], []);
+        assert.equal(told.taken.regions, X87_SEEDS);
         assert.ok(met.size >= 84, `${met.size} of the x87's operations met`);
     });

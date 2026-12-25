@@ -23,12 +23,19 @@ export const ALONE = [0, FrameFallback.TABLE, FrameFallback.STACK, FrameFallback
     .map(frameFallback=>({ ...RUN_OPTIONS[0], frameFallback, placed: true, alone: true }));
 /** After its first fault on a closed page: every read is tested. */
 const READS_CHECKED = [RUN_OPTIONS[2], ...ALONE].map(set=>({ ...set, checkReads: true }));
-/** Several executors, their code flat and by the frame table; and a watch kept of what is
- * written, which a run of one has. */
-const SEVERAL = [0, FrameFallback.TABLE].map(frameFallback=>({ ...RUN_OPTIONS[2], frameFallback,
-    processors: 3, atomic: true }));
+/** Several executors, their code flat and by the frame table, placed as a game's too;
+ * and a watch kept of what is written, which a run of one has. */
+const SEVERAL = [false, true].flatMap(placed=>[0, FrameFallback.TABLE].map(frameFallback=>({
+    ...RUN_OPTIONS[2], frameFallback, placed, processors: 3, atomic: true })));
 const WATCHED = [OPTIONS[1], ALONE[0]].map(set=>({ ...set, watchWrites: true }));
-export const RUNS = [...RUN_OPTIONS, ...ALONE, ...READS_CHECKED, ...SEVERAL, ...WATCHED];
+/** After a frame with a closed page was met; after windows of several accesses failed often. */
+const FRAMES = [
+    { ...ALONE[1], frameFallback: FrameFallback.TABLE | FrameFallback.CLOSED },
+    { ...ALONE[2], frameFallback: FrameFallback.STACK | FrameFallback.CLOSED, checkReads: true },
+    { ...ALONE[1], ownWindows: true },
+];
+export const RUNS = [...RUN_OPTIONS, ...ALONE, ...READS_CHECKED, ...SEVERAL, ...WATCHED,
+    ...FRAMES];
 /** The same on a phone's or a Mac's processor, whose page flags lie at a whole megabyte where
  * the memory is a frame short of one: the address is then joined to the index. */
 const ARM = [OPTIONS[1], RUN_OPTIONS[0], RUN_OPTIONS[1], ALONE[0]].map(options=>({ ...options,
@@ -38,7 +45,7 @@ export const SETS = /** @type {any[]} */ ([...OPTIONS, ...RUNS, ...ARM]);
 /** What a set of the corpus's options is to a batch: its layout and its translator's options.
  * @param {any} set */
 export function batchOptions({ run, placed, alone, processors = 1, frameFallback = 0, ramSize = RAM,
-    checked = true, hostFeatures, ...options })
+    checked = true, ownWindows = false, hostFeatures, ...options })
 {
     const own = run === undefined ? ownLayout({ ramSize, processors, ramBase: PAGE })
         : ownLayout({ ramSize, processors, ramBase: 0, stateAt: ramSize });
@@ -46,7 +53,8 @@ export function batchOptions({ run, placed, alone, processors = 1, frameFallback
     const layout = placed ? placedLayout(alone ? flat : sharedLayout(flat)) : flat;
     assert.equal(layout.placed === true, placed === true);
     return { layout, features: hostFeatures,
-        options: { ...options, flat: run !== undefined }, job: { frameFallback, checked } };
+        options: { ...options, flat: run !== undefined },
+        job: { frameFallback, checked, ownWindows } };
 }
 
 const pages = Math.ceil(PLACE_BYTES / 65536) + 1;
