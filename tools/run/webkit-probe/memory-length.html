@@ -1,0 +1,85 @@
+<!doctype html>
+<!--
+  Copyright © 2026 Bottlify Project
+  Licensed under the Mozilla Public License, version 2.0
+  See LICENSE for details
+
+  What the length of a shared wasm memory costs the tab, apart from what is written in it: made
+  whole at once or grown to the same length, and then what the engine keeps of our garbage beside
+  it. One way a page load, named after the hash: open each in a tab of its own and read the
+  footprint of the tab's process at each line. Opened as a file; no server is needed.
+-->
+<html lang="en">
+<meta charset="utf-8">
+<title>Memory length</title>
+<style>body { font: 16px/1.6 system-ui, sans-serif; margin: 16px; }</style>
+<nav></nav>
+<pre id="out"></pre>
+<script>
+const PAGE = 65536, MB = 1048576, FULL = 1024 * MB / PAGE;
+const WAYS = {
+    none: ()=>null,
+    short: ()=>make(64 * MB / PAGE),
+    whole: ()=>make(FULL),
+    grown: ()=>grow(make(64 * MB / PAGE), FULL),
+    steps: ()=>{
+        const memory = make(64 * MB / PAGE);
+        for (let pages = 128 * MB / PAGE; pages <= FULL; pages += 64 * MB / PAGE)
+        {
+            grow(memory, pages);
+        }
+        return memory;
+    },
+};
+const make = initial=>new WebAssembly.Memory({ initial, maximum: FULL, shared: true });
+const grow = (memory, pages)=>{
+    memory.grow(pages - memory.buffer.byteLength / PAGE);
+    return memory;
+};
+const out = document.getElementById('out');
+const began = performance.now();
+const say = text=>{
+    out.textContent += `${((performance.now() - began) / 1000).toFixed(0).padStart(3)} s  ${text}\n`;
+    document.title = text;
+};
+const rest = ms=>new Promise(done=>setTimeout(done, ms));
+const way = location.hash.slice(1);
+document.querySelector('nav').innerHTML = Object.keys(WAYS).map(name=>
+    `<a href="#${name}" target="_blank">${name}</a>`).join(' ');
+onhashchange = ()=>location.reload();
+
+async function run(){
+    say(`${way}: blank`);
+    await rest(3000);
+    const memory = WAYS[way]();
+    say(`${way}: made, ${memory === null ? 0 : memory.buffer.byteLength / MB} MB long, untouched`);
+    await rest(10_000);
+    if (memory !== null)
+    {
+        new Uint8Array(memory.buffer).fill(1, 0, 64 * MB);
+    }
+    say(`${way}: 64 MB written`);
+    await rest(10_000);
+    // Some 20 MB of small objects a second, none kept.
+    let sum = 0;
+    for (const until = performance.now() + 20_000; performance.now() < until; await rest(10))
+    {
+        for (let k = 0; k < 6000; k++)
+        {
+            sum += { a: k, b: [k] }.b[0];
+        }
+    }
+    say(`${way}: 20 s of garbage made (${sum > 0 ? 'ran' : 'did not run'})`);
+    await rest(10_000);
+    say(`${way}: 10 s of rest, done${memory === null ? '' : `, ${memory.buffer.byteLength / MB} MB`}`);
+}
+if (way in WAYS)
+{
+    run().catch(error=>say(`FAILED: ${error}`));
+}
+else
+{
+    out.textContent = 'Open each way in a tab of its own.';
+}
+</script>
+</html>
