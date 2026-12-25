@@ -128,7 +128,7 @@ default is the product's.
 | `reformWait` | 2^16 | Translated instructions from a region's first forming again for its calls to the next, four times as many from each to the one after; its calls due meanwhile are formed in together (0: each as it is due). |
 | `predictAfter` | 48 | Samples of an indirect call before its callees are looked at. |
 | `callWindow` | 1024 | The readings an indirect call's samples are kept for. |
-| `relinkAfter` | 16 | Batch modules published before the running regions are gathered into large ones (0: never). |
+| `relinkAfter` | 160 | Regions published before the running ones are gathered into large modules (0: never); not one the run had let go of and its store gave back. |
 | `relinkQuiet` | 2^30 | Instructions of translated code since the last batch module before the running regions are gathered. |
 | `deadShare` | 0.25 | The share of a gathered module's functions no region has any more from which on its other regions are gathered anew without them, the program quiet (0: never). |
 | `relinkRegions` | 512 | Regions in each gathered module. |

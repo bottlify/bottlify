@@ -93,12 +93,12 @@ export function createPublish(state, onPublished){
         addCounts(refused, built.unsupported);
         addCounts(refusedWhy, built.refusals);
     };
-    /** Batch modules instantiated since the last relink began. */
-    let modulesSinceRelink = 0;
+    /** Regions published since the last relink began that the next one is for. */
+    let regionsGathered = 0;
     /** The records of this relink's regions on their way to the store, for the other
      * executors to take once there (`relinksStored`). @type {Promise<void>[]} */
     const relinkPuts = [];
-    // What the translated code had retired when the last of them was published: a
+    // What the translated code had retired when the last new module was made live: a
     // relink waits until none has come for a while (`relinkQuiet`).
     let modulePublishedAt = 0;
 
@@ -410,6 +410,12 @@ export function createPublish(state, onPublished){
         // It stands: what is asked for again from here on is asked anew.
         cameOf(keyOf(eip, one.entryTop));
         const returned = goneRegions.cameBack(record, one.came);
+        if (!record.linked && !(returned && one.came !== undefined))
+        {
+            // A step toward the next relink. Not one this run let go of and the store gave back:
+            // what goes for being cold or never entered comes back, and each asked for another.
+            regionsGathered++;
+        }
         rt.madeLog?.published({ entry: eip, entryTop: record.anyTop ? ANY_TOP : one.entryTop,
             hash: region.hash, form: formOf(record), again: one.replaces !== undefined,
             copying: one.copying, calls: (one.sites ?? []).length > 0, returned,
@@ -451,8 +457,8 @@ export function createPublish(state, onPublished){
     /**
      * A module's instance made live, the one account of it for a fresh batch,
      * a store hit and a relinked chunk: kept under its key, and, when it is
-     * new translation (`counted`), a step toward the next relink and the
-     * moment its quiet is measured from. A relinked chunk is neither.
+     * new translation (`counted`), the moment a relink's quiet is measured from. A
+     * relinked chunk is not.
      *
      * @param {WebAssembly.Instance | null} instance @param {string | undefined} key
      * @param {boolean} counted
@@ -464,7 +470,6 @@ export function createPublish(state, onPublished){
         }
         if (counted)
         {
-            modulesSinceRelink++;
             modulePublishedAt = rt.corkRetired;
         }
     };
@@ -1194,8 +1199,8 @@ export function createPublish(state, onPublished){
         keepWaiting,
         get workerRequest(){ return workerRequest; },
         set workerRequest(value){ workerRequest = value; },
-        get modulesSinceRelink(){ return modulesSinceRelink; },
-        set modulesSinceRelink(value){ modulesSinceRelink = value; },
+        get regionsGathered(){ return regionsGathered; },
+        set regionsGathered(value){ regionsGathered = value; },
         get modulePublishedAt(){ return modulePublishedAt; },
         publishBatch,
         applyRelink,

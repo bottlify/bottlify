@@ -339,9 +339,9 @@ export function createRelink(state){
         return [...modules.values()].sort((a, b)=>b.heat - a.heat).flatMap(one=>one.records);
     };
 
-    /** Whether enough modules have gathered to relink. */
+    /** Whether enough regions have gathered to relink. */
     const relinkGathered = ()=>settings.relinkAfter > 0
-        && (rt.modulesSinceRelink >= settings.relinkAfter || adoptionLeft);
+        && (rt.regionsGathered >= settings.relinkAfter || adoptionLeft);
     /** Whether none has come for a while, here or as another executor found. */
     const relinkQuiet = ()=>quietElsewhere
         || rt.corkRetired - rt.modulePublishedAt >= settings.relinkQuiet;
@@ -499,7 +499,7 @@ export function createRelink(state){
                 ...chunksOf(byModule(cold.filter(record=>left(record) && !lately(record))),
                     each)];
             waveBegins(hot, cold);
-            rt.modulesSinceRelink = 0;
+            rt.regionsGathered = 0;
             quietElsewhere = false;
             adoptionLeft = false;
             counts.relinks++;
