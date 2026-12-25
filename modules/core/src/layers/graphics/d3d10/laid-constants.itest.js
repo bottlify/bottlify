@@ -73,6 +73,10 @@ async function run(seed, { offsets, recorded }){
         maxDynamicUniformBuffersPerPipelineLayout: offsets });
     const backend = createBackend({ scratches: name=>shadows.scratch(name), device: gpu.device,
         queue: gpu.queue, presentTo: ()=>{}, now: ()=>0 });
+    // Another's frame holds a whole page of the uniforms: ours is not its GPU buffer's first.
+    const before = backend.recordUniforms().reserve((1 << 20) / 4);
+    assert.equal(before.dynamicOffset, 0);
+    assert.ok(backend.recordUniforms().reserve(4).dynamicOffset > 0);
     const drawing = { ...holding(rooms), backend,
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),
         divergence: (/** @type {string} */ api, /** @type {string} */ detail)=>
