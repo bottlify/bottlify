@@ -2088,6 +2088,9 @@ class Reused extends Object {
     }
 }
 
+/** @type {number[]} */
+const NO_WAYS = [];
+
 export class RegionEmitter extends Reused {
     /**
      * @param {ModuleContext} context
@@ -5028,7 +5031,7 @@ export class RegionEmitter extends Reused {
 
     /** Mark on insertion so the walk holds at most one entry per interior block.
      * @param {number[]} [ways]  blocks the program was met at (`emitRegion`) */
-    reachedInLoops(ways = []){
+    reachedInLoops(ways = NO_WAYS){
         const { reentered, successors } = this.structure;
         const index = this.copyIndex;
         const work = wordTable(index.length);

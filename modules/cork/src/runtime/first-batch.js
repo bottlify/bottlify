@@ -496,26 +496,10 @@ class Batch {
     /** Leaves out the regions another of the batch has every entry of: made of a block of it met
      * first, they would give way to it as they are published (`heldWhole`, publish.js). */
     leaveHeld(){
-        const { all, made, from, firsts } = this;
-        /** Each region's keys, and by key the regions with it. @type {number[][]} */
-        const keys = [];
-        /** @type {Map<number, number[]>} */
-        const holders = new Map();
-        for (let i = 0; i < made.length; i++)
-        {
-            const first = firsts[from[i]];
-            const own = all[from[i]].again === undefined && !('none' in first)
-                ? keysOf(first) : NO_KEYS;
-            for (let k = 0; k < own.length; k++)
-            {
-                const those = holders.get(own[k]);
-                those === undefined ? holders.set(own[k], [i]) : those.push(i);
-            }
-            keys.push(own);
-        }
+        const { made, from, firsts } = this;
         for (let i = made.length - 1; i >= 0; i--)
         {
-            if (heldByAnother(i, keys, holders))
+            if (this.heldByAnother(i))
             {
                 const { entry, entryTop } = made[i];
                 firsts[from[i]] = { entry, entryTop, none: 'covered' };
@@ -523,6 +507,31 @@ class Batch {
                 from.splice(i, 1);
             }
         }
+    }
+
+    /** Whether another region has every block of region `i`: a larger one, or of two alike the
+     * earlier. @param {number} i  its place among those made */
+    heldByAnother(i){
+        const { all, from, firsts } = this;
+        const own = firsts[from[i]];
+        if ('none' in own || all[from[i]].again !== undefined)
+        {
+            return false;
+        }
+        for (let k = 0; k < from.length; k++)
+        {
+            const other = firsts[from[k]];
+            if (k === i || 'none' in other || all[from[k]].again !== undefined)
+            {
+                continue;
+            }
+            const more = other.summary[BLOCKS] - own.summary[BLOCKS];
+            if ((more > 0 || more === 0 && k < i) && hasBlocksOf(other, own))
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Leaves out the regions whose address a batch before this one has: that one answers for it.
@@ -548,44 +557,32 @@ class Batch {
     }
 }
 
-/** @type {number[]} */
-const NO_KEYS = [];
-
-/** @param {Parameters<typeof eachKey>[0]} first @returns {number[]} the keys it answers */
-function keysOf(first){
-    /** @type {number[]} */
-    const keys = [];
-    eachKey(first, key=>keys.push(key));
-    return keys;
-}
-
 /**
- * Whether another region has every key of region `i`: a larger one, or of two alike the earlier.
- * @param {number} i @param {number[][]} keys  each region's
- * @param {Map<number, number[]>} holders  by key, the regions with it
+ * Whether a region has an entry at every block of another. Read in place: a set of each batch's
+ * keys was a third of the garbage of forming it.
+ * @param {Parameters<typeof eachKey>[0]} larger @param {Parameters<typeof eachKey>[0]} smaller
  */
-function heldByAnother(i, keys, holders){
-    const own = keys[i];
-    const others = own.length === 0 ? NO_KEYS : /** @type {number[]} */ (holders.get(own[0]));
-    for (let k = 0; k < others.length; k++)
+function hasBlocksOf(larger, smaller){
+    if ((larger.x87 ? larger.entryTop : ANY_TOP) !== (smaller.x87 ? smaller.entryTop : ANY_TOP))
     {
-        const other = others[k];
-        const more = keys[other].length - own.length;
-        if (other === i || more < 0 || more === 0 && other > i)
-        {
-            continue;
-        }
-        let at = 1;
-        while (at < own.length && holders.get(own[at])?.includes(other))
+        return false;
+    }
+    const inside = smaller.summary, among = larger.summary, width = WIDTHS[BLOCKS];
+    const count = among[BLOCKS];
+    for (let i = 0; i < inside[BLOCKS]; i++)
+    {
+        const block = inside[SUMMARY_PARTS + width * i];
+        let at = 0;
+        while (at < count && among[SUMMARY_PARTS + width * at] !== block)
         {
             at++;
         }
-        if (at === own.length)
+        if (at === count)
         {
-            return true;
+            return false;
         }
     }
-    return false;
+    return true;
 }
 
 /**
