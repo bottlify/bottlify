@@ -2514,6 +2514,8 @@ export function createHarness(canvas, how = {}){
         result.bridge = {
             sequence: metrics('bridge').sequence ?? [],
             hot: metrics('bridge').hot ?? [],
+            // Of the calls an executor waited 5 ms or more for: how many, how long.
+            longAnswers: metrics('bridge').longAnswers ?? null,
             // Every host function by the time its calls took since the start, with
             // how many: the ring above is the last few thousand calls, which a
             // thread waiting in a loop fills by itself.

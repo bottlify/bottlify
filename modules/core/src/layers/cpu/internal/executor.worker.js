@@ -26,6 +26,7 @@ import { portTranslator, translatorInbox } from '../../../system/translator-loan
 import { ANSWER_BOUNDS_US, Bell, FRAME_CALLS, Said, Word, clockUs, framesPrefix, lookFor,
     signalStopped } from './executor-channel.js';
 import { joined, openWords } from '@bottlify/cellar';
+import { Asked, longAnswers } from './long-answers.js';
 import { UNBROKEN_STEP, UNBROKEN_STEPS, unbrokenTable } from './unbroken.js';
 import { errorText } from '../../../system/error-text.js';
 import { tellOpen } from '../../../system/link-tell.js';
@@ -44,6 +45,8 @@ import { tellOpen } from '../../../system/link-tell.js';
  *     for all its executors' turns (`Bell`)
  * @property {import('../../../system/placed-words.js').PlacedWords} [unbroken]  the routines no
  *     slice ends inside
+ * @property {import('../../../system/placed-words.js').PlacedWords} [longAnswers]  the
+ *     process's table of what was waited long for
  * @property {import('../engine.js').WasmInterpreterModule | null} [interpreter]
  * @property {boolean} [store]  the process answers for the run's translation store
  * @property {string} [records]  its record prefix when held in the same cache
@@ -215,8 +218,8 @@ function framesAcross(link){
  *     & { parent: import('@bottlify/cellar').Link, extra: ExecutorStart }}
  *     here  the run's memory as this worker joined it, and its side of the link to the process
  */
-async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbroken, store,
-    cache, records, interpreter }, here)
+async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbroken,
+    longAnswers: longPlaced, store, cache, records, interpreter }, here)
 {
     const link = side.open(here.parent);
     opened = link;
@@ -338,10 +341,14 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         }
         return retired;
     };
-    /** A wait for the process's answer, in its own account. */
-    const noteWaited = (/** @type {number} */ ms)=>{
+    const long = longPlaced === undefined ? null : longAnswers(longPlaced);
+    /** A wait for the process's answer, in its own account. @param {number} asked  a trap, or of
+     * `Asked` @param {number} ms */
+    const noteWaited = (asked, ms)=>{
+        const us = Math.round(ms * 1000);
         spent.answerWaitMs += ms;
-        spent.answerWaits[underUs(Math.round(ms * 1000))]++;
+        spent.answerWaits[underUs(us)]++;
+        long?.note(asked, us);
     };
     const waitForAnswer = ()=>link.waitWords();
     host.onTrap((/** @type {number} */ value)=>{
@@ -353,7 +360,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         link.sendWords();
         host.outsideFrames(waitForAnswer);
         words.add(Word.EPOCH, 1);
-        noteWaited(performance.now() - asked);
+        noteWaited(value, performance.now() - asked);
         spent.traps++;
         const flags = link.answer[0];
         if ((flags & Said.HALTED) !== 0)
@@ -370,7 +377,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         const asked = performance.now();
         const flags = host.outsideFrames(()=>link.ask('executor', 'held', [address]));
         const ms = performance.now() - asked;
-        noteWaited(ms);
+        noteWaited(Asked.HELD, ms);
         spent.heldWaitMs += ms;
         spent.held++;
         return (flags & Said.CLAIMED) !== 0;
@@ -379,7 +386,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         const asked = performance.now();
         const flags = host.outsideFrames(()=>link.ask('executor', 'fault', [fault]));
         const ms = performance.now() - asked;
-        noteWaited(ms);
+        noteWaited(Asked.FAULT, ms);
         spent.faultWaitMs += ms;
         spent.faults++;
         return (flags & Said.CLAIMED) !== 0;

@@ -2044,6 +2044,12 @@ class Dispatcher {
         return held === undefined ? null : name === null ? held : functionOf(name, held);
     }
 
+    /** What the function a trap calls is named, whether called yet or not. @param {number} id
+     * @returns {string | undefined} */
+    nameOfTrap(id){
+        return this.functions[id]?.name ?? this.placedName(id) ?? this.pending[id]?.name;
+    }
+
     /** The whole name of an export placed, null for any other. @param {number} id */
     placedName(id){
         const library = this.placedIn[id];
@@ -2369,8 +2375,7 @@ class Dispatcher {
         const length = Math.max(this.functions.length, this.pending.length);
         for (let id = 0; id < length; id++)
         {
-            const name = this.functions[id]?.name ?? this.placedName(id)
-                ?? this.pending[id]?.name;
+            const name = this.nameOfTrap(id);
             const bare = name?.slice(name.indexOf('!') + 1) ?? '';
             if (name && (wanted.has(bare) || wanted.has(bare.replace(/[AW]$/, ''))))
             {

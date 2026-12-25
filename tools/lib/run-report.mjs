@@ -196,6 +196,45 @@ export function describeStretches({ stretches }){
 }
 
 /**
+ * Why an executor's translated code went over to reads that test their pages, and how often it
+ * came back (cork's `readSwitchesBy`): `faulted`, the program met a page it cannot reach;
+ * `holed`, a page of the space's run went away.
+ *
+ * @param {{ readSwitchesBy?: Record<string, { switched: number, returned: number }> }} cork
+ */
+export const describeReadSwitches = ({ readSwitchesBy: by })=>
+    `reads gone over to tested: ${by === undefined ? 'by reason not measured'
+        : Object.entries(by).map(([why, { switched, returned }])=>
+            `${why} ${switched}, came back ${returned}`).join('; ')}`;
+
+/**
+ * The calls the executors past the process's own waited 5 ms or more for the process to answer,
+ * the longest in all first: the names behind the last buckets of `answers by wait`.
+ *
+ * @param {{ name: string, count: number, ms: number, worstMs: number }[] | null | undefined} rows
+ *     the bridge's `longAnswers`; null where the process runs on one executor
+ * @param {number} [most]  rows told
+ * @returns {string[]}
+ */
+export function describeLongAnswers(rows, most = 20){
+    if (!rows)
+    {
+        return [`answers of 5 ms or more: not measured (${rows === null
+            ? 'one executor' : 'the report has none'})`];
+    }
+    if (rows.length === 0)
+    {
+        return ['answers of 5 ms or more: none'];
+    }
+    const sum = (/** @type {'count' | 'ms'} */ of)=>rows.reduce((all, row)=>all + row[of], 0);
+    return [`answers of 5 ms or more: ${sum('count')}, ${(sum('ms') / 1000).toFixed(2)} s waited`
+        + ' (call, times, ms in all, the longest):',
+    ...rows.slice(0, most).map(({ name, count, ms, worstMs })=>
+        `  ${name} ${count} ${ms.toFixed(0)} ${worstMs.toFixed(1)}`),
+    ...rows.length > most ? [`  and ${rows.length - most} calls more`] : []];
+}
+
+/**
  * What several executors of a process hold alike (cork's `heldDigests`): of the modules by
  * their bytes, and of the regions, which one executor may hold in a module of its own, the
  * wasm held past one holding of each.

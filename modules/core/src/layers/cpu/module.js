@@ -13,6 +13,7 @@ import { mayWait, openAccount } from '@bottlify/cellar';
 import { codeNudgesMade, releasedCode } from './internal/gc-nudge.js';
 import { NO_EXECUTOR_ROOM, createBell, createRemoteExecutor } from './internal/executor.js';
 import { STORE_SPACE } from './internal/store-relay.js';
+import { LONG_ANSWER_WORDS, longAnswers } from './internal/long-answers.js';
 import { UNBROKEN_WORDS, unbrokenTable } from './internal/unbroken.js';
 import { wholeAddress } from '../../system/address.js';
 import { placeWords } from '../../system/placed-words.js';
@@ -527,6 +528,7 @@ export function createCpuModule(){
              *          contexts: ReturnType<typeof contextStore>,
              *          placed: { run: import('@bottlify/cellar').MemoryHandle, at: number }[],
              *          unbroken: ReturnType<typeof unbrokenTable> | null,
+             *          longAnswers: ReturnType<typeof longAnswers> | null,
              *          beforeTrap: ((crossing: boolean) => boolean | void) | null,
              *          afterTrap: (() => void) | null,
              *          awaited: (() => boolean) | null,
@@ -588,6 +590,7 @@ export function createCpuModule(){
                 // The routines no slice ends inside, as every other executor reads them:
                 // placed once the process has others.
                 unbroken: null,
+                longAnswers: null,
                 beforeTrap: null,
                 afterTrap: null,
                 // Whether another executor waits for this one's answer (`awaitedBy`).
@@ -843,6 +846,7 @@ export function createCpuModule(){
             if (settings.executors > 1)
             {
                 state.unbroken = unbrokenTable(placeWords(forLife, UNBROKEN_WORDS));
+                state.longAnswers = longAnswers(placeWords(forLife, LONG_ANSWER_WORDS));
             }
 
             /** @type {(id: number) => void} */
@@ -1302,6 +1306,7 @@ export function createCpuModule(){
                             ...(settings.executorWorker
                                 ? { workerUrl: new URL(settings.executorWorker) } : {}),
                             unbroken: state.unbroken?.placed,
+                            longAnswers: state.longAnswers?.placed,
                             store: hostConfig.cork?.store ?? null,
                             cache: { join: cache.join, space: cache.space(STORE_SPACE) },
                             account: { room: cache.room, refused: memoryRefused,
@@ -2011,6 +2016,9 @@ export function createCpuModule(){
                             + ' executor\'s alone');
                     }
                 },
+                /** What the executors waited long for this thread to answer, by its trap or
+                 * `Asked`; null where the process runs on this thread alone. */
+                longAnswers: ()=>state.longAnswers?.rows() ?? null,
                 /**
                  * Tells this executor's translator when another executor waits
                  * for this one's answer: it stops forming at the next region and

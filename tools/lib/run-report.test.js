@@ -10,7 +10,7 @@ import { flatBytesOf } from '../../modules/core/src/app.js';
 import { describeBatchRooms, describeBuffers, describeCauses, describeFrames, describeRun,
     describeRelinkTook, describeRelinkWave, describeRelinked,
     describeNeed, describeShare, describeWakes,
-    describeLinks,
+    describeLinks, describeLongAnswers, describeReadSwitches,
     describeCodeDrops, describeCodeMarks, describeFootprint, describeHeldTwice, describeMade,
     describeMappings, describeMemoryRoad, describeSoundTaken,
     describeModuleLives, describeNoRoom, describePageFile, describeProcesses, describeReturns,
@@ -620,4 +620,23 @@ test('a stretch not translated is told with what came before it, and none is sai
         + ' instructions, at 0x40; ms from its start: -10 relink begins, 3 regions']);
     assert.match(describeStretches({ stretches: [] })[0], /none of 100 ms/);
     assert.match(describeStretches({})[0], /not measured/);
+});
+
+test('the calls an executor waited long for are told by name, and their absence by why', ()=>{
+    const rows = [{ name: 'USER32.dll!PeekMessageA', count: 3, ms: 33, worstMs: 21.5 },
+        { name: '(a fault)', count: 1, ms: 8, worstMs: 8 }];
+    assert.deepEqual(describeLongAnswers(rows), [
+        'answers of 5 ms or more: 4, 0.04 s waited (call, times, ms in all, the longest):',
+        '  USER32.dll!PeekMessageA 3 33 21.5', '  (a fault) 1 8 8.0']);
+    assert.equal(describeLongAnswers(rows, 1).at(-1), '  and 1 calls more');
+    assert.deepEqual(describeLongAnswers([]), ['answers of 5 ms or more: none']);
+    assert.match(describeLongAnswers(null)[0], /not measured \(one executor\)/);
+    assert.match(describeLongAnswers(undefined)[0], /not measured \(the report has none\)/);
+});
+
+test('the switches of reads are told by reason with those that came back', ()=>{
+    assert.equal(describeReadSwitches({ readSwitchesBy: { faulted: { switched: 1, returned: 0 },
+        holed: { switched: 2, returned: 1 } } }),
+    'reads gone over to tested: faulted 1, came back 0; holed 2, came back 1');
+    assert.match(describeReadSwitches({}), /by reason not measured$/);
 });
