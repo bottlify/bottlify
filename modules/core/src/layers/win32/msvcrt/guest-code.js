@@ -684,22 +684,10 @@ export function guestEntry(source, compiled, host, fallback){
                 }
                 slot++;
             }
-            else if (type === 'i64')
-            {
-                values.push(BigInt.asIntN(64, BigInt(args[slot + 1] >>> 0) << 32n
-                    | BigInt(args[slot] >>> 0)));
-                slot += 2;
-            }
-            else if (type === 'ptr')
-            {
-                // Whole from a 64-bit caller (the spec's `addresses`).
-                values.push(args[slot] >= 2 ** 32 ? args[slot] : args[slot] >>> 0);
-                slot++;
-            }
             else
             {
-                values.push(type === 'i32' ? args[slot] | 0 : args[slot] >>> 0);
-                slot++;
+                values.push(wholeNumber(type, args, slot));
+                slot += type === 'i64' ? 2 : 1;
             }
         }
         if (host.signs)
@@ -719,10 +707,15 @@ export function guestEntry(source, compiled, host, fallback){
                 return fallback.handler(args);
             } } : own;
         const result = helpers === null ? source(...values) : source(helpers, ...values);
-        if (handed)
-        {
-            return result;
-        }
+        return handed ? result : answered(result, nan, nans);
+    };
+    /**
+     * A result where the x86 leaves it.
+     *
+     * @param {any} result @param {import('./float.js').Words | null} nan
+     * @param {Map<number, import('./float.js').Words> | null} nans
+     */
+    const answered = (result, nan, nans)=>{
         for (let i = 0; i < onStack; i++)
         {
             /** @type {import('./float.js').FloatHost} */ (host.fpu).pop();
@@ -731,7 +724,7 @@ export function guestEntry(source, compiled, host, fallback){
         {
             case 'f64':
             case 'f32':
-                if (host.signs && nans.has(0))
+                if (host.signs && nans?.has(0))
                 {
                     leaveSigned(/** @type {import('./float.js').FloatHost} */ (host.fpu),
                         /** @type {import('./float.js').Words} */ (nans.get(0)), result < 0,
@@ -759,7 +752,50 @@ export function guestEntry(source, compiled, host, fallback){
                 return result;
         }
     };
-    return { ...guestExport(compiled, fallback), handler };
+    if (params.some(type=>type === 'x87' || type === 'f64' || type === 'f32'))
+    {
+        return { ...guestExport(compiled, fallback), handler };
+    }
+    // With no float among them there is no NaN to carry: nothing is made a call. The list is
+    // read out as the call is made, and may be the next call's by the time it returns.
+    /** @type {(number | bigint)[]} */
+    const values = [];
+    /** The call that `host()` hands over, and whether it did. */
+    let given = /** @type {number[]} */ ([]);
+    let handed = false;
+    const helpers = handsOver && guest && fallback ? { ...guest, host: ()=>{
+        const answer = fallback.handler(given);
+        handed = true;
+        return answer;
+    } } : guest;
+    /** @param {number[]} args */
+    const whole = args=>{
+        for (let i = 0, slot = 0; i < params.length; i++)
+        {
+            values[i] = wholeNumber(params[i], args, slot);
+            slot += params[i] === 'i64' ? 2 : 1;
+        }
+        given = args;
+        handed = false;
+        const result = helpers === null ? source(...values) : source(helpers, ...values);
+        return handed ? result : answered(result, null, null);
+    };
+    return { ...guestExport(compiled, fallback), handler: whole };
+}
+
+/**
+ * An argument that is no float, from its place in the 32-bit signature.
+ *
+ * @param {string} type @param {number[]} args @param {number} slot
+ */
+function wholeNumber(type, args, slot){
+    if (type === 'i64')
+    {
+        return BigInt.asIntN(64, BigInt(args[slot + 1] >>> 0) << 32n | BigInt(args[slot] >>> 0));
+    }
+    // An address is whole from a 64-bit caller (the spec's `addresses`).
+    return type === 'i32' ? args[slot] | 0
+        : type === 'ptr' && args[slot] >= 2 ** 32 ? args[slot] : args[slot] >>> 0;
 }
 
 /**
