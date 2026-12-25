@@ -36,7 +36,7 @@ test('the held code is told by the windows since it was last entered, and what c
     window(hot, back);
     window(hot);
     entered.step();
-    const { windows, regions, bytes, dead, returned, modules } = entered.report();
+    const { windows, regions, bytes, dead, returned, modules, youngest } = entered.report();
     assert.equal(windows, 5, 'a window not over is not read');
     const none = { 0: 0, 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0, older: 0, never: 0 };
     assert.deepEqual(regions, { ...none, 1: 1, 2: 1, 5: 1, never: 1 });
@@ -44,6 +44,9 @@ test('the held code is told by the windows since it was last entered, and what c
     assert.deepEqual(bytes, { ...none, 1: 1000, 2: 1000, 5: 300, never: 300 });
     assert.equal(dead, 2000);
     assert.deepEqual(returned, { ...none, 2: 1 });
+    // A module is as young as the last of its regions entered.
+    assert.deepEqual(youngest, { modules: { ...none, 1: 1, 5: 1 },
+        bytes: { ...none, 1: 4000, 5: 600 } });
     assert.deepEqual(modules.map(one=>one.bytes), [4000, 600]);
     assert.deepEqual([hot, back, gone, unmet].map(entered.lately), [true, false, false, false]);
     window();

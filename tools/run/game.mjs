@@ -79,7 +79,8 @@ import { fetchNativeHeap, nameNativeHeap, nativeHeapLines, startNativeHeap } fro
 import { SYMBOLS_DIR } from '../lib/electron-sym/where.mjs';
 import { describeNeed, describeWakes,
     describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames, describeRun,
-    describeCauses, describeHeldTwice, describeLinks, describeMade, describeModuleLives,
+    describeCauses, describeIdleModules,
+    describeHeldTwice, describeLinks, describeMade, describeModuleLives,
     describePageFile, describeProcesses, describeRelinkTook, describeRelinkWave,
     describeRelinked, describeReturns, describeRunCache, describeRunPlaces, describeBottle,
     describeEntryHash,
@@ -1077,6 +1078,7 @@ function describeCork(cork, say){
     }
     if (cork.entered)
     {
+        say(`    ${describeIdleModules(cork.entered)}`);
         // Of the held code, how long ago it was last entered (`enteredMs`), and what came back.
         const { windowMs, windows, bytes, regions, dead, returned, modules } = cork.entered;
         /** @param {Record<string, number>} of @param {(n: number) => string} as */

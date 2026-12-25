@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { flatBytesOf } from '../../modules/core/src/app.js';
 import { describeBatchRooms, describeBuffers, describeCauses, describeFrames, describeRun,
+    describeIdleModules,
     describeRelinkTook, describeRelinkWave, describeRelinked,
     describeNeed, describeShare, describeWakes,
     describeLinks,
@@ -377,6 +378,16 @@ test('what a run went on making is a line a minute, and what each reason met mor
         stored: 0 } } }, again: { new: [], calls: [['401000', 5], ['402000', 2]] } }),
     ['minute 0: new 3 (2 KB of code), 1 of them stored; relinked 2',
         'minute 4: calls 1 (1 KB of code)', 'most often calls: 401000 x5, 402000 x2']);
+});
+
+test('the modules that could go whole are told by how long, with what came back', ()=>{
+    const none = { 0: 0, 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0, older: 0, never: 0 };
+    assert.equal(describeIdleModules({ windowMs: 20_000, windows: 9,
+        youngest: { modules: { ...none, 0: 5, 2: 2, older: 1, never: 1 },
+            bytes: { ...none, 0: 4 << 20, 2: 2 << 20, older: 1 << 20, never: 1 << 19 } },
+        returned: { ...none, 1: 40, 3: 6, older: 1 } }),
+    'modules idle whole, of 9, 7.5 MiB, in 9 windows: 20 s 4, 3.5 MiB, 47 regions came back;'
+        + ' 60 s 2, 1.5 MiB, 7 regions came back; 120 s 2, 1.5 MiB, 1 regions came back');
 });
 
 test('the held regions are told by why they were made, those never entered first', ()=>{

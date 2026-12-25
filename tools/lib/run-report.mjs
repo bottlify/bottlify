@@ -239,6 +239,26 @@ export function describeMade({ minutes, again }){
 }
 
 /**
+ * The modules no region of which was entered for a window or longer, which could go whole, and
+ * what came back after as long: what letting them go would win and cost.
+ * @param {{ windowMs: number, windows: number, returned: Record<string, number>,
+ *     youngest: { modules: Record<string, number>, bytes: Record<string, number> } }} entered
+ */
+export function describeIdleModules({ windowMs, windows, returned, youngest }){
+    const ages = Object.keys(youngest.modules);
+    // Of a module, the windows since one entered it, this one among them; of what came back,
+    // those it was away.
+    /** @param {Record<string, number>} by @param {number} from */
+    const since = (by, from)=>ages.slice(from).reduce((sum, age)=>sum + (by[age] ?? 0), 0);
+    const rows = [2, 4, 7].map(from=>`${Math.round((from - 1) * windowMs / 1000)} s ${
+        since(youngest.modules, from)}, ${mib(since(youngest.bytes, from))} MiB, `
+        + `${since(returned, from - 1)} regions came back`);
+    return `modules idle whole, of ${since(youngest.modules, 0)}, ${
+        mib(since(youngest.bytes, 0))} MiB, in ${windows} windows: ${
+        rows.join('; ')}`;
+}
+
+/**
  * The held regions by why they were made (`madeLog`), and of each kind those never entered, the
  * most bytes of these first: what a rule that made fewer could spare.
  *

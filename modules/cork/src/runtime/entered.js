@@ -108,6 +108,9 @@ export function createEntered({ layout, buffer, everyMs, due, heldModules, spans
             const held = perAge();
             let dead = 0;
             const modules = [];
+            /** The modules by the windows since any region of each was entered, and their bytes:
+             * what could go whole. */
+            const youngest = { modules: perAge(), bytes: perAge() };
             for (const { bytes: size, functions, records } of heldModules.values())
             {
                 const live = functions > 0 ? size * Math.min(1, records.size / functions) : size;
@@ -140,6 +143,10 @@ export function createEntered({ layout, buffer, everyMs, due, heldModules, spans
                         one.neverBytes += age === 'never' ? live * weight / total : 0;
                     }
                 }
+                // The ages come youngest first.
+                const last = Object.keys(own).find(age=>own[age] > 0) ?? 'never';
+                youngest.modules[last]++;
+                youngest.bytes[last] += size;
                 for (const age of Object.keys(own))
                 {
                     held[age] += own[age];
@@ -154,7 +161,7 @@ export function createEntered({ layout, buffer, everyMs, due, heldModules, spans
             }
             return { windowMs: everyMs, windows, regions, bytes: held, dead: Math.round(dead),
                 ...causeOf === null ? {} : { byCause },
-                returned: { ...returned }, modules: modules.slice(0, 16) };
+                returned: { ...returned }, youngest, modules: modules.slice(0, 16) };
         },
     };
 }
