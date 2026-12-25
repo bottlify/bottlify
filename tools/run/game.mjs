@@ -86,7 +86,8 @@ import { describeNeed, describeWakes,
     describeWatchedLeft,
     describeShare, describeStoreModules,
     describeCodeDrops, describeCodeMarks, describeStart,
-    describeSpoiled, describeStoresOnCode, describeFootprint, describeMappings,
+    describeSpoiled, describeStoresOnCode, describeStretches, describeFootprint,
+    describeMappings,
     describeMemoryRoad, describeSoundTaken, describeTabMemory,
     describeWriteWatch, describeTogether, describeOpenings, describeTakenOff, takenOff,
     liveWriteWatch, parseWriteWatches } from '../lib/run-report.mjs';
@@ -1304,6 +1305,7 @@ function describeCork(cork, say){
         // layer's staleAt, the stall a repeated sound sat through.
         say(`    stalls: ${cork.stalls.map((/** @type {any} */ s)=>`${s.what}@${s.at}+${s.ms}`).join(' ')}`);
     }
+    describeStretches(cork).forEach(line=>say(`    ${line}`));
     if (cork.staleAt?.length)
     {
         say(`    repeated sound at: ${cork.staleAt.join(' ')}`);

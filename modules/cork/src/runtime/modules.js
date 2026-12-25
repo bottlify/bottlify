@@ -83,23 +83,33 @@ export function createModules(state){
     const { counts, refused } = rt;
     /** The runtime's own work as a clock, in milliseconds (`WORK_INSTRUCTIONS_PER_MS`). */
     const workMs = ()=>rt.corkRetired / WORK_INSTRUCTIONS_PER_MS;
-    // The five helper functions every region imports, defined once here and
-    // instantiated over this memory when the first region is published.
-    /** @type {any} */
-    let helperInstance = null;
     /** Whether regions are entered through a doorstep (`addDoorstep`). */
     const enters = layout.bits === 64 && table !== null && settings.doorstep !== false;
-    const helperImports = ()=>{
-        if (helperInstance === null)
+    /**
+     * What every region module is given: the runtime's memory, table and host calls, `Math`'s
+     * functions, and the helpers, a module of their own over this memory. One object for all,
+     * made with the first: an engine reads it as it links, and one a module was all garbage.
+     * @type {{ env: Record<string, WebAssembly.ImportValue> } | null}
+     */
+    let given = null;
+    const allImports = ()=>{
+        if (given === null)
         {
-            const module = new WebAssembly.Module(
+            const helpers = new WebAssembly.Module(
                 /** @type {Uint8Array<ArrayBuffer>} */ (buildHelpersModule(layout, sharedMemory,
                     enters)));
-            helperInstance = new WebAssembly.Instance(module,
-                { env: { memory, ...enters ? { table } : {} } }).exports;
+            given = { env: { memory, rdtsc: imports.rdtsc ?? (()=>{}), ...mathImports(),
+                trap: /** @type {WebAssembly.ImportValue} */ (imports.trap),
+                ...new WebAssembly.Instance(helpers,
+                    { env: { memory, ...enters ? { table } : {} } }).exports,
+                ...table ? { table } : {}, ...baseGlobals } };
         }
-        return /** @type {any} */ (helperInstance);
+        return given;
     };
+    /** @param {() => WebAssembly.Instance} linked  the module's own instance, once it is made */
+    const importsOf = linked=>(rt.transferChecks
+        ? { env: { ...allImports().env, checkTransfer: rt.transferChecks.hook(linked) } }
+        : allImports());
     /** @type {number[]} table indices of dropped regions, reused where modules are not
      * placed: a placed module's range is its own until its last region goes (`placeModule`) */
     const freeTable = [];
@@ -614,6 +624,7 @@ export function createModules(state){
             unrun.clear();
         }
         records.forEach(({ entry })=>unrun.add(entry));
+        rt.stretches?.event(`let go never entered, ${records.length} regions`);
         letGo(records, 'unrun');
     };
     /**
@@ -634,6 +645,7 @@ export function createModules(state){
         {
             retire(key);
         }
+        rt.stretches?.event(`let go, ${records.length} regions, ${held.bytes} bytes`);
         letGo(records, 'cold');
         counts.evictions++;
         counts.evictedRegions += records.length;
@@ -719,17 +731,7 @@ export function createModules(state){
                 whenCollected(compiled, countCollected, lives, { functions, bytes });
             }
             /** @type {WebAssembly.Instance} */
-            const instance = new WebAssembly.Instance(compiled, {
-                env: {
-                    memory, trap: imports.trap,
-                    rdtsc: imports.rdtsc ?? (()=>{}),
-                    ...mathImports(), ...helperImports(), ...(table ? { table } : {}),
-                    ...baseGlobals,
-                    ...rt.transferChecks ? {
-                        checkTransfer: rt.transferChecks.hook(()=>instance),
-                    } : {},
-                },
-            });
+            const instance = new WebAssembly.Instance(compiled, importsOf(()=>instance));
             counts.modules++;
             lives.instances++;
             whenCollected(instance, countCollected, lives, null);
@@ -794,7 +796,8 @@ export function createModules(state){
         /** What `lives` counts, or null where the engine tells no collection. */
         moduleLives: ()=>(tellsCollected ? { ...lives } : null),
         /** Long mode's way into a region by its place in the table, or null (`enterRegion`). */
-        doorstep: ()=>(enters ? helperImports().enter : null),
+        doorstep: ()=>(enters ? /** @type {(label: number, budget: number, index: number) => number} */
+            (allImports().env.enter) : null),
         bindFunction,
         releaseFunction,
         placedLive,

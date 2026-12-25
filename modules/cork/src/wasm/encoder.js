@@ -27,6 +27,7 @@
  */
 
 import { FRAME_ENTRY_BITS } from '@bottlify/cellar';
+import { functionReferences } from './calls.js';
 
 /** Value types, by their byte. */
 export const ValType = Object.freeze({
@@ -207,6 +208,47 @@ const SIMD_STORE = 11;
 const HIGH_HALF = -(2n ** 32n);
 /** A function's locals where its body says them (`whole`). @type {never[]} */
 const SAID_IN_BODY = [];
+
+/** Of a body that calls nothing, or one that came as bytes. @type {number[]} */
+const NOWHERE = [];
+/** Lists for where calls are written, given back by the bodies and modules done with. */
+const SPARE_CALLS = /** @type {number[][]} */ ([]);
+
+/** @param {number[]} calls  one done with @returns {number[]}  what stands in its place */
+function spareCalls(calls){
+    if (calls !== NOWHERE && SPARE_CALLS.length < 8)
+    {
+        SPARE_CALLS.push(calls);
+    }
+    return NOWHERE;
+}
+
+/** An import's or an export's kind: a function. */
+const FUNCTION = 0;
+
+/** @param {number[]} entry  an import's, its two names under 128 bytes each */
+function kindOf(entry){
+    const field = 1 + entry[0];
+    return entry[field + 1 + entry[field]];
+}
+
+/** What `functionReferences` fills. @type {number[]} */
+const named = [];
+
+
+/** The function index written at `at`. @param {Uint8Array} body @param {number} at */
+function indexAt(body, at){
+    let index = 0;
+    for (let shift = 0; ; shift += 7)
+    {
+        const byte = body[at++];
+        index |= (byte & 127) << shift;
+        if (byte < 128)
+        {
+            return index;
+        }
+    }
+}
 Object.freeze(SAID_IN_BODY);
 
 /** No bytes, shared and never written: a body's touched locals before it touches one, a
@@ -328,6 +370,7 @@ export class Body {
         this.buffer = typeof capacity === 'number' ? bufferOf(capacity) : capacity;
         this.spanStart = 0;
         this.spanHint = 0;
+        this.spanCall = 0;
         /** Bytes written. */
         this.size = 0;
         /**
@@ -361,6 +404,10 @@ export class Body {
         this.touched = NO_LOCALS;
         /** Where the branches marked unlikely start, in bytes. @type {number[]} */
         this.hints = NO_HINTS;
+        /** Where the functions its calls name are written, in bytes, `called` of them: a list of
+         * the spare ones from its first call on, what is past them stale. */
+        this.calls = NOWHERE;
+        this.called = 0;
         /** Whether the body reads where the process's range lies from the global (`rangeAt`). */
         this.ranged = false;
         /** The parameter that carries where the range lies, else -1 (`rangeAt`). */
@@ -516,11 +563,14 @@ export class Body {
         this.buffer = NONE;
         this.spanStart = 0;
         this.spanHint = 0;
+        this.spanCall = 0;
         this.size = 0;
         this.setEnd = -1;
         this.constantEnd = -1;
         this.pushEnd = -1;
         this.hints = NO_HINTS;
+        this.calls = spareCalls(this.calls);
+        this.called = 0;
         this.ranged = false;
         this.range = -1;
         return this;
@@ -664,7 +714,7 @@ export class Body {
         }
         const shift = this.size - start;
         this.reserve(end - start);
-        const { buffer, hints } = source;
+        const { buffer, hints, calls } = source;
         for (let i = start; i < end; i++)
         {
             this.buffer[i + shift] = buffer[i];
@@ -672,6 +722,10 @@ export class Body {
         while (source.spanHint < hints.length && hints[source.spanHint] < end)
         {
             this.hint(hints[source.spanHint++] + shift);
+        }
+        while (source.spanCall < source.called && calls[source.spanCall] < end)
+        {
+            this.noteCall(calls[source.spanCall++] + shift);
         }
         source.spanStart = end;
         this.size = end + shift;
@@ -956,9 +1010,19 @@ export class Body {
         return this.byte(0x0f);
     }
 
+    /** Notes where a function that is called is written. @param {number} at */
+    noteCall(at){
+        if (this.calls === NOWHERE)
+        {
+            this.calls = SPARE_CALLS.pop() ?? [];
+        }
+        this.calls[this.called++] = at;
+        return this;
+    }
+
     /** @param {number} functionIndex */
     call(functionIndex){
-        return this.byte(0x10).u32(functionIndex);
+        return this.byte(0x10).noteCall(this.size).u32(functionIndex);
     }
 
     /** @param {number} typeIndex @param {number} table */
@@ -968,7 +1032,7 @@ export class Body {
 
     /** A tail call. @param {number} functionIndex */
     returnCall(functionIndex){
-        return this.byte(0x12).u32(functionIndex);
+        return this.byte(0x12).noteCall(this.size).u32(functionIndex);
     }
 
     /** @param {number} typeIndex @param {number} table */
@@ -1364,12 +1428,18 @@ export class ModuleBuilder {
         /** @type {number[][]} import entries, in declaration order */
         this.imports = [];
         this.importedFunctions = 0;
+        /** The fields of the functions imported, by index. @type {string[]} */
+        this.functionFields = [];
         this.importedGlobals = 0;
         /** By function, its body, `end` included: a view of `held` (`stored`).
          * Locals are the wasm declarations, shared with the function record.
          * @type {{ typeIndex: number, locals: number[], body: Uint8Array,
-         *     hints: number[] }[]} */
+         *     hints: number[], calls: number, called: number }[]} calls: where in the module's
+         *     `calls` its own begin, and how many; -1 where the body came as bytes */
         this.functions = [];
+        /** By function, where in its body the functions it calls are written, `called` in all. */
+        this.calls = SPARE_CALLS.pop() ?? [];
+        this.called = 0;
         /**
          * The buffers the bodies lie in until `toBytes` lays them out into the module and
          * gives these to the next bodies: chunks a body is copied into after the others
@@ -1409,7 +1479,7 @@ export class ModuleBuilder {
         }
         return {
             types: this.types.slice(), typeBytes: Uint8Array.from(this.typeBytes.flat()),
-            count: this.imports.length, imports: Uint8Array.from(this.imports.flat()),
+            imports: this.imports, functionFields: this.functionFields,
             importedFunctions: this.importedFunctions, importedGlobals: this.importedGlobals,
             importsRange: this.importsRange, importedTable: this.importedTable,
         };
@@ -1424,6 +1494,7 @@ export class ModuleBuilder {
         }
         this.prefix = prefix;
         this.types = prefix.types.slice();
+        this.functionFields = prefix.functionFields.slice();
         this.importedFunctions = prefix.importedFunctions;
         this.importedGlobals = prefix.importedGlobals;
         this.importsRange = prefix.importsRange;
@@ -1471,7 +1542,8 @@ export class ModuleBuilder {
         {
             throw new Error('encoder: imports come before functions, which index after them');
         }
-        this.imports.push([...name(module), ...name(field), 0x00, ...leb128u(typeIndex)]);
+        this.imports.push([...name(module), ...name(field), FUNCTION, ...leb128u(typeIndex)]);
+        this.functionFields.push(field);
         return this.importedFunctions++;
     }
 
@@ -1552,7 +1624,8 @@ export class ModuleBuilder {
      */
     reserveFunction(typeIndex){
         const index = this.importedFunctions + this.functions.length;
-        this.functions.push({ typeIndex, locals: [0], body: this.stored(TRAPS), hints: [] });
+        this.functions.push({ typeIndex, locals: [0], body: this.stored(TRAPS), hints: [],
+            calls: 0, called: 0 });
         return index;
     }
 
@@ -1582,7 +1655,10 @@ export class ModuleBuilder {
      * @param {number[]} hints @param {number} [at] @param {string} [exportAs] */
     defined(typeIndex, declared, body, hints, at, exportAs){
         const index = at ?? this.importedFunctions + this.functions.length;
-        const entry = { typeIndex, locals: declared, body: this.stored(body), hints };
+        const called = body instanceof Body ? body.called : -1;
+        const calls = this.noteCalls(body instanceof Body ? body.calls : NOWHERE, called);
+        const entry = { typeIndex, locals: declared, body: this.stored(body), hints, calls,
+            called };
         if (at === undefined)
         {
             this.functions.push(entry);
@@ -1598,11 +1674,25 @@ export class ModuleBuilder {
         return index;
     }
 
+    /** Keeps where a function's calls are written. @param {number[]} calls
+     * @param {number} called @returns {number}  where they begin in `calls` */
+    noteCalls(calls, called){
+        const from = this.called;
+        for (let k = 0; k < called; k++)
+        {
+            this.calls[this.called++] = calls[k];
+        }
+        return from;
+    }
+
     /** A function as another module has it, its locals' declarations and its code in one, copied.
      * @param {number} typeIndex @param {Uint8Array} bytes
-     * @param {number[]} hints  counted from the declarations on */
-    whole(typeIndex, bytes, hints){
-        this.functions.push({ typeIndex, locals: SAID_IN_BODY, body: this.stored(bytes), hints });
+     * @param {number[]} hints  counted from the declarations on
+     * @param {number[]} calls  where the functions it calls are written, counted so too
+     * @param {number} called  how many */
+    whole(typeIndex, bytes, hints, calls, called){
+        this.functions.push({ typeIndex, locals: SAID_IN_BODY, body: this.stored(bytes), hints,
+            calls: this.noteCalls(calls, called), called });
     }
 
     /**
@@ -1790,6 +1880,7 @@ export class ModuleBuilder {
             spare(buffer);
         }
         this.held = [];
+        this.calls = spareCalls(this.calls);
         this.chunk = NONE;
         this.scratch = NONE;
         return out;
@@ -1812,6 +1903,9 @@ class Sections extends Body {
         this.lengths = [];
         this.count = 0;
         this.extra = 0;
+        /** Where each imported function goes, -1 for one left out, and past them how many stay;
+         * empty for a module written as it is (`keepCalled`). @type {number[]} */
+        this.places = [];
     }
 
     /** @param {number} value */
@@ -1874,13 +1968,129 @@ class Sections extends Body {
         return this;
     }
 
+    /**
+     * Finds which of the functions a module imports it calls or names, and writes every function
+     * index its bodies name as the module without the others has it (`placeOf`), in as many bytes
+     * as it took, so that no body moves. An engine makes a stub for each import of each module:
+     * 390 bytes of machine code in WebKit 2.52.6, and twenty were given where four were called.
+     *
+     * @param {ModuleBuilder} m
+     */
+    keepCalled(m){
+        const { functions, importedFunctions: imported } = m;
+        const { places } = this;
+        places.length = 0;
+        for (const one of functions)
+        {
+            if (one.called < 0)
+            {
+                const count = functionReferences(one.body, named);
+                if (count < 0)
+                {
+                    // An instruction whose length is not known: the module as it is.
+                    return;
+                }
+                for (let k = 0; k < count; k++)
+                {
+                    named[k] = named[3 * k];
+                }
+                one.calls = m.noteCalls(named, count);
+                one.called = count;
+            }
+        }
+        for (let i = 0; i < imported; i++)
+        {
+            places.push(-1);
+        }
+        for (const { body, calls, called } of functions)
+        {
+            for (let k = calls; k < calls + called; k++)
+            {
+                this.keep(indexAt(body, m.calls[k]));
+            }
+        }
+        for (const { kind, index } of m.exports)
+        {
+            if (kind === FUNCTION)
+            {
+                this.keep(index);
+            }
+        }
+        for (const element of m.elements)
+        {
+            for (const index of element.functions)
+            {
+                this.keep(index);
+            }
+        }
+        let kept = 0;
+        for (let i = 0; i < imported; i++)
+        {
+            places[i] = places[i] < 0 ? -1 : kept++;
+        }
+        places.push(kept);
+        for (const { body, calls, called } of functions)
+        {
+            for (let k = calls; k < calls + called; k++)
+            {
+                let at = m.calls[k];
+                let index = this.placeOf(indexAt(body, at));
+                for (let more = 128; more; at++, index >>>= 7)
+                {
+                    more = body[at] & 128;
+                    body[at] = index & 127 | more;
+                }
+            }
+        }
+    }
+
+    /** @param {number} index */
+    keep(index){
+        if (index < this.places.length)
+        {
+            this.places[index] = 0;
+        }
+    }
+
+    /** Where a function lies in the module as it is written: its own after the imports kept
+     * (`keepCalled`). @param {number} index  as the module's builder counts */
+    placeOf(index){
+        const { places } = this;
+        const imported = places.length - 1;
+        return imported < 0 ? index
+            : index < imported ? places[index] : index - imported + places[imported];
+    }
+
+    /** The import section, without the functions nothing calls. @param {ModuleBuilder} m */
+    importsOf(m){
+        const { places } = this;
+        const slot = this.begin(2);
+        const shared = m.prefix?.imports ?? [];
+        const all = shared.length + m.imports.length;
+        const dropped = places.length === 0 ? 0 : places.length - 1 - places[places.length - 1];
+        this.u32(all - dropped);
+        for (let i = 0, functions = 0; i < all; i++)
+        {
+            const entry = i < shared.length ? shared[i] : m.imports[i - shared.length];
+            if (kindOf(entry) === FUNCTION && this.placeOf(functions++) < 0)
+            {
+                continue;
+            }
+            this.reserve(entry.length);
+            this.buffer.set(entry, this.size);
+            this.size += entry.length;
+        }
+        this.finish(slot);
+    }
+
     /** @param {ModuleBuilder} m @param {number} before */
     encode(m, before){
         this.buffer = bufferOf(1024);
         this.size = this.spanStart = this.count = this.extra = 0;
         this.byte(0).byte(0x61).byte(0x73).byte(0x6d).byte(1).byte(0).byte(0).byte(0);
         this.entries(1, m.typeBytes, m.prefix?.types.length, m.prefix?.typeBytes);
-        this.entries(2, m.imports, m.prefix?.count, m.prefix?.imports);
+        this.keepCalled(m);
+        this.importsOf(m);
         const functions = m.functions;
         const types = this.begin(3);
         this.u32(functions.length);
@@ -1910,7 +2120,8 @@ class Sections extends Body {
         for (let i = 0; i < m.exports.length; i++)
         {
             const entry = m.exports[i];
-            this.text(entry.field).byte(entry.kind).u32(entry.index);
+            this.text(entry.field).byte(entry.kind)
+                .u32(entry.kind === FUNCTION ? this.placeOf(entry.index) : entry.index);
         }
         this.finish(exports);
         const elements = this.begin(9);
@@ -1922,7 +2133,7 @@ class Sections extends Body {
             for (let k = 0; k < entry.functions.length; k++)
             {
                 const index = entry.functions[k];
-                this.u32(index);
+                this.u32(this.placeOf(index));
             }
         }
         this.finish(elements);
@@ -1936,7 +2147,7 @@ class Sections extends Body {
                 const { locals, hints: marked } = functions[i];
                 if (marked.length)
                 {
-                    this.u32(m.importedFunctions + i).u32(marked.length);
+                    this.u32(this.placeOf(m.importedFunctions + i)).u32(marked.length);
                     for (let k = 0; k < marked.length; k++)
                     {
                         this.u32(locals.length + marked[k]).byte(1).byte(0);
@@ -1965,7 +2176,7 @@ class Sections extends Body {
                 const text = m.functionNames[i];
                 if (text !== undefined)
                 {
-                    this.u32(i);
+                    this.u32(this.placeOf(i));
                     this.text(text);
                 }
             }

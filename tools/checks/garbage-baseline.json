@@ -710,7 +710,6 @@
    "engine": {
     "sites": {
      "account modules/core/src/layers/kernel/internal/threads.js": 0.04,
-     "foldName modules/core/src/system/text.js": 68.8,
      "foldPhysical modules/core/src/layers/cpu/internal/cork-host.js": 81.2,
      "measureRates modules/core/src/layers/bridge/internal/dispatch.js": 0.0381,
      "read modules/core/src/layers/filesystem/internal/page-file.js": 80.4,
@@ -805,6 +804,55 @@
      "view modules/core/src/layers/graphics/d3d8/commands.js": 6240
     },
     "numbers": 728
+   }
+  },
+  "load": {
+   "engine": {
+    "sites": {
+     "(anonymous) modules/core/src/layers/win32/kernel32/files.js": 358,
+     "(anonymous) modules/core/src/layers/win32/kernel32/vfs.js": 106,
+     "(no JS caller)": 0.113,
+     "account modules/core/src/layers/kernel/internal/threads.js": 0.138,
+     "allocate modules/core/src/layers/win32/kernel32/guest-heap.js": 25.1,
+     "backRange modules/core/src/layers/cpu/internal/cork-host.js": 42.3,
+     "close modules/core/src/layers/filesystem/internal/handles.js": 86.4,
+     "decode modules/core/src/system/text.js": 236,
+     "deviceOf modules/core/src/layers/win32/kernel32/vfs.js": 142,
+     "driveRelative modules/core/src/layers/win32/kernel32/files.js": 160,
+     "findByte modules/core/src/layers/memory/internal/accessors.js": 58.4,
+     "foldName modules/core/src/system/text.js": 144,
+     "foldPhysical modules/core/src/layers/cpu/internal/cork-host.js": 312,
+     "formatPath modules/core/src/layers/filesystem/internal/paths.js": 211,
+     "fullPath modules/core/src/layers/win32/kernel32/files.js": 387,
+     "insert modules/core/src/layers/win32/kernel32/heap.js": 122,
+     "isAbsolute modules/core/src/layers/win32/kernel32/files.js": 82.2,
+     "libraryAt modules/core/src/layers/win32/kernel32/files.js": 71.2,
+     "lookUp modules/core/src/layers/filesystem/internal/tree.js": 157,
+     "measureRates modules/core/src/layers/bridge/internal/dispatch.js": 0.222,
+     "nameRefusal modules/core/src/layers/win32/kernel32/files.js": 167,
+     "onDrive modules/core/src/layers/filesystem/module.js": 169,
+     "onVolume modules/core/src/layers/filesystem/module.js": 194,
+     "open modules/core/src/layers/filesystem/internal/handles.js": 374,
+     "open modules/core/src/layers/filesystem/module.js": 133,
+     "open modules/core/src/layers/win32/kernel32/vfs.js": 77,
+     "openPath modules/core/src/layers/win32/kernel32/files.js": 63,
+     "openPathOnce modules/core/src/layers/win32/kernel32/files.js": 501,
+     "parentOf modules/core/src/layers/win32/kernel32/files.js": 24.6,
+     "place modules/core/src/layers/win32/kernel32/heap.js": 76.7,
+     "read modules/core/src/layers/filesystem/internal/page-file.js": 76,
+     "remember modules/core/src/layers/filesystem/internal/tree.js": 29.9,
+     "remove modules/core/src/layers/win32/kernel32/heap.js": 41.8,
+     "resolve modules/core/src/layers/filesystem/module.js": 143,
+     "settled modules/core/src/layers/win32/kernel32/heap.js": 30.8,
+     "stat modules/core/src/layers/filesystem/internal/page-file.js": 90.7,
+     "stat modules/core/src/layers/filesystem/internal/tree.js": 304,
+     "stat modules/core/src/layers/win32/kernel32/vfs.js": 261,
+     "stepAt cellar/src/buddy.js": 0.109,
+     "systemProgramAt modules/core/src/layers/win32/programs/table.js": 107,
+     "tell modules/core/src/layers/win32/kernel32/vfs.js": 83.6,
+     "wildcardName modules/core/src/layers/win32/kernel32/files.js": 83.1
+    },
+    "numbers": 88.3
    }
   }
  }

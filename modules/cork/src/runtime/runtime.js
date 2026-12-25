@@ -121,8 +121,8 @@ export function createCorkRuntime(env){
         } });
     // The parts, each made over what the base and the parts before it hold (a part reads
     // what a later one makes through the state, when it runs).
-    const { noteStall, exits, untranslatedBy, interpretedAt, forcedStep, counters, counts,
-        figures, diagnostics
+    const { noteStall, stretches, exits, untranslatedBy, interpretedAt, forcedStep, counters,
+        counts, figures, diagnostics
     } = join(rt, createDiagnostics(rt));
     const { candidates, enqueue, barrenHas, misses, exitTargets, bornAt,
         EXIT_TARGETS_CAP, variantHeat, MISSES_CAP, decay, decayMisses, overdue
@@ -146,7 +146,7 @@ export function createCorkRuntime(env){
     const { heldOnEntry, closedIn, copiesWanted } = join(rt, createRegions(rt));
     const { readsFaulted, precisionMissed, floatMissed, heldMissed, shapeMissed, stackCodeSeen,
         frameMissed, watchable, untestedFrom
-    } = join(rt, createVariants(rt, env.onStackChecks, env.onFramesMapped));
+    } = join(rt, createVariants(rt, env.onStackChecks, env.onFramesMapped, env.settled));
     const { liftVolatile, invalidatePage, storeIntoBlock, translatable, stored,
         codeWritten, tellOthers,
         takeWrites, markWritten, takeCodeWrites, noteStack } = join(rt, createCodeWrites(rt));
@@ -613,11 +613,12 @@ export function createCorkRuntime(env){
         /** A page of the run may be away: a read tests its page until `runWhole` is said again. */
         runHoled: ()=>rt.runHoled(),
         /** Whether accesses through esp go untested, as they do until a stack is told of that
-         * they must not (`stackOffRun`). */
+         * they must not (`stackOff`). */
         stacksLoose: ()=>rt.loose,
-        /** A stack lies where the space's run does not reach: accesses through esp are tested
-         * from now on, and a region that works on that stack misses as any other does. */
-        stackOffRun: ()=>stackCodeSeen('stackFar', 'a stack its run does not reach'),
+        /** esp points into memory that is not its thread's stack: accesses through it are tested
+         * from now on, and a region that works there misses as any other does.
+         * @param {string} said  where, for the report */
+        stackOff: said=>stackCodeSeen('stackLeft', said),
         /** The host's space left its run (`inRun`): regions read the frame table from now on. */
         runLeft: ()=>rt.framesMapped(),
         /** The host's interpreter made the access a region left before at `at`, which its run
@@ -735,6 +736,7 @@ export function createCorkRuntime(env){
             return true;
         },
         noteStall,
+        noteSlice: stretches?.slice,
         seenWith,
         /** @param {number} page */
         holdsPage: page=>(pages.get(page) & PageFlag.HAS_CODE) !== 0,

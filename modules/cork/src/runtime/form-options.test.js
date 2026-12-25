@@ -26,6 +26,8 @@ test('an engine\'s own defaults stand under what a host asks, and no other engin
     assert.ok(SHORT < REGION_BLOCKS, `${SHORT} blocks`);
     assert.equal(blocksOf({ engine: 'JavaScriptCore', maxRegionBlocks: 64 }), 64);
     assert.deepEqual([{}, { engine: 'V8' }].map(blocksOf), [REGION_BLOCKS, REGION_BLOCKS]);
+    assert.deepEqual([{}, { engine: 'V8' }, { engine: 'JavaScriptCore' }]
+        .map(config=>runtimeSettings(config).relinkAfter), [16, 16, 0], 'no relink there');
 });
 
 test('a region has no more blocks than its engine\'s bound, and is stored for that', async()=>{
