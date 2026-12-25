@@ -693,8 +693,9 @@ export function processController(deps){
                             journal.end('idle-deadline');
                             if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
                             {
-                                journal.note(`idle-deadline ${kernel.nextDeadlineOn?.()
-                                    ?? 'timer'}`, journal.measured());
+                                journal.note(noteName('idle-deadline',
+                                    kernel.nextDeadlineOn?.() ?? 'timer', false),
+                                journal.measured());
                             }
                             continue;
                         }

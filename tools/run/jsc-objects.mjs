@@ -24,6 +24,7 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { REPO_ROOT, isMain, number, option } from '../lib/common.mjs';
 import { ENDLESS } from '../lib/endless-programs.mjs';
+import { ITERATOR } from '../lib/jsc-places.mjs';
 
 const RUN = fileURLToPath(new URL('./jsc-objects-run.mjs', import.meta.url));
 
@@ -53,7 +54,8 @@ const USUAL = 48;
  * @param {Place[]} places @param {number} steps @param {number} top @returns {string[]}
  */
 function byWeight(places, steps, top){
-    const each = places.map(one=>({ ...one, weight: one.count * (BYTES[one.kind] ?? USUAL) }))
+    const each = places.filter(one=>one.kind !== ITERATOR)
+        .map(one=>({ ...one, weight: one.count * (BYTES[one.kind] ?? USUAL) }))
         .sort((a, b)=>b.weight - a.weight);
     /** @type {Map<string, number>} */
     const files = new Map();
