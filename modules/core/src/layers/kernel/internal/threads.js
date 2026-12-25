@@ -84,14 +84,16 @@ const threadFields = slotLayout({
     answeredElsewhere: 'boolean', affinityMask: 'optional',
 }, ['lastRanAt', 'readySince', 'quantumUsed', 'sinceWait', 'betweenWaits', 'perMs',
     'cpuMs', 'crossRate', 'instructions', 'elsewhere', 'hostTotal', 'blockedAt',
-    'wokenAt', 'publishedAt', 'had', 'readyMs', 'windowCpu', 'windowCrossed'],
+    'wokenAt', 'publishedAt', 'had', 'readyMs', 'windowCpu', 'windowCrossed', 'crowdedMs',
+    'windowCrowded'],
 toldQueue('state', 'awaitingHost', 'suspendCount', 'priority', 'affinityMask'));
 const { lastRanAt: LAST_RAN, readySince: READY_SINCE, quantumUsed: QUANTUM_USED,
     sinceWait: SINCE_WAIT, betweenWaits: BETWEEN_WAITS, perMs: RATE, cpuMs: CPU,
     crossRate: CROSS, instructions: RETIRED, elsewhere: ELSEWHERE, hostTotal: HOST_TOTAL,
     blockedAt: BLOCKED_AT, wokenAt: WOKEN_AT, publishedAt: PUBLISHED_AT, had: HAD,
     readyMs: READY_MS, windowCpu: WINDOW_CPU,
-    windowCrossed: WINDOW_CROSSED } = threadFields.index;
+    windowCrossed: WINDOW_CROSSED,
+    crowdedMs: CROWDED, windowCrowded: WINDOW_CROWDED } = threadFields.index;
 
 /**
  * What `times` holds: when the last slice ended; the processor time the threads took;
@@ -1346,6 +1348,7 @@ export function createScheduler(options){
     const account = (next, instructions, from, at, asked = quantum, remote)=>{
         const began = remote ? remote.began : times[BEGAN];
         next.ranHere = remote === undefined && next !== dweller;
+        next.wentOn = false;
         const row = threadFields.numbers(next);
         // Resumed during the slice and suspended again by its end: passed over at a
         // choice it could have had (`resume`).
@@ -1525,6 +1528,7 @@ export function createScheduler(options){
         if (queue.state(next) === ThreadState.RUNNING)
         {
             next.state = ThreadState.READY;
+            next.wentOn = true;
             row[READY_SINCE] = now();
             next.rejoined = false;
             if (row[QUANTUM_USED] >= quantumMs)
@@ -1939,6 +1943,7 @@ export function createScheduler(options){
             }
             row[WINDOW_CPU] = row[CPU];
             row[WINDOW_CROSSED] = thread.crossings;
+            row[WINDOW_CROWDED] = row[CROWDED];
         }
     };
     /** Whether a thread waiting for nothing may run on `index`, not here. @param {number} index */
@@ -2047,10 +2052,22 @@ export function createScheduler(options){
             {
                 settleDweller(remotes, at, at - needLooked);
             }
+            if (filling !== null && dweller === null)
+            {
+                const row = threadFields.numbers(filling);
+                need.crowded(row[CROWDED] - row[WINDOW_CROWDED]);
+            }
             noteWindow(at - needLooked);
         }
         needLooked = at;
         need.look(at, remotes, needOpening !== 0);
+        if (byNeed && filling !== null && dweller === null && need.wantsMore())
+        {
+            // It fills the only one it may live on, and nobody stands ready to ask.
+            askedFor = 0;
+            askFor(filling, remotes);
+            return;
+        }
         for (let last = remotes.length - 1; last >= 0; last--)
         {
             const { index } = remotes[last];
@@ -2756,6 +2773,11 @@ export function createScheduler(options){
         if (next.stoodWoken)
         {
             noteWoken(next, wakes.here, began);
+        }
+        if (next.wentOn)
+        {
+            const its = threadFields.numbers(next);
+            its[CROWDED] += began - its[LAST_RAN];
         }
         // `next` runs by now, and is none of them.
         readyAtSlice = queue.standing();
@@ -3552,6 +3574,9 @@ export function createScheduler(options){
                 meeting: null,
                 /** What it retired on other executors. */
                 elsewhere: 0,
+                /** Host ms it could run since its slice ran out, and did not. */
+                crowdedMs: 0,
+                windowCrowded: 0,
                 /** Host ms its calls took this executor (`noteHostTime`), a number from the start. */
                 hostTotal: 0,
                 /**
@@ -3601,6 +3626,8 @@ export function createScheduler(options){
                 betweenWaits: -1,
                 /** Whether its last slice was on the process's own executor. */
                 ranHere: false,
+                /** Whether its last slice ran out: it could run since. */
+                wentOn: false,
                 /** Host ms it may still stand for visitors here (`waitsHere`). */
                 patience: VISIT_MS,
                 /** Back from a wait and not run since (`rejoin`). */
@@ -4128,6 +4155,7 @@ export function createScheduler(options){
          * @returns {number | null} the count before, or null when refused
          */
         suspend(thread){
+            thread.wentOn = false;
             const previous = thread.suspendCount;
             if (previous - thread.frozen >= MAXIMUM_SUSPEND_COUNT)
             {
@@ -4471,7 +4499,8 @@ export function createScheduler(options){
                 // When an executor was opened by need or let go, in ms of the run, and the share of
                 // the window that made it; those opened again within a minute; and the threads
                 // that ran whole windows with no call into the host.
-                fills: { thread: dweller?.name ?? null, on: dwellsOn, moves: dwellerMoves },
+                fills: { thread: dweller?.name ?? null, on: dwellsOn, moves: dwellerMoves,
+                    crowd: need.crowd() },
                 executorNeed: { share: need.share(), soonAgain: needs.soonAgain,
                     changes: needs.changes.map(({ at, index, opened, share })=>
                         ({ atMs: Math.round(at - together.first * 1000), index, opened, share })),
