@@ -4250,6 +4250,19 @@ export function takeFrames(e, pointer, bytes){
 }
 
 /**
+ * The accesses from here to `unarm` have addresses in the frame `takeFrame` took for `pointer`:
+ * `inFrame` where nothing is to be made for it.
+ *
+ * @param {E} e @param {number} pointer
+ */
+export function arm(e, pointer){
+    if (e.frames !== null)
+    {
+        e.frames.armed = e.frameDelta(pointer);
+    }
+}
+
+/**
  * Emits accesses whose addresses lie in the frame `takeFrame` took for `pointer`.
  *
  * @template T @param {E} e @param {number} pointer @param {() => T} emit
@@ -4274,10 +4287,7 @@ export function inFrame(e, pointer, emit){
 /** `placedAddress` of an address in the frame `takeFrame` took for `pointer`.
  * @param {E} e @param {number} pointer */
 export function placedIn(e, pointer){
-    if (e.frames !== null)
-    {
-        e.frames.armed = e.frameDelta(pointer);
-    }
+    arm(e, pointer);
     placedAddress(e);
     unarm(e);
 }
@@ -4352,7 +4362,7 @@ export function leadOf(e, to, from){
  *
  * @param {E} e
  */
-function unarm(e){
+export function unarm(e){
     if (e.frames !== null)
     {
         e.frames.armed = -1;
