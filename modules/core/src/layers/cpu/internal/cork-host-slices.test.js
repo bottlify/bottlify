@@ -18,7 +18,8 @@ import { createCorkHost } from './cork-host.js';
 
 test('a long run folds the counter across wraps without allocating per slice', async()=>{
     const h = createCorkHost({ engine, memoryBudget: testAccount(), memorySize: 0x400000,
-        trapPort: 0x1234, entryVector: 0x7000, initialStack: 0x300000, cork: { hotDecay: 0 } });
+        trapPort: 0x1234, entryVector: 0x7000, initialStack: 0x300000, cork: { hotDecay: 0,
+            sliceMs: Infinity } });
     h.writeReg32('eip', 0x11000);
     const block = h.block();
     const view = new DataView(block.buffer, block.byteOffset, block.byteLength);

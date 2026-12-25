@@ -12,13 +12,13 @@
 
 import { parentPort } from 'node:worker_threads';
 import { joined } from '@bottlify/cellar';
-import * as engine from '../../../../../cork/src/index.js';
 import { testAccount } from '../testing.fixture.js';
 import { createCorkHost, loadHostEngine } from './cork-host.js';
 
 const port = /** @type {import('node:worker_threads').MessagePort} */ (parentPort);
 const run = await joined();
-const { config, other, shared } = run.extra;
+const { config, engineUrl, other, shared } = run.extra;
+const engine = await import(engineUrl);
 await loadHostEngine({ ...config, engine, run });
 const seen = { written: false };
 const host = createCorkHost({ ...config, engine, memoryBudget: testAccount(), run, pageFile: {

@@ -30,7 +30,7 @@ async function program({ seed, window = false }){
         threads: 4 });
     /** @type {any} */
     const config = { space: 2 ** 31, memorySize: RAM, trapPort: 0x1234, entryVector: 0x7000,
-        initialStack: 0x300000, cork: { hashSlots: 1 << 16 } };
+        initialStack: 0x300000, cork: { hashSlots: 1 << 16, sliceMs: Infinity } };
     await loadHostEngine({ ...config, engine, run });
     const host = createCorkHost({ ...config, engine, memoryBudget: testAccount(), run });
     const before = host.framesFigures().pages;
