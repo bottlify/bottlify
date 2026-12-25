@@ -30,7 +30,7 @@
  */
 
 import { wholeAddress } from '../../../system/address.js';
-import { tableViews } from '../../../system/table-views.js';
+import { tableViews } from '../../../system/whole-views.js';
 
 const PAGE = 4096;
 

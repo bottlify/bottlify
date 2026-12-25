@@ -12,7 +12,7 @@
  */
 
 import { bufferReaching, wordsBytes } from '@bottlify/cellar';
-import { tableViews } from './table-views.js';
+import { tableViews } from './whole-views.js';
 
 /**
  * A place of `count` words, zeros, the placing thread's until `run.give(at)`: Cellar's
