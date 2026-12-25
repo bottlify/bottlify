@@ -1153,6 +1153,21 @@ export function createMessageQueue(options = {}){
         return inQueue;
     };
 
+    /** The move of the mouse that waits for a window, if any, on its thread's queue.
+     * @param {number} hwnd @param {number | null} thread */
+    const moveWaiting = (hwnd, thread)=>{
+        for (let at = 0; at < pending.length; at++)
+        {
+            const entry = pending[at];
+            if (entry.message === WM_MOUSEMOVE && entry.hwnd === hwnd
+                && (threadOf.get(entry) ?? null) === thread)
+            {
+                return entry;
+            }
+        }
+        return null;
+    };
+
     /**
      * The one path in: the input layer posts through here like everything
      * else, because a keystroke and a program's own post are the same
@@ -1202,8 +1217,7 @@ export function createMessageQueue(options = {}){
             // Replaced in place rather than dropped and re-appended: a move
             // that overtook the keystroke before it would report the button
             // as pressed somewhere the pointer had already left.
-            const held = pending.find(entry=>entry.message === WM_MOUSEMOVE
-                && entry.hwnd === hwnd && (threadOf.get(entry) ?? null) === thread);
+            const held = moveWaiting(hwnd, thread);
             if (held)
             {
                 held.wParam = message.wParam >>> 0;
@@ -1219,21 +1233,25 @@ export function createMessageQueue(options = {}){
                 return;
             }
         }
-        const entry = {
-            hwnd,
-            message: message.message >>> 0,
-            wParam: message.wParam >>> 0,
-            lParam: message.lParam >>> 0,
-            time: (message.time ?? 0) >>> 0,
-            x: (message.x ?? 0) | 0,
-            y: (message.y ?? 0) | 0,
+        /** @type {any} */
+        const entry = { hwnd, message: message.message >>> 0, wParam: message.wParam >>> 0,
+            lParam: message.lParam >>> 0, time: (message.time ?? 0) >>> 0,
+            x: (message.x ?? 0) | 0, y: (message.y ?? 0) | 0 };
+        if (message.unicode)
+        {
             // Posted by a wide caller: a character in it is a UTF-16 unit.
-            ...message.unicode ? { unicode: true } : {},
+            entry.unicode = true;
+        }
+        if (message.side !== undefined)
+        {
             // The input layer's left or right modifier key, for the key state.
-            ...message.side !== undefined ? { side: message.side } : {},
+            entry.side = message.side;
+        }
+        if (message.wide)
+        {
             // What a 64-bit poster passed that the dwords do not say.
-            ...message.wide ? { wide: message.wide } : {},
-        };
+            entry.wide = message.wide;
+        }
         if (message.x !== undefined)
         {
             input.add(entry);
