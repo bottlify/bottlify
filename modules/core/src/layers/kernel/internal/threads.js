@@ -1666,6 +1666,8 @@ export function createScheduler(options){
     let soloShared = false;
     /** Set while a turn among ready threads runs past a quantum (`turnMs`). */
     let longTurn = false;
+    /** Threads made ready in the call being answered, an executor idle for each. @type {any[]} */
+    const woken = [];
     /** Set when another executor's call, answered inside this one's slice, made a thread ready. */
     let readiedInAnswer = false;
 
@@ -1696,12 +1698,6 @@ export function createScheduler(options){
         {
             return;
         }
-        if (longTurn)
-        {
-            longTurn = false;
-            cpu.stop();
-            return;
-        }
         const remotes = cpu.executors();
         let canMove = false;
         for (let at = 0; at < remotes.length; at++)
@@ -1713,14 +1709,17 @@ export function createScheduler(options){
             }
             if (allowedOn(thread, remote.index))
             {
-                if (soloShared)
-                {
-                    soloShared = false;
-                    cpu.stop();
-                }
+                // Started there as this call ends (`startWoken`).
+                woken.push(thread);
                 return;
             }
             canMove ||= current !== null && allowedOn(current, remote.index);
+        }
+        if (longTurn)
+        {
+            longTurn = false;
+            cpu.stop();
+            return;
         }
         // One that may run only here, readied in the slice of one that may run
         // on an executor left free: the slice ends, and the turn's choice puts
@@ -3241,6 +3240,80 @@ export function createScheduler(options){
         }
     };
 
+    /**
+     * As a call into the host ends, not amid it, whose answer may be unwritten: the threads it
+     * made ready start on executors that idle, those the turn would send there, while the thread
+     * that woke them runs on. One left here ends a turn longer than a quantum. Left to the turn's
+     * end, a worker handed a job of 0.1 ms stood 250 us before each beside an idle executor.
+     */
+    const startWoken = ()=>{
+        if (woken.length === 0 || answering)
+        {
+            return;
+        }
+        let left = false;
+        if (inSlice && current !== null && current.state === ThreadState.RUNNING)
+        {
+            const remotes = cpu.executors();
+            staying = null;
+            for (let at = 0; at < woken.length; at++)
+            {
+                const thread = woken[at];
+                const remote = isReady(thread) && !placedElsewhere(thread)
+                    && !keptHere(thread) && !waitsHere(thread, current) && noneBefore(thread)
+                    ? idleFor(thread, remotes) : null;
+                if (remote === null)
+                {
+                    left = true;
+                }
+                else
+                {
+                    place(remote, thread);
+                }
+            }
+        }
+        emptied(woken);
+        if (left && (longTurn || soloShared))
+        {
+            longTurn = false;
+            soloShared = false;
+            cpu.stop();
+        }
+    };
+    /** Whether no thread but those just woken stands ready to go before it. @param {any} thread */
+    const noneBefore = thread=>{
+        const { taking } = queue;
+        for (let at = 0; at < taking.length; at++)
+        {
+            const other = taking[at];
+            if (other !== thread && isReady(other) && !placedElsewhere(other)
+                && !woken.includes(other) && !keptHere(other))
+            {
+                return false;
+            }
+        }
+        return true;
+    };
+    /** The idle executor `thread` starts on, its home first. @param {any} thread @param {any[]} remotes */
+    const idleFor = (thread, remotes)=>{
+        const home = homeOf(thread, remotes);
+        let found = null;
+        if (home === -1)
+        {
+            return found;
+        }
+        for (let at = 0; at < remotes.length; at++)
+        {
+            const remote = remotes[at];
+            if (!remote.busy() && remote.index !== tradeWanted && allowedOn(thread, remote.index)
+                && (found === null || remote.index === home))
+            {
+                found = remote;
+            }
+        }
+        return found;
+    };
+
     // Something the other executors said since they were last answered: the
     // translator forming regions here stops at the next one to let it be.
     cpu.awaitedBy(()=>placed.length > 0 && cpu.executorBell().rung() !== answeredAt);
@@ -3276,7 +3349,7 @@ export function createScheduler(options){
             answerExecutors();
         }
         return true;
-    });
+    }, startWoken);
 
     const api = {
         // Check before taking a stack, so a failed placement reserves nothing else.
