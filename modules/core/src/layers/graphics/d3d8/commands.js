@@ -22,7 +22,7 @@
  */
 
 import { traced } from './ring-trace.js';
-import { createKeptNumbers } from '../../../system/kept-numbers.js';
+import { keptNumber } from '../../../system/kept-numbers.js';
 import { intsOf, wordsOf } from '../internal/buffer-words.js';
 import { ByteWindow, GuestSpan } from '../internal/guest-span.js';
 import { IDIRECT3DDEVICE8_SLOTS } from '../seam/vtables.js';
@@ -222,7 +222,7 @@ export function commandWords(records){
 export function commandWord(all, index){
     if (all instanceof Uint32Array)
     {
-        return all[index];
+        return keptNumber(all, index);
     }
     if (all instanceof SpanWords)
     {
@@ -305,8 +305,6 @@ export function wordBase(records){
         ? records.byteOffset >>> 2 : 0;
 }
 
-/** A record's arguments as numbers: a call's colour is no new object. */
-const keptNumber = createKeptNumbers();
 /** The state blocks a run that applies none does. @type {readonly number[]} */
 const NO_TOKENS = Object.freeze([]);
 /** What a record that names no objects has of them. @type {readonly any[]} */
