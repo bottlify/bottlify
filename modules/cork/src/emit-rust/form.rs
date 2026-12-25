@@ -10,6 +10,7 @@
 
 use crate::arena::{Arena, Vek, T};
 use crate::decode::{decode, Decoded, Ins, Operand, IMM, MEM, NONE, REG, REL};
+use crate::live::Live;
 use crate::shape::{Block, Exit, Kind, Region, Table};
 use crate::sites::SITE_BLOCKS;
 use crate::stops::{stops_of, Held};
@@ -90,6 +91,8 @@ pub struct Asked {
     seen: T<u32>,
     /// Formed for the first time: again where it is `moved`, and with the stops `held` has for it.
     pub first: bool,
+    /// The code is read where it runs, `Live`'s words telling where.
+    pub live: bool,
     held: Option<Held>,
     once: bool,
 }
@@ -97,12 +100,12 @@ pub struct Asked {
 impl Asked {
     pub fn plain() -> Self {
         Asked { blocks: REGION_BLOCKS, bytes: REGION_BYTES, stops: T::none(), shut: T::none(),
-            ran: None, seen: T::none(), first: false, held: None, once: false }
+            ran: None, seen: T::none(), first: false, live: false, held: None, once: false }
     }
 
     pub fn of(words: T<u32>) -> Self {
         let told = words;
-        // By bits: the first forming, `once`; then where the held tables are told, 0 for none.
+        // By bits: the first forming, `once`, `live`; then where the held tables are told, 0 for none.
         let (how, held) = (told[0], told[1] as usize as *mut u32);
         let words = told.part(2, told.len() - 2);
         let stops = words[4] as usize;
@@ -113,6 +116,7 @@ impl Asked {
             seen: words.part(seen, words.len() - seen),
             first: how & 1 != 0,
             once: how & 2 != 0,
+            live: how & 4 != 0,
             held: (told[1] != 0).then(|| Held::at(held)),
             ran: (words[2] != 0).then(|| T::over(marks, words[3] as usize + 1)) }
     }
@@ -130,18 +134,31 @@ pub struct Left {
     pub stubs: Vek<[u32; 2]>,
 }
 
-/// The guest's code: `at` is the address its first byte has.
+/// The guest's code, as bytes the first of which has the address `at`, or where it runs.
 #[derive(Clone, Copy)]
-struct Text {
-    code: T<u8>,
-    at: u32,
+pub enum Text {
+    Copied { code: T<u8>, at: u32 },
+    Live(*mut Live),
 }
 
 impl Text {
     fn byte(&self, address: u32) -> u8 {
-        // Bytes past the code read as `hlt`, so a region never runs off into them.
-        let offset = address.wrapping_sub(self.at) as usize;
-        if offset < self.code.len() { self.code[offset] } else { 0xf4 }
+        match *self {
+            // Bytes past the code read as `hlt`, so a region never runs off into them.
+            Text::Copied { code, at } => {
+                let offset = address.wrapping_sub(at) as usize;
+                if offset < code.len() { code[offset] } else { 0xf4 }
+            }
+            Text::Live(live) => unsafe { (*live).byte(address) },
+        }
+    }
+
+    /// Whether code a region entered at `entry` has may lie there.
+    fn open(&self, address: u32, entry: u32) -> bool {
+        match *self {
+            Text::Copied { .. } => true,
+            Text::Live(live) => unsafe { (*live).open(address, entry) },
+        }
     }
 
     /// The instruction a region has at an address, a call of a stub as that through its slot.
@@ -453,7 +470,8 @@ impl Former {
     }
 
     fn translatable(&mut self, address: u32) -> bool {
-        let open = !self.asked.shut.items().contains(&(address >> 12));
+        let open = !self.asked.shut.items().contains(&(address >> 12))
+            && self.text.open(address, self.entry);
         if open {
             add_page(&mut self.granted, address >> 12);
         }
@@ -1253,17 +1271,17 @@ fn merge(spans: &mut Vek<[u32; 2]>) {
 /// `form` for the first time (`runtime/first-form.js`): what never ran is left out; a region that
 /// is to be formed again is, with the stops found; and one that has code others hold is, stopped
 /// there. Answers how many stops it was given of code never run, and of code held.
-pub fn form_first(arena: &mut Arena, code: T<u8>, at: u32, entry: u32, top: u32, asked: Asked)
+pub fn form_first(arena: &mut Arena, text: Text, entry: u32, top: u32, asked: Asked)
     -> Result<(Region, Left, [u32; 2]), (Why, u32)>
 {
     let mark = arena.mark();
-    let (mut region, mut left) = form(arena, code, at, entry, asked, true)?;
+    let (mut region, mut left) = form(arena, text, entry, asked, true)?;
     let unmet = if asked.ran.is_none() { 0 } else { (left.stops.n - asked.stops.len()) as u32 };
     let mut again = Asked { ran: None, ..asked };
     if left.moved {
         arena.back_to(mark);
         again.stops = arena.settle(left.stops.t.part(0, left.stops.n));
-        (region, left) = form(arena, code, at, entry, again, true)?;
+        (region, left) = form(arena, text, entry, again, true)?;
     }
     let Some(held) = asked.held else { return Ok((region, left, [unmet, 0])) };
     let stops = stops_of(arena, &region, &left, held, top, asked.once);
@@ -1275,16 +1293,15 @@ pub fn form_first(arena: &mut Arena, code: T<u8>, at: u32, entry: u32, top: u32,
         }
         arena.back_to(mark);
         again.stops = arena.settle(all.t);
-        (region, left) = form(arena, code, at, entry, again, true)?;
+        (region, left) = form(arena, text, entry, again, true)?;
     }
     Ok((region, left, [unmet, found]))
 }
 
 /// The region from `entry`, or why it is not the slice's. `alone`: for another to emit.
-pub fn form(arena: &mut Arena, code: T<u8>, at: u32, entry: u32, asked: Asked, alone: bool)
+pub fn form(arena: &mut Arena, text: Text, entry: u32, asked: Asked, alone: bool)
     -> Result<(Region, Left), (Why, u32)>
 {
-    let text = Text { code, at };
     let mark = arena.aside_mark();
     let mut f = Former {
         alone,
