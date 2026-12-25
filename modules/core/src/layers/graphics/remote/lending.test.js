@@ -289,7 +289,7 @@ test('a page away from its home that lies before the RAM\'s first is lent from t
     const FIRST = 0x10000;
     const { run, ram, lending, frames, placed, borrowing } = await lendingOver(0x70000, 0x30000);
     tableIn(ram)[1] = -FIRST;
-    const lender = createLender({ lending, run, ramAt: ram.byteOffset + FIRST,
+    const lender = createLender({ lending, identity: run.identity, ramAt: ram.byteOffset + FIRST,
         base: FIRST, frames, lost: unexpected });
     const borrower = createBorrower(lending, placed, borrowing);
     ram.fill(7, 0x40, 0x50);
