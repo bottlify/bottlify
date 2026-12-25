@@ -28,7 +28,7 @@ import { keptIn } from './kept-frame.fixture.js';
 const RAM = 64 << 20;
 const CODE = 0x50000;
 /** The page's places: a home of the run's, and past the last of a RAM of 64 MiB. */
-const [HOME, FAR] = [0x1000000, 0x20000000];
+const [HOME, FAR] = [0x1001000, 0x20001000];
 /** @type {[string, 32 | 64, object, number][]} */
 const PLACES = [['by the table', 32, {}, HOME], ['by the table, far', 32, {}, FAR],
     ['in one run', 32, { window: 2 ** 31 }, HOME],
@@ -47,7 +47,7 @@ const program = stores=>(/** @type {number} */ data)=>{
     const loop = [0x83, 0x3b, 0x00, 0x74, 0xfb, 0xff, 0xc2, ...stores, 0xc7, 0x03, 0, 0, 0, 0];
     const back = -(loop.length + 5);
     // xor esi, esi; mov edi, data; mov ebx, WORD; xor edx, edx; xor ecx, ecx
-    return Uint8Array.of(0x31, 0xf6, 0xbf, 0, 0, 0, data >>> 24, 0xbb, 0, 0, 1, 1,
+    return Uint8Array.of(0x31, 0xf6, 0xbf, 0, 0x10, 0, data >>> 24, 0xbb, 0, 0, 1, 1,
         0x31, 0xd2, 0x31, 0xc9, ...loop, 0xe9, back & 0xff, back >> 8 & 0xff, 0xff, 0xff);
 };
 const PROGRAMS = {
@@ -61,6 +61,13 @@ const PROGRAMS = {
     // movd xmm0, edx; movdqa [edi], xmm0; movdqa [edi + 16], xmm0
     'sixteen bytes': program([0x66, 0x0f, 0x6e, 0xc2, 0x66, 0x0f, 0x7f, 0x07,
         0x66, 0x0f, 0x7f, 0x47, 16]),
+    // movd xmm0, edx; pshufd xmm0, xmm0, 0; movdqu [edi - 8], xmm0: half of it in the page before
+    'sixteen bytes over the edge': program([0x66, 0x0f, 0x6e, 0xc2, 0x66, 0x0f, 0x70, 0xc0, 0,
+        0xf3, 0x0f, 0x7f, 0x47, 0xf8]),
+    // push edi; push esi; mov [ebx + 64], edx; lea esi, [ebx + 64]; mov ecx, 1; rep movsd;
+    // pop esi; pop edi
+    'a string moved': program([0x57, 0x56, 0x89, 0x53, 64, 0x8d, 0x73, 64, 0xb9, 1, 0, 0, 0,
+        0xf3, 0xa5, 0x5e, 0x5f]),
 };
 
 for (const [place, bits, window, data] of PLACES)
@@ -86,7 +93,7 @@ for (const [place, bits, window, data] of PLACES)
                 // The page last: a far one before them took a home of theirs, left later.
                 for (const from of [CODE, WORD, 0x2f0000, data])
                 {
-                    host.back(from, from + 0x10000);
+                    host.back(from & ~0xffff, (from & ~0xffff) + 0x10000);
                 }
                 host.writePhysical(CODE, PROGRAMS[/** @type {keyof typeof PROGRAMS} */ (name)](data));
                 const words = new Int32Array(run.memory.buffer);

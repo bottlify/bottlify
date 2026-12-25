@@ -30,6 +30,7 @@ import { testAccount, testPageFile, testRun } from '../testing.fixture.js';
 import { seenAsNow } from '../../../system/memory-reach.fixture.js';
 import { readPlaced, placeFrames, scrambleFrames }
     from '../../../../../cork/src/testing/frames.js';
+import { random as picks } from '../../../../../cork/src/testing/frame-programs.js';
 
 const MEMORY = 4 << 20;
 const ENGINE_URL = new URL('../../../../../cork/src/index.js', import.meta.url).href;
@@ -1593,9 +1594,9 @@ for (const spaced of [false, true])
 
 /** A space in one run of its memory (`flatSpace`), a program at 0x20000 that is translated.
  * @param {number[]} code @param {object} [cork]  settings of its own */
-async function flatHost(code, cork = {}){
+async function flatHost(code, cork = {}, config = {}){
     const run = await createMemory({ memory: { hot: SPACE_RAM, window: 2 ** 31 } });
-    const h = spaceHost({ run, cork: { flatSpace: true, ...cork } });
+    const h = spaceHost({ run, ...config, cork: { flatSpace: true, ...cork } });
     assert.ok(h.back(0x20000, 0x30000));
     assert.ok(h.back(0x400000, 0x420000));
     h.writePhysical(0x20000, Uint8Array.from(code));
@@ -1628,6 +1629,38 @@ async function flatHost(code, cork = {}){
 
 // mov eax, [ebx]; hlt
 const READ = [0x8b, 0x03, 0xf4];
+
+/**
+ * A host with a page of the run's homes and one past them backed, a store translated.
+ *
+ * @param {number[]} code  a store of eax at [ebx] @param {object} cork
+ */
+async function holdHost(code, cork){
+    const { h } = await flatHost(code, cork);
+    assert.ok(h.back(0x20000000, 0x20010000));
+    let faulted = false;
+    let waited = false;
+    h.onFault(()=>{
+        faulted = true;
+        return true;
+    });
+    // The hold is not let go of: the store ends as one into a closed page.
+    h.onHeldPage(()=>{
+        waited = true;
+        return false;
+    });
+    return { h,
+        /** What came of a store. @param {number} address @param {number} value */
+        stores(address, value){
+            faulted = waited = false;
+            h.writeReg32('eax', value);
+            h.writeReg32('ebx', address);
+            h.writeReg32('eip', 0x20000);
+            h.runSlice(100);
+            h.wake();
+            return { waited, faulted, made: h.readU32(address) === value };
+        } };
+}
 
 test('a read in a space of one run finds what was written, and faults at the null pointer\'s'
     + ' range and past the run\'s end, its last byte over it too', async()=>{
@@ -3776,6 +3809,82 @@ test('a held page the program closes stays closed when the hold ends, and a hold
     held.runSlice(100);
     assert.equal(held.fault()?.address, 0x100010);
 });
+
+test('only a hold has a page closed and run nothing at once, whatever else is told of pages',
+    async()=>{
+        const { h } = await flatHost(READ, {}, { closedBelow: 0x10000, noExecuteBelow: 0x20000 });
+        const flagsOf = (/** @type {number} */ at)=>h.cork().pages.get(at >>> 12);
+        // Every state a page is told: with no memory, given back, past the run's homes, closed by
+        // the program and opened again, shared, with translated code (`flatHost`'s).
+        assert.ok(h.back(0x500000, 0x510000) && h.back(0x20000000, 0x20010000));
+        h.unback(0x500000, 0x510000);
+        for (const at of [0x401000, 0x20001000])
+        {
+            h.pageAccess(at, 0x2000, false);
+            h.pageAccess(at + 0x1000, 0x1000, true);
+        }
+        const own = h.shareFrames(0x400000, 0x10000);
+        assert.ok(own !== null && h.shareFrames(0x410000, 0x10000, own) !== null);
+        h.runSlice(1000);
+        const closed = [];
+        for (let at = 0x20000; at < 2 ** 31; at += 0x1000)
+        {
+            assert.equal(flagsOf(at) & 17, flagsOf(at) & 1, `0x${at.toString(16)} runs`);
+            flagsOf(at) & 1 && closed.length < 3 && closed.push(at);
+        }
+        assert.equal(closed.length, 3, 'pages closed, to be told from held ones');
+        assert.equal(flagsOf(0x1000) & 17, 17, 'the range where nothing runs, closed too');
+        assert.equal(h.pagesHeld(0, 2 ** 31), false);
+        assert.equal(h.holdPages(0x1000, 0x1000, true), false, 'nothing is held there');
+        assert.equal(h.holdPages(0x20003000, 0x1000, true), true);
+        assert.deepEqual([0x20002000, 0x20003000, 0x20004000].map(at=>h.pagesHeld(at, 0x1000)),
+            [false, true, false]);
+    });
+
+for (const [name, cork] of /** @type {[string, object][]} */ ([
+    ['one run', { flatSpace: true }], ['the frame table', { flatSpace: false }]]))
+{
+    test(`a program that closes and opens a page meanwhile it is held finds its own word kept, by`
+        + ` ${name}`, async()=>{
+        // mov [ebx], eax; hlt
+        const { h, stores } = await holdHost([0x89, 0x03, 0xf4], cork);
+        // A page of the run's homes and one past them.
+        for (const [seed, page] of [0x401000, 0x20001000].entries())
+        {
+            const pick = picks(seed + 1);
+            const model = { held: false, closed: false };
+            let waits = 0;
+            for (let step = 0; step < 400; step++)
+            {
+                const told = `step ${step}, 0x${page.toString(16)}`;
+                const what = pick(5);
+                if (what === 0)
+                {
+                    assert.equal(h.holdPages(page, 0x1000, true), model.held || !model.closed,
+                        told);
+                    model.held ||= !model.closed;
+                }
+                else if (what === 1)
+                {
+                    h.holdPages(page, 0x1000, false);
+                    model.held = false;
+                }
+                else if (what < 4)
+                {
+                    h.pageAccess(page, 0x1000, what === 2);
+                    model.closed = what === 3;
+                }
+                assert.equal(h.pagesHeld(page, 0x1000), model.held, told);
+                const { waited, faulted, made } = stores(page + 0x10, step);
+                assert.deepEqual({ waited, faulted, made }, { waited: model.held,
+                    faulted: model.held || model.closed, made: !model.held && !model.closed },
+                told);
+                waits += waited ? 1 : 0;
+            }
+            assert.ok(waits > 50, `${waits} met the hold`);
+        }
+    });
+}
 
 test('the host reads and writes guest memory where the frame table puts it, across a frame', ()=>{
     const cpu = host();
