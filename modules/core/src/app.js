@@ -2640,7 +2640,7 @@ async function buildApp(options){
      * The libraries an assembly of the engine's store carries in a version of
      * its own (`win32.faces`): laid out beside system32's of the same name.
      *
-     * @type {Record<string, Record<string, any>>}
+     * @type {Record<string, () => Record<string, any>>}
      */
     const faceTables = /** @type {any} */ (win32).faces?.() ?? {};
     engineCode.open(MODULE_BASE, places.pages * 0x1000);
@@ -2679,10 +2679,10 @@ async function buildApp(options){
      * @type {Map<string, any>}
      */
     const faces = new Map();
-    for (const [name, table] of Object.entries(faceTables))
+    for (const [name, tableOf] of Object.entries(faceTables))
     {
         // Beside system32's library of the same name, so its region is its own.
-        const record = systemModules.build(name, ()=>table, `${name} (assembly)`);
+        const record = systemModules.build(name, tableOf, `${name} (assembly)`);
         modules.add(record, null);
         faces.set(moduleKeyOf(name), record);
     }
