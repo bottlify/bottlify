@@ -109,6 +109,8 @@ import { BUNDLES_DIR } from '../lib/common.mjs';
 
 const TOOL_ROOT = resolve(fileURLToPath(new URL('.', import.meta.url)));
 
+/** A row of the run loop's empty rounds this long is no wait but a fault, ms. */
+const IDLE_ROW_MS = 100;
 /**
  * When an action happens: a presented-frame count (`120`), or a time since
  * the first presented frame (`12s`) -- the clock, not the frame count, is
@@ -1694,6 +1696,12 @@ function describe(result, context, calls, symbols){
                 value !== null && typeof value === 'object' ? JSON.stringify(value) : value}`)
             .join(' ');
         say(`  ${layer.name} [${layer.status}] ${metrics}`);
+        const idle = layer.metrics?.idleRounds?.longest;
+        if (idle?.ms >= IDLE_ROW_MS)
+        {
+            say(`  !!! THE RUN LOOP WENT ROUND IDLE ${idle.ms} ms on end, ${idle.rounds} rounds, by`
+                + ` why: ${JSON.stringify(idle.by)} (process/idle-rounds.js) !!!`);
+        }
     }
     // What the graphics worker's lends cost the program (memory/internal/page-holds.js):
     // stores that waited on a page a lend held, how long, and holds refused.
