@@ -81,8 +81,8 @@ import { Mechanism, NULL_RANGE, STACK_SLACK, Tables, WIDEST, blockProfileAt, blo
     ENTERED_NOW, mmuAt as mmuFrom, tablesSize, transferTargetAt, usedSlot }
     from '../runtime/layout.js';
 import { shutTo } from '../runtime/pages.js';
-import { closeTables, f64Table, fillWords, i32Table, lastingI32Table, LastingWords, listOf,
-    openTables, optionalTables, u16Table, u8Table, wordTable, workspaceBound }
+import { closeTables, f64Table, giveUp, fillWords, i32Table, lastingI32Table, LastingWords, listOf,
+    openTables, optionalTables, u16Table, u8Table, wordTable }
     from './workspace.js';
 import { FRAME_ENTRY_BITS } from '@bottlify/cellar';
 import { ANY_TOP, TransferPath } from '../runtime/entries.js';
@@ -2027,6 +2027,14 @@ function setsFor(count, sets){
  * A row belongs to two lists: the proofs that reached its block and
  * the pending visits in depth-first order. A retry reuses both lists.
  */
+/** The words of each table of a region's ways out, past which each writes the state itself: so
+ * many leave the rest of the emitting its room in a worker's. */
+const WAYS_WORDS = 32768;
+
+/** The blocks a stack's proofs may reach, a block once for each that does (`StackWalk`): past
+ * them the stack is not bounded. A callee of many callers has each one's go on past it. */
+const STACK_REACHES = 4096;
+
 class StackWalk {
     // Of words: a double read out of a table is an object at each call it is handed to.
     count = 0;
@@ -2074,9 +2082,13 @@ class StackWalk {
         {
             this.offsets[block] = offset;
         }
+        if (this.used > 5 * STACK_REACHES)
+        {
+            giveUp();
+        }
         if (this.used === this.rows.length)
         {
-            const more = i32Table(this.used * 2 - 1);
+            const more = i32Table(Math.min(this.used * 2, 5 * STACK_REACHES + 2) - 1);
             more.set(this.rows);
             this.rows = more;
         }
@@ -6888,9 +6900,7 @@ export class RegionEmitter extends Reused {
      * returning to it must reload every field that epilogue can read.
      * @param {LastingWords} rows @param {number} end */
     moreFixups(rows, end){
-        // A quarter of the range and no more: the ways out, their points and their fixups
-        // leave the rest of the emitting its half, however full the workspace is by now.
-        if (4 * end <= workspaceBound() / 4)
+        if (end <= WAYS_WORDS)
         {
             rows.reserve(end);
         }

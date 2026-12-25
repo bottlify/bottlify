@@ -10,7 +10,7 @@ import { Worker } from 'node:worker_threads';
 import { createMemory } from '@bottlify/cellar';
 import { random } from '../testing/sequences.js';
 import {
-    atWorkspaceEnd, byteTable, closeTables, f64Table, fillWords, i32Table, lastingI32Table,
+    atWorkspaceEnd, byteTable, closeTables, f64Table, fillWords, giveUp, i32Table, lastingI32Table,
     LastingWords, leaveWorkspace, listOf, openTables, optionalTables, placeWorkerWorkspace,
     placeWorkspace, placeWorkspaceIn, releaseWorkspace, u16Table, u8Table, wordTable,
     workspaceMost, workspacePlaced, workspaceTranslation,
@@ -84,7 +84,7 @@ test('tables are zeroed and aligned; a scope gives back what was taken in it, th
         }
     });
 
-test('optional tables roll back both ends without hiding other errors', ()=>{
+test('an analysis given up rolls back both ends, and hides no other error', ()=>{
     placeWorkerWorkspace(new WebAssembly.Memory({ initial: 1 }), 0, 768);
     openTables();
     try
@@ -94,9 +94,10 @@ test('optional tables roll back both ends without hiding other errors', ()=>{
         assert.equal(optionalTables(()=>{
             i32Table(32);
             lastingI32Table(32);
-            return i32Table(1);
+            return giveUp();
         }), null);
         assert.throws(()=>optionalTables(()=>{ throw new Error('broken'); }), /broken/);
+        assert.throws(()=>optionalTables(()=>i32Table(256)), /wanted/, 'no room is no choice');
         const middle = i32Table(128).fill(3);
         assert.equal(middle.byteOffset, 128);
         assert.ok(low.every(word=>word === 1));
