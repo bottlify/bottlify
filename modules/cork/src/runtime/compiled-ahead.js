@@ -15,7 +15,7 @@
  * of it is done.
  */
 
-import { mathImports } from '../emit/region.js';
+import { mathImports } from '../emit/module.js';
 import { widthOf } from '../emit/width.js';
 
 /** Where a process's range is said to lie: any offset past it is past 4 GiB, and past what a

@@ -15,7 +15,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createTestMachine } from '../testing/machine.js';
-import { Exit } from './region.js';
+import { Exit } from './module.js';
 
 const CODE = 0x1000;
 

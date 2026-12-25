@@ -35,7 +35,8 @@ import { EMPTY, ValType } from '../wasm/encoder.js';
 import { localSet } from '../wasm/local-set.js';
 import { I32, I64, Kind, MASKS, SIGN_BITS, widthCode } from './flags.js';
 import { CallStack, sampleCall } from './calls.js';
-import { Exit, Local, STATE_PARAMS, controlName, keepsFlags } from './region.js';
+import { controlName, keepsFlags } from './region.js';
+import { Exit, Local, STATE_PARAMS } from './module.js';
 import {
     addressUnasked, armsKnown, belowFourGiB, checkAccess,
     emitStaleExit, leftUnwritten, looseStackStore, noteStore, plannedDelta, stackAccess,
@@ -49,7 +50,8 @@ import { SIMD } from '../wasm/simd.js';
 import { atState, intoState, pageFlagsAt } from './bases.js';
 import { TransferPath } from '../runtime/entries.js';
 import { emitLocked, emitLockedLong, isLocked, lockHeld } from './locked.js';
-import { emitX87, topAfterCall, x87AfterCall, x87Normalise, x87Reloaded } from './x87.js';
+import { emitX87, x87AfterCall, x87Normalise, x87Reloaded } from './x87.js';
+import { topAfterCall } from './x87-track.js';
 import { isX87 } from './x87-stack.js';
 
 const I32_EXTRA = Object.freeze({

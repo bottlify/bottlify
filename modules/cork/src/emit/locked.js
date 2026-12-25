@@ -35,7 +35,7 @@ import { CF, ZF } from '../decode/table.js';
 import { EMPTY } from '../wasm/encoder.js';
 import { baseOf, lockWordAt } from './bases.js';
 import { I32, Kind } from './flags.js';
-import { Local } from './region.js';
+import { Local } from './module.js';
 import { checkAccess, noteStore, ramAt, windowAddress } from './memory.js';
 import {
     emitAddress, emitAddress64, mask, prepare, readOp, writeOp, writeReg,

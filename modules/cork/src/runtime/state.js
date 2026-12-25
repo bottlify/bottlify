@@ -15,7 +15,7 @@
  */
 
 import { CallStack } from '../emit/calls.js';
-import { TIER_SLOT } from '../emit/region.js';
+import { TIER_SLOT } from '../emit/module.js';
 import { features as probeFeatures } from '../wasm/features.js';
 import { Body, ModuleBuilder, RANGE_IMPORT, ValType } from '../wasm/encoder.js';
 import { widthOf } from '../emit/width.js';

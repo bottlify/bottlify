@@ -16,9 +16,9 @@ import { formRegion } from '../region.js';
 import { ModuleBuilder, RANGE_IMPORT } from '../wasm/encoder.js';
 import { features } from '../wasm/features.js';
 import { widthOf } from '../emit/width.js';
-import {
-    emitRegion, enterRegion, finishModule, MARK_SHIFT, mathImports, prepareModule, TIER_SLOT,
-} from '../emit/region.js';
+import { emitRegion } from '../emit/region.js';
+import { enterRegion, finishModule, MARK_SHIFT, mathImports, prepareModule, TIER_SLOT }
+    from '../emit/module.js';
 import { buildHelpersModule } from '../emit/helpers.js';
 import { PAGE, Tables, apicWord, basesOf, closeFramesPastRam, executorBytes, executorLayout,
     frameTableOf, inRun, nullFrameOf, ownLayout, pagesFor, placedLayout, runReach, sharedLayout,

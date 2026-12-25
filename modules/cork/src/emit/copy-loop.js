@@ -23,7 +23,7 @@
 import { DF } from '../decode/table.js';
 import { EMPTY, ValType } from '../wasm/encoder.js';
 import { I32, I64 } from './flags.js';
-import { Local, STATE_PARAMS } from './region.js';
+import { Local, STATE_PARAMS } from './module.js';
 import { registerLocal } from './width.js';
 import { arm, belowFourGiB, leadOf, ramAt, takeFrames, unarm } from './memory.js';
 import { pageFlagsAt } from './bases.js';

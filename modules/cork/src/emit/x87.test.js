@@ -10,7 +10,8 @@ import { createTestMachine } from '../testing/machine.js';
 import { decode } from '../decode/decoder.js';
 import { formRegion } from '../region.js';
 import { CF, PF, ZF } from '../decode/table.js';
-import { step, trackRegion } from './x87.js';
+import { step } from './x87.js';
+import { trackRegion } from './x87-track.js';
 import { fpremStatus, fpremValue } from '../ir-x87.js';
 import { UNDERFLOW_CASES, enterCase, leftByCase } from '../testing/x87-underflow.js';
 
