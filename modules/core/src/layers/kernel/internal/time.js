@@ -137,9 +137,9 @@ export function createClock({
          * fractions here so no boxed interval crosses a call every turn.
          * @param {() => number} source @param {number} cap  milliseconds
          * @returns {(limit?: number, fresh?: boolean, told?: boolean) => void} Credit the clock up
-         *     to the given limit; not `fresh`, at the machine clock's last read on this thread
-         *     (`HOST_MS`); not `told`, the mirrors hear of it with the next credit, which has to
-         *     come before the program runs on.
+         *     to the given limit. A fresh one reads the machine's clock, on any clock; another
+         *     goes by its last read on this thread (`HOST_MS`). Not `told`, the mirrors hear of
+         *     it with the next credit, which has to come before the program runs on.
          */
         creditFrom(source, cap){
             const last = new Float64Array([source()]);
@@ -147,12 +147,12 @@ export function createClock({
             let owed = false;
             return (limit = cap, fresh = true, told = true)=>{
                 // Read here where it is the machine's: a fraction handed back is a number made.
+                if (fresh)
+                {
+                    readHost();
+                }
                 if (source === machineNow)
                 {
-                    if (fresh)
-                    {
-                        readHost();
-                    }
                     read[0] = ORIGIN_MS + HOST_MS[0];
                 }
                 else
