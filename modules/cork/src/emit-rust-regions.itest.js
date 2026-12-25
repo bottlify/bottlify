@@ -20,7 +20,7 @@ import { emitFirstBy } from './emit/region.js';
 import { formRegion } from './region.js';
 import { emitBatch } from './runtime/emit-built.js';
 import { batchOptions, LEAST, memory, SETS } from './testing/emit-rust.fixture.js';
-import { VECTOR_OPS, integerProgram } from './testing/integer-programs.js';
+import { MMX_OPS, VECTOR_OPS, integerProgram } from './testing/integer-programs.js';
 import { placeTestWorkspace } from './testing/workspace.fixture.js';
 
 /** Regions a batch, as one of a loading program has. */
@@ -30,6 +30,8 @@ const SEEDS = 200;
 const X87_SEEDS = 1500;
 /** Programs with SSE's: enough that each operation is met. */
 const SIMD_SEEDS = 3000;
+/** Programs with MMX's. */
+const MMX_SEEDS = 2000;
 
 before(placeTestWorkspace);
 
@@ -134,6 +136,39 @@ function sameByRust(asked, wanted){
 /** Exact x87 state is the JavaScript's alone. */
 const SEEDED = SETS.filter(({ precise })=>!precise);
 
+/**
+ * Each program is the Rust's under every option set but the precise ones, and the same.
+ * @param {number[][]} programs @param {boolean[]} atomics  whether locked instructions are atomics
+ */
+function takenAlike(programs, atomics){
+    const regions = programs.map(code=>
+        formRegion(address=>code[address - 0x80000] ?? 0xf4, 0x80000));
+    for (const atomic of atomics)
+    {
+        SETS.forEach((set, which)=>{
+            const { layout, features, options, job } = batchOptions({ ...set, atomic });
+            if (set.precise)
+            {
+                return;
+            }
+            const emit = ()=>regions.map(region=>Buffer.from(emitBatch(
+                [{ region, entryTop: 0, copies: false, ...job }], layout, features,
+                options).module));
+            emitFirstBy(null);
+            const wanted = emit();
+            const { emitter, told } = rustEmitter(memory, 1024);
+            emitFirstBy(emitter);
+            const got = emit();
+            emitFirstBy(null);
+            const differ = got.findIndex((module, k)=>!module.equals(wanted[k]));
+            assert.equal(differ, -1, `set ${which}: ${programs[differ]?.map(byte=>
+                byte.toString(16)).join(' ')}`);
+            assert.deepEqual([...told.why], [], `set ${which}`);
+            assert.equal(told.taken.regions, regions.length);
+        });
+    }
+}
+
 /** Each instruction that may be locked, by its opcode bytes, the modrm's middle field and what
  * follows it, at a byte and at a word or dword. */
 const LOCKED = /** @type {{ wide: number[], narrow?: number[], middle: number,
@@ -161,10 +196,8 @@ const PLACES = [{ prefix: [], modrm: 0x03, rest: [] },
     { prefix: [], modrm: 0x84, rest: [0xb3, 0x34, 0x12, 0, 0] },
     { prefix: [], modrm: 0x05, rest: [0, 0x20, 0x40, 0] },
     { prefix: [0x64], modrm: 0x03, rest: [] }];
-/** Nothing after that reads a flag; all but the half carry, by seta, setg and setp; the carry,
- * by adc. */
-const READERS = [[0x31, 0xd2], [0x0f, 0x97, 0xc2, 0x0f, 0x9f, 0xc6, 0x0f, 0x9a, 0xc1],
-    [0x83, 0xd2, 0]];
+/** Nothing after that reads a flag; all of them, by pushfd; the carry, by adc. */
+const READERS = [[0x31, 0xd2], [0x9c], [0x83, 0xd2, 0]];
 
 test('every locked instruction, by width, place and flags read: taken, and the same', ()=>{
     const programs = LOCKED.flatMap(({ wide, narrow, middle, after = [] })=>
@@ -172,32 +205,21 @@ test('every locked instruction, by width, place and flags read: taken, and the s
             [[[], wide], [[0x66], wide], ...narrow ? [[[], narrow]] : []].map(([size, opcode])=>
                 [0xf0, ...prefix, ...size, ...opcode, modrm | middle << 3, ...rest, ...after,
                     ...reader, 0xc3]))));
-    const regions = programs.map(code=>
-        formRegion(address=>code[address - 0x80000] ?? 0xf4, 0x80000));
-    for (const atomic of [true, false])
-    {
-        SETS.forEach((set, which)=>{
-            const { layout, features, options, job } = batchOptions({ ...set, atomic });
-            if (set.precise)
-            {
-                return;
-            }
-            const emit = ()=>regions.map(region=>Buffer.from(emitBatch(
-                [{ region, entryTop: 0, copies: false, ...job }], layout, features,
-                options).module));
-            emitFirstBy(null);
-            const wanted = emit();
-            const { emitter, told } = rustEmitter(memory, 1024);
-            emitFirstBy(emitter);
-            const got = emit();
-            emitFirstBy(null);
-            const differ = got.findIndex((module, k)=>!module.equals(wanted[k]));
-            assert.equal(differ, -1, `set ${which}: ${programs[differ]?.map(byte=>
-                byte.toString(16)).join(' ')}`);
-            assert.deepEqual([...told.why], [], `set ${which}`);
-            assert.equal(told.taken.regions, regions.length);
-        });
-    }
+    takenAlike(programs, [true, false]);
+});
+
+test('the flags and all registers pushed and popped, and the flags written alone: the same', ()=>{
+    // pushfd, popfd, pushad, popad, lahf, sahf, clc, stc and cmc.
+    const each = [0x9c, 0x9d, 0x60, 0x61, 0x9f, 0x9e, 0xf8, 0xf9, 0xf5];
+    // Before: nothing, a compare, a byte written apart from its register, the stack moved.
+    const befores = [[], [0x39, 0xd8], [0xb0, 5], [0x53, 0x51], [0x83, 0xec, 8]];
+    // After, besides what reads the flags: an access by esp, and a push.
+    const afters = [[0x8b, 0x4c, 0x24, 4], [0x53]];
+    takenAlike(each.flatMap(op=>[[], [0x66]].flatMap(size=>befores.flatMap(first=>
+        READERS.flatMap(reader=>afters.map(after=>
+            [...first, ...size, op, ...reader, ...after, 0xc3]))))), [true]);
+    // An fnstsw whose answer goes to sahf reads no more than a compare gives.
+    takenAlike([[0xd8, 0xd1, 0xdf, 0xe0, 0x9e, 0x77, 1, 0x90, 0xc3]], [true]);
 });
 
 test('seeded x87 programs, entered at any top under each precision: every one taken, the same',
@@ -252,4 +274,31 @@ test('seeded SSE programs, on hosts of either NaN and either kind: every one tak
     emitFirstBy(null);
     sameByRust(asked, asked.map(emit=>emit()));
     assert.deepEqual(VECTOR_OPS.filter(op=>!met.has(op)), []);
+});
+
+test('seeded MMX programs, alone and beside the x87\'s and SSE\'s: every one taken, the same', ()=>{
+    const sets = SEEDED.map(batchOptions);
+    const met = new Set();
+    let both = 0;
+    const asked = Array.from({ length: MMX_SEEDS }, (_, seed)=>{
+        // Few beside much x87 code: an `emms` with no MMX register in the region.
+        const code = integerProgram(seed + 1, undefined, [0, 0.3, 0.75][seed % 3],
+            seed % 4 === 0 ? 0.2 : 0, seed % 5 === 0 ? 0.3 : 0, [0.3, 0.6, 0.06][seed % 3]);
+        const region = formRegion(address=>code[address - 0x80000] ?? 0xf4, 0x80000);
+        const all = region.blocks.flatMap(({ instructions })=>instructions);
+        all.forEach(({ op })=>met.add(op));
+        both += Number(all.some(({ op })=>/^f/.test(op))
+            && all.some(({ operands })=>operands.some(({ kind })=>kind === 'mm')));
+        const { layout, features, options, job } = sets[seed % sets.length];
+        return ()=>{
+            const { module, rows, bodies } = emitBatch([{ region, ...job, copies: seed % 2 === 0,
+                entryTop: (seed >> 1) % 8, checked: seed % 5 < 2, floats: true,
+                precision: seed % 2 ? 'narrow' : 'mixed' }], layout, features, options);
+            return { module: Buffer.from(module), rows: structuredClone(rows), bodies };
+        };
+    });
+    emitFirstBy(null);
+    sameByRust(asked, asked.map(emit=>emit()));
+    assert.deepEqual(MMX_OPS.filter(op=>!met.has(op)), []);
+    assert.ok(both > MMX_SEEDS / 4, `${both} programs with both of the registers' views`);
 });

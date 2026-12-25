@@ -5,9 +5,9 @@
  */
 
 /**
- * Seeded 32-bit programs of integer instructions alone, or with the x87's or SSE's among them:
- * random operands and addresses, forward and backward branches between instructions, calls and
- * returns. The gate of an emitter that carries only part of the translator, which the mixed
+ * Seeded 32-bit programs of integer instructions alone, or with the x87's, SSE's or MMX's among
+ * them: random operands and addresses, forward and backward branches between instructions, calls
+ * and returns. The gate of an emitter that carries only part of the translator, which the mixed
  * pool of `sequences.js` seldom reaches.
  */
 
@@ -38,6 +38,8 @@ const COMMON = ['fld', 'fld', 'fld', 'fild', 'fldz', 'fld1', 'fstp', 'fstp', 'fs
  *     immediate: boolean }} VectorForm */
 /** @type {VectorForm[]} */
 const VECTOR_FORMS = [];
+/** The same of those on an MMX register, and of `emms`. @type {VectorForm[]} */
+const MMX_FORMS = [];
 const PREFIXES = /** @type {const} */ ({ '': [], '66': [0x66], 'f3': [0xf3], 'f2': [0xf2] });
 
 /** The forms under a place in the decoder's maps.
@@ -62,14 +64,15 @@ function vectorForms(entry, prefix, bytes, row, memory, register){
         return;
     }
     const forms = /** @type {string[]} */ (entry?.forms ?? []);
-    if (!/mxcsr$/.test(entry?.op) && !forms.some(form=>/^[VWU]/.test(form))
-        || forms.some(form=>/^[PQN]/.test(form)) || /^pcmp.str/.test(entry.op))
+    const mmx = entry?.op === 'emms' || forms.some(form=>/^[PQN]/.test(form));
+    if (!mmx && !/mxcsr$/.test(entry?.op) && !forms.some(form=>/^[VWU]/.test(form))
+        || /^pcmp.str/.test(entry.op))
     {
-        // MMX's, and the string compares, are the JavaScript's.
+        // The string compares are the JavaScript's.
         return;
     }
-    VECTOR_FORMS.push({ op: entry.op, bytes: [...prefix, ...bytes], row,
-        memory: memory && forms.some(form=>/^[EMW]/.test(form)),
+    (mmx ? MMX_FORMS : VECTOR_FORMS).push({ op: entry.op, bytes: [...prefix, ...bytes], row,
+        memory: memory && forms.some(form=>/^[EMWQ]/.test(form)),
         register: register && !forms.some(form=>form[0] === 'M'),
         immediate: forms.includes('Ib') });
 }
@@ -79,6 +82,7 @@ for (const [map, escape] of /** @type {[any[], number[]][]} */ (
     map.forEach((entry, k)=>vectorForms(entry, [], [...escape, k], -1, true, true));
 }
 export const VECTOR_OPS = [...new Set(VECTOR_FORMS.map(({ op })=>op))];
+export const MMX_OPS = [...new Set(MMX_FORMS.map(({ op })=>op))];
 /** What compiled code is mostly made of, the low lanes' forms above all. */
 const VECTOR_COMMON = ['movss', 'movss', 'movss', 'movsd', 'movsd', 'movaps', 'movaps', 'movdqa',
     'addss', 'mulss', 'subss', 'divss', 'addsd', 'mulsd', 'sqrtss', 'xorps', 'pxor', 'shufps',
@@ -91,16 +95,14 @@ const ALU = [0, 1, 2, 3, 4, 5, 6, 7];
 const dword = value=>[value & 0xff, value >>> 8 & 0xff, value >>> 16 & 0xff, value >>> 24 & 0xff];
 
 /**
- * One program's bytes, ending in `hlt`.
+ * One program's bytes, ending in `hlt`: `length` instructions, or as many as the seed says, the
+ * shares of them that are the x87's, that compilers write less often, SSE's and MMX's.
  *
- * @param {number} seed
- * @param {number} [length]  its instructions, chosen by the seed where not given
- * @param {number} [x87]  the share of them that are the x87's
- * @param {number} [rest]  and that compilers write less often
- * @param {number} [vectors]  and that are SSE's
+ * @param {number} seed @param {number} [length] @param {number} [x87] @param {number} [rest]
+ * @param {number} [vectors] @param {number} [mmx]
  * @returns {Uint8Array}
  */
-export function integerProgram(seed, length, x87 = 0, rest = 0, vectors = 0){
+export function integerProgram(seed, length, x87 = 0, rest = 0, vectors = 0, mmx = 0){
     const next = random(seed);
     /** @param {number} n */
     const below = n=>Math.floor(next() * n);
@@ -187,6 +189,16 @@ export function integerProgram(seed, length, x87 = 0, rest = 0, vectors = 0){
         return [...bytes, ...held && (!register || next() < 0.4) ? memory(reg)
             : [0xc0 | reg << 3 | written()], ...immediate ? [below(256)] : []];
     };
+    /** An MMX instruction, a twelfth of them `emms`: any of the eight registers. */
+    const mmxItem = ()=>{
+        const op = next() < 0.08 ? 'emms' : MMX_OPS[below(MMX_OPS.length)];
+        const forms = MMX_FORMS.filter(form=>form.op === op);
+        const { bytes, row, memory: held, register, immediate } = forms[below(forms.length)];
+        const reg = row >= 0 ? row : below(8);
+        return op === 'emms' ? bytes : [...bytes, ...held && (!register || next() < 0.4)
+            ? memory(reg) : [0xc0 | reg << 3 | below(8)],
+        ...immediate ? [next() < 0.8 ? below(20) : below(256)] : []];
+    };
     /** x87 code that leaves the stack as deep as it was, past `HELD` values under it, as an
      * expression's is: floats loaded, moved, computed and stored. */
     const expression = ()=>{
@@ -228,6 +240,11 @@ export function integerProgram(seed, length, x87 = 0, rest = 0, vectors = 0){
         if (x87 > 0 && next() < x87)
         {
             items.push(next() < expressions ? expression() : x87Item());
+            continue;
+        }
+        if (mmx > 0 && next() < mmx)
+        {
+            items.push(mmxItem());
             continue;
         }
         if (vectors > 0 && next() < vectors)
@@ -306,9 +323,10 @@ export const HOST_PORT = 0xb077;
  *
  * @param {number} seed @param {number} base  where it is to lie
  * @param {number} [x87]  the share of its instructions that are the x87's
+ * @param {number} [mmx]  and MMX's
  * @returns {Uint8Array}  whole pages, the slots on the last
  */
-export function hostedProgram(seed, base, x87 = 0){
+export function hostedProgram(seed, base, x87 = 0, mmx = 0){
     const next = random(seed ^ 0x40577);
     /** @param {number} n */
     const below = n=>Math.floor(next() * n);
@@ -325,7 +343,7 @@ export function hostedProgram(seed, base, x87 = 0){
     const pieces = 2 + below(4);
     for (let k = 0; k < pieces; k++)
     {
-        const piece = integerProgram(below(2 ** 31), 1 + below(12), x87, 0.3).slice(0, -1);
+        const piece = integerProgram(below(2 ** 31), 1 + below(12), x87, 0.3, 0, mmx).slice(0, -1);
         if (piece[piece.length - 1] === 0xc3)
         {
             piece[piece.length - 1] = 0x90;

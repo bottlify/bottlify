@@ -45,7 +45,8 @@ const LAYERS = {
         'pop', 'nop', 'call', 'ret', 'jmp', 'hlt', 'jcc', 'out'],
     rest: ['setcc', 'cmovcc', 'cdq', 'cwde', 'leave', 'mul', 'div', 'idiv', 'rol', 'ror', 'shld',
         'shrd', 'bsf', 'bsr', 'bt', 'bts', 'btr', 'btc', 'bswap', 'xchg', 'cmpxchg', 'xadd', 'cld',
-        'std', 'rdtsc', 'cmpxchg8b'],
+        'std', 'rdtsc', 'cmpxchg8b', 'pushf', 'popf', 'pushad', 'popad', 'lahf', 'sahf', 'clc',
+        'stc', 'cmc'],
     x87: ['fld', 'fild', 'fld1', 'fldz', 'fldpi', 'fldl2e', 'fldln2', 'fldlg2', 'fldl2t', 'fst',
         'fstp', 'fist', 'fistp', 'fisttp', 'fbstp', 'fbld', 'fxch', 'ffree', 'ffreep', 'fincstp',
         'fdecstp', 'fchs', 'fabs', 'fsqrt', 'frndint', 'fscale', 'fxtract', 'fsin', 'fcos',
@@ -83,6 +84,9 @@ const LAYERS = {
     'pmuldq', 'pcmpeqq', 'pcmpgtq', 'packusdw', 'pminsb', 'pminsd', 'pminuw', 'pminud', 'pmaxsb',
     'pmaxsd', 'pmaxuw', 'pmaxud', 'pmulld', 'phminposuw', 'dpps', 'dppd', 'mpsadbw', 'pextrb',
     'pextrd', 'extractps', 'pinsrb', 'pinsrd', 'insertps'],
+    // Those of MMX's that no XMM register has too: `one.mmx` tells the rest.
+    mmx: ['emms', 'movntq', 'maskmovq', 'pshufw', 'cvtps2pi', 'cvttps2pi', 'cvtpd2pi', 'cvttpd2pi',
+        'cvtpi2ps', 'cvtpi2pd', 'movq2dq', 'movdq2q'],
 };
 export const MINE = Object.values(LAYERS).flat();
 /** Those the decoder names for the flow of a leaf it only looks through. */

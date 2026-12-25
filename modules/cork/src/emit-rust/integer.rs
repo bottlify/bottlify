@@ -179,7 +179,7 @@ impl Emitter<'_> {
                 self.finish_write(dst, offset, false);
             }
             op if X87.contains(&op) => self.emit_x87(live),
-            op if SIMD.contains(&op) => self.emit_simd(live),
+            op if SIMD.contains(&op) || MMX.contains(&op) => self.emit_simd(live),
             other if other == IMUL || REST.contains(&other) => self.rest(&one, live),
             other => self.nope(crate::Why::Operation, other as u32),
         }
@@ -265,7 +265,7 @@ impl Emitter<'_> {
         let next = one.next() as u64;
         let back = self.way_at(next);
         let predicted = self.region.blocks[self.block_index].exit.predicted;
-        if self.cfg.hash && self.layout.edges.get(back) >= 0 && !predicted {
+        if self.comes_back && self.layout.edges.get(back) >= 0 && !predicted {
             let direct = dst.kind == REL;
             self.call_and_return(next, direct.then_some(dst.value), (!direct).then_some(one.eip));
             return;
@@ -281,7 +281,7 @@ impl Emitter<'_> {
         self.dead = true;
     }
 
-    fn add_stack(&mut self, delta: i32) {
+    pub fn add_stack(&mut self, delta: i32) {
         let esp = self.register(4);
         self.b.get(esp).i32(delta).op(op::ADD).set(esp);
     }
@@ -425,7 +425,7 @@ impl Emitter<'_> {
     }
 
     /// Pushes the value on wasm's stack to the guest's.
-    fn push(&mut self, size: u8) {
+    pub fn push(&mut self, size: u8) {
         self.b.set(local::T2);
         if let Some(run) = self.stack_run(true) {
             self.loose_access(true);

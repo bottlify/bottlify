@@ -119,11 +119,15 @@ impl Values {
                 self.bump(2);
                 return;
             }
-            CLD | STD => return,
+            CLD | STD | CLC | STC | CMC | SAHF => return,
+            PUSHF | POPF if !one.narrow => {
+                self.delta[4] += if one.op == PUSHF { -4 } else { 4 };
+                return;
+            }
             // What the planner has no word for may have done anything.
-            _ if matches!(one.op, SAL | HLT | OUT | LEAVE | XCHG | XADD | CMPXCHG | CMPXCHG8B
+            _ if matches!(one.op, SAL | HLT | OUT | LEAVE | XCHG | XADD | CMPXCHG | CMPXCHG8B | PUSHF | POPF | PUSHAD | POPAD | LAHF
                 | BTS | BTR | BTC)
-                || SIMD.contains(&one.op) && !simd::is_followed(one) => {
+                || (SIMD.contains(&one.op) || MMX.contains(&one.op)) && !simd::is_followed(one) => {
                 (0..REGS as i8).for_each(|r| self.bump(r));
                 return;
             }
@@ -172,7 +176,7 @@ fn access_of(one: &Ins) -> u8 {
         return 0;
     }
     let source = OPERAND + at as u8;
-    if SIMD.contains(&op) {
+    if SIMD.contains(&op) || MMX.contains(&op) {
         return simd::access_of(one, at).map_or(0, |store| if store { source | STORE } else { source });
     }
     if X87.contains(&op) {
