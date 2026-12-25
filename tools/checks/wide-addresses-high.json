@@ -32,7 +32,6 @@
   "MSI.dll!MsiQueryFeatureStateFromDescriptorW": "argument 1 a pointer: threw nothing low, GUEST_ACCESS high",
   "MSI.dll!MsiReinstallFeatureFromDescriptorA": "argument 1 a pointer: threw nothing low, GUEST_ACCESS high",
   "MSI.dll!MsiReinstallFeatureFromDescriptorW": "argument 1 a pointer: threw nothing low, GUEST_ACCESS high",
-  "SHLWAPI.dll!GetCurrentDirectoryWrapW": "argument 2 a pointer: threw nothing low, GUEST_ACCESS high",
   "RPCRT4.dll!UuidCreate": "argument 1 a pointer: memory differs at window offset 0x10000, 0x10004, 0x10008, 0x1000c - random: each call makes another UUID, at either base",
   "RPCRT4.dll!UuidCreateSequential": "argument 1 a pointer: memory differs at window offset 0x10008, 0x1000c - random: each call makes another UUID, at either base",
   "SHLWAPI.dll!PathAddBackslashA": "argument 1 a pointer: threw nothing low, GUEST_ACCESS high",
