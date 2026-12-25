@@ -127,19 +127,26 @@ async function run(bits, cork){
     {
         const at = CODE + k * 0x100;
         const { places, disps } = THEMES[k % THEMES.length];
-        const code = programOf(next, bits, disps);
+        // One in four begins with a block that points ebx at the stack and stores there; its rest
+        // is then entered from outside too, with ebx another pointer.
+        // lea ebx, [esp + 16]; mov [esp + 16], eax; test eax, eax; jz +0
+        const wide = bits === 64 ? [0x48] : [];
+        const inside = next(4) === 0 ? [...wide, 0x8d, 0x5c, 0x24, 16,
+            ...wide, 0x89, 0x44, 0x24, 16, 0x85, 0xc0, 0x74, 0] : [];
+        const code = [...inside, ...programOf(next, bits, disps)];
         h.writePhysical(at, Uint8Array.from(code));
         const place = ()=>places[next(places.length)];
         const starts = names.map(name=>(/[ac]x|dx/.test(name) ? next(16) * 4 : place()));
         // Run anew a few times, so that the last is its region's.
-        for (let turn = 0; turn < 3; turn++)
+        for (let turn = 0; turn < (inside.length > 0 ? 4 : 3); turn++)
         {
             for (const [from, to] of PIECES)
             {
                 h.writePhysical(from, FILL.subarray(turn, turn + to - from));
             }
             names.forEach((name, i)=>set(name, starts[i]));
-            h.writeReg32('eip', at);
+            set(bits === 64 ? 'rsp' : 'esp', 0x608000);
+            h.writeReg32('eip', turn === 3 ? at + inside.length : at);
             faulted = null;
             h.runSlice(1000);
             assert.ok(h.halted(), `program ${k} ended`);
