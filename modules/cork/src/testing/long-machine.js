@@ -90,7 +90,9 @@ export function fill(seed, size){
  *     makeRunner?: MakeRunner | null, ramSize?: number, closed?: number[], space?: number,
  *     high?: number, codeHigh?: number, processors?: number, lowBlock?: boolean,
  *     tierHot?: number, features?: Record<string, boolean>, apart?: number,
- *     unmapped?: boolean, memory64?: boolean, framesClosed?: boolean }} [options]
+ *     unmapped?: boolean, memory64?: boolean, framesClosed?: boolean, stackRun?: boolean }}
+ *     [options]
+ *     `stackRun`: a thread's stack is named, on unless a test asks for none;
  *     `framesClosed`: each area's frame with a page closed has CHECK and CLOSED, as a host
  *     keeps one (`closeFrames`);
  *     `memory64`: with `space`, the memory a memory64 (Cellar's `address` 'i64', 8-byte
@@ -117,10 +119,10 @@ export function machine({ config = {}, trapPort = undefined, tiered = false,
     makeRunner = null, ramSize = CORPUS.codeAt + 0x100000, closed = [], space = undefined,
     high = 0, codeHigh = 0, processors = 1, lowBlock = false, tierHot = 1,
     features = undefined, apart = undefined, unmapped = false, memory64 = false,
-    framesClosed = false, ...unknown } = {})
+    framesClosed = false, stackRun = true, ...unknown } = {})
 {
     knownOnly('long machine', unknown);
-    looseAsked(config);
+    looseAsked({ ...config, stackRun });
     /** Where a memory64 puts what a memory32 has from 0. */
     const shift = memory64 ? PAST : 0;
     /** A memory64's layout fields (`ownLayout`). @type {{ address?: 'i64', entryBytes?: 8 }} */
@@ -187,7 +189,8 @@ export function machine({ config = {}, trapPort = undefined, tiered = false,
     const low32 = stack[3] % 2 ** 32;
     for (const each of low === undefined ? [layout] : [layout, low])
     {
-        writeStackBounds(new DataView(memory.buffer), each, low32, low32 + stack[1]);
+        writeStackBounds(new DataView(memory.buffer), each, stackRun ? low32 : 0,
+            stackRun ? low32 + stack[1] : 0);
     }
     if (framesClosed)
     {
