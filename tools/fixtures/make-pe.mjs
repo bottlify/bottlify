@@ -386,8 +386,16 @@ export function buildExe(options){
         throw new Error(`${name} is called but not imported`);
     };
 
+    /** More bytes than one call may spread, a piece at a time.
+     * @param {{ push: (...bytes: number[]) => any }} into @param {number[]} bytes */
+    const append = (into, bytes)=>{
+        for (let at = 0; at < bytes.length; at += 0x8000)
+        {
+            into.push(...bytes.slice(at, at + 0x8000));
+        }
+    };
     // --- code ---
-    text.push(...code({
+    append(text, code({
         iat: iatEntryVa,
         at: name=>{
             if (!(name in dataOffsets))
@@ -428,13 +436,7 @@ export function buildExe(options){
     // --- data ---
     for (const [name, bytes] of Object.entries(data))
     {
-        // A piece at a time: a blob of a second of sound is more arguments
-        // than one call may spread.
-        const into = text.pad(dataOffsets[name]);
-        for (let at = 0; at < bytes.length; at += 0x8000)
-        {
-            into.push(...bytes.slice(at, at + 0x8000));
-        }
+        append(text.pad(dataOffsets[name]), bytes);
     }
     if (tls !== null)
     {

@@ -416,6 +416,52 @@ export function createProgramCache({ backend }){
         return made;
     };
 
+    /**
+     * Apart from the look above, which every draw makes: the closure would cost it a scope.
+     *
+     * @param {import('./pipeline.js').PipelineState} state
+     * @param {ProgramSource} program @param {string} key
+     */
+    const build = (state, program, key)=>{
+        const building = (async()=>{
+            const [vertexModule, pixelModule] = await Promise.all([
+                backend.createShaderModule({ code: program.vertex.wgsl,
+                    text: program.vertex.text, label: `vs:${program.key}` }),
+                backend.createShaderModule({ code: program.pixel.wgsl,
+                    text: program.pixel.text, label: `ps:${program.key}` }),
+            ]);
+            const descriptor = pipelineDescriptor(state, null);
+            const bound = layoutsFor(program.pixel.samplers.map(samplerBindingOf),
+                (program.vertex.samplers ?? []).map(samplerBindingOf),
+                blocksOf(program.vertex), blocksOf(program.pixel));
+            return {
+                bindGroupLayouts: bound.groups,
+                gpu: await backend.createRenderPipelineAsync({
+                    label: `programmable:${program.key}`,
+                    layout: bound.pipeline,
+                    vertex: {
+                        module: vertexModule,
+                        entryPoint: program.vertex.entry,
+                        buffers: vertexBuffersOf(program.layout.stride,
+                            program.layout.attributes, program.layout.streams,
+                            Boolean(state.points)),
+                    },
+                    fragment: {
+                        module: pixelModule,
+                        entryPoint: program.pixel.entry,
+                        targets: descriptor.targets,
+                    },
+                    primitive: descriptor.primitive,
+                    depthStencil: descriptor.depthStencil,
+                    multisample: descriptor.multisample,
+                }),
+            };
+        })();
+        log.built(key, building);
+        pipelines.set(key, building);
+        return building;
+    };
+
     return {
         /**
          * @param {import('./pipeline.js').PipelineState} state
@@ -428,43 +474,7 @@ export function createProgramCache({ backend }){
             {
                 return existing;
             }
-            const building = (async()=>{
-                const [vertexModule, pixelModule] = await Promise.all([
-                    backend.createShaderModule({ code: program.vertex.wgsl,
-                        text: program.vertex.text, label: `vs:${program.key}` }),
-                    backend.createShaderModule({ code: program.pixel.wgsl,
-                        text: program.pixel.text, label: `ps:${program.key}` }),
-                ]);
-                const descriptor = pipelineDescriptor(state, null);
-                const bound = layoutsFor(program.pixel.samplers.map(samplerBindingOf),
-                    (program.vertex.samplers ?? []).map(samplerBindingOf),
-                    blocksOf(program.vertex), blocksOf(program.pixel));
-                return {
-                    bindGroupLayouts: bound.groups,
-                    gpu: await backend.createRenderPipelineAsync({
-                        label: `programmable:${program.key}`,
-                        layout: bound.pipeline,
-                        vertex: {
-                            module: vertexModule,
-                            entryPoint: program.vertex.entry,
-                            buffers: vertexBuffersOf(program.layout.stride,
-                                program.layout.attributes, program.layout.streams,
-                                Boolean(state.points)),
-                        },
-                        fragment: {
-                            module: pixelModule,
-                            entryPoint: program.pixel.entry,
-                            targets: descriptor.targets,
-                        },
-                        primitive: descriptor.primitive,
-                        depthStencil: descriptor.depthStencil,
-                        multisample: descriptor.multisample,
-                    }),
-                };
-            })();
-            log.built(key, building);
-            pipelines.set(key, building);
-            return building;
+            return build(state, program, key);
         },
         stats: ()=>({ built: pipelines.made, reused: pipelines.found, ...log.stats() }),
     };

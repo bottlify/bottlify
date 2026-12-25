@@ -19,6 +19,8 @@ import { emptyPlaces } from '../kept-list.js';
 /** Where a table may start: coarse, so another region's tables fall on places whose views
  * are kept. On 8 bytes they met one so seldom that views were three times the garbage. */
 const ALIGN = 128;
+/** What the translator's ranges are called among the run's places. */
+const NAMED = { name: 'emit' };
 
 /** The words the view of the shortest `wordTable` spans: what its alignment takes anyway. */
 const LEAST_WIDE = ALIGN / 4;
@@ -40,8 +42,11 @@ const halves = new Array(VIEWS / 4);
  * @typedef {{ buffer: ArrayBufferLike, offset: number, bytes: number }} Range
  * @typedef {(bytesNeeded: number) => Range} Grow
  * @typedef {(offset: number) => void} Give
+ */
+/**
  * @typedef {{ memory: WebAssembly.Memory,
- *     place: (bytes: number, options?: { wait?: boolean }) => number, give: (at: number) => void,
+ *     place: (bytes: number, options?: { wait?: boolean, name?: string }) => number,
+ *     give: (at: number) => void,
  *     pages: Pick<import('@bottlify/cellar').Pages,
  *         'free' | 'takeRun' | 'give' | 'demand' | 'run'>,
  *     identity?: { fenced: ()=>boolean } }} WorkspaceRun
@@ -623,10 +628,10 @@ export function leaveWorkspace(run){
 /** `placeWorkspaceIn`'s range, taken now. */
 function takeFromRun(){
     const run = /** @type {WorkspaceRun} */ (placedIn);
-    const offset = run.place(placedBytes);
+    const offset = run.place(placedBytes, NAMED);
     placeWorkspace(bufferReaching(run.memory, offset + placedBytes), offset, placedBytes,
         wanted=>{
-            const at = run.place(wanted);
+            const at = run.place(wanted, NAMED);
             return { offset: at, buffer: bufferReaching(run.memory, at + wanted), bytes: wanted };
         },
         at=>run.give(at));

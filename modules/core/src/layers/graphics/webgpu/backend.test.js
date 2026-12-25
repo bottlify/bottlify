@@ -51,6 +51,10 @@ const target = (backend, size = 256)=>backend.createSurface({
     label: `target-${size}`,
 });
 
+/** A texture blocks are uploaded to. */
+const ATLAS = { label: 'atlas', size: { width: 16, height: 16 }, format: 'bc1-rgba-unorm',
+    usage: 6 };
+
 test('a refused frame names its slot and the latest frame to use it', ()=>{
     const { gpu, backend } = harness();
     backend.beginFrame().end();
@@ -68,7 +72,7 @@ test('a refused frame names its slot and the latest frame to use it', ()=>{
     assert.equal(backend.describeRefusal('invalid frame#1'), 'invalid frame#1');
 });
 
-test('a texture destroyed before the frame its compressed texels wait for costs that frame nothing',
+test('a texture destroyed before the frame its compressed texels are for costs that frame nothing',
     ()=>{
         const { gpu, backend } = harness();
         const [gone, kept] = [0, 1].map(()=>{
@@ -81,9 +85,10 @@ test('a texture destroyed before the frame its compressed texels wait for costs 
         backend.destroyTexture(gone);
         backend.beginFrame().end();
         assert.deepEqual(gpu.of('copyBufferToTexture').map((/** @type {any} */ call)=>
-            call.destination.texture), [kept]);
+            call.destination.texture), [gone, kept], 'the copies went before it was destroyed');
         assert.deepEqual(gpu.errors, []);
-        assert.equal(gpu.count('submit'), 1);
+        const order = gpu.calls.map((/** @type {any} */ call)=>call.op);
+        assert.ok(order.indexOf('submit') < order.indexOf('destroyTexture'));
     });
 
 test('a frame is one encoder and one submit, however many passes it has', ()=>{
@@ -108,14 +113,13 @@ test('a colour to blend by is set where the pass has another, and again in the n
     const { gpu, backend } = harness();
     const frame = backend.beginFrame();
     const pass = frame.beginPass({ target: target(backend) });
-    [0xff003366, 0xff003366, 0x80ffffff, 0xff003366].forEach(argb=>pass.setBlendColour(argb));
-    pass.setBlendConstant({ r: 1, g: 1, b: 1, a: 1 });
-    pass.setBlendColour(0xff003366);
-    frame.beginPass({ target: target(backend) }).setBlendColour(0xff003366);
-    frame.end();
     const one = { r: 0, g: 0.2, b: 0.4, a: 1 };
+    const other = { r: 1, g: 1, b: 1, a: 0.5 };
+    [one, { ...one }, other, one].forEach(colour=>pass.setBlendConstant(colour));
+    frame.beginPass({ target: target(backend) }).setBlendConstant(one);
+    frame.end();
     assert.deepEqual(gpu.of('setBlendConstant').map((/** @type {any} */ call)=>call.color),
-        [one, { r: 1, g: 1, b: 1, a: 128 / 255 }, one, { r: 1, g: 1, b: 1, a: 1 }, one, one]);
+        [one, other, one, one]);
 });
 
 test('a second submit inside a frame cannot be expressed', ()=>{
@@ -324,7 +328,7 @@ test('a pipeline with an automatic bind-group layout is refused', async()=>{
 
 test('dirty buffers are uploaded once, before the frame is submitted', ()=>{
     const { gpu, backend } = harness();
-    const vertices = backend.createDynamicBuffer({ size: 1024, usage: 0, label: 'vertices' });
+    const vertices = backend.createDynamicBuffer({ size: 1024, usage: 0x2c, label: 'vertices' });
 
     const frame = backend.beginFrame();
     const pass = frame.beginPass({ target: target(backend) });
@@ -357,7 +361,7 @@ test('seeded writes over frames, with buffers released between them, each reach 
     {
         while (live.length < 4)
         {
-            live.push(backend.createDynamicBuffer({ size: 64, usage: 0, label: 'seeded' }));
+            live.push(backend.createDynamicBuffer({ size: 64, usage: 0x2c, label: 'seeded' }));
         }
         if (next(3) === 0)
         {
@@ -467,9 +471,9 @@ test('a clear defaults to opaque, so a downscale chain cannot decay to nothing',
     assert.equal(attachments[1].clearValue.a, 0, 'an explicit transparent clear is still allowed');
 });
 
-test('a texture upload outside a frame is encoded before that frame draws anything', ()=>{
+test('a texture upload outside a frame is submitted before that frame draws anything', ()=>{
     const { gpu, backend } = harness();
-    const texture = gpu.device.createTexture({ label: 'atlas' });
+    const texture = gpu.device.createTexture(ATLAS);
 
     backend.uploadTexture({
         texture,
@@ -478,8 +482,6 @@ test('a texture upload outside a frame is encoded before that frame draws anythi
         height: 16,
         data: new Uint8Array(128),
     });
-    assert.equal(gpu.count('copyBufferToTexture'), 0, 'there was no encoder to record it on');
-
     const frame = backend.beginFrame();
     frame.beginPass({ target: target(backend) });
     frame.end();
@@ -490,45 +492,49 @@ test('a texture upload outside a frame is encoded before that frame draws anythi
         'a copy cannot be recorded inside a render pass');
 });
 
-test('a staging buffer for a mid-frame upload is destroyed once that frame submits, not before',
-    ()=>{
-        const { gpu, backend } = harness();
-        const texture = gpu.device.createTexture({ label: 'atlas' });
+test('a staging buffer for a mid-frame upload is destroyed once the device took that frame, not'
+    + ' before', async()=>{
+    const { gpu, backend } = harness();
+    const texture = gpu.device.createTexture(ATLAS);
 
-        const frame = backend.beginFrame();
-        backend.uploadTexture({
-            texture, format: 'bc1-rgba-unorm', width: 16, height: 16, data: new Uint8Array(128),
-        });
-        assert.equal(gpu.count('destroy'), 0, 'the frame has not submitted yet');
-        frame.end();
-
-        assert.equal(gpu.count('destroy'), 1, 'freed once its frame is submitted');
-        const order = gpu.calls.map(call=>call.op);
-        assert.ok(order.indexOf('submit') < order.indexOf('destroy'),
-            'destroyed after the submit, never before');
+    const frame = backend.beginFrame();
+    backend.uploadTexture({
+        texture, format: 'bc1-rgba-unorm', width: 16, height: 16, data: new Uint8Array(128),
     });
+    assert.equal(gpu.count('destroy'), 0, 'the frame has not submitted yet');
+    frame.end();
+    assert.equal(gpu.count('destroy'), 0, 'the device has not answered yet');
+    await new Promise(setImmediate);
 
-test('a staging buffer for an upload between frames waits for the frame that encodes it',
-    ()=>{
+    assert.equal(gpu.count('destroy'), 1, 'freed once its frame is taken');
+    const order = gpu.calls.map(call=>call.op);
+    assert.ok(order.indexOf('submit') < order.indexOf('destroy'),
+        'destroyed after the submit, never before');
+});
+
+test('a staging buffer for an upload between frames goes with its submit, ahead of the frame',
+    async()=>{
         const { gpu, backend } = harness();
-        const texture = gpu.device.createTexture({ label: 'atlas' });
+        const texture = gpu.device.createTexture(ATLAS);
 
         backend.uploadTexture({
             texture, format: 'bc1-rgba-unorm', width: 16, height: 16, data: new Uint8Array(128),
         });
-        assert.equal(gpu.count('destroy'), 0, 'no encoder has recorded the copy yet');
+        assert.equal(gpu.count('destroy'), 0, 'its copy is not submitted yet');
 
         const frame = backend.beginFrame();
-        assert.equal(gpu.count('destroy'), 0, 'encoded into this frame, but not yet submitted');
+        assert.equal(gpu.count('submit'), 1);
         frame.end();
-        assert.equal(gpu.count('destroy'), 1,
-            'freed once this frame -- the one that encoded it -- submits');
+        assert.equal(gpu.count('submit'), 2);
+        await new Promise(setImmediate);
+        assert.equal(gpu.count('destroy'), 1);
+        assert.deepEqual(gpu.errors, []);
     });
 
 test('dispose() destroys the staging buffers of copies queued but never encoded into a frame',
     ()=>{
         const { gpu, backend } = harness();
-        const texture = gpu.device.createTexture({ label: 'atlas' });
+        const texture = gpu.device.createTexture(ATLAS);
 
         backend.uploadTexture({
             texture, format: 'bc1-rgba-unorm', width: 16, height: 16, data: new Uint8Array(128),
@@ -542,7 +548,7 @@ test('dispose() destroys the staging buffers of copies queued but never encoded 
 
 test('dispose() destroys the staging buffers of a frame that was opened and never ended', ()=>{
     const { gpu, backend } = harness();
-    const texture = gpu.device.createTexture({ label: 'atlas' });
+    const texture = gpu.device.createTexture(ATLAS);
 
     backend.beginFrame();
     backend.uploadTexture({
@@ -561,8 +567,8 @@ test('a backing a buffer retired comes back to its pool once its frame is submit
     // free a retired backing stays among them until it has.
     const { gpu, backend } = harness();
     const idle = Array.from({ length: 200 }, (_, i)=>backend.createDynamicBuffer({
-        size: 256, usage: 0, label: `idle${i}` }));
-    const buffer = backend.createDynamicBuffer({ size: 256, usage: 0, label: 'b' });
+        size: 256, usage: 0x2c, label: `idle${i}` }));
+    const buffer = backend.createDynamicBuffer({ size: 256, usage: 0x2c, label: 'b' });
     const made = ()=>gpu.calls.filter(call=>call.op === 'createBuffer'
         && String(call.descriptor?.label).startsWith('b#')).length;
     let frame = backend.beginFrame();
@@ -595,7 +601,7 @@ test('a backing a recorded frame still reads stays retired through frames that e
         // counted as a recorded frame, it handed back a backing the next
         // frame's draws still read, and the ring's next wrap wrote over them.
         const { gpu, backend } = harness();
-        const buffer = backend.createDynamicBuffer({ size: 256, usage: 0, label: 'b' });
+        const buffer = backend.createDynamicBuffer({ size: 256, usage: 0x2c, label: 'b' });
         const made = ()=>gpu.calls.filter(call=>call.op === 'createBuffer'
             && String(call.descriptor?.label).startsWith('b#')).length;
         const { DISCARD } = backend.LockFlags;
@@ -628,7 +634,7 @@ test('a backing one device\'s queued frame still reads stays retired while anoth
     // and counting every earlier cut submitted with it handed back a backing
     // the waiting frame's draws still read.
     const { gpu, backend } = harness();
-    const buffer = backend.createDynamicBuffer({ size: 256, usage: 0, label: 'b' });
+    const buffer = backend.createDynamicBuffer({ size: 256, usage: 0x2c, label: 'b' });
     const made = ()=>gpu.calls.filter(call=>call.op === 'createBuffer'
         && String(call.descriptor?.label).startsWith('b#')).length;
     const { DISCARD } = backend.LockFlags;
@@ -660,8 +666,8 @@ test('what an owner lets go of waits for the recording it has open, whatever ano
         const { gpu, backend } = harness();
         const [one, other] = [backend.scope(), backend.scope()];
         const texture = one.createSurface({ width: 4, height: 4, format: 'rgba8unorm' });
-        const released = one.createDynamicBuffer({ size: 256, usage: 0, label: 'released' });
-        const renamed = one.createDynamicBuffer({ size: 256, usage: 0, label: 'renamed' });
+        const released = one.createDynamicBuffer({ size: 256, usage: 0x2c, label: 'released' });
+        const renamed = one.createDynamicBuffer({ size: 256, usage: 0x2c, label: 'renamed' });
         const { DISCARD } = backend.LockFlags;
         renamed.unlock(renamed.lock(0, 64, DISCARD));
         renamed.markRead();
@@ -692,7 +698,7 @@ test('what an owner within another held waits for its own frames when the outer 
         const process = backend.scope();
         const [one, other] = [process.scope(), process.scope()];
         const [buffer, renamed] = ['kept', 'renamed'].map(label=>
-            one.createDynamicBuffer({ size: 256, usage: 0, label }));
+            one.createDynamicBuffer({ size: 256, usage: 0x2c, label }));
         const { DISCARD } = backend.LockFlags;
         renamed.unlock(renamed.lock(0, 64, DISCARD));
         renamed.markRead();
@@ -718,8 +724,8 @@ test('what an owner within another held waits for its own frames when the outer 
 
 test('the snapshot is deep enough to find a regression that is not in the top rows', ()=>{
     const { backend } = harness();
-    const vertices = backend.createDynamicBuffer({ size: 4096, usage: 0, label: 'vertices' });
-    const indices = backend.createDynamicBuffer({ size: 1024, usage: 0, label: 'indices' });
+    const vertices = backend.createDynamicBuffer({ size: 4096, usage: 0x2c, label: 'vertices' });
+    const indices = backend.createDynamicBuffer({ size: 1024, usage: 0x2c, label: 'indices' });
     const layout = backend.createBindGroupLayout({ entries: [] });
 
     for (let index = 0; index < 2; index++){
@@ -1309,7 +1315,7 @@ test('a frame and its passes leave a bounded few bytes of the backend\'s own', a
 test('a report says what a frame writes into the copies dynamic buffers keep', async()=>{
     const { backend } = harness();
     const { LockFlags } = backend;
-    const vertices = backend.createDynamicBuffer({ size: 1024, usage: 0, label: 'vertices' });
+    const vertices = backend.createDynamicBuffer({ size: 1024, usage: 0x2c, label: 'vertices' });
     for (const length of [64, 256, 0, 128])
     {
         const frame = backend.beginFrame();
@@ -1443,5 +1449,133 @@ test('a renamed buffer destroyed while its frame is encoded costs that frame not
     const frame = backend.beginFrame({ cut });
     backend.destroyDynamicBuffer(buffer);
     frame.end();
+    assert.deepEqual(gpu.errors, []);
+});
+
+test('texels copied from format to format go through one buffer, each copy its own, let go of when'
+    + ' it is no longer used', ()=>{
+    const { gpu, backend } = harness();
+    const seed = [...'0123'].map((_, k)=>k * 50 + 7);
+    const surfaces = seed.map((byte, k)=>{
+        const size = 4 << k;
+        const [from, to] = ['rgba8unorm', 'bgra8unorm'].map(format=>backend.createSurface({
+            width: size, height: size, format, label: `${format}-${size}`, usage: 0x17 }));
+        backend.uploadTexture({ texture: from.texture, format: 'rgba8unorm', width: size,
+            height: size, data: new Uint8Array(size * size * 4).fill(byte) });
+        return { from, to, size };
+    });
+    const made = ()=>gpu.of('createBuffer').filter((/** @type {any} */ one)=>
+        one.descriptor.label === 'reinterpreted');
+    const copyAll = ()=>{
+        const frame = backend.beginFrame();
+        // The largest first, then the smaller through a part of the same.
+        for (const { from, to, size } of [...surfaces].reverse())
+        {
+            frame.copyThroughBuffer({ texture: from.texture }, { texture: to.texture },
+                { width: size, height: size }, 4);
+        }
+        frame.present(surfaces[0].to);
+        frame.end();
+    };
+    copyAll();
+    copyAll();
+    assert.deepEqual(gpu.errors, []);
+    surfaces.forEach(({ to }, k)=>assert.ok(to.texture.bytes.every((/** @type {number} */ one)=>
+        one === seed[k]), `the ${k}th texture has its own texels`));
+    assert.equal(made().length, 1);
+    const [{ createBuffer: buffer }] = made();
+    for (let shown = 0; shown < 240; shown++)
+    {
+        const frame = backend.beginFrame();
+        frame.present(surfaces[0].to);
+        frame.end();
+    }
+    assert.equal(buffer.destroyed, true, 'no copy asked for it in two hundred frames');
+    copyAll();
+    assert.equal(made().length, 2, 'and one is made again where it is asked for');
+    backend.dispose();
+    assert.equal(made()[1].createBuffer.destroyed, true);
+    assert.deepEqual(gpu.errors, []);
+});
+
+test('a read-back is the texels alone, whatever its rows are padded to, time after time',
+    async()=>{
+        const { gpu, backend } = harness();
+        // Rows of 20, of 252 and of just 256 bytes, the pitch a copy asks for.
+        for (const width of [5, 63, 64])
+        {
+            const surface = backend.createSurface({ width, height: 3, format: 'rgba8unorm',
+                usage: 0x17 });
+            for (const turn of [1, 2])
+            {
+                const data = Uint8Array.from({ length: width * 3 * 4 }, (_, k)=>k * 7 * turn);
+                backend.uploadTexture({ texture: surface.texture, format: 'rgba8unorm', width,
+                    height: 3, data });
+                const frame = backend.beginFrame();
+                const read = frame.snapshot(surface);
+                frame.end();
+                assert.deepEqual((await read()).data, data, `${width} wide, turn ${turn}`);
+            }
+        }
+        assert.deepEqual(gpu.errors, []);
+    });
+
+test('the screen is told of every texture written before the GPU is given the write', ()=>{
+    /** What the screen was told of, and what the queue was given, in their order. @type {any[]} */
+    const seen = [];
+    const { gpu, backend } = harness({ backend: { onScreen: {
+        wrote: (/** @type {any} */ texture)=>seen.push(texture),
+        overwriting: (/** @type {any} */ texture)=>seen.push(texture),
+        submitting: ()=>seen.push('submitting'),
+    } } });
+    const queue = /** @type {any} */ (gpu.queue);
+    for (const name of ['submit', 'writeTexture'])
+    {
+        const own = queue[name].bind(queue);
+        queue[name] = (/** @type {any[]} */ ...args)=>{
+            seen.push(name);
+            return own(...args);
+        };
+    }
+    const texture = (/** @type {string} */ format)=>backend.createTexture({
+        size: { width: 8, height: 8 }, usage: 0x07, format });
+    const [blocks, texels, other] = ['bc1-rgba-unorm', 'rgba8unorm', 'rgba8unorm'].map(texture);
+    const size = { width: 8, height: 8 };
+    const staged = ()=>backend.uploadTexture({ texture: blocks, format: 'bc1-rgba-unorm', ...size,
+        data: new Uint8Array(32) });
+    const direct = ()=>backend.uploadTexture({ texture: texels, format: 'rgba8unorm', ...size,
+        data: new Uint8Array(256) });
+    /** @param {(frame: any) => void} work */
+    const within = work=>()=>{
+        const frame = backend.beginFrame();
+        seen.length = 0;
+        work(frame);
+        frame.end();
+    };
+    const drawn = target(backend, 8);
+    /** Each road into a texture, by what it writes. @type {[string, any, () => void][]} */
+    const roads = [
+        ['texels copied between frames', blocks, ()=>{
+            staged();
+            backend.beginFrame().end();
+        }],
+        ['texels written between frames', texels, direct],
+        ['texels copied in a frame', blocks, within(staged)],
+        ['a copy in a frame', other, within(frame=>
+            frame.copyTexture({ texture: texels }, { texture: other }, size))],
+        ['a copy between formats', other, within(frame=>
+            frame.copyThroughBuffer({ texture: texels }, { texture: other }, size, 4))],
+        ['a pass', drawn.texture, within(frame=>frame.beginPass({ target: drawn }))],
+        ['its end', other, ()=>backend.destroyTexture(other)],
+    ];
+    for (const [road, written, take] of roads)
+    {
+        seen.length = 0;
+        take();
+        const told = seen.indexOf(written);
+        const given = seen.findIndex(one=>one === 'submit' || one === 'writeTexture');
+        assert.ok(told >= 0, `${road}: told of`);
+        assert.ok(given < 0 || told < given, `${road}: before the GPU has it`);
+    }
     assert.deepEqual(gpu.errors, []);
 });

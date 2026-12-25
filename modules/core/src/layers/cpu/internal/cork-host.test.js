@@ -1799,7 +1799,7 @@ test('code away on the translator as the run is holed comes back as none that wr
     });
 
 for (const [how, shut] of /** @type {[string, (h: any, on: boolean) => void][]} */ ([
-    ['held for a reader', (h, on)=>assert.ok(h.holdPages(0x24000, 0x1000, on))],
+    ['held for a reader', (h, on)=>assert.equal(h.holdPages(0x24000, 0x1000, on), true)],
     ['closed by the program', (h, on)=>assert.ok(h.pageAccess(0x24000, 0x1000, !on))]]))
 {
     test(`code asked for while its page was ${how} is translated once the page is open`, async()=>{
@@ -2351,7 +2351,7 @@ for (const [bits, away] of /** @type {const} */ ([[32, false], [64, false], [32,
     });
 }
 
-test('a stack named and not held has its stores tested once a page of the run is away', async()=>{
+test('a stack not held, or that nobody named, has its stores tested once a page is away', async()=>{
     for (const held of [true, false])
     {
         const h = spaceHost({ run: await createMemory({ memory: { hot: SPACE_RAM,
@@ -2375,15 +2375,14 @@ test('a stack named and not held has its stores tested once a page of the run is
         assert.equal(h.cork().stacksLoose(), held);
         if (held)
         {
-            // A fiber's, named as the thread moves to it: held at its place, then one not held.
+            // A fiber's, named as the thread moves to it and so held, then one nobody names.
             assert.ok(h.back(0x140000, 0x180000));
             h.nameStack(0x140000, 0x150000);
-            h.holdStack(0x140000, 0x150000);
             turn(0x148000);
             assert.equal(h.cork().stacksLoose(), true, 'a fiber\'s held');
-            h.nameStack(0x160000, 0x170000);
+            h.nameStack(0, 0);
             turn(0x168000);
-            assert.equal(h.cork().stacksLoose(), false, 'a fiber\'s not held');
+            assert.equal(h.cork().stacksLoose(), false, 'one nobody named');
         }
     }
 });
@@ -2673,6 +2672,36 @@ test('the stack of a thread is pinned until its frames are given back', async()=
     assert.throws(()=>h.writePhysical(0x40000000, Uint8Array.of(1)), /no region holds/);
 });
 
+test('frames kept for another thread are brought back and stay until they are let go of; one that'
+    + ' cannot come is counted', async()=>{
+    const pageFile = testPageFile();
+    const h = spaceHost({ pageFile, run: await spaceRun() });
+    const base = 0x40000000;
+    assert.equal(h.back(base, base + 0x40000), true);
+    [0, 1, 2, 3].forEach(k=>h.writePhysical(base + k * 0x10000, Uint8Array.of(0x50 + k)));
+    const frames = h.frames();
+    const putOut = ()=>{
+        frames.evictNow(base, 0x40000);
+        frames.settle();
+        return pageFile.out.size;
+    };
+    assert.equal(putOut(), 4);
+    // From the middle of one to the middle of another, the space's end past them.
+    const { missing, letGo } = h.keepFrames(base + 0x18000, base + 0x50000);
+    assert.equal(missing, 1);
+    assert.equal(frames.figures().pinsNow, 3);
+    pageFile.out.clear();
+    putOut();
+    assert.equal(pageFile.out.size, 0, 'none of them goes');
+    // A stack among them is pinned by itself, and stays so.
+    assert.equal(h.pinRange(base + 0x20000, base + 0x30000), true);
+    letGo();
+    assert.equal(frames.figures().pinsNow, 1);
+    assert.equal(putOut(), 2);
+    assert.deepEqual([1, 2, 3].map(k=>h.readPhysical(base + k * 0x10000, 1)[0]),
+        [0x51, 0x52, 0x53]);
+});
+
 test('a stack put out before it is named is brought back and pinned, in a RAM with no page free',
     async()=>{
         const run = await createMemory({ memory: { hot: SPACE_RAM, limit: 2 * SPACE_RAM } });
@@ -2703,6 +2732,95 @@ test('a stack put out before it is named is brought back and pinned, in a RAM wi
         assert.deepEqual([...h.readPhysical(0x40000000, 4)], [1, 2, 3, 4]);
         assert.deepEqual(losses, []);
     });
+
+test('a run pinned for a reader comes back from the page file first, stays while it is read, and'
+    + ' can go again after', async()=>{
+    const pageFile = testPageFile();
+    /** @type {string[]} */
+    const losses = [];
+    const h = spaceHost({ pageFile, run: await spaceRun(),
+        onLoss: (/** @type {string} */ detail)=>losses.push(detail) });
+    assert.equal(h.back(0x40000000, 0x40020000), true);
+    h.writePhysical(0x40000000, Uint8Array.of(1, 2, 3, 4));
+    const frames = h.frames();
+    assert.equal(frames.evictNow(0x40000000, 0x20000), 2);
+    frames.settle();
+    assert.equal(h.pinRun(0x40001000, 0x40011000), true);
+    const at = h.placed(0x40000000);
+    assert.deepEqual([...h.ramView(at + 4, true).subarray(at, at + 4)], [1, 2, 3, 4],
+        'its bytes are where it is told to lie');
+    frames.trim(1 << 20);
+    assert.equal(frames.evictNow(0x40000000, 0x20000), 0, 'it does not leave');
+    assert.equal(h.placed(0x40000000), at);
+    // Another reader of the same frame, and one of the two ends.
+    assert.equal(h.pinRun(0x40008000, 0x40009000), true);
+    h.unpinRun(0x40001000, 0x40011000);
+    assert.equal(frames.figures().pinsNow, 1);
+    h.unpinRun(0x40008000, 0x40009000);
+    assert.equal(frames.figures().pinsNow, 0);
+    assert.equal(frames.evictNow(0x40000000, 0x20000), 2, 'and goes as any other');
+    assert.deepEqual(losses, []);
+});
+
+test('a run freed while a reader holds it stays where the reader reads it, and that is said',
+    async()=>{
+        /** @type {string[]} */
+        const losses = [];
+        const h = spaceHost({ pageFile: testPageFile(), run: await spaceRun(),
+            onLoss: (/** @type {string} */ detail)=>losses.push(detail) });
+        assert.equal(h.back(0x40000000, 0x40010000), true);
+        h.writePhysical(0x40000000, Uint8Array.of(7));
+        assert.equal(h.pinRun(0x40000000, 0x40010000), true);
+        const at = h.placed(0x40000000);
+        h.unback(0x40000000, 0x40010000);
+        assert.equal(h.ramView(at + 1, true)[at], 7, 'nobody else was given its page');
+        assert.match(losses.join(), /freed while pinned/);
+    });
+
+test('a run lies where its own process has it, and a process that ends with one held gives its'
+    + ' pages back', async()=>{
+    /** The pages free once both are done with theirs. @param {boolean} pins */
+    const freeAfter = async pins=>{
+        const run = await spaceRun();
+        const first = spaceHost({ run });
+        const child = spaceHost({ run });
+        for (const [h, byte] of /** @type {[any, number][]} */ ([[first, 1], [child, 2]]))
+        {
+            assert.equal(h.back(0x40000000, 0x40020000), true);
+            h.writePhysical(0x40000000, Uint8Array.of(byte));
+            assert.equal(!pins || h.pinRun(0x40000000, 0x40020000), true);
+            const at = h.placed(0x40000000);
+            assert.equal(h.ramView(at + 1, true)[at], byte);
+        }
+        assert.equal(child.endSpace(), true);
+        if (pins)
+        {
+            first.unpinRun(0x40000000, 0x40020000);
+        }
+        first.unback(0x40000000, 0x40020000);
+        return first.framesFree();
+    };
+    assert.equal(await freeAfter(true), await freeAfter(false));
+});
+
+test('a run that finds no room is refused, and nothing is lost by it', async()=>{
+    const run = await createMemory({ memory: { hot: SPACE_RAM, limit: 2 * SPACE_RAM } });
+    /** @type {string[]} */
+    const losses = [];
+    const h = spaceHost({ pageFile: testPageFile(), run,
+        onLoss: (/** @type {string} */ detail)=>losses.push(detail) });
+    assert.equal(h.back(0x40000000, 0x40020000), true);
+    const frames = h.frames();
+    assert.equal(frames.evictNow(0x40000000, 0x20000), 2);
+    frames.settle();
+    while (run.pages.take() !== null)
+    {
+        // All the rest is another's, and stays.
+    }
+    assert.equal(h.pinRun(0x40000000, 0x40020000), false);
+    assert.equal(frames.figures().pinsNow, 0);
+    assert.deepEqual(losses, []);
+});
 
 // One RAM for several processes: each its own range past the RAM (`slotAt`), the RAM's
 // frames taken from one account in the run's header (`ramHeader`). A frame is never
@@ -2877,13 +2995,13 @@ test('a frame 4 GiB above the null frame, its low half the same, is backed, its 
     assert.equal(h.placed(at), (nullPage + 0x10000) * 0x10000);
     // A page of it closed: the entry has CHECK, and why.
     h.pageAccess(at + 0x8000, 4096, false);
-    const held = ()=>h.holdPages(at, 4096, true) && h.holdPages(at, 4096, false);
-    assert.equal(held(), true);
+    const held = ()=>[true, false].map(on=>h.holdPages(at, 4096, on));
+    assert.deepEqual(held(), [true, true]);
     // As it stands between the two writes of a change: CHECK, and no reason beside it.
     const words = new Int32Array(run.memory.buffer, h.framesAt() + at / 0x10000 * 8, 1);
     const entry = words[0];
     words[0] = entry & ~0xffff | FRAME_CHECK | FRAME_SEAM;
-    assert.equal(held(), true);
+    assert.deepEqual(held(), [true, true]);
     words[0] = entry;
     // mov dword [at], 0x5a; hlt
     h.writePhysical(0x20000, Uint8Array.of(0xc7, 0x05, 0, 0, 0x40, 0, 0x5a, 0, 0, 0, 0xf4));
@@ -3823,6 +3941,22 @@ test('a dword the host writes or reads is whole to a thread on the same memory',
     }
 });
 
+test('a slice run inside a trap\'s handler leaves the one around it its own start', ()=>{
+    const h = host();
+    // mov dx, 0x1234; out dx, eax; hlt - and beside it a hlt the handler runs a slice of.
+    load(h, 0x11000, [0x66, 0xba, 0x34, 0x12, 0xef, 0xf4]);
+    h.writePhysical(0x12000, Uint8Array.of(0x90, 0xf4));
+    h.onTrap(()=>{
+        const back = h.readReg32('eip');
+        h.writeReg32('eip', 0x12000);
+        h.runSlice(100);
+        h.writeReg32('eip', back);
+    });
+    h.runSlice(100);
+    assert.deepEqual(h.recentSlices().slice(-2).map((/** @type {string} */ one)=>
+        parseInt(one, 16)), [0x12000, 0x11000]);
+});
+
 test('what the wasm interpreter left to the JavaScript one is counted, in a run with timings', ()=>{
     // cpuid; jmp $+2; cpuid; inc eax; hlt
     const code = [0x0f, 0xa2, 0xeb, 0, 0x0f, 0xa2, 0x40, 0xf4];
@@ -4081,7 +4215,8 @@ for (const loose of [true, false])
         const machine = host({ cork: { looseStacks: loose } });
         const stack = 0x200000;
         machine.noteStack(stack, 0x4000);
-        assert.equal(machine.holdPages(stack + 0x3000, 0x2000, true), !loose,
+        assert.equal(machine.holdPages(stack + 0x3000, 0x2000, true),
+            loose ? 'stores untested' : true,
             'a range reaching the stack\'s top page');
         assert.equal(machine.holdPages(stack + 0x4000, 0x1000, true), true, 'a page past it');
         if (!loose)
@@ -4229,7 +4364,7 @@ test('only a hold has a page closed and run nothing at once, whatever else is to
         assert.equal(closed.length, 3, 'pages closed, to be told from held ones');
         assert.equal(flagsOf(0x1000) & 17, 17, 'the range where nothing runs, closed too');
         assert.equal(h.pagesHeld(0, 2 ** 31), false);
-        assert.equal(h.holdPages(0x1000, 0x1000, true), false, 'nothing is held there');
+        assert.equal(h.holdPages(0x1000, 0x1000, true), 'no page of the program\'s');
         assert.equal(h.holdPages(0x20003000, 0x1000, true), true);
         assert.deepEqual([0x20002000, 0x20003000, 0x20004000].map(at=>h.pagesHeld(at, 0x1000)),
             [false, true, false]);
@@ -4256,8 +4391,8 @@ for (const [name, cork] of /** @type {[string, object][]} */ ([
                 onTouch(null);
                 if (what === 0)
                 {
-                    assert.equal(h.holdPages(page, 0x1000, true), model.held || !model.closed,
-                        told);
+                    assert.equal(h.holdPages(page, 0x1000, true),
+                        model.held || !model.closed ? true : 'closed', told);
                     model.held ||= !model.closed;
                 }
                 else if (what === 1)
@@ -4472,6 +4607,39 @@ test('backing disjoint gaps charges each new frame once and keeps existing holds
     assert.equal(h.ramGiven().given, before - existing.length * F);
 });
 
+test('a wait for a page makes no objects of its own, nor one inside another', async()=>{
+    const h = spaceHost({ run: await spaceRun() });
+    assert.ok(h.back(0x40000000, 0x40020000));
+    const frames = h.frames();
+    const { pin } = frames;
+    let nested = false;
+    let looks = 0;
+    // Each pin finds its page on the way once, and is asked again in a wait: the outer page's
+    // look holds another page, which waits as well.
+    frames.pin = (/** @type {number} */ from, /** @type {number} */ bytes)=>{
+        if (++looks % 2 === 1)
+        {
+            return 'later';
+        }
+        if (!nested)
+        {
+            nested = true;
+            h.holdPages(0x40010000, 4096, true);
+            h.holdPages(0x40010000, 4096, false);
+            nested = false;
+        }
+        return pin(from, bytes);
+    };
+    const made = await bytesPerCall(()=>{
+        h.holdPages(0x40000000, 4096, true);
+        h.holdPages(0x40000000, 4096, false);
+    });
+    // The clock's readings, four numbers of 16 bytes, are all that is left.
+    assert.ok(made < 128, `${made} bytes for two waits`);
+    assert.equal(frames.figures().pinsNow, 0);
+    frames.pin = pin;
+});
+
 test('a late pin refusal rolls back new spans without releasing old readers', async()=>{
     const h = spaceHost({ run: await spaceRun() });
     const at = 0x40000000;
@@ -4479,13 +4647,13 @@ test('a late pin refusal rolls back new spans without releasing old readers', as
     assert.equal(h.back(at, at + 2 * 65536), true);
     for (const i of [1, 7, 17])
     {
-        assert.ok(h.holdPages(at + i * P, P, true));
+        assert.equal(h.holdPages(at + i * P, P, true), true);
     }
     const frames = h.frames();
     const pin = frames.pin;
     frames.pin = (/** @type {number} */ address, /** @type {number} */ count)=>
         address === at + 20 * P ? 'later' : pin(address, count);
-    assert.equal(h.holdPages(at, 22 * P, true), false);
+    assert.equal(h.holdPages(at, 22 * P, true), 'not pinned');
     frames.pin = pin;
     for (let i = 0; i < 22; i++)
     {
@@ -4661,7 +4829,7 @@ test('a high image without a lower runtime still watches the low stack on every 
             assert.equal(peer.storesTested(at, 4), false, 'low stack with ' + executors);
             assert.equal(peer.storesTested(at + 4096, 4), true);
             assert.equal(peer.storesTested(at + 2 ** 32, 4), true);
-            assert.equal(peer.holdPages(at, 4096, true), false);
+            assert.equal(peer.holdPages(at, 4096, true), 'stores untested');
             /** @type {number[]} */
             const written = [];
             assert.deepEqual(written.slice(0, peer.takeWrites(at, 4, written)), [at / 4096]);

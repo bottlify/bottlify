@@ -31,7 +31,7 @@ export { VERSION as version } from './version.js';
 import { replaySlice } from './testing/differential.js';
 
 export {
-    ownLayout, executorLayout, executorBytes, sharedLayout, inRun, runReaches,
+    ownLayout, executorLayout, executorBytes, sharedLayout, inRun, runReach,
     NULL_RANGE, pageFlagsAt,
     basesOf, pagesFor, layoutId, Tables,
     LOW_SPACE, SPACES, spaceBits, mmuBytes,

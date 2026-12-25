@@ -364,12 +364,12 @@ function openTestKeeper(){
  * @param {{ threaded?: boolean, now?: () => number, gpu?: any,
  *     journal?: { capacity?: number },
  *     screenOf?: any,
- *     duringBuild?: (app: any) => void | Promise<void>,
+ *     run?: any, duringBuild?: (app: any) => void | Promise<void>,
  *     on?: Record<string, (event: any) => void> }} [deps]
  */
-async function connect(options = {}, { journal, duringBuild, on, ...deps } = {}){
+async function connect(options = {}, { journal, duringBuild, on, run = testRun, ...deps } = {}){
     const channel = new MessageChannel();
-    const app = fakeApp({ ...journal });
+    const app = fakeApp({ run, ...journal });
     const keeper = openTestKeeper();
     const { gpu, canvas, screen, fail, lose, requested, asked } = fakeGpu();
     /** @type {any} */
@@ -383,7 +383,7 @@ async function connect(options = {}, { journal, duringBuild, on, ...deps } = {})
             // The run's memory, which the page's link is placed in - the one the fake
             // app's journal lies in, as in a run - and what the starter makes over
             // it, as `createApp` does.
-            const given = { ...appOptions, ...appOptions.onRunMemory?.(testRun,
+            const given = { ...appOptions, ...appOptions.onRunMemory?.(run,
                 ()=>Promise.resolve(), ()=>Promise.resolve()) };
             built = given;
             app.options = given;
@@ -1078,13 +1078,17 @@ test('the page reads the journal, the frames and the phases through the keeper',
 });
 
 test('with concurrency the frames, drops, profile and figures are the presenting process\'s,'
-    + ' read by the keeper, and where none presents they are not measured, never zeros', async()=>{
+    + ' the one on the engine\'s thread among them, read by the keeper; with no frame yet they are'
+    + ' not measured, never zeros', async()=>{
     const { remote, app } = await connect({ concurrency: 2 });
-    // The run's block holds a frame of the system's own: not what is read.
-    app.frame();
-    assert.deepEqual(await remote.log.frames(8), []);
-    assert.equal(await remote.log.live(), null);
     const before = remote.traffic().request;
+    const none = /** @type {any} */ (await remote.log.drops());
+    assert.match(none.notMeasured, /^not measured/);
+    assert.equal('fps' in none, false);
+    assert.match((await remote.log.profile()).notMeasured, /^not measured/);
+    // The run's own program, a launcher, draws once.
+    app.frame();
+    await until(async()=>(await remote.log.frames(8)).length === 1);
     // A process is another app here: its tables in the run's memory, as its worker's are.
     /** @param {number} id @param {ReturnType<typeof fakeApp> | null} one */
     const process = (id, one)=>app.emit('process-tables',
@@ -1103,12 +1107,11 @@ test('with concurrency the frames, drops, profile and figures are the presenting
     assert.equal((await remote.log.table('log', 'frames'))?.used, 3);
     process(8, null);
     await until(async()=>(await remote.log.frames(8)).length === 1);
+    // Alike in frames: the later one, then the run's own program again.
+    helper.frame();
+    await until(async()=>(await remote.log.frames(8)).length === 2);
     process(16, null);
-    await until(async()=>(await remote.log.frames(8)).length === 0);
-    const none = /** @type {any} */ (await remote.log.drops());
-    assert.match(none.notMeasured, /^not measured/);
-    assert.equal('fps' in none, false);
-    assert.match((await remote.log.profile()).notMeasured, /^not measured/);
+    await until(async()=>(await remote.log.frames(8)).length === 1);
     assert.equal(remote.traffic().request, before, 'nothing was asked of the engine');
     await remote.dispose();
 });
@@ -1748,7 +1751,7 @@ async function drawingThreads(t, how, deps){
     };
     /** @type {any[]} */
     const drawings = [];
-    const wire = await connect({}, { screenOf: undefined, ...deps, duringBuild: async built=>{
+    const wire = await connect({}, { screenOf: undefined, run, ...deps, duringBuild: async built=>{
         drawings.push(await built.options.device.openWorker(run));
     } });
     /** Another program over the same worker. @param {any} canvas */
@@ -1800,6 +1803,34 @@ for (const { how, dies, said } of [
             await own.dispose();
         });
 }
+
+test('a page that goes for good is heard by the graphics worker with nothing from the engine',
+    async t=>{
+        const { document } = /** @type {any} */ (globalThis);
+        /** @type {((event: any) => void)[]} */
+        const left = [];
+        /** @type {any} */ (globalThis).document = { hidden: false, addEventListener(){},
+            removeEventListener(){}, defaultView: { removeEventListener(){},
+                addEventListener: (/** @type {string} */ name, /** @type {any} */ fn)=>
+                    void (name === 'pagehide' && left.push(fn)) } };
+        try
+        {
+            const { workers, worker } = await drawingThreads(t, { leaves: true });
+            const { thread } = workers[0];
+            // Its link has been read as far as where to listen.
+            await new Promise(resolve=>setTimeout(resolve, 200));
+            const exited = once(thread, 'exit');
+            // The engine takes nothing more, as asleep or already ended.
+            worker.postMessage = ()=>{};
+            left.forEach(fn=>fn({ persisted: false }));
+            const [code] = await exited;
+            assert.equal(code, 0, 'its device goes');
+        }
+        finally
+        {
+            /** @type {any} */ (globalThis).document = document;
+        }
+    });
 
 test('where the graphics worker shows, the engine asks for no GPU of its own until a program does',
     async t=>{

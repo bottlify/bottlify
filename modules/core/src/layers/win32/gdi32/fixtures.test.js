@@ -26,12 +26,15 @@ import { testHold } from '../../cache/testing.fixture.js';
  *     bits?: { allocate: (size: number) => number,
  *         window: (address: number, length: number) => Uint8Array,
  *         surfaceFor: (bitmap: any) => any },
+ *     hold?: import('./functions.js').GdiHost['hold'],
  *     divergence?: (api: string, detail: string, kind?: string) => void }} [options]
  *        What the program's callback answers, zero by default; which of its
  *        buffers can be written, every one by default; where the sections' bits lie, in
  *        `bytes` by default.
  */
-export function painted(width, height, { answer = ()=>0, canWrite, bits, divergence } = {}){
+export function painted(width, height, { answer = ()=>0, canWrite, bits, divergence,
+    hold = testHold } = {})
+{
     const bytes = new Uint8Array(0x80000);
     const view = new DataView(bytes.buffer);
     let next = 0x40000;
@@ -46,7 +49,7 @@ export function painted(width, height, { answer = ()=>0, canWrite, bits, diverge
     let drawing = null;
     const guest = bits ? { ...over, fill: (/** @type {number} */ address, /** @type {number} */ value,
         /** @type {number} */ length)=>void bits.window(address, length).fill(value) } : over;
-    const gdi = createGdiFunctions({ hold: testHold,
+    const gdi = createGdiFunctions({ hold,
         guest,
         handles: { open: ()=>(handles += 4), close: ()=>undefined },
         surfaces: {

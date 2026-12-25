@@ -79,6 +79,7 @@ const guard = open('mutex', 'Guard', {});
 const mine = open('event', `Turn ${id}`, {});
 const theirs = open('event', `Turn ${3 - id}`, {});
 const never = sync.createEvent({ name: 'never' });
+link.tell('test', 'opened', []);
 /** Plain words of the run, kept whole by the mutex and by the turns alone. */
 const shared = new Int32Array(/** @type {any} */ (here.memory.buffer), here.extra.at, 3);
 let timeouts = 0;

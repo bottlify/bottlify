@@ -125,11 +125,16 @@ const oneCall = (lent = 64, wait = WAIT.PACED)=>{
 };
 
 /** A device's memory that holds `byte` everywhere. @param {{ byte: number }} held @returns {any} */
-const memoryOf = held=>({
-    take: ()=>{}, ahead: ()=>{}, unlend: ()=>{}, playing: ()=>{},
-    window: (/** @type {number} */ _, /** @type {number} */ length)=>
-        new Uint8Array(length).fill(held.byte),
-});
+const memoryOf = held=>{
+    let taken = 0;
+    const window = (/** @type {number} */ _, /** @type {number} */ length)=>
+        new Uint8Array(length).fill(held.byte);
+    return { ahead: ()=>{}, unlend: ()=>{}, playing: ()=>{}, window,
+        take: (/** @type {number} */ _, /** @type {number} */ __, /** @type {number} */ length)=>{
+            taken = length;
+        },
+        lastTaken: ()=>window(0, taken) };
+};
 
 /** @param {Uint8Array[]} written */
 const batchesOf = async written=>{

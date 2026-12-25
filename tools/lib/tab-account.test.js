@@ -46,8 +46,9 @@ test('the parts of a tab add up to it, each part\'s parts to the part, the rest 
         'places (links, rings, tables': 14, 'not named in the bottle': 0 });
     assert.deepEqual(v8, { 'heap of the engine\'s thread': 7, 'heaps of the other threads': 5,
         'garbage, gone once collected': 8, 'free room in the heaps': 40 });
-    // malloc's 15, the partitions' 15 that are no buffers, and 22 of no owner at all.
-    assert.equal(account.unnamed, 52 * MB);
+    // malloc's 15 but for the modules' 5, the partitions' 15 that are no buffers, and 22 of no
+    // owner at all.
+    assert.equal(account.unnamed, 47 * MB);
 });
 
 test('where no map was read the bottle is counted by its touched pages, and the rest says so', ()=>{
@@ -69,7 +70,7 @@ test('allocators that count more than the pages hold are said, and hide nothing 
         [name, name.startsWith('V8') ? 90 : mb]));
     const account = tabAccount(process(owners), HELD, HEAPS, 'b', ISOLATES);
     assert.equal(account.rows.at(-1)?.name, 'the allocators count more than the pages hold');
-    assert.equal(account.unnamed, 30 * MB);
+    assert.equal(account.unnamed, 25 * MB);
     const lines = tabLines(account, { ...HELD, gpu: null, wasm: null }, null);
     assert.equal(lines.filter(line=>line.includes('not measured')).length, 3);
 });

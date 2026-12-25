@@ -80,13 +80,13 @@ test('a trial is weighed over the windows its work lasts, and none joins meanwhi
     decide(state, [{ id: 1, shares: [0.9], rate: 100 }], 0, SETTINGS);
     // The work ran short: the window says nothing of what the join is worth.
     assert.deepEqual(decide(state, [{ id: 1, shares: [0.3, 0.2], rate: 40 }], 500, SETTINGS), []);
-    assert.equal(state.ceilings.size, 0);
+    assert.equal(state.driven.get(1)?.ceiling, Infinity);
     // Busy again, and faster: the join stays, and the next may come.
     assert.deepEqual(decide(state, [{ id: 1, shares: [0.9, 0.9], rate: 190 }], 1000, SETTINGS),
         []);
     assert.deepEqual(decide(state, [{ id: 1, shares: [0.9, 0.9], rate: 190 }], 1500, SETTINGS),
         []);
-    assert.equal(state.ceilings.size, 0);
+    assert.equal(state.driven.get(1)?.ceiling, Infinity);
     assert.deepEqual(decide(state, [{ id: 1, shares: [0.9, 0.9], rate: 190 }], 2000, SETTINGS),
         [{ kind: 'join', process: 1 }]);
 });

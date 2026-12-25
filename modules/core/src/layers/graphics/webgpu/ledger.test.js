@@ -9,6 +9,7 @@ import test from 'node:test';
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 
+import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { GPU_HOLDERS, holderOf, textureBytes, trackDevice } from './ledger.js';
 
 /** Buffers and textures that keep nothing but how they were made. */
@@ -166,6 +167,25 @@ test('the ledger weighs labels by kind, their numbers taken out', ()=>{
     assert.equal(held.heaviestBuffers[0], 'uniforms#0: 1 4.0 MB', 'by label as before');
 });
 
+test('textures are weighed by the format asked for beside the one they lie in, and by shape', ()=>{
+    const device = bare();
+    const ledger = trackDevice(device);
+    const make = (/** @type {string | undefined} */ asked, /** @type {string} */ format,
+        /** @type {number} */ side, levels = 1)=>device.createTexture({ label: `t:${side}`, asked,
+        format, size: { width: side, height: side, depthOrArrayLayers: 1 },
+        mipLevelCount: levels, usage: 4 });
+    make('gl 0x83f1', 'rgba8unorm', 512);
+    const gone = make('gl 0x83f1', 'rgba8unorm', 256);
+    make('gl 0x83f1 in blocks', 'bc1-rgba-unorm', 512);
+    make(undefined, 'rgba8unorm', 512);
+    assert.deepEqual(ledger.diagnostics().textureFormats, ['gl 0x83f1 > rgba8unorm: 2 1.3 MB',
+        ' > rgba8unorm: 1 1.0 MB', 'gl 0x83f1 in blocks > bc1-rgba-unorm: 1 0.1 MB']);
+    gone.destroy();
+    const { textureFormats, heaviestShapes } = ledger.diagnostics();
+    assert.equal(textureFormats[0], 'gl 0x83f1 > rgba8unorm: 1 1.0 MB');
+    assert.ok(heaviestShapes.includes('gl 0x83f1 > rgba8unorm 512x512m1: 1 1.0 MB'));
+});
+
 test('the ledger keeps the last things the device was asked to make, shaders among them', ()=>{
     /** @type {any} */
     const device = {
@@ -210,3 +230,65 @@ test('the bytes held are kept as things come and go, the sums of the labels', ()
     assert.deepEqual([...ledger.held], [28, 0], 'once, though destroyed twice');
     same();
 });
+
+test('what has no destroy() is counted as made, and as alive until the collector takes it',
+    async()=>{
+        setFlagsFromString('--expose-gc');
+        const collect = runInNewContext('gc');
+        const device = Object.assign(bare(), {
+            createTexture: ()=>({ destroy(){}, createView: ()=>({}) }),
+            createBindGroup: ()=>({}),
+            createRenderPipelineAsync: async()=>({}),
+        });
+        const ledger = trackDevice(device);
+        /** @type {any[]} */
+        const kept = [];
+        const texture = device.createTexture({ size: [4, 4], format: 'rgba8unorm', usage: 4 });
+        // Made apart, so that no frame of this function's still holds them.
+        (()=>{
+            for (let k = 0; k < 50; k++)
+            {
+                const made = [device.createBindGroup({ layout: {}, entries: [] }),
+                    texture.createView()];
+                if (k < 5)
+                {
+                    kept.push(made);
+                }
+            }
+        })();
+        await device.createRenderPipelineAsync({ layout: {}, vertex: { module: {}, buffers: [] } });
+        const now = ()=>ledger.diagnostics().byCollector;
+        assert.deepEqual([now()['bind group'].made, now().view.made, now().pipeline.made],
+            [50, 50, 1]);
+        for (let look = 0; look < 50 && now()['bind group'].alive > 5; look++)
+        {
+            collect();
+            await new Promise(resolve=>setTimeout(resolve, 5));
+        }
+        assert.equal(now()['bind group'].alive, 5);
+        assert.equal(now().view.alive, 5);
+        assert.equal(kept.length, 5);
+    });
+
+test('a ledger that names nothing keeps the bytes and the counts, and makes nothing for an object',
+    async()=>{
+        const shared = { size: 64, usage: 0x8, label: 'one' };
+        const fake = { createBuffer: ()=>({ destroy(){} }), createTexture: ()=>({ destroy(){} }) };
+        const { device, held, diagnostics } = trackDevice(fake, false);
+        const buffer = device.createBuffer(shared);
+        const texture = device.createTexture({ size: [4, 4], format: 'rgba8unorm', usage: 4 });
+        assert.deepEqual([...held], [64, 64]);
+        buffer.destroy();
+        buffer.destroy();
+        assert.deepEqual([...held], [0, 64], 'destroyed twice, taken off once');
+        texture.destroy();
+        assert.deepEqual([...held], [0, 0]);
+        const said = diagnostics();
+        assert.match(said.names, /not measured/);
+        assert.deepEqual([said.buffers, said.textures, said.made.buffers],
+            [{ count: 0, bytes: 0 }, { count: 0, bytes: 0 }, 1]);
+        const plain = { createBuffer: ()=>({ destroy(){} }), createTexture: ()=>({}) };
+        const own = await bytesPerCall(()=>plain.createBuffer().destroy());
+        const counted = await bytesPerCall(()=>device.createBuffer(shared).destroy());
+        assert.ok(counted - own < 80, `${counted - own} bytes an object beside its own`);
+    });

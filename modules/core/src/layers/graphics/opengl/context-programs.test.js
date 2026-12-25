@@ -321,3 +321,33 @@ test('program objects are the share group\'s, and both contexts bind the same on
     other.glBindProgramARB(VP, 0);
     assert.deepEqual(context.glGetProgramivARB(VP, GL.PROGRAM_BINDING_ARB), [1]);
 });
+
+for (const [kind, set, get] of [
+    ['environment', 'glProgramEnvParameter4fARB', 'glGetProgramEnvParameterfvARB'],
+    ['local', 'glProgramLocalParameter4fARB', 'glGetProgramLocalParameterfvARB']])
+{
+    test(`a parameter (${kind}) is what was written by its bits: minus zero over zero, a NaN once`,
+        ()=>{
+            const gl = /** @type {any} */ (fixture().context);
+            const words = new Uint32Array(4);
+            const values = new Float32Array(words.buffer);
+            const version = ()=>(kind === 'local'
+                ? gl.side.programs.boundProgram(GL.VERTEX_PROGRAM_ARB).localVersion
+                : gl.side.programs.envVersion(GL.VERTEX_PROGRAM_ARB));
+            /** @param {number[]} given */
+            const written = given=>{
+                words.set(given);
+                gl[set](GL.VERTEX_PROGRAM_ARB, 3, values);
+                const kept = gl[get](GL.VERTEX_PROGRAM_ARB, 3);
+                return [...new Uint32Array(kept.buffer, kept.byteOffset, 4)];
+            };
+            const minus = 0x80000000;
+            assert.deepEqual(written([minus, 0, minus, 0x3f800000]), [minus, 0, minus, 0x3f800000]);
+            assert.deepEqual(written([0, minus, 0, 0x3f800000]), [0, minus, 0, 0x3f800000]);
+            const nan = [0x7fc00123, 0, 0, 0];
+            assert.deepEqual(written(nan), nan);
+            const before = version();
+            assert.deepEqual(written(nan), nan);
+            assert.equal(version(), before, 'the same NaN again is no change');
+        });
+}

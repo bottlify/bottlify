@@ -175,7 +175,8 @@ What step 2 does without the contract above, and must not:
 4. **The stack's window.** The thread's state holds its stack's bounds (`stackLo`, `stackHi`): the
    kernel writes them when it makes a thread (`cpu.setContextStack`; a harness running an image
    alone gives the host's `stack` option), and they name a run that is readable, writable and of
-   one delta (B13) - so the check is the bounds alone, one unsigned compare. The emitter knows
+   one delta (B13) - so the check is the bounds alone, one unsigned compare. Of a stack whose
+   frames came apart they name the row its top lies in (the host's `nameStack`). The emitter knows
    esp's offset from the last proof where the code moves it by constants (`stackWindow`; an
    instruction it does not model keeps esp unless it writes it). A proof is the region's entry,
    the point after an instruction that moves esp anywhere (`mov esp, ebp`, `leave`), the return
@@ -268,8 +269,9 @@ lost. Not yet: the deterministic test of 5 (a hook that stops an executor at a p
    Done for the host's own reads and writes (2026-12-02): `cork-host.js` puts each through the
    table (`placed`), a span across frames apart in pieces, as far chunks go; what is made of
    bytes is still dropped by their address. So do the memory layer's dword reader and its
-   shared-word load and swaps (`cpu.placed`), and the command rings (`placedRun` once, when a
-   ring is made: its block and ring each whole in the RAM, else read through the memory), and
+   shared-word load and swaps (`cpu.placed`), and the command rings (`pinnedRun` once, when a
+   ring is made: its block and ring each pinned and whole in the RAM, else read through the
+   memory), and
    the graphics worker's lending: the lender and the borrower find a range by the table in the
    same memory (`framesAt`, `placeOf`), and a range over frames apart is not lent. Nothing
    reads the RAM by the guest's address now but through the table.
