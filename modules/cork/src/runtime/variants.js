@@ -171,12 +171,28 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
      * @param {{ wide?: boolean, narrow?: boolean, floats?: boolean,
      *     frameFallback?: number, ownWindows?: boolean }} one
      */
-    const precisionJob = one=>({
-        ...(one.wide === true ? { precision: /** @type {const} */ ('wide') }
-            : one.narrow === true ? { precision: /** @type {const} */ ('narrow'),
-                ...(one.floats === true ? { floats: true } : {}) } : {}),
-        ...(one.frameFallback ? { frameFallback: one.frameFallback } : {}),
-        ...(one.ownWindows === true ? { ownWindows: true } : {}) });
+    const precisionJob = one=>{
+        /** @type {{ precision?: 'wide' | 'narrow', floats?: boolean, frameFallback?: number,
+         *     ownWindows?: boolean }} */
+        const job = {};
+        if (one.wide === true || one.narrow === true)
+        {
+            job.precision = one.wide === true ? 'wide' : 'narrow';
+        }
+        if (one.wide !== true && one.narrow === true && one.floats === true)
+        {
+            job.floats = true;
+        }
+        if (one.frameFallback)
+        {
+            job.frameFallback = one.frameFallback;
+        }
+        if (one.ownWindows === true)
+        {
+            job.ownWindows = true;
+        }
+        return job;
+    };
     /**
      * Whether regions test the pages they read (`checkReads`): from the
      * start when asked, or from the program's first fault on a page it cannot

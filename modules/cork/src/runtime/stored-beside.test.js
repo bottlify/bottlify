@@ -368,3 +368,27 @@ test('where work here is bounded and no translator comes, one refused is built a
             await m.runtime.flush();
         }
     });
+
+test('one looked for as it waited is not asked for again as it is formed', async()=>{
+    const { store, asked } = storeNow();
+    const { m, translator } = await busy(store);
+    try
+    {
+        ALL.forEach(i=>m.runtime.noteHot(startOf(i), 0, 2));
+        await goOn(m, 40);
+        const before = [...asked.values()].reduce((sum, times)=>sum + times, 0);
+        assert.ok(before >= 2 * COUNT, 'each was looked for, at its top and at any');
+        // Its translator is free: the next batch is formed and given to it.
+        translator.fail();
+        await goOn(m, 40);
+        assert.equal(translator.held.length, 2);
+        // Those met while it was busy, not the code it was busy with.
+        const own = ALL.map(i=>`/${startOf(i).toString(16)}/`);
+        assert.deepEqual([...asked].filter(([key, times])=>times > 1
+            && own.some(entry=>key.includes(entry))), []);
+    }
+    finally
+    {
+        await m.runtime.flush();
+    }
+});

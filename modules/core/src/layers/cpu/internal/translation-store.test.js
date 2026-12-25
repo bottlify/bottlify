@@ -719,3 +719,8 @@ test('no inflation room is a temporary miss and leaves the compressed record int
     await store.put('small', SMALL);
     assert.equal(store.withRecord('small', bytes=>bytes[0]), 1);
 });
+
+test('a record keeps the name it has on disk from earlier runs', ()=>{
+    assert.deepEqual(['', 'cork/1/b/401000/x-s', 'cork/1/b/0/blocks'].map(fileNameOf),
+        ['811c9dc501000193.cork', '3dc2a03022c75a2e.cork', '4aaf5f695e186f7f.cork']);
+});

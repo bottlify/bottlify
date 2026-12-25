@@ -14,7 +14,7 @@ import { bufferNow } from './buffer-now.js';
 import { compiledAs, eachKey } from './first-batch.js';
 import { FirstReader, beginJobs, endJobs, putJob } from './first-rows.js';
 import { keyOf } from './entries.js';
-import { heldTables } from './held-reader.js';
+import { heldTables, sameTables } from './held-reader.js';
 import { moveRow, rowMessage, rowOk } from './batch-rows.js';
 import { relinkPages } from './emit-built.js';
 import { regionOfSummary } from './summary.js';
@@ -59,6 +59,11 @@ export function createFirstAsked(state){
         return { buffer, at, length, ticket: ticketOf(asked++), before };
     };
 
+    /** The tables' places as last told, and whether a translator sees every page of them: they
+     * only grow, a page at a time, and each batch asks twice.
+     * @type {import('./held-reader.js').HeldTables | null} */
+    let held = null;
+    let allSeen = false;
     /** Where the tables a translator reads lie; null where some are this thread's alone. */
     const tables = ()=>{
         const { run } = settings;
@@ -66,8 +71,24 @@ export function createFirstAsked(state){
         {
             return null;
         }
-        const held = heldTables(entries, facts, run.memory.buffer);
-        return [...held.keys, ...held.rows, ...held.facts].includes(-1) ? null : held;
+        const { buffer } = run.memory;
+        if (held === null || held.buffer !== buffer || !sameTables(held, entries, facts))
+        {
+            held = heldTables(entries, facts, buffer);
+            allSeen = !held.keys.includes(-1) && !held.rows.includes(-1)
+                && !held.facts.includes(-1);
+        }
+        return allSeen ? held : null;
+    };
+    /** The threads' stacks' pages, listed again once there are more: none is taken out.
+     * @type {number[]} */
+    let stackList = [];
+    const stackPagesNow = ()=>{
+        if (stackList.length !== stackPages.size)
+        {
+            stackList = [...stackPages];
+        }
+        return stackList;
     };
     /**
      * Whether what no store holds is formed on the translator free now: one that reads this
@@ -86,11 +107,17 @@ export function createFirstAsked(state){
         return view().getUint32(at + 4, true) === 0 ? view().getUint32(at, true) : null;
     });
 
-    /** How a region made at an address now is compiled, the x87 parts for one that has some.
-     * @param {number} eip @param {number} entryTop */
-    const compiledNow = (eip, entryTop)=>({ ...precisionNow(eip, entryTop),
-        loose: rt.loose, wrapped: !rt.readsChecked, flat: !rt.mapped, byMap: rt.formsByMap(eip),
-        checked: !settings.x87Shapes || rt.checkedKeys.has(keyOf(eip, entryTop)) });
+    /** Says of one how a region made at an address now is compiled, the x87 parts for one that
+     * has some. @param {any} one @param {number} eip @param {number} entryTop */
+    const compileAsNow = (one, eip, entryTop)=>{
+        Object.assign(one, precisionNow(eip, entryTop));
+        one.loose = rt.loose;
+        one.wrapped = !rt.readsChecked;
+        one.flat = !rt.mapped;
+        one.byMap = rt.formsByMap(eip);
+        one.checked = !settings.x87Shapes || rt.checkedKeys.has(keyOf(eip, entryTop));
+        return one;
+    };
 
     /** A candidate as the batch carries it until it is formed; one that runs and is formed
      * again carries what for (`again`).
@@ -101,24 +128,24 @@ export function createFirstAsked(state){
 
     /** @param {any[]} metas  as `firstOf` made them @returns {import('./state.js').FirstAsk} */
     const askOf = metas=>{
-        /** @type {Set<number>} */
-        const stubs = new Set();
+        /** @type {number[]} */
+        const stubs = [];
         for (const page of dropped.keys())
         {
             if (rt.stubPage(page))
             {
-                stubs.add(page);
+                stubs.push(page);
             }
         }
         // A callee the translator adds is formed by the maps it is told of here, and no later one.
         const mapped = rt.byRules ? rt.imageScans.told() : [];
-        const fresh = { ...compiledNow(-1, 0), mapped };
+        const fresh = compileAsNow({ mapped }, -1, 0);
         beginJobs();
         for (let i = 0; i < metas.length; i++)
         {
             const one = metas[i];
             const { entry } = one.region;
-            Object.assign(one, compiledNow(entry, one.entryTop));
+            compileAsNow(one, entry, one.entryTop);
             if (one.again !== undefined)
             {
                 one.checked ||= one.replaces.checked === true;
@@ -136,9 +163,9 @@ export function createFirstAsked(state){
                 switchOnce: settings.switchOnce === true,
                 seen: rt.seen === null ? null : rt.seenPlace,
                 stacks: !rt.loose || (emitLayout.codeBase ?? 0) !== 0 ? null
-                    : codeShared === null ? { pages: [...stackPages] }
+                    : codeShared === null ? { pages: stackPagesNow() }
                         : { at: codeShared.stacksAt },
-                stubs: [...stubs], claimed: claimsPlace(),
+                stubs, claimed: claimsPlace(),
                 fresh: { checked: fresh.checked, ...precisionJob(fresh) },
                 most: settings.maxBatchRegions } } };
     };
