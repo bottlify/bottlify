@@ -177,6 +177,10 @@ export const EXPORTS_SINCE = Object.freeze({
 /** kernelbase.dll holds what kernel32.dll forwards to it. */
 const HELD_BY = new Map([['kernelbase', 'kernel32']]);
 
+/** Each library by the names it was asked for: a load asks after thousands of exports of a few. */
+/** @type {Map<string, string>} */
+const keys = new Map();
+
 /** Each library's names to their release, `windowsNumber`'s. @type {Map<string, Map<string, number>>} */
 const releases = new Map(Object.entries(EXPORTS_SINCE).map(([library, since])=>[keyOf(library),
     new Map(Object.entries(since).flatMap(([release, held])=>
@@ -184,7 +188,13 @@ const releases = new Map(Object.entries(EXPORTS_SINCE).map(([library, since])=>[
 
 /** @param {string} library */
 function keyOf(library){
-    return library.toLowerCase().replace(/\.dll$/, '');
+    let key = keys.get(library);
+    if (key === undefined)
+    {
+        key = library.toLowerCase().replace(/\.dll$/, '');
+        keys.set(library, key);
+    }
+    return key;
 }
 
 /**
