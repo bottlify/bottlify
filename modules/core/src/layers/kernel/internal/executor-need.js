@@ -25,12 +25,12 @@
  */
 
 /** @type {Readonly<NeedRule>} An opening made a game's load 4 to 5 s longer, measured: the new one
- * translates again what the first has. A steady loss of 8 % comes to that in the end. Of the code
- * made, ten seconds of two games' loads were 5 % and more, of their play under 2 %; a load may
- * go on for a minute after enough was lost. What it costs is bytes of code to make again: the
- * least of those ten seconds was 2.7 MB, and a program of a few hundred KB waits for nothing. */
+ * translates again what the first has. A steady loss of 8 % comes to that in the end. Of all code
+ * there was, twenty seconds of eight loads of two games never made under 12 %, and of play soon
+ * under 6; over ten seconds three of the eight had a pause under 4. What it costs is bytes of code
+ * to make again, so a program of a few hundred KB waits for nothing. */
 export const NEED_RULE = Object.freeze({ windowMs: 1000, opening: 5000, fade: 60_000,
-    newCode: 0.04, newCodeOver: 10, newCodeLeast: 1 << 20, newCodeWait: 120, closeAfter: 30,
+    newCode: 0.06, newCodeOver: 20, newCodeLeast: 1 << 20, newCodeWait: 120, closeAfter: 30,
     used: 0.01 });
 
 /** The most executors a process has (`cpu.cores`). */
