@@ -1322,7 +1322,10 @@ function describeCork(cork, say){
         + `  reads tested: ${cork.readSwitches ?? 'not measured'}`
         + `  stack code: ${cork.stackCode ?? 'not measured'}`
         + `  held entries: ${cork.heldEntries ?? 'not measured'}`
-        + `  regions without windows: ${cork.windowsOwn ?? 'not measured'}`);
+        + `  regions without windows: ${cork.windowsOwn ?? 'not measured'}`
+        // What code made for the space's one run left as it lies outside, and who gave the run up.
+        + `  accesses past the run: ${cork.runMisses ?? 'not measured'}`
+        + `  regions on the frame table for them: ${cork.tabled ?? 'not measured'}`);
     if (typeof cork.translateMs === 'number')
     {
         say(`    translate ms: ${cork.translateMs.toFixed(1)}`

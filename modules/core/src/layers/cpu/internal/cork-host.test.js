@@ -1872,6 +1872,28 @@ test('a loop over memory off the run reads the frame table, the process flat', a
     assert.deepEqual([framesMapped, runLeft, tabled], [false, null, 1]);
 });
 
+test('a region that misses the run once a frame reads the frame table in the end', async()=>{
+    // O: add eax, [ebx]; mov ecx, 2^24; L: dec ecx; jnz L; dec edx; jnz O; hlt
+    const { h } = await flatHost([0x03, 0x03, 0xb9, 0, 0, 0, 1, 0x49, 0x75, 0xfd, 0x4a, 0x75, 0xf3,
+        0xf4], { clock: 'virtual' });
+    const own = h.shareFrames(0x400000, 0x10000);
+    assert.ok(own !== null && h.shareFrames(0x410000, 0x10000, own) !== null);
+    h.writeU32Data(0x400000, 1);
+    for (const [name, value] of Object.entries({ eax: 0, ebx: 0x410000, edx: 14, eip: 0x20000 }))
+    {
+        h.writeReg32(/** @type {'eax'} */ (name), value);
+    }
+    while (h.readReg32('edx') !== 0)
+    {
+        h.runSlice(20_000_000);
+        h.cork().noteHot(0x20000, 0);
+        await h.cork().translatePending();
+    }
+    assert.equal(h.readReg32('eax'), 14);
+    const { runMisses, tabled } = h.corkDiagnostics();
+    assert.deepEqual([runMisses, tabled], [8, 1]);
+});
+
 test('of a routine\'s callers the one that misses the run goes to the table, the others stay flat',
     async()=>{
         // Eight of L: call R; dec ecx; jnz L; hlt, and R: add eax, [ebx]; ret, formed into each.
