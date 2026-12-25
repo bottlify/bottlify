@@ -1938,7 +1938,7 @@ export function createWin32Module(){
                     // CLSID_SystemClock: the machine's millisecond clock, and an
                     // advise as a kernel timer the scheduler honours.
                     clock: {
-                        now: ()=>kernel.clock.virtualTime(),
+                        now: ()=>kernel.timeTold(),
                         at: (due, period, fired)=>{
                             const timer = kernel.createTimer({ manualReset: true,
                                 name: 'quartz clock' });
@@ -2653,8 +2653,8 @@ export function createWin32Module(){
                 // The guest's clock, never the host's. A frame loop that timed an
                 // interval with one and read it with another would disagree with
                 // itself about how long its own frame took.
-                now: ()=>kernel.timeNow(),
-                readNow: kernel.readTimeNow,
+                now: ()=>kernel.timeTold(),
+                readNow: kernel.readTimeTold,
                 // Where the samples go, when anything is listening. The audio layer
                 // is above this one and cannot be imported from here, so the
                 // assembling caller hands it down -- as a thunk, because audio is
@@ -4210,7 +4210,7 @@ export function createWin32Module(){
                         currentThread: callerThread,
                         now: ()=>kernel.clock.virtualTime(),
                         systemTimeMs: ()=>kernel.clock.wallClock(),
-                        timeNow: ()=>kernel.timeNow(),
+                        timeNow: ()=>kernel.timeTold(),
                         wallNow: ()=>kernel.wallNow(),
                         // The clock a program reads without calling us: the block
                         // is refreshed wherever guest time moves, so a routine that
@@ -4840,7 +4840,7 @@ export function createWin32Module(){
                         allocateCode: bytes=>heap.allocateCode(bytes),
                         sharedPart: config?.sharedPart,
                         systemTimeMs: ()=>kernel.wallNow(),
-                        now: ()=>kernel.timeNow(),
+                        now: ()=>kernel.timeTold(),
                         // The same command line GetCommandLineA reports, because a
                         // program is free to read either and compare them.
                         commandLine: ()=>config?.commandLine ?? `"${modules.imagePath()}"`,
