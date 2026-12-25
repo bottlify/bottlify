@@ -118,12 +118,13 @@ flowchart LR
   graphics thread places a Cellar link between the two (`remote/connect.js`
   `attachGraphicsWorker`): on it go where frames are said taken, a frame read back - its place
   in the run's memory and its numbers, a call of a fixed schema -, the switch to frames as
-  bytes, the GPU's losses (lost, a frame refused, a frame with no room), and a lending root's
-  guest memory grown, as its place in the run's memory. The same link carries debugger
+  bytes and the GPU's losses (lost, a frame refused, a frame with no room). The guest's memory
+  grown goes in each lending root's ring of calls instead, its place in the run's and its length:
+  read in its order among the batches, it waits for nothing said elsewhere. The link carries debugger
   commands, their replies and deferred dumps and snapshots. Pixel picking waits for the
   processes to acknowledge their pause and for the renderer to finish the published batches
   and presents. The worker acknowledges its cache channel on the link before clients start.
-  Each process has its own link for roots and memory growth. A root names its rings, cache
+  Each process has its own link for roots. A root names its rings, cache
   channel, lending and RAM by place. The engine requests the device over this link after
   the worker joins the run. Only the canvas, once a run, and an
   `ImageBitmap` (a Vulkan frame; a played frame where the engine's thread has the canvas) need a
@@ -283,7 +284,9 @@ A process's Direct3D devices draw on the graphics thread through a Cellar link. 
 and GDI pictures stay in the cache until the engine uploads them and acknowledges their serial
 number on the shared display word. Its sound is mixed on the run's voice
 table in a span its parent lends it, and the page's input reaches it as the run's window manager
-routes it (section 7). What it cannot have yet is in [`core/limits.md`](../core/limits/processes.md).
+routes it (section 7): what is told a process still being made is kept until it stands, and what is
+told one coming down is nobody's
+([`core/src/system/standing.js`](../../modules/core/src/system/standing.js)). What it cannot have yet is in [`core/limits.md`](../core/limits/processes.md).
 
 **Shared memory.** The graphics thread reads what the program wrote between `Lock` and `Unlock`
 straight out of its memory and writes read-backs into it in place, the program's threads run on

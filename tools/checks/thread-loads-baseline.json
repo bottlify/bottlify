@@ -531,6 +531,7 @@
   "core/src/layers/win32/kernel32/object-namespace.js",
   "core/src/layers/win32/kernel32/own-context.js",
   "core/src/layers/win32/kernel32/page-runs.js",
+  "core/src/layers/win32/kernel32/path-text.js",
   "core/src/layers/win32/kernel32/pipes.js",
   "core/src/layers/win32/kernel32/pool.js",
   "core/src/layers/win32/kernel32/process-memory.js",

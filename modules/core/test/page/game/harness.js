@@ -625,15 +625,20 @@ function show(canvas, image){
  * @param {any} app
  * @param {{ fromMs: number, toMs: number, blocks: Int16Array[] } | null} [capture]
  *     what was mixed between two moments of the run, kept to be written out
- * @param {((table: Uint8Array, sampleRate: number) => void) | undefined} [elsewhere]
+ * @param {((table: Uint8Array, ram: WebAssembly.Memory, sampleRate: number) => void)
+ *     | undefined} [elsewhere]
  *     who reads the table instead, on a thread of its own: the page, when the
  *     engine runs in a worker, as a launcher's worklet reads it off the engine's
  * @returns {string} how the sound is read
  */
 function drainSound(app, capture = null, elsewhere = undefined){
     /** @param {Uint8Array} table */
-    const drain = table=>(elsewhere ? elsewhere(table, app.audio.format().sampleRate)
-        : drainTable(table, app.audio.format().sampleRate, capture));
+    const drain = table=>{
+        const { ram } = app.soundOutput();
+        const { sampleRate } = app.audio.format();
+        return elsewhere ? elsewhere(table, ram, sampleRate)
+            : drainTable(table, ram, sampleRate, capture);
+    };
     const table = app.audio.table?.();
     if (table)
     {
@@ -1691,10 +1696,10 @@ export const showsLive = request=>request.live === true && request.fakeGpu !== t
 /**
  * @param {any} canvas   Where the last frame is shown: the page's, or an
  *     OffscreenCanvas of it inside a worker.
- * @param {{ drainElsewhere?: (table: Uint8Array, sampleRate: number) => void,
- *     presented?: Int32Array }} [how]  `drainElsewhere`: where the sound is read, when not on
- *     this thread; `presented`: a shared word the presents are counted in, for a page that has to
- *     know when this thread answers nothing
+ * @param {{ drainElsewhere?: (table: Uint8Array, ram: WebAssembly.Memory,
+ *     sampleRate: number) => void, presented?: Int32Array }} [how]  `drainElsewhere`: where the
+ *     sound is read, when not on this thread; `presented`: a shared word the presents are
+ *     counted in, for a page that has to know when this thread answers nothing
  * @returns {Harness}
  */
 export function createHarness(canvas, how = {}){
@@ -1744,6 +1749,8 @@ export function createHarness(canvas, how = {}){
     let theRun = null;
     /** @type {any} */
     let running = null;
+    /** The run's seconds so far (`run-opening.mjs`). @type {{ at: number, frames: number, files: number }[]} */
+    let secondsSoFar = [];
     /** Ends the run being made now, as though its time were up. @type {(() => void) | null} */
     let endRun = null;
     /** What the run in progress has said so far, for `standing`. @type {string[]} */
@@ -2298,6 +2305,7 @@ export function createHarness(canvas, how = {}){
         /** @type {{ at: number, frames: number, files: number }[]} */
         const seconds = [];
         const figures = createLogReader({ memory: app.log.memory() });
+        secondsSoFar = seconds;
         const eachSecond = setInterval(()=>{
             seconds.push({ at: performance.now() - started, frames: presentState.presents,
                 files: figures.counters('filesystem').opened });
@@ -2730,6 +2738,8 @@ export function createHarness(canvas, how = {}){
             return true;
         },
         tabHeld: ()=>tabHeld?.() ?? null,
+        // Asked as the run goes on: a profile of the load ends as they tell its end.
+        seconds: ()=>secondsSoFar,
         frameReport: ()=>frameReport ? frameReport() : JSON.stringify({ ready: false }),
         // What a driver sends while the run goes on (`game.mjs --control`):
         // a pointer move, a button or a key, as the page's own input sends it.

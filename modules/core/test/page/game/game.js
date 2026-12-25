@@ -104,7 +104,7 @@ if (inWorker)
                 break;
             case 'audioTable':
                 sampleRate = data.sampleRate;
-                drainTable(data.table, data.sampleRate, capture);
+                drainTable(data.table, data.ram, data.sampleRate, capture);
                 break;
             case 'result':
                 finish(capture && capture.blocks.length > 0
@@ -153,6 +153,7 @@ if (inWorker)
     namespace.logLines = ()=>callLog.length;
     namespace.frameReport = ()=>ask('frameReport');
     namespace.tabHeld = ()=>ask('tabHeld');
+    namespace.seconds = ()=>ask('seconds');
     namespace.frameShot = ()=>ask('frameShot');
     namespace.frameSeries = (/** @type {number} */ count)=>ask('frameSeries', { count });
     namespace.takeFrames = (/** @type {number} */ most)=>ask('takeFrames', { most });
@@ -184,6 +185,7 @@ else
     namespace.logLines = harness.logLines;
     namespace.frameReport = harness.frameReport;
     namespace.tabHeld = harness.tabHeld;
+    namespace.seconds = harness.seconds;
     namespace.frameShot = harness.frameShot;
     namespace.frameSeries = harness.frameSeries;
     namespace.takeFrames = harness.takeFrames;

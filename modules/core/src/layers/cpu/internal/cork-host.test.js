@@ -716,16 +716,26 @@ for (const [tier, cork] of /** @type {[string, any][]} */ ([
 // Every region is declared, and backed, before the host writes into it: a write into
 // a frame no region holds is a region nobody declared. Zeroes are the exception - a
 // frame not backed is zero when it is given - and leave the frame unbacked.
+// The engine keeps every page once touched, so one given back is taken before a new one.
+test('a space takes the RAM\'s frames given back before any never touched', async()=>{
+    const h = spaceHost({ run: await spaceRun() });
+    assert.equal(h.back(0x30000000, 0x30080000), true);
+    assert.equal(h.back(0x40000000, 0x40020000), true);
+    h.unback(0x30000000, 0x30080000);
+    h.frames().settle();
+    const free = h.framesFigures().pages.touchedFree;
+    assert.ok(free >= 8, `${free} given back`);
+    assert.equal(h.back(0x60000000, 0x60080000), true);
+    assert.equal(h.framesFigures().pages.touchedFree, free - 8);
+});
+
 // A range that grows (a heap's commit after commit, a stack, an image's sections) goes on in
 // the RAM's frames after its own where they are free: a span over its frames is one run,
 // read and written in place, not frames apart a reader joins into a copy.
 test('a space grows a range into the frames of the RAM after its own where they are free,'
-    + ' not into a hole below them, and into a run of its own where they are not', async()=>{
+    + ' and into a run of its own where they are not', async()=>{
     const h = spaceHost({ run: await spaceRun() });
-    // A frame below the range, given back: the lowest free frame is a hole under it.
-    assert.equal(h.back(0x30000000, 0x30010000), true);
     assert.equal(h.back(0x40000000, 0x40020000), true);
-    h.unback(0x30000000, 0x30010000);
     assert.equal(h.back(0x40020000, 0x40030000), true);
     assert.equal(h.placed(0x40020000), h.placed(0x40000000) + 0x20000, 'after its own');
     const run = h.contiguousPhysical(0x4000ffff, 0x10002);
@@ -1015,6 +1025,34 @@ test('a clean frame of a source let go of is filled again, one written is kept a
             'only the clean frame filled again');
     });
 
+// A graphics worker reads a lent range where it lies: a frame on the disk was refused a hold, the
+// range not lent, and the worker found it nowhere and drew zeros.
+test('pages of a frame on the disk are held for their reader, brought back, though another thread'
+    + ' is at one just then', async()=>{
+    const pageFile = testPageFile();
+    const h = spaceHost({ pageFile, run: await spaceRun() });
+    assert.equal(h.back(0x40000000, 0x40020000), true);
+    [0x50, 0x51].forEach((byte, k)=>h.writePhysical(0x40000000 + k * 0x10000,
+        Uint8Array.of(byte)));
+    const frames = h.frames();
+    frames.evictNow(0x40000000, 0x20000);
+    frames.settle();
+    assert.equal(pageFile.out.size, 2);
+    // What Cellar answers while another thread puts the frame out or no page is ready yet.
+    const { pin } = frames;
+    let asked = 0;
+    frames.pin = (/** @type {[number, number]} */ ...range)=>(asked++ === 1 ? 'later'
+        : pin(...range));
+    assert.equal(h.holdPages(0x40000000, 0x20000, true), true);
+    frames.pin = pin;
+    assert.ok(asked > 32, `${asked} asks: a pin a page, and one again`);
+    frames.evictNow(0x40000000, 0x20000);
+    frames.settle();
+    assert.deepEqual([0, 1].map(k=>h.readPhysical(0x40000000 + k * 0x10000,
+        1)[0]), [0x50, 0x51]);
+    assert.equal(h.holdPages(0x40000000, 0x20000, false), true);
+});
+
 // A frame with no page (on the disk, or its contents let go of) looks as one at home; its home
 // another's, it comes elsewhere, where no hold is had: it was closed for the reader all the same
 // and opened by nobody, and the program's next store there was an access violation.
@@ -1046,6 +1084,11 @@ for (const bits of /** @type {const} */ ([32, 64]))
         // The frame beside it, at its home, was let go of with it: no page of either stays pinned.
         assert.equal(h.frames().release(data, 0x1000), false);
         assert.equal(h.frames().release(data + 0x10000, 0x1000), false);
+        // Pinned, a frame given back stayed as it was, and the next block found its bytes.
+        h.unback(data, data + 0x20000);
+        h.frames().settle();
+        assert.equal(h.back(data, data + 0x20000), true);
+        assert.deepEqual([...h.readPhysical(data, 2)], [0, 0]);
     });
 }
 
@@ -2641,7 +2684,8 @@ test('an access to a page held again each time it is let go of is a fault after 
     h.runSlice(1000);
     assert.equal(asked, 20);
     assert.equal(h.fault()?.address, 0x200000);
-    assert.match(lost.join(), /page 0x200000 was held again each time/);
+    assert.equal(lost.length, 1, lost.join('; '));
+    assert.match(lost[0], /page 0x200000 was held again each time/);
 });
 
 test('an ask of another executor the handler puts off is asked again at the guest\'s next back'
@@ -4309,11 +4353,11 @@ test('an image checking a high rsp first accepts the later low stack switch only
 
 test('a refused guest charge aborts startup and only refuses the allocation afterwards', ()=>{
     const startup = { active: true };
-    for (const ceiling of ['machineMemory', 'ramLimit'])
+    for (const ceiling of ['machineMemory', 'commitLimit'])
     {
         const sizes = { [ceiling]: 65536 };
         const h = host({ memoryBudget: testAccount(sizes), startup, guestCharge: 'given',
-            ramLimit: sizes.ramLimit });
+            commitLimit: sizes.commitLimit });
         startup.active = true;
         assert.ok(h.chargeGuest(65536));
         assert.throws(()=>h.chargeGuest(1), { code: 'MACHINE_MEMORY' });
@@ -4328,8 +4372,9 @@ test('a range producer writes into disjoint guest frames and releases them on fa
     const h = spaceHost({ run: await spaceRun() });
     backDisjoint(h, 0x40010000);
     const at = 0x4000fffe;
-    const first = h.readPhysical(at, 2);
+    // The one that may lengthen the memory first, so that both views are of one buffer.
     const second = h.readPhysical(at + 2, 2);
+    const first = h.readPhysical(at, 2);
     assert.notEqual(first.byteOffset + 2, second.byteOffset);
     /** @type {import('../../../system/port.js').WriteInto} */
     const fill = h.writePhysicalInto;
@@ -4584,56 +4629,6 @@ test('only a slice that reaches the stall threshold needs a description', ()=>{
         performance.now = real;
     }
     assert.deepEqual(descriptions, Array(2).fill('slice i0/0ms f0ms t1 h0'));
-});
-
-test('a long run folds the counter across wraps without allocating per slice', async()=>{
-    const h = host({ cork: { hotDecay: 0 } });
-    h.writeReg32('eip', 0x11000);
-    const block = h.block();
-    const view = new DataView(block.buffer, block.byteOffset, block.byteLength);
-    const at = h.blockLayout().counter;
-    const step = 2 ** 30;
-    const exit = { kind: 'budget', retired: step, vector: 0 };
-    const runtime = h.cork();
-    runtime.entryOf = ()=>0;
-    runtime.run = ()=>{
-        view.setUint32(at, view.getUint32(at, true) + step, true);
-        return exit;
-    };
-    const rounds = 100000;
-    const run = ()=>{
-        for (let i = 0; i < rounds; i++)
-        {
-            h.runSlice(step);
-        }
-    };
-    run();
-    const { Session } = await import('node:inspector/promises');
-    const session = new Session();
-    session.connect();
-    try
-    {
-        await session.post('HeapProfiler.startSampling', { samplingInterval: 1024,
-            includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true });
-        run();
-        const { profile } = await session.post('HeapProfiler.stopSampling');
-        let bytes = 0;
-        /** @param {any} node */
-        const count = node=>{
-            if (node.callFrame.url.endsWith('/cork-host.js'))
-            {
-                bytes += node.selfSize;
-            }
-            node.children.forEach(count);
-        };
-        count(profile.head);
-        assert.equal(h.instructionCount(), 2 * rounds * step);
-        assert.ok(bytes < 8 * rounds, `${bytes / rounds} bytes per slice`);
-    }
-    finally
-    {
-        session.disconnect();
-    }
 });
 
 test('forced steps share the register reader and see the latest registers', ()=>{

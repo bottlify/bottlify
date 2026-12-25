@@ -2580,6 +2580,15 @@ export function createRenderer(services){
     };
 
     /**
+     * Whether bytes held here too share a word with some only the GPU wrote: as it takes whole
+     * words, those beside them would go up as they were before it wrote.
+     *
+     * @param {any} resource @param {number} start @param {number} length
+     */
+    const besideGpu = (resource, start, length)=>((start | length) & 3) !== 0
+        && !backingOf(resource).unkept && gpuWritten(resource);
+
+    /**
      * A copy between buffers: the GPU's where both are there and it is of whole words, else
      * through the processor, once the bytes a frame under way brings either are there.
      *
@@ -2624,7 +2633,7 @@ export function createRenderer(services){
                 putBytes(to.bytes, offset, bytes, at, size);
                 upload(destination, 0, LockFlags.NONE, null, { start: offset, end: offset + size });
             };
-            if (!from.readback && !to.readback)
+            if (!from.readback && !to.readback && !besideGpu(destination, offset, size))
             {
                 put(from.bytes, left);
                 return;
@@ -4300,6 +4309,91 @@ export function createRenderer(services){
         to.hostNewer &&= !recorded;
         return recorded;
     };
+
+    /** How many bytes of a buffer an update of `box` writes: none of an empty one.
+     * @param {any} backing @param {Box | null} box */
+    const bytesUpdated = ({ size }, box)=>(!box ? size
+        : box.top === 0 && box.front === 0 && box.bottom > 0 && box.back > 0
+            ? Math.max(0, Math.min(box.right, size) - box.left) : 0);
+
+    /**
+     * The program's bytes into a resource whose bytes are held here too, and up from there.
+     *
+     * @param {any} resource @param {number} subresource @param {Box | null} box
+     * @param {import('../internal/guest-span.js').ByteSource} lies @param {number} from
+     * @param {number} rowPitch @param {number} depthPitch
+     */
+    const updateHeld = (resource, subresource, box, lies, from, rowPitch, depthPitch)=>{
+        if (resource.dimension === D3D10_RESOURCE_DIMENSION.BUFFER)
+        {
+            const backing = backingOf(resource);
+            const left = box ? box.left : 0;
+            const length = bytesUpdated(backing, box);
+            putRows(backing.bytes, left, length, lies, from, rowPitch, length, 1);
+            if (length > 0)
+            {
+                upload(resource, 0, LockFlags.NONE, box);
+            }
+            return;
+        }
+        const held = subresourceBytes(resource, subresource);
+        const geometry = held.level;
+        const region = blocksOf(backingOf(resource).layout, geometry, box ?? {
+            left: 0, top: 0, front: 0,
+            right: geometry.width, bottom: geometry.height, back: geometry.depth,
+        });
+        // A pitch is the program's to the byte: zero reads every row,
+        // or slice, from the same bytes, as Direct3D does
+        // (test_copy_subresource_region's UpdateSubresource1).
+        const pitch = rowPitch;
+        const slicePitch = depthPitch;
+        for (let z = 0; z < region.depth; z++)
+        {
+            const to = (region.front + z) * held.depthPitch
+                + region.top * held.rowPitch + region.left;
+            putRows(held.bytes, to, held.rowPitch, lies, from + z * slicePitch, pitch,
+                region.rowBytes, region.rows);
+        }
+        upload(resource, subresource, LockFlags.NONE, box);
+    };
+
+    /**
+     * `length` of the program's bytes in room of their own, for a write behind the frame.
+     *
+     * @param {import('../internal/guest-span.js').ByteSource} lies @param {number} from
+     * @param {number} length
+     */
+    const setAside = (lies, from, length)=>{
+        const room = holds('d3d10/passing', length, true);
+        putBytes(room.bytes, 0, lies, from, length);
+        return room;
+    };
+    /**
+     * `updateHeld` of a buffer once every copy made before is in its bytes: one still on its way
+     * would land over these. Of the words they share with bytes the GPU wrote, only their own.
+     *
+     * @param {any} resource @param {Box | null} box
+     * @param {import('../internal/guest-span.js').ByteSource} lies @param {number} from
+     */
+    const updateBuffer = (resource, box, lies, from)=>asLoss('UpdateSubresource', ()=>{
+        const length = bytesUpdated(backingOf(resource), box);
+        const room = setAside(lies, from, length);
+        mergeBehind(resource, resource, box ? box.left : 0, length, ()=>room.bytes,
+            ()=>room.release());
+    });
+    /**
+     * `updateHeld` of a texture once every copy made before is in its bytes.
+     *
+     * @param {any} resource @param {number} subresource @param {Box | null} box
+     * @param {import('../internal/guest-span.js').ByteSource} lies @param {number} from
+     * @param {number} rowPitch @param {number} depthPitch
+     */
+    const updateTexture = (resource, subresource, box, lies, from, rowPitch, depthPitch)=>
+        asLoss('UpdateSubresource', ()=>{
+            const room = setAside(lies, from, lies.byteLength - from);
+            behindFrame(resource, resource, ()=>updateHeld(resource, subresource, box,
+                room.bytes, 0, rowPitch, depthPitch), ()=>room.release());
+        });
 
     /**
      * One level and layer (or depth slice) of a texture as a read back takes it.
@@ -6270,39 +6364,16 @@ export function createRenderer(services){
             {
                 return;
             }
-            if (resource.dimension === D3D10_RESOURCE_DIMENSION.BUFFER)
+            const buffer = resource.dimension === D3D10_RESOURCE_DIMENSION.BUFFER;
+            const taken = buffer ? bytesUpdated(backing, box) : 0;
+            if (buffer ? taken === 0 || !(backing.readback
+                || besideGpu(resource, box ? box.left : 0, taken)) : !backing.readback)
             {
-                const { bytes, size } = backingOf(resource);
-                const left = box ? box.left : 0;
-                const row = !box || (box.top < box.bottom && box.front < box.back
-                    && box.top === 0 && box.front === 0);
-                const length = row ? Math.max(0, Math.min(box ? box.right : size, size) - left) : 0;
-                putRows(bytes, left, length, data, 0, rowPitch, length, 1);
-                if (length > 0)
-                {
-                    upload(resource, 0, LockFlags.NONE, box);
-                }
+                updateHeld(resource, subresource, box, data, 0, rowPitch, depthPitch);
                 return;
             }
-            const held = subresourceBytes(resource, subresource);
-            const geometry = held.level;
-            const region = blocksOf(backingOf(resource).layout, geometry, box ?? {
-                left: 0, top: 0, front: 0,
-                right: geometry.width, bottom: geometry.height, back: geometry.depth,
-            });
-            // A pitch is the program's to the byte: zero reads every row,
-            // or slice, from the same bytes, as Direct3D does
-            // (test_copy_subresource_region's UpdateSubresource1).
-            const pitch = rowPitch;
-            const slicePitch = depthPitch;
-            for (let z = 0; z < region.depth; z++)
-            {
-                const to = (region.front + z) * held.depthPitch
-                    + region.top * held.rowPitch + region.left;
-                putRows(held.bytes, to, held.rowPitch, data, z * slicePitch, pitch,
-                    region.rowBytes, region.rows);
-            }
-            upload(resource, subresource, LockFlags.NONE, box);
+            buffer ? updateBuffer(resource, box, data, 0)
+                : updateTexture(resource, subresource, box, data, 0, rowPitch, depthPitch);
         },
 
         /**

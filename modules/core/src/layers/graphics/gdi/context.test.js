@@ -34,6 +34,7 @@ import {
 import { createDirectDraw } from '../ddraw/objects.js';
 import { guestOver } from '../../win32/common/guest.fixture.js';
 import { testHold } from '../../cache/testing.fixture.js';
+import { liesIn } from '../../../system/buffer-now.js';
 
 const BACKGROUND = 0x00202020;
 const RED_COLOR = 0x000000ff;
@@ -1024,7 +1025,7 @@ test('GetDIBits can reverse a DIB section over its own source across a band boun
     let published = 0;
     guest.setBytes = (address, data)=>{
         assert.equal(address, disjoint + published);
-        assert.equal(data.buffer, guest.run?.memory.buffer);
+        assert.ok(guest.run && liesIn(data, guest.run.memory));
         published += data.length;
         original(address, data);
     };
@@ -1037,7 +1038,7 @@ test('GetDIBits can reverse a DIB section over its own source across a band boun
     guest.setBytes = (address, data)=>{
         if (address >= at && address < at + 71 * 1024)
         {
-            assert.equal(data.buffer, guest.run?.memory.buffer);
+            assert.ok(guest.run && liesIn(data, guest.run.memory));
             assert.ok(data.length <= 65536 && data.length % 1024 === 0);
             writes++;
         }

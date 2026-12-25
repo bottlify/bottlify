@@ -12,6 +12,7 @@ import { buildCabinet } from './cabinet.fixture.js';
 import { NoRoom } from '@bottlify/cellar';
 import { trackedRun } from '../../../system/byte-range.fixture.js';
 import { extractCabinet, fileSource } from './stream.js';
+import { liesIn } from '../../../system/buffer-now.js';
 
 /** @param {number} length @param {number} seed */
 const pattern = (length, seed)=>Uint8Array.from({ length }, (_, at)=>(at * 7 + seed) % 251);
@@ -146,7 +147,7 @@ test('LZX folders are decoded in one range of the process\'s memory, given back 
         const out = [];
         /** @param {number} _at @param {Uint8Array} part */
         const write = (_at, part)=>{
-            assert.equal(part.buffer, run.memory.buffer, 'handed where it was decoded');
+            assert.ok(liesIn(part, run.memory), 'handed where it was decoded');
             assert.equal(run.count(), 1);
             out.push([...part]);
         };

@@ -14,6 +14,7 @@ import { createBorrower, createLender } from './lending.js';
 import { lendingOver } from './lending.fixture.js';
 import { createWriteStamps } from './write-stamps.js';
 import { createPort, verifyGuestRange } from '../../../system/port.js';
+import { liesIn } from '../../../system/buffer-now.js';
 import { GuestSpan } from '../internal/guest-span.js';
 import { GL } from '../opengl/constants.js';
 import { indexBounds } from '../opengl/gpu-layout.js';
@@ -53,7 +54,7 @@ test('the played memory is the RAM itself to the port: every width read where it
     assert.equal(port.u32(edge - 2), 0x04030201);
     assert.equal(port.u32(edge), 0x06050403, 'across the edge');
     assert.equal(port.u64(edge - 2), 0x0807060504030201n);
-    assert.equal(port.view(edge - 2, 4).buffer, ram.buffer, 'a view of the RAM, no copy');
+    assert.ok(liesIn(port.view(edge - 2, 4), ram.buffer), 'a view of the RAM, no copy');
     // Copied into a caller's array where it says, from where the bytes lie.
     assert.deepEqual([...port.snapshot(edge - 2, 4, new Uint8Array(8), 3)],
         [0, 0, 0, 1, 2, 3, 4, 0]);

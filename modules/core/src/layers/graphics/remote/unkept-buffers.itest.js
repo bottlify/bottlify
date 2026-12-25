@@ -250,11 +250,14 @@ async function run(seed, recorded, eleven, bits){
         one.usage === D3D10_USAGE.STAGING).length, `seed ${seed}: of staging ones alone`);
 }
 
+/** Forty, and those that found a copy landing over newer bytes, or beside older ones. */
+const SEEDS = [...Array.from({ length: 40 }, (_, at)=>at + 1), 138, 190, 565, 866, 868];
+
 for (const recorded of [false, true])
 {
     test(`buffers the GPU alone keeps read back as if all were kept, ${recorded
         ? 'recorded and played' : 'drawn here'}`, async()=>{
-        for (let seed = 1; seed <= 40; seed++)
+        for (const seed of SEEDS)
         {
             await run(seed, recorded, seed % 2 === 0, seed % 3 === 0 ? 64 : 32);
         }

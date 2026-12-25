@@ -22,6 +22,7 @@ import {
     SO_ERROR, SO_RCVBUF, SO_SNDBUF, WSAECONNREFUSED, WSAENOBUFS, WSAENOTCONN, WSAEWOULDBLOCK,
 } from './constants.js';
 import { DEFAULT_SOCKET_BUFFER } from './sockets.js';
+import { liesIn } from '../../../system/buffer-now.js';
 
 const PORT = 6112;
 const bytes = (/** @type {string} */ text)=>new TextEncoder().encode(text);
@@ -418,7 +419,7 @@ test('a different process owns the accepting end and keeps queued bytes after se
         const accepted = receiver.get(receiver.accept(listener).value);
         assert.ok(accepted);
         const put = (/** @type {number} */ at, /** @type {Uint8Array} */ part)=>{
-            assert.equal(part.buffer, to.memory.buffer);
+            assert.ok(liesIn(part, to.memory));
             assert.equal(at, 11);
             assert.equal(text(part), 'ab');
         };

@@ -54,6 +54,7 @@ import { STOPPED_CODE } from '../process/process-layout.js';
 import { listedFrom, watchBuffers } from '../system/buffers.js';
 import { errorText, toldFailure } from '../system/error-text.js';
 import { tellOpen } from '../system/link-tell.js';
+import { createStanding } from '../system/standing.js';
 import { journalPlaces } from './journal-places.js';
 
 haveMachine(machine);
@@ -125,26 +126,41 @@ export async function serveProcess(start, here, handlers, link, built, loans){
      * @type {number | null}
      */
     let terminated = null;
-    /** Settled once the process is made, or failed to be: what an ask waits on. */
-    /** @type {(value?: unknown) => void} */
-    let madeNow = ()=>{};
-    const made = new Promise(resolve=>{
-        madeNow = resolve;
-    });
+    const standing = createStanding();
     // What the page asks of the process it drives, as it would of a machine on
     // its own thread: pausing it, and looking inside it; and its parent's
     // TerminateProcess, which may come while it is still being made -- in
     // the first call it makes to the system, below.
     handlers.control = {
-        pause: ()=>app?.pause(),
-        resume: ()=>app?.resume(),
-        stop: ()=>app?.stop(),
+        pause: standing.told(()=>app.pause()),
+        resume: standing.told(()=>app.resume()),
+        stop: standing.told(()=>app.stop()),
         terminate: (/** @type {number} */ code)=>{
             terminated ??= code;
             app?.terminate(code);
         },
         // A call its parent makes in it, answered once it is made.
-        ask: (/** @type {any} */ call)=>made.then(()=>app?.answerCall(call) ?? null),
+        ask: standing.told(async(/** @type {any} */ call)=>await app.answerCall(call) ?? null),
+    };
+    // The page's input, measured on the canvas the run shows it on when the run says how large
+    // that is.
+    const viewport = { width: 0, height: 0 };
+    let measured = false;
+    handlers.input = {
+        /** @param {any} event @param {{ width: number, height: number } | null} size */
+        send: standing.told((event, size)=>{
+            if (size)
+            {
+                viewport.width = size.width;
+                viewport.height = size.height;
+                if (!measured)
+                {
+                    app.input.attach(viewport, { listen: false });
+                    measured = true;
+                }
+            }
+            app.input.send(event);
+        }),
     };
     /** @param {string} target @param {string} method @param {any[]} args */
     const ask = (target, method, args)=>askSystem(link, here, target, method, args);
@@ -163,7 +179,7 @@ export async function serveProcess(start, here, handlers, link, built, loans){
     {
         throw new Error('a process in a worker of its own is started without the run\'s cache');
     }
-    const cacheOwners = remoteCache(cache, link);
+    const cacheOwners = remoteCache(cache, link, here.pages);
     // Its tables are placed before it has a space: room for them is made by this thread, as
     // those that hold the RAM may all sleep, its parent among them.
     await here.givesRoom(cacheOwners.pageFile);
@@ -207,25 +223,6 @@ export async function serveProcess(start, here, handlers, link, built, loans){
     const posted = { index: postedAt / 4,
         buffer: /** @type {SharedArrayBuffer} */ (/** @type {unknown} */ (
             bufferReaching(here.memory, postedAt + 4))) };
-    // The page's input, while this process stands, measured on the canvas
-    // the run shows it on when the run says how large that is.
-    const viewport = { width: 0, height: 0 };
-    let measured = false;
-    handlers.input = {
-        send: (/** @type {any} */ event, /** @type {{ width: number, height: number } | null} */ size)=>{
-            if (size && app)
-            {
-                viewport.width = size.width;
-                viewport.height = size.height;
-                if (!measured)
-                {
-                    app.input.attach(viewport, { listen: false });
-                    measured = true;
-                }
-            }
-            return app?.input.send(event);
-        },
-    };
     /** The machine's tables, and what it waited on the system for. */
     const tables = (/** @type {boolean} */ whole)=>[
         ...whole ? app.debug.tables() : app.diagnostics(),
@@ -372,12 +369,11 @@ export async function serveProcess(start, here, handlers, link, built, loans){
         app.on('process-started', publish);
     }
     catch (e){
-        madeNow();
+        standing.gone();
         await client?.close();
         await closeFrames();
         throw e;
     }
-    madeNow();
     app.attachLog((/** @type {number} */ handle, /** @type {string} */ text)=>
         ask('process', 'output', [handle, text]));
     if (terminated !== null)
@@ -393,7 +389,10 @@ export async function serveProcess(start, here, handlers, link, built, loans){
         let code;
         try
         {
-            code = await app.run(run ?? {});
+            const ran = app.run(run ?? {});
+            // Once it runs: a stop told while it was made ends a run, and there is none before.
+            standing.stands();
+            code = await ran;
         }
         catch (e){
             if (/** @type {any} */ (e)?.reason === 'stopped')
@@ -415,6 +414,8 @@ export async function serveProcess(start, here, handlers, link, built, loans){
     }
     finally
     {
+        // Its layers come down with its link still answering.
+        standing.gone();
         // Before their places are the run's again.
         tell('process', 'tables', [null]);
         await app.dispose();

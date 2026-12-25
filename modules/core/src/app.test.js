@@ -16,7 +16,7 @@ import { Level } from './layers/log/internal/journal.js';
 import { createDoorbell, NoRoom, openDoorbell } from '@bottlify/cellar';
 import { testPageFile } from './process/page-file.fixture.js';
 import {
-    pacedYield, pageIsHidden, timedWait, divergenceReporter, pagePacing, virtualPacing, napOn,
+    pacedYield, pageIsHidden, timedWait, divergenceReporter, pagePacing, napOn,
     PAGE_YIELD_MS, PENDING_YIELD_MS, relocatablePrefix, jumpBytes, feedFilmSound,
     createFilmAudio, filmSoundOwed, heapSizeFor, spaceAbove, placeMainStack,
     stackReserveOf, shippedLibraryReader, areaOf, answeredByEngine, mapShippedLibraries, createApp,
@@ -232,23 +232,6 @@ test('the turn after a wait on the event loop goes there again for nothing the w
         paced.waited();
         assert.ok(paced.yield(nothing), 'and the interval holds, however many the waits');
     });
-
-test('on the virtual clock a due deadline no thread takes holds back no fetch', async()=>{
-    let at = 0;
-    const pacing = virtualPacing({ macrotask: async()=>{},
-        clock: { now: ()=>at, leap: ms=>{ at += ms; } } });
-    const landed = [];
-    pacing.fetch(async()=>landed.push(at));
-    const due = { timer: true, sleep: true, deadlineMs: 0, wakes: [] };
-    await pacing.wait(due);
-    assert.equal(at, 0, 'a thread it wakes takes it on the next turn, no later');
-    // Its thread waits for the fetch: a window's timer while its program reads a file.
-    for (let turn = 0; turn < 3; turn++)
-    {
-        await pacing.wait(due);
-    }
-    assert.equal(landed.length, 1);
-});
 
 test('a small gap is downloaded again rather than paid for in a round trip', ()=>{
     const near = [
@@ -2697,9 +2680,24 @@ test('an engine that pays for a memory\'s length has a small bottle unasked,'
     const MIB = 2 ** 20;
     assert.deepEqual([true, false].map(defaultMemorySize), [512 * MIB, 1024 * MIB]);
     assert.equal(defaultMemorySize(), 1024 * MIB, 'node is V8');
-    assert.deepEqual([512 * MIB, 639 * MIB, 640 * MIB].map(hot=>flatBytesOf(hot, true)),
-        [0, 0, 2 ** 31]);
+    assert.deepEqual([512, 640, 1024, 4096].map(hot=>flatBytesOf(hot * MIB, true)), [0, 0, 0, 0]);
     assert.equal(flatBytesOf(512 * MIB, false), 2 ** 31);
+});
+
+test('in Safari a bottle of any size has one run where `flatSpace` is named, else none', async t=>{
+    const own = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    t.after(()=>own ? Object.defineProperty(globalThis, 'navigator', own)
+        : Reflect.deleteProperty(globalThis, 'navigator'));
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {
+        userAgent: 'Mozilla/5.0 (Macintosh) AppleWebKit/605.1.15 Version/26.0 Safari/605.1.15' } });
+    for (const mib of [512, 1024])
+    {
+        const windowOf = async(/** @type {any} */ config)=>(await runMemoryOf({
+            executable: new Uint8Array(0), memorySize: mib * 2 ** 20, cork: { config } })).window;
+        assert.equal(await windowOf({}), null, `${mib} MiB`);
+        assert.equal(await windowOf({ flatSpace: false }), null);
+        assert.notEqual(await windowOf({ flatSpace: true }), null);
+    }
 });
 
 test('film audio lends the accepted prefix and queues only its owned tail until played', async()=>{

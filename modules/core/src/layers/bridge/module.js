@@ -262,6 +262,78 @@ export function createBridgeModule(){
                 one=>state.callbacks.call({ thread, by: name, ...one }), waited);
 
             /**
+             * What the answer of a suspended host call is met by, its functions made once: a
+             * call that waits is made at every frame, and one done with meets the next.
+             */
+            const createMeeting = ()=>{
+                const meeting = { thread: /** @type {any} */ (null),
+                    entry: /** @type {any} */ (null), zeroExtends: false, answered, refused };
+                /** Done with, for the next call to take. */
+                const leave = ()=>{
+                    meeting.thread = null;
+                    meeting.entry = null;
+                    meetings.push(meeting);
+                };
+                /** @param {any} value */
+                function answered(value){
+                    const { thread, entry, zeroExtends } = meeting;
+                    leave();
+                    // The process ended meanwhile, its threads' records given back.
+                    if (state.disposed)
+                    {
+                        return;
+                    }
+                    const { name } = entry;
+                    if (isDriven(value))
+                    {
+                        // Raised once the handler had waited: the thread is off the
+                        // processor, so the steps run as the rest of the wait.
+                        settleLater(throughPromises(value.steps, thread, name), thread, entry,
+                            zeroExtends);
+                        return;
+                    }
+                    record?.({ t: 'finish', name, thread: thread?.name });
+                    if (isContinuation(value))
+                    {
+                        state.callbacks.transfer(thread, value.registers, value.below);
+                        return;
+                    }
+                    if (isReturning(value))
+                    {
+                        state.callbacks.finish(thread, value.value | 0, value.registers);
+                        return;
+                    }
+                    // A quadword answered whole (an LRESULT handed on) goes
+                    // back whole; a dword as the function's type has it.
+                    state.callbacks.finish(thread, lateAnswer(value, zeroExtends));
+                }
+                /**
+                 * Nothing above is waiting on this promise, so a handler that
+                 * throws would otherwise vanish and leave the guest parked
+                 * forever. Whoever is driving the machine asks for this.
+                 *
+                 * @param {Error} error
+                 */
+                function refused(error){
+                    const { thread, entry, zeroExtends } = meeting;
+                    leave();
+                    if (roomDenied(error))
+                    {
+                        if (!state.disposed)
+                        {
+                            state.callbacks.finish(thread, lateAnswer(
+                                state.dispatcher.refuse(entry, thread, error), zeroExtends));
+                        }
+                        return;
+                    }
+                    state.failure ??= named(error, entry.name);
+                }
+                return meeting;
+            };
+            /** Those no call waits by. @type {ReturnType<typeof createMeeting>[]} */
+            const meetings = [];
+
+            /**
              * The answer of a suspended host call once it comes: the thread goes
              * back with it, or on where it says. Refused memory is an answer too.
              *
@@ -269,52 +341,11 @@ export function createBridgeModule(){
              * @param {any} entry  the function called @param {boolean} zeroExtends
              */
             const settleLater = (answer, thread, entry, zeroExtends)=>{
-                const { name } = entry;
-                answer.then(
-                    value=>{
-                        // The process ended meanwhile, its threads' records given back.
-                        if (state.disposed)
-                        {
-                            return;
-                        }
-                        if (isDriven(value))
-                        {
-                            // Raised once the handler had waited: the thread is off the
-                            // processor, so the steps run as the rest of the wait.
-                            settleLater(throughPromises(value.steps, thread, name), thread, entry,
-                                zeroExtends);
-                            return;
-                        }
-                        record?.({ t: 'finish', name, thread: thread?.name });
-                        if (isContinuation(value))
-                        {
-                            state.callbacks.transfer(thread, value.registers, value.below);
-                            return;
-                        }
-                        if (isReturning(value))
-                        {
-                            state.callbacks.finish(thread, value.value | 0, value.registers);
-                            return;
-                        }
-                        // A quadword answered whole (an LRESULT handed on) goes
-                        // back whole; a dword as the function's type has it.
-                        state.callbacks.finish(thread, lateAnswer(value, zeroExtends));
-                    },
-                    // Nothing above is waiting on this promise, so a handler that
-                    // throws would otherwise vanish and leave the guest parked
-                    // forever. Whoever is driving the machine asks for this.
-                    (/** @type {Error} */ error)=>{
-                        if (roomDenied(error))
-                        {
-                            if (!state.disposed)
-                            {
-                                state.callbacks.finish(thread, lateAnswer(
-                                    state.dispatcher.refuse(entry, thread, error), zeroExtends));
-                            }
-                            return;
-                        }
-                        state.failure ??= named(error, name);
-                    });
+                const meeting = meetings.pop() ?? createMeeting();
+                meeting.thread = thread;
+                meeting.entry = entry;
+                meeting.zeroExtends = zeroExtends;
+                answer.then(meeting.answered, meeting.refused);
             };
 
             /**
