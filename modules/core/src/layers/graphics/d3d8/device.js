@@ -464,6 +464,11 @@ const D3D8_DISPLAY_FORMATS = new Set(/** @type {number[]} */ ([D3DFMT.R5G6B5, D3
 const bufferTakes = (usage, pool)=>pool !== D3DPOOL.SCRATCH
     && (usage & (D3DUSAGE.RENDERTARGET | D3DUSAGE.DEPTHSTENCIL)) === 0;
 
+/** @param {ArrayLike<number>} held @param {ArrayLike<number>} plane */
+const samePlane = (held, plane)=>Object.is(held[0], Math.fround(plane[0]))
+    && Object.is(held[1], Math.fround(plane[1])) && Object.is(held[2], Math.fround(plane[2]))
+    && Object.is(held[3], Math.fround(plane[3]));
+
 /**
  * The object a program gets from Direct3DCreate8. It exists here for one
  * reason: device creation can fail on its parameters, and the caller has to be
@@ -1531,12 +1536,21 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
         {
             return file.setF(register, values, registers);
         }
+        recordConstants(recording[recorded], register, values, registers);
+        return D3D_OK;
+    };
+    /**
+     * Those set while a state block records. Apart: the closure would cost every set a scope.
+     *
+     * @param {Map<number, Float32Array>} map @param {number} register
+     * @param {ArrayLike<number>} values @param {number} registers
+     */
+    const recordConstants = (map, register, values, registers)=>{
         for (let at = 0; at < registers; at++)
         {
-            recording[recorded].set(register + at,
+            map.set(register + at,
                 Float32Array.from({ length: 4 }, (_, index)=>values[at * 4 + index]));
         }
-        return D3D_OK;
     };
 
     /** What a surface answers `describe` in. @type {{ desc?: any }} */
@@ -1720,6 +1734,9 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
         }
     };
 
+    /** The model with another chain's back buffer as its own. @param {any} backBuffer */
+    const modelOf = backBuffer=>Object.create(model, { backBuffer: { get: ()=>backBuffer } });
+
     /**
      * An additional swap chain's back buffer presented: onto the display
      * when the window it goes into shows it, and otherwise drawn and kept, as
@@ -1735,8 +1752,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
         }
         const own = backBuffer === backBuffers[0];
         const submitted = !shown ? renderer?.submit()
-            : renderer?.present(own ? model
-                : Object.create(model, { backBuffer: { get: ()=>backBuffer } }));
+            : renderer?.present(own ? model : modelOf(backBuffer));
         if (own)
         {
             flip();
@@ -2688,8 +2704,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
                 return D3D_OK;
             }
             const held = clipPlanes.get(index);
-            if (held === undefined || held.some((value, at)=>
-                !Object.is(value, Math.fround(plane[at]))))
+            if (held === undefined || !samePlane(held, plane))
             {
                 clipPlanes.set(index, Float32Array.from(plane));
                 drawStateVersion++;

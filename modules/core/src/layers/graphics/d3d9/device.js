@@ -244,6 +244,23 @@ function opaquePalette(opaque, offset, part){
 }
 
 /**
+ * A query's count, where the program has room for it.
+ *
+ * @param {{ value?: number } | null} out @param {number} size @param {number} value
+ */
+const queryAnswered = (out, size, value)=>{
+    if (out && size > 0)
+    {
+        out.value = value;
+    }
+    return D3D_OK;
+};
+/**
+ * @param {Promise<number>} settled @param {{ value?: number } | null} out @param {number} size
+ */
+const answeredLater = (settled, out, size)=>settled.then(value=>queryAnswered(out, size, value));
+
+/**
  * The texture palettes a program sets, by number, and which one is current.
  *
  * Nothing here is palettised, so no draw reads one; they are kept because a
@@ -2605,8 +2622,10 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         // An extended device whose application is not the active one is told
         // its window is covered, the frame made all the same.
         const answer = extended && occluded ? S_PRESENT_OCCLUDED : D3D_OK;
-        return held ? held.then(()=>answer) : answer;
+        return held ? answeredAfter(held, answer) : answer;
     };
+    /** @param {Promise<void>} held @param {number} answer */
+    const answeredAfter = (held, answer)=>held.then(()=>answer);
 
     /**
      * The back buffers' contents move one place down after a present: the
@@ -2622,6 +2641,9 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             backBuffers.forEach(surface=>pictures.drew(surface));
         }
     };
+
+    /** The model with another chain's back buffer as its own. @param {any} backBuffer */
+    const modelOf = backBuffer=>Object.create(model, { backBuffer: { get: ()=>backBuffer } });
 
     /**
      * A swap chain's back buffer presented: onto the display when the window
@@ -2639,8 +2661,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         }
         const own = backBuffer === backBuffers[0];
         const submitted = !shown ? renderer?.submit()
-            : renderer?.present(own ? model
-                : Object.create(model, { backBuffer: { get: ()=>backBuffer } }));
+            : renderer?.present(own ? model : modelOf(backBuffer));
         if (own)
         {
             flip();
@@ -5753,23 +5774,15 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 {
                     return S_FALSE;
                 }
-                /** @param {number} value */
-                const answer = value=>{
-                    if (out && size > 0)
-                    {
-                        out.value = value;
-                    }
-                    return D3D_OK;
-                };
                 if (!occlusion)
                 {
-                    return answer(1);
+                    return queryAnswered(out, size, 1);
                 }
                 // Never issued, the count is the runtime's fill (Wine's
                 // test_occlusion_query: 0xdddddddd, S_OK).
                 if (!ended)
                 {
-                    return answer(0xdddddddd);
+                    return queryAnswered(out, size, 0xdddddddd);
                 }
                 if (!counted)
                 {
@@ -5779,17 +5792,17 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                     }
                     const target = services.drawsNothing === true ? model.renderTarget : null;
                     const desc = target ? describe(target) : null;
-                    return answer(desc ? desc.Width * desc.Height : 0);
+                    return queryAnswered(out, size, desc ? desc.Width * desc.Height : 0);
                 }
                 const result = renderer.occlusionResult(counted,
                     (flags & D3DGETDATA_FLUSH) !== 0);
                 switch (result.state)
                 {
                     case 'done':
-                        return answer(result.value);
+                        return queryAnswered(out, size, result.value);
                     case 'pending':
                         return (flags & D3DGETDATA_FLUSH) !== 0
-                            ? result.settled.then(answer)
+                            ? answeredLater(result.settled, out, size)
                             : S_FALSE;
                     case 'building':
                         return S_FALSE;
