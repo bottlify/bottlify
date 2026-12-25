@@ -539,7 +539,8 @@ export function createBackend(options){
         return carries.finish();
     };
     /** The texture uploads made between frames, and how many bytes of them are under way. */
-    const uploads = createUploads({ device, queue, atMost: options.uploadsAtMost });
+    const uploads = createUploads({ device, queue, atMost: options.uploadsAtMost,
+        usage: BufferUsage.COPY_SRC | BufferUsage.COPY_DST });
     /**
      * When each surface was last written, and when each frame was presented.
      *
@@ -603,27 +604,26 @@ export function createBackend(options){
     let depthReads;
 
     const uploadTexture = createTextureUploader({
-        device,
-        queue,
-        stagingUsage: BufferUsage.COPY_SRC | BufferUsage.COPY_DST,
+        queue: {
+            writeTexture(destination, data, layout, size){
+                uploads.ahead();
+                queue.writeTexture(destination, data, layout, size);
+            },
+        },
         onUpload: record=>{
             profiler.textureUpload(record);
             uploads.handed(record.bytes, openFrame !== null && !openFrame.ended);
         },
-        // A copy needs an encoder, and there is only ever the frame's. An upload
-        // issued while a frame is open joins it; those issued between frames wait
-        // for the next encoder, or go alone by the piece (`uploads.js`). In a frame the
-        // staging buffer the copy reads from is only safe to destroy once the
-        // frame that encoded the copy has been submitted, so it is tracked on
-        // that frame (`frame.stagingBuffers`) rather than here.
-        encodeCopy: (source, destination, size)=>{
+        staging: uploads.staging,
+        // In a frame a copy keeps its place among the draws; between frames it goes ahead of
+        // the next.
+        encodeCopy: (source, destination, size, direct)=>{
             if (openFrame && !openFrame.ended)
             {
                 openFrame.encodeCopy(source, destination, size);
-                openFrame.stagingBuffers.push(source.buffer);
                 return;
             }
-            uploads.copy(source, destination, size);
+            uploads.copy(source, destination, size, direct);
         },
     });
 
@@ -1196,9 +1196,7 @@ export function createBackend(options){
      * @param {any} texture
      */
     const destroyTexture = texture=>{
-        // Texels still waiting for the next frame's encoder go with it: a copy into a texture
-        // destroyed meanwhile has the whole frame refused.
-        uploads.forget(texture);
+        uploads.flush();
         texture.destroy();
         profiler.count('surfacesDestroyed');
     };
@@ -1697,6 +1695,7 @@ export function createBackend(options){
             profiler.phaseBegin('submit');
             if (!disposed)
             {
+                uploads.seal();
                 const commands = encoder.finish(FRAME_LABELS[frame.index % RING]);
                 const list = carried && carriedFirst ? twiceCarriedList
                     : carried || carriedFirst ? carriedList : oneList;
@@ -1957,6 +1956,7 @@ export function createBackend(options){
          */
         ownerEnded(owner){
             owner.frames.abandon();
+            uploads.flush();
             for (const entry of dying)
             {
                 if (owner === entry.owner
@@ -2100,6 +2100,7 @@ export function createBackend(options){
             // proven against, and loses every draw of the buffer where they reach further.
             profiler.phaseBegin('uploads');
             settleCarried();
+            uploads.flush();
             carriedFirst = sendUploads();
             profiler.phaseEnd('uploads');
             encoder = device.createCommandEncoder(FRAME_LABELS[frameIndex % RING]);
@@ -2112,12 +2113,6 @@ export function createBackend(options){
             occlusionAsked = null;
             frame.index = frameIndex++;
             frame.ended = false;
-            // Copies issued between frames: encoded into this frame's encoder now, so it is
-            // this frame's submit that frees their staging buffers.
-            profiler.phaseBegin('uploads');
-            uploads.encode(encoder, stagingBuffers);
-            profiler.phaseEnd('uploads');
-
             openFrame = frame;
             return frame;
         },

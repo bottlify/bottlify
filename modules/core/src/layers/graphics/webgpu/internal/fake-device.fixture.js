@@ -387,6 +387,10 @@ export function createFakeDevice(options = {}){
     /** @param {string} kind @param {any} extra @returns {any} */
     const object = (kind, extra = {})=>({ kind, id: `${kind}-${nextId++}`, ...extra });
 
+    /** The bytes a layout says its shader reads at a binding, 0 for none said. @param {any} layout @param {number} binding */
+    const leastSize = (layout, binding)=>layout?.descriptor?.entries?.find(
+        (/** @type {any} */ one)=>one.binding === binding)?.buffer?.minBindingSize ?? 0;
+
     /** A GPUExtent3D's layers (or depth). @param {any} size @returns {{ layers: number }} */
     const extentOf3 = size=>({ layers: (Array.isArray(size) ? size[2]
         : size?.depthOrArrayLayers) ?? 1 });
@@ -845,6 +849,17 @@ export function createFakeDevice(options = {}){
             }
             return undefined;
         };
+        /** @param {any} group */
+        const refuseSampled = group=>{
+            const both = sampledWritten(group);
+            if (both && !encoder.invalid)
+            {
+                encoder.invalid = true;
+                refuse(`[Texture "${both.resource.texture.descriptor?.label ?? ''}"] usage`
+                    + ' (TextureBinding|RenderAttachment) includes writable usage and another'
+                    + ' usage in the same synchronization scope.');
+            }
+        };
         // A dynamic binding resolves to the byte range the shader would read:
         // the offsets arrive in binding order, and the resource names the
         // buffer and the block's declared size. Recording that, not only the
@@ -857,18 +872,7 @@ export function createFakeDevice(options = {}){
          */
         pass.setBindGroup = (index, group, offsets)=>{
             stats.bindGroups++;
-            const both = sampledWritten(group);
-            if (both && !encoder.invalid)
-            {
-                encoder.invalid = true;
-                refuse(`[Texture "${both.resource.texture.descriptor?.label ?? ''}"] usage`
-                    + ' (TextureBinding|RenderAttachment) includes writable usage and another'
-                    + ' usage in the same synchronization scope.');
-            }
-            if (quiet)
-            {
-                return;
-            }
+            refuseSampled(group);
             const dynamic =/** @type {any[]} */ (group?.entries ?? [])
                 .filter(entry=>entry.resource && entry.resource.buffer)
                 .sort((left, right)=>left.binding - right.binding);
@@ -945,6 +949,10 @@ export function createFakeDevice(options = {}){
         {
             // What a draw sets, checked as above and logged nowhere: a run measuring the
             // engine's garbage over this device sees none of the device's.
+            pass.setBindGroup = (/** @type {number} */ _index, /** @type {any} */ group)=>{
+                stats.bindGroups++;
+                refuseSampled(group);
+            };
             pass.setViewport = ()=>{};
             pass.setScissorRect = ()=>{};
             pass.setStencilReference = ()=>{};
@@ -1016,11 +1024,28 @@ export function createFakeDevice(options = {}){
         const deferred = [];
         encoder.beginRenderPass = (/** @type {any} */ passDescriptor)=>
             beginRenderPass(passDescriptor, deferred, encoder);
-        /** @param {any} source @param {any} destination @param {any} size */
-        encoder.copyBufferToTexture = (source, destination, size)=>{
-            deferred.push(()=>moveTexels(source, destination, size));
+        /** @param {any} from @param {any} to @param {any} extent */
+        encoder.copyBufferToTexture = (from, to, extent)=>{
+            // The dictionaries are read at the call, as a browser reads them: the caller may
+            // fill them again for its next copy.
+            const source = { ...from };
+            const destination = { ...to, ...to.origin ? { origin: { ...to.origin } } : {} };
+            const size = Array.isArray(extent) ? [...extent] : { ...extent };
+            deferred.push(()=>{
+                if (source.buffer.mapped)
+                {
+                    refuse('copyBufferToTexture: a buffer still mapped at its submit');
+                    return;
+                }
+                moveTexels(source, destination, size);
+            });
             calls.push({ op: 'copyBufferToTexture', encoder, source, destination, size });
         };
+        if (quiet && empty)
+        {
+            // Nothing to move and nothing logged: a load's every level is one of these.
+            encoder.copyBufferToTexture = ()=>{};
+        }
         /** A compute pass: its pipeline, its group, and its grid, recorded. @param {any} label */
         encoder.beginComputePass = label=>{
             const pass = object('computePass', { descriptor: label });
@@ -1153,7 +1178,9 @@ export function createFakeDevice(options = {}){
         };
         buffer.getMappedRange = ()=>buffer.bytes.buffer;
         let initial = descriptor.mappedAtCreation;
+        buffer.mapped = Boolean(initial);
         buffer.unmap = ()=>{
+            buffer.mapped = false;
             if (initial)
             {
                 initial = false;
@@ -1214,10 +1241,8 @@ export function createFakeDevice(options = {}){
             // call, so a test cannot pass over it.
             for (const entry of descriptor.entries ?? [])
             {
-                const declared = descriptor.layout?.descriptor?.entries?.find(
-                    (/** @type {any} */ one)=>one.binding === entry.binding)?.buffer
-                    ?.minBindingSize ?? 0;
                 const buffer = entry.resource?.buffer;
+                const declared = buffer ? leastSize(descriptor.layout, entry.binding) : 0;
                 const size = entry.resource?.size
                     ?? (buffer ? (buffer.descriptor?.size ?? 0) - (entry.resource.offset ?? 0) : 0);
                 if (buffer && size < declared)

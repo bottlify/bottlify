@@ -30,18 +30,17 @@ test('uploads between frames are submitted by the piece, and none waits for a fr
     const { gpu, backend } = rig(6 * 1024);
     const textures = Array.from({ length: 5 }, ()=>textureOf(backend));
     textures.forEach(texture=>backend.uploadTexture(blocks(texture)));
-    // A piece is a third of the bound: two staging buffers, each a whole number of rows.
+    // A piece is a third of the bound: two uploads, each a whole number of rows.
     assert.equal(gpu.count('submit'), 2);
     const stagings = gpu.calls.filter((/** @type {any} */ call)=>call.op === 'createBuffer'
         && call.descriptor.label?.startsWith('staging:')).map((/** @type {any} */ call)=>
         call.createBuffer);
-    assert.equal(stagings.length, 5);
     assert.deepEqual(stagings.map((/** @type {any} */ one)=>one.destroyed === true),
-        [true, true, true, true, false], 'those submitted are let go of');
+        [true, true, false], 'one for a piece, and those submitted are let go of');
     backend.beginFrame().end();
-    assert.equal(gpu.count('submit'), 3);
-    assert.ok(stagings.every((/** @type {any} */ one)=>one.destroyed), 'the rest with the frame');
-    assert.equal(backend.uploadFigures().submits, 2);
+    assert.equal(gpu.count('submit'), 4);
+    assert.ok(stagings.every((/** @type {any} */ one)=>one.destroyed), 'the rest ahead of the frame');
+    assert.equal(backend.uploadFigures().submits, 3);
     backend.dispose();
 });
 
@@ -174,6 +173,8 @@ test('random uploads, frames and destroyed textures: the same texels under the s
                 const bytes = columns * (format === 'rgba8unorm' ? 4 : block);
                 backend.uploadTexture({ texture, format, mipLevel: 0, width: wide * 4,
                     height: high * 4, bytesPerRow: bytes,
+                    // Uncompressed texels go either way, and in the order given.
+                    ...format === 'rgba8unorm' ? { staging: random(2) === 0 } : {},
                     origin: { x: random(5 - wide) * 4, y: random(5 - high) * 4, z: 0 },
                     data: Uint8Array.from({ length: bytes * rows }, ()=>random(256)) });
             }

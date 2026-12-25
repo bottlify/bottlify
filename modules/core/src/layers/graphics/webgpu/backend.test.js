@@ -68,7 +68,7 @@ test('a refused frame names its slot and the latest frame to use it', ()=>{
     assert.equal(backend.describeRefusal('invalid frame#1'), 'invalid frame#1');
 });
 
-test('a texture destroyed before the frame its compressed texels wait for costs that frame nothing',
+test('a texture destroyed before the frame its compressed texels are for costs that frame nothing',
     ()=>{
         const { gpu, backend } = harness();
         const [gone, kept] = [0, 1].map(()=>{
@@ -81,9 +81,10 @@ test('a texture destroyed before the frame its compressed texels wait for costs 
         backend.destroyTexture(gone);
         backend.beginFrame().end();
         assert.deepEqual(gpu.of('copyBufferToTexture').map((/** @type {any} */ call)=>
-            call.destination.texture), [kept]);
+            call.destination.texture), [gone, kept], 'the copies went before it was destroyed');
         assert.deepEqual(gpu.errors, []);
-        assert.equal(gpu.count('submit'), 1);
+        const order = gpu.calls.map((/** @type {any} */ call)=>call.op);
+        assert.ok(order.indexOf('submit') < order.indexOf('destroyTexture'));
     });
 
 test('a frame is one encoder and one submit, however many passes it has', ()=>{
@@ -467,7 +468,7 @@ test('a clear defaults to opaque, so a downscale chain cannot decay to nothing',
     assert.equal(attachments[1].clearValue.a, 0, 'an explicit transparent clear is still allowed');
 });
 
-test('a texture upload outside a frame is encoded before that frame draws anything', ()=>{
+test('a texture upload outside a frame is submitted before that frame draws anything', ()=>{
     const { gpu, backend } = harness();
     const texture = gpu.device.createTexture({ label: 'atlas' });
 
@@ -478,8 +479,6 @@ test('a texture upload outside a frame is encoded before that frame draws anythi
         height: 16,
         data: new Uint8Array(128),
     });
-    assert.equal(gpu.count('copyBufferToTexture'), 0, 'there was no encoder to record it on');
-
     const frame = backend.beginFrame();
     frame.beginPass({ target: target(backend) });
     frame.end();
@@ -508,7 +507,7 @@ test('a staging buffer for a mid-frame upload is destroyed once that frame submi
             'destroyed after the submit, never before');
     });
 
-test('a staging buffer for an upload between frames waits for the frame that encodes it',
+test('a staging buffer for an upload between frames goes with its submit, ahead of the frame',
     ()=>{
         const { gpu, backend } = harness();
         const texture = gpu.device.createTexture({ label: 'atlas' });
@@ -516,13 +515,14 @@ test('a staging buffer for an upload between frames waits for the frame that enc
         backend.uploadTexture({
             texture, format: 'bc1-rgba-unorm', width: 16, height: 16, data: new Uint8Array(128),
         });
-        assert.equal(gpu.count('destroy'), 0, 'no encoder has recorded the copy yet');
+        assert.equal(gpu.count('destroy'), 0, 'its copy is not submitted yet');
 
         const frame = backend.beginFrame();
-        assert.equal(gpu.count('destroy'), 0, 'encoded into this frame, but not yet submitted');
+        assert.equal(gpu.count('submit'), 1);
+        assert.equal(gpu.count('destroy'), 1);
         frame.end();
-        assert.equal(gpu.count('destroy'), 1,
-            'freed once this frame -- the one that encoded it -- submits');
+        assert.equal(gpu.count('submit'), 2);
+        assert.deepEqual(gpu.errors, []);
     });
 
 test('dispose() destroys the staging buffers of copies queued but never encoded into a frame',

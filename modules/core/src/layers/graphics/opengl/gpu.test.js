@@ -1998,8 +1998,11 @@ test('a write placed among a frame\'s commands goes straight into cache storage'
         assert.equal(copiesIn(draw), 0, 'whole rows need no intermediate copy');
         assert.deepEqual(saved, [3 * 2 * 4, 5, 8 * 2 * 4, 6]);
         await r.swap();
-        const staged = r.gpu.of('unmap').map((/** @type {any} */ w)=>w.bytes[0]);
-        assert.ok(staged.includes(5) && staged.includes(6), 'both writes went up, staged');
+        // The two share a staging buffer: each copy reads its own bytes, by its offset.
+        const staged = r.gpu.of('copyBufferToTexture').slice(-2).map((/** @type {any} */ copy)=>
+            r.gpu.of('unmap').find((/** @type {any} */ one)=>one.buffer === copy.source.buffer)
+                ?.bytes[copy.source.offset ?? 0]);
+        assert.deepEqual(staged, [5, 6], 'both writes went up, staged, in their order');
     });
 
 test('two overlapping sub-image writes go up in the order written, nothing around them',

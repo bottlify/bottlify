@@ -7,10 +7,10 @@
 /**
  * A device's texture uploads between frames, and how many of their bytes may be under way.
  *
- * A browser keeps a queue write's bytes, and a staging buffer, until the GPU has done the submit
- * they go with. A program that loads shows no frame, so nothing submitted: a level's textures,
- * hundreds of megabytes, stood in memory at once. So the uploads are submitted by the piece, and
- * whoever feeds the device waits (`room`) while more than the bound is under way.
+ * A browser keeps an upload's bytes until the GPU has done the submit they go with, and a load
+ * shows no frame to submit. So uploads are submitted by the piece, and whoever feeds the device
+ * waits (`room`) while more than the bound is under way. Nothing is made for one level of a
+ * load's thousands: they share staging buffers and one encoder.
  */
 
 /** The bytes under way past which the next batch waits. */
@@ -19,18 +19,38 @@ export const UPLOADS_AT_MOST = 24 << 20;
 /** The share of the bound that is submitted together: the GPU has work while the next is made. */
 const PIECES = 3;
 
+/** The bytes of the first staging buffer since a submit, and of the largest several share: each is
+ * twice the one before, so a lone small upload does not zero a megabyte. */
+const FIRST_BYTES = 64 << 10;
+const MOST_BYTES = 1 << 20;
+/** A copy's rows lie at multiples of this, and so each upload's first byte does. */
+const ROW_ALIGNMENT = 256;
+const LABEL = Object.freeze({ label: 'uploads' });
+
+/** @typedef {{ buffer: any, bytes: Uint8Array, mapped: boolean }} Staging */
+
 /**
  * @param {Object} options
  * @param {any} options.device
  * @param {any} options.queue  one without `onSubmittedWorkDone` cannot say what it has done:
  *     its uploads go by the piece, and nothing waits
  * @param {number} [options.atMost]
+ * @param {number} [options.usage]  the staging buffers'
  */
-export function createUploads({ device, queue, atMost = UPLOADS_AT_MOST }){
+export function createUploads({ device, queue, atMost = UPLOADS_AT_MOST, usage = 0 }){
     const piece = Math.max(1, Math.floor(atMost / PIECES));
-    /** The copies out of staging buffers no encoder has yet.
-     * @type {{ source: any, destination: any, size: any }[]} */
-    const copies = [];
+    /** What the copies made between frames are encoded into, null with none. @type {any} */
+    let encoder = null;
+    let copies = 0;
+    /** One of them is of texels a write straight to the queue may come over (`direct`). */
+    let overtaken = false;
+    /** Written since the last submit, the last one open. @type {Staging[]} */
+    const stagings = [];
+    let used = 0;
+    let next = FIRST_BYTES;
+    /** Where an upload's bytes go, filled again by the next. */
+    const place = { buffer: /** @type {any} */ (null), offset: 0,
+        bytes: /** @type {Uint8Array} */ (new Uint8Array(0)) };
     /** Bytes handed over since the last submit, and those submitted and not done. */
     let loose = 0;
     let flying = 0;
@@ -56,7 +76,7 @@ export function createUploads({ device, queue, atMost = UPLOADS_AT_MOST }){
     });
 
     /** What was loose is on the queue: counted until it is done, where it is worth a promise. */
-    const submitted = ()=>{
+    const counted = ()=>{
         const bytes = loose;
         loose = 0;
         if (!counts || bytes < piece)
@@ -72,22 +92,99 @@ export function createUploads({ device, queue, atMost = UPLOADS_AT_MOST }){
         queue.onSubmittedWorkDone().then(done, done);
     };
 
-    /** @param {any} encoder @param {any[]} spent  the staging buffers to destroy once submitted */
-    const encode = (encoder, spent)=>{
-        for (const { source, destination, size } of copies)
+    /** What was written is the GPU's to read: before any submit that copies from it. */
+    const seal = ()=>{
+        for (let k = 0; k < stagings.length; k++)
         {
-            encoder.copyBufferToTexture(source, destination, size);
-            spent.push(source.buffer);
+            if (stagings[k].mapped)
+            {
+                stagings[k].mapped = false;
+                stagings[k].buffer.unmap();
+            }
         }
-        copies.length = 0;
+    };
+    const letGo = ()=>{
+        for (let k = 0; k < stagings.length; k++)
+        {
+            stagings[k].buffer.destroy();
+        }
+        stagings.length = 0;
+        used = 0;
+        next = FIRST_BYTES;
+    };
+    /** After a submit: every copy made before it was in it. */
+    const submitted = ()=>{
+        letGo();
+        counted();
+    };
+    /** What was uploaded between frames, submitted alone. */
+    const send = ()=>{
+        const taken = encoder ?? device.createCommandEncoder(LABEL);
+        encoder = null;
+        copies = 0;
+        overtaken = false;
+        seal();
+        queue.submit([taken.finish()]);
+        figures.submits++;
+        submitted();
     };
 
     return {
-        /** A copy for the next encoder. @param {any} source @param {any} destination @param {any} size */
-        copy(source, destination, size){
-            copies.push({ source, destination, size });
+        /**
+         * Room for `bytes` of an upload in a mapped buffer, zero: the caller writes them, and
+         * makes the copy before it asks again.
+         *
+         * @param {number} bytes
+         */
+        staging(bytes){
+            let open = stagings.at(-1);
+            if (!open?.mapped || used + bytes > open.bytes.length)
+            {
+                const size = Math.max(bytes, next);
+                next = Math.min(next * 2, MOST_BYTES);
+                const buffer = device.createBuffer({ label: 'staging:uploads', size, usage,
+                    mappedAtCreation: true });
+                open = { buffer, bytes: new Uint8Array(buffer.getMappedRange()), mapped: true };
+                stagings.push(open);
+                used = 0;
+            }
+            place.buffer = open.buffer;
+            place.bytes = open.bytes;
+            place.offset = used;
+            used += Math.ceil(bytes / ROW_ALIGNMENT) * ROW_ALIGNMENT;
+            return place;
         },
-        encode,
+        /**
+         * A copy made between frames.
+         *
+         * @param {any} source @param {any} destination @param {any} size
+         * @param {boolean} direct  such texels may also be written straight to the queue
+         */
+        copy(source, destination, size, direct){
+            encoder ??= device.createCommandEncoder(LABEL);
+            encoder.copyBufferToTexture(source, destination, size);
+            copies++;
+            overtaken ||= direct;
+        },
+        /** Before a write straight to the queue: what was copied before it goes before it. */
+        ahead(){
+            if (overtaken)
+            {
+                send();
+            }
+        },
+        /**
+         * The copies made between frames, submitted: before a frame, whose draws read them, and
+         * before a texture is destroyed, as a submit that names it then is refused whole.
+         */
+        flush(){
+            if (encoder)
+            {
+                send();
+            }
+        },
+        /** Before a frame's submit, and after it. */
+        seal,
         submitted,
 
         /**
@@ -103,14 +200,7 @@ export function createUploads({ device, queue, atMost = UPLOADS_AT_MOST }){
             {
                 return;
             }
-            const encoder = device.createCommandEncoder({ label: 'uploads' });
-            /** @type {any[]} */
-            const spent = [];
-            encode(encoder, spent);
-            queue.submit([encoder.finish()]);
-            figures.submits++;
-            submitted();
-            spent.forEach(buffer=>buffer.destroy());
+            send();
         },
 
         /** Null where another batch may be played now, or what settles once it may. */
@@ -129,27 +219,17 @@ export function createUploads({ device, queue, atMost = UPLOADS_AT_MOST }){
             return waiting;
         },
 
-        /** The copies into a texture that is let go of are not made. @param {any} texture */
-        forget(texture){
-            for (let at = copies.length - 1; at >= 0; at--)
-            {
-                if (copies[at].destination.texture === texture)
-                {
-                    copies.splice(at, 1)[0].source.buffer.destroy();
-                }
-            }
-        },
-
-        /** Copies no encoder has yet. */
-        waitingCopies: ()=>copies.length,
+        /** Copies made and not submitted. */
+        waitingCopies: ()=>copies,
         /** Bytes: the most handed over with no submit between, the most submitted and not done;
          * the submits made for uploads alone, and how often a batch waited. */
         figures: ()=>({ ...figures }),
 
         /** What no frame will take goes, and whoever waits goes on. */
         dispose(){
-            copies.forEach(({ source })=>source.buffer.destroy());
-            copies.length = 0;
+            encoder = null;
+            copies = 0;
+            letGo();
             counts = false;
             flying = 0;
             roomy();
