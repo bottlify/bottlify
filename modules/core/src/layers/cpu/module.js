@@ -2424,14 +2424,13 @@ export function createCpuModule(){
                  */
                 setContextStack(context, low, high){
                     const { block, layout } = context;
-                    if (!(block instanceof Uint8Array) || state.engine === null)
+                    if (!(block instanceof Uint8Array))
                     {
                         return;
                     }
-                    state.engine.writeStackBounds?.(
+                    state.host?.nameStack?.(
                         new DataView(block.buffer, block.byteOffset, block.byteLength),
                         layout, low, high);
-                    state.host?.pinRange?.(low, high);
                 },
 
                 /**
