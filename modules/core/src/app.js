@@ -6,6 +6,7 @@
 
 import { gpuFacts } from './layers/graphics/webgpu/features.js';
 import { ByteRange, roomDenied } from './system/byte-range.js';
+import { Walked } from './system/walked.js';
 import { createRunCursor, visibleCursor } from './cursor.js';
 import { createJsSampler } from './host/js-samples.js';
 import { filmSurface, isShown, placementOf } from './letterbox.js';
@@ -4108,7 +4109,7 @@ async function startApp(options, onFailure){
      *     processDirectory?: Map<number, any>, processTables?: Map<number, any>,
      *     ids: { thread: number, process: number },
      *     volume: { drives: Map<string, any>, volumes: Map<string, any>,
-     *         writables: Map<string, any>, watchers: Set<Function>, revisions?: Int32Array,
+     *         writables: Map<string, any>, watchers: Walked<any>, revisions?: Int32Array,
      *         sharing?: any, sharingMemory?: Int32Array, pageFile?: any } }}
      */
     // A process in a worker of its own is handed the run's across a link
@@ -4125,7 +4126,7 @@ async function startApp(options, onFailure){
         processTables: new Map(),
         ids: { thread: 1, process: 0x2000 },
         volume: { drives: new Map(), volumes: new Map(), writables: new Map(),
-            watchers: new Set(), ...volumeMemory(run) } };
+            watchers: new Walked(), ...volumeMemory(run) } };
     // A worker keeps its own processes' and tells the run the outcome, as an event of its.
     system.cursors ??= createRunCursor(cursor=>events.emit('cursor', cursor), !options.system);
     /**

@@ -1905,6 +1905,16 @@ export function createCorkHost(config){
         for (let frame = first; frame < end; frame++)
         {
             let closed = false;
+            if (spaceRun !== null && frame * 0x10000 >= spaceRun.bytes)
+            {
+                // Past the run it has no home: flat code leaves it to the interpreter, told so
+                // before its pages open.
+                pastRun = true;
+                if (runFlagged(frame))
+                {
+                    runtime.pages?.markRange(frame * 0x10000, 0x10000, PAGE_HELD);
+                }
+            }
             for (let small = frame * 16; small < frame * 16 + 16; small++)
             {
                 if (!keptShut(small) && !engineHolds(small * 4096) && small * 4096 >= closedBelow)
@@ -1914,15 +1924,6 @@ export function createCorkHost(config){
                 else
                 {
                     closed = true;
-                }
-            }
-            if (spaceRun !== null && frame * 0x10000 >= spaceRun.bytes)
-            {
-                // Past the run it has no home: flat code leaves it to the interpreter.
-                pastRun = true;
-                if (runFlagged(frame))
-                {
-                    runtime.pages?.markRange(frame * 0x10000, 0x10000, PAGE_HELD);
                 }
             }
             opened.locked(()=>markFrameClosed(frameTable(), engine.nullFrameOf(layout), frame,
@@ -2261,7 +2262,6 @@ export function createCorkHost(config){
         /** @param {number} frame */
         const done = frame=>{
             counts(caller)[1]++;
-            runtime.pages?.markRange(frame * 0x10000, 0x10000, PAGE_INACCESSIBLE);
             // The next owner sets its pages' access itself: none is kept closed.
             closed.and((frame * 16) >>> 5, ~(0xffff << ((frame * 16) & 31)));
         };
@@ -2310,7 +2310,24 @@ export function createCorkHost(config){
         {
             if (isBacked(frame))
             {
+                // Its pages shut before it has no home, as another executor may look then: opened
+                // again where a pin kept it.
+                let open = 0;
+                for (let small = 0; small < 16; small++)
+                {
+                    open |= ((runtime.pages?.get(frame * 16 + small) ?? 0)
+                        & PAGE_INACCESSIBLE) === 0 ? 1 << small : 0;
+                }
+                runtime.pages?.markRange(frame * 0x10000, 0x10000, PAGE_INACCESSIBLE);
                 const gone = opened.unmap(frame * 0x10000, 0x10000);
+                for (let small = gone ? 16 : 0; small < 16; small++)
+                {
+                    if ((open & 1 << small) !== 0)
+                    {
+                        runtime.pages?.clearRange((frame * 16 + small) * 4096, 4096,
+                            PAGE_INACCESSIBLE);
+                    }
+                }
                 unmapped += gone ? 1 : 0;
                 (gone ? done : pinned)(frame);
             }
@@ -3363,6 +3380,9 @@ export function createCorkHost(config){
                 hotCounts[slot] = Math.min(hotCounts[slot], 1);
             }
         },
+        // The frames' lock: whoever moves one writes its entry and its flags under it.
+        ...frames === null ? {} : { settled: (/** @type {() => boolean} */ look)=>
+            frames.locked(look) },
         onFramesMapped: ()=>{
             if (spaceRun === null || runLeft !== null)
             {
