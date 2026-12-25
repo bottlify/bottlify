@@ -14,31 +14,37 @@ import { COMMAND, GL_BLOCK, SHADOW } from '../seam/block.js';
 import { GL_COMMANDS } from './commands.js';
 import { GL } from './constants.js';
 
-/** The bytes of an index, by its type. @type {Record<number, number>} */
-const INDEX_BYTES = { [GL.UNSIGNED_BYTE]: 1, [GL.UNSIGNED_SHORT]: 2, [GL.UNSIGNED_INT]: 4 };
+/** The bytes of an index, by its type. @param {number} type */
+const indexBytes = type=>(type === GL.UNSIGNED_BYTE ? 1 : type === GL.UNSIGNED_SHORT ? 2
+    : type === GL.UNSIGNED_INT ? 4 : 0);
 
-/** What is told of: the draws there is a routine for. */
-export const isDraw = (/** @type {string} */ name)=>{
-    const entry = GL_COMMANDS.COMMANDS[name];
-    return Boolean(entry && (entry.arrays || entry.elements));
-};
+/** Why one is left, each a place in the counts: a draw counted makes no words. */
+const REASONS = ['no ring', 'an array in the program\'s memory', 'no vertex array',
+    'no indices, or of no type', 'more indices than a record takes', 'the ring full', 'not known'];
+const [NO_RING, CLIENT_ARRAY, NO_VERTICES, NO_INDICES, TOO_MANY, FULL, UNKNOWN] = REASONS.keys();
+
+/** What is told of: the draws there is a routine for, by their place in the counts. */
+const DRAWS = Object.keys(GL_COMMANDS.COMMANDS).filter(name=>
+    GL_COMMANDS.COMMANDS[name].arrays || GL_COMMANDS.COMMANDS[name].elements);
+export const isDraw = (/** @type {string} */ name)=>DRAWS.includes(name);
 
 /**
- * @param {string} name @param {readonly number[]} args
- * @param {{ u32: (address: number) => number }} guest
+ * Words are read signed: past 2 GB one is a number V8 makes an object of.
+ *
+ * @param {import('../d3d8/commands.js').CommandEntry} entry @param {readonly number[]} args
+ * @param {{ i32: (address: number) => number }} guest
  * @param {number} block  the context's; zero with no ring
- * @returns {string}
+ * @returns {number}  a place in `REASONS`
  */
-export function whyLeft(name, args, guest, block){
-    if (block === 0 || guest.u32(block + SHADOW.COMMANDS) === 0)
+function reasonOf(entry, args, guest, block){
+    if (block === 0 || guest.i32(block + SHADOW.COMMANDS) === 0)
     {
-        return 'no ring';
+        return NO_RING;
     }
-    const entry = GL_COMMANDS.COMMANDS[name];
-    const arrays = guest.u32(block + GL_BLOCK.ARRAYS);
-    if ((arrays & guest.u32(block + GL_BLOCK.CLIENT_ARRAYS)) !== 0)
+    const arrays = guest.i32(block + GL_BLOCK.ARRAYS);
+    if ((arrays & guest.i32(block + GL_BLOCK.CLIENT_ARRAYS)) !== 0)
     {
-        return 'an array in the program\'s memory';
+        return CLIENT_ARRAY;
     }
     let bytes = 0;
     if (entry.elements)
@@ -46,45 +52,61 @@ export function whyLeft(name, args, guest, block){
         const { count, type, indices, most } = entry.elements;
         if ((arrays & 1) === 0)
         {
-            return 'no vertex array';
+            return NO_VERTICES;
         }
-        if (guest.u32(block + GL_BLOCK.ELEMENT_BUFFER) === 0)
+        if (guest.i32(block + GL_BLOCK.ELEMENT_BUFFER) === 0)
         {
-            const width = INDEX_BYTES[args[type] >>> 0];
-            if (args[indices] === 0 || (args[count] | 0) <= 0 || width === undefined)
+            const width = indexBytes(args[type]);
+            const named = args[count] | 0;
+            if (args[indices] === 0 || named <= 0 || width === 0)
             {
-                return 'no indices, or of no type';
+                return NO_INDICES;
             }
-            bytes = args[count] * width;
-            if (bytes > most)
+            if (named > most / width)
             {
-                return 'more indices than a record takes';
+                return TOO_MANY;
             }
+            bytes = named * width;
         }
     }
     const record = COMMAND.ARGS + 4 * entry.args + (bytes + 3 & ~3);
-    const room = guest.u32(block + SHADOW.COMMAND_BYTES) - guest.u32(block + SHADOW.COMMAND_HEAD);
-    return record > room ? 'the ring full' : 'not known';
+    const room = guest.i32(block + SHADOW.COMMAND_BYTES) - guest.i32(block + SHADOW.COMMAND_HEAD)
+        | 0;
+    return record > room ? FULL : UNKNOWN;
 }
+
+/**
+ * @param {string} name @param {readonly number[]} args
+ * @param {{ i32: (address: number) => number }} guest @param {number} block
+ */
+export const whyLeft = (name, args, guest, block)=>
+    REASONS[reasonOf(GL_COMMANDS.COMMANDS[name], args, guest, block)];
 
 /** Counts them, by the call and the reason, with how many vertices or indices they had. */
 export function createDrawsLeft(){
-    /** @type {Record<string, { calls: number, elements: number }>} */
-    const left = {};
+    const calls = new Float64Array(DRAWS.length * REASONS.length);
+    const elements = new Float64Array(calls.length);
     return {
         /**
-         * @param {string} name @param {readonly number[]} args
-         * @param {{ u32: (address: number) => number }} guest @param {number} block
+         * What counts the draws of one call.
+         *
+         * @param {string} name
+         * @returns {(args: readonly number[], guest: { i32: (address: number) => number },
+         *     block: number) => void}
          */
-        note(name, args, guest, block){
+        counter(name){
             const entry = GL_COMMANDS.COMMANDS[name];
+            const from = DRAWS.indexOf(name) * REASONS.length;
             const count = entry.elements?.count ?? 2;
-            const why = `${name}: ${whyLeft(name, args, guest, block)}`;
-            const one = left[why] ??= { calls: 0, elements: 0 };
-            one.calls++;
-            one.elements += Math.max(0, args[count] | 0);
+            return (args, guest, block)=>{
+                const at = from + reasonOf(entry, args, guest, block);
+                calls[at]++;
+                elements[at] += Math.max(0, args[count] | 0);
+            };
         },
-        report: ()=>Object.fromEntries(Object.entries(left).map(([why, { calls, elements }])=>
-            [why, { calls, elements }])),
+        /** @returns {Record<string, { calls: number, elements: number }>} */
+        report: ()=>Object.fromEntries([...calls.entries()].filter(([, made])=>made > 0)
+            .map(([at, made])=>[`${DRAWS[Math.floor(at / REASONS.length)]}: ${
+                REASONS[at % REASONS.length]}`, { calls: made, elements: elements[at] }])),
     };
 }

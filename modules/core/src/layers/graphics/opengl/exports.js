@@ -3084,10 +3084,11 @@ export function createOpengl(services){
                 timed.callMs += (performance.now() - drained) * TIMED_EVERY;
             }
         };
-        const told = isDraw(name) ? (/** @type {number[]} */ args)=>{
+        const left = isDraw(name) ? drawsLeft.counter(name) : null;
+        const told = left ? (/** @type {number[]} */ args)=>{
             const context = current();
             const ring = context && rings.get(context);
-            drawsLeft.note(name, args, guest, ring?.block ?? 0);
+            left(args, guest, ring?.block ?? 0);
             return taken(args);
         } : taken;
         const stored = services.remote && READS_STORES.test(name)

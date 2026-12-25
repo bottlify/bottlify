@@ -110,7 +110,12 @@ flowchart TB
   indices and vertex ranges are kept by the renderer in buffers of its own, by their range
   (`opengl/kept-ranges.js`): the recording lends one again only where the engine's write watch
   finds it written since its last lend, and the worker binds its copy otherwise; both sides keep
-  the same ranges, walking one list in the order the draws read them. A range that could not be
+  the same ranges, walking one list in the order the draws read them, and let go of what no draw
+  read for 60 frames at the same swap (`KEPT_FRAMES`), or past 32 MB. What the engine counts
+  as kept the worker has taken before anything may leave the draw: a ring's record at its turn,
+  any other draw before what its programs are is asked. Should one be missing all the same (a room
+  refused), the worker says so (`unkept`, `rangesLacked` in the report) and every range is handed
+  again. A range that could not be
   lent goes in the record as read in place (`READ_IN_PLACE`), the call fenced. Held pages
   (`holdPages`, `memory/internal/page-holds.js`) keep no lend: which lends read a page in place
   is the lender's own index to answer (`outOver`, through `Lender.reader`), so a lend the worker
@@ -352,7 +357,12 @@ flowchart TB
   batch while more than 24 MB is submitted and not done; one texture larger than that still goes
   whole. Block-compressed levels share staging buffers of up to 1 MB and one encoder, submitted ahead
   of the next frame, of a texture's destruction, and of a direct write that would overtake
-  them. `game.mjs` prints the most that was under way.
+  them. `game.mjs` prints the most that was under way. A submit with uploads in it goes under an
+  error scope, and its buffers and copies are kept until the device answers
+  (`webgpu/internal/upload-batch.js`): refused, it would leave all its textures empty for the run,
+  so each copy is made again in a submit of its own. A bad one is lost alone, said with its
+  texture, place and rows; none goes over what was written since. `uploadFigures` counts the
+  submits refused, the copies made again and those lost.
 - **The Direct3D 8 and 9 command ring.** A program sets states, transforms and textures hundreds
   of times a frame and locks a buffer around every draw. Those setters and draws, a buffer's
   `Lock` and `Unlock`, and the getters of render states, transforms, texture stage states and

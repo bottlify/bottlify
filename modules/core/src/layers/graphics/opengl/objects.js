@@ -60,6 +60,13 @@ const MIPMAP_FILTERS = new Set([
 ]);
 
 /**
+ * The device copy a level lies in (`gpu.js` `settle`), and its place there.
+ *
+ * @typedef {{ copy: any, texture: any, format: string, kind: string, level: number,
+ *     face: number, asData: boolean }} LevelHome
+ */
+
+/**
  * @typedef {Object} TextureLevel
  * @property {number} width
  * @property {number} height
@@ -87,7 +94,9 @@ const MIPMAP_FILTERS = new Set([
  *           fourth colour (`noteBlocks`)
  * @property {boolean} [asked]  whether it was given whole as texels in a format of blocks, for
  *           the driver to compress, and not written in part since
- * @property {(level: TextureLevel) => void} [releaseHome]  gives up this level's device copy
+ * @property {LevelHome} [home]  where the device has it, until a carry moves it or it leaves
+ *           its texture
+ * @property {(level: TextureLevel) => void} [releaseHome]  gives that up
  * @property {TextureLevel} [source]  the level a texture view's level reads its bytes
  *           from (`texture-views.js`)
  */
@@ -154,6 +163,8 @@ export class Level
         this.source = fields.source;
         this.fourthColour = false;
         this.asked = fields.asked ?? false;
+        /** @type {TextureLevel['home']} */
+        this.home = undefined;
         /** @type {TextureLevel['releaseHome']} */
         this.releaseHome = undefined;
         /** @type {TextureLevel['blockWrites']} */
