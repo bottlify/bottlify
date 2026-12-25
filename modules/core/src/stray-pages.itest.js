@@ -83,7 +83,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
             }
             assert.equal(done, length);
         }
-        assert.match(holds.figures().refusedFor, /^away from home \d+$/);
+        assert.equal(holds.figures().refused, 0, 'a page away is held as any other');
         assert.deepEqual(lost, []);
     });
 }
