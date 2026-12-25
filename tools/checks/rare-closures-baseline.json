@@ -1975,9 +1975,6 @@
   "hotForms",
   "nanFirst"
  ],
- "modules/cork/src/runtime/first-batch.js": [
-  "known"
- ],
  "modules/cork/src/runtime/first-form.js": [
   "formFirst"
  ],

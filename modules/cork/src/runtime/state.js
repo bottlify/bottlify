@@ -386,8 +386,8 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * most one batch out (`pending`); one asked to go (`leaving`) takes no batch and goes when its
  * last one is back and its scan of an image (`scanning`) over.
  * @typedef {{ adapter: import('./translator.js').WorkerAdapter, own: boolean, ready: boolean,
- *     workspace: number | null, words?: Float64Array | null, placed?: boolean,
- *     progress?: Int32Array, asked: Map<number, (answer: any) => void>, stored?: object,
+ *     workspace: number | null, words?: Float64Array | null, progress?: Int32Array,
+ *     asked: Map<number, (answer: any) => void>, stored?: object,
  *     pending: Pending | null, leaving: boolean, scanning?: boolean,
  *     toldCache?: boolean }} Translator
  */
