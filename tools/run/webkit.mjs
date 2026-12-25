@@ -47,7 +47,7 @@ const BROWSERS = { webkit: '/usr/lib/x86_64-linux-gnu/webkitgtk-6.0/MiniBrowser'
  * WebKitGTK 2.52 compiles a function with a v128 local at its first call; Safari since 26.2
  * interprets it (WebKit 300666), so what is held for cold code is not one and the same.
  */
-const AS_SAFARI = { JSC_useWasmIPIntSIMD: '1' };
+export const AS_SAFARI = { JSC_useWasmIPIntSIMD: '1' };
 /** What Safari has on and this build off: the origin's own file system. */
 const FEATURES = ['StorageAPI', 'FileSystem', 'AccessHandle'];
 const MB = 1048576;

@@ -177,6 +177,7 @@ export function commandRefusals(report){
  * @property {(arg: (index: number) => number) => number} [copiedObjects]
  *     how many of the copy's first words name objects of the device's, given its
  *     arguments: an array of interfaces a call binds, resolved after `objects`
+ * @property {number} [second]  another pointer, as many bytes from it copied after the first's
  * @property {(device: any, call: CommandArgs) => number | void} [make]
  * @property {(device: any, words: Int32Array, at: number) => number | void} [play]  in its
  *     place, a call made of the record's words as they lie, its arguments from `at` and what

@@ -43,6 +43,7 @@
  *   format(name)                     the format of the frames told after it
  *   unshown(message)                 a frame read back found no room in the run's cache
  *   lost(reason, message, recent)    the GPU device went away, with the last things it made
+ *   late(message)                    the GPU has owed an answer for long, said once
  *   refused(message, seen)           the GPU refused a command buffer, said the first
  *                                    time and every 256th
  *
@@ -798,6 +799,14 @@ export function serveGraphics(scope, deps){
                 reserve.keep();
                 return present(device, frame);
             },
+            // To every thread that draws here: any of them may be what stands.
+            late: detail=>{
+                tellDisplay('late', [detail]);
+                for (const { link } of clients.values())
+                {
+                    tellOpen(link, 'display', 'late', [detail]);
+                }
+            },
             scratches: name=>backendRooms.scratch(name) });
         // A validation error drops the whole frame it was in and says so
         // only here, where a page's console does not reach: it goes to the
@@ -1083,7 +1092,7 @@ export function serveGraphics(scope, deps){
         // Written down as made, before any of its batches can come: the
         // capture's roots are made again in its order when it is played.
         captured = capture?.root({ api, options: { ...asked, sharesAs }, source,
-            lending: lending !== null, memory: memory?.length ?? 0 }) ?? 0;
+            lending: lending !== null, memory: ramEnd }) ?? 0;
         let watch = lending?.lending.watch === undefined ? null
             : watchPlayed(lending.lending.memory, lending.lending.watch, sharedNow);
         if (watch)

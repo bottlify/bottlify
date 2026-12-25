@@ -789,10 +789,8 @@ export function installProgramCalls(context, kernel){
         /**
          * The packed attribute forms (3.3, GL_ARB_vertex_type_2_10_10_10_rev):
          * glVertexAttribP*, glVertexP*, glTexCoordP*, glMultiTexCoordP*,
-         * glNormalP3ui, glColorP* and glSecondaryColorP3ui. The word's first
-         * `count` components are what the unpacked form takes; the rest are
-         * (0, 0, 1) for an attribute or vertex and its texture coordinates.
-         *
+         * glNormalP3ui, glColorP* and glSecondaryColorP3ui. The unpacked form
+         * takes the word's first `count` components; the rest are (0, 0, 1).
          * @param {'attrib' | 'vertex' | 'texCoord' | 'normal' | 'color' | 'secondary'} kind
          * @param {number} index  the generic attribute, or the texture unit's enum
          * @param {number} type @param {boolean} normalised

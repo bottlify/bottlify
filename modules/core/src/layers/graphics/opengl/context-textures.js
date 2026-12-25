@@ -4651,17 +4651,29 @@ export function installTextureCalls(context, kernel){
             return GL.TRUE;
         },
 
-        /** @param {number[]} names @param {number[]} priorities */
+        /**
+         * A hint of what to keep resident, which changes nothing of the texture: nobody is told.
+         *
+         * @param {ArrayLike<number> | null} names  null for fewer than none
+         * @param {ArrayLike<number> | null} priorities  as many
+         */
         glPrioritizeTextures(names, priorities){
             if (!enter('glPrioritizeTextures', names, priorities))
             {
                 return;
             }
-            const group = kernel.shareGroup();
-            names.forEach((name, index)=>{
-                group.textures.objects.get(name)?.parameters.set(
-                    GL.TEXTURE_PRIORITY, Math.min(1, Math.max(0, priorities[index] ?? 0)));
-            });
+            if (names === null || priorities === null)
+            {
+                setError(GL.INVALID_VALUE);
+                return;
+            }
+            const { objects } = kernel.shareGroup().textures;
+            for (let k = 0; k < names.length; k++)
+            {
+                // Name 0 and names of no texture are passed over (OpenGL 2.1 section 3.8.12).
+                objects.get(names[k])?.parameters.set(GL.TEXTURE_PRIORITY,
+                    Math.min(1, Math.max(0, priorities[k])));
+            }
         },
 
         /** @param {number} target @param {number} parameter @param {number} value */

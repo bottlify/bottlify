@@ -94,7 +94,10 @@ flowchart TB
   lent (no slot, pages or frames that cannot be held) is copied nowhere: the call that
   reads it is fenced - its batch sent, and the program's thread waits until the worker has played
   it (`fence`, a `FENCE` record answered `fenced`; counted in the sender's `fences` and
-  `fenceMs`). The lending is Cellar's (`openLender`, `openBorrower`), placed in the run's
+  `fenceMs`), the frames it reads there kept from going (`keepFrames`). Every wait of the
+  program's thread for the worker - a fence, a claim, a full ring, a block still read - is made
+  outside the thread's section of the space's frames (`outsideFrames`): the worker may itself
+  wait for room, which only a frame that goes out gives. The lending is Cellar's (`openLender`, `openBorrower`), placed in the run's
   memory beside the RAM (`run.place`) and given back when the root ends; a claim stashes a lend
   the worker has not begun, waits out one it is reading, and does nothing for one it has read.
   OpenGL reads the program's memory at
@@ -442,6 +445,8 @@ flowchart TB
   block what its records gave each, the environment's and the bound program's own
   (`seam/routines/repeat.js`), and a write by any other road makes all of it unknown
   (`GL_REPEATS`); `openglRepeats` in the report counts both.
+  A function that answers nothing and is still the host's says why in
+  `opengl/host-calls.test.js`, which fails for one that does not.
   A run of the ring goes to the worker as one `commands`
   call: its records in pieces, each draw by address a piece of its own, marked kept (its
   header and arguments only) or handed (the whole record). The pieces travel as one run of
@@ -621,7 +626,10 @@ flowchart TB
   about to be written, submitted over without a next present, or destroyed (`onScreen`), and only then
   is a copy made (`kept` in the report's `screen`).
 - **When something breaks.** If the graphics thread does not open, Direct3D and OpenGL draw on the
-  engine thread and a warning goes to the console. A lost WebGPU device is not recovered for the
+  engine thread and a warning goes to the console. What the device still
+  owes when it is lost (a pipeline, a shader's messages, a buffer mapped) is refused there and then,
+  so nothing waits for it for ever, and an answer owed for over five seconds is said once
+  (`webgpu/internal/device-answers.js`). A lost WebGPU device is not recovered for the
   program's devices ([`core/limits.md`](../core/limits/graphics.md)); the screen takes another
   device on the same canvas, so what its windows draw themselves is still seen. The canvas goes
   black, the frames nobody can show are counted (`lost` in the presenter's figures), and the first

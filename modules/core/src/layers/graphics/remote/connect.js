@@ -95,7 +95,8 @@ function plainOf(services){
  *     readBack: { sent: number, shared: number }, lent: Record<string, any>,
  *     sent: { batches: number, bytes: number, ms: number, made: number, grown: number,
  *         copied: number, spilled: number, inPlace: number, copiedIn: number, parts: number,
- *         waited: number, waitedMs: number, waiting: number },
+ *         waited: number, waitedMs: number, waitedMost: number, waitedLong: number,
+ *         waiting: number },
  *     link: { calls: number, promiseCalls: number },
  *     received: Record<string, number>,
  *     occlusion: { counted: number, ms: number, maxMs: number, polls: number, asks: number,
@@ -324,10 +325,10 @@ export async function lendBackend(worker, cache){
  * @property {() => boolean} drew   whether a root of its plays on the worker
  * @property {(data: any, timing?: ReturnType<import('./shown.js').Shown['timing']>)
  *     => void} frame
- * @property {(reason?: string, message?: string, recent?: string[]) => void} lost
- *     the device gone, with the last things it was asked to make
+ * @property {(reason?: string, message?: string, recent?: string[]) => void} lost  the device
  * @property {(message: string, seen: number) => void} refused  GPU rejected a frame
  * @property {(message: string) => void} unshown  a frame the worker made is not shown
+ * @property {(message: string) => void} late  the GPU has owed an answer for long
  */
 
 /**
@@ -487,6 +488,8 @@ function join(worker, connection, run, link){
             },
             /** @param {string} message */
             unshown: message=>showing(connections)?.unshown(message),
+            /** @param {string} message */
+            late: message=>showing(connections)?.late(message),
             // One GPU, told once, by whichever connection shows it.
             /** @param {string} message @param {number} seen */
             refused: (message, seen)=>showing(connections)?.refused(message, seen),
@@ -506,6 +509,9 @@ function join(worker, connection, run, link){
                     break;
                 case 'unshown':
                     showing(connections)?.unshown(data.message);
+                    break;
+                case 'late':
+                    showing(connections)?.late(data.message);
                     break;
                 case 'refused':
                     // One GPU, told once, by whichever connection shows it.
@@ -583,6 +589,10 @@ function join(worker, connection, run, link){
  * @param {import('./fence.js').PageHold['hold']} [options.holdPages]  the memory layer's
  *     hold of whole pages from the program's writes: a root lends what its calls read where
  *     it lies through it
+ * @param {import('./read-back.js').Outside} [options.outsideFrames]  the memory layer's: every
+ *     wait of this thread for the worker is made through it
+ * @param {import('./read-back.js').KeepFrames} [options.keepFrames]  and its frames kept for the
+ *     worker to read through such a wait
  * @param {number} [options.maxFrameLatency]  the frames a root's presents may leave the
  *     worker's GPU drawing (`graphics.maxFrameLatency`); absent, Direct3D's three, 0 no bound
  * @param {boolean} [options.countsInGuest]  false: a lent root's occlusion counts come as
@@ -594,7 +604,8 @@ function join(worker, connection, run, link){
  */
 export function connectGraphicsWorker(options){
     const { worker, link, device, presentTo, framePlayed, guest, sharedMemory, framesAt, frameCount,
-        ramStart, ramInRun, run, memoryGrown, adoptMemory, openWrite, holdPages, divergence, lost,
+        ramStart, ramInRun, run, memoryGrown, adoptMemory, openWrite, holdPages, outsideFrames,
+        keepFrames, divergence, lost,
         failed, source, maxFrameLatency, pointerSize = 4, countsInGuest = true } = options;
     /**
      * A root's lending placed in the run's memory; null, said, where it has no room: the
@@ -757,6 +768,7 @@ export function connectGraphicsWorker(options){
             lost?.();
         },
         unshown: message=>divergence?.('graphics', message, 'loss'),
+        late: message=>divergence?.('graphics', message),
         refused: (message, seen)=>divergence?.('graphics', `the GPU refused a frame: ${message}`
             + (seen > 1 ? ` (x${seen})` : ''), 'loss'),
     };
@@ -828,6 +840,8 @@ export function connectGraphicsWorker(options){
                     divergence, lost, failed,
                 },
                 gapMs: BATCH_GAP_MS,
+                outside: outsideFrames,
+                keepFrames,
                 lending: lending
                     ? { lending, identity: run.identity, ...tableShape,
                         ramAt: /** @type {Uint8Array} */ (memory).byteOffset }
@@ -954,13 +968,16 @@ export function connectGraphicsWorker(options){
                     {
                         out[key] = value + (one[key] ?? 0);
                     }
+                    out.waitedMost = Math.max(sum.waitedMost, one.waitedMost ?? 0);
                     out.ms = Math.round(out.ms);
                     out.fenceMs = Math.round(out.fenceMs);
                     return /** @type {typeof sum} */ (out);
-                }, { batches: 0, bytes: 0, ms: 0, fences: 0, fenceMs: 0, openFlushes: 0,
+                }, { batches: 0, bytes: 0, ms: 0, fences: 0, fenceMs: 0, unlent: 0,
+                    openFlushes: 0,
                     made: 0, grown: 0,
                     copied: 0, spilled: 0,
-                    inPlace: 0, copiedIn: 0, parts: 0, waited: 0, waitedMs: 0, waiting: 0 }),
+                    inPlace: 0, copiedIn: 0, parts: 0, waited: 0, waitedMs: 0, waitedMost: 0,
+                    waitedLong: 0, waiting: 0 }),
                 // A diagnostic's (`checkDraws`): draws whose bytes the played
                 // side had otherwise, with the first of them.
                 ...(senders.some(sender=>(sender.drawChecks?.() ?? []).length > 0)

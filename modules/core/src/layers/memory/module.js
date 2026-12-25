@@ -953,6 +953,16 @@ export function createMemoryModule(){
                 outsideFrames: work=>(live()
                     ? /** @type {any} */ (cpu).outsideFrames(work) : work()),
                 /**
+                 * The frames of a range kept where they lie for another thread that reads them
+                 * while this one waits for it so (the cpu layer's `keepFrames`): how many none
+                 * could bring back, and what lets go of the rest.
+                 *
+                 * @param {number} address @param {number} length
+                 * @returns {{ missing: number, letGo: () => void } | null}
+                 */
+                keepFrames: (address, length)=>(live()
+                    ? /** @type {any} */ (cpu).keepFrames(address, address + length) : null),
+                /**
                  * Runs of pages made of the program's frames for `count` holds of `length`
                  * bytes (the cpu layer's `makeRuns`), the caller borrowing no guest memory.
                  *

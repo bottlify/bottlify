@@ -149,7 +149,9 @@ function compared({ bytes, log, table, context }, named, wordAt){
             const args = Array.from({ length: entry.args }, (unused, i)=>(i === entry.pointer
                 ? (entry.nullable ? /** @type {number} */ (choice) : DATA)
                 : choose && i === choose.arg ? /** @type {number} */ (choice)
-                    : count && i === count.arg ? 10 : wordAt(i)));
+                    : count && i === count.arg ? 10
+                        : count && i === entry.second ? DATA + (10 << count.shift - 1)
+                            : wordAt(i)));
             const copied = choose
                 ? choose.cases.find(([value])=>value === choice)?.[1] ?? choose.otherwise
                 : count ? (args[entry.pointer ?? 0] === 0 ? 0 : args[count.arg] * (count.times ?? 1)

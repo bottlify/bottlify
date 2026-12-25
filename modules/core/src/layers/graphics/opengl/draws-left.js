@@ -18,7 +18,10 @@ import { GL } from './constants.js';
 const INDEX_BYTES = { [GL.UNSIGNED_BYTE]: 1, [GL.UNSIGNED_SHORT]: 2, [GL.UNSIGNED_INT]: 4 };
 
 /** What is told of: the draws there is a routine for. */
-export const isDraw = (/** @type {string} */ name)=>Boolean(GL_COMMANDS.COMMANDS[name]?.arrays || GL_COMMANDS.COMMANDS[name]?.elements);
+export const isDraw = (/** @type {string} */ name)=>{
+    const entry = GL_COMMANDS.COMMANDS[name];
+    return Boolean(entry && (entry.arrays || entry.elements));
+};
 
 /**
  * @param {string} name @param {readonly number[]} args
