@@ -69,7 +69,8 @@ export const SAMPLE_WORDS = FRAME.LAST + LAST_FRAME_COLUMNS.length;
 /**
  * A single doorbell wakes the sender for space in the call ring or a new reply.
  * The worker gives back both rings and the optional write grant when the root ends.
- * @param {{ memory: WebAssembly.Memory, place: (bytes: number, options?: { name?: string }) => number,
+ * @param {{ memory: WebAssembly.Memory,
+ *     place: (bytes: number, options?: { name?: string }) => number,
  *     give: (at: number) => void }} run
  * @param {{ calls?: number, replies?: number, write?: boolean }} [capacity]
  */
