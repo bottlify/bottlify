@@ -17,5 +17,5 @@ export function storedMap(map){
         StoredBlocks.putRow(rows, Math.floor(block / 16), block % 16, Math.floor(owner / 16),
             owner % 16);
     }
-    return StoredBlocks.fromRows(rows);
+    return StoredBlocks.fromBytes(rows.bytes.slice(0, rows.next * 4), true);
 }
