@@ -103,7 +103,8 @@ export function frameCallsProgram({ only } = {}){
         data: { out: 1024, text: 256, message: 64, section: 64, cls: 40, zero: 8, event: 4,
             manual: 4, semaphore: 4, mutex: 4, slot: 4, library: 4, window: 4, heap: 4, block: 4,
             context: 4 },
-        text: { user: 'user32.dll', other: 'USER32.dlm', fraction: '%.2f %d', proc: 'GetDC', absent: 'C:\\absent.cfg', empty: '',
+        text: { user: 'user32.dll', other: 'USER32.dlm', fraction: '%.2f %d', proc: 'GetDC',
+            absent: 'C:\\absent.cfg', empty: '',
             format: '%d fps, %s', reads: '%d', name: 'frames' },
         routines: { procedure: { args: 4, body: w=>{
             // The four as they came: past the return address and the frame's own two words.

@@ -170,9 +170,13 @@ function regionHost(regions, pointerSize = /** @type {4 | 8} */ (4)){
         if (base >= 2 ** 32)
         {
             const high = accessorsOver(new Uint8Array(size), [], base, base);
-            const lower = host.guest.contiguous;
-            host.guest.contiguous = (address, length)=>address >= base && address < base + size
-                ? high.contiguous(address, length) : lower(address, length);
+            const { contiguous, u16, u32 } = host.guest;
+            const above = (/** @type {number} */ address)=>
+                address >= base && address < base + size;
+            host.guest.contiguous = (address, length)=>(above(address)
+                ? high.contiguous(address, length) : contiguous(address, length));
+            host.guest.u16 = at=>(above(at) ? high.readU16(at) : u16(at));
+            host.guest.u32 = at=>(above(at) ? high.readU32(at) : u32(at));
         }
     }
     return {

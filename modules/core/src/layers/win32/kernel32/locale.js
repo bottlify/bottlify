@@ -1034,8 +1034,7 @@ export function createLocaleFunctions(host){
         {
             return compareAscii(guest, first, firstLength, second, secondLength, unit, flags);
         }
-        catch
-        {
+        catch {
             return null;
         }
     };
@@ -1047,10 +1046,9 @@ export function createLocaleFunctions(host){
      * @param {number} flags @param {number} allowed
      * @param {number} first @param {number} firstLength
      * @param {number} second @param {number} secondLength
-     * @param {1 | 2} unit @param {number} [page]  of a narrow text
+     * @param {1 | 2} unit @param {number} page  a narrow text's, read by no wide one
      */
-    const compareSpans = (flags, allowed, first, firstLength, second, secondLength, unit,
-        page = 0)=>{
+    const compareSpans = (flags, allowed, first, firstLength, second, secondLength, unit, page)=>{
         if (first === 0 || second === 0)
         {
             return refuse(ERROR_INVALID_PARAMETER);
@@ -2513,7 +2511,7 @@ export function createLocaleFunctions(host){
             handler: ([locale, flags, first, firstLength, second, secondLength])=>(
                 localeOf(locale >>> 0) === null ? refuse(ERROR_INVALID_PARAMETER)
                     : compareSpans(flags >>> 0, COMPARE_FLAGS, wholeAddress(first), firstLength | 0,
-                        wholeAddress(second), secondLength | 0, 2)),
+                        wholeAddress(second), secondLength | 0, 2, 0)),
         },
 
         CompareStringEx: {
@@ -2523,7 +2521,7 @@ export function createLocaleFunctions(host){
             handler: ([name, flags, first, firstLength, second, secondLength])=>(
                 localeOfName(wholeAddress(name)) === null ? refuse(ERROR_INVALID_PARAMETER)
                     : compareSpans(flags >>> 0, COMPARE_FLAGS, wholeAddress(first), firstLength | 0,
-                        wholeAddress(second), secondLength | 0, 2)),
+                        wholeAddress(second), secondLength | 0, 2, 0)),
         },
 
         /**
