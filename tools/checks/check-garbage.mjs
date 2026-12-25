@@ -300,16 +300,17 @@ export function judge(measured, listed){
  * @param {Record<string, Measured>} measured @param {Record<string, Listed>} listed
  * @param {string} [by]  what the figure is of
  */
-export const grownLines = (measured, listed, by = 'the median of five runs')=>Object.entries(measured)
-    .flatMap(([thread, { sites }])=>{
-        const list = listed[thread]?.sites ?? {};
-        const whole = Object.values(list).reduce((sum, bytes)=>sum + bytes, 0);
-        return [...sites].filter(([site, { bytes }])=>list[site] !== undefined
+export const grownLines = (measured, listed, by = 'the median of five runs')=>
+    Object.entries(measured)
+        .flatMap(([thread, { sites }])=>{
+            const list = listed[thread]?.sites ?? {};
+            const whole = Object.values(list).reduce((sum, bytes)=>sum + bytes, 0);
+            return [...sites].filter(([site, { bytes }])=>list[site] !== undefined
             && !WAITED.test(site) && bytes > NAMED_GROWTH * list[site]
             && bytes - list[site] > NAMED_SHARE * whole)
-            .map(([site, { bytes, line }])=>`grown, ${thread}: ${site}:${line} allocates ${
-                shown(bytes)} bytes a step by ${by}, ${list[site]} listed`);
-    });
+                .map(([site, { bytes, line }])=>`grown, ${thread}: ${site}:${line} allocates ${
+                    shown(bytes)} bytes a step by ${by}, ${list[site]} listed`);
+        });
 
 /** @param {string} name @param {number | undefined} one @param {number | undefined} other */
 const least = (name, one, other)=>(one === undefined || other === undefined ? {}

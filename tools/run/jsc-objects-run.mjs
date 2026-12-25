@@ -22,10 +22,17 @@ import { bundleDir } from '../lib/common.mjs';
 import { fileFetcher, openBundle } from '../lib/btl.mjs';
 import { countLists, countedPlaces } from '../lib/jsc-places.mjs';
 import { placementOf } from '../../modules/installer/src/index.js';
+// The load and the stand-in GPU are this tree's whatever the root's: what they make is the same
+// under both sides of a comparison.
+import { createFakeDevice }
+    from '../../modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js';
+import { FILES, loadProgram } from '../fixtures/load-program.mjs';
 
 const [root, name, settle, seconds, args = '', told = '{}'] = process.argv.slice(2);
-/** A bottle's: its memory in MB, and the file that says, once so long, that it is settled.
- * @type {{ memory?: number, after?: string, bytes?: number, minutes?: number }} */
+/** A bottle's: its memory in MB, and the file that says, once so long, that it is settled. Of a
+ * load: the megabytes it reads, and `bare`, no counter put into the source (`--slope`).
+ * @type {{ memory?: number, after?: string, bytes?: number, minutes?: number,
+ *     megabytes?: number, bare?: boolean }} */
 const bottle = JSON.parse(told);
 const isBottle = bottle.memory !== undefined;
 const counters = countLists(new Float64Array(1 << 20));
@@ -33,7 +40,7 @@ const counters = countLists(new Float64Array(1 << 20));
 let given = 0;
 /** @type {(import('../lib/jsc-places.mjs').Place & { file: string })[]} */
 const places = [];
-/** @type {any} */ (globalThis).Bun.plugin({ name: 'places', setup(/** @type {any} */ build){
+bottle.bare || /** @type {any} */ (globalThis).Bun.plugin({ name: 'places', setup(/** @type {any} */ build){
     build.onLoad({ filter: /\/(modules\/(core|cork)|cellar[^/]*)\/src\/.*\.js$/ },
         (/** @type {{ path: string }} */ { path })=>{
             const { code, places: found } = countedPlaces(readFileSync(path, 'utf8'),
@@ -47,11 +54,8 @@ await import(`${root}/modules/cork/src/testing/workspace.preload.js`);
 const { createApp } = await import(`${root}/modules/core/src/app.js`);
 const { ENDLESS } = await import(`${root}/tools/lib/endless-programs.mjs`);
 const { countedBundle, patterned } = await import(`${root}/tools/fixtures/file-programs.mjs`);
-const { FILES, loadProgram } = await import(`${root}/tools/fixtures/load-program.mjs`);
 /** Megabytes a load reads: its steps. */
-const MEGABYTES = 16;
-const { createFakeDevice } = await import(`${root}/modules/core/src/layers/graphics/webgpu/`
-    + 'internal/fake-device.fixture.js');
+const MEGABYTES = bottle.megabytes ?? 16;
 const loads = name === 'unpack';
 /** A program from a file, whole: its run is the step. */
 const own = name.endsWith('.exe');

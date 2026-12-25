@@ -17,6 +17,11 @@
  *     node tools/run/jsc-objects.mjs --bun PATH [--program files,gl,unpack,FILE.exe] [--args '...']
  *         [--kind all|JSLexicalEnvironment,Function] [--top 12] [--root DIR] [--settle 2]
  *         [--seconds 1.5]
+ *     node tools/run/jsc-objects.mjs --bun PATH --slope [--root A] [--root B]
+ *
+ * `--slope`: what a megabyte of `unpack` makes, told from what its start does by loads of 16 and
+ * of 48 MB, five of each by turns and no counter in the source; of two roots, whether they
+ * differ. The load and the stand-in GPU are this tree's for both.
  *     ... --program BUNDLE --memory 512 [--after 'C:\\App\\log.txt:12300'] a bottle of `bundles/`,
  *         settled once that file of its own is so long
  */
@@ -105,6 +110,58 @@ export function objectLines(program, run, kinds, top){
     })];
 }
 
+/** The loads of a slope, in megabytes, and how many times each is run. */
+const SLOPE = { short: 16, long: 48, rounds: 5 };
+/**
+ * The least difference of two roots that is told, a share: a tree against itself was up to 1.6 %
+ * apart by the medians of three rounds with not one round of the two overlapping (Bun 1.4.5), and
+ * two trees 8.7 % one way and 3.2 % the other on Bun 1.5.0, whose rounds scatter more.
+ */
+const BLUR = 0.04;
+
+/** @typedef {{ short: number, long: number }} Round  bytes the load of each length made */
+
+/** @param {number[]} values */
+const median = values=>[...values].sort((a, b)=>a - b)[values.length >> 1];
+
+/**
+ * What a megabyte makes and what the start does, of the medians; and each round's own slope, the
+ * least and the most: the measurement's noise. In KB.
+ * @param {Round[]} rounds
+ */
+export function slopeOf(rounds){
+    const short = median(rounds.map(one=>one.short)) / 1024;
+    const long = median(rounds.map(one=>one.long)) / 1024;
+    const each = (long - short) / (SLOPE.long - SLOPE.short);
+    const own = rounds.map(one=>(one.long - one.short) / 1024 / (SLOPE.long - SLOPE.short));
+    return { each, start: short - each * SLOPE.short, least: Math.min(...own),
+        most: Math.max(...own) };
+}
+
+/**
+ * A slope's lines, and of two roots which makes less: told only past `BLUR` and where no round of
+ * one falls among the other's.
+ *
+ * @param {{ root: string, rounds: Round[] }[]} sides
+ */
+export function slopeLines(sides){
+    const told = sides.map(({ root, rounds })=>({ root, ...slopeOf(rounds) }));
+    const lines = told.map(({ root, each, start, least, most })=>
+        `${each.toFixed(0)} KB a MB (rounds ${least.toFixed(0)} to ${most.toFixed(0)}), ${
+            (start / 1024).toFixed(1)} MB to start  ${root}`);
+    if (told.length === 2)
+    {
+        const [a, b] = told;
+        const share = b.each / a.each - 1;
+        const change = `${(100 * share).toFixed(1)} %`;
+        lines.push(Math.abs(share) >= BLUR && (a.least > b.most || b.least > a.most)
+            ? `the second makes ${b.each < a.each ? 'LESS' : 'MORE'} a MB: ${change}`
+            : `no difference told: ${change}, ${Math.abs(share) < BLUR
+                ? `less than the ${100 * BLUR} % told apart` : 'within the rounds\' own spread'}`);
+    }
+    return lines;
+}
+
 if (isMain(import.meta.url))
 {
     const argv = process.argv.slice(2);
@@ -121,7 +178,46 @@ if (isMain(import.meta.url))
     }
     const programs = /** @type {string} */ (option(argv, '--program', 'files,gl')).split(',');
     const kinds = /** @type {string} */ (option(argv, '--kind', 'JSLexicalEnvironment')).split(',');
-    const root = resolve(/** @type {string} */ (option(argv, '--root', REPO_ROOT)));
+    const roots = argv.flatMap((arg, n)=>(arg === '--root' ? [resolve(argv[n + 1])] : []));
+    const root = roots[0] ?? REPO_ROOT;
+    /** One run in Bun. @param {string} from @param {string} program
+     * @param {Record<string, any>} how @returns {Run} */
+    const ranOf = (from, program, how)=>{
+        const ran = spawnSync(bun, [RUN, from, program, String(number(argv, '--settle', 2)),
+            String(number(argv, '--seconds', 1.5)), option(argv, '--args', '') ?? '',
+            JSON.stringify(how)],
+        { encoding: 'utf8', cwd: REPO_ROOT,
+            maxBuffer: 1 << 28, env: { ...process.env, BUN_JSC_useGC: '0' } });
+        const said = ran.stdout.trim().split('\n').pop() ?? '';
+        if (ran.status !== 0 || !said.startsWith('{'))
+        {
+            fail(`${program}: ${ran.stderr.trim().split('\n').pop()}`);
+        }
+        return JSON.parse(said);
+    };
+    if (argv.includes('--slope'))
+    {
+        const sides = (roots.length > 0 ? roots : [root]).map(one=>
+            ({ root: one, rounds: /** @type {Round[]} */ ([]) }));
+        for (let round = 0; round < SLOPE.rounds; round++)
+        {
+            const made = sides.map(()=>({ short: 0, long: 0 }));
+            for (const length of /** @type {const} */ (['short', 'long']))
+            {
+                // The one run first in a round is the one run last in the next.
+                (round % 2 === 0 ? sides : [...sides].reverse()).forEach(side=>{
+                    const n = sides.indexOf(side);
+                    made[n][length] = ranOf(side.root, 'unpack',
+                        { megabytes: SLOPE[length], bare: true }).bytes;
+                });
+            }
+            sides.forEach((side, n)=>side.rounds.push(made[n]));
+        }
+        console.log(`Bun ${version?.stdout.trim()}, unpack of ${SLOPE.short} and ${SLOPE.long} MB,`
+            + ` ${SLOPE.rounds} rounds, medians`);
+        console.log(slopeLines(sides).join('\n'));
+        process.exit(0);
+    }
     console.log(`Bun ${version?.stdout.trim()}, the engine of ${root}`);
     const memory = number(argv, '--memory', 0);
     const [, after, bytes] = /^(.*):(\d+)$/.exec(option(argv, '--after') ?? '') ?? [];
@@ -133,18 +229,8 @@ if (isMain(import.meta.url))
         {
             fail(`--program ${program}: an .exe, unpack, ${Object.keys(ENDLESS).join(', ')}`);
         }
-        const ran = spawnSync(bun, [RUN, root, own ? resolve(program) : program,
-            String(number(argv, '--settle', 2)),
-            String(number(argv, '--seconds', 1.5)), option(argv, '--args', '') ?? '',
-            JSON.stringify(bottle)],
-        { encoding: 'utf8', cwd: REPO_ROOT,
-            maxBuffer: 1 << 28, env: { ...process.env, BUN_JSC_useGC: '0' } });
-        const said = ran.stdout.trim().split('\n').pop() ?? '';
-        if (ran.status !== 0 || !said.startsWith('{'))
-        {
-            fail(`${program}: ${ran.stderr.trim().split('\n').pop()}`);
-        }
-        console.log(objectLines(program, JSON.parse(said), kinds, number(argv, '--top', 12))
+        console.log(objectLines(program,
+            ranOf(root, own ? resolve(program) : program, bottle), kinds, number(argv, '--top', 12))
             .join('\n'));
     }
 }
