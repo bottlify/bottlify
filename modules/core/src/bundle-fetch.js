@@ -44,6 +44,14 @@ import { openSync } from './system/opfs-file.js';
  *     & { now?: (offset: number, into: Uint8Array) => boolean }} BundleFetch
  */
 
+/**
+ * What the first read waits for, and how soon a read is to be over for the next to wait for
+ * twice as much. A stream says nothing of bytes a read still waits with, and a range none
+ * arrived of for `retry.stallMs` is stopped: a slow line is heard piece by piece.
+ */
+const FIRST_BYTES = 4 << 10;
+const SOON_MS = 250;
+
 /** How many bytes `places` cover. @param {Places} places */
 export const placesLength = places=>places.reduce(
     (/** @type {number} */ sum, place)=>sum + (typeof place === 'number' ? place : place.length), 0);
@@ -68,15 +76,22 @@ export async function pour(stream, places, { signal, arrived, filled: whole } = 
         // Not a byte stream: its chunks are its own.
     }
     const reader = byob ?? stream.getReader();
-    // What a byte stream is read into at a time: one buffer for a whole pour.
-    let buffer = byob && new ArrayBuffer(64 << 10);
+    // What a byte stream is read into at a time: one buffer for a whole pour. A read waits for
+    // it full where the line keeps up: Safari counts the whole of it as made anew by each read.
+    let buffer = byob && new ArrayBuffer(32 << 10);
+    let left = placesLength(places);
+    let wanted = FIRST_BYTES;
     const next = async()=>{
         if (!byob || !buffer)
         {
             return /** @type {ReadableStreamDefaultReader<Uint8Array>} */ (reader).read();
         }
-        const read = await byob.read(new Uint8Array(buffer));
+        const min = Math.max(1, Math.min(left, wanted, buffer.byteLength));
+        const asked = performance.now();
+        const read = await /** @type {any} */ (byob).read(new Uint8Array(buffer), { min });
         buffer = /** @type {ArrayBuffer} */ (read.value?.buffer ?? buffer);
+        left -= read.value?.length ?? 0;
+        wanted = performance.now() - asked < SOON_MS ? wanted * 2 : 1;
         return read;
     };
     let at = 0;
@@ -96,7 +111,8 @@ export async function pour(stream, places, { signal, arrived, filled: whole } = 
     {
         signal?.throwIfAborted();
         skipEmpty();
-        for (let read = await next(); !read.done; read = await next())
+        // A stream that ends short of `min` hands over what it had as it says it is done.
+        for (let read = await next(); !read.done || read.value?.length > 0; read = await next())
         {
             signal?.throwIfAborted();
             arrived?.();
@@ -111,7 +127,8 @@ export async function pour(stream, places, { signal, arrived, filled: whole } = 
                 const take = Math.min(sizeOf(place) - filled, chunk.length - from);
                 if (typeof place !== 'number')
                 {
-                    place.set(chunk.subarray(from, from + take), filled);
+                    place.set(take === chunk.length ? chunk : chunk.subarray(from, from + take),
+                        filled);
                 }
                 from += take;
                 filled += take;
