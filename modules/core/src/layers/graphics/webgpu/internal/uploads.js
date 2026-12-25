@@ -13,6 +13,8 @@
  * load's thousands: they share staging buffers and one encoder.
  */
 
+import { lossOf } from '../loss.js';
+
 /** The bytes under way past which the next batch waits. */
 export const UPLOADS_AT_MOST = 24 << 20;
 
@@ -70,7 +72,7 @@ export function createUploads({ device, queue, answers, atMost = UPLOADS_AT_MOST
         }
     };
     // A lost device may never say it finished, and nothing is to wait for it.
-    device.lost?.then(()=>{
+    const leave = lossOf(device).watch(()=>{
         counts = false;
         flying = 0;
         roomy();
@@ -231,6 +233,7 @@ export function createUploads({ device, queue, answers, atMost = UPLOADS_AT_MOST
 
         /** What no frame will take goes, and whoever waits goes on. */
         dispose(){
+            leave();
             encoder = null;
             copies = 0;
             letGo();

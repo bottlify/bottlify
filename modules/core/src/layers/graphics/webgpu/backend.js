@@ -157,7 +157,7 @@ export function createBackend(options){
     // The GPU's own time per pass, where the device can stamp it.
     const gpuTimer = createGpuTimer({ device, run: options.run,
         enabled: import.meta.BOTTLIFY_DIAGNOSTICS !== false });
-    const answers = createDeviceAnswers({ lost: device.lost, say: options.late,
+    const answers = createDeviceAnswers({ device, say: options.late,
         after: options.answersLateAfter });
     const shaders = createShaderCache({ device, answers });
     /** @param {any} descriptor @returns {Promise<any>} */
@@ -2297,6 +2297,7 @@ export function createBackend(options){
             disposed = true;
             carriedFirst = null;
             gpuTimer.dispose();
+            answers.dispose();
             depthReads?.forEach(room=>room.release());
             depthReads?.clear();
             uniforms.release();
