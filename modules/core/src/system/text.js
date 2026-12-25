@@ -245,6 +245,57 @@ function appendWide(state, offset, bytes){
     return (bytes.length & 1) ? { text, low: bytes[bytes.length - 1] } : text;
 }
 
+/** The longest string, in bytes, that is looked for among those read before. */
+const KEPT_BYTES = 256;
+/** How many strings of each width are kept, a power of two. */
+const KEPT = 1024;
+const keptNarrow = new Array(KEPT).fill('');
+const keptWide = new Array(KEPT).fill('');
+/** The bytes looked for: never handed out, as nothing runs between the copy and the answer. */
+const wanted = new Uint8Array(KEPT_BYTES);
+/** The code each byte of the ANSI page reads as. */
+const ansiCodes = Uint16Array.from({ length: 256 }, (_, byte)=>(byte >= 0x80 && byte < 0xa0
+    ? CP1252_C1[byte - 0x80] || byte : byte));
+/** The first units of `unitScratch`, by how many. @type {Uint16Array[]} */
+const firstUnits = [];
+
+/**
+ * A short string of the guest's, the one read before where its units are the same: a program
+ * names the same files, keys and classes over and over, and a string and its views were made at
+ * each. Nothing is made for one that is kept.
+ *
+ * @param {number} length  bytes, in `wanted` @param {boolean} wide
+ */
+function keptText(length, wide){
+    const unit = wide ? 2 : 1;
+    const count = length / unit;
+    // Kept within what every engine holds without an object.
+    let hash = count;
+    for (let i = 0; i < length; i++)
+    {
+        hash = hash * 31 + wanted[i] & 0xffffff;
+    }
+    const kept = wide ? keptWide : keptNarrow;
+    const slot = (hash ^ hash >> 12) & KEPT - 1;
+    const text = kept[slot];
+    let same = text.length === count ? 0 : -1;
+    while (same >= 0 && same < count)
+    {
+        const code = wide ? wanted[same * 2] | wanted[same * 2 + 1] << 8 : ansiCodes[wanted[same]];
+        same = text.charCodeAt(same) === code ? same + 1 : -1;
+    }
+    if (same >= 0)
+    {
+        return text;
+    }
+    for (let i = 0; i < count; i++)
+    {
+        unitScratch[i] = wide ? wanted[i * 2] | wanted[i * 2 + 1] << 8 : ansiCodes[wanted[i]];
+    }
+    return kept[slot] = String.fromCharCode.apply(null,
+        /** @type {any} */ (firstUnits[count] ??= unitScratch.subarray(0, count)));
+}
+
 /** @param {string} text @param {number} offset @param {Uint8Array} bytes */
 function appendAnsi(text, offset, bytes){
     return text + decodeAnsiBytes(bytes);
@@ -258,14 +309,12 @@ function appendAnsi(text, offset, bytes){
  * @param {import('./port.js').PortMemory['readInto']} [readInto]
  */
 export function readGuestText(fold, address, length, wide, readInto){
+    if (readInto && length > 0 && length <= KEPT_BYTES && !(wide && length & 1))
+    {
+        return readInto(address, length, wanted, 0) ? keptText(length, wide) : '';
+    }
     if (!wide)
     {
-        // Where the decoder needs plain bytes, fill its input directly for short names.
-        if (acceptsShared === false && readInto && length > 0 && length <= SHORT_INPUT)
-        {
-            const input = plainInput(length);
-            return readInto(address, length, input, 0) ? decodeAnsiBytes(input) : '';
-        }
         return fold(address, length, appendAnsi, '');
     }
     const result = fold(address, length, appendWide, '');
