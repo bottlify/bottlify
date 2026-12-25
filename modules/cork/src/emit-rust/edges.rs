@@ -238,8 +238,11 @@ impl Edges {
                 end = out.add(i, end, target, uses);
             }
             let mut uses = TEST;
-            if branch || away {
+            if branch || away || kind == Kind::Trap {
                 uses |= JUMP;
+            }
+            if kind == Kind::Trap {
+                uses |= RESET;
             }
             if falls {
                 uses |= FLAGS | HINT;
@@ -383,7 +386,7 @@ pub fn lay_out(arena: &mut Arena, region: &Region, edges: Edges, call_return: bo
             continue;
         }
         let leaves = !call_return && calls_out(region, block, &edges.original)
-            || block.exit.predicted
+            || block.exit.kind == Kind::Trap || block.exit.predicted
                 && region.targets(block).iter().all(|&to| edges.original.get(to) < 0);
         let back = if leaves { edges.original.get(block.exit.next) } else { -1 };
         if back >= 0 && !roots.items().contains(&back) {

@@ -119,6 +119,37 @@ const NAMES_MS = 2000;
 export const recordsPrefixOf = name=>`${RECORDS}/${name.replace(/[^A-Za-z0-9._-]/g, '_')
     || 'bundle'}/`;
 
+/** The names `namesUnder` keeps, a power of two. */
+const NAMES_KEPT = 1024;
+/** The characters a key is placed by: its end, where the keys of a store differ. */
+const PLACED_BY = 14;
+
+/**
+ * The names of records under a prefix, by their keys. The last asked for are kept: a region's
+ * record is looked for before it is formed, looked up, and stored, and a module's by each of its
+ * regions.
+ * @param {string} prefix
+ */
+export function namesUnder(prefix){
+    const keys = new Array(NAMES_KEPT).fill('');
+    const names = new Array(NAMES_KEPT).fill('');
+    /** @param {string} key @returns {string} */
+    return key=>{
+        let place = key.length;
+        for (let i = Math.max(0, key.length - PLACED_BY); i < key.length; i++)
+        {
+            place = Math.imul(place ^ key.charCodeAt(i), 0x9e3779b1);
+        }
+        place = place >>> 8 & NAMES_KEPT - 1;
+        if (keys[place] !== key || names[place] === '')
+        {
+            keys[place] = key;
+            names[place] = `${prefix}${fileNameOf(key)}`;
+        }
+        return names[place];
+    };
+}
+
 /** A caller keeping the bytes needs its own copy of a plain body.
  * @param {import('../engine.js').RecordFrames} frames
  * @returns {(body: Uint8Array) => Uint8Array | typeof UNREAD} */
@@ -268,9 +299,10 @@ export function sharedRecords(store, joined){
  */
 export function recordsIn(reader, prefix, frames){
     const writes = cacheWrites(reader, KEPT);
+    const nameOf = namesUnder(prefix);
     /** @template T @param {string} key @param {(body: Uint8Array) => T | typeof UNREAD | typeof NO_ROOM} take */
     const lookup = (key, take)=>{
-        const got = readWaited(reader, `${prefix}${fileNameOf(key)}`, take);
+        const got = readWaited(reader, nameOf(key), take);
         return got === undefined || got === UNREAD || got === NO_ROOM ? null
             : /** @type {T} */ (got);
     };
@@ -278,15 +310,14 @@ export function recordsIn(reader, prefix, frames){
     const readRecord = recordReader(frames, writes, lookup);
     return {
         records: prefix,
-        /** @param {string} key */
-        nameOf: key=>`${prefix}${fileNameOf(key)}`,
+        nameOf,
         /** @param {string} key @param {Uint8Array} bytes @param {Uint8Array} [framed] */
         publish(key, bytes, framed){
             const { length, write } = framed ? asFramed(framed) : frames.framing(bytes);
-            return writes.write(`${prefix}${fileNameOf(key)}`, length, write);
+            return writes.write(nameOf(key), length, write);
         },
         /** @param {string} key @param {number} length */
-        roomFor: (key, length)=>writes.room(`${prefix}${fileNameOf(key)}`, length),
+        roomFor: (key, length)=>writes.room(nameOf(key), length),
         /** @param {string} key */
         warm: key=>lookup(key, ()=>true) === true,
         /** @param {string} key */
@@ -315,6 +346,7 @@ export function createCacheTranslationStore(home, name, frames, said = console.e
     const prefix = recordsPrefixOf(name);
     /** @param {string} recordName */
     const bodyOf = recordName=>`${prefix}${recordName}`;
+    const nameOf = namesUnder(prefix);
     const counts = { hits: 0, misses: 0, puts: 0, refused: 0, keptElsewhere: 0, unreadable: 0 };
     /** The first `TRACED_KEYS` put or missed: how often put, whether kept yet,
      * whether missed (`sharing`).
@@ -548,10 +580,10 @@ export function createCacheTranslationStore(home, name, frames, said = console.e
         {
             return null;
         }
-        const recordName = fileNameOf(key);
+        const recordAt = nameOf(key);
         try
         {
-            const got = readWaited(reader, bodyOf(recordName), take);
+            const got = readWaited(reader, recordAt, take);
             if (got === undefined)
             {
                 counts.misses++;
@@ -578,7 +610,7 @@ export function createCacheTranslationStore(home, name, frames, said = console.e
                 // A frame that does not read is no record: gone, and made again.
                 counts.unreadable++;
                 counts.misses++;
-                reader.drop(bodyOf(recordName));
+                reader.drop(recordAt);
                 return null;
             }
             counts.hits++;
@@ -613,7 +645,7 @@ export function createCacheTranslationStore(home, name, frames, said = console.e
     /** @param {string} key @param {ReturnType<typeof traceOf>} one
      * @param {import('../engine.js').Framed} framed */
     const save = (key, one, framed)=>{
-        const written = writes.write(bodyOf(fileNameOf(key)), framed.length, framed.write);
+        const written = writes.write(nameOf(key), framed.length, framed.write);
         kept(written, one);
         if (written === null && !lossSaid)
         {
@@ -628,7 +660,7 @@ export function createCacheTranslationStore(home, name, frames, said = console.e
         /** The names its records lie under in the run's cache (`recordsIn`). */
         records: prefix,
         recordIndex: home.join?.()?.shared,
-        nameOf: key=>bodyOf(fileNameOf(key)),
+        nameOf,
         recorded(key, written){
             kept(written || null, putting(key));
         },
@@ -682,7 +714,7 @@ export function createCacheTranslationStore(home, name, frames, said = console.e
                 return null;
             }
             const one = putting(key);
-            const room = writes.room(bodyOf(fileNameOf(key)), length);
+            const room = writes.room(nameOf(key), length);
             if (room === null)
             {
                 kept(null, one);
@@ -707,7 +739,7 @@ export function createCacheTranslationStore(home, name, frames, said = console.e
         put(key, bytes, options){
             if (closing || brokenBy !== null)
             {
-                return Promise.resolve();
+                return;
             }
             const one = putting(key);
             try
@@ -718,7 +750,6 @@ export function createCacheTranslationStore(home, name, frames, said = console.e
             catch (e){
                 breakOn('a put', e);
             }
-            return Promise.resolve();
         },
         /**
          * Adds bytes to a record, as a piece beside it, or makes one of them.
@@ -743,7 +774,7 @@ export function createCacheTranslationStore(home, name, frames, said = console.e
         touch(key){
             if (brokenBy === null && !closing)
             {
-                reader.with(bodyOf(fileNameOf(key)), ()=>0);
+                reader.with(nameOf(key), ()=>0);
             }
         },
         /** @param {string} key */
@@ -754,8 +785,7 @@ export function createCacheTranslationStore(home, name, frames, said = console.e
         forget(key){
             if (brokenBy === null && !closing)
             {
-                const recordName = fileNameOf(key);
-                reader.drop(bodyOf(recordName));
+                reader.drop(nameOf(key));
             }
         },
         /** What it holds and counted. @returns {StoreStats} */

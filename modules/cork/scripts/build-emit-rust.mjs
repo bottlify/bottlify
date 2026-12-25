@@ -39,7 +39,10 @@ const RUSTC = '1.100.1';
 const LAYERS = {
     integer: ['add', 'or', 'adc', 'sbb', 'and', 'sub', 'xor', 'cmp', 'test', 'mov', 'movzx',
         'movsx', 'lea', 'inc', 'dec', 'not', 'neg', 'shl', 'sal', 'shr', 'sar', 'imul', 'push',
-        'pop', 'nop', 'call', 'ret', 'jmp', 'hlt', 'jcc'],
+        'pop', 'nop', 'call', 'ret', 'jmp', 'hlt', 'jcc', 'out'],
+    rest: ['setcc', 'cmovcc', 'cdq', 'cwde', 'leave', 'mul', 'div', 'idiv', 'rol', 'ror', 'shld',
+        'shrd', 'bsf', 'bsr', 'bt', 'bts', 'btr', 'btc', 'bswap', 'xchg', 'cmpxchg', 'xadd', 'cld',
+        'std', 'rdtsc'],
     x87: ['fld', 'fild', 'fld1', 'fldz', 'fldpi', 'fldl2e', 'fldln2', 'fldlg2', 'fldl2t', 'fst',
         'fstp', 'fist', 'fistp', 'fisttp', 'fbstp', 'fbld', 'fxch', 'ffree', 'ffreep', 'fincstp',
         'fdecstp', 'fchs', 'fabs', 'fsqrt', 'frndint', 'fscale', 'fxtract', 'fsin', 'fcos',
@@ -54,7 +57,9 @@ const LAYERS = {
 export const MINE = Object.values(LAYERS).flat();
 /** Those the decoder names for the flow of a leaf it only looks through. */
 const FLOW = ['loop'];
-const CONDITIONAL = new Set(table.CONDITIONS.map(cc=>`j${cc}`));
+/** An operation by a condition, by the name all sixteen have here. */
+const CONDITIONAL = new Map(['j', 'set', 'cmov'].flatMap(op=>table.CONDITIONS.map(cc=>
+    [`${op}${cc}`, `${op}cc`])));
 const FAULTS = ['none', 'halt', 'trap', 'invalid', 'divide'];
 const SIZES = { '': 0, b: 1, w: 2, v: 3, z: 3, d: 4, y: 4, ss: 4, q: 5, sd: 5, ps: 6, pd: 6, dq: 6,
     x: 6 };
@@ -161,8 +166,8 @@ export function tablesOf(){
     const { groups, prefixed, byMod } = { groups: [], prefixed: [], byMod: [] };
     /** @param {string} op @param {number} [cc] */
     const opOf = (op, cc)=>{
-        const name = CONDITIONAL.has(op) && cc !== undefined ? 'jcc'
-            : /^(loop|loope|loopne|jecxz)$/.test(op) ? 'loop' : op;
+        const name = cc !== undefined && CONDITIONAL.get(op)
+            || (/^(loop|loope|loopne|jecxz)$/.test(op) ? 'loop' : op);
         const at = names.indexOf(name);
         return at >= 0 ? at : names.push(name) - 1;
     };

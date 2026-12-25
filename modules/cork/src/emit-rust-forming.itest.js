@@ -15,6 +15,7 @@ import assert from 'node:assert/strict';
 import { corpus } from '../../../tools/lib/emit-corpus.mjs';
 import { Answer, PLACE_BYTES, createRustEmitter } from './emit-rust.js';
 import { formRegion } from './region.js';
+import { random } from './testing/sequences.js';
 import { integerProgram } from './testing/integer-programs.js';
 import { placeTestWorkspace } from './testing/workspace.fixture.js';
 
@@ -22,24 +23,35 @@ import { placeTestWorkspace } from './testing/workspace.fixture.js';
 const TAKEN = 1081;
 const SEEDS = 1000;
 const CODE_AT = 0x1234, EMITTER_AT = (2 << 20) + 0x4560;
-const KINDS = ['', 'fallthrough', 'jcc', 'jump', 'call', 'indirect', 'ret', 'hlt', 'cut'];
+const KINDS = ['', 'fallthrough', 'jcc', 'jump', 'call', 'indirect', 'ret', 'hlt', 'cut',
+    'trap', 'loop', 'fault', 'refused'];
 
 before(placeTestWorkspace);
 
 /** A region as the words of `told.rs`, by the format's description and not by the writer's code.
  * @param {import('./region.js').Region} region */
 const wordsOf = region=>[region.entry, region.blocks.length, ...region.blocks.flatMap(
-    ({ start, end, exit })=>[start, end, KINDS.indexOf(exit.kind === 'refused' ? 'cut' : exit.kind)
-        | (exit.predicted ? 0x100 : 0) | (exit.quiet ? 0x200 : 0), exit.next, exit.targets.length,
+    ({ start, end, exit })=>[start, end, KINDS.indexOf(exit.kind)
+        | (exit.predicted ? 0x100 : 0) | (exit.quiet ? 0x200 : 0)
+        | exit.targets.reduce((bits, to, k)=>bits | (exit.cold?.includes(to) ? 1 << 16 + k : 0), 0),
+    exit.next, exit.targets.length,
     ...exit.targets, exit.table?.entries.length ?? 0, ...exit.table === undefined ? []
         : [exit.table.index, exit.table.address, ...exit.table.entries]])];
 
-/** @param {{ code: ArrayLike<number>, at: number, entry: number }} asked */
-function reference({ code, at, entry }){
-    const region = formRegion(address=>code[address - at] ?? 0xf4, entry);
+/** What a region is formed under, as a run tells it. @typedef {{ maxBlocks: number,
+ *     maxBytes: number, stops: number[], shut: number[] }} Under */
+/** @type {Under} */
+const PLAIN = { maxBlocks: 128, maxBytes: 8192, stops: [], shut: [] };
+/** @typedef {{ name: string, code: Uint8Array, at: number, entry: number, under?: Under }} Case */
+
+/** @param {Case} asked */
+function reference({ code, at, entry, under: { shut, ...under } = PLAIN }){
+    const region = formRegion(address=>code[address - at] ?? 0xf4, entry, { ...under,
+        translatable: address=>!shut.includes(address >>> 12) });
     const sources = /** @type {{ start: number, bytes: Uint8Array }[]} */ (region.sources);
     const pages = (/** @type {any} */ set)=>Array.from({ length: set.size }, (_, k)=>set.at(k));
     return { words: wordsOf(region), bytes: region.bytes, full: region.full === true,
+        moved: region.moved === true,
         hash: region.hash, pages: pages(region.pages), reads: pages(region.reads),
         granted: pages(region.formable),
         sources: sources.flatMap(one=>[one.start, one.bytes.length]),
@@ -52,6 +64,7 @@ function answered({ words, bytes }){
         words[at], words[at + 1] * by));
     const hex = (/** @type {number} */ at)=>words[at].toString(16).padStart(8, '0');
     return { words: list(Answer.WASM), bytes: words[Answer.BYTES], full: words[Answer.FULL] !== 0,
+        moved: words[4] !== 0,
         hash: hex(Answer.HASH) + hex(Answer.HASH + 1), pages: list(Answer.PAGES),
         reads: list(Answer.READS), granted: list(Answer.GRANTED),
         sources: list(Answer.SOURCES, 2),
@@ -59,7 +72,7 @@ function answered({ words, bytes }){
             words[Answer.SOURCE_BYTES] + words[Answer.SOURCE_BYTES_LENGTH])).toString('hex') };
 }
 
-/** @param {Iterable<{ name: string, code: Uint8Array, at: number, entry: number }>} regions */
+/** @param {Iterable<Case>} regions */
 function compare(regions){
     const pages = Math.ceil((EMITTER_AT + PLACE_BYTES) / 65536);
     const rust = createRustEmitter(new WebAssembly.Memory({ initial: pages, maximum: pages,
@@ -70,7 +83,12 @@ function compare(regions){
     for (const asked of regions)
     {
         rust.bytes.set(asked.code, CODE_AT);
-        if (rust.exports.form_alone(CODE_AT, asked.code.length, asked.at, asked.entry) !== 0)
+        const { maxBlocks, maxBytes, stops, shut } = asked.under ?? PLAIN;
+        const words = [maxBlocks, maxBytes, stops.length, ...stops, shut.length, ...shut];
+        const at = rust.exports.input(words.length, 0);
+        new Uint32Array(rust.bytes.buffer, at, words.length).set(words);
+        if (rust.exports.form_alone(CODE_AT, asked.code.length, asked.at, asked.entry, at,
+            words.length) !== 0)
         {
             const why = rust.refusal().replace(/ at .*/, '');
             left[why] = (left[why] ?? 0) + 1;
@@ -100,4 +118,107 @@ test('seeded integer programs: every one formed alike', ()=>{
     })());
     assert.deepEqual(left, {});
     assert.equal(taken, SEEDS);
+});
+
+const FUNCTIONS = 48, APART = 0x180, FLOW_AT = 0x401000;
+
+/** Functions some pages apart that call one another, branch near and to far code, and return:
+ * what the corpus's small images have little of. @param {number} seed @returns {Case} */
+function flowProgram(seed){
+    const next = random(seed);
+    const pick = (/** @type {number} */ n)=>Math.floor(next() * n);
+    const code = new Uint8Array(FUNCTIONS * APART).fill(0xcc);
+    const u32 = (/** @type {number} */ value)=>[value, value >> 8, value >> 16, value >> 24];
+    for (let f = 0; f < FUNCTIONS; f++)
+    {
+        let at = f * APART;
+        const from = at;
+        const put = (/** @type {number[]} */ ...bytes)=>{
+            code.set(bytes, at);
+            at += bytes.length;
+        };
+        const any = ()=>pick(FUNCTIONS) * APART;
+        for (let left = 1 + pick(f === 0 ? 24 : 9); left > 0; left--)
+        {
+            put(0x40 + pick(4), 0x8b, 0x44, 0x24, 4 * pick(8));
+            const kind = pick(10);
+            const target = kind < 4 ? any() : from;
+            // A near jump may land in an instruction: on other code, or on none.
+            // jcc near ahead, jcc anywhere, call, call through a register, a jump back.
+            kind < 2 ? put(0x0f, 0x80 + pick(16), ...u32(target - at - 6))
+                : kind < 5 ? put(0xe8, ...u32(any() - at - 5))
+                    : kind < 6 ? put(0xff, 0xd0)
+                        : kind < 9 ? put(0x70 + pick(16), pick(6))
+                            : put(0x75, from - at - 2 & 0xff);
+        }
+        pick(5) === 0 ? put(0xe9, ...u32(any() - at - 5)) : put(0xc3);
+    }
+    return { name: `flow${seed}`, code, at: FLOW_AT, entry: FLOW_AT };
+}
+
+/** Regions under conditions of their own: stops at their instructions, blocks and callees, a page
+ * no code is formed on, caps that cut them, and a stop where a cap cut.
+ * @param {Iterable<Case>} regions @param {number} seed */
+function* conditioned(regions, seed){
+    const next = random(seed);
+    const pick = (/** @type {number} */ n)=>Math.floor(next() * n);
+    for (const one of regions)
+    {
+        const form = (/** @type {object} */ under)=>formRegion(
+            address=>one.code[address - one.at] ?? 0xf4, one.entry, under);
+        const starts = form({}).blocks.flatMap(({ start, exit, instructions })=>[start,
+            ...exit.targets, ...instructions.map(({ eip })=>eip)]);
+        const caps = pick(3) === 0 ? { maxBlocks: 1 + pick(40), maxBytes: 1 + pick(150) }
+            : { maxBlocks: 128, maxBytes: 8192 };
+        const cuts = form(caps).blocks.filter(({ exit })=>exit.kind === 'cut').map(({ end })=>end);
+        const stops = Array.from({ length: pick(4) }, ()=>starts[pick(starts.length)]);
+        const page = starts[pick(starts.length)] >>> 12;
+        yield { ...one, under: { stops: [...stops, ...cuts],
+            shut: pick(3) === 0 && page !== one.entry >>> 12 ? [page] : [], ...caps } };
+    }
+}
+
+const flows = (/** @type {number} */ count)=>Array.from({ length: count },
+    (_, seed)=>flowProgram(seed + 1));
+
+test('seeded flow over several pages: every region formed alike', ()=>{
+    const { taken, left } = compare(flows(600));
+    assert.deepEqual(left, {});
+    assert.equal(taken, 600);
+});
+
+test('code that runs into a block begun before it, and into a page of zeros', ()=>{
+    // jmp 10; at 8 inc eax, then mov eax, imm32 over 10's first bytes; at 10 jnz 8; ret.
+    const over = [0xeb, 0x0e, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x40, 0x40, 0x40, 0x40, 0x40,
+        0xb8, 1, 2, 0x75, 0xf6, 0x40, 0x40, 0xc3];
+    const zeros = [0x40, 0, 0, 0, 0, 0, 0];
+    const once = [0x40, 0, 0, 0x40, 0, 0, 0xc3];
+    const { taken, left } = compare([over, zeros, once, [0, 0, 0, 0]].map((code, at)=>({
+        name: `code${at}`, code: Uint8Array.from(code), at: FLOW_AT, entry: FLOW_AT })));
+    assert.deepEqual([taken, left], [4, {}]);
+});
+
+test('stops, shut pages and caps: each region alike', t=>{
+    const met = { stopped: 0, shut: 0, cut: 0, moved: 0, cold: 0 };
+    for (let seed = 1; seed <= 6; seed++)
+    {
+        const regions = [...conditioned([...corpus(32), ...flows(400)], seed)];
+        const { left } = compare(regions);
+        assert.deepEqual(left, {});
+        for (const one of regions)
+        {
+            const { stops, shut, maxBlocks } = /** @type {Under} */ (one.under);
+            const { words } = reference({ ...one, under: PLAIN });
+            const own = reference(one);
+            const other = own.words.join() !== words.join();
+            const plain = maxBlocks === 128;
+            met.stopped += other && plain && stops.length > 0 && shut.length === 0 ? 1 : 0;
+            met.shut += other && plain && stops.length === 0 ? 1 : 0;
+            met.cut += own.full ? 1 : 0;
+            met.moved += own.moved ? 1 : 0;
+            met.cold += /(^|,)(65538|131074|196610)(,|$)/.test(own.words.join()) ? 1 : 0;
+        }
+    }
+    t.diagnostic(JSON.stringify(met));
+    assert.ok(Object.values(met).every(count=>count >= 10), 'each condition changes regions');
 });

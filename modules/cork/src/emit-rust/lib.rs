@@ -30,6 +30,7 @@ mod memory;
 mod module;
 mod plan;
 mod region;
+mod rest;
 mod shape;
 mod sites;
 #[rustfmt::skip]
@@ -42,8 +43,16 @@ mod x87_stack;
 use arena::{Arena, T};
 use core::ptr::{addr_of, addr_of_mut};
 
+/// A fault of this emitter's own: JavaScript reads the line and the file's name.
 #[panic_handler]
-fn panic(_: &core::panic::PanicInfo) -> ! {
+fn panic(info: &core::panic::PanicInfo) -> ! {
+    if let Some(at) = info.location() {
+        let file = at.file();
+        unsafe {
+            (&mut *addr_of_mut!(OUT))[1..4].copy_from_slice(&[at.line(), file.as_ptr() as u32,
+                file.len() as u32]);
+        }
+    }
     core::arch::wasm32::unreachable()
 }
 
@@ -113,17 +122,21 @@ pub extern "C" fn emit_formed(at: *mut u8, words: usize, bytes: usize, copies: u
     out[0]
 }
 
-/// Forms the region at `entry` and emits nothing, as `emit` is given it; answers `Why`, the words
-/// that tell it where the answer has a module, and what is kept of it as `emit` answers it.
+/// Forms the region at `entry` and emits nothing, under the conditions `words` tell (`Asked` of
+/// `form.rs`, put in by `input`); answers `Why`, the words that tell the region where the answer
+/// has a module, whether it is to be formed again (`moved`), and what is kept of it.
 #[no_mangle]
-pub extern "C" fn form_alone(from: *mut u8, length: usize, at: u32, entry: u32) -> u32 {
+pub extern "C" fn form_alone(from: *mut u8, length: usize, at: u32, entry: u32, asked: *mut u32,
+    words: usize) -> u32
+{
     let (arena, out) = unsafe { (&mut *addr_of_mut!(ARENA), &mut *addr_of_mut!(OUT)) };
-    arena.clear();
-    let (why, detail) = match form::form(arena, T::over(from, length), at, entry, true) {
+    let asked = form::Asked::of(T::over(asked, words));
+    let (why, detail) = match form::form(arena, T::over(from, length), at, entry, asked, true) {
         Ok(region) => {
             let words = told::tell(arena, &region);
             out[2] = words.t.address();
             out[3] = words.n as u32;
+            out[4] = form::moved(&region, &asked) as u32;
             region::keep(&region, out);
             (Why::Emitted, 0)
         }
