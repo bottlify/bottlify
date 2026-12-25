@@ -276,8 +276,8 @@ async function run(calls, { stale = false, compressed = true } = {}){
 }
 
 /**
- * All a call to the device says, its objects by what they were made from. A linked program's
- * number in a label counts on through the process: left out.
+ * All a call to the device says, its objects by what they were made from. The numbers of a
+ * linked program and of a loaded one count on through the process: left out of a label.
  *
  * @param {any} value
  */
@@ -288,6 +288,7 @@ const describe = value=>JSON.stringify(value, (key, field)=>{
         return { [field.kind]: field.descriptor };
     }
     return key === 'label' && typeof field === 'string' ? field.replace(/\|g\d+/, '|g')
+        .replace(/\b([vf]p\d+)\.\d+/g, '$1')
         : ArrayBuffer.isView(field) ? Array.from(/** @type {any} */ (field)) : field;
 });
 
