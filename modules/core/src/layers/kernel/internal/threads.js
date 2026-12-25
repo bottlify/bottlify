@@ -121,11 +121,12 @@ const SOON_AGAIN_MS = 60_000;
 
 /**
  * The part of a window a thread runs from which it fills an executor, and for how many windows
- * running, to live on another than the process's own (`settleDweller`); under half of it for as
- * many, it lives as the rest. Chosen, not measured.
+ * running, to live on another than the process's own (`settleDweller`); and for how many under
+ * half of it, waiting out a level's load by another thread, it still does. Chosen, not measured.
  */
 const FILLS = 0.6;
 const FILLS_FOR = 2;
+const RESTS_FOR = 30;
 /** The part of a window a thread runs without a call into the host to be named a spinner. */
 const SPINS_SHARE = 0.9;
 /** Of how many seconds from the run's start a report has each one's share. */
@@ -1717,7 +1718,7 @@ export function createScheduler(options){
             {
                 continue;
             }
-            if (allowedOn(thread, remote.index))
+            if (allowedOn(thread, remote.index) && !dwellersOwn(remote.index, thread))
             {
                 // Started there as this call ends (`startWoken`).
                 woken.push(thread);
@@ -1989,7 +1990,7 @@ export function createScheduler(options){
         {
             windowsRested = ranInWindow(dweller, at, took) >= took * FILLS / 2 ? 0
                 : windowsRested + 1;
-            if (windowsRested < FILLS_FOR && dweller.state !== ThreadState.TERMINATED
+            if (windowsRested < RESTS_FOR && dweller.state !== ThreadState.TERMINATED
                 && isOpen(remotes, dwellsOn) && allowedOn(dweller, dwellsOn))
             {
                 return;
@@ -2015,6 +2016,17 @@ export function createScheduler(options){
             }
         }
     };
+    /**
+     * Whether executor `index` is the dweller's alone, `thread` another that may run here: a short
+     * thread there while it waits a moment has it find its executor taken, and go or stand.
+     * @param {number} index @param {any} thread
+     */
+    const dwellersOwn = (index, thread)=>dweller !== null && index === dwellsOn
+        && thread !== dweller && windowsRested === 0 && allowedOn(thread, 0);
+    /** Whether another executor may take `thread` once it is free. @param {any} thread
+     * @param {any[]} remotes */
+    const takenElsewhere = (thread, remotes)=>remotes.length === 0 || remotes.some(({ index })=>
+        allowedOn(thread, index) && !dwellersOwn(index, thread));
     let needLooked = -1;
     /** Ends a window of the need once it is over, and lets an executor go that is spare. */
     const lookAtNeed = ()=>{
@@ -2119,12 +2131,11 @@ export function createScheduler(options){
     const homeOf = (thread, remotes)=>{
         if (dweller !== null && isOpen(remotes, dwellsOn))
         {
-            // Its executor is its own: another whose home that is lives here, where it may.
             if (thread === dweller)
             {
                 return dwellsOn;
             }
-            if (thread.home === dwellsOn && allowedOn(thread, 0))
+            if (thread.home === dwellsOn && dwellersOwn(dwellsOn, thread))
             {
                 return 0;
             }
@@ -2240,7 +2251,7 @@ export function createScheduler(options){
     const freeFor = (free, thread)=>{
         for (let at = 0; at < free.length; at++)
         {
-            if (allowedOn(thread, free[at].index))
+            if (allowedOn(thread, free[at].index) && !dwellersOwn(free[at].index, thread))
             {
                 return at;
             }
@@ -3105,7 +3116,7 @@ export function createScheduler(options){
             if (!keptHere(candidates[at]))
             {
                 askFor(candidates[at], remotes);
-                left = true;
+                left ||= takenElsewhere(candidates[at], remotes);
             }
         }
         for (let at = 0; at < waiting.length; at++)
@@ -3114,7 +3125,7 @@ export function createScheduler(options){
             if (thread !== here && thread !== staying && !keptHere(thread)
                 && thread.state === ThreadState.READY)
             {
-                left = true;
+                left ||= takenElsewhere(thread, remotes);
                 if (!placedElsewhere(thread))
                 {
                     askFor(thread, remotes);
@@ -3410,6 +3421,7 @@ export function createScheduler(options){
         {
             const remote = remotes[at];
             if (!remote.busy() && remote.index !== tradeWanted && allowedOn(thread, remote.index)
+                && !dwellersOwn(remote.index, thread)
                 && (found === null || remote.index === home))
             {
                 found = remote;
