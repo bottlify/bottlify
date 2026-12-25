@@ -17,10 +17,10 @@
  */
 
 import { turning } from '@bottlify/cellar/advanced';
-import { Cut } from './cut-module.js';
 import { formationOf, releaseBlocks, withRecords } from '../region.js';
 import { addFirstCalls, firstCallsOf } from './compiled-ahead.js';
 import { emitBatch, relinkJob } from './emit-built.js';
+import { Gathered } from './gathered.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { formOf } from './held-rows.js';
 import { PageFlag } from './pages.js';
@@ -159,7 +159,7 @@ export function createPublish(state, onPublished){
      *     byHash?: boolean,
      *     replaces?: RegionRecord, targets?: [number, number[]][], copying?: boolean,
      *     sites?: number[], waited?: boolean, moduleKey?: string,
-     *     came?: 'instance' | 'module' | 'cut' }} one
+     *     came?: 'instance' | 'module' | 'gathered' }} one
      *     came: what a store's hit was found in (`gone-regions.js`);
      *     moduleKey: the stored module its function is in;
      *     replaces: the region it is formed again from, with
@@ -720,11 +720,12 @@ export function createPublish(state, onPublished){
 
     /**
      * How many regions the module a running region's record names has, 0 where that is not
-     * known: one cut to some of its regions says nothing of the stored one's.
+     * known: the one it runs in, or a stored one its function was taken out of (`gathered.js`).
      * @param {RegionRecord} record
      */
-    const regionsBeside = ({ moduleKey: from, held })=>(from === undefined || held === undefined
-        || rt.keyOfInstance(held.instance) !== from ? 0 : held.functions);
+    const regionsBeside = ({ moduleKey: from, held })=>(from === undefined ? 0
+        : held !== undefined && rt.keyOfInstance(held.instance) === from ? held.functions
+            : rt.regionsOfBatch(from));
     /** A stored record names a module no more, which goes with the last that did.
      * @param {string | undefined} from @param {number} regionsIn  as `regionsBeside` says
      * @param {any} store */
@@ -1034,7 +1035,7 @@ export function createPublish(state, onPublished){
                 .then(module=>{
                     compiledBytes.set(module, bytes.length);
                     batch.compiled.set(source, module);
-                    const key = source instanceof Cut ? source.key : source;
+                    const key = source instanceof Gathered ? source.key : source;
                     if (typeof key === 'string')
                     {
                         share(key, module, bytes.length);
@@ -1085,9 +1086,13 @@ export function createPublish(state, onPublished){
             {
                 noteTaken(made);
             }
-            if (made !== null && (typeof source === 'string' || source instanceof Cut))
+            if (made !== null && (typeof source === 'string' || source instanceof Gathered))
             {
-                moduleLive(made, source instanceof Cut ? source.key : source, !relinked);
+                if (source instanceof Gathered)
+                {
+                    source.instance = made;
+                }
+                moduleLive(made, source instanceof Gathered ? source.key : source, !relinked);
             }
         }
         return made;
@@ -1179,13 +1184,13 @@ export function createPublish(state, onPublished){
             // A stored region is a function of its batch's module, instantiated
             // once for every region of it; a record with a module of its own
             // is that module alone.
-            const { cut } = one;
+            const { gathered } = one;
             one.moduleKey = one.cached.moduleKey;
-            // A cut is known by itself: its batch's key names a module with every region.
-            const key = cut ? undefined : one.cached.moduleKey;
-            const bytes = cut ? cut.bytes : key === undefined ? one.cached.module
+            // Known by itself: a batch's key names a module with every region of the batch.
+            const key = gathered ? gathered.key : one.cached.moduleKey;
+            const bytes = gathered ? gathered.bytes : key === undefined ? one.cached.module
                 : one.moduleBytes;
-            let instance = cut ? cut.instance ?? undefined : key === undefined ? undefined
+            let instance = gathered ? gathered.instance ?? undefined : key === undefined ? undefined
                 : one.batchInstance ?? batchInstances.get(key);
             one.batchInstance = undefined;
             if (waiting !== null)
@@ -1194,7 +1199,7 @@ export function createPublish(state, onPublished){
                 // instance found until then, as `batchInstance` did.
                 one.waited = true;
                 waiting.push({ one, words: one.cached.words, at: 0, instance: instance ?? null,
-                    source: cut ?? key ?? one, bytes });
+                    source: gathered ?? key ?? one, bytes });
                 continue;
             }
             if (instance === undefined)
@@ -1204,11 +1209,11 @@ export function createPublish(state, onPublished){
                 {
                     noteTaken(instance);
                 }
-                if (instance !== undefined && cut)
+                if (instance !== undefined && gathered)
                 {
-                    cut.instance = instance;
+                    gathered.instance = instance;
                 }
-                if (instance !== undefined && (cut || key !== undefined))
+                if (instance !== undefined && (gathered || key !== undefined))
                 {
                     // Another executor's relink taken up is no new code reached here.
                     moduleLive(instance, key, one.cached.linked !== true);

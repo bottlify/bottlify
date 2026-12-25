@@ -7,7 +7,7 @@
 /**
  * Regions' functions read off their batch's module: what a relink puts them into another from.
  * A region's functions lie together, its copies' after its own, and name each other alone
- * (`cut-module.test.js`).
+ * (`gathered.test.js`).
  */
 
 import { functionReferences } from '../wasm/calls.js';
@@ -164,6 +164,17 @@ export class ModuleFunctions {
         }
     }
 
+    /** Lets go of the module opened. */
+    close(){
+        this.wasm = EMPTY;
+    }
+
+    /** The numbers of its regions, rising. */
+    numbers(){
+        return Int32Array.from({ length: this.regions }, (_, number)=>number)
+            .filter(number=>this.firsts[number] >= 0);
+    }
+
     /**
      * Puts region `region`'s functions into `m` after its others, whole, the functions they name
      * written as `m` counts them: an import, of which a module holds only those it calls, by its
@@ -197,7 +208,7 @@ export class ModuleFunctions {
             this.to.push(index);
         }
         // Asked of both before either is put, so a refusal leaves the module as it was.
-        for (let index = first; index < end; index++)
+        for (let index = end - first > 1 ? first : end; index < end; index++)
         {
             if (this.referencesOf(index - imported) < 0)
             {
@@ -211,6 +222,10 @@ export class ModuleFunctions {
             const length = code.number();
             const hints = this.hintsOf(at);
             const count = this.referencesOf(at);
+            if (count < 0)
+            {
+                return -1;
+            }
             for (let k = 2; k < 3 * count; k += 3)
             {
                 const called = named[k];
@@ -306,3 +321,4 @@ export class ModuleFunctions {
 }
 
 const NOTHING = new Int32Array(0);
+const EMPTY = new Uint8Array(0);

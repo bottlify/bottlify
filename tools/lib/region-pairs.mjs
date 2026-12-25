@@ -15,7 +15,7 @@
 
 /**
  * `shared`: the same entry, code and form, both run in one stored module, whole. `cut`: the
- * same, one of them in a module cut out of a stored one. `twin`: the same, made by each.
+ * same, one of them in a module gathered from stored ones. `twin`: the same, made by each.
  * `entry`: the same entry, other code or form, `why` says which. `inside`: it starts at a block
  * of a region that starts elsewhere. `around`: it holds the start of one. `meets`: they hold a
  * block in common otherwise. `alone`: the first holds none of its blocks.

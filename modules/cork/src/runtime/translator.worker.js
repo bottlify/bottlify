@@ -20,7 +20,7 @@ import { relinkBatch } from './emit-built.js';
 import { formBatch } from './first-batch.js';
 import { readJobs, writeFirsts } from './first-rows.js';
 import { FIRST_CALL_BYTES, compileFunctions, firstCallsOf } from './compiled-ahead.js';
-import { cutWorth } from './cut-module.js';
+import { askedOf, gather } from './gathered.js';
 import { createScanJobs } from './scan-job.js';
 
 /**
@@ -70,34 +70,36 @@ function aheadHere(...of){
 }
 
 /**
- * What an engine's thread wants of a stored batch: its record's name, the exports of the
- * regions, and what its cuts have cost (`cutWorth`).
- * @typedef {{ name: string, names: string[], spent: number }} StoredWanted
+ * What an engine's thread wants of the stored batches: the records' names, by each what is taken
+ * of it (`gathered.js`), and what they were emitted under.
+ * @typedef {{ names: string[], parts: import('./gathered.js').Part[], options: object,
+ *     asIs: boolean }} StoredWanted  asIs: the one batch as it is
  */
-/** The module made of it: `cut` where it is not the whole batch, its bytes' `length`, and the
- * batch's `bytes`.
- * @typedef {{ module: WebAssembly.Module, cut: boolean, length: number, bytes: number }} StoredMade
+/** The module made of it, and its bytes' `length` (`Made`).
+ * @typedef {{ module: WebAssembly.Module, length: number,
+ *     whole: boolean, parts: import('./gathered.js').Made['parts'] }} StoredMade
  */
 /**
  * @param {ReturnType<typeof storedIn>} stored @param {StoredWanted} from
  * @param {WebAssembly.Memory} memory
  * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
- * @param {import('../wasm/features.js').Features} features
+ * @param {import('../wasm/features.js').Features} features @param {object} options
  * @returns {{ made?: StoredMade, compiledAhead?: number, aheadError?: string }}
  */
-function storedHere(stored, { name, names, spent }, memory, layout, features){
-    const batch = stored.module(name);
-    if (batch === null)
+function storedHere(stored, { names, parts, asIs }, memory, layout, features, options){
+    const made = gather(parts, k=>stored.opened(names[k]), layout, features,
+        asIs ? null : { ...options, room: undefined, progress: undefined });
+    const { compiled } = made === null ? { compiled: null } : compileHere(made.wasm);
+    stored.release();
+    if (made === null || compiled === null)
     {
         return {};
     }
-    const cut = cutWorth(batch, new Set(names), spent);
-    const bytes = cut ?? batch;
-    const { compiled } = compileHere(bytes);
-    return compiled === null ? {} : { made: { module: compiled, cut: cut !== null,
-        length: bytes.length, bytes: batch.length },
-    // Its functions too, where a range no memory reaches stops them (`compileFunctions`).
-    ...layout.placed === true ? aheadHere(compiled, memory, layout, features, names) : {} };
+    const { whole, parts: read, wasm } = made;
+    return { made: { module: compiled, length: wasm.length, whole, parts: read },
+        // Its functions too, where a range no memory reaches stops them (`compileFunctions`).
+        ...layout.placed === true ? aheadHere(compiled, memory, layout, features,
+            askedOf(parts, whole)) : {} };
 }
 
 /** A batch's request with the regions formed here past those it named.
@@ -206,8 +208,23 @@ function connection(send, loan = null){
         const { layout, features, options } = setup;
         if (data.from !== undefined)
         {
-            send({ compile: data.compile, ...workspace === null || stored === undefined ? {}
-                : storedHere(stored, data.from, workspace.memory, layout, features) }, []);
+            if (workspace === null || stored === undefined)
+            {
+                send({ compile: data.compile }, []);
+                ring();
+                return;
+            }
+            placeWorkerWorkspace(workspace.memory, workspace.at, workspace.bytes);
+            let answer = {};
+            try
+            {
+                answer = storedHere(stored, data.from, workspace.memory, layout, features,
+                    { ...options, ...data.from.options });
+            }
+            catch {
+                // Made on the engine's thread, which says what it is.
+            }
+            send({ compile: data.compile, ...answer }, []);
             ring();
             return;
         }

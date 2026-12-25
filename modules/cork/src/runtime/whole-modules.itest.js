@@ -6,7 +6,7 @@
 
 /**
  * The gate of a stored module taken whole because another executor of the process runs it
- * (`sharedWholeBytes`), beside the regions cut out of it (0): two executors over one memory and
+ * (`sharedWholeBytes`), beside the regions gathered from it (0): two executors over one memory and
  * one store, the second asking for its regions in seeded orders and steps. Either way each
  * function answers the same and the second runs the same regions; whole, it holds no byte the
  * first does not, and is charged a part of it.
@@ -116,7 +116,7 @@ const shuffled = (list, seed)=>{
 for (const step of [1, 3, 8])
 {
     test(`an executor takes whole what another runs, ${step} regions at a time, and leaves what`
-        + ' it leaves with cuts', async()=>{
+        + ' it leaves with what it gathers', async()=>{
         for (const seed of [1, 2, 3, 4])
         {
             // All of the program, or a few functions of each batch.
@@ -139,12 +139,15 @@ for (const step of [1, 3, 8])
             assert.deepEqual(regions(whole.second), regions(cut.second), said);
             const theirs = new Set(whole.first.map(({ module })=>module));
             assert.ok(whole.second.every(({ module })=>theirs.has(module) && module !== null));
-            assert.ok(cut.second.some(({ cutFrom })=>cutFrom !== null), `${said}: nothing was cut`);
+            assert.ok(cut.second.some(({ cutFrom })=>cutFrom !== null),
+                `${said}: nothing was gathered`);
             // One pays for the code; the other for a third of what it runs.
             assert.equal(whole.charged[0], cut.charged[0], said);
             assert.ok(Math.abs(whole.charged[1] - whole.held / 3) < FUNCTIONS, said);
-            // A cut is its own; a batch it came to take whole after all is the first's.
-            assert.ok(cut.charged[1] > whole.charged[1], `${said}: ${cut.charged}`);
+            // What it gathers is its own: all of the program so is dearer than a part
+            // of the whole.
+            assert.ok(seed % 2 !== 0 || cut.charged[1] > whole.charged[1],
+                `${said}: ${cut.charged} and ${whole.charged}`);
         }
     });
 }
@@ -199,7 +202,7 @@ test('what executors hold adds up to each module once, whoever pays for it', asy
     assert.equal(second.counted(), second.held());
 });
 
-test('an engine that keeps no code by bytes cuts as before, and each pays for what it holds',
+test('an engine that keeps no code by bytes gathers what it wants, and each pays for what it holds',
     async()=>{
         for (const step of [1, 8, 32])
         {
@@ -216,16 +219,15 @@ test('an engine that keeps no code by bytes cuts as before, and each pays for wh
             };
             const [none, cut] = [await run({ codeByBytes: false }), await run({
                 sharedWholeBytes: 0 })];
-            assert.deepEqual(none.rows, cut.rows, `${step} at a time: cut otherwise`);
+            assert.deepEqual(none.rows, cut.rows, `${step} at a time: gathered otherwise`);
             assert.ok(none.rows.some(({ cutFrom })=>cutFrom !== null));
-            // Batches it came to take whole by their cost are its own as well.
-            assert.ok(none.rows.some(({ module })=>module !== null));
             assert.equal(none.charged, none.held);
-            assert.ok(cut.charged < cut.held, 'where code is kept, those are in part the first\'s');
+            assert.equal(cut.charged, cut.held, 'gathered, it is nobody else\'s');
         }
     });
 
-test('a module past the size a thread may walk at a time is cut as if nobody ran it', async()=>{
+test('a module past the size a thread may walk at a time is gathered from as if nobody ran'
+    + ' it', async()=>{
     const { executors: [first, second] } = process({ sharedWholeBytes: 64 });
     await first.translate(ALL, FUNCTIONS);
     await second.translate([5], 1);

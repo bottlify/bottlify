@@ -5,9 +5,10 @@
  */
 
 /**
- * The gate of regions cut out of a stored batch (`cut-module.js`): two machines over one store,
- * one running the batches whole and one with every region a cut of its own. Each region of the
- * micro workloads' images runs on both from the same seeded registers; how it left, the state
+ * The gate of stored regions taken by steps (`gathered.js`): three machines over one store,
+ * one running the batches whole, one with every region in a module of its own and one with them
+ * put together out of all the batches. Each region of the
+ * micro workloads' images runs on all from the same seeded registers; how it left, the state
  * page and all of the guest's memory must be the same.
  */
 
@@ -122,59 +123,83 @@ const registersOf = (next, bits)=>Array.from({ length: bits === 64 ? 16 : 8 }, (
 
 for (const bits of [32, 64])
 {
-    test(`every region cut out alone runs as it does in its batch: ${bits}-bit`, async()=>{
+    test('every stored region runs alone and among any others as it does in its batch:'
+        + ` ${bits}-bit`, async()=>{
         const folder = new URL(`../../bench/micro/images${bits === 64 ? '64' : ''}/`,
             import.meta.url);
         const next = random(bits);
-        const counts = { cut: 0, ran: 0, halted: 0 };
+        const counts = { taken: 0, beside: 0, ran: 0, halted: 0 };
         for (const name of readdirSync(folder).filter(file=>file.endsWith('.bin')).sort())
         {
             const image = readFileSync(new URL(name, folder));
             /** @type {Map<string, Uint8Array>} */
             const records = new Map();
-            const cold = machine(image, bits, records, {});
             const entries = entriesOf(image, bits);
-            await cold.translate(entries, REGIONS);
-            await cold.runtime.flush();
-            const had = entries.filter(cold.live);
-            const whole = machine(image, bits, records, { moduleBytes: Infinity });
-            const cuts = machine(image, bits, records, { moduleBytes: -Infinity });
+            // Four batches in one store, each of a run of its own: a region published would
+            // have been in the way of those after it.
+            const colds = [0, 1, 2, 3].map(()=>({ own: new Map(), had: new Set() }));
+            for (const [k, { own, had }] of colds.entries())
+            {
+                const cold = machine(image, bits, own, {});
+                const those = entries.filter((_, i)=>i % 4 === k);
+                await cold.translate(those, REGIONS);
+                await cold.runtime.flush();
+                those.filter(cold.live).forEach(entry=>had.add(entry));
+                cold.runtime.releaseModules?.();
+                own.forEach((bytes, key)=>key.includes('/blocks') || records.set(key, bytes));
+            }
+            const had = entries.filter(entry=>colds.some(one=>one.had.has(entry)));
+            const whole = machine(image, bits, records, { cutStored: false });
+            // One at a time and none along; then seven in a module. All in one order: of two
+            // regions with a block, the first has its entry.
+            const alone = machine(image, bits, records, { moduleBytes: -Infinity });
+            const mixed = machine(image, bits, records, {});
             await whole.translate(had, REGIONS);
-            await cuts.translate(had, 1);
-            const { cutBatches } = /** @type {any} */ (cuts.runtime.diagnostics());
-            assert.equal(/** @type {any} */ (whole.runtime.diagnostics()).cutBatches.cuts, 0);
-            counts.cut += cutBatches.regions;
+            await alone.translate(had, 1);
+            await mixed.translate(had, 7);
+            const gathered = (/** @type {typeof whole} */ one)=>
+                /** @type {any} */ (one.runtime.diagnostics()).gathered;
+            assert.equal(gathered(whole).modules, 0);
+            assert.equal(gathered(alone).along, 0);
+            counts.taken += gathered(alone).regions;
+            // Batches past the first of each module.
+            counts.beside += gathered(mixed).parts - gathered(mixed).modules
+                - gathered(mixed).whole;
+            const all = [whole, alone, mixed];
             for (const entry of had)
             {
                 for (let state = 0; state < STATES; state++)
                 {
                     const registers = registersOf(next, bits);
                     const budget = 1 + Math.floor(next() * 3000);
-                    whole.reset();
-                    cuts.reset();
-                    if (!whole.live(entry) || !cuts.live(entry))
+                    all.forEach(one=>one.reset());
+                    if (!all.every(one=>one.live(entry)))
                     {
                         // The run before wrote into its code.
-                        await whole.translate([entry], 1);
-                        await cuts.translate([entry], 1);
-                        if (!whole.live(entry) || !cuts.live(entry))
+                        await Promise.all(all.map(one=>one.translate([entry], 1)));
+                        if (!all.every(one=>one.live(entry)))
                         {
                             continue;
                         }
                     }
-                    const where = `${name} at 0x${entry.toString(16)}, state ${state}`;
                     const left = whole.run(entry, registers, budget);
-                    assert.equal(cuts.run(entry, registers, budget), left, where);
-                    assert.equal(Buffer.compare(whole.state, cuts.state), 0, `${where}: state`);
-                    assert.equal(Buffer.compare(whole.ram, cuts.ram), 0, `${where}: memory`);
+                    for (const [how, one] of /** @type {const} */ ([['alone', alone],
+                        ['with others', mixed]]))
+                    {
+                        const where = `${name} at 0x${entry.toString(16)}, state ${state}, ${how}`;
+                        assert.equal(one.run(entry, registers, budget), left, where);
+                        assert.equal(Buffer.compare(whole.state, one.state), 0, `${where}: state`);
+                        assert.equal(Buffer.compare(whole.ram, one.ram), 0, `${where}: memory`);
+                    }
                     counts.ran++;
                     counts.halted += left === 'halt' ? 1 : 0;
                 }
             }
-            [cold, whole, cuts].forEach(one=>one.runtime.releaseModules?.());
+            all.forEach(one=>one.runtime.releaseModules?.());
         }
         console.log(counts);
-        assert.ok(counts.cut > 220 && counts.ran > 2000 && counts.halted > 10,
-            JSON.stringify(counts));
+        assert.ok(counts.taken > 150 && counts.beside > 20 && counts.ran > 2000
+            && counts.halted > 10,
+        JSON.stringify(counts));
     });
 }

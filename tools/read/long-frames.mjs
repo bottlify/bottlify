@@ -36,7 +36,7 @@ const WORK = [
         'translator: forming'],
     [/\/cork\/src\/(emit|wasm)\//, 'translator: emitting'],
     [/\/cork\/src\/runtime\/(emit-built|translated-once)\.js/, 'translator: emitting'],
-    [/\/cork\/src\/runtime\/(relink|cut-module|stored-functions)\.js/, 'translator: relinking'],
+    [/\/cork\/src\/runtime\/(relink|gathered|stored-functions)\.js/, 'translator: relinking'],
     [/\/cork\/src\/runtime\/(store|cache|stored-blocks|shared-code|shared-modules)\.js/,
         'translator: store'],
     [/\/cork\/src\/runtime\/(modules|module-[a-z]+|weak-instances|compiled-ahead)\.js/,

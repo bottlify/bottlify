@@ -89,8 +89,6 @@ export function storedFunctions(withBody){
     // One module at a time: a relink's jobs come with a module's regions together.
     let name = '';
     const functions = new ModuleFunctions();
-    /** Its module's bytes, in the thread's room (`roomFor`). @type {Uint8Array | null} */
-    let wasm = null;
     /** Whether the module of that name was one. */
     let opened = false;
     /** @param {string} wanted */
@@ -114,14 +112,15 @@ export function storedFunctions(withBody){
             {
                 record.set(/** @type {Uint8Array} */ (unframe(framed)));
             }
-            wasm = unpackRegion(record)?.module ?? null;
-            return wasm !== null && wasm.length > 0 && functions.open(wasm);
+            // In the thread's room (`roomFor`).
+            const wasm = unpackRegion(record)?.module ?? NO_BYTES;
+            return wasm.length > 0 && functions.open(wasm);
         }) ?? false;
     };
     return {
-        /** A stored module's bytes, lent until another is asked for; null where it is not in
-         * memory. @param {string} at  its record's name @returns {Uint8Array | null} */
-        module: at=>(open(at) ? wasm : null),
+        /** A stored module opened, good until another is asked for; null where it is not in
+         * memory. @param {string} at  its record's name */
+        opened: at=>(open(at) ? functions : null),
         /**
          * A region's functions put into `m` as they were emitted, or why not.
          * @param {StoredAt | undefined} at @param {import('./emit-built.js').RelinkJob} job
@@ -169,8 +168,7 @@ export function storedFunctions(withBody){
         release(){
             name = '';
             opened = false;
-            wasm = null;
-            functions.wasm = NO_BYTES;
+            functions.close();
             room = room.length > ROOM_KEPT ? NO_BYTES : room;
         },
     };

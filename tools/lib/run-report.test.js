@@ -522,11 +522,10 @@ test('the drops of code pages are one line, by who dropped them', ()=>{
 
 test('what an executor took of the stored translations is one line', ()=>{
     assert.equal(describeStart({}), 'stored translations: not measured');
-    assert.equal(describeStart({ cacheHits: 90, cacheMisses: 10, cutBatches: { batches: 2,
-        bytes: 3 << 20, cuts: 5, regions: 8, spent: 1 << 19, whole: 1 }, heldModules: 7,
-    heldBytes: 4 << 20 }), 'stored translations: 90 of 100 regions taken; 8 cut out of 2 batches'
-        + ' (3.0 MiB) in 5 cuts (0.5 MiB), 1 of those batches taken whole since; holds 7 modules,'
-        + ' 4.0 MiB');
+    assert.equal(describeStart({ cacheHits: 90, cacheMisses: 10, gathered: { batches: 2,
+        modules: 5, regions: 80, along: 8, parts: 7, whole: 1 }, heldModules: 7,
+    heldBytes: 4 << 20 }), 'stored translations: 90 of 100 regions taken; 80 of 2 batches in 5'
+        + ' modules, 8 of them along with others, and 1 batches whole; holds 7 modules, 4.0 MiB');
 });
 
 test('a full disk is answered with the option that gives room, by its code alone', ()=>{

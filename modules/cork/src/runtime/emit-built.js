@@ -158,24 +158,17 @@ function sameNumbers(one, other){
  * @type {RowWriter[]} */
 const idleWriters = [];
 
-/**
- * A relink forms one miss at a time so only one region needs to fit.
- * @param {number} count @param {(index: number) => EmitJob | RelinkJob | null} jobAt
- * @param {{ form: (index: number) => import('../region.js').Region,
- *     take?: (index: number, options: string, m: ModuleBuilder)
- *         => import('./stored-functions.js').TakenFunction | string }} [replay]
+/** @param {NonNullable<Parameters<typeof emitBatch>[3]>} options */
+const leftOut = ({ leaveOut })=>(leaveOut instanceof Set ? leaveOut : new Set(leaveOut ?? []));
+
+/** What every module of `count` regions begins with: what they import and the functions they
+ * share, the same for the same options.
+ * @param {ModuleBuilder} m @param {number} count
  * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
  * @param {Parameters<typeof emitBatch>[2]} features
- * @param {NonNullable<Parameters<typeof emitBatch>[3]>} options
- * @returns {BuiltBatch} */
-function emitJobs(count, jobAt, layout, features, options, replay = undefined){
-    const clock = import.meta.BOTTLIFY_DIAGNOSTICS !== false && options.timings === true
-        ? ()=>performance.now() : ()=>0;
-    const leaveOut = options.leaveOut instanceof Set
-        ? options.leaveOut
-        : new Set(options.leaveOut ?? []);
-    const m = new ModuleBuilder(options.room);
-    const context = prepareModule(m, layout, features, options.memory ?? {}, {
+ * @param {NonNullable<Parameters<typeof emitBatch>[3]>} options @param {Set<string>} leaveOut */
+const contextOf = (m, count, layout, features, options, leaveOut)=>prepareModule(m, layout,
+    features, options.memory ?? {}, {
         hash: options.hash === true,
         checkTransfers: options.checkTransfers === true,
         countTransfers: options.countTransfers === true,
@@ -197,6 +190,85 @@ function emitJobs(count, jobAt, layout, features, options, replay = undefined){
         expansion: options.expansion ?? null,
         ...(options.trapPort === undefined ? {} : { trapPort: options.trapPort }),
     });
+
+/** What stored functions were emitted under, to go into a module made under the same
+ * (`gatherRegions`). @param {Parameters<typeof contextKey>[0]} layout
+ * @param {Parameters<typeof emitBatch>[2]} features
+ * @param {NonNullable<Parameters<typeof emitBatch>[3]>} options */
+export const optionsNow = (layout, features, options)=>
+    optionsOf(contextKey(layout, features, options, leftOut(options)));
+
+/** Exports a region's functions by its number in the module, and names them by its address, so
+ * a browser's CPU profile of the engine says which regions the time went to; the names in the
+ * order of the functions, the copies' first (`emitCopies`).
+ * @param {ModuleBuilder} m @param {number} number @param {number} entry @param {number} own
+ * @param {number} copies  -1 for none @param {number} [firstCallBytes] */
+function exportRegion(m, number, entry, own, copies, firstCallBytes = FIRST_CALL_BYTES){
+    const exportName = exportNameOf(number);
+    const named = `r${entry.toString(16).padStart(8, '0')}`;
+    m.exportFunction(exportName, own);
+    if (copies >= 0)
+    {
+        m.nameFunction(copies, `${named}-copies`);
+        // Its region calls it alone: exported to be compiled ahead of that, where that
+        // is worth it (`compileFunctions`).
+        if (m.bodyOf(copies).length >= firstCallBytes)
+        {
+            m.exportFunction(copiesOf(exportName), copies);
+        }
+    }
+    m.nameFunction(own, named);
+}
+
+/**
+ * Stored regions put into one module as they were emitted, whichever batches they lie in: what
+ * a step of a full store takes. The region at `i` is the module's `r<i>`.
+ *
+ * @param {number[]} entries  the regions' addresses, -1 where not known
+ * @param {(index: number, m: ModuleBuilder) => number} put  a region's functions into it: its own
+ *     function's index, its copies' the one after, -1 where they cannot be had
+ * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
+ * @param {Parameters<typeof emitBatch>[2]} features
+ * @param {NonNullable<Parameters<typeof emitBatch>[3]>} options  they were emitted under
+ * @returns {Uint8Array | null}  null where one could not be put
+ */
+export function gatherRegions(entries, put, layout, features, options){
+    const m = new ModuleBuilder(options.room);
+    const context = contextOf(m, entries.length, layout, features, options, leftOut(options));
+    /** @type {(number | null)[]} */
+    const functions = new Array(entries.length).fill(null);
+    for (let index = 0; index < entries.length; index++)
+    {
+        const before = m.functions.length;
+        const own = put(index, m);
+        if (own < 0)
+        {
+            return null;
+        }
+        functions[index] = own;
+        exportRegion(m, index, entries[index], own,
+            m.functions.length - before > 1 ? own + 1 : -1, options.firstCallBytes);
+    }
+    finishModule(context, functions);
+    return m.toBytes();
+}
+
+/**
+ * A relink forms one miss at a time so only one region needs to fit.
+ * @param {number} count @param {(index: number) => EmitJob | RelinkJob | null} jobAt
+ * @param {{ form: (index: number) => import('../region.js').Region,
+ *     take?: (index: number, options: string, m: ModuleBuilder)
+ *         => import('./stored-functions.js').TakenFunction | string }} [replay]
+ * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
+ * @param {Parameters<typeof emitBatch>[2]} features
+ * @param {NonNullable<Parameters<typeof emitBatch>[3]>} options
+ * @returns {BuiltBatch} */
+function emitJobs(count, jobAt, layout, features, options, replay = undefined){
+    const clock = import.meta.BOTTLIFY_DIAGNOSTICS !== false && options.timings === true
+        ? ()=>performance.now() : ()=>0;
+    const leaveOut = leftOut(options);
+    const m = new ModuleBuilder(options.room);
+    const context = contextOf(m, count, layout, features, options, leaveOut);
     const emitAt = clock();
     const under = optionsOf(contextKey(layout, features, options, leaveOut));
     /** @type {string[] | undefined} */
@@ -261,27 +333,14 @@ function emitJobs(count, jobAt, layout, features, options, replay = undefined){
                 copiesIndex = translation.copiesIndex;
                 rows.emitted(index, translation);
             }
-            const exportName = exportNameOf(index);
-            m.exportFunction(exportName, functionIndex);
             functions[index] = functionIndex;
-            // Named by its address, so a browser's CPU profile of the engine
-            // says which regions the time went to; the names in the order of
-            // the functions, the copies' first (`emitCopies`).
-            const named = `r${entry.toString(16).padStart(8, '0')}`;
+            exportRegion(m, index, entry, functionIndex, copiesIndex, options.firstCallBytes);
+            const exportName = exportNameOf(index);
             bodies.push({ name: exportName, bytes: m.bodyOf(functionIndex).length });
             if (copiesIndex >= 0)
             {
-                m.nameFunction(copiesIndex, `${named}-copies`);
-                // Its region calls it alone: exported to be compiled ahead of that, where that
-                // is worth it (`compileFunctions`).
-                const { length } = m.bodyOf(copiesIndex);
-                if (length >= (options.firstCallBytes ?? FIRST_CALL_BYTES))
-                {
-                    m.exportFunction(copiesOf(exportName), copiesIndex);
-                }
-                bodies.push({ name: copiesOf(exportName), bytes: length });
+                bodies.push({ name: copiesOf(exportName), bytes: m.bodyOf(copiesIndex).length });
             }
-            m.nameFunction(functionIndex, named);
         }
         catch (e){
             rows.failed(index, (e instanceof Error ? e.message : String(e)).slice(0, 160));

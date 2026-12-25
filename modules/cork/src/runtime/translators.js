@@ -512,8 +512,8 @@ export function createTranslators(state){
         && typeof store.nameOf === 'function' && typeof store.warm === 'function'
         && readerOf(store) !== undefined;
     /**
-     * A stored batch's regions cut out, or all of it, as a module with the functions named
-     * compiled, made on a translator (`StoredWanted`); null where none is free or the record is
+     * Regions of stored batches in one module, or a batch as it is, the functions asked for
+     * compiled, made on a translator (`StoredWanted`); null where none is free or a record is
      * not in memory.
      *
      * @param {any} store @param {StoredWanted} from
@@ -702,6 +702,7 @@ export function createTranslators(state){
         batchRooms,
         imageScans,
         emitOptions,
+        optionsNow,
         postBatch,
         dropTranslator,
         attachTranslator,

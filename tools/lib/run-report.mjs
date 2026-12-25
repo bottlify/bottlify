@@ -114,21 +114,21 @@ export function describeCodeMarks(cork){
 
 /**
  * What an executor took of the translations stored before it, in one line: its hits and
- * misses, and the regions it cut out of stored batches rather than take those whole.
+ * misses, and the modules it put its stored regions into rather than take their batches whole.
  *
  * @param {any} cork  a runtime's diagnostics
  * @returns {string}
  */
 export function describeStart(cork){
-    const cut = cork?.cutBatches;
-    if (cut === undefined)
+    const gathered = cork?.gathered;
+    if (gathered === undefined)
     {
         return 'stored translations: not measured';
     }
     return `stored translations: ${cork.cacheHits} of ${cork.cacheHits + cork.cacheMisses} regions`
-        + ` taken; ${cut.regions} cut out of ${cut.batches} batches (${mib(cut.bytes)} MiB) in`
-        + ` ${cut.cuts} cuts (${mib(cut.spent)} MiB), ${cut.whole} of those batches taken whole`
-        + ` since; holds ${cork.heldModules} modules, ${mib(cork.heldBytes)} MiB`;
+        + ` taken; ${gathered.regions} of ${gathered.batches} batches in ${gathered.modules}`
+        + ` modules, ${gathered.along} of them along with others, and ${gathered.whole} batches`
+        + ` whole; holds ${cork.heldModules} modules, ${mib(cork.heldBytes)} MiB`;
 }
 
 /**

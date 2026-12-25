@@ -797,7 +797,7 @@ export function createDiagnostics(state){
             toStoredRegion: counts.toStoredRegion,
             missNoModule: counts.missNoModule,
             // The stored batches this one cut regions out of rather than take whole.
-            cutBatches: rt.cutBatches(),
+            gathered: rt.taken(),
             // Store hits whose batch module a runtime sharing the store had
             // compiled already, and what the shared modules hold.
             sharedModules: counts.sharedModules,
@@ -815,7 +815,7 @@ export function createDiagnostics(state){
             compiledAhead: counts.compiledAhead,
             firstCalls: { ...counts.firstCalls, left: counts.leftToCall },
             waitedCompiled: counts.waitedCompiled,
-            // Stored modules a translator read, cut and compiled (`makeStored`).
+            // Modules of stored regions a translator made (`makeStored`).
             madeApart: counts.madeApart,
             compiledApart: counts.compiledApart,
             formedWaiting: counts.formedWaiting,

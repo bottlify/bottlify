@@ -6,7 +6,7 @@
 
 /**
  * Batch modules of the micro workloads' images, for the tests of what is read off one
- * (`cut-module.js`, `module-functions.js`).
+ * (`gathered.js`, `module-functions.js`).
  */
 
 import { readFileSync, readdirSync } from 'node:fs';

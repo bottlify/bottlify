@@ -5,7 +5,7 @@
  */
 
 /**
- * A batch module's bytes read section by section, no engine asked: what a cut (`cut-module.js`)
+ * A batch module's bytes read section by section, no engine asked: what a step (`gathered.js`)
  * and a relink from stored modules (`module-functions.js`) find a region's functions by.
  */
 

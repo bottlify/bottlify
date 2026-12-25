@@ -209,13 +209,13 @@ export function engineContractProblem(engineModule, url){
  * @property {number} [hotThreshold]     Times the interpreter reaches a jump target before the
  *     address is a region candidate (the cork host's count), 128 at most: past it no count
  *     of a byte reaches it. Default 64.
- * @property {number} [moduleBytes]  What the process keeps for a wasm module beside its bytes:
- *     regions are cut out of a stored batch until the cuts, each with this, have cost its wasm;
- *     then the batch is taken whole. Default 16384.
- * @property {boolean} [cutStored]  Regions are cut out of a stored batch while that is less than
- *     the batch; false takes each batch whole. Default true.
+ * @property {number} [moduleBytes]  What the process keeps for a wasm module beside its bytes: a
+ *     stored batch is charged its part of it at each module made for some of its regions, and
+ *     once that comes to what the rest weighs, the rest comes along. Default 16384.
+ * @property {boolean} [cutStored]  A step's regions of any stored batches go into one module;
+ *     false takes each batch whole. Default true.
  * @property {number} [sharedWholeBytes]  The largest stored module taken whole for a few of its
- *     regions because another executor runs it so; 0 cuts all. Default 10 MiB.
+ *     regions because another executor runs it so; 0 gathers from all. Default 10 MiB.
  * @property {number} [sharedModulePart]  The part of such a module an executor is charged where
  *     another pays for it: one in so many. Default 3.
  * @property {number} [hotDecay]  Instructions a host retires between two halvings of every
@@ -744,9 +744,10 @@ export function engineContractProblem(engineModule, url){
  * @property {number} [missPrecision]  Of the modes, for another x87 precision control.
  * @property {number} [missFloats]     Of the modes, with floats where this run rounds.
  * @property {number} [missNoModule]   Misses whose record named a module the store no longer had.
- * @property {{ batches: number, bytes: number, cuts: number, regions: number, spent: number,
- *     whole: number }} [cutBatches]  The stored batches regions were cut out of, with their wasm,
- *     the cuts and their regions, what the cuts cost, and the batches taken whole since.
+ * @property {{ modules: number, regions: number, along: number, parts: number, whole: number,
+ *     batches: number }} [gathered]  Stored regions put into modules by steps: the modules, the
+ *     regions, those that came along unasked, the batches of each module added up, the batches
+ *     all of which was wanted at once, and how many batches there were.
  * @property {number} [hitsFormedAgain]  Hits formed again as their record says, the region formed
  *     here otherwise (beside other regions, or before its callees were known).
  * @property {number} [formedAsRecorded]  Hits formed once, as their record says: the store

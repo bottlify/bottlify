@@ -1336,7 +1336,9 @@ test('a process whose range lies elsewhere compiles a stored batch module from t
             }) ?? null };
     /** @param {any} given @param {number} stateAt */
     const run = async(given, stateAt)=>{
-        const m = machine({ store: given, bundleId: 'test' }, 4 << 20, {}, stateAt);
+        // As it is: gathered, a region's functions are copied out of the store.
+        const m = machine({ store: given, bundleId: 'test', cutStored: false }, 4 << 20, {},
+            stateAt);
         m.write(CODE, COUNTDOWN);
         m.setReg(4, 0x80000);
         m.runtime.noteHot(CODE);
@@ -5582,8 +5584,8 @@ test('a region a run took from the store and never entered is forgotten; one it 
 
 for (const answers of ['later', 'now', 'linked'])
 {
-    test(`a few regions of a stored batch are cut out of it, until the cuts cost what it does; a`
-        + ` batch mostly wanted is taken whole (a store answering ${answers})`, async()=>{
+    test(`a few regions of a stored batch are taken without it, and the rest come along once that`
+        + ` has cost as much; all of it is the batch (a store answering ${answers})`, async()=>{
     // An executor that met one function of another's batch of hundreds held the
     // whole batch for it: Doom 3's third executor 50 MB for 180 regions.
     /** @type {Map<string, Uint8Array>} */
@@ -5626,29 +5628,30 @@ for (const answers of ['later', 'now', 'linked'])
         };
         const whole = await run(LOOPS);
         assert.equal(whole.modules, 1, 'the eight in one batch');
-        const cutOf = (/** @type {any} */ said)=>said.cutBatches;
+        const saidOf = (/** @type {any} */ said)=>said.gathered;
         const one = await run([LOOPS[3]]);
         assert.ok((one.heldBytes ?? 0) < (whole.heldBytes ?? 0) / 2,
             `one region held ${one.heldBytes} bytes of the batch's ${whole.heldBytes}`);
         assert.deepEqual([one.cacheHits, one.cacheMisses], [1, 0], 'taken, not made again');
-        const { batches, bytes, cuts, regions, spent, whole: taken } = cutOf(one);
-        assert.deepEqual([batches, cuts, regions, taken], [1, 1, 1, 0]);
-        assert.equal(bytes, whole.heldBytes);
-        assert.equal(spent, one.heldBytes, 'a cut costs its wasm, and here nothing beside');
-        // A batch smaller than what a module costs beside its wasm is taken whole at once.
-        const small = await run([LOOPS[5]], 64 << 10);
-        assert.equal(small.heldBytes, whole.heldBytes, 'the small batch taken whole');
-        assert.equal(cutOf(small).cuts, 0);
-        // Asked for one at a time, the batch is taken once the cuts have cost its wasm.
+        assert.deepEqual(saidOf(one), { modules: 1, regions: 1, along: 0, parts: 1, whole: 0,
+            batches: 1 });
+        // All of a batch is the batch.
+        const again = await run(LOOPS);
+        assert.deepEqual([again.heldBytes, saidOf(again).whole, saidOf(again).modules],
+            [whole.heldBytes, 1, 0]);
+        // Asked for one at a time, the rest comes along once the steps have cost it.
         const apart = await run(LOOPS, 0, 1);
         assert.deepEqual([apart.cacheHits, apart.cacheMisses], [8, 0]);
-        assert.equal(cutOf(apart).whole, 1);
-        assert.ok(cutOf(apart).spent < Number(whole.heldBytes)
-            && Number(apart.heldBytes) < 2 * Number(whole.heldBytes), `held ${apart.heldBytes}`);
+        assert.ok(saidOf(apart).along > 0 && saidOf(apart).regions === 8
+            && saidOf(apart).modules < 8, JSON.stringify(saidOf(apart)));
+        assert.ok(Number(apart.heldBytes) < 2 * Number(whole.heldBytes), `held ${apart.heldBytes}`);
+        // Sooner where a module costs more beside its wasm.
+        const dear = await run(LOOPS, 64 << 10, 1);
+        assert.equal(saidOf(dear).modules, 2);
         // A batch a runtime of this thread has compiled already is taken as it is.
         await run([...LOOPS], 64 << 10, 8, 1 << 20);
         const shared = await run([LOOPS[6]], 0, 8, 1 << 20);
-        assert.deepEqual([shared.heldBytes, cutOf(shared).cuts], [whole.heldBytes, 0]);
+        assert.deepEqual([shared.heldBytes, saidOf(shared).modules], [whole.heldBytes, 0]);
     });
 }
 

@@ -76,8 +76,8 @@ export const SETTINGS = {
     codeByBytes: { kind: 'host', value: false,
         doc: 'Whether the engine keeps one compiled code for a module\'s bytes in every worker of'
             + ' the process, as V8 does: a stored module another executor runs is then taken whole'
-            + ' and charged in part (`sharedWholeBytes`); else it is cut and charged as if nobody'
-            + ' ran it.' },
+            + ' and charged in part (`sharedWholeBytes`); else gathered from and paid for as if'
+            + ' nobody ran it.' },
     doorbell: { kind: 'host', value: undefined, shown: 'none',
         doc: 'The words a translation worker rings after it answers: the count of answers'
             + ' posted and the bell the engine thread sleeps on, its count followed by the'
@@ -402,17 +402,19 @@ export const SETTINGS = {
         doc: 'Jumps to a target before it is a candidate, 128 at most: past it no count'
             + ' of a byte reaches it.' },
     moduleBytes: { kind: 'test', value: 16 << 10, shown: '16 KiB',
-        doc: 'What the process keeps for a wasm module beside its bytes. Regions are cut out of'
-            + ' a stored batch until the cuts, each with this, have cost its wasm; then the'
-            + ' batch is taken whole.' },
+        doc: 'What the process keeps for a wasm module beside its bytes. A stored batch'
+            + ' is charged its part of this and of the wasm every module has at each'
+            + ' module made for some of its regions; once that comes to what the rest of'
+            + ' it weighs, the rest comes along.' },
     cutStored: { kind: 'test', value: true,
-        doc: 'Regions are cut out of a stored batch while that is less than the batch; `false`'
-            + ' takes each batch whole.' },
+        doc: 'A step\'s regions of any stored batches go into one module; `false` takes'
+            + ' each batch whole.' },
     sharedWholeBytes: { kind: 'test', value: 10 << 20, shown: '10 MiB',
-        doc: 'The largest stored module taken whole for a few of its regions because another'
-            + ' executor of the process runs it so: the code is then one for both, where regions'
-            + ' cut out of it are a copy. Its bytes are walked again on the thread that takes it,'
-            + ' some 0.5 ms a megabyte; a larger one is cut as if nobody ran it, and 0 cuts all.' },
+        doc: 'The largest stored module taken whole for a few of its regions because'
+            + ' another executor of the process runs it so: the code is then one for both,'
+            + ' where regions gathered from it are a copy. Its bytes are walked again on'
+            + ' the thread that takes it, some 0.5 ms a megabyte; a larger one is gathered'
+            + ' from as if nobody ran it, and 0 gathers from all.' },
     sharedModulePart: { kind: 'test', value: 3,
         doc: 'An executor running a stored module whole that another pays for is charged this'
             + ' part of it (a third): its instance and the records of its regions.' },

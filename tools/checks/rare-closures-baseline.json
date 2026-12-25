@@ -2036,9 +2036,6 @@
  "modules/cork/src/runtime/copies.js": [
   "(anonymous)"
  ],
- "modules/cork/src/runtime/cut-module.js": [
-  "(anonymous)"
- ],
  "modules/cork/src/runtime/diagnostics.js": [
   "hotForms",
   "nanFirst"
@@ -2086,7 +2083,6 @@
   "compileStored",
   "lookUpOn",
   "recordMissing",
-  "storedModule",
   "summaryKept"
  ],
  "modules/cork/src/runtime/stored-functions.js": [

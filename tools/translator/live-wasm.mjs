@@ -38,7 +38,7 @@ const LENGTHS = [12, 24, 48], LOOKED = 6 << 20;
 /** The bytes that stand for a sequence taken out: a call, and three operands for it. */
 const CALL = 9;
 
-/** A module's functions, told apart as a batch is written (`cut-module.js`).
+/** A module's functions, told apart as a batch is written (`gathered.js`).
  * @param {Uint8Array} wasm @returns {Parts} */
 export function partsOf(wasm){
     const sections = sectionsOf(wasm);

@@ -27,7 +27,9 @@ import { formFirst } from './first-form.js';
 import { ownSpan } from './translated-once.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { turning } from '@bottlify/cellar/advanced';
-import { Cut, cutWorth } from './cut-module.js';
+import { optionsNow } from './emit-built.js';
+import { Gathered, askedOf, createTaken, gather, numberOf, renumber } from './gathered.js';
+import { ModuleFunctions } from './module-functions.js';
 import { same } from './stored-functions.js';
 import { TRANSFER_CHECKS_VARIANT, cacheKeys, moduleKey, packRegion,
     unpackRegion } from './cache.js';
@@ -36,6 +38,23 @@ import { regionOfSummary, summaryOf } from './summary.js';
 import { usesX87 } from './variants.js';
 import { WordPage } from './record-words.js';
 import { StoredBlocks } from './stored-blocks.js';
+
+/** A store hit no instance here has, and its region's address.
+ * @typedef {{ cached: import('./cache.js').StoredRegion, entry: number }} Hit */
+/**
+ * What a step takes of the store (`stepOf`): `ready`, by its key, a module this thread has
+ * compiled; `whole`, a batch taken as it is; `together`, those whose regions go into one module.
+ * `wanted`: the hits it is for; another of the same batch may run here already.
+ * @typedef {{ wanted: Set<import('./cache.js').StoredRegion>,
+ *     ready: Map<string, WebAssembly.Module>, whole: Map<string, Hit[]>,
+ *     together: Map<string, Hit[]> }} Step
+ */
+/**
+ * A step as it is read: its modules by their batches' keys, null for one that is gone, the
+ * `bytes` of those to go together, and the keys `left` to read.
+ * @typedef {{ step: Step, modules: Map<string, import('./state.js').StoredModule | Gathered
+ *     | null>, bytes: Map<string, Uint8Array>, left: string[] }} Taking
+ */
 
 /** @typedef {import('./state.js').Lookup} Lookup */
 /** Null: none to be had. @typedef {import('./summary.js').RegionSummary | null} MaybeSummary */
@@ -277,7 +296,7 @@ export function createStore(state){
     };
     /**
      * The running regions whose records name a module another executor relinked of the
-     * same code, to move there as a store hit takes its module (`takeModule`), and the
+     * same code, to move there as a store hit takes its module (`takeModules`), and the
      * rest: the executors then hold one copy of the bytes, one compiled module in V8.
      *
      * @param {import('./state.js').RegionRecord[]} records  running, none relinked here
@@ -287,42 +306,30 @@ export function createStore(state){
      */
     const relinkedElsewhere = async(records, store)=>{
         const linked = await linkedRecords(records, store);
-        /** @type {Map<string, { record: import('./state.js').RegionRecord,
-         *     cached: import('./cache.js').StoredRegion }[]>} */
-        const byModule = new Map();
-        const left = [];
-        for (const [i, record] of records.entries())
-        {
+        const left = records.filter((_, i)=>linked[i] === null);
+        const ones = records.flatMap((record, i)=>{
             const cached = linked[i];
-            if (cached === null)
+            return cached === null ? [] : [{ record, cached }];
+        });
+        const step = stepOf(ones.map(({ cached })=>cached), at=>ones[at].record.entry);
+        const modules = await takeModules(store, step).catch(()=>new Map());
+        /** @type {import('./state.js').Waiting[]} */
+        const waiting = [];
+        for (const { record, cached } of ones)
+        {
+            const key = /** @type {string} */ (cached.moduleKey);
+            // Taken in this step, its record says its number there already.
+            const from = takenFor(step, modules, cached);
+            const instance = from === undefined ? instanceOf(cached) : null;
+            if (from === null || from === undefined && instance === null)
             {
                 left.push(record);
                 continue;
             }
-            const key = /** @type {string} */ (cached.moduleKey);
-            const ones = byModule.get(key) ?? [];
-            ones.push({ record, cached });
-            byModule.set(key, ones);
-        }
-        /** @type {import('./state.js').Waiting[]} */
-        const waiting = [];
-        for (const [key, ones] of byModule)
-        {
-            const instance = batchInstances.get(key) ?? null;
-            const taken = instance !== null ? undefined : await Promise.resolve(storedModule(
-                store, key, ones.map(({ cached })=>cached))).catch(()=>null) ?? null;
-            if (taken === null)
-            {
-                left.push(...ones.map(({ record })=>record));
-                continue;
-            }
-            for (const { record, cached } of ones)
-            {
-                waiting.push({ one: record, words: cached.words, at: 0, instance,
-                    source: taken instanceof Cut ? taken : key,
-                    bytes: taken instanceof Cut ? taken.bytes : taken,
-                    relink: { store: null, key } });
-            }
+            waiting.push({ one: record, words: cached.words, at: 0, instance,
+                source: from instanceof Gathered ? from : key,
+                bytes: from instanceof Gathered ? from.bytes : from,
+                relink: { store: null, key } });
         }
         return { waiting, left };
     };
@@ -887,7 +894,7 @@ export function createStore(state){
      *
      * @param {any} one  a formed region
      * @param {import('./cache.js').StoredRegion | null} cached
-     * @param {import('./state.js').StoredModule | Cut | null} [moduleBytes]  compiled
+     * @param {import('./state.js').StoredModule | Gathered | null} [moduleBytes]  compiled
      *     already where a runtime sharing the store compiled it
      */
     const settle = (one, cached, moduleBytes)=>{
@@ -899,9 +906,9 @@ export function createStore(state){
                 counts.missNoRecord++;
             }
         }
-        else if (moduleBytes instanceof Cut)
+        else if (moduleBytes instanceof Gathered)
         {
-            one.cut = moduleBytes;
+            one.gathered = moduleBytes;
         }
         else if (moduleBytes !== undefined)
         {
@@ -916,7 +923,7 @@ export function createStore(state){
         {
             // Its batch's instance, held until the region is published. The
             // module is not read for it, and counts as used all the same.
-            one.batchInstance = batchInstances.get(cached.moduleKey);
+            one.batchInstance = instanceOf(cached) ?? undefined;
             if (one.batchInstance === undefined)
             {
                 counts.missNoModule++;
@@ -930,7 +937,7 @@ export function createStore(state){
         if (one.cached !== null)
         {
             takenHere.set(storeKey(one), keyOf(one.region.entry, one.entryTop));
-            one.came = moduleBytes instanceof Cut ? 'cut'
+            one.came = moduleBytes instanceof Gathered ? 'gathered'
                 : moduleBytes === undefined ? 'instance' : 'module';
             counts.cacheHits++;
             trace('hit', one);
@@ -957,133 +964,213 @@ export function createStore(state){
         return true;
     };
 
-    /**
-     * What was cut out of each stored batch, by its module's key: the cuts and their regions,
-     * what they cost the process, the batch's wasm, and whether it was taken whole since.
-     * @type {Map<string, { cuts: number, regions: number, spent: number, bytes: number,
-     *     whole: boolean }>}
-     */
-    const cutFrom = new Map();
-    /** Those batches together. */
-    const cutBatches = ()=>{
-        const said = { batches: 0, bytes: 0, cuts: 0, regions: 0, spent: 0, whole: 0 };
-        for (const one of cutFrom.values())
-        {
-            said.batches++;
-            said.bytes += one.bytes;
-            said.cuts += one.cuts;
-            said.regions += one.regions;
-            said.spent += one.spent;
-            said.whole += one.whole ? 1 : 0;
-        }
-        return said;
-    };
+    /** What was taken of the stored batches by steps, and where it is. */
+    const taken = createTaken(settings.moduleBytes);
+    /** Opens a stored module on this thread. */
+    const functions = new ModuleFunctions();
 
     /**
-     * The batch module a store hit still needs read, by its key: none for a region
-     * with a module of its own or a batch this run has an instance of. What
-     * `lookUpOn` and `lookUpLater` both settle a hit by.
-     *
-     * @param {import('./cache.js').StoredRegion | null | undefined} cached
-     * @returns {string | undefined}
+     * The instance a store hit's region runs in here already: its batch's, or one its region came
+     * in with another step's, by whose number the record says it from then on. Null for none.
+     * @param {import('./cache.js').StoredRegion} cached
      */
-    const moduleWanted = cached=>{
+    const instanceOf = cached=>{
+        const key = /** @type {string} */ (cached.moduleKey);
+        const batch = batchInstances.get(key);
+        if (batch !== undefined)
+        {
+            return batch;
+        }
+        const home = taken.homeOf(key, numberOf(cached));
+        home && renumber(cached, home.number);
+        return home?.instance ?? null;
+    };
+    /** Whether a store hit still needs a module: none does with a module of its own, or whose
+     * region runs here (`instanceOf`).
+     * @param {import('./cache.js').StoredRegion | null | undefined} cached */
+    const wantsModule = cached=>{
         const key = cached?.moduleKey;
-        return key !== undefined && !batchInstances.has(key) ? key : undefined;
+        return key !== undefined && !batchInstances.has(key)
+            && taken.homeOf(key, numberOf(/** @type {any} */ (cached))) === null;
     };
     /** A batch module's record as the store answered it: its module's bytes, or none.
      * @param {Uint8Array | null} bytes */
     const moduleIn = bytes=>(bytes === null
         ? null : unpackRegion(bytes, cacheVersion)?.module ?? null);
-    /** What the cuts of a batch have cost with one more module (`cutWorth`). @param {string} key */
-    const costOn = key=>(cutFrom.get(key)?.spent ?? 0) + settings.moduleBytes;
-    /** The same for the choice between a cut and the whole: one another executor of the process
-     * runs whole is had whole for next to nothing, so a cut of it is never worth it, up to the
-     * size a thread may walk at a time (`sharedWholeBytes`). @param {string} key */
-    const spentOn = key=>(settings.cutStored === false ? Infinity
-        : rt.codeShared?.moduleElsewhere(key) === true
-            ? Math.max(costOn(key), settings.sharedWholeBytes) : costOn(key));
-    /** A cut of so many regions was taken, or the batch whole (`cut` null).
-     * @param {string} key @param {number} count @param {number | null} cut  its bytes
-     * @param {number} bytes  the batch's */
-    const noteCut = (key, count, cut, bytes)=>{
-        const before = cutFrom.get(key);
-        if (cut !== null)
-        {
-            cutFrom.set(key, { cuts: (before?.cuts ?? 0) + 1,
-                regions: (before?.regions ?? 0) + count, spent: costOn(key) + cut,
-                bytes, whole: false });
-        }
-        else if (before !== undefined)
-        {
-            before.whole = true;
-        }
-    };
+    /** What functions are emitted under now: none of others goes into a module with them. */
+    const under = ()=>optionsNow(emitLayout, found, rt.emitOptions());
     /**
-     * What a step takes of a stored batch no instance of which runs here: its regions cut out
-     * (`cutWorth`), or all of it.
-     * @template {Uint8Array | WebAssembly.Module} M
-     * @param {string} key @param {M | null} module  compiled: on this thread already, and taken
-     * @param {(import('./cache.js').StoredRegion | null)[]} wanted  the step's hits in it
-     * @param {(module: M) => import('./state.js').StoredModule | null} [keep]
-     * @returns {import('./state.js').StoredModule | Cut | null}  null for no module
+     * Whether a batch is taken as it is, one module for it alone: told so (`cutStored`), run so
+     * by another executor of the process, whose code is then this one's too, or emitted under
+     * other options than now.
+     * @param {string} key @param {import('./cache.js').StoredRegion} cached  of it
+     * @param {string} now  those (`under`)
      */
-    const takeModule = (key, module, wanted, keep = kept=>kept)=>{
-        if (module === null || module instanceof WebAssembly.Module)
-        {
-            return module && keep(module);
-        }
-        const names = namesOf(wanted);
-        const cut = cutWorth(module, names, spentOn(key));
-        noteCut(key, names.size, cut?.length ?? null, module.length);
-        return cut === null ? keep(module) : new Cut(cut);
-    };
-    /** @param {(import('./cache.js').StoredRegion | null)[]} wanted */
-    const namesOf = wanted=>new Set(wanted.map(one=>one?.exportName ?? 'r0'));
+    const takenWhole = (key, cached, now)=>settings.cutStored === false
+        || settings.sharedWholeBytes > 0 && rt.codeShared?.moduleElsewhere(key) === true
+        || cached.options !== now;
     /**
-     * A stored batch's regions made a module by a translator, which reads the store itself: on
-     * this thread inflating a module and cutting it was a third of a stored region's cost. The
-     * record is brought into memory first where it is on the disk; what a translator cannot do
-     * is done here as without one (`storedModule`).
+     * What a step takes of the store for its hits, a batch's by their regions' numbers.
+     * @param {(import('./cache.js').StoredRegion | null)[]} cached
+     * @param {(at: number) => number} entryAt  the address of the region of each
+     * @returns {Step}
+     */
+    const stepOf = (cached, entryAt)=>{
+        /** @type {Step} */
+        const step = { wanted: new Set(), ready: new Map(), whole: new Map(), together: new Map() };
+        const now = under();
+        cached.forEach((one, at)=>{
+            if (one === null || !wantsModule(one))
+            {
+                return;
+            }
+            step.wanted.add(one);
+            const key = /** @type {string} */ (one.moduleKey);
+            if (step.ready.has(key))
+            {
+                return;
+            }
+            const hits = step.whole.get(key) ?? step.together.get(key);
+            if (hits !== undefined)
+            {
+                hits.push({ cached: one, entry: entryAt(at) });
+                return;
+            }
+            const compiled = sharedModule(key);
+            if (compiled !== undefined)
+            {
+                step.ready.set(key, compiled);
+                return;
+            }
+            (takenWhole(key, one, now) ? step.whole : step.together).set(key,
+                [{ cached: one, entry: entryAt(at) }]);
+        });
+        for (const those of [step.whole, step.together])
+        {
+            those.forEach(hits=>hits.sort((a, b)=>numberOf(a.cached) - numberOf(b.cached)));
+        }
+        return step;
+    };
+    /** Of a batch's hits, in their numbers' order, each region once. @param {Hit[]} hits
+     * @returns {import('./gathered.js').Part} */
+    const wantedOf = hits=>{
+        const once = hits.filter(({ cached }, i)=>i === 0
+            || numberOf(cached) !== numberOf(hits[i - 1].cached));
+        return { numbers: once.map(({ cached })=>numberOf(cached)),
+            entries: once.map(({ entry })=>entry) };
+    };
+    /**
+     * The one module of a step's `together`: what it is made of, and what is noted once it is
+     * made, the hits' records saying their regions' numbers in it from then on.
+     * @param {Map<string, Hit[]>} together
+     */
+    const oneOf = together=>{
+        const keys = [...together.keys()];
+        const parts = taken.partsOf(new Map([...together].map(([key, hits])=>
+            [key, wantedOf(hits)])));
+        return { keys, parts,
+            /** @param {Gathered} gathered
+             * @param {Pick<import('./gathered.js').Made, 'whole' | 'parts'>} made
+             * @param {number} length  its wasm's */
+            note(gathered, made, length){
+                taken.made(gathered, keys, parts, made, length);
+                gathered.key = made.whole ? keys[0] : undefined;
+                let first = 0;
+                keys.forEach((key, k)=>{
+                    for (const { cached } of made.whole ? [] : together.get(key) ?? [])
+                    {
+                        renumber(cached, first + parts[k].numbers.indexOf(numberOf(cached)));
+                    }
+                    first += parts[k].numbers.length;
+                });
+            } };
+    };
+    /** That module made on this thread, of the batches' bytes.
+     * @param {ReturnType<typeof oneOf>} one @param {Map<string, Uint8Array>} bytesOf  by key
+     * @param {Gathered} [gathered] */
+    const gatherHere = ({ keys, parts, note }, bytesOf, gathered = new Gathered())=>{
+        const made = gather(parts, k=>{
+            const wasm = bytesOf.get(keys[k]);
+            return wasm !== undefined && functions.open(wasm) ? functions : null;
+        }, emitLayout, found, { ...rt.emitOptions(), room: undefined });
+        functions.close();
+        if (made === null)
+        {
+            return null;
+        }
+        note(gathered, made, made.wasm.length);
+        gathered.bytes = made.wasm;
+        return gathered;
+    };
+    /**
+     * A module of stored batches made by a translator, which reads the store itself: on
+     * this thread inflating a module and going through it was a third of a stored region's cost.
+     * The records are brought into memory first where they are on the disk; what a translator
+     * cannot do is done here as without one.
      *
-     * @param {any} store @param {string} key
-     * @param {(import('./cache.js').StoredRegion | null)[]} wanted
+     * @param {any} store @param {ReturnType<typeof oneOf>} one
+     * @param {boolean} [asIs]  the one batch of it as it is
      */
-    const madeApart = (store, key, wanted)=>{
-        const names = namesOf(wanted);
-        const ask = ()=>rt.makeStored(store, { name: store.nameOf(key), names: [...names],
-            spent: spentOn(key) });
+    const madeApart = (store, one, asIs = false)=>{
+        const { keys, parts, note } = one;
+        const gathered = new Gathered();
+        const ask = ()=>rt.makeStored(store, { names: keys.map(key=>store.nameOf(key)), parts, asIs,
+            options: rt.optionsNow() });
         /** @type {import('./state.js').Compiling} */
         const making = { length: 0, ahead: true, start: async()=>{
             let made = await ask();
-            if (made === null && await store.warm(key))
+            if (made === null && (await Promise.all(keys.map(key=>store.warm(key)))).every(Boolean))
             {
                 made = await ask();
             }
-            if (made === null)
+            if (made !== null)
             {
-                const here = await store.withRecord(key, (/** @type {Uint8Array} */ record)=>
-                    takeModule(key, moduleIn(record), wanted, bytes=>bytes.slice()));
-                if (here === null)
+                keys.forEach(key=>store.touch?.(key));
+                note(gathered, made, made.length);
+                making.length = made.length;
+                return made.module;
+            }
+            /** @type {Map<string, Uint8Array>} */
+            const own = new Map();
+            for (const key of keys)
+            {
+                const wasm = await ownModule(store, key);
+                if (wasm === null)
                 {
                     throw new Error('the store let the module go before it was compiled');
                 }
-                cut.key = here instanceof Cut ? undefined : key;
-                const bytes = here instanceof Cut ? here.bytes : here;
-                making.length = bytes.length;
-                making.ahead = false;
-                return turning(WebAssembly.compile(
-                    /** @type {Uint8Array<ArrayBuffer>} */ (bytes)));
+                own.set(key, wasm);
             }
-            store.touch?.(key);
-            noteCut(key, names.size, made.cut ? made.length : null, made.bytes);
-            cut.key = made.cut ? undefined : key;
-            making.length = made.length;
-            return made.module;
+            /** @type {Uint8Array} */
+            let bytes;
+            if (asIs)
+            {
+                gathered.key = keys[0];
+                bytes = /** @type {Uint8Array} */ (own.get(keys[0]));
+            }
+            else
+            {
+                if (gatherHere(one, own, gathered) === null)
+                {
+                    throw new Error('a stored module this cannot read');
+                }
+                bytes = /** @type {Uint8Array} */ (gathered.bytes);
+                gathered.bytes = making;
+            }
+            making.length = bytes.length;
+            const module = await turning(WebAssembly.compile(
+                /** @type {Uint8Array<ArrayBuffer>} */ (bytes)));
+            await rt.compiledAhead(module, askedOf(parts, gathered.key !== undefined));
+            return module;
         } };
-        const cut = new Cut(making);
-        return cut;
+        gathered.bytes = making;
+        return gathered;
     };
+    /** A stored module's bytes, the caller's own, null for none there.
+     * @param {any} store @param {string} key @returns {Promise<Uint8Array | null>} */
+    const ownModule = async(store, key)=>(typeof store.withRecord === 'function'
+        ? store.withRecord(key, (/** @type {Uint8Array} */ record)=>moduleIn(record)?.slice() ?? null)
+        : moduleIn(await store.get(key)));
     /**
      * A batch module compiled from its record inside the store's read (`withRecord`),
      * as the bytes are not the runtime's past it; off this thread where the work here
@@ -1122,36 +1209,107 @@ export function createStore(state){
             return null;
         }
     };
+    /** A batch as `madeApart` takes it, whole. @param {string} key @param {Hit[]} hits
+     * @returns {ReturnType<typeof oneOf>} */
+    const asItIs = (key, hits)=>{
+        const parts = [wantedOf(hits)];
+        return { keys: [key], parts, note(gathered, made, length){
+            taken.made(gathered, [key], parts, made, length);
+            gathered.key = key;
+        } };
+    };
+    /** All of a step's modules left to a translator. @param {any} store @param {Taking} taking */
+    const takeApart = (store, { step: { whole, together }, modules, left })=>{
+        left.length = 0;
+        for (const [key, hits] of whole)
+        {
+            modules.set(key, madeApart(store, asItIs(key, hits), true));
+        }
+        if (together.size > 0)
+        {
+            const gathered = madeApart(store, oneOf(together));
+            for (const key of together.keys())
+            {
+                modules.set(key, gathered);
+            }
+        }
+    };
+    /** @param {any} store @param {Step} step @returns {Taking} */
+    const beginTaking = (store, step)=>{
+        const { ready, whole, together } = step;
+        /** @type {Taking} */
+        const taking = { step, modules: new Map(ready), bytes: new Map(),
+            left: [...whole.keys(), ...together.keys()] };
+        if (rt.holding() && taking.left.length > 0 && rt.makesStored(store))
+        {
+            takeApart(store, taking);
+        }
+        return taking;
+    };
     /**
-     * A batch module the store holds, as a step takes it (`takeModule`): compiled in the
-     * read (`withRecord`), or from the copy `bytes` hands. Undefined or a promise: later.
-     *
-     * @param {any} store @param {string} key
-     * @param {(import('./cache.js').StoredRegion | null)[]} wanted  the step's hits in it
-     * @param {(key: string) => Uint8Array | null | undefined | Promise<Uint8Array | null>}
-     *     [bytes]
-     * @returns {import('./state.js').StoredModule | Cut | null | undefined
-     *     | Promise<import('./state.js').StoredModule | Cut | null>}
+     * Reads the next of `left`: one taken whole is compiled in the read (`withRecord`), or its
+     * bytes are what `answerOf` hands. Undefined or a promise: later.
+     * @param {any} store @param {Taking} taking
+     * @param {(key: string) => Uint8Array | null | undefined | Promise<Uint8Array | null>} answerOf
+     * @returns {boolean | Promise<boolean>}  false where the store has no answer now
      */
-    const storedModule = (store, key, wanted, bytes = name=>store.get(name))=>{
-        const compiled = sharedModule(key);
-        if (compiled !== undefined)
+    const takeNext = (store, { step, modules, bytes, left }, answerOf)=>{
+        const key = /** @type {string} */ (left.shift());
+        const hits = step.whole.get(key);
+        /** One past the size this thread may walk is gone through once, its regions taken.
+         * @param {Uint8Array} module */
+        const fits = module=>hits === undefined || settings.cutStored === false
+            || hits[0].cached.options !== under() || module.length <= settings.sharedWholeBytes;
+        let together = hits === undefined;
+        /** @param {import('./state.js').StoredModule | null | undefined} module */
+        const got = module=>{
+            if (module === undefined)
+            {
+                return false;
+            }
+            together ||= module instanceof Uint8Array && !fits(module);
+            if (together && hits !== undefined)
+            {
+                step.together.set(key, hits);
+            }
+            together && module !== null ? bytes.set(key, /** @type {Uint8Array} */ (module))
+                : modules.set(key, module);
+            return true;
+        };
+        const answer = typeof store.withRecord === 'function'
+            ? store.withRecord(key, (/** @type {Uint8Array} */ record)=>{
+                const module = moduleIn(record);
+                together ||= module !== null && !fits(module);
+                return module === null ? null
+                    : together ? module.slice() : compileStored(store, key, module);
+            }) : answerOf(key);
+        const module = typeof store.withRecord === 'function' ? answer
+            : answer instanceof Promise ? answer.then(moduleIn)
+                : answer === undefined ? undefined : moduleIn(answer);
+        return module instanceof Promise ? module.then(got) : got(module);
+    };
+    /** All are read: those to go together are put into their one module.
+     * @param {Taking} taking @returns {Taking['modules']} */
+    const endTaking = ({ step, modules, bytes })=>{
+        const together = new Map([...step.together].filter(([key])=>bytes.has(key)));
+        const gathered = together.size === 0 ? null : gatherHere(oneOf(together), bytes);
+        together.forEach((_, key)=>modules.set(key, gathered));
+        return modules;
+    };
+    /** What a step's hit is in: its module, null for one that is gone, undefined where the step
+     * took none for it. @param {Step} step @param {Taking['modules']} modules
+     * @param {import('./cache.js').StoredRegion | null} cached */
+    const takenFor = (step, modules, cached)=>(cached === null || !step.wanted.has(cached)
+        ? undefined : modules.get(cached.moduleKey ?? '') ?? null);
+    /** A step's modules where the store answers later (`Taking`).
+     * @param {any} store @param {Step} step @returns {Promise<Taking['modules']>} */
+    const takeModules = async(store, step)=>{
+        const taking = beginTaking(store, step);
+        while (taking.left.length > 0)
         {
-            return takeModule(key, compiled, wanted);
+            await takeNext(store, taking, key=>store.get(key));
         }
-        if (rt.holding() && rt.makesStored(store))
-        {
-            return madeApart(store, key, wanted);
-        }
-        if (typeof store.withRecord === 'function')
-        {
-            return store.withRecord(key, (/** @type {Uint8Array} */ record)=>takeModule(
-                key, moduleIn(record), wanted, module=>compileStored(store, key, module)));
-        }
-        const answer = bytes(key);
-        return answer instanceof Promise
-            ? answer.then(got=>takeModule(key, moduleIn(got), wanted))
-            : answer === undefined ? undefined : takeModule(key, moduleIn(answer), wanted);
+        return endTaking(taking);
     };
     // Current region records name their modules by key. Decode them inside
     // the Cellar read. An older record with inline wasm needs an owned read
@@ -1478,8 +1636,8 @@ export function createStore(state){
         const { formed } = step;
         const known = step.known ??= new Map();
         /** @type {Lookup} */
-        const lookup = step.lookup ?? { fetched: false, cached: [], wanted: null,
-            modules: new Map(), done: false };
+        const lookup = step.lookup ?? { fetched: false, cached: [], modules: new Map(),
+            done: false };
         step.lookup = lookup;
         if (lookup.done)
         {
@@ -1532,34 +1690,29 @@ export function createStore(state){
                 }
                 lookup.cached.push(accepted(formed[at], cached, beside));
             }
-            /** A batch module's bytes are read once for every record naming it. */
-            lookup.wanted ??= [...new Set(lookup.cached.map(moduleWanted)
-                .filter(/** @returns {key is string} */ key=>key !== undefined))];
-            while (lookup.modules.size < lookup.wanted.length)
+            const taking = lookup.taking ??= beginTaking(store,
+                stepOf(lookup.cached, at=>formed[at].region.entry));
+            while (taking.left.length > 0)
             {
                 if (any && (performance.now() >= until || waitedFor()))
                 {
                     return 'part';
                 }
                 any = true;
-                const key = lookup.wanted[lookup.modules.size];
-                const module = storedModule(store, key,
-                    lookup.cached.filter(cached=>cached?.moduleKey === key), one);
-                if (module === undefined || module instanceof Promise)
+                if (takeNext(store, taking, one) !== true)
                 {
                     return 'later';
                 }
-                lookup.modules.set(key, module);
             }
+            lookup.modules = endTaking(taking);
         }
         catch {
             return 'later';
         }
+        const hits = /** @type {Taking} */ (lookup.taking).step;
         formed.forEach((region, at)=>{
             const cached = lookup.cached[at];
-            const batchKey = moduleWanted(cached);
-            settle(region, cached, batchKey !== undefined
-                ? lookup.modules.get(batchKey) ?? null : undefined);
+            settle(region, cached, takenFor(hits, lookup.modules, cached));
         });
         lookup.done = true;
         return 'done';
@@ -1618,20 +1771,6 @@ export function createStore(state){
      * @param {Map<string, import('./state.js').Candidate>} [known]  records already read
      */
     const lookUpLater = (formed, store, answered, known)=>{
-        // A batch module is read once for every record naming it.
-        /** @type {Map<string, Promise<import('./state.js').StoredModule | Cut | null>>} */
-        const modules = new Map();
-        /** @param {string} key @param {(import('./cache.js').StoredRegion | null)[]} wanted */
-        const moduleOf = (key, wanted)=>{
-            let pending = modules.get(key);
-            if (pending === undefined)
-            {
-                pending = Promise.resolve(storedModule(store, key, wanted))
-                    .then(module=>module ?? null);
-                modules.set(key, pending);
-            }
-            return pending;
-        };
         /** @param {any} one */
         const recordOf = async one=>{
             const key = regionKey(one);
@@ -1648,21 +1787,11 @@ export function createStore(state){
             const other = besideKey(one, key, record);
             return accepted(one, record, other === null ? null : await got(other));
         };
-        Promise.all(formed.map(one=>recordOf(one).catch(()=>null))).then(records=>{
-            return Promise.all(formed.map(async(one, at)=>{
-                try
-                {
-                    const cached = records[at];
-                    const batchKey = moduleWanted(cached);
-                    // Its batch's module, unless this run instantiated it already.
-                    settle(one, cached, batchKey === undefined ? undefined
-                        : await moduleOf(batchKey,
-                            records.filter(record=>record?.moduleKey === batchKey)));
-                }
-                catch {
-                    settle(one, null);
-                }
-            }));
+        Promise.all(formed.map(one=>recordOf(one).catch(()=>null))).then(async records=>{
+            const step = stepOf(records, at=>formed[at].region.entry);
+            const modules = await takeModules(store, step).catch(()=>new Map());
+            formed.forEach((one, at)=>settle(one, records[at],
+                takenFor(step, modules, records[at])));
         }).then(answered, answered);
     };
     return {
@@ -1673,7 +1802,8 @@ export function createStore(state){
         storedOf,
         summaryKept,
         summaryStored,
-        cutBatches,
+        taken: taken.said,
+        regionsOfBatch: taken.countOf,
         relinkedElsewhere,
         modulesElsewhere,
         formAt,

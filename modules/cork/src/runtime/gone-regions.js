@@ -34,7 +34,7 @@ export function createGoneRegions(nowMs, most = REMEMBERED){
     /** @type {Record<string, number>} */
     const byTime = { 1: 0, 2: 0, 3: 0, more: 0 };
     /** What they came back in (`cameBack`). */
-    const from = { instance: 0, module: 0, cut: 0, formed: 0 };
+    const from = { instance: 0, module: 0, gathered: 0, formed: 0 };
     let regions = 0;
     return {
         /** @param {Iterable<Let>} records */
@@ -55,7 +55,7 @@ export function createGoneRegions(nowMs, most = REMEMBERED){
         /** A region is published: whether it was gone till now, counted if so.
          * @param {Let} record
          * @param {keyof typeof from} [as]  in an instance still here, in its stored module whole,
-         *     cut out of it into one of its own, or formed again */
+         *     gathered with others into one of its own, or formed again */
         cameBack({ entry, entryTop }, as = 'formed'){
             const key = keyOf(entry, entryTop), one = by.get(key) ?? 0;
             const at = one >> TIMES_BITS, times = one & TIMES_MOST;

@@ -457,9 +457,9 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * replaces an owned record with its metadata. A borrowed record only ever contributes metadata.
  * @typedef {Uint8Array | import('./cache.js').StoredRegion | null} Candidate
  * @typedef {{ fetched: boolean,
- *     cached: (import('./cache.js').StoredRegion | null)[], wanted: string[] | null,
- *     modules: Map<string, Uint8Array | WebAssembly.Module | null>, done: boolean,
- *     keys?: string[] }} Lookup
+ *     cached: (import('./cache.js').StoredRegion | null)[], done: boolean,
+ *     taking?: import('./store.js').Taking, keys?: string[],
+ *     modules: import('./store.js').Taking['modules'] }} Lookup
  * @typedef {{ batch: number[], next: number, formed: any[],
  *     ceiling: number, takenAt: number,
  *     forTranslator: boolean, lookup?: Lookup | null,

@@ -283,6 +283,6 @@ test('two readers on a thread share the room a module lies in, and neither the o
     const readers = [1, 2].map(fill=>storedFunctions((_, take)=>take(moduleOf(fill))));
     for (let turn = 0; turn < 3; turn++)
     {
-        readers.forEach((reader, i)=>assert.equal(reader.module('module/a')?.at(-1), i + 1));
+        readers.forEach((reader, i)=>assert.equal(reader.opened('module/a')?.wasm.at(-1), i + 1));
     }
 });

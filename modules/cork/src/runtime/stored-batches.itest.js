@@ -5,10 +5,11 @@
  */
 
 /**
- * The gate of taking stored batches (`takeModule`, store.js): starts of one program over one
+ * The gate of taking stored batches (`takeModules`, store.js): starts of one program over one
  * store, each asking for its regions in a seeded order and in steps of its own. A start that
  * wants the program makes next to none of it again and leaves the store no worse for the next;
- * one that wants a few regions of every batch does not hold the batches for them.
+ * one that wants a few regions of every batch does not hold the batches for them; and none makes
+ * more modules, or bytes of them, than the same start over an empty store.
  */
 
 import { test } from 'node:test';
@@ -108,8 +109,8 @@ for (const step of [1, 3, 8, BATCH])
 }
 
 test('a start that wants a few regions of every batch holds little more than those', async()=>{
-    // Four of these regions cut out one by one weigh as much as their batch: there a batch is
-    // taken as well (`cutWorth`), and what is held is within twice the better, as above.
+    // Four of these regions one by one cost as much as their batch: there the rest of it comes
+    // along (`createTaken`), and what is held is within twice the better, as above.
     for (const few of [1, 2, 3])
     {
         const records = new Map();
@@ -125,7 +126,8 @@ test('a start that wants a few regions of every batch holds little more than tho
     }
 });
 
-test('told to cut nothing, a start that wants a few regions of a batch takes it whole', async()=>{
+test('told to take batches whole, a start that wants a few regions of a batch takes it'
+    + ' whole', async()=>{
     const records = new Map();
     const cold = await start(records, ALL, FUNCTIONS);
     const some = ALL.filter(i=>i % BATCH < 2);
@@ -137,3 +139,60 @@ test('told to cut nothing, a start that wants a few regions of a batch takes it 
         assert.equal(one.held === cold.held, !cutStored, `${one.held} of ${cold.held}`);
     }
 });
+
+/** The modules compiled while `run` goes, and their bytes. @template T
+ * @param {() => Promise<T>} run @returns {Promise<{ made: T, modules: number, bytes: number }>} */
+async function compiling(run){
+    const { Module, compile } = WebAssembly;
+    let modules = 0;
+    let bytes = 0;
+    const note = (/** @type {BufferSource} */ wasm)=>{
+        modules++;
+        bytes += wasm.byteLength;
+    };
+    WebAssembly.Module = /** @type {any} */ (new Proxy(Module, { construct(target, args){
+        note(args[0]);
+        return Reflect.construct(target, args);
+    } }));
+    WebAssembly.compile = wasm=>{
+        note(/** @type {BufferSource} */ (wasm));
+        return compile(/** @type {BufferSource} */ (wasm));
+    };
+    try
+    {
+        return { made: await run(), modules, bytes };
+    }
+    finally
+    {
+        WebAssembly.Module = Module;
+        WebAssembly.compile = compile;
+    }
+}
+
+test('a start over a full store compiles no more modules than over an empty one, nor bytes',
+    async()=>{
+        // The tab's process for Doom 3 in WebKit made 943 over an empty store and 1 795 over a
+        // full one: a step's regions lie in many batches, and each gave it a module.
+        for (const stored of [BATCH, 5])
+        {
+            for (const step of [1, 3, 7, BATCH, 40])
+            {
+                for (const moduleBytes of [0, 2048, 16 << 10])
+                {
+                    const records = new Map();
+                    await start(records, ALL, stored);
+                    const order = shuffled(ALL, step + stored);
+                    const full = await compiling(()=>start(records, order, step, { moduleBytes }));
+                    const empty = await compiling(()=>start(new Map(), order, step,
+                        { moduleBytes }));
+                    const said = `stored ${stored} at a time, asked ${step}, a module for`
+                        + ` ${moduleBytes}: ${full.modules} and ${full.bytes} bytes, empty`
+                        + ` ${empty.modules} and ${empty.bytes}`;
+                    assert.equal(full.made.made, 0, said);
+                    assert.ok(full.modules <= empty.modules, said);
+                    // The rest of a batch comes along before it is asked for.
+                    assert.ok(full.bytes <= empty.bytes * 1.02, said);
+                }
+            }
+        }
+    });
