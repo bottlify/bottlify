@@ -34,7 +34,8 @@ import { instructionsOf } from '../lib/wasm-code.mjs';
  * Safari's are WebKitGTK's; a Mac's Safari 26.6.2 was asked of the constants alone, 6 bytes. The
  * loop's of them is a guess, the middle of 20 to 34, and the `return_call`'s is a call's. */
 export const PRICES = Object.freeze({
-    safari: Object.freeze({ of: 'WebKitGTK 2.52.6, nearest to Safari (a loop\'s a guess)', block: 8, loop: 27,
+    safari: Object.freeze({ of: 'WebKitGTK 2.52.6, nearest to Safari (a loop\'s a guess)',
+        block: 8, loop: 27,
         if: 9, else: 8, br: 13, br_table: 4, target: 12, call: 27, return_call: 27, global: 7,
         'i32.const': 5, 'short i32.const': 1, 'i64.const': 9, access: 5 }),
     bun: Object.freeze({ of: 'JavaScriptCore of Bun 1.5.0 (webkit 98ba5155), Linux x64', block: 8,
