@@ -27,6 +27,7 @@ import { translatesLong } from '../emit/integer.js';
 import { pageFlagsAt, writeStackBounds } from '../runtime/layout.js';
 import { PageFlag } from '../runtime/pages.js';
 import { interpret64 } from '../interp64.js';
+import { knownOnly, looseAsked } from './asked.js';
 
 /**
  * @param {{ memory: WebAssembly.Memory,
@@ -38,8 +39,10 @@ import { interpret64 } from '../interp64.js';
  *     inside: an address a region has a label for is entered there, as the runtime does
  */
 export function createSharedRunner64({ memory, layout, precise = true, leafCalls = true,
-    looseStacks = false, callTargets = undefined, inside = false })
+    looseStacks = false, callTargets = undefined, inside = false, ...unknown })
 {
+    knownOnly('shared runner', unknown);
+    looseAsked({ precise, looseStacks });
     const found = features();
     // Its RAM is a thread's stack, as the runtime names one.
     writeStackBounds(new DataView(memory.buffer), layout, 0, layout.ramSize);

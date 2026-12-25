@@ -340,6 +340,49 @@ test('seeded stack traffic and untested reads run in loose regions as interprete
     }
 }));
 
+test('a window off rsp on the way in from inside is tested on a way in from outside', ifRoom(()=>{
+    // lea rcx, [rsp+16]; mov [rsp+16], rax; test rbx, rbx; jz end; T: mov [rcx+4], edx;
+    // mov rsi, [rcx+8]; hlt; end: hlt. The window opens off rsp and holds T's, whose rcx is a
+    // place on the stack on the way from there; entered at T it is anything.
+    const code = '488d4c2410' + '4889442410' + '4885db' + '7408' + '895104' + '488b7108' + 'f4f4';
+    const T = CORPUS.codeAt + 15;
+    const data = CORPUS.dataAt;
+    const last = CORPUS.codeAt + CORPUS.codeSize - 0x40;
+    for (const space of [undefined, 2 ** 33])
+    {
+        for (const looseStacks of [false, true])
+        {
+            for (const [name, rcx, faults] of /** @type {const} */ ([['open', data + 0x400, false],
+                ['closed', data + CORPUS.dataSize + 0x4000, true], ['code', last, false]]))
+            {
+                const ends = [true, false].map(translated=>{
+                    const m = machine({ config: { precise: false, looseStacks }, space });
+                    const at = (/** @type {number} */ r)=>m.layout.regs + r * 8;
+                    // From its start first, which forms the region that has T for a label.
+                    load(m, { ...CORPUS.cases[0], code });
+                    m.view.setBigUint64(at(3), 1n, true);
+                    m.state.syncIn();
+                    const first = run(m, translated).fault;
+                    m.view.setBigUint64(at(1), BigInt(rcx), true);
+                    m.view.setBigUint64(at(2), 0x1234567n, true);
+                    m.view.setBigUint64(m.layout.eip, BigInt(T), true);
+                    m.state.syncIn();
+                    m.state.halted = false;
+                    const { fault, regs } = run(m, translated);
+                    // A closed page's word where it lies in the memory, wherever it is mapped.
+                    return { first, fault, regs, ran: m.runner.stats.translated,
+                        stored: faults ? m.view.getUint32(rcx + 4, true) : m.byte(rcx + 4) };
+                });
+                const [{ ran, ...region }, { ran: _, ...interpreted }] = ends;
+                const where = `${space ? 'table' : 'flat'}, loose ${looseStacks}, ${name}`;
+                assert.deepEqual(region, interpreted, where);
+                assert.equal(/^14@/.test(region.fault) || /^13@/.test(region.fault), faults, where);
+                assert.ok(ran > 0, where);
+            }
+        }
+    }
+}));
+
 test('a non-temporal store with REX.W stores its quadword whole, in the shared emitter\'s regions'
     + ' as interpreted', ifRoom(()=>{
     // movnti [rbx], rdx / [rbx], edx / [rbx+8], r10: the C runtime's memset of
