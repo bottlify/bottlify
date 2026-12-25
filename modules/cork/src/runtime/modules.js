@@ -77,14 +77,14 @@ function countCollected(lives, of){
  */
 export function createModules(state){
     const rt = /** @type {import('./state.js').State} */ (state);
-    const { baseGlobals, clock, entries, imports, layout, leaveOut, memory, resumable,
-        settings, sharedMemory, sharesStore, table
+    const { baseGlobals, clock, emitWidth, entries, imports, layout, leaveOut, memory,
+        rangeParam, resumable, settings, sharedMemory, sharesStore, table
     } = /** @type {import('./state.js').Base} */ (state);
     const { counts, refused } = rt;
     /** The runtime's own work as a clock, in milliseconds (`WORK_INSTRUCTIONS_PER_MS`). */
     const workMs = ()=>rt.corkRetired / WORK_INSTRUCTIONS_PER_MS;
     /** Whether regions are entered through a doorstep (`addDoorstep`). */
-    const enters = layout.bits === 64 && table !== null && settings.doorstep !== false;
+    const enters = table !== null && settings.doorstep !== false;
     /**
      * What every region module is given: the runtime's memory, table and host calls, `Math`'s
      * functions, and the helpers, a module of their own over this memory. One object for all,
@@ -97,7 +97,7 @@ export function createModules(state){
         {
             const helpers = new WebAssembly.Module(
                 /** @type {Uint8Array<ArrayBuffer>} */ (buildHelpersModule(layout, sharedMemory,
-                    enters)));
+                    enters ? { width: emitWidth, range: rangeParam } : null)));
             given = { env: { memory, rdtsc: imports.rdtsc ?? (()=>{}), ...mathImports(),
                 trap: /** @type {WebAssembly.ImportValue} */ (imports.trap),
                 ...new WebAssembly.Instance(helpers,
@@ -799,7 +799,7 @@ export function createModules(state){
     return {
         /** What `lives` counts, or null where the engine tells no collection. */
         moduleLives: ()=>(tellsCollected ? { ...lives } : null),
-        /** Long mode's way into a region by its place in the table, or null (`enterRegion`). */
+        /** The way into a region by its place in the table, or null (`enterRegion`). */
         doorstep: ()=>(enters ? /** @type {(label: number, budget: number, index: number) => number} */
             (allImports().env.enter) : null),
         bindFunction,
