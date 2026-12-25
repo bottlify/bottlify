@@ -225,8 +225,8 @@ const callsOf = version=>{
  * encoded since the last one made in order, and every draw's pipeline, the
  * pass's viewport and scissor, its indices, the vertices they name in every
  * buffer bound by the strides its pipeline gives, the uniform ranges and the
- * samplers bound and -- once the submit has made its copies -- the texels of
- * the textures bound.
+ * samplers bound and the texels of the textures bound, as the submit's copies
+ * before that draw left them.
  *
  * @param {any} gpu  a recording GPU (`createFakeDevice`)
  * @returns {string[]}
@@ -234,6 +234,11 @@ const callsOf = version=>{
 export function gpuReads(gpu){
     /** @type {string[]} */
     const reads = [];
+    /** The texels each draw of the submit being made sampled, in the order they ran. */
+    /** @type {string[]} */
+    const texels = [];
+    gpu.watched.drawn = (/** @type {any[]} */ textures)=>void texels.push(textures.map(
+        texture=>createHash('sha1').update(texture.bytes).digest('hex').slice(0, 12)).join(','));
     /** @type {Map<any, any>} */
     const pipelines = new Map();
     /**
@@ -306,10 +311,10 @@ export function gpuReads(gpu){
         const vertexBuffers = [];
         /** @type {any} */
         let indexBuffer = null;
-        /** @type {Map<number, { uniforms: string, samplers: string, textures: any[] }>} */
+        /** @type {Map<number, { uniforms: string, samplers: string }>} */
         const groups = new Map();
-        /** The draws of this submit, their texels read once its copies are made. */
-        /** @type {{ line: string, textures: any[] }[]} */
+        /** The draws of this submit, and its clears, which sample nothing. */
+        /** @type {{ line: string, samples: boolean }[]} */
         const drawn = [];
         /**
          * @param {any} layout @param {number} slot @param {number} vertex
@@ -335,7 +340,7 @@ export function gpuReads(gpu){
                 line: `pipeline ${keyOf(pipeline)} viewport ${viewport} scissor ${scissor} ${line}`
                     + ` uniforms ${bound.map(([, group])=>group.uniforms).join('/')}`
                     + ` samplers ${bound.map(([, group])=>group.samplers).join('/')}`,
-                textures: bound.flatMap(([, group])=>group.textures),
+                samples: true,
             });
         };
         /** @param {any} call */
@@ -349,7 +354,7 @@ export function gpuReads(gpu){
                     .map((/** @type {any} */ each)=>JSON.stringify(each.clearValue));
                 if (clears.length > 0)
                 {
-                    drawn.push({ line: `clear ${clears.join(',')}`, textures: [] });
+                    drawn.push({ line: `clear ${clears.join(',')}`, samples: false });
                 }
             }
             else if (call.op === 'createRenderPipeline')
@@ -391,9 +396,6 @@ export function gpuReads(gpu){
                         .filter((/** @type {any} */ entry)=>entry.resource?.kind === 'sampler')
                         .map((/** @type {any} */ entry)=>JSON.stringify(entry.resource.descriptor))
                         .join(','),
-                    textures: (call.group?.entries ?? [])
-                        .map((/** @type {any} */ entry)=>entry.resource?.texture)
-                        .filter((/** @type {any} */ texture)=>texture?.bytes),
                 });
             }
             else if (call.op === 'draw')
@@ -443,11 +445,13 @@ export function gpuReads(gpu){
         const submitted = new Set(buffers.map(buffer=>buffer.encoder));
         pending = pending.filter(call=>!submitted.has(encoderOf(call)));
         const made = submit(buffers);
-        for (const { line, textures } of drawn)
+        let sampled = 0;
+        for (const { line, samples } of drawn)
         {
-            reads.push(`${line} texels ${textures.map(texture=>createHash('sha1')
-                .update(texture.bytes).digest('hex').slice(0, 12)).join(',')}`);
+            reads.push(`${line} texels ${samples ? texels[sampled++] : ''}`);
         }
+        assert.equal(sampled, texels.length, 'each draw told what it sampled');
+        texels.length = 0;
         return made;
     };
     return reads;

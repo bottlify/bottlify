@@ -218,18 +218,25 @@ const createSampler = descriptor=>({ kind: 'sampler', id: `sampler-${JSON.string
  * A root of one version, made the way the graphics layer makes it, on its own
  * or as a recording whose twin plays as `way` says.
  *
- * @param {8 | 9} version @param {string} way  'direct' or one of `WAYS`
+ * @param {8 | 9} version @param {string} way  'direct', the device in the program's own thread;
+ *     'taken', the same taking an update's texels up in the call, as a played one does; or one
+ *     of `WAYS`
  * @param {object} [caps]  what the root is made with besides its services
  */
 async function rig(version, way, caps = {}){
     const factory = version === 9 ? createDirect3D9 : createDirect3D8;
-    const lend = way !== 'direct';
+    const alone = way === 'direct' || way === 'taken';
+    const lend = !alone;
     const memory = await guestMemory(lend, /** @type {any} */ (caps).reuse === true);
     const gpu = createFakeDevice({ occlusionSamples: index=>17 + index });
     // What each vertex and index buffer holds once a submit's writes and
     // copies have landed: the bytes its draws read.
     /** @type {any[]} */
     const drawn = [];
+    /** The texels each draw sampled, as it ran. @type {string[]} */
+    const sampled = [];
+    gpu.watched.drawn = textures=>void sampled.push(textures.map(texture=>createHash('sha1')
+        .update(texture.bytes).digest('hex').slice(0, 12)).join(','));
     const createBuffer = gpu.device.createBuffer;
     gpu.device.createBuffer = (/** @type {any} */ descriptor)=>{
         const made = createBuffer(descriptor);
@@ -280,9 +287,10 @@ async function rig(version, way, caps = {}){
     let numbered = async()=>true;
     /** @type {any} */
     let d3d;
-    if (way === 'direct')
+    if (alone)
     {
-        d3d = factory({ ...deviceRooms(), ...services, backend: backendOf(gpu), createSampler });
+        d3d = factory({ ...deviceRooms(), ...services, backend: backendOf(gpu), createSampler,
+            ...way === 'taken' ? { tookIn: ()=>{} } : {} });
     }
     else
     {
@@ -415,8 +423,8 @@ async function rig(version, way, caps = {}){
                 ...services, holdPages }, sender);
         }
     }
-    return { version, way, d3d, gpu, memory, settle, release, meanwhile, close, lent, given,
-        losses, numbered };
+    return { version, way, d3d, gpu, sampled, memory, settle, release, meanwhile, close, lent,
+        given, losses, numbered };
 }
 
 /**
@@ -692,7 +700,10 @@ function parting(direct, played, what){
 
 /**
  * Runs a scenario on a device that draws itself and through every way, and
- * says each way it parts from the first.
+ * says each way it parts from the first. That device takes an update's texels up in the call, as
+ * the played ones do, so all they ask of the GPU is compared; the one in the program's thread
+ * takes them up at the draw, and is held to it by what each draw samples and what the program
+ * sees.
  *
  * @param {8 | 9} version
  * @param {(run: ReturnType<typeof runner>) => Promise<void>} scenario
@@ -705,7 +716,7 @@ function parting(direct, played, what){
  *     stream also holds the twin's own turns
  * @returns {Promise<string[]>}
  */
-async function divergences(version, scenario, ways = WAYS, caps = {}, against = 'direct',
+async function divergences(version, scenario, ways = WAYS, caps = {}, against = 'taken',
     given = false)
 {
     const direct = runner(await rig(version, against, caps));
@@ -729,6 +740,24 @@ async function divergences(version, scenario, ways = WAYS, caps = {}, against = 
         }
     };
     refused('direct', direct.on);
+    if (against === 'taken')
+    {
+        const own = runner(await rig(version, 'direct', caps));
+        try
+        {
+            await scenario(own);
+        }
+        finally
+        {
+            own.on.close();
+        }
+        refused('the program\'s thread', own.on);
+        for (const parted of [parting(direct.seen, own.seen, 'what the program saw'),
+            parting(direct.on.sampled, own.on.sampled, 'what the draws sampled')])
+        {
+            parted && found.push(`[the program's thread] ${parted}`);
+        }
+    }
     for (const way of ways)
     {
         const played = runner(await rig(version, way, caps));

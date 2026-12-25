@@ -361,6 +361,13 @@ export function createFakeDevice(options = {}){
      * @type {Map<any, any>}
      */
     const indexed = new Map();
+    /**
+     * `drawn`, set by who looks, is told each draw as it runs at its submit, among the copies
+     * encoded round it: the textures bound, holding what the draw samples.
+     *
+     * @type {{ drawn: ((textures: any[]) => void) | null }}
+     */
+    const watched = { drawn: null };
     /** @param {any} buffer @param {string} op */
     const beforeDraws = (buffer, op)=>{
         if (indexed.has(buffer))
@@ -710,12 +717,23 @@ export function createFakeDevice(options = {}){
         let scissor = /** @type {number[] | null} */ (null);
         /** @type {any[]} */
         const groups = [];
+        /** The draw just encoded tells, as it runs at its submit, the textures bound to it. */
+        const sampled = ()=>{
+            if (watched.drawn !== null)
+            {
+                const set = [...groups];
+                deferred.push(()=>watched.drawn?.(set.flatMap(({ group })=>(group?.entries ?? [])
+                    .map((/** @type {any} */ entry)=>entry.resource?.texture)
+                    .filter((/** @type {any} */ texture)=>texture?.bytes))));
+            }
+        };
         /**
          * A draw of a pipeline whose fragment module the test gave a program for, run at
          * submit over the pass's first attachment: the device's rasteriser stands in.
          * @param {number[]} args
          */
         const run = args=>{
+            sampled();
             const program = options.programs?.[bound?.descriptor?.fragment?.module
                 ?.descriptor?.label];
             const view = descriptor.colorAttachments?.[0]?.view;
@@ -817,6 +835,7 @@ export function createFakeDevice(options = {}){
             slotsSet();
             indexed.set(indices, encoder);
             record('drawIndexed', { args });
+            sampled();
         };
         pass.drawIndirect = (/** @type {any} */ buffer, /** @type {number} */ offset)=>{
             stats.draws++;
@@ -1458,6 +1477,7 @@ export function createFakeDevice(options = {}){
         calls,
         stats,
         errors,
+        watched,
         screen,
         canvas,
         /** @param {string} op @returns {any[]} */
