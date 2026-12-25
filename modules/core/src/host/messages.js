@@ -17,7 +17,7 @@
  * link with the rest of the report. All later requests go on that
  * link: a request (`engine.request`, answered with a result or a failure),
  * input, visibility and the page's going for good (`engine.input`,
- * `engine.visibility`, never waited for), and what the engine
+ * `engine.visibility`, `engine.leaving`, never waited for), and what the engine
  * tells the page (`page.event`; `frame` is always told, because the page's
  * cursor and viewport depend on it).
  */
@@ -162,7 +162,6 @@
  * @property {'page-link'} type
  * @property {import('@bottlify/cellar').LinkEnd} end
  * @property {ReturnType<typeof import('@bottlify/cellar').createLinkMemory>} keeper
- * @property {number} leaving  where the page says that it goes for good (`system/leaving.js`)
  */
 
 /**

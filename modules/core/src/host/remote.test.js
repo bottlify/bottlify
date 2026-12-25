@@ -364,12 +364,12 @@ function openTestKeeper(){
  * @param {{ threaded?: boolean, now?: () => number, gpu?: any,
  *     journal?: { capacity?: number },
  *     screenOf?: any,
- *     run?: any, duringBuild?: (app: any) => void | Promise<void>,
+ *     duringBuild?: (app: any) => void | Promise<void>,
  *     on?: Record<string, (event: any) => void> }} [deps]
  */
-async function connect(options = {}, { journal, duringBuild, on, run = testRun, ...deps } = {}){
+async function connect(options = {}, { journal, duringBuild, on, ...deps } = {}){
     const channel = new MessageChannel();
-    const app = fakeApp({ run, ...journal });
+    const app = fakeApp({ ...journal });
     const keeper = openTestKeeper();
     const { gpu, canvas, screen, fail, lose, requested, asked } = fakeGpu();
     /** @type {any} */
@@ -383,7 +383,7 @@ async function connect(options = {}, { journal, duringBuild, on, run = testRun, 
             // The run's memory, which the page's link is placed in - the one the fake
             // app's journal lies in, as in a run - and what the starter makes over
             // it, as `createApp` does.
-            const given = { ...appOptions, ...appOptions.onRunMemory?.(run,
+            const given = { ...appOptions, ...appOptions.onRunMemory?.(testRun,
                 ()=>Promise.resolve(), ()=>Promise.resolve()) };
             built = given;
             app.options = given;
@@ -1748,7 +1748,7 @@ async function drawingThreads(t, how, deps){
     };
     /** @type {any[]} */
     const drawings = [];
-    const wire = await connect({}, { screenOf: undefined, run, ...deps, duringBuild: async built=>{
+    const wire = await connect({}, { screenOf: undefined, ...deps, duringBuild: async built=>{
         drawings.push(await built.options.device.openWorker(run));
     } });
     /** Another program over the same worker. @param {any} canvas */
@@ -1800,34 +1800,6 @@ for (const { how, dies, said } of [
             await own.dispose();
         });
 }
-
-test('a page that goes for good is heard by the graphics worker with nothing from the engine',
-    async t=>{
-        const { document } = /** @type {any} */ (globalThis);
-        /** @type {((event: any) => void)[]} */
-        const left = [];
-        /** @type {any} */ (globalThis).document = { hidden: false, addEventListener(){},
-            removeEventListener(){}, defaultView: { removeEventListener(){},
-                addEventListener: (/** @type {string} */ name, /** @type {any} */ fn)=>
-                    void (name === 'pagehide' && left.push(fn)) } };
-        try
-        {
-            const { workers, worker } = await drawingThreads(t, { leaves: true });
-            const { thread } = workers[0];
-            // Its link has been read as far as where to listen.
-            await new Promise(resolve=>setTimeout(resolve, 200));
-            const exited = once(thread, 'exit');
-            // The engine takes nothing more, as asleep or already ended.
-            worker.postMessage = ()=>{};
-            left.forEach(fn=>fn({ persisted: false }));
-            const [code] = await exited;
-            assert.equal(code, 0, 'its device goes');
-        }
-        finally
-        {
-            /** @type {any} */ (globalThis).document = document;
-        }
-    });
 
 test('where the graphics worker shows, the engine asks for no GPU of its own until a program does',
     async t=>{
