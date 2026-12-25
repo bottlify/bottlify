@@ -41,8 +41,10 @@ const STACK_WORDS = PAGES / 32;
 /** The head, by word: which executors opened the record (READERS), the
  * switches flipped, who relinks, the relinks stored, the 4 GiB block of code whose pages the
  * record is of, plus one, when the window of the entered bytes began, and the page being let
- * go, plus one, with the executor that does past `LEAVER`'s bits. */
-const READERS = 0, SWITCHES = 1, RELINKER = 2, RELINKS = 3, BLOCK = 4, WINDOW = 5, LEAVING = 6;
+ * go, plus one, with the executor that does past `LEAVER`'s bits, and how much the executors
+ * ran together (`worked`). */
+const READERS = 0, SWITCHES = 1, RELINKER = 2, RELINKS = 3, BLOCK = 4, WINDOW = 5, LEAVING = 6,
+    WORKED = 7;
 const STACKS_AT = 64;
 /** Looks at the page being let go before one that would let go too, or that holds the page,
  * goes on: it takes a few instructions, of a thread the host may have put off or ended. */
@@ -360,6 +362,12 @@ export function createSharedCode(memory, at, index, codeBase = 0){
             return (began === 0 || (now - began + 2 ** 31) % 2 ** 31 >= ms)
                 && Atomics.compareExchange(head, WINDOW, began, now) === began && began !== 0;
         },
+        /**
+         * What the process's executors ran together, this one `ms` more since it last said so:
+         * whole milliseconds of work (`modules.js`).
+         * @param {number} ms
+         */
+        worked: ms=>Atomics.add(head, WORKED, ms) + ms,
         /**
          * This executor runs the stored module of this key whole, from now to `dropModule`:
          * `paid` where another pays for its code already, `pays` where this one does now, null

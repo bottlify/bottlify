@@ -16,7 +16,7 @@ import { mapFrame, markFrameClosed } from '@bottlify/cellar';
 import { createCodeWrites } from './code-writes.js';
 import { createCorkRuntime } from './runtime.js';
 import { PageFlag, createPageTable, readableFrameOffset } from './pages.js';
-import { unpackRegion } from './cache.js';
+import { memoryTranslationStore, unpackRegion } from './cache.js';
 import { relinkBatch } from './emit-built.js';
 import { keyOf } from './entries.js';
 
@@ -544,7 +544,6 @@ for (const bits of /** @type {const} */ ([32, 64]))
     test(`an executor asleep through any number of stores drops the pages written alone,`
         + ` ${bits}-bit`,
     async()=>{
-        const { memoryTranslationStore } = await import('./cache.js');
         const turn = ()=>new Promise(resolve=>setTimeout(resolve, 1));
         let read = 0;
         // Every record is answered a turn later, as one gone to the disk is.
@@ -1159,6 +1158,61 @@ for (const bits of /** @type {const} */ ([32, 64]))
             assert.equal(one.entryOf(entry) >= 0, formed);
             assert.equal(one.diagnostics().formingElsewhere, formed ? 0 : 1);
         }
+    });
+}
+
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test('an executor the program left for another lets its code go by what that one runs, and'
+        + ` has it back when the program returns, ${bits}-bit`, async()=>{
+        const layout = ownLayout({ ramSize: 4 << 20, hashSlots: 1 << 16, bits });
+        const at = pagesFor(layout, tablesSize(layout)) * PAGE;
+        const initial = Math.ceil((at + sharedCodeBytes(EXECUTORS)) / PAGE);
+        const ram = new WebAssembly.Memory({ initial, maximum: initial, shared: true });
+        const view = new DataView(ram.buffer);
+        const bytes = new Uint8Array(ram.buffer, layout.ramBase);
+        const entry = 0x100000;
+        // add eax, 1; hlt
+        bytes.set([0x05, 1, 0, 0, 0, 0xf4], entry);
+        const here = createCorkRuntime({ memory: ram, layout,
+            read: address=>bytes[address] ?? 0,
+            config: { store: memoryTranslationStore(), bundleId: 'test', coldMs: 3,
+                sharedCode: { at, index: 0 } },
+            imports: { trap: ()=>0, rdtsc: ()=>0 } });
+        const other = createSharedCode(ram, at, 1);
+        const run = ()=>{
+            view.setUint32(layout.eip, entry, true);
+            here.run(here.entryOf(entry), 100);
+        };
+        /** Until the runtime has the region. */
+        const formed = async()=>{
+            for (let turns = 0; turns < 100 && here.entryOf(entry) < 0; turns++)
+            {
+                here.noteHot(entry);
+                await here.translatePending();
+            }
+            assert.ok(here.entryOf(entry) >= 0);
+        };
+        await formed();
+        run();
+        await here.translatePending();
+        // Three times its own age, less one: of the program's turn elsewhere, not for good.
+        other.worked(8);
+        await here.translatePending();
+        assert.ok(here.entryOf(entry) >= 0, 'a while elsewhere');
+        run();
+        other.worked(8);
+        await here.translatePending();
+        assert.ok(here.entryOf(entry) >= 0, 'entered since');
+        // An entry is known at the sweep after it, and counts from there.
+        other.worked(10);
+        await here.translatePending();
+        assert.ok(here.entryOf(entry) < 0, 'let go');
+        const { evictedCold, heldModules } = here.diagnostics();
+        assert.deepEqual({ evictedCold, heldModules }, { evictedCold: 1, heldModules: 0 });
+        await formed();
+        run();
+        assert.equal(view.getUint32(layout.regs, true), 3, 'each run added one');
     });
 }
 
