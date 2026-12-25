@@ -505,7 +505,15 @@ export function createSceneBuilder(kernel){
      */
     const built = /** @type {any} */ ({
         version: 0,
-        modelview: null, projection: null, matrices: null, viewport: null, depthRange: null,
+        /** @type {any} */
+        matrices: null, viewport: null, depthRange: null,
+        // Where they lie now, no view kept of its own: the run's memory may have grown.
+        get modelview(){
+            return this.matrices.modelview.current;
+        },
+        get projection(){
+            return this.matrices.projection.current;
+        },
         clipControl: { upperLeft: false, zeroToOne: false }, framebuffer: null, scissor: null,
         viewportAt: null, clipPlanes: NO_PLANES, clipNumbers: null,
         lighting: null, fog: null, fogState: null,
@@ -697,8 +705,6 @@ export function createSceneBuilder(kernel){
         // Read at the draw, which keeps none of it: each value is replaced whole when set.
         built.genericAttribs = programmed && programsSide ? programsSide.attribValues : NO_PLANES;
 
-        built.modelview = modelview;
-        built.projection = matrices.projection.current;
         built.matrices = matrices;
         built.framebuffer = kernel.framebuffer();
         built.scissor = kernel.scissorBox(undefined, undefined, sceneBox);

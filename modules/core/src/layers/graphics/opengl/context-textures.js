@@ -27,9 +27,9 @@ import { letGoOf, ownedBytes } from '../internal/held-bytes.js';
 import { verifyGuestRange } from '../../../system/port.js';
 import { digestBlocks, digestImage, digestRows } from './texel-digests.js';
 import {
-    BUFFER_ROW, Level, LevelBytes, TextureParameters, createTextureObject, dropRgba, forgetRgba,
-    isTextureComplete, keepRgba, levelKey, markDirty as markLevelDirty, noteBlocks,
-    noteFourthColour, ownRgba, replaceBytes, rgbaCache,
+    BUFFER_ROW, HeldBlocks, Level, LevelBytes, TextureParameters, createTextureObject, dropRgba,
+    forgetRgba, isTextureComplete, keepRgba, levelKey, markDirty as markLevelDirty, noteBlocks,
+    noteFourthColour, ownRgba, putOwn, replaceBytes, rgbaCache,
 } from './objects.js';
 import { GL_TEXTURE_SLOTS } from '../seam/block.js';
 import { collectDeleted, giveBackTexture } from './deleted-objects.js';
@@ -2305,7 +2305,7 @@ export function installTextureCalls(context, kernel){
         }
         level.blockWrites = undefined;
         pasteRect(into, level.width, xoffset, yoffset, width, height, texels);
-        /** @type {Level} */ (level).heldTexels = into;
+        putOwn(/** @type {Level} */ (level), 'texels', into);
         // The blocks are texels now: their room goes.
         replaceBytes(level, 'compressed', null);
         return true;
@@ -2997,7 +2997,7 @@ export function installTextureCalls(context, kernel){
         s3tcFields.border = border;
         s3tcFields.baseFormat = /** @type {number} */ (baseFormatOf(internal));
         s3tcFields.compressedBytes = compressedBytes(internal, width, height);
-        s3tcFields.compressed = kept ? { format: internal, bytes: kept } : null;
+        s3tcFields.compressed = kept ? new HeldBlocks(internal, kept) : null;
         const level = new Level(s3tcFields);
         s3tcFields.compressed = null;
         noteBlocks(level, kept);
@@ -3041,7 +3041,7 @@ export function installTextureCalls(context, kernel){
         },
         /** @param {Level} level @param {Uint8Array | null} value */
         write(level, value){
-            level.heldTexels = value;
+            putOwn(level, 'texels', value);
         },
     });
 
@@ -4181,8 +4181,8 @@ export function installTextureCalls(context, kernel){
                 {
                     return;
                 }
-                (existing.blockWrites ??= []).push({ x: x0, y: y0, width, height,
-                    bytes: write });
+                (existing.blockWrites ??= []).push(Object.assign(new HeldBlocks(format, write),
+                    { x: x0, y: y0, width, height }));
             }
             markDirty(image.texture, levelKey(level, image.face), { x: x0, y: y0,
                 width, height });

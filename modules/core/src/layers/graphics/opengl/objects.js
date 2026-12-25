@@ -34,7 +34,7 @@
 
 import { GL } from './constants.js';
 import { TEX } from './formats.js';
-import { letGoOf, ownedBytes } from '../internal/held-bytes.js';
+import { keptOf, letGoOf, lying, ownedBytes } from '../internal/held-bytes.js';
 import { GuestSpan } from '../internal/guest-span.js';
 import { visitRecords } from '../internal/guest-records.js';
 import { hasFourthColour } from '../webgpu/internal/astc.js';
@@ -170,9 +170,9 @@ export class Level
         /** @type {TextureLevel['blockWrites']} */
         this.blockWrites = undefined;
         /** @type {any} */
-        this.heldTexels = fields.texels ?? null;
+        this.heldTexels = keptOf(fields.texels ?? null);
         /** @type {any} */
-        this.heldData = fields.data ?? null;
+        this.heldData = keptOf(fields.data ?? null);
         /** @type {any} */
         this.heldCompressed = fields.compressed ?? null;
     }
@@ -180,7 +180,7 @@ export class Level
     /** @returns {any} */
     get texels(){
         const held = this.heldTexels;
-        return held instanceof LevelBytes ? held.read(this) : held;
+        return held instanceof LevelBytes ? held.read(this) : lying(held);
     }
 
     set texels(value){
@@ -191,14 +191,14 @@ export class Level
         }
         else
         {
-            this.heldTexels = value;
+            putOwn(this, 'texels', value);
         }
     }
 
     /** @returns {any} */
     get data(){
         const held = this.heldData;
-        return held instanceof LevelBytes ? held.read(this) : held;
+        return held instanceof LevelBytes ? held.read(this) : lying(held);
     }
 
     set data(value){
@@ -209,7 +209,7 @@ export class Level
         }
         else
         {
-            this.heldData = value;
+            putOwn(this, 'data', value);
         }
     }
 
@@ -242,6 +242,16 @@ export const LEVEL_SLOTS = { texels: 'heldTexels', data: 'heldData',
     compressed: 'heldCompressed' };
 
 /**
+ * `value` in a level's slot as its own bytes, whatever was there: by their hold where they lie
+ * in one, never as the view (`keptOf`); blocks have that within them (`HeldBlocks`).
+ *
+ * @param {Level} level @param {LevelBytesKind} kind @param {any} value
+ */
+export const putOwn = (level, kind, value)=>{
+    level[LEVEL_SLOTS[kind]] = kind === 'compressed' ? value : keptOf(value);
+};
+
+/**
  * A level's bytes of one kind where they are a plain value; undefined where they are made,
  * wait or are read elsewhere (`LevelBytes`), which looking here never starts.
  *
@@ -249,7 +259,7 @@ export const LEVEL_SLOTS = { texels: 'heldTexels', data: 'heldData',
  */
 export function ownBytes(level, kind){
     const held = /** @type {Level} */ (level)[LEVEL_SLOTS[kind]];
-    return held instanceof LevelBytes ? undefined : held;
+    return held instanceof LevelBytes ? undefined : kind === 'compressed' ? held : lying(held);
 }
 
 /**
@@ -348,7 +358,7 @@ function levelLeft(level, next){
             held.letGo(image);
             continue;
         }
-        const bytes = kind === 'compressed' ? held?.bytes : held;
+        const bytes = kind === 'compressed' ? held?.bytes : lying(held);
         if (bytes instanceof Uint8Array && !ownsBytes(next, bytes))
         {
             image[slot] = null;
@@ -943,10 +953,59 @@ export const EMPTY_STORE = new Uint8Array(0);
  * @returns {BufferObject}
  */
 export function createBufferObject(name){
-    return { name, size: 0, usage: GL.STATIC_DRAW, access: GL.READ_WRITE, data: EMPTY_STORE,
-        immutable: false, storageFlags: 0, mapped: 0, mapBlock: 0, accessFlags: 0, mapOffset: 0,
-        mapLength: 0, flushed: [], written: null,
-        version: 1, away: false, asked: false, blank: true, device: false };
+    return new BufferStore(name);
+}
+
+/**
+ * A buffer object. Its store is read where its hold lies now, and no view of it is kept.
+ *
+ * @implements {BufferObject}
+ */
+class BufferStore {
+    /** @param {number} name */
+    constructor(name){
+        this.name = name;
+        this.size = 0;
+        this.usage = GL.STATIC_DRAW;
+        this.access = GL.READ_WRITE;
+        /** @type {import('../../cache/scratch.js').Held | null} */
+        this.held = null;
+        this.immutable = false;
+        this.storageFlags = 0;
+        this.mapped = 0;
+        this.mapBlock = 0;
+        this.accessFlags = 0;
+        this.mapOffset = 0;
+        this.mapLength = 0;
+        /** @type {BufferObject['flushed']} */
+        this.flushed = [];
+        /** @type {BufferObject['written']} */
+        this.written = null;
+        this.version = 1;
+        this.away = false;
+        this.asked = false;
+        this.blank = true;
+        this.device = false;
+    }
+
+    /** @returns {Uint8Array} */
+    get data(){
+        return this.held?.bytes ?? EMPTY_STORE;
+    }
+}
+
+/** Blocks of an S3TC format a level or a rectangle of one holds. */
+export class HeldBlocks {
+    /** @param {number} format @param {Uint8Array} bytes */
+    constructor(format, bytes){
+        this.format = format;
+        this.kept = keptOf(bytes);
+    }
+
+    /** @returns {Uint8Array} */
+    get bytes(){
+        return lying(this.kept);
+    }
 }
 
 /**

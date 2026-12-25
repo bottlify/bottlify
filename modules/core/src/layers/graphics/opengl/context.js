@@ -91,6 +91,19 @@ import {
 import { VIDEO_ADAPTER_NAME } from '../../win32/devices.js';
 import { playPieces } from './commands.js';
 
+/**
+ * A hold's bytes as a listed call's next argument, there where the hold lies now. Of the list
+ * itself this has nothing: its holds are kept until it is collected.
+ *
+ * @param {any[]} saved @param {import('../../cache/scratch.js').Held} held
+ */
+const keepArgument = (saved, held)=>{
+    const at = saved.push(held.bytes) - 1;
+    held.renewed = ()=>{
+        saved[at] = held.bytes;
+    };
+};
+
 /** The words of `GL_BOUND` by their places among them, the first at 0. */
 const BOUND = /** @type {typeof GL_BOUND} */ (Object.freeze(Object.fromEntries(
     Object.entries(GL_BOUND).map(([name, at])=>[name, (at - GL_BOUND.ACTIVE_UNIT) / 4]))));
@@ -586,7 +599,7 @@ export function createGlContext(options = {}){
                         putBytes(held.bytes, 0, arg);
                         held.until(compiling);
                         compiling.held.push(held);
-                        saved.push(held.bytes);
+                        keepArgument(saved, held);
                     }
                     catch (e){
                         held?.release();

@@ -39,10 +39,13 @@ export function createImmediate(hold){
     const more = ()=>{
         const vertices = Math.max(FIRST, room);
         const next = hold(vertices * CANONICAL_STRIDE);
-        held.push(next);
-        pieces.push(next.bytes);
-        floats.push(new Float32Array(next.bytes.buffer, next.bytes.byteOffset,
-            vertices * FLOATS));
+        const at = held.push(next) - 1;
+        next.renewed = ()=>{
+            pieces[at] = next.bytes;
+            floats[at] = new Float32Array(next.bytes.buffer, next.bytes.byteOffset,
+                vertices * FLOATS);
+        };
+        next.renewed(next.bytes.buffer);
         room += vertices;
     };
     const release = ()=>{

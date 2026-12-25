@@ -2297,6 +2297,9 @@ export function createGpuRenderer(services){
         sending.bytesPerRow = bytesPerRow;
         sending.encode = request.encode;
         backend.uploadTexture(sending);
+        // Kept past the call, they would keep the memory's buffer they were read on.
+        sending.data = null;
+        sending.texture = null;
     };
 
     /**
@@ -6843,7 +6846,7 @@ export function createGpuRenderer(services){
         }
         stats.indexScansBuilt++;
         const scanned = scanIndices(/** @type {Uint8Array} */ (indices.bytes), indices.type,
-            count, undefined, indices.from);
+            count, undefined, indices.from).of(indices.buffer);
         indexScanCache.set(indices.buffer, {
             version: indices.buffer.version, type: indices.type, offset: indices.offset,
             count, scanned,

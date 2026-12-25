@@ -256,6 +256,7 @@ class HeldRoom {
             return null;
         }
         whole || zero(got.bytes, 0, next);
+        this.bytes = got.bytes;
         return got.bytes;
     }
 
@@ -460,7 +461,7 @@ export function createScratches(hold, reserve = null){
             looking = null;
             return;
         }
-        const { byteLength } = /** @type {NonNullable<typeof memory>} */ (memory).buffer;
+        const byteLength = memory === null ? 0 : memory.buffer.byteLength;
         const stood = byteLength === seen;
         seen = byteLength;
         if (stood && byteLength !== renewed)

@@ -21,9 +21,28 @@ const heldOf = new WeakMap();
  * @param {import('../../cache/scratch.js').Held} held @returns {Uint8Array}
  */
 export function ownedBytes(held){
-    heldOf.set(held.bytes, held);
+    held.renewed = findAgain;
+    findAgain.call(held);
     return held.bytes;
 }
+
+/** The hold's bytes lie on another buffer: they are found by their new view. One for all holds,
+ * called as the hold's own. @this {import('../../cache/scratch.js').Held} */
+function findAgain(){
+    heldOf.set(this.bytes, this);
+}
+
+/**
+ * What an owner keeps of bytes it was handed: their hold, where they lie in one, and no view,
+ * which would keep the buffer the run's memory had when it was made. `lying` reads it.
+ *
+ * @param {any} bytes @returns {any}
+ */
+export const keptOf = bytes=>heldOf.get(bytes) ?? bytes;
+
+/** The bytes of what `keptOf` answered, where they lie now. @param {any} kept @returns {any} */
+export const lying = kept=>(kept === null || kept === undefined || kept instanceof Uint8Array
+    ? kept : kept.bytes);
 
 /**
  * The hold `bytes` lie in let go of, its owner done with them; nothing for

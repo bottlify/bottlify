@@ -171,6 +171,15 @@ const GEOMETRY_PRIMITIVES = Object.freeze(/** @type {Record<string, number>} */ 
 
 let executables = 0;
 
+/** A uniform store as each type reads it, where its hold lies now.
+ * @param {import('../../cache/scratch.js').Held} held @param {number} words */
+const viewsOf = ({ bytes }, words)=>({
+    store: bytes.subarray(0, words * 4),
+    floats: new Float32Array(bytes.buffer, bytes.byteOffset, words),
+    ints: new Int32Array(bytes.buffer, bytes.byteOffset, words),
+    words: new Uint32Array(bytes.buffer, bytes.byteOffset, words),
+});
+
 /**
  * What a link makes runnable: its uniform store, as the link leaves it, held
  * in the run's memory for the executable's life (`ContextKernel.holdUniforms`).
@@ -182,9 +191,8 @@ let executables = 0;
 function executableOf(linked, hold){
     const words = Math.max(1, linked.storeWords);
     const held = hold(words * 4);
-    const store = held.bytes.subarray(0, words * 4);
-    const floats = new Float32Array(store.buffer, store.byteOffset, words);
-    const ints = new Int32Array(store.buffer, store.byteOffset, words);
+    const views = viewsOf(held, words);
+    const { floats, ints } = views;
     // A hold is zero as new memory is; the link says the words it sets.
     const { floats: floatDefaults, ints: intDefaults } = linked.defaults;
     for (let k = 0; k < floatDefaults.length; k += 2)
@@ -198,15 +206,18 @@ function executableOf(linked, hold){
     const executable = {
         id: ++executables,
         linked,
-        store,
-        floats,
-        ints,
-        words: new Uint32Array(store.buffer, store.byteOffset, words),
+        ...views,
         version: 0,
         blockBindings: Int32Array.from(linked.blocks, block=>block.binding),
         storageBindings: Int32Array.from(linked.storageBlocks ?? [], block=>block.binding),
     };
     held.until(executable);
+    // Not the executable itself: its hold, which has this, is kept until that is collected.
+    const its = new WeakRef(executable);
+    held.renewed = ()=>{
+        const now = its.deref();
+        now && Object.assign(now, viewsOf(held, words));
+    };
     return executable;
 }
 
