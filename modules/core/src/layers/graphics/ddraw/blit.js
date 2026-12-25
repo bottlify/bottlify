@@ -339,7 +339,7 @@ function transferWhole(job){
         return false;
     }
     const rowLength = width * bpp;
-    const at = dest.buffer + destRect.left * bpp;
+    const at = (/** @type {number} */ y)=>dest.buffer + y * dest.pitch + destRect.left * bpp;
     const row = job.rooms.row.bytes(rowLength);
     if (!src)
     {
@@ -353,21 +353,21 @@ function transferWhole(job){
         }
         for (let y = destRect.top; y < destRect.bottom; y++)
         {
-            memory.writeMemory(at + y * dest.pitch, row);
+            memory.writeMemory(at(y), row);
         }
         return true;
     }
     const held = /** @type {Uint8Array} */ (job.held);
     if (srcColorKey === undefined && dest.pitch === rowLength)
     {
-        memory.writeMemory(at + destRect.top * dest.pitch, held);
+        memory.writeMemory(at(destRect.top), held);
         return true;
     }
     if (srcColorKey === undefined)
     {
         for (let r = 0; r < height; r++)
         {
-            memory.writeMemory(at + (destRect.top + r) * dest.pitch,
+            memory.writeMemory(at(destRect.top + r),
                 held.subarray(r * rowLength, (r + 1) * rowLength));
         }
         return true;
@@ -396,7 +396,7 @@ function transferWhole(job){
                 into[column] = value;
             }
         }
-        memory.writeMemory(at + (destRect.top + r) * dest.pitch, row);
+        memory.writeMemory(at(destRect.top + r), row);
     }
     return true;
 }
@@ -643,28 +643,6 @@ function bltIntoBlocks(request){
 }
 
 /**
- * The part of a source rectangle that lands on the destination once the clipper has cut it, in
- * the source's own scale.
- *
- * @param {Rect} whole @param {Rect} asked @param {Rect | null} clipped
- * @returns {Rect}
- */
-function cutSource(whole, asked, clipped){
-    if (!clipped)
-    {
-        return whole;
-    }
-    const sx = (whole.right - whole.left) / (asked.right - asked.left);
-    const sy = (whole.bottom - whole.top) / (asked.bottom - asked.top);
-    return {
-        left: whole.left + Math.floor((clipped.left - asked.left) * sx),
-        top: whole.top + Math.floor((clipped.top - asked.top) * sy),
-        right: whole.right - Math.floor((asked.right - clipped.right) * sx),
-        bottom: whole.bottom - Math.floor((asked.bottom - clipped.bottom) * sy),
-    };
-}
-
-/**
  * IDirectDrawSurface::Blt.
  *
  * @param {Object} request
@@ -723,6 +701,27 @@ export function blt(request){
         return DD_OK;
     }
     const destRect = clipped ?? asked;
+    /**
+     * The part of a source rectangle that lands on the destination once the
+     * clipper has cut it, in the source's own scale.
+     *
+     * @param {Rect} whole
+     * @returns {Rect}
+     */
+    const cutSource = whole=>{
+        if (!clipped)
+        {
+            return whole;
+        }
+        const sx = (whole.right - whole.left) / (asked.right - asked.left);
+        const sy = (whole.bottom - whole.top) / (asked.bottom - asked.top);
+        return {
+            left: whole.left + Math.floor((clipped.left - asked.left) * sx),
+            top: whole.top + Math.floor((clipped.top - asked.top) * sy),
+            right: whole.right - Math.floor((asked.right - clipped.right) * sx),
+            bottom: whole.bottom - Math.floor((asked.bottom - clipped.bottom) * sy),
+        };
+    };
     const srcColorKey = (flags & (DDBLT_KEYSRC | DDBLT_KEYSRCOVERRIDE)) !== 0
         ? fx.srcColorKey
         : undefined;
@@ -783,7 +782,7 @@ export function blt(request){
     }
     if (src.compressed !== undefined)
     {
-        const whole = cutSource(wholeOf(request.srcRect, src), asked, clipped);
+        const whole = cutSource(wholeOf(request.srcRect, src));
         if (dest.channels === undefined || srcColorKey !== undefined)
         {
             return DDERR_UNSUPPORTED;
@@ -809,7 +808,7 @@ export function blt(request){
     {
         return DDERR_UNSUPPORTED;
     }
-    const srcRect = cutSource(wholeOf(request.srcRect, src), asked, clipped);
+    const srcRect = cutSource(wholeOf(request.srcRect, src));
     if (!rectFits(srcRect, src))
     {
         return DDERR_INVALIDRECT;

@@ -1916,23 +1916,6 @@ export function createDirectDraw(options = {}){
             return { hr: DD_OK, clipper: this.#clipper };
         }
 
-        /** @param {number} hr */
-        #lockRefused(hr){
-            return { hr, surfacePointer: null, pitch: this.#pitch };
-        }
-
-        /** Which lock holds a rectangle, the first made; -1 for none. @param {Rect} area */
-        #lockOf(area){
-            for (let index = 0; index < this.#locks.length; index++)
-            {
-                if (sameRect(this.#locks[index].area, area))
-                {
-                    return index;
-                }
-            }
-            return -1;
-        }
-
         /**
          * @param {Rect | null} [rect]
          * @param {number} [flags]  DDLOCK; a read-only lock writes nothing when released.
@@ -1942,21 +1925,23 @@ export function createDirectDraw(options = {}){
             // Every failure below leaves the surface pointer null. A caller
             // that ignores the return code and follows the pointer anyway
             // then faults instead of writing into a surface it does not own.
+            const fail = /** @param {number} hr */ hr=>(
+                { hr, surfacePointer: null, pitch: this.#pitch });
             noticeDeactivation();
             if (this.#lost)
             {
-                return this.#lockRefused(DDERR_SURFACELOST);
+                return fail(DDERR_SURFACELOST);
             }
             // A held device context makes the surface busy for locking, but
             // not the other way round -- see getDC.
             if (this.#dc !== null)
             {
-                return this.#lockRefused(DDERR_SURFACEBUSY);
+                return fail(DDERR_SURFACEBUSY);
             }
             const area = wholeSurface(rect, this.#width, this.#height);
-            if (this.#lockOf(area) >= 0)
+            if (this.#locks.some(held=>sameRect(held.area, area)))
             {
-                return this.#lockRefused(DDERR_SURFACEBUSY);
+                return fail(DDERR_SURFACEBUSY);
             }
             // Only the seventh generation's textures are lenient: made
             // through an older interface they refuse it like any surface
@@ -1964,7 +1949,7 @@ export function createDirectDraw(options = {}){
             if (!rectIsValid(area, this.#width, this.#height)
                 && (this.#own !== '7' || !acceptsMalformedLockRect(this.#caps, this.#spec.caps2)))
             {
-                return this.#lockRefused(DDERR_INVALIDPARAMS);
+                return fail(DDERR_INVALIDPARAMS);
             }
             this.#locks.push({ area, readOnly: (flags & DDLOCK_READONLY) !== 0 });
             // The pointer names the rectangle's own top-left corner, and the
@@ -1988,7 +1973,7 @@ export function createDirectDraw(options = {}){
             // Lock/Unlock calls unwind in the order they were made.
             const index = rect === null
                 ? this.#locks.length - 1
-                : this.#lockOf(rect);
+                : this.#locks.findIndex(held=>sameRect(held.area, rect));
             if (index < 0)
             {
                 return DDERR_NOTLOCKED;

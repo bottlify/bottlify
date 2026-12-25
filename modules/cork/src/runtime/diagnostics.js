@@ -206,7 +206,7 @@ export function createDiagnostics(state){
     // Indirect call sites tried with predicted callees, kept for the diagnostics.
     const CALL_SITES_CAP = 16384;
     const counts = {
-        modules: 0, invalidations: 0, volatilePages: 0, dropped: 0, moduleBytes: 0,
+        modules: 0, invalidations: 0, formChanges: 0, volatilePages: 0, dropped: 0, moduleBytes: 0,
         // Stores into code that changed none of the bytes a region on the page was made from.
         storesKept: 0,
         // Indirect call sites whose samples came due (`callTargets`), and why
@@ -242,6 +242,8 @@ export function createDiagnostics(state){
         takenUnformed: 0, storedFormed: 0, sharedModules: 0,
         toStoredRegion: 0, precisionSwitches: 0,
         readSwitches: 0,
+        readSwitchesBy: { faulted: { switched: 0, returned: 0 },
+            holed: { switched: 0, returned: 0 } },
         mapSwitches: 0,
         stackCode: 0,
         // Stacks tested from a stack found past 4 GiB in far chunks (`stackCodeSeen`).
@@ -267,8 +269,13 @@ export function createDiagnostics(state){
         formedWaiting: 0,
         shapeMisses: 0, shapeChecked: 0, x87RelaxedReads: 0, floatMisses: 0, floatsRounded: 0,
         windowsOwn: 0,
+        framesClosed: 0,
         runMisses: 0,
         tabled: 0,
+        // Of those, tried flat again (`askFlat`); and the slices that ended in translated code, by
+        // how the region there finds memory: a sample of its time.
+        flatAgain: 0,
+        sliceEnds: { flat: 0, table: 0 },
         // Stores into pages of code the runtime was told of (`storedInto`).
         codeStores: 0,
         // The milliseconds of translating, by the part of a batch they are:
@@ -476,6 +483,15 @@ export function createDiagnostics(state){
                 ? 'closed, copied' : 'closed';
         }
         return 'unknown';
+    };
+
+    /** With `translateFirst`, the instructions left to the interpreter, by why.
+     * @type {Record<string, number>} */
+    const interpretedFirst = {};
+    /** @param {number} address @param {number} count
+     * @param {string} [why]  where a region stands there and left */
+    const refusedFirst = (address, count, why = missReason(address))=>{
+        interpretedFirst[why] = (interpretedFirst[why] ?? 0) + count;
     };
 
     /** The last `hotForms` answer and when it was taken. @type {{ at: number, forms: any } | null} */
@@ -757,6 +773,7 @@ export function createDiagnostics(state){
             moduleBytes: counts.moduleBytes,
             modules: counts.modules,
             translatedShare: translatedShare(),
+            ...settings.translateFirst ? { interpretedFirst: { ...interpretedFirst } } : {},
             retired: rt.corkRetired,
             // All there were here, the interpreter's too.
             allRetired: rt.allRetired(),
@@ -806,6 +823,9 @@ export function createDiagnostics(state){
             // Reads tested since the program's first fault on a page it
             // cannot reach (1), or not (0).
             readSwitches: counts.readSwitches,
+            // Of them, for a page the program cannot reach (`readsFaulted`) and for one of the
+            // space's run gone away (`runHoled`), and how often it went back (`runWhole`).
+            readSwitchesBy: counts.readSwitchesBy,
             // Switches from flat addressing to the frame table (`framesWritten`), and whether
             // regions read it now.
             mapSwitches: counts.mapSwitches,
@@ -835,10 +855,14 @@ export function createDiagnostics(state){
             // Regions translated again with each access a window of its own after
             // they kept leaving held (`heldMissed`).
             windowsOwn: counts.windowsOwn,
+            // And those formed again asking which pages of a frame are closed.
+            framesClosed: counts.framesClosed,
             // Accesses flat regions left that lie out of the space's run, and the regions made
             // again reading the frame table for them (`runMissed`).
             runMisses: counts.runMisses,
             tabled: counts.tabled,
+            flatAgain: counts.flatAgain,
+            sliceEnds: counts.sliceEnds,
             // Translated x87 status-word reads that may see what `precise`
             // alone keeps: where a strange result is worth a run with it.
             x87RelaxedReads: counts.x87RelaxedReads,
@@ -849,6 +873,8 @@ export function createDiagnostics(state){
                 ? { heldOver: HELD_MS, held: Object.fromEntries(
                     Object.entries(heldBy).map(([what, one])=>[what, { ...one }])) } : {},
             invalidations: counts.invalidations,
+            // Regions let go of as code is made otherwise from then on (`variants.js`).
+            formChanges: counts.formChanges,
             dropped: counts.dropped,
             queued: rt.candidates.queued,
             barren: rt.candidates.barren,
@@ -1065,6 +1091,7 @@ export function createDiagnostics(state){
         trace,
         interpretedAt,
         forcedStep,
+        refusedFirst,
         counters,
         figures,
         diagnostics,

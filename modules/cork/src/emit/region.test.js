@@ -16,7 +16,7 @@ import { formRegion, inlineReturns } from '../region.js';
 import { regionModule } from '../region-module.js';
 import { Body, EMPTY, ModuleBuilder, ValType, leb128s64 } from '../wasm/encoder.js';
 import { LocalSet } from '../wasm/local-set.js';
-import { ownLayout } from '../runtime/layout.js';
+import { ownLayout, placedLayout, sharedLayout } from '../runtime/layout.js';
 import { blockState, interpret } from '../interp.js';
 import {
     Controls, Exit, Local, RegionEmitter, emitRegion, entrySwitch, planFlags, planStructure,
@@ -1109,6 +1109,124 @@ test('copies using the region plan match copies planned afresh at both widths', 
             });
             assert.ok(fresh.body.length > 0);
             assert.deepEqual(shared, fresh, `the copies of ${program.length} bytes of code`);
+        }
+    }
+});
+
+test('a label a function is not entered with stops the run, and starts no block', ()=>{
+    // mov ecx, 5; L: test cl, 1; jz M; inc edx; M: dec ecx; jnz L; mov eax, 42; hlt
+    const program = [0xb9, 5, 0, 0, 0, 0xf6, 0xc1, 0x01, 0x74, 0x01, 0x42, 0x49, 0x75, 0xf7,
+        0xb8, 42, 0, 0, 0, 0xf4];
+    const m = createTestMachine();
+    m.write(CODE, program);
+    const unit = m.translate(CODE);
+    const labels = /** @type {number[]} */ (unit.translation.labels);
+    const given = [...labels];
+    const known = new Set(given.filter((_, i)=>i % 2 === 1));
+    const blocks = given.length / 2;
+    const copies = [...known].filter(label=>label >= 2 * blocks).length;
+    assert.ok(copies > 0, `${[...known]}`);
+    /** @param {number} label */
+    const enter = label=>{
+        labels[1] = label;
+        m.setReg('ecx', 0);
+        m.setReg('eax', 0);
+        return unit.run(CODE, 1000);
+    };
+    assert.equal(enter(given[1]).kind, Exit.HALT);
+    let stopped = 0;
+    // The blocks inside the loop by their own labels, and past all. A label past a block's test
+    // is that block's, whether it has one.
+    for (let label = 0; label < 2 * blocks + copies + 3; label++)
+    {
+        if (!known.has(label) && !known.has(label - blocks))
+        {
+            assert.equal(enter(given[1]).kind, Exit.HALT);
+            assert.equal(m.eip(), CODE + program.length);
+            assert.throws(()=>enter(label), WebAssembly.RuntimeError, `label ${label}`);
+            assert.equal(m.eip(), CODE, 'the region says which it was');
+            assert.equal(m.reg('eax'), 0, `label ${label}`);
+            stopped++;
+        }
+    }
+    assert.ok(stopped > blocks, `${stopped}`);
+});
+
+test('a function\'s tables have targets for the labels it is entered with, and no others', ()=>{
+    // mov ecx, 5; L: ten of `test cl, 1; jz +1; inc edx`; dec ecx; jnz L; hlt
+    const program = [0xb9, 5, 0, 0, 0,
+        ...Array(10).fill([0xf6, 0xc1, 0x01, 0x74, 0x01, 0x42]).flat(), 0x49, 0x75, 0xc1, 0xf4];
+    const layout = ownLayout({ ramSize: 1 << 22, hashSlots: 1 << 16 });
+    const m = new ModuleBuilder();
+    const context = prepareModule(m, layout,
+        { simd: true, tailCalls: true, defaultNaNNegative: false }, {}, { hash: true });
+    const region = formRegion(address=>program[address - CODE] ?? 0xf4, CODE);
+    const { functionIndex, copiesIndex } = emitRegion(context, region,
+        { entryTop: 0, checked: false });
+    const labels = mapOf(emitRegion(context, region, { entryTop: 0, checked: false }).labels);
+    const copies = [...labels.values()].filter(label=>label >= 2 * region.blocks.length).length;
+    assert.ok(copies >= 20, `${copies} copies`);
+    /** The targets of the function's largest table. @param {number} index */
+    const largest = index=>{
+        const { locals } = m.functions[index - m.importedFunctions];
+        const code = m.bodyOf(index);
+        const body = Uint8Array.from([...locals, ...code]);
+        return Math.max(...[...instructionsOf(body)].filter(({ op })=>op === 0x0e)
+            .map(({ at })=>body[at + 1]));
+    };
+    assert.ok(largest(copiesIndex) <= copies, `${largest(copiesIndex)} of ${copies}`);
+    assert.ok(largest(functionIndex) <= region.blocks.length,
+        `${largest(functionIndex)} of ${region.blocks.length} blocks`);
+});
+
+test('a function no jump of which goes back to its dispatch has no loop for it', ()=>{
+    /** The loops of a region's function. @param {number[]} program */
+    const loopsOf = program=>{
+        const m = new ModuleBuilder();
+        const context = prepareModule(m, ownLayout({ ramSize: 1 << 22, hashSlots: 1 << 16 }),
+            { simd: true, tailCalls: true, defaultNaNNegative: false }, {}, { hash: true });
+        const { functionIndex } = emitRegion(context,
+            formRegion(address=>program[address - CODE] ?? 0xf4, CODE), { entryTop: 0 });
+        const { locals } = m.functions[functionIndex - m.importedFunctions];
+        const body = Uint8Array.from([...locals, ...m.bodyOf(functionIndex)]);
+        return [...instructionsOf(body)].filter(({ op })=>op === 0x03).length;
+    };
+    // inc eax; test al, 1; jz +1; inc edx; hlt
+    assert.equal(loopsOf([0x40, 0xa8, 0x01, 0x74, 0x01, 0x42, 0xf4]), 0);
+    // The loop itself is one, and none is around it.
+    assert.equal(loopsOf(COUNTDOWN), 1);
+    // test al, 1; jz M; L: inc edx; M: dec ecx; jnz L; hlt - a loop of two ways in is the dispatch.
+    assert.equal(loopsOf([0xa8, 0x01, 0x74, 0x01, 0x42, 0x49, 0x75, 0xfc, 0xf4]), 1);
+});
+
+test('a function reads each place its instance is given once, as it is entered', ()=>{
+    const features = { simd: true, tailCalls: true, defaultNaNNegative: false };
+    // mov ecx, 5; L: mov eax, [ebx]; push eax; fld1; fstp st0; dec ecx; jnz L; ret
+    const program = [0xb9, 5, 0, 0, 0, 0x8b, 0x03, 0x50, 0xd9, 0xe8, 0xdd, 0xd8, 0xff, 0xc9,
+        0x75, 0xf5, 0xc3];
+    for (const bits of /** @type {const} */ ([32, 64]))
+    {
+        const own = ownLayout({ ramSize: 1 << 22, ramBase: 0, stateAt: 1 << 22,
+            hashSlots: 1 << 16, ...bits === 64 ? { bits, space: 2 ** 33 } : {} });
+        for (const layout of [placedLayout(own), placedLayout(sharedLayout(own))])
+        {
+            const m = new ModuleBuilder();
+            const context = prepareModule(m, layout, features, {}, { hash: true });
+            const region = formRegion(address=>program[address - CODE] ?? 0xf4, CODE,
+                bits === 64 ? { mode: MODE_64 } : {});
+            const { functionIndex, copiesIndex } = emitRegion(context, region, { entryTop: 0 });
+            for (const index of [functionIndex, copiesIndex].filter(at=>at >= 0))
+            {
+                const { locals } = m.functions[index - m.importedFunctions];
+                const code = Uint8Array.from([...locals, ...m.bodyOf(index)]);
+                const ops = [...instructionsOf(code)];
+                const reads = ops.flatMap(({ op, at }, k)=>
+                    (op === 0x23 ? [{ global: code[at + 1], k }] : []));
+                assert.equal(new Set(reads.map(({ global })=>global)).size, reads.length,
+                    `${bits} bits: ${reads.map(({ global })=>global)}`);
+                // Each into a local, before anything else.
+                reads.forEach(({ k }, i)=>assert.ok(k === 2 * i && ops[k + 1].op === 0x21));
+            }
         }
     }
 });

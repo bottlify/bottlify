@@ -27,7 +27,7 @@
  */
 
 import { CallStack } from '../emit/calls.js';
-import { Exit, MARK_SHIFT, TIER_SLOT, enterRegion } from '../emit/region.js';
+import { Exit, FrameFallback, MARK_SHIFT, TIER_SLOT, enterRegion } from '../emit/region.js';
 import { RANGE, SHAPE } from '../emit/x87.js';
 import { FAR, HELD, MADE, PRECISION, RARE, STACK_FRAME_MISS, FIXED_FRAME_MISS } from '../emit/memory.js';
 import { trimBodyBuffers } from '../wasm/encoder.js';
@@ -81,6 +81,11 @@ const KINDS = /** @type {ExitKind[]} */ (
 
 /** An address no program has code at: a page Windows keeps. */
 const NOWHERE = 0xffffffff;
+/** The steps of the translator an address is given to have its entry (`translateAt`): a relink's
+ * or another region's may come before its own. */
+const FIRST_STEPS = 64;
+/** The modules made for it after which it is taken to have none until its page is written. */
+const FIRST_MODULES = 4;
 
 /**
  * @param {Parameters<typeof baseState>[0]} env
@@ -122,8 +127,8 @@ export function createCorkRuntime(env){
         } });
     // The parts, each made over what the base and the parts before it hold (a part reads
     // what a later one makes through the state, when it runs).
-    const { noteStall, stretches, exits, untranslatedBy, interpretedAt, forcedStep, counters,
-        counts, figures, diagnostics
+    const { noteStall, stretches, exits, untranslatedBy, interpretedAt, forcedStep, refusedFirst,
+        counters, counts, figures, diagnostics
     } = join(rt, createDiagnostics(rt));
     const { candidates, enqueue, barrenHas, met, exitTargets, exitWays, bornAt,
         overdue
@@ -131,7 +136,8 @@ export function createCorkRuntime(env){
     join(rt, createModules(rt));
     let windowBegan = rt.nowMs();
     join(rt, { madeLog: settings.madeLog
-        ? createMadeLog(rt.nowMs, entry=>rt.entered.ever(entry)) : null });
+        ? createMadeLog(rt.nowMs, entry=>rt.entered.ever(entry), settings.madeLog === 'rows')
+        : null });
     join(rt, { entered: createEntered({ layout, buffer: ()=>rt.memory.buffer,
         everyMs: settings.enteredMs, heldModules: rt.heldModules,
         spansOf: record=>rt.facts.spans(record.facts),
@@ -150,7 +156,8 @@ export function createCorkRuntime(env){
     } = join(rt, createVariants(rt, env.onStackChecks, env.onFramesMapped, env.settled));
     const { liftVolatile, invalidatePage, storeIntoBlock, translatable, stored,
         codeWritten, tellOthers,
-        takeWrites, markWritten, takeCodeWrites, noteStack } = join(rt, createCodeWrites(rt));
+        takeWrites, markWritten, takeCodeWrites, pageClosed, codeWaits,
+        noteStack } = join(rt, createCodeWrites(rt));
     const { openTranslator, coveredOut, attachTranslator, detachTranslator,
         closeTranslators
     } = join(rt, createTranslators(rt));
@@ -267,6 +274,13 @@ export function createCorkRuntime(env){
         return held < 0 ? 1 : settings.missThreshold
             * (rt.recordOf.get(held)?.entry === eip && !entries.isBlocked(eip) ? 1 : INNER);
     };
+    /**
+     * Has the regions that hold the block in a loop with no way in formed again with copies of
+     * it to enter. One entered only in the middle of a block, where a run once left and no jump
+     * goes, held its loop for the interpreter to run to the end.
+     * @param {number} start
+     */
+    const waysInWanted = start=>closedIn.of(start).forEach(record=>copiesWanted.add(record));
     /** @param {number} eip @param {number} top @param {number} hotness */
     const note = (eip, top, hotness)=>{
         if (!settings.translate)
@@ -289,8 +303,14 @@ export function createCorkRuntime(env){
             candidates.enqueue(eip, top & 7, bucketOf(hotness));
             return;
         }
+        if (hotness >= settings.missThreshold && closedIn.has(eip)
+            && entries.entryOf(eip, top & 7) < 0)
+        {
+            waysInWanted(eip);
+        }
         // A block closed in a live region's loop is that region's, formed
-        // again with copies should translated code keep leaving for it. A
+        // again with copies should translated code keep leaving for it, or the
+        // interpreter keep running it (`waysInWanted`). A
         // block of a region formed and not yet published has its entry
         // once it is: queued, a batch took it, found it covered and dropped
         // it, and the interpreter noted it again - a .NET runtime's load
@@ -395,6 +415,16 @@ export function createCorkRuntime(env){
                 && retired > 0 && entries.entryOf(view().getUint32(layout.eip, true),
                 view().getUint8(layout.x87Top)) >= 0 ? 'budget' : left;
             exits[kind]++;
+            if (kind === 'budget')
+            {
+                const ended = rt.recordOf.get(entries.entryOf(view().getUint32(layout.eip, true),
+                    view().getUint8(layout.x87Top)));
+                if (ended !== undefined)
+                {
+                    counts.sliceEnds[rt.mapped || (ended.frameFallback ?? 0) & FrameFallback.TABLE
+                        ? 'table' : 'flat']++;
+                }
+            }
             if (leftHeld >= 0 && retired === 0 && kind === 'untranslated')
             {
                 // Nothing run yet: the host's own interpreter takes the instruction.
@@ -408,7 +438,7 @@ export function createCorkRuntime(env){
                     this.noteHot(record.entry, record.entryTop, 256);
                 }
             }
-            if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && kind === 'untranslated')
+            if (kind === 'untranslated')
             {
                 untranslatedBy[far ? 'far' : VECTOR_NAMES[code >>> 8] ?? 'other']++;
             }
@@ -544,10 +574,7 @@ export function createCorkRuntime(env){
                     // keeps leaving for (a jump back to it that is no loop's,
                     // another region's exit): that region, formed again with
                     // copies, takes it rather than a region formed here.
-                    for (const record of closedIn.of(address))
-                    {
-                        copiesWanted.add(record);
-                    }
+                    waysInWanted(address);
                     return;
                 }
                 // Noted with the exits this target has taken as its heat, and
@@ -620,6 +647,43 @@ export function createCorkRuntime(env){
                 note(eip, top, hotness);
             }
         },
+        /**
+         * The entry at an address and top, its code formed, compiled and published here where it
+         * has none (`translateFirst`); -1 where the translator makes none of it.
+         * @param {number} eip @param {number} top @returns {number}
+         */
+        translateAt(eip, top){
+            const made = counts.modules;
+            for (let steps = 0; steps < FIRST_STEPS; steps++)
+            {
+                const entry = this.entryOf(eip, top);
+                if (entry >= 0)
+                {
+                    return entry;
+                }
+                if (counts.modules - made >= FIRST_MODULES)
+                {
+                    // Asked for again each time it is made, as one hot is: not at every visit.
+                    rt.barrenAdd(eip, top & 7, 'made, and no entry of it stood');
+                    return -1;
+                }
+                if (closedIn.has(eip))
+                {
+                    // Its region, formed again with a copy of it to enter.
+                    closedIn.of(eip).forEach(record=>copiesWanted.add(record));
+                }
+                else
+                {
+                    note(eip, top, 256);
+                    if (candidates.heatOf(eip, top & 7) < 0)
+                    {
+                        return -1;
+                    }
+                }
+                translateNow();
+            }
+            return this.entryOf(eip, top);
+        },
         seedRecords,
         attachTranslator,
         /** An image is mapped from its file, which a translator may scan (`image-scans.js`). */
@@ -677,6 +741,7 @@ export function createCorkRuntime(env){
                     // Which modules ran in it, for the order they go in where memory is short.
                     rt.readMarks();
                 }
+                rt.askFlat();
                 rt.evictCold();
                 const count = translateNow();
                 return count === 0 && !rt.relinkPending() ? emptyBatch : published(count);
@@ -687,11 +752,17 @@ export function createCorkRuntime(env){
             }
         },
         invalidatePage,
+        /** The program closed the page an address of code lies on: nothing made of it runs again.
+         * @param {number} at */
+        codeClosed(at){
+            pageClosed(at >>> 12);
+        },
         stored,
         codeWritten,
         takeWrites,
         markWritten,
         takeCodeWrites,
+        codeWaits,
         interpretWith(entry, entered){
             if (!resumable)
             {
@@ -701,6 +772,11 @@ export function createCorkRuntime(env){
             tierEntered = entered;
             return true;
         },
+        /** The work charged to turns past what retired (`CallStack.WORK`), wrapping. */
+        work: ()=>view().getInt32(layout.regs + CallStack.WORK, true),
+        /** As much more of it, an interpreter's. @param {number} units */
+        addWork: units=>view().setInt32(layout.regs + CallStack.WORK,
+            view().getInt32(layout.regs + CallStack.WORK, true) + units | 0, true),
         noteStall,
         noteSlice: stretches?.slice,
         seenWith,
@@ -719,6 +795,7 @@ export function createCorkRuntime(env){
         noteStack,
         interpretedAt,
         forcedStep,
+        refusedFirst,
         counters,
         figures,
         diagnostics: env.writeWatch ? kindOf=>({ ...diagnostics(kindOf),

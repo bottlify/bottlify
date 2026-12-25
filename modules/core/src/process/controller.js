@@ -629,7 +629,8 @@ export function processController(deps){
                     // counted as a spin, every one went round the event loop and,
                     // with a thread in GetMessage, slept on a timer while the
                     // others waited for their traps to be answered.
-                    spun = step.instructions === 0 && !step.elsewhere ? spun + 1 : 0;
+                    spun = step.instructions === 0 && step.worked === 0 && !step.elsewhere
+                        ? spun + 1 : 0;
                     othersRung = step.elsewhere && step.rung !== undefined ? step.rung : null;
 
                     // The guest ran for real, so its clock moves. Nothing else in

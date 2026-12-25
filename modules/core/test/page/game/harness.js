@@ -33,6 +33,7 @@ import { giveCanvas } from '../../../src/layers/graphics/remote/screen-there.js'
 import { executorsOut } from '../../../src/process/figures.js';
 import { gpuFeaturesOf, gpuLimitsOf } from '../../../src/layers/graphics/webgpu/features.js';
 import { createFakeDevice } from '../../../src/layers/graphics/webgpu/internal/fake-device.fixture.js';
+import { createLogReader } from '../../../src/layers/log/reader.js';
 import { createInputRoute } from '../../../src/layers/input/route.js';
 import { drainTable, packCapture, toBase64 } from './sound-drain.js';
 
@@ -624,15 +625,20 @@ function show(canvas, image){
  * @param {any} app
  * @param {{ fromMs: number, toMs: number, blocks: Int16Array[] } | null} [capture]
  *     what was mixed between two moments of the run, kept to be written out
- * @param {((table: Uint8Array, sampleRate: number) => void) | undefined} [elsewhere]
+ * @param {((table: Uint8Array, ram: WebAssembly.Memory, sampleRate: number) => void)
+ *     | undefined} [elsewhere]
  *     who reads the table instead, on a thread of its own: the page, when the
  *     engine runs in a worker, as a launcher's worklet reads it off the engine's
  * @returns {string} how the sound is read
  */
 function drainSound(app, capture = null, elsewhere = undefined){
     /** @param {Uint8Array} table */
-    const drain = table=>(elsewhere ? elsewhere(table, app.audio.format().sampleRate)
-        : drainTable(table, app.audio.format().sampleRate, capture));
+    const drain = table=>{
+        const { ram } = app.soundOutput();
+        const { sampleRate } = app.audio.format();
+        return elsewhere ? elsewhere(table, ram, sampleRate)
+            : drainTable(table, ram, sampleRate, capture);
+    };
     const table = app.audio.table?.();
     if (table)
     {
@@ -1690,10 +1696,10 @@ export const showsLive = request=>request.live === true && request.fakeGpu !== t
 /**
  * @param {any} canvas   Where the last frame is shown: the page's, or an
  *     OffscreenCanvas of it inside a worker.
- * @param {{ drainElsewhere?: (table: Uint8Array, sampleRate: number) => void,
- *     presented?: Int32Array }} [how]  `drainElsewhere`: where the sound is read, when not on
- *     this thread; `presented`: a shared word the presents are counted in, for a page that has to
- *     know when this thread answers nothing
+ * @param {{ drainElsewhere?: (table: Uint8Array, ram: WebAssembly.Memory,
+ *     sampleRate: number) => void, presented?: Int32Array }} [how]  `drainElsewhere`: where the
+ *     sound is read, when not on this thread; `presented`: a shared word the presents are
+ *     counted in, for a page that has to know when this thread answers nothing
  * @returns {Harness}
  */
 export function createHarness(canvas, how = {}){
@@ -2293,16 +2299,13 @@ export function createHarness(canvas, how = {}){
         // An executor cut off in a slice by the run's time answers nothing after it. Its regions
         // are asked for shortly before the end, and in no other run: the look takes a frame's time.
         // What tells a load from the play after it (`tools/lib/run-opening.mjs`): the frames so
-        // far, and the files opened with their data looked up.
+        // far, and the files opened, read where the layer publishes them.
         /** @type {{ at: number, frames: number, files: number }[]} */
         const seconds = [];
+        const figures = createLogReader({ memory: app.log.memory() });
         const eachSecond = setInterval(()=>{
-            const layers = app.diagnostics();
-            const of = (/** @type {string} */ name)=>layers.find(
-                (/** @type {any} */ layer)=>layer.name === name)?.metrics;
             seconds.push({ at: performance.now() - started, frames: presentState.presents,
-                files: (of('filesystem')?.handles?.opened ?? 0)
-                    + (of('cache')?.reader?.lookedUp ?? 0) });
+                files: figures.counters('filesystem').opened });
         }, 1000);
         const nearEnd = request.cork?.config?.regionRows === true && request.maxMs > ASK_BEFORE_MS
             ? setTimeout(()=>{
@@ -2566,11 +2569,6 @@ export function createHarness(canvas, how = {}){
             // what the calls themselves did; and what posting the batches took.
             openglMs: graphics.seam ? { ring: graphics.seam.openglRingMs,
                 calls: graphics.seam.openglCallMs } : null,
-            // Whose time a host call's was, and what it mapped (`seam/d3d10.js`).
-            direct3d10: graphics.seam?.direct3d10 ? {
-                playedFor: graphics.seam.direct3d10.playedFor,
-                hostMaps: graphics.seam.direct3d10.hostMaps,
-                rings: graphics.d3d10Rings ?? null } : null,
             sentToWorker: graphics.worker?.sent ?? null,
             linkToWorker: graphics.worker?.link ?? null,
             // The messages the worker posted back by type, and the calls this

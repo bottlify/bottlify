@@ -208,31 +208,31 @@ From `node tools/run/allocations.mjs --program threads --frames 300,1200 --runs 
 
 ```
 Bun 1.4.5, the engine of <checkout>
-gl, 412 steps in 1.5 s, 16.6 KB a frame, objects: Function 97.7, Object 58.2, JSLexicalEnvironment 53.0, Array 31.9, string 21.0, Uint8Array 14.1, BigInt 10.0, Cell Butterfly 7.4, Map Iterator 4.7, Set 4.3, Promise 3.7, DataView 3.3, FullPromiseReaction 1.3, FunctionCodeBlock 1.1
+gl, 1456 steps in 1.5 s, 2.5 KB a frame, objects: Object 13.3, JSLexicalEnvironment 11.0, Function 8.8, BigInt 7.1, Array 4.8, Promise 3.5, FullPromiseReaction 1.3, Cell Butterfly 1.2, Map Iterator 1.1, ArrayIterator 1.0, Immediate 1.0, string 0.2, FunctionCodeBlock 0.2, Structure 0.1
   by file, KB, the bytes of each reckoned by its kind:
-     13.46  modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js
       2.90  modules/core/src/layers/graphics/opengl/exports.js
       0.44  modules/core/src/layers/graphics/webgpu/internal/run-screen.js
       0.38  modules/core/src/layers/graphics/opengl/gpu.js
-      0.31  modules/core/src/layers/cpu/internal/cork-host.js
-      0.22  modules/core/src/layers/memory/module.js
+      0.22  modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js
+      0.19  modules/core/src/layers/graphics/webgpu/internal/latency.js
+      0.14  modules/cork/src/runtime/relink.js
   by place:
-      4.83  103.0 Object modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js:804 setPipeline
-      2.90  53.0 JSLexicalEnvironment modules/core/src/layers/graphics/opengl/exports.js:2904 (anonymous) {answered}
-      0.61  2.0 Set modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js:713 beginRenderPass
-      0.61  2.0 Set modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js:792 beginRenderPass
-      0.38  8.0 Object modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js:388 object
-      0.31  5.0 Uint8Array modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js:1279 writeBuffer
-  JSLexicalEnvironment: made 53.0, by place 92.3
-     53.00  modules/core/src/layers/graphics/opengl/exports.js:2904 (anonymous) {answered}
-      4.01  modules/core/src/layers/memory/module.js:1011 compareExchangeU32 {address, expected, value}
+      2.90  53.0 JSLexicalEnvironment modules/core/src/layers/graphics/opengl/exports.js:2999 (anonymous) {answered}
+      0.22  4.0 JSLexicalEnvironment modules/core/src/layers/graphics/opengl/gpu.js:6790 drawArraysNumbered block {start, type, bytes}
+      0.05  1.0 JSLexicalEnvironment modules/core/src/layers/graphics/webgpu/internal/latency.js:102 submittedAt {queuedAt}
+      0.05  1.0 JSLexicalEnvironment modules/core/src/layers/graphics/webgpu/internal/latency.js:102 submittedAt {onQueueAt}
+      0.05  1.0 Array modules/core/src/layers/graphics/webgpu/internal/run-screen.js:299 showNow
+      0.05  1.0 Array modules/core/src/layers/graphics/webgpu/internal/run-screen.js:468 keep
+  JSLexicalEnvironment: made 11.0, by place 66.2
+     53.00  modules/core/src/layers/graphics/opengl/exports.js:2999 (anonymous) {answered}
       4.00  modules/core/src/layers/graphics/opengl/gpu.js:6790 drawArraysNumbered block {start, type, bytes}
-      3.50  modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js:858 setBindGroup {offsets}
-      3.00  modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js:998 createCommandEncoder {encoder, deferred}
-      2.00  modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js:487 moveTexels {from, to}
+      1.00  modules/core/src/layers/graphics/webgpu/internal/latency.js:102 submittedAt {queuedAt}
+      1.00  modules/core/src/layers/graphics/webgpu/internal/latency.js:102 submittedAt {onQueueAt}
+      1.00  modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js:1232 (anonymous) {resolve}
+      1.00  modules/cork/src/runtime/relink.js:438 relinkStep {store}
 ```
 
-From `node tools/run/jsc-objects.mjs --bun <bun 1.4.5> --program gl --top 6 --kind all,JSLexicalEnvironment, on cloud/jsc-objects 5754ca27d, Cellar 70ff01c5, a 4-core Linux VM, 2026-12-25`. The first line is exact: what the heap grew by, and Bun's own count of every object made a step, by kind, its collections off. A place's figure is how often the expression that makes the object was reached, so places add up to more than was made only where the optimising compiler left some out: the kind's line says both. By weight, the bytes of one are reckoned by its kind, not measured. JSLexicalEnvironment is the scope of a closure, made at each call of a function whose closure catches a variable, reached or not; the cure is the rare road in a function of its own. What the engine's own built-ins make (a promise's reactions, a rope of two strings) is in the kinds and at no place. fake-device.fixture.js is the stand-in GPU's, not ours. The engine's thread alone: executors and the graphics worker are not counted.
+From `node tools/run/jsc-objects.mjs --bun <bun 1.4.5> --program gl --top 6 --kind all,JSLexicalEnvironment, on cloud/tools, dev 3c83717b4 with the fake GPU's still frames, Cellar 70ff01c5, a 4-core Linux VM, 2026-12-25`. The first line is exact: what the heap grew by, and Bun's own count of every object made a step, by kind, its collections off. A place's figure is how often the expression that makes the object was reached, so places add up to more than was made only where the optimising compiler left some out: the kind's line says both. By weight, the bytes of one are reckoned by its kind, not measured. JSLexicalEnvironment is the scope of a closure, made at each call of a function whose closure catches a variable, reached or not; the cure is the rare road in a function of its own. What the engine's own built-ins make (a promise's reactions, a rope of two strings) is in the kinds and at no place. fake-device*.fixture.js is the stand-in GPU's, not ours. The engine's thread alone: executors and the graphics worker are not counted.
 
 ### How much memory does a run's garbage make JavaScriptCore, Safari's engine, hold, and how much of it is live?
 
@@ -460,7 +460,7 @@ machine's data. Run `node tools/run/play.mjs <bundle-id> (then open the page it 
 
 ### Do Wine's conformance tests pass in the engine?
 
-[`run/wine-tests.mjs`](run/wine-tests.mjs): `npm run wine-tests -- <dll>[:<test>]... [--x64] [--browser [--graphics-worker] | --engine jsc|v8] [--baseline FILE]`
+[`run/wine-tests.mjs`](run/wine-tests.mjs): `npm run wine-tests -- <dll>[:<test>]... [--x64] [--browser | --engine jsc|v8] [--baseline FILE]`
 
 ```
 winetest build 8233e7e4bd1561efabb57705300cf413f03c2f64, i386, 2 at a time, 120 s each
@@ -1086,6 +1086,32 @@ sequences met four times and more, taken out into functions, at the most (of 4.1
 
 From `live-wasm.mjs sqlite32.exe -- --size 20: SQLite's speed test, 32-bit, made by translator-bench-setup.mjs, one executor, node 24.24.0, 4 cores with other work on them, 2026-12-24`. The first block parts the held wasm, by the length of every function in its modules, and adds up to the whole. `functions no live region has any more` lie in modules kept for their other regions: a region formed again or given way leaves its function behind until the module goes. `functions of copies` are the ways into the middle of a loop. The second block looks at the same bytes again, each line by itself, and does not add up: `modules an executor before holds too` cost their bytes once where the browser shares them; `guest code another region holds` is each region's share by guest bytes of blocks a larger region holds as well, so an estimate; a window is `enteredMs`, 20 s, and one never entered was made for code that has not come back. The kinds are of the functions' own bytes. The last lines are a bound, not a saving: a run of instructions counts wherever the same ones stand, locals and constants apart, four times and more, with no branch out of it, at a call's price of nine bytes; what it would cost in speed and which locals it writes is not looked at. Those are looked for in every n-th region up to 6 MiB, and what repeats outside those is missed.
 
+### What does JavaScriptCore's interpreter hold of our wasm beside its bytes, by kind of instruction, and how many targets of a br_table say what its fallback does?
+
+[`translator/wasm-record.mjs`](translator/wasm-record.mjs): `node tools/translator/wasm-record.mjs [--engine safari|bun] [--bits 32|64] [--regions N] | PROGRAM.exe [ARGUMENT...] | MODULE.wasm... | SEED; bun tools/translator/wasm-record.mjs --calibrate [--bits 32|64] [--regions N]`
+
+```
+541 modules, 2050 functions, 6127128 B of wasm: a record of 5799802 B, 0.95 a byte of wasm
+prices of WebKitGTK 2.52.6, nearest to Safari (a loop's a guess); what a function and a module hold besides is not measured
+  br                  89743 at 13   1166659 B  20.1 %
+  access             212008 at  5   1060040 B  18.3 %
+  i32.const          148477 at  5    742385 B  12.8 %
+  if                  73977 at  9    665793 B  11.5 %
+  block               63464 at  8    507712 B   8.8 %
+  target              39123 at 12    469476 B   8.1 %
+  short i32.const    371255 at  1    371255 B   6.4 %
+  call                13244 at 27    357588 B   6.2 %
+  return_call          8524 at 27    230148 B   4.0 %
+  loop                 4707 at 27    127089 B   2.2 %
+  i64.const            6537 at  9     58833 B   1.0 %
+  else                 3313 at  8     26504 B   0.5 %
+  br_table             2386 at  4      9544 B   0.2 %
+  global                968 at  7      6776 B   0.1 %
+  of the targets 5773 go where an index past the table does: 69276 B
+```
+
+From `wasm-record.mjs, the first 40 regions of each 32-bit image of the stand, CACHE_VERSION 291, node 24.24.0, Linux x64`. The engine makes the record as a module is compiled, for each function whether it runs or not, and holds it as long as the module. Prices are bytes an instruction, a br_table's 12 a target besides; an instruction not listed holds nothing. They are the engine's version's: WebKitGTK 2.52.6 and a Mac's Safari 26.6.2 hold a constant, Bun 1.5.0 does not (`--engine bun`); the loop's price for Safari is a guess. Compare the record of two trees, not a tree with a tab: a function and a module hold some more, which is not measured. `--calibrate` says what each kind holds on the Bun that runs it, a tenth of a megabyte either way: a loop came to 41 to 65 bytes more than a block, a target to 9 to 13, a constant to none; take it again when the engine is another.
+
 ### Is a recorded stretch of a game's run whole, what does the game's own code take a frame with no engine and no graphics around it, and how do its calls, returns and jumps go?
 
 [`translator/stretch-play.mjs`](translator/stretch-play.mjs): `node tools/translator/stretch-play.mjs FILE [--root TREE] [--cork JSON] [--ways] [--image FILE[@BASE]]... (FILE from game.mjs --stretch or stretch-trim.mjs)`
@@ -1386,7 +1412,7 @@ From `node tools/bench/write-looks.mjs on a shared cloud container of 4 cores, n
 
 ### What does a Direct3D 9 frame cost the engine's thread, which records its command ring, and the graphics worker, which plays it, in bytes allocated a frame and a draw and in time, and does the played frame ask the GPU what a device of its own asks?
 
-[`bench/d3d9-ring-draws.mjs`](bench/d3d9-ring-draws.mjs): `node tools/bench/d3d9-ring-draws.mjs [--draws 600] [--batch 64] [--frames 60] [--warm 12] [--runs 1] [--sites 12] [--seed 1] [--mode remote|direct] [--cases <n>] [--digest [--dump <dir>]] [--profile <file>] [--capture <file>] [--shooter] [--textures <n>] [--constants <n>] [--tally]`
+[`bench/d3d9-ring-draws.mjs`](bench/d3d9-ring-draws.mjs): `node tools/bench/d3d9-ring-draws.mjs [--draws 600] [--batch 64] [--frames 60] [--warm 12] [--runs 1] [--sites 12] [--seed 1] [--mode remote|direct] [--cases <n>] [--digest [--dump <dir>]] [--profile <file>] [--capture <file>]`
 
 ```
 remote, 600 draws a frame, 64 a ring run, 60 frames (median of the last 48), seed 1; node 24.22.3
@@ -1408,7 +1434,7 @@ allocated a frame, sampled: engine 44 KB, worker 175 KB; a draw: engine 74 bytes
   worker    3 KB  sleptAsync bell.js:876
 ```
 
-From `node tools/bench/d3d9-ring-draws.mjs --runs 3 --sites 40 (the first 6 of each side) on 59ac02d38 with the engine's time as of this change, node 24.22.3 on a 4-core Linux VM, 2026-12-22`. With --tally each run is followed by how the ring's time on the engine's thread parts into objects found, calls made and the recording, and by its calls by name: the parts depend on --batch, the draws a run (recording 26 % at 64 and 44 % at 1, 2457 --shooter draws with two textures and two constants more), so give the game's own runs a frame before comparing with it. A line a run: the median over the frames after the warm ones of the engine's time a frame (in the device's calls, less the worker's takes made in them, and without what the bench spends writing the ring) with its fastest and slowest, and the worker's time a frame, which is the time in the receiver's takes (the played calls, the renderer). The replay is the rest of the worker's frame, from its last take until the device is idle: the draws recorded, played onto the fake GPU. Then one run more under V8's sampling heap profiler (every 256 bytes, collected objects included): the bytes each side allocates a frame and a draw, and the functions that allocate most of them on each side, a built-in named with its caller, under a line that says whether each site is told from the caller it may have been compiled into (it is under node's --no-turbo-inlining --no-maglev-inlining: 99 KB a frame made in a one-line function read as 0 without them); the fake GPU's own (fake-device.fixture.js) is no side's. A side is told by marks in the samples' order (tools/lib/side-allocations.mjs). A frame is seeded: 70% shader draws (constants, a texture, one of eight models), 20% fixed-function (a world matrix), 10% from a dynamic buffer the frame fills under DISCARD (256 vertices from one of 64 offsets, through an index buffer of their own that reaches no further), and one texture written again through its lock; the ring holds 64 draws when it is read. The recording device has the run's write watch (watchWrites), as an engine has, so a draw from the dynamic buffer sends only the vertices its static indices name. --cases n adds n draws a frame of the kinds the renderer takes apart or puts together itself (strips, fans, points, wireframe, user pointers, one shader without the other, fog under a shader, a further stream, a texture written between two draws), called on the device rather than through the ring. --digest prints a hash a frame of every call the frame asked of the GPU (the fake GPU keeping its log; --dump writes them as text to compare two runs): remote and direct agree from the second frame on, the first making the devices.
+From `node tools/bench/d3d9-ring-draws.mjs --runs 3 --sites 40 (the first 6 of each side) on 59ac02d38 with the engine's time as of this change, node 24.22.3 on a 4-core Linux VM, 2026-12-22`. A line a run: the median over the frames after the warm ones of the engine's time a frame (in the device's calls, less the worker's takes made in them, and without what the bench spends writing the ring) with its fastest and slowest, and the worker's time a frame, which is the time in the receiver's takes (the played calls, the renderer). The replay is the rest of the worker's frame, from its last take until the device is idle: the draws recorded, played onto the fake GPU. Then one run more under V8's sampling heap profiler (every 256 bytes, collected objects included): the bytes each side allocates a frame and a draw, and the functions that allocate most of them on each side, a built-in named with its caller, under a line that says whether each site is told from the caller it may have been compiled into (it is under node's --no-turbo-inlining --no-maglev-inlining: 99 KB a frame made in a one-line function read as 0 without them); the fake GPU's own (fake-device.fixture.js) is no side's. A side is told by marks in the samples' order (tools/lib/side-allocations.mjs). A frame is seeded: 70% shader draws (constants, a texture, one of eight models), 20% fixed-function (a world matrix), 10% from a dynamic buffer the frame fills under DISCARD (256 vertices from one of 64 offsets, through an index buffer of their own that reaches no further), and one texture written again through its lock; the ring holds 64 draws when it is read. The recording device has the run's write watch (watchWrites), as an engine has, so a draw from the dynamic buffer sends only the vertices its static indices name. --cases n adds n draws a frame of the kinds the renderer takes apart or puts together itself (strips, fans, points, wireframe, user pointers, one shader without the other, fog under a shader, a further stream, a texture written between two draws), called on the device rather than through the ring. --digest prints a hash a frame of every call the frame asked of the GPU (the fake GPU keeping its log; --dump writes them as text to compare two runs): remote and direct agree from the second frame on, the first making the devices.
 
 Objects from the first frame keep their ids. Later ids count from that boundary across
 all frames, so a copy encoder needed only for a partial first upload cannot shift every
@@ -1691,6 +1717,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`checks/check-float-copies.mjs`](checks/check-float-copies.mjs) - Does a new place move a single float through a JavaScript number with nothing computed on it, where Safari's engine loses a NaN's bits? (`node tools/checks/check-float-copies.mjs [--write] [--list]`)
 - [`checks/check-guest-access.mjs`](checks/check-guest-access.mjs) - Does a layer read or write guest memory past the memory port (memory.port, host.guest): a local accessor or string helper of its own, a read copied again? (`node tools/checks/check-guest-access.mjs [--write] [--list]`)
 - [`checks/check-code-width.mjs`](checks/check-code-width.mjs) - Does a place in core put machine code into guest memory without saying for which width (i386 code in a 64-bit process)? (`node tools/checks/check-code-width.mjs [--list]`)
+- [`checks/check-engine-promises.mjs`](checks/check-engine-promises.mjs) - Is a wasm module compiled or instantiated with no turn of the event loop, where a WebKit worker may lose the answer? (`node tools/checks/check-engine-promises.mjs [src...]`)
 - [`checks/check-byte-atomics.mjs`](checks/check-byte-atomics.mjs) - Does a module change a byte with Atomics.or, and, xor or sub, which Safari's engine leaves out once the code is hot? (`node tools/checks/check-byte-atomics.mjs [src...]`)
 - [`checks/check-stale-views.mjs`](checks/check-stale-views.mjs) - Does core make a view of a shared memory by memory.buffer, which a thread sees short for a while after another grew it, instead of bufferReaching or viewReaching? (`node tools/checks/check-stale-views.mjs [src]`)
 - [`checks/check-machine-buffer.mjs`](checks/check-machine-buffer.mjs) - Does a site in core or cork make shared or large memory outside the machine buffer (a SharedArrayBuffer, a WebAssembly.Memory, a Cellar maker, an ArrayBuffer past 1 MiB) beyond the baseline? (`node tools/checks/check-machine-buffer.mjs [--write] [--list]`)
@@ -1727,6 +1754,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`checks/check-volume-spread.mjs`](checks/check-volume-spread.mjs) - No volume is copied by object spread (`npm run check:boundaries`)
 - [`checks/check-wall-bounds.mjs`](checks/check-wall-bounds.mjs) - No test bounds a wall-clock time (`npm run check:boundaries`)
 - [`checks/check-wide-limits.mjs`](checks/check-wide-limits.mjs) - A UTF-16 read's limit is in bytes (`npm run check:boundaries`)
+- [`checks/check-buffer-identity.mjs`](checks/check-buffer-identity.mjs) - Whether two views are of one memory is asked of the memory, not told by their buffers, of which a shared memory that grew has several (`npm run check:boundaries`)
 - [`checks/check-buffer-words.mjs`](checks/check-buffer-words.mjs) - No buffer's length is cut to 32 bits, where a memory of 4 GiB has none (`npm run check:boundaries`)
 - [`checks/check-wide-arguments.mjs`](checks/check-wide-arguments.mjs) - A host function or COM method taking a 64-bit, floating or wide structure argument by value says so to the bridge, for an x86-64 caller, and keeps an address the bridge hands it whole (`npm run check:boundaries`)
 - [`checks/check-pointer-writes.mjs`](checks/check-pointer-writes.mjs) - Every guest pointer is read and written whole by the memory layer's reader and writer (or win32's guest ptr/setPtr), never as a dword and a zero made by hand (`npm run check:boundaries`)

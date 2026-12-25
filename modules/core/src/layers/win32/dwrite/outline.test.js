@@ -12,6 +12,7 @@ import { splitGuestOver, testRange } from '../common/guest.fixture.js';
 import { GuestFont } from './sfnt.js';
 import { glyphTables } from './outline.fixture.js';
 import { outlinesOf, rasterize } from './outline.js';
+import { liesIn } from '../../../system/buffer-now.js';
 
 test('a glyph\'s outline is read from glyf, a composite\'s as its components moved', ()=>{
     const outline = outlinesOf(glyphTables());
@@ -42,7 +43,7 @@ test('raster coverage reuses one placement and clears counts between glyphs', as
     const work = new ByteRange(run);
     const outline = outlinesOf(glyphTables());
     const first = rasterize(outline(0), 0.02, work);
-    assert.equal(first.coverage.buffer, run.memory.buffer);
+    assert.ok(liesIn(first.coverage, run.memory));
     const next = rasterize(outline(1), 0.01, work);
     assert.equal(next.coverage.byteOffset, first.coverage.byteOffset);
     assert.equal(next.coverage.length, 121);

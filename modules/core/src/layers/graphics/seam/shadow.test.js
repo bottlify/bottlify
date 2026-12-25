@@ -7,7 +7,7 @@
 import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { GuestSpan, viewOf, putBytes } from '../internal/guest-span.js';
+import { GuestSpan, putBytes } from '../internal/guest-span.js';
 import { D3D10_COMMANDS } from '../d3d10/commands.js';
 import { deviceRooms } from '../../cache/testing.fixture.js';
 import { commandPlacement } from './placement.js';
@@ -28,6 +28,7 @@ import {
     D3DFMT as D3DFMT9, D3DRS as D3DRS9, D3DSWAPEFFECT as D3DSWAPEFFECT9,
 } from '../d3d9/constants.js';
 import { D3DTSS9 } from '../d3d9/samplerstates.js';
+import { liesIn } from '../../../system/buffer-now.js';
 
 /** @param {import('../internal/guest-span.js').ByteSource} records */
 function captureRecords(records){
@@ -1321,7 +1322,7 @@ test('with the RAM shared, a take reads the ring where it lies: no copy or windo
     }
     assert.equal(reads, 0, 'nothing read through the memory\'s copy, window or word reads');
     assert.equal(handed.length, 50, 'one hand-over a take that found records');
-    assert.ok(handed.every(records=>records.buffer === memory.buffer), 'the RAM\'s own bytes');
+    assert.ok(handed.every(records=>liesIn(records, memory)), 'the RAM\'s own bytes');
     assert.equal(handed[49].byteOffset, ring + 49 * 32, 'where the records lie');
     assert.equal(reader.queued(), 0);
     assert.equal(reader.holds(word=>word === 7), false, 'nothing waits');
@@ -1729,10 +1730,9 @@ test('one split command batch resolves objects and updates from the original gue
     const slot = D3D10_COMMANDS.commandSlot('UpdateSubresource');
     const device = {
         /** @param {object} target @param {number} level @param {null} box
-         * @param {any} window @param {number} pitch */
-        UpdateSubresource(target, level, box, window, pitch){
+         * @param {GuestSpan} source @param {number} pitch */
+        UpdateSubresource(target, level, box, source, pitch){
             assert.equal(target, device);
-            const source = viewOf(window);
             assert.ok(source instanceof GuestSpan);
             assert.equal(source.length, pitch);
             assert.deepEqual(captureRecords(source),

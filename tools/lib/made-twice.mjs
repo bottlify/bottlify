@@ -105,13 +105,13 @@ const TOLD = {
 };
 
 /**
- * @param {{ madeLog?: { rows: MadeRow[] } }[]} corks  each executor's diagnostics
+ * @param {{ madeLog?: { rows?: MadeRow[] } }[]} corks  each executor's diagnostics
  * @returns {string[]}
  */
 export function describeMadeTwice(corks){
-    if (corks.length < 2 || corks.some(cork=>cork.madeLog === undefined))
+    if (corks.length < 2 || corks.some(cork=>cork.madeLog?.rows === undefined))
     {
-        return ['made by several executors: not measured (--cork-config \'{"madeLog":true}\','
+        return ['made by several executors: not measured (--cork-config \'{"madeLog":"rows"}\','
             + ' two executors or more)'];
     }
     const reasons = madeTwice(corks.map(cork=>/** @type {any} */ (cork.madeLog).rows));

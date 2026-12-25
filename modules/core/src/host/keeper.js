@@ -50,6 +50,13 @@ const FOLLOW_BOUND_MS = 1000;
 export const MIRROR_LIMIT = 4000;
 /** How many records the keeper holds when nobody named a capacity. */
 export const MIRROR_CAPACITY = 4096;
+/**
+ * The most characters of records one answer carries: at three bytes each they are one record of
+ * the link, which a bottle with no page free has no room to gather a longer one in.
+ */
+const ANSWER_CHARS = 80_000;
+/** What a record takes beside its text and category, more than any. */
+const RECORD_CHARS = 100;
 /** Most rounds one poll may take before it waits again. */
 const POLL_ROUNDS = 16;
 
@@ -67,6 +74,23 @@ const POLL_ROUNDS = 16;
  *     a `keeper.poll` call on the link or a read asks, which a test drives.
  * @property {number} [limit]      Records one round may carry.
  */
+
+/** @param {import('../layers/log/internal/journal.js').FormattedRecord} record */
+const charsOf = record=>record.text.length + record.category.length + RECORD_CHARS;
+
+/**
+ * A count of records as asked. An answer to what is no number was the whole history.
+ *
+ * @param {unknown} asked @param {number} otherwise
+ */
+function countOf(asked, otherwise){
+    const count = asked ?? otherwise;
+    if (typeof count !== 'number' || Number.isNaN(count))
+    {
+        throw new TypeError(`the journal is read by a number of records, not ${typeof asked}`);
+    }
+    return Math.max(0, count);
+}
 
 /**
  * A worker receives the run's link end over its port. A local keeper joins
@@ -185,20 +209,32 @@ export function serveKeeper(port, options = {}){
         {
             case 'recent':
             {
-                poll();
-                const count = Math.max(0, Number(args[0] ?? 100));
+                // The newest records older than `before`, as many as one answer carries: who
+                // asks for more asks again from the first of these (`remote.js` `log.recent`).
+                const before = Number(args[1] ?? Infinity);
+                before === Infinity && poll();
+                const count = countOf(args[0], 100);
+                const held = history.filter(record=>record.sequence < before);
                 // The mirror holds what a live view scrolls; a tail longer
                 // than it (a capture of a few frames of a call area) is read
                 // off the shared block itself, whose ring the engine sized.
-                if (count > history.length && reader)
+                const from = count > held.length && reader
+                    ? reader.recent(count + (before === Infinity ? 0 : cursor - before))
+                        .filter(record=>record.sequence < before) : held;
+                let at = from.length;
+                for (let chars = 0; at > 0 && from.length - at < count; at--)
                 {
-                    return reader.recent(count);
+                    chars += charsOf(from[at - 1]);
+                    if (chars > ANSWER_CHARS && at < from.length)
+                    {
+                        break;
+                    }
                 }
-                return history.slice(Math.max(0, history.length - count));
+                return from.slice(at);
             }
             case 'drain':
                 poll();
-                return drain(Number(args[0] ?? 0), Number(args[1] ?? 1000));
+                return drain(countOf(args[0], 0), countOf(args[1], 1000));
             case 'lost':
                 return lost;
             case 'frames':
@@ -279,7 +315,7 @@ export function serveKeeper(port, options = {}){
     /**
      * The same answer the engine-side drain gave, from the keeper's history:
      * everything from `since`, where to resume, and how much between the two
-     * was written over before this read.
+     * was written over before this read. As many as one answer carries (`ANSWER_CHARS`).
      *
      * @param {number} since
      * @param {number} count
@@ -287,12 +323,19 @@ export function serveKeeper(port, options = {}){
     const drain = (since, count)=>{
         /** @type {import('../layers/log/internal/journal.js').FormattedRecord[]} */
         const taken = [];
+        let chars = 0;
         for (const record of history)
         {
-            if (record.sequence >= since && taken.length < count)
+            if (record.sequence < since)
             {
-                taken.push(record);
+                continue;
             }
+            chars += charsOf(record);
+            if (taken.length >= count || chars > ANSWER_CHARS && taken.length > 0)
+            {
+                break;
+            }
+            taken.push(record);
         }
         const oldest = history.length > 0 ? history[0].sequence : cursor;
         const from = taken.length > 0 ? taken[0].sequence : Math.max(since, oldest);

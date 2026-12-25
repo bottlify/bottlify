@@ -47,7 +47,7 @@
  *
  * Unless the module is `precise`, the sticky exception flags are not
  * computed -- no IE from an invalid operation, a NaN compared or a signalling
- * NaN read (whose load does not quiet an m64 either), no ZE, no UE -- and C1
+ * NaN read (made quiet only where no operation does it: `loadedLeaves`), no ZE, no UE -- and C1
  * is not cleared by a push or `fcomi`: a test and a branch per operation
  * that split the block at every one, where a program reads the words only in
  * `fnstsw` and the environment saves, and practically never the exception
@@ -1802,17 +1802,17 @@ export function prepareX87(e, entryTop, checked = false,
 export function x87EntryCheck(e){
     const x = e.x87;
     const count = e.region.blocks.length;
-    // The labels tested, in order, and by label its test's place or -1.
+    // The blocks tested, in order, and by block its test's number from one, or zero.
     const labels = wordTable(count);
-    const testOf = wordTable(count, -1);
+    const testOf = wordTable(count);
     let tests = 0;
     for (let label = 0; label < count; label++)
     {
-        if ((x.needs[label] ?? null) !== null || (x.floatsIn?.[label]?.held ?? 0) !== 0
-            || x.precisionIn?.[label] === true)
+        if (e.entered(label) && ((x.needs[label] ?? null) !== null
+            || (x.floatsIn?.[label]?.held ?? 0) !== 0 || x.precisionIn?.[label] === true))
         {
-            testOf[label] = tests;
             labels[tests++] = label;
+            testOf[label] = tests;
         }
     }
     if (tests === 0)
@@ -1825,15 +1825,12 @@ export function x87EntryCheck(e){
     {
         e.open(shapeLabel(k), EMPTY);
     }
-    const blocks = e.labelBlocks();
-    /** @type {number[]} */
-    const depths = new Array(blocks.length);
-    for (let n = 0; n < blocks.length; n++)
+    const depths = e.byLabel(testOf);
+    for (let i = 0; i < depths.length; i++)
     {
-        const k = blocks[n] >= 0 && blocks[n] < count ? testOf[blocks[n]] : -1;
-        depths[n] = e.depthOf(k < 0 ? 'shaped' : shapeLabel(k));
+        depths[i] = depths[i] > 0 ? depths[i] - 1 : tests;
     }
-    b.localGet(Local.label).brTable(depths, e.depthOf('shaped'));
+    b.localGet(Local.label).brTable(depths, tests);
     for (let k = 0; k < tests; k++)
     {
         const label = labels[k];
@@ -2833,6 +2830,11 @@ function emitForm(cx){
             else
             {
                 loadFloat(e, src, 'quick');
+                if (src.size === 8 && !cx.precise
+                    && loadedLeaves(e, packState(cx.next), localOf(cx, -1)))
+                {
+                    quietTop(e);
+                }
             }
             orIndefinite(cx);
             push(cx);
@@ -4708,6 +4710,88 @@ function readsRelaxed(e, instruction){
 function signallingLocal(b, local){
     b.localGet(local).op(I64.reinterpretF64).i64const(0x7fffffffffffffffn).op(I64.and)
         .i64const(0x7ff0000000000001n).op(I64.sub).i64const(0x0007ffffffffffffn).op(I64.ltU);
+}
+
+/** The operations whose result is quiet whatever goes in, as the host's own are. */
+const QUIETS = new Set([...FLOAT_ARITHMETIC, 'fiadd', 'fisub', 'fisubr', 'fimul', 'fidiv',
+    'fidivr', 'fsqrt']);
+/** Those that read a register and leave none of its bits: compares, and stores as an integer or
+ * a float. */
+const READS_ONLY = new Set(['fcom', 'fcomp', 'fcompp', 'fucom', 'fucomp', 'fucompp', 'fcomi',
+    'fcomip', 'fucomi', 'fucomip', 'ficom', 'ficomp', 'ftst', 'fxam', 'fist', 'fistp', 'fisttp',
+    'ffree', 'ffreep', 'fnstsw', 'fnstcw', 'fldcw', 'fld1', 'fldz', 'fldpi', 'fldl2e', 'fldln2',
+    'fldlg2', 'fldl2t', 'fild', 'fwait', 'fnop', 'fchs', 'fabs']);
+/** Instructions looked past for an operation on what was loaded. */
+const LOADED_REACH = 16;
+
+/**
+ * Whether a double just loaded into `local` may leave as it was loaded: stored, copied, or there
+ * still at the block's end, before an operation took it or wrote its register over. The
+ * processor quiets a signalling NaN as it loads it; the host's operations do as they compute, so
+ * only one that meets none needs it done. What a way out between shows of it is as it was loaded.
+ *
+ * @param {E} e @param {number} state  packed, after the load @param {number} local
+ */
+function loadedLeaves(e, state, local){
+    const instructions = e.region.blocks[e.blockIndex]?.instructions;
+    if (e.at < 0 || instructions?.[e.at] !== e.current)
+    {
+        return true;
+    }
+    for (let k = e.at + 1; k < instructions.length && k <= e.at + LOADED_REACH; k++)
+    {
+        const next = instructions[k];
+        if (!isX87(next))
+        {
+            if (hasMm(next.operands) || next.op === 'emms')
+            {
+                return true;
+            }
+            continue;
+        }
+        const { op, operands } = next;
+        const top = isIn(1 << local, state, 0);
+        const into = operands[0]?.kind === 'x87' ? Number(operands[0].reg) : 0;
+        if (QUIETS.has(op) ? isIn(1 << local, state, into)
+            : (op === 'fst' || op === 'fstp') && operands[0].kind === 'x87' && !top
+                && isIn(1 << local, state, into))
+        {
+            return false;
+        }
+        const kept = op === 'fst' || op === 'fstp'
+            ? !top || operands[0].kind === 'mem' && operands[0].size === 4
+            : op === 'fld' ? operands[1]?.kind === 'mem'
+                || !isIn(1 << local, state, Number(operands[1]?.reg))
+                : op === 'fxch' || QUIETS.has(op) || READS_ONLY.has(op);
+        if (!kept)
+        {
+            return true;
+        }
+        const after = stepPacked(next, state);
+        if (after < 0)
+        {
+            return true;
+        }
+        const pops = (after & 7) - (state & 7) & 7;
+        if (pops === 1 && top || pops === 2 && (top || isIn(1 << local, state, 1)))
+        {
+            return false;
+        }
+        state = after;
+    }
+    return true;
+}
+
+/** The double on the stack made quiet where it is a signalling NaN. @param {E} e */
+function quietTop(e){
+    const { b } = e;
+    const value = e.x87.temp3;
+    b.localTee(value).localGet(value).op(F64.ne);
+    e.openGuard('nan', EMPTY);
+    b.localGet(value).op(I64.reinterpretF64).i64const(0x0008000000000000n).op(I64.or)
+        .op(F64.reinterpretI64).localSet(value);
+    e.close();
+    b.localGet(value);
 }
 
 /**

@@ -20,10 +20,8 @@
  *
  * Sender to receiver:  a batch, as `wire.js` writes it (`KIND.BATCH`), with
  *                      the time it was sent on the clock both threads read;
- *                      a mark (`KIND.MARK`, `grew`): the guest's memory grew,
- *                      its longer view sent by message, which the receiver
- *                      waits for before it reads on; and the two marks that
- *                      keep the roots of a process in order (`order.js`)
+ *                      the guest's memory grown (`KIND.GREW`, `grew`): where it
+ *                      lies in the run's and its length, for every batch after
  * Receiver to sender: a guest address and read-back bytes (`KIND.WRITE_BACK`),
  *                     a played frame (`KIND.PRESENT`), its clocks and optional device figures,
  *                     or a value (`KIND.VALUE`):
@@ -54,8 +52,6 @@ import { OP, WAIT, createReader, createSite, readWriteBack } from './wire.js';
 import { createLender } from './lending.js';
 import { grantWrites, requestWrites } from './read-back.js';
 import { FRAME, KIND, LAST_FRAME_COLUMNS, SAMPLE_WORDS, openRingIn, openRingOut } from './ring.js';
-
-/** @import { createOrder, createPassed } from './order.js' */
 
 /** What a value said back is written with: nothing in it is a device's object. */
 const NO_REF = ()=>undefined;
@@ -224,18 +220,15 @@ function ownViews(value){
  * @param {import('./ring.js').GatherRun | null} [options.run]  the run's memory, where what
  *     comes back in parts is gathered
  * @param {number} [options.leaveMs]  how long `finish` waits for the played side
- * @param {ReturnType<typeof createOrder> | null} [options.order]  of the process's roots
  */
 export function createSender({ rings, serve = true, framesAhead = 2, later = queueMicrotask,
     on = {}, now = ()=>performance.now(), gapMs = 0, timer = (send, ms)=>setTimeout(send, ms),
-    lending = null, whileFull = undefined, run = null, leaveMs = LEAVE_MS, order = null })
+    lending = null, whileFull = undefined, run = null, leaveMs = LEAVE_MS })
 {
     const grants = rings.write && on.openWrite
         ? grantWrites(rings.write, on.openWrite, n=>on.shared?.(n), run?.identity) : null;
     const out = openRingOut(rings.calls, { identity: run?.identity, whileFull });
     const { writer } = out;
-    /** The growth `number` marked after what was sent. @param {number} number */
-    const mark = number=>out.mark(number);
     // A claim that would wait for a lend with no room sends the batch first, where no
     // record is open; inside one it waits for no lend not sent (`writing`).
     const lender = lending && createLender({ ...lending,
@@ -276,19 +269,13 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
         waits.set(name, held);
     };
     let pending = false;
-    /** Records begun and not ended yet (`writing`), and the mark that waits for them. */
+    /** Records begun and not ended yet (`writing`), and the memory's growth not sent yet. */
     let open = 0;
-    let markAfter = 0;
-    /** A record ended (`called`): the growth said in it is marked once none is open. */
+    let grownAt = 0;
+    let grownTo = 0;
+    /** A record ended (`called`). */
     const recordEnded = ()=>{
         open = Math.max(0, open - 1);
-        if (open === 0 && markAfter > 0)
-        {
-            const number = markAfter;
-            markAfter = 0;
-            flush();
-            mark(number);
-        }
         if (open === 0)
         {
             lender?.recordEnded();
@@ -824,7 +811,7 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
         }));
     };
 
-    const sender = {
+    return {
         writer,
         lender,
         get sample(){
@@ -997,30 +984,25 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
         flush,
 
         /**
-         * The guest's memory grew and the played side was sent the longer
-         * view as a message, `number` the how-manieth: it reads nothing sent
-         * after this before that message has come (`KIND.MARK`).
+         * The guest's memory grew: `length` bytes at `at` of the run's memory, which every call
+         * begun after this is read in (`KIND.GREW`). Kept until one is: a growth is met in the
+         * middle of an access to that memory, where nothing may wait for room in the ring.
          *
-         * @param {number} number
+         * @param {number} at @param {number} length
          */
-        grew(number){
-            // In the middle of a record (the memory grew under a call): after it ends
-            // (`called`), so the batch never ends inside one. What the record itself
-            // reads it read before.
-            if (open > 0)
-            {
-                markAfter = number;
-                return;
-            }
-            flush();
-            mark(number);
+        grew(at, length){
+            grownAt = at;
+            grownTo = length;
         },
 
-        /** A call's record is begun: a growth said before it ends is marked after it. */
+        /** A call's record is begun, after the growth said before it. */
         writing(){
-            if (open === 0)
+            if (open === 0 && grownTo > 0)
             {
-                order?.next(sender);
+                const length = grownTo;
+                grownTo = 0;
+                flush();
+                out.grew(grownAt, length);
             }
             if (open === 0 && lender && lender.leaving() > 0)
             {
@@ -1031,29 +1013,6 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
                 lender.giveHeard();
             }
             open++;
-        },
-
-        /**
-         * The program goes to another root of its (`order.js`): what that one is told is played
-         * after all this one was.
-         *
-         * @param {number} number
-         * @returns {boolean} false where nothing can wait for this one
-         */
-        passes(number){
-            if (open > 0 || ended || failure || out.closed())
-            {
-                return false;
-            }
-            flush();
-            out.mark(number, KIND.PASSED);
-            return true;
-        },
-
-        /** What this root is told from now on is played after `number`. @param {number} number */
-        follows(number){
-            flush();
-            out.mark(number, KIND.FOLLOWS);
         },
 
         /** Takes what the played side has said and not been read yet. */
@@ -1113,7 +1072,6 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
             // Before the rings: the played side gives its places back once they close.
             grants?.finish();
             ended = true;
-            order?.left(sender);
             letPass(Infinity);
             if (sampleAt >= 0)
             {
@@ -1292,7 +1250,6 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
             backMs: Math.round(sum.backMs),
         }])),
     };
-    return sender;
 }
 
 /**
@@ -1318,8 +1275,8 @@ export { shared as sharedNow };
  *     `take`, for a caller that drives both sides itself
  * @param {(buffer: ArrayBufferLike, start: number, length: number) => void} [options.seen]
  *     told of each batch before it is played, where it lies (a capture's)
- * @param {(number: number) => boolean} [options.marked]  a mark the sender placed
- *     among its batches (`grew`): false holds the reading until `resume`
+ * @param {(at: number, length: number) => void} [options.grew]  told the guest's memory
+ *     grew (the sender's `grew`), before any batch sent after it is played
  * @param {() => FrameLatencyState} [options.latency]  the bound the played device's
  *     presents wait on, where it has one
  * @param {() => any} [options.gpuMemory]  what the worker's device holds (`ledger.js`)
@@ -1335,11 +1292,10 @@ export { shared as sharedNow };
  * @param {(name: string, kind?: string) => void} [options.did]  told of each call ended and of
  *     each batch come (`worker-watch.js`)
  * @param {{ name: string }} [options.doing]  where the call being played is named
- * @param {ReturnType<typeof createPassed> | null} [options.order]  of the process's roots
  */
-export function createReceiver({ played, rings, serve = true, seen = ()=>{}, marked = ()=>true,
+export function createReceiver({ played, rings, serve = true, seen = ()=>{}, grew = ()=>{},
     latency, gpuMemory, holding = ()=>null, times, whileFull = null, run = null,
-    did = ()=>{}, doing = { name: '' }, order = null })
+    did = ()=>{}, doing = { name: '' } })
 {
     let presented = 0;
     /** Whether the reading stopped for what the call played last still reads. */
@@ -1594,19 +1550,12 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
     };
 
     /** The root's ring of calls, read as its records come. */
-    const calls = openRingIn(rings.calls, (kind, buffer, start, length, number, sentAt)=>{
-        if (kind === KIND.MARK)
+    const calls = openRingIn(rings.calls, (kind, buffer, start, length, _number, sentAt, words)=>{
+        if (kind === KIND.GREW)
         {
-            return marked(number);
-        }
-        if (kind === KIND.PASSED)
-        {
-            order?.passed(number);
+            const at = start - words.byteOffset;
+            grew(words.getFloat64(at, true), words.getFloat64(at + 8, true));
             return true;
-        }
-        if (kind === KIND.FOLLOWS)
-        {
-            return order?.follows(number, ()=>calls.resume()) ?? true;
         }
         if (kind !== KIND.BATCH)
         {
@@ -1664,9 +1613,6 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
                 say.publish(KIND.WRITE_BACK, shared());
             }
         },
-
-        /** Reads on after a mark `marked` held the reading at. */
-        resume: ()=>calls.resume(),
 
         /** Takes what the sender has sent and not been read yet. */
         take: ()=>calls.drain(),

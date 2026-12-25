@@ -669,7 +669,6 @@ export function createDeviceRings(ringAt){
  * @property {(sampler: number, type: number, out: { value?: number }) => number
  *     } [GetSamplerState]
  * @property {(write: RingWriter) => void} [ringState]
- * @property {() => boolean} [valuesBehind]  whether its rings left out values the block has
  *
  * @typedef {{ left: number, top: number, right: number, bottom: number }} ScissorRect
  * @typedef {(visit: (token: number, draws: boolean) => void) => void} VisitBlocks
@@ -1820,13 +1819,6 @@ export function createShadow(deps){
     const remirrorNow = touched=>{
         if (!touched)
         {
-            // The device has not the values its rings left out (`left-out.js`): the block has.
-            if (device.valuesBehind?.())
-            {
-                mirrorViewport();
-                mirrorCommandState();
-                return;
-            }
             mirror();
             return;
         }
@@ -1919,7 +1911,7 @@ export function createShadow(deps){
         /**
          * After the host changed state on its own -- a state block applied, a
          * reset -- the block is brought to what the device now holds: the
-         * states named, or all of it that the device has. A small state block applied between
+         * states named, or all of it. A small state block applied between
          * draws is common, and reading back every state the block holds cost
          * each Apply hundreds of calls into the device.
          *

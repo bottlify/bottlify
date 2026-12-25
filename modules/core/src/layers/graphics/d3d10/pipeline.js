@@ -128,31 +128,11 @@ function renewSlots(seen, slots){
     seen.used = slots.used;
 }
 
-/** The constants a shader reads of one buffer at the most, and of how many a window is made. */
-const MOST_CONSTANTS = 4096;
-const WINDOW_CONSTANTS = 16;
-
-/**
- * What of each constant buffer a stage sees (`*SetConstantBuffers1`): by slot, its first constant
- * and how many, a buffer bound whole as from its first for the most there are.
- */
-const wholeWindows = ()=>({
-    first: /** @type {number[]} */ (new Array(D3D10_LIMITS.CONSTANT_BUFFER_SLOTS).fill(0)),
-    count: /** @type {number[]} */ (
-        new Array(D3D10_LIMITS.CONSTANT_BUFFER_SLOTS).fill(MOST_CONSTANTS)),
-    /** Whether a slot has had one of its own since the bindings were last cleared. */
-    used: false,
-});
-
-/** @param {ReturnType<typeof wholeWindows>} windows */
-const copyWindows = ({ first, count, used })=>({ first: [...first], count: [...count], used });
-
 /** The per-stage half of the pipeline, the same for every shader stage. */
 function createStage(){
     return {
         shader: /** @type {any} */ (null),
         constantBuffers: emptySlots(D3D10_LIMITS.CONSTANT_BUFFER_SLOTS),
-        constantWindows: wholeWindows(),
         shaderResources: emptySlots(D3D10_LIMITS.SHADER_RESOURCE_SLOTS),
         samplers: emptySlots(D3D10_LIMITS.SAMPLER_SLOTS),
     };
@@ -177,14 +157,6 @@ function readSlots(slots, startSlot, count){
     }
     return result;
 }
-
-/**
- * Whether each window is whole sixteens of constants, and no more than a shader sees.
- *
- * @param {readonly number[]} first @param {readonly number[]} count
- */
-const areWindows = (first, count)=>first.every((from, index)=>from % WINDOW_CONSTANTS === 0
-    && count[index] % WINDOW_CONSTANTS === 0 && count[index] <= MOST_CONSTANTS);
 
 /** @param {any} object @returns {any} it, with a reference taken for the caller */
 function handedOut(object){
@@ -255,7 +227,6 @@ export function copyPipeline(bound){
         stages: /** @type {Pipeline['stages']} */ (Object.fromEntries(Object.entries(bound.stages)
             .map(([name, stage])=>[name, { shader: stage.shader,
                 constantBuffers: copySlots(stage.constantBuffers),
-                constantWindows: copyWindows(stage.constantWindows),
                 shaderResources: copySlots(stage.shaderResources),
                 samplers: copySlots(stage.samplers) }]))),
         vertexBuffers: copySlots(bound.vertexBuffers),
@@ -300,7 +271,6 @@ function renew(seen, bound){
         const from = bound.stages[STAGES[index]];
         stage.shader = stillAlive(from.shader);
         renewSlots(stage.constantBuffers, from.constantBuffers);
-        stage.constantWindows = from.constantWindows;
         renewSlots(stage.shaderResources, from.shaderResources);
         renewSlots(stage.samplers, from.samplers);
     }
@@ -463,38 +433,9 @@ export function createPipelineState(services){
      *
      * @param {any} view
      */
-    const readsTarget = view=>{
-        const { renderTargets, depthStencilView } = pipeline;
-        for (let slot = 0; slot < renderTargets.used; slot++)
-        {
-            if (renderTargets[slot] && readsOutput(view, renderTargets[slot], false))
-            {
-                return true;
-            }
-        }
-        return !!depthStencilView && readsOutput(view, depthStencilView, true);
-    };
-    /** Whether any of the views does. @param {readonly any[]} views */
-    const anyReadsTarget = views=>{
-        for (let index = 0; index < views.length; index++)
-        {
-            if (views[index] && readsTarget(views[index]))
-            {
-                return true;
-            }
-        }
-        return false;
-    };
-    /** A view a stage is given: none for one of what is bound as a target. @param {any} view */
-    const viewGiven = view=>{
-        if (view && readsTarget(view))
-        {
-            diverge('a shader resource of a resource bound as a target is set as'
-                + ' none, as the runtime forces it to');
-            return null;
-        }
-        return view;
-    };
+    const readsTarget = view=>pipeline.renderTargets.some(target=>target
+        && readsOutput(view, target, false))
+        || (!!pipeline.depthStencilView && readsOutput(view, pipeline.depthStencilView, true));
 
     /** Every stage's shader resources over a target, unbound, and said once. */
     const unbindTargetsFromStages = ()=>{
@@ -514,86 +455,64 @@ export function createPipelineState(services){
     };
 
     /** @param {typeof STAGES[number]} stage @param {string} prefix */
-    const stageMethods = (stage, prefix)=>{
-        // Each name once, not at every call.
-        const setBuffers = `${prefix}SetConstantBuffers`;
-        const setResources = `${prefix}SetShaderResources`;
-        const setSamplers = `${prefix}SetSamplers`;
-        return {
-            /** @param {any} shader */
-            [`${prefix}SetShader`](shader){
-                pipeline.stages[stage].shader = swap(pipeline.stages[stage].shader, shader ?? null);
-            },
-            /** @param {{ shader?: any }} out */
-            [`${prefix}GetShader`](out){
-                out.shader = handedOut(pipeline.stages[stage].shader);
-            },
-            /**
-             * @param {number} startSlot @param {readonly any[]} buffers
-             * @param {readonly number[] | null} [first]  each one's first constant, and
-             * @param {readonly number[] | null} [count]  how many: one without the other, or a
-             *     window no shader can see, and the runtime drops the call
-             *     (test_constant_buffer_offset)
-             */
-            [setBuffers](startSlot, buffers, first = null, count = null){
-                const { constantBuffers: slots, constantWindows: windows } = pipeline.stages[stage];
-                if ((first === null) !== (count === null)
-                    || (first !== null && count !== null && !areWindows(first, count))
-                    || past(setBuffers, slots, startSlot, buffers))
-                {
-                    return;
-                }
+    const stageMethods = (stage, prefix)=>({
+        /** @param {any} shader */
+        [`${prefix}SetShader`](shader){
+            pipeline.stages[stage].shader = swap(pipeline.stages[stage].shader, shader ?? null);
+        },
+        /** @param {{ shader?: any }} out */
+        [`${prefix}GetShader`](out){
+            out.shader = handedOut(pipeline.stages[stage].shader);
+        },
+        /** @param {number} startSlot @param {readonly any[]} buffers */
+        [`${prefix}SetConstantBuffers`](startSlot, buffers){
+            const slots = pipeline.stages[stage].constantBuffers;
+            if (!past(`${prefix}SetConstantBuffers`, slots, startSlot, buffers))
+            {
                 writeSlots(slots, startSlot, buffers);
-                if (first === null && !windows.used)
-                {
-                    return;
-                }
-                windows.used = true;
-                for (let index = 0; index < buffers.length; index++)
-                {
-                    windows.first[startSlot + index] = first?.[index] ?? 0;
-                    windows.count[startSlot + index] = count?.[index] ?? MOST_CONSTANTS;
-                }
-            },
-            /**
-             * @param {number} startSlot @param {number} count
-             * @param {{ buffers?: any[], first?: number[], count?: number[] }} out
-             */
-            [`${prefix}GetConstantBuffers`](startSlot, count, out){
-                const { constantBuffers: slots, constantWindows: windows } = pipeline.stages[stage];
-                out.buffers = readSlots(slots, startSlot, count);
-                out.first = windows.first.slice(startSlot, startSlot + count);
-                out.count = windows.count.slice(startSlot, startSlot + count);
-            },
-            /** @param {number} startSlot @param {readonly any[]} views */
-            [setResources](startSlot, views){
-                const slots = pipeline.stages[stage].shaderResources;
-                if (!views || past(setResources, slots, startSlot, views))
-                {
-                    return;
-                }
-                // A view of what is bound as a target is set as none, as the
-                // runtime forces it to.
-                writeSlots(slots, startSlot, anyReadsTarget(views) ? views.map(viewGiven) : views);
-            },
-            /** @param {number} startSlot @param {number} count @param {{ views?: any[] }} out */
-            [`${prefix}GetShaderResources`](startSlot, count, out){
-                out.views = readSlots(pipeline.stages[stage].shaderResources, startSlot, count);
-            },
-            /** @param {number} startSlot @param {readonly any[]} samplers */
-            [setSamplers](startSlot, samplers){
-                const slots = pipeline.stages[stage].samplers;
-                if (!past(setSamplers, slots, startSlot, samplers))
-                {
-                    writeSlots(slots, startSlot, samplers);
-                }
-            },
-            /** @param {number} startSlot @param {number} count @param {{ samplers?: any[] }} out */
-            [`${prefix}GetSamplers`](startSlot, count, out){
-                out.samplers = readSlots(pipeline.stages[stage].samplers, startSlot, count);
-            },
-        };
-    };
+            }
+        },
+        /** @param {number} startSlot @param {number} count @param {{ buffers?: any[] }} out */
+        [`${prefix}GetConstantBuffers`](startSlot, count, out){
+            out.buffers = readSlots(pipeline.stages[stage].constantBuffers, startSlot, count);
+        },
+        /** @param {number} startSlot @param {readonly any[]} views */
+        [`${prefix}SetShaderResources`](startSlot, views){
+            if (past(`${prefix}SetShaderResources`, pipeline.stages[stage].shaderResources,
+                startSlot, views))
+            {
+                return;
+            }
+            // A view of what is bound as a target is set as none, as the
+            // runtime forces it to.
+            writeSlots(pipeline.stages[stage].shaderResources, startSlot,
+                (views ?? []).map(view=>{
+                    if (view && readsTarget(view))
+                    {
+                        diverge('a shader resource of a resource bound as a target is set as'
+                            + ' none, as the runtime forces it to');
+                        return null;
+                    }
+                    return view;
+                }));
+        },
+        /** @param {number} startSlot @param {number} count @param {{ views?: any[] }} out */
+        [`${prefix}GetShaderResources`](startSlot, count, out){
+            out.views = readSlots(pipeline.stages[stage].shaderResources, startSlot, count);
+        },
+        /** @param {number} startSlot @param {readonly any[]} samplers */
+        [`${prefix}SetSamplers`](startSlot, samplers){
+            const slots = pipeline.stages[stage].samplers;
+            if (!past(`${prefix}SetSamplers`, slots, startSlot, samplers))
+            {
+                writeSlots(slots, startSlot, samplers);
+            }
+        },
+        /** @param {number} startSlot @param {number} count @param {{ samplers?: any[] }} out */
+        [`${prefix}GetSamplers`](startSlot, count, out){
+            out.samplers = readSlots(pipeline.stages[stage].samplers, startSlot, count);
+        },
+    });
 
     const methods = {
         ...stageMethods('vs', 'VS'),

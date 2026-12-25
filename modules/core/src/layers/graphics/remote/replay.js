@@ -37,6 +37,7 @@ import { sizedList } from '../internal/sized-list.js';
 import { createInPlace } from './in-place.js';
 import { createLocker } from './fence.js';
 import { createPort } from '../../../system/port.js';
+import { liesIn } from '../../../system/buffer-now.js';
 import { SmallMap, SmallSet } from '../../../system/small.js';
 import { buffersHere, watchingBuffers } from '../../../system/buffers.js';
 
@@ -76,9 +77,6 @@ const PURE_GETTERS = new Set([
     // OpenGL's: which of a ring run's draws' copied indices still lie at their address, by
     // this side's write watch (`playRing`); the run made then is what is sent.
     'ringMarks',
-    // Direct3D 8's and 9's: whether this side has the values its rings left out
-    // (`seam/left-out.js`), and those the played side answered.
-    'playWhole', 'takeStateValues', 'valuesBehind',
 ]);
 
 /**
@@ -3144,7 +3142,7 @@ export function createRecording(options){
 const viewsInto = (value, buffer)=>{
     if (ArrayBuffer.isView(value))
     {
-        return value.buffer === buffer;
+        return liesIn(value, buffer);
     }
     if (Array.isArray(value))
     {

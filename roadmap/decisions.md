@@ -1481,9 +1481,9 @@ one over 15 ms in 7; none in 12 since. A DirectSound voice is read straight from
 keeps its own cursor (its write cursor 30 ms ahead).
 *2026-11-20.*
 
-### A0 (ONE2). The bottle is the RAM: the run account's limit and the commit limit
+### A0 (ONE2). The bottle is the RAM, and the commit limit is the RAM and the page file
 
-What the program is given past the bottle's RAM (`memorySize`) in bytes is refused as Windows refuses a commit past RAM + page file (`ERROR_COMMITMENT_LIMIT`, 1455; STATUS_COMMITMENT_LIMIT, 0xC000012D in ntdll); the run account limits at `machineMemory`, else `memorySize`. The guest memory's `maximum` is the window the RAM needs: the heap's start, the RAM past it and the engine's ranges, in a power of two (bounding addresses by the RAM alone left the heap, which starts at 192 MiB with the executors' range cut out of it, under 700 MiB of addresses in a 1 GiB bottle). No larger: an iPhone's Safari granted a 2 GiB reservation and then refused a 16 MiB cache segment. Halved where the browser grants less. The commit limit is the RAM and the run's page file (the run's memory's `limit`), the RAM alone where the run has no disk for one; a `machineMemory` past it is that limit, said once as a divergence, as a Windows whose page file the disk cannot hold boots with a smaller one and says so (2026-12-13: an account of 1.25 GiB over a 512 MiB bottle with no disk promised pages nobody had).
+A program is given what `GlobalMemoryStatusEx` tells it: the bottle's RAM (`memorySize`) and the run's page file, and a gift past both is refused as Windows refuses one (`ERROR_COMMITMENT_LIMIT`, 1455; STATUS_COMMITMENT_LIMIT, 0xC000012D in ntdll). The RAM is the hard limit of what is held in memory, the size of the tab; what is asked past it lies on the disk. The run account limits at that commit limit, or at `machineMemory` where it is named. Until 2026-12-25 both limits were the RAM alone while the program was told of a page file twice as large, so it was refused what it had been promised: a program of 260 MiB in a bottle of 256 got nothing, and Doom 3 there had 241 MB as it ended by an access violation. The price: in node 24, 330 MiB read scattered in 256 took 3.9 s for 2.0 in 1 GiB (one run each, other tests beside). The guest memory's `maximum` is the window the RAM needs: the heap's start, the RAM past it and the engine's ranges, in a power of two (bounding addresses by the RAM alone left the heap, which starts at 192 MiB with the executors' range cut out of it, under 700 MiB of addresses in a 1 GiB bottle). No larger: an iPhone's Safari granted a 2 GiB reservation and then refused a 16 MiB cache segment. Halved where the browser grants less. The commit limit is the RAM and the run's page file (the run's memory's `limit`), the RAM alone where the run has no disk for one; a `machineMemory` past it is that limit, said once as a divergence, as a Windows whose page file the disk cannot hold boots with a smaller one and says so (2026-12-13: an account of 1.25 GiB over a 512 MiB bottle with no disk promised pages nobody had).
 
 A0 clarification, *2026-12-17*: the engine's code span (4 MiB) and process startup span (1 MiB) are reserved address ranges whose blocks are backed as the engine hands them out (`asTaken`), not charged to the RAM whole; charging them whole kept a program that only calls `ExitProcess` from starting in a 32 MiB bottle.
 
@@ -2889,7 +2889,8 @@ build. *2026-11-22.*
 
 **A287. The memory asked for is the program's RAM, a limit; its address space is Windows's.**
 `memorySize` bounds what a process is given in all - images, stacks, the heap up to the highest
-address it handed out - and a gift past it is refused at the commit limit; it is what
+address it handed out - held in memory, and what is given past it lies in the page file, up to the
+commit limit (A0, 2026-12-25; before, a gift past the RAM was refused); it is what
 GlobalMemoryStatusEx calls physical memory. It no longer sizes the address space: a program gets
 2 GiB, and one linked large-address-aware 4 GiB under WOW64 or 3 GiB on a 32-bit Windows, which is
 taken as started with /3GB whatever its RAM (a launcher refuses its game without addresses past
@@ -3180,14 +3181,18 @@ on one executor, a program that spins on Sleep(0) for a worker below it ran its 
 while the worker stood ready: Call of Duty 4's main thread 5.8 million times in 170 s. Which thread
 runs next is nothing a program can count on, so the later rule breaks none of XP's. *2026-12-22.*
 
-**A315. A `rep` counts as one instruction and runs whole, at both widths and on every tier; a
-known routine counts as one where it runs as one.** A processor's counter of retired instructions
-says the same of a `rep`; long mode and both interpreters did it already, and 32-bit translated
-code counted N + 1 and could end a slice inside. The budget and the virtual clock follow: every
-`rep` of a turn costs it 1, whatever its size, so a first turn may run long until the kernel has
-measured the rate, and a figure of instructions a second taken before is not comparable where a
-program copies much. A fault in the middle leaves ecx, esi and edi as far as the elements went,
-the instruction uncounted. One of 64 MB holds its thread 9 to 17 ms as a fill or a copy, 23 as a
+**A315. A `rep` counts as one instruction, at both widths and on every tier, and is charged to the
+turn by what it moves; a known routine counts as one where it runs as one.** A processor's counter
+of retired instructions says the same of a `rep`; long mode and both interpreters did it already,
+and 32-bit translated code counted N + 1. The virtual clock follows the count, and a figure of
+instructions a second taken before is not comparable where a program copies much. The turn's
+budget does not (*2026-12-25*): a `rep` that goes on past a page takes a unit off it for every 16
+bytes copied or filled, or for each element compared, and ends the turn inside itself once it is
+spent, as a processor's interrupt does. Charged 1 whatever its size, a loop of 16 MB copies held
+its thread for one turn of 206 s and a loop of 64 KB ones for 0.4 s, a thread of priority 15 ready
+beside (node 24.24, x64, one run each); no turn is over 40 ms now. A fault or a turn's end in the
+middle leaves ecx, esi and edi as far as the elements went, the instruction uncounted; every entry
+moves a page or an element at least, so one begun again always ends. Before that, one of 64 MB holds its thread 9 to 17 ms as a fill or a copy, 23 as a
 `scasb`, 58 as a `lodsb` and 340 as a `movsb` onto its own next byte, which goes by the element
 (node 24.24, x64, the worst of three runs). A routine told by its code is one instruction
 translated (`helpers.js`), or a unit for every 16 bytes where it copies, fills or reads
@@ -3538,3 +3543,12 @@ error in the journal and the report, and a caller that wanted a double reads wha
 It stands in for the names those runtimes still lack (361 of ucrtbase's 2547 on 2026-12-25). To be
 removed, and the process stopped as for the other libraries, once they are written and the reports
 of the games on the stand show no such loss. *2026-12-25.*
+
+**A360. Translated code of a page made not executable runs on, and code freed under another
+executor runs to the end of its turn.** A page the program frees or closes to every access loses its
+translation at once, and the call that did it goes on from the machine's state: a return into it
+faults, as on a processor. Two departures are left on purpose. A page whose right to execute alone is
+taken keeps its translation: just-in-time compilers take it and give it back around each write, and
+translating their code anew each time would cost what no program that jumps into such a page by
+mistake is owed. And an executor that is running the page as another frees or closes it drops the
+code as a call of its own to the host comes back, or at its next slice, not at the next instruction. `freed-page.itest.js` holds the rest. *2026-12-25.*

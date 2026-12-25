@@ -99,7 +99,7 @@ too).
 | `--quantum N` | the engine's | guest instructions a thread runs before another has its turn, with `--profile` or without (over its quantum). On `--executors 1 --cork-config '{"clock":"virtual"}'` each N is another run that repeats: [`quantum-sweep.mjs`](quantum-sweep.mjs) goes over a list of them |
 | `--placement spread\|concentrate` | the engine's | where ready threads run past one executor (`cpu.placement`, a debugging switch) |
 | `--concurrency N` | the engine's | processes at once, each child in a worker of its own |
-| `--opened-by REGEX` | off | the program's own line of output that says it began to play, where its files do not tell. Without it the report goes by general signs: files no longer opened nor their data looked up, and a frame each second for ten seconds. It says the second (`THE PROGRAM BEGAN TO PLAY at 64 s`), the frames a second before it, which are of a loading screen and no speed, and after; how evenly the frames came is told of those after alone. Where the load is not told from the play it says so and gives no average. A load is judged by that second, a game by its frames after it: `frames in 100 s` once called a tree half as fast that was the faster in both |
+| `--opened-by REGEX` | off | the program's own line of output that says it began to play, where its files do not tell. Without it the report goes by general signs: files no longer opened, and a frame each second for ten seconds. It says the second (`THE PROGRAM BEGAN TO PLAY at 64 s`), the frames a second before it, which are of a loading screen and no speed, and after; how evenly the frames came is told of those after alone. Where the load is not told from the play it says so and gives no average. A load is judged by that second, a game by its frames after it: `frames in 100 s` once called a tree half as fast that was the faster in both |
 | `--memory MB` | 2048 | the machine's memory as the launcher's setting gives it, so a run meets a player's address space |
 | `--machine-memory MB` | 0 | every process of the run together (`machineMemory`); 0 bounds each process by `--memory` alone |
 | `--watch-left` | off | the rooms of the run's cache and the pages of its memory filled with a pattern as they are given back and looked at as they are taken again: a write between is printed as it is found, and in the report, with whose the room was (`watchLeft`) |
@@ -406,9 +406,6 @@ Reading it:
   the win32 line, null where none did. `spared` contexts were drawn on without need of the pixels
   under them, `firstNeeds` names the first call of each of the others, and `writtenBytes` is what
   was written of the `surfaceBytes` that went up (too low where `boxless` is not 0).
-- `d3d9Ring` on the graphics line: how many Direct3D 9 devices record for the graphics worker, and
-  how many of them are played whole on the engine's thread, by the call that needed a value the
-  others leave out (a state block, a getter the guest's block does not answer).
 - Whose the run cache's rooms are: `workerHeld` on the graphics line is the graphics worker's, by
   who asked for them (its roots' and its backend's), and `heldByName` on the cache line the
   program's thread's; each with the most it came to. `reserve` at its end is the room

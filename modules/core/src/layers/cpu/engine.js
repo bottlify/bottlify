@@ -203,6 +203,9 @@ export function engineContractProblem(engineModule, url){
  * The engine's own configuration, the `cork` object of the cpu layer's.
  *
  * @typedef {Object} EngineConfig
+ * @property {boolean} [translateFirst]  Test-only: code is translated before one instruction of
+ *     it is interpreted, on the calling thread and with no store, and what the translator refuses
+ *     is counted by why. Default false.
  * @property {number} [hotThreshold]     Times the interpreter reaches a jump target before the
  *     address is a region candidate (the cork host's count), 128 at most: past it no count
  *     of a byte reaches it. Default 64.
@@ -230,8 +233,8 @@ export function engineContractProblem(engineModule, url){
  * @property {boolean} [flatSpace]  A process's memory asked for as one run of the run's memory
  *     (Cellar's `Frames.window`), which translated code addresses with no table read.
  *     Default true; false: every access goes through the frame table.
- * @property {boolean} [checkReads]      An instruction that only reads tests its pages as a store
- *     does, so a page the program cannot reach -- a reservation's page not committed, one
+ * @property {boolean | null} [checkReads]  An instruction that only reads tests its pages as a
+ *     store does, so a page the program cannot reach -- a reservation's page not committed, one
  *     protected PAGE_NOACCESS -- faults with its address, as on Windows, and those pages are
  *     closed (`pageAccess`). Default false: a translated read is wrapped into RAM, and every
  *     page reads.
@@ -251,13 +254,18 @@ export function engineContractProblem(engineModule, url){
  *     brought each copy (`copies` in the figures).
  * @property {boolean} [heldDigests]  A diagnostic: every held module and region by a digest, with
  *     its wasm bytes (`heldDigests` in the figures).
- * @property {boolean} [madeLog]  A diagnostic: the regions published and what they died of
- *     (`madeLog` in the figures).
+ * @property {boolean | 'rows'} [madeLog]  A diagnostic: the regions published and what they died
+ *     of (`madeLog` in the figures); `'rows'`: each of them too, megabytes for a game.
  * @property {boolean} [regionRows]  A diagnostic: every live region, what it holds and what
  *     forming it was told (`regionRows` in the figures).
  * @property {number} [firstCallBytes]  The wasm body from which on a new region waits for a
  *     translator to compile it, rather than its first call on the engine's thread; the rest of
  *     its batch does not wait. Default 16384.
+ * @property {number} [tableAfter]  Accesses off the space's one run a flat region leaves for before
+ *     it is formed again reading the frame table; 0: never. Default 8.
+ * @property {number} [tableWait]  Instructions of translated code after which a running region gone
+ *     to the frame table is tried flat again, four times as many after each time it went back; 0:
+ *     it stays. Default 2^33.
  * @property {number} [enteredMs]  Milliseconds a window: in which of the last seven a held region
  *     was entered is known (`entered` in the figures).
  * @property {boolean} [timings]         A diagnostic: the host clock read around the translator's
@@ -371,7 +379,7 @@ export function engineContractProblem(engineModule, url){
  *     more from which on the others are gathered anew without them, 0 for never.
  *     Default 0.25.
  * @property {boolean} [relinkUnrun]  A relink takes along regions no entry ever reached, else
- *     they are let go to the store. Default true.
+ *     they are let go to the store. Default false.
  * @property {boolean} [summaries]  A stored region is taken by its record's summary, without
  *     forming it; false: formed as its record says, then compared.
  * @property {boolean} [dispatch]  Each module placed in a range of the table, a transfer inside
@@ -786,6 +794,8 @@ export function engineContractProblem(engineModule, url){
  *     left for the host, their float result not the processor's.
  * @property {number} [windowsOwn]  Regions translated again with each access a window of its own
  *     after they kept leaving for a wider one.
+ * @property {number} [framesClosed]  Regions translated again asking which pages of a frame are
+ *     closed, after they kept leaving for one that has some.
  * @property {number} [floatsRounded]  Entries translated again rounding doubles after they kept
  *     leaving so.
  * @property {number} [x87RelaxedReads]  Translated x87 status-word reads (`fnstsw` into memory or
@@ -830,6 +840,7 @@ export function engineContractProblem(engineModule, url){
  *     it ran since, the regions that stopped there, whether it lies in their own function, and
  *     whether a way from it comes back to it (`loop`), `rejoins` the region or `ends`.
  * @property {number} invalidations    Regions discarded by a write.
+ * @property {number} [formChanges]  Regions let go of as code is made otherwise from then on.
  * @property {number} volatilePages    Times a page written so often was left to the interpreter.
  * @property {number} [volatileNow]     The pages left to the interpreter now.
  * @property {number} [storesKept]      Stores into code that changed no byte a region on the page
@@ -924,6 +935,10 @@ export function engineContractProblem(engineModule, url){
  * @property {(eip: number, x87Top?: number, hotness?: number) => void} noteHot
  *     A candidate from the layer's
  *     sampler, with the x87 top a region there is compiled for.
+ * @property {(eip: number, x87Top: number) => number} translateAt  The entry there, its code
+ *     translated in the call where it has none (`translateFirst`); -1 where there is to be none.
+ * @property {(eip: number, count: number, why?: string) => void} refusedFirst  Instructions
+ *     interpreted there for that, or for what its region left by.
  * @property {() => void} [readsFaulted]  The program faulted on a page it cannot reach: translated
  *     reads test their pages from now on (`checkReads` left unset).
  * @property {() => void} [runWhole]  Every frame mapped in the space's run has its memory and
@@ -954,6 +969,9 @@ export function engineContractProblem(engineModule, url){
  *     forcedStep  Records one turn
  *     the host forced an interpreted instruction through, for the progress guarantee's
  *     `forcedSteps`, where, at what x87 top and why (`forcedAt`).
+ * @property {() => number} work  The work charged to turns past the instructions they
+ *     retired - a repeated string instruction is one, whatever it moves - wrapping at 32 bits.
+ * @property {(units: number) => void} addWork  As much more of it, the JavaScript interpreter's.
  * @property {(at: number, instructions: number) => void} [interpretedAt]  Instructions the
  *     host interpreted from an address on, for the diagnostics' `interpretedFrom`.
  * @property {() => Promise<number>} translatePending
@@ -987,6 +1005,8 @@ export function engineContractProblem(engineModule, url){
  *     machine's own thread, ever, and the times work waited for a worker instead: a pool
  *     reads a rise as a process that wants one
  * @property {(page: number) => void} invalidatePage  A host or guest write into code.
+ * @property {(at: number) => void} [codeClosed]  The program closed the page of code at an address,
+ *     as its flag says already: here and on the process's other executors nothing made of it runs.
  * @property {(address: number, size: number, own?: boolean) => void} stored  A write over
  *     `[address, address + size)`: the regions made of a byte it changed go; `own` when it is
  *     the program's own store, met by the host's interpreter.
@@ -995,6 +1015,7 @@ export function engineContractProblem(engineModule, url){
  *     told (`sharedCode`).
  * @property {() => number} takeCodeWrites  The writes into code the process's other executors
  *     met since this one last looked: its translations of those pages go.
+ * @property {() => boolean} [codeWaits]  Whether there are such writes to look at.
  * @property {(entry: (budget: number) => number, entered: () => number) => boolean}
  *     [interpretWith]  Cork alone: the interpreter tier in wasm's `entry`, which translated
  *     code then runs at an untranslated exit whose target has no region, going on at the

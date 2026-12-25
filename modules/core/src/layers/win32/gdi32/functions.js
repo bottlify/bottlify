@@ -2395,7 +2395,7 @@ export function createGdiFunctions(host){
                 guest.snapshot(source, pixels.length, pixels);
             }
             const shape = { width, height, planes, bitCount, bits: 0, section: 0,
-                pixels, free: ()=>held.release() };
+                pixels, free: held.release };
             bitmap = isStock ? objects.defineStock('bitmap', shape)
                 : objects.create('bitmap', shape);
             return bitmap;
@@ -2538,7 +2538,7 @@ export function createGdiFunctions(host){
             }
             pattern.pixels = pixels;
             brush = objects.create('brush', { style, color: 0, hatch,
-                free: ()=>held.release(), pattern });
+                free: held.release, pattern });
             return brush;
         }
         finally

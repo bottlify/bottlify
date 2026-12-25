@@ -55,9 +55,7 @@ import { visitRecords } from '../internal/guest-records.js';
 import { GuestSpan, putBytes } from '../internal/guest-span.js';
 import { TEXTURES_BY_POOL, bufferKind } from '../internal/held-by.js';
 import { E_OUTOFMEMORY, createRoom, makeWhole } from '../internal/room.js';
-import { createShares } from '../internal/sharing.js';
 import { TargetPictures } from '../internal/target-pictures.js';
-import { describedShare } from '../d3d10/sharing.js';
 import {
     D3DERR_DEVICELOST, D3DERR_DEVICENOTRESET, D3DERR_DEVICEREMOVED, D3DERR_INVALIDCALL,
     S_PRESENT_OCCLUDED,
@@ -66,7 +64,7 @@ import {
     D3D_OK, FORMAT_INFO, SIMULTANEOUS_TARGETS, blockAligned, isCompressed, storageBytes,
     surfaceBytes, surfacePitch, videoPoolAllowed, holdsStencil,
 } from './constants.js';
-import { D3DCLEAR, D3DFILL, D3DLOCK, D3DPT, D3DTS } from '../d3d8/constants.js';
+import { D3DCLEAR, D3DLOCK, D3DTS } from '../d3d8/constants.js';
 import { IDENTITY, multiplyMatrices } from '../d3d8/matrix.js';
 import { createStageProcessing } from '../d3d8/stage-processing.js';
 import { vertexCountOf } from '../d3d8/primitives.js';
@@ -87,15 +85,14 @@ import {
     volumeLevelCount,
 } from './validity.js';
 import { createAdditionalChain } from './swapchain.js';
-import { LEFT_OUT, runCommands } from './commands.js';
+import { runCommands } from './commands.js';
 import { commandRefusals } from '../d3d8/commands.js';
 import { validateStages } from '../d3d8/validity.js';
 import { processStreams } from '../d3d8/process.js';
 import { createBufferLocks } from '../d3d8/buffer-locks.js';
 import {
-    createIndexRanges, mayBeWritten, namesRestart, reportDynamicReads, reportProcessorReads,
+    createIndexRanges, namesRestart, reportDynamicReads, reportProcessorReads,
 } from '../d3d8/drawn.js';
-import { createRingValues, valuesOf } from '../d3d8/ring-values.js';
 import { storageCalls } from '../d3d8/storages.js';
 import { decodeFvf } from '../webgpu/internal/vertexformat.js';
 import { fullTarget, viewportState } from '../webgpu/internal/viewport.js';
@@ -243,23 +240,6 @@ function opaquePalette(opaque, offset, part){
     }
     return opaque;
 }
-
-/**
- * A query's count, where the program has room for it.
- *
- * @param {{ value?: number } | null} out @param {number} size @param {number} value
- */
-const queryAnswered = (out, size, value)=>{
-    if (out && size > 0)
-    {
-        out.value = value;
-    }
-    return D3D_OK;
-};
-/**
- * @param {Promise<number>} settled @param {{ value?: number } | null} out @param {number} size
- */
-const answeredLater = (settled, out, size)=>settled.then(value=>queryAnswered(out, size, value));
 
 /**
  * The texture palettes a program sets, by number, and which one is current.
@@ -587,8 +567,7 @@ const CONVERTED = new Set(/** @type {number[]} */ ([D3DFMT.A8R8G8B8, D3DFMT.X8R8
 const isDepthFormat = format=>FORMAT_INFO[format] !== undefined && FORMAT_INFO[format].depth;
 
 /**
- * @typedef {DeviceServices & { storage: ReturnType<typeof createRoom>,
- *     sharing: import('../internal/sharing.js').Sharing }} HeldServices
+ * @typedef {DeviceServices & { storage: ReturnType<typeof createRoom> }} HeldServices
  *     `storage`: where what a root's devices make keeps its bytes.
  */
 
@@ -636,8 +615,6 @@ const isDepthFormat = format=>FORMAT_INFO[format] !== undefined && FORMAT_INFO[f
  *     renderer's (`createRenderer`).
  * @property {(name: string, length: number) => import('../../cache/scratch.js').Held} [holds]
  *     The renderer's (`createRenderer`).
- * @property {import('../internal/sharing.js').Sharing} [sharing]  What the root shares with
- *     the process's others; with none given, what its own devices share.
  * @property {(name: string) => import('../../cache/scratch.js').Scratch} [scratches]  The
  *     renderer's (`createRenderer`).
  * @property {'legacy' | 'current'} [driverRules]  The renderer's (`createRenderer`).
@@ -713,7 +690,7 @@ export function createDirect3D9(options = {}){
         drawsFrom, drawReads, playedFirst, leftStorage, rectangleBump, drawsNothing,
         watchWrites, lastWrite, indexReads, tookIn,
         keepConstantBlocks, keepSampled, verifyDynamic, texelCache, scratches, holds,
-        sharing = createShares().of(0, options.backend), gone, ...caps
+        gone, ...caps
     } = options;
     /** @type {DeviceCaps} */
     const resolved = { ...DEFAULT_CAPS, ...caps, fullscreenGamma: gamma?.applies() === true };
@@ -726,7 +703,7 @@ export function createDirect3D9(options = {}){
         occlusionCounted, countsInGuest, storeCount,
         drawsFrom, drawReads, playedFirst, leftStorage, rectangleBump, drawsNothing,
         watchWrites, lastWrite, indexReads, tookIn,
-        keepConstantBlocks, keepSampled, verifyDynamic, texelCache, scratches, holds, sharing,
+        keepConstantBlocks, keepSampled, verifyDynamic, texelCache, scratches, holds,
         storage: createRoom({ allocate: guestMemory, free: giveBack,
             lost: detail=>divergence?.('Direct3D 9', detail, 'loss') }),
     };
@@ -1262,7 +1239,6 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             tookIn: services.tookIn,
             textureStorage: ()=>videoMemory.textures(),
             createSampler: services.createSampler ?? null,
-            sharing: services.sharing,
             dumpDraws: services.dumpDraws,
             dumpEvery: services.dumpEvery,
             liveDump: services.liveDump,
@@ -1760,10 +1736,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         Object.assign(buffer, storageCalls(buffer, storages,
             { allocate: bytes=>storage.whole(()=>allocate(bytes, true,
                 bufferKind(options.pool, options.usage)), 0), renderer,
-            left: (address, length, moved)=>{
-                askedAt = -1;
-                services.leftStorage?.(address, length, moved);
-            } }));
+            left: services.leftStorage }));
         return buffer;
     };
 
@@ -1951,10 +1924,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         get renderStates(){
             return renderStates;
         },
-        stageStatesFor,
-        get stageStates(){
-            return stageStates;
-        },
+        stageStates: stageStatesFor,
         textures,
         get transforms(){
             return transforms;
@@ -2060,50 +2030,6 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         return D3D_OK;
     };
 
-    /** Whether a run is being made that leaves out what the device that draws alone needs. */
-    let leaving = false;
-    /** The state `leaveDraw` last asked for, and the buffers asked in the run, where they lay. */
-    let askedAt = -1;
-    const askedOf = /** @type {any[]} */ ([]);
-    const askedBases = /** @type {number[]} */ ([]);
-    /** @param {any} buffer */
-    const askWhole = buffer=>{
-        if (!buffer || !mayBeWritten(buffer))
-        {
-            return;
-        }
-        for (let k = 0; k < askedOf.length; k++)
-        {
-            if (askedOf[k] === buffer && askedBases[k] === buffer.base)
-            {
-                return;
-            }
-        }
-        askedOf.push(buffer);
-        askedBases.push(buffer.base);
-        services.drawsFrom?.(buffer, 0, buffer.length);
-    };
-    /**
-     * A draw of a run, made by the device that draws alone: all it needs of this side is that
-     * its targets are no longer what memory holds, and what was written of the buffers the
-     * program may write. All of that was written before the run began, so each is asked once a
-     * run, whole: which vertices the draw names is not read here.
-     */
-    const leaveDraw = ()=>{
-        if (askedAt === drawStateVersion)
-        {
-            return D3D_OK;
-        }
-        askedAt = drawStateVersion;
-        drewTargets();
-        const read = drawnStreams();
-        for (let k = 0; k < read.length; k++)
-        {
-            askWhole(read[k]?.buffer);
-        }
-        askWhole(indices);
-        return D3D_OK;
-    };
     /**
      * Whether the renderer can read the vertices a draw is about to hand it.
      *
@@ -2601,25 +2527,6 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
     };
 
     /**
-     * A share is held as long as the program holds an object over it.
-     *
-     * @param {import('../internal/sharing.js').Share} share @param {any} resource
-     */
-    const heldTo = (share, resource)=>{
-        const { release } = resource;
-        let held = true;
-        resource.release = ()=>{
-            const left = release.call(resource);
-            if (left === 0 && held)
-            {
-                held = false;
-                services.sharing.letGo(share, device);
-            }
-            return left;
-        };
-    };
-
-    /**
      * What a setter does once it has set a state outside a recording. A setter writes its state
      * inline, into the recording block where one is open: handed the two ways as functions,
      * this made two closures a call.
@@ -2673,10 +2580,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         // An extended device whose application is not the active one is told
         // its window is covered, the frame made all the same.
         const answer = extended && occluded ? S_PRESENT_OCCLUDED : D3D_OK;
-        return held ? answeredAfter(held, answer) : answer;
+        return held ? held.then(()=>answer) : answer;
     };
-    /** @param {Promise<void>} held @param {number} answer */
-    const answeredAfter = (held, answer)=>held.then(()=>answer);
 
     /**
      * The back buffers' contents move one place down after a present: the
@@ -2692,9 +2597,6 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             backBuffers.forEach(surface=>pictures.drew(surface));
         }
     };
-
-    /** The model with another chain's back buffer as its own. @param {any} backBuffer */
-    const modelOf = backBuffer=>Object.create(model, { backBuffer: { get: ()=>backBuffer } });
 
     /**
      * A swap chain's back buffer presented: onto the display when the window
@@ -2712,7 +2614,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         }
         const own = backBuffer === backBuffers[0];
         const submitted = !shown ? renderer?.submit()
-            : renderer?.present(own ? model : modelOf(backBuffer));
+            : renderer?.present(own ? model
+                : Object.create(model, { backBuffer: { get: ()=>backBuffer } }));
         if (own)
         {
             flip();
@@ -2722,7 +2625,6 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
 
     /** The state a plain device's reset puts back to what a new device has. */
     const resetState = ()=>{
-        ringValues?.reset();
         renderStates = createDefaultRenderStates({
             enableAutoDepthStencil: presentParameters.enableAutoDepthStencil === true,
             maxPointSize: caps.maxPointSize,
@@ -2790,7 +2692,6 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
     };
 
     const refusedCommand = commandRefusals(report);
-    const ringValues = services.renderedElsewhere === true ? createRingValues(view) : null;
     const device = {
         caps,
         get refCount(){
@@ -3025,60 +2926,6 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         },
 
         /**
-         * What Direct3D 9Ex shares: the handle of a resource just made, which every device of
-         * the process that opens it has an object of its own over (`internal/sharing.js`).
-         *
-         * @param {any} resource
-         * @param {number} [width] @param {number} [height] @param {number} [format]  of one that
-         *     another device may open here: a texture of two dimensions, or a render target
-         * @returns {number}
-         */
-        ShareResource(resource, width = 0, height = 0, format = 0){
-            const { sharing } = services;
-            const levels = resource.levels ?? 1;
-            const share = sharing.share(resource, { format, size: { width, height, levels },
-                desc: describedShare(width, height, levels, format) });
-            if (format !== 0)
-            {
-                renderer?.share(resource, share);
-            }
-            heldTo(share, resource);
-            return share.key;
-        },
-
-        /**
-         * A texture over what another device made shared, or a render target: of its size and
-         * format, or refused.
-         *
-         * @param {number} key @param {number} width @param {number} height
-         * @param {number} levels @param {number} usage @param {number} format
-         * @param {{ texture?: any, surface?: any }} out @param {boolean} [target]
-         * @returns {number}
-         */
-        OpenSharedResource(key, width, height, levels, usage, format, out, target = false){
-            const { sharing } = services;
-            const share = sharing.find(key);
-            if (!share || share.nt || share.format !== format
-                || share.size.width !== width || share.size.height !== height
-                || share.size.levels !== (levels || fullMipCount(width, height)))
-            {
-                services.divergence?.('Direct3D 9', 'a shared handle is opened as a resource it is'
-                    + ' not of, or of a kind only its own device has: refused');
-                return D3DERR_INVALIDCALL;
-            }
-            const hr = target ? device.CreateRenderTarget(width, height, format, false, out)
-                : device.CreateTexture(width, height, levels, usage, format, D3DPOOL.DEFAULT, out);
-            if (hr === D3D_OK)
-            {
-                const made = target ? out.surface : out.texture;
-                sharing.hold(share);
-                renderer?.share(made, share);
-                heldTo(share, made);
-            }
-            return hr;
-        },
-
-        /**
          * Settled when every frame presented so far has reached the backend.
          * Present answers the program before that happens, so this is how a
          * test -- or a caller that can park the program -- waits for pixels.
@@ -3099,8 +2946,6 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 : null;
         },
 
-        ...ringValues?.calls ?? { stateValues: ()=>valuesOf(view) },
-
         /**
          * The calls a run of the command ring carried, made in order
          * (`commands.js`). The program was told D3D_OK for each when it made
@@ -3113,19 +2958,13 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
          */
         commands(records, objects = [], from, to){
             textures.begin();
-            // A run made inside another is a part of it.
-            const outer = leaving;
-            leaving = ringValues?.run() === true;
-            askedAt = -1;
             try
             {
                 return runCommands(/** @type {any} */ (device), records, objects,
-                    refusedCommand, from, to, leaving ? LEFT_OUT : null);
+                    refusedCommand, from, to);
             }
             finally
             {
-                leaving = outer;
-                askedOf.length = askedBases.length = 0;
                 textures.settle();
             }
         },
@@ -4154,10 +3993,6 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
          * @param {number} primitiveCount
          */
         DrawPrimitive(type, startVertex, primitiveCount){
-            if (leaving)
-            {
-                return leaveDraw();
-            }
             const bias = streamBias();
             if (drawPreconditions(type, primitiveCount) !== D3D_OK || bias === null)
             {
@@ -4192,13 +4027,6 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
          * @param {number} primitiveCount
          */
         DrawIndexedPrimitive(type, base, minIndex, numVertices, startIndex, primitiveCount){
-            // What the processor reads to make a draw goes with it (`reportProcessorReads`):
-            // nothing, for a list of lines or of filled triangles.
-            if (leaving && (type === D3DPT.LINELIST || (type === D3DPT.TRIANGLELIST
-                && renderStates.get(D3DRS.FILLMODE) === D3DFILL.SOLID)))
-            {
-                return leaveDraw();
-            }
             const bias = streamBias();
             if (drawPreconditions(type, primitiveCount) !== D3D_OK || bias === null)
             {
@@ -5846,15 +5674,23 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 {
                     return S_FALSE;
                 }
+                /** @param {number} value */
+                const answer = value=>{
+                    if (out && size > 0)
+                    {
+                        out.value = value;
+                    }
+                    return D3D_OK;
+                };
                 if (!occlusion)
                 {
-                    return queryAnswered(out, size, 1);
+                    return answer(1);
                 }
                 // Never issued, the count is the runtime's fill (Wine's
                 // test_occlusion_query: 0xdddddddd, S_OK).
                 if (!ended)
                 {
-                    return queryAnswered(out, size, 0xdddddddd);
+                    return answer(0xdddddddd);
                 }
                 if (!counted)
                 {
@@ -5864,17 +5700,17 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                     }
                     const target = services.drawsNothing === true ? model.renderTarget : null;
                     const desc = target ? describe(target) : null;
-                    return queryAnswered(out, size, desc ? desc.Width * desc.Height : 0);
+                    return answer(desc ? desc.Width * desc.Height : 0);
                 }
                 const result = renderer.occlusionResult(counted,
                     (flags & D3DGETDATA_FLUSH) !== 0);
                 switch (result.state)
                 {
                     case 'done':
-                        return queryAnswered(out, size, result.value);
+                        return answer(result.value);
                     case 'pending':
                         return (flags & D3DGETDATA_FLUSH) !== 0
-                            ? answeredLater(result.settled, out, size)
+                            ? result.settled.then(answer)
                             : S_FALSE;
                     case 'building':
                         return S_FALSE;

@@ -184,8 +184,9 @@ async function formed(seed, rules, apart){
         const ends = [];
         for (const at of labels.map(one=>BASE + CODE + one))
         {
-            m.runtime.noteHot(at, 0, 64);
-            // A block inside a loop of a region has no entry: nothing comes of it.
+            // Met less than has a block inside a loop of a region given a way in (`missThreshold`):
+            // nothing comes of one here, whichever thread is done first.
+            m.runtime.noteHot(at, 0, 63);
             let quiet = 0;
             await translateUntil(m, ()=>{
                 const { queued, batchesOut, publishing } = figures();

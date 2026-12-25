@@ -74,9 +74,6 @@
  *     --graphics-config <json>  with --browser: the graphics layer's settings, as
  *                         game.mjs takes them (`{"driverRules":"current"}` judges
  *                         Direct3D 8 and 9 by today's drivers, as Wine's tests do)
- *     --graphics-worker   with --browser: the program on the engine's worker and what it
- *                         draws in the graphics worker, as the product has them; without
- *                         it both are the page's own, and nothing crosses to a worker
  *     --gpu-adapter <a>   with --browser: swiftshader (default), the adapter the
  *                         pictures are judged on, or hardware
  */
@@ -868,8 +865,7 @@ function packTest(module, exePath, x64){
  * printed it, and the run's end read off the report's `stopped:` line.
  *
  * @param {string} bundle @param {string} module @param {string} test
- * @param {{ timeout: number, adapter: string, graphicsWorker: boolean,
- *     graphicsConfig?: object }} settings
+ * @param {{ timeout: number, adapter: string, graphicsConfig?: object }} settings
  * @returns {Promise<ChildResult>}
  */
 function runInBrowser(bundle, module, test, settings){
@@ -885,7 +881,6 @@ function runInBrowser(bundle, module, test, settings){
             '--coi', '--wait', String(settings.timeout), '--output', output,
             ...settings.adapter === 'hardware' ? []
                 : ['--chrome-flag', '--use-webgpu-adapter=swiftshader'],
-            ...settings.graphicsWorker ? ['--worker', '--graphics-worker'] : [],
             ...settings.graphicsConfig
                 ? ['--graphics-config', JSON.stringify(settings.graphicsConfig)] : [],
         ], { cwd: fileURLToPath(ROOT), stdio: ['ignore', 'pipe', 'pipe'] });
@@ -982,7 +977,6 @@ export function parseArgs(argv){
         timeout: Number(value('--timeout', engine ? '400' : '120')),
         browser: argv.includes('--browser'),
         adapter: value('--gpu-adapter', 'swiftshader') ?? 'swiftshader',
-        graphicsWorker: argv.includes('--graphics-worker'),
         jobs: Number(value('--jobs', argv.includes('--browser') ? '1'
             : String(Math.max(1, Math.floor(availableParallelism() / 2))))),
         failures: Number(value('--failures', '20')),
@@ -1368,14 +1362,12 @@ async function main(){
     await mkdir(extracted, { recursive: true });
     const settings = { timeout: options.timeout, corkConfig: options.corkConfig,
         volume: options.volume, windows: options.windows, engine: options.engine,
-        adapter: options.adapter, graphicsWorker: options.graphicsWorker,
-        graphicsConfig: options.graphicsConfig };
+        adapter: options.adapter, graphicsConfig: options.graphicsConfig };
     /** @type {Map<string, string>} module -> its bundle, for --browser */
     const bundles = new Map();
     console.log(`winetest build ${build ?? 'unknown'}, ${width}, ${options.jobs} at a time,`
         + ` ${options.timeout} s each`
-        + (options.browser ? `, in a browser on ${options.adapter}${
-            options.graphicsWorker ? ', drawn in the graphics worker' : ''}` : ''));
+        + (options.browser ? `, in a browser on ${options.adapter}` : ''));
 
     /** @type {{ module: string, test: string, exePath: string, machine: typeof settings }[]} */
     const plan = [];

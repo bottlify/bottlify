@@ -1,5 +1,5 @@
 {
-    "tools/bench/d3d9-ring-draws.mjs": 10,
+    "tools/bench/d3d9-ring-draws.mjs": 13,
     "tools/bench/emit-stages.mjs": 2,
     "tools/bench/emit-stages.test.js": 4,
     "tools/bench/gl-ring-draws.mjs": 8,

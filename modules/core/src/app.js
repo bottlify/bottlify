@@ -2642,7 +2642,7 @@ async function buildApp(options){
      * The libraries an assembly of the engine's store carries in a version of
      * its own (`win32.faces`): laid out beside system32's of the same name.
      *
-     * @type {Record<string, Record<string, any>>}
+     * @type {Record<string, () => Record<string, any>>}
      */
     const faceTables = /** @type {any} */ (win32).faces?.() ?? {};
     engineCode.open(MODULE_BASE, places.pages * 0x1000);
@@ -2681,10 +2681,10 @@ async function buildApp(options){
      * @type {Map<string, any>}
      */
     const faces = new Map();
-    for (const [name, table] of Object.entries(faceTables))
+    for (const [name, tableOf] of Object.entries(faceTables))
     {
         // Beside system32's library of the same name, so its region is its own.
-        const record = systemModules.build(name, ()=>table, `${name} (assembly)`);
+        const record = systemModules.build(name, tableOf, `${name} (assembly)`);
         modules.add(record, null);
         faces.set(moduleKeyOf(name), record);
     }
@@ -3782,7 +3782,9 @@ export async function runMemoryOf(options){
     // Ask for no backing there, without opening the store a second time.
     const spec = options.pageFile ?? 'local';
     const disk = spec === 'local' ? hasOriginRoot() : spec !== false && Boolean(spec.root);
-    const window = options.cork?.config?.flatSpace === false ? 0 : flatBytesOf(hot);
+    // Named, it is had on any engine.
+    const flat = options.cork?.config?.flatSpace;
+    const window = flat === false ? 0 : flatBytesOf(hot, flat === true ? false : undefined);
     const run = await createMemory({ memory: { hot, window }, threads: RUN_THREADS,
         diskRoom: disk ? undefined : 0, watchLeft: options.watchLeft === true });
     markGuest(noteBuffer({ layer: 'cpu', purpose: 'guest memory', kind: 'guest' }, run.memory));
@@ -4018,7 +4020,7 @@ async function startApp(options, onFailure){
         // A cache in the guest's memory has no budget of its own: the bottle bounds it
         // with the guest, and the guest's need lets its cold bodies go.
         const inGuest = !options.system;
-        const asked = options.machineMemory ?? options.memorySize ?? defaultMemorySize();
+        const asked = options.machineMemory ?? run.limit;
         if (asked > run.limit)
         {
             machineSaid = `machineMemory of ${asked / 2 ** 20} MiB is past the commit limit,`

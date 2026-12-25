@@ -74,7 +74,7 @@ import { capabilityWords } from '../d3d9/caps.js';
 import { D3DCREATE, D3DDEVTYPE, DISPLAY_MODE_FORMATS, EX_SURFACE_USAGE, PALETTE_BYTES }
     from '../d3d9/device.js';
 import { MAX_DECLARATION_LENGTH } from '../d3d9/declaration.js';
-import { andThen, clearRects, createGuestSelection, createScreenState } from './d3d-common.js';
+import { andThen, createGuestSelection, createScreenState } from './d3d-common.js';
 import { DISPLAY_DRIVER, REFRESH_HZ, displayModes, refreshRatesOf }
     from '../../win32/user32/display.js';
 import { functionLength } from '../../win32/common/shader-tokens.js';
@@ -106,7 +106,6 @@ import {
 import { COMPILED as IN_GUEST } from './inguest.calls.js';
 import { D3DTSS9 } from '../d3d9/samplerstates.js';
 import { COMMANDS, commandObjects, commandSlot } from '../d3d9/commands.js';
-import { createLeftOut, leftOutLine, leftOutTally } from './left-out.js';
 import { ringTally } from './ring-tally.js';
 import { loudRefusals } from './refusals.js';
 import { createPresentWindows } from './present-window.js';
@@ -187,17 +186,6 @@ export const HOST_COMMAND_MIRRORS = {
     SetDepthStencilSurface: HOST_MIRRORS.depthStencil,
     StretchRect: HOST_MIRRORS.stretch,
 };
-
-/**
- * The calls that read, or put where the guest reads it, state a ring's setters set
- * (`left-out.js`): the getters, and what is made of several states at once.
- */
-const NEEDS_VALUES = new Set(['GetRenderState', 'GetTransform', 'MultiplyTransform',
-    'GetTextureStageState', 'GetSamplerState', 'GetMaterial', 'GetLight', 'GetLightEnable',
-    'GetClipPlane', 'GetVertexShaderConstantF', 'GetVertexShaderConstantI',
-    'GetVertexShaderConstantB', 'GetPixelShaderConstantF', 'GetPixelShaderConstantI',
-    'GetPixelShaderConstantB', 'BeginStateBlock', 'CreateStateBlock', 'ValidateDevice',
-    'ProcessVertices']);
 
 const D3D_OK = 0;
 const S_FALSE = 1;
@@ -1727,6 +1715,15 @@ export function createDirect3D9Seam(
         : swapChainInterfaces);
 
     /**
+     * A create that ends in a shared-handle pointer, which the plain interface
+     * requires to be null. Sharing is the extended interface's, and nothing
+     * here shares a resource between devices, so it is refused there too.
+     *
+     * @param {number} shared
+     */
+    const sharedHandleRefused = shared=>shared !== 0;
+
+    /**
      * A shared handle asked of a device made through the plain interface,
      * which has no sharing at all: E_NOTIMPL, before anything else is looked
      * at (Wine's test_shared_handle; Windows 7 answers D3DERR_INVALIDCALL).
@@ -1735,54 +1732,22 @@ export function createDirect3D9Seam(
      */
     const plainShareRefused = (device, shared)=>shared !== 0 && device?.extended !== true;
 
-    /** A create's shared-handle pointer null, and the resource its device's alone. */
-    const ALONE = { refused: false, memory: 0, key: 0, share: false };
-    const REFUSED = { ...ALONE, refused: true };
-
     /**
-     * What a create's shared-handle pointer asks of an extended device. In the system-memory
-     * pool it holds the address of memory of the program's own to keep the resource in; in the
-     * default pool zero, for a resource made shared whose handle is written there, or the handle
-     * of one there is, to be opened.
+     * What a create's shared-handle pointer asks of an extended device for a
+     * resource in the system-memory pool: the handle it holds is the address
+     * of memory of the program's own to keep the resource in. Any other use of
+     * one is refused, as above.
      *
-     * @param {number} shared @param {number} pool
-     * @param {{ memory?: boolean, opens?: boolean }} [takes]  a kind kept in the program's
-     *     memory, and one another device's is opened as
+     * @param {any} device @param {number} shared @param {number} pool
+     * @returns {number | null} the memory, 0 for none, null for a refusal
      */
-    const askedOf = (shared, pool, { memory: kept = false, opens = false } = {})=>{
+    const userMemoryOf = (device, shared, pool)=>{
         if (shared === 0)
         {
-            return ALONE;
+            return 0;
         }
-        const held = fields.readU32(shared) >>> 0;
-        if ((pool >>> 0) === D3DPOOL.SYSTEMMEM)
-        {
-            return kept ? { ...ALONE, memory: held } : REFUSED;
-        }
-        if ((pool >>> 0) !== D3DPOOL.DEFAULT)
-        {
-            return REFUSED;
-        }
-        if (held !== 0 && !opens)
-        {
-            divergence?.('Direct3D 9', 'a shared handle is opened as a texture of two dimensions'
-                + ' or a render target alone: refused');
-            return REFUSED;
-        }
-        return { ...ALONE, key: held, share: held === 0 };
-    };
-
-    /**
-     * The handle of a resource its create asked to be shared, written where it asked.
-     *
-     * @param {any} device @param {ReturnType<typeof askedOf>} asked @param {number} shared
-     * @param {any} resource @param {number[]} described  its size and format, of one that opens
-     */
-    const handleGiven = (device, asked, shared, resource, ...described)=>{
-        if (asked.share)
-        {
-            guest.setPtr(shared, device.ShareResource(resource, ...described));
-        }
+        return device?.extended && (pool >>> 0) === D3DPOOL.SYSTEMMEM
+            ? fields.readU32(shared) >>> 0 : null;
     };
 
     /** How wide each index a draw reads is. */
@@ -2108,23 +2073,18 @@ export function createDirect3D9Seam(
             {
                 return E_NOTIMPL;
             }
-            const asked = askedOf(shared, pool, { memory: true, opens: true });
-            if (asked.refused || out === 0)
+            const userMemory = userMemoryOf(device, shared, pool);
+            if (userMemory === null || out === 0)
             {
                 return clearAndRefuse(out, D3DERR_INVALIDCALL);
             }
             /** @type {{ texture?: any }} */
             const held = {};
-            const hr = asked.key !== 0
-                ? device.OpenSharedResource(asked.key, width >>> 0, height >>> 0, levels >>> 0,
-                    usage >>> 0, format >>> 0, held)
-                : device.CreateTexture(
-                    width >>> 0, height >>> 0, levels >>> 0, usage >>> 0,
-                    format >>> 0, pool >>> 0, held, asked.memory);
+            const hr = device.CreateTexture(
+                width >>> 0, height >>> 0, levels >>> 0, usage >>> 0,
+                format >>> 0, pool >>> 0, held, userMemory);
             if (hr === D3D_OK && held.texture)
             {
-                handleGiven(device, asked, shared, held.texture, width >>> 0, height >>> 0,
-                    format >>> 0);
                 // Its block, where the guest's GetSurfaceLevel finds the
                 // levels, is written as the interface is published.
                 const shadow = shadowOf(device);
@@ -2147,8 +2107,7 @@ export function createDirect3D9Seam(
             {
                 return E_NOTIMPL;
             }
-            const asked = askedOf(shared, pool);
-            if (asked.refused || out === 0)
+            if (sharedHandleRefused(shared) || out === 0)
             {
                 return D3DERR_INVALIDCALL;
             }
@@ -2158,7 +2117,6 @@ export function createDirect3D9Seam(
                 levels >>> 0, usage >>> 0, format >>> 0, pool >>> 0, held);
             if (hr === D3D_OK && held.texture)
             {
-                handleGiven(device, asked, shared, held.texture);
                 // Its block, for the guest's locks of its levels and its dirty boxes.
                 const shadow = shadowOf(device);
                 const texture = held.texture;
@@ -2178,8 +2136,7 @@ export function createDirect3D9Seam(
             {
                 return E_NOTIMPL;
             }
-            const asked = askedOf(shared, pool);
-            if (asked.refused || out === 0)
+            if (sharedHandleRefused(shared) || out === 0)
             {
                 return D3DERR_INVALIDCALL;
             }
@@ -2189,7 +2146,6 @@ export function createDirect3D9Seam(
                 format >>> 0, pool >>> 0, held);
             if (hr === D3D_OK && held.texture)
             {
-                handleGiven(device, asked, shared, held.texture);
                 return handBack(held.texture, cubeTextureInterfaces, IID_IDirect3DCubeTexture9,
                     out, D3DERR_OUTOFVIDEOMEMORY, device);
             }
@@ -2202,11 +2158,10 @@ export function createDirect3D9Seam(
             {
                 return E_NOTIMPL;
             }
-            const asked = askedOf(shared, pool);
-            if (asked.refused || out === 0)
+            if (sharedHandleRefused(shared) || out === 0)
             {
                 // A buffer is never kept in the program's own memory.
-                return clearAndRefuse(out, (pool >>> 0) !== D3DPOOL.SYSTEMMEM
+                return clearAndRefuse(out, userMemoryOf(device, shared, pool) === null
                     || out === 0 ? D3DERR_INVALIDCALL : D3DERR_NOTAVAILABLE);
             }
             /** @type {{ buffer?: any }} */
@@ -2215,7 +2170,6 @@ export function createDirect3D9Seam(
                 length >>> 0, usage >>> 0, fvf >>> 0, pool >>> 0, held);
             if (hr === D3D_OK && held.buffer)
             {
-                handleGiven(device, asked, shared, held.buffer);
                 attachBuffer(device, held.buffer);
                 return handBack(held.buffer, vertexBufferInterfaces,
                     IID_IDirect3DVertexBuffer9, out, D3DERR_OUTOFVIDEOMEMORY, device);
@@ -2229,10 +2183,10 @@ export function createDirect3D9Seam(
             {
                 return E_NOTIMPL;
             }
-            if (shared !== 0 || out === 0)
+            if (sharedHandleRefused(shared) || out === 0)
             {
-                // An index buffer is neither shared nor kept in the program's own memory.
-                return clearAndRefuse(out, (pool >>> 0) !== D3DPOOL.SYSTEMMEM
+                // A buffer is never kept in the program's own memory.
+                return clearAndRefuse(out, userMemoryOf(device, shared, pool) === null
                     || out === 0 ? D3DERR_INVALIDCALL : D3DERR_NOTAVAILABLE);
             }
             /** @type {{ buffer?: any }} */
@@ -2256,23 +2210,17 @@ export function createDirect3D9Seam(
             {
                 return E_NOTIMPL;
             }
-            const asked = askedOf(shared, D3DPOOL.DEFAULT, { opens: true });
-            if (asked.refused || out === 0)
+            if (sharedHandleRefused(shared) || out === 0)
             {
                 return D3DERR_INVALIDCALL;
             }
             singleSampled(samples);
             /** @type {{ surface?: any }} */
             const held = {};
-            const hr = asked.key !== 0
-                ? device.OpenSharedResource(asked.key, width >>> 0, height >>> 0, 1, 0,
-                    format >>> 0, held, true)
-                : device.CreateRenderTarget(
-                    width >>> 0, height >>> 0, format >>> 0, lockable !== 0, held);
+            const hr = device.CreateRenderTarget(
+                width >>> 0, height >>> 0, format >>> 0, lockable !== 0, held);
             if (hr === D3D_OK && held.surface)
             {
-                handleGiven(device, asked, shared, held.surface, width >>> 0, height >>> 0,
-                    format >>> 0);
                 return handBack(held.surface, surfaceInterfaces, IID_IDirect3DSurface9,
                     out, D3DERR_OUTOFVIDEOMEMORY, device);
             }
@@ -2285,8 +2233,7 @@ export function createDirect3D9Seam(
             {
                 return E_NOTIMPL;
             }
-            const asked = askedOf(shared, D3DPOOL.DEFAULT);
-            if (asked.refused || out === 0)
+            if (sharedHandleRefused(shared) || out === 0)
             {
                 return D3DERR_INVALIDCALL;
             }
@@ -2297,7 +2244,6 @@ export function createDirect3D9Seam(
                 width >>> 0, height >>> 0, format >>> 0, held);
             if (hr === D3D_OK && held.surface)
             {
-                handleGiven(device, asked, shared, held.surface);
                 return handBack(held.surface, surfaceInterfaces, IID_IDirect3DSurface9,
                     out, D3DERR_OUTOFVIDEOMEMORY, device);
             }
@@ -2310,18 +2256,17 @@ export function createDirect3D9Seam(
             {
                 return E_NOTIMPL;
             }
-            const asked = askedOf(shared, pool, { memory: true });
-            if (asked.refused || out === 0)
+            const userMemory = userMemoryOf(device, shared, pool);
+            if (userMemory === null || out === 0)
             {
                 return clearAndRefuse(out, D3DERR_INVALIDCALL);
             }
             /** @type {{ surface?: any }} */
             const held = {};
             const hr = device.CreateOffscreenPlainSurface(
-                width >>> 0, height >>> 0, format >>> 0, pool >>> 0, held, 0, asked.memory);
+                width >>> 0, height >>> 0, format >>> 0, pool >>> 0, held, 0, userMemory);
             if (hr === D3D_OK && held.surface)
             {
-                handleGiven(device, asked, shared, held.surface);
                 return handBack(held.surface, surfaceInterfaces, IID_IDirect3DSurface9,
                     out, E_OUTOFMEMORY, device);
             }
@@ -2440,7 +2385,10 @@ export function createDirect3D9Seam(
         /** @param {any} device @param {number[]} args */
         Clear: (device, [count, rects, flags, colour, z, stencil])=>device.Clear(
             count >>> 0,
-            rects === 0 ? null : clearRects(fields, rects, count >>> 0),
+            rects === 0
+                ? null
+                : Array.from({ length: count >>> 0 }, (_, index)=>fields.readStruct(
+                    rects + index * 16, { x1: 0, y1: 4, x2: 8, y2: 12 })),
             flags >>> 0, colour >>> 0, fields.asFloat(z), stencil >>> 0),
 
         /** @param {any} device @param {number[]} args */
@@ -3152,11 +3100,8 @@ export function createDirect3D9Seam(
 
     /** A device method's failure, said once as a divergence (refusals.js). */
     const refusedLoudly = loudRefusals('Direct3D 9', divergence);
-    const leftOutCount = leftOutTally();
-    const leftOut = createLeftOut(leftOutCount, divergence);
     /** @param {Record<string, any>} methods */
-    const synced = methods=>syncedMethods(leftOut.withValues(methods, NEEDS_VALUES), shadowOf,
-        refusedLoudly);
+    const synced = methods=>syncedMethods(methods, shadowOf, refusedLoudly);
     /** @type {Record<string, (builder: { trap: number }) => number>} */
     const deviceGuests = guestsBut(deviceGroup, allocate
         ? {
@@ -3209,32 +3154,29 @@ export function createDirect3D9Seam(
     ];
 
     /**
-     * An Ex create: the plain one's surface with a usage beside.
+     * An Ex create: the plain one's surface with a usage beside, and the
+     * shared handle the plain interface refuses refused here as well, since
+     * nothing here shares a resource across devices.
      *
      * @param {string} method
-     * @param {(args: number[]) => { out: number, shared: number, usage?: number, pool?: number,
-     *     memory?: boolean, opens?: boolean, call: (device: any, held: { surface?: any },
-     *     asked: ReturnType<typeof askedOf>) => number }} read
-     *     `memory` and `opens`: what its shared handle may ask (`askedOf`).
+     * @param {(args: number[], device: any) => { out: number, shared: number, usage?: number,
+     *     call: (device: any, held: { surface?: any }) => number }} read
      *     `usage` given: a usage the create takes no part of is refused before the
      *     pointer is touched (Wine's d3d9ex test_create_depth_stencil_surface_ex)
      */
     const exSurfaceCreate = (method, read)=>
         (/** @type {any} */ device, /** @type {number[]} */ args)=>{
-            const { out, shared, usage, pool = D3DPOOL.DEFAULT, call, ...takes } = read(args);
-            const asked = askedOf(shared, pool, takes);
-            if (asked.refused || out === 0
+            const { out, shared, usage, call } = read(args, device);
+            if (sharedHandleRefused(shared) || out === 0
                 || ((usage ?? 0) & ~EX_SURFACE_USAGE) !== 0)
             {
                 return D3DERR_INVALIDCALL;
             }
             /** @type {{ surface?: any }} */
             const held = {};
-            const hr = call(device, held, asked);
+            const hr = call(device, held);
             if (hr === D3D_OK && held.surface)
             {
-                handleGiven(device, asked, shared, held.surface, ...takes.opens
-                    ? args.slice(0, 3).map(one=>one >>> 0) : []);
                 return handBack(held.surface, surfaceInterfaces, IID_IDirect3DSurface9,
                     out, method === 'CreateOffscreenPlainSurfaceEx'
                         ? E_OUTOFMEMORY
@@ -3292,22 +3234,24 @@ export function createDirect3D9Seam(
         CheckDeviceState: (device, [window])=>device.CheckDeviceState(window >>> 0),
         CreateRenderTargetEx: exSurfaceCreate('CreateRenderTargetEx',
             ([width, height, format, samples, , lockable, out, shared, usage])=>({
-                out, shared, usage, opens: true,
-                call: (device, held, { key })=>singleSampled(samples)
-                    ?? (key !== 0 ? device.OpenSharedResource(key, width >>> 0, height >>> 0, 1, 0,
-                        format >>> 0, held, true)
-                        : device.CreateRenderTargetEx(width >>> 0, height >>> 0,
-                            format >>> 0, lockable !== 0, usage >>> 0, held)),
+                out, shared, usage,
+                call: (device, held)=>singleSampled(samples)
+                    ?? device.CreateRenderTargetEx(width >>> 0, height >>> 0,
+                        format >>> 0, lockable !== 0, usage >>> 0, held),
             })),
         // A system-memory surface may live in the program's own memory, its
         // address in the shared handle, as the plain create's may (Wine's
         // d3d9ex test_user_memory).
         CreateOffscreenPlainSurfaceEx: exSurfaceCreate('CreateOffscreenPlainSurfaceEx',
-            ([width, height, format, pool, out, shared, usage])=>({
-                out, shared, pool, memory: true,
-                call: (device, held, asked)=>device.CreateOffscreenPlainSurfaceEx(width >>> 0,
-                    height >>> 0, format >>> 0, pool >>> 0, usage >>> 0, held, asked.memory),
-            })),
+            ([width, height, format, pool, out, shared, usage], device)=>{
+                const userMemory = userMemoryOf(device, shared, pool);
+                return {
+                    out, shared: userMemory === null ? shared : 0,
+                    call: (/** @type {any} */ made, /** @type {{ surface?: any }} */ held)=>
+                        made.CreateOffscreenPlainSurfaceEx(width >>> 0, height >>> 0,
+                            format >>> 0, pool >>> 0, usage >>> 0, held, userMemory ?? 0),
+                };
+            }),
         CreateDepthStencilSurfaceEx: exSurfaceCreate('CreateDepthStencilSurfaceEx',
             ([width, height, format, samples, , , out, shared, usage])=>({
                 out, shared, usage,
@@ -3733,7 +3677,6 @@ export function createDirect3D9Seam(
                 } },
             });
             shadows.set(held.device, shadow);
-            leftOutCount.devices += held.device.playWhole ? 1 : 0;
             // The last reference can be a resource's: the device's pointers end with it.
             held.device.whenGone = ()=>{
                 shadow.close();
@@ -3932,8 +3875,6 @@ export function createDirect3D9Seam(
 
         /** What the device this program is drawing through has counted. */
         diagnostics: ()=>lastDevice?.diagnostics?.() ?? null,
-        /** What the devices leave out of their rings, and what had one played whole. */
-        leftOut: ()=>leftOutLine(leftOutCount),
 
         /**
          * What a live view reads of the device this program draws through

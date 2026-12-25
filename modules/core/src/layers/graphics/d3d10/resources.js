@@ -185,14 +185,6 @@ class Resource extends ComObject {
     }
 
     /**
-     * @param {Promise<void>} pending @param {number} subresource @param {number} mapType
-     * @param {number} flags @param {any} out
-     */
-    #mappedAfter(pending, subresource, mapType, flags, out){
-        return pending.then(()=>this.Map(subresource, mapType, flags, out));
-    }
-
-    /**
      * @param {number} subresource
      * @param {number} mapType
      * @param {number} flags
@@ -220,8 +212,8 @@ class Resource extends ComObject {
         {
             // What the GPU is copying into it comes first. The seam waits
             // before it maps; a device played elsewhere is mapped as asked.
-            return /** @type {any} */ (this.#mappedAfter(pending, subresource, mapType, flags,
-                out));
+            return /** @type {any} */ (pending.then(()=>this.Map(subresource, mapType, flags,
+                out)));
         }
         const { storage } = this.#options;
         const held = storage.map(this, subresource);
@@ -371,7 +363,7 @@ class Resource extends ComObject {
      * The share this object is one of, when it was made or opened shared
      * (`sharing.js`).
      *
-     * @type {import('../internal/sharing.js').Share | null}
+     * @type {import('./sharing.js').Share | null}
      */
     share = null;
 

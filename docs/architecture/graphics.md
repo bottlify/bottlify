@@ -157,11 +157,7 @@ flowchart TB
   with its devices held leaves nothing. Frames are counted for each scope alone: what an owner lets
   go of waits for the recording it has open, whatever another process presents. A Direct3D 10 or 11 resource's GPU objects live while the
   resource, a view, another device's object of its share or its swap chain does, and are destroyed
-  once the frames that read them are submitted. What two roots share, of Direct3D 9Ex and of 10 or
-  11, is one texture of the thread's own backend, gone with the last renderer over it
-  (`internal/sharing.js`); each root has rings of its own, so from the first share on a mark is put
-  in them wherever the program goes from one root to another, and the second is read on only once
-  the first was played as far (`remote/order.js`). The bytes of the worker's
+  once the frames that read them are submitted. The bytes of the worker's
   buffers and textures also come with every frame it presents (`worker.deviceBytes`), so the memory
   zones have them in play, when nobody asks the worker.
 - **Pipelines, layouts and bind groups** are kept by what they were made from, in one kind of
@@ -244,10 +240,7 @@ flowchart TB
   there only where its constants hold other bits than the last draw's of the frame
   (`webgpu/internal/kept-block.js`): each forms its block whole, a shader stage's float
   registers up to the last its shader reads and the few the renderer adds, or the fixed
-  function's, and one that holds the same is read again, laid in the uniform ring once. Direct3D 10 and 11 lay
-  a constant buffer there too, once after each write of it, and bind it at an offset: up to
-  16 KiB, as many a stage as half of what the GPU allows a pipeline, and none the GPU wrote;
-  the others are bound as themselves.
+  function's, and one that holds the same is read again, laid in the uniform ring once.
   A stage's integer and boolean registers are blocks of their own, bound only where its
   shader reads one. The glyphs GDI draws
   text with (`gdi/fonts.js`) are pages of the run's cache under `glyphs/`, each a face's request
@@ -352,13 +345,6 @@ flowchart TB
   word, with `xchg`: the engine makes both atomic there. The host reads each length with an
   atomic load before the record, and lets the lock go with an atomic swap. What the routine
   wrote before, the vertices the program wrote before the call included, is then there too.
-  A Direct3D 9 device that records for the graphics worker leaves out of its ring the setters
-  whose values only the worker's device reads (`CommandEntry.knownFrom`): constants, lights,
-  render states, transforms. A draw of lines or filled triangles there only notes its targets
-  and has what was written of the dynamic and locked buffers it names sent, once a run and by
-  whole pages; one the processor reads the buffers for is made whole. The first call that needs one on this side - a state block made, a
-  getter the guest's block does not answer - asks the worker for them all, and that device's ring
-  is played whole from then on (`seam/left-out.js`; `d3d9Ring` in the report).
   A routine reads a byte of each page it is to copy before it takes the lock or room in the ring:
   a pointer that faults is the program's fault there, with nothing left half done. Every version's
   does so.
@@ -604,10 +590,7 @@ flowchart TB
   process's frames come by its ring and its own surfaces by the link, so each picture says when
   its program presented it, on that program's thread, and one older than the newest is not shown;
   of two presents of one device that wait for their pipelines at once, a later one done first
-  counts as the earlier. A program is told nothing of this: its waits are on the GPU and the raster. A picture the graphics worker drew is
-  not copied to be kept: the surface it was drawn into is that picture until the backend says it is
-  about to be written, submitted over without a next present, or destroyed (`onScreen`), and only then
-  is a copy made (`kept` in the report's `screen`).
+  counts as the earlier. A program is told nothing of this: its waits are on the GPU and the raster.
 - **When something breaks.** If the graphics thread does not open, Direct3D and OpenGL draw on the
   engine thread and a warning goes to the console. What the device still
   owes when it is lost (a pipeline, a shader's messages, a buffer mapped) is refused there and then,

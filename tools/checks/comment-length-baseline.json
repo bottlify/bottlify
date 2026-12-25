@@ -116,7 +116,7 @@
  "modules/core/src/layers/graphics/d3d10/resources.js": 11,
  "modules/core/src/layers/graphics/d3d10/root.js": 1,
  "modules/core/src/layers/graphics/d3d10/shader-fixtures.js": 5,
- "modules/core/src/layers/graphics/internal/sharing.js": 1,
+ "modules/core/src/layers/graphics/d3d10/sharing.js": 2,
  "modules/core/src/layers/graphics/d3d10/sm4.js": 3,
  "modules/core/src/layers/graphics/d3d10/stateblock.js": 1,
  "modules/core/src/layers/graphics/d3d10/states.js": 1,

@@ -19,6 +19,7 @@ import { createHotWaits } from './hot-waits.js';
 import { Candidates, bucketOf } from './candidates.js';
 import { ANY_TOP } from './entries.js';
 import { COUNT, MetRows } from './met-rows.js';
+import { PageFlag } from './pages.js';
 
 /** The counts of `met`, and the words of `exitTargets` past its count. */
 export const MISSES = COUNT, HEATS = COUNT + 1, AGAINS = COUNT + 2;
@@ -35,7 +36,7 @@ export const exitTime = word=>word - 1;
  */
 export function createQueue(state){
     const rt = /** @type {import('./state.js').State} */ (state);
-    const { settings } = /** @type {import('./state.js').Base} */ (state);
+    const { codePages, settings } = /** @type {import('./state.js').Base} */ (state);
     const { counts } = rt;
     // Most host writes meet no page with a region or a key. Keep one bit per page for each to
     // skip them.
@@ -79,8 +80,14 @@ export function createQueue(state){
     /** Whether a candidate at this address is barren for this top.
      * @param {number} eip @param {number} top */
     const barrenHas = (eip, top)=>candidates.barrenWhy(eip, top & 7) !== null;
-    /** @param {number} eip @param {number} top @param {string} why */
+    /** Not of an address whose page is shut now, held for a reader or closed: that says nothing
+     * of its code, and nobody writes the page as it is opened, which alone has it asked for again.
+     * @param {number} eip @param {number} top @param {string} why */
     const barrenAdd = (eip, top, why)=>{
+        if ((codePages.get(eip >>> 12) & (PageFlag.INACCESSIBLE | PageFlag.NO_EXECUTE)) !== 0)
+        {
+            return;
+        }
         if (top === ANY_TOP)
         {
             // A region indifferent to the stack is empty for every top.

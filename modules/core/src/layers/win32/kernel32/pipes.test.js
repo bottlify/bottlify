@@ -17,6 +17,7 @@ import assert from 'node:assert/strict';
 import { NoRoom, createMemory } from '@bottlify/cellar';
 import { guestOver } from '../common/guest.fixture.js';
 import { PIPE_CLIENT, createNamedPipes, dropUnclaimed, isPipeName, pipeDeviceOf } from './pipes.js';
+import { liesIn } from '../../../system/buffer-now.js';
 
 const run = await createMemory({ memory: { hot: 16 << 20 } });
 
@@ -380,11 +381,11 @@ test('queued writes live in the run until the last byte is consumed or discarded
     const inbox = p.handles.get(server)?.object.inbox;
     const writer = p.handles.get(client)?.object.across();
     p.write(client, 'abcd');
-    assert.ok(inbox[0].bytes.buffer === run.memory.buffer);
+    assert.ok(liesIn(inbox[0].bytes, run.memory));
     const one = used();
     assert.ok(one > before);
     writer.write(Buffer.from('efgh'));
-    assert.ok(inbox[1].bytes.buffer === run.memory.buffer);
+    assert.ok(liesIn(inbox[1].bytes, run.memory));
     const two = used();
     assert.ok(two > one);
     p.read(server, 2);

@@ -118,12 +118,13 @@ flowchart LR
   graphics thread places a Cellar link between the two (`remote/connect.js`
   `attachGraphicsWorker`): on it go where frames are said taken, a frame read back - its place
   in the run's memory and its numbers, a call of a fixed schema -, the switch to frames as
-  bytes, the GPU's losses (lost, a frame refused, a frame with no room), and a lending root's
-  guest memory grown, as its place in the run's memory. The same link carries debugger
+  bytes and the GPU's losses (lost, a frame refused, a frame with no room). The guest's memory
+  grown goes in each lending root's ring of calls instead, its place in the run's and its length:
+  read in its order among the batches, it waits for nothing said elsewhere. The link carries debugger
   commands, their replies and deferred dumps and snapshots. Pixel picking waits for the
   processes to acknowledge their pause and for the renderer to finish the published batches
   and presents. The worker acknowledges its cache channel on the link before clients start.
-  Each process has its own link for roots and memory growth. A root names its rings, cache
+  Each process has its own link for roots. A root names its rings, cache
   channel, lending and RAM by place. The engine requests the device over this link after
   the worker joins the run. Only the canvas, once a run, and an
   `ImageBitmap` (a Vulkan frame; a played frame where the engine's thread has the canvas) need a

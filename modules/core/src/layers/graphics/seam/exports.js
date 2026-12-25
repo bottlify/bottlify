@@ -147,7 +147,6 @@ export function createGraphicsLibraries(deps){
                 // and compressed blocks.
                 openglHeld: gl ? gl.held : null,
                 vulkan: parts.vulkan.made()?.diagnostics() ?? null,
-                direct3d9: direct3d?.leftOut() ?? null,
                 direct3d10: parts.direct3d10.made()?.diagnostics() ?? null,
                 presentPacing: direct3d?.presentPacing() ?? null,
             };

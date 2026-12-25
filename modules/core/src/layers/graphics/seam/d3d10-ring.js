@@ -81,7 +81,7 @@ const MAP_WRITE_NO_OVERWRITE = 5;
  * @param {(pointer: number) => any} deps.objectAt  what a pointer the guest passed is
  * @param {(detail: string) => void} deps.refuse
  * @param {number} [deps.ringBytes]
- * @returns {{ address: () => number, slow: (raised: boolean) => void, sync: () => number,
+ * @returns {{ address: () => number, slow: (raised: boolean) => void, sync: () => void,
  *     taken: () => number, counters: () => RingCounters,
  *     attachBuffer: (buffer: any, mapped: boolean) => number,
  *     hostMap: (buffer: any, type: number) => void,
@@ -367,11 +367,10 @@ export function createDeviceRing(deps){
             }
             return true;
         },
-        /** The guest's records made; how many milliseconds it took. @returns {number} */
         sync(){
             if (closed)
             {
-                return 0;
+                return;
             }
             const from = performance.now();
             const outer = !taking;
@@ -388,14 +387,12 @@ export function createDeviceRing(deps){
                 closed = over && outer;
                 letGo();
                 counted.syncs++;
+                counted.syncMs += performance.now() - from;
             }
-            const spent = performance.now() - from;
-            counted.syncMs += spent;
             if (closed)
             {
                 spans.splice(0).forEach(span=>deps.free?.(span));
             }
-            return spent;
         },
         /**
          * The device's last reference went: the ring is played to its end and its memory goes

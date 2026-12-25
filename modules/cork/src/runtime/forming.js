@@ -50,8 +50,8 @@ export function createForming(state){
     const { clock, codeShared, entries, leaveOut, profiling, settings
     } = /** @type {import('./state.js').Base} */ (state);
     const { HOT_BUCKET, barrenAdd, batchesOut, bringsIn,
-        candidates, checkedAt, closedIn, compileOn, copiesStep,
-        copiesWanted, counts, coverKeys, coveredOut, finishBatch, formAt,
+        againDue, againStep, candidates, checkedAt, closedIn, compileOn,
+        counts, coverKeys, coveredOut, finishBatch, formAt,
         formNew, formTogether, dropTranslator, freeTranslator, lookUpLater, lookUpOn, noteWay,
         overdue, precisionFlags, askBefore, enqueue, prefetch, profileAt, publishOn,
         readModules, recordBefore, recordMissing, reformStep, refused, refusedWhy, regionOfRecord,
@@ -380,7 +380,7 @@ export function createForming(state){
             {
                 return 0;
             }
-            if (copiesWanted.size > 0 || rt.reformDue() || rt.relinkDue())
+            if (againDue() || rt.reformDue() || rt.relinkDue())
             {
                 rt.wantTranslator();
             }
@@ -390,7 +390,7 @@ export function createForming(state){
             postingAlone = true;
             try
             {
-                if (copiesWanted.size > 0 && copiesStep(keeps))
+                if (againDue() && againStep(keeps))
                 {
                     return 0;
                 }

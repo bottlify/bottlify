@@ -754,9 +754,9 @@ export function createCpuModule(){
                 // its textures, models and sound into the heap and asks for
                 // hundreds of megabytes of it.
                 memorySize: config?.memorySize ?? defaultMemorySize(),
-                // What the guest may be given of it in all: the program's RAM
-                // (`CorkHostConfig.ramLimit`).
-                ramLimit: config?.ramLimit,
+                // What the guest may be given in all: the RAM and the page file
+                // (`CorkHostConfig.commitLimit`).
+                commitLimit: config?.commitLimit,
                 // A space as large as the RAM or larger (`CorkHostConfig.space`), each frame
                 // of it given a frame of the RAM as the guest is given it.
                 space: config?.space,
@@ -1187,7 +1187,8 @@ export function createCpuModule(){
                     }
                     const hostConfig = {
                         memorySize: settings.memorySize,
-                        ...settings.ramLimit === undefined ? {} : { ramLimit: settings.ramLimit },
+                        ...settings.commitLimit === undefined ? {}
+                            : { commitLimit: settings.commitLimit },
                         ...settings.space === undefined ? {} : { space: settings.space },
                         ...settings.run === undefined ? {} : { run: settings.run },
                         trapPort: settings.trapPort,
@@ -2076,6 +2077,9 @@ export function createCpuModule(){
                     state.lastFault ??= fault;
                 },
 
+                /** The work the last slice did past the instructions it retired. */
+                sliceWork: ()=>state.host?.sliceWork() ?? 0,
+
                 /**
                  * Runs at most `maxInstructions` and reports how many were retired.
                  *
@@ -2099,7 +2103,8 @@ export function createCpuModule(){
                     catch (e){
                         // A range error the slice could not get past: the host's
                         // stack spent -- translated code's calls nest on it
-                        // (`callDepth`) -- or memory refused. Nothing the program
+                        // (`callDepth`), and `f(...list)` of a long list is told so too -- or
+                        // memory refused. Nothing the program
                         // did faulted, so it is not offered a handler: the run
                         // stops as on a double fault, at the eip the machine holds.
                         if (!(e instanceof RangeError))
@@ -2119,10 +2124,10 @@ export function createCpuModule(){
                                 eip,
                                 detail: 'host stack exhausted at '
                                     + `0x${eip.toString(16).padStart(8, '0')}`
-                                    + `: translated code's nested calls (callDepth) overran this`
-                                    + ` thread's native stack (${e.name}: ${e.message}); the`
-                                    + ` engine measures callDepth at start, a run may name`
-                                    + ` a lower one`,
+                                    + `: this thread's native stack was spent, by translated code's`
+                                    + ' nested calls (callDepth, measured at start; a run may name'
+                                    + ' a lower one) or by the engine\'s own under them:'
+                                    + ` ${e.stack ?? e.message}`,
                             });
                         }
                         else
