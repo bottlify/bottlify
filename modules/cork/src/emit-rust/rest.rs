@@ -1,0 +1,545 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+//! rest - the integer instructions compilers write less often: a condition's value, wide products
+//! and quotients, rotates, bits, exchanges, and a frame let go.
+
+use crate::body::{op, EMPTY, LOAD_F64};
+use crate::decode::{Ins, Operand, CF, DF, IMM, MEM, NONE, OF, REG, ZF};
+use crate::flags;
+use crate::integer::load_of;
+use crate::memory::{PLAIN, THROUGH};
+use crate::region::{exit, local, name, Emitter, TSC};
+use crate::tables::*;
+
+impl Emitter<'_> {
+    pub fn rest(&mut self, one: &Ins, live: bool) {
+        let (dst, src) = (&one.ops[0], &one.ops[1]);
+        let size = one.size;
+        match one.op {
+            SETCC => {
+                self.prepare(dst, PLAIN);
+                let offset = self.begin_write(dst);
+                self.push_condition(one.cc as u32);
+                self.finish_write(dst, offset, false);
+            }
+            CMOVCC => self.move_if(one),
+            CDQ if size == 2 => {
+                self.push_register(0);
+                self.b.op(op::EXTEND16_S).i32(31).op(op::SHR_S).i32(0xffff).op(op::AND);
+                self.write_own(2, 2, false);
+            }
+            CDQ => {
+                self.push_register(0);
+                self.b.i32(31).op(op::SHR_S);
+                self.write_own(2, 4, false);
+            }
+            CWDE if size == 2 => {
+                self.push_register(0);
+                self.b.op(op::EXTEND8_S).i32(0xffff).op(op::AND);
+                self.write_own(0, 2, false);
+            }
+            CWDE => {
+                self.push_register(0);
+                self.b.op(op::EXTEND16_S);
+                self.write_own(0, 4, false);
+            }
+            LEAVE => {
+                self.push_register(5);
+                self.b.set(local::ADDR);
+                self.check_access(size, false);
+                let esp = self.register(4);
+                self.b.get(local::ADDR).i32(size as i32).op(op::ADD).set(esp);
+                self.b.get(local::ADDR);
+                self.load_guest(load_of(size), self.cfg.ram_base);
+                self.write_own(5, size, false);
+            }
+            MUL | IMUL => self.wide_product(one, live),
+            DIV | IDIV => self.divide(one),
+            ROL | ROR => self.rotate(one, live),
+            SHLD | SHRD => self.shift_double(one, live),
+            BSF | BSR => {
+                self.prepare(src, THROUGH);
+                self.read_op(src);
+                self.b.set(local::T1);
+                if live {
+                    self.eager_write(ZF);
+                    self.b.get(local::T1).op(op::EQZ);
+                    self.open_if(name::ANY, EMPTY);
+                    self.b.get(local::FLAGS).i32(ZF as i32).op(op::OR).set(local::FLAGS);
+                    self.b.otherwise();
+                } else {
+                    self.b.get(local::T1);
+                    self.open_if(name::ANY, EMPTY);
+                }
+                let offset = self.begin_write(dst);
+                self.b.get(local::T1);
+                if one.op == BSF {
+                    self.b.op(op::CTZ);
+                } else {
+                    self.b.op(op::CLZ).i32(31).op(op::XOR);
+                }
+                self.finish_write(dst, offset, false);
+                self.close();
+            }
+            BT | BTS | BTR | BTC => self.bit(one, live),
+            BSWAP => {
+                self.push_register(dst.reg);
+                self.b.set(local::T1);
+                self.b.get(local::T1).i32(24).op(op::SHR_U);
+                self.b.get(local::T1).i32(8).op(op::SHR_U).i32(0xff00).op(op::AND).op(op::OR);
+                self.b.get(local::T1).i32(8).op(op::SHL).i32(0xff0000).op(op::AND).op(op::OR);
+                self.b.get(local::T1).i32(24).op(op::SHL).op(op::OR);
+                self.write_own(dst.reg, 4, false);
+            }
+            XCHG => {
+                self.prepare(if dst.kind == MEM { dst } else { src }, THROUGH);
+                self.read_op(dst);
+                self.b.set(local::T1);
+                self.write_op(dst, src, true);
+                let offset = self.begin_write(src);
+                self.b.get(local::T1);
+                self.finish_write(src, offset, true);
+            }
+            CMPXCHG => {
+                self.prepare(dst, THROUGH);
+                self.read_op(&Operand { kind: REG, reg: 0, size, ..NONE });
+                self.b.set(local::OP1);
+                self.read_op(dst);
+                self.b.set(local::OP2);
+                self.b.get(local::OP1).get(local::OP2).op(op::SUB);
+                self.mask(size);
+                self.record(flags::SUB, size);
+                self.b.op(op::EQZ);
+                self.open_if(name::ANY, EMPTY);
+                self.write_op(dst, src, true);
+                self.b.otherwise().get(local::OP2);
+                self.write_own(0, size, true);
+                self.close();
+            }
+            CLD | STD => {
+                self.b.get(local::FLAGS);
+                if one.op == CLD {
+                    self.b.i32(!DF as i32).op(op::AND);
+                } else {
+                    self.b.i32(DF as i32).op(op::OR);
+                }
+                self.b.set(local::FLAGS);
+            }
+            RDTSC => {
+                self.b.get(local::BUDGET).call(self.cfg.rdtsc);
+                let counter = self.cfg.state + TSC;
+                self.push_state().at(LOAD_F64, counter);
+                // i64.trunc_sat_f64_u: the host's count is a whole double.
+                self.b.raw(&[0xfc, 0x07]).set(local::T64);
+                self.b.get(local::T64).op(op::WRAP);
+                self.write_own(0, 4, false);
+                self.b.get(local::T64).i64(32).op(op::SHR_U_64).op(op::WRAP);
+                self.write_own(2, 4, false);
+            }
+            _ => self.nope(crate::Why::Operation, one.op as u32),
+        }
+    }
+
+    fn push_register(&mut self, reg: i8) {
+        let whole = self.register(reg);
+        self.b.get(whole);
+    }
+
+    fn write_own(&mut self, reg: i8, size: u8, exact: bool) {
+        self.finish_write(&Operand { kind: REG, reg, size, ..NONE }, 0, exact);
+    }
+
+    fn write_op(&mut self, dst: &Operand, src: &Operand, exact: bool) {
+        let offset = self.begin_write(dst);
+        self.read_op(src);
+        self.finish_write(dst, offset, exact);
+    }
+
+    /// A value read anyway is chosen; one of a register is moved where the condition holds.
+    fn move_if(&mut self, one: &Ins) {
+        let (dst, src) = (&one.ops[0], &one.ops[1]);
+        self.prepare(src, THROUGH);
+        self.read_op(src);
+        self.b.set(local::T1);
+        if src.kind == MEM {
+            let offset = self.begin_write(dst);
+            self.b.get(local::T1);
+            self.read_op(dst);
+            self.push_condition(one.cc as u32);
+            self.b.op(op::SELECT);
+            self.finish_write(dst, offset, false);
+            return;
+        }
+        self.push_condition(one.cc as u32);
+        self.open_if(name::ANY, EMPTY);
+        let offset = self.begin_write(dst);
+        self.b.get(local::T1);
+        self.finish_write(dst, offset, false);
+        self.close();
+    }
+
+    /// Puts T1, a value of twice the size, in the accumulator and the data register.
+    fn wide_result(&mut self, size: u8) {
+        self.b.get(local::T1);
+        self.write_own(0, 2, false);
+        if size > 1 {
+            self.b.get(local::T1).i32(16).op(op::SHR_U);
+            self.write_own(2, 2, false);
+        }
+    }
+
+    fn carry_and_overflow(&mut self, value: u32) {
+        self.b.get(value);
+        self.or_flag(CF);
+        self.b.get(value);
+        self.or_flag(OF);
+    }
+
+    fn wide_product(&mut self, one: &Ins, live: bool) {
+        let (by, size) = (&one.ops[0], one.size);
+        let signed = one.op == IMUL;
+        self.prepare(by, PLAIN);
+        self.push_register(0);
+        if size < 4 {
+            let extend = if size == 1 { op::EXTEND8_S } else { op::EXTEND16_S };
+            if signed {
+                self.b.op(extend);
+            } else {
+                self.mask(size);
+            }
+            self.read_op(by);
+            if signed {
+                self.b.op(extend);
+            }
+            self.b.op(op::MUL).set(local::T1);
+            self.wide_result(size);
+            if live {
+                self.eager_write(CF | OF);
+                self.b.get(local::T1);
+                if signed {
+                    self.b.op(extend).get(local::T1).op(op::NE);
+                } else {
+                    self.b.i32(size as i32 * 8).op(op::SHR_U).i32(0).op(op::NE);
+                }
+                self.b.set(local::T2);
+                self.carry_and_overflow(local::T2);
+            }
+            return;
+        }
+        let widen = if signed { op::EXTEND_S } else { op::EXTEND_U };
+        self.b.op(widen);
+        self.read_op(by);
+        self.b.op(widen).op(op::MUL_64).set(local::T64);
+        self.b.get(local::T64).op(op::WRAP);
+        self.write_own(0, 4, false);
+        self.b.get(local::T64).i64(32).op(if signed { op::SHR_S_64 } else { op::SHR_U_64 })
+            .op(op::WRAP);
+        self.write_own(2, 4, false);
+        if live {
+            self.eager_write(CF | OF);
+            if signed {
+                self.b.get(local::T64);
+                self.push_register(0);
+                self.b.op(op::EXTEND_S).op(op::NE_64);
+            } else {
+                self.push_register(2);
+                self.b.i32(0).op(op::NE);
+            }
+            self.b.set(local::T1);
+            self.carry_and_overflow(local::T1);
+        }
+    }
+
+    /// Leaves with the divide fault, at the instruction, where what is pushed holds.
+    fn divide_fault(&mut self) {
+        self.open_guard(name::ANY);
+        self.exit_before(exit::FAULT, 0);
+        self.close();
+    }
+
+    fn divide(&mut self, one: &Ins) {
+        let (by, size) = (&one.ops[0], one.size);
+        let signed = one.op == IDIV;
+        self.prepare(by, PLAIN);
+        self.read_op(by);
+        self.b.set(local::T1).get(local::T1).op(op::EQZ);
+        self.divide_fault();
+        let (over, rest) = if signed { (op::DIV_S, op::REM_S) } else { (op::DIV_U, op::REM_U) };
+        if size < 4 {
+            self.divide_narrow(size, signed, over, rest);
+            return;
+        }
+        if self.widened_just_before(signed) {
+            // The dividend is eax widened: a dword's division.
+            if signed {
+                self.b.get(local::T1).i32(-1).op(op::EQ);
+                self.push_register(0);
+                self.b.i32(i32::MIN).op(op::EQ).op(op::AND);
+                self.divide_fault();
+            }
+            self.push_register(0);
+            self.b.set(local::T2);
+            self.b.get(local::T2).get(local::T1).op(rest);
+            self.write_own(2, 4, false);
+            self.b.get(local::T2).get(local::T1).op(over);
+            self.write_own(0, 4, false);
+            return;
+        }
+        self.push_register(2);
+        self.b.op(op::EXTEND_U).i64(32).op(op::SHL_64);
+        self.push_register(0);
+        self.b.op(op::EXTEND_U).op(op::OR_64).set(local::T64);
+        let (over, rest, widen) = if signed { (op::DIV_S_64, op::REM_S_64, op::EXTEND_S) }
+            else { (op::DIV_U_64, op::REM_U_64, op::EXTEND_U) };
+        if signed {
+            self.b.get(local::T1).i32(-1).op(op::EQ);
+            self.b.get(local::T64).i64_parts(0, i32::MIN).op(op::EQ_64).op(op::AND);
+            self.divide_fault();
+        }
+        self.b.get(local::T64).get(local::T1).op(widen).op(over).set(local::T64B);
+        self.b.get(local::T64B);
+        if signed {
+            self.b.get(local::T64B).op(op::WRAP).op(op::EXTEND_S).op(op::NE_64);
+        } else {
+            self.b.i64_parts(-1, 0).op(op::GT_U_64);
+        }
+        self.divide_fault();
+        self.b.get(local::T64).get(local::T1).op(widen).op(rest).op(op::WRAP);
+        self.write_own(2, 4, false);
+        self.b.get(local::T64B).op(op::WRAP);
+        self.write_own(0, 4, false);
+    }
+
+    fn divide_narrow(&mut self, size: u8, signed: bool, over: u8, rest: u8) {
+        let bits = size as i32 * 8;
+        let extend = if size == 1 { op::EXTEND8_S } else { op::EXTEND16_S };
+        if size == 1 {
+            self.push_register(0);
+            self.b.i32(0xffff).op(op::AND);
+            if signed {
+                self.b.op(op::EXTEND16_S);
+            }
+        } else {
+            self.push_register(2);
+            self.b.i32(16).op(op::SHL);
+            self.push_register(0);
+            self.b.i32(0xffff).op(op::AND).op(op::OR);
+        }
+        self.b.set(local::T2);
+        if signed {
+            self.b.get(local::T1).op(extend).set(local::T1);
+            if size == 2 {
+                self.b.get(local::T1).i32(-1).op(op::EQ);
+                self.b.get(local::T2).i32(i32::MIN).op(op::EQ).op(op::AND);
+                self.divide_fault();
+            }
+        }
+        self.b.get(local::T2).get(local::T1).op(over).set(local::T0);
+        self.b.get(local::T0);
+        let most = (1 << bits) - 1;
+        if signed {
+            self.b.op(extend).get(local::T0).op(op::NE);
+        } else {
+            self.b.i32(most).op(op::GT_U);
+        }
+        self.divide_fault();
+        self.b.get(local::T2).get(local::T1).op(rest).set(local::T2);
+        self.b.get(local::T0).i32(most).op(op::AND).get(local::T2).i32(bits).op(op::SHL)
+            .op(op::OR).set(local::T1);
+        self.wide_result(size);
+    }
+
+    /// Whether the data register holds only the accumulator's sign, or nothing.
+    fn widened_just_before(&self, signed: bool) -> bool {
+        if self.at == 0 {
+            return false;
+        }
+        let block = &self.region.blocks[self.block_index];
+        let before = &self.region.code(block)[self.at - 1];
+        if signed {
+            return before.op == CDQ && before.size == 4;
+        }
+        matches!(before.op, XOR | SUB) && before.ops[..2].iter()
+            .all(|operand| operand.is_reg(4) && operand.reg == 2)
+    }
+
+    /// Puts a rotate's count in COUNT; false for a constant that turns nothing.
+    fn rotation_count(&mut self, count: &Operand) -> bool {
+        if count.kind == IMM {
+            let turns = count.value as i32 & 31;
+            if turns != 0 {
+                self.b.i32(turns).set(local::COUNT);
+            }
+            return turns != 0;
+        }
+        self.read_op(count);
+        self.b.i32(31).op(op::AND).set(local::COUNT);
+        true
+    }
+
+    fn push_turns(&mut self, size: u8) {
+        self.b.get(local::COUNT);
+        if size < 4 {
+            self.b.i32(size as i32 * 8).op(op::REM_U);
+        }
+    }
+
+    fn rotate(&mut self, one: &Ins, live: bool) {
+        let (dst, size) = (&one.ops[0], one.size);
+        let left = one.op == ROL;
+        self.prepare(dst, PLAIN);
+        if !self.rotation_count(&one.ops[1]) {
+            return;
+        }
+        if live {
+            self.materialise();
+        }
+        let offset = self.begin_write(dst);
+        self.read_op(dst);
+        if size == 4 {
+            self.push_turns(size);
+            self.b.op(if left { op::ROTL } else { op::ROTR });
+        } else {
+            let (first, second) = if left { (op::SHL, op::SHR_U) } else { (op::SHR_U, op::SHL) };
+            self.b.set(local::T2).get(local::T2);
+            self.push_turns(size);
+            self.b.op(first).get(local::T2).i32(size as i32 * 8);
+            self.push_turns(size);
+            self.b.op(op::SUB).op(second).op(op::OR);
+            self.mask(size);
+        }
+        self.b.set(local::T1).get(local::T1);
+        self.finish_write(dst, offset, false);
+        if !live {
+            return;
+        }
+        self.b.get(local::COUNT).i32(0).op(op::NE);
+        self.open_if(name::ANY, EMPTY);
+        self.b.get(local::FLAGS).i32(!(CF | OF) as i32).op(op::AND).set(local::FLAGS);
+        if left {
+            self.b.get(local::T1).i32(1).op(op::AND);
+            self.or_flag(CF);
+            self.top_bit(local::T1, size);
+            self.b.get(local::T1).i32(1).op(op::AND).op(op::XOR);
+        } else {
+            self.top_bit(local::T1, size);
+            self.or_flag(CF);
+            self.top_bit(local::T1, size);
+            self.b.get(local::T1).i32(1 << (size as i32 * 8 - 2)).op(op::AND).i32(0).op(op::NE)
+                .op(op::XOR);
+        }
+        self.or_flag(OF);
+        self.close();
+    }
+
+    fn shift_double(&mut self, one: &Ins, live: bool) {
+        let (dst, src, count) = (&one.ops[0], &one.ops[1], &one.ops[2]);
+        let size = one.size;
+        let left = one.op == SHLD;
+        let (first, second) = if left { (op::SHL, op::SHR_U) } else { (op::SHR_U, op::SHL) };
+        self.prepare(dst, PLAIN);
+        if !self.rotation_count(count) {
+            return;
+        }
+        let dynamic = count.kind != IMM;
+        if dynamic {
+            if live {
+                self.materialise();
+            }
+            self.b.get(local::COUNT).i32(0).op(op::NE);
+            self.open_if(name::ANY, EMPTY);
+        }
+        let offset = self.begin_write(dst);
+        if size == 4 {
+            self.read_op(dst);
+            self.b.set(local::T2).get(local::T2).get(local::COUNT).op(first);
+            self.read_op(src);
+            self.b.i32(32).get(local::COUNT).op(op::SUB).op(second).op(op::OR);
+        } else {
+            self.read_op(if left { dst } else { src });
+            self.b.i32(16).op(op::SHL);
+            self.read_op(if left { src } else { dst });
+            self.b.op(op::OR).set(local::T2).get(local::T2).get(local::COUNT).op(first);
+            if left {
+                self.b.i32(16).op(op::SHR_U);
+            }
+            self.mask(size);
+        }
+        if live {
+            self.record(flags::SHIFT, size);
+        }
+        self.finish_write(dst, offset, false);
+        if live {
+            self.b.get(local::FLAGS).i32(!(CF | OF) as i32).op(op::AND).set(local::FLAGS);
+            self.b.get(local::T2);
+            if left {
+                self.b.i32(32).get(local::COUNT).op(op::SUB);
+            } else {
+                self.b.get(local::COUNT).i32(1).op(op::SUB);
+            }
+            self.b.op(op::SHR_U).i32(1).op(op::AND);
+            self.or_flag(CF);
+            self.b.get(local::T2);
+            if size == 2 && left {
+                self.b.i32(16).op(op::SHR_U);
+            }
+            self.b.i32(1 << (size as i32 * 8 - 1)).op(op::AND).i32(0).op(op::NE);
+            self.top_bit(local::RES, size);
+            self.b.op(op::XOR);
+            self.or_flag(OF);
+        }
+        if dynamic {
+            self.close();
+            if live {
+                self.pending = None;
+            }
+        }
+    }
+
+    fn bit(&mut self, one: &Ins, live: bool) {
+        let (dst, which, size) = (&one.ops[0], &one.ops[1], one.size);
+        let bits = size as i32 * 8;
+        if one.op == BT && live {
+            // A branch may take its bit from where it was left (`fuseBitTest`).
+            self.nope(crate::Why::Form, one.op as u32);
+            return;
+        }
+        if dst.kind == MEM && which.kind != IMM {
+            self.emit_address(dst);
+            self.read_op(which);
+            if size == 2 {
+                self.b.i32(16).op(op::SHL).i32(16).op(op::SHR_S);
+            }
+            self.b.tee(local::T2).i32(if size == 2 { 4 } else { 5 }).op(op::SHR_S)
+                .i32(if size == 2 { 1 } else { 2 }).op(op::SHL).op(op::ADD).set(local::ADDR);
+            self.check_access(size, false);
+            self.b.get(local::T2).i32(bits - 1).op(op::AND).set(local::COUNT);
+        } else {
+            self.prepare(dst, PLAIN);
+            self.read_op(which);
+            self.b.i32(bits - 1).op(op::AND).set(local::COUNT);
+        }
+        self.read_op(dst);
+        self.b.set(local::T1);
+        if live {
+            self.eager_write(CF);
+            self.b.get(local::T1).get(local::COUNT).op(op::SHR_U).i32(1).op(op::AND);
+            self.or_flag(CF);
+        }
+        if one.op == BT {
+            return;
+        }
+        let offset = self.begin_write(dst);
+        self.b.get(local::T1).i32(1).get(local::COUNT).op(op::SHL);
+        match one.op {
+            BTS => self.b.op(op::OR),
+            BTR => self.b.i32(-1).op(op::XOR).op(op::AND),
+            _ => self.b.op(op::XOR),
+        };
+        self.finish_write(dst, offset, false);
+    }
+}

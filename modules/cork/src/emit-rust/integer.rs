@@ -12,7 +12,7 @@ use crate::decode::{Ins, Operand, ARITH_FLAGS, CF, IMM, MEM, OF, REG, REL};
 use crate::flags::{self, width_code, MASKS, SIGN_BITS};
 use crate::form::Block;
 use crate::memory::{PLAIN, STORE_ONLY, THROUGH};
-use crate::region::{call_stack, exit, local, name, Emitter, MemPlan, Pushed};
+use crate::region::{call_stack, exit, local, name, Emitter, MemPlan, Pushed, FS_BASE};
 use crate::tables::*;
 
 /// Pushes or pops in a row: where the first is among the block's, how many, and the local their
@@ -33,7 +33,7 @@ struct RunAccess {
     moves: i32,
 }
 
-fn load_of(size: u8) -> crate::body::Access {
+pub fn load_of(size: u8) -> crate::body::Access {
     match size {
         1 => LOAD_8U,
         2 => LOAD_16U,
@@ -54,6 +54,10 @@ impl Emitter<'_> {
     pub fn emit_instruction(&mut self, live: bool) {
         let one = *self.current();
         let (dst, src) = (&one.ops[0], &one.ops[1]);
+        if self.cfg.atomic && one.memory && (one.lock || one.op == XCHG) {
+            self.nope(crate::Why::Form, one.op as u32);
+            return;
+        }
         match one.op {
             NOP | JCC => {}
             OUT => {
@@ -71,7 +75,8 @@ impl Emitter<'_> {
             ADD | ADC | SUB | SBB | CMP => self.arithmetic(&one, live),
             AND | OR | XOR | TEST => self.logic(&one, live),
             SHL | SAL | SHR | SAR => self.shift(&one, live),
-            IMUL => self.imul(&one, live),
+            IMUL if one.n > 1 => self.imul(&one, live),
+            XADD => self.arithmetic(&one, live),
             JMP => self.jump(dst),
             RET => self.ret(dst),
             MOV => {
@@ -85,6 +90,7 @@ impl Emitter<'_> {
                 self.finish_write(dst, offset, src.kind == REG || src.kind == MEM);
             }
             PUSH => {
+                self.prepare(dst, THROUGH);
                 self.read_op(dst);
                 self.push(dst.size);
             }
@@ -103,8 +109,20 @@ impl Emitter<'_> {
                     return;
                 }
                 self.b.get(local::ADDR);
-                self.load_guest(LOAD, self.cfg.ram_base);
+                self.load_guest(load_of(dst.size), self.cfg.ram_base);
                 self.b.set(local::T1);
+                if dst.kind == MEM {
+                    // By the pointer as it is after the pop, which moves only once the store is
+                    // known to be let through.
+                    let up = if dst.base == 4 { dst.size as u32 } else { 0 };
+                    let to = Operand { value: dst.value.wrapping_add(up), ..*dst };
+                    self.prepare(&to, STORE_ONLY);
+                    let offset = self.begin_write(&to);
+                    self.b.get(local::T1);
+                    self.finish_write(&to, offset, false);
+                    self.add_stack(dst.size as i32);
+                    return;
+                }
                 self.add_stack(dst.size as i32);
                 self.b.get(local::T1);
                 self.finish_write(dst, 0, false);
@@ -160,7 +178,8 @@ impl Emitter<'_> {
                 self.mask(one.size);
                 self.finish_write(dst, offset, false);
             }
-            _ => self.nope(crate::Why::Operation, one.op as u32),
+            other if other == IMUL || REST.contains(&other) => self.rest(&one, live),
+            other => self.nope(crate::Why::Operation, other as u32),
         }
     }
 
@@ -262,7 +281,7 @@ impl Emitter<'_> {
         self.b.get(esp).i32(delta).op(op::ADD).set(esp);
     }
 
-    /// Pushes an operand's address, no segment's base in the slice.
+    /// Pushes an operand's address.
     pub fn emit_address(&mut self, operand: &Operand) {
         let mut pushed = false;
         if operand.base >= 0 {
@@ -286,6 +305,9 @@ impl Emitter<'_> {
             if pushed {
                 self.b.op(op::ADD);
             }
+        }
+        if operand.fs {
+            self.at_state(FS_BASE).op(op::ADD);
         }
     }
 
@@ -320,7 +342,7 @@ impl Emitter<'_> {
     }
 
     /// Readies a write: a store is looked at for code and its address pushed.
-    fn begin_write(&mut self, operand: &Operand) -> u32 {
+    pub fn begin_write(&mut self, operand: &Operand) -> u32 {
         if operand.kind != MEM {
             return 0;
         }
@@ -328,7 +350,7 @@ impl Emitter<'_> {
         self.access_address(operand)
     }
 
-    fn finish_write(&mut self, operand: &Operand, offset: u32, exact: bool) {
+    pub fn finish_write(&mut self, operand: &Operand, offset: u32, exact: bool) {
         if operand.kind == REG {
             self.write_reg(operand, exact);
         } else {
@@ -515,8 +537,13 @@ impl Emitter<'_> {
             self.owe_result(size);
             return;
         }
+        if one.op == XADD {
+            let offset = self.begin_write(src);
+            self.b.get(local::OP1);
+            self.finish_write(src, offset, false);
+        }
         let offset = if one.op == CMP { 0 } else { self.begin_write(dst) };
-        let opcode = if matches!(one.op, ADD | ADC) { op::ADD } else { op::SUB };
+        let opcode = if matches!(one.op, ADD | ADC | XADD) { op::ADD } else { op::SUB };
         self.b.get(local::OP1).get(local::OP2).op(opcode);
         if with_carry {
             self.b.get(local::CIN).op(opcode);
@@ -524,7 +551,7 @@ impl Emitter<'_> {
         self.mask(size);
         if live || one.op == CMP {
             self.record(match one.op {
-                ADD => flags::ADD,
+                ADD | XADD => flags::ADD,
                 ADC => flags::ADC,
                 SBB => flags::SBB,
                 _ => flags::SUB,
@@ -630,7 +657,7 @@ impl Emitter<'_> {
         }
     }
 
-    fn top_bit(&mut self, value: u32, size: u8) {
+    pub fn top_bit(&mut self, value: u32, size: u8) {
         self.b.get(value).i32(SIGN_BITS[width_code(size) as usize]).op(op::AND).i32(0)
             .op(op::NE);
     }
@@ -674,7 +701,7 @@ impl Emitter<'_> {
     }
 
     /// Ends the record for flags written to the word, those in `mask` cleared there.
-    fn eager_write(&mut self, mask: u32) {
+    pub fn eager_write(&mut self, mask: u32) {
         let left = ARITH_FLAGS & !mask & !(self.current().u as u32);
         if left & self.flags_after == 0 {
             self.b.i32(0).set(local::KIND);
@@ -697,7 +724,7 @@ impl Emitter<'_> {
         let edges = self.layout.edges;
         let here = |entry: u32| edges.get(entry as u64) >= 0;
         let arms = entries.iter().filter(|&&entry| here(entry)).count();
-        let end = if self.cfg.flat { self.cfg.ram_size as u64 } else { 1 << 32 };
+        let end = self.fixed_end();
         if arms == 0 || held.address as u64 + 4 * held.count as u64 > end {
             self.nope(crate::Why::Shape, held.address);
             return;

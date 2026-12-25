@@ -17,7 +17,7 @@ and the JavaScript emits it.
 | `form.rs`, `edges.rs` | a region as told or formed, copies of callees, edges and loops |
 | `plan.rs`, `memory.rs` | which accesses are tested together, and an access |
 | `region.rs` | the function around the instructions: entries, exits, state, calls |
-| `integer.rs`, `flags.rs` | the integer instructions |
+| `integer.rs`, `rest.rs`, `flags.rs` | the integer instructions, and those written less often |
 
 ## Adding a layer
 
@@ -26,7 +26,7 @@ A layer is the instructions of one JavaScript file (`x87.js`, `simd.js`, ...).
 1. Its operations are a list of its own in `LAYERS` of `scripts/build-emit-rust.mjs`. `tables.rs`
    then has the range their numbers lie in, by the layer's name in capitals.
 2. Its code is a file of its own, `impl Emitter<'_>`, called from one arm of `emit_instruction`
-   (`integer.rs`) for its range, with the instruction and whether its flags are read.
+   (`integer.rs`) for its range, with the instruction and whether its flags are read, as `rest.rs` is.
 3. What it cannot do yet it refuses while the region is read (`outside` of `form.rs`) or as it is
    met (`nope`): the region is then the JavaScript's, and the reason is counted.
 4. A state of its own over the region is one field of `Emitter`; where `region.js` asks it

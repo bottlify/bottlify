@@ -23,9 +23,10 @@ const dword = value=>[value & 0xff, value >>> 8 & 0xff, value >>> 16 & 0xff, val
  *
  * @param {number} seed
  * @param {number} [length]  its instructions, chosen by the seed where not given
+ * @param {number} [rest]  the share of them compilers write less often
  * @returns {Uint8Array}
  */
-export function integerProgram(seed, length){
+export function integerProgram(seed, length, rest = 0){
     const next = random(seed);
     /** @param {number} n */
     const below = n=>Math.floor(next() * n);
@@ -50,6 +51,43 @@ export function integerProgram(seed, length){
     };
     /** @param {number} reg */
     const either = reg=>(next() < 0.45 ? [0xc0 | reg << 3 | written()] : memory(reg));
+    /** One compilers write less often: a condition's value, a wide product or quotient, a rotate,
+     * a bit, an exchange, `fs:`, a push or a pop of memory. @param {number[]} prefix */
+    const seldom = prefix=>{
+        const wide = next() < 0.8 ? 1 : 0;
+        const bits = [0xa3, 0xab, 0xb3, 0xbb][below(4)];
+        const kinds = [
+            ()=>[0x0f, 0x90 | below(16), ...either(0)],
+            ()=>[...prefix, 0x0f, 0x40 | below(16), ...either(written())],
+            ()=>[...prefix, [0x98, 0x99][below(2)]],
+            ()=>[...prefix, 0xf6 | wide, ...either(4 + below(4))],
+            ()=>[...prefix, 0x99, 0xf7, 0xc0 | 6 + below(2) << 3 | written()],
+            ()=>[...prefix, 0xc0 | wide, ...either(below(2)), below(40)],
+            ()=>[...prefix, 0xd2 | wide, ...either([0, 1, 4, 5, 7][below(5)])],
+            ()=>[...prefix, 0x0f, [0xa4, 0xac][below(2)], ...either(written()), below(40)],
+            ()=>[...prefix, 0x0f, [0xa5, 0xad][below(2)], ...either(written())],
+            ()=>[...prefix, 0x0f, [0xbc, 0xbd][below(2)], ...either(written())],
+            ()=>[...prefix, 0x0f, bits, ...either(written())],
+            ()=>[...prefix, 0x0f, 0xba, ...either(4 + below(4)), below(64)],
+            ()=>[0x0f, 0xc8 | written()],
+            ()=>[...prefix, 0x86 | wide, ...either(written())],
+            ()=>[0x90 | written()],
+            ()=>[...prefix, 0x0f, [0xb0, 0xc0][below(2)] | wide, ...either(written())],
+            ()=>[0xf0, 0x0f, [0xb0, 0xc0][below(2)] | wide, ...memory(written())],
+            ()=>[0xf0, [0xfe, 0xff][wide], ...memory(below(2))],
+            ()=>[...prefix, 0x64, 0x8b, ...memory(written())],
+            ()=>[0x64, 0xa1, ...dword(4 * below(16))],
+            ()=>[0x64, 0x89, 0x05 | written() << 3, 0, 0, 0, 0],
+            ()=>[...next() < 0.2 ? [0x64] : [], 0xff, ...memory(6)],
+            ()=>[...next() < 0.2 ? [0x64] : [], 0x8f, ...memory(0)],
+            ()=>[0x66, 0x50 | next() * 2 << 3 | written()],
+            ()=>[0x66, 0x68, below(256), below(256)],
+            ()=>[[0xfc, 0xfd][below(2)]],
+            ()=>[0xc9],
+            ()=>[0x0f, 0x31],
+        ];
+        return kinds[below(kinds.length)]();
+    };
     /** @type {(number[] | { cc: number, to: number, near: boolean })[]} */
     const items = [];
     const count = length ?? 3 + below(next() < 0.2 ? 60 : 18);
@@ -57,6 +95,11 @@ export function integerProgram(seed, length){
     {
         const wide = next() < 0.8 ? 1 : 0;
         const prefix = wide && next() < 0.08 ? [0x66] : [];
+        if (rest > 0 && next() < rest)
+        {
+            items.push(seldom(prefix));
+            continue;
+        }
         switch (below(17))
         {
             case 0: case 1: items.push([...prefix, 0x88 | wide, ...either(written())]); break;
@@ -128,7 +171,7 @@ export function hostedProgram(seed, base){
     const pieces = 2 + below(4);
     for (let k = 0; k < pieces; k++)
     {
-        const piece = integerProgram(below(2 ** 31), 1 + below(12)).slice(0, -1);
+        const piece = integerProgram(below(2 ** 31), 1 + below(12), 0.3).slice(0, -1);
         if (piece[piece.length - 1] === 0xc3)
         {
             piece[piece.length - 1] = 0x90;

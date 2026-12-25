@@ -99,14 +99,15 @@ export function rustEmitter(memory, place, { room, module, counts = false } = {}
         view.set([(flat ? 1 : 0) | (context.hash ? 2 : 0) | (context.looseStacks ? 4 : 0)
             | (!flat && context.given.runBase !== undefined ? 8 : 0) | (placed ? 16 : 0)
             | (frameFallback & FrameFallback.STACK ? 32 : 0)
-            | (frameFallback & FrameFallback.FIXED ? 64 : 0) | (context.moved === true ? 128 : 0),
+            | (frameFallback & FrameFallback.FIXED ? 64 : 0) | (context.moved === true ? 128 : 0)
+            | (context.atomic === true ? 256 : 0),
         layout.ramBase, layout.ramSize, pageFlagsAt(layout), mmuAt(layout), usedAt(layout),
         layout.tables + Tables.STALE_LOW, layout.regs, (layout.runTop ?? 0) - layout.regs,
         context.stateBase ?? 0, context.tablesBase ?? 0, context.materialise, context.codeHit,
         context.spanHit, context.windowHit, context.transfer ?? 0, context.guestCall ?? 0,
         context.m.nextFunction, tabled ? shutTo(layout, false) : context.shut, context.entered,
         context.sampledCall ?? 0, context.profileCalls ? layout.callProfile : 0,
-        context.trapPort ?? 0, context.trap ?? 0],
+        context.trapPort ?? 0, context.trap ?? 0, context.rdtsc],
         config);
     };
 

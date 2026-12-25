@@ -30,7 +30,8 @@ before(placeTestWorkspace);
 
 /** The regions, formed once: emitting changes nothing of them. */
 function regionsOf(){
-    const own = Array.from({ length: SEEDS }, (_, seed)=>({ code: integerProgram(seed + 1),
+    const own = Array.from({ length: SEEDS }, (_, seed)=>({
+        code: integerProgram(seed + 1, undefined, seed % 2 / 3),
         at: 0x80000, entry: 0x80000 }));
     return [...corpus(32, 40, 40), ...own].map(({ code, at, entry })=>
         formRegion(address=>code[address - at] ?? 0xf4, entry));

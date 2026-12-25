@@ -10,7 +10,7 @@
 use crate::module::IMPORTED;
 
 /// The words, in the order `emit-rust-regions.js` writes them.
-pub const WORDS: usize = 24;
+pub const WORDS: usize = 25;
 
 #[derive(Clone, Copy)]
 pub struct Config {
@@ -59,6 +59,10 @@ pub struct Config {
     /// The port that is the host's call, and the function a write there calls, or 0.
     pub trap_port: u32,
     pub trap: u32,
+    /// Reads the clock for the time-stamp counter.
+    pub rdtsc: u32,
+    /// Locked instructions are the host's atomics.
+    pub atomic: bool,
     pub first: u32,
 }
 
@@ -76,7 +80,8 @@ impl Config {
             run_top: 0, state_global: 0, tables_global: 0, shut: 1, entered: 0,
             materialise: 9, code_hit: 13,
             span_hit: 17, window_hit: 18, transfer: 0, guest_call: 0, sampled_call: 0,
-            profile: 0, trap_port: 0, trap: 0, first: IMPORTED,
+            profile: 0, trap_port: 0, trap: 0, rdtsc: 0,
+            atomic: false, first: IMPORTED,
         }
     }
 
@@ -93,6 +98,7 @@ impl Config {
             transfer: words[15], guest_call: words[16], first: words[17],
             shut: words[18] as i32, entered: words[19], sampled_call: words[20],
             profile: words[21], trap_port: words[22], trap: words[23],
+            rdtsc: words[24], atomic: flag(8),
         }
     }
 

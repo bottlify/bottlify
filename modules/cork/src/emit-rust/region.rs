@@ -12,7 +12,7 @@ use crate::arena::{Arena, Vek, T};
 use crate::body::{bit, leb_length, op, signed_length, table_end, table_start, Body, Locals, EMPTY, F32, F64,
     I32, I64, LOAD, LOAD_8U, STORE, STORE_8};
 use crate::config::Config;
-use crate::decode::{Ins, ARITH_FLAGS, CF, DF, IMM, MEM, REG};
+use crate::decode::{Ins, ARITH_FLAGS, CF, DF, IMM, MEM, REG, Operand};
 use crate::edges::{calls_out, lay_out, returns_of, Edges, Index, Layout, Paths, Returns, FLAGS as FLOW,
     JUMP, RESET, TEST as TESTS};
 use crate::flags::{self, emit_condition, emit_flag, eager_flags_of, Record, CARRY_IN_WORD};
@@ -43,6 +43,7 @@ pub mod local {
     pub const T2: u32 = 20;
     pub const ADDR: u32 = 21;
     pub const T64: u32 = 22;
+    pub const T64B: u32 = 23;
     pub const COUNT: u32 = 24;
     pub const MMX_TOUCHED: u32 = 29;
     pub const PFLAGS: u32 = 30;
@@ -100,6 +101,7 @@ pub mod name {
     pub const WINDOWS_CLEAN: u32 = 5;
     pub const WINDOW_HELD: u32 = 6;
     pub const SWITCH_OUT: u32 = 7;
+    pub const SWITCH_PAST: u32 = 8;
     const EACH: u32 = 1024;
     pub const ENTRY: u32 = EACH;
     /// A block's code, and its entry's tests before it.
@@ -131,6 +133,7 @@ const PREVIOUS_IP: u32 = 36;
 const EFLAGS: u32 = 40;
 const FLAG_RECORD: u32 = 44;
 const COUNTER: u32 = 344;
+pub const FS_BASE: u32 = 340;
 const ORIGIN: u32 = 488;
 const STACK_LO: u32 = 492;
 const STACK_HI: u32 = 496;
@@ -138,6 +141,7 @@ const STACK_SAFE: u32 = 500;
 const STACK_ROOM: u32 = 504;
 const STACK_SLACK: i32 = 0x10000;
 const NULL_RANGE: i64 = 0x10000;
+pub const TSC: u32 = 2064;
 
 /// The stack pointer's local.
 const ESP: u32 = 6;
@@ -671,7 +675,7 @@ fn touch(one: &Ins) -> Touched {
 fn owes_bytes(one: &Ins) -> bool {
     (matches!(one.op, MOV | MOVZX | MOVSX | LEA | ADD | SUB | AND | OR | XOR | CMP | TEST | INC
         | DEC | NOT | NEG | PUSH | NOP | JMP | JCC)
-        || matches!(one.op, SHL | SHR | SAR) && one.ops[1].kind == IMM) && !one.rep
+        || matches!(one.op, SHL | SHR | SAR) && one.ops[1].kind == IMM) && !one.rep && !one.lock
 }
 
 fn writes_low(one: &Ins) -> bool {
@@ -682,7 +686,7 @@ fn writes_low(one: &Ins) -> bool {
 fn live_before(one: &Ins, after: u32) -> u32 {
     match one.shift_count() {
         0 => after,
-        count => after & !killed_by(one, count) | one.r as u32,
+        count => after & !killed_by(one, count) | one.reads(),
     }
 }
 
@@ -704,7 +708,7 @@ fn plan_flags(arena: &mut Arena, region: &Region, edges: &Edges, sources: &Sourc
             if shift != 0 {
                 let kill = killed_by(one, shift);
                 killed[i] |= kill;
-                read[i] = read[i] & !kill | one.r as u32;
+                read[i] = read[i] & !kill | one.reads();
             }
         }
     }
@@ -746,6 +750,9 @@ fn plan_flags(arena: &mut Arena, region: &Region, edges: &Edges, sources: &Sourc
 
 /// Whether an instruction puts the stack pointer elsewhere than a small step away.
 fn moves_stack_anywhere(one: &Ins) -> bool {
+    if one.op == LEAVE || matches!(one.op, XCHG | XADD) && is_pointer(&one.ops[1]) {
+        return true;
+    }
     if matches!(one.op, PUSH | CALL | RET) || !is_stack_pointer(one) {
         return false;
     }
@@ -761,7 +768,7 @@ fn moves_stack_anywhere(one: &Ins) -> bool {
 /// Whether it puts the pointer back by the frame's.
 fn lets_frame_go(one: &Ins) -> bool {
     let (to, from) = (&one.ops[0], &one.ops[1]);
-    one.n > 1 && to.kind == REG && to.size != 2 && match one.op {
+    one.op == LEAVE || one.n > 1 && to.kind == REG && to.size != 2 && match one.op {
         MOV => from.kind == REG && from.reg == 5,
         LEA => from.kind == MEM && from.base == 5 && from.index < 0,
         _ => false,
@@ -778,7 +785,11 @@ fn record_takes(must: Locals, written: Locals, local: u32) -> bool {
 }
 
 fn is_stack_pointer(one: &Ins) -> bool {
-    one.n > 0 && one.ops[0].kind == REG && one.ops[0].reg == 4 && one.ops[0].size >= 2
+    one.n > 0 && is_pointer(&one.ops[0])
+}
+
+fn is_pointer(operand: &Operand) -> bool {
+    operand.kind == REG && operand.reg == 4 && operand.size >= 2
 }
 
 /// How far a block's accesses reach by the stack pointer it is entered with, and after the
@@ -807,7 +818,8 @@ fn stack_window(code: &[Ins]) -> Option<StackWindow> {
         if one.op != HLT {
             values.effect(one);
         }
-        if !matches!(one.op, PUSH | POP | CALL | RET) && !is_stack_pointer(one) {
+        if !matches!(one.op, PUSH | POP | CALL | RET | LEAVE) && !is_stack_pointer(one)
+            && !(matches!(one.op, XCHG | XADD | CMPXCHG) && is_pointer(&one.ops[1])) {
             values.sym[4] = sym;
             values.delta[4] = delta;
         }
@@ -839,7 +851,7 @@ fn stack_window(code: &[Ins]) -> Option<StackWindow> {
 fn record_at_end(code: &[Ins]) -> Option<Record> {
     let one = code.iter().rev().find(|one| one.changed() != 0)?;
     let kind = match one.op {
-        ADD => flags::ADD,
+        ADD | XADD => flags::ADD,
         ADC => flags::ADC,
         SUB | CMP => flags::SUB,
         SBB => flags::SBB,
@@ -2641,7 +2653,7 @@ impl<'a> Emitter<'a> {
         self.push_read(flag, false);
     }
 
-    fn push_condition(&mut self, cc: u32) {
+    pub fn push_condition(&mut self, cc: u32) {
         if self.result_owed.is_some() && cc >> 1 == 2
             && self.pending.is_some_and(|record| record.kind == flags::SUB) {
             self.b.get(local::OP1).get(local::OP2).op(if cc & 1 == 0 { op::EQ } else { op::NE });
@@ -3492,6 +3504,11 @@ impl<'a> Emitter<'a> {
                     self.go_on(not_taken, falls);
                     return;
                 }
+                if falls >= 0 && self.fuses_switch(block, falls) {
+                    self.charge();
+                    self.emit_fused_switch(taken, not_taken, falls);
+                    return;
+                }
                 if self.count_into(taken) == 0 && self.count_into(not_taken) == 0 {
                     self.charge();
                 }
@@ -3514,6 +3531,83 @@ impl<'a> Emitter<'a> {
             // The others left with their instruction.
             _ => self.nope(Why::Shape, block.start as u32),
         }
+    }
+
+    /// Whether a block's bound test is that of the switch it falls into, the jump alone there,
+    /// so that one `br_table` does for both.
+    fn fuses_switch(&self, block: &Block, falls: i32) -> bool {
+        const ABOVE: u8 = 7;
+        let next = &self.region.blocks[falls];
+        let code = self.region.code(block);
+        if next.exit.table == 0 || next.count != 1 || code.len() < 2 {
+            return false;
+        }
+        let table = self.region.tables[next.exit.table - 1];
+        let (compare, branch) = (&code[code.len() - 2], &code[code.len() - 1]);
+        let (into, by) = (&compare.ops[0], &compare.ops[1]);
+        branch.op == JCC && branch.cc == ABOVE && compare.op == CMP
+            && table.address as u64 + 4 * table.count as u64 <= self.fixed_end()
+            && into.is_reg(4) && into.reg == table.index as i8 && by.kind == IMM
+            && by.value as u64 + 1 == table.count as u64
+            && self.region.entries(next.exit.table).iter()
+                .any(|&entry| self.layout.edges.get(entry as u64) >= 0)
+    }
+
+    /// Where the addresses of the code's own the guest's memory holds end.
+    pub fn fixed_end(&self) -> u64 {
+        if self.cfg.flat { self.cfg.ram_size as u64 } else { 1 << 32 }
+    }
+
+    fn emit_fused_switch(&mut self, taken: u64, not_taken: u64, falls: i32) {
+        let number = self.region.blocks[falls].exit.table;
+        let table = self.region.tables[number - 1];
+        let region = self.region;
+        let entries = region.entries(number);
+        let edges = self.layout.edges;
+        let here = |entry: u32| edges.get(entry as u64) >= 0;
+        self.open(name::SWITCH_OUT, EMPTY);
+        self.open(name::SWITCH_PAST, EMPTY);
+        for k in (0..entries.iter().filter(|&&entry| here(entry)).count()).rev() {
+            self.open(name::ENTRY + k as u32, EMPTY);
+        }
+        let mut depths = self.arena.room(entries.len());
+        let mut arm = 0;
+        for (i, &entry) in entries.iter().enumerate() {
+            depths[i] = self.depth_of(if here(entry) { arm += 1; name::ENTRY + arm - 1 }
+                else { name::SWITCH_OUT }) as i32;
+        }
+        let index = self.register(table.index as i8);
+        let past = self.depth_of(name::SWITCH_PAST);
+        self.b.get(index).br_table(depths.items(), past as i32);
+        for (i, &entry) in entries.iter().enumerate() {
+            if !here(entry) {
+                continue;
+            }
+            self.close();
+            let address = table.address.wrapping_add(4 * i as u32);
+            if !self.cfg.fixed_loose && !self.cfg.flat && self.armed < 0
+                && address & 0xffff <= 0xfffc {
+                self.armed = self.fixed_frame_delta(address, 4);
+            }
+            self.b.i32(address as i32);
+            self.load_guest(LOAD, self.cfg.ram_base);
+            self.b.i32(entry as i32).op(op::EQ);
+            self.open_if(name::ANY, EMPTY);
+            // The switch's jump, retired here.
+            self.b.get(local::BUDGET).i32(1).op(op::SUB).set(local::BUDGET);
+            self.pay_result_for(entry as u64);
+            self.jump_to(entry as u64);
+            self.close();
+            let on = self.depth_of(name::SWITCH_OUT);
+            self.b.br(on);
+        }
+        self.close();
+        self.pay_result_for(taken);
+        self.jump_to(taken);
+        self.close();
+        self.pay_result_for(not_taken);
+        self.freeze_kill();
+        self.fall_into(falls);
     }
 
     fn push_branch_condition(&mut self, block: &Block) {

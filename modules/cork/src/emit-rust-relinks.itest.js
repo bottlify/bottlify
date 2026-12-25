@@ -28,6 +28,8 @@ import { placeTestWorkspace } from './testing/workspace.fixture.js';
 /** A page of the guest's. */
 const FRAME = 4096;
 const HOSTED = 60;
+/** The one form of the seeded programs it leaves: a bit tested for a branch. */
+const BIT_TEST = 'form: bt';
 
 before(placeTestWorkspace);
 
@@ -114,7 +116,7 @@ const calling = ()=>Array.from({ length: HOSTED }, (_, seed)=>{
                 taken += told.taken.regions;
                 if (file.startsWith('hosted'))
                 {
-                    hosted += told.left.regions;
+                    hosted += told.left.regions - (told.why.get(BIT_TEST) ?? 0);
                 }
                 assert.ok(file !== 'cold' || told.taken.regions === 1, 'the cold branch\'s region');
             }

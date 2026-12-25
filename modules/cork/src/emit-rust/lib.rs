@@ -30,6 +30,7 @@ mod memory;
 mod module;
 mod plan;
 mod region;
+mod rest;
 #[rustfmt::skip]
 mod tables;
 
