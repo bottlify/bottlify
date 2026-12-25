@@ -310,8 +310,10 @@ for (const checkReads of [undefined, true])
                 const code = [...access, 0xff, 0xc9];
                 h.writePhysical(CODE, Uint8Array.from([...code, 0x75, -(code.length + 2) & 0xff,
                     0xf4]));
-                Object.entries({ eax: 5, ebx: 0, ecx: 300, eip: CODE }).forEach(([register, value])=>
-                    h.writeReg32(/** @type {'eax'} */ (register), value));
+                for (const [register, value] of Object.entries({ eax: 5, ecx: 300, eip: CODE }))
+                {
+                    h.writeReg32(/** @type {'eax'} */ (register), value);
+                }
                 for (let k = 0; k < 100 && !h.halted(); k++)
                 {
                     h.runSlice(300);
