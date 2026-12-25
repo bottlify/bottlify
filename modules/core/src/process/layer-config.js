@@ -874,7 +874,8 @@ export async function layerConfig(deps){
             asyncKeyState: key=>core().api('input')?.asyncKeyState?.(key) ?? 0,
             // The whole keyboard, as GetKeyboardState fills its caller's array:
             // the same state GetKeyState reads one key at a time.
-            keyboardState: ()=>core().api('input')?.keyboardState?.() ?? null,
+            keyboardState: (/** @type {Uint8Array} */ into)=>
+                core().api('input')?.keyboardState?.(into) ?? null,
             // The same reporter the graphics layer gets: a Win32 function that
             // accepts a flag it does not act on owes the reader the same
             // warning as a Direct3D state that is stored and unused.

@@ -522,9 +522,9 @@ test('a moment is written in halves as the whole FILETIME is, to its last unit',
     const written = new DataView(new ArrayBuffer(8));
     const guest = { set32: (/** @type {number} */ at, /** @type {number} */ value)=>
         written.setUint32(at, value, true) };
-    for (const [ms, units] of [[0, 0n], [1, 0n], [0.25, 2500n], [2 ** 32 - 1, 0n],
+    for (const [ms, units] of /** @type {[number, bigint][]} */ ([[0, 0n], [1, 0n], [0.25, 2500n], [2 ** 32 - 1, 0n],
         [951782400000, 0n], [1798218000123, 0n], [1798218000123.5, 5000n],
-        [4102444799999, 0n], [-1, 0n], [-11644473600000, 0n]])
+        [4102444799999, 0n], [-1, 0n], [-11644473600000, 0n]]))
     {
         setFileTime(guest, 0, ms);
         assert.equal(written.getBigUint64(0, true),

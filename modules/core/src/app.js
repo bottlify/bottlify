@@ -88,7 +88,7 @@ import { openProcessWorker } from './host/process-worker.js';
 import { createTranslatorPool } from './host/pool/pool.js';
 import { createInputRoute } from './layers/input/route.js';
 import { mobileOrSafari, tailCallsFault, withoutFaultingTailCalls } from './tail-calls.js';
-import { createModuleTable, pathKey } from './process/module-table.js';
+import { createModuleTable, namesPath, pathKey } from './process/module-table.js';
 import { createSystemModules } from './process/system-modules.js';
 import { libraryPlaces } from './process/library-layout.js';
 import { bindSidecar } from './process/sidecar.js';
@@ -2724,7 +2724,7 @@ async function buildApp(options){
      *
      * @param {string | null} name
      */
-    const moduleUnderContext = name=>(name && !/[\\/]/.test(name)
+    const moduleUnderContext = name=>(name && !namesPath(name)
         ? faceFor(name, activation?.redirect(name) ?? null) : null) ?? findModule(name);
     // Here, as a library may ask for another's addresses while it is made.
     await options.libraryPlaces?.measure?.([...modules.all()], memory);
