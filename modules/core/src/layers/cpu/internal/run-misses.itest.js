@@ -172,8 +172,9 @@ function programOf(seed, bits, home){
 
 /**
  * @param {number} seed @param {32 | 64} bits @param {boolean} home @param {object} cork
+ * @param {(h: any, trap: number) => void} [turns]  told of each of the program's host calls
  */
-async function run(seed, bits, home, cork){
+async function run(seed, bits, home, cork, turns = undefined){
     const { body, routine, table, raised, late, act } = programOf(seed, bits, home);
     const memory = await createMemory({ memory: { hot: 2 ** 30, window: 2 ** 31 } });
     const h = createCorkHost({ memoryBudget: testAccount(), engine, run: memory,
@@ -217,7 +218,10 @@ async function run(seed, bits, home, cork){
         return true;
     });
     let traps = 0;
-    h.onTrap(()=>act(h, traps++));
+    h.onTrap(()=>{
+        turns?.(h, traps);
+        act(h, traps++);
+    });
     for (const [name, value] of Object.entries({ eax: seed, ebx: ~seed, ecx: TURNS, edx: PORT,
         esp: START, ebp: TABLE, eip: CODE }))
     {
@@ -280,6 +284,73 @@ function bothKinds(cork, code){
 
 const SEEDS = 24;
 
+/** What a process turns to for good as it runs, its loop long translated: reads tested, once the
+ * program closed a page, then stores through esp, once a stack was left.
+ * @param {any} h @param {number} trap */
+const turnsStrict = (h, trap)=>{
+    if (trap === 5)
+    {
+        h.readsDenied();
+    }
+    else if (trap === 10)
+    {
+        h.testStacks('as a stack left has it');
+    }
+};
+
+for (const checkReads of [undefined, true])
+{
+    test(`an offset of a quadword past 4 GiB is no address below it, ${checkReads
+        ? 'reads tested' : 'as a program starts'}`, async()=>{
+        const [near, far] = [NEAR + 0x10, ABOVE + NEAR + 0x10];
+        const offset = [...le(near), ...le(1)];
+        // mov eax, [far]; add ebx, eax - and inc eax; mov [far], eax
+        for (const [name, access] of Object.entries({ load: [0xa1, ...offset, 0x01, 0xc3],
+            store: [0xff, 0xc0, 0xa3, ...offset] }))
+        {
+            const left = [];
+            let ran = 0;
+            for (const cork of [{ translate: false }, { checkReads }])
+            {
+                const memory = await createMemory({ memory: { hot: 2 ** 30, window: 2 ** 31 } });
+                const h = createCorkHost({ memoryBudget: testAccount(), engine, run: memory,
+                    memorySize: 2 ** 30, bits: 64, space: 2 ** 33, trapPort: PORT,
+                    entryVector: 0x7000, initialStack: START, stack: /** @type {any} */ (
+                        THREAD_STACK), closedBelow: FRAME,
+                    cork: { sliceMs: Infinity, hashSlots: 1 << 16, hotThreshold: 1,
+                        worker: false, clock: 'virtual', ...cork } });
+                for (const at of [CODE, NEAR, ABOVE + NEAR, THREAD_STACK[0]])
+                {
+                    assert.ok(h.back(at, at + FRAME));
+                }
+                h.writePhysical(near, Uint8Array.from(le(0x1111)));
+                h.writePhysical(far, Uint8Array.from(le(0x2222)));
+                // L: the access; dec ecx; jnz L; hlt
+                const code = [...access, 0xff, 0xc9];
+                h.writePhysical(CODE, Uint8Array.from([...code, 0x75, -(code.length + 2) & 0xff,
+                    0xf4]));
+                for (const [register, value] of Object.entries({ eax: 5, ecx: 300, eip: CODE,
+                    esp: THREAD_STACK[1] - 0x100 }))
+                {
+                    h.writeReg32(/** @type {'eax'} */ (register), value);
+                }
+                for (let k = 0; k < 100 && !h.halted(); k++)
+                {
+                    h.runSlice(300);
+                    h.cork().noteHot(CODE, 0);
+                    await h.cork().translatePending();
+                }
+                left.push([h.halted(), h.readReg64('rax'), h.readReg64('rbx'),
+                    ...h.readPhysical(near, 4), ...h.readPhysical(far, 4)]);
+                ran = h.corkFigures().retired;
+                memory.close();
+            }
+            assert.deepEqual(left[1], left[0], name);
+            assert.ok(ran > 300, `${name}: ${ran} instructions translated`);
+        }
+    });
+}
+
 for (const [bits, home] of /** @type {const} */ ([[32, false], [64, false], [32, true],
     [64, true]]))
 {
@@ -291,8 +362,13 @@ for (const [bits, home] of /** @type {const} */ ([[32, false], [64, false], [32,
             const interpreted = await run(seed, bits, home, { translate: false, flatSpace: false });
             const table = await run(seed, bits, home, { flatSpace: false });
             const flat = await run(seed, bits, home, {});
+            // As a program that met a fault on a closed page runs from then on.
+            const tested = await run(seed, bits, home, { checkReads: true });
+            const turned = await run(seed, bits, home, {}, turnsStrict);
             assert.deepEqual(table.left, interpreted.left, `seed ${seed}: at the table`);
             assert.deepEqual(flat.left, interpreted.left, `seed ${seed}: over the run`);
+            assert.deepEqual(tested.left, interpreted.left, `seed ${seed}: its reads tested`);
+            assert.deepEqual(turned.left, interpreted.left, `seed ${seed}: strict midway`);
             assert.deepEqual([flat.framesMapped, table.framesMapped, table.tabled],
                 [false, true, 0], `seed ${seed}`);
             met.tabled += flat.tabled;
