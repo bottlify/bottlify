@@ -3437,8 +3437,8 @@ Other hardware is not tried: `graphics.compressedTextures: false` is the way bac
 One was asked for as soon as two threads were ready at once, or as the last run had them, and went
 only after ten seconds without one slice: a thread of a millisecond a second held a worker, its
 translator and its code for good. Now one more is asked for once the time threads stood ready with
-every open executor busy comes to what an opening costs, 4 to 5 s of a game's load, what was lost
-fading over a minute; one goes when for a long time next to nothing ran on it, nor the threads that
+every open executor busy comes to what an opening costs, 0.4 s, what was lost fading over ten
+seconds, so that a steady loss under 4 % opens none; one goes when for a long time next to nothing ran on it, nor the threads that
 live there: a hundredth of each second keeps it, a millisecond does not. It went at first when all
 were seldom busy at once, and a game's main thread that filled one lost it every half minute, a
 second of slow frames each time, while the process's own played the graphics between turns. A thread
@@ -3448,20 +3448,18 @@ on the process's own by turns, told one of its mask by `cpuid` and GetCurrentPro
 its waiting counts as any other's. Two bound to different processors so run in turn, not at once,
 until one is worth opening; `cpu.eager` opens all as before, and the most stays A326's. A thread
 that spins without a call into the host cannot be told from one that computes: it may have one
-opened for nothing, and the report names it. It asked at first for three seconds running of a third
-each, and forgot all at the first below: one game's burst at its start, two to five seconds long,
-opened one at 7 s in one start and none till 48 s in another. What was lost does not tell a load
-from play: one game lost a quarter of each second in both, and by that alone one opened in the
-middle of every load. The code made does: twenty seconds of eight loads of two games made 12 % and
-more of all made by then, and of play soon under 6, relinks left out; and code taken ready is none
-of it, or a second start would wait as the first. Over ten seconds three of the eight loads had a
-pause under 4 %, and one opened in it. So one waits for that to fall under 6 % or under 1 MB, for
-what an opening costs is bytes of code, two minutes at most, for a program that never stops making
-code. Nor is one that opened given to threads at once: a game's main thread put on it interpreted
-for three seconds and stood in frames of half a second to one and a half, while it took 1,500
-regions one by one as it met them. So it takes first what the program entered lately, 16 regions at
-a time for the store's reads are the process's to answer, and threads come when that is there. What
-an opening costs is measured, on two games; the fade and the two minutes are chosen. *2026-12-25.*
+opened for nothing, and the report names it. What was lost does not tell a load
+from play, and one opened in a load makes some longer: Doom 3's second start had its level at 45 s
+for 39, and 50 frames a second there for 41; System Shock's at 68 for 58, and 9 frames for 3 (three
+runs each, by turns). New code does not tell them either: over twelve loads of the two, a wait for
+three or four seconds of little of it ended 20 to 35 s before the level, in a load's pauses, and
+one for five or six up to 43 s after. By twenty seconds a level was played on one executor for 26 s.
+Nor is one that opened given to threads at once: a game's main thread put on it interpreted for
+three seconds and stood in frames of half a second to one and a half, while it took 1,500 regions
+one by one as it met them. So it takes first what the program entered lately, by whole batches and
+the hottest first, and threads come when that is there or after two seconds: asked for by sixteens,
+half of a game's 4,600 regions took twenty. The fade is chosen.
+*2026-12-25.*
 
 **A329. User-mode scheduling is there in a 64-bit process and refuses.** Windows 7 to 10 on x64
 have kernel32's thirteen UMS functions. The engine does not let a program switch its own threads,

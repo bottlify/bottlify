@@ -247,7 +247,6 @@ test('programs run on another executor in a worker leave what they leave on the 
             const made = moduleBytes - relinkBytes;
             assert.ok(remote.newCodeBytes() > made / 2 && remote.newCodeBytes() <= made + 512,
                 `${remote.newCodeBytes()} of ${made} bytes`);
-            assert.equal(remote.readyCodeBytes(), 0, 'it had none to take');
         }
         finally
         {

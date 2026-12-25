@@ -6199,8 +6199,6 @@ export function createCorkHost(config){
         /** Asks for a region before it is run. @param {number} entry @param {number} top */
         warm: (entry, top)=>(runtime.warm ? runtime.warm(entry, top) : false),
         regionCount: ()=>runtime.regionCount?.() ?? 0,
-        /** And those it took ready. */
-        readyCodeBytes: ()=>runtime.readyCodeBytes?.() ?? 0,
         trapCrossings: ()=>trapCrossings,
         /** The I/O ports the program touched other than the trap port. */
         ports: ports.diagnostics,

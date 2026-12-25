@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { NEED_RULE, createExecutorNeed } from './executor-need.js';
 
-const { windowMs, opening, fade, closeAfter, newCodeOver, newCodeWait } = NEED_RULE;
+const { windowMs, opening, fade, closeAfter } = NEED_RULE;
 /** The windows of a loss without a pause till one opens. */
 const openAfter = Math.ceil(-Math.log(1 - opening / windowMs * (1 - Math.exp(-windowMs / fade)))
     * fade / windowMs);
@@ -88,86 +88,48 @@ test('threads that all compute get an executor each, one after the other, and ke
 
 test('a burst cheaper than an opening opens none, however often, nor does one thread', ()=>{
     assert.deepEqual(over(()=>1, 1000), []);
-    // Four compute for half a second of every ten.
-    assert.deepEqual(over(ms=>ms % 10_000 < 500 ? 4 : 1, 1000), []);
+    // Four compute for a fifth of a second of every ten.
+    assert.deepEqual(over(ms=>ms % 10_000 < 200 ? 4 : 1, 1000), []);
     // One worth an opening opens one, wherever its edges fall on the windows.
     for (let from = 0; from < 1000; from += 100)
     {
-        const [{ window, opened }] = over(ms=>ms > 5000 + from && ms < 10_700 + from ? 2 : 1, 40);
-        assert.ok(opened && window <= 12, `a burst of 5.7 s from ${from} ms on: at ${window}`);
+        const [{ window, opened }] = over(ms=>ms > 5000 + from && ms < 5500 + from ? 2 : 1, 20);
+        assert.ok(opened && window <= 7, `a burst of half a second from ${from} ms on: at ${
+            window}`);
     }
 });
 
-test('a game\'s burst at its start opens none, and the long load of a level does', ()=>{
-    // System Shock's first seconds in four starts, the part of each a second one could have used.
-    // By three seconds running of a third some starts opened one here and some 40 s later, and
-    // one opened here showed its first frame 4 to 5 s later than none did.
-    for (const [name, parts, opens] of /** @type {[string, number[], boolean][]} */ ([
-        ['start 1', [0, 0, 2, 70, 94, 89, 90, 18, 5, 0], false],
-        ['start 2', [0, 0, 42, 73, 91, 91, 91, 41, 0, 0], false],
-        ['start 3', [0, 25, 53, 82, 7, 0, 0, 0, 0, 0], false],
-        ['start 4', [0, 0, 0, 24, 3, 0, 0, 0, 0, 0], false],
-        // The level's load, from the third start's twentieth second on.
-        ['load', [1, 35, 62, 40, 46, 38, 47, 53, 63, 47, 64, 60, 43, 47, 12], true]]))
+test('a level that wants two threads at once asks for a second executor within three seconds, and'
+    + ' a program that loses nothing never does', ()=>{
+    // The per cent of each second lost for want of one, from the level's first on, in two games.
+    for (const [name, lost, opens] of /** @type {[string, number[], boolean][]} */ ([
+        ['System Shock', [54, 53, 59], true], ['Doom 3', [26, 18, 38], true],
+        ['Doom 3, second start', [24, 29, 22], true],
+        ['one that loses a little', new Array(600).fill(3), false],
+        ['one that loses nothing', new Array(600).fill(0), false]]))
     {
         const need = createExecutorNeed();
         need.look(0, [], false);
-        let asked = 0;
-        for (const [second, part] of parts.entries())
+        let asked = false;
+        for (const [second, part] of lost.entries())
         {
             need.waited(part * 10);
             need.look((second + 1) * 1000, [], false);
-            asked ||= need.wantsMore() ? second + 1 : 0;
+            asked ||= need.wantsMore();
         }
-        assert.equal(asked > 0, opens, `${name}: asked at ${asked}`);
-        assert.ok(asked <= 13, `${name}: asked at ${asked}`);
+        assert.equal(asked, opens, name);
     }
 });
 
-test('none opens while the program\'s code is being made, and one that never stops waits its'
-    + ' time out', ()=>{
-    /** The window one is asked for in, `made` the bytes made by each window's end.
-     * @param {(window: number) => number} made  in KB @param {number} windows
-     * @param {number} [ready] */
-    const askedIn = (made, windows, ready = 0)=>{
-        const need = createExecutorNeed();
-        need.look(0, [], false, 0);
-        for (let window = 1; window <= windows; window++)
-        {
-            need.waited(windowMs / 2);
-            need.look(window * windowMs, [], false, made(window) * 1024, ready * 1024);
-            if (need.wantsMore())
-            {
-                return window;
-            }
-        }
-        return 0;
-    };
-    const enough = askedIn(()=>1000, 100);
-    assert.ok(enough > openAfter && enough <= 2 * openAfter, `no code made: in ${enough}`);
-    // All of a small program's code is new at its start, and is soon made again.
-    assert.equal(askedIn(window=>Math.min(200, 100 * window), 100), enough, 'a program of 200 KB');
-    assert.ok(askedIn(window=>2000 * Math.min(window, 3), 100) > newCodeOver, 'one of 6 MB waits');
-    // A load of 60 s, with a pause of 5 in it, and then play that makes next to none.
-    const load = (/** @type {number} */ window)=>1000 * Math.min(window, 60)
-        - 1000 * Math.min(5, Math.max(0, window - 40)) + 20 * Math.max(0, window - 60);
-    const after = askedIn(load, 200);
-    assert.ok(after > 60 && after <= 60 + newCodeOver, `after the load: in ${after}`);
-    // An even stream for ever, as a managed program's: its share falls by itself.
-    const even = askedIn(window=>1000 * window, 400);
-    assert.ok(even >= newCodeWait && even <= newCodeWait + 2 * newCodeOver, `even: in ${even}`);
-    // Started before: nearly all is there from the first, and what is still made is little of it.
-    const again = askedIn(load, 200, 200_000 / 0.8);
-    assert.ok(again <= 2 * newCodeOver, `a second start: in ${again}`);
-    // Ever more code: a tenth of all of it is always new.
-    const never = askedIn(window=>10_000 * 1.02 ** window, 400);
-    assert.ok(never > newCodeWait && never <= newCodeWait + 2 * newCodeOver, `in ${never}`);
+test('two threads that compute have two executors where eight may open: what was lost while the'
+    + ' second came asks for no third', ()=>{
+    assert.deepEqual(over(()=>2, 100, 8), [{ window: openAfter, opened: true, open: 2 }]);
 });
 
 test('a filler kept waiting and a thread that stands ready are lost time alike, not twice', ()=>{
     for (const [waits, kept, opens] of /** @type {[number, number, boolean][]} */ ([
-        [0.1, 0, true], [0, 0.1, true], [0.05, 0.05, false], [0.05, 0.1, true],
-        [0, 0.05, false]]))
+        [0.05, 0, true], [0, 0.05, true], [0.03, 0.03, false], [0.03, 0.05, true],
+        [0, 0.03, false]]))
     {
         const need = createExecutorNeed();
         need.look(0, [], false);
@@ -239,7 +201,7 @@ test('a slice longer than a window counts as the windows it lasted, an idle stre
     const need = createExecutorNeed();
     const one = [{ index: 1 }];
     need.look(0, [], false);
-    const long = opening;
+    const long = 5 * windowMs;
     need.waited(long);
     assert.equal(need.look(long, [], false), true);
     assert.equal(need.wantsMore(), true);

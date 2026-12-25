@@ -880,7 +880,6 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
             out[at + 2] = state.load(Word.REGIONS);
             return out;
         },
-        readyCodeBytes: ()=>state.load(Word.READY_CODE) * 1024,
         /** Why its worker went after it was ready, the process not ending it; null while it runs. */
         lost: ()=>lost,
         /**

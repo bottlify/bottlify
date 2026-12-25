@@ -48,11 +48,11 @@ test('what the other executors took off the first is told against one doing it a
 test('when executors came by need and went is said with what was lost, and who spun', ()=>{
     assert.deepEqual(describeNeed({ soonAgain: 0, spun: { render: 3, main: 40 }, lost: '0 9 13',
         accounts: '280/0/1500+6/85/3',
-        heldOff: 3, newCode: 0.071, changes: [
-            { atMs: 12_340, index: 1, opened: true, lostMs: 1310, heldOff: 41 },
+        changes: [
+            { atMs: 12_340, index: 1, opened: true, lostMs: 1310 },
             { atMs: 95_000, index: 1, opened: false, lostMs: 20 }] }), [
-        'executors by need: 1 asked for at 12.3 s, 1.3 s lost for want of it, 41 s held off by'
-            + ' new code; 1 let go at 95.0 s; one more waits: 7 % new code; 0 back within a minute',
+        'executors by need: 1 asked for at 12.3 s, 1.3 s lost for want of it; 1 let go at'
+            + ' 95.0 s; 0 back within a minute',
         '  lost for want of one as each second ended, in tenths of a second: 0 9 13',
         '  each second, by executor, M instructions / per cent interpreted / regions held:'
             + ' 280/0/1500+6/85/3',
