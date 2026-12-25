@@ -1710,6 +1710,50 @@ test('a change of how code is made leaves its pages as ones no store wrote', asy
     assert.equal(h.corkDiagnostics().invalidations, 0, 'nothing was written');
 });
 
+test('code away on the translator as the run is holed comes back as none that wraps its reads',
+    async t=>{
+        const run = await createMemory({ memory: { hot: SPACE_RAM, window: 2 ** 31 } });
+        const h = spaceHost({ run, cork: { flatSpace: true, worker: true, bundleId: 'test' } });
+        const cork = h.cork();
+        t.after(()=>cork.flush());
+        const until = Date.now() + 20_000;
+        const turn = ()=>new Promise(resolve=>setTimeout(resolve, 1));
+        while (!h.corkDiagnostics().translatorsReady && Date.now() < until)
+        {
+            await turn();
+        }
+        assert.ok(h.back(0x20000, 0x30000));
+        for (let lap = 0; lap < 10; lap++)
+        {
+            cork.runWhole();
+            // mov eax, lap; add eax, [ebx]; hlt - code no lap before made, and with no store
+            // through the stack, which would have it refused for that alone.
+            const starts = Array.from({ length: 8 }, (_, k)=>0x20000 + lap * 0x1000 + k * 0x80);
+            starts.forEach((at, k)=>h.writePhysical(at,
+                Uint8Array.of(0xb8, lap, k, 0, 0, 0x03, 0x03, 0xf4)));
+            starts.forEach(at=>cork.noteHot(at, 0, 64));
+            void cork.translatePending();
+            // Flipped a little later each lap: before it is sent, and while it is away.
+            for (let k = 0; k < lap; k++)
+            {
+                await new Promise(resolve=>setImmediate(resolve));
+            }
+            cork.runHoled();
+            while (starts.some(at=>cork.entryOf(at, 0) < 0) && Date.now() < until)
+            {
+                await turn();
+                await cork.translatePending();
+            }
+            for (const at of starts)
+            {
+                const record = cork.recordOf(cork.entryOf(at, 0));
+                assert.ok(record !== undefined && !record.wrapped,
+                    `0x${at.toString(16)}, lap ${lap}`);
+            }
+        }
+        assert.ok(h.corkDiagnostics().dropped > 0, 'code was away as the run changed');
+    });
+
 for (const [how, shut] of /** @type {[string, (h: any, on: boolean) => void][]} */ ([
     ['held for a reader', (h, on)=>assert.ok(h.holdPages(0x24000, 0x1000, on))],
     ['closed by the program', (h, on)=>assert.ok(h.pageAccess(0x24000, 0x1000, !on))]]))
