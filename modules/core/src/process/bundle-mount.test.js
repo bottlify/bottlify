@@ -38,7 +38,9 @@ import { fileFetcher, writeBundle } from '../bundle-node.js';
 import { Codec, HEADER_SIZE } from '../layers/filesystem/internal/bundle/format.js';
 import { BLOCK_MISS } from '../layers/filesystem/internal/bundle/source.js';
 import { fromBytes, fromRead } from '../bundle-fetch.fixture.js';
-import { placesLength, pour } from '../bundle-fetch.js';
+import { placesLength, pour, rangeFetcher } from '../bundle-fetch.js';
+import { served } from '../served-ranges.fixture.js';
+import { openWorker as openThread } from '../system/open-worker.js';
 
 const BLOCK = 4096;
 
@@ -99,10 +101,10 @@ async function containerOf(codecs, blockSize = BLOCK){
  *
  * @param {import('../bundle-fetch.js').BundleFetch} fetch
  * @param {{ budget?: number, local?: boolean, retry?: any, home?: any,
- *     framesOf?: () => Promise<typeof recordFrames | null> }} [options]
+ *     framesOf?: () => Promise<typeof recordFrames | null>, openWorker?: any }} [options]
  */
 async function mounted(fetch, { budget = 4 << 20, local = false, retry = QUICK, home,
-    framesOf = async()=>recordFrames } = {})
+    framesOf = async()=>recordFrames, openWorker } = {})
 {
     const run = home ?? await openRunCache({ budget });
     const events = createEvents();
@@ -117,7 +119,7 @@ async function mounted(fetch, { budget = 4 << 20, local = false, retry = QUICK, 
     events.on('divergence', (/** @type {any} */ payload)=>divergences.push(payload));
     const bundle = /** @type {any} */ (await mountBundle({ options: { bundle: {
         fetch, store: null, prefetch: false, prefix: '', local, retry } }, events, home: run,
-    framesOf }));
+    framesOf, openWorker }));
     return { run, bundle, retries, losses, divergences, close(){
         bundle.stop();
         run.close();
@@ -281,6 +283,50 @@ test('blocks are checked on the unpacker\'s thread once it is there: the engine\
     finally
     {
         run.close();
+    }
+});
+
+test('the thread lost in the middle of a request: what it was asked for is brought again, and what '
+    + 'came whole before is kept', async()=>{
+    const size = READ_AHEAD_BYTES / 4;
+    const { file, container } = await containerOf('SDZSSSSSSSSSSDZS', size);
+    const server = await served(container);
+    /** @type {any[]} */
+    const workers = [];
+    const run = await mounted(rangeFetcher(server.url), { budget: 64 << 20,
+        openWorker: async(/** @type {[URL, string]} */ ...asked)=>{
+            const worker = await openThread(...asked);
+            workers.push(worker);
+            return worker;
+        } });
+    try
+    {
+        assert.ok(Buffer.from(file.buffer, 0, size).equals(await readOf(run.bundle, 0, size)));
+        while (run.bundle.unpacked().blocks === 0)
+        {
+            await new Promise(resolve=>setTimeout(resolve, 5));
+        }
+        const before = run.bundle.unpacked().requests;
+        server.state.how = 'silent';
+        const far = size * 12;
+        const read = readOf(run.bundle, far, file.length - far);
+        while (run.bundle.unpacked().requests === before)
+        {
+            await new Promise(resolve=>setTimeout(resolve, 5));
+        }
+        // Its first half comes, and no more; then the thread goes.
+        await new Promise(resolve=>setTimeout(resolve, 50));
+        server.state.how = 'whole';
+        await workers.at(-1).raw.terminate();
+        assert.ok(Buffer.from(file.buffer, far).equals(await read), 'the read has its bytes');
+        assert.equal(run.bundle.unpacked().lost, 1, 'the one ended, none before it');
+        assert.match(run.retries[0].reason, /thread that fetched it is gone/);
+        assert.equal(run.losses.length, 0);
+    }
+    finally
+    {
+        run.close();
+        server.close();
     }
 });
 
