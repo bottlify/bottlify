@@ -10,8 +10,8 @@ import { Worker } from 'node:worker_threads';
 import { storesOnCode } from './code-granules.js';
 import { SharedSwitch, createSharedCode, sharedCodeBytes } from './shared-code.js';
 import { random } from '../testing/sequences.js';
-import { PAGE, Tables, frameTableOf, nullFrameOf, ownLayout, pageFlagsAt, pagesFor, tablesSize }
-    from './layout.js';
+import { PAGE, Tables, frameTableOf, inRun, nullFrameOf, ownLayout, pageFlagsAt, pagesFor,
+    tablesSize } from './layout.js';
 import { mapFrame, markFrameClosed } from '@bottlify/cellar';
 import { createCodeWrites } from './code-writes.js';
 import { createCorkRuntime } from './runtime.js';
@@ -472,6 +472,31 @@ test('closing a page under flat addressing replaces old reads on every executor'
     assert.equal(b.diagnostics().framesMapped, true);
     assert.equal(b.readsChecked(), false, 'the frame table now checks the closed page');
     assert.equal(b.entryOf(entry), -1);
+});
+
+test('a stack that lies elsewhere has every executor test its stores while a page is away', ()=>{
+    const { a, b } = sharedRuntimes(inRun(ownLayout({ ramSize: 4 << 20, ramBase: 0,
+        stateAt: 4 << 20, hashSlots: 1 << 16 }), { at: 1 << 16, bytes: 2 << 20 }));
+    /** @param {{ stacksLoose?: () => boolean }[]} of */
+    const loose = (...of)=>of.map(one=>one.stacksLoose?.());
+    for (const one of [a, b])
+    {
+        one.runWhole?.();
+        one.takeCodeWrites();
+    }
+    assert.deepEqual(loose(a, b), [true, true]);
+    b.runHoled?.();
+    assert.deepEqual(loose(b), [true], 'every stack is at its place');
+    assert.equal(b.codeWaits?.(), false);
+    a.stackAstray?.('one of them');
+    assert.equal(b.codeWaits?.(), true, 'told as a call comes back, not at the next slice');
+    b.takeCodeWrites();
+    assert.equal(b.codeWaits?.(), false);
+    a.runHoled?.();
+    assert.deepEqual(loose(a, b), [false, false]);
+    b.runWhole?.();
+    assert.deepEqual(loose(b), [true], 'with all there none is tested');
+    assert.equal(/** @type {any} */ (b.diagnostics()).stackAstrayFor, 'told by another executor');
 });
 
 test('shared stores replace the page without keeping a comparison copy', async()=>{
