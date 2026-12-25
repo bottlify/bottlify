@@ -1,0 +1,146 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * A stored region looked at over the guest's bytes where they lie: what the look reads is what
+ * the host's `read` answers, it copies nothing where no other thread writes the code, and where
+ * one may, what it keeps is what it hashed.
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { bytesPerCall } from '../../../../tools/fixtures/allocation.mjs';
+import { formRegion } from '../region.js';
+import { piece, random } from '../testing/seeded-pieces.js';
+import { createCodeWrites } from './code-writes.js';
+import { FRAME_CHECK } from '@bottlify/cellar';
+import { mmuAt, ownLayout, pageFlagsAt, pagesFor, tablesSize } from './layout.js';
+import { PageFlag } from './pages.js';
+import { sharedCodeBytes } from './shared-code.js';
+import { baseState } from './state.js';
+import { regionOfSummary, sourcesOf, summaryOf } from './summary.js';
+
+const CODE = 0x2000, RAM = 1 << 20;
+
+/** A runtime's base over a memory of its own. @param {number} executors */
+function based(executors){
+    const layout = ownLayout({ ramSize: RAM, hashSlots: 1 << 16 });
+    const at = pagesFor(layout, tablesSize(layout)) * 65536;
+    const pages = Math.ceil((at + sharedCodeBytes(2)) / 65536);
+    const memory = new WebAssembly.Memory({ initial: pages, maximum: pages, shared: true });
+    const ram = new Uint8Array(memory.buffer, layout.ramBase, RAM);
+    let reads = 0;
+    const base = baseState({ memory, layout, imports: { trap: ()=>0, rdtsc: ()=>0 },
+        config: executors > 1 ? { sharedCode: { at, index: 0 } } : {},
+        read: address=>{
+            reads++;
+            return ram[address] ?? 0;
+        } });
+    return { base, layout, memory, ram, reads: ()=>reads };
+}
+
+/** A region of a loop, as a record says it. @param {(address: number) => number} read */
+function recordOf(read){
+    const full = formRegion(read, CODE, {});
+    return { full, summary: summaryOf(full, 0) };
+}
+
+test('a look over the guest\'s bytes reads what the host\'s read answers', ()=>{
+    const { base, layout, memory, ram, reads } = based(1);
+    const next = random(11);
+    for (let i = 0; i < RAM; i++)
+    {
+        ram[i] = next() * 256;
+    }
+    // A page not to be read here is the host's to answer.
+    const closed = 0x5000 / 4096;
+    new Uint8Array(memory.buffer)[pageFlagsAt(layout) + closed] |= PageFlag.INACCESSIBLE;
+    new Uint32Array(memory.buffer)[mmuAt(layout) / 4] |= FRAME_CHECK;
+    for (let look = 0; look < 40; look++)
+    {
+        const now = base.readsHere();
+        for (let run = 0; run < 20; run++)
+        {
+            const from = Math.floor(next() * (RAM + 8192));
+            for (let at = from; at < from + 40; at++)
+            {
+                assert.equal(now(at), ram[at] ?? 0, `at 0x${at.toString(16)}`);
+            }
+        }
+    }
+    const before = reads();
+    const now = base.readsHere();
+    for (let at = 0x3000; at < 0x5000; at++)
+    {
+        now(at);
+    }
+    assert.equal(reads(), before, 'the bytes there are read without the host');
+    now(closed * 4096);
+    assert.equal(reads(), before + 1, 'the closed page is asked of it');
+});
+
+test('where another executor may write the code, a region keeps the bytes that were hashed', ()=>{
+    for (const executors of [1, 2])
+    {
+        const { base, ram } = based(executors);
+        ram.set(piece(5, 40, 3).code, CODE);
+        const { full, summary } = recordOf(base.read);
+        assert.equal(base.copiesCode !== undefined, executors > 1);
+        const was = sourcesOf(summary, base.bytesAt);
+        const { copiesCode } = base;
+        // The other text is there as soon as the last span is copied.
+        let left = was.length;
+        const copy = copiesCode && ((/** @type {number} */ start, /** @type {number} */ end)=>{
+            const bytes = copiesCode(start, end);
+            if (--left === 0)
+            {
+                ram.set(piece(6, 41, 4).code, CODE);
+            }
+            return bytes;
+        });
+        const region = regionOfSummary(CODE, full.hash, summary, { read: base.read,
+            now: base.readsHere(), copy, formable: ()=>true, form: ()=>full });
+        assert.notEqual(region, null);
+        assert.deepEqual(region?.sources, executors > 1 ? was : undefined);
+        // And one of other bytes is refused either way.
+        ram[CODE + 1] ^= 0xff;
+        assert.equal(regionOfSummary(CODE, full.hash, summary, { read: base.read,
+            now: base.readsHere(), copy: copiesCode, formable: ()=>true, form: ()=>full }), null);
+    }
+});
+
+test('a look at a stored region copies none of its code', async()=>{
+    const { base, ram } = based(1);
+    ram.set(piece(5, 40, 3).code, CODE);
+    const { full, summary } = recordOf(base.read);
+    const from = { read: base.read, copy: base.copiesCode, formable: ()=>true, form: ()=>full };
+    const look = (/** @type {typeof base.copiesCode} */ copy)=>bytesPerCall(()=>{
+        regionOfSummary(CODE, full.hash, summary, { ...from, now: base.readsHere(), copy });
+    });
+    const [bare, copied] = [await look(base.copiesCode), await look(base.bytesAt)];
+    assert.ok(bare + 150 < copied, `${bare} bytes a look, ${copied} with its code copied`);
+});
+
+test('a stamp moves when any of its pages is written, and no write takes it back', ()=>{
+    const { base } = based(1);
+    const none = new Set();
+    const writes = createCodeWrites({ ...base, byPage: new Map(), counts: { invalidations: 0,
+        queueDrops: 0 }, candidates: { forget: ()=>0 }, watched: ()=>true, unpublish(){},
+    bringsIn: none, readsFaulted: none, stackCodeSeen: none, stackPages: none,
+    untestedFrom: new Map() });
+    const next = random(3);
+    const pages = [2, 3, 7, 9];
+    let last = writes.stamp(pages);
+    for (let i = 0; i < 200; i++)
+    {
+        const page = Math.floor(next() * 12);
+        writes.invalidatePage(page);
+        const now = writes.stamp(pages);
+        assert.equal(now > last, pages.includes(page), `page ${page}`);
+        assert.ok(now >= last);
+        last = now;
+    }
+});
