@@ -1027,6 +1027,7 @@ export function engineContractProblem(engineModule, url){
  *     address and x87 top, one after the other.
  * @property {(eip: number, top: number) => boolean | null} [warm]  Asks for a region ahead of
  *     running it: true once it is here, false where it is not to be had, null till then.
+ * @property {() => number} [regionCount]  The regions it holds.
  * @property {() => number} [readyCodeBytes]  Bytes taken ready from the store or a neighbour.
  * @property {() => Record<string, any>} [figures]  Of it, what the engine counts as it runs: no
  *     walk of what it holds, so it may be asked while the program plays.

@@ -2011,6 +2011,17 @@ export function createCpuModule(){
                 /** The bytes of code the open executors' translators made, relinks left out. */
                 newCodeBytes: ()=>state.ready.reduce((/** @type {number} */ sum, remote)=>
                     sum + remote.newCodeBytes(), state.host?.newCodeBytes?.() ?? 0),
+                /** What each open executor ran so far, by its index: instructions, those of them
+                 * interpreted, and the regions it holds. @param {Float64Array} out */
+                accountsInto(out){
+                    out[0] = state.host?.instructionCount?.() ?? 0;
+                    out[1] = state.host?.interpretedSteps?.() ?? 0;
+                    out[2] = state.host?.regionCount?.() ?? 0;
+                    for (const remote of state.ready)
+                    {
+                        remote.accountInto?.(out, remote.index * 3);
+                    }
+                },
                 /** And those they took ready. */
                 readyCodeBytes: ()=>state.ready.reduce((/** @type {number} */ sum, remote)=>
                     sum + remote.readyCodeBytes(), state.host?.readyCodeBytes?.() ?? 0),
