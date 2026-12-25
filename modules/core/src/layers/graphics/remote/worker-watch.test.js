@@ -115,7 +115,7 @@ test('a device\'s calls that may hold the thread are told, made as they were ask
 
 test('a claim that waits for room in the stash says which call the other thread was in', async()=>{
     const { run, ram, lending } = await lendingOver(40 << 20);
-    const lender = createLender({ lending, run, ramAt: ram.byteOffset,
+    const lender = createLender({ lending, identity: run.identity, ramAt: ram.byteOffset,
         ramBytes: ram.length, clock: sharedNow, lost: detail=>assert.fail(detail),
         beforeWait: ()=>thread.postMessage(big) });
     const thread = new Worker(`

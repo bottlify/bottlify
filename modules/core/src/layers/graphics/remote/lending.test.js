@@ -10,8 +10,7 @@ import { Worker } from 'node:worker_threads';
 import { FRAME_CHECK, FRAME_CLOSED, FRAME_OUT, FRAME_TRIMMED, createMemory, openMemory }
     from '@bottlify/cellar';
 import { settledBytes } from '../opengl/allocation.fixture.js';
-import { STASH_BYTES, STASH_STEP, createBorrower, createLender, placeLending, placeOf }
-    from './lending.js';
+import { STASH_BYTES, createBorrower, createLender, placeLending, placeOf } from './lending.js';
 import { lendingOver } from './lending.fixture.js';
 import { staleMemory } from '../../../system/stale-memory.fixture.js';
 import { NumberList } from '../internal/number-list.js';
@@ -28,15 +27,12 @@ const unexpected = detail=>assert.fail(`lost: ${detail}`);
  * @param {number} [ramBytes] @param {number} [tableAt]  where in the RAM a frame table lies
  * @param {() => void} [beforeWait]  the lender's: what sends its batch before a claim waits
  * @param {{ lost?: (detail: string) => void, recordOpen?: () => boolean,
- *     frameCount?: number, step?: number, run?: { step: () => number } }} [more]  the stash's
- *     first step (`lendingOver`), what answers for the run, and the lender's other options
+ *     frameCount?: number }} [more]  the
+ *     lender's other options
  */
-async function pair(ramBytes = 1 << 16, tableAt = -1, beforeWait = undefined, { step, run: how,
-    ...more } = {})
-{
-    const { run, ram, lending, frames, placed, borrowing } = await lendingOver(ramBytes, tableAt, 1,
-        0, 0, step);
-    const lender = createLender({ lending, run: { ...run, ...how },
+async function pair(ramBytes = 1 << 16, tableAt = -1, beforeWait = undefined, more = {}){
+    const { run, ram, lending, frames, placed, borrowing } = await lendingOver(ramBytes, tableAt);
+    const lender = createLender({ lending, identity: run.identity,
         ramAt: ram.byteOffset, ramBytes: ram.length, frames,
         lost: unexpected, ...beforeWait ? { beforeWait } : {}, ...more });
     const borrower = createBorrower(lending, placed, borrowing);
@@ -138,7 +134,7 @@ test('a range outside the RAM or of no bytes is not lent; one longer than the st
 test('a RAM whose first byte is not address 0 lends and claims by guest address', async()=>{
     const { run, ram, lending, borrowing } = await lendingOver();
     const base = 0x40000000;
-    const lender = createLender({ lending, run,
+    const lender = createLender({ lending, identity: run.identity,
         ramAt: ram.byteOffset, ramBytes: ram.length, base,
         lost: unexpected });
     const borrower = createBorrower(lending, address=>ram.byteOffset + address - base, borrowing);
@@ -237,7 +233,7 @@ test('a claim on a lend the played side is reading waits for the read to finish'
     `, { eval: true, workerData: { lending, at: placed(0, 1),
         module: new URL('./lending.js', import.meta.url).href,
         cellar: import.meta.resolve('@bottlify/cellar') } });
-    const lender = createLender({ lending, run,
+    const lender = createLender({ lending, identity: run.identity,
         ramAt: ram.byteOffset, ramBytes: ram.length,
         lost: unexpected });
     const slot = lender.lend(0, 4096);
@@ -448,7 +444,7 @@ test('a lend refused is counted by why: not in the memory',
 
 test('a lend made ahead that no one room of the stash holds is refused, never one in pieces,'
     + ' which no reader reads by its number', async()=>{
-    const { lender, read } = await pair(24 << 20, -1, undefined, { step: STASH_BYTES });
+    const { lender, read } = await pair(24 << 20);
     // The stash filled by the copies of 16 claimed lends of 1 MiB, every other one
     // read: 8 MiB free, in rooms of 1 MiB.
     const kept = [];
@@ -477,7 +473,7 @@ test('a claim whose copy finds no room sends the batch and waits for the read', 
     const { lender, borrower } = await pair(40 << 20, -1, ()=>{
         sent++;
         send();
-    }, { step: STASH_BYTES });
+    });
     // The stash filled by the copy of one claimed lend, not read.
     const full = lender.lend(0, STASH_BYTES - 4096);
     assert.ok(full >= 0);
@@ -524,7 +520,7 @@ test('a lend made ahead holds its copy\'s room from the lend: with the stash ful
 });
 
 test('a lend made ahead that finds no room in the stash is refused, and counted', async()=>{
-    const { lender } = await pair(40 << 20, -1, undefined, { step: STASH_BYTES });
+    const { lender } = await pair(40 << 20);
     assert.ok(lender.lend(0, STASH_BYTES, 'other', true) >= 0, 'the whole stash its room');
     assert.equal(lender.lend(24 << 20, 4096, 'other', true), -1, 'to be fenced');
     assert.equal(lender.diagnostics().aheadRoomless, 1);
@@ -539,7 +535,7 @@ test('a claim inside an open record over a lend not sent whose copy finds no roo
     /** @type {() => void} */
     let send = ()=>{};
     const { lender, borrower } = await pair(40 << 20, -1, ()=>send(),
-        { step: STASH_BYTES, lost: detail=>void lost.push(detail), recordOpen: ()=>open });
+        { lost: detail=>void lost.push(detail), recordOpen: ()=>open });
     // The stash filled by the copy of one claimed lend, not read.
     assert.ok(lender.lend(0, STASH_BYTES - 4096) >= 0);
     assert.equal(lender.claim(0, 1), true);
@@ -568,7 +564,7 @@ test('a claim inside an open record made to be owed waits for the record\'s end,
     const { ram, lender, borrower } = await pair(40 << 20, -1, ()=>{
         sends++;
         send();
-    }, { recordOpen: ()=>open, step: STASH_BYTES });
+    }, { recordOpen: ()=>open });
     assert.ok(lender.lend(0, STASH_BYTES - 4096) >= 0);
     assert.equal(lender.claim(0, 1), true);
     ram.fill(7, 24 << 20, (24 << 20) + 8192);
@@ -600,8 +596,7 @@ test('a lend stashed at once inside an open record owes the older one over it th
     async()=>{
         let open = false;
         const { ram, lender, borrower, read } = await pair(40 << 20, -1,
-            ()=>assert.ok(borrower.lends.borrow(older, ()=>{})),
-            { recordOpen: ()=>open, step: STASH_BYTES });
+            ()=>assert.ok(borrower.lends.borrow(older, ()=>{})), { recordOpen: ()=>open });
         assert.ok(lender.lend(0, STASH_BYTES - 8192, 'other', true) >= 0);
         const at = 24 << 20;
         ram.fill(7, at, at + 65536);
@@ -663,7 +658,7 @@ test('in a bottle of 256 MB, whose stash is a share of it, the largest lend is r
     const length = 16 * MIB;
     const at = run.place(length);
     const ram = new Uint8Array(run.memory.buffer, at, length);
-    const lender = createLender({ lending, run, ramAt: at, ramBytes: length,
+    const lender = createLender({ lending, identity: run.identity, ramAt: at, ramBytes: length,
         lost: unexpected });
     const borrower = createBorrower(lending, address=>at + address, openMemory(run.memory));
     ram[0] = 3;
@@ -678,73 +673,5 @@ test('in a bottle of 256 MB, whose stash is a share of it, the largest lend is r
         assert.ok(lender.settled(slot));
     }
     assert.equal(lender.lend(0, length, 'level', false, true), -1);
-    assert.ok(lender.lend(0, 4 * MIB - STASH_STEP, 'level', false, true) >= 0,
-        'one the stash holds beside its first step');
-});
-
-test('the stash takes a step of the run at first and more as copies fill it; each copy is read as'
-    + ' it was lent, and an empty step goes back', async t=>{
-    t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 });
-    const { run, ram, lender, read } = await pair(16 << 20);
-    const free = run.pages.free();
-    assert.deepEqual([lender.diagnostics().stashBytes, lender.diagnostics().stashSteps],
-        [STASH_STEP, 0]);
-    /** @type {number[]} */
-    const lends = [];
-    // Of a page, most of a step, and several steps in one piece.
-    const lengths = [4096, 200_000, 3 * STASH_STEP + 1, 60_000, 200_000, STASH_STEP];
-    lengths.forEach((length, k)=>{
-        const at = k << 21;
-        ram.fill(k + 1, at, at + length);
-        lends.push(lender.lend(at, length));
-        assert.equal(lender.claim(at, length), true);
-        ram.fill(0xee, at, at + length);
-    });
-    const { stashed, stashBytes, stashMost, stashLongest, stashSteps } = lender.diagnostics();
-    assert.equal(stashed, lengths.length);
-    assert.equal(stashLongest, 4 * STASH_STEP);
-    assert.ok(stashSteps >= 4 && stashMost === stashBytes && stashBytes > 4 * STASH_STEP);
-    assert.equal(run.pages.free(), free - (stashBytes - STASH_STEP) / 65536, 'pages of the run');
-    lends.forEach((lend, k)=>{
-        const bytes = read(lend, 0);
-        assert.equal(bytes.length, lengths[k]);
-        assert.ok(bytes.every(byte=>byte === k + 1), `lend ${k}`);
-    });
-    // Seen empty, and again some seconds after.
-    for (let look = 0; look < 3; look++)
-    {
-        t.mock.timers.tick(4000);
-        const lend = lender.lend(0, 16);
-        lender.claim(0, 16);
-        read(lend, 0);
-    }
-    assert.equal(lender.diagnostics().stashBytes, STASH_STEP);
-    assert.equal(lender.diagnostics().stashMost, stashMost, 'the most stays said');
-    assert.equal(run.pages.free(), free);
-});
-
-test('where the run has no step to give, a lend whose copy needs its room is refused, and a claim'
-    + ' waits for the read: no byte is another\'s', async()=>{
-    /** @type {() => void} */
-    let send = ()=>{};
-    const { ram, lender, borrower, read } = await pair(4 << 20, -1, ()=>send(),
-        { run: { step: ()=>-1 } });
-    ram.fill(1, 0, STASH_STEP);
-    const full = lender.lend(0, STASH_STEP);
-    lender.claim(0, STASH_STEP);
-    ram.fill(0xee, 0, STASH_STEP);
-    assert.equal(lender.lend(1 << 20, 4096, 'level', true), -1, 'ahead');
-    assert.equal(lender.lend(1 << 20, 4096, 'level', false, true), -1, 'stashed at once');
-    ram.fill(2, 1 << 20, (1 << 20) + 4096);
-    const own = lender.lend(1 << 20, 4096);
-    /** @type {Uint8Array[]} */
-    const seen = [];
-    send = ()=>assert.ok(borrower.lends.borrow(own, (bytes, offset, length)=>
-        void seen.push(bytes.slice(offset, offset + length))));
-    assert.equal(lender.claim(1 << 20, 4096), true, 'once it was read');
-    assert.ok(seen.length === 1 && seen[0].every(byte=>byte === 2));
-    assert.ok(read(full, 0).every(byte=>byte === 1));
-    const { stashBytes, stashStepless, aheadRoomless, stashRoomless } = lender.diagnostics();
-    assert.deepEqual([stashBytes, aheadRoomless, stashRoomless], [STASH_STEP, 1, 1]);
-    assert.ok(stashStepless > 0);
+    assert.ok(lender.lend(0, 4 * MIB, 'level', false, true) >= 0, 'one the stash holds');
 });

@@ -48,7 +48,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
         const table = { frames: host.framesAt(), frameCount: host.frameCount(),
             base: host.ramStart(), entryBytes: 4 };
         const lending = placeLending(run);
-        const lender = createLender({ lending, run, ...table, ramAt: table.base,
+        const lender = createLender({ lending, identity: run.identity, ...table, ramAt: table.base,
             lost: detail=>void lost.push(detail) });
         const other = openMemory(run.memory);
         const borrower = createBorrower(lending, (address, length)=>placeOf(
