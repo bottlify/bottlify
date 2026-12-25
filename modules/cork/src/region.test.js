@@ -10,6 +10,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { DecodeWorkspace, MODE_64 } from './decode/decoder.js';
 import { fingerprint } from './helpers.js';
 import { random } from './testing/sequences.js';
+import { eachCall, summaryOf, trackedAt, usesX87 } from './runtime/summary.js';
 import { emptyCode, formRegion, formShared, inlineReturns, instructionCount } from './region.js';
 
 /** A region over bytes placed at `base`. @param {number[]} bytes @param {number} [base] */
@@ -622,7 +623,7 @@ test('a region formed beside others is the one formed alone, what it read and as
         {
             formRegion(read, entry, { translatable, shared: found });
         }
-        shared += found.leaves.size;
+        shared += found.size;
         for (const entry of targets)
         {
             assert.deepEqual(formRegion(read, entry, { translatable, shared: found }),
@@ -631,6 +632,21 @@ test('a region formed beside others is the one formed alone, what it read and as
         }
     }
     assert.ok(regions > 100 && shared > 50, `${regions} regions, ${shared} leaf tests shared`);
+});
+
+test('a region formed in the record of the one before it answers nothing of that one\'s', ()=>{
+    // fld1; call +n; ret, or no x87: what a region is summed and tracked by differs each time.
+    const codes = [[0xd9, 0xe8, 0xe8, ...le32(0x100), 0xc3], [0xe8, ...le32(0x200), 0xc3],
+        [0xd9, 0xe8, 0xd9, 0xe8, 0xe8, ...le32(0x300), 0xc3], [0x40, 0xc3]];
+    const answers = (/** @type {boolean} */ once)=>codes.map(code=>{
+        const region = formRegion(at=>code[at - 0x1000] ?? 0xcc, 0x1000, { once, records: false });
+        /** @type {number[][]} */
+        const calls = [];
+        eachCall(summaryOf(region, 2), 2, (callee, top)=>calls.push([callee, top]));
+        return [calls, usesX87(region), region.entries.slice(), region.hash,
+            trackedAt(region, 2).ends.map(end=>end?.top)];
+    });
+    assert.deepEqual(answers(true), answers(false));
 });
 
 test('a 32-bit region never loses its last page to a wrapped instruction pointer', ()=>{
