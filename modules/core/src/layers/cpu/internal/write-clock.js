@@ -330,7 +330,7 @@ export function createWriteClock({ take, epochs }, run){
 const ASK_AGAIN = 32;
 
 /** How the clock asks for room: a look never waits for any. */
-const NO_WAIT = Object.freeze({ wait: false });
+const NO_WAIT = Object.freeze({ wait: false, name: 'writes' });
 
 /** What a look that found nothing written answers. @type {number[]} */
 const NO_PAGES = /** @type {any} */ (Object.freeze([]));

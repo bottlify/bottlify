@@ -828,7 +828,8 @@ export function createCpuModule(){
                 get memory(){
                     return runOf().memory;
                 },
-                /** @param {number} bytes @param {{ wait: boolean }} [options]  as the run's `place` */
+                /** @param {number} bytes
+                 * @param {{ wait?: boolean, name?: string }} [options]  as the run's `place` */
                 place(bytes, options){
                     const run = runOf();
                     const at = run.place(bytes, options);

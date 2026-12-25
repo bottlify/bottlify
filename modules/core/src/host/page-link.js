@@ -23,10 +23,12 @@ const PAGE_LINK_BYTES = 256 << 10;
 /**
  * The link's memory, placed in the run's memory for the run's life.
  *
- * @param {{ memory: WebAssembly.Memory, place: (bytes: number) => number }} run
+ * @param {{ memory: WebAssembly.Memory,
+ *     place: (bytes: number, options?: { name?: string }) => number }} run
  */
 export const placePageLink = run=>createLinkMemory({ capacity: PAGE_LINK_BYTES,
-    memory: run.memory, at: run.place(linkBytes({ capacity: PAGE_LINK_BYTES })) });
+    memory: run.memory, at: run.place(linkBytes({ capacity: PAGE_LINK_BYTES }),
+        { name: 'page' }) });
 
 /** The event must travel whole by structured clone to keep a native handle live. */
 const native = Symbol('native handle');

@@ -28,7 +28,7 @@ import { framePresenter } from './pictures.js';
  * The run's memory as this thread opened it (Cellar's `createMemory` or `openMemory`).
  *
  * @typedef {{ memory: WebAssembly.Memory, identity: import('@bottlify/cellar').Identity,
- *     place: (bytes: number) => number, give: (at: number) => void,
+ *     place: (bytes: number, options?: { name?: string }) => number, give: (at: number) => void,
  *     entryBytes?: number,
  *     hot: number }} RunMemory  `entryBytes`: a frame table's entries over it, 4 or 8
  */
@@ -366,7 +366,7 @@ const showing = connections=>{
  * @param {WorkerLink} link
  */
 const shownFor = (run, link)=>{
-    const at = run.place(SHOWN_BYTES);
+    const at = run.place(SHOWN_BYTES, { name: 'shown' });
     const shown = openShown(run.memory, at, true);
     link.link.tell('graphics', 'showing', [at]);
     return shown;
