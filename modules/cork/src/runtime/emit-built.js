@@ -19,7 +19,8 @@
  */
 
 import { digestOfText } from '../hash.js';
-import { emitRegion, finishModule, prepareModule } from '../emit/region.js';
+import { sameHash } from '../region-hash.js';
+import { emitRegionTo, finishModule, prepareModule } from '../emit/region.js';
 import { DecodeWorkspace } from '../decode/decoder.js';
 import { formRegion, formShared, formationOf, formedWith } from '../region.js';
 import { ModuleBuilder } from '../wasm/encoder.js';
@@ -229,7 +230,7 @@ function emitJobs(count, jobAt, layout, features, options, replay = undefined){
             return;
         }
         const { entryTop, checked, copies, precision, floats, ownWindows, frameFallback } = job;
-        const { entry, hash } = 'region' in job ? job.region : job;
+        const { entry } = 'region' in job ? job.region : job;
         try
         {
             const found = replay?.take?.(index, under, m);
@@ -245,7 +246,7 @@ function emitJobs(count, jobAt, layout, features, options, replay = undefined){
             else
             {
                 const region = 'region' in job ? job.region : replay?.form(index);
-                if (!region || region.hash !== hash)
+                if (!region || !sameHash(region, 'region' in job ? job.region : job))
                 {
                     changed(index);
                     return;
@@ -253,13 +254,11 @@ function emitJobs(count, jobAt, layout, features, options, replay = undefined){
                 say(index, `emitted: ${found}`);
                 // The emitter adds the function only once the region is written,
                 // so a region it fails on leaves the module as it was.
-                const translation = emitRegion(context, region,
+                emitRegionTo(rows.at(index), context, region,
                     { entryTop, checked: checked === true, copies: copies === true, precision,
                         floats: floats === true, frameFallback: frameFallback || 0,
                         ownWindows: ownWindows === true });
-                functionIndex = translation.functionIndex;
-                copiesIndex = translation.copiesIndex;
-                rows.emitted(index, translation);
+                ({ functionIndex, copiesIndex } = rows);
             }
             const exportName = exportNameOf(index);
             m.exportFunction(exportName, functionIndex);
@@ -324,7 +323,8 @@ export function relinkPages(buffer, layout, pages){
 }
 
 /**
- * @typedef {{entry: number, entryTop: number, hash: string, checked?: boolean,
+ * @typedef {{entry: number, entryTop: number, readonly hash: string, hashHigh?: number,
+ *     hashLow?: number, checked?: boolean,
  *     frameFallback?: number, ownWindows?: boolean, copies?: boolean,
  *     precision?: import('../emit/region.js').X87Precision, floats?: boolean,
  *     targets?: [number, number[]][], stops?: number[], bases?: [number, number][],
@@ -391,7 +391,8 @@ export function relinkBatch({ jobs, pages, ram, form, formable, from }, layout, 
     const batchFormable = formable === undefined ? given : new Set(formable);
     const decoder = idleDecoders.pop() ?? { workspace: new DecodeWorkspace(), chunks: [] };
     const { workspace, chunks } = decoder;
-    const live = ram === undefined ? null : over?.live ?? createLiveBytes(ram, given, chunks);
+    const live = ram === undefined ? null : over?.live ?? createLiveBytes(chunks);
+    over === undefined && ram !== undefined && live?.attach(ram, given);
     // A writer could change a byte between its decoding and its hash. On shared memory both
     // are given the first value observed.
     const stable = live !== null && typeof SharedArrayBuffer !== 'undefined'

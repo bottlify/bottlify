@@ -10,12 +10,13 @@
  * decoding and its hash are of the same bytes.
  */
 
+import { atWorkspaceEnd } from '../emit/workspace.js';
 import { readableFrameOffset } from './pages.js';
 
 /** The bytes a run of observed ones holds. */
 const RUN = 256;
 /** The runs kept from one use for the next. */
-const KEPT = 64;
+const KEPT = 256;
 
 /**
  * Bytes another thread may be writing, each read once: what decodes a region, what its hash is
@@ -64,17 +65,34 @@ export function observedBytes(read, chunks = []){
     };
 }
 
+/** The last memory read, whole and by its words: a batch after another reads the same.
+ * @type {{ bytes: Uint8Array, view: DataView }} */
+let whole = { bytes: new Uint8Array(0), view: new DataView(new ArrayBuffer(0)) };
+const none = whole;
+atWorkspaceEnd(()=>{ whole = none; });
+
+/** @param {ArrayBufferLike} buffer */
+function wholeOf(buffer){
+    // A shared memory that grew is another buffer.
+    if (whole.bytes.buffer !== buffer)
+    {
+        whole = { bytes: new Uint8Array(buffer), view: new DataView(buffer) };
+    }
+    return whole;
+}
+
 /**
- * @param {import('./emit-built.js').RelinkPages} ram
- * @param {{ has(page: number): boolean } | null} given  the pages that may be read, or all
+ * The guest's memory as code is read from it, once `attach` said which.
  * @param {Int16Array[]} [chunks]  runs kept from an earlier use
  */
-export function createLiveBytes(ram, given, chunks = []){
-    const memory = new Uint8Array(ram.buffer);
-    const view = new DataView(ram.buffer);
-    // Held, and by `byteLength`: V8 13.6 can take a `length` of 2 GiB for a negative one
-    // (`tools/checks/check-view-lengths.mjs`), and code would be read as zeros.
-    const end = memory.byteLength;
+export function createLiveBytes(chunks = []){
+    let memory = none.bytes;
+    let { view } = none;
+    let end = 0;
+    /** @type {import('./emit-built.js').RelinkPages | null} */
+    let ram = null;
+    /** @type {{ has(page: number): boolean } | null} */
+    let given = null;
     // The page read last, kept: forming reads a region's bytes in runs.
     let lastPage = -1;
     // Where it starts in the memory; -1 when it reads zeros.
@@ -82,7 +100,7 @@ export function createLiveBytes(ram, given, chunks = []){
     /** The byte there now. @param {number} address */
     const read = address=>{
         const page = address >>> 12;
-        if (page !== lastPage)
+        if (page !== lastPage && ram !== null)
         {
             lastPage = page;
             // A page past the memory - an import slot that names nowhere - is zeros.
@@ -94,9 +112,24 @@ export function createLiveBytes(ram, given, chunks = []){
         return lastAt < 0 ? 0 : memory[lastAt + (address & 0xfff)];
     };
     const observed = observedBytes(read, chunks);
-    return {
+    const live = {
         read,
         stable: observed.stable,
+        /**
+         * @param {import('./emit-built.js').RelinkPages} from
+         * @param {{ has(page: number): boolean } | null} pages  those that may be read, or all
+         * @returns {Uint8Array}  the memory's bytes
+         */
+        attach(from, pages){
+            ({ bytes: memory, view } = wholeOf(from.buffer));
+            // By `byteLength`: V8 13.6 can take a `length` of 2 GiB for a negative one
+            // (`tools/checks/check-view-lengths.mjs`), and code would be read as zeros.
+            end = memory.byteLength;
+            ram = from;
+            given = pages;
+            live.forget();
+            return memory;
+        },
         /** The frames are asked for again. */
         again(){
             lastPage = -1;
@@ -106,5 +139,15 @@ export function createLiveBytes(ram, given, chunks = []){
             lastPage = -1;
             observed.forget();
         },
+        /** The memory is let go too. */
+        release(){
+            live.forget();
+            ram = given = null;
+            memory = none.bytes;
+            ({ view } = none);
+            lastAt = -1;
+            end = 0;
+        },
     };
+    return live;
 }

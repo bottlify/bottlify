@@ -221,11 +221,14 @@ for (const variant of /** @type {const} */ (['x87', 'x64']))
     });
 
     test(`a region of the ${variant} image read before the next is formed is as one kept`, ()=>{
+        /** With what it has none of said too, as a kept record says it.
+         * @param {import('./region.js').SwitchTable | undefined} table */
+        const tableOf = table=>table && { entrySize: undefined, before: undefined, ...table };
         const lists = (/** @type {import('./region.js').Region} */ one)=>({
             entry: one.entry, hash: one.hash, bytes: one.bytes, full: one.full, moved: one.moved,
             entries: [...one.entries], stops: one.stops && [...one.stops], bases: one.bases,
             pages: [...one.pages], reads: [...one.reads ?? []], formable: [...one.formable ?? []],
-            refused: [...one.refused], tables: one.tables,
+            refused: [...one.refused], tables: one.tables?.map(tableOf),
             read: one.spans === undefined
                 ? one.sources?.map(({ start, bytes })=>[start, bytes.length])
                 : Array.from({ length: one.spans.count / 2 }, (_, i)=>[
@@ -233,7 +236,8 @@ for (const variant of /** @type {const} */ (['x87', 'x64']))
                     /** @type {any} */ (one.spans).words[2 * i + 1]]),
             summary: [...summaryOf(one, 0)],
             blocks: one.blocks.map(({ start, end, exit, first, count })=>
-                ({ start, end, exit: { ...exit, targets: [...exit.targets] }, first, count })) });
+                ({ start, end, exit: { ...exit, targets: [...exit.targets],
+                    table: tableOf(exit.table) }, first, count })) });
         for (const { entry } of regions)
         {
             for (const ran of [undefined, didRun])

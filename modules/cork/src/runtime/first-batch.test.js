@@ -202,6 +202,13 @@ for (const seed of [41, 42, 43])
         });
 }
 
+/** The bytes of a memory as they are now. @param {import('./emit-built.js').RelinkPages} ram */
+function liveOf(ram){
+    const live = createLiveBytes();
+    live.attach(ram, null);
+    return live.read;
+}
+
 test('a loop met while the region it is in is with a translator is not made twice', async()=>{
     let once = 0;
     for (let round = 0; round < 6; round++)
@@ -359,7 +366,7 @@ test('what is written as a translator reads it costs a region, not an answer', (
             unchanged++;
         }
         jobs.forEach((job, i)=>{
-            const now = formRegion(createLiveBytes(ram, null).read, job.entry, { maxBlocks: 128,
+            const now = formRegion(liveOf(ram), job.entry, { maxBlocks: 128,
                 stops: job.stops, translatable: address=>
                     /** @type {number[]} */ (job.formable).includes(address >>> 12) });
             const result = resultOf(anew.rows, i);
@@ -457,8 +464,11 @@ test('a batch that failed half way leaves nothing of itself in the next', ()=>{
             claimed: { buffer: claimed.buffer, at: 0, length: claimed.length,
                 ticket: ticketOf(round), before: [] } } }, progress);
     // Copied: a batch's records are the next one's.
-    const whole = structuredClone((({ firsts, jobs, pages: read, stops })=>
-        ({ firsts, jobs, pages: read, stops }))(batch(0, [0x1000, 0x2000])));
+    const copied = (/** @type {ReturnType<typeof formBatch>} */ made)=>structuredClone({
+        firsts: made.firsts.map(one=>('none' in one ? { ...one } : { ...one, pages: null })),
+        jobs: made.jobs.map(one=>({ ...one, pages: null })), pages: made.pages,
+        stops: made.stops });
+    const whole = copied(batch(0, [0x1000, 0x2000]));
     assert.deepEqual(whole.firsts.map(first=>'none' in first), [false, false]);
     claimed.fill(0);
     assert.throws(()=>batch(1, [0x2000, 0x1000], index=>{
@@ -469,7 +479,6 @@ test('a batch that failed half way leaves nothing of itself in the next', ()=>{
     }), /told to stop/);
     claimed.fill(0);
     const next = batch(2, [0x1000, 0x2000]);
-    assert.deepEqual([next.firsts, next.jobs, next.pages, next.stops],
-        [whole.firsts, whole.jobs, whole.pages, whole.stops]);
+    assert.deepEqual(copied(next), whole);
     assert.equal(next.over.alone.size, 0);
 });

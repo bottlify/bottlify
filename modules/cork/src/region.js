@@ -18,6 +18,7 @@
  * shape the emitter turns into one wasm function.
  */
 
+import { hashText, sameHash } from './region-hash.js';
 import { atWorkspaceEnd, openTables, closeTables, i32Room, i32Table, lastingI32Table,
     workspaceTranslation }
     from './emit/workspace.js';
@@ -25,7 +26,7 @@ import { RUNTIME_HELPERS, helperAt, helperInstructions } from './helpers.js';
 import { FNV_OFFSET, POSITION_OFFSET } from './hash.js';
 import { decode, decodeScratch, DecodeWorkspace, isX87Opcode } from './decode/decoder.js';
 import { flagsWritten } from './decode/flag-word.js';
-import { KeptList } from './kept-list.js';
+import { KeptList, ListsByLength, Records } from './kept-list.js';
 import { LeafNotes, Numbers } from './leaf-notes.js';
 import { whole } from './whole.js';
 import { PageSet } from './page-set.js';
@@ -107,6 +108,8 @@ import { IDENTITY, StackFold, stackEffect } from './emit/x87-stack.js';
  */
 
 /** @typedef {Pick<ReadonlySet<number>, 'has' | 'size'> & Iterable<number>} Pages */
+/** By a `ret` block's start, the return addresses it jumps to (`inlineReturns`).
+ * @typedef {{ get(start: number): number[] | undefined }} ReturnsBy */
 /**
  * @typedef {Object} Region
  * @property {number} entry
@@ -121,6 +124,8 @@ import { IDENTITY, StackFold, stackEffect } from './emit/x87-stack.js';
  *                                       ones a worker forming it again may, and no others
  * @property {SwitchTable[]} [tables]    the switch tables its jumps go through, read as data
  * @property {string} hash               of the decoded bytes, for the cache
+ * @property {number} [hashHigh]         of one formed `once`: the hash as its words, the text
+ * @property {number} [hashLow]          made of them when it is asked for (`region-hash.js`)
  * @property {{ start: number, bytes: Uint8Array }[]} [sources]  every byte forming read, as
  *                                       it read them: its blocks, and what it looked at past
  *                                       them -- a callee, a jump's target, a table
@@ -162,18 +167,45 @@ export const LEAF_BYTES = 512;
 export const FORM_DEPTH = 1;
 /** How large a callee formed into its caller may be, unless forming says otherwise. */
 const LEAF_LIMITS = Object.freeze({ blocks: LEAF_BLOCKS, bytes: LEAF_BYTES });
+/** @type {number[]} */
+const NO_TARGETS = [];
+
 /**
  * How a block ends (`Block`'s `exit`), every field there from its making: one added later gave
  * the exits as many shapes as orders, and one deleted for the next region made its object a
  * dictionary, looked up by name at each read and grown at each write.
  */
 class Exit {
+    /** Its own lists of one and two, once needed: a list set to no length gives its store up,
+     * and a block after another made one anew. @type {number[] | undefined} */
+    #one;
+    /** @type {number[] | undefined} */
+    #two;
+
+    /** @param {number} [target] @param {number} [fallthrough] */
+    goTo(target, fallthrough){
+        if (target === undefined)
+        {
+            this.targets = NO_TARGETS;
+        }
+        else if (fallthrough === undefined)
+        {
+            (this.targets = this.#one ??= [0])[0] = target;
+        }
+        else
+        {
+            const targets = this.targets = this.#two ??= [0, 0];
+            targets[0] = target;
+            targets[1] = fallthrough;
+        }
+    }
+
     /** @param {number} next */
     constructor(next){
         /** @type {ExitKind} */
         this.kind = 'cut';
-        /** @type {number[]} */
-        this.targets = [];
+        /** Where it goes: a list of its own (`goTo`), or one longer or shared. @type {number[]} */
+        this.targets = NO_TARGETS;
         this.next = next;
         this.backEdge = false;
         /** @type {import('./decode/decoder.js').Refusal | undefined} */
@@ -441,8 +473,6 @@ function slotCallee(dword, call, leafOf, wide){
 export const calleesOf = exit=>(exit.kind === 'call' || exit.kind === 'indirect' && exit.predicted
     ? exit.targets : NO_TARGETS);
 
-/** @type {number[]} */
-const NO_TARGETS = [];
 
 /**
  * Whether the block at `start` is a function that does nothing: a `ret` or a `ret imm16`
@@ -510,70 +540,147 @@ export function callsOut(block, starts){
  * this block array because the x87 tracker takes the first top it sees.
  * @param {Region} region
  * @param {Pick<Map<number, number>, 'get' | 'has'>} [index]
- * @returns {Map<number, number[]>} by ret block start, its return addresses
+ * @returns {ReturnsBy} by ret block start, its return addresses: good for the next few answers
  */
 export function inlineReturns(region, index){
     const { blocks } = region;
-    for (let k = 0; k < RETURNS_KEPT.length; k += 3)
+    for (let k = 0; k < RETURNS_KEPT.length; k++)
     {
-        if (RETURNS_KEPT[k] === blocks && sameBlocks(blocks,
-            /** @type {Block[]} */ (RETURNS_KEPT[k + 1])))
+        if (RETURNS_KEPT[k].fits(blocks))
         {
-            return /** @type {Map<number, number[]>} */ (RETURNS_KEPT[k + 2]);
+            return RETURNS_KEPT[k];
         }
     }
-    /** @type {Map<number, number[]>} */
-    let out;
+    // The one answered longest ago.
+    const kept = RETURNS_KEPT[returnsNext];
+    returnsNext = (returnsNext + 1) % RETURNS_KEPT.length;
     openTables();
     try
     {
-        out = returnsOf(region, index ?? blockIndex(blocks));
+        kept.over(blocks, index ?? blockIndex(blocks));
     }
     finally
     {
         closeTables();
     }
-    RETURNS_KEPT.copyWithin(0, 3);
-    RETURNS_KEPT[3] = blocks;
-    RETURNS_KEPT[4] = blocks.slice();
-    RETURNS_KEPT[5] = out;
-    return out;
+    return kept;
 }
 
 /**
- * The last two blocks arrays `inlineReturns` answered, each with the blocks it held then
- * (an array written since answers anew) and its answer: a region's own and its emitting
- * order's. Nothing outlives a translation for long.
- * @type {unknown[]}
+ * Of an array of blocks, by the start of each `ret` that callees formed in reach, the return
+ * addresses it jumps to; with the blocks the array held then, as one written since answers anew.
  */
-const RETURNS_KEPT = [null, [], null, null, [], null];
+class Returns {
+    /** @type {readonly Block[] | null} */
+    blocks = null;
+    /** @type {KeptList<Block>} */
+    held = new KeptList();
+    /** A `ret`'s start and one address it goes to, pair after pair. @type {KeptList<number>} */
+    pairs = new KeptList();
+    /** The starts, each once, and the addresses of each. @type {KeptList<number>} */
+    starts = new KeptList();
+    /** @type {KeptList<number[]>} */
+    to = new KeptList();
+    /** @type {ListsByLength<number>} */
+    lists = new ListsByLength();
+
+    /** @param {number} start @returns {number[] | undefined} */
+    get(start){
+        const at = this.starts.length === 0 ? -1 : this.at(start);
+        return at < 0 ? undefined : this.to.items[at];
+    }
+
+    /** @param {number} start */
+    at(start){
+        for (let i = 0; i < this.starts.length; i++)
+        {
+            if (this.starts.items[i] === start)
+            {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /** @param {readonly Block[]} blocks */
+    fits(blocks){
+        const { held } = this;
+        let same = this.blocks === blocks && held.length === blocks.length;
+        for (let i = 0; same && i < blocks.length; i++)
+        {
+            same = blocks[i] === held.items[i];
+        }
+        return same;
+    }
+
+    /** @param {Block[]} blocks @param {Pick<Map<number, number>, 'get' | 'has'>} index */
+    over(blocks, index){
+        this.held.clear();
+        this.pairs.length = this.starts.length = this.to.length = 0;
+        this.lists.clear();
+        this.blocks = null;
+        findReturns(blocks, index, this);
+        this.group();
+        for (let i = 0; i < blocks.length; i++)
+        {
+            this.held.push(blocks[i]);
+        }
+        this.blocks = blocks;
+    }
+
+    /** A `ret` and one address it goes to. @param {number} start @param {number} next */
+    add(start, next){
+        const { pairs } = this;
+        for (let i = 0; i < pairs.length; i += 2)
+        {
+            if (pairs.items[i] === start && pairs.items[i + 1] === next)
+            {
+                return;
+            }
+        }
+        pairs.push(start);
+        pairs.push(next);
+        this.at(start) < 0 && this.starts.push(start);
+    }
+
+    /** The addresses of each start, in the order they were found. */
+    group(){
+        const { pairs, starts, to, lists } = this;
+        for (let k = 0; k < starts.length; k++)
+        {
+            let count = 0;
+            for (let i = 0; i < pairs.length; i += 2)
+            {
+                count += pairs.items[i] === starts.items[k] ? 1 : 0;
+            }
+            const list = lists.take(count);
+            for (let i = pairs.length - 2; i >= 0; i -= 2)
+            {
+                if (pairs.items[i] === starts.items[k])
+                {
+                    list[--count] = pairs.items[i + 1];
+                }
+            }
+            to.push(list);
+        }
+    }
+}
+
+/** Those `inlineReturns` answered last, twice what a region asks for: its own order's and its
+ * emitting order's. */
+const RETURNS_KEPT = [new Returns(), new Returns(), new Returns(), new Returns()];
+let returnsNext = 0;
 
 /** An array of blocks given to another region (`Lent`): with its blocks used again as well, what
  * was kept of the last one would answer for it. @param {readonly Block[]} blocks */
 function forgetReturns(blocks){
-    for (let k = 0; k < RETURNS_KEPT.length; k += 3)
+    for (let k = 0; k < RETURNS_KEPT.length; k++)
     {
-        if (RETURNS_KEPT[k] === blocks)
+        if (RETURNS_KEPT[k].blocks === blocks)
         {
-            RETURNS_KEPT[k] = null;
+            RETURNS_KEPT[k].blocks = null;
         }
     }
-}
-
-/** Whether an array holds the blocks it held. @param {readonly Block[]} blocks @param {Block[]} held */
-function sameBlocks(blocks, held){
-    if (blocks.length !== held.length)
-    {
-        return false;
-    }
-    for (let i = 0; i < blocks.length; i++)
-    {
-        if (blocks[i] !== held[i])
-        {
-            return false;
-        }
-    }
-    return true;
 }
 
 /**
@@ -693,13 +800,9 @@ export class BlockIndex {
     }
 }
 
-/**
- * @param {Region} region @param {Pick<Map<number, number>, 'get' | 'has'>} index
- * @returns {Map<number, number[]>}
- */
-function returnsOf({ blocks }, index){
-    /** @type {Map<number, number[]> | null} */
-    let out = null;
+/** @param {readonly Block[]} blocks @param {Pick<Map<number, number>, 'get' | 'has'>} index
+ * @param {Returns} out */
+function findReturns(blocks, index, out){
     /** By block, the caller (its index + 1) whose callees' walk reached it last. */
     const seen = i32Table(blocks.length);
     const work = i32Table(blocks.length);
@@ -714,16 +817,7 @@ function returnsOf({ blocks }, index){
             const { kind } = exit;
             if (kind === 'ret')
             {
-                out ??= new Map();
-                const list = out.get(start);
-                if (list === undefined)
-                {
-                    out.set(start, [next]);
-                }
-                else if (!list.includes(next))
-                {
-                    list.push(next);
-                }
+                out.add(start, next);
                 continue;
             }
             const goes = kind === 'fallthrough' || kind === 'jump' || kind === 'jcc'
@@ -740,11 +834,7 @@ function returnsOf({ blocks }, index){
             }
         }
     }
-    return out ?? NO_RETURNS;
 }
-
-/** @type {Map<number, number[]>} */
-const NO_RETURNS = new Map();
 
 /**
  * Puts the blocks at `starts` that `mark` has not been at on the walk's list.
@@ -1369,6 +1459,24 @@ function preserves(code, start, first, second){
     return true;
 }
 
+/** The registers an index may be tested in. @type {import('./decode/decoder.js').Operand[]} */
+const TESTED = Array.from({ length: 8 }, (_, reg)=>({ kind: 'reg', size: 4, reg }));
+
+/** A jump's table as memory holds it. @param {(address: number) => number} read
+ * @param {Looks} looks @param {import('./decode/decoder.js').Operand} operand  the jump's
+ * @param {number} count */
+function tableAt(read, looks, operand, count){
+    const address = (operand.disp ?? 0) >>> 0;
+    const table = looks.table(/** @type {number} */ (operand.index), address, count);
+    for (let i = 0; i < count; i++)
+    {
+        const entry = address + i * 4;
+        table.entries[i] = (read(entry) | read(entry + 1) << 8 | read(entry + 2) << 16
+            | read(entry + 3) << 24) >>> 0;
+    }
+    return table;
+}
+
 /**
  * The table a block's jump goes through: `jmp [table + r*4]`, alone in its
  * block or after the `mov r, x` that loads its index, where the branch into
@@ -1397,31 +1505,18 @@ function switchTable(read, block, blocks, looks, most = SWITCH_ENTRIES){
         return null;
     }
     const index = /** @type {number} */ (operand.index);
-    /** @param {number} count */
-    const tableOf = count=>{
-        const address = (operand.disp ?? 0) >>> 0;
-        /** @type {number[]} */
-        const entries = [];
-        for (let i = 0; i < count; i++)
-        {
-            const entry = address + i * 4;
-            entries.push((read(entry) | read(entry + 1) << 8 | read(entry + 2) << 16
-                | read(entry + 3) << 24) >>> 0);
-        }
-        return { index, address, entries };
-    };
     // A switch on a value masked to its low bits (`x & 15`, `x % 16` unsigned)
     // has every case in its table and no bound test: the `and` in the jump's
     // own block bounds the index on every way in.
     for (let at = instructions.length - 2; at >= 0; at--)
     {
         const one = instructions[at];
-        const [into, by] = one.operands;
+        const into = one.operands[0], by = one.operands[1];
         if (one.op === 'and' && into?.kind === 'reg' && into.size === 4 && into.reg === index
             && by?.kind === 'imm')
         {
             const count = (/** @type {number} */ (by.value) >>> 0) + 1;
-            return count <= most ? tableOf(count) : null;
+            return count <= most ? tableAt(read, looks, operand, count) : null;
         }
         if (!(PLAIN_WRITES.has(one.op) && into?.kind === 'reg' && into.reg !== index
             && !(one.op === 'imul' && one.operands.length === 1)))
@@ -1434,9 +1529,9 @@ function switchTable(read, block, blocks, looks, most = SWITCH_ENTRIES){
     // registers may stand between that and the jump, where a compiler
     // schedules the code the cases share.
     /** @type {import('./decode/decoder.js').Operand} */
-    let tested = { kind: 'reg', size: 4, reg: index };
-    const [load] = instructions;
-    const [into, from] = load.operands;
+    let tested = TESTED[index];
+    const load = instructions[0];
+    const into = load.operands[0], from = load.operands[1];
     const loads = instructions.length > 1 && load.op === 'mov' && into.kind === 'reg'
         && into.size === 4 && into.reg === index && from.kind === 'mem';
     if (loads)
@@ -1486,7 +1581,7 @@ function switchTable(read, block, blocks, looks, most = SWITCH_ENTRIES){
         {
             continue;
         }
-        return tableOf(count);
+        return tableAt(read, looks, operand, count);
     }
     return null;
 }
@@ -1674,21 +1769,83 @@ const NOWHERE = ()=>0;
 /**
  * What a region read before the next is formed (`once`) is made in: the next one's too.
  */
+/** Lists of a region that outlives the next: each made for it.
+ * @type {{ take(length: number): any[] }} */
+const MADE = { take: length=>new Array(length) };
+/** @type {Pick<RegionLists, 'switches'> & Record<'blocks' | 'tables' | 'numbers', typeof MADE>} */
+const MADE_LISTS = { blocks: MADE, tables: MADE, numbers: MADE,
+    switches: new Records(()=>({ index: 0, address: 0, entries: NO_TARGETS })) };
+
+/** The lists of a region read before the next, which takes them again. */
+class RegionLists {
+    /** @type {ListsByLength<Block>} */
+    blocks = new ListsByLength();
+    /** @type {ListsByLength<SwitchTable>} */
+    tables = new ListsByLength();
+    /** @type {ListsByLength<number>} */
+    numbers = new ListsByLength();
+    /** @type {Records<SwitchTable>} */
+    switches = new Records(()=>({ index: 0, address: 0, entries: NO_TARGETS,
+        entrySize: undefined, before: undefined }));
+
+    clear(){
+        this.blocks.clear();
+        this.tables.clear();
+        this.numbers.clear();
+        this.switches.count = 0;
+    }
+}
+
+/** A region's tables with one more, unless it was the last. @param {SwitchTable[]} tables
+ * @param {SwitchTable} table @param {typeof MADE_LISTS} lists */
+function withTable(tables, table, lists){
+    if (tables.at(-1) === table)
+    {
+        return tables;
+    }
+    const more = lists.tables.take(tables.length + 1);
+    for (let i = 0; i < tables.length; i++)
+    {
+        more[i] = tables[i];
+    }
+    more[tables.length] = table;
+    return more;
+}
+
+/** @param {number[]} entries @param {typeof MADE} numbers
+ * @returns {number[]}  each of them once, in their order */
+function eachOnce(entries, numbers){
+    let count = 0;
+    for (let i = 0; i < entries.length; i++)
+    {
+        count += entries.indexOf(entries[i]) === i ? 1 : 0;
+    }
+    const once = numbers.take(count);
+    for (let i = 0, k = 0; k < count; i++)
+    {
+        if (entries.indexOf(entries[i]) === i)
+        {
+            once[k++] = entries[i];
+        }
+    }
+    return once;
+}
+
 class Lent {
     pages = new PageSet();
     touched = new PageSet();
     granted = new PageSet();
-    /** @type {number[]} */
-    entries = [];
-    /** @type {Block[]} */
-    blocks = [];
+    /** Its lists by length: its blocks, its tables, their entries and the ways through them. */
+    lists = new RegionLists();
     spans = { words: new Int32Array(64), count: 0 };
     starts = new Int32Array(512);
     marks = new Uint16Array(512);
     notes = new Notes(NO_ROWS, NO_MARKS);
     /** @type {Region & Pick<import('./runtime/summary.js').SummedRegion, 'made' | 'madeTop'>} */
-    region = { entry: 0, blocks: this.blocks, entries: this.entries, bytes: 0, pages: this.pages,
-        reads: this.touched, formable: this.granted, tables: NO_TABLES, hash: '',
+    region = { entry: 0, blocks: NO_BLOCKS, entries: NO_TARGETS, bytes: 0, pages: this.pages,
+        reads: this.touched, formable: this.granted, tables: NO_TABLES, hashHigh: 0, hashLow: 0,
+        get hash(){ return hashText(/** @type {number} */ (this.hashHigh),
+            /** @type {number} */ (this.hashLow)); },
         sources: undefined, refused: NO_REFUSED, spans: undefined, read: undefined,
         stops: undefined, full: undefined, moved: undefined, bases: undefined, mode: undefined,
         forming: 0, made: undefined, madeTop: undefined };
@@ -1971,7 +2128,7 @@ const mayIndex = (to, wide)=>(to.kind === 'mem' ? (to.index ?? -1) >= 0 : wide);
  * The records a switch's table is found by, of blocks formed without them: the jump's block
  * and one other at a time, decoded into two workspaces the next look takes again.
  */
-class Looks {
+export class Looks {
     own = new DecodeWorkspace();
     others = new DecodeWorkspace();
     /** @type {import('./decode/decoder.js').Instruction[]} */
@@ -1982,6 +2139,8 @@ class Looks {
     jumping = null;
     /** @type {Block | null} */
     other = null;
+    /** What a table found is made of. */
+    lists = MADE_LISTS;
     /** @type {(address: number) => number} */
     read = NOWHERE;
     /** @type {{ bits: 32 | 64 } | undefined} */
@@ -2018,8 +2177,28 @@ class Looks {
         return this.otherRecords;
     }
 
+    /** A table to be filled. @param {number} index @param {number} address @param {number} count
+     * @param {4 | 8} [entrySize] @param {number} [before] @returns {SwitchTable} */
+    table(index, address, count, entrySize = undefined, before = undefined){
+        const { lists } = this;
+        if (lists === MADE_LISTS)
+        {
+            return { index, address, entries: lists.numbers.take(count),
+                ...entrySize === undefined ? {} : { entrySize },
+                ...before === undefined ? {} : { before } };
+        }
+        const table = lists.switches.next();
+        table.index = index;
+        table.address = address;
+        table.entries = lists.numbers.take(count);
+        table.entrySize = entrySize;
+        table.before = before;
+        return table;
+    }
+
     release(){
         this.jumping = this.other = null;
+        this.lists = MADE_LISTS;
         this.read = NOWHERE;
     }
 }
@@ -2230,15 +2409,91 @@ const readerOf = region=>region.read ?? readOf(region.sources ?? []);
  * A region with other blocks. Its fields by name: one standing on its record answers them by
  * getters, which a spread leaves out. The type refuses a field of `Region` not named here.
  * @param {Region} region @param {Block[]} blocks
- * @returns {Region & Record<keyof Region, unknown>}
+ * @param {OtherBlocks} [into]  the record to answer in, one of an emitter's own
+ * @returns {Region}
  */
-export function withBlocks(region, blocks){
-    return { blocks, entry: region.entry, entries: region.entries, bytes: region.bytes,
-        pages: region.pages, reads: region.reads, formable: region.formable,
-        tables: region.tables, hash: region.hash, sources: region.sources,
-        refused: region.refused, bases: region.bases, stops: region.stops, mode: region.mode,
-        full: region.full, moved: region.moved, read: region.read, spans: region.spans,
-        forming: region.forming };
+export function withBlocks(region, blocks, into = new OtherBlocks()){
+    into.whole = region;
+    into.blocks = blocks;
+    into.entry = region.entry;
+    into.entries = region.entries;
+    into.bytes = region.bytes;
+    into.pages = region.pages;
+    into.reads = region.reads;
+    into.formable = region.formable;
+    into.tables = region.tables;
+    into.sources = region.sources;
+    into.refused = region.refused;
+    into.bases = region.bases;
+    into.stops = region.stops;
+    into.mode = region.mode;
+    into.full = region.full;
+    into.moved = region.moved;
+    into.read = region.read;
+    into.spans = region.spans;
+    into.forming = region.forming;
+    return into;
+}
+
+/** @implements {Record<keyof Region, unknown>} */
+export class OtherBlocks {
+    /** The region it is but for the blocks, null for none now. @type {Region | null} */
+    whole = null;
+    /** @type {Block[]} */
+    blocks = NO_BLOCKS;
+    entry = 0;
+    entries = NO_TARGETS;
+    bytes = 0;
+    /** @type {Pages} */
+    pages = NO_PAGES;
+    /** @type {Region['reads']} */
+    reads = undefined;
+    /** @type {Region['formable']} */
+    formable = undefined;
+    /** @type {Region['tables']} */
+    tables = undefined;
+    /** @type {Region['sources']} */
+    sources = undefined;
+    refused = NO_REFUSED;
+    /** @type {Region['bases']} */
+    bases = undefined;
+    /** @type {Region['stops']} */
+    stops = undefined;
+    /** @type {Region['mode']} */
+    mode = undefined;
+    /** @type {Region['full']} */
+    full = undefined;
+    /** @type {Region['moved']} */
+    moved = undefined;
+    /** @type {Region['read']} */
+    read = undefined;
+    /** @type {Region['spans']} */
+    spans = undefined;
+    /** @type {Region['forming']} */
+    forming = undefined;
+
+    get hash(){
+        return this.whole?.hash ?? '';
+    }
+
+    get hashHigh(){
+        return this.whole?.hashHigh;
+    }
+
+    get hashLow(){
+        return this.whole?.hashLow;
+    }
+
+    /** Lets go of the region. */
+    clear(){
+        this.whole = null;
+        this.blocks = NO_BLOCKS;
+        this.entries = NO_TARGETS;
+        this.pages = NO_PAGES;
+        this.refused = NO_REFUSED;
+        this.reads = this.formable = this.tables = this.sources = this.bases = this.stops
+            = this.mode = this.read = this.spans = undefined;
+    }
 }
 
 /**
@@ -2272,7 +2527,7 @@ export function withRecords(region, form, targets){
     const again = formRegion(readerOf(region), region.entry, { ...form,
         records: true, translatable: address=>formable.has(address >>> 12),
         ...formedWith(formationOf(region, targets)) });
-    return again.hash === region.hash ? again : null;
+    return sameHash(again, region) ? again : null;
 }
 
 /**
@@ -3126,7 +3381,6 @@ function newForming(){
      */
     const keep = (ordered, usedHelpers, tables, entries, pages)=>{
         pages.clear();
-        entries.length = ordered.length;
         for (let i = 0; i < ordered.length; i++)
         {
             entries[i] = ordered[i].start;
@@ -3219,8 +3473,12 @@ function newForming(){
         {
             touched.clear();
             granted.clear();
-            forgetReturns(lent.blocks);
+            forgetReturns(lent.region.blocks);
+            lent.lists.clear();
         }
+        // What outlives the next region is of lists of its own.
+        const lists = looks.lists = lent === null ? MADE_LISTS : lent.lists;
+        const { numbers } = lists;
         noting = false;
         spanCount = 0;
         notes = records ? null : lent !== null ? lent.begin(scratch.starts, scratch.marks)
@@ -3480,16 +3738,8 @@ function newForming(){
                     // The cases join the region in the table's order: a switch's
                     // jump becomes a branch among them.
                     exit.table = table;
-                    tables = tables === NO_TABLES ? [table] : tables;
-                    tables.at(-1) === table || tables.push(table);
-                    for (let i = 0; i < table.entries.length; i++)
-                    {
-                        const target = table.entries[i];
-                        if (!exit.targets.includes(target))
-                        {
-                            exit.targets.push(target);
-                        }
-                    }
+                    tables = withTable(tables, table, looks.lists);
+                    exit.targets = eachOnce(table.entries, numbers);
                     follow(exit);
                 }
                 else if (!TERMINAL.has(exit.kind))
@@ -3540,13 +3790,14 @@ function newForming(){
                         exit.predicted = true;
                         if (typeof predicted === 'number')
                         {
-                            exit.targets.push(predicted);
+                            /** @type {Exit} */ (exit).goTo(predicted);
                         }
                         else
                         {
+                            exit.targets = numbers.take(predicted.length);
                             for (let i = 0; i < predicted.length; i++)
                             {
-                                exit.targets.push(predicted[i]);
+                                exit.targets[i] = predicted[i];
                             }
                         }
                     }
@@ -3569,8 +3820,7 @@ function newForming(){
 
         // In address order, as their starts are kept: no copy of the blocks to sort.
         /** @type {Block[]} */
-        const ordered = lent === null ? new Array(sortedCount) : lent.blocks;
-        ordered.length = sortedCount;
+        const ordered = lists.blocks.take(sortedCount);
         for (let i = 0; i < sortedCount; i++)
         {
             ordered[i] = blocks[scratch.sorted[i]];
@@ -3606,25 +3856,26 @@ function newForming(){
             if (!inside && exit.kind === 'indirect' && exit.predicted)
             {
                 exit.predicted = false;
-                exit.targets.length = 0;
+                exit.targets = NO_TARGETS;
             }
         }
         const usedHelpers = helpersOf(ordered);
         // The hash reads the code again, through `read`: its spans are the region's too.
-        const hash = hashBlocks(read, ordered, tables, usedHelpers);
+        hashBlocks(read, ordered, tables, usedHelpers);
+        const hashHigh = laneWord(2), hashLow = laneWord(0);
         const stopsKept = waiting.length + shut.length === 0 ? stopped
             : unionOf(stopped ?? NO_TARGETS, waiting, shut);
         const pages = borrowed ? NO_PAGES : lent === null ? new PageSet() : lent.pages;
         /** @type {number[]} */
-        const entries = borrowed ? NO_TARGETS : lent === null ? new Array(ordered.length)
-            : lent.entries;
+        const entries = borrowed ? NO_TARGETS : numbers.take(ordered.length);
         borrowed || keep(ordered, usedHelpers, tables, entries, pages);
         /** @type {Region} */
         let region;
         if (lent === null)
         {
             region = { entry, blocks: ordered, entries, bytes, pages, reads: touched,
-                formable: granted, tables, hash, sources: sourcesOf(),
+                formable: granted, tables, hash: hashText(hashHigh, hashLow),
+                sources: sourcesOf(),
                 refused: refused ?? NO_REFUSED };
         }
         else
@@ -3632,13 +3883,15 @@ function newForming(){
             ({ region } = lent);
             region.forming = ++formings;
             region.entry = entry;
+            region.blocks = ordered;
             region.entries = entries;
             region.bytes = bytes;
             region.pages = pages;
             region.reads = touched;
             region.formable = granted;
             region.tables = tables;
-            region.hash = hash;
+            region.hashHigh = hashHigh;
+            region.hashLow = hashLow;
             region.refused = refused ?? NO_REFUSED;
             region.stops = region.full = region.moved = region.bases = region.mode = undefined;
             // What was kept of the one before it (`summaryOf`).
@@ -3877,7 +4130,8 @@ const NO_SLOTS = Object.freeze([]);
  * @returns {string}
  */
 export function hashRegion(read, { blocks, tables = [] }){
-    return hashBlocks(read, blocks, tables, helpersOf(blocks));
+    hashBlocks(read, blocks, tables, helpersOf(blocks));
+    return lanesText();
 }
 
 /** Forming already knows the helpers whose pages it must watch.
@@ -3918,7 +4172,6 @@ function hashBlocks(read, blocks, tables, helpers){
         mixLanes(0x48);
         mixBytes(read, address, address + length);
     }
-    return laneText(2) + laneText(0);
 }
 
 /** @param {(address: number) => number} read @param {number} start @param {number} end */
@@ -4006,7 +4259,7 @@ export function hashOfPlan(read, { spans, named, tables, helpers }){
             mixLanes(read(byte));
         }
     }
-    return laneText(2) + laneText(0);
+    return lanesText();
 }
 
 /**
@@ -4046,10 +4299,31 @@ export function mixLanes(byte){
     LANES[4] = LANES[4] + 1 & 0x3fffffff;
 }
 
-/** @param {number} at @returns {string} */
-export function laneText(at){
-    return LANES[at].toString(16).padStart(4, '0') + LANES[at + 1].toString(16).padStart(4, '0');
+/** @param {number} at */
+export function laneWord(at){
+    return LANES[at] << 16 | LANES[at + 1];
 }
+
+/** The hash mixed since `startLanes`. */
+export const lanesText = ()=>hashText(laneWord(2), laneWord(0));
+
+/** Whether the lanes are those of a hash's text (`lanesText`): one
+ * compared for every region met is made no text for. @param {string} hash @returns {boolean} */
+export function lanesAre(hash){
+    for (let k = 0; k < 16; k++)
+    {
+        const digit = LANES[(k >> 2) + 2 & 3] >>> 12 - 4 * (k & 3) & 15;
+        if (hash.charCodeAt(k) !== (digit < 10 ? 48 : 87) + digit)
+        {
+            return false;
+        }
+    }
+    return hash.length === 16;
+}
+
+/** The lanes as one number, 52 bits of their 64: what a look is told from a later one by. */
+export const lanesNumber = ()=>((LANES[2] << 4 | LANES[0] >>> 12) * 2 ** 32)
+    + ((LANES[3] << 16 | LANES[1]) >>> 0);
 
 /**
  * How an instruction ends a block, or null when it does not.
@@ -4106,18 +4380,9 @@ function exitOf(instruction, next, probe){
 /** @param {Block['exit'] | undefined} probe @param {ExitKind} kind @param {number} next
  * @param {number} [target] @param {number} [fallthrough] @returns {Block['exit']} */
 function exitRecord(probe, kind, next, target, fallthrough){
-    const exit = probe ?? new Exit(next);
-    const { targets } = exit;
+    const exit = /** @type {Exit | undefined} */ (probe) ?? new Exit(next);
     exit.kind = kind;
     exit.next = next;
-    targets.length = fallthrough !== undefined ? 2 : target !== undefined ? 1 : 0;
-    if (target !== undefined)
-    {
-        targets[0] = whole(target);
-    }
-    if (fallthrough !== undefined)
-    {
-        targets[1] = whole(fallthrough);
-    }
+    exit.goTo(target && whole(target), fallthrough && whole(fallthrough));
     return exit;
 }

@@ -308,6 +308,8 @@ class DecodeSlot {
         flags: 0, faults: 'none',
         memory: false, prefixes: { lock: false, rep: false, repne: false, segment: -1,
             operand: false, address: false }, opcode: '', cc: undefined };
+    /** The operands' list by how many there are. @type {Operand[][]} */
+    operands = [];
     /** @type {Operand | undefined} */
     memory;
     /** @type {Operand | undefined} */
@@ -324,8 +326,9 @@ class DecodeSlot {
 let scratch;
 const SCRATCH = [new DecodeSlot(), new DecodeSlot()];
 
-/** A worker consumes one region before forming the next. Bound the records
- * held between jobs even if a single region is unusually large. */
+/** A worker consumes one region before forming the next. The records held between jobs are
+ * as many as the largest took, up to these: past them each is made anew. */
+const SLOTS = 4096;
 export class DecodeWorkspace {
     /** @type {DecodeSlot[]} */
     slots = [];
@@ -335,7 +338,7 @@ export class DecodeWorkspace {
      * @param {{ bits: 32 | 64 }} [mode] */
     decode(read, eip, mode = MODE_32){
         const at = this.used++;
-        const slot = at < 1024 ? this.slots[at] ??= new DecodeSlot() : undefined;
+        const slot = at < SLOTS ? this.slots[at] ??= new DecodeSlot() : undefined;
         return decodeInto(read, eip, mode, slot);
     }
 }
@@ -609,8 +612,8 @@ function decodeAt(eip){
     let operands;
     if (scratch !== undefined)
     {
-        operands = scratch.instruction.operands;
-        operands.length = entry.forms.length;
+        const { length } = entry.forms;
+        operands = scratch.instruction.operands = scratch.operands[length] ??= new Array(length);
     }
     else
     {

@@ -67,6 +67,8 @@ test('a list grows as it is pushed onto past its room, and anew once it is set t
         assert.equal(room(), 0);
         fill(18);
         assert.equal(room(), 17 + 43, 'given up with its length, and taken again');
+        const at = made.sites.findIndex(({ kind })=>kind === 'emptied');
+        assert.equal(made.counts[at], 1, 'once with something in it');
     });
 
 test('what no expression says is made is counted: iterators, rest parameters, engine copies',

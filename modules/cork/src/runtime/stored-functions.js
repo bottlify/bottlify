@@ -11,6 +11,7 @@
  */
 
 import { createReader } from '@bottlify/cellar';
+import { sameHash } from '../region-hash.js';
 import { atWorkspaceEnd } from '../emit/workspace.js';
 import { unpackRegion } from './cache.js';
 import { ModuleFunctions } from './module-functions.js';
@@ -35,7 +36,7 @@ export const same = (a, b)=>a === b || Array.isArray(a) && Array.isArray(b)
  * @param {import('./cache.js').StoredRegion} record
  * @param {import('./emit-built.js').RelinkJob} job */
 function isOf({ shape, entryTop }, job){
-    return shape !== undefined && shape.hash === job.hash && entryTop === job.entryTop
+    return shape !== undefined && sameHash(shape, job) && entryTop === job.entryTop
         && (shape.wide === true) === (job.precision === 'wide')
         && (shape.narrow === true) === (job.precision === 'narrow')
         && (shape.floats === true) === (job.floats === true)

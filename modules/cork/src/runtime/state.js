@@ -113,7 +113,8 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
     // A memory64's range is an i64, past 4 GiB as may be, and the code's addresses offsets
     // from it (`Body.memory64`): the bases too.
     const wide = layout.address === 'i64';
-    const rangeParam = widthOf(emitLayout, found).range === undefined ? undefined
+    const emitWidth = widthOf(emitLayout, found);
+    const rangeParam = emitWidth.range === undefined ? undefined
         : wide ? BigInt(rangeAt) : rangeAt;
     /** @param {number} at */
     const constant = at=>new WebAssembly.Global({ value: 'i32', mutable: false }, at);
@@ -274,7 +275,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
     const sharesStore = sharedStoreOf(settings.store ?? null);
     return { memory, layout, sharedLayout, config, imports, features, nowMs, ramOf, codeBase,
         read, settings, cacheVersion, clock, formOptions, formedAs, formHere, leaveOut, found,
-        emitLayout, rangeParam, baseGlobals, sharedMemory, codeShared, pages, codePages,
+        emitLayout, emitWidth, rangeParam, baseGlobals, sharedMemory, codeShared, pages, codePages,
         table, resumable, entries, facts, view, guestBytes, readsHere, bytesAt, copiesCode,
         counterWord, profiling,
         transfersCounted, sharesStore };
@@ -334,6 +335,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * @property {boolean} [byHash]  kept in the store under its bytes' hash too (`storeKey`)
  * @property {boolean} [wrapped]  compiled with its reads wrapped into RAM, untested
  * @property {boolean} [flat]  compiled with guest memory addressed flat, no frame's entry read
+ * @property {boolean} blocksSent  its blocks are in the store's map, sent by this runtime
  * @property {boolean} [byMap]  formed by its image's functions (`by-function.js`), and kept in
  *     the store as such (`regionKey`)
  * @property {boolean} [checked]  an x87 region whose entries test nothing of the stack's shape
@@ -459,7 +461,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  *     modules: Map<string, Uint8Array | WebAssembly.Module | null>, done: boolean,
  *     keys?: string[] }} Lookup
  * @typedef {{ batch: number[], next: number, formed: any[],
- *     covered: Set<number>, ceiling: number, takenAt: number,
+ *     ceiling: number, takenAt: number,
  *     forTranslator: boolean, lookup?: Lookup | null,
  *     known?: Map<string, Candidate>, asked?: number[], askedMode?: number,
  *     asking?: boolean, firsts?: any[] | null, stored?: number,

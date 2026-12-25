@@ -19,7 +19,8 @@ import { LocalSet } from '../wasm/local-set.js';
 import { ownLayout, placedLayout, sharedLayout } from '../runtime/layout.js';
 import { blockState, interpret } from '../interp.js';
 import {
-    Controls, Exit, Local, RegionEmitter, emitRegion, entrySwitch, planFlags, planStructure,
+    Controls, Exit, Local, RegionEmitter, Translation, emitRegion,
+    entrySwitch, planFlags, planStructure,
     prepareModule,
 } from './region.js';
 import { BlockEdges, FLAGS, JUMP, RESET, WINDOW } from './edges.js';
@@ -1098,10 +1099,12 @@ test('copies using the region plan match copies planned afresh at both widths', 
                 openTables();
                 try
                 {
-                    return new RegionEmitter(context, region,
+                    const told = new Translation();
+                    new RegionEmitter(context, region,
                         { entryTop: 0, checked: false, copyFunction: true,
                             rejoin: context.m.importedFunctions + context.m.functions.length })
-                        .emit().functionIndex;
+                        .emit(told);
+                    return told.functionIndex;
                 }
                 finally
                 {
@@ -1514,7 +1517,7 @@ test('memory64 numbers the x87 store scratch before the frame checks in cached b
             assert.ok(value < bits);
             asked = true;
         };
-        emitter.emit();
+        emitter.emit(new Translation());
         assert.ok(asked);
     }
     finally

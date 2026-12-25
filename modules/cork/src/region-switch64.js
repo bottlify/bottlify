@@ -49,17 +49,40 @@ const PLAIN_WRITES = new Set([
  * @typedef {import('./region.js').Block} Block
  * @typedef {import('./kept-list.js').KeptList<Block>} Blocks
  * @typedef {import('./region.js').SwitchTable} SwitchTable
- * @typedef {{ records: (block: Block) => Instruction[] }} Looks  a block's records, the jump's
- *     and one other's at a time (`region.js`)
+ * @typedef {Pick<import('./region.js').Looks, 'records' | 'table'>} Looks  a block's records,
+ *     the jump's and one other's at a time, and a table to fill
  */
 
 /** Whether an instruction writes a register other than `reg` only. @param {Instruction} one @param {number} reg */
 const leaves = (one, reg)=>PLAIN_WRITES.has(one.op) && one.operands[0]?.kind === 'reg'
     && one.operands[0].reg !== reg && !(one.op === 'imul' && one.operands.length === 1);
 
-/** The registers an operand is made of. @param {Operand} operand */
-const registersOf = operand=>(operand.kind === 'reg' ? [Number(operand.reg)]
-    : [operand.base ?? -1, operand.index ?? -1].filter(reg=>reg >= 0));
+/** The registers an operand is made of, -1 for none. @param {Operand} operand */
+const firstOf = operand=>(operand.kind === 'reg' ? Number(operand.reg) : operand.base ?? -1);
+/** @param {Operand} operand */
+const secondOf = operand=>(operand.kind === 'reg' ? -1 : operand.index ?? -1);
+
+/** Whether instructions leave some registers as they are, those of them there are.
+ * @param {Instruction[]} instructions @param {number} from @param {number} upTo
+ * @param {number} a @param {number} [b] @param {number} [c] */
+function leaveAll(instructions, from, upTo, a, b = -1, c = -1){
+    for (let at = from; at < upTo; at++)
+    {
+        const one = instructions[at];
+        if (a >= 0 && !leaves(one, a) || b >= 0 && !leaves(one, b) || c >= 0 && !leaves(one, c))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+/** An index register whole. @type {Operand[]} */
+const WHOLE = Array.from({ length: 16 }, (_, reg)=>({ kind: 'reg', size: 8, reg }));
+
+/** @param {(address: number) => number} read @param {number} at */
+const dword = (read, at)=>(read(at) | read(at + 1) << 8 | read(at + 2) << 16
+    | read(at + 3) << 24) >>> 0;
 
 /** Whether a compare's operand is the tested one. @param {Operand} a @param {Operand} b */
 const same = (a, b)=>(a.kind === 'reg' ? b.kind === 'reg' && a.reg === b.reg && b.size >= 4
@@ -78,7 +101,6 @@ const same = (a, b)=>(a.kind === 'reg' ? b.kind === 'reg' && a.reg === b.reg && 
  * @returns {number}  0 where none is found
  */
 function boundOf(block, blocks, looks, tested, most){
-    const held = registersOf(tested);
     for (let k = 0; k < blocks.length; k++)
     {
         const guard = blocks.items[k];
@@ -106,13 +128,14 @@ function boundOf(block, blocks, looks, tested, most){
             at--;
         }
         const compare = instructions[at];
-        const [left, right] = compare?.operands ?? [];
+        const left = compare?.operands[0], right = compare?.operands[1];
         if (compare?.op !== 'cmp' || right?.kind !== 'imm' || left === undefined
             || !same(tested, left))
         {
             continue;
         }
-        if (!instructions.slice(at + 1, -1).every(one=>held.every(reg=>leaves(one, reg))))
+        if (!leaveAll(instructions, at + 1, instructions.length - 1, firstOf(tested),
+            secondOf(tested)))
         {
             continue;
         }
@@ -138,19 +161,16 @@ function boundOf(block, blocks, looks, tested, most){
 function testedOf(instructions, index, upTo){
     for (let at = 0; at < upTo; at++)
     {
-        const [into, from] = instructions[at].operands;
+        const into = instructions[at].operands[0], from = instructions[at].operands[1];
         if ((instructions[at].op === 'movsxd' || instructions[at].op === 'mov')
             && into?.kind === 'reg' && into.reg === index && from?.size === 4
             && (from.kind === 'reg' || from.kind === 'mem' && !from.rip))
         {
-            const made = registersOf(from);
-            return instructions.slice(at + 1, upTo).every(one=>leaves(one, index))
-                && instructions.slice(0, at).every(one=>made.every(reg=>leaves(one, reg)))
-                ? from : null;
+            return leaveAll(instructions, at + 1, upTo, index)
+                && leaveAll(instructions, 0, at, firstOf(from), secondOf(from)) ? from : null;
         }
     }
-    return instructions.slice(0, upTo).every(one=>leaves(one, index))
-        ? { kind: 'reg', size: 8, reg: index } : null;
+    return leaveAll(instructions, 0, upTo, index) ? WHOLE[index] : null;
 }
 
 /**
@@ -166,7 +186,7 @@ function maskedCount(instructions, index, upTo, most){
     for (let at = upTo - 1; at >= 0; at--)
     {
         const one = instructions[at];
-        const [into, by] = one.operands;
+        const into = one.operands[0], by = one.operands[1];
         if (one.op === 'and' && into?.kind === 'reg' && into.reg === index && into.size >= 4
             && by?.kind === 'imm')
         {
@@ -201,10 +221,7 @@ export function switchTable64(read, block, blocks, looks, most, baseOf){
     {
         return null;
     }
-    /** @param {number} at */
-    const dword = at=>(read(at) | read(at + 1) << 8 | read(at + 2) << 16
-        | read(at + 3) << 24) >>> 0;
-    const [operand] = jump.operands;
+    const operand = jump.operands[0];
     if (operand.kind === 'mem')
     {
         if (operand.size !== 8 || (operand.base ?? -1) >= 0 || (operand.index ?? -1) < 0
@@ -219,18 +236,22 @@ export function switchTable64(read, block, blocks, looks, most, baseOf){
         const count = maskedCount(instructions, index, instructions.length - 1, most)
             || (tested === null ? 0 : boundOf(block, blocks, looks, tested, most));
         const address = /** @type {number} */ (operand.disp);
-        const entries = [];
+        if (count === 0)
+        {
+            return null;
+        }
+        const table = looks.table(index, address, count, 8);
         for (let i = 0; i < count; i++)
         {
-            if (dword(address + i * 8 + 4) !== 0)
+            if (dword(read, address + i * 8 + 4) !== 0)
             {
                 return null;
             }
-            entries.push(dword(address + i * 8));
+            table.entries[i] = dword(read, address + i * 8);
         }
-        return count > 0 ? { index, address, entries, entrySize: 8 } : null;
+        return table;
     }
-    return relativeTable(block, blocks, looks, dword, most, baseOf);
+    return relativeTable(block, blocks, looks, read, most, baseOf);
 }
 
 /**
@@ -242,8 +263,10 @@ function uniqueBase(blocks, looks, base){
     let value = null;
     for (let k = 0; k < blocks.length; k++)
     {
-        for (const one of looks.records(blocks.items[k]))
+        const instructions = looks.records(blocks.items[k]);
+        for (let i = 0; i < instructions.length; i++)
         {
+            const one = instructions[i];
             const dest = one.operands[0];
             if (one.op !== 'lea' || dest?.kind !== 'reg' || dest.reg !== base
                 || dest.size !== 8 || !one.operands[1].rip)
@@ -266,14 +289,14 @@ function uniqueBase(blocks, looks, base){
  * block, or set before it: the doubleword tables, signed (`movsxd`) or not (`mov`).
  *
  * @param {Block} block @param {Blocks} blocks @param {Looks} looks
- * @param {(at: number) => number} dword @param {number} most
+ * @param {(address: number) => number} read @param {number} most
  * @param {((reg: number) => number | null) | undefined} baseOf
  * @returns {SwitchTable | null}
  */
-function relativeTable(block, blocks, looks, dword, most, baseOf){
+function relativeTable(block, blocks, looks, read, most, baseOf){
     const instructions = looks.records(block);
     const jump = instructions[instructions.length - 1];
-    const [target] = jump.operands;
+    const target = jump.operands[0];
     if (target.kind !== 'reg' || target.size !== 8)
     {
         return null;
@@ -282,7 +305,7 @@ function relativeTable(block, blocks, looks, dword, most, baseOf){
     // add r, b just before the jump
     let at = instructions.length - 2;
     const add = instructions[at];
-    const [sum, addend] = add?.operands ?? [];
+    const sum = add?.operands[0], addend = add?.operands[1];
     if (add?.op !== 'add' || sum?.kind !== 'reg' || sum.reg !== r || sum.size !== 8
         || addend?.kind !== 'reg' || addend.size !== 8)
     {
@@ -296,7 +319,7 @@ function relativeTable(block, blocks, looks, dword, most, baseOf){
         at--;
     }
     const load = instructions[at];
-    const [into, from] = load?.operands ?? [];
+    const into = load?.operands[0], from = load?.operands[1];
     const signed = load?.op === 'movsxd';
     if (!(signed || load?.op === 'mov') || into?.kind !== 'reg' || into.reg !== r
         || from?.kind !== 'mem' || from.size !== 4 || from.base !== base || from.scale !== 4
@@ -341,8 +364,7 @@ function relativeTable(block, blocks, looks, dword, most, baseOf){
     }
     // The index as the load used it stays where the jump is made, or is the
     // load's own register, kept from before it.
-    if (!instructions.slice(at + 1, -2).every(one=>leaves(one, base) && leaves(one, r)
-        && leaves(one, index)))
+    if (!leaveAll(instructions, at + 1, instructions.length - 2, base, r, index))
     {
         return null;
     }
@@ -354,10 +376,10 @@ function relativeTable(block, blocks, looks, dword, most, baseOf){
     {
         return null;
     }
-    const entries = [];
+    const table = looks.table(index, address, count, 4, r === index ? load.eip : undefined);
     for (let i = 0; i < count; i++)
     {
-        const entry = dword(address + i * 4);
+        const entry = dword(read, address + i * 4);
         const landing = baseValue + (signed ? entry | 0 : entry);
         // No case is the base itself or lies in the table: zeros and small numbers there are
         // another's data.
@@ -367,8 +389,7 @@ function relativeTable(block, blocks, looks, dword, most, baseOf){
         {
             return null;
         }
-        entries.push(landing);
+        table.entries[i] = landing;
     }
-    return { index, address, entries, entrySize: 4,
-        ...r === index ? { before: load.eip } : {} };
+    return table;
 }
