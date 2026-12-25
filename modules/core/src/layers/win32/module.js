@@ -575,6 +575,8 @@ export function createWin32Module(){
             const eventSignals = createEventSignals(/** @type {any} */ (kernel),
                 config?.divergence);
             const bridge = host.requireApi('bridge');
+            /** Whose call is being answered: what every table takes its caller from. */
+            const callerThread = ()=>bridge.callerThread();
             const filesystem = host.requireApi('filesystem');
             const journal = host.requireApi('log');
             // WOW64's file system redirection (`wow64-files.js`): a 32-bit
@@ -590,12 +592,12 @@ export function createWin32Module(){
             const redirectionOff = new WeakMap();
             const fsRedirection = {
                 disabled: ()=>{
-                    const thread = kernel.currentThread();
+                    const thread = callerThread();
                     return thread ? redirectionOff.get(thread) ?? 0 : 0;
                 },
                 /** @param {number} off */
                 set: off=>{
-                    const thread = kernel.currentThread();
+                    const thread = callerThread();
                     if (thread)
                     {
                         redirectionOff.set(thread, off);
@@ -1406,7 +1408,7 @@ export function createWin32Module(){
                 now: ()=>kernel.clock.virtualTime(),
                 timeNow: ()=>kernel.timeNow(),
                 keyState: config?.keyState,
-                currentThread: ()=>kernel.currentThread(),
+                currentThread: callerThread,
             });
             /**
              * Where a thread's start routine returns to.
@@ -1613,7 +1615,7 @@ export function createWin32Module(){
                 divergence: config?.divergence,
                 setLastError: setError,
                 setLastErrorFor: setErrorOn,
-                currentThread: ()=>kernel.currentThread(),
+                currentThread: callerThread,
                 park: ()=>bridge.park(),
                 // A stale or mistyped hEvent is the program's mistake and not ours
                 // to fault on: resolving throws, and a completion should not stop
@@ -1730,7 +1732,7 @@ export function createWin32Module(){
                 handles,
                 setLastError: setError,
                 setLastErrorFor: setErrorOn,
-                currentThread: ()=>kernel.currentThread(),
+                currentThread: callerThread,
                 park: ()=>bridge.park(),
                 alertably: (alertable, wait, answer)=>apcs.waitWith(alertable, wait, answer),
                 table: system?.namedObjects ?? null,
@@ -1804,7 +1806,7 @@ export function createWin32Module(){
                 handles,
                 setLastError: setError,
                 setLastErrorFor: setErrorOn,
-                currentThread: ()=>kernel.currentThread(),
+                currentThread: callerThread,
                 park: ()=>bridge.park(),
                 // A native read on an asynchronous slot finishes as NtReadFile's.
                 /** @param {number} handle */
@@ -1988,7 +1990,7 @@ export function createWin32Module(){
                         allocate: bytes=>heap.allocate(bytes),
                         free: address=>heap.free(address),
                         callGuest: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
-                        currentThread: ()=>kernel.currentThread(),
+                        currentThread: callerThread,
                         publish: (object, iid)=>bridge.publishInterface(object, iid),
                         createInstance: async(clsid, iid)=>{
                             const at = heap.allocate(32 + guest.pointerSize);
@@ -2025,7 +2027,7 @@ export function createWin32Module(){
                         allocate: bytes=>heap.allocate(bytes),
                         free: address=>heap.free(address),
                         callGuest: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
-                        currentThread: ()=>kernel.currentThread(),
+                        currentThread: callerThread,
                         publish: (object, iid)=>bridge.publishInterface(object, iid),
                         objectAt: pointer=>bridge.interfaceObject(pointer),
                         notices: {
@@ -2382,7 +2384,7 @@ export function createWin32Module(){
                     return loaded instanceof Promise ? loaded.then(address) : address();
                 },
                 heap,
-                currentThread: ()=>kernel.currentThread(),
+                currentThread: callerThread,
                 registry: sockets,
                 // The socket's completion port, as a file's: the WSAOVERLAPPED
                 // and its event are winsock's to write, the packet kernel32's.
@@ -2407,7 +2409,7 @@ export function createWin32Module(){
             const critical = createCriticalSections({
                 guest,
                 pointerSize,
-                currentThread: ()=>kernel.currentThread(),
+                currentThread: callerThread,
                 /** @param {any} thread @param {string} reason */
                 block: (thread, reason)=>kernel.block(thread, reason),
                 /** @param {any} thread @param {number} [result] */
@@ -2437,7 +2439,7 @@ export function createWin32Module(){
                     threadMade(thread);
                     return thread;
                 },
-                currentThread: ()=>kernel.currentThread(),
+                currentThread: callerThread,
                 /** @param {any} thread @param {string} reason */
                 block: (thread, reason)=>kernel.block(thread, reason),
                 /** @param {any} thread @param {number} result */
@@ -2465,7 +2467,7 @@ export function createWin32Module(){
                     threadMade(thread);
                     return thread;
                 },
-                currentThread: ()=>kernel.currentThread(),
+                currentThread: callerThread,
                 /** @param {any} thread @param {string} reason */
                 block: (thread, reason)=>kernel.block(thread, reason),
                 /** @param {any} thread @param {number} result */
@@ -2488,7 +2490,7 @@ export function createWin32Module(){
                     threadMade(thread);
                     return thread;
                 },
-                currentThread: ()=>kernel.currentThread(),
+                currentThread: callerThread,
                 /** @param {any} thread @param {string} reason */
                 block: (thread, reason)=>kernel.block(thread, reason),
                 /** @param {any} thread @param {number} result */
@@ -2521,7 +2523,7 @@ export function createWin32Module(){
                         threadMade(thread);
                         return thread;
                     },
-                    currentThread: ()=>kernel.currentThread(),
+                    currentThread: callerThread,
                     /** @param {any} thread @param {string} reason */
                     block: (thread, reason)=>kernel.block(thread, reason),
                     /** @param {any} thread @param {number} result */
@@ -2540,7 +2542,7 @@ export function createWin32Module(){
                             handler: ([at])=>{
                                 const owed = serviceJobs.get(at >>> 0);
                                 serviceJobs.delete(at >>> 0);
-                                return owed ? owed(kernel.currentThread()).then(()=>0) : 0;
+                                return owed ? owed(callerThread()).then(()=>0) : 0;
                             },
                         });
                         notices.deliver(serviceJobStub, [id]);
@@ -2568,7 +2570,7 @@ export function createWin32Module(){
                     threadMade(thread);
                     return thread;
                 },
-                currentThread: ()=>kernel.currentThread(),
+                currentThread: callerThread,
                 /** @param {any} thread @param {string} reason
                  *  @param {{ deadline: number, result: number }} [timed] */
                 block: (thread, reason, timed)=>kernel.block(thread, reason, timed),
@@ -2668,7 +2670,7 @@ export function createWin32Module(){
                 // carried through, because a notice delivered after one goes to
                 // whoever is current then -- and a callback built on a stranger's
                 // stack is a crash with no author.
-                currentThread: ()=>kernel.currentThread(),
+                currentThread: callerThread,
                 // The one notice that must not run on the caller. The routine's
                 // five arguments, in the order it declares them.
                 deliverDone: notice=>waveNotices.deliver(notice.target,
@@ -2724,7 +2726,7 @@ export function createWin32Module(){
                 guest,
                 isMapped,
                 writable,
-                teb: ()=>kernel.currentThread()?.tebAddress ?? 0,
+                teb: ()=>callerThread()?.tebAddress ?? 0,
                 // With the flags: a raised exception's context carries them as a
                 // fault's does, and a handler that continues from it gets them back.
                 registers: ()=>Object.fromEntries(
@@ -2739,7 +2741,7 @@ export function createWin32Module(){
                 drive: steps=>bridge.drive(steps),
                 dispatcherHandler: ()=>(dispatcherFrameTrap ||= bridge.register(
                     '<exception dispatcher frame>', { argBytes: 0, handler: ()=>1 })),
-                currentThread: ()=>kernel.currentThread(),
+                currentThread: callerThread,
                 routineOf: address=>modules.routineOf?.(address) ?? null,
                 instructionAt: cpuRegisters.instructionAt,
                 // A thread past the bottom of its stack has none to dispatch on.
@@ -2811,9 +2813,9 @@ export function createWin32Module(){
                     /** @param {any} where */
                     continueAt: ({ rip, rsp, eflags, long, below = rsp })=>
                         bridge.continueAt({ eip: rip, esp: rsp, eflags, long }, { below }),
-                    currentThread: ()=>kernel.currentThread(),
+                    currentThread: callerThread,
                     writable,
-                    teb: ()=>kernel.currentThread()?.tebAddress ?? 0,
+                    teb: ()=>callerThread()?.tebAddress ?? 0,
                     guardPages,
                     stackOverflowed: (/** @type {number} */ rsp)=>kernel.stackOverflowed(rsp),
                     controlWord: config?.fpu?.controlWord,
@@ -2851,7 +2853,7 @@ export function createWin32Module(){
                     imageBaseOf: address=>modules.containing?.(address)?.base ?? 0,
                     raise: what=>dispatcher.raise(what),
                     dispatcherContextAt: address=>dispatcher.dispatcherContextAt(address),
-                    currentThread: ()=>kernel.currentThread(),
+                    currentThread: callerThread,
                     translatorOf: thread=>/** @type {any} */ (libraries['msvcrt.dll'])[
                         TRANSLATOR_OF](thread),
                     run: steps=>dispatcher.run(steps),
@@ -3098,7 +3100,7 @@ export function createWin32Module(){
                     registry: com, vtables: comVtables, heap, guest,
                     objectAt: pointer=>bridge.interfaceObject(pointer),
                     callGuest: call=>bridge.callGuest(call),
-                    currentThread: ()=>kernel.currentThread(),
+                    currentThread: callerThread,
                     files: volume,
                     fileOf: handle=>{
                         try
@@ -3206,7 +3208,7 @@ export function createWin32Module(){
             const madeIeframe = create=>(ieframe = create({
                 registry: com, vtables: comVtables, heap, guest,
                 callGuest: call=>bridge.callGuest(call),
-                callerThread: ()=>kernel.currentThread(),
+                callerThread,
                 system: (library, name, args, thread)=>{
                     const named = reached('USER32.dll', 'OLEAUT32.dll');
                     const entry = named(library)?.[name];
@@ -3376,7 +3378,7 @@ export function createWin32Module(){
                     return thread ? bridge.answering(thread, ()=>entry.handler(args))
                         : entry.handler(args);
                 },
-                threadId: ()=>kernel.currentThread().id >>> 0,
+                threadId: ()=>callerThread().id >>> 0,
                 now: ()=>kernel.clock.wallClock(),
                 divergence: config?.divergence,
             };
@@ -3505,7 +3507,7 @@ export function createWin32Module(){
                 register: (name, fn)=>bridge.register(name, fn),
                 /** @param {any} call */
                 callGuest: call=>bridge.callGuest(call),
-                currentThread: ()=>kernel.currentThread(),
+                currentThread: callerThread,
                 guest,
                 setLastError: setError,
                 divergence: config?.divergence,
@@ -3539,7 +3541,7 @@ export function createWin32Module(){
                 readU32: address=>memory.readU32(address),
                 writeU32: (address, value)=>memory.writeU32(address, value),
                 stackPointer: restingStack,
-                teb: thread=>(thread?.tebAddress ?? kernel.currentThread()?.tebAddress ?? 0) >>> 0,
+                teb: thread=>(thread?.tebAddress ?? callerThread()?.tebAddress ?? 0) >>> 0,
             });
 
             // Every DllMain and TLS callback this layer or the loader calls with
@@ -3592,7 +3594,7 @@ export function createWin32Module(){
                     processEnded();
                     return null;
                 }
-                const self = kernel.currentThread();
+                const self = callerThread();
                 for (const thread of kernel.threads())
                 {
                     if (thread !== self && thread.state !== kernel.ThreadState.TERMINATED)
@@ -3654,7 +3656,7 @@ export function createWin32Module(){
              */
             const processShutdown = {
                 inProgress: ()=>ending,
-                begin: ()=>tellDetach(shuttingDown(), kernel.currentThread()),
+                begin: ()=>tellDetach(shuttingDown(), callerThread()),
                 terminate: ()=>{
                     terminating = true;
                 },
@@ -3683,7 +3685,7 @@ export function createWin32Module(){
             const fiberStorage = createFiberLocalStorage({
                 guest,
                 pointerSize,
-                teb: ()=>kernel.currentThread()?.tebAddress ?? 0,
+                teb: ()=>callerThread()?.tebAddress ?? 0,
                 allocate: bytes=>{
                     const at = heap.allocate(bytes);
                     if (at !== 0)
@@ -3708,7 +3710,7 @@ export function createWin32Module(){
                 allocate: bytes=>heap.allocate(bytes),
                 allocateCode: bytes=>heap.allocateCode(bytes),
                 free: address=>heap.free(address),
-                teb: ()=>kernel.currentThread()?.tebAddress ?? 0,
+                teb: ()=>callerThread()?.tebAddress ?? 0,
                 architecture: pointerSize === 8 ? 'amd64' : 'x86',
                 withFile: withVolumeFile,
                 stat: path=>volume.stat(path),
@@ -3943,7 +3945,7 @@ export function createWin32Module(){
                 kernel,
                 setLastError: setError,
                 setLastErrorFor: setErrorOn,
-                currentThread: ()=>kernel.currentThread(),
+                currentThread: callerThread,
                 park: (/** @type {any} */ thread)=>bridge.park(thread),
                 divergence: config?.divergence,
                 windows,
@@ -3956,11 +3958,11 @@ export function createWin32Module(){
                 // DbgSsReserved[1] of the calling thread's block.
                 threadDebugObject: {
                     get: ()=>{
-                        const block = kernel.currentThread()?.tebAddress ?? 0;
+                        const block = callerThread()?.tebAddress ?? 0;
                         return block === 0 ? 0 : guest.u32(block + blocks.teb.DEBUG_OBJECT);
                     },
                     set: (/** @type {number} */ handle)=>{
-                        const block = kernel.currentThread()?.tebAddress ?? 0;
+                        const block = callerThread()?.tebAddress ?? 0;
                         if (block !== 0)
                         {
                             guest.setPtr(block + blocks.teb.DEBUG_OBJECT, handle);
@@ -3992,7 +3994,7 @@ export function createWin32Module(){
                     config?.graphics?.glyph?.(code, font, read, arg) ?? null,
                 callGuest: call=>bridge.callGuest(call),
                 drive: steps=>bridge.drive(steps),
-                currentThread: ()=>kernel.currentThread(),
+                currentThread: callerThread,
                 serviceThread,
                 // The FromFile and FromResource functions read the same
                 // volume and modules the program does; SaveToFile writes it.
@@ -4076,7 +4078,7 @@ export function createWin32Module(){
                         processors,
                         queuedWord: address=>apcs.mirror(address),
                         close: handle=>closeHandle(handle),
-                        currentThread: ()=>kernel.currentThread(),
+                        currentThread: callerThread,
                         park: (/** @type {any} */ thread)=>bridge.park(thread),
                         // Where a start routine returns to. Registered once, the
                         // first time a thread is made, because registering it costs
@@ -4120,8 +4122,8 @@ export function createWin32Module(){
                             ? cpuRegisters.write64(name, value) : cpuRegisters.write(name, value)),
                         readXmm: cpuRegisters.readXmm,
                         writeXmm: cpuRegisters.writeXmm,
-                        currentThread: ()=>kernel.currentThread(),
-                        teb: ()=>kernel.currentThread()?.tebAddress ?? 0,
+                        currentThread: callerThread,
+                        teb: ()=>callerThread()?.tebAddress ?? 0,
                         allocate: bytes=>heap.allocate(bytes),
                         free: address=>heap.free(address),
                         allocateStack: asked=>kernel.allocateStack(asked) ?? null,
@@ -4139,7 +4141,7 @@ export function createWin32Module(){
                         say: text=>trace(text),
                         beingDebugged: ()=>{
                             const { teb, peb } = blockLayouts(pointerSize);
-                            const block = kernel.currentThread()?.tebAddress ?? 0;
+                            const block = callerThread()?.tebAddress ?? 0;
                             if (!block)
                             {
                                 return false;
@@ -4150,7 +4152,7 @@ export function createWin32Module(){
                         // Told to its debugger too, when its parent debugs it.
                         ...config?.debugger ? { report: (/** @type {any} */ report)=>
                             /** @type {any} */ (debuggerEar).report({ ...report,
-                                threadId: kernel.currentThread()?.id >>> 0 }),
+                                threadId: callerThread()?.id >>> 0 }),
                         debugged: ()=>debuggerNow() !== null } : {},
                     }),
                     ...debuggerSide.functions,
@@ -4168,7 +4170,7 @@ export function createWin32Module(){
                         // A child's memory, reached where the child runs.
                         processTarget,
                         askChild,
-                        currentThread: ()=>kernel.currentThread(),
+                        currentThread: callerThread,
                         setLastErrorFor: setErrorOn,
                         /** @param {number} bytes */
                         allocateCode: bytes=>heap.allocateCode(bytes),
@@ -4204,7 +4206,7 @@ export function createWin32Module(){
                         compareExchangeU64: (address, expected, value)=>
                             memory.compareExchangeU64(address, expected, value),
                         wordsOver: (address, length)=>memory.wordsOver(address, length) ?? null,
-                        currentThread: ()=>kernel.currentThread(),
+                        currentThread: callerThread,
                         now: ()=>kernel.clock.virtualTime(),
                         systemTimeMs: ()=>kernel.clock.wallClock(),
                         timeNow: ()=>kernel.timeNow(),
@@ -4233,7 +4235,7 @@ export function createWin32Module(){
                         // The thread stops and the scheduler moves the
                         // guest's clock when nothing else can run.
                         /** @param {number} milliseconds */
-                        sleep: milliseconds=>kernel.sleep(kernel.currentThread(), milliseconds),
+                        sleep: milliseconds=>kernel.sleep(callerThread(), milliseconds),
                         park: ()=>bridge.park(),
                         // Sleep(0): the rest of the turn to another thread ready to
                         // run, one of lower priority too (decisions.md A314); false,
@@ -4245,7 +4247,7 @@ export function createWin32Module(){
                         // the word the kernel keeps (`mirrorReady`).
                         readyWord: (/** @type {number} */ address)=>kernel.mirrorReady(address),
                         yieldTurn: ()=>{
-                            const self = kernel.currentThread();
+                            const self = callerThread();
                             if (!self || kernel.readyNow() === 0)
                             {
                                 return false;
@@ -4258,7 +4260,7 @@ export function createWin32Module(){
                         // Where the running thread keeps its TLS slots: TlsSlots in
                         // its own block, where the guest reaches them through FS.
                         tlsBlock: ()=>{
-                            const teb = kernel.currentThread()?.tebAddress ?? 0;
+                            const teb = callerThread()?.tebAddress ?? 0;
                             return teb === 0 ? 0 : teb + blocks.teb.TLS_SLOTS;
                         },
                         allThreads: ()=>kernel.threads('walk'),
@@ -4285,7 +4287,7 @@ export function createWin32Module(){
                         volume,
                         compareExchangeU32: (address, expected, value)=>
                             memory.compareExchangeU32(address, expected, value),
-                        currentThread: ()=>kernel.currentThread(),
+                        currentThread: callerThread,
                         park: (/** @type {any} */ thread)=>bridge.park(thread),
                         goesOnAt: (/** @type {any} */ thread)=>bridge.goesOnAt(thread),
                         sendOn: (/** @type {any} */ thread, /** @type {any} */ where)=>
@@ -4476,7 +4478,7 @@ export function createWin32Module(){
                             placeNow: node=>volume.placeNow(node),
                             whenHere: action=>volume.whenHere(action),
                         },
-                        currentThread: ()=>kernel.currentThread(),
+                        currentThread: callerThread,
                         setLastErrorFor: setErrorOn,
                     }),
                     ...mailslots.functions,
@@ -4593,7 +4595,7 @@ export function createWin32Module(){
                         resolveHandle: (/** @type {number} */ handle,
                             /** @type {string | undefined} */ type)=>
                             kernel.handles.resolve(handle, type),
-                        currentThread: ()=>kernel.currentThread(),
+                        currentThread: callerThread,
                         exit: code=>{
                             exitCode = code >>> 0;
                             processEnded();
@@ -4642,7 +4644,7 @@ export function createWin32Module(){
                         divergence: config?.divergence,
                         nativePath: nativePathOf,
                         askChild,
-                        currentThread: ()=>kernel.currentThread(),
+                        currentThread: callerThread,
                         setLastErrorFor: setErrorOn,
                         // Asked when a child is made: the table is assembled by then.
                         environment: ()=>{
@@ -4668,6 +4670,8 @@ export function createWin32Module(){
                             const dos = path.replace(/^\\\\[.?]\\(?=[a-z]:\\)/i, '');
                             return volume.stat(dos)?.exists ? filesystem.resolve(dos).path : null;
                         },
+                        callerThread,
+                        answering: (thread, fn)=>bridge.answering(thread, fn),
                         libraryHome,
                         list: ()=>modules.list?.() ?? [],
                         nativePath: nativePathOf,
@@ -4698,7 +4702,7 @@ export function createWin32Module(){
                             ? (module, name, ordinal)=>modules.exportOf(module, name, ordinal)
                             : undefined,
                         exitThread: code=>libraries['KERNEL32.dll'].ExitThread.handler([code]),
-                        currentThread: ()=>kernel.currentThread(),
+                        currentThread: callerThread,
                         endThread,
                         /** @param {number} base */
                         disableThreadCalls: base=>modules.disableThreadCalls?.(base),
@@ -4756,7 +4760,7 @@ export function createWin32Module(){
                         },
                         handles,
                         namedObjects,
-                        currentThread: ()=>kernel.currentThread(),
+                        currentThread: callerThread,
                         setLastErrorFor: setErrorOn,
                         callGuest: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
                         queueApc: (thread, routine, args)=>apcs.queue(thread, routine, args),
@@ -4790,8 +4794,8 @@ export function createWin32Module(){
                         setRegisters,
                         run: seh.run,
                         continueAt: (registers, options)=>bridge.continueAt(registers, options),
-                        currentThread: ()=>kernel.currentThread(),
-                        teb: ()=>kernel.currentThread()?.tebAddress ?? 0,
+                        currentThread: callerThread,
+                        teb: ()=>callerThread()?.tebAddress ?? 0,
                         unwindSteps: seh.unwindSteps,
                         divergence: config?.divergence,
                     }).table,
@@ -4812,7 +4816,7 @@ export function createWin32Module(){
                           * @param {number} entry @param {number[]} args @param {any} [thread]
                           */
                         callGuest: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
-                        currentThread: ()=>kernel.currentThread(),
+                        currentThread: callerThread,
                         // One allocator behind malloc and HeapAlloc alike: a C++
                         // program frees with `delete` what a library function
                         // allocated with `malloc`, and Windows lets it. The
@@ -4933,7 +4937,7 @@ export function createWin32Module(){
                             registerNames.map(name=>[name, cpuRegisters.read(name)])),
                         run: seh.run,
                         continueAt: (registers, options)=>bridge.continueAt(registers, options),
-                        currentThread: ()=>kernel.currentThread(),
+                        currentThread: callerThread,
                         raise: what=>seh.raise(what, undefined, ()=>0),
                         unwindSteps: seh.unwindSteps,
                         abort: abortProcess,
@@ -5102,7 +5106,7 @@ export function createWin32Module(){
                     guest,
                     setLastError: setError,
                     setLastErrorFor: setErrorOn,
-                    currentThread: ()=>kernel.currentThread(),
+                    currentThread: callerThread,
                     /** @param {string} path */
                     versionInfo: path=>modules.versionInfo?.(path) ?? null,
                     // The libraries the engine answers for with no file behind
@@ -5340,7 +5344,7 @@ export function createWin32Module(){
                     user32: (name, args)=>libraries['USER32.dll'][name].handler(args) >>> 0,
                     // A program's IStream, called on the thread that called GDI+.
                     callGuest: (entry, args)=>bridge.callGuest({ entry, args,
-                        thread: kernel.currentThread() }),
+                        thread: callerThread() }),
                     procAddress: async name=>{
                         const at = heap.allocate(64);
                         try
@@ -6011,7 +6015,7 @@ export function createWin32Module(){
                 'DWrite.dll': ({ createDwriteFunctions })=>createDwriteFunctions({ guest, heap,
                     vtables: comVtables, objectAt: pointer=>bridge.interfaceObject(pointer),
                     callGuest: call=>bridge.callGuest(call),
-                    currentThread: ()=>kernel.currentThread(),
+                    currentThread: callerThread,
                     readIntoHeap: path=>readIntoHeap(volume, { heap, guest }, path),
                     fpu: floatResults || null, divergence: config?.divergence,
                     modified: path=>{
@@ -6066,7 +6070,7 @@ export function createWin32Module(){
                     free: displayHost.free,
                     register: (name, fn)=>bridge.register(name, fn),
                     callGuest: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
-                    currentThread: ()=>kernel.currentThread(),
+                    currentThread: callerThread,
                     commandLine: ()=>guest.wstr(
                         libraries['KERNEL32.dll'].GetCommandLineW.handler([]), 0x8000),
                     log: text=>trace(`libcef: ${text}`),
@@ -6101,7 +6105,7 @@ export function createWin32Module(){
                     guest,
                     /** @param {number} entry @param {number[]} args @param {any} [thread] */
                     callGuest: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
-                    currentThread: ()=>kernel.currentThread(),
+                    currentThread: callerThread,
                     divergence: config?.divergence,
                     codecs: ()=>acmCodecs,
                 }),
@@ -6495,13 +6499,13 @@ export function createWin32Module(){
                         computerName: COMPUTER_NAME,
                         setRegisters,
                         // An activity id is each thread's own.
-                        currentThread: ()=>kernel.currentThread(),
+                        currentThread: callerThread,
                     }),
                     ...createTokenFunctions({
                         guest,
                         windows: windows.major,
                         // Impersonation is the thread's, not the process's.
-                        currentThread: ()=>kernel.currentThread(),
+                        currentThread: callerThread,
                         // A pipe's client is the pipes' to know.
                         /** @param {number} handle */
                         pipeClient: handle=>/** @type {any} */ (
@@ -6645,7 +6649,7 @@ export function createWin32Module(){
                         return thread ? bridge.answering(thread, ()=>entry.handler(args))
                             : entry.handler(args);
                     },
-                    currentThread: ()=>kernel.currentThread(),
+                    currentThread: callerThread,
                     heap,
                     // An HGLOBAL a memory stream stands on is kernel32's, whose
                     // table is still being built here.
@@ -7162,7 +7166,7 @@ export function createWin32Module(){
                 { guest, setRegisters,
                     // What calls the program's invalid-parameter handler.
                     callGuest: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
-                    currentThread: ()=>kernel.currentThread() }));
+                    currentThread: callerThread }));
             // And its C++ library, over that runtime's operator new and delete.
             lazyLibraries.define('MSVCP80.dll', ()=>createMsvcp80Functions(libraries['MSVCR80.dll'],
                 { guest,
@@ -7189,7 +7193,7 @@ export function createWin32Module(){
                     },
                     ...maths,
                     callGuest: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
-                    currentThread: ()=>kernel.currentThread(),
+                    currentThread: callerThread,
                 }));
             // Visual C++ 2015 on keeps the exception machinery and the memory
             // routines in vcruntime140, and a 64-bit build's compressed C++
@@ -7216,7 +7220,7 @@ export function createWin32Module(){
             lazyLibraries.define('MSVCR90.dll', ()=>createMsvcr80Functions(libraries['msvcrt.dll'],
                 { guest, setRegisters, library: 'MSVCR90.dll',
                     callGuest: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
-                    currentThread: ()=>kernel.currentThread() }));
+                    currentThread: callerThread }));
             lazyLibraries.define('MSVCP90.dll', ()=>createMsvcp80Functions(libraries['MSVCR90.dll'],
                 { guest,
                     ...floatResults ? { fpu: floatResults } : {} }));
@@ -7226,7 +7230,7 @@ export function createWin32Module(){
                 libraries['msvcrt.dll'], { guest, setRegisters, ...maths,
                     kernel32: ()=>libraries['KERNEL32.dll'],
                     callGuest: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
-                    currentThread: ()=>kernel.currentThread() }));
+                    currentThread: callerThread }));
             const cxxHost = (/** @type {string} */ library)=>({ guest,
                 addressOf: (/** @type {string} */ name)=>
                     modules.find(library)?.addressOf?.(name) ?? 0,
@@ -7268,15 +7272,17 @@ export function createWin32Module(){
                 kernel32: libraries['KERNEL32.dll'],
                 pool: threadPool.native,
                 dllNotifications: modules.dllNotifications,
+                callerThread,
+                answering: (thread, fn)=>bridge.answering(thread, fn),
                 processShutdown,
                 crt: libraries['msvcrt.dll'],
                 guardedCall: callGuarded,
                 exportAddress: (/** @type {string} */ library, /** @type {string} */ name)=>
                     /** @type {any} */ (modules.find(library))?.addressOf?.(name) ?? 0,
-                teb: ()=>kernel.currentThread()?.tebAddress ?? 0,
+                teb: ()=>callerThread()?.tebAddress ?? 0,
                 processBlock: ()=>config?.processBlock?.() ?? 0,
                 imageInformation: ()=>config?.imageInformation?.() ?? null,
-                currentThread: ()=>kernel.currentThread(),
+                currentThread: callerThread,
                 lastErrorOf,
                 arena: lowArena,
                 setRegisters,
