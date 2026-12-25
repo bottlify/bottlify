@@ -3447,9 +3447,10 @@ opened for nothing, and the report names it. It asked at first for three seconds
 each, and forgot all at the first below: one game's burst at its start, two to five seconds long,
 opened one at 7 s in one start and none till 48 s in another. What was lost does not tell a load
 from play: one game lost a quarter of each second in both, and by that alone one opened in the
-middle of every load. The code made does: ten seconds of two games' loads made 5 % and more of all
-made by then, of their play under 2 %, relinks left out; and code taken ready is none of it, or a
-second start would wait as the first. So one waits for that to fall under 4 % or under 1 MB, for
+middle of every load. The code made does: twenty seconds of eight loads of two games made 12 % and
+more of all made by then, and of play soon under 6, relinks left out; and code taken ready is none
+of it, or a second start would wait as the first. Over ten seconds three of the eight loads had a
+pause under 4 %, and one opened in it. So one waits for that to fall under 6 % or under 1 MB, for
 what an opening costs is bytes of code, two minutes at most, for a program that never stops making
 code. Nor is one that opened given to threads at once: a game's main thread put on it interpreted
 for three seconds and stood in frames of half a second to one and a half, while it took 1,500
