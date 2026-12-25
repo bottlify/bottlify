@@ -606,6 +606,8 @@ export function createBackend(options){
     /** @type {Set<import('../../cache/scratch.js').Scratch> | undefined} */
     let depthReads;
 
+    /** Whether a frame is being encoded, whose uploads keep their place among its draws. */
+    const inFrame = ()=>openFrame !== null && !openFrame.ended;
     const uploadTexture = createTextureUploader({
         queue: {
             writeTexture(destination, data, layout, size){
@@ -615,14 +617,15 @@ export function createBackend(options){
         },
         onUpload: record=>{
             profiler.textureUpload(record);
-            uploads.handed(record.bytes, openFrame !== null && !openFrame.ended);
+            uploads.handed(record.bytes, inFrame());
         },
-        staging: uploads.staging,
+        staging: bytes=>uploads.staging(bytes, inFrame()),
         // In a frame a copy keeps its place among the draws; between frames it goes ahead of
         // the next.
         encodeCopy: (source, destination, size, direct)=>{
-            if (openFrame && !openFrame.ended)
+            if (inFrame())
             {
+                uploads.seal();
                 openFrame.encodeCopy(source, destination, size);
                 return;
             }

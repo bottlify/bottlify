@@ -10,7 +10,7 @@ import { setImmediate as turn } from 'node:timers/promises';
 import { createBackend } from '../backend.js';
 import { createFakeDevice } from './checked-device.fixture.js';
 import { testScratch } from '../../../cache/testing.fixture.js';
-import { UPLOADS_AT_MOST } from './uploads.js';
+import { UPLOADS_AT_MOST, createUploads } from './uploads.js';
 
 /** @param {number} [uploadsAtMost] @param {any} [fake] @param {any} [device] */
 const rig = (uploadsAtMost, fake = { workDone: true }, device = {})=>{
@@ -205,4 +205,28 @@ test('random uploads, frames and destroyed textures: the same texels under the s
         assert.ok(small.waits > 0 && small.submits > none.submits, `seed ${seed} was bounded`);
         assert.equal(none.waits, 0);
     }
+});
+
+// Safari refused the whole submit, and a level's textures stayed black (Doom 3, 26.6.2).
+test('no copy is encoded while the buffer it reads is mapped', ()=>{
+    const gpu = createFakeDevice();
+    const uploads = createUploads({ device: gpu.device, queue: gpu.queue });
+    const texture = gpu.device.createTexture({ size: [64, 64], format: 'rgba8unorm', usage: 2 });
+    const buffers = new Set();
+    for (let k = 0; k < 40; k++)
+    {
+        const place = uploads.staging(4096);
+        place.bytes[place.offset] = k + 1;
+        buffers.add(place.buffer);
+        uploads.copy({ buffer: place.buffer, offset: place.offset, bytesPerRow: 256,
+            rowsPerImage: 16 }, { texture, mipLevel: 0, origin: { x: 0, y: 0, z: 0 } },
+        { width: 64, height: 16, depthOrArrayLayers: 1 }, false);
+    }
+    assert.equal(gpu.of('copyBufferToTexture').length, 0, 'none encoded before the submit');
+    uploads.flush();
+    assert.equal(gpu.of('copyBufferToTexture').length, 40);
+    assert.ok(buffers.size > 1 && buffers.size < 5, `${buffers.size} buffers for 40 copies`);
+    assert.deepEqual(gpu.errors, []);
+    assert.equal(uploads.waitingCopies(), 0);
+    uploads.dispose();
 });
