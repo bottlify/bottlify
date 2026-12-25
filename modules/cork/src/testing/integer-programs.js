@@ -96,13 +96,15 @@ const dword = value=>[value & 0xff, value >>> 8 & 0xff, value >>> 16 & 0xff, val
 
 /**
  * One program's bytes, ending in `hlt`: `length` instructions, or as many as the seed says, the
- * shares of them that are the x87's, that compilers write less often, SSE's and MMX's.
+ * shares of them that are the x87's, that compilers write less often, SSE's, MMX's and strings.
  *
  * @param {number} seed @param {number} [length] @param {number} [x87] @param {number} [rest]
- * @param {number} [vectors] @param {number} [mmx]
+ * @param {number} [vectors] @param {number} [mmx] @param {number} [strings]
  * @returns {Uint8Array}
  */
-export function integerProgram(seed, length, x87 = 0, rest = 0, vectors = 0, mmx = 0){
+export function integerProgram(seed, length, x87 = 0, rest = 0, vectors = 0, mmx = 0,
+    strings = 0)
+{
     const next = random(seed);
     /** @param {number} n */
     const below = n=>Math.floor(next() * n);
@@ -180,6 +182,36 @@ export function integerProgram(seed, length, x87 = 0, rest = 0, vectors = 0, mmx
         const { escape, second, memory: held } = among[below(among.length)];
         return [escape, ...held ? memory(second) : [second]];
     };
+    /** String instructions as they are written: any with any prefix, a repeated one after its
+     * count, and the loops made of them, back to where they begin. @param {number} at */
+    const stringItems = at=>{
+        const form = [0xa4, 0xa5, 0xa6, 0xa7, 0xaa, 0xab, 0xac, 0xad, 0xae, 0xaf][below(10)];
+        const word = (form & 1) === 1 && next() < 0.2 ? [0x66] : [];
+        const back = { cc: 5, to: at, near: false };
+        switch (below(6))
+        {
+            case 0: case 1:
+                return [[...word, ...[[], [0xf3], [0xf2]][below(3)],
+                    ...next() < 0.15 ? [[0x64], [0x3e]][below(2)] : [], form]];
+            case 2:
+                // mov ecx, count; maybe a load of esi; rep movs or stos
+                return [[0xb9, ...dword(next() < 0.1 ? 0 : 1 + below(90))],
+                    ...next() < 0.3 ? [[0x8b, ...memory(6)]] : [],
+                    [...word, 0xf3, (next() < 0.5 ? 0xa4 : 0xaa) | form & 1]];
+            case 3:
+                // movs; cmp edi or esi with a register, either way round; jne
+                return [[...word, 0xa4 | form & 1], [0x39, next() < 0.5
+                    ? 0xc0 | written() << 3 | 6 + below(2) : 0xc0 | 6 + below(2) << 3 | written()],
+                back];
+            case 4:
+                // The string instruction; dec ecx; jnz
+                return [[...word, form], [0x49], back];
+            default:
+                // lods or scas; add or test; jne
+                return [[...word, (next() < 0.5 ? 0xac : 0xae) | form & 1],
+                    next() < 0.5 ? [0x01, 0xc3] : [0x85, 0xc0], back];
+        }
+    };
     /** An SSE instruction, of the operations given or any. @param {string[]} [among] */
     const vectorItem = (among = next() < 0.5 ? VECTOR_COMMON : VECTOR_OPS)=>{
         const op = among[below(among.length)];
@@ -240,6 +272,11 @@ export function integerProgram(seed, length, x87 = 0, rest = 0, vectors = 0, mmx
         if (x87 > 0 && next() < x87)
         {
             items.push(next() < expressions ? expression() : x87Item());
+            continue;
+        }
+        if (strings > 0 && next() < strings)
+        {
+            items.push(...stringItems(items.length));
             continue;
         }
         if (mmx > 0 && next() < mmx)
