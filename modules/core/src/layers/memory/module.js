@@ -359,6 +359,20 @@ export function createMemoryModule(){
                     }
                 }
             };
+            /**
+             * A dword swapped where no one instruction can. Apart: its closure would have the
+             * swap that can make a scope at every call.
+             *
+             * @param {number} address @param {number} expected @param {number} value
+             */
+            const swapInSteps = (address, expected, value)=>inSteps(address, 4, ()=>{
+                const was = state.accessors.readU32(address);
+                if (was === expected >>> 0)
+                {
+                    state.accessors.writeU32(address, value);
+                }
+                return was;
+            });
             // A memory that grows as the guest is given more, or is seen from elsewhere:
             // these views are over it as it was, and are taken again.
             /** @type {any} */ (cpu).onGrow(()=>{
@@ -1033,14 +1047,7 @@ export function createMemoryModule(){
                     {
                         return swapInside(address, within8, expected >>> 0, value >>> 0);
                     }
-                    return inSteps(address, 4, ()=>{
-                        const was = state.accessors.readU32(address);
-                        if (was === expected >>> 0)
-                        {
-                            state.accessors.writeU32(address, value);
-                        }
-                        return was;
-                    });
+                    return swapInSteps(address, expected, value);
                 },
                 /**
                  * The same for a quadword, as `lock cmpxchg8b` takes one: a
