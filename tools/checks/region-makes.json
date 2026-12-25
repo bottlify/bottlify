@@ -1,7 +1,7 @@
 {
  "32": {
   "regions": 207,
-  "made": 29429,
+  "made": 28585,
   "by": {
    "decode/decoder.js decodeAt": 658,
    "decode/decoder.js imm": 19,
@@ -33,7 +33,6 @@
    "emit/region.js emitBlockCode": 66,
    "emit/region.js emitCompare": 9,
    "emit/region.js emitCopies": 21,
-   "emit/region.js emitFunction": 428,
    "emit/region.js emitFusedSwitch": 383,
    "emit/region.js emitHoistedLoop": 66,
    "emit/region.js emitInstructions": 214,
@@ -132,12 +131,11 @@
    "wasm/encoder.js exportFunction": 207,
    "wasm/encoder.js exportGlobal": 44,
    "wasm/encoder.js global": 88,
-   "wasm/encoder.js hint": 416,
    "wasm/encoder.js layout": 214,
    "wasm/encoder.js leb128u": 214,
    "wasm/encoder.js toBytes": 88
   },
-  "room": 134767,
+  "room": 97311,
   "rooms": {
    "emit/memory.js add": 6052,
    "emit/memory.js addStore": 2992,
@@ -166,14 +164,13 @@
    "wasm/encoder.js exportFunction": 293,
    "wasm/encoder.js exportGlobal": 748,
    "wasm/encoder.js global": 748,
-   "wasm/encoder.js hint": 37456,
    "wasm/encoder.js keepCalled": 2640,
    "wasm/encoder.js room": 748
   }
  },
  "64": {
   "regions": 199,
-  "made": 25065,
+  "made": 24249,
   "by": {
    "decode/decoder.js decodeAt": 351,
    "decode/decoder.js imm": 7,
@@ -208,7 +205,6 @@
    "emit/region.js emitBlockCode": 129,
    "emit/region.js emitCompare": 10,
    "emit/region.js emitCopies": 18,
-   "emit/region.js emitFunction": 410,
    "emit/region.js emitHoistedLoop": 82,
    "emit/region.js emitInstructions": 205,
    "emit/region.js emitPairedRange": 96,
@@ -296,12 +292,11 @@
    "wasm/encoder.js exportFunction": 199,
    "wasm/encoder.js exportGlobal": 36,
    "wasm/encoder.js global": 72,
-   "wasm/encoder.js hint": 406,
    "wasm/encoder.js layout": 205,
    "wasm/encoder.js leb128u": 205,
    "wasm/encoder.js toBytes": 72
   },
-  "room": 130415,
+  "room": 94289,
   "rooms": {
    "emit/memory.js add": 3910,
    "emit/memory.js addStore": 1955,
@@ -329,7 +324,6 @@
    "wasm/encoder.js exportFunction": 293,
    "wasm/encoder.js exportGlobal": 612,
    "wasm/encoder.js global": 612,
-   "wasm/encoder.js hint": 36126,
    "wasm/encoder.js keepCalled": 2160,
    "wasm/encoder.js room": 612
   }

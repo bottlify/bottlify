@@ -1176,7 +1176,7 @@ export function finishModule(context, functions){
     {
         b.i32const(Exit.UNTRANSLATED);
     }
-    m.function(regionType, locals, b, { hints: b.hints, at: transfer });
+    m.function(regionType, locals, b, { at: transfer });
 }
 
 /**
@@ -3157,7 +3157,7 @@ export class RegionEmitter extends Reused {
         this.dropVecTemps();
         return this.context.m.function(
             this.context.regionType, this.localTypes, this.b,
-            { hints: this.b.hints, ...this.selfIndex >= 0 ? { at: this.selfIndex } : {} });
+            this.selfIndex >= 0 ? { at: this.selfIndex } : undefined);
     }
 
     /**

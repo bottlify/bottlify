@@ -191,7 +191,7 @@ export function addGuestCall(context, sampled){
     b.end(); // leaves
     writeCarried(context, b, target);
     b.i32const(Exit.UNTRANSLATED);
-    return m.function(context.regionType, locals, b, { hints: b.hints });
+    return m.function(context.regionType, locals, b);
 }
 
 /** Counts a region's `ret` as one that left, till it is known to answer a call.
