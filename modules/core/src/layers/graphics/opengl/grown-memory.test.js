@@ -13,6 +13,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { bufferReaching } from '@bottlify/cellar';
 import { GL } from './constants.js';
 import { createOpenglRoot } from './root.js';
@@ -21,6 +23,10 @@ import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
 import { RENEW_MS, createScratches } from '../../cache/scratch.js';
 import { testScratch } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
+
+setFlagsFromString('--expose-gc');
+/** @type {() => void} */
+const collect = runInNewContext('gc');
 
 const DXT5 = GL.COMPRESSED_RGBA_S3TC_DXT5_EXT;
 const RGBA = [GL.RGBA, GL.UNSIGNED_BYTE];
@@ -221,7 +227,7 @@ const walk = async(t, owners, swaps, grows, processor)=>{
         for (let turn = 0; turn < 3; turn++)
         {
             await new Promise(done=>setTimeout(done));
-            /** @type {any} */ (globalThis).gc();
+            collect();
         }
     };
     await settle();
