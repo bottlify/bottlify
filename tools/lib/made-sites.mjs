@@ -9,6 +9,10 @@
  * calls `new`: the source as it is loaded has a count beside each. No engine's profile says it.
  * V8's is of bytes and by function, the numbers it boxes among them, of which Safari's engine
  * boxes none; Safari's says how many of a kind there are and not who made them.
+ *
+ * And the room its lists take as they grow (`room`), in elements, at each `push` past what the
+ * list holds: `length = 0` gives a list's room up, so one kept and emptied so grows anew. The
+ * growth is V8's, half as much again and 16; Safari's engine takes other steps at the same places.
  */
 
 import { readFileSync } from 'node:fs';
@@ -24,8 +28,40 @@ const KINDS = { ObjectExpression: 'object', ArrayExpression: 'list',
     ArrowFunctionExpression: 'closure', FunctionExpression: 'closure', NewExpression: 'new',
     TemplateLiteral: 'string' };
 const OF_MODULE = '(module)';
-/** Where the counts are while the counted code runs. */
-const COUNTS = '__madeSites';
+const ROOM = 'room';
+/** Where the counts are while the counted code runs, and what it calls. */
+const COUNTS = '__madeSites', PUSH = '__madePush', EMPTIED = '__madeEmptied';
+
+/** How many elements each list has room for, where it was seen to grow. @type {WeakMap<any[], number>} */
+let rooms = new WeakMap();
+
+/** `list.push(...added)`, the room taken for it counted. @param {number} at @param {any} list
+ * @param {...any} added */
+function push(at, list, ...added){
+    if (Array.isArray(list))
+    {
+        const length = list.length + added.length;
+        if (length > (rooms.get(list) ?? list.length))
+        {
+            const room = length + (length >> 1) + 16;
+            rooms.set(list, room);
+            /** @type {any} */ (globalThis)[COUNTS][at] += room;
+        }
+    }
+    return list.push(...added);
+}
+
+/** A list about to be set to no length. @template T @param {T} list @returns {T} */
+function emptied(list){
+    Array.isArray(list) && rooms.set(list, 0);
+    return list;
+}
+
+/** Has what the counted code calls count into these. @param {number[]} counts */
+export function countInto(counts){
+    rooms = new WeakMap();
+    Object.assign(globalThis, { [COUNTS]: counts, [PUSH]: push, [EMPTIED]: emptied });
+}
 
 /** The name a node gives to what is written in it. @param {any} node @param {string} owner */
 function ownerIn(node, owner){
@@ -42,6 +78,27 @@ const bare = (node, key)=>(key === 'value' && (node.type === 'MethodDefinition'
         || node.type === 'Property' && (node.method || node.kind !== 'init')))
     || node.type === 'TaggedTemplateExpression' && key === 'quasi';
 
+/** Whether a node pushes onto something, a chain that may stop short (`?.`) left alone.
+ * @param {any} node */
+const pushes = node=>node.type === 'CallExpression' && node.callee.type === 'MemberExpression'
+    && !node.callee.computed && !node.callee.optional && node.callee.property.name === 'push'
+    && node.callee.object.type !== 'Super' && !node.chained;
+
+/** Whether a node sets something's length to 0, alone or in a row of such. @param {any} node */
+function empties(node){
+    if (node.type !== 'AssignmentExpression' || node.left.type !== 'MemberExpression'
+        || node.left.property.name !== 'length')
+    {
+        return false;
+    }
+    let set = node.right;
+    while (set.type === 'AssignmentExpression')
+    {
+        set = set.right;
+    }
+    return set.value === 0;
+}
+
 /**
  * A module's source with a count at each place outside its top level, whose places are made once.
  *
@@ -53,16 +110,37 @@ export function counted(source, file, made){
     const opens = new Map();
     /** @type {Map<number, number>} */
     const closes = new Map();
+    /** By where it begins, a stretch of the text left out and what is in its place.
+     * @type {Map<number, { to: number, text: string }>} */
+    const instead = new Map();
+    /** @param {any} node @param {string} owner @param {string} kind */
+    const siteOf = (node, owner, kind)=>{
+        made.counts.push(0);
+        return made.sites.push({ file, line: node.loc.start.line, owner, kind }) - 1;
+    };
     /** @param {any} node @param {string} owner @param {boolean} left */
     const visit = (node, owner, left)=>{
         const kind = KINDS[node.type];
         if (kind !== undefined && !left && owner !== OF_MODULE)
         {
             const [from, to] = node.range;
-            const at = made.sites.push({ file, line: node.loc.start.line, owner,
-                kind: kind === 'new' ? `new ${node.callee.name ?? '?'}` : kind }) - 1;
-            made.counts.push(0);
+            const at = siteOf(node, owner,
+                kind === 'new' ? `new ${node.callee.name ?? '?'}` : kind);
             opens.set(from, `${opens.get(from) ?? ''}(globalThis.${COUNTS}[${at}]++,`);
+            closes.set(to, (closes.get(to) ?? 0) + 1);
+        }
+        if (pushes(node) && owner !== OF_MODULE)
+        {
+            const { property } = node.callee;
+            opens.set(node.range[0], `${opens.get(node.range[0]) ?? ''}globalThis.${PUSH}(${
+                siteOf(node, owner, ROOM)},`);
+            instead.set(source.lastIndexOf('.', property.range[0]), { text: ',',
+                to: source.indexOf('(', property.range[1]) + 1 });
+        }
+        else if (empties(node))
+        {
+            const [from, to] = node.left.object.range;
+            opens.set(from, `${opens.get(from) ?? ''}globalThis.${EMPTIED}(`);
             closes.set(to, (closes.get(to) ?? 0) + 1);
         }
         const inner = ownerIn(node, owner);
@@ -71,7 +149,11 @@ export function counted(source, file, made){
             const child = node[key];
             for (const one of Array.isArray(child) ? child : [child])
             {
-                typeof one?.type === 'string' && visit(one, inner, bare(node, key));
+                if (typeof one?.type === 'string')
+                {
+                    one.chained = node.type === 'ChainExpression' || node.chained === true;
+                    visit(one, inner, bare(node, key));
+                }
             }
         }
     };
@@ -79,10 +161,13 @@ export function counted(source, file, made){
         range: true }), OF_MODULE, false);
     let text = '';
     let last = 0;
-    for (const at of [...new Set([...opens.keys(), ...closes.keys()])].sort((a, b)=>a - b))
+    for (const at of [...new Set([...opens.keys(), ...closes.keys(), ...instead.keys()])]
+        .sort((a, b)=>a - b))
     {
-        text += source.slice(last, at) + ')'.repeat(closes.get(at) ?? 0) + (opens.get(at) ?? '');
-        last = at;
+        const other = instead.get(at);
+        text += source.slice(last, at) + ')'.repeat(closes.get(at) ?? 0) + (opens.get(at) ?? '')
+            + (other?.text ?? '');
+        last = other?.to ?? at;
     }
     return text + source.slice(last);
 }
@@ -94,7 +179,7 @@ export function counted(source, file, made){
 export function countMade(folder){
     /** @type {Made} */
     const made = { sites: [], counts: [] };
-    /** @type {any} */ (globalThis)[COUNTS] = made.counts;
+    countInto(made.counts);
     registerHooks({ load(url, context, next){
         if (!url.startsWith(folder.href) || !url.endsWith('.js'))
         {
