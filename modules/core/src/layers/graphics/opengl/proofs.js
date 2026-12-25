@@ -208,9 +208,11 @@ function placeProofs(){
 
 /** The calls that write a program's parameter, one table for all (`routines/repeat.js`). */
 const REPEATS_AT = GL_PROOFS + STORE_BYTES;
-const ENVIRONMENT = { values: 2, limit: PROGRAM_LIMITS.vertex.envParameters, at: REPEATS_AT };
-const LOCAL = { values: 2, limit: PROGRAM_LIMITS.vertex.localParameters, at: REPEATS_AT,
-    own: true };
+/** One limit for both kinds of program: past the lower a parameter is only never kept.
+ * @param {'envParameters' | 'localParameters'} of */
+const limitOf = of=>Math.min(PROGRAM_LIMITS.vertex[of], PROGRAM_LIMITS.fragment[of]);
+const ENVIRONMENT = { values: 2, limit: limitOf('envParameters'), at: REPEATS_AT };
+const LOCAL = { values: 2, limit: limitOf('localParameters'), at: REPEATS_AT, own: true };
 /** @type {Record<string, import('../seam/routines/repeat.js').Repeat>} */
 export const REPEATS = {
     glProgramEnvParameter4fvARB: { ...ENVIRONMENT, pointer: true },
