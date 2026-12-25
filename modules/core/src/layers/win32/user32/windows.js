@@ -2779,15 +2779,17 @@ export function createWindowFunctions(host){
         {
             return 0;
         }
-        let candidate = 0;
-        for (const record of windows.values())
+        // From the last one made, by index: asked at every read of an input device.
+        const records = windows.records();
+        for (let at = records.length - 1; at >= 0; at--)
         {
+            const record = records[at];
             if (!record.destroyed && (record.style & WS_VISIBLE) !== 0 && !isChild(record))
             {
-                candidate = record.hwnd;
+                return record.hwnd;
             }
         }
-        return candidate;
+        return 0;
     };
     /**
      * A thread's own active window, made by its SetActiveWindow while another
