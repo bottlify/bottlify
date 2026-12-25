@@ -1029,6 +1029,10 @@ export function createCpuModule(){
             const fpu = {
                 /** @param {number} value */
                 setResult: value=>activeFpu().setResult(value),
+                /** @param {number} low @param {number} high */
+                setWords: (low, high)=>activeFpu().setWords(low, high),
+                /** @param {number} index */
+                getWords: index=>activeFpu().getWords(index),
                 /** @param {number} index */
                 get: index=>activeFpu().get(index),
                 pop: ()=>activeFpu().pop(),

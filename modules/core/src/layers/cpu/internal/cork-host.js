@@ -4579,21 +4579,37 @@ export function createCorkHost(config){
         }
     };
 
+    /** ST(0) for a result, and whether the place was taken: a stack overflow. */
+    const pushed = ()=>{
+        const top = (block[inBlock.x87Top] - 1) & 7;
+        const empty = block[inBlock.x87Empty];
+        const occupied = (empty >>> top & 1) === 0;
+        block[inBlock.x87Top] = top;
+        block[inBlock.x87Empty] = empty & ~(1 << top);
+        if (occupied)
+        {
+            const status = blockView.getUint16(inBlock.x87Status, true);
+            blockView.setUint16(inBlock.x87Status, status | 0x201, true);
+        }
+        dropExact(1 << top);
+        return { at: x87At(top), occupied };
+    };
     const fpu = {
         /** @param {number} value */
         setResult(value){
-            const top = (block[inBlock.x87Top] - 1) & 7;
-            const empty = block[inBlock.x87Empty];
-            const occupied = (empty >>> top & 1) === 0;
-            block[inBlock.x87Top] = top;
-            block[inBlock.x87Empty] = empty & ~(1 << top);
-            if (occupied)
-            {
-                const status = blockView.getUint16(inBlock.x87Status, true);
-                blockView.setUint16(inBlock.x87Status, status | 0x201, true);
-            }
-            blockView.setFloat64(x87At(top), occupied ? -Infinity : value, true);
-            dropExact(1 << top);
+            const { at, occupied } = pushed();
+            blockView.setFloat64(at, occupied ? -Infinity : value, true);
+        },
+        /** The same by the double's two words, a NaN's bits kept. @param {number} low @param {number} high */
+        setWords(low, high){
+            const { at, occupied } = pushed();
+            blockView.setUint32(at, occupied ? 0 : low, true);
+            blockView.setUint32(at + 4, occupied ? 0xfff00000 : high, true);
+        },
+        /** ST(index)'s two words. @param {number} index @returns {[number, number]} */
+        getWords(index){
+            const at = x87At(block[inBlock.x87Top] + index);
+            return [blockView.getUint32(at, true), blockView.getUint32(at + 4, true)];
         },
         /** @param {number} index */
         get(index){
