@@ -5,9 +5,9 @@
  */
 
 import { formatToString, guestAccess } from './format.js';
-import { cdecl, variadic } from './cdecl.js';
+import { cdecl, twins, variadic } from './cdecl.js';
 import { createScanStore, runScan } from './scan.js';
-import { EBADF, EILSEQ, EINVAL } from './globals.js';
+import { EBADF, EILSEQ, EINVAL, ERANGE } from './globals.js';
 import { createDescriptors, LF, settle } from './io.js';
 import {
     O_U16TEXT, O_U8TEXT, O_WTEXT, textOfUnits, unitsOf, unitsOfText,
@@ -80,6 +80,8 @@ const EOF = -1;
 const WEOF = 0xffff;
 
 const MAX_STRING = 1 << 20;
+/** The most `gets` reads of a line, which it is told no size for. */
+const MAX_LINE = 1 << 30;
 
 /** `setvbuf`'s mode argument, at the values msvcrt gives them. */
 const IOFBF = 0x0000;
@@ -203,11 +205,23 @@ export function createStdioFunctions(host){
     /** @param {number} pointer */
     const unitsAt = pointer=>guest.wstr(pointer, MAX_STRING);
 
+    /**
+     * What a narrow function and its wide twin part in: a character's bytes, a string's reader,
+     * a character's, and the terminator written.
+     *
+     * @typedef {{ unit: 1 | 2, read: (pointer: number) => string, at: (address: number) => number,
+     *     end: (address: number) => void }} Form
+     * @type {{ ansi: Form, utf16: Form }}
+     */
+    const WIDTHS = {
+        ansi: { unit: 1, read: narrowAt, at: guest.u8, end: at=>guest.set8(at, 0) },
+        utf16: { unit: 2, read: unitsAt, at: guest.u16, end: at=>guest.set16(at, 0) },
+    };
+
     /** @param {number} code */
     const fail = code=>{
         host.errno?.(code);
     };
-
 
     /**
      * Which of `_iob`'s standard three a record is, or -1.
@@ -683,6 +697,61 @@ export function createStdioFunctions(host){
         });
     };
 
+    const getcharOf = cdecl('int getchar(void)', ()=>{
+        const stream = standardStream(0);
+        return stream ? nextByte(stream) : EOF;
+    });
+
+    const putcharOf = cdecl('int putchar(int c)', ([c])=>{
+        const stream = standardStream(1);
+        return stream ? putChar(stream, c) : EOF;
+    });
+
+    const getwcharOf = cdecl('wint_t getwchar(void)', ()=>{
+        const stream = standardStream(0);
+        return stream ? nextUnit(stream) : WEOF;
+    });
+
+    const putwcharOf = cdecl('wint_t putwchar(wchar_t c)', ([c])=>{
+        const stream = standardStream(1);
+        return stream && putUnits(stream, [c & 0xffff]) === 1 ? c & 0xffff : WEOF;
+    });
+
+    /** Whether a stream was there to clear. @param {number} pointer */
+    const clearMarks = pointer=>{
+        const stream = argument(pointer);
+        if (!stream)
+        {
+            return false;
+        }
+        setFlags(stream, stream.flags & ~(IOEOF | IOERR));
+        const descriptor = descriptorOf(stream);
+        if (descriptor)
+        {
+            descriptor.ended = false;
+        }
+        return true;
+    };
+
+    /** The streams tmpfile made. @type {Set<Stream>} */
+    const temporaries = new Set();
+    const temporaryStream = ()=>{
+        const next = ()=>`\\t${TEMPORARY_STEM}.${(temporaryCount++).toString(32)}`;
+        let name = next();
+        while (host.files.stat(name)?.exists === true)
+        {
+            name = next();
+        }
+        return settle(openStream(name, 'w+bD'), record=>{
+            const stream = streams.get(record);
+            if (stream)
+            {
+                temporaries.add(stream);
+            }
+            return record;
+        });
+    };
+
     /**
      * fopen_s's body: the stream written through `out`, and 0 or the code
      * errno was given.
@@ -703,6 +772,42 @@ export function createStdioFunctions(host){
     };
 
     /**
+     * @param {Form} form @param {number} path @param {number} mode @param {number} pointer
+     * @returns {number | Promise<number>}
+     */
+    const reopen = (form, path, mode, pointer)=>{
+        const stream = argument(pointer);
+        const parsed = wholeAddress(mode) === 0 ? null : parseMode(form.read(mode));
+        const text = wholeAddress(path) === 0 ? '' : form.read(path);
+        if (stream && (!parsed || text === ''))
+        {
+            fail(EINVAL);
+        }
+        if (!stream || !parsed || text === '')
+        {
+            return 0;
+        }
+        descriptors.close(stream.fd);
+        return settle(descriptors.open(text, parsed), fd=>{
+            if (fd < 0)
+            {
+                forget(stream);
+                return 0;
+            }
+            // A standard stream keeps its number, as on Windows, where
+            // the close freed it and the open took the lowest free.
+            const index = standardIndex(stream.record);
+            const kept = index < 0 ? fd : descriptors.duplicate(fd, index);
+            if (kept !== fd)
+            {
+                descriptors.close(fd);
+            }
+            standOn(stream, kept, parsed.flags);
+            return stream.record;
+        });
+    };
+
+    /**
      * How many bytes of the stream a wide call takes to a character: the
      * two of a UTF-16 unit in a Unicode translation, where the descriptor
      * deals in them, and in binary mode, where they are what the file holds;
@@ -714,6 +819,52 @@ export function createStdioFunctions(host){
     const widthOf = stream=>{
         const descriptor = descriptorOf(stream);
         return descriptor && (descriptor.unicode !== 0 || !descriptor.text) ? 2 : 1;
+    };
+
+    /**
+     * Characters read from a stream to a line feed, it with them, or to `limit`: how many. A
+     * Unicode stream's bytes are UTF-16 already, an ANSI one's widen for a wide call.
+     *
+     * @param {Stream} stream @param {number} to @param {number} limit @param {Form} form
+     */
+    const lineInto = (stream, to, limit, { unit, at: unitAt })=>{
+        const width = unit === 1 ? 1 : widthOf(stream);
+        return settle(takeInto(stream, limit * width, true, width, unit === width
+            ? (bytes, at)=>guest.setBytes(to + at, bytes)
+            : (bytes, at)=>guest.setBytes(to + at * 2, bytesOfUnits(bytes))), took=>{
+            const read = width === 2 ? took >> 1 : took;
+            if (read < limit && (read === 0 || unitAt(to + (read - 1) * unit) !== LF))
+            {
+                raise(stream, IOEOF);
+            }
+            return read;
+        });
+    };
+
+    /**
+     * A line of stdin without its line feed into `room` characters.
+     *
+     * @param {Form} form @param {number} buffer @param {number} room
+     * @returns {number | Promise<number>}
+     */
+    const inputLine = (form, buffer, room)=>{
+        const stream = standardStream(0);
+        const to = wholeAddress(buffer);
+        if (!stream || to === 0 || room === 0)
+        {
+            fail(EINVAL);
+            return 0;
+        }
+        return settle(lineInto(stream, to, room, form), read=>{
+            const ended = read > 0 && form.at(to + (read - 1) * form.unit) === LF;
+            const fits = ended || read < room;
+            form.end(fits ? to + (ended ? read - 1 : read) * form.unit : to);
+            if (!fits)
+            {
+                fail(ERANGE);
+            }
+            return fits && read > 0 ? to : 0;
+        });
     };
 
     /**
@@ -971,14 +1122,24 @@ export function createStdioFunctions(host){
          * removed when the stream closes or the process ends. NULL when it
          * cannot be made.
          */
-        tmpfile: cdecl('FILE *tmpfile(void)', ()=>{
-            const next = ()=>`\t${TEMPORARY_STEM}.${(temporaryCount++).toString(32)}`;
-            let name = next();
-            while (host.files.stat(name)?.exists === true)
+        tmpfile: cdecl('FILE *tmpfile(void)', temporaryStream),
+        tmpfile_s: cdecl('errno_t tmpfile_s(FILE **file)', ([out])=>{
+            if (wholeAddress(out) === 0)
             {
-                name = next();
+                fail(EINVAL);
+                return EINVAL;
             }
-            return openStream(name, 'w+bD');
+            return settle(temporaryStream(), record=>{
+                guest.setPtr(out, record);
+                return record === 0 ? host.errnoValue?.() || EINVAL : 0;
+            });
+        }),
+        /** Closes the streams tmpfile made and the program did not, their files removed: how many. */
+        _rmtmp: cdecl('int _rmtmp(void)', ()=>{
+            const open = [...temporaries].filter(stream=>streams.get(stream.record) === stream);
+            open.forEach(release);
+            temporaries.clear();
+            return open.length;
         }),
 
         _wfsopen: cdecl(
@@ -987,47 +1148,29 @@ export function createStdioFunctions(host){
                 wholeAddress(path) === 0 ? '' : unitsAt(path),
                 wholeAddress(mode) === 0 ? null : unitsAt(mode))),
 
-        /**
-         * Closes the stream's file and opens the one named in the same
-         * record, which is the answer. When the new file cannot be opened
-         * the old one is closed all the same, the stream with it, and the
-         * answer is NULL (Wine's msvcrt test_freopen). A null or empty name,
-         * a null stream and a mode that is not one are EINVAL, and close
-         * nothing.
-         */
-        freopen: cdecl(
-            'FILE *freopen(const char *filename, const char *mode, FILE *stream)',
-            ([path, mode, pointer])=>{
-                const stream = argument(pointer);
-                const parsed = wholeAddress(mode) === 0 ? null : parseMode(narrowAt(mode));
-                const text = wholeAddress(path) === 0 ? '' : narrowAt(path);
-                if (stream && (!parsed || text === ''))
+        ...twins(WIDTHS, {
+            /**
+             * Closes the stream's file and opens the one named in the same record. When the new
+             * one cannot be opened the old one is closed all the same, the stream with it: NULL
+             * (Wine's msvcrt test_freopen). No name, stream or mode is EINVAL, and closes nothing.
+             */
+            'freopen _wfreopen': { sig: 'FILE *NAME(const TCHAR *path, const TCHAR *mode, '
+                + 'FILE *stream)',
+            handler: (form, [path, mode, pointer])=>reopen(form, path, mode, pointer) },
+            'freopen_s _wfreopen_s': { sig: 'errno_t NAME(FILE **file, const TCHAR *path, '
+                + 'const TCHAR *mode, FILE *stream)',
+            handler: (form, [out, path, mode, pointer])=>{
+                if (wholeAddress(out) === 0)
                 {
                     fail(EINVAL);
+                    return EINVAL;
                 }
-                if (!stream || !parsed || text === '')
-                {
-                    return 0;
-                }
-                descriptors.close(stream.fd);
-                return settle(descriptors.open(text, parsed), fd=>{
-                    if (fd < 0)
-                    {
-                        forget(stream);
-                        return 0;
-                    }
-                    // A standard stream keeps its number, as on Windows, where
-                    // the close freed it and the open took the lowest free.
-                    const index = standardIndex(stream.record);
-                    const kept = index < 0 ? fd : descriptors.duplicate(fd, index);
-                    if (kept !== fd)
-                    {
-                        descriptors.close(fd);
-                    }
-                    standOn(stream, kept, parsed.flags);
-                    return stream.record;
+                return settle(reopen(form, path, mode, pointer), record=>{
+                    guest.setPtr(out, record);
+                    return record === 0 ? host.errnoValue?.() || EINVAL : 0;
                 });
-            }),
+            } },
+        }),
 
         _fdopen: cdecl(
             'FILE *_fdopen(int fd, const char *mode)',
@@ -1236,19 +1379,9 @@ export function createStdioFunctions(host){
             ([pointer])=>(argument(pointer)?.flags ?? 0) & IOERR),
 
         /** The descriptor's ^Z end of data too. */
-        clearerr: cdecl('void clearerr(FILE *stream)', ([pointer])=>{
-            const stream = argument(pointer);
-            if (stream)
-            {
-                setFlags(stream, stream.flags & ~(IOEOF | IOERR));
-                const descriptor = descriptorOf(stream);
-                if (descriptor)
-                {
-                    descriptor.ended = false;
-                }
-            }
-            return 0;
-        }),
+        clearerr: cdecl('void clearerr(FILE *stream)', ([pointer])=>(clearMarks(pointer), 0)),
+        clearerr_s: cdecl('errno_t clearerr_s(FILE *stream)', ([pointer])=>
+            (clearMarks(pointer) ? 0 : EINVAL)),
 
         /**
          * Every write has already reached the volume, so there is nothing to
@@ -1331,46 +1464,47 @@ export function createStdioFunctions(host){
             return nextByte(stream);
         }),
 
+        ...twins(WIDTHS, {
         /**
-         * A line, its line feed kept, of at most `count - 1` bytes, and the
-         * terminator; NULL when the stream was already at its end. Reaching
-         * the end partway is not a failure but is the end of the file, which
-         * `feof` then reports.
+         * A line, its line feed kept, of at most `count - 1` characters, and the terminator;
+         * NULL when the stream was already at its end. In binary mode a wide CR LF is two
+         * characters, in the others one LF (Wine's msvcrt test_fgetwc).
          */
-        fgets: cdecl(
-            'char *fgets(char *buffer, int count, FILE *stream)',
-            ([buffer, count, pointer])=>{
-                const stream = argument(pointer);
-                if (stream && (wholeAddress(buffer) === 0 || (count | 0) <= 0))
-                {
-                    fail(EINVAL);
-                }
-                if (!stream || wholeAddress(buffer) === 0 || (count | 0) <= 0
-                    || narrowRefused(stream))
-                {
-                    return 0;
-                }
-                if (!readable(stream))
-                {
-                    raise(stream, IOERR);
-                    return 0;
-                }
-                const limit = (count | 0) - 1;
-                const to = wholeAddress(buffer);
-                return settle(takeInto(stream, limit, true, 1,
-                    (bytes, at)=>guest.setBytes(to + at, bytes)), read=>{
-                    if (read < limit && (read === 0 || guest.u8(to + read - 1) !== LF))
+            'fgets fgetws': { sig: 'TCHAR *NAME(TCHAR *buffer, int count, FILE *stream)',
+                handler: (form, [buffer, count, pointer])=>{
+                    const stream = argument(pointer);
+                    if (stream && (wholeAddress(buffer) === 0 || (count | 0) <= 0))
                     {
-                        raise(stream, IOEOF);
+                        fail(EINVAL);
                     }
-                    if (read === 0 && limit > 0)
+                    if (!stream || wholeAddress(buffer) === 0 || (count | 0) <= 0
+                    || form.unit === 1 && narrowRefused(stream))
                     {
                         return 0;
                     }
-                    guest.set8(to + read, 0);
-                    return to;
-                });
-            }),
+                    if (!readable(stream))
+                    {
+                        raise(stream, IOERR);
+                        return 0;
+                    }
+                    const limit = (count | 0) - 1;
+                    const to = wholeAddress(buffer);
+                    return settle(lineInto(stream, to, limit, form), read=>{
+                        if (read === 0 && limit > 0)
+                        {
+                            return 0;
+                        }
+                        form.end(to + read * form.unit);
+                        return to;
+                    });
+                } },
+            /** stdin's line without its line feed, wherever it ends; NULL at the end of the file. */
+            'gets _getws': { sig: 'TCHAR *NAME(TCHAR *buffer)',
+                handler: (form, [buffer])=>inputLine(form, buffer, MAX_LINE) },
+            /** As gets into a buffer of a size: ERANGE and an empty string for a line it cannot hold. */
+            'gets_s _getws_s': { sig: 'TCHAR *NAME(TCHAR *buffer, size_t size)',
+                handler: (form, [buffer, size])=>inputLine(form, buffer, wholeAddress(size)) },
+        }),
 
         fputc,
         putc: fputc,
@@ -1379,14 +1513,10 @@ export function createStdioFunctions(host){
          * getc on stdin and putc on stdout: the same streams, and so the same
          * records, the program's own macros read.
          */
-        getchar: cdecl('int getchar(void)', ()=>{
-            const stream = standardStream(0);
-            return stream ? nextByte(stream) : EOF;
-        }),
-        putchar: cdecl('int putchar(int c)', ([c])=>{
-            const stream = standardStream(1);
-            return stream ? putChar(stream, c) : EOF;
-        }),
+        getchar: getcharOf,
+        _fgetchar: getcharOf,
+        putchar: putcharOf,
+        _fputchar: putcharOf,
 
         /**
          * What the `putc` macro calls once it has counted `_cnt` below zero:
@@ -1445,59 +1575,10 @@ export function createStdioFunctions(host){
         putwc: fputwc,
 
         /** On stdin and stdout. */
-        getwchar: cdecl('wint_t getwchar(void)', ()=>{
-            const stream = standardStream(0);
-            return stream ? nextUnit(stream) : WEOF;
-        }),
-        putwchar: cdecl('wint_t putwchar(wchar_t c)', ([c])=>{
-            const stream = standardStream(1);
-            return stream && putUnits(stream, [c & 0xffff]) === 1 ? c & 0xffff : WEOF;
-        }),
-
-        /**
-         * fgets in characters: a line, its LF kept, of at most `count - 1`,
-         * and the terminator; NULL when the stream was already at its end.
-         * In binary mode CR LF is two characters, in the other modes one LF
-         * (Wine's msvcrt test_fgetwc).
-         */
-        fgetws: cdecl(
-            'wchar_t *fgetws(wchar_t *buffer, int count, FILE *stream)',
-            ([buffer, count, pointer])=>{
-                const stream = argument(pointer);
-                if (stream && (wholeAddress(buffer) === 0 || (count | 0) <= 0))
-                {
-                    fail(EINVAL);
-                }
-                if (!stream || wholeAddress(buffer) === 0 || (count | 0) <= 0)
-                {
-                    return 0;
-                }
-                if (!readable(stream))
-                {
-                    raise(stream, IOERR);
-                    return 0;
-                }
-                const limit = (count | 0) - 1;
-                const width = widthOf(stream);
-                const to = wholeAddress(buffer);
-                // Laid out as UTF-16 where it goes: a Unicode stream's bytes
-                // are that already, an ANSI one's widen.
-                return settle(takeInto(stream, limit * width, true, width, width === 2
-                    ? (bytes, at)=>guest.setBytes(to + at, bytes)
-                    : (bytes, at)=>guest.setBytes(to + at * 2, bytesOfUnits(bytes))), took=>{
-                    const read = width === 2 ? took >> 1 : took;
-                    if (read < limit && (read === 0 || guest.u16(to + read * 2 - 2) !== LF))
-                    {
-                        raise(stream, IOEOF);
-                    }
-                    if (read === 0 && limit > 0)
-                    {
-                        return 0;
-                    }
-                    guest.set16(to + read * 2, 0);
-                    return to;
-                });
-            }),
+        getwchar: getwcharOf,
+        _fgetwchar: getwcharOf,
+        putwchar: putwcharOf,
+        _fputwchar: putwcharOf,
 
         /** 0, or EOF on an error. */
         fputws: cdecl('int fputws(const wchar_t *str, FILE *stream)', ([string, pointer])=>{

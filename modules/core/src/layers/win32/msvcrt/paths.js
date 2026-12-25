@@ -26,7 +26,7 @@ import { encodeAnsi } from '../kernel32/locale.js';
 import { lowDword, wholeAddress } from '../common/pointers.js';
 import { fieldOf, struct, write as writeField } from '../../../system/layout.js';
 import { bufferPort } from '../../../system/port.js';
-import { cdecl } from './cdecl.js';
+import { cdecl, twins } from './cdecl.js';
 
 /** The last errors DeleteFile and RemoveDirectory leave. */
 const ERROR_FILE_NOT_FOUND = 2;
@@ -53,19 +53,16 @@ const MAX_PATH = 260;
 const findData = (time, size, unit)=>struct([['attrib', 'u32'], ['time_create', time],
     ['time_access', time], ['time_write', time], ['size', size], ['name', unit, MAX_PATH]]);
 
-/** `_finddata32_t` (a 32-bit msvcrt.dll's `_finddata_t`): 280 bytes. */
-const FINDDATA32 = findData('i32', 'u32', 'u8').at();
-/** `_finddata32i64_t` (its `_finddatai64_t`): the size on eight, the name at 24, 288 bytes. */
-const FINDDATA32I64 = findData('i32', 'i64', 'u8').at();
-/** `_finddata64i32_t` (a 64-bit msvcrt.dll's `_finddata_t`): 296 bytes. */
-const FINDDATA64I32 = findData('i64', 'u32', 'u8').at();
-/** `__finddata64_t` (a 64-bit msvcrt.dll's `_finddatai64_t`): 304 bytes. */
-const FINDDATA64 = findData('i64', 'i64', 'u8').at();
-/** The same four with 260 wide characters of name. */
-const WFINDDATA32 = findData('i32', 'u32', 'u16').at();
-const WFINDDATA32I64 = findData('i32', 'i64', 'u16').at();
-const WFINDDATA64I32 = findData('i64', 'u32', 'u16').at();
-const WFINDDATA64 = findData('i64', 'i64', 'u16').at();
+/** The records, by the bits of their times and, after an i, of their size; `w` has wide names.
+ * @type {Record<string, import('../../../system/layout.js').Table>} */
+const FINDDATA = Object.fromEntries([['', 'u8'], ['w', 'u16']].flatMap(([prefix, unit])=>[
+    ['32', 'i32', 'u32'], ['32i64', 'i32', 'i64'], ['64i32', 'i64', 'u32'], ['64', 'i64', 'i64'],
+].map(([name, time, size])=>[`${prefix}${name}`, findData(/** @type {any} */ (time),
+    /** @type {any} */ (size), /** @type {any} */ (unit)).at()])));
+
+/** What follows `_findfirst` in a name, and the record it fills in a 32- and a 64-bit process. */
+const FOUND = [['', '32', '64i32'], ['i64', '32i64', '64'], ['32', '32', '32'],
+    ['32i64', '32i64', '32i64'], ['64', '64', '64'], ['64i32', '64i32', '64i32']];
 
 /** @typedef {import('../../../system/layout.js').Table} FindLayout */
 
@@ -223,16 +220,19 @@ export function createPathFunctions(host){
      * no buffer writes nothing, as `_splitpath` leaves a part it is given no
      * room for.
      *
-     * @type {Record<'ansi' | 'utf16', { read: (pointer: number) => string,
-     *     write: (pointer: number, text: string) => void }>}
+     * @typedef {{ unit: 1 | 2, read: (pointer: number) => string,
+     *     write: (pointer: number, text: string) => void }} Form
+     * @type {Record<'ansi' | 'utf16', Form>}
      */
     const widths = {
         ansi: {
+            unit: 1,
             read: pointer=>guest.cstr(wholeAddress(pointer), MAX_STRING),
             write: (pointer, text)=>void (wholeAddress(pointer) !== 0
                 && guest.writeAnsi(wholeAddress(pointer), text)),
         },
         utf16: {
+            unit: 2,
             read: pointer=>guest.wstr(wholeAddress(pointer), MAX_STRING * 2),
             write: (pointer, text)=>void (wholeAddress(pointer) !== 0
                 && guest.writeWide(wholeAddress(pointer), text)),
@@ -254,16 +254,90 @@ export function createPathFunctions(host){
      * @param {number} [paths]  How many of the first arguments are paths, which
      *     msvcrt refuses when null with -1 and EINVAL rather than reading.
      */
-    const operation = (sig, act, paths = 1)=>cdecl(sig, args=>{
-        const code = args.slice(0, paths).some(path=>wholeAddress(path) === 0) ? EINVAL
-            : act(args);
+    const operation = (sig, act, paths = 1)=>cdecl(sig,
+        args=>outcome(args.slice(0, paths), ()=>act(args)));
+
+    /**
+     * What a function that acts on `paths` answers: 0, or -1 with errno saying why.
+     *
+     * @param {number[]} paths @param {() => number} act
+     */
+    const outcome = (paths, act)=>{
+        const code = paths.some(path=>wholeAddress(path) === 0) ? EINVAL : act();
         if (code === 0)
         {
             return 0;
         }
         fail(code);
         return -1;
-    });
+    };
+
+    /**
+     * A name into a buffer of `size` characters, errno's code the answer: EINVAL for no buffer
+     * and ERANGE for one the name does not fit.
+     *
+     * @param {Form} form @param {number} buffer @param {number} size @param {() => string} name
+     */
+    const nameInto = (form, buffer, size, name)=>{
+        const text = wholeAddress(buffer) === 0 ? '' : name();
+        const code = text === '' ? EINVAL : text.length + 1 > wholeAddress(size) ? ERANGE : 0;
+        if (code === 0)
+        {
+            form.write(buffer, text);
+            return 0;
+        }
+        fail(code);
+        return code;
+    };
+
+    /**
+     * A folder into the caller's buffer, or one allocated of at least `size` characters, larger
+     * only if the path needs it: a caller appends a file's name to it in place.
+     *
+     * @param {Form} form @param {string} text @param {number} buffer @param {number} size
+     */
+    const folderInto = (form, text, buffer, size)=>{
+        const made = wholeAddress(buffer) === 0;
+        const needed = text.length + 1;
+        if (!made && needed > (size | 0))
+        {
+            fail(ERANGE);
+            return 0;
+        }
+        const at = made ? host.allocate(Math.max(needed, size | 0) * form.unit) : buffer;
+        form.write(at, text);
+        return at;
+    };
+
+    /**
+     * tmpnam's next name: in the root of the current drive, a backslash, 's', the stem, a dot
+     * and a count - nothing after the dot the first time.
+     */
+    const nextTmpnam = ()=>{
+        for (;;)
+        {
+            const name = `\\s${TMPNAM_STEM}.${tmpnamCount === 0 ? '' : tmpnamCount.toString(32)}`;
+            tmpnamCount++;
+            if (!exists(name))
+            {
+                return name;
+            }
+        }
+    };
+
+    /** Whether a drive is there; 0 is the current one, A is 1. @param {number} drive */
+    const letterOf = drive=>{
+        const letter = drive === 0 ? host.files.currentDirectory()[0]
+            : drive >= 1 && drive <= 26 ? String.fromCharCode(0x40 + drive) : '';
+        return letter !== '' && (host.drives?.() ?? ['C']).some(one=>
+            one[0].toUpperCase() === letter.toUpperCase()) ? letter : null;
+    };
+
+    /** `_access`'s modes: whether it is there, may be written, read, or both. */
+    const ACCESS_MODES = [0, 2, 4, 6];
+    /** 0 or the errno. Nothing marks a file unreadable, so it is whether the path is there.
+     * @param {string} path */
+    const accessOf = path=>(exists(path) ? 0 : ENOENT);
 
     /**
      * A directory and a name in it, one separator between.
@@ -402,9 +476,9 @@ export function createPathFunctions(host){
     /** Where a name comes from next: each one given differs from the last. */
     let nextTemporary = 1;
 
-    /** How many names tmpnam has handed out, and its own buffer once made. */
+    /** How many names tmpnam has handed out, and its own buffers once made, by a character's bytes. */
     let tmpnamCount = 0;
-    let tmpnamBuffer = 0;
+    const tmpnamBuffers = [0, 0, 0];
 
     /**
      * _tempnam's name: the first directory of TMP's, `dir` and the current
@@ -559,6 +633,9 @@ export function createPathFunctions(host){
         return ENOENT;
     };
 
+    /** @param {Form} form @param {number[]} args */
+    const removes = (form, [path])=>outcome([path], ()=>removal(form.read(path), EACCES));
+
     /**
      * `_mktemp`'s name of a template: null for one without six closing X's,
      * or with every letter taken.
@@ -710,42 +787,6 @@ export function createPathFunctions(host){
             utf16.read, utf16.write, true),
 
         /**
-         * `_getcwd` in
-         * UTF-16, `size` counted in characters.
-         */
-        _wgetcwd: {
-            sig: 'wchar_t *_wgetcwd(wchar_t *buffer, int size)',
-            convention: 'cdecl',
-            /** @param {number[]} args */
-            handler: ([buffer, size])=>{
-                const text = host.files.currentDirectory();
-                if (wholeAddress(buffer) === 0)
-                {
-                    const allocated = host.allocate(Math.max(text.length + 1, size | 0) * 2);
-                    utf16.write(allocated, text);
-                    return allocated;
-                }
-                if (text.length + 1 > (size | 0))
-                {
-                    fail(ERANGE);
-                    return 0;
-                }
-                utf16.write(buffer, text);
-                return buffer;
-            },
-        },
-
-        _wchdir: operation('int _wchdir(const wchar_t *path)', ([path])=>{
-            const text = utf16.read(path);
-            if (!exists(text))
-            {
-                return ENOENT;
-            }
-            host.files.setCurrentDirectory(text);
-            return 0;
-        }),
-
-        /**
          * _fullpath in UTF-16, `max` counted in characters; a null
          * destination is one allocated for the caller to free.
          */
@@ -843,217 +884,146 @@ export function createPathFunctions(host){
             },
         },
 
-        /**
-         * With no buffer the one allocated is at least `size` bytes, larger
-         * only if the path needs it: a caller asks for room to append a file
-         * name to the directory and does so in place.
-         */
-        _getcwd: {
-            sig: 'char *_getcwd(char *buffer, int size)',
-            convention: 'cdecl',
-            /** @param {number[]} args */
-            handler: ([buffer, size])=>{
-                const text = host.files.currentDirectory();
-                if (wholeAddress(buffer) === 0)
-                {
-                    const allocated = host.allocate(Math.max(text.length + 1, size | 0));
-                    ansi.write(allocated, text);
-                    return allocated;
-                }
-                if (text.length + 1 > (size | 0))
-                {
-                    fail(ERANGE);
+        ...twins(widths, {
+            '_getcwd _wgetcwd': { sig: 'TCHAR *NAME(TCHAR *buffer, int size)',
+                handler: (form, [buffer, size])=>
+                    folderInto(form, host.files.currentDirectory(), buffer, size) },
+            /** The folder a drive is in, each having its own; EACCES for no such drive. */
+            '_getdcwd _wgetdcwd': { sig: 'TCHAR *NAME(int drive, TCHAR *buffer, int size)',
+                handler: (form, [drive, buffer, size])=>{
+                    const letter = letterOf(drive | 0);
+                    if (letter === null)
+                    {
+                        fail(EACCES);
+                        return 0;
+                    }
+                    return folderInto(form, host.files.directoryOf(letter), buffer, size);
+                } },
+            '_chdir _wchdir': { sig: 'int NAME(const TCHAR *path)',
+                handler: (form, [path])=>outcome([path], ()=>{
+                    const text = form.read(path);
+                    if (!exists(text))
+                    {
+                        return ENOENT;
+                    }
+                    host.files.setCurrentDirectory(text);
                     return 0;
-                }
-                ansi.write(buffer, text);
-                return buffer;
-            },
-        },
+                }) },
+            /** EEXIST for any name already taken. */
+            '_mkdir _wmkdir': { sig: 'int NAME(const TCHAR *path)',
+                handler: (form, [path])=>outcome([path], ()=>{
+                    const text = form.read(path);
+                    return host.files.mkdir(text) === true ? 0 : exists(text) ? EEXIST : ENOENT;
+                }) },
+            /** ENOTEMPTY covers every refusal of a name that is there. */
+            '_rmdir _wrmdir': { sig: 'int NAME(const TCHAR *path)',
+                handler: (form, [path])=>
+                    outcome([path], ()=>removal(form.read(path), ENOTEMPTY)) },
+            /** EACCES for a directory or a read-only file. */
+            '_unlink _wunlink': { sig: 'int NAME(const TCHAR *path)', handler: removes },
+            'remove _wremove': { sig: 'int NAME(const TCHAR *path)', handler: removes },
+            /** ENOENT for no old name; any other refusal is EACCES, as the new one's being there. */
+            'rename _wrename': { sig: 'int NAME(const TCHAR *from, const TCHAR *to)',
+                handler: (form, [from, to])=>outcome([from, to], ()=>{
+                    const source = form.read(from);
+                    return host.files.rename(source, form.read(to)) === true ? 0
+                        : exists(source) ? EACCES : ENOENT;
+                }) },
+            '_access _waccess': { sig: 'int NAME(const TCHAR *path, int mode)',
+                handler: (form, [path])=>outcome([path], ()=>accessOf(form.read(path))) },
+            /** The code itself, and EINVAL for a mode there is none of. */
+            '_access_s _waccess_s': { sig: 'errno_t NAME(const TCHAR *path, int mode)',
+                handler: (form, [path, mode])=>{
+                    const code = wholeAddress(path) === 0 || !ACCESS_MODES.includes(mode) ? EINVAL
+                        : accessOf(form.read(path));
+                    if (code !== 0)
+                    {
+                        fail(code);
+                    }
+                    return code;
+                } },
+            /** The read-only bit asked for has nowhere to go: a path that is there takes it. */
+            '_chmod _wchmod': { sig: 'int NAME(const TCHAR *path, int mode)',
+                handler: (form, [path])=>outcome([path], ()=>accessOf(form.read(path))) },
+            /**
+             * A name no file has: in the directory TMP names, if it is one, else in `dir` if that
+             * is one, else in the current one - on the heap for the caller to free.
+             */
+            '_tempnam _wtempnam': { sig: 'TCHAR *NAME(const TCHAR *dir, const TCHAR *prefix)',
+                handler: (form, [dir, prefix])=>{
+                    const text = temporaryName(wholeAddress(dir) === 0 ? null : form.read(dir),
+                        wholeAddress(prefix) === 0 ? '' : form.read(prefix));
+                    const address = host.allocate((text.length + 1) * form.unit);
+                    form.write(address, text);
+                    return address;
+                } },
+            /**
+             * The template's six closing X's made a name no file has, in place: a letter, 'a'
+             * first, then five digits of the process. Null for a template without them, or with
+             * all 26 letters taken; it is then left as it was.
+             */
+            '_mktemp _wmktemp': { sig: 'TCHAR *NAME(TCHAR *template)',
+                handler: (form, [template])=>{
+                    if (wholeAddress(template) === 0)
+                    {
+                        fail(EINVAL);
+                        return 0;
+                    }
+                    const name = uniqueName(form.read(template));
+                    if (name === null)
+                    {
+                        return 0;
+                    }
+                    form.write(template, name);
+                    return template;
+                } },
+            /** Refused, the template is emptied: EINVAL for none, EEXIST for no name left. */
+            '_mktemp_s _wmktemp_s': { sig: 'errno_t NAME(TCHAR *template, size_t size)',
+                handler: (form, [template, size])=>{
+                    const room = wholeAddress(size);
+                    const text = wholeAddress(template) === 0 || room === 0 ? ''
+                        : form.read(template);
+                    const fits = text.length < room && text.endsWith(MKTEMP_X);
+                    const name = fits ? uniqueName(text) : null;
+                    if (name !== null)
+                    {
+                        form.write(template, name);
+                        return 0;
+                    }
+                    if (room !== 0)
+                    {
+                        form.write(template, '');
+                    }
+                    const code = fits ? EEXIST : EINVAL;
+                    fail(code);
+                    return code;
+                } },
+            /** Into the caller's buffer, or the runtime's own, which the next call writes over. */
+            'tmpnam _wtmpnam': { sig: 'TCHAR *NAME(TCHAR *str)',
+                handler: (form, [buffer])=>{
+                    const at = wholeAddress(buffer)
+                        || (tmpnamBuffers[form.unit] ||= host.allocate(TMPNAM_BUFFER * form.unit));
+                    form.write(at, nextTmpnam());
+                    return at;
+                } },
+            'tmpnam_s _wtmpnam_s': { sig: 'errno_t NAME(TCHAR *str, size_t sizeInChars)',
+                handler: (form, [buffer, size])=>nameInto(form, buffer, size, nextTmpnam) },
+        }),
 
-        /**
-         * A name no file has: in the directory TMP names, if it is one, else
-         * in `dir` if that is one, else in the current directory -- the
-         * prefix and a number, on the heap for the caller to free.
-         */
-        _tempnam: {
-            sig: 'char *_tempnam(const char *dir, const char *prefix)',
-            convention: 'cdecl',
-            /** @param {number[]} args */
-            handler: ([dir, prefix])=>{
-                const text = temporaryName(wholeAddress(dir) === 0 ? null : ansi.read(dir),
-                    wholeAddress(prefix) === 0 ? '' : ansi.read(prefix));
-                const address = host.allocate(encodeAnsi(text).length + 1);
-                ansi.write(address, text);
-                return address;
-            },
-        },
+        /** A as 1. */
+        _getdrive: cdecl('int _getdrive(void)',
+            ()=>host.files.currentDirectory().toUpperCase().charCodeAt(0) - 0x40),
 
-        /**
-         * The template's six closing X's made a name no file has, in place:
-         * a letter, 'a' first, then five digits of the process -- the next
-         * letter while the name is taken. Null for a template that does not
-         * end in six X's, or when all 26 letters are taken; the template is
-         * then left as it was.
-         */
-        _mktemp: {
-            sig: 'char *_mktemp(char *template)',
-            convention: 'cdecl',
-            /** @param {number[]} args */
-            handler: ([template])=>{
-                if (wholeAddress(template) === 0)
-                {
-                    fail(EINVAL);
-                    return 0;
-                }
-                const name = uniqueName(ansi.read(template));
-                if (name === null)
-                {
-                    return 0;
-                }
-                ansi.write(template, name);
-                return template;
-            },
-        },
-
-        /** `_mktemp` over a wide template. */
-        _wmktemp: {
-            sig: 'wchar_t *_wmktemp(wchar_t *template)',
-            convention: 'cdecl',
-            /** @param {number[]} args */
-            handler: ([template])=>{
-                if (wholeAddress(template) === 0)
-                {
-                    fail(EINVAL);
-                    return 0;
-                }
-                const name = uniqueName(utf16.read(template));
-                if (name === null)
-                {
-                    return 0;
-                }
-                utf16.write(template, name);
-                return template;
-            },
-        },
-
-        /**
-         * A name in the root of the current drive no file has: a backslash,
-         * 's', the stem, a dot and a count -- nothing after the dot the first
-         * time. Into the caller's buffer, or one of the runtime's own that
-         * the next call writes over.
-         */
-        tmpnam: {
-            sig: 'char *tmpnam(char *str)',
-            convention: 'cdecl',
-            /** @param {number[]} args */
-            handler: ([buffer])=>{
-                const next = ()=>`\\s${TMPNAM_STEM}.${tmpnamCount === 0 ? ''
-                    : tmpnamCount.toString(32)}`;
-                let name = next();
-                while (exists(name))
-                {
-                    tmpnamCount++;
-                    name = next();
-                }
-                tmpnamCount++;
-                let at = wholeAddress(buffer);
-                if (at === 0)
-                {
-                    tmpnamBuffer ||= host.allocate(TMPNAM_BUFFER);
-                    at = tmpnamBuffer;
-                }
-                if (at !== 0)
-                {
-                    ansi.write(at, name);
-                }
-                return at;
-            },
-        },
-
-        _wtempnam: {
-            sig: 'wchar_t *_wtempnam(const wchar_t *dir, const wchar_t *prefix)',
-            convention: 'cdecl',
-            /** @param {number[]} args */
-            handler: ([dir, prefix])=>{
-                const text = temporaryName(wholeAddress(dir) === 0 ? null : utf16.read(dir),
-                    wholeAddress(prefix) === 0 ? '' : utf16.read(prefix));
-                const address = host.allocate((text.length + 1) * 2);
-                if (address !== 0)
-                {
-                    guest.writeWide(address, text);
-                }
-                return address;
-            },
-        },
-
-        _chdir: operation('int _chdir(const char *path)', ([path])=>{
-            const text = ansi.read(path);
-            if (!exists(text))
+        /** To the folder that drive was left in; EACCES for no such drive. */
+        _chdrive: operation('int _chdrive(int drive)', ([drive])=>{
+            const letter = (drive | 0) === 0 ? null : letterOf(drive | 0);
+            if (letter === null)
             {
-                return ENOENT;
+                return EACCES;
             }
-            host.files.setCurrentDirectory(text);
+            host.files.setCurrentDirectory(`${letter}:`);
             return 0;
-        }),
-
-        /** EEXIST for any name already taken. */
-        _mkdir: operation('int _mkdir(const char *path)', ([path])=>{
-            const text = ansi.read(path);
-            if (host.files.mkdir(text) === true)
-            {
-                return 0;
-            }
-            return exists(text) ? EEXIST : ENOENT;
-        }),
-
-        /**
-         * ENOTEMPTY covers every refusal of a name that is there: not a
-         * directory, not empty, or the one the process stands in.
-         */
-        _rmdir: operation(
-            'int _rmdir(const char *path)',
-            ([path])=>removal(ansi.read(path), ENOTEMPTY)),
-
-        /** EACCES for a directory or a read-only file. */
-        _unlink: operation(
-            'int _unlink(const char *path)',
-            ([path])=>removal(ansi.read(path), EACCES)),
-
-        remove: operation(
-            'int remove(const char *path)',
-            ([path])=>removal(ansi.read(path), EACCES)),
-
-        /**
-         * ENOENT when the old name is not there; any other refusal is EACCES,
-         * which is what the new name already existing is.
-         */
-        rename: operation('int rename(const char *from, const char *to)', ([from, to])=>{
-            const source = ansi.read(from);
-            if (host.files.rename(source, ansi.read(to)) === true)
-            {
-                return 0;
-            }
-            return exists(source) ? EACCES : ENOENT;
-        }, 2),
-
-        /**
-         * The mode asks about read (4), write (2) and existence (0). Nothing in
-         * this runtime marks a file unreadable, so what it really answers is
-         * whether the path exists -- and a write check against a read-only file
-         * would need a permission bit the filesystem does not carry.
-         */
-        _access: operation(
-            'int _access(const char *path, int mode)',
-            ([path])=>(exists(ansi.read(path)) ? 0 : ENOENT)),
-
-        /**
-         * ENOENT when the path is not there. The read-only bit the mode asks
-         * for has nowhere to go -- the filesystem carries no permissions, as
-         * _access says -- so a path that exists takes it and answers 0.
-         */
-        _chmod: operation(
-            'int _chmod(const char *path, int mode)',
-            ([path])=>(exists(ansi.read(path)) ? 0 : ENOENT)),
+        }, 0),
 
         /**
          * A bit per letter, A first, and the same set GetLogicalDrives reports.
@@ -1069,91 +1039,18 @@ export function createPathFunctions(host){
                     mask | 1 << (letter[0].toUpperCase().charCodeAt(0) - 0x41), 0) >>> 0,
         },
 
-        /**
-         * A 64-bit msvcrt.dll's time_t is an __int64: there `_findfirst` is
-         * `_findfirst64i32` and `_findfirsti64` is `_findfirst64`, as its
-         * exports and the headers' names are (Wine's win64 spec entries).
-         */
-        _findfirst: findFirst(
-            'intptr_t _findfirst(const char *filespec, struct _finddata_t *fileinfo)',
-            time64 ? FINDDATA64I32 : FINDDATA32),
-
-        _findnext: findNext(
-            'int _findnext(intptr_t handle, struct _finddata_t *fileinfo)',
-            time64 ? FINDDATA64I32 : FINDDATA32),
-
-        /** `_findfirst` with sizes that go past 4 GiB. */
-        _findfirsti64: findFirst(
-            'intptr_t _findfirsti64(const char *filespec, struct _finddatai64_t *fileinfo)',
-            time64 ? FINDDATA64 : FINDDATA32I64),
-
-        _findnexti64: findNext(
-            'int _findnexti64(intptr_t handle, struct _finddatai64_t *fileinfo)',
-            time64 ? FINDDATA64 : FINDDATA32I64),
-
-        _findfirst64: findFirst(
-            'intptr_t _findfirst64(const char *filespec, struct __finddata64_t *fileinfo)',
-            FINDDATA64),
-        _findnext64: findNext(
-            'int _findnext64(intptr_t handle, struct __finddata64_t *fileinfo)',
-            FINDDATA64),
-        _findfirst64i32: findFirst(
-            'intptr_t _findfirst64i32(const char *filespec, struct _finddata64i32_t *fileinfo)',
-            FINDDATA64I32),
-        _findnext64i32: findNext(
-            'int _findnext64i32(intptr_t handle, struct _finddata64i32_t *fileinfo)',
-            FINDDATA64I32),
-
-        /** `_mkdir`, the path wide. */
-        _wmkdir: operation('int _wmkdir(const wchar_t *path)', ([path])=>{
-            const text = utf16.read(path);
-            if (host.files.mkdir(text) === true)
-            {
-                return 0;
-            }
-            return exists(text) ? EEXIST : ENOENT;
-        }),
-
-        _wrmdir: operation(
-            'int _wrmdir(const wchar_t *path)',
-            ([path])=>removal(utf16.read(path), ENOTEMPTY)),
-
-        _wunlink: operation(
-            'int _wunlink(const wchar_t *path)',
-            ([path])=>removal(utf16.read(path), EACCES)),
-        _wremove: operation(
-            'int _wremove(const wchar_t *path)',
-            ([path])=>removal(utf16.read(path), EACCES)),
-
-        _wrename: operation('int _wrename(const wchar_t *from, const wchar_t *to)', ([from, to])=>{
-            const source = utf16.read(from);
-            if (host.files.rename(source, utf16.read(to)) === true)
-            {
-                return 0;
-            }
-            return exists(source) ? EACCES : ENOENT;
-        }, 2),
-
-        _wfindfirst: findFirst(
-            'intptr_t _wfindfirst(const wchar_t *filespec, struct _wfinddata_t *fileinfo)',
-            time64 ? WFINDDATA64I32 : WFINDDATA32),
-
-        _wfindnext: findNext(
-            'int _wfindnext(intptr_t handle, struct _wfinddata_t *fileinfo)',
-            time64 ? WFINDDATA64I32 : WFINDDATA32),
-
-        _wfindfirsti64: findFirst(
-            'intptr_t _wfindfirsti64(const wchar_t *filespec, struct _wfinddatai64_t *fileinfo)',
-            time64 ? WFINDDATA64 : WFINDDATA32I64),
-
-        _wfindnexti64: findNext(
-            'int _wfindnexti64(intptr_t handle, struct _wfinddatai64_t *fileinfo)',
-            time64 ? WFINDDATA64 : WFINDDATA32I64),
-
-        /** `_access`, wide. */
-        _waccess: operation(
-            'int _waccess(const wchar_t *path, int mode)',
-            ([path])=>(exists(utf16.read(path)) ? 0 : ENOENT)),
+        // Each of the family, narrow and wide, by the times and the size its record has. The bare
+        // names are the process's time_t: a 64-bit msvcrt.dll's is an __int64.
+        ...Object.fromEntries(FOUND.flatMap(([suffix, record, record64])=>
+            [['', 'char'], ['w', 'wchar_t']].flatMap(([prefix, unit])=>{
+                const layout = FINDDATA[`${prefix}${time64 ? record64 : record}`];
+                const info = `struct _${prefix}finddata${suffix}_t *fileinfo)`;
+                const [first, next] = [`_${prefix}findfirst${suffix}`,
+                    `_${prefix}findnext${suffix}`];
+                return [[first, findFirst(`intptr_t ${first}(const ${unit} `
+                    + `*filespec, ${info}`, layout)],
+                [next, findNext(`int ${next}(intptr_t handle, ${info}`, layout)]];
+            }))),
 
         /** EBADF for a handle not open. */
         _findclose: operation(

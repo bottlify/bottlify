@@ -29,8 +29,8 @@
         "forwarded": 25,
         "lowDword": 4,
         "pointerArg": 27,
-        "wholeAddress": 3441,
-        "| 0": 676
+        "wholeAddress": 3433,
+        "| 0": 674
     },
     "variadics": {
         "ADVAPI32.dll": 1,

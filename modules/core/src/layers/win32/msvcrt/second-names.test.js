@@ -17,12 +17,13 @@ const entry = argBytes=>({ convention: 'cdecl', argBytes, handler: ()=>0 });
 test('a second name is the entry it names, an _l form with the locale after the rest', ()=>{
     /** @type {Record<string, any>} */
     const table = { strtol: entry(12), _mbsicmp: entry(8), tolower: entry(4), _tolower: entry(4),
-        _fseeki64: entry(16), logb: entry(8), malloc: entry(4) };
+        _fseeki64: entry(16), logb: entry(8), malloc: entry(4), fclose: entry(4) };
     addSecondNames(table, ['_o_malloc', '_strtol_l', '_o__strtol_l', '_mbsicmp_l', '_tolower_l',
-        '_fseeki64_nolock', 'logbl', '_strtoull_l', '_o_free']);
+        '_fseeki64_nolock', '_fclose_nolock', 'logbl', '_strtoull_l', '_o_free']);
 
     assert.equal(table._o_malloc, table.malloc, 'one entry, so either name reaches one state');
     assert.equal(table._fseeki64_nolock, table._fseeki64);
+    assert.equal(table._fclose_nolock, table.fclose, 'C\'s own name has no underscore');
     assert.equal(table.logbl, table.logb, 'long double is the double');
     assert.equal(table._strtol_l.handler, table.strtol.handler);
     assert.equal(argBytesOf(table._strtol_l), 16, 'the locale is one argument more');

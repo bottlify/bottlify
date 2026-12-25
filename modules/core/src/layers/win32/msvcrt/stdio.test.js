@@ -97,6 +97,14 @@ test('a file that is not there is null to open for reading, and made to open for
     assert.equal(String.fromCharCode(...files.files['C:\\new.txt']), 'hellohello');
 });
 
+test('a temporary file is in the root of the drive, not in the program\'s folder', ()=>{
+    const { files, fns } = build();
+    const before = Object.keys(files.files);
+    assert.notEqual(fns.tmpfile.handler([]), 0);
+    const [made] = Object.keys(files.files).filter(path=>!before.includes(path));
+    assert.match(made, /^\\t[0-9a-z.]+$/);
+});
+
 test('a read whose bytes are still on their way answers when they arrive', async()=>{
     const { memory, fns } = build({ late: true });
     const stream = fns.fopen.handler([memory.put('C:\\data.bin'), memory.put('r')]);

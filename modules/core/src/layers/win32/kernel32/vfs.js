@@ -1839,6 +1839,8 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
             ()=>fs.volume?.(fs.resolve(path).drive)?.readOnly === true, false),
 
         currentDirectory: ()=>fs.currentDirectory(),
+        /** The folder a drive was left in. @param {string} letter */
+        directoryOf: letter=>fs.resolve(`${letter}:`).path,
         /** @param {string} path */
         setCurrentDirectory: path=>attempt(()=>{
             fs.setCurrentDirectory(path);

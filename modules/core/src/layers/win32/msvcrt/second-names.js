@@ -254,6 +254,25 @@ export const CRTDLL_SECOND_NAMES = names(`
     _towupper_l _wcsicmp_l _wcsnicmp_l
 `);
 
+/** Visual C++ 2005's to 2013's, over msvcrt.dll's. */
+const VISUAL_SECOND_NAMES = names(`
+    _fclose_nolock _fflush_nolock _fgetc_nolock _fgetwc_nolock _fputc_nolock _fputwc_nolock
+    _fread_nolock _fseek_nolock _fseeki64_nolock _ftell_nolock _ftelli64_nolock
+    _fwrite_nolock _getc_nolock _getch_nolock _getwc_nolock _ispunct_l _mbbtype_l _mbsninc_l
+    _mbsstr_l _putc_nolock _putwc_nolock _strftime_l _ungetc_nolock _ungetwc_nolock
+`);
+
+/** MSVCR80.dll's. */
+export const MSVCR80_SECOND_NAMES = [...VISUAL_SECOND_NAMES, '_getdcwd_nolock', '_wgetdcwd_nolock'];
+
+/** MSVCR120.dll's, C99's maths and numbers among them. */
+export const MSVCR120_SECOND_NAMES = [...VISUAL_SECOND_NAMES, ...names(`
+    _atoll_l _isblank_l _iswblank_l _strtof_l _strtoimax_l _strtoll_l _strtoull_l
+    _strtoumax_l _wcstoimax_l _wcstoll_l _wcstoull_l _wcstoumax_l _wtoll_l acoshl asinhl
+    atanhl cbrtl copysignl exp2l expm1l fmal fmaxl fminl ilogbl log1pl log2l lroundl
+    nearbyintl rintl roundl truncl
+`)];
+
 /** msvcrt.dll's second names. */
 export const MSVCRT_SECOND_NAMES = names(`
     _atodbl_l _atof_l _atoflt_l _atoi64_l _atoi_l _atol_l _atoldbl_l _isalnum_l _isalpha_l
@@ -287,6 +306,8 @@ export const MSVCRT_SECOND_NAMES = names(`
  * @returns {{ source: string, extra: number } | null}
  */
 function sourceOf(name, table){
+    /** A name a function may go by: C's own (`fclose`), then with Microsoft's underscore. */
+    const spellings = (/** @type {string} */ plain)=>[plain.replace(/^_(?!_)/, ''), plain];
     /** @param {string} candidate */
     const callable = candidate=>Object.hasOwn(table, candidate)
         && typeof table[candidate]?.handler === 'function';
@@ -296,15 +317,14 @@ function sourceOf(name, table){
     }
     if (name.endsWith('_nolock'))
     {
-        const locking = name.slice(0, -'_nolock'.length);
-        return callable(locking) ? { source: locking, extra: 0 } : null;
+        const found = spellings(name.slice(0, -'_nolock'.length)).find(callable);
+        return found ? { source: found, extra: 0 } : null;
     }
     if (name.endsWith('_l'))
     {
         // `_strtol_l` is strtol's and `_tolower_l` tolower's, the checked
         // form, where `_mbsicmp_l` has only `_mbsicmp` to be.
-        const plain = name.slice(0, -2);
-        const found = [plain.replace(/^_(?!_)/, ''), plain]
+        const found = spellings(name.slice(0, -2))
             .find(candidate=>callable(candidate) && table[candidate].convention === 'cdecl');
         return found ? { source: found, extra: 4 } : null;
     }

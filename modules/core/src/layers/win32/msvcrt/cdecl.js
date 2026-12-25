@@ -33,6 +33,22 @@ export const cdecl = (sig, handler)=>({ sig, convention: /** @type {'cdecl'} */ 
     handler });
 
 /**
+ * Functions Windows has over `char` and over `wchar_t`, each written once: the table's key is the
+ * two names, and `sig` has NAME and TCHAR where the two prototypes part.
+ *
+ * @template F
+ * @param {{ ansi: F, utf16: F }} forms  What a handler is given of its width, before the arguments.
+ * @param {Record<string, { sig: string, handler: (form: F, args: number[]) => any }>} table
+ * @returns {Record<string, ReturnType<typeof cdecl>>}
+ */
+export const twins = ({ ansi, utf16 }, table)=>Object.fromEntries(Object.entries(table)
+    .flatMap(([key, { sig, handler }])=>key.split(' ').map((name, at)=>{
+        const [form, unit] = at === 0 ? [ansi, 'char'] : [utf16, 'wchar_t'];
+        const own = sig.replace('NAME', name).replaceAll('TCHAR', unit);
+        return [name, cdecl(own, args=>handler(form, args))];
+    })));
+
+/**
  * What a call passed for a signature's `...`: `slots()` as they lie in a `va_list`, what a
  * printer reads; `pointer(index)` one of them as an address, whole, or a dword by its low half.
  *
