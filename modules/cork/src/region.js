@@ -3983,6 +3983,24 @@ export function laneText(at){
     return LANES[at].toString(16).padStart(4, '0') + LANES[at + 1].toString(16).padStart(4, '0');
 }
 
+/** Whether the lanes are those of a hash's text (`laneText` of the second, then the first): one
+ * compared for every region met is made no text for. @param {string} hash @returns {boolean} */
+export function lanesAre(hash){
+    for (let k = 0; k < 16; k++)
+    {
+        const digit = LANES[(k >> 2) + 2 & 3] >>> 12 - 4 * (k & 3) & 15;
+        if (hash.charCodeAt(k) !== (digit < 10 ? 48 : 87) + digit)
+        {
+            return false;
+        }
+    }
+    return hash.length === 16;
+}
+
+/** The lanes as one number, 52 bits of their 64: what a look is told from a later one by. */
+export const lanesNumber = ()=>((LANES[2] << 4 | LANES[0] >>> 12) * 2 ** 32)
+    + ((LANES[3] << 16 | LANES[1]) >>> 0);
+
 /**
  * How an instruction ends a block, or null when it does not.
  *

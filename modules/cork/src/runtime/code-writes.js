@@ -497,6 +497,13 @@ export function createCodeWrites(state){
             && address < settings.interpretRange[1]);
     /** @param {number} page */
     const stubPage = page=>(dropped.get(page)?.costs ?? 0) >= STUB_WRITES;
+    /** Whether the region at an entry may form on an address (`formableFrom`).
+     * @param {number} address @param {number} entry */
+    const formableAt = (address, entry)=>{
+        const home = entry >>> 12;
+        return translatable(address) && (address >>> 12 === home
+            || !stubPage(home) && !stubPage(address >>> 12) && bringsIn(entry, address));
+    };
     /**
      * What a region formed from `entry` may form on: a page of stubs (`STUB_WRITES`) holds
      * only regions entered there, which stay on it, so a write to a stub drops the stub's
@@ -505,12 +512,7 @@ export function createCodeWrites(state){
      * @param {number} entry
      * @returns {(address: number) => boolean}
      */
-    const formableFrom = entry=>{
-        const home = entry >>> 12;
-        return stubPage(home) ? address=>address >>> 12 === home && translatable(address)
-            : address=>!stubPage(address >>> 12) && translatable(address)
-                && bringsIn(entry, address);
-    };
+    const formableFrom = entry=>address=>formableAt(address, entry);
     /**
      * `[address, address + size)` was written over code: the regions made of
      * a byte it changed go (`storedInto`).
@@ -714,6 +716,7 @@ export function createCodeWrites(state){
         translatable,
         stubPage,
         formableFrom,
+        formableAt,
         stored,
         codeWritten,
         tellOthers,

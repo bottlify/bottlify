@@ -146,24 +146,30 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
      * single-precision arithmetic runs on floats (`floatSingles`).
      *
      * @param {import('../region.js').Region} region @param {number} entryTop
+     * @param {any} [into]  what is told of it, its own where none is given
      */
-    const precisionFlags = (region, entryTop)=>
-        flagsOf(precisionOf(region), region.entry, entryTop);
+    const precisionFlags = (region, entryTop, into = {})=>
+        flagsOf(precisionOf(region), region.entry, entryTop, into);
     /** The same for a region not formed yet, should it hold x87 code.
-     * @param {number} entry @param {number} entryTop */
-    const precisionNow = (entry, entryTop)=>flagsOf(settings.wideFirst !== true ? 'mixed'
-        : precisionAt.get(entry)?.precision ?? precisionSet(), entry, entryTop);
-    /** @param {X87Precision} precision @param {number} entry @param {number} entryTop */
-    const flagsOf = (precision, entry, entryTop)=>{
+     * @param {number} entry @param {number} entryTop @param {any} [into] */
+    const precisionNow = (entry, entryTop, into = {})=>flagsOf(settings.wideFirst !== true ? 'mixed'
+        : precisionAt.get(entry)?.precision ?? precisionSet(), entry, entryTop, into);
+    /** @param {X87Precision} precision @param {number} entry @param {number} entryTop
+     * @param {any} into @returns {any} */
+    const flagsOf = (precision, entry, entryTop, into)=>{
         const noStackRun = layout.stackHi !== undefined
             && view().getUint32(layout.stackHi, true) === 0;
 
-        return { wide: precision === 'wide', narrow: precision === 'narrow',
-            floats: precision === 'narrow' && settings.floatSingles !== false
-                && !roundedKeys.has(keyOf(entry, entryTop)),
-            frameFallback: (frameFallbacks.get(keyOf(entry, entryTop)) ?? 0)
-                | (noStackRun ? 1 : 0),
-            ownWindows: ownKeys.has(keyOf(entry, entryTop)) };
+        // Of few programs, and a key asked for is a number made: none asked of an empty one.
+        const key = keyOf(entry, entryTop);
+        into.wide = precision === 'wide';
+        into.narrow = precision === 'narrow';
+        into.floats = precision === 'narrow' && settings.floatSingles !== false
+            && !(roundedKeys.size > 0 && roundedKeys.has(key));
+        into.frameFallback = (frameFallbacks.size > 0 ? frameFallbacks.get(key) ?? 0 : 0)
+            | (noStackRun ? 1 : 0);
+        into.ownWindows = ownKeys.size > 0 && ownKeys.has(key);
+        return into;
     };
     /**
      * What a job's emitter is told of its precision: nothing for `mixed`, the
