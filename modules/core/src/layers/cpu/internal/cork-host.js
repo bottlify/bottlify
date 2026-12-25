@@ -203,6 +203,7 @@ const ENGINE_EXPORTS = Object.freeze([
     'interpret', 'blockState', 'eflagsOf', 'setEflags', 'executorLayout', 'executorBytes',
     'tablesSize', 'blockFields',
     'sharedCodeBytes', 'WASM_INTERPRETER_STATICS_AT', 'WASM_INTERPRETER_STATICS',
+    'HOT_SLOTS',
 ]);
 
 /**
@@ -3599,24 +3600,19 @@ export function createCorkHost(config){
     // The runtime drains its queue hottest first: the count keeps growing while a
     // candidate waits and is handed over at every power of two.
     const hotThreshold = hotThresholdOf(corkConfig);
-    // The counts live in a flat array rather than a map: one byte per four
-    // bytes of the first sixteen megabytes of address space, wrapping there.
-    // A map grew an entry for every instruction a straight-line loader ran
-    // once and never again, which a real route's loading code is millions of;
-    // a slot two addresses share only makes the count reach the threshold a
-    // visit early, and a candidate noted for an address that is not hot is a
-    // translation the runtime declines for nothing.
-    const HOT_SLOTS = 1 << 22;
-    const HOT_MASK = HOT_SLOTS - 1;
-    const hotCounts = wasmTier?.hotCounts.length === HOT_SLOTS
-        ? wasmTier.hotCounts : new Uint8Array(HOT_SLOTS);
+    // One table for this loop and the wasm tier, whose size it is: with two, code each
+    // ran was hot in neither. A map grew an entry for every instruction a loader ran
+    // once; a slot two addresses share only brings a count to the threshold early.
+    const hotCounts = wasmTier?.hotCounts ?? new Uint8Array(engine.HOT_SLOTS);
+    const HOT_MASK = hotCounts.length - 1;
     // Hotness as a rate: every `hotDecay` instructions this host retires, the counts
     // halve, so a start's count says how often it ran lately. Code a load meets in a
     // burst and never again cools before it is translated; a loop stays hot. Counted in
     // the guest's instructions, not time: what is translated is then the same however
     // fast or busy the machine. 0: counts only grow.
     const hotDecay = corkConfig?.hotDecay ?? 2 ** 27;
-    const hotWords = new Uint32Array(hotCounts.buffer, hotCounts.byteOffset, HOT_SLOTS >>> 2);
+    const hotWords = new Uint32Array(hotCounts.buffer, hotCounts.byteOffset,
+        hotCounts.length >>> 2);
     let halvingsSinceForgot = 0;
     const decayHot = ()=>{
         const since = totals[HOT] - totals[DECAYED_AT];
