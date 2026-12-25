@@ -26,8 +26,8 @@ import { placeTestWorkspace } from './testing/workspace.fixture.js';
 import { ModuleBuilder } from './wasm/encoder.js';
 
 const RAM = 16 << 20;
-/** The corpus regions of integer instructions alone, at least so many of which it takes. */
-const TAKEN = 316;
+/** The corpus regions of integer and SSE instructions alone, at least so many of which it takes. */
+const TAKEN = 341;
 const SEEDS = 4000;
 /** Long ones: so many, of so many instructions at most. */
 const LONG = 150, LONGEST = 900;
@@ -59,7 +59,7 @@ function reference({ code, at, entry }){
     finishModule(context, [made.functionIndex]);
     m.exportFunction('region', made.functionIndex);
     assert.equal(made.unsupported.size + made.refusals.size + made.cut.size + made.closed.size, 0);
-    assert.equal(made.entryTop + made.x87Guards + made.x87RelaxedReads + made.fusedCompares, 0);
+    assert.equal(made.entryTop + made.x87Guards + made.x87RelaxedReads, 0);
     const sources = /** @type {{ start: number, bytes: Uint8Array }[]} */ (region.sources);
     const pages = (/** @type {any} */ set)=>Array.from({ length: set.size }, (_, k)=>set.at(k));
     return {
@@ -67,7 +67,7 @@ function reference({ code, at, entry }){
         summary: {
             function: made.functionIndex, copies: made.copiesIndex, labels: made.labels,
             instructions: made.instructions, loops: made.loops, folds: made.folds,
-            stackProofs: made.stackProofs,
+            stackProofs: made.stackProofs, fused: made.fusedCompares,
             relaxed: [...made.relaxedReads].map(([text, times])=>[opcodeOf(text), times]).flat(),
             blocks: region.blocks.flatMap(block=>[block.start, block.instructions.length]),
             bytes: region.bytes, full: region.full === true, hash: region.hash,
@@ -92,7 +92,8 @@ function answered(rust){
             function: words[Answer.FUNCTION], copies: words[Answer.COPIES] | 0,
             labels: list(Answer.LABELS), instructions: words[Answer.INSTRUCTIONS],
             loops: words[Answer.LOOPS], folds: words[Answer.FOLDS],
-            stackProofs: words[Answer.STACK_PROOFS] | 0, relaxed: list(Answer.RELAXED, 2),
+            stackProofs: words[Answer.STACK_PROOFS] | 0, fused: words[Answer.FUSED],
+            relaxed: list(Answer.RELAXED, 2),
             blocks: list(Answer.BLOCKS), bytes: words[Answer.BYTES],
             full: words[Answer.FULL] !== 0, hash: hex(Answer.HASH) + hex(Answer.HASH + 1),
             pages: list(Answer.PAGES), reads: list(Answer.READS), granted: list(Answer.GRANTED),

@@ -7,7 +7,7 @@
 //! memory - guest accesses as they are written (`emit/memory.js`): the page flags' test, a
 //! store into code, a frame's delta, the windows' and the streams' tests.
 
-use crate::body::{op, Access, EMPTY, F32, F64, I32, I64, LOAD, LOAD_16U, LOAD_8U, STORE};
+use crate::body::{op, Access, EMPTY, F32, F64, I32, I64, LOAD, LOAD_16U, LOAD_8U, STORE, V128};
 use crate::decode::{Ins, Operand, MEM};
 use crate::plan::{reads_only, LoopPlan, READS_ONLY};
 use crate::region::{exit, lazy, local, name, Emitter, MemPlan, Pushed, RANGE};
@@ -72,6 +72,16 @@ impl Emitter<'_> {
         self.b.at(access, offset);
     }
 
+    /// A vector's load or store at the address on the stack, or a lane's: the vector is over the
+    /// address for all but a whole load.
+    pub fn vector_guest(&mut self, opcode: u32, align: u32, lane: Option<u8>) {
+        if !self.cfg.flat {
+            let above = lane.is_some() || opcode == crate::tables::simd::STORE;
+            self.framed(above.then_some(V128), 0);
+        }
+        self.b.vector(opcode, align, self.cfg.ram_base, lane);
+    }
+
     /// Adds the frame's delta to the address on the stack, under the value to store of the type
     /// `above`.
     fn framed(&mut self, above: Option<u8>, displacement: u32) {
@@ -80,6 +90,7 @@ impl Emitter<'_> {
             I64 => lazy::SCRATCH_I64,
             F32 => lazy::SCRATCH_F32,
             F64 => lazy::SCRATCH_F64,
+            V128 => lazy::SCRATCH_V128,
             _ => lazy::SCRATCH,
         }));
         if let Some(top) = top {

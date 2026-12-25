@@ -71,8 +71,10 @@ fn signed_operands(b: &mut Body, width: u8) {
     }
 }
 
-/// Pushes a condition of a compare of two doubles, each pushed by `push` with 0 or 1.
-pub fn float_condition(b: &mut Body, push: impl Fn(&mut Body, u32), cc: u32) {
+/// Pushes a condition of a compare of two floats, each pushed by `push` with 0 or 1.
+pub fn float_condition(b: &mut Body, push: impl Fn(&mut Body, u32), cc: u32, double: bool) {
+    // A single's compares come six before a double's.
+    let of = |opcode: u8| if double { opcode } else { opcode - 6 };
     const NE: u8 = 0x62;
     const LT: u8 = 0x63;
     const GT: u8 = 0x64;
@@ -80,7 +82,7 @@ pub fn float_condition(b: &mut Body, push: impl Fn(&mut Body, u32), cc: u32) {
     let both = |b: &mut Body, opcode: u8| {
         push(b, 0);
         push(b, 1);
-        b.op(opcode);
+        b.op(of(opcode));
     };
     match cc >> 1 {
         1 => {
@@ -100,7 +102,7 @@ pub fn float_condition(b: &mut Body, push: impl Fn(&mut Body, u32), cc: u32) {
             for which in [0, 1] {
                 push(b, which);
                 push(b, which);
-                b.op(NE);
+                b.op(of(NE));
             }
             b.op(op::OR);
         }
@@ -122,6 +124,20 @@ fn recorded(b: &mut Body, which: u32) {
         .op(FROM_BITS);
 }
 
+/// The same of a single's.
+fn recorded_single(b: &mut Body, which: u32) {
+    const FROM_BITS: u8 = 0xbe;
+    b.get(if which == 0 { local::OP1 } else { local::OP2 }).op(FROM_BITS);
+}
+
+fn recorded_condition(b: &mut Body, cc: u32, width: u8) {
+    if width == 3 {
+        float_condition(b, recorded, cc, true);
+    } else {
+        float_condition(b, recorded_single, cc, false);
+    }
+}
+
 /// Pushes a flag, 0 or 1.
 pub fn emit_flag(b: &mut Body, Record { kind, width }: Record, flag: u32) {
     use local::{CIN, FLAGS, OP1, OP2, RES};
@@ -131,9 +147,9 @@ pub fn emit_flag(b: &mut Body, Record { kind, width }: Record, flag: u32) {
     }
     if kind == FCMP {
         match flag {
-            CF => float_condition(b, recorded, 2),
-            ZF => float_condition(b, recorded, 4),
-            PF => float_condition(b, recorded, 10),
+            CF => recorded_condition(b, 2, width),
+            ZF => recorded_condition(b, 4, width),
+            PF => recorded_condition(b, 10, width),
             _ => {
                 b.i32(0);
             }
@@ -199,7 +215,7 @@ pub fn emit_flag(b: &mut Body, Record { kind, width }: Record, flag: u32) {
 pub fn emit_condition(b: &mut Body, record: Record, cc: u32) {
     use local::{OP1, OP2, RES};
     if record.kind == FCMP {
-        float_condition(b, recorded, cc);
+        recorded_condition(b, cc, record.width);
         return;
     }
     let test = cc >> 1;

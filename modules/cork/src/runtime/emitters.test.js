@@ -18,8 +18,8 @@ import { placeTestWorkspace } from '../testing/workspace.fixture.js';
 
 before(placeTestWorkspace);
 
-/** Regions the Rust takes, `inc eax; ret` and a loop, and one it leaves, `pxor; ret`. */
-const CODE = [[0x40, 0xc3], [0x49, 0x75, 0xfd, 0xc3], [0x66, 0x0f, 0xef, 0xc0, 0xc3]];
+/** Regions the Rust takes, `inc eax; ret` and a loop, and one it leaves, `fbld; ret`. */
+const CODE = [[0x40, 0xc3], [0x49, 0x75, 0xfd, 0xc3], [0xdf, 0x20, 0xc3]];
 
 test('a worker given the emitter in Rust answers the same module, and what each emitted',
     { timeout: 20000 }, async()=>{
@@ -39,7 +39,7 @@ test('a worker given the emitter in Rust answers the same module, and what each 
             if (rust !== undefined)
             {
                 // The room may hold what another left there.
-                new Uint8Array(run.memory.buffer, rust.at, 1 << 20).fill(0xa5);
+                new Uint8Array(run.memory.buffer, rust.at, RUST_BYTES).fill(0xa5);
             }
             const workspace = { memory: run.memory, at, bytes: WORKER_WORKSPACE_BYTES };
             const worker = new Worker(new URL(/** @type {string} */ (translatorWorkerUrl())));
@@ -75,11 +75,11 @@ test('a worker given the emitter in Rust answers the same module, and what each 
         assert.ok(plain.module.equals(counted.module) && plain.module.equals(asked.module));
         assert.deepEqual([counted.emitters.taken.regions, counted.emitters.left.regions], [0, 3]);
         assert.deepEqual([asked.emitters.taken.regions, asked.emitters.left.regions], [2, 1]);
-        assert.deepEqual(asked.emitters.why, [['operation: pxor', 1]]);
-        assert.deepEqual(asked.emitters.layers, [['simd', 1]]);
+        assert.deepEqual(asked.emitters.why, [['operation: fbld', 1]]);
+        assert.deepEqual(asked.emitters.layers, [['x87', 1]]);
         const sum = noEmitters();
         addEmitters(sum, counted.emitters);
         addEmitters(sum, asked.emitters);
-        assert.deepEqual([sum.taken.regions, sum.left.regions, sum.left.bytes, sum.layers.simd],
+        assert.deepEqual([sum.taken.regions, sum.left.regions, sum.left.bytes, sum.layers.x87],
             [2, 4, counted.emitters.left.bytes + asked.emitters.left.bytes, 1]);
     });

@@ -155,10 +155,11 @@ const NO_SINGLES: Singles = Singles { block: -1, floats: NO_FLOATS, stale: 0 };
 /// A compare its branch makes itself: the locals of the two, and whether the flags' record has
 /// them too.
 #[derive(Clone, Copy)]
-struct Compare {
-    a: u32,
-    c: u32,
-    recorded: bool,
+pub struct Compare {
+    pub a: u32,
+    pub c: u32,
+    pub double: bool,
+    pub recorded: bool,
 }
 
 /// The x87 of the function being written.
@@ -183,7 +184,7 @@ pub struct X87State {
     /// The locals that hold a quadword as it was loaded, and those of them that may not.
     exact: i32,
     exact_nan: i32,
-    compare: Option<Compare>,
+    pub compare: Option<Compare>,
     singles: Singles,
     /// The f32 locals beside the registers', and scratch ones, or -1: made as asked for.
     single: [i32; 8],
@@ -863,27 +864,29 @@ impl Emitter<'_> {
 
     /// Pushes the condition of a compare left to its branch; false where there is none.
     pub fn x87_condition(&mut self, cc: u32) -> bool {
-        let Some(Compare { a, c, .. }) = self.x87.compare.take() else {
+        let Some(Compare { a, c, double, .. }) = self.x87.compare.take() else {
             return false;
         };
         flags::float_condition(&mut self.b, |b, which| {
             b.get(if which == 0 { a } else { c });
-        }, cc);
+        }, cc, double);
         self.x87.fused += 1;
         true
     }
 
     /// The flags of such a compare made, on a way out whose code reads them.
     pub fn x87_pay_compare(&mut self) {
-        let Some(Compare { a, c, recorded: false }) = self.x87.compare else {
+        let Some(Compare { a, c, double, recorded: false }) = self.x87.compare else {
             return;
         };
         self.b.i32(0).set(local::KIND);
         self.b.get(local::FLAGS).i32(!(ARITH_FLAGS as i32)).op(op::AND).set(local::FLAGS);
+        // A single's compares come six before a double's.
+        let of = |opcode: u8| if double { opcode } else { opcode - 6 };
         for (flag, test) in [(PF, 0), (ZF, f64s::EQ), (CF, f64s::LT)] {
-            self.b.get(a).get(a).op(f64s::NE).get(c).get(c).op(f64s::NE).op(op::OR);
+            self.b.get(a).get(a).op(of(f64s::NE)).get(c).get(c).op(of(f64s::NE)).op(op::OR);
             if test != 0 {
-                self.b.get(a).get(c).op(test).op(op::OR);
+                self.b.get(a).get(c).op(of(test)).op(op::OR);
             }
             self.or_flag(flag);
         }
@@ -1876,7 +1879,7 @@ impl Emitter<'_> {
         if branch {
             let [mine, theirs] = [3, 4].map(|k| self.x87.scratch(k));
             self.b.get(a).set(mine).get(c).set(theirs);
-            self.x87.compare = Some(Compare { a: mine, c: theirs, recorded: !alone });
+            self.x87.compare = Some(Compare { a: mine, c: theirs, double: true, recorded: !alone });
         } else if live && !cx.clear {
             self.b.i32(0).set(local::KIND);
             self.pending = Some(Record::EAGER);
