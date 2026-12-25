@@ -372,13 +372,13 @@ export function createAutomation(host){
                 invoke: (_object, [, names, count, , ids])=>{
                     // The names after the first are of arguments, which have none here.
                     const id = byName.get(foldName(guest.wstr(guest.ptr(names),
-                        MAX_NAME)))?.id;
-                    for (let k = 0; k < count >>> 0; k++)
+                        MAX_NAME * 2)))?.id;
+                    for (let k = 0; k < count; k++)
                     {
                         guest.set32(ids + k * 4,
                             k === 0 ? id ?? DISPID_UNKNOWN : DISPID_UNKNOWN);
                     }
-                    return id === undefined || count >>> 0 > 1 ? DISP_E_UNKNOWNNAME : S_OK;
+                    return id === undefined || count > 1 ? DISP_E_UNKNOWNNAME : S_OK;
                 } },
             { name: 'Invoke',
                 sig: 'HRESULT Invoke(DISPID dispIdMember, REFIID riid, LCID lcid, WORD wFlags, '
@@ -464,7 +464,7 @@ export function createAutomation(host){
     const enumerator = { id: IID_IENUMVARIANT, methods: [
         { name: 'Next', sig: 'HRESULT Next(ULONG celt, VARIANT *rgVar, ULONG *pCeltFetched)',
             invoke: async({ state }, [count, out, fetched])=>{
-                const wanted = count >>> 0;
+                const wanted = count;
                 const at = out;
                 if (at === 0 || fetched === 0 && wanted > 1)
                 {
@@ -485,7 +485,7 @@ export function createAutomation(host){
                 return taken.length === wanted ? S_OK : S_FALSE;
             } },
         { name: 'Skip', sig: 'HRESULT Skip(ULONG celt)', invoke: ({ state }, [count])=>{
-            const to = state.at + (count >>> 0);
+            const to = state.at + count;
             state.at = Math.min(to, state.items.length);
             return to <= state.items.length ? S_OK : S_FALSE;
         } },
