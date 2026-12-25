@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { bytesPerCall } from '../../../../tools/fixtures/allocation.mjs';
 import { StoredBlocks } from './stored-blocks.js';
 import { keyOf } from './entries.js';
 
@@ -123,6 +124,15 @@ test('blocks sorted from a map are laid out once, not copied again to their leng
     {
         assert.equal(blocks.get(block), owner);
     }
+});
+
+test('blocks are sorted with nothing made for each', async()=>{
+    const count = 1000;
+    const words = new Uint32Array(StoredBlocks.fromMap(someBlocks(random(7), count)).words);
+    const blocks = new StoredBlocks(words);
+    const made = await bytesPerCall(()=>blocks.sortedCopy(), { calls: 400 });
+    // Its own words, 12 bytes a block, their order beside them, and what the sort itself takes.
+    assert.ok(made / count < 80, `${(made / count).toFixed(0)} bytes a block`);
 });
 
 test('an aligned owned record is the block table, a loan or unaligned record is not', ()=>{
