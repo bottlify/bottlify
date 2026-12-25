@@ -106,10 +106,6 @@ export const SETTINGS = {
         doc: 'The wasm bytes of the modules running regions are in, past which those gone'
             + ' longest without running are let go (0: no ceiling); the core sets a ceiling'
             + ' only where `crossTailCalls` is off, the iOS path below.' },
-    wholeBottle: { kind: 'host', value: undefined, shown: 'on JavaScriptCore',
-        doc: 'The run\'s memory made at the bottle\'s whole length, never grown to it: that'
-            + ' engine makes every page a memory grew by resident, and none of one made so long.'
-            + ' `false` there reads memory by the frame table too, unless `flatSpace` is named.' },
     // A menu and a level's load reach code the level's frames never run again,
     // and outside the iOS ceiling nothing let it go: a module not entered over this
     // much of the runtime's work is let go to the store (`evictCold`).
@@ -223,7 +219,8 @@ export const SETTINGS = {
     flatSpace: { kind: 'debug', value: true,
         doc: 'A process\'s memory asked for as one run, which its translated code addresses with'
             + ' no table read; the frame table where none is had, and in a region that keeps'
-            + ' missing the run. `false` keeps every process to the table.' },
+            + ' missing the run. `false` keeps every process to the table; `true`, named, has the'
+            + ' run on JavaScriptCore below 640 MiB too.' },
     // Left unset, reads are wrapped into RAM (one `and` for a shift, a load and
     // a branch) until the program first touches a closed page where it is
     // tested -- the interpreter, a store -- and tested from then on

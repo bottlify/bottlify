@@ -76,9 +76,9 @@ const DIRECT = reply=>reply();
  * @typedef {Object} RemoteSlice
  * @property {number} instructions  retired
  * @property {boolean} halted
+ * @property {boolean} [stopped]  an answer to one of its calls halted or stopped it
  * @property {any | null} fault  a fault no handler took, as the executor's host recorded it
- * @property {string} [lost]  why its worker went in the middle of the slice: the thread's
- *     state is what its block held then, the instructions what the slice had counted
+ * @property {string} [lost]  why its worker went in the slice, which has what was held then
  */
 
 /**
@@ -412,7 +412,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
     /** What the slices taken so far retired, together. */
     const taken = { retired: 0 };
     /** The scheduler reads a slice before it starts another. @type {RemoteSlice} */
-    const slice = { instructions: 0, halted: false, fault: null };
+    const slice = { instructions: 0, halted: false, stopped: false, fault: null };
     /** What `step` runs its answers in, while it pumps the link. @type {(reply: () => void) => void} */
     let around = DIRECT;
     /** What an answer threw, thrown again from `step` once the executor is told. @type {unknown} */
@@ -742,6 +742,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
                 return isLost() ? executor.step() : null;
             }
             running = false;
+            slice.stopped = ending;
             ending = false;
             const instructions = link.answer[0] >>> 0;
             const flags = link.answer[1];
