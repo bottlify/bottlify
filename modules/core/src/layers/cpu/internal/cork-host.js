@@ -1913,6 +1913,11 @@ export function createCorkHost(config){
     const counts = (caller = 'other')=>callers[caller] ??= [0, 0];
     const callerTotals = ()=>Object.fromEntries(Object.entries(callers)
         .map(([name, [maps, unmaps]])=>[name, [maps, unmaps]]));
+    /** `map` of frames asked for again as room is made (`roomFor`).
+     * @param {NonNullable<typeof frames>} opened @param {number} first @param {number} end
+     * @param {number} wanted */
+    const mapLater = (opened, first, end, wanted)=>roomFor(wanted,
+        ()=>opened.map(first * 0x10000, (end - first) * 0x10000));
     /**
      * Backs the space's frames of [from, to) with zeroed pages where they have none, a
      * range one run of the RAM where it can be, so a region read across its frames'
@@ -1958,12 +1963,11 @@ export function createCorkHost(config){
         {
             return false;
         }
-        const map = ()=>opened.map(first * 0x10000, (end - first) * 0x10000);
         /** @type {ReturnType<typeof roomFor>} */
-        let answer = map();
+        let answer = opened.map(first * 0x10000, (end - first) * 0x10000);
         if (answer === 'later')
         {
-            answer = roomFor(wanted, map);
+            answer = mapLater(opened, first, end, wanted);
         }
         if (answer !== 'ok')
         {

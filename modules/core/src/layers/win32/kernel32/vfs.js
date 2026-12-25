@@ -1097,10 +1097,14 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
             }
             changed(path, CHANGE_ATTRIBUTES, FILE_ACTION_MODIFIED);
             // The attributes are the file's: every name it has shows them.
-            return attempt(()=>{
+            try
+            {
                 fs.setAttributes(path, attributes === null ? null : attributes >>> 0);
                 return true;
-            }, false);
+            }
+            catch (e){
+                return refusedAs(e, false);
+            }
         },
 
         /**
@@ -1617,7 +1621,8 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
             {
                 return false;
             }
-            return attempt(()=>{
+            try
+            {
                 if (entry.directory)
                 {
                     fs.removeDirectory(path);
@@ -1629,7 +1634,10 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
                 changed(path, entry.directory ? CHANGE_DIR_NAME : CHANGE_FILE_NAME,
                     FILE_ACTION_REMOVED);
                 return true;
-            }, false);
+            }
+            catch (e){
+                return refusedAs(e, false);
+            }
         },
 
         /**

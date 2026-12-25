@@ -162,6 +162,8 @@ const FILE_PIPE_LOCAL_INFORMATION = 24;
 
 /** Where a pipe's names begin, in the namespace's own spelling. */
 const PREFIXES = ['\\\\.\\pipe\\', '\\\\?\\pipe\\'];
+/** Each one's length. */
+const PIPE_PREFIX = 9;
 /** The run's table keys pipes under this, which no event or mutex name begins with. */
 const TABLE_PREFIX = 'pipe:';
 
@@ -176,8 +178,8 @@ export const PIPE_CLIENT = Symbol('pipeClient');
  *
  * @param {string} name
  */
-export const isPipeName = name=>PREFIXES.some(prefix=>
-    name.toLowerCase().startsWith(prefix) && name.length > prefix.length);
+export const isPipeName = name=>name.length > PIPE_PREFIX && name.charCodeAt(0) === 92
+    && PREFIXES.includes(name.slice(0, PIPE_PREFIX).toLowerCase());
 
 /**
  * A pipe's name in the object namespace - `\??\pipe\` (or `\DosDevices\`,

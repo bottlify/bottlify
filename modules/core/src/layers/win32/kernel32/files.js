@@ -1479,15 +1479,17 @@ export function createFileFunctions(host){
         /** @type {string[]} */
         const parts = [];
         const pieces = rooted.slice(root.length).split('\\');
-        pieces.forEach((part, index)=>{
+        for (let index = 0; index < pieces.length; index++)
+        {
+            const part = pieces[index];
             if (part === '' || part === '.')
             {
-                return;
+                continue;
             }
             if (part === '..')
             {
                 parts.pop();
-                return;
+                continue;
             }
             // A name cannot end in a dot or a space: the last one's are
             // dropped (`file.txt. ` is `file.txt`, and a name of nothing else
@@ -1501,7 +1503,7 @@ export function createFileFunctions(host){
             {
                 parts.push(kept);
             }
-        });
+        }
         return root + parts.join('\\');
     }
 
@@ -4003,15 +4005,18 @@ export function createFileFunctions(host){
             return ERROR_INVALID_PARAMETER;
         }
         const key = foldName(file.path);
-        const held = locks.get(key) ?? [];
-        const collides = held.some(lock=>overlaps(start, length, lock.start, lock.length)
-            && (exclusive || (lock.exclusive && lock.handle !== handle)));
-        if (collides)
+        const held = locks.get(key);
+        for (let at = 0; at < (held?.length ?? 0); at++)
         {
-            return ERROR_LOCK_VIOLATION;
+            const lock = /** @type {NonNullable<typeof held>} */ (held)[at];
+            if (overlaps(start, length, lock.start, lock.length)
+                && (exclusive || (lock.exclusive && lock.handle !== handle)))
+            {
+                return ERROR_LOCK_VIOLATION;
+            }
         }
-        held.push({ handle, start, length, exclusive });
-        locks.set(key, held);
+        const lock = { handle, start, length, exclusive };
+        held ? held.push(lock) : locks.set(key, [lock]);
         return ERROR_SUCCESS;
     };
 
@@ -4028,19 +4033,27 @@ export function createFileFunctions(host){
         {
             return ERROR_INVALID_HANDLE;
         }
-        const held = locks.get(foldName(file.path)) ?? [];
-        const same = (/** @type {{ handle: number, start: bigint, length: bigint }} */ lock)=>
-            lock.handle === handle && lock.start === start && lock.length === length;
-        let at = held.findIndex(lock=>same(lock) && lock.exclusive);
-        if (at < 0)
+        const held = locks.get(foldName(file.path));
+        let found = -1;
+        for (let at = 0; at < (held?.length ?? 0); at++)
         {
-            at = held.findIndex(same);
+            const lock = /** @type {NonNullable<typeof held>} */ (held)[at];
+            if (lock.handle === handle && lock.start === start && lock.length === length
+                && (lock.exclusive || found < 0))
+            {
+                found = at;
+                if (lock.exclusive)
+                {
+                    break;
+                }
+            }
         }
-        if (at < 0)
+        if (held === undefined || found < 0)
         {
             return ERROR_NOT_LOCKED;
         }
-        held.splice(at, 1);
+        held.copyWithin(found, found + 1);
+        held.length--;
         return ERROR_SUCCESS;
     };
 

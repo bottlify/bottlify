@@ -45,7 +45,6 @@
  ],
  "modules/core/src/layers/cpu/internal/cork-host.js": [
   "back",
-  "backRange",
   "checkFrames",
   "codeBlockRuntime",
   "faultIn",
@@ -1224,7 +1223,6 @@
   "copyPath",
   "directoryRecords",
   "endAt",
-  "fullPath",
   "handler",
   "handler",
   "handler",
@@ -1232,15 +1230,12 @@
   "handler",
   "handler",
   "informationError",
-  "libraryAt",
-  "lockRange",
   "moveError",
   "ntCreateFile",
   "read",
   "release",
   "resolve",
   "setInformationByHandle",
-  "unlockRange",
   "withSystemLibraries"
  ],
  "modules/core/src/layers/win32/kernel32/filetime.js": [
