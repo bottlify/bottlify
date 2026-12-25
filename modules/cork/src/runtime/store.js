@@ -20,7 +20,7 @@
  */
 
 import { NO_FACTS } from './region-facts.js';
-import { formRegion, formShared, formationOf, formedWith } from '../region.js';
+import { REGION_BLOCKS, formRegion, formShared, formationOf, formedWith } from '../region.js';
 import { observedBytes } from './live-bytes.js';
 import { stopKinds } from './block-profile.js';
 import { formFirst } from './first-form.js';
@@ -90,6 +90,8 @@ export function createStore(state){
         + (settings.switchOnce === true ? 'c' : '')
         + (settings.watchWrites?.length ? 'V' : '')
         + (settings.atomic === true ? 'A' : '')
+        // Named where it is not the usual one, as stores have none for that.
+        + (settings.maxRegionBlocks === REGION_BLOCKS ? '' : `b${settings.maxRegionBlocks}`)
         + `p${(settings.trapPort ?? 0).toString(16)}`;
     const namespace = { version: cacheVersion, features: found, variant,
         layoutId: emitLayout.id, bundleId: settings.bundleId ?? 'unknown' };
