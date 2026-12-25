@@ -1983,7 +1983,6 @@
   "under"
  ],
  "modules/core/src/layers/win32/user32/messages.js": [
-  "postLocal",
   "takeInput"
  ],
  "modules/core/src/layers/win32/user32/msgbox.js": [
