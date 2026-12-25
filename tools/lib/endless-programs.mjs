@@ -44,6 +44,10 @@ export const ENDLESS = {
     'sound-heard': { program: ()=>directSoundTone({ endless: true }), heard: true },
     'sound-voices': { program: ()=>directSoundTone({ endless: true, voices: 29 }), heard: true },
     'sound-waves': { program: ()=>waveOutTone({ endless: true }), heard: true },
+    // A game in play: a thread that never waits, waveOut kept fed beside it, two views of one
+    // section. Its turns are thousands a second, and what each makes keeps V8's room for new
+    // objects from being given back.
+    play: { program: ()=>waveOutTone({ endless: true, game: true }), heard: true },
     'sound-stream': { program: ()=>wasapiTone({ endless: true }), heard: true, windows: 'win10' },
     // A 2D game: a whole picture put on its window, and the screen composed of it.
     gdi: { program: gdiFramesProgram, graphics: true },

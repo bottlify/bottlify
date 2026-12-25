@@ -89,6 +89,19 @@ test('a byte stream is read into one buffer of the pour\'s own, the stream makin
             [new Uint8Array(4)]), /long read: more than the 4 bytes/);
     });
 
+// Safari counts a read's whole buffer as made anew, however little of it came: read piece by
+// piece, a line of 8 KB pieces cost its heap eight times the bytes it brought.
+test('a byte stream in small pieces is read by whole buffers', async t=>{
+    const bytes = new Uint8Array((1 << 20) + 5000).map((_, at)=>at * 7);
+    const read = t.mock.method(ReadableStreamBYOBReader.prototype, 'read');
+    const into = new Uint8Array(bytes.length);
+    let arrived = 0;
+    await pour(byteStreamOf(bytes, 8 << 10).stream, [into], { arrived: ()=>void arrived++ });
+    assert.deepEqual(into, bytes);
+    assert.equal(arrived, 33, 'a full buffer each, and the rest');
+    assert.equal(read.mock.callCount(), 34, 'and one that finds the end');
+});
+
 test('a range by HTTP is poured as its body arrives, and only a 206 is taken', async t=>{
     const original = globalThis.fetch;
     t.after(()=>{

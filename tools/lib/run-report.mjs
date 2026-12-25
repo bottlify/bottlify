@@ -310,6 +310,85 @@ export function describeSpoiled({ memoryDumps, cpuProfile, heapSnapshots }){
 }
 
 /**
+ * When an executor was opened by need or let go and by what share of a window, how often one
+ * came back within a minute, and the threads that ran whole windows with no call into the host:
+ * one that spins looks like one that computes, and may have had an executor for nothing.
+ *
+ * @param {{ soonAgain: number, changes: { atMs: number, index: number, opened: boolean,
+ *     share: number }[], spun: Record<string, number> } | null | undefined} need
+ *     The scheduler's `executorNeed`.
+ * @param {{ bytes: number, refused: number } | null} [room]  The cpu layer's `executorRoom`.
+ * @returns {string[]}
+ */
+export function describeNeed(need, room = null){
+    if (!need)
+    {
+        return ['executors by need: not measured'];
+    }
+    const spun = Object.entries(need.spun).sort(([, left], [, right])=>right - left).slice(0, 4);
+    return [`executors by need: ${need.changes.map(({ atMs, index, opened, share })=>
+        `${index} ${opened ? 'asked for' : 'let go'} at ${(atMs / 1000).toFixed(1)} s (${
+            Math.round(share * 100)} % waited)`).join(', ') || 'none asked for or let go'}; ${
+        need.soonAgain} back within a minute${room === null ? '' : `; their pages ${
+        Math.round(room.bytes / 1048576)} MiB, none free for one ${room.refused} times`}`,
+    ...spun.length === 0 ? [] : [`  seconds a thread ran through with no call into the host: ${
+        spun.map(([name, seconds])=>`${name} ${seconds}`).join(', ')}`]];
+}
+
+/**
+ * How long a thread stood between the end of its wait and its first instruction: on the process's
+ * own executor, and on another until its slice was given there, with what the other then took.
+ *
+ * @param {{ boundsUs: number[], here: Woken, elsewhere: Woken } | null | undefined} wakes
+ *     The scheduler's `wakes`.
+ * @param {({ slices: number, takenAfterMs?: number } | null | undefined)[]} [spent]  Each other
+ *     executor's account.
+ * @typedef {{ count: number, ms: number, under: number[] }} Woken
+ * @returns {string[]}
+ */
+export function describeWakes(wakes, spent = []){
+    if (!wakes)
+    {
+        return ['woken threads: not measured'];
+    }
+    const mean = (/** @type {number} */ ms, /** @type {number} */ count)=>
+        (count === 0 ? 'none' : `${(ms * 1000 / count).toFixed(0)} us each`);
+    const line = (/** @type {Woken} */ { count, ms, under })=>`${count}, ${mean(ms, count)}${
+        count === 0 ? '' : ` (${wakes.boundsUs.map((bound, at)=>`<${bound} us ${under[at]}`)
+            .join(', ')}, longer ${under.at(-1)})`}`;
+    const taken = spent.filter(one=>one?.takenAfterMs !== undefined);
+    const slices = taken.reduce((sum, one)=>sum + /** @type {any} */ (one).slices, 0);
+    const after = taken.length === 0 ? 'not measured'
+        : mean(taken.reduce((sum, one)=>sum + Number(one?.takenAfterMs), 0), slices);
+    return [`woken threads run here: ${line(wakes.here)}`,
+        `  given to another executor: ${line(wakes.elsewhere)};`
+            + ` a slice given is taken there after ${after}`];
+}
+
+/** How long after an executor opened its cost to the frames is looked for, and before it. */
+const OPENING_MS = 5000;
+
+/**
+ * What opening an executor cost the program: the longest frame from when it was asked for to
+ * five seconds after it was open, beside the longest of the five seconds before.
+ *
+ * @param {{ index: number, asked: number, open: number }[]} opened  `executorsOpened`
+ * @param {{ startedAt: number, ms: number }[]} frames  The run's frames, on the same clock.
+ * @returns {string[]}
+ */
+export function describeOpenings(opened, frames){
+    const longest = (/** @type {number} */ from, /** @type {number} */ to)=>{
+        const ms = frames.filter(one=>one.startedAt + one.ms > from && one.startedAt < to)
+            .map(one=>one.ms);
+        return ms.length === 0 ? 'not measured' : `${Math.max(...ms).toFixed(1)} ms`;
+    };
+    return opened.map(({ index, asked, open })=>`executor ${index} asked for at ${
+        (asked / 1000).toFixed(1)} s, open ${(open - asked).toFixed(0)} ms later: longest frame ${
+        longest(asked, open + OPENING_MS)} from then to 5 s after, ${
+        longest(asked - OPENING_MS, asked)} in the 5 s before`);
+}
+
+/**
  * What mapping files (images, views) held the program's thread for, and what its waits for
  * pages of memory did, in one line.
  *
@@ -330,6 +409,88 @@ export function describeMappings(told){
         + ` ${mappings.left} of them left to their first access; the thread waited for pages`
         + ` ${roomWaits.count} times, ${roomWaits.ms.toFixed(0)} ms in all,`
         + ` the longest ${roomWaits.most.toFixed(0)} ms, ${roomWaits.refused} refused`;
+}
+
+/**
+ * What the other executors took off the process's own: how long a stretch would have taken one
+ * executor, against how long it took. One would not have waited for the others, and would have run
+ * their slices itself: by time, for as long as they computed there; by instructions, at the rate
+ * of its own slices. Neither is proven: a thread that spins counts as work in both, and in the
+ * second one whose code is of another kind.
+ *
+ * @param {{ own: any, remotes: any[] } | null | undefined} now
+ *     The scheduler's `sharedTime` and each other executor's `slicesMs` and `answerWaitMs`.
+ * @param {{ own: any, remotes: any[] } | null} [then]  The same as the stretch began.
+ * @returns {{ wall: number, byTime: number | null, byInstructions: number | null } | null}
+ *     The stretch in ms, and how many times as long one would have taken: 1 is nothing gained.
+ */
+export function takenOff(now, then = null){
+    if (!now?.own)
+    {
+        return null;
+    }
+    const since = (/** @type {string} */ name)=>now.own[name] - (then?.own?.[name] ?? 0);
+    const wall = since('hereMs') + since('answerMs') + since('waitMs') + since('betweenMs');
+    const computed = now.remotes.map(one=>{
+        const before = then?.remotes.find(other=>other.index === one.index);
+        return one.slicesMs === null || one.answerWaitMs === null ? NaN
+            : one.slicesMs - one.answerWaitMs
+                - ((before?.slicesMs ?? 0) - (before?.answerWaitMs ?? 0));
+    });
+    // One closed or not answering leaves the sum short, or behind what was said before.
+    const others = computed.some(ms=>!(ms >= 0)) || computed.length === 0 ? null
+        : computed.reduce((sum, ms)=>sum + ms, 0);
+    if (!(wall > 0))
+    {
+        return null;
+    }
+    return { wall,
+        byTime: others === null ? null : (wall - since('waitMs') + others) / wall,
+        byInstructions: since('hereRetired') > 0 ? (wall - since('waitMs')
+            + since('hereMs') * since('elsewhereRetired') / since('hereRetired')) / wall : null };
+}
+
+/**
+ * `takenOff` over a stretch, in a line.
+ * @param {string} when @param {ReturnType<typeof takenOff>} taken
+ */
+export function describeTakenOff(when, taken){
+    const worth = (/** @type {number | null | undefined} */ times)=>
+        (typeof times === 'number' ? times.toFixed(2) : 'not measured');
+    return `one executor would have taken ${when}, ${taken === null ? '-'
+        : (taken.wall / 1000).toFixed(1)} s, so many times as long: by time ${
+        worth(taken?.byTime)}, by instructions ${worth(taken?.byInstructions)}`;
+}
+
+/**
+ * How much of its slices' time a process ran while another thread was ready to compute as well,
+ * which is the most an executor more could take off it; then what each thread stood ready, ran
+ * and retired. One that spins without a call stands ready and retires as if it computed: the
+ * scheduler cannot tell it, and its instructions a ms are for the reader to compare.
+ *
+ * @param {{ ms: number[], most: number, mostOver: number, mostAt: number, shares?: string,
+ *     threads: Record<string, number[]> } | null | undefined} together
+ *     The scheduler's `parallel`, with its `threadTimes`.
+ * @returns {string[]}
+ */
+export function describeTogether(together){
+    const all = (together?.ms ?? []).reduce((sum, ms)=>sum + ms, 0);
+    if (!together || all === 0)
+    {
+        return ['two threads ready to compute at once: not measured'];
+    }
+    const two = all - together.ms[0];
+    const threads = Object.entries(together.threads).filter(([, [instructions]])=>instructions > 0)
+        .sort(([, left], [, right])=>right[1] - left[1]).slice(0, 6);
+    return [`two threads ready to compute at once: ${(two / 1000).toFixed(1)} s of ${
+        (all / 1000).toFixed(1)} s of slices (${(100 * two / all).toFixed(1)} %), at most ${
+        (100 * together.most).toFixed(1)} % of ${together.mostOver} seconds together, ${
+        together.mostAt} s into the run`,
+    ...together.shares ? [`  each second's share, per cent, from the first slice to the last such`
+        + ` second: ${together.shares}`] : [],
+    ...threads.map(([name, [instructions, ran, ready]])=>`  ${name}: stood ready ${
+        (ready / 1000).toFixed(1)} s, ran ${(ran / 1000).toFixed(1)} s, retired ${
+        (instructions / 1e6).toFixed(0)} M`)];
 }
 
 /**
@@ -500,6 +661,62 @@ function describeCacheDisk(figures){
 }
 
 /**
+ * What the cache's segments hold beside its bodies, and the memory they lie in.
+ *
+ * @param {any} figures  the cache's `figures()`
+ */
+function describeFreeRoom(figures){
+    const size = (/** @type {number | undefined} */ value)=>(value === undefined ? 'not measured'
+        : `${mib(value)} MiB`);
+    return `free in its segments: whole pages between bodies ${size(figures.freeInsideBytes)},`
+        + ` past the last ${size(figures.freeEndBytes)}, in pages a body lies in`
+        + ` ${size(figures.holeBytes)}; the run's memory is ${size(figures.memoryBytes)} long,`
+        + ` ${describeTouched(figures.touched)}`;
+}
+
+/**
+ * What of the run's memory was ever touched, which the tab pays for to the end, and who held it
+ * as it last grew.
+ *
+ * @param {any} touched  the cache's `figures().touched`
+ */
+function describeTouched(touched){
+    if (!touched)
+    {
+        return 'touched not measured';
+    }
+    const { most } = touched;
+    return `touched ever ${mib(touched.bytes)} MiB (free of it now ${mib(touched.freeBytes)});`
+        + ` at ${mib(most.atBytes)} MiB: the program ${mib(most.frames)}, the cache`
+        + ` ${mib(most.cache)}, the engine's own places ${mib(most.placed + most.taken)}, free`
+        + ` ${mib(most.free)}`;
+}
+
+/**
+ * What each space wrote to the disk and read back: written and never read was work for nothing.
+ *
+ * @param {any} figures  the cache's `figures()`
+ */
+function describeDiskWays({ spacesWritten, spacesBack }){
+    if (!spacesWritten)
+    {
+        return 'disk by space not measured';
+    }
+    const went = Object.entries(spacesWritten).filter(([name, one])=>one === null
+        || one.times > 0 || spacesBack?.[name]?.times > 0);
+    return `disk by space: ${went.map(([name, one])=>{
+        if (one === null)
+        {
+            return `${name} not counted`;
+        }
+        const back = spacesBack?.[name];
+        return `${name} written ${one.times} (${mib(one.bytes)} MiB), gone unread ${one.unread}`
+            + ` (${mib(one.unreadBytes)} MiB), read back ${back ? `${back.times}`
+                + ` (${mib(back.bytes)} MiB)` : 'not measured'}`;
+    }).join(', ') || 'nothing'}`;
+}
+
+/**
  * The run's cache in one line: its budget, the segments and bytes placed now
  * and at most, hot and cold bodies, what went to the run's folder and back.
  *
@@ -529,7 +746,8 @@ export function describeRunCache(figures){
             + ` of what a run before left (${figures.openFlushMs.toFixed(1)} ms, at most`
             + ` ${figures.openFlushMsPeak.toFixed(1)}), ${figures.sumsChecked} bodies held against`
             + ` their sums, ${figures.sumsWrong} of them wrong`)
-        + `, ${describeCacheDisk(figures)}`
+        + `, ${describeCacheDisk(figures)}; ${describeDiskWays(figures)}`
+        + `; ${describeFreeRoom(figures)}`
         + describeSpaces(figures.spaces)
         + (figures.roundingBytesPeak === undefined ? '; at the most placed: not measured'
             : `; at the most placed (${mib(figures.placedBytesPeak)} MiB), rounding`

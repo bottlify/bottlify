@@ -11,7 +11,9 @@ import {
 import { isParkedCall } from './parking.js';
 import { isDriven } from './drive.js';
 import { roomDenied } from '../../../system/byte-range.js';
-import { isDeclared, noRoomFor, placesByHand, shapeOf } from '../../../system/signature.js';
+import {
+    argBytesOf, isDeclared, noRoomFor, placesByHand, shapeOf,
+} from '../../../system/signature.js';
 
 const ERROR_NOT_ENOUGH_MEMORY = 8;
 
@@ -443,6 +445,8 @@ const NO_ERROR = ()=>0;
  *        Where a host call's time is accounted. Optional: this layer is
  *        testable without one, and a phase nobody reads is work nobody asked
  *        for.
+ * @param {(ms: number) => void} [deps.timed]  Told the host ms each timed crossing stands for:
+ *        its own, for the calls between two timed ones.
  * @param {(call: import('../../../system/steps.js').GuestCall | Promise<any>) =>
  *        number | undefined} [deps.inPlace]
  *        What a driven step's guest call is answered with in place, with no
@@ -477,6 +481,27 @@ const NO_ERROR = ()=>0;
 export function createDispatcher(deps){
     return new Dispatcher(deps);
 }
+
+/** `library!export`, or a name that is whole without one.
+ * @param {string} library @param {string} exported */
+export const qualified = (library, exported)=>library === '' ? exported
+    : `${library}!${exported}`;
+
+/**
+ * The bytes an export's arguments fill, by its spec, or by its name where that is a
+ * declaration (`library!export`, a C++ one's decorated).
+ *
+ * @param {string} name @param {any} spec
+ */
+export const placedBytes = (name, spec)=>argBytesOf(spec, {
+    thiscall: spec.convention === Convention.THISCALL,
+    name: spec.sig === undefined ? name.slice(name.indexOf('!') + 1) : undefined });
+
+/** An export placed as the function `register` takes. @param {string} name @param {any} spec */
+const functionOf = (name, spec)=>{
+    const { convention = Convention.STDCALL, handler, lastError = true } = spec;
+    return { name, convention, argBytes: placedBytes(name, spec), handler, lastError, spec };
+};
 
 /**
  * What a function's spec says of its arguments, read onto it (`shapeOf`), once.
@@ -555,6 +580,8 @@ class Dispatcher {
         this.journal = deps.journal ?? null;
         /** Where a 64-bit call to a function that does not declare its arguments is said. */
         this.divergence = deps.divergence ?? null;
+        /** @type {((ms: number) => void) | null} */
+        this.timed = deps.timed ?? null;
         /** The calls refused for want of memory, by function (`refuse`). @type {Map<string, number>} */
         this.refused = new Map();
 
@@ -677,11 +704,19 @@ class Dispatcher {
         this.spans = [];
         /**
          * Functions registered and not yet called, by id: their records are
-         * made at their first call (`entry`).
+         * made at their first call (`entry`). An export placed (`place`) lies here
+         * as its own spec, which says all but its name.
          *
          * @type {any[]}
          */
         this.pending = [];
+        /** By id, of an export placed: its library ('' where its name is whole), its name
+         * there, where its stub is. @type {string[]} */
+        this.placedIn = [];
+        /** @type {string[]} */
+        this.placedNames = [];
+        /** @type {number[]} */
+        this.placedAt = [];
         this.implemented = 0;
         /**
          * Frames by depth of nesting, reused: a guest callback can trap into
@@ -1819,22 +1854,9 @@ class Dispatcher {
         {
             throw new Error(`bridge: trap ${id} is already implemented by ${fn.name}`);
         }
-        // Checked now, made when first called (`entry`), what its signature says of its
-        // arguments read then too (`spec`): a process registers every export of the system
-        // libraries it loads, and calls a few hundred.
-        if (fn.spec !== undefined && placesByHand(fn.spec))
-        {
-            // What is named by hand is refused where it is written.
-            declare(fn);
-        }
-        const plain = fn.spec !== undefined && fn.hook !== true && fn.site !== true;
-        if (plain)
-        {
-            // Nothing is said yet of where its arguments lie, and thousands are placed at a start.
-            calleeCleanup(/** @type {string} */ (fn.convention),
-                /** @type {number} */ (fn.argBytes));
-        }
-        const hook = !plain && this.shape(fn).hook;
+        // Checked now, made when first called (`entry`).
+        declare(fn);
+        const { hook } = this.shape(fn);
         this.pending[id] = fn;
         this.implemented++;
         if (hook)
@@ -1857,8 +1879,8 @@ class Dispatcher {
         {
             return ready;
         }
-        const fn = this.pending[id];
-        if (fn === undefined)
+        const fn = this.waiting(id);
+        if (fn === null)
         {
             return undefined;
         }
@@ -2005,7 +2027,47 @@ class Dispatcher {
 
     /** @param {number} id */
     lookup(id){
-        return this.functions[id]?.fn ?? this.pending[id] ?? null;
+        return this.functions[id]?.fn ?? this.waiting(id);
+    }
+
+    /** A function registered and not called yet, null for none. @param {number} id */
+    waiting(id){
+        const held = this.pending[id];
+        const name = this.placedName(id);
+        return held === undefined ? null : name === null ? held : functionOf(name, held);
+    }
+
+    /** The whole name of an export placed, null for any other. @param {number} id */
+    placedName(id){
+        const library = this.placedIn[id];
+        return library === undefined ? null : qualified(library, this.placedNames[id]);
+    }
+
+    /**
+     * An export placed: what `register` takes, and its stub's address, of which nothing is
+     * made before its first call. A start places thousands, each kept for the run.
+     *
+     * @param {number} id @param {number} address
+     * @param {string} library @param {string} exported @param {any} spec
+     */
+    place(id, address, library, exported, spec){
+        if (this.functions[id] !== undefined || this.pending[id] !== undefined)
+        {
+            throw new Error('bridge: trap '
+                + `${id} is already implemented by ${this.lookup(id)?.name}`);
+        }
+        if (placesByHand(spec))
+        {
+            // What is named by hand is refused where it is written.
+            const fn = functionOf(qualified(library, exported), spec);
+            declare(fn);
+            this.shape(fn);
+        }
+        this.pending[id] = spec;
+        this.implemented++;
+        this.placedIn[id] = library;
+        this.placedNames[id] = exported;
+        this.placedAt[id] = address;
     }
 
     /**
@@ -2020,6 +2082,11 @@ class Dispatcher {
         if (named !== undefined)
         {
             return named;
+        }
+        const stub = this.placedAt.indexOf(at);
+        if (stub >= 0)
+        {
+            return this.placedName(stub);
         }
         for (const span of this.spans)
         {
@@ -2107,12 +2174,14 @@ class Dispatcher {
         }
         finally
         {
+            const took = this.now() - began;
             const entry = this.functions[id];
             if (entry !== undefined)
             {
-                entry.sampledMs += this.now() - began;
+                entry.sampledMs += took;
                 entry.sampledCalls++;
             }
+            this.timed?.(took * TRAP_SAMPLE);
             this.innerWeight = outer;
             profiler?.end('trap', TRAP_WEIGHT);
         }
@@ -2293,7 +2362,8 @@ class Dispatcher {
         const length = Math.max(this.functions.length, this.pending.length);
         for (let id = 0; id < length; id++)
         {
-            const name = this.functions[id]?.name ?? this.pending[id]?.name;
+            const name = this.functions[id]?.name ?? this.placedName(id)
+                ?? this.pending[id]?.name;
             const bare = name?.slice(name.indexOf('!') + 1) ?? '';
             if (name && (wanted.has(bare) || wanted.has(bare.replace(/[AW]$/, ''))))
             {

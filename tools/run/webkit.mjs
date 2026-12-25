@@ -15,11 +15,13 @@
  * WebKitGTK has no WebGPU, so the card is a stand-in that draws and keeps nothing
  * (`lib/fake-gpu.mjs`), and this build writes no file in place, so nothing is kept on a disk.
  * What macOS does with pages (compressing them, paying for a length) and the GPU's process are
- * not in it.
+ * not in it. Where its defaults are not those of Safari today, Safari's are set (`AS_SAFARI`).
+ * `--browser chrome` measures the same page in Chrome by the same reading, the arm beside it.
  *
  *     apt-get install -y --no-install-recommends webkit2gtk-driver libwebkitgtk-6.0-4 xvfb
  *     node tools/run/webkit.mjs <program.exe | bundle-id> [--dist DIR] [--seconds 180] [--every 5]
  *         [--args '...'] [--memory MB] [--executors 1] [--cork JSON] [--gc] [--json]
+ *         [--browser webkit|chrome]
  */
 
 import { spawn } from 'node:child_process';
@@ -34,30 +36,39 @@ import { REPO_ROOT, bundleDir, isMain, number, option } from '../lib/common.mjs'
 import { fakeGpuModule } from '../lib/fake-gpu.mjs';
 import { serveStatic } from '../lib/server.mjs';
 import { ensureEntry } from './play.mjs';
+import { placementOf } from '../../modules/installer/src/prefix.js';
 
-const BROWSER = '/usr/lib/x86_64-linux-gnu/webkitgtk-6.0/MiniBrowser';
+const BROWSERS = { webkit: '/usr/lib/x86_64-linux-gnu/webkitgtk-6.0/MiniBrowser',
+    chrome: '/opt/pw-browsers/chromium' };
+/** @typedef {keyof typeof BROWSERS} Browser */
+/**
+ * WebKitGTK 2.52 compiles a function with a v128 local at its first call; Safari since 26.2
+ * interprets it (WebKit 300666), so what is held for cold code is not one and the same.
+ */
+const AS_SAFARI = { JSC_useWasmIPIntSIMD: '1' };
 const MB = 1048576;
 
 /**
  * Runs in the page: the program, and a line to the tool a second while it runs. It asks the
  * engine for nothing: the frames come from the clock each is written into.
  *
- * @param {{ entry: string, bundle: string | null, args: string, memory: number | null,
- *     executors: number, cork: Record<string, unknown>, seconds: number }} how  `seconds`:
- *     when it is asked, once, what wasm it holds, after the last reading
+ * @param {{ entry: string, imagePath: string, prefix: string | null, args: string,
+ *     memory: number | null, executors: number, cork: Record<string, unknown>,
+ *     seconds: number }} how  `prefix`: a bundle's folder, null for a bare program;
+ *     `seconds`: when it is asked, once, what wasm it holds, after the last reading
  */
-async function start({ entry, bundle, args, memory, executors, cork, seconds }){
+async function start({ entry, imagePath, prefix, args, memory, executors, cork, seconds }){
     const say = (/** @type {Record<string, unknown>} */ what)=>fetch('/said', { method: 'POST',
         body: `${JSON.stringify(what)}\n` });
     try
     {
         const executable = new Uint8Array(await (await fetch(`/program/${entry}`)).arrayBuffer());
         const { createApp } = await import(/** @type {any} */ ('/dist/core.js'));
-        const imagePath = `C:\\App\\${bundle ?? 'program.exe'}`;
         const app = await createApp({ executable, canvas: document.getElementById('c'), imagePath,
             commandLine: `"${imagePath}" ${args}`, exitNotice: false, storage: 'memory',
             pageFile: false, cpu: { cores: executors }, cork: { config: cork },
-            ...bundle ? { bundle: { url: '/program/bundle.btl', id: 'program' } } : {},
+            ...prefix === null ? {}
+                : { bundle: { url: '/program/bundle.btl', id: 'program', prefix } },
             ...memory ? { memorySize: memory * 2 ** 20 } : {},
             device: { graphicsWorker: 'pixels' } });
         app.on('loss', (/** @type {any} */ loss)=>say({ loss: `${loss.api}: ${loss.detail}` }));
@@ -175,15 +186,18 @@ export function collectionsOf(log){
 }
 
 /** The page's process: of those with this run's home, as a spare one stands empty, the largest.
- * @param {string} home */
-function pageProcess(home){
+ * @param {string} home @param {Browser} which */
+function pageProcess(home, which){
+    const its = which === 'chrome' ? '--type=renderer' : 'WebKitWebProcess';
     let largest = { pid: 0, rss: 0 };
     for (const pid of readdirSync('/proc').filter(name=>/^\d+$/.test(name)))
     {
         try
         {
-            if (!readFileSync(`/proc/${pid}/cmdline`, 'utf8').includes('WebKitWebProcess')
-                || !readFileSync(`/proc/${pid}/environ`, 'utf8').includes(`HOME=${home}\0`))
+            const line = readFileSync(`/proc/${pid}/cmdline`, 'utf8');
+            // Chrome's has its folder in the line, its environment written over.
+            if (!line.includes(its) || !(line.includes(home)
+                || readFileSync(`/proc/${pid}/environ`, 'utf8').includes(`HOME=${home}\0`)))
             {
                 continue;
             }
@@ -199,20 +213,24 @@ function pageProcess(home){
 }
 
 /**
- * A page open in WebKit, in a home of its own, until `close`. Switches of the engine in the
- * environment (`JSC_useDFGJIT=0`) reach it as they are.
+ * A page open in the browser, in a home of its own, until `close`. Switches of WebKit's engine in
+ * the environment (`JSC_useDFGJIT=0`) reach it as they are, over those set here.
  *
  * @param {string} url
  * @param {string} home  an empty directory of this run's
- * @param {boolean} gc  the engine writes each collection into `log`
+ * @param {boolean} gc  WebKit's engine writes each collection into `log`
+ * @param {Browser} [which]
  */
-export async function openWebKit(url, home, gc){
+export async function openPage(url, home, gc, which = 'webkit'){
     const runtime = join(home, 'runtime');
     mkdirSync(runtime, { mode: 0o700 });
     const display = `:${90 + process.pid % 900}`;
     const screen = spawn('Xvfb', [display, '-screen', '0', '1280x1024x24'], { stdio: 'ignore' });
     await sleep(1000);
-    const browser = spawn(BROWSER, ['--features=+StorageAPI', url], { env: { ...process.env,
+    const browser = spawn(BROWSERS[which], which === 'chrome'
+        ? ['--headless=new', '--no-sandbox', '--disable-gpu', '--no-first-run',
+            `--user-data-dir=${join(home, 'chrome')}`, url]
+        : ['--features=+StorageAPI', url], { env: { ...AS_SAFARI, ...process.env,
         DISPLAY: display, HOME: home, XDG_RUNTIME_DIR: runtime, XDG_DATA_HOME: home,
         XDG_CACHE_HOME: home, WEBKIT_DISABLE_COMPOSITING_MODE: '1',
         // Its sandbox needs a user namespace a container has not.
@@ -237,7 +255,7 @@ export async function openWebKit(url, home, gc){
         log,
         /** The page's process as it is now; `pid` 0 where there is none. */
         read(){
-            const { pid, rss } = pageProcess(home);
+            const { pid, rss } = pageProcess(home, which);
             return { pid, rss, s: Math.round((performance.now() - from) / 1000),
                 regions: regionsOf(pid > 0 ? readFileSync(`/proc/${pid}/smaps`, 'utf8') : '') };
         },
@@ -245,7 +263,7 @@ export async function openWebKit(url, home, gc){
             browser.kill();
             screen.kill();
             await sleep(500);
-            for (let left = pageProcess(home); left.pid > 0; left = pageProcess(home))
+            for (let left = pageProcess(home, which); left.pid > 0; left = pageProcess(home, which))
             {
                 process.kill(left.pid, 'SIGKILL');
                 await sleep(200);
@@ -267,11 +285,11 @@ export function wordsOf(file){
 
 /**
  * One run.
- * @param {{ dist: string, entry: string, bundle: string | null, args: string,
- *     memory: number | null, executors: number, cork: Record<string, unknown>, seconds: number,
- *     every: number, gc: boolean }} how
+ * @param {{ dist: string, entry: string, imagePath: string, prefix: string | null,
+ *     args: string, memory: number | null, executors: number, cork: Record<string, unknown>,
+ *     seconds: number, every: number, gc: boolean, browser?: Browser }} how
  */
-export async function runInWebKit({ dist, seconds, every, gc, ...program }){
+export async function runInBrowser({ dist, seconds, every, gc, browser = 'webkit', ...program }){
     const home = mkdtempSync(join(tmpdir(), 'webkit-'));
     const said = join(home, 'said');
     writeFileSync(join(home, 'index.html'), `<!doctype html><canvas id="c"></canvas>
@@ -285,7 +303,8 @@ export async function runInWebKit({ dist, seconds, every, gc, ...program }){
         receive: [{ path: '/said', file: said, pieces: true }],
         script: (path, code)=>(path.startsWith('/dist/') && path.endsWith('worker.js')
             ? `import '/sandbox/fake-gpu.js';${code}` : code) });
-    const page = await openWebKit(`http://127.0.0.1:${server.port}/sandbox/index.html`, home, gc);
+    const page = await openPage(`http://127.0.0.1:${server.port}/sandbox/index.html`, home, gc,
+        browser);
     try
     {
         /** @type {{ s: number, rss: number, frames: number }[]} */
@@ -335,9 +354,15 @@ if (isMain(import.meta.url))
     {
         fail('usage: node tools/run/webkit.mjs <program.exe | bundle-id> [--seconds 180]');
     }
-    if (!existsSync(BROWSER))
+    const browser = /** @type {Browser} */ (option(argv, '--browser', 'webkit'));
+    if (!Object.hasOwn(BROWSERS, browser))
     {
-        fail('no WebKitGTK here: apt-get install -y --no-install-recommends webkit2gtk-driver'
+        fail(`--browser ${browser}: ${Object.keys(BROWSERS).join(' or ')}`);
+    }
+    if (!existsSync(BROWSERS[browser]))
+    {
+        fail(browser === 'chrome' ? `no Chrome at ${BROWSERS.chrome}` :
+            'no WebKitGTK here: apt-get install -y --no-install-recommends webkit2gtk-driver'
             + ' libwebkitgtk-6.0-4 xvfb');
     }
     const isBundle = !existsSync(named);
@@ -347,8 +372,10 @@ if (isMain(import.meta.url))
         await ensureEntry(bundleDir(named));
     }
     const memory = number(argv, '--memory', 512);
-    const run = await runInWebKit({ dist: resolve(/** @type {string} */ (option(argv, '--dist',
-        join(REPO_ROOT, 'modules/core/dist')))), entry, bundle: isBundle ? named : null,
+    const run = await runInBrowser({ browser, dist: resolve(/** @type {string} */ (option(argv, '--dist',
+        join(REPO_ROOT, 'modules/core/dist')))), entry, ...isBundle
+        ? placementOf(JSON.parse(readFileSync(join(bundleDir(named), 'manifest.json'), 'utf8')))
+        : { imagePath: 'C:\\App\\program.exe', prefix: null },
     args: option(argv, '--args', '') ?? '', memory, executors: number(argv, '--executors', 1),
     cork: JSON.parse(/** @type {string} */ (option(argv, '--cork', '{}'))),
     seconds: number(argv, '--seconds', 180), every: number(argv, '--every', 5),

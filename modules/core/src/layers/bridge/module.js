@@ -6,14 +6,13 @@
 
 import { Convention, calleeCleanup } from './internal/conventions.js';
 import { createParking } from './internal/parking.js';
-import { createDispatcher } from './internal/dispatch.js';
+import { createDispatcher, placedBytes, qualified } from './internal/dispatch.js';
 import { unsignedAddress } from './internal/arguments.js';
 import { createCallbacks } from './internal/callback.js';
 import { driven, isDriven } from './internal/drive.js';
 import { answerOf, isPromise, stepsThroughPromises } from '../../system/steps.js';
 import { createVtables } from './internal/vtable.js';
 import { roomDenied } from '../../system/byte-range.js';
-import { argBytesOf } from '../../system/signature.js';
 
 /**
  * bridge - the boundary a call crosses in either direction.
@@ -469,6 +468,7 @@ export function createBridgeModule(){
                 traceStrings: config?.traceStrings ?? false,
                 callPhases: config?.callPhases ?? false,
                 onCall: config?.onCall,
+                timed: ms=>kernel.noteHostTime(ms),
                 wantsCall: config?.wantsCall,
                 // Where the time a host call takes is accounted. Nested inside the
                 // guest phase the driver opens, so what is left as the guest's own
@@ -531,20 +531,16 @@ export function createBridgeModule(){
             /**
              * `register`'s work (below): the trap taken and the function put behind it.
              *
-             * @param {string} name @param {any} spec
+             * @param {string} name @param {any} spec @param {string} library
              * @returns {number}
              */
-            const registered = (name, spec)=>{
-                const {
-                    convention = Convention.STDCALL, handler,
-                    preserveResult = false, lastError = true,
-                } = spec;
-                const argBytes = argBytesOf(spec, { thiscall: convention === Convention.THISCALL,
-                    // `library!export`: a C++ export's decorated name is a declaration.
-                    name: name.slice(name.indexOf('!') + 1) });
+            const registered = (name, spec, library)=>{
+                const { convention = Convention.STDCALL, preserveResult = false } = spec;
+                const argBytes = placedBytes(name, spec);
                 if (argBytes === undefined)
                 {
-                    throw new Error(`bridge: ${name} declares neither sig nor argBytes`);
+                    throw new Error(`bridge: ${qualified(library, name)} declares neither sig`
+                        + ' nor argBytes');
                 }
                 if (convention === Convention.FASTCALL)
                 {
@@ -562,9 +558,7 @@ export function createBridgeModule(){
                 state.callbacks.reserve();
                 const { id, address } = cpu.registerTrap(
                     name, calleeCleanup(convention, argBytes), { preserveResult });
-                state.dispatcher.register(id, { name, convention, argBytes, handler, lastError,
-                    spec });
-                state.dispatcher.placed(address, name);
+                state.dispatcher.place(id, address, library, name, spec);
                 return address;
             };
 
@@ -662,14 +656,16 @@ export function createBridgeModule(){
                  * @param {number[]} [fn.sizes]  The dwords that carry a size, which a
                  *     64-bit caller's past a dword makes the largest dword
                  *     (`HostFunction.sizes`).
+                 * @param {string} [library]  Whose export `name` is, kept apart from it:
+                 *     thousands are placed at a start, and few are ever named whole.
                  * @returns {number} the guest address that calls it, or 0 once
                  *     this instance is disposed -- there is no guest left to place
                  *     one in.
                  */
-                register(name, /** @type {any} */ spec){
+                register(name, /** @type {any} */ spec, library = ''){
                     try
                     {
-                        return registered(name, spec);
+                        return registered(name, spec, library);
                     }
                     catch (e){
                         // It ends the program that imports the function, so it is said here:
