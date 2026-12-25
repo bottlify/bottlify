@@ -39,7 +39,9 @@ export const PROOFS = {
     glBindTexture: by([0, 1], 1024),
     glActiveTextureARB: by([0]),
     glClientActiveTextureARB: by([0]),
-    glBindBufferARB: by([0, 1], 1024),
+    // Another target the block does not keep: always a doubt, so its bind is always played.
+    glBindBufferARB: by([0, 1], 1024,
+        { only: { arg: 0, values: [GL.ARRAY_BUFFER, GL.ELEMENT_ARRAY_BUFFER] } }),
     glBindProgramARB: by([0, 1], 256),
     glMatrixMode: by([0]),
     glEnableVertexAttribArrayARB: by([0], 32),

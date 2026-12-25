@@ -56,8 +56,8 @@ function setup({ long = false, sizes = {}, ordinalsOf = {} } = {}){
             }),
         },
         bridge: {
-            register: (/** @type {string} */ label)=>{
-                registered.push(label);
+            register: (/** @type {string} */ label, /** @type {any} */ _, library = '')=>{
+                registered.push(library ? `${library}!${label}` : label);
                 return 0x100000 + registered.length * 16;
             },
             labelSpan: ()=>{},

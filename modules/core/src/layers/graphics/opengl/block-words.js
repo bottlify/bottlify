@@ -6,49 +6,14 @@
 
 /**
  * The host's side of what the command ring's routines keep of a context in its block beside
- * what a draw checks: what is bound and selected (`GL_BOUND`), and the names a bind may have
- * made objects of (`GL_NAMES`).
+ * what a draw checks: what is bound and selected (`GL_BOUND`).
  */
 
 import {
-    GL_BLOCK, GL_BOUND, GL_NAMES, GL_TEXTURE_SLOTS, GL_UNIT_WORDS,
+    GL_BLOCK, GL_BOUND, GL_TEXTURE_SLOTS, GL_UNIT_WORDS,
 } from '../seam/block.js';
 
 /** @typedef {import('../../../system/port.js').Port} Port */
-
-/**
- * Has a sharing group hand out no name that guest code bound: a byte a name in each block.
- *
- * @param {Port} guest @param {any} group
- * @param {() => Iterable<number>} blocks  of the contexts of the group current on a thread
- */
-export function markedNames(guest, group, blocks){
-    for (const [names, { at, most }] of /** @type {const} */ ([
-        [group.textures, GL_NAMES.TEXTURES], [group.buffers, GL_NAMES.BUFFERS],
-        [group.programs, GL_NAMES.PROGRAMS]]))
-    {
-        names.boundBy({
-            /** @param {number} name */
-            has(name){
-                for (const block of name < most ? blocks() : [])
-                {
-                    if (guest.u8(block + at + name) !== 0)
-                    {
-                        return true;
-                    }
-                }
-                return false;
-            },
-            /** @param {number} name */
-            forget(name){
-                for (const block of name < most ? blocks() : [])
-                {
-                    guest.set8(block + at + name, 0);
-                }
-            },
-        });
-    }
-}
 
 /**
  * Holds a block's words against the context's, its ring just played with no error: the

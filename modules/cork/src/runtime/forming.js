@@ -27,6 +27,10 @@ import { reachesOf } from './block-profile.js';
  */
 const HOLD_SHARE = 0.5;
 
+/** How soon what was left to another executor is asked for again, and as how hot: a thread may
+ * be interpreting it meanwhile. */
+const ASK_AGAIN_MS = 25, HOTTEST = 255;
+
 /** The batches formed that may wait to be published, their modules compiled meanwhile. */
 const PUBLISH_AHEAD = 2;
 
@@ -51,7 +55,8 @@ export function createForming(state){
         formNew, formTogether,
         dropTranslator, freeTranslator, inFlight, lookUpLater, lookUpOn, noteWay, overdue,
         precisionFlags,
-        askBefore, prefetch, profileAt, publishOn, queue, readModules, recordBefore, recordMissing,
+        askBefore, enqueue,
+        prefetch, profileAt, publishOn, queue, readModules, recordBefore, recordMissing,
         reformStep,
         refused,
         refusedWhy,
@@ -164,6 +169,33 @@ export function createForming(state){
      */
     let resumeWanted = false;
     let resumeArmed = false;
+    /** What was left to another executor, by key: asked for again until it has come, or that
+     * one's mark is old. A thread may stand in it, and its start is told as hot but once.
+     * @type {Map<number, number>} */
+    const leftElsewhere = new Map();
+    /** @param {number} key @param {number} eip */
+    const askLater = (key, eip)=>{
+        if (leftElsewhere.size === 0)
+        {
+            setTimeout(askElsewhere, ASK_AGAIN_MS);
+        }
+        leftElsewhere.set(key, eip);
+    };
+    const askElsewhere = ()=>{
+        if (rt.workerClosed)
+        {
+            return;
+        }
+        for (const [key, eip] of leftElsewhere)
+        {
+            if (entries.entryOf(eip, key % 16) < 0 && !inFlight.has(key) && !queue.has(key))
+            {
+                enqueue(key, eip, HOTTEST);
+            }
+        }
+        leftElsewhere.clear();
+        runtimeApi?.translatePending().catch(()=>{});
+    };
     const armResume = ()=>{
         if (!resumeWanted || resumeArmed)
         {
@@ -500,6 +532,7 @@ export function createForming(state){
                 {
                     counts.formingElsewhere++;
                     inFlight.delete(key);
+                    askLater(key, eip);
                     continue;
                 }
                 codeShared.markForming(key);

@@ -190,3 +190,13 @@ test('resolution clamps dot-dot at the root of the drive it lands on', ()=>{
     assert.equal(formatPath('C', state.resolve('..\\..\\x').components), 'C:\\x');
     assert.equal(formatPath('C', []), 'C:\\');
 });
+
+test('a path asked again is resolved once, and anew once a current directory has moved', ()=>{
+    const state = createDirectoryState({ drive: 'C', directory: ['Game'] });
+    const first = state.resolve('data\\a.txt');
+    assert.equal(state.resolve('data\\a.txt'), first);
+    assert.throws(()=>first.components.push('b'), TypeError, 'shared, so not to be written');
+    state.setCurrent('D', ['Other']);
+    assert.deepEqual(state.resolve('data\\a.txt').components, ['Other', 'data', 'a.txt']);
+    assert.equal(state.resolve('data\\a.txt').drive, 'D');
+});

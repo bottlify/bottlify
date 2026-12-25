@@ -76,13 +76,14 @@ async function registered(){
     const { measured } = await import('../../modules/core/scripts/build-library-sizes.mjs');
     const dispatcher = Object.getPrototypeOf(createDispatcher(/** @type {any} */ ({
         cpu: { bits: ()=>32 }, memory: {}, parking: {}, suspend: ()=>{} })));
-    const { register } = dispatcher;
+    const { place } = dispatcher;
     /** @type {Map<string, any>} */
     const seen = new Map();
-    dispatcher.register = function(/** @type {number} */ id, /** @type {any} */ fn){
+    dispatcher.place = function(/** @type {number} */ id, /** @type {any[]} */ ...placed){
         // What a function declares is on its spec until its first call (`declare`).
+        place.call(this, id, ...placed);
+        const fn = this.lookup(id);
         seen.set(fn.name, { ...fn, ...fn.spec, name: fn.name });
-        return register.call(this, id, fn);
     };
     await measured(32, 'win7');
     await measured(64, 'win7');
