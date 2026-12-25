@@ -821,8 +821,9 @@ test('a window of the entered bytes is one executor\'s to end, once it is over',
  *
  * @param {32 | 64} bits @param {object[]} configs  each runtime's own settings
  * @param {boolean} [placed]  its code made for a range placed anywhere
+ * @param {((() => number) | undefined)[]} [clocks]  each runtime's own, for one that has it
  */
-const executorPair = (bits, configs, placed = false)=>{
+const executorPair = (bits, configs, placed = false, clocks = [])=>{
     const layout = ownLayout({ ramSize: 4 << 20, hashSlots: 1 << 16, bits,
         ...placed ? { ramBase: 0, stateAt: 16 << 20, processors: 2 } : {} });
     const at = pagesFor(layout, tablesSize(layout)) * PAGE;
@@ -859,6 +860,7 @@ const executorPair = (bits, configs, placed = false)=>{
                 relinkUnrun: true,
                 sharedCode: { at, index }, ...configs[index] },
             imports: { trap: ()=>0, rdtsc: ()=>0 },
+            ...clocks[index] === undefined ? {} : { now: clocks[index] },
         }));
     /** @param {number} entry @param {number} i */
     const place = (entry, i)=>bytes.set([0x05, i, 0, 0, 0, 0x35, 7, 0, 0, 0, 0xf4], entry);
@@ -1098,6 +1100,70 @@ for (const bits of /** @type {const} */ ([32, 64]))
             assert.equal(other.heldFunctions, shared.length + own.length);
         });
     }
+
+    test(`what another relinked is taken over by portions of what runs, ${bits}-bit`, async()=>{
+        // The adopting executor's clock stands but between two looks.
+        let now = 0;
+        const portion = 5;
+        const { a, b, place } = executorPair(bits, [{}, { relinkAfter: 0, worker: true,
+            translators: 0, relinkLive: portion }], false, [undefined, ()=>now]);
+        lendOnce(b);
+        const live = Array.from({ length: 23 }, (_, i)=>0x100000 + i * 64);
+        const idle = Array.from({ length: 30 }, (_, i)=>0x200000 + i * 64);
+        const all = [...live, ...idle];
+        all.forEach(place);
+        const turn = ()=>new Promise(resolve=>setTimeout(resolve, 0));
+        const adopted = ()=>b.diagnostics().adopted ?? 0;
+        /** Each runs what it has entries for: the first all of it, the second its live code.
+         * @param {typeof a} who @param {number[]} those */
+        const run = (who, those)=>{
+            for (const at of those)
+            {
+                const entry = who.entryOf(at);
+                entry >= 0 && who.run(entry, 100);
+                entry < 0 && who.noteHot(at, 0, 64);
+            }
+        };
+        for (let i = 0; i < 80 && !all.every(at=>b.entryOf(at) >= 0); i++)
+        {
+            run(b, all.filter(at=>b.entryOf(at) < 0));
+            await b.translatePending();
+            await turn();
+        }
+        // Long after all of it was made, what runs is what was entered lately.
+        now += 100_000;
+        for (let i = 0; i < 3; i++)
+        {
+            run(b, live);
+            await b.translatePending();
+        }
+        for (let i = 0; i < 80 && (a.diagnostics().relinked ?? 0) < all.length; i++)
+        {
+            run(a, all);
+            await a.translatePending();
+            await turn();
+        }
+        /** Moved at each stand of the clock. @type {number[]} */
+        const moved = [];
+        for (let stand = 0; stand < 60 && adopted() < all.length; stand++)
+        {
+            const before = adopted();
+            for (let i = 0; i < 20; i++)
+            {
+                run(b, live);
+                await b.translatePending();
+                await turn();
+            }
+            moved.push(adopted() - before);
+            now += 500;
+        }
+        assert.equal(adopted(), all.length, `${moved}`);
+        assert.ok(moved.every(count=>count <= portion + idle.length), `${moved} at once`);
+        assert.ok(moved.filter(count=>count > 0).length >= Math.ceil(live.length / portion),
+            `${moved}: more than a portion of what runs`);
+        assert.ok(live.every(at=>b.run(b.entryOf(at), 100).kind === 'halt'));
+        await Promise.all([a.flush(), b.flush()]);
+    });
 
     for (const [why, options] of /** @type {const} */ ([['runs none of its code',
         { disjoint: true }], ['cannot read the store', { failing: true }]]))
