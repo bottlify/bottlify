@@ -531,9 +531,9 @@ export function engineContractProblem(engineModule, url){
  * @typedef {{ length: number, write: (into: Uint8Array) => void }} Framed */
 
 /**
- * How the engine's records are kept, as they are or compressed. `compressedLength` is -1
- * for a body `unframe` reads whole, null where it is no record; `inflateRaw` reads any bytes.
- * @typedef {{ framing: (bytes: Uint8Array) => Framed,
+ * How a record is kept, as it is or compressed. `compressedLength`: -1 for one `unframe` reads
+ * whole, null for none. `inflateRaw`: of any bytes. `pieceKeys`: of what was added, in order.
+ * @typedef {{ framing: (bytes: Uint8Array) => Framed, pieceKeys: (key: string) => string[],
  *     unframe: (body: Uint8Array, room?: Uint8Array) => Uint8Array | null,
  *     unframeLater: (body: Uint8Array) => Promise<Uint8Array | null>,
  *     compressedLength: (body: Uint8Array) => number,
@@ -585,8 +585,9 @@ export function engineContractProblem(engineModule, url){
  *     promise settles, so a batch module is put from the run's memory where it was made, and
  *     its range given back then. A store without it is handed an array of its own. Optional.
  * @property {(key: string, bytes: Uint8Array) => Promise<void>} [append]  Adds the bytes to
- *     the end of a record, or makes one of them; `get` reads it whole. A map a run adds to
- *     (cork's blocks) is written by its additions, not whole at every flush. The bytes are the
+ *     a record, or makes one of them: behind it, or as a record of their own under the next of
+ *     `RecordFrames.pieceKeys`, which whoever reads it reads after it. A map a run adds to
+ *     (cork's blocks) is written by its additions, not whole at each. The bytes are the
  *     store's from the call on, as `put`'s are. Optional.
  * @property {(key: string) => void} [touch]  Counts a record as used without reading it (a
  *     module whose instance the run holds already). Optional.
@@ -837,6 +838,7 @@ export function engineContractProblem(engineModule, url){
  *     it ran since, the regions that stopped there, whether it lies in their own function, and
  *     whether a way from it comes back to it (`loop`), `rejoins` the region or `ends`.
  * @property {number} invalidations    Regions discarded by a write.
+ * @property {number} [formChanges]  Regions let go of as code is made otherwise from then on.
  * @property {number} volatilePages    Times a page written so often was left to the interpreter.
  * @property {number} [volatileNow]     The pages left to the interpreter now.
  * @property {number} [storesKept]      Stores into code that changed no byte a region on the page
@@ -938,7 +940,7 @@ export function engineContractProblem(engineModule, url){
  * @property {() => void} [readsFaulted]  The program faulted on a page it cannot reach: translated
  *     reads test their pages from now on (`checkReads` left unset).
  * @property {() => void} [runWhole]  Every frame mapped in the space's run has its memory and
- *     keeps it: reads translated from here on test no page until `readsFaulted`.
+ *     keeps it: translated reads test no page until `readsFaulted`.
  * @property {() => void} [runHoled]  A page of the space's run may be away: its reads test their
  *     pages until `runWhole` is told again.
  * @property {(bytes: number) => void} [runTop]  How many of its bytes the space's run holds now:
@@ -951,6 +953,9 @@ export function engineContractProblem(engineModule, url){
  * @property {() => boolean} [stacksLoose]  Whether accesses through esp go untested.
  * @property {(said: string) => void} [stackOff]  esp points into memory that is not its
  *     thread's stack: accesses through it are tested from now on, as any other.
+ * @property {(said: string) => void} [stackAstray]  A thread's stack does not lie at its place in
+ *     the space's run, or is not pinned there: accesses through esp are tested from now on
+ *     whenever a page of the run may be away.
  * @property {() => void} [closedReached]  The host's interpreter met a closed page, held for
  *     another thread or the program's own: what a region last left to it was no false alarm.
  * @property {() => boolean} [readsChecked]  Whether translated reads test their pages now.
@@ -965,6 +970,9 @@ export function engineContractProblem(engineModule, url){
  *     forcedStep  Records one turn
  *     the host forced an interpreted instruction through, for the progress guarantee's
  *     `forcedSteps`, where, at what x87 top and why (`forcedAt`).
+ * @property {() => number} work  The work charged to turns past the instructions they
+ *     retired - a repeated string instruction is one, whatever it moves - wrapping at 32 bits.
+ * @property {(units: number) => void} addWork  As much more of it, the JavaScript interpreter's.
  * @property {(at: number, instructions: number) => void} [interpretedAt]  Instructions the
  *     host interpreted from an address on, for the diagnostics' `interpretedFrom`.
  * @property {() => Promise<number>} translatePending
@@ -998,7 +1006,8 @@ export function engineContractProblem(engineModule, url){
  *     machine's own thread, ever, and the times work waited for a worker instead: a pool
  *     reads a rise as a process that wants one
  * @property {(page: number) => void} invalidatePage  A host or guest write into code.
- * @property {(at: number) => void} [codeClosed]  The program closed the page of code at an address.
+ * @property {(at: number) => void} [codeClosed]  The program closed the page of code at an address,
+ *     as its flag says already: here and on the process's other executors nothing made of it runs.
  * @property {(address: number, size: number, own?: boolean) => void} stored  A write over
  *     `[address, address + size)`: the regions made of a byte it changed go; `own` when it is
  *     the program's own store, met by the host's interpreter.
@@ -1007,6 +1016,7 @@ export function engineContractProblem(engineModule, url){
  *     told (`sharedCode`).
  * @property {() => number} takeCodeWrites  The writes into code the process's other executors
  *     met since this one last looked: its translations of those pages go.
+ * @property {() => boolean} [codeWaits]  Whether there are such writes to look at.
  * @property {(entry: (budget: number) => number, entered: () => number) => boolean}
  *     [interpretWith]  Cork alone: the interpreter tier in wasm's `entry`, which translated
  *     code then runs at an untranslated exit whose target has no region, going on at the

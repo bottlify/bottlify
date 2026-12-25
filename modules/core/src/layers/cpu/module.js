@@ -2077,6 +2077,9 @@ export function createCpuModule(){
                     state.lastFault ??= fault;
                 },
 
+                /** The work the last slice did past the instructions it retired. */
+                sliceWork: ()=>state.host?.sliceWork() ?? 0,
+
                 /**
                  * Runs at most `maxInstructions` and reports how many were retired.
                  *
@@ -2423,14 +2426,14 @@ export function createCpuModule(){
                     state.engine.writeStackBounds?.(
                         new DataView(block.buffer, block.byteOffset, block.byteLength),
                         layout, low, high);
-                    state.host?.pinRange?.(low, high);
+                    state.host?.holdStack?.(low, high);
                 },
 
                 /** The running thread's own, where it moves to another: a fiber's.
                  * @param {number} low @param {number} high */
                 nameStack(low, high){
                     state.host?.nameStack?.(low, high);
-                    state.host?.pinRange?.(low, high);
+                    state.host?.holdStack?.(low, high);
                 },
 
                 /**

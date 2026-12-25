@@ -48,8 +48,8 @@
 import { CF, DF, PF, ZF, ARITH_FLAGS } from '../decode/table.js';
 import { flagsApart, flagsChanged, flagsDefined, flagsRead, flagsUndefined, flagsWritten }
     from '../decode/flag-word.js';
-import { Body, EMPTY, ModuleBuilder, RANGE_GLOBAL, ValType, leb128Length, signedLength, tableEnd,
-    tableStart } from '../wasm/encoder.js';
+import { Body, EMPTY, LocalTypes, ModuleBuilder, RANGE_GLOBAL, ValType, leb128Length, signedLength,
+    tableEnd, tableStart } from '../wasm/encoder.js';
 import { localSet } from '../wasm/local-set.js';
 import {
     ARITH, CARRY_IN_WORD, I32, I64, Kind, MASKS, RECORD_ABSENT, eagerFlagsOf, emitCondition,
@@ -64,10 +64,11 @@ import {
     forgetAligned,
     fixedFrameMiss, isStackPointer, leftUnwritten,
     planLoop, planInTables, WindowPlan, ramAlways, readsWrapped,
-    registersChanged, registerValues,
+    registersChanged,
     stackWindow,
     HOST_OPS, MADE, RARE, FAR, FIXED_FRAME_MISS, FRAME_REACH, STACK_FRAME_MISS, fixedEnd,
 } from './memory.js';
+import { RegisterValues } from './register-values.js';
 import { importHelpers } from './helpers.js';
 import { LONG_SCRATCH, WIDTH_32, registerLocal, shiftCountMask, widthOf } from './width.js';
 import { atState, atTables, baseOf, importBases, intoState, intoTables, memory64Of, mmuAt,
@@ -104,6 +105,7 @@ import {
     x87Prologue, x87StoreRegisters, x87DropExact, instructionFacts,
 } from './x87.js';
 import { isX87 } from './x87-stack.js';
+import { atan2 } from '../host-math.js';
 
 /** @typedef {import('./workspace.js').Words} Words */
 /**
@@ -171,7 +173,7 @@ export const MARK_SHIFT = 16;
 /** The import object entries for `MATH_IMPORTS`. */
 export function mathImports(){
     return {
-        sin: Math.sin, cos: Math.cos, tan: Math.tan, atan2: Math.atan2,
+        sin: Math.sin, cos: Math.cos, tan: Math.tan, atan2,
         /** @param {number} x */
         exp2m1: x=>Math.expm1(x * Math.LN2),
         log2: Math.log2, log1p: Math.log1p, libm: libm(),
@@ -1175,7 +1177,7 @@ export function finishModule(context, functions){
     {
         b.i32const(Exit.UNTRANSLATED);
     }
-    m.function(regionType, locals, b, { hints: b.hints, at: transfer });
+    m.function(regionType, locals, b, { at: transfer });
 }
 
 /**
@@ -2010,8 +2012,7 @@ class KeptLists {
     into = [];
     /** @type {{ lo: number, hi: number, loop: boolean, items: ArrayLike<number> }[]} */
     ranges = [];
-    /** @type {number[]} */
-    localTypes = [];
+    localTypes = new LocalTypes();
     lows = new RegisterTable();
     pendingLows = new RegisterTable();
 
@@ -2031,8 +2032,9 @@ class KeptLists {
         this.mmWritten.clear();
         this.lows.clear();
         this.pendingLows.clear();
-        this.ranges.length = 0;
-        this.localTypes.length = 0;
+        // Empty by now, but for a region whose emitting was given up.
+        this.ranges.length > 0 && (this.ranges.length = 0);
+        this.localTypes.clear();
     }
 }
 
@@ -2050,9 +2052,14 @@ const inOrder = (region, order)=>withBlocks(region,
 const wideMemoryOf = e=>memory64Of(e.layout,
     (type, second = 0)=>e.lazyLocal(type, second ? 'second' : 'scratch'));
 
+/** The registers followed to bound a stack (`boundedStack`). */
+const STACK_VALUES = new RegisterValues();
+
 /** Whether the stack's accesses are found bounded, where there is room to ask.
  * @param {RegionEmitter} e */
-const stackBounded = e=>optionalTables(()=>e.boundedStack());
+const stackBounded = e=>optionalTables(boundedStackOf, e);
+/** @param {RegionEmitter} e */
+const boundedStackOf = e=>e.boundedStack();
 
 /** By a sited block's start, its block's place in the region as formed.
  * @param {import('../region.js').Region} region @param {import('../region.js').Region} formed */
@@ -2284,6 +2291,10 @@ export class RegionEmitter extends Reused {
         this.serial = ++serials;
         /** Where in `controls` the outermost open guard is (`openGuard`), -1 for none. */
         this.guardAt = -1;
+        /** The outermost loop open within the block's code followed (`closeLoop`): its place among
+         * the controls or -1, and where the points stood at its start. */
+        this.loopAt = -1;
+        this.loopPoints = 0;
         /**
          * What the flag record holds at this point of the block, when known:
          * the unfolded kind and width code, or null when the block was
@@ -2584,7 +2595,7 @@ export class RegionEmitter extends Reused {
         this.staleCheck = false;
         /** The control depth at the start of the block being emitted. */
         this.blockDepth = 0;
-        /** @type {number[]} */
+        /** @type {LocalTypes} */
         this.localTypes = this.kept.localTypes;
         for (let k = 0; k < this.width.locals.length; k++)
         {
@@ -2595,7 +2606,14 @@ export class RegionEmitter extends Reused {
         this.entryTop = entryTop;
         if (context.features.simd)
         {
-            this.localTypes.push(ValType.v128, ValType.v128, ValType.v128, ...this.width.upper);
+            for (let k = 0; k < 3; k++)
+            {
+                this.localTypes.push(ValType.v128);
+            }
+            for (let k = 0; k < this.width.upper.length; k++)
+            {
+                this.localTypes.push(this.width.upper[k]);
+            }
             const { xmm, mm } = this.use;
             for (let k = 0; k < xmm.length; k++)
             {
@@ -2628,6 +2646,8 @@ export class RegionEmitter extends Reused {
     /** Its maps and sets nothing was put in go to the next emitter; what is left in the
      * others is this region's answer, or garbage. */
     giveBack(){
+        // The function of its copies has the region's own plan, given back once by that.
+        this.copyFunction || this.memoryPlan?.giveBack();
         keepMap(this.rejoins);
         keepMap(this.frameDeltas);
         keepMap(this.fixedFrames);
@@ -3014,15 +3034,23 @@ export class RegionEmitter extends Reused {
         const { blocks } = this.region;
         /** @type {number[] | undefined} */
         let privateLabels;
+        // Of its length from the start: one pushed onto takes room past what it comes to hold.
+        let own = 0;
+        for (let at = 0; at < blocks.length; at++)
+        {
+            own += blocks[at].start < SITE ? 1 : 0;
+        }
         /** @type {number[]} */
-        const labels = [];
+        const labels = new Array(2 * own);
+        let given = 0;
         for (let at = 0; at < blocks.length; at++)
         {
             // Several copies can share an address. Only the original can own an entry.
             const { start } = blocks[at];
             if (start < SITE)
             {
-                labels.push(start, this.entryLabel(at));
+                labels[given++] = start;
+                labels[given++] = this.entryLabel(at);
             }
             else if (this.context.check)
             {
@@ -3143,7 +3171,7 @@ export class RegionEmitter extends Reused {
         this.dropVecTemps();
         return this.context.m.function(
             this.context.regionType, this.localTypes, this.b,
-            { hints: this.b.hints, ...this.selfIndex >= 0 ? { at: this.selfIndex } : {} });
+            this.selfIndex >= 0 ? { at: this.selfIndex } : undefined);
     }
 
     /**
@@ -3156,7 +3184,7 @@ export class RegionEmitter extends Reused {
         {
             if ((this.vecTemps & 1 << which) === 0)
             {
-                this.localTypes[Local.vec + which - STATE_PARAMS] = ValType.i32;
+                this.localTypes.set(Local.vec + which - STATE_PARAMS, ValType.i32);
             }
         }
     }
@@ -3186,6 +3214,11 @@ export class RegionEmitter extends Reused {
 
     /** @param {string} name */
     openLoop(name){
+        if (this.segment && this.loopAt < 0)
+        {
+            this.loopAt = this.controls.length;
+            this.loopPoints = this.pointWords;
+        }
         this.push(name);
         this.b.loop(EMPTY);
     }
@@ -3240,6 +3273,10 @@ export class RegionEmitter extends Reused {
         if (controls.length === this.guardAt)
         {
             this.guardAt = -1;
+        }
+        if (controls.length === this.loopAt)
+        {
+            this.closeLoop();
         }
         this.b.end();
     }
@@ -3594,6 +3631,26 @@ export class RegionEmitter extends Reused {
         b.localGet(Local.budget).op(I32.sub)
             .storeAt('i32', /** @type {number} */ (this.layout.origin));
         b.i32const(0).localSet(Local.budget);
+    }
+
+    /**
+     * Charges the turn for work one instruction does by the length of its operand: `units` of
+     * the budget, each about the time an instruction takes. They are not instructions, so the
+     * origin goes down with the budget and the count of what retired stays.
+     *
+     * @param {number} units  the local that holds them
+     */
+    chargeWork(units){
+        const { b, context, layout } = this;
+        const origin = /** @type {number} */ (layout.origin);
+        const work = layout.regs + CallStack.WORK;
+        b.localGet(Local.budget).localGet(units).op(I32.sub).localSet(Local.budget);
+        atState(context, b);
+        this.pushOrigin();
+        b.localGet(units).op(I32.sub).storeAt('i32', origin);
+        atState(context, b);
+        atState(context, b).loadAt('i32', work).localGet(units).op(I32.add)
+            .storeAt('i32', work);
     }
 
     /** The budget the run started with, which the state block keeps. */
@@ -4476,7 +4533,7 @@ export class RegionEmitter extends Reused {
         try
         {
             const windows = f64Table(6 * count);
-            const values = registerValues(this.width.bits === 64 ? 16 : 8);
+            const values = STACK_VALUES.of(this.width.bits === 64 ? 16 : 8);
             const order = wordTable(count);
             const work = new StackWalk(this.stackReached, this.stackOffsetOf, count);
             // Each conflict adds one proof. Its block's window stays the same.
@@ -4504,7 +4561,7 @@ export class RegionEmitter extends Reused {
     /**
      * Each proof reaching a block contributes its own offset to the
      * bounds. Two offsets from the same proof force a new proof there.
-     * @param {Float64Array} windows @param {ReturnType<typeof registerValues>} values
+     * @param {Float64Array} windows @param {import('./register-values.js').Values} values
      * @param {StackWalk} work @param {Words} order
      */
     stackOffsets(windows, values, work, order){
@@ -5043,14 +5100,25 @@ export class RegionEmitter extends Reused {
      * hash's look. A copy runs from a return come back from outside the
      * region to the first jump back, and a region whose calls' returns came
      * back so (a ret to another call than the one waiting, a callee not yet
-     * translated) went through the hash on every such turn.
+     * translated) went through the hash on every such turn. With the x87 stack at
+     * another top than the function is compiled for, the hash is asked, as its key has the top.
      */
     rejoinAt(){
         const { b, rejoin } = this;
         for (const [address, label] of this.rejoins)
         {
             b.localGet(Local.eip).i32const(address).op(I32.eq);
+            if (this.x87.active)
+            {
+                b.localGet(Local.x87Top).i32const(this.entryTop).op(I32.eq).op(I32.and);
+            }
             this.openIf('rejoin');
+            if (this.context.check)
+            {
+                b.i32const(TransferPath.back).i32const(this.region.entry).localGet(Local.eip);
+                this.x87.active ? b.localGet(Local.x87Top) : b.i32const(-1);
+                b.i32const(address).i64const(this.entryLabel(label)).call(this.context.check.hook);
+            }
             b.i32const(label);
             for (let local = Local.budget; local < STATE_PARAMS; local++)
             {
@@ -6514,6 +6582,7 @@ export class RegionEmitter extends Reused {
         segment.frozen = false;
         segment.after = after;
         segment.entry = entry;
+        this.loopAt = -1;
         this.segment = segment;
         this.b.exposed = exposed;
         this.b.must = segment.must;
@@ -6615,6 +6684,24 @@ export class RegionEmitter extends Reused {
         this.points.set(at + STORES,
             kind === 'ret' ? RETURN_STORE : kind === 'full' ? FULL_STORE : 0);
         return at;
+    }
+
+    /**
+     * A loop within a block's code ends: a way out noted in it may be come to after a turn that
+     * wrote what the code writes past it.
+     */
+    closeLoop(){
+        const { points, segment } = this;
+        this.loopAt = -1;
+        if (segment === null || segment.entry)
+        {
+            return;
+        }
+        const written = this.snapshot(this.b.written) & 0xffff;
+        for (let at = this.loopPoints; at < this.pointWords; at += POINT_WORDS)
+        {
+            points.set(at + SNAPSHOT, points.get(at + SNAPSHOT) | written);
+        }
     }
 
     /**
@@ -6752,6 +6839,15 @@ export class RegionEmitter extends Reused {
         return planInTables(blocks, { reach: false, sources });
     }
 
+    /** A loop's checked copy by the plan of its own (`checkedPlan`), given back after it.
+     * @param {import('../region.js').Block} block @param {number} index
+     * @param {WindowPlan | null} plan */
+    emitChecked(block, index, plan){
+        const whole = this.emitInstructions(block, index, plan);
+        plan?.giveBack();
+        return whole;
+    }
+
     /**
      * A self-looping block whose accesses move by fixed strides
      * (`planLoop`), in two copies: turns whose streams' pages were tested
@@ -6813,7 +6909,7 @@ export class RegionEmitter extends Reused {
         this.blockDepth = this.controls.length;
         this.blockRetired = 0;
         // Long mode's accesses are tested one by one outside the streams (no groups yet).
-        if (!this.emitInstructions(block, index,
+        if (!this.emitChecked(block, index,
             this.width.bits === 64 ? null : this.checkedPlan(block, index)))
         {
             while (this.controls.length > depth)
@@ -7120,7 +7216,7 @@ export class RegionEmitter extends Reused {
         this.pending = null;
         this.fcmp = null;
         this.dead = false;
-        this.emitInstructions(block, index, this.checkedPlan(block, index));
+        this.emitChecked(block, index, this.checkedPlan(block, index));
         this.instructions = counted;
         this.charge();
         this.pushBranchCondition(last);

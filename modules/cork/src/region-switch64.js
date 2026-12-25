@@ -47,6 +47,7 @@ const PLAIN_WRITES = new Set([
  * @typedef {import('./decode/decoder.js').Instruction} Instruction
  * @typedef {import('./decode/decoder.js').Operand} Operand
  * @typedef {import('./region.js').Block} Block
+ * @typedef {import('./kept-list.js').KeptList<Block>} Blocks
  * @typedef {import('./region.js').SwitchTable} SwitchTable
  * @typedef {{ records: (block: Block) => Instruction[] }} Looks  a block's records, the jump's
  *     and one other's at a time (`region.js`)
@@ -72,14 +73,15 @@ const same = (a, b)=>(a.kind === 'reg' ? b.kind === 'reg' && a.reg === b.reg && 
  * and whose branch reaches the block only where the index is below the
  * bound, with only writes to other registers between.
  *
- * @param {Block} block @param {Block[]} blocks @param {Looks} looks @param {Operand} tested
+ * @param {Block} block @param {Blocks} blocks @param {Looks} looks @param {Operand} tested
  * @param {number} most
  * @returns {number}  0 where none is found
  */
 function boundOf(block, blocks, looks, tested, most){
     const held = registersOf(tested);
-    for (const guard of blocks)
+    for (let k = 0; k < blocks.length; k++)
     {
+        const guard = blocks.items[k];
         const { kind, targets, next } = guard.exit;
         // Its records looked at only where its branch may bound the jump's index.
         if (kind !== 'jcc' || next !== block.start && targets[0] !== block.start)
@@ -185,7 +187,7 @@ function maskedCount(instructions, index, upTo, most){
  *
  * @param {(address: number) => number} read
  * @param {Block} block  its last instruction the jump
- * @param {Block[]} blocks  the region's blocks so far @param {Looks} looks
+ * @param {Blocks} blocks  the region's blocks so far @param {Looks} looks
  * @param {number} most  entries a table may have
  * @param {((reg: number) => number | null) | undefined} baseOf  a register's value as the
  *     region is formed, for a table base set before the block and outside the region:
@@ -233,14 +235,14 @@ export function switchTable64(read, block, blocks, looks, most, baseOf){
 
 /**
  * A unique RIP-relative base across the region, or null if absent or ambiguous.
- * @param {Block[]} blocks @param {Looks} looks @param {number} base
+ * @param {Blocks} blocks @param {Looks} looks @param {number} base
  */
 function uniqueBase(blocks, looks, base){
     /** @type {number | null} */
     let value = null;
-    for (const block of blocks)
+    for (let k = 0; k < blocks.length; k++)
     {
-        for (const one of looks.records(block))
+        for (const one of looks.records(blocks.items[k]))
         {
             const dest = one.operands[0];
             if (one.op !== 'lea' || dest?.kind !== 'reg' || dest.reg !== base
@@ -263,7 +265,7 @@ function uniqueBase(blocks, looks, base){
  * `jmp r` after `r = load32(b + i*4 + d) + b`, b a `lea b, [rip + x]` of the
  * block, or set before it: the doubleword tables, signed (`movsxd`) or not (`mov`).
  *
- * @param {Block} block @param {Block[]} blocks @param {Looks} looks
+ * @param {Block} block @param {Blocks} blocks @param {Looks} looks
  * @param {(at: number) => number} dword @param {number} most
  * @param {((reg: number) => number | null) | undefined} baseOf
  * @returns {SwitchTable | null}

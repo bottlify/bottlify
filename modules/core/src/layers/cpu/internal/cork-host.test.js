@@ -1724,6 +1724,56 @@ async function flatHost(code, cork = {}, config = {}){
 // mov eax, [ebx]; hlt
 const READ = [0x8b, 0x03, 0xf4];
 
+test('a change of how code is made leaves its pages as ones no store wrote', async()=>{
+    const { h } = await flatHost(READ);
+    // Over a page's edge: test eax, eax; jz next; hlt, and next, on the page after: inc eax; hlt
+    const at = 0x24ff0, next = 0x25000;
+    h.writePhysical(at, Uint8Array.of(0x85, 0xc0, 0x74, next - at - 4, 0xf4));
+    h.writePhysical(next, Uint8Array.of(0x40, 0xf4));
+    const cork = h.cork();
+    // Run once, as a way never taken is left out of a region.
+    h.writeReg32('eax', 0);
+    h.writeReg32('eip', at);
+    h.runSlice(100);
+    assert.equal(h.readReg32('eax'), 1);
+    const translate = async()=>{
+        cork.noteHot(at, 0);
+        await cork.translatePending();
+    };
+    for (let change = 0; change < 4; change++)
+    {
+        await translate();
+        cork.runHoled();
+        await translate();
+        cork.runWhole();
+    }
+    await translate();
+    const record = cork.recordOf(cork.entryOf(at, 0));
+    assert.ok(record !== undefined && cork.recordOf(cork.entryOf(next, 0)) === record,
+        'a region runs on over the page\'s edge');
+    assert.equal(h.corkDiagnostics().invalidations, 0, 'nothing was written');
+});
+
+for (const [how, shut] of /** @type {[string, (h: any, on: boolean) => void][]} */ ([
+    ['held for a reader', (h, on)=>assert.ok(h.holdPages(0x24000, 0x1000, on))],
+    ['closed by the program', (h, on)=>assert.ok(h.pageAccess(0x24000, 0x1000, !on))]]))
+{
+    test(`code asked for while its page was ${how} is translated once the page is open`, async()=>{
+        const { h } = await flatHost(READ);
+        // inc eax; hlt
+        h.writePhysical(0x24000, Uint8Array.of(0x40, 0xf4));
+        const cork = h.cork();
+        cork.noteHot(0x24000, 0);
+        shut(h, true);
+        await cork.translatePending();
+        assert.equal(cork.entryOf(0x24000, 0), -1);
+        shut(h, false);
+        cork.noteHot(0x24000, 0);
+        await cork.translatePending();
+        assert.ok(cork.entryOf(0x24000, 0) >= 0, h.corkDiagnostics().refused);
+    });
+}
+
 /**
  * A host with a page of the run's homes and one past them backed, a store translated.
  *
@@ -1844,72 +1894,34 @@ test('a short file is read as it is mapped into a space\'s run, a long one as it
         assert.deepEqual(from(0x510000), { eax: read });
     });
 
-test('code made once every page of a space\'s run has come back tests none, what ran stays, and'
-    + ' it goes back but once', async()=>{
+test('a space\'s reads test no page again once every page of its run has come back', async()=>{
     const { h, from } = await flatHost(READ);
     const state = ()=>Atomics.load(new Int32Array(h.ramView().buffer,
         /** @type {any} */ (h.frames()).windowStateAt, 1), 0);
-    const turn = ()=>new Promise(resolve=>setTimeout(resolve, 1100));
-    const wrapped = (/** @type {number} */ at)=>
-        h.cork().recordOf(h.cork().entryOf(at, 0)).wrapped;
-    const translate = async(/** @type {number} */ at)=>{
-        h.cork().noteHot(at, 0);
-        assert.ok(await h.cork().translatePending() >= 1);
-    };
-    /** A file too long to be read as it is mapped, and all of it read. */
-    const mapped = (/** @type {number} */ at)=>{
-        assert.ok(h.source(at, at + 0x1100000, testSource()));
-        assert.deepEqual(from(at + 0x40000).eax, h.readU32(at + 0x40000));
-        assert.equal(state(), 1, 'most of the file is not read yet');
-        for (let frame = at; frame < at + 0x1100000; frame += 0x10000)
-        {
-            h.readU32(frame);
-        }
-    };
-    assert.equal(wrapped(0x20000), true);
-    mapped(0x1000000);
-    await translate(0x20000);
-    assert.equal(wrapped(0x20000), false);
-    await turn();
-    const { dropped } = h.corkDiagnostics();
+    const before = h.corkDiagnostics().moduleBytes;
+    const long = testSource();
+    assert.ok(h.source(0x1000000, 0x2100000, long));
     assert.deepEqual(from(0x1040000), { eax: 0x04040404 });
-    assert.equal(state(), 0);
-    const steps = h.interpretedSteps();
-    assert.deepEqual(from(0x1050000), { eax: 0x05050505 });
-    assert.equal(h.interpretedSteps(), steps, 'translated');
-    assert.equal(wrapped(0x20000), false, 'the region that ran');
-    assert.equal(h.corkDiagnostics().dropped, dropped);
-    h.writePhysical(0x28000, Uint8Array.from(READ));
-    await translate(0x28000);
-    assert.equal(wrapped(0x28000), true);
-    mapped(0x2200000);
-    await turn();
-    assert.deepEqual(from(0x2240000).eax, h.readU32(0x2240000));
-    assert.equal(state(), 1, 'a second time it stays');
-    assert.deepEqual(h.corkDiagnostics().readSwitchesBy, { faulted: { switched: 0, returned: 0 },
-        holed: { switched: 2, returned: 1 } });
-});
-
-test('a run that put a page out for want of RAM has its reads tested to the end', async()=>{
-    const { h, from } = await flatHost(READ, {}, { pageFile: testPageFile() });
-    const state = ()=>Atomics.load(new Int32Array(h.ramView().buffer,
-        /** @type {any} */ (h.frames()).windowStateAt, 1), 0);
-    h.writeU32Data(0x410000, 7);
-    // A file mapped, whose frames are read later, lets others of the run go.
-    assert.ok(h.source(0x1000000, 0x2100000, testSource()));
+    assert.equal(state(), 1);
+    await new Promise(resolve=>setTimeout(resolve, 1100));
     assert.deepEqual(from(0x1040000), { eax: 0x04040404 });
-    const frames = /** @type {any} */ (h.frames());
-    assert.equal(frames.evictNow(0x410000, 0x10000), 1);
-    frames.settle();
+    assert.equal(state(), 1, 'most of the file is not read yet');
     for (let at = 0x1000000; at < 0x2100000; at += 0x10000)
     {
         h.readU32(at);
     }
-    assert.deepEqual(from(0x410000), { eax: 7 });
     await new Promise(resolve=>setTimeout(resolve, 1100));
-    assert.deepEqual(from(0x410000), { eax: 7 });
-    assert.equal(state(), 1);
-    assert.deepEqual(h.corkDiagnostics().readSwitchesBy.holed, { switched: 1, returned: 0 });
+    assert.deepEqual(from(0x1040000), { eax: 0x04040404 });
+    assert.equal(state(), 0);
+    h.cork().noteHot(0x20000, 0);
+    assert.ok(await h.cork().translatePending() >= 1);
+    const steps = h.interpretedSteps();
+    assert.deepEqual(from(0x1050000), { eax: 0x05050505 });
+    assert.equal(h.interpretedSteps(), steps, 'translated');
+    assert.equal(h.cork().readsChecked?.(), false);
+    assert.ok(h.corkDiagnostics().moduleBytes > before);
+    assert.deepEqual(h.corkDiagnostics().readSwitchesBy, { faulted: { switched: 0, returned: 0 },
+        holed: { switched: 1, returned: 1 } });
 });
 
 test('a read past what a space\'s run holds is made by the table, and by code once it holds more',
@@ -2110,9 +2122,14 @@ test('of a routine\'s callers the one that misses the run goes to the table, the
         }
         assert.equal(h.corkDiagnostics().tabled, 0);
         await loop(3, 0x410000);
-        // That caller, and the routine's own region where it was called from the interpreter.
+        // That caller, once more with ways into its loop, which the interpreter met, and the
+        // first, whose region has the routine's entry for calls from there.
         const gone = h.corkDiagnostics().tabled;
-        assert.ok(gone === 1 || gone === 2, `${gone} regions`);
+        assert.ok(gone >= 1 && gone <= 3, `${gone} regions`);
+        const byTable = (/** @type {number} */ k)=>((h.cork().recordOf(
+            h.cork().entryOf(0x20000 + k * 0x40 + 5, 0))?.frameFallback ?? 0) & 4) !== 0;
+        assert.ok(byTable(3));
+        assert.deepEqual([2, 4, 5, 6, 7, 8].filter(byTable), []);
         for (let k = 1; k <= 8; k++)
         {
             await loop(k, 0x400000);
@@ -2231,10 +2248,11 @@ test('a page past 4 GiB of a process in one run is held for a reader, and a stor
         assert.equal(h.pagesHeld(FAR, 0x1000), false);
     });
 
-for (const bits of /** @type {const} */ ([32, 64]))
+for (const [bits, away] of /** @type {const} */ ([[32, false], [64, false], [32, true],
+    [64, true]]))
 {
     test(`cold code run between two hot turns leads esp off the run, and no plain access follows:`
-        + ` ${bits} bits`, async()=>{
+        + ` ${bits} bits${away ? ', a page of it away' : ''}`, async()=>{
         const [LOOP, COLD, WORDS] = [0x20000, 0x28000, 0x600000];
         const [STACK, OFF] = [0x110000, 0x60010000];
         const u32 = (/** @type {number} */ value)=>[...new Uint8Array(
@@ -2267,6 +2285,15 @@ for (const bits of /** @type {const} */ ([32, 64]))
         {
             h.writeReg32(/** @type {'eax'} */ (name), value);
         }
+        h.holdStack(STACK - 0x10000, STACK + 0x10000);
+        if (away)
+        {
+            // Most of a file mapped is not read yet: accesses test their pages, the stack's not.
+            assert.ok(h.source(0x1000000, 0x2100000, testSource()));
+            h.runSlice(1);
+            assert.equal(h.cork().readsChecked(), true);
+        }
+        assert.equal(h.cork().stacksLoose(), true);
         h.cork().noteHot(LOOP, 0, 256);
         await h.cork().translatePending();
         while (!h.halted() && h.fault() === null)
@@ -2279,6 +2306,43 @@ for (const bits of /** @type {const} */ ([32, 64]))
         assert.deepEqual([stackLeft, exits.interpreted], [1, 1]);
     });
 }
+
+test('a stack named and not held has its stores tested once a page of the run is away', async()=>{
+    for (const held of [true, false])
+    {
+        const h = spaceHost({ run: await createMemory({ memory: { hot: SPACE_RAM,
+            window: 2 ** 31 } }), stack: [0x100000, 0x120000],
+        cork: { flatSpace: true, looseStacks: true, clock: 'virtual' } });
+        assert.ok(h.back(0x20000, 0x30000) && h.back(0x100000, 0x120000));
+        held && h.holdStack(0x100000, 0x120000);
+        // push eax; pop eax; hlt
+        h.writePhysical(0x20000, Uint8Array.of(0x50, 0x58, 0xf4));
+        const turn = (esp = 0x110000)=>{
+            h.writeReg32('esp', esp);
+            h.writeReg32('eip', 0x20000);
+            h.runSlice(100);
+        };
+        turn();
+        assert.equal(h.cork().stacksLoose(), true, 'with all there');
+        assert.ok(h.source(0x1000000, 0x2100000, testSource()));
+        turn();
+        turn();
+        assert.equal(h.cork().readsChecked(), true);
+        assert.equal(h.cork().stacksLoose(), held);
+        if (held)
+        {
+            // A fiber's, named as the thread moves to it: held at its place, then one not held.
+            assert.ok(h.back(0x140000, 0x180000));
+            h.nameStack(0x140000, 0x150000);
+            h.holdStack(0x140000, 0x150000);
+            turn(0x148000);
+            assert.equal(h.cork().stacksLoose(), true, 'a fiber\'s held');
+            h.nameStack(0x160000, 0x170000);
+            turn(0x168000);
+            assert.equal(h.cork().stacksLoose(), false, 'a fiber\'s not held');
+        }
+    }
+});
 
 test('a region gone to the frame table is taken so from the store, never flat first', async()=>{
     const records = new Map();

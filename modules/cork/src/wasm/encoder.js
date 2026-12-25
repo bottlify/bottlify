@@ -37,13 +37,50 @@ export const ValType = Object.freeze({
 /** The block type of a block that leaves nothing on the stack. */
 export const EMPTY = 0x40;
 
+/**
+ * The types of a function's locals, by a function after another: emptied, it keeps its room, where
+ * a list set to no length gives it up and grows from nothing again.
+ */
+export class LocalTypes {
+    types = new Uint8Array(256);
+    length = 0;
+
+    clear(){
+        this.length = 0;
+    }
+
+    /** @param {number} type */
+    push(type){
+        if (this.length === this.types.length)
+        {
+            const { types } = this;
+            this.types = new Uint8Array(2 * types.length);
+            this.types.set(types);
+        }
+        this.types[this.length++] = type;
+    }
+
+    /** @param {number} index */
+    at(index){
+        return index < this.length ? this.types[index] : undefined;
+    }
+
+    /** @param {number} index @param {number} type */
+    set(index, type){
+        this.types[index] = type;
+    }
+}
+
+/** What a function's locals are given as: a list of their types.
+ * @typedef {{ readonly length: number, at(index: number): number | undefined }} Locals */
+
 /** Wasm declares runs of equal types. The run count precedes their lengths.
- * @param {number[]} locals */
+ * @param {Locals} locals */
 function declarations(locals){
     let runs = 0;
     for (let i = 0; i < locals.length; i++)
     {
-        if (i === 0 || locals[i] !== locals[i - 1])
+        if (i === 0 || locals.at(i) !== locals.at(i - 1))
         {
             runs++;
         }
@@ -52,11 +89,12 @@ function declarations(locals){
     for (let i = 0; i < locals.length;)
     {
         const first = i++;
-        while (i < locals.length && locals[i] === locals[first])
+        const type = /** @type {number} */ (locals.at(first));
+        while (i < locals.length && locals.at(i) === type)
         {
             i++;
         }
-        appendUnsigned(declared, i - first).push(locals[first]);
+        appendUnsigned(declared, i - first).push(type);
     }
     return declared;
 }
@@ -209,19 +247,24 @@ const HIGH_HALF = -(2n ** 32n);
 /** A function's locals where its body says them (`whole`). @type {never[]} */
 const SAID_IN_BODY = [];
 
-/** Of a body that calls nothing, or one that came as bytes. @type {number[]} */
+/** Of a body that calls nothing and hints at nothing, or one that came as bytes.
+ * @type {number[]} */
 const NOWHERE = [];
-/** Lists for where calls are written, given back by the bodies and modules done with. */
-const SPARE_CALLS = /** @type {number[][]} */ ([]);
+/** Lists for where calls are written and hints are, given back by the bodies and modules done
+ * with: what is past their count is stale. */
+const SPARE_LISTS = /** @type {number[][]} */ ([]);
 
-/** @param {number[]} calls  one done with @returns {number[]}  what stands in its place */
-function spareCalls(calls){
-    if (calls !== NOWHERE && SPARE_CALLS.length < 8)
+/** @param {number[]} list  one done with @returns {number[]}  what stands in its place */
+function spareList(list){
+    if (list !== NOWHERE && SPARE_LISTS.length < 16)
     {
-        SPARE_CALLS.push(calls);
+        SPARE_LISTS.push(list);
     }
     return NOWHERE;
 }
+
+/** @type {{ exportAs?: string, hints?: number[], at?: number }} */
+const NO_OPTIONS = Object.freeze({});
 
 /** An import's or an export's kind: a function. */
 const FUNCTION = 0;
@@ -255,8 +298,6 @@ Object.freeze(SAID_IN_BODY);
  * released body's buffer. */
 const NONE = new Uint8Array(0);
 const NO_LOCALS = new Int32Array(0);
-/** @type {number[]} */
-const NO_HINTS = [];
 /** Standalone bodies live outside translation scopes. @param {number} words */
 const localWords = words=>new Int32Array(words);
 /** A reserved function's body until it is written: `unreachable`. */
@@ -433,8 +474,10 @@ export class Body {
         this.allocate = allocate;
         /** @type {Int32Array} */
         this.touched = NO_LOCALS;
-        /** Where the branches marked unlikely start, in bytes. @type {number[]} */
-        this.hints = NO_HINTS;
+        /** Where the branches marked unlikely start, in bytes, `hinted` of them, in a list as
+         * `calls` is. */
+        this.marks = NOWHERE;
+        this.hinted = 0;
         /** Where the functions its calls name are written, in bytes, `called` of them: a list of
          * the spare ones from its first call on, what is past them stale. */
         this.calls = NOWHERE;
@@ -544,11 +587,16 @@ export class Body {
 
     /** A body with no such branch, as most small ones, has no list. @param {number} at */
     hint(at){
-        if (this.hints === NO_HINTS)
+        if (this.marks === NOWHERE)
         {
-            this.hints = [];
+            this.marks = SPARE_LISTS.pop() ?? [];
         }
-        this.hints.push(at);
+        this.marks[this.hinted++] = at;
+    }
+
+    /** Those places, in a list of the caller's. */
+    get hints(){
+        return this.marks.slice(0, this.hinted);
     }
 
     /** The next instruction, an `if` or a `br_if`, is a branch rarely taken. */
@@ -604,8 +652,9 @@ export class Body {
         this.pushEnd = -1;
         this.ifEnd = -1;
         this.leapEnd = -1;
-        this.hints = NO_HINTS;
-        this.calls = spareCalls(this.calls);
+        this.marks = spareList(this.marks);
+        this.hinted = 0;
+        this.calls = spareList(this.calls);
         this.called = 0;
         this.ranged = false;
         this.range = -1;
@@ -758,14 +807,14 @@ export class Body {
         }
         const shift = this.size - start;
         this.reserve(end - start);
-        const { buffer, hints, calls } = source;
+        const { buffer, marks, calls } = source;
         for (let i = start; i < end; i++)
         {
             this.buffer[i + shift] = buffer[i];
         }
-        while (source.spanHint < hints.length && hints[source.spanHint] < end)
+        while (source.spanHint < source.hinted && marks[source.spanHint] < end)
         {
-            this.hint(hints[source.spanHint++] + shift);
+            this.hint(marks[source.spanHint++] + shift);
         }
         while (source.spanCall < source.called && calls[source.spanCall] < end)
         {
@@ -1094,7 +1143,7 @@ export class Body {
     noteCall(at){
         if (this.calls === NOWHERE)
         {
-            this.calls = SPARE_CALLS.pop() ?? [];
+            this.calls = SPARE_LISTS.pop() ?? [];
         }
         this.calls[this.called++] = at;
         return this;
@@ -1514,12 +1563,16 @@ export class ModuleBuilder {
         /** By function, its body, `end` included: a view of `held` (`stored`).
          * Locals are the wasm declarations, shared with the function record.
          * @type {{ typeIndex: number, locals: number[], body: Uint8Array,
-         *     hints: number[], calls: number, called: number }[]} calls: where in the module's
-         *     `calls` its own begin, and how many; -1 where the body came as bytes */
+         *     hints: number, hinted: number, calls: number, called: number }[]} calls: where
+         *     in the module's `calls` its own begin, and how many; -1 where the body came as
+         *     bytes; `hints` and `hinted` the same of its hints */
         this.functions = [];
         /** By function, where in its body the functions it calls are written, `called` in all. */
-        this.calls = SPARE_CALLS.pop() ?? [];
+        this.calls = SPARE_LISTS.pop() ?? [];
         this.called = 0;
+        /** And where in it its hints are, `hinted` in all. */
+        this.hints = SPARE_LISTS.pop() ?? [];
+        this.hinted = 0;
         /**
          * The buffers the bodies lie in until `toBytes` lays them out into the module and
          * gives these to the next bodies: chunks a body is copied into after the others
@@ -1704,23 +1757,27 @@ export class ModuleBuilder {
      */
     reserveFunction(typeIndex){
         const index = this.importedFunctions + this.functions.length;
-        this.functions.push({ typeIndex, locals: [0], body: this.stored(TRAPS), hints: [],
-            calls: 0, called: 0 });
+        this.functions.push({ typeIndex, locals: [0], body: this.stored(TRAPS), hints: 0,
+            hinted: 0, calls: 0, called: 0 });
         return index;
     }
 
     /**
      * @param {number} typeIndex
-     * @param {number[]} locals  value types, one entry per local
+     * @param {Locals} locals  value types, one entry per local
      * @param {Body | Uint8Array} body  a finished body, which the module takes with its
      *     `end` and releases (`Body.release`); or a body's bytes as `Body.toBytes()` gives
      *     them, copied
      * @param {{ exportAs?: string, hints?: number[], at?: number }}
-     *     [options]  hints: the body's `hints`; at: an index `reserveFunction` handed out,
-     *     written here
+     *     [options]  hints: of a body given as bytes, its `hints`; at: an index
+     *     `reserveFunction` handed out, written here
      * @returns {number} the function index
      */
-    function(typeIndex, locals, body, { exportAs, hints = [], at = undefined } = {}){
+    function(typeIndex, locals, body, { exportAs, hints = NOWHERE, at = undefined } = NO_OPTIONS){
+        if (body instanceof Body && hints !== NOWHERE)
+        {
+            throw new Error('encoder: a body has its own hints (`Body.hint`)');
+        }
         if (body instanceof Body && body.ranged && !this.importsRange)
         {
             throw new Error('encoder: a body reads where the process\'s range lies, and the'
@@ -1732,13 +1789,16 @@ export class ModuleBuilder {
     /** The cache keeps declarations in their wasm form. A hit can install them
      * without expanding each run into locals and grouping it again.
      * @param {number} typeIndex @param {number[]} declared @param {Body | Uint8Array} body
-     * @param {number[]} hints @param {number} [at] @param {string} [exportAs] */
+     * @param {number[]} hints  of a body in bytes
+     * @param {number} [at] @param {string} [exportAs] */
     defined(typeIndex, declared, body, hints, at, exportAs){
         const index = at ?? this.importedFunctions + this.functions.length;
         const called = body instanceof Body ? body.called : -1;
         const calls = this.noteCalls(body instanceof Body ? body.calls : NOWHERE, called);
-        const entry = { typeIndex, locals: declared, body: this.stored(body), hints, calls,
-            called };
+        const hinted = body instanceof Body ? body.hinted : hints.length;
+        const from = this.noteHints(body instanceof Body ? body.marks : hints, hinted);
+        const entry = { typeIndex, locals: declared, body: this.stored(body), hints: from, hinted,
+            calls, called };
         if (at === undefined)
         {
             this.functions.push(entry);
@@ -1765,13 +1825,31 @@ export class ModuleBuilder {
         return from;
     }
 
+    /** Keeps where a function's hints are. @param {number[]} hints
+     * @param {number} hinted @returns {number}  where they begin in `hints` */
+    noteHints(hints, hinted){
+        const from = this.hinted;
+        for (let k = 0; k < hinted; k++)
+        {
+            this.hints[this.hinted++] = hints[k];
+        }
+        return from;
+    }
+
+    /** The hints of a function, from its code's first byte on. @param {number} index */
+    hintsOf(index){
+        const { hints, hinted } = this.functions[index - this.importedFunctions];
+        return this.hints.slice(hints, hints + hinted);
+    }
+
     /** A function as another module has it, its locals' declarations and its code in one, copied.
      * @param {number} typeIndex @param {Uint8Array} bytes
      * @param {number[]} hints  counted from the declarations on
      * @param {number[]} calls  where the functions it calls are written, counted so too
      * @param {number} called  how many */
     whole(typeIndex, bytes, hints, calls, called){
-        this.functions.push({ typeIndex, locals: SAID_IN_BODY, body: this.stored(bytes), hints,
+        this.functions.push({ typeIndex, locals: SAID_IN_BODY, body: this.stored(bytes),
+            hints: this.noteHints(hints, hints.length), hinted: hints.length,
             calls: this.noteCalls(calls, called), called });
     }
 
@@ -1960,7 +2038,8 @@ export class ModuleBuilder {
             spare(buffer);
         }
         this.held = [];
-        this.calls = spareCalls(this.calls);
+        this.calls = spareList(this.calls);
+        this.hints = spareList(this.hints);
         this.chunk = NONE;
         this.scratch = NONE;
         return out;
@@ -2180,7 +2259,7 @@ class Sections extends Body {
         {
             const fn = functions[i];
             this.u32(fn.typeIndex);
-            if (fn.hints.length)
+            if (fn.hinted > 0)
             {
                 hinted++;
             }
@@ -2224,13 +2303,13 @@ class Sections extends Body {
             this.text('metadata.code.branch_hint').u32(hinted);
             for (let i = 0; i < functions.length; i++)
             {
-                const { locals, hints: marked } = functions[i];
-                if (marked.length)
+                const { locals, hints: from, hinted: count } = functions[i];
+                if (count > 0)
                 {
-                    this.u32(this.placeOf(m.importedFunctions + i)).u32(marked.length);
-                    for (let k = 0; k < marked.length; k++)
+                    this.u32(this.placeOf(m.importedFunctions + i)).u32(count);
+                    for (let k = from; k < from + count; k++)
                     {
-                        this.u32(locals.length + marked[k]).byte(1).byte(0);
+                        this.u32(locals.length + m.hints[k]).byte(1).byte(0);
                     }
                 }
             }

@@ -156,7 +156,8 @@ export function createCorkRuntime(env){
     } = join(rt, createVariants(rt, env.onStackChecks, env.onFramesMapped, env.settled));
     const { liftVolatile, invalidatePage, storeIntoBlock, translatable, stored,
         codeWritten, tellOthers,
-        takeWrites, markWritten, takeCodeWrites, noteStack } = join(rt, createCodeWrites(rt));
+        takeWrites, markWritten, takeCodeWrites, pageClosed, codeWaits,
+        noteStack } = join(rt, createCodeWrites(rt));
     const { openTranslator, coveredOut, attachTranslator, detachTranslator,
         closeTranslators
     } = join(rt, createTranslators(rt));
@@ -273,6 +274,13 @@ export function createCorkRuntime(env){
         return held < 0 ? 1 : settings.missThreshold
             * (rt.recordOf.get(held)?.entry === eip && !entries.isBlocked(eip) ? 1 : INNER);
     };
+    /**
+     * Has the regions that hold the block in a loop with no way in formed again with copies of
+     * it to enter. One entered only in the middle of a block, where a run once left and no jump
+     * goes, held its loop for the interpreter to run to the end.
+     * @param {number} start
+     */
+    const waysInWanted = start=>closedIn.of(start).forEach(record=>copiesWanted.add(record));
     /** @param {number} eip @param {number} top @param {number} hotness */
     const note = (eip, top, hotness)=>{
         if (!settings.translate)
@@ -295,8 +303,14 @@ export function createCorkRuntime(env){
             candidates.enqueue(eip, top & 7, bucketOf(hotness));
             return;
         }
+        if (hotness >= settings.missThreshold && closedIn.has(eip)
+            && entries.entryOf(eip, top & 7) < 0)
+        {
+            waysInWanted(eip);
+        }
         // A block closed in a live region's loop is that region's, formed
-        // again with copies should translated code keep leaving for it. A
+        // again with copies should translated code keep leaving for it, or the
+        // interpreter keep running it (`waysInWanted`). A
         // block of a region formed and not yet published has its entry
         // once it is: queued, a batch took it, found it covered and dropped
         // it, and the interpreter noted it again - a .NET runtime's load
@@ -560,10 +574,7 @@ export function createCorkRuntime(env){
                     // keeps leaving for (a jump back to it that is no loop's,
                     // another region's exit): that region, formed again with
                     // copies, takes it rather than a region formed here.
-                    for (const record of closedIn.of(address))
-                    {
-                        copiesWanted.add(record);
-                    }
+                    waysInWanted(address);
                     return;
                 }
                 // Noted with the exits this target has taken as its heat, and
@@ -587,8 +598,8 @@ export function createCorkRuntime(env){
         closedReached(){
             heldAt = -1;
         },
-        /** Nothing of the space's run is away, nor will be before `readsFaulted`: a read made
-         * from here on is compared with the run's ends and tests no page. */
+        /** Nothing of the space's run is away, nor will be before `readsFaulted`: a read is
+         * compared with the run's ends and tests no page. */
         runWhole: ()=>rt.runWhole(),
         /** A page of the run may be away: a read tests its page until `runWhole` is said again. */
         runHoled: ()=>rt.runHoled(),
@@ -599,6 +610,10 @@ export function createCorkRuntime(env){
          * from now on, and a region that works there misses as any other does.
          * @param {string} said  where, for the report */
         stackOff: said=>stackCodeSeen('stackLeft', said),
+        /** A stack of the program's does not lie at its place in the space's run, or is not held
+         * there: accesses through esp are tested whenever a page of the run is away.
+         * @param {string} said  which, for the report */
+        stackAstray: said=>rt.stackAstray(said),
         /** The host's space left its run (`inRun`): regions read the frame table from now on. */
         runLeft: ()=>rt.framesMapped(),
         /** The host's interpreter made the access a region left before at `at`, which its run
@@ -744,13 +759,14 @@ export function createCorkRuntime(env){
         /** The program closed the page an address of code lies on: nothing made of it runs again.
          * @param {number} at */
         codeClosed(at){
-            invalidatePage(at >>> 12);
+            pageClosed(at >>> 12);
         },
         stored,
         codeWritten,
         takeWrites,
         markWritten,
         takeCodeWrites,
+        codeWaits,
         interpretWith(entry, entered){
             if (!resumable)
             {
@@ -760,6 +776,11 @@ export function createCorkRuntime(env){
             tierEntered = entered;
             return true;
         },
+        /** The work charged to turns past what retired (`CallStack.WORK`), wrapping. */
+        work: ()=>view().getInt32(layout.regs + CallStack.WORK, true),
+        /** As much more of it, an interpreter's. @param {number} units */
+        addWork: units=>view().setInt32(layout.regs + CallStack.WORK,
+            view().getInt32(layout.regs + CallStack.WORK, true) + units | 0, true),
         noteStall,
         noteSlice: stretches?.slice,
         seenWith,

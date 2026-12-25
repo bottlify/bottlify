@@ -3779,3 +3779,30 @@ test('a wake counts its wait against the first strictly larger time bound', asyn
     });
     assert.ok(made < 8, `${made} bytes a wake`);
 });
+
+test('a turn inside one long copy is no idle one, and the next is reckoned by what it moved', ()=>{
+    // One `rep movsd` that goes on: nothing retired, a whole budget of work done in a ms.
+    let ms = 0;
+    /** @type {number[]} */
+    const asked = [];
+    const cpu = { ...fakeCpu(), runSlice: (/** @type {number} */ max)=>{
+        asked.push(max);
+        ms += 1;
+        return 0;
+    }, sliceWork: ()=>asked[asked.length - 1] };
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 1000,
+        turnMs: 4, wall: ()=>ms });
+    for (const entry of [0x1000, 0x3000])
+    {
+        sched.create({ entry, stackTop: entry + 0x1000, tebAddress: 0, name: `${entry}` });
+    }
+    const turn = sched.runOnce();
+    assert.equal(turn.instructions, 0);
+    assert.equal(turn.worked, 1000);
+    for (let k = 0; k < 8; k++)
+    {
+        sched.runOnce();
+    }
+    assert.ok((asked.at(-1) ?? 0) > 2000, `asked ${asked.join()}`);
+    assert.equal(sched.diagnostics().overruns, 0);
+});

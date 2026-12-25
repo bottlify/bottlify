@@ -50,9 +50,12 @@ export const CallStack = Object.freeze({
     SITE: 2576,
     // In a run that counts, whether a region's `ret` was counted as it left (`countReturn`).
     COUNTED: 2580,
+    // The work charged to turns past the instructions they retired (`chargeWork`), all told
+    // and wrapping: what its host reads of it is how much it went up by.
+    WORK: 2584,
     // One more than `LIMIT` of them: over all that wait, where the host enters more code
     // meanwhile, lies an address no code is at.
-    STACK: 2584,
+    STACK: 2592,
     // A deeper call leaves for the host, which enters its callee with the stack empty: the
     // wasm stack stays bounded, at the most the stack holds, less `SHORT`.
     LIMIT: 256,
@@ -191,7 +194,7 @@ export function addGuestCall(context, sampled){
     b.end(); // leaves
     writeCarried(context, b, target);
     b.i32const(Exit.UNTRANSLATED);
-    return m.function(context.regionType, locals, b, { hints: b.hints });
+    return m.function(context.regionType, locals, b);
 }
 
 /** Counts a region's `ret` as one that left, till it is known to answer a call.

@@ -34,6 +34,8 @@ import { FRAME_CHECK, FRAME_CLOSED, FRAME_ENTRY_BITS, FRAME_OUT, FRAME_SEAM, FRA
 import { I32, I64 } from './flags.js';
 import { Exit, Local, STATE_PARAMS, regionMark } from './region.js';
 import { BlockEdges, RESET, WINDOW } from './edges.js';
+import { RegisterValues } from './register-values.js';
+import { KeptList } from '../kept-list.js';
 import { guestOf } from '../region.js';
 import { atWorkspaceEnd, closeTables, doublesOver, f64Table, i32Table, lastingI32Table, listOf,
     openTables, optionalTables, u8Table, wordTable } from './workspace.js';
@@ -1094,12 +1096,7 @@ const SAVED_RBP = /** @type {import('../decode/decoder.js').Operand} */ ({
  *     whose windows also cover the entry.
  * @typedef {{ first: Words, ways: Words }} Ways
  *     each block's ways in: block s's are `ways[first[s]]` up to `ways[first[s + 1]]`
- * @typedef {{ sym: Int32Array, delta: Float64Array, next: { n: number },
- *     isym?: Int32Array, iscale?: Int32Array, cuts?: Range[] }} Values
- *     what each register holds: a value the planner cannot see into (`sym`),
- *     moved by a known amount (`delta`); in a long-mode loop's plan also
- *     another such value times a scale (`isym`, -1 for none, `iscale`), and
- *     the points where a dword write cut a value to its low half (`cuts`)
+ * @typedef {import('./register-values.js').Values} Values
  */
 
 // Name the decoded operand so its displacement keeps all its bits. A second
@@ -1343,6 +1340,13 @@ const LOW = 3, DB = 4, DI = 5, WORDS = 8;
 const READS_ONLY = 1 << 14;
 const ROWS = 32;
 
+/** Rows of no region. @type {Int32Array} */
+const NO_ROWS = new Int32Array(0);
+/** Plans done with (`WindowPlan.giveBack`): a region has its own and one of a loop's checked copy.
+ * @type {WindowPlan[]} */
+const IDLE_PLANS = [];
+const IDLE_MOST = 4;
+
 /** One cursor per plan. A lookahead for a stack run reads the table
  * directly and leaves the current instruction selected. */
 export class AccessSlots {
@@ -1386,27 +1390,56 @@ export class AccessSlots {
 /** A translation cannot move a table already in use. Add chunks as
  * windows appear, including those reached through more than one entry. */
 export class WindowPlan extends AccessSlots {
-    /** @param {Int32Array} startOf */
-    constructor(startOf){
-        super(i32Table(startOf[startOf.length - 1]));
+    startOf = NO_ROWS;
+    entry = NO_ROWS;
+    /** @type {Words} */
+    inherit = NO_ROWS;
+    /** @type {Words} */
+    skip = NO_ROWS;
+    /** @type {Words} */
+    skips = NO_ROWS;
+    count = 0;
+    /** @type {KeptList<Int32Array>} */
+    rows = new KeptList();
+    /** @type {KeptList<Float64Array>} */
+    offsets = new KeptList();
+    /** @type {KeptList<Float64Array>} */
+    spans = new KeptList();
+    /** Entry windows start with zero register deltas. Only original
+     * groups need these columns. @type {(Float64Array | undefined)[]} */
+    deltas = [];
+    spanCount = 0;
+    /** @type {Int32Array | undefined} */
+    coverage = undefined;
+
+    constructor(){
+        super(NO_ROWS);
+    }
+
+    /** Begins the plan of the blocks whose instructions start so. @param {Int32Array} startOf */
+    over(startOf){
+        const count = startOf.length - 1;
+        this.slots = i32Table(startOf[count]);
         this.startOf = startOf;
-        this.entry = i32Table(startOf.length - 1);
-        this.inherit = wordTable(this.entry.length, -1);
-        this.skip = wordTable(this.entry.length);
+        this.entry = i32Table(count);
+        this.inherit = wordTable(count, -1);
+        this.skip = wordTable(count);
         this.skips = wordTable(0);
-        this.count = 0;
-        /** @type {Int32Array[]} */
-        this.rows = [];
-        /** @type {Float64Array[]} */
-        this.offsets = [];
-        /** @type {Float64Array[]} */
-        this.spans = [];
-        /** Entry windows start with zero register deltas. Only original
-         * groups need these columns. @type {Float64Array[]} */
-        this.deltas = [];
-        this.spanCount = 0;
-        /** @type {Int32Array | undefined} */
+        return this;
+    }
+
+    /** Done with: the next region's, with nothing left of this one's tables, which are views of
+     * the run's memory. */
+    giveBack(){
+        this.slots = this.startOf = this.entry = NO_ROWS;
+        this.inherit = this.skip = this.skips = NO_ROWS;
+        this.slot = this.start = this.count = this.spanCount = 0;
+        this.rows.clear();
+        this.offsets.clear();
+        this.spans.clear();
+        this.deltas.fill(undefined);
         this.coverage = undefined;
+        IDLE_PLANS.length < IDLE_MOST && IDLE_PLANS.push(this);
     }
 
     /** The checked loop copy has a single block numbered zero.
@@ -1425,19 +1458,19 @@ export class WindowPlan extends AccessSlots {
 
     /** @param {number} id @param {number} field */
     get(id, field){
-        return this.rows[id >>> 5][(id & 31) * WORDS + field];
+        return this.rows.items[id >>> 5][(id & 31) * WORDS + field];
     }
 
     /** @param {number} id @param {number} field @param {number} value */
     set(id, field, value){
-        this.rows[id >>> 5][(id & 31) * WORDS + field] = value;
+        this.rows.items[id >>> 5][(id & 31) * WORDS + field] = value;
     }
 
     /** @param {number} id @param {number} field */
     offset(id, field){
         if (field === LOW)
         {
-            return this.offsets[id >>> 5][(id & 31) * (WORDS / 2) + LOW];
+            return this.offsets.items[id >>> 5][(id & 31) * (WORDS / 2) + LOW];
         }
         return this.deltas[id >>> 5]?.[(id & 31) * 2 + field - DB] ?? 0;
     }
@@ -1455,7 +1488,7 @@ export class WindowPlan extends AccessSlots {
         const form = (base + 1) | (index + 1) << 5 | scale << 10;
         this.set(id, FORM, form | (origin ? this.get(origin, FORM) & READS_ONLY : 0));
         this.set(id, ORIGIN, origin || id);
-        const row = this.offsets[id >>> 5];
+        const row = this.offsets.items[id >>> 5];
         const at = (id & 31) * (WORDS / 2);
         row[at + LOW] = off;
         if (db !== 0 || di !== 0)
@@ -1476,7 +1509,7 @@ export class WindowPlan extends AccessSlots {
     include(id, off, size, store){
         const lo = this.offset(id, LOW);
         const hi = Math.max(lo + this.get(id, WIDTH), off + size);
-        this.offsets[id >>> 5][(id & 31) * (WORDS / 2) + LOW] = Math.min(lo, off);
+        this.offsets.items[id >>> 5][(id & 31) * (WORDS / 2) + LOW] = Math.min(lo, off);
         this.set(id, WIDTH, hi - Math.min(lo, off));
         if (store)
         {
@@ -1486,7 +1519,7 @@ export class WindowPlan extends AccessSlots {
 
     /** @param {number} span @param {number} field */
     span(span, field){
-        return this.spans[span >>> 5][(span & 31) * 3 + field];
+        return this.spans.items[span >>> 5][(span & 31) * 3 + field];
     }
 
     /** A negative link borrows a child's store list with a change of
@@ -1502,7 +1535,7 @@ export class WindowPlan extends AccessSlots {
         }
         if (!child && head > 0 && low <= this.span(head, 1) && high >= this.span(head, 0))
         {
-            const row = this.spans[head >>> 5];
+            const row = this.spans.items[head >>> 5];
             const at = (head & 31) * 3;
             row[at] = Math.min(row[at], low);
             row[at + 1] = Math.max(row[at + 1], high);
@@ -1518,7 +1551,7 @@ export class WindowPlan extends AccessSlots {
             const words = lastingI32Table(6 * ROWS);
             this.spans.push(doublesOver(words));
         }
-        const row = this.spans[span >>> 5];
+        const row = this.spans.items[span >>> 5];
         const at = (span & 31) * 3;
         row[at] = low;
         row[at + 1] = child || high;
@@ -1662,21 +1695,25 @@ function remember(members, id, n, off, size, store){
  * @param {NonNullable<Parameters<typeof planRegion>[1]>} options
  * @param {number[][]} [members] */
 export function planInTables(blocks, options, members){
-    return optionalTables(()=>{
-        const { startOf, descriptors } = options.sources
-            ?? describeAccesses(blocks, !!options.long);
-        const plan = new WindowPlan(startOf);
-        openTables();
-        try
-        {
-            buildPlan(blocks, options, plan, descriptors, members);
-            return plan;
-        }
-        finally
-        {
-            closeTables();
-        }
-    });
+    return optionalTables(planNow, blocks, options, members);
+}
+
+/** @param {import('../region.js').Block[]} blocks
+ * @param {NonNullable<Parameters<typeof planRegion>[1]>} options
+ * @param {number[][] | undefined} members */
+function planNow(blocks, options, members){
+    const { startOf, descriptors } = options.sources ?? describeAccesses(blocks, !!options.long);
+    const plan = (IDLE_PLANS.pop() ?? new WindowPlan()).over(startOf);
+    openTables();
+    try
+    {
+        buildPlan(blocks, options, plan, descriptors, members);
+        return plan;
+    }
+    finally
+    {
+        closeTables();
+    }
 }
 
 // An open address remembers its first access until another joins it.
@@ -1685,9 +1722,8 @@ const BASE_SYM = 0, INDEX_SYM = 1, BLOCK = 2, PREVIOUS = 3, ADDRESS = 4, KEPT = 
 const AT = 6, LENGTH = 7, FIELDS = 14;
 const START = 4, BASE_DELTA = 5, INDEX_DELTA = 6;
 
-/** The planner's rows before it has a region. */
-/** @type {Int32Array} */
-const NO_ROWS = new Int32Array(0);
+/** @type {import('../region.js').Block[]} */
+const NO_BLOCKS = [];
 const NO_TREE = { child: NO_ROWS, sibling: NO_ROWS, depth: NO_ROWS, first: NO_ROWS,
     least: NO_ROWS, save: NO_ROWS };
 /** @type {Uint8Array} */
@@ -1695,11 +1731,14 @@ const NO_BYTES = new Uint8Array(0);
 /** @type {Float64Array} */
 const NO_DOUBLES = new Float64Array(0);
 
+/** The ways the planner looks along now (`inheritance`). @type {Ways} */
+const INHERITED = { first: NO_ROWS, ways: NO_ROWS };
+
 /** The planner's walks, which share what `buildPlan` sets: made once, as a closure made for
  * each region was garbage each left. */
 function newPlanner(){
     /** @type {import('../region.js').Block[]} */
-    let blocks = [];
+    let blocks = NO_BLOCKS;
     /** @type {WindowPlan} */
     let plan;
     let descriptors = NO_BYTES;
@@ -1726,10 +1765,10 @@ function newPlanner(){
     let delta = NO_DOUBLES;
     /** @type {Values} */
     let values;
-    /** @type {Int32Array[]} */
-    const scratch = [];
-    /** @type {Float64Array[]} */
-    const offsets = [];
+    /** @type {KeptList<Int32Array>} */
+    const scratch = new KeptList();
+    /** @type {KeptList<Float64Array>} */
+    const offsets = new KeptList();
     let open = 0;
     // Alias rows live only down the current path. A split can still
     // extend a window opened above it through the old base.
@@ -1741,10 +1780,10 @@ function newPlanner(){
     let initial = 0;
     let tail = 0;
     /** @param {number} g @param {number} field */
-    const get = (g, field)=>scratch[g >>> 5][(g & 31) * FIELDS + field];
+    const get = (g, field)=>scratch.items[g >>> 5][(g & 31) * FIELDS + field];
     /** @param {number} g @param {number} field @param {number} value */
     const set = (g, field, value)=>{
-        scratch[g >>> 5][(g & 31) * FIELDS + field] = value;
+        scratch.items[g >>> 5][(g & 31) * FIELDS + field] = value;
     };
     /** @param {number} base @param {number} index @param {number} scale */
     const hash = (base, index, scale)=>(base * 31 + index * 7 + scale) & (buckets.length - 1);
@@ -1885,7 +1924,7 @@ function newPlanner(){
                 if (g)
                 {
                     const low = id ? plan.offset(id, LOW)
-                        : offsets[g >>> 5][(g & 31) * (FIELDS / 2) + START];
+                        : offsets.items[g >>> 5][(g & 31) * (FIELDS / 2) + START];
                     const width = id ? plan.get(id, WIDTH) : Math.abs(get(g, LENGTH));
                     if (Math.max(low + width, off + size) - Math.min(low, off) > 4096)
                     {
@@ -1926,7 +1965,7 @@ function newPlanner(){
                     set(g, KEPT, 0);
                     set(g, AT, 0);
                     set(g, LENGTH, store ? size : -size);
-                    const row = offsets[g >>> 5];
+                    const row = offsets.items[g >>> 5];
                     const pos = (g & 31) * (FIELDS / 2);
                     row[pos + START] = off;
                     row[pos + BASE_DELTA] = db;
@@ -1939,7 +1978,7 @@ function newPlanner(){
                 if (!id && (masked && store || !fresh && (!masked || readsTested && !fixed)))
                 {
                     const form = get(g, ADDRESS);
-                    const row = offsets[g >>> 5];
+                    const row = offsets.items[g >>> 5];
                     const pos = (g & 31) * (FIELDS / 2);
                     const low = row[pos + START];
                     id = plan.add((form & 31) - 1, (form >> 5 & 31) - 1, form >> 10,
@@ -1960,7 +1999,7 @@ function newPlanner(){
                 {
                     if (!fresh)
                     {
-                        const row = offsets[g >>> 5];
+                        const row = offsets.items[g >>> 5];
                         const pos = (g & 31) * (FIELDS / 2) + START;
                         const low = row[pos];
                         row[pos] = Math.min(low, off);
@@ -2262,12 +2301,13 @@ function newPlanner(){
         }
         sym = i32Table((forks + saves) * regs);
         delta = f64Table(sym.length);
-        values = registerValues(regs);
+        values = PLANNED.of(regs);
         // The slot holds the first membership until all entries have been
         // visited. Only a memory push or call has a second membership.
         extra = wordTable(first[count]);
         buckets = i32Table(2 ** Math.ceil(Math.log2(Math.max(8, count * 2))));
-        scratch.length = offsets.length = 0;
+        scratch.clear();
+        offsets.clear();
         open = 0;
         aliases = f64Table(0);
         used = 0;
@@ -2418,10 +2458,12 @@ function newPlanner(){
                 slots[n] = check << GROUP | checks | (all ? flags : 0);
             }
         }
-        blocks = [];
+        blocks = NO_BLOCKS;
         members = undefined;
         into = null;
-        scratch.length = offsets.length = 0;
+        INHERITED.first = INHERITED.ways = NO_ROWS;
+        scratch.clear();
+        offsets.clear();
     };
     return build;
 }
@@ -2531,7 +2573,9 @@ function inheritance(blocks, entry, heads, edges, inherit){
         }
     }
     // Both choices are strictly earlier blocks, so a cycle is impossible.
-    return { first, ways };
+    INHERITED.first = first;
+    INHERITED.ways = ways;
+    return INHERITED;
 }
 
 /**
@@ -2659,10 +2703,12 @@ export function stackWindow(block, word, moves, rows, at, values){
     return true;
 }
 
-/** @param {number} regs @returns {Values} */
-export function registerValues(regs){
-    return { sym: i32Table(regs), delta: f64Table(regs), next: { n: 0 } };
-}
+/** Of the planner's walk; of a few instructions looked at (`registersChanged`); and of a loop's
+ * turn (`planLoop`), which follows two registers added at 64 bits. */
+const PLANNED = new RegisterValues(), CHANGED = new RegisterValues(),
+    TURNED = new RegisterValues();
+TURNED.wide.isym = new Int32Array(16);
+TURNED.wide.iscale = new Int32Array(16);
 
 /**
  * A number the decoder gives, as a small integer where it is one: its operands'
@@ -2936,58 +2982,17 @@ function effect(ins, values, forward = false, word = 4){
  * @param {4 | 8} [word]  (`effect`)
  */
 export function registersChanged(instructions, word = 4){
-    openTables();
-    try
+    const values = freshValues(CHANGED.of(word === 8 ? 16 : 8));
+    for (let k = 0; k < instructions.length; k++)
     {
-        const values = freshValues(registerValues(word === 8 ? 16 : 8));
-        for (let k = 0; k < instructions.length; k++)
-        {
-            const ins = instructions[k];
-            effect(ins, values, false, word);
-        }
-        let mask = 0;
-        for (let r = 0; r < values.sym.length; r++)
-        {
-            mask |= values.sym[r] !== r || values.delta[r] !== 0 ? 1 << r : 0;
-        }
-        return mask;
+        effect(instructions[k], values, false, word);
     }
-    finally
+    let mask = 0;
+    for (let r = 0; r < values.sym.length; r++)
     {
-        closeTables();
+        mask |= values.sym[r] !== r || values.delta[r] !== 0 ? 1 << r : 0;
     }
-}
-
-/**
- * By instruction of a block, each memory operand's registers as the values
- * they hold there (`effect`), as a key, null for an operand not in memory:
- * two operands off one register across a write of it -- `[rdx + 4]`,
- * `add rdx, 8`, `[rdx]` -- have keys of their own.
- *
- * @param {import('../decode/decoder.js').Instruction[]} instructions
- * @param {4 | 8} [word]  (`effect`)
- * @returns {(string | null)[][]}
- */
-export function operandValues(instructions, word = 4){
-    openTables();
-    try
-    {
-        const values = freshValues(registerValues(word === 8 ? 16 : 8));
-        /** @param {number | undefined} r */
-        const held = r=>((r ?? -1) < 0 ? '-'
-            : `${values.sym[/** @type {number} */ (r)]}+${values.delta[/** @type {number} */ (r)]}`);
-        return instructions.map(ins=>{
-            const keys = ins.operands.map(operand=>(operand.kind === 'mem'
-                ? `${held(operand.base)},${held(operand.index)},${operand.scale ?? 1},`
-                    + `${operand.segment ?? -1}` : null));
-            effect(ins, values, false, word);
-            return keys;
-        });
-    }
-    finally
-    {
-        closeTables();
-    }
+    return mask;
 }
 
 /**
@@ -3478,19 +3483,14 @@ function exitWindow(e, at){
  */
 export function planLoop(instructions, long = false, codeBase = 0, descriptors){
     const word = long ? 8 : 4;
-    const plan = new AccessSlots(i32Table(instructions.length));
-    const { slots } = plan;
+    const slots = i32Table(instructions.length);
     openTables();
     try
     {
-        const values = freshValues(registerValues(long ? 16 : 8));
+        const values = freshValues(TURNED.of(long ? 16 : 8));
         const { sym, delta } = values;
-        if (long)
-        {
-            values.isym = i32Table(16).fill(-1);
-            values.iscale = i32Table(16).fill(1);
-            values.cuts = [];
-        }
+        values.isym?.fill(-1);
+        values.iscale?.fill(1);
         let forward = true;
         let strings = false;
         for (let i = 0; i < instructions.length; i++)
@@ -3499,8 +3499,7 @@ export function planLoop(instructions, long = false, codeBase = 0, descriptors){
         }
         // Group by entry register pair immediately. Once the stride is
         // known we can discard whole streams and resolve the two-access slots.
-        /** @type {(Stream & { id: number })[]} */
-        const streams = [];
+        let met = 0;
         for (let i = 0; i < instructions.length; i++)
         {
             const ins = instructions[i];
@@ -3531,14 +3530,13 @@ export function planLoop(instructions, long = false, codeBase = 0, descriptors){
                 const factor = extra < 0 ? scale : /** @type {Int32Array} */ (values.iscale)[base];
                 const off = disp + (base >= 0 ? delta[base] : 0)
                     + (index >= 0 ? delta[index] * scale : 0);
-                let id = findForm(streams, root, by, factor);
+                let id = findForm(STREAMS, met, root, by, factor);
                 if (id < 0)
                 {
-                    id = streams.length;
-                    streams.push({ base: root, index: by, scale: factor, lo: off, hi: off + size,
-                        stride: 0, store: false, id: 0 });
+                    id = met++;
+                    beginStream(id, root, by, factor, off, off + size);
                 }
-                const stream = streams[id];
+                const stream = STREAMS[id];
                 stream.lo = Math.min(stream.lo, off);
                 stream.hi = Math.max(stream.hi, off + size);
                 stream.store ||= store;
@@ -3559,9 +3557,9 @@ export function planLoop(instructions, long = false, codeBase = 0, descriptors){
         }
         let count = 0;
         let widest = 0;
-        for (let i = 0; i < streams.length; i++)
+        for (let i = 0; i < met; i++)
         {
-            const stream = streams[i];
+            const stream = STREAMS[i];
             const { base, index, scale } = stream;
             if (!fixedRegister(values, base) || !fixedRegister(values, index))
             {
@@ -3586,22 +3584,24 @@ export function planLoop(instructions, long = false, codeBase = 0, descriptors){
             {
                 continue;
             }
-            const one = streams[(pair & 2047) - 1].id;
-            const two = pair >>> 11 ? streams[(pair >>> 11) - 1].id : one;
+            const one = STREAMS[(pair & 2047) - 1].id;
+            const two = pair >>> 11 ? STREAMS[(pair >>> 11) - 1].id : one;
             const flags = slots[i] & 255;
             slots[i] = one && two ? (one === two ? one << GROUP : 0)
                 | (flags >> 1) << SIZE | (flags & 1 ? WRITE : 0) : 0;
         }
-        for (let i = 0; i < streams.length; i++)
+        // The loop's from here on: those kept for the next walk are the rest.
+        const plan = new AccessSlots(slots);
+        /** @type {Stream[]} */
+        const streams = plan.streams = [];
+        for (let i = 0; i < met; i++)
         {
-            const stream = streams[i];
-            if (stream.id)
+            if (STREAMS[i].id > 0)
             {
-                streams[stream.id - 1] = stream;
+                streams.push(STREAMS[i]);
+                STREAMS[i] = /** @type {any} */ (undefined);
             }
         }
-        streams.length = count;
-        plan.streams = streams;
         const turns = widest === 0 ? 1 << 16 : 1 + Math.floor(4096 / widest);
         return { plan, streams, turns, forward: forward && strings, ranges: rangesOf(values) };
     }
@@ -3611,14 +3611,34 @@ export function planLoop(instructions, long = false, codeBase = 0, descriptors){
     }
 }
 
+/** The streams a walk of a loop met, the first of them its own (`planLoop`).
+ * @type {(Stream & { id: number })[]} */
+const STREAMS = [];
+
+/** A stream first met, in the record of an earlier walk's that came to nothing where there is one.
+ * @param {number} id @param {number} base @param {number} index @param {number} scale
+ * @param {number} lo @param {number} hi */
+function beginStream(id, base, index, scale, lo, hi){
+    const stream = STREAMS[id] ??= { base, index, scale, lo, hi, stride: 0, store: false,
+        tested: false, id: 0 };
+    stream.base = base;
+    stream.index = index;
+    stream.scale = scale;
+    stream.lo = lo;
+    stream.hi = hi;
+    stream.stride = stream.id = 0;
+    stream.store = stream.tested = false;
+}
+
 /** @param {Values} values @param {number} r */
 function fixedRegister(values, r){
     return r < 0 || values.sym[r] === r && (values.isym?.[r] ?? -1) < 0;
 }
 
-/** @param {Range[]} rows @param {number} base @param {number} index @param {number} scale */
-function findForm(rows, base, index, scale){
-    for (let i = 0; i < rows.length; i++)
+/** @param {Range[]} rows @param {number} count  of them looked at
+ * @param {number} base @param {number} index @param {number} scale */
+function findForm(rows, count, base, index, scale){
+    for (let i = 0; i < count; i++)
     {
         const row = rows[i];
         if (row.base === base && row.index === index && row.scale === scale)
@@ -3639,8 +3659,8 @@ function cut(values, at){
         return;
     }
     const scale = index < 0 ? 1 : /** @type {Int32Array} */ (values.iscale)[at];
-    const rows = /** @type {Range[]} */ (values.cuts);
-    const i = findForm(rows, base, index, scale);
+    const rows = values.cuts ??= [];
+    const i = findForm(rows, rows.length, base, index, scale);
     const d = values.delta[at];
     if (i < 0)
     {
@@ -3653,9 +3673,16 @@ function cut(values, at){
     }
 }
 
+/** @type {Range[]} */
+const NO_RANGES = [];
+
 /** @param {Values} values */
 function rangesOf(values){
-    const rows = values.cuts ?? [];
+    const rows = values.cuts;
+    if (rows === undefined)
+    {
+        return NO_RANGES;
+    }
     let count = 0;
     for (let i = 0; i < rows.length; i++)
     {
@@ -3687,6 +3714,11 @@ function stringPlace(access, size){
     PLACE.store = access[1];
     return PLACE;
 }
+
+/** The bytes of a stream's window whose pages are looked at: the first, the one a page on and the
+ * last. @param {number} k  below `REACHES` @param {number} width */
+const reachAt = (k, width)=>(k === 0 ? 0 : k === 1 ? Math.min(4096, width - 1) : width - 1);
+const REACHES = 3;
 
 /**
  * Leaves 1 on the stack when every page the streams reach in the next
@@ -3805,15 +3837,15 @@ export function emitStreamWindow(e, streams, turns, forward = false, ranges = []
             throw new Error(`emit: a stream window of ${width} bytes`);
         }
         const bits = e.context.shut | (stream.store ? PageFlag.HAS_CODE : 0);
-        const reach = [0, Math.min(4096, width - 1), width - 1];
-        reach.forEach((at, k)=>{
-            pageIndex(e, at, true);
+        for (let k = 0; k < REACHES; k++)
+        {
+            pageIndex(e, reachAt(k, width), true);
             loadFlags(e, table, 'i32_8u');
             if (k > 0)
             {
                 b.op(I32.or);
             }
-        });
+        }
         if (stream.store)
         {
             // A watched page is marked written here, every page the turns may
@@ -3825,8 +3857,9 @@ export function emitStreamWindow(e, streams, turns, forward = false, ranges = []
             // test takes (a Crysis loop's head stored eleven to its frame).
             b.localTee(Local.pflags).i32const(PageFlag.WATCH).op(I32.and);
             b.unlikely().if(EMPTY);
-            for (const at of reach)
+            for (let k = 0; k < REACHES; k++)
             {
+                const at = reachAt(k, width);
                 b.localGet(Local.addr);
                 if (at !== 0)
                 {

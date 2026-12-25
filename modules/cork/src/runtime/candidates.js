@@ -26,15 +26,16 @@ const ROW = 8;
 const FIRST_ROW = Math.ceil((LAST + BUCKETS) / ROW);
 
 /** A row's words: the address; its top, what it is (LOOKED: waiting, and looked for in the store
- * since it does), its bucket and by how many regions not
- * published yet it is covered; the next of its hash; its
+ * since it does; ABSENT: which has none, asked, BY_MAP, as code formed by its image's map),
+ * its bucket and by how many regions not published yet it is covered; the next of its hash; its
  * neighbours in its bucket, or since when it is in flight; its neighbours on its page; why it
  * is barren. A free row's CHAIN is the next free one. */
 const EIP = 0, META = 1, CHAIN = 2, BEFORE = 3, AFTER = 4, PAGE_BEFORE = 5, PAGE_AFTER = 6,
     WHY = 7;
 const SINCE = BEFORE;
 const TOP = 15, QUEUED = 16, BARREN = 32, FLYING = 64, LOOKED = 128,
-    BUCKET_SHIFT = 8, COVER = 1 << 12;
+    BUCKET_SHIFT = 8, ABSENT = 1 << 12, BY_MAP = 1 << 13, COVER_SHIFT = 14,
+    COVER = 1 << COVER_SHIFT;
 const COVERS = -COVER;
 /** What a write of its page ends, and what its page is watched for. */
 const NOTED = QUEUED | BARREN;
@@ -254,7 +255,7 @@ export class Candidates {
             this.#unlink(row);
         }
         this.#link(row, bucket);
-        this.#be(row, meta & (TOP | BARREN | LOOKED | COVERS) | QUEUED
+        this.#be(row, meta & (TOP | BARREN | LOOKED | ABSENT | BY_MAP | COVERS) | QUEUED
             | bucket << BUCKET_SHIFT);
     }
 
@@ -278,6 +279,37 @@ export class Candidates {
             this.#set(row + META, meta | LOOKED);
             this.unlooked--;
         }
+    }
+
+    /** The store said it has none of a waiting key. @param {number} eip @param {number} top
+     * @param {boolean} byMap  asked as code formed by its image's map, a key of its own */
+    notStored(eip, top, byMap){
+        const row = this.#find(eip, top);
+        const meta = row === 0 ? 0 : this.#get(row + META);
+        if ((meta & QUEUED) !== 0)
+        {
+            this.#set(row + META, meta & ~BY_MAP | ABSENT | (byMap ? BY_MAP : 0));
+        }
+    }
+
+    /** Every look is forgotten: the run's code is made otherwise from now on, and kept so. */
+    relook(){
+        for (let bucket = 0; bucket < BUCKETS && this.queued > this.unlooked; bucket++)
+        {
+            for (let row = this.#get(FIRST + bucket); row !== 0; row = this.#get(row + AFTER))
+            {
+                this.#set(row + META, this.#get(row + META) & ~(LOOKED | ABSENT | BY_MAP));
+            }
+        }
+        this.unlooked = this.queued;
+    }
+
+    /** Whether it said so, asked as that. @param {number} eip @param {number} top
+     * @param {boolean} byMap */
+    isNotStored(eip, top, byMap){
+        const row = this.#find(eip, top);
+        const meta = row === 0 ? 0 : this.#get(row + META);
+        return (meta & (QUEUED | ABSENT | BY_MAP)) === (QUEUED | ABSENT | (byMap ? BY_MAP : 0));
     }
 
     /** Lets the coldest go, of those the one that waited longest. */
@@ -434,7 +466,7 @@ export class Candidates {
     /** How many regions will have an entry at a key. @param {number} eip @param {number} top */
     coversOf(eip, top){
         const row = this.#find(eip, top);
-        return row === 0 ? 0 : this.#get(row + META) >>> 12;
+        return row === 0 ? 0 : this.#get(row + META) >>> COVER_SHIFT;
     }
 
     /** The runtime ends: the pages are the run's again. */

@@ -1878,7 +1878,13 @@ thread touches - tens of threads by 2 MiB, against the gigabytes the MMU exists 
 run is pinned (never compacted or paged out). The thread's state holds the run's committed bounds;
 a region's prologue uses the delta only where the stack's window of accesses lies inside them, and
 a larger stack, a fiber's or a program's own runs a variant of the region without it. Revisit if a
-title's threads make the pinned reserves a measurable share of the bottle. *2026-12-01.*
+title's threads make the pinned reserves a measurable share of the bottle. *2026-12-01.* Over a
+space's one run a store through esp goes untested while pages of the run are away too, as none of
+those is a stack's: a page pinned stays where it lies, and each stack is looked at as it is named
+(`holdStack`). One that lies elsewhere than at its place in the run, as where another space had the
+place first, or could not be pinned, has every store through esp tested for the process whenever a
+page is away (`stackAstray`); the plain store would go to whoever has the place. What is left is an
+access off esp past its own stack's ends, a fault of the program's (A285). *2026-12-25.*
 
 **B14. Withdrawn 2026-12-23** (the first thread begun a frame, 64 KiB, below its stack's top, for a
 day): the stack's last frame has SEAM in the frame table and is dear to reach through it, but a
@@ -3181,14 +3187,18 @@ on one executor, a program that spins on Sleep(0) for a worker below it ran its 
 while the worker stood ready: Call of Duty 4's main thread 5.8 million times in 170 s. Which thread
 runs next is nothing a program can count on, so the later rule breaks none of XP's. *2026-12-22.*
 
-**A315. A `rep` counts as one instruction and runs whole, at both widths and on every tier; a
-known routine counts as one where it runs as one.** A processor's counter of retired instructions
-says the same of a `rep`; long mode and both interpreters did it already, and 32-bit translated
-code counted N + 1 and could end a slice inside. The budget and the virtual clock follow: every
-`rep` of a turn costs it 1, whatever its size, so a first turn may run long until the kernel has
-measured the rate, and a figure of instructions a second taken before is not comparable where a
-program copies much. A fault in the middle leaves ecx, esi and edi as far as the elements went,
-the instruction uncounted. One of 64 MB holds its thread 9 to 17 ms as a fill or a copy, 23 as a
+**A315. A `rep` counts as one instruction, at both widths and on every tier, and is charged to the
+turn by what it moves; a known routine counts as one where it runs as one.** A processor's counter
+of retired instructions says the same of a `rep`; long mode and both interpreters did it already,
+and 32-bit translated code counted N + 1. The virtual clock follows the count, and a figure of
+instructions a second taken before is not comparable where a program copies much. The turn's
+budget does not (*2026-12-25*): a `rep` that goes on past a page takes a unit off it for every 16
+bytes copied or filled, or for each element compared, and ends the turn inside itself once it is
+spent, as a processor's interrupt does. Charged 1 whatever its size, a loop of 16 MB copies held
+its thread for one turn of 206 s and a loop of 64 KB ones for 0.4 s, a thread of priority 15 ready
+beside (node 24.24, x64, one run each); no turn is over 40 ms now. A fault or a turn's end in the
+middle leaves ecx, esi and edi as far as the elements went, the instruction uncounted; every entry
+moves a page or an element at least, so one begun again always ends. Before that, one of 64 MB holds its thread 9 to 17 ms as a fill or a copy, 23 as a
 `scasb`, 58 as a `lodsb` and 340 as a `movsb` onto its own next byte, which goes by the element
 (node 24.24, x64, the worst of three runs). A routine told by its code is one instruction
 translated (`helpers.js`), or a unit for every 16 bytes where it copies, fills or reads
@@ -3546,5 +3556,5 @@ translation at once, and the call that did it goes on from the machine's state: 
 faults, as on a processor. Two departures are left on purpose. A page whose right to execute alone is
 taken keeps its translation: just-in-time compilers take it and give it back around each write, and
 translating their code anew each time would cost what no program that jumps into such a page by
-mistake is owed. And an executor that is running the page as another frees it drops the code at its
-next slice, not at the next instruction. `freed-page.itest.js` holds the rest. *2026-12-25.*
+mistake is owed. And an executor that is running the page as another frees or closes it drops the
+code as a call of its own to the host comes back, or at its next slice, not at the next instruction. `freed-page.itest.js` holds the rest. *2026-12-25.*

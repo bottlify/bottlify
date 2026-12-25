@@ -344,6 +344,17 @@ const EMITTED = {
     294: '0c888749317b2062',
     // Those of 279 to 292 over 294.
     296: '7a90acd63f2a3118',
+    // A way out in a loop within one instruction stores what the loop writes past it too.
+    295: 'ec8951d75f111aae',
+    // Those of 295 and 296.
+    297: 'fc6898a9e7c6c654',
+    290: 'aa03cfbad8d46e58',
+    // Those of 290 and 297.
+    300: '33c0b4116ae1d266',
+    // A double loaded into the x87 that no operation takes is made quiet.
+    302: '33c0b4116ae1d266',
+    // A region's copies look at the x87 top before they go back into it.
+    311: '4f9a2de6d64d4681',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

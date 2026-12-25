@@ -385,8 +385,8 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * most one batch out (`pending`); one asked to go (`leaving`) takes no batch and goes when its
  * last one is back and its scan of an image (`scanning`) over.
  * @typedef {{ adapter: import('./translator.js').WorkerAdapter, own: boolean, ready: boolean,
- *     workspace: number | null, words?: Float64Array | null, progress?: Int32Array,
- *     asked: Map<number, (answer: any) => void>, stored?: object,
+ *     workspace: number | null, words?: Float64Array | null, placed?: boolean,
+ *     progress?: Int32Array, asked: Map<number, (answer: any) => void>, stored?: object,
  *     pending: Pending | null, leaving: boolean, scanning?: boolean,
  *     toldCache?: boolean }} Translator
  */
@@ -450,7 +450,8 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * cannot answer at once. `known`: what the store answered for the batch's
  * keys before they were formed (`recordBefore`). `firsts`: those no store holds, which the
  * translator is to form (`first-asked.js`), null where they are formed here. `stored`: only
- * what the store holds goes, and so many of the batch were asked for (`takeStored`). Decoding
+ * what the store holds goes, and so many of the batch were asked for (`takeStored`). `absent`:
+ * whether it said it holds none of the last looked for (`recordBefore`). Decoding
  * replaces an owned record with its metadata. A borrowed record only ever contributes metadata.
  * @typedef {Uint8Array | import('./cache.js').StoredRegion | null} Candidate
  * @typedef {{ fetched: boolean,
@@ -461,7 +462,8 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  *     covered: Set<number>, ceiling: number, takenAt: number,
  *     forTranslator: boolean, lookup?: Lookup | null,
  *     known?: Map<string, Candidate>, asked?: number[], askedMode?: number,
- *     asking?: boolean, firsts?: any[] | null, stored?: number }} Forming
+ *     asking?: boolean, firsts?: any[] | null, stored?: number,
+ *     absent?: boolean }} Forming
  */
 
 /**

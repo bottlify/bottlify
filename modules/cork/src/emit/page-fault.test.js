@@ -303,7 +303,7 @@ test('a rep stosd of a word across a page, of zero, and of bytes into code', ()=
     assert.deepEqual([...code.machine.read(0x5ff0, 64)], Array(64).fill(0x90));
 });
 
-test('a rep counts one and runs whole whatever its count, its budget and its executor', ()=>{
+test('a rep counts one whatever its count, its budget and its executor', ()=>{
     /** A program over pages 4 and 6, and how many instructions it is to its hlt. */
     const programs = /** @type {[string, number[], number][]} */ ([
         ['rep stosd, three pages', [0x31, 0xc0, 0xbf, ...le(0x4000), 0xb9, ...le(0xc00),
@@ -338,7 +338,15 @@ test('a rep counts one and runs whole whatever its count, its budget and its exe
         short.setReg('esp', STACK);
         short.write(0x4fff, [7]);
         short.write(0x6fff, [7]);
-        assert.equal(short.runProgram(CODE, { budget: 1 }).retired, count, `${name}, budget 1`);
+        // The turn may end midway, the rep begun again: it counts once, when it is done.
+        let retired = 0;
+        for (let eip = CODE, kind = /** @type {number} */ (Exit.BUDGET); kind === Exit.BUDGET;)
+        {
+            const exit = short.runProgram(eip, { budget: 1 });
+            retired += exit.retired;
+            ({ eip, kind } = exit);
+        }
+        assert.equal(retired, count, `${name}, budget 1`);
     }
 });
 
@@ -521,12 +529,15 @@ const SPAN = 0x40000;
 /** The flags a `rep` round compares: the arithmetic ones and DF. */
 const STATUS = 0xcd5;
 
+/** A budget no run here spends. */
+const ALL = 100_000_000;
+
 /**
- * One program run five ways from the same start: translated in one call and
- * in slices of a few units of the budget each, on the JavaScript interpreter
- * and on the one in wasm -- all four taking their bulk paths where they may
- * -- and on the JavaScript interpreter with its bulk paths taken away, one
- * element at a time, the reference. Asserts that the four agree with the
+ * One program run seven ways from the same start: translated, on the JavaScript
+ * interpreter and on the one in wasm, each in one call and in slices of a few units of
+ * the budget - all six taking their bulk paths where they may
+ * - and on the JavaScript interpreter with its bulk paths taken away, one
+ * element at a time, the reference. Asserts that the six agree with the
  * reference: how and where each ended, the registers, the flags, every byte
  * of the span, and the stores into code each reported (translated code, which
  * reports the last, whether any). Answers the reference's run.
@@ -577,6 +588,8 @@ function againstElements(program, prepare, what, random){
     const units = new Map();
     let eip = CODE;
     let left = { kind: -1, vector: 0 };
+    // Numbers of its own: how many slices a run takes is no matter of the next round's.
+    const cut = seeded(random(1 << 30));
     for (let slice = 0; slice < 100_000; slice++)
     {
         let unit = units.get(eip);
@@ -585,7 +598,7 @@ function againstElements(program, prepare, what, random){
             unit = sliced.translate(eip);
             units.set(eip, unit);
         }
-        left = unit.run(eip, 1 + random(40));
+        left = unit.run(eip, 1 + cut(40));
         eip = sliced.eip();
         if (left.kind !== Exit.BUDGET && left.kind !== Exit.STALE)
         {
@@ -594,8 +607,9 @@ function againstElements(program, prepare, what, random){
     }
     const inSlices = translatedRun(sliced, left);
 
-    /** The JavaScript interpreter's run, with its bulk paths or without. @param {boolean} bulk */
-    const js = bulk=>{
+    /** The JavaScript interpreter's run, with its bulk paths or without, by turns of `most`
+     * at the most. @param {boolean} bulk @param {number} most */
+    const js = (bulk, most)=>{
         const model = createTestMachine();
         model.setReg('esp', STACK);
         start(new Uint8Array(model.memory.buffer, model.layout.ramBase, 1 << 20), model.pages);
@@ -613,7 +627,10 @@ function againstElements(program, prepare, what, random){
         let ended = 'halt';
         try
         {
-            interpret(state, 100_000);
+            while (!state.halted)
+            {
+                interpret(state, most === ALL ? ALL : 1 + cut(most));
+            }
         }
         catch (e){
             assert.ok(e instanceof Fault, `${what}: ${e}`);
@@ -624,47 +641,56 @@ function againstElements(program, prepare, what, random){
             bytes: Buffer.from(model.read(LOW, SPAN)), writes };
     };
 
-    // The wasm tier over a memory of its own, in the same layout.
-    const layout = ownLayout({ ramSize: 1 << 20, hashSlots: 1 << 16 });
-    const pages = pagesFor(layout, tablesSize(layout) + WASM_INTERPRETER_AREA);
-    const memory = new WebAssembly.Memory({ initial: pages, maximum: pages });
-    const tier = createWasmInterpreter({ memory, layout,
-        statics: WASM_INTERPRETER_STATICS_AT, area: layout.tables + tablesSize(layout),
-        hotThreshold: 1 << 30, trapPort: 0xb077, parkBase: 0x100000 });
-    assert.ok(tier);
-    const view = new DataView(memory.buffer);
-    start(new Uint8Array(memory.buffer, layout.ramBase, 1 << 20),
-        createPageTable(memory, layout));
-    view.setUint32(layout.regs + 16, STACK, true);
-    view.setUint32(layout.eflags, 2, true);
-    view.setUint32(layout.eip, CODE, true);
-    let code = 0;
-    /** @type {string[]} */
-    const writes = [];
-    // A store into code leaves mid-`rep` for the host, which goes on with it.
-    for (let runs = 0; runs < 0x10000; runs++)
-    {
-        code = tier.run(100_000);
-        if (code !== WasmExit.CODE_WRITE)
+    /** The wasm tier's, over a memory of its own in the same layout. @param {number} most */
+    const tiered = most=>{
+        const layout = ownLayout({ ramSize: 1 << 20, hashSlots: 1 << 16 });
+        const pages = pagesFor(layout, tablesSize(layout) + WASM_INTERPRETER_AREA);
+        const memory = new WebAssembly.Memory({ initial: pages, maximum: pages });
+        const tier = createWasmInterpreter({ memory, layout,
+            statics: WASM_INTERPRETER_STATICS_AT, area: layout.tables + tablesSize(layout),
+            hotThreshold: 1 << 30, trapPort: 0xb077, parkBase: 0x100000 });
+        assert.ok(tier);
+        const view = new DataView(memory.buffer);
+        start(new Uint8Array(memory.buffer, layout.ramBase, 1 << 20),
+            createPageTable(memory, layout));
+        view.setUint32(layout.regs + 16, STACK, true);
+        view.setUint32(layout.eflags, 2, true);
+        view.setUint32(layout.eip, CODE, true);
+        let code = 0;
+        /** @type {string[]} */
+        const writes = [];
+        // A store into code leaves mid-`rep` for the host, which goes on with it.
+        for (let runs = 0; runs < 0x10000; runs++)
         {
-            break;
+            code = tier.run(most === ALL ? ALL : 1 + cut(most));
+            if (code === WasmExit.BUDGET)
+            {
+                continue;
+            }
+            if (code !== WasmExit.CODE_WRITE)
+            {
+                break;
+            }
+            writes.push(`${tier.exitValue().toString(16)}/${tier.exitSize()}`);
         }
-        writes.push(`${tier.exitValue().toString(16)}/${tier.exitSize()}`);
-    }
-    const wasm = {
-        ended: code === WasmExit.FAULT ? `fault ${tier.exitValue()}`
-            : code === WasmExit.HALT ? 'halt' : `exit ${code}`,
-        eip: view.getUint32(layout.eip, true),
-        regs: REGISTERS.map((_, r)=>view.getUint32(layout.regs + r * 4, true)),
-        eflags: view.getUint32(layout.eflags, true) & STATUS,
-        bytes: Buffer.from(new Uint8Array(memory.buffer, layout.ramBase + LOW, SPAN)),
-        writes,
+        return {
+            ended: code === WasmExit.FAULT ? `fault ${tier.exitValue()}`
+                : code === WasmExit.HALT ? 'halt' : `exit ${code}`,
+            eip: view.getUint32(layout.eip, true),
+            regs: REGISTERS.map((_, r)=>view.getUint32(layout.regs + r * 4, true)),
+            eflags: view.getUint32(layout.eflags, true) & STATUS,
+            bytes: Buffer.from(new Uint8Array(memory.buffer, layout.ramBase + LOW, SPAN)),
+            writes,
+        };
     };
 
-    const reference = js(false);
-    const interpreted = js(true);
+    const reference = js(false, ALL);
+    const interpreted = js(true, ALL);
+    const wasm = tiered(ALL);
+    const [jsTurns, tierTurns] = [js(true, 40), tiered(40)];
     for (const [name, run] of [['translated', translated], ['translated in slices', inSlices],
-        ['interpreted', interpreted], ['the wasm tier', wasm]])
+        ['interpreted', interpreted], ['the wasm tier', wasm],
+        ['interpreted in turns', jsTurns], ['the wasm tier in turns', tierTurns]])
     {
         const got = /** @type {typeof translated} */ (run);
         assert.equal(got.ended, reference.ended, `${what}: how ${name} ended`);
@@ -677,6 +703,8 @@ function againstElements(program, prepare, what, random){
     assert.deepEqual(interpreted.writes, reference.writes, `${what}: the stores into code`);
     assert.deepEqual(wasm.writes, reference.writes,
         `${what}: the wasm tier's stores into code`);
+    assert.deepEqual(jsTurns.writes, reference.writes, `${what}: those of turns`);
+    assert.deepEqual(tierTurns.writes, reference.writes, `${what}: those of the tier's turns`);
     assert.equal(stale, reference.writes.length > 0, `${what}: translated code's stale exit`);
     return reference;
 }
@@ -702,7 +730,7 @@ test('a rep movs or rep stos in bulk leaves what one element at a time leaves, o
     let upRounds = 0;
     let downRounds = 0;
     let codeRounds = 0;
-    for (let round = 0; round < Number(process.env.REP_ROUNDS ?? 300); round++)
+    for (let round = 0; round < Number(process.env.REP_ROUNDS ?? 400); round++)
     {
         const form = forms[random(forms.length)];
         const copy = (form[form.length - 1] & 0xfe) === 0xa4;
