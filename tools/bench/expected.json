@@ -18,13 +18,13 @@
      "regions": 4097,
      "mechanisms": {
       "APART_UNPREDICTED": 655055,
-      "CALL_ELSEWHERE": 7415,
+      "CALL_ELSEWHERE": 4180,
       "CALL_INDIRECT": 655055,
-      "CALL_LINKED": 387285,
-      "JUMP_LOOP": 387328,
-      "RET_LEFT": 74,
-      "RET_TO_CALL": 387328,
-      "TRANSFER": 263644
+      "CALL_LINKED": 387328,
+      "JUMP_LOOP": 650875,
+      "RET_LEFT": 66,
+      "RET_TO_CALL": 650875,
+      "TRANSFER": 54
      }
     },
     {
@@ -33,10 +33,12 @@
      "regions": 4097,
      "mechanisms": {
       "APART_UNPREDICTED": 655055,
-      "CALL_ELSEWHERE": 395211,
+      "CALL_ELSEWHERE": 391508,
       "CALL_INDIRECT": 655055,
-      "RET_LEFT": 387402,
-      "TRANSFER": 1038257
+      "JUMP_LOOP": 263547,
+      "RET_LEFT": 387334,
+      "RET_TO_CALL": 263547,
+      "TRANSFER": 774710
      }
     }
    ]
@@ -50,13 +52,13 @@
      "regions": 4097,
      "mechanisms": {
       "APART_UNPREDICTED": 655076,
-      "CALL_ELSEWHERE": 7731,
+      "CALL_ELSEWHERE": 4158,
       "CALL_INDIRECT": 655076,
-      "CALL_LINKED": 386140,
-      "JUMP_LOOP": 386138,
-      "RET_LEFT": 57,
-      "RET_TO_CALL": 386160,
-      "TRANSFER": 264815
+      "CALL_LINKED": 386064,
+      "JUMP_LOOP": 650896,
+      "RET_LEFT": 49,
+      "RET_TO_CALL": 650918,
+      "TRANSFER": 133
      }
     },
     {
@@ -65,10 +67,12 @@
      "regions": 4097,
      "mechanisms": {
       "APART_UNPREDICTED": 655076,
-      "CALL_ELSEWHERE": 394296,
+      "CALL_ELSEWHERE": 390318,
       "CALL_INDIRECT": 655076,
-      "RET_LEFT": 386217,
-      "TRANSFER": 1037093
+      "JUMP_LOOP": 264758,
+      "RET_LEFT": 386177,
+      "RET_TO_CALL": 264758,
+      "TRANSFER": 772335
      }
     }
    ]
@@ -82,13 +86,13 @@
      "regions": 513,
      "mechanisms": {
       "APART_UNPREDICTED": 655055,
-      "CALL_ELSEWHERE": 1538,
+      "CALL_ELSEWHERE": 594,
       "CALL_INDIRECT": 655055,
-      "CALL_LINKED": 602855,
-      "JUMP_LOOP": 603045,
-      "RET_LEFT": 41,
-      "RET_TO_CALL": 603119,
-      "TRANSFER": 51627
+      "CALL_LINKED": 603119,
+      "JUMP_LOOP": 654387,
+      "RET_LEFT": 40,
+      "RET_TO_CALL": 654461,
+      "TRANSFER": 21
      }
     },
     {
@@ -97,10 +101,12 @@
      "regions": 513,
      "mechanisms": {
       "APART_UNPREDICTED": 655055,
-      "CALL_ELSEWHERE": 609834,
+      "CALL_ELSEWHERE": 603713,
       "CALL_INDIRECT": 655055,
-      "RET_LEFT": 603160,
-      "TRANSFER": 1257527
+      "JUMP_LOOP": 51342,
+      "RET_LEFT": 602884,
+      "RET_TO_CALL": 51342,
+      "TRANSFER": 1206185
      }
     }
    ]
@@ -114,13 +120,13 @@
      "regions": 513,
      "mechanisms": {
       "APART_UNPREDICTED": 655076,
-      "CALL_ELSEWHERE": 1476,
+      "CALL_ELSEWHERE": 631,
       "CALL_INDIRECT": 655076,
-      "CALL_LINKED": 606970,
-      "JUMP_LOOP": 607152,
-      "RET_LEFT": 77,
-      "RET_TO_CALL": 607189,
-      "TRANSFER": 47532
+      "CALL_LINKED": 606012,
+      "JUMP_LOOP": 654408,
+      "RET_LEFT": 76,
+      "RET_TO_CALL": 654445,
+      "TRANSFER": 1234
      }
     },
     {
@@ -129,10 +135,12 @@
      "regions": 513,
      "mechanisms": {
       "APART_UNPREDICTED": 655076,
-      "CALL_ELSEWHERE": 613159,
+      "CALL_ELSEWHERE": 607820,
       "CALL_INDIRECT": 655076,
-      "RET_LEFT": 607266,
-      "TRANSFER": 1261654
+      "JUMP_LOOP": 47256,
+      "RET_LEFT": 607041,
+      "RET_TO_CALL": 47256,
+      "TRANSFER": 1214398
      }
     }
    ]
@@ -146,7 +154,7 @@
      "regions": 9,
      "mechanisms": {
       "APART_UNPREDICTED": 62099,
-      "CALL_ELSEWHERE": 304,
+      "CALL_ELSEWHERE": 308,
       "CALL_INDIRECT": 62099,
       "CALL_LINKED": 61791,
       "CALL_PREDICTED": 592944,
@@ -163,7 +171,7 @@
      "regions": 9,
      "mechanisms": {
       "APART_UNPREDICTED": 62099,
-      "CALL_ELSEWHERE": 62095,
+      "CALL_ELSEWHERE": 62099,
       "CALL_INDIRECT": 62099,
       "CALL_PREDICTED": 592944,
       "JUMP_LOOP": 592872,
@@ -183,7 +191,7 @@
      "regions": 9,
      "mechanisms": {
       "APART_UNPREDICTED": 45523,
-      "CALL_ELSEWHERE": 606,
+      "CALL_ELSEWHERE": 609,
       "CALL_INDIRECT": 45523,
       "CALL_LINKED": 44914,
       "CALL_PREDICTED": 609671,
@@ -200,7 +208,7 @@
      "regions": 9,
      "mechanisms": {
       "APART_UNPREDICTED": 45523,
-      "CALL_ELSEWHERE": 45520,
+      "CALL_ELSEWHERE": 45523,
       "CALL_INDIRECT": 45523,
       "CALL_PREDICTED": 609671,
       "JUMP_LOOP": 609578,
@@ -240,21 +248,21 @@
     {
      "retired": 6944552,
      "eax": "44b3d",
-     "regions": 3,
+     "regions": 2,
      "mechanisms": {
-      "JUMP_LOOP": 245084,
+      "JUMP_LOOP": 245143,
       "RET_LEFT": 20,
-      "TRANSFER": 137
+      "TRANSFER": 78
      }
     },
     {
      "retired": 6944552,
      "eax": "44b3d",
-     "regions": 3,
+     "regions": 2,
      "mechanisms": {
-      "JUMP_LOOP": 245084,
+      "JUMP_LOOP": 245143,
       "RET_LEFT": 20,
-      "TRANSFER": 137
+      "TRANSFER": 78
      }
     }
    ]
@@ -288,21 +296,21 @@
     {
      "retired": 6944547,
      "eax": "44b3d",
-     "regions": 3,
+     "regions": 2,
      "mechanisms": {
-      "JUMP_LOOP": 245084,
+      "JUMP_LOOP": 245143,
       "RET_LEFT": 20,
-      "TRANSFER": 137
+      "TRANSFER": 78
      }
     },
     {
      "retired": 6944547,
      "eax": "44b3d",
-     "regions": 3,
+     "regions": 2,
      "mechanisms": {
-      "JUMP_LOOP": 245084,
+      "JUMP_LOOP": 245143,
       "RET_LEFT": 20,
-      "TRANSFER": 137
+      "TRANSFER": 78
      }
     }
    ]
@@ -316,7 +324,7 @@
      "regions": 5,
      "mechanisms": {
       "APART_UNPREDICTED": 11573,
-      "CALL_ELSEWHERE": 2,
+      "CALL_ELSEWHERE": 3,
       "CALL_INDIRECT": 11098,
       "CALL_LEFT": 475,
       "CALL_LINKED": 11095,
@@ -437,36 +445,36 @@
     {
      "retired": 21934180,
      "eax": "e8719b10",
-     "regions": 2585,
+     "regions": 2547,
      "mechanisms": {
       "APART_FULL": 49303,
-      "CALL_ELSEWHERE": 300,
-      "CALL_FORMED": 1361,
-      "CALL_LINKED": 49294,
+      "CALL_ELSEWHERE": 157,
+      "CALL_FORMED": 1364,
+      "CALL_LINKED": 37298,
       "CALL_REL": 49303,
-      "JUMP_LOOP": 29185,
-      "JUMP_OUT": 117,
-      "RET_FORMED": 1199,
-      "RET_LEFT": 37246,
-      "RET_TO_CALL": 48994,
-      "TRANSFER": 75117
+      "JUMP_LOOP": 29211,
+      "JUMP_OUT": 84,
+      "RET_FORMED": 1201,
+      "RET_LEFT": 37244,
+      "RET_TO_CALL": 49146,
+      "TRANSFER": 86416
      }
     },
     {
      "retired": 21934180,
      "eax": "e8719b10",
-     "regions": 2585,
+     "regions": 2542,
      "mechanisms": {
       "APART_FULL": 49303,
-      "CALL_ELSEWHERE": 41184,
-      "CALL_FORMED": 1366,
+      "CALL_ELSEWHERE": 41064,
+      "CALL_FORMED": 1369,
       "CALL_REL": 49303,
-      "JUMP_LOOP": 5492,
-      "JUMP_OUT": 28934,
-      "RET_FORMED": 1199,
-      "RET_LEFT": 78123,
-      "RET_TO_CALL": 8117,
-      "TRANSFER": 165289
+      "JUMP_LOOP": 5488,
+      "JUMP_OUT": 28936,
+      "RET_FORMED": 1206,
+      "RET_LEFT": 78065,
+      "RET_TO_CALL": 8239,
+      "TRANSFER": 164582
      }
     }
    ]
@@ -477,52 +485,52 @@
     {
      "retired": 148911168,
      "eax": "136cc9c",
-     "regions": 253,
+     "regions": 196,
      "mechanisms": {
-      "APART_BLOCKS": 1035148,
-      "APART_FULL": 64121,
-      "APART_NESTED": 180523,
-      "APART_TRANSLATED": 186009,
-      "APART_UNPREDICTED": 33446,
-      "CALL_ELSEWHERE": 9446,
-      "CALL_FORMED": 632507,
-      "CALL_INDIRECT": 33446,
-      "CALL_LEFT": 86164,
-      "CALL_LINKED": 1411373,
-      "CALL_PREDICTED": 29073,
-      "CALL_REL": 1379637,
-      "JUMP_DISPATCH": 1206738,
-      "JUMP_LOOP": 1639232,
-      "JUMP_OUT": 32067,
-      "RET_FORMED": 604688,
-      "RET_LEFT": 164505,
-      "RET_TO_CALL": 1403230,
-      "TRANSFER": 947347
+      "APART_BLOCKS": 1019472,
+      "APART_FULL": 64288,
+      "APART_NESTED": 201903,
+      "APART_TRANSLATED": 186982,
+      "APART_UNPREDICTED": 35091,
+      "CALL_ELSEWHERE": 9498,
+      "CALL_FORMED": 622949,
+      "CALL_INDIRECT": 35091,
+      "CALL_LEFT": 83226,
+      "CALL_LINKED": 1404901,
+      "CALL_PREDICTED": 30368,
+      "CALL_REL": 1389419,
+      "JUMP_DISPATCH": 1207923,
+      "JUMP_LOOP": 1644369,
+      "JUMP_OUT": 33316,
+      "RET_FORMED": 597804,
+      "RET_LEFT": 159670,
+      "RET_TO_CALL": 1415012,
+      "TRANSFER": 882373
      }
     },
     {
      "retired": 148911168,
      "eax": "136cc9c",
-     "regions": 256,
+     "regions": 196,
      "mechanisms": {
-      "APART_BLOCKS": 1000445,
+      "APART_BLOCKS": 987082,
       "APART_FULL": 62315,
-      "APART_NESTED": 224266,
-      "APART_TRANSLATED": 184627,
-      "APART_UNPREDICTED": 34157,
-      "CALL_ELSEWHERE": 1363101,
-      "CALL_FORMED": 624635,
-      "CALL_INDIRECT": 34157,
-      "CALL_LEFT": 83988,
-      "CALL_PREDICTED": 30538,
-      "CALL_REL": 1387665,
-      "JUMP_DISPATCH": 1190949,
-      "JUMP_LOOP": 1603025,
-      "JUMP_OUT": 127475,
-      "RET_FORMED": 545866,
-      "RET_LEFT": 1568074,
-      "RET_TO_CALL": 58357,
-      "TRANSFER": 3844839
+      "APART_NESTED": 236150,
+      "APART_TRANSLATED": 200460,
+      "APART_UNPREDICTED": 38181,
+      "CALL_ELSEWHERE": 1368890,
+      "CALL_FORMED": 607726,
+      "CALL_INDIRECT": 38181,
+      "CALL_LEFT": 91739,
+      "CALL_PREDICTED": 29152,
+      "CALL_REL": 1394268,
+      "JUMP_DISPATCH": 1216742,
+      "JUMP_LOOP": 1606006,
+      "JUMP_OUT": 132369,
+      "RET_FORMED": 552353,
+      "RET_LEFT": 1556391,
+      "RET_TO_CALL": 63559,
+      "TRANSFER": 3814032
      }
     }
    ]
@@ -536,12 +544,14 @@
      "regions": 1,
      "mechanisms": {
       "APART_SHAPE": 199598,
-      "CALL_ELSEWHERE": 4680,
+      "CALL_ELSEWHERE": 141,
       "CALL_FORMED": 3,
       "CALL_LINKED": 78,
       "CALL_REL": 199598,
-      "RET_LEFT": 96,
-      "TRANSFER": 199533,
+      "JUMP_LOOP": 199457,
+      "RET_LEFT": 72,
+      "RET_TO_CALL": 199457,
+      "TRANSFER": 76,
       "WINDOW_HIT": 84
      }
     },
@@ -551,11 +561,13 @@
      "regions": 1,
      "mechanisms": {
       "APART_SHAPE": 199598,
-      "CALL_ELSEWHERE": 4680,
+      "CALL_ELSEWHERE": 141,
       "CALL_FORMED": 3,
       "CALL_REL": 199598,
-      "RET_LEFT": 96,
-      "TRANSFER": 199611,
+      "JUMP_LOOP": 199457,
+      "RET_LEFT": 72,
+      "RET_TO_CALL": 199457,
+      "TRANSFER": 154,
       "WINDOW_HIT": 84
      }
     }
@@ -692,18 +704,18 @@
     {
      "retired": 14242339,
      "eax": "b3512e4a",
-     "regions": 3,
+     "regions": 2,
      "mechanisms": {
       "APART_BLOCKS": 20,
       "CALL_ELSEWHERE": 20,
-      "CALL_FORMED": 414862,
+      "CALL_FORMED": 414863,
       "CALL_REL": 20,
-      "JUMP_DISPATCH": 217694,
-      "JUMP_LOOP": 1294985,
-      "JUMP_OUT": 26080,
-      "RET_FORMED": 388767,
-      "RET_LEFT": 26347,
-      "TRANSFER": 52239
+      "JUMP_DISPATCH": 111470,
+      "JUMP_LOOP": 1348098,
+      "JUMP_OUT": 105051,
+      "RET_FORMED": 414625,
+      "RET_LEFT": 491,
+      "TRANSFER": 52960
      }
     }
    ]
@@ -714,28 +726,28 @@
     {
      "retired": 9407599,
      "eax": "999fcee0",
-     "regions": 8,
+     "regions": 4,
      "mechanisms": {
       "APART_UNPREDICTED": 135320,
-      "CALL_ELSEWHERE": 616,
+      "CALL_ELSEWHERE": 630,
       "CALL_INDIRECT": 135320,
       "CALL_LINKED": 134690,
       "CALL_PREDICTED": 477740,
       "JUMP_LOOP": 209400,
       "JUMP_OUT": 267,
-      "RET_FORMED": 477740,
-      "RET_LEFT": 34,
+      "RET_FORMED": 477741,
+      "RET_LEFT": 33,
       "RET_TO_CALL": 134690,
-      "TRANSFER": 14
+      "TRANSFER": 13
      }
     },
     {
      "retired": 9407599,
      "eax": "999fcee0",
-     "regions": 8,
+     "regions": 4,
      "mechanisms": {
       "APART_UNPREDICTED": 135319,
-      "CALL_ELSEWHERE": 135315,
+      "CALL_ELSEWHERE": 135319,
       "CALL_INDIRECT": 135319,
       "CALL_PREDICTED": 477741,
       "JUMP_LOOP": 164479,
@@ -777,13 +789,13 @@
      "regions": 4097,
      "mechanisms": {
       "APART_UNPREDICTED": 655026,
-      "CALL_ELSEWHERE": 7155,
+      "CALL_ELSEWHERE": 4158,
       "CALL_INDIRECT": 655026,
-      "CALL_LINKED": 379993,
-      "JUMP_LOOP": 380009,
-      "RET_LEFT": 42,
-      "RET_TO_CALL": 380033,
-      "TRANSFER": 270921
+      "CALL_LINKED": 380033,
+      "JUMP_LOOP": 650868,
+      "RET_LEFT": 58,
+      "RET_TO_CALL": 650868,
+      "TRANSFER": 22
      }
     },
     {
@@ -792,10 +804,12 @@
      "regions": 4097,
      "mechanisms": {
       "APART_UNPREDICTED": 655026,
-      "CALL_ELSEWHERE": 388072,
+      "CALL_ELSEWHERE": 384167,
       "CALL_INDIRECT": 655026,
-      "RET_LEFT": 380075,
-      "TRANSFER": 1030923
+      "JUMP_LOOP": 270859,
+      "RET_LEFT": 380015,
+      "RET_TO_CALL": 270859,
+      "TRANSFER": 760064
      }
     }
    ]
@@ -809,13 +823,13 @@
      "regions": 4097,
      "mechanisms": {
       "APART_UNPREDICTED": 655055,
-      "CALL_ELSEWHERE": 7536,
+      "CALL_ELSEWHERE": 4180,
       "CALL_INDIRECT": 655055,
-      "CALL_LINKED": 385373,
-      "JUMP_LOOP": 385375,
-      "RET_LEFT": 33,
-      "RET_TO_CALL": 385416,
-      "TRANSFER": 265556
+      "CALL_LINKED": 385416,
+      "JUMP_LOOP": 650875,
+      "RET_LEFT": 66,
+      "RET_TO_CALL": 650875,
+      "TRANSFER": 13
      }
     },
     {
@@ -824,10 +838,12 @@
      "regions": 4097,
      "mechanisms": {
       "APART_UNPREDICTED": 655055,
-      "CALL_ELSEWHERE": 393428,
+      "CALL_ELSEWHERE": 389555,
       "CALL_INDIRECT": 655055,
-      "RET_LEFT": 385449,
-      "TRANSFER": 1036304
+      "JUMP_LOOP": 265500,
+      "RET_LEFT": 385381,
+      "RET_TO_CALL": 265500,
+      "TRANSFER": 770804
      }
     }
    ]
@@ -841,13 +857,13 @@
      "regions": 513,
      "mechanisms": {
       "APART_UNPREDICTED": 655026,
-      "CALL_ELSEWHERE": 1438,
+      "CALL_ELSEWHERE": 677,
       "CALL_INDIRECT": 655026,
-      "CALL_LINKED": 602339,
-      "JUMP_LOOP": 602398,
-      "RET_LEFT": 41,
-      "RET_TO_CALL": 602454,
-      "TRANSFER": 52087
+      "CALL_LINKED": 602454,
+      "JUMP_LOOP": 654349,
+      "RET_LEFT": 97,
+      "RET_TO_CALL": 654349,
+      "TRANSFER": 21
      }
     },
     {
@@ -856,10 +872,12 @@
      "regions": 513,
      "mechanisms": {
       "APART_UNPREDICTED": 655026,
-      "CALL_ELSEWHERE": 610372,
+      "CALL_ELSEWHERE": 603075,
       "CALL_INDIRECT": 655026,
-      "RET_LEFT": 602495,
-      "TRANSFER": 1256824
+      "JUMP_LOOP": 51951,
+      "RET_LEFT": 602379,
+      "RET_TO_CALL": 51951,
+      "TRANSFER": 1204873
      }
     }
    ]
@@ -873,13 +891,13 @@
      "regions": 513,
      "mechanisms": {
       "APART_UNPREDICTED": 655055,
-      "CALL_ELSEWHERE": 1473,
+      "CALL_ELSEWHERE": 665,
       "CALL_INDIRECT": 655055,
-      "CALL_LINKED": 605927,
-      "JUMP_LOOP": 606299,
-      "RET_LEFT": 112,
-      "RET_TO_CALL": 606299,
-      "TRANSFER": 48555
+      "CALL_LINKED": 606299,
+      "JUMP_LOOP": 654390,
+      "RET_LEFT": 111,
+      "RET_TO_CALL": 654390,
+      "TRANSFER": 92
      }
     },
     {
@@ -888,10 +906,12 @@
      "regions": 513,
      "mechanisms": {
       "APART_UNPREDICTED": 655055,
-      "CALL_ELSEWHERE": 612549,
+      "CALL_ELSEWHERE": 606964,
       "CALL_INDIRECT": 655055,
-      "RET_LEFT": 606411,
-      "TRANSFER": 1260781
+      "JUMP_LOOP": 48091,
+      "RET_LEFT": 606028,
+      "RET_TO_CALL": 48091,
+      "TRANSFER": 1212690
      }
     }
    ]
@@ -905,14 +925,14 @@
      "regions": 9,
      "mechanisms": {
       "APART_UNPREDICTED": 82790,
-      "CALL_ELSEWHERE": 356,
+      "CALL_ELSEWHERE": 364,
       "CALL_INDIRECT": 82790,
       "CALL_LINKED": 82430,
       "CALL_PREDICTED": 572224,
       "JUMP_LOOP": 654598,
       "RET_FORMED": 572224,
-      "RET_LEFT": 43,
-      "RET_TO_CALL": 82430,
+      "RET_LEFT": 47,
+      "RET_TO_CALL": 82426,
       "TRANSFER": 23
      }
     },
@@ -922,7 +942,7 @@
      "regions": 9,
      "mechanisms": {
       "APART_UNPREDICTED": 82790,
-      "CALL_ELSEWHERE": 82786,
+      "CALL_ELSEWHERE": 82790,
       "CALL_INDIRECT": 82790,
       "CALL_PREDICTED": 572224,
       "JUMP_LOOP": 572172,
@@ -942,7 +962,7 @@
      "regions": 9,
      "mechanisms": {
       "APART_UNPREDICTED": 62375,
-      "CALL_ELSEWHERE": 355,
+      "CALL_ELSEWHERE": 363,
       "CALL_INDIRECT": 62375,
       "CALL_LINKED": 62012,
       "CALL_PREDICTED": 592666,
@@ -959,7 +979,7 @@
      "regions": 9,
      "mechanisms": {
       "APART_UNPREDICTED": 62375,
-      "CALL_ELSEWHERE": 62367,
+      "CALL_ELSEWHERE": 62375,
       "CALL_INDIRECT": 62375,
       "CALL_PREDICTED": 592666,
       "JUMP_LOOP": 592594,
@@ -1025,15 +1045,15 @@
      "regions": 4,
      "mechanisms": {
       "APART_UNPREDICTED": 10373,
-      "CALL_ELSEWHERE": 321,
+      "CALL_ELSEWHERE": 323,
       "CALL_INDIRECT": 10373,
       "CALL_LINKED": 10052,
       "CALL_PREDICTED": 25627,
       "JUMP_LOOP": 73276,
-      "JUMP_OUT": 321,
+      "JUMP_OUT": 323,
       "RET_FORMED": 25627,
-      "RET_LEFT": 20,
-      "RET_TO_CALL": 10052
+      "RET_LEFT": 22,
+      "RET_TO_CALL": 10050
      }
     },
     {
@@ -1060,38 +1080,38 @@
     {
      "retired": 21524912,
      "eax": "e8719b10",
-     "regions": 2584,
+     "regions": 2548,
      "mechanisms": {
       "APART_FULL": 49198,
-      "CALL_ELSEWHERE": 333,
+      "CALL_ELSEWHERE": 189,
       "CALL_FORMED": 1374,
       "CALL_LEFT": 20,
-      "CALL_LINKED": 49176,
+      "CALL_LINKED": 32142,
       "CALL_REL": 49178,
-      "JUMP_LOOP": 29112,
-      "JUMP_OUT": 154,
+      "JUMP_LOOP": 29141,
+      "JUMP_OUT": 118,
       "RET_FORMED": 1216,
-      "RET_LEFT": 37268,
-      "RET_TO_CALL": 48843,
-      "TRANSFER": 75352
+      "RET_LEFT": 37269,
+      "RET_TO_CALL": 48989,
+      "TRANSFER": 91704
      }
     },
     {
      "retired": 21524912,
      "eax": "e8719b10",
-     "regions": 2584,
+     "regions": 2543,
      "mechanisms": {
       "APART_FULL": 49198,
-      "CALL_ELSEWHERE": 41021,
+      "CALL_ELSEWHERE": 40910,
       "CALL_FORMED": 1380,
       "CALL_LEFT": 20,
       "CALL_REL": 49178,
       "JUMP_LOOP": 5507,
-      "JUMP_OUT": 28888,
-      "RET_FORMED": 1216,
-      "RET_LEFT": 77956,
-      "RET_TO_CALL": 8155,
-      "TRANSFER": 165223
+      "JUMP_OUT": 28893,
+      "RET_FORMED": 1222,
+      "RET_LEFT": 77913,
+      "RET_TO_CALL": 8268,
+      "TRANSFER": 164527
      }
     }
    ]
@@ -1102,52 +1122,52 @@
     {
      "retired": 128274781,
      "eax": "136cc9c",
-     "regions": 231,
+     "regions": 172,
      "mechanisms": {
-      "APART_BLOCKS": 1030477,
-      "APART_FULL": 63226,
-      "APART_NESTED": 184344,
-      "APART_TRANSLATED": 179410,
-      "APART_UNPREDICTED": 32235,
-      "CALL_ELSEWHERE": 8888,
-      "CALL_FORMED": 628902,
-      "CALL_INDIRECT": 32235,
-      "CALL_LEFT": 84253,
-      "CALL_LINKED": 1403749,
-      "CALL_PREDICTED": 31375,
-      "CALL_REL": 1373204,
-      "JUMP_DISPATCH": 1215087,
-      "JUMP_LOOP": 1604245,
-      "JUMP_OUT": 93108,
-      "RET_FORMED": 620916,
-      "RET_LEFT": 143362,
-      "RET_TO_CALL": 1396168,
-      "TRANSFER": 815897
+      "APART_BLOCKS": 985368,
+      "APART_FULL": 63230,
+      "APART_NESTED": 236635,
+      "APART_TRANSLATED": 171028,
+      "APART_UNPREDICTED": 32909,
+      "CALL_ELSEWHERE": 9349,
+      "CALL_FORMED": 629005,
+      "CALL_INDIRECT": 32909,
+      "CALL_LEFT": 83185,
+      "CALL_LINKED": 1377999,
+      "CALL_PREDICTED": 31801,
+      "CALL_REL": 1373076,
+      "JUMP_DISPATCH": 1214672,
+      "JUMP_LOOP": 1610953,
+      "JUMP_OUT": 101019,
+      "RET_FORMED": 623021,
+      "RET_LEFT": 140799,
+      "RET_TO_CALL": 1396636,
+      "TRANSFER": 822208
      }
     },
     {
      "retired": 128274781,
      "eax": "136cc9c",
-     "regions": 232,
+     "regions": 167,
      "mechanisms": {
-      "APART_BLOCKS": 1046207,
+      "APART_BLOCKS": 986928,
       "APART_FULL": 54885,
-      "APART_NESTED": 165088,
-      "APART_TRANSLATED": 195853,
-      "APART_UNPREDICTED": 37889,
-      "CALL_ELSEWHERE": 1305855,
-      "CALL_FORMED": 621124,
-      "CALL_INDIRECT": 37889,
-      "CALL_LEFT": 81046,
-      "CALL_PREDICTED": 28928,
-      "CALL_REL": 1380987,
-      "JUMP_DISPATCH": 1205901,
-      "JUMP_LOOP": 1546924,
-      "JUMP_OUT": 146542,
-      "RET_FORMED": 496565,
-      "RET_LEFT": 1551187,
-      "RET_TO_CALL": 112694,
-      "TRANSFER": 3772817
+      "APART_NESTED": 236687,
+      "APART_TRANSLATED": 174465,
+      "APART_UNPREDICTED": 33746,
+      "CALL_ELSEWHERE": 1339347,
+      "CALL_FORMED": 632153,
+      "CALL_INDIRECT": 33746,
+      "CALL_LEFT": 83036,
+      "CALL_PREDICTED": 31112,
+      "CALL_REL": 1369929,
+      "JUMP_DISPATCH": 1206845,
+      "JUMP_LOOP": 1567393,
+      "JUMP_OUT": 153980,
+      "RET_FORMED": 554043,
+      "RET_LEFT": 1542076,
+      "RET_TO_CALL": 64328,
+      "TRANSFER": 3726909
      }
     }
    ]
@@ -1161,13 +1181,15 @@
      "regions": 1,
      "mechanisms": {
       "APART_SHAPE": 199598,
-      "CALL_ELSEWHERE": 3505,
+      "CALL_ELSEWHERE": 334,
       "CALL_FORMED": 3,
-      "CALL_LINKED": 239,
+      "CALL_LINKED": 292,
       "CALL_REL": 199598,
-      "RET_LEFT": 258,
-      "TRANSFER": 199561,
-      "WINDOW_HIT": 487
+      "JUMP_LOOP": 199264,
+      "RET_LEFT": 288,
+      "RET_TO_CALL": 199264,
+      "TRANSFER": 291,
+      "WINDOW_HIT": 593
      }
     },
     {
@@ -1176,12 +1198,14 @@
      "regions": 1,
      "mechanisms": {
       "APART_SHAPE": 199598,
-      "CALL_ELSEWHERE": 3505,
+      "CALL_ELSEWHERE": 334,
       "CALL_FORMED": 3,
       "CALL_REL": 199598,
-      "RET_LEFT": 258,
-      "TRANSFER": 199800,
-      "WINDOW_HIT": 250
+      "JUMP_LOOP": 199264,
+      "RET_LEFT": 288,
+      "RET_TO_CALL": 199264,
+      "TRANSFER": 583,
+      "WINDOW_HIT": 303
      }
     }
    ]
@@ -1319,18 +1343,18 @@
     {
      "retired": 13554839,
      "eax": "b3512e4a",
-     "regions": 3,
+     "regions": 2,
      "mechanisms": {
       "APART_BYTES": 20,
       "CALL_ELSEWHERE": 20,
-      "CALL_FORMED": 414844,
+      "CALL_FORMED": 414845,
       "CALL_REL": 20,
-      "JUMP_DISPATCH": 218071,
-      "JUMP_LOOP": 1294620,
-      "JUMP_OUT": 26065,
-      "RET_FORMED": 388724,
-      "RET_LEFT": 26390,
-      "TRANSFER": 52249
+      "JUMP_DISPATCH": 111770,
+      "JUMP_LOOP": 1347942,
+      "JUMP_OUT": 104903,
+      "RET_FORMED": 414581,
+      "RET_LEFT": 535,
+      "TRANSFER": 52925
      }
     }
    ]
@@ -1341,35 +1365,36 @@
     {
      "retired": 8264239,
      "eax": "999fcee0",
-     "regions": 9,
+     "regions": 4,
      "mechanisms": {
-      "APART_UNPREDICTED": 121540,
-      "CALL_ELSEWHERE": 266,
-      "CALL_INDIRECT": 121540,
-      "CALL_LINKED": 120713,
-      "CALL_PREDICTED": 491329,
-      "JUMP_LOOP": 204383,
-      "JUMP_OUT": 28,
-      "RET_FORMED": 491329,
-      "RET_LEFT": 127,
-      "RET_TO_CALL": 120804,
-      "TRANSFER": 929
+      "APART_UNPREDICTED": 116362,
+      "CALL_ELSEWHERE": 28,
+      "CALL_INDIRECT": 116362,
+      "CALL_LINKED": 115731,
+      "CALL_PREDICTED": 496507,
+      "JUMP_LOOP": 204628,
+      "JUMP_OUT": 32,
+      "RET_FORMED": 496507,
+      "RET_LEFT": 38,
+      "RET_TO_CALL": 116334,
+      "TRANSFER": 21
      }
     },
     {
      "retired": 8264239,
      "eax": "999fcee0",
-     "regions": 9,
+     "regions": 4,
      "mechanisms": {
       "APART_UNPREDICTED": 116362,
-      "CALL_ELSEWHERE": 116180,
+      "CALL_ELSEWHERE": 115743,
       "CALL_INDIRECT": 116362,
       "CALL_PREDICTED": 496507,
-      "JUMP_LOOP": 164092,
-      "JUMP_OUT": 20,
+      "JUMP_LOOP": 164213,
+      "JUMP_OUT": 147,
       "RET_FORMED": 496507,
-      "RET_LEFT": 115753,
-      "TRANSFER": 232086
+      "RET_LEFT": 115628,
+      "RET_TO_CALL": 619,
+      "TRANSFER": 231467
      }
     }
    ]

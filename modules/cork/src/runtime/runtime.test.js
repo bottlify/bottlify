@@ -12,7 +12,7 @@ import { PageFlag } from './pages.js';
 import { Body, trimBodyBuffers } from '../wasm/encoder.js';
 import { createCorkRuntime } from './runtime.js';
 import { eflagsOf } from '../emit/flags.js';
-import { CallStack } from '../emit/region.js';
+import { CallStack } from '../emit/calls.js';
 import { measuredCallDepth } from './stack-probe.js';
 import { features as probeFeatures } from '../wasm/features.js';
 import { threadCpuMs } from '../../../../tools/fixtures/cpu-time.mjs';
@@ -212,7 +212,8 @@ test('a formed-in leaf two tops reach takes an exchanged stack as it is', async(
         const top = view.getUint8(m.layout.x87Top);
         if (m.runtime.entryOf(eip, top) < 0)
         {
-            m.runtime.noteHot(eip, top);
+            // At once, not after the arrivals a further top waits for.
+            m.runtime.noteHot(eip, top, 256);
             await m.runtime.translatePending();
         }
         m.runtime.run(m.runtime.entryOf(eip, top), 100);
@@ -2566,9 +2567,12 @@ test('a second x87 top at an entry is a miss of its own, not done for every top'
         assert.equal(await m.runtime.translatePending(), 1);
         assert.ok(m.runtime.entryOf(CODE, 0) >= 0);
         assert.equal(m.runtime.entryOf(CODE, 1), -1, 'nothing for top 1 yet');
-        // A machine arriving with top 1: the entry at top 0 is no answer, so
-        // the runtime notes the top and forms a second region for it.
-        m.runtime.noteHot(CODE, 1);
+        // A machine arriving with top 1, again and again: the entry at top 0 is no
+        // answer, so the runtime notes the top and forms a second region for it.
+        for (let met = 0; met < 64; met++)
+        {
+            m.runtime.entryOf(CODE, 1);
+        }
         assert.equal(await m.runtime.translatePending(), 1, 'a region for top 1');
         assert.ok(m.runtime.entryOf(CODE, 1) >= 0, 'top 1 runs now');
         assert.ok(m.runtime.entryOf(CODE, 0) >= 0, 'top 0 keeps its own');
@@ -2580,6 +2584,47 @@ test('a second x87 top at an entry is a miss of its own, not done for every top'
         assert.equal(m.runtime.diagnostics().exits.untranslated, before,
             'the exit count stopped growing');
     });
+
+test('a second x87 top is translated once met as often as any code',
+    async()=>{
+        const m = machine();
+        // fld1; fstp st0; ret, met first with a value on the stack.
+        const f = CODE + 0x100;
+        m.write(f, [0xd9, 0xe8, 0xdd, 0xd8, 0xc3]);
+        m.runtime.noteHot(f, 7);
+        await m.runtime.translatePending();
+        const regions = ()=>/** @type {any} */ (m.runtime.diagnostics()).regions;
+        assert.equal(regions(), 1);
+        for (let met = 1; met < 64; met++)
+        {
+            assert.equal(m.runtime.entryOf(f, 0), -1);
+        }
+        assert.equal(await m.runtime.translatePending(), 0, 'met 63 times');
+        m.runtime.entryOf(f, 0);
+        assert.equal(await m.runtime.translatePending(), 1);
+        assert.ok(m.runtime.entryOf(f, 0) >= 0);
+        assert.ok(m.runtime.entryOf(f, 7) >= 0, 'the first keeps its own');
+    });
+
+test('a callee held for one x87 top is not batched for the top of a call to it', async()=>{
+    for (const held of [false, true])
+    {
+        const m = machine({ leafCalls: false });
+        // F: fld1; fstp st0; ret. CODE: fld1; call F; fstp st0; hlt - it calls F at top 7.
+        const f = CODE + 0x100;
+        m.write(f, [0xd9, 0xe8, 0xdd, 0xd8, 0xc3]);
+        m.write(CODE, [0xd9, 0xe8, 0xe8, 0xf9, 0, 0, 0, 0xdd, 0xd8, 0xf4]);
+        if (held)
+        {
+            m.runtime.noteHot(f, 0);
+            await m.runtime.translatePending();
+        }
+        m.runtime.noteHot(CODE, 0);
+        await m.runtime.translatePending();
+        assert.ok(m.runtime.entryOf(CODE, 0) >= 0);
+        assert.equal(m.runtime.entryOf(f, 7) >= 0, !held, `held: ${held}`);
+    }
+});
 
 test('the miss count is per top, so a flood at a served top cannot withhold another',
     async()=>{
@@ -2643,7 +2688,8 @@ test('with a store, a relinked region runs through collections, its batches held
         setFlagsFromString('--expose-gc');
         const gc = /** @type {() => void} */ (runInNewContext('gc'));
         const settle = ()=>new Promise(resolve=>setTimeout(resolve, 0));
-        const m = machine({ relinkAfter: 1, relinkQuiet: 0, store: memoryTranslationStore(),
+        const m = machine({ absorb: false,
+            relinkAfter: 1, relinkQuiet: 0, relinkUnrun: true, store: memoryTranslationStore(),
             bundleId: 'test' });
         m.write(CODE + 0x100, [0x43, 0xeb, 0x01, 0x90, 0x49, 0xf4]);
         m.runtime.noteHot(CODE + 0x104);
@@ -2690,7 +2736,9 @@ test('a stored region names the module its code is in, the relinked one once rel
         };
         // The store answers through a turn: each batch is published after one.
         const settle = ()=>new Promise(resolve=>setTimeout(resolve, 0));
-        const m = machine({ relinkAfter: 1, relinkQuiet: 0, store, bundleId: 'test' });
+        const m = machine({ relinkAfter: 1, relinkQuiet: 0, relinkUnrun: true,
+            store, bundleId: 'test',
+            absorb: false });
         m.write(CODE + 0x100, [0x43, 0xeb, 0x01, 0x90, 0x49, 0xf4]);
         m.runtime.noteHot(CODE + 0x104);
         m.runtime.noteHot(CODE + 0x104);
@@ -2749,7 +2797,8 @@ test('a relink gathers the running regions into one module; an entry another reg
     + ' holds keeps running that region\'s code', async()=>{
     // B at CODE+0x104: dec ecx; hlt. A at CODE+0x100: inc ebx; jmp CODE+0x104 -- A holds a
     // block at B's address, whose entry is B's (label 0 in B, label 1 in A).
-    const m = machine({ relinkAfter: 1, relinkQuiet: 0 });
+    // Both kept, as where the later one lacks an entry of the first.
+    const m = machine({ relinkAfter: 1, relinkQuiet: 0, absorb: false });
     m.write(CODE + 0x100, [0x43, 0xeb, 0x01, 0x90, 0x49, 0xf4]);
     m.runtime.noteHot(CODE + 0x104);
     m.runtime.noteHot(CODE + 0x104);
@@ -3300,6 +3349,144 @@ test('a ret that both answers the call waiting for it and returns to a call its 
         'no call left behind to come back up through the transfer');
     assert.equal(new DataView(m.memory.buffer).getUint32(m.layout.regs + CallStack.DEPTH, true),
         0, 'no call left waiting');
+});
+
+for (const callReturn of [true, false])
+{
+    test(`what the host runs inside a trap does not answer the calls that wait under it${
+        callReturn ? '' : ', nor where none does'}`, async()=>{
+        // call F; inc ebx; hlt. F: mov dx, PORT; out dx, eax; ret. In the trap G is run, on a
+        // stack whose return address is the one the call to F waits at: inc esi; ret.
+        const PORT = 0xb077;
+        const back = CODE + 5;
+        /** @type {string[]} */
+        const inside = [];
+        const m = machine({ trapPort: PORT, leafCalls: false, callReturn }, undefined, { trap: ()=>{
+            const view = new DataView(m.memory.buffer);
+            const eip = view.getUint32(m.layout.eip, true);
+            m.write(0x70000, le32(back));
+            m.setReg(4, 0x70000);
+            inside.push(m.runtime.run(m.runtime.entryOf(0x1200), 1000).kind);
+            m.setReg(4, 0x80000 - 4);
+            view.setUint32(m.layout.eip, eip, true);
+            return 0;
+        } });
+        m.write(CODE, [0xe8, 0xfb, 0, 0, 0, 0x43, 0xf4]);
+        m.write(0x1100, [0x66, 0xba, PORT & 0xff, PORT >> 8, 0xef, 0xc3]);
+        m.write(0x1200, [0x46, 0xc3]);
+        m.setReg(4, 0x80000);
+        for (const at of [CODE, 0x1100, 0x1200])
+        {
+            m.runtime.noteHot(at);
+            await m.runtime.translatePending();
+        }
+        assert.equal(m.runtime.run(m.runtime.entryOf(CODE), 1_000_000).kind, 'halt');
+        // G's ret went on to the code after the call, and to its hlt; then F's own did.
+        assert.deepEqual([inside, m.reg(6), m.reg(3)], [['halt'], 1, 2]);
+        assert.equal(new DataView(m.memory.buffer).getUint32(m.layout.regs + CallStack.DEPTH,
+            true), 0, 'no call left waiting');
+    });
+}
+
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test(`a slice whose budget is spent at a ret ends where that goes, none waiting, ${
+        bits}-bit`, async()=>{
+        // L: call F; jmp L. F: add eax, 1; ret. F is entered by itself, returning to L + 5.
+        const layout = ownLayout({ ramSize: 4 << 20, hashSlots: 1 << 16, bits });
+        const memory = new WebAssembly.Memory({ initial: pagesFor(layout, tablesSize(layout)) });
+        const bytes = new Uint8Array(memory.buffer, layout.ramBase);
+        const view = new DataView(memory.buffer);
+        const runtime = createCorkRuntime({ memory, layout, config: { leafCalls: false },
+            read: address=>bytes[address], imports: { trap: ()=>0, rdtsc: ()=>0 } });
+        bytes.set([0xe8, 0xfb, 0, 0, 0, 0xeb, 0xf9], CODE);
+        bytes.set([0x83, 0xc0, 0x01, 0xc3], 0x1100);
+        bytes.set(le32(CODE + 5), 0x80000);
+        for (const at of [CODE, 0x1100])
+        {
+            runtime.noteHot(at);
+            await runtime.translatePending();
+        }
+        for (const budget of [1, 2])
+        {
+            view.setUint32(layout.regs + 4 * (bits / 8), 0x80000, true);
+            assert.equal(runtime.run(runtime.entryOf(0x1100), budget).retired, 2);
+            assert.equal(view.getUint32(layout.eip, true), CODE + 5);
+        }
+    });
+}
+
+test('a block whose stored region cannot be formed here gets one of its own', async()=>{
+    // H: dec ecx; jz OUT; B: test dl, 1; jnz C; inc ebx; jmp H; OUT: hlt. C: add ebx, 5;
+    // xor esi, 3; hlt. The first run knows B's region alone, which holds C; in the second H is
+    // hot while C has not run, so B lies closed in H's loop when C is met.
+    const { memoryTranslationStore } = await import('./cache.js');
+    const store = memoryTranslationStore();
+    const settle = ()=>new Promise(resolve=>setTimeout(resolve, 0));
+    const code = [0x49, 0x74, 0x08, 0xf6, 0xc2, 0x01, 0x0f, 0x85, ...le32(0x1100 - 0x100c),
+        0x43, 0xeb, 0xf1];
+    code[2] = code.length - 3;
+    code.push(0xf4);
+    const other = [0x83, 0xc3, 0x05, 0x83, 0xf6, 0x03, 0xf4];
+    /** @param {number} hot */
+    const run = async hot=>{
+        const m = machine({ store, bundleId: 'test' });
+        m.write(CODE, code);
+        m.write(0x1100, other);
+        await settle();
+        const ran = new Set([CODE, CODE + 3, CODE + 12, CODE + 15]);
+        m.runtime.seenWith?.(address=>ran.has(address));
+        hot === CODE + 3 && ran.add(0x1100);
+        m.runtime.noteHot(hot, 0, 64);
+        for (let turn = 0; turn < 20 && m.runtime.entryOf(hot) < 0; turn++)
+        {
+            await m.runtime.translatePending();
+            await settle();
+        }
+        assert.ok(m.runtime.entryOf(hot) >= 0);
+        ran.add(0x1100);
+        return m;
+    };
+    await (await run(CODE + 3)).runtime.flush();
+    const m = await run(CODE);
+    assert.ok(m.runtime.entryOf(CODE + 3) < 0, 'closed in the loop');
+    let asks = 0;
+    while (m.runtime.entryOf(0x1100) < 0 && asks++ < 50)
+    {
+        m.runtime.noteHot(0x1100, 0, 64);
+        await m.runtime.translatePending();
+        await settle();
+        await m.runtime.translatePending();
+        await settle();
+    }
+    assert.ok(asks > 0 && asks < 12, `${asks} asks`);
+});
+
+test('code run in a trap that goes where no code is, a call waiting, says all it ran', async()=>{
+    // call F; hlt. F: mov dx, PORT; out dx, eax; ret. In the trap: inc esi; inc esi; jmp to the
+    // address nothing lies at, where no call waits.
+    const PORT = 0xb077;
+    /** @type {{ kind: string, retired: number, eip: number }[]} */
+    const inside = [];
+    const m = machine({ trapPort: PORT, leafCalls: false }, undefined, { trap: ()=>{
+        const view = new DataView(m.memory.buffer);
+        const eip = view.getUint32(m.layout.eip, true);
+        const { kind, retired } = m.runtime.run(m.runtime.entryOf(0x1200), 1000);
+        inside.push({ kind, retired, eip: view.getUint32(m.layout.eip, true) });
+        view.setUint32(m.layout.eip, eip, true);
+        return 0;
+    } });
+    m.write(CODE, [0xe8, 0xfb, 0, 0, 0, 0xf4]);
+    m.write(0x1100, [0x66, 0xba, PORT & 0xff, PORT >> 8, 0xef, 0xc3]);
+    m.write(0x1200, [0x46, 0x46, 0xe9, ...le32(0xffffffff - 0x1207)]);
+    m.setReg(4, 0x80000);
+    for (const at of [CODE, 0x1100, 0x1200])
+    {
+        m.runtime.noteHot(at);
+        await m.runtime.translatePending();
+    }
+    assert.equal(m.runtime.run(m.runtime.entryOf(CODE), 1_000_000).kind, 'halt');
+    assert.deepEqual(inside, [{ kind: 'untranslated', retired: 3, eip: 0xffffffff }]);
 });
 
 test('a block profile counts each jump back to a loop\'s head as one', async()=>{
@@ -3930,7 +4117,8 @@ test('a call its prediction takes is not sampled: the calls that still leave are
         t.skip(NO_TAIL_CALLS);
         return;
     }
-    const m = machine({ countTransfers: true, callTargets: true, callReturn: false });
+    const m = machine({ countTransfers: true, callTargets: true, reformWait: 0,
+        callReturn: false });
     const { code, table, slots, f, g, h } = dispatchLoop(1600, 128);
     m.write(CODE, code);
     m.write(table, slots.flatMap(slot=>[slot & 0xff, slot >>> 8 & 0xff, 0, 0]));
@@ -4157,20 +4345,22 @@ test('an indirect call whose callees cannot be formed in is quiet once it comes 
         assert.equal(await counted(), 0);
     });
 
-test('a call site keeps its own budget of forming again: other sites of its region spending'
-    + ' theirs leave it free to take a callee seen late', async()=>{
-    if (!probeFeatures().tailCalls)
-    {
-        return;
-    }
+/**
+ * Three calls of one region, past `blocks` more, each site's callees noted by hand.
+ * @param {number} reformWait @param {number} [blocks]
+ */
+async function threeSites(reformWait, blocks = 0){
     // CODE: call ebx; call esi; call edi; hlt: three sites of one region, and
     // callees `inc edx; ret` four bytes apart past it. The samples are written
     // into the profile by hand, a reading at a time, so the order sites come due
     // in is the test's and no clock decides it: A first with only its first
     // callee (a phase of the program), then B and C, then A's second callee.
-    const m = machine({ callTargets: true, predictAfter: 16, callReturn: false });
+    const m = machine({ callTargets: true, predictAfter: 16, callReturn: false, reformWait });
     const callee = (/** @type {number} */ k)=>CODE + 0x100 + 4 * k;
-    m.write(CODE, [0xff, 0xd3, 0xff, 0xd6, 0xff, 0xd7, 0xf4]);
+    // test eax, eax; jz past it: a block each.
+    const from = CODE + 4 * blocks;
+    m.write(CODE, [...new Array(blocks).fill([0x85, 0xc0, 0x74, 0]).flat(),
+        0xff, 0xd3, 0xff, 0xd6, 0xff, 0xd7, 0xf4]);
     for (let k = 0; k < 6; k++)
     {
         m.write(callee(k), [0x42, 0xc3]);
@@ -4201,7 +4391,39 @@ test('a call site keeps its own budget of forming again: other sites of its regi
             await m.runtime.translatePending();
         }
     };
-    const [a, b, c] = [CODE, CODE + 2, CODE + 4];
+    return { m, reading, callee, sites: [from, from + 2, from + 4],
+        prediction: ()=>/** @type {any} */ (m.runtime.diagnostics()) };
+}
+
+test('a call with nothing to give is looked at no more, till a region comes there', async()=>{
+    // More blocks than a region is formed again for to have a call quiet: nothing changes by it.
+    const { m, reading, callee, sites: [a], prediction } = await threeSites(2 ** 16, 20);
+    for (let i = 0; i < 12; i++)
+    {
+        await reading(a, callee(0));
+    }
+    const { due } = prediction().prediction;
+    for (let i = 0; i < 40; i++)
+    {
+        await reading(a, callee(0));
+    }
+    assert.equal(prediction().prediction.due, due, 'the same samples give nothing again');
+    m.runtime.noteHot(callee(5));
+    for (let i = 0; i < 8 && m.runtime.entryOf(callee(5)) < 0; i++)
+    {
+        await m.runtime.translatePending();
+    }
+    await reading(a, callee(0));
+    assert.equal(prediction().prediction.due, due + 1, 'a new region on the page wakes it');
+});
+
+test('a call site keeps its own budget of forming again: other sites of its region spending'
+    + ' theirs leave it free to take a callee seen late', async()=>{
+    if (!probeFeatures().tailCalls)
+    {
+        return;
+    }
+    const { m, reading, callee, sites: [a, b, c] } = await threeSites(0);
     await reading(a, callee(0));
     await reading(b, callee(2));
     await reading(c, callee(4));
@@ -4213,6 +4435,82 @@ test('a call site keeps its own budget of forming again: other sites of its regi
         ?.sites)?.find(one=>one.site === a);
     assert.equal(siteA?.last, 'fresh', 'A took its second callee');
 });
+
+test('a large region is formed again for a callee, never only for a call to be quiet', async()=>{
+    if (!probeFeatures().tailCalls)
+    {
+        return;
+    }
+    for (const [blocks, reforms] of [[2, 1], [24, 0]])
+    {
+        const { m, reading, callee, sites: [a, b], prediction } = await threeSites(1, blocks);
+        // Too large to be formed in: tried once, then its call has nothing to gain.
+        const large = CODE + 0x4000;
+        m.write(large, [...new Array(3000).fill(0x42), 0xc3]);
+        await reading(b, large);
+        assert.equal(prediction().prediction.notFormed, 1);
+        await reading(b, large);
+        assert.equal(prediction().reforms, reforms, `${blocks} blocks`);
+        await reading(a, callee(0));
+        await reading(a, callee(0));
+        const { quiet } = prediction().prediction;
+        assert.deepEqual([prediction().reforms > reforms || reforms === 1, quiet], [true, 1],
+            'and quiet with the next');
+        await m.runtime.flush();
+    }
+});
+
+test('a region formed again for its calls waits longer each time, and takes all due by then',
+    async()=>{
+        if (!probeFeatures().tailCalls)
+        {
+            return;
+        }
+        const WAIT = 100_000;
+        const { m, reading, callee, sites: [a, b, c], prediction } = await threeSites(WAIT);
+        // mov ecx, n; L: dec ecx; jnz L; hlt: what a program retires meanwhile.
+        const LOOP = CODE + 0x3000;
+        const retire = async(/** @type {number} */ count)=>{
+            m.write(LOOP, [0xb9, ...le32(count / 2), 0x49, 0x75, 0xfd, 0xf4]);
+            m.runtime.codeWritten(LOOP, 9);
+            m.runtime.noteHot(LOOP);
+            for (let i = 0; i < 8 && m.runtime.entryOf(LOOP) < 0; i++)
+            {
+                await m.runtime.translatePending();
+            }
+            m.runtime.run(m.runtime.entryOf(LOOP), 1e9);
+            for (let i = 0; i < 6; i++)
+            {
+                await m.runtime.translatePending();
+            }
+        };
+        await reading(a, callee(0));
+        assert.equal(prediction().reforms, 1, 'the first at once');
+        await reading(b, callee(2));
+        await reading(c, callee(4));
+        await reading(a, callee(1));
+        assert.equal(prediction().reforms, 1, 'the others wait');
+        await retire(WAIT + 1000);
+        assert.equal(prediction().reforms, 2, 'then once for all three');
+        const formed = ()=>prediction().prediction.formed.flatMap(
+            (/** @type {{ callees: number[] }} */ one)=>one.callees).length;
+        assert.equal(formed(), 4);
+        await reading(b, callee(3));
+        await retire(WAIT + 1000);
+        assert.equal(prediction().reforms, 2, 'four times as long now');
+        await retire(3 * WAIT);
+        assert.equal(prediction().reforms, 3);
+        assert.equal(formed(), 5);
+        // It runs as it did.
+        for (const [reg, k] of [[3, 0], [6, 2], [7, 4]])
+        {
+            m.setReg(reg, callee(k));
+        }
+        m.setReg(2, 0);
+        m.setReg(4, 0x80000);
+        assert.equal(m.runtime.run(m.runtime.entryOf(CODE), 1000).kind, 'halt');
+        assert.equal(m.reg(2), 3);
+    });
 
 test('a callee\'s far branch left as cold, then sampled taken at every call, is followed: the'
     + ' callee formed in with it, or made a wasm call when too large for that', async t=>{
@@ -4525,7 +4823,7 @@ test('the regions of every indirect call sampled enough are formed again in one 
             t.skip(NO_TAIL_CALLS);
             return;
         }
-        const m = machine({ callTargets: true });
+        const m = machine({ callTargets: true, absorb: false });
         // mov ecx, n; L: mov eax, ecx; and eax, 15; call [TA + eax*4]; call B; dec ecx;
         // jnz L; hlt; B: mov eax, ecx; and eax, 15; call [TB + eax*4]; ret -- B a region
         // of its own (an indirect call is no leaf's), each call site's table two small
@@ -4604,7 +4902,8 @@ test('a transfer that finds no entry leaves with the carried state written back'
  */
 async function runToHalt(m){
     let retired = 0;
-    for (let turn = 0; turn < 64; turn++)
+    // A call past the depth leaves for the host: of a depth of one, every second.
+    for (let turn = 0; turn < 1000; turn++)
     {
         // The entry for the x87 top the machine has, as the host asks.
         const top = new DataView(m.memory.buffer).getUint8(m.layout.x87Top);
@@ -4690,7 +4989,8 @@ async()=>{
     assert.ok(called.out > 0, `the copy entered from outside goes back to the loop: ${called.out}`);
     // Each transfer is a ret that left (F's elsewhere) or a direct call its callee's slot did
     // not link: the copy goes back to the loop's head by a call of the region's function.
-    assert.equal(called.transfers, called.through, 'none from the copy\'s way back');
+    // One of those calls, past the depth, left for the host.
+    assert.equal(called.transfers, called.through - 1, 'none from the copy\'s way back');
 });
 
 test('with callReturn a call stores what some way to it wrote since the state block last held it:'
@@ -4968,13 +5268,13 @@ test('under precise the first x87 NaN made from numbers, NaN result, stack fault
     await runToHalt(loaded);
     assert.deepEqual(loaded.runtime.diagnostics().nanLoadFirst,
         { eip: `0x${CODE.toString(16)}`, count: 1, order: 1, from: '0x2000' });
-    // fld1; fld1; fchs; fyl2x (1 * log2 -1, the host's Math); fstp st0; hlt
+    // fld1; fld1; fchs; fyl2x (1 * log2 -1, the host's Math); fstp st0; hlt: noted as the 0/0.
     const log = machine({ precise: true });
     log.write(CODE, [0xd9, 0xe8, 0xd9, 0xe8, 0xd9, 0xe0, 0xd9, 0xf1, 0xdd, 0xd8, 0xf4]);
     new DataView(log.memory.buffer).setUint32(log.layout.eip, CODE, true);
     await runToHalt(log);
     assert.deepEqual(log.runtime.diagnostics().nanFirst,
-        { eip: `0x${(CODE + 6).toString(16)}`, count: 1, order: 1, a: 1, c: -1 });
+        { eip: `0x${(CODE + 6).toString(16)}`, count: 1, order: 2, a: 1, c: -1 });
     // fld dword [0x2000]; fstp qword [0x2010]; hlt: the store and where it went.
     const stored = machine({ precise: true });
     stored.write(CODE, [0xd9, 0x05, 0x00, 0x20, 0, 0, 0xdd, 0x1d, 0x10, 0x20, 0, 0, 0xf4]);

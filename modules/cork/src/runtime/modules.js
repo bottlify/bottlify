@@ -112,6 +112,8 @@ export function createModules(state){
     /** @type {Map<WebAssembly.Instance, Held>} */
     const heldModules = new Map();
     let heldBytes = 0;
+    /** The most of them since it was last set (a relink's wave, `relinkStep`). */
+    let heldMost = 0;
     /** Of `heldBytes`, the modules read from the store or another runtime (`noteTaken`). */
     let takenBytes = 0;
     /** Of the two, the modules another executor runs whole and pays for: it counts them. */
@@ -320,6 +322,8 @@ export function createModules(state){
     /** Translated instructions a module brought back is kept whatever its mark, twice as
      * many each time again. */
     const EVICT_HOLD = 1 << 28;
+    /** The most entries let go unrun that are remembered. */
+    const UNRUN_KEPT = 1 << 16;
 
     /** Both the thread and the store can keep compiled code past its last instance.
      * @param {string} key */
@@ -373,6 +377,7 @@ export function createModules(state){
                     entered: /** @type {WebAssembly.Global} */ (instance.exports.entered) };
                 heldModules.set(instance, held);
                 heldBytes += bytes;
+                heldMost = Math.max(heldMost, heldBytes);
                 takenBytes += held.taken ? bytes : 0;
                 setElsewhere(held, whole === 'paid');
             }
@@ -567,6 +572,45 @@ export function createModules(state){
             evict(held);
         }
     };
+    /** Regions let go to the store, and remembered in case they come back.
+     * @param {RegionRecord[]} records */
+    const letGo = records=>{
+        goneRegions.note(records);
+        const from = new Set(records.map(record=>record.held));
+        rt.unpublish(records);
+        for (const held of from)
+        {
+            // Compiled code kept for others would outlive its last region here.
+            const key = held?.records.size === 0 ? instanceKeys.get(held.instance) : undefined;
+            if (key !== undefined)
+            {
+                retire(key);
+            }
+        }
+    };
+    /** The entries let go for never having run (`letGoUnrun`): the program asks for one by
+     * coming to it, and until then no batch takes it along again. @type {Set<number>} */
+    const unrun = new Set();
+    /** Of them, those it did come to: seldom, so that none was entered translated before the next
+     * relink, but none is let go so again. @type {Set<number>} */
+    const cameTo = new Set();
+    /** The program is at an entry, or keeps leaving for it. @param {number} entry */
+    const noteComing = entry=>{
+        if (unrun.delete(entry) && cameTo.size < UNRUN_KEPT)
+        {
+            cameTo.add(entry);
+        }
+    };
+    /** Such regions let go: brought back beside a caller they would only be let go again.
+     * @param {RegionRecord[]} records */
+    const letGoUnrun = records=>{
+        if (unrun.size + records.length > UNRUN_KEPT)
+        {
+            unrun.clear();
+        }
+        records.forEach(({ entry })=>unrun.add(entry));
+        letGo(records);
+    };
     /**
      * A module let go: its regions leave the entry hash, the table and its
      * range of it, as a write into their code takes them (`unpublish`), and
@@ -578,7 +622,6 @@ export function createModules(state){
      */
     const evict = held=>{
         const records = [...held.records];
-        goneRegions.note(records);
         // A cache eviction must also free idle compiled code. A second runtime
         // still running it releases its own instance on its own schedule.
         const key = instanceKeys.get(held.instance);
@@ -586,7 +629,7 @@ export function createModules(state){
         {
             retire(key);
         }
-        rt.unpublish(records);
+        letGo(records);
         counts.evictions++;
         counts.evictedRegions += records.length;
     };
@@ -752,6 +795,8 @@ export function createModules(state){
         heldModules,
         /** What it holds and counts itself; `elsewhereBytes`, what another executor counts. */
         get heldBytes(){ return heldBytes - elsewhere.bytes; },
+        get heldMost(){ return heldMost; },
+        set heldMost(value){ heldMost = value; },
         get takenBytes(){ return takenBytes - elsewhere.taken; },
         get elsewhereBytes(){ return elsewhere.bytes; },
         /** An instance of a module read from the store or another runtime.
@@ -764,6 +809,10 @@ export function createModules(state){
         joinHeld,
         leaveHeld,
         releaseModules,
+        letGoUnrun,
+        unrun,
+        cameTo,
+        noteComing,
         letGoModules,
         readMarks,
         evictCold,

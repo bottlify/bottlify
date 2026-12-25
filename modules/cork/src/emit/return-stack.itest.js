@@ -18,7 +18,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createMachine } from '../machine.js';
-import { CallStack } from './region.js';
+import { CallStack } from './calls.js';
 import { writeStackBounds } from '../runtime/layout.js';
 import { scrambleFrames } from '../testing/frames.js';
 import { CORPUS, load, machine, run } from '../testing/long-machine.js';

@@ -536,7 +536,7 @@
     "reason": "per translate answer: a compiled WebAssembly.Module, which only a message carries (three posts: a port's, a browser's, node's)"
    }
   },
-  "cork/src/testing/long-machine.js": {
+  "cork/src/testing/x64-corpus.js": {
    "JSON.parse": {
     "count": 1,
     "repeating": 0,
