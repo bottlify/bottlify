@@ -87,9 +87,13 @@ function handlerAt(node, named, source){
     {
         return node.name && named.has(node.name.text) ? node : null;
     }
-    const known = ts.isPropertyAssignment(node) ? node.name.getText(source) === 'handler'
-        : ts.isVariableDeclaration(node) && named.has(node.name.getText(source));
-    const made = known ? node.initializer : null;
+    if (!ts.isPropertyAssignment(node) && !ts.isVariableDeclaration(node))
+    {
+        return null;
+    }
+    const name = node.name.getText(source);
+    const made = (ts.isPropertyAssignment(node) ? name === 'handler' : named.has(name))
+        ? node.initializer : null;
     return made && (ts.isArrowFunction(made) || ts.isFunctionExpression(made)) ? made : null;
 }
 

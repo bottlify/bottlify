@@ -2707,6 +2707,17 @@
    ]
   },
   {
+   "path": "tools/lib/shipped-script.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "A source of ours as a shipped bundle has it, for a harness that runs the sources",
+   "command": "",
+   "tests": [
+    "tools/lib/shipped-script.test.js"
+   ]
+  },
+  {
    "path": "tools/lib/server.mjs",
    "category": "lib",
    "kind": "library",
