@@ -898,11 +898,6 @@ async function mountOneBundle(deps){
     const unpacker = untimed ? null : createUnpacker({
         memory: home.join().shared.memory, place: bytes=>cache.desk(bytes),
         give: ()=>cache.deskOver(), open: openWorker });
-    const { url } = spec.fetch;
-    if (unpacker !== null && url !== undefined)
-    {
-        apart = (offset, places, watch)=>unpacker.bring(url, offset, places, watch);
-    }
 
     // The index is deflated, and opening is asynchronous anyway, so it may use
     // the decoder a guest read cannot.
@@ -923,6 +918,12 @@ async function mountOneBundle(deps){
         // until its packs go for room.
         name: blockCacheName(id, bundle.fingerprint),
         blockCount: bundle.blockCount });
+    // The unpacker's words lie in the cache: what was fetched before it came here.
+    const { url } = spec.fetch;
+    if (unpacker !== null && url !== undefined)
+    {
+        apart = (offset, places, watch)=>unpacker.bring(url, offset, places, watch);
+    }
 
     // A stored block on this device needs no second copy in the cache.
     const now = frames && readAtOnce(spec) ? spec.fetch.now : undefined;
@@ -1416,10 +1417,16 @@ async function mountOneBundle(deps){
         keep(one);
         return null;
     };
+    /** The blocks whose bytes are in and are not kept yet: `stop` waits for them.
+     * @type {Set<Promise<any>>} */
+    const settling = new Set();
     /** `land` begun. Its failure is the request's, which waits for it last. @param {any} one */
     const landed = one=>{
-        one.landing = land(one);
-        one.landing.catch(()=>{});
+        const landing = land(one);
+        one.landing = landing;
+        settling.add(landing);
+        const settled = ()=>void settling.delete(landing);
+        landing.then(settled, settled);
     };
 
     /**
@@ -1834,11 +1841,12 @@ async function mountOneBundle(deps){
             ?? { blocks: 0, bytes: 0, requests: 0, opened: 0, lost: 0 },
         /** Range requests made and bytes asked for, ever. */
         ranges: ()=>({ ...ranges }),
-        stop(){
+        async stop(){
             filler.stop();
-            const over = unpacker?.close();
             cache.close();
-            return over;
+            await unpacker?.close();
+            // What came is kept for the next run, though this one asked for no more of it.
+            await Promise.allSettled(settling);
         },
     };
 }
