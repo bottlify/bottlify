@@ -350,7 +350,9 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
             slower.push(record);
         }
     };
-    const slowerDue = ()=>slower.length > 0 || slowerAt < Infinity && rt.nowMs() >= slowerAt;
+    /** Paced as a relink's portions are: new code is slow until the engine has optimised it. */
+    const slowerDue = ()=>(slower.length > 0 || slowerAt < Infinity && rt.nowMs() >= slowerAt)
+        && !rt.pausing();
     /** The next of them, none where all that run are made as now: asked again a window later, as
      * others may run then. */
     const nextSlower = ()=>{
