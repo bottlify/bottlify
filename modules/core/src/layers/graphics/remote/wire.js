@@ -614,8 +614,11 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
          * @param {number} integer
          */
         whole(integer){
-            emit32(integer % 2 ** 32);
-            emit32(Math.floor(integer / 2 ** 32));
+            // Both here: a dword past 2^30 handed to another function is an object of V8's.
+            room(8);
+            view.setUint32(at, integer % 2 ** 32, true);
+            view.setUint32(at + 4, Math.floor(integer / 2 ** 32), true);
+            at += 8;
         },
         /**
          * A read-back reply: the guest destination followed by the bytes.
