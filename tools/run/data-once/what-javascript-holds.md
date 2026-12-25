@@ -30,7 +30,14 @@ share a page.
 | WebKit's other: pages of heap, stacks, libraries, nameless | 10 | 12 |
 | told to nobody | 5 | 8 |
 
-SO JAVASCRIPT IS 554 MB OF THE 1,312 IN PLAY, 42 %; of what is neither the bottle nor a library's file, 848 MB, it is 65 %.
+SO JAVASCRIPT IS SOME 530 MB OF THE 1,312 IN PLAY, 40 %; of what is neither the bottle nor a library's file, 848 MB, 62 %. The
+rows add up to 554; by the memory session's check some 25 of them are wasm's in this look (6 to 26 in six looks), which
+makes wasm's records 88 and at the peak 132. In which rows they lie is not split.
+
+ITS BOUNDS. An owner is found by following pointers, and 100 to 130 MB of each look could be claimed by two; the first has it.
+Of the 117 MB of cells 59 were alive, 23 dead and 35 empty room in their blocks. Without cells, what JavaScript costs as code
+is some 410 MB with its machine code: 31 % of the tab, 48 % of the 848.
+
 By thread, without machine code: engine 264, translator 131, graphics 92, the page and the log 17.
 
 THE FIRST VERSION OF THIS PAGE SAID 420 MB, 31 %, AND WAS WRONG. It put three tables together, and counted bytecode, text and
@@ -75,7 +82,7 @@ The page and the log's thread hold 2.9 and 3.6 MB more, which are in the sums by
 
 Measured on a bare page (WebKitGTK 2.52.6, four workers alike, two runs): importing eight large DLLs, 815 KB of text,
 cost 3.7 and 4.9 MB a worker, 4.6 to 6.1 MB for each MB of text, before any function of them is called. By that price
-the 10.1 MB of text in the table above come to some 46 to 62 MB, reckoned. It is NOT TO BE ADDED to the 554: the text
+the 10.1 MB of text in the table above come to some 46 to 62 MB, reckoned. It is NOT TO BE ADDED to the 530: the text
 held twice, the cells and the first bytecode are in both. It is what a part costs for being there, so a part that leaves
 JavaScript whole gives back its compiled code and this: win32's 2,959 KB some 13 to 18 MB, OpenGL's 2,100 some 9 to 13,
 the emitter's 1,448 some 7 to 9, each over all the threads that load it.
@@ -103,7 +110,7 @@ Cellar 25.5, win32 13.0, WebGPU 10.3. Lines agree but for what is counted as mad
   runtime's most.
 - 98c5f7558 lays about 12 MB of the engine's own pools to four functions by chance (its author says so): 4.5 to the
   WebGPU backend, 3.0 to OpenGL, 3.0 to Cellar or the log, 1.6 to cork.
-- By part there are only the 275 MB below, of the 554. The other 279 (cells, large storage, most of the bytecode, text and tables,
+- By part there are only the 275 MB below, of some 530. The rest (cells, large storage, most of the bytecode, text and tables,
   records laid to no function) are known by thread alone.
 - A second executor's thread in WebKit: not measured, the runs had one.
 - A Direct3D game in WebKit: not measured by part. Its 0.5 MB here is because Doom 3 is an OpenGL game.
