@@ -712,3 +712,31 @@ test('a build a peer hands over compiled is not loaded', async()=>{
         statics: WASM_INTERPRETER_STATICS_AT, area: m.area, hotThreshold: 2,
         trapPort: TRAP_PORT, parkBase: 0x100000 }), /build '32' is not loaded/);
 });
+
+/**
+ * The lines of the source that read the instruction's bytes past an access to memory, within one
+ * case or function.
+ * @param {string} source
+ */
+function lateReads(source){
+    const access = /\b(LOAD_\w+|STORE_\w+|X_READ|X_WRITE|READ\w*|WRITE\w*|guest\w+|setGuest\w+)\(/;
+    let accessed = false;
+    return source.replace(/\/\*[\s\S]*?\*\//g, all=>all.replace(/[^\n]/g, ' ')).split('\n')
+        .filter(line=>{
+            accessed &&= !/^( {0,8}(case|default)\b|static |#define |\})/.test(line);
+            const read = line.search(/\bp\[/);
+            const at = line.search(access);
+            const late = read >= 0 && (accessed || at >= 0 && at < read);
+            accessed ||= at >= 0;
+            return late;
+        });
+}
+
+test('an instruction\'s bytes are all read before its first access to memory', ()=>{
+    // An access may bring its page back while the code's own is put out: no run of one thread
+    // shows it, the check before each access taking a page away for closed.
+    assert.equal(lateReads('case 1:\n    LOAD_W(b, 16);\n    imm = p[len];').length, 1);
+    assert.deepEqual(lateReads('case 1:\n    LOAD_W(b, 16);\ncase 2:\n    imm = p[len];'), []);
+    const source = readFileSync(new URL('./interp-wasm.c', import.meta.url), 'utf8');
+    assert.deepEqual(lateReads(source), []);
+});
