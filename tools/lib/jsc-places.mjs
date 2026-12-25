@@ -77,6 +77,7 @@ function madeBy(node, parent){
  */
 export function countedPlaces(text, { counters, next }){
     const options = /** @type {const} */ ({ ecmaVersion: 'latest', sourceType: 'module' });
+    /** Its nodes are read by their fields, whatever their type. @type {any} */
     const tree = espree.parse(text, { ...options, range: true, loc: true });
     /** @type {Place[]} */
     const places = [];
@@ -135,7 +136,7 @@ export function countedPlaces(text, { counters, next }){
     visit(tree, null, 'the module', -1);
     for (const scope of analyze(tree, { ecmaVersion: 2024, sourceType: 'module' }).scopes)
     {
-        const { block } = scope;
+        const block = /** @type {any} */ (scope.block);
         const own = functionOf(scope);
         const counter = counted.get(scope.type === 'for' ? block.body : block);
         const caught = NO_SCOPE.has(scope.type) || counter === undefined ? []
