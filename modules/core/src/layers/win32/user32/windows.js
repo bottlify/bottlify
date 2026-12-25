@@ -8797,9 +8797,9 @@ export function createWindowFunctions(host){
      * GetMessage, in either encoding.
      *
      * @param {number[]} args  lpMsg, hWnd, wMsgFilterMin, wMsgFilterMax.
-     * @param {boolean} unicode
+     * @param {Text} text
      */
-    const getMessage = (args, unicode)=>{
+    const getMessage = (args, text)=>{
         const hwnd = windowFilter(args[1]);
         // A window already destroyed counts as none: its record is kept for
         // a WM_DESTROY still queued, and waiting on a window that can never
@@ -8821,17 +8821,17 @@ export function createWindowFunctions(host){
             // It waits; it does not report an empty queue. The wait is the host's to hold, so
             // the answer is a promise and the bridge suspends the caller until something comes.
             return messageLater(promised(sent) ? sent : entry, promised(sent), args[0], filter,
-                thread, unicode);
+                thread, text);
         }
         filter.held = false;
-        const told = gotMessage(entry, args[0], thread, unicode);
+        const told = gotMessage(entry, args[0], thread, text);
         return promised(told) ? afterHooks(told, entry.message === WM_QUIT ? 0 : 1)
             : entry.message === WM_QUIT ? 0 : 1;
     };
     /** Writes a message GetMessage took and shows it to the hooks. @param {any} entry
-     * @param {number} out @param {unknown} thread @param {boolean} unicode */
-    const gotMessage = (entry, out, thread, unicode)=>{
-        writeMessage(guest, out, retrieved(entry, unicode), L);
+     * @param {number} out @param {unknown} thread @param {Text} text */
+    const gotMessage = (entry, out, thread, text)=>{
+        writeMessage(guest, out, retrieved(entry, text.wide), L);
         return showGotMessage(out, true, thread);
     };
     /**
@@ -8839,9 +8839,9 @@ export function createWindowFunctions(host){
      * the sent messages being received before one is looked for.
      *
      * @param {any} first @param {boolean} sentFirst @param {number} out
-     * @param {LookFilter} filter @param {unknown} thread @param {boolean} unicode
+     * @param {LookFilter} filter @param {unknown} thread @param {Text} text
      */
-    const messageLater = async(first, sentFirst, out, filter, thread, unicode)=>{
+    const messageLater = async(first, sentFirst, out, filter, thread, text)=>{
         try
         {
             let entry = await first;
@@ -8852,7 +8852,7 @@ export function createWindowFunctions(host){
                 await receiveSent(thread);
                 entry = await takeThrough(filter, thread);
             }
-            await gotMessage(entry, out, thread, unicode);
+            await gotMessage(entry, out, thread, text);
             return entry.message === WM_QUIT ? 0 : 1;
         }
         finally
@@ -10213,7 +10213,7 @@ export function createWindowFunctions(host){
         GetMessage: {
             text: true,
             sig: 'BOOL GetMessage(LPMSG, HWND, UINT wMsgFilterMin, UINT wMsgFilterMax)',
-            handler: (args, text)=>getMessage(args, text.wide),
+            handler: (args, text)=>getMessage(args, text),
         },
 
         /**
