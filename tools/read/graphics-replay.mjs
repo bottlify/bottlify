@@ -250,8 +250,10 @@ const play = async(profiled, checked = false)=>{
     // Driven: each batch is played here, when it is put in, and timed so.
     // A run's cache of this thread's, where the roots and the backend hold
     // their memory as a run's graphics worker holds it in the run's.
-    const run = await openRunCache();
+    // One memory for both, as a run's: with the rings in another, every copy out of them past
+    // 64 bytes made a view, which no run does.
     const machine = await createMemory({ memory: { hot: 1 << 30 } });
+    const run = await openRunCache({ memory: machine.arena, pages: machine.pages });
     /** What the capture says of itself. */
     let about = /** @type {any} */ ({});
     /** The memory of the root made last, borrowed as it opens. */
