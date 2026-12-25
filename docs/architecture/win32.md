@@ -309,9 +309,9 @@ sequenceDiagram
   its effect setters, msvcrt's string, float and math functions and GLU are written so.
 - **When a function is missing.** Each name has a stub of its own. If it is known how many bytes of
   arguments to take off (an `@N` decoration, a C++ name, a cdecl library, or a library the program
-  brought), it returns 0, and the first call is a `loss` in the journal and the report where the
-  library is the engine's. Otherwise the program stops with `unimplemented import`, and the
-  error names the function needed and its caller.
+  brought), it simply returns 0. Otherwise the program stops with `unimplemented import`, and the
+  error names the function needed and its caller. Of the engine's own libraries, the first call is
+  a loss: an error in the journal with the library and the name, kept in the run's report.
 
 ## Which DLL the program gets
 
@@ -332,7 +332,8 @@ flowchart TD
   `Mp3dec.asi` for sound and `ijl15.dll` for media), and the C runtime's API sets
   (`api-ms-win-crt-*`), which are `ucrtbase.dll` under the names they are imported by.
 - **The bottle's Visual C++ runtime before ours:** 2003's `MSVCR71.dll` and `MSVCP71.dll`, 2008's
-  `MSVCR90.dll` and `MSVCP90.dll`, 2013's `MSVCR120.dll` and `MSVCP120.dll`. Asked once as a
+  `MSVCR90.dll` and `MSVCP90.dll`, 2013's `MSVCR120.dll` and `MSVCP120.dll`, and 2015 to 2022's
+  `MSVCP140.dll`. Asked once as a
   process starts (`runtimesOf`, decision A330): where the bottle has the C runtime's file (the
   `.exe` folder, `system32` - `SysWOW64` for a 32-bit program on a 64-bit Windows - the current
   folder, PATH), both names are files, for the program's imports and a library loaded later
@@ -356,9 +357,19 @@ flowchart TD
   64-bit process finds it with no exports, its imports of it missing; MSVCP71, 80 and 90 give
   a 64-bit process their members under its compiler's names, in its layout. The old iostream
   library, `MSVCIRT.dll`, is the same: 32-bit names and layouts, nothing for a 64-bit process.
-- **2013's two are not whole:** `MSVCP120.dll` throws the headers' exceptions, names error codes
-  and makes a locale's id, at both widths; its streams, locales and threads, and the Concurrency
-  classes of `MSVCR120.dll`, are missing exports.
+- **2013's two are not whole:** `MSVCP120.dll` throws the headers' exceptions, names error codes,
+  makes a locale's id and has, at both widths and over kernel32's own, the threads of the headers
+  (`std::thread`, mutexes, condition variables, `call_once` and their clock,
+  `msvcrt/cxx-threads.js`), the files of `<filesystem>` and of a stream's opening
+  (`msvcrt/cxx-files.js`), the exponentials of `<complex>` (`msvcrt/cxx-math.js`) and
+  `std::random_device`; its streams and locales, and the Concurrency classes of both, are missing
+  exports.
+- **Nor is 2015's `MSVCP140.dll`** (`msvcrt/msvcp140.js`): the same exceptions, `system_category`
+  and `regex_error` beside them, threads whose mutexes and condition variables lie in the program's
+  own objects, `call_once` over InitOnceExecuteOnce, the opening of a stream's file and
+  `std::random_device`. Streams, locales, `exception_ptr`, futures and `<experimental/filesystem>`
+  are missing exports, as `MSVCP140_1.dll`, `_2`, `_ATOMIC_WAIT` and `CONCRT140.dll` are missing
+  libraries.
 - **The C runtimes share msvcrt's functions** and differ where Windows' do: an argument a function
   of `MSVCR80.dll` or `ucrtbase.dll` refuses calls that runtime's invalid-parameter handler, or
   with none set ends the process with 0xC0000417 and an error naming the call; msvcrt.dll answers
@@ -427,11 +438,14 @@ flowchart TD
   copies back. A module keeps no copy of its file for its resources or its TLS directory: both are
   read where it lies in guest memory, as Windows reads them, and a DLL's file and mapped image are
   let go once it is bound.
+- **Shell.Application** (`shell32/automation.js`) reads the volume's folders, what is in them and
+  where their shortcuts lead, saves a shortcut changed, and starts a program; Explorer's windows,
+  verbs, services and a file's date and type are declared members that answer E_NOTIMPL, said.
 - **DirectX's redistributables** (`d3dx9_*` and the rest) are not part of the engine: a game brings
   them, through its installer's DirectX setup, which puts them in `C:\WINDOWS\system32\`, or as DLLs
   beside its `.exe`. A copy beside the `.exe` is loaded as the real DLL; for every other the
   engine's table answers `d3dx9_*`, `d3dx10_*` and `d3dx11_42`/`_43`, the copy in `system32`
-  included. D3DX 10 and 11 are one library over two devices: the image loaders make their
+  included, whether the search, PATH, the current folder or a `LoadLibraryEx` flag names it. D3DX 10 and 11 are one library over two devices: the image loaders make their
   textures through the device's own creates, the compiles go to `D3DCompile`.
 - **Where an engine library stands as a file:** in the system folder, as a file a setup or a
   program can find, read and replace (`withSystemLibraries`). The programs the engine runs in
@@ -465,10 +479,8 @@ flowchart TD
 - **Program Files (x86)**: on a 64-bit machine a 32-bit process's program folders are
   `Program Files (x86)` - SHGetFolderPath's, the `ProgramFiles` variable's, the Windows
   Installer's `ProgramFilesFolder` and the `ProgramFilesDir` its registry view reads - and both
-  widths' are named (`ProgramFiles(x86)`, `ProgramW6432`, CSIDL_PROGRAM_FILESX86, DIRID 16426,
-  `ProgramFilesDir (x86)`), as `shellFolders` lays them out for the process's width. A child of
-  the other width gets its own width's in the block its parent hands it (`variablesOfWidth`), and
-  FOLDERID_ProgramFilesX64 is a 64-bit process's alone: a 32-bit one gets ERROR_FILE_NOT_FOUND.
+  widths' are named (`ProgramFiles(x86)`, `ProgramW6432`, CSIDL_PROGRAM_FILESX86,
+  `ProgramFilesDir (x86)`), as `shellFolders` lays them out for the process's width.
 - **A custom action library of the other width** - a 64-bit one in a 32-bit installation, as the
   .NET Framework's x64 package has - runs as Windows Installer runs it: in a custom action server,
   `msiexec.exe -Embedding` of the library's width, which loads it and calls its entry while the

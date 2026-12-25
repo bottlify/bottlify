@@ -28,6 +28,7 @@ import { ErrorCode, fsError } from './errors.js';
 import { createSharing } from './handles.js';
 import { PIECE_SIZE } from './memory-store.js';
 import { openSharedSharing } from './shared-sharing.js';
+import { Walked } from '../../../system/walked.js';
 
 /** What a process may ask of a drive. */
 const OPERATIONS = new Set(['stat', 'list', 'size', 'read', 'write', 'truncate', 'createFile',
@@ -406,7 +407,7 @@ export function remoteVolume(ask, memory = null, tell = null){
         drives,
         volumes,
         writables: new Map(),
-        watchers: new Set(),
+        watchers: new Walked(),
         sharing: memory?.sharing && memory.identity
             ? openSharedSharing(memory.sharing, memory.identity) : askedSharing,
     };

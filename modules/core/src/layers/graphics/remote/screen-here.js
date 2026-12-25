@@ -303,6 +303,11 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas
             screen = windows = make = device = ownDevice = null;
             return kept;
         },
+        /** The page goes for good: nothing is shown any more, and the canvas lets its pictures go. */
+        destroy(){
+            make && kept?.getContext('webgpu')?.unconfigure();
+            ownDevice?.destroy?.();
+        },
         showing: ()=>make !== null,
         figures: ()=>(make && { unseen, lost: lostFrames, ...screen?.figures() }),
         answers: {

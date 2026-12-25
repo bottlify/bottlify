@@ -87,3 +87,13 @@ test('a long expression against a long name costs two rows of the table, not the
     const grown = process.memoryUsage().external + process.memoryUsage().heapUsed - before;
     assert.ok(grown < 4 * 2 ** 20, `${grown} bytes grown`);
 });
+
+test('names matched one after another, longer and shorter, leave nothing for the next', ()=>{
+    const long = 'x'.repeat(400);
+    assert.equal(isNameInExpression('*X', long), true);
+    assert.equal(isNameInExpression('*Y', long), false);
+    assert.equal(isNameInExpression('?', 'x'), true);
+    assert.equal(isNameInExpression('?', 'xx'), false);
+    assert.equal(isNameInExpression('X*X', 'x'), false);
+    assert.equal(isNameInExpression('X*X', 'xx'), true);
+});

@@ -161,6 +161,7 @@ export function createAudioModule(){
                     // A process beside another on the same output, not in its place.
                     beside: config?.beside === true,
                     now: config?.now,
+                    deviceNow: config?.deviceNow,
                     divergence: (detail, severity)=>
                         config?.divergence?.('audio', detail, severity),
                 });

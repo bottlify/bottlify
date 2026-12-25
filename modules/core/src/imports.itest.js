@@ -112,7 +112,7 @@ test('a decorated and a cdecl stub answer zero, stack intact; a stdcall one stop
         app.on('unimplemented', (/** @type {any} */ e)=>called.push(`${e.origin}:${e.import}`));
         /** @type {string[]} */
         const lost = [];
-        app.on('loss', (/** @type {any} */ e)=>lost.push(e.api));
+        app.on('loss', (/** @type {any} */ { api, detail })=>lost.push(`${api}: ${detail}`));
 
         await assert.rejects(app.run({ timeoutMs: 8000 }), (/** @type {any} */ e)=>{
             assert.equal(e.reason, 'guest-fault', e.message);
@@ -131,6 +131,8 @@ test('a decorated and a cdecl stub answer zero, stack intact; a stdcall one stop
             `system:msvcrt.dll!${MEMBER}`,
             `system:KERNEL32.dll!${STDCALL}`,
         ]);
-        assert.deepEqual(lost, [`KERNEL32.dll!${DECORATED}`, `msvcrt.dll!${CDECL}`,
-            `msvcrt.dll!${MEMBER}`], 'a call that did nothing is a loss, not a warning');
+        assert.deepEqual(lost, [
+            ...[`KERNEL32.dll!${DECORATED}`, `msvcrt.dll!${CDECL}`, `msvcrt.dll!${MEMBER}`]
+                .map(name=>`${name}: not implemented; the call answered 0`),
+            `KERNEL32.dll!${STDCALL}: not implemented; the run ends`]);
     });

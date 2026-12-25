@@ -123,7 +123,8 @@ const WHOLE_NAME = 32767;
  *
  * @param {string} name
  */
-export const isMailslotName = name=>name.toUpperCase().startsWith(LOCAL_PREFIX.toUpperCase());
+export const isMailslotName = name=>name.startsWith('\\\\')
+    && name.toUpperCase().startsWith(LOCAL_PREFIX.toUpperCase());
 
 /** @param {MailslotHost} host */
 export function createMailslots(host){

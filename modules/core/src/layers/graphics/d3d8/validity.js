@@ -27,7 +27,7 @@ import {
 import {
     FORMAT_KIND, RESOURCE_VALIDITY, SURFACE_TYPE, surfaceCreateResult,
 } from '../d3d9/validity.js';
-import { D3DTA, D3DTOP, argumentsRead } from '../webgpu/internal/fixedfunction.js';
+import { D3DTA, D3DTOP, argumentsRead } from '../webgpu/internal/stage-words.js';
 
 /** ValidateDevice's refusals: MAKE_D3DHRESULT of the codes d3d8.h and d3d9.h give them. */
 const D3DERR_UNSUPPORTEDCOLOROPERATION = 0x88760819;

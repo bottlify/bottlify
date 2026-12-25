@@ -27,6 +27,7 @@ import { CLOSE_HANDLE, createFileFunctions, searchDirectories, withSystemLibrari
     from './kernel32/files.js';
 import { createRichEditControls } from './riched/richedit.js';
 import { loadGuestCode } from '../../system/guest-code.js';
+import { Walked } from '../../system/walked.js';
 import { createLazyLibraries } from './lazy-libraries.js';
 import { D3DX10_VERSIONS, D3DX11_VERSIONS, D3DX9_VERSIONS, LIBRARY_CODE } from './library-code.js';
 import { WAIT_WITH_INPUT, createSyncFunctions } from './kernel32/sync.js';
@@ -84,7 +85,6 @@ import { createCrtdllFunctions } from './msvcrt/crtdll.js';
 import { createMsvcr80Functions } from './msvcrt/msvcr80.js';
 import { createMsvcp80Functions } from './msvcrt/msvcp80.js';
 import { createMsvcr120Functions } from './msvcrt/msvcr120.js';
-import { createMsvcp120Functions } from './msvcrt/msvcp120.js';
 import { createMsvcp60Functions } from './msvcrt/msvcp60.js';
 import { createUcrtbaseFunctions } from './msvcrt/ucrtbase.js';
 import { addSecondNames, MSVCRT_SECOND_NAMES } from './msvcrt/second-names.js';
@@ -105,7 +105,7 @@ import {
     HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
     MACHINE_ENVIRONMENT, REG_BINARY, REG_EXPAND_SZ, REG_SZ,
 } from './advapi32/registry.js';
-import { shellFolderDirectories, shellFolders } from './common/known-folders.js';
+import { folderByCsidl, shellFolderDirectories, shellFolders } from './common/known-folders.js';
 import { createGdiFunctions } from './gdi32/functions.js';
 import { createSteamStart } from './steamclient/steam-start.js';
 import { STEAM_PATH, announceSteamClient, steamClientDll, steamLaunchEnvironment }
@@ -296,6 +296,7 @@ const RUNTIME_PAIRS = Object.freeze([
     { c: 'MSVCR80.dll', cxx: 'MSVCP80.dll', kept: true, apart: true },
     { c: 'MSVCR90.dll', cxx: 'MSVCP90.dll', apart: true },
     { c: 'MSVCR120.dll', cxx: 'MSVCP120.dll' },
+    { c: 'VCRUNTIME140.dll', cxx: 'MSVCP140.dll', kept: true, apart: true },
 ]);
 
 const HANDLE_FLAG_INHERIT = 0x1;
@@ -818,15 +819,17 @@ export function createWin32Module(){
             };
             // This process's views of sections, by address: mapping.js keeps
             // them, VirtualQuery answers them as the regions they are.
-            /** @type {Map<number, import('./kernel32/heap.js').ViewRegion>} */
-            const viewRegions = new Map();
+            /** @type {Walked<import('./kernel32/heap.js').ViewRegion>} */
+            const viewRegions = new Walked();
             /** @param {number} at */
             const viewAt = at=>{
-                for (const [base, view] of viewRegions)
+                const { list } = viewRegions;
+                for (let index = 0; index < list.length; index++)
                 {
-                    if (at >= base && at < base + ((view.length + 0xfff) & ~0xfff))
+                    const view = list[index];
+                    if (at >= view.base && at < view.base + ((view.length + 0xfff) & ~0xfff))
                     {
-                        return { base, ...view };
+                        return view;
                     }
                 }
                 return null;
@@ -1173,7 +1176,8 @@ export function createWin32Module(){
             const floatResults = config?.fpu && pointerSize === 8 && cpuRegisters.writeXmm
                 ? { ...config.fpu, ...longFloatResults(cpuRegisters.writeXmm) }
                 : config?.fpu && { setResult: config.fpu.setResult, get: config.fpu.get,
-                    pop: config.fpu.pop };
+                    pop: config.fpu.pop, setWords: config.fpu.setWords,
+                    getWords: config.fpu.getWords };
 
             /**
              * Writes back a set of registers, for the entry points whose answer is
@@ -2097,8 +2101,8 @@ export function createWin32Module(){
             };
             const viewOwner = Symbol('file view');
             const guestHeap = createGuestHeap({
-                allocator: createHeapAllocator({ ...arena, alignment, back: arenaBack,
-                    unback: arenaUnback, returning,
+                allocator: createHeapAllocator({ ...arena, alignment, run: config?.run,
+                    back: arenaBack, unback: arenaUnback, returning,
                     // A gone process's bytes under a block handed out, zeroed as
                     // fresh arena is; not before the machine has its memory.
                     clean: (/** @type {number} */ address, /** @type {number} */ length)=>{
@@ -3397,6 +3401,16 @@ export function createWin32Module(){
             lazyLibraries.serve('gameux.dll', ({ registerGameExplorerClass })=>
                 registerGameExplorerClass({ registry: com, guest, hive, imageAt,
                     divergence: config?.divergence }));
+
+            // The shell's folders, as a script or a setup asks Shell.Application for them.
+            lazyLibraries.serve('shell32 automation', ({ registerShellAutomation })=>
+                registerShellAutomation({ ...scriptHost,
+                    volume: Object.assign(Object.create(volume),
+                        { drives: ()=>filesystem.drives() }),
+                    folderOf: csidl=>folders[/** @type {keyof typeof folders} */ (
+                        folderByCsidl(csidl)?.name)] ?? null,
+                    execute: (args, thread)=>bridge.answering(thread, ()=>
+                        libraries['SHELL32.dll'].ShellExecuteW.handler(args)) }));
 
             // One way of starting a program, behind three spellings of asking for
             // one: kernel32's CreateProcess and WinExec, and the shell's launch. A
@@ -7116,7 +7130,7 @@ export function createWin32Module(){
                     files: volume }),
             }));
             lazyLibraries.define('MSVCR80.dll', ()=>createMsvcr80Functions(libraries['msvcrt.dll'],
-                { guest,
+                { guest, setRegisters,
                     // What calls the program's invalid-parameter handler.
                     callGuest: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
                     currentThread: ()=>kernel.currentThread() }));
@@ -7171,7 +7185,7 @@ export function createWin32Module(){
             // no copy in the bottle finds them here, as on a Windows the
             // redistributable was installed on.
             lazyLibraries.define('MSVCR90.dll', ()=>createMsvcr80Functions(libraries['msvcrt.dll'],
-                { guest, library: 'MSVCR90.dll',
+                { guest, setRegisters, library: 'MSVCR90.dll',
                     callGuest: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
                     currentThread: ()=>kernel.currentThread() }));
             lazyLibraries.define('MSVCP90.dll', ()=>createMsvcp80Functions(libraries['MSVCR90.dll'],
@@ -7180,13 +7194,25 @@ export function createWin32Module(){
             // Visual C++ 2013's, which many programs of 2013 to 2016 ask for: the
             // C runtime, and of its C++ library what the headers do not hold.
             lazyLibraries.define('MSVCR120.dll', ()=>createMsvcr120Functions(
-                libraries['msvcrt.dll'], { guest, ...maths,
+                libraries['msvcrt.dll'], { guest, setRegisters, ...maths,
                     kernel32: ()=>libraries['KERNEL32.dll'],
                     callGuest: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
                     currentThread: ()=>kernel.currentThread() }));
-            lazyLibraries.define('MSVCP120.dll', ()=>createMsvcp120Functions(
-                libraries['MSVCR120.dll'], { guest,
-                    addressOf: name=>modules.find('MSVCP120.dll')?.addressOf?.(name) ?? 0 }));
+            const cxxHost = (/** @type {string} */ library)=>({ guest,
+                addressOf: (/** @type {string} */ name)=>
+                    modules.find(library)?.addressOf?.(name) ?? 0,
+                kernel32: ()=>libraries['KERNEL32.dll'],
+                kernel32Address: (/** @type {string} */ name)=>
+                    modules.find('KERNEL32.dll')?.addressOf?.(name) ?? 0,
+                allocateCode: (/** @type {number} */ bytes)=>heap.allocateCode(bytes),
+                wallNow: ()=>kernel.wallNow(),
+                setRegisters, ...floatResults ? { fpu: floatResults } : {} });
+            lazyLibraries.define('MSVCP120.dll', ({ createMsvcp120Functions })=>
+                createMsvcp120Functions(libraries['MSVCR120.dll'], cxxHost('MSVCP120.dll')));
+            // 2015's C++ library and those after it, over the same functions of the C
+            // runtime: a heap, threads and files the universal runtime has too.
+            lazyLibraries.define('MSVCP140.dll', ({ createMsvcp140Functions })=>
+                createMsvcp140Functions(libraries['MSVCR120.dll'], cxxHost('MSVCP140.dll')));
             lazyLibraries.define('MSVCR71.dll', ()=>({ ...libraries['msvcrt.dll'],
                 __CppXcptFilter: libraries['msvcrt.dll']._XcptFilter }));
             lazyLibraries.define('MSVCP71.dll', ()=>createMsvcp80Functions(libraries['MSVCR71.dll'],

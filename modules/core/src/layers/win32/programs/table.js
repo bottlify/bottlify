@@ -147,11 +147,12 @@ export function systemProgramAt(path){
     // By its name first: most paths asked after name no program.
     const cut = Math.max(path.lastIndexOf('\\'), path.lastIndexOf('/'));
     const program = SYSTEM_PROGRAMS.get(path.slice(cut + 1).trimEnd().toLowerCase());
-    if (program === undefined)
-    {
-        return null;
-    }
-    const { folder } = splitPath(path);
+    return program === undefined ? null : routineIn(splitPath(path).folder, program);
+}
+
+/** A program's routine where `folder` is one it stands in, or null.
+ * @param {string} folder @param {{ routine: string, directories?: string[] }} program */
+function routineIn(folder, program){
     // What stands in the system folder stands in the 32-bit one too.
     const directories = program.directories ?? [SYSTEM_DIRECTORY];
     const homes = directories.includes(SYSTEM_DIRECTORY)

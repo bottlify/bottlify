@@ -38,7 +38,7 @@
  */
 
 import { ErrorCode, fsError } from './errors.js';
-import { foldName, matchName } from './paths.js';
+import { foldName, hasWildcard, matchFolded } from './paths.js';
 import { bytesOf, readFromInto } from './memory-store.js';
 import { fromBase64, toBase64 } from '../../../system/base64.js';
 
@@ -971,9 +971,16 @@ export function createOverlay({
                 throw fsError(ErrorCode.NOT_A_DIRECTORY, `"${node.path}" is not a directory`);
             }
             const entries = [];
-            for (const child of node.children.values())
+            const wanted = pattern ? foldName(pattern) : null;
+            // A name is one look: a folder may hold thousands. Not one that ends in a dot,
+            // which the matcher takes for none.
+            const only = wanted === null || hasWildcard(wanted) || wanted.endsWith('.') ? null
+                : node.children.get(wanted);
+            const among = only === null ? node.children.values() : only === undefined ? [] : [only];
+            for (const child of among)
             {
-                if (child.tombstone || (pattern && !matchName(pattern, child.name)))
+                if (child.tombstone || (only === null && wanted !== null
+                    && !matchFolded(wanted, foldName(child.name))))
                 {
                     continue;
                 }
