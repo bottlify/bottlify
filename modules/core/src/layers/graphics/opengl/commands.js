@@ -43,7 +43,7 @@
 
 import { loseToRoom } from '../internal/lost-rooms.js';
 import {
-    commandSet, commandWord, placedRecords, walkWords, wordBase,
+    commandSet, commandWord, placedRecords, runWords,
 } from '../d3d8/commands.js';
 import { lastingSpanWords, SpanWords } from '../internal/span-words.js';
 import { COMMAND } from '../seam/block.js';
@@ -918,8 +918,7 @@ function ringRun(context, records, since, named, passed){
         pieces.count = 1;
         return context.commands(pieces, null);
     }
-    const all = walkWords(records, WALKED);
-    const base = wordBase(records);
+    const { all, first: base } = runWords(records, WALKED);
     const words = records.byteLength >>> 2;
     /** @type {number[]} */
     const whole = nested ? [] : RUN.whole;
@@ -985,11 +984,8 @@ function ringRun(context, records, since, named, passed){
 export function playPieces(context, pieces, copies, refused, passed = null){
     let made = 0;
     const { records, cuts, marks, base, cutsAt, marksAt } = pieces;
-    // The words and where the first lies in them are asked together: a span read by its place
-    // begins past the first of its memory's. A walker of its own where a run is made inside
-    // another, which walks its words on after it.
-    const all = walkWords(records, RUN.playing > 1 ? new SpanWords() : PIECES);
-    const first = wordBase(records);
+    // A walker of its own where a run is made inside another, which walks on after it.
+    const { all, first } = runWords(records, RUN.playing > 1 ? new SpanWords() : PIECES);
     for (let piece = 0; piece < pieces.count; piece++)
     {
         const from = base + cuts[cutsAt + piece * 2];

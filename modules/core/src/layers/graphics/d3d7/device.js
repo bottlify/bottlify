@@ -1367,8 +1367,8 @@ export function createDirect3D7(ddraw, services = {}){
         };
         const stopWatchingColor = ddraw.watchColorFills?.(colorFilled) ?? (()=>{});
 
-        const refusedCommand = commandRefusals((key, detail)=>
-            services.divergence?.('IDirect3DDevice7::commands', detail));
+        const refusedCommand = commandRefusals((key, detail, severity)=>
+            services.divergence?.('IDirect3DDevice7::commands', detail, severity));
         const device = {
             description,
             get refCount(){

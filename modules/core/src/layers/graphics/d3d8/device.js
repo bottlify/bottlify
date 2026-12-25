@@ -704,14 +704,14 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
     const refusedFormats = new Set();
     /** Divergences already reported, by what makes each one of a kind. */
     const reported = new Set();
-    /** @param {string} key @param {string} detail */
-    const reportOnce = (key, detail)=>{
+    /** @param {string} key @param {string} detail @param {'loss'} [severity] */
+    const reportOnce = (key, detail, severity)=>{
         if (!services.divergence || reported.has(key))
         {
             return;
         }
         reported.add(key);
-        services.divergence('Direct3D 8', detail);
+        services.divergence('Direct3D 8', detail, severity);
     };
 
     /**

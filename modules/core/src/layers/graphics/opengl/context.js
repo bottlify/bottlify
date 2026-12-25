@@ -90,6 +90,7 @@ import {
 } from './context-legacy.js';
 import { VIDEO_ADAPTER_NAME } from '../../win32/devices.js';
 import { playPieces } from './commands.js';
+import { LEFT_UNMADE } from '../d3d8/commands.js';
 
 /**
  * A hold's bytes as a listed call's next argument, there where the hold lies now. Of the list
@@ -311,6 +312,8 @@ const EMPTY_BYTES = new Uint8Array(0);
  * @property {import('./version.js').ContextVersion} [version]  the version, profile and
  *           flags the context was made for; `DEFAULT_VERSION` unless asked
  * @property {ContextMemory} [memory]
+ * @property {(detail: string, severity?: 'loss') => void} [refusedRun]  a ring's run left
+ *           half made, which a context whose twin draws says too
  * @property {(detail: string, severity?: 'loss') => void} [divergence]
  *           Told, once per distinct message, when a call was accepted but
  *           its effect is not what the real API would have had.
@@ -532,8 +535,7 @@ export function createGlContext(options = {}){
     const refusedRun = name=>{
         if (name === 'commands')
         {
-            options.divergence?.('a command ring held a record its routines could not have'
-                + ' written');
+            options.refusedRun?.(LEFT_UNMADE, 'loss');
         }
     };
 

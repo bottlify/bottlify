@@ -1116,15 +1116,15 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
 
     /**
      * @param {string} key   What makes the report one of a kind.
-     * @param {string} detail
+     * @param {string} detail @param {'loss'} [severity]
      */
-    const report = (key, detail)=>{
+    const report = (key, detail, severity)=>{
         if (!services.divergence || reported.has(key))
         {
             return;
         }
         reported.add(key);
-        services.divergence('Direct3D 9', detail);
+        services.divergence('Direct3D 9', detail, severity);
     };
 
     /** @type {Map<number, number>} */
