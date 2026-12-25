@@ -152,6 +152,7 @@ async function run({ body, table }, { bits, code, far }, { cork, passes = [] }){
         h.writePhysical(at, Uint8Array.from({ length: AREA }, (_, i)=>i * 7 + (i >> 8) + first));
     }
     let traps = 0;
+    /** @type {string[]} */
     const passed = [];
     h.onTrap(()=>{
         const pass = passes[(traps++ - PASSES) / 2];
