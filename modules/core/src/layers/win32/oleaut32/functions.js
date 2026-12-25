@@ -1144,7 +1144,7 @@ export function createAutomationFunctions(host){
         const owed = nothingOwed();
         clear(dest, owed);
         return Promise.resolve(settle(owed, thread, S_OK))
-            .then(()=>recordSize(info))
+            .then(()=>recordSize(info, thread))
             .then(size=>{
                 const copy = host.heap.allocate(Math.max(size ?? 0, 1));
                 if (copy === 0)
@@ -1157,7 +1157,7 @@ export function createAutomationFunctions(host){
                 guest.setPtr(dest + VARIANT_VALUE + POINTER, info);
                 return call(guest.method(info, RECORDINFO_RECORDCLEAR + 1),
                     [info, record, copy], thread)
-                    .then(hr=>addRefOf(info).then(()=>hr));
+                    .then(hr=>addRefOf(info, thread).then(()=>hr));
             });
     };
 
@@ -2895,7 +2895,8 @@ export function createAutomationFunctions(host){
         {
             return finish();
         }
-        return recordSize(extra).then(bytes=>{
+        const thread = host.callerThread?.();
+        return recordSize(extra, thread).then(bytes=>{
             if (bytes === null)
             {
                 host.heap.free(psa - DESCRIPTOR_PREFIX);
@@ -2913,10 +2914,10 @@ export function createAutomationFunctions(host){
                     host.heap.free(psa - DESCRIPTOR_PREFIX);
                     return 0;
                 }
-                return addRefOf(extra).then(()=>psa);
+                return addRefOf(extra, thread).then(()=>psa);
             }
             const made = finish();
-            return made === 0 ? 0 : addRefOf(extra).then(()=>made);
+            return made === 0 ? 0 : addRefOf(extra, thread).then(()=>made);
         });
     };
 
@@ -2924,10 +2925,10 @@ export function createAutomationFunctions(host){
      * What IRecordInfo::GetSize puts in its out parameter -- whatever it
      * answers, as Windows takes it -- or null when it cannot be asked.
      *
-     * @param {number} info
+     * @param {number} info @param {unknown} thread
      * @returns {Promise<number | null>}
      */
-    const recordSize = info=>{
+    const recordSize = (info, thread)=>{
         const call = host.call;
         const slot = host.heap.allocate(4);
         if (!call || slot === 0)
@@ -2936,13 +2937,13 @@ export function createAutomationFunctions(host){
         }
         guest.set32(slot, 0);
         return call(guest.method(info, RECORDINFO_GETSIZE), [info, slot],
-            host.callerThread?.()).then(()=>guest.u32(slot))
+            thread).then(()=>guest.u32(slot))
             .finally(()=>host.heap.free(slot));
     };
 
-    /** @param {number} object @returns {Promise<unknown>} */
-    const addRefOf = object=>(host.call
-        ? host.call(guest.method(object, 1), [object], host.callerThread?.())
+    /** @param {number} object @param {unknown} thread @returns {Promise<unknown>} */
+    const addRefOf = (object, thread)=>(host.call
+        ? host.call(guest.method(object, 1), [object], thread)
         : Promise.resolve(0));
 
     /**

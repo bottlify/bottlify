@@ -380,6 +380,7 @@ export function oleProcess(options = {}){
     const env = {
         guest,
         heap,
+        answering: (_thread, step)=>step(),
         // A 32-bit process: its arguments are dwords.
         callMethod: (pointer, slot, args)=>callMethod(pointer, slot, /** @type {number[]} */ (args)),
         queryPointer,

@@ -1295,7 +1295,8 @@ export function createOleFunctions(host){
         {
             return enterApartment(mode, thread);
         }
-        return callSpies(thread, SPY_PRE_INITIALIZE, ()=>[mode, depthOf(thread)]).then(async()=>{
+        const before = callSpies(thread, SPY_PRE_INITIALIZE, ()=>[mode, depthOf(thread)]);
+        return andThen(before, async()=>{
             let hr = enterApartment(mode, thread);
             await callSpies(thread, SPY_POST_INITIALIZE, ()=>[hr, mode, depthOf(thread)],
                 answer=>{
@@ -1316,10 +1317,10 @@ export function createOleFunctions(host){
         {
             return leaveApartment(thread);
         }
-        return callSpies(thread, SPY_PRE_UNINITIALIZE, ()=>[depthOf(thread)])
-            .then(()=>leaveApartment(thread))
-            .then(()=>callSpies(thread, SPY_POST_UNINITIALIZE, ()=>[depthOf(thread)]))
-            .then(()=>0);
+        return andThen(callSpies(thread, SPY_PRE_UNINITIALIZE, ()=>[depthOf(thread)]),
+            ()=>andThen(leaveApartment(thread),
+                ()=>andThen(callSpies(thread, SPY_POST_UNINITIALIZE, ()=>[depthOf(thread)]),
+                    ()=>0)));
     };
 
     /** The thread's id, where its TEB keeps it: an initialize spy's cookie names it. @param {any} thread */
@@ -1562,7 +1563,7 @@ export function createOleFunctions(host){
      */
     const whenContextReady = then=>{
         const ready = host.currentThread()?.ole32?.context?.ready;
-        return ready ? Promise.resolve(ready).then(then, then) : then();
+        return andThen(ready ? Promise.resolve(ready).catch(()=>{}) : null, ()=>then());
     };
 
     /**
@@ -1815,7 +1816,7 @@ export function createOleFunctions(host){
             return null;
         }
         const text = readOleString(name, ROT_COMPARE_MAX);
-        await functions.CoTaskMemFree.handler([name]);
+        await asCallOf(thread, ()=>functions.CoTaskMemFree.handler([name]));
         if (classed < 0)
         {
             return null;
@@ -2103,11 +2104,12 @@ export function createOleFunctions(host){
                     { sig: 'HRESULT Next(ULONG celt, IMoniker **rgelt, ULONG *pceltFetched)',
                         name: 'Next',
                         invoke: async(_object, [count, into, fetchedOut])=>{
+                            const thread = host.callerThread?.();
                             let fetched = 0;
                             for (; fetched < (count >>> 0) && next < monikers.length; fetched++)
                             {
                                 const moniker = monikers[next++];
-                                await callMethod(moniker, SLOT_ADD_REF, [], host.callerThread?.());
+                                await callMethod(moniker, SLOT_ADD_REF, [], thread);
                                 guest.setPtr(into + fetched * guest.pointerSize, moniker);
                             }
                             if (fetchedOut !== 0)
@@ -2131,9 +2133,10 @@ export function createOleFunctions(host){
                     { sig: 'HRESULT Clone(IEnumMoniker **ppenum)',
                         name: 'Clone',
                         invoke: async(_object, [out])=>{
+                            const thread = host.callerThread?.();
                             for (const moniker of monikers)
                             {
-                                await callMethod(moniker, SLOT_ADD_REF, [], host.callerThread?.());
+                                await callMethod(moniker, SLOT_ADD_REF, [], thread);
                             }
                             return publishHostObject(CLSID_MONIKER_ENUMERATOR,
                                 monikerEnumerator([...monikers], next), IID_IENUMMONIKER,
@@ -2348,12 +2351,11 @@ export function createOleFunctions(host){
         }
         guest.setGuid(ids, clsid);
         guest.setGuid(ids + GUID_SIZE, IID_IMARSHAL);
-        const hr = (await functions.CoCreateInstance.handler(
-            [ids, 0, CLSCTX_INPROC_SERVER, ids + GUID_SIZE, slot])) | 0;
+        const hr = (await asCallOf(thread, ()=>functions.CoCreateInstance.handler(
+            [ids, 0, CLSCTX_INPROC_SERVER, ids + GUID_SIZE, slot]))) | 0;
         const made = hr < 0 ? 0 : guest.ptr(slot);
         host.heap.free(ids);
         host.heap.free(slot);
-        void thread;
         return made;
     };
 
@@ -2640,9 +2642,10 @@ export function createOleFunctions(host){
      *
      * @param {string} name @param {string[]} guids
      * @param {(pointers: number[]) => number[]} args
+     * @param {unknown} thread  Whose call it is.
      * @returns {Promise<number>}
      */
-    const callWithGuids = async(name, guids, args)=>{
+    const callWithGuids = async(name, guids, args, thread)=>{
         const block = host.heap.allocate(GUID_SIZE * guids.length);
         if (block === 0)
         {
@@ -2655,8 +2658,8 @@ export function createOleFunctions(host){
         });
         try
         {
-            return (await /** @type {Record<string, any>} */ (functions)[name]
-                .handler(args(pointers))) | 0;
+            return (await asCallOf(thread, ()=>/** @type {Record<string, any>} */ (functions)[name]
+                .handler(args(pointers)))) | 0;
         }
         finally
         {
@@ -2686,22 +2689,25 @@ export function createOleFunctions(host){
         callerThread: ()=>host.callerThread?.(),
         registry: host.registry,
         vtables: host.vtables,
-        createInstance: (clsid, outer, context, iid, out)=>callWithGuids('CoCreateInstance',
-            [clsid, iid], ([classId, interfaceId])=>[classId, outer, context, interfaceId, out]),
-        getClassObject: (clsid, context, iid, out)=>callWithGuids('CoGetClassObject',
-            [clsid, iid], ([classId, interfaceId])=>[classId, context, 0, interfaceId, out]),
-        runningObjectTable: async out=>
-            (await functions.GetRunningObjectTable.handler([0, out])) | 0,
+        createInstance: (clsid, outer, context, iid, out, thread)=>callWithGuids(
+            'CoCreateInstance', [clsid, iid],
+            ([classId, interfaceId])=>[classId, outer, context, interfaceId, out], thread),
+        getClassObject: (clsid, context, iid, out, thread)=>callWithGuids('CoGetClassObject',
+            [clsid, iid], ([classId, interfaceId])=>[classId, context, 0, interfaceId, out],
+            thread),
+        runningObjectTable: async(out, thread)=>(await asCallOf(thread,
+            ()=>functions.GetRunningObjectTable.handler([0, out]))) | 0,
         marshaling: {
-            sizeMax: (out, iid, unknown, context, destination, flags)=>callWithGuids(
+            sizeMax: (out, iid, unknown, context, destination, flags, thread)=>callWithGuids(
                 'CoGetMarshalSizeMax', [iid],
-                ([at])=>[out, at, unknown, context, destination, flags]),
-            marshal: (stream, iid, unknown, context, destination, flags)=>callWithGuids(
+                ([at])=>[out, at, unknown, context, destination, flags], thread),
+            marshal: (stream, iid, unknown, context, destination, flags, thread)=>callWithGuids(
                 'CoMarshalInterface', [iid],
-                ([at])=>[stream, at, unknown, context, destination, flags]),
-            unmarshal: (stream, iid, out)=>callWithGuids('CoUnmarshalInterface', [iid],
-                ([at])=>[stream, at, out]),
-            releaseData: async stream=>(await functions.CoReleaseMarshalData.handler([stream])) | 0,
+                ([at])=>[stream, at, unknown, context, destination, flags], thread),
+            unmarshal: (stream, iid, out, thread)=>callWithGuids('CoUnmarshalInterface', [iid],
+                ([at])=>[stream, at, out], thread),
+            releaseData: async(stream, thread)=>(await asCallOf(thread,
+                ()=>functions.CoReleaseMarshalData.handler([stream]))) | 0,
         },
         // GetClassFile reads the header and the root's entry, never the file whole.
         storageClassOf: async path=>(host.files ? withSubjectFile(host.files, path,
@@ -2722,7 +2728,7 @@ export function createOleFunctions(host){
             const modified = /** @type {{ modified?: number }} */ (entry).modified ?? 0;
             return { lastWrite: (BigInt(Math.trunc(modified)) + FILETIME_EPOCH_MS) * 10000n };
         },
-        openStorage: async(path, mode, out)=>{
+        openStorage: async(path, mode, out, thread)=>{
             const name = lendWide(path);
             if (name === 0)
             {
@@ -2730,7 +2736,8 @@ export function createOleFunctions(host){
             }
             try
             {
-                return (await functions.StgOpenStorage.handler([name, 0, mode, 0, 0, out])) | 0;
+                return (await asCallOf(thread,
+                    ()=>functions.StgOpenStorage.handler([name, 0, mode, 0, 0, out]))) | 0;
             }
             finally
             {
@@ -2838,12 +2845,14 @@ export function createOleFunctions(host){
         queryPointer,
         callerThread: ()=>host.callerThread?.(),
         currentThread: ()=>host.currentThread(),
+        answering: asCallOf,
         makeObject: (clsid, definition)=>makeHostObject(clsid, definition),
         publish: (object, iid)=>host.vtables.publish(object, iid),
-        createInstance: (clsid, outer, context, iid, out)=>callWithGuids('CoCreateInstance',
-            [clsid, iid], ([classId, interfaceId])=>[classId, outer, context, interfaceId, out]),
-        releaseMedium: medium=>/** @type {Record<string, any>} */ (functions)
-            .ReleaseStgMedium.handler([medium]),
+        createInstance: (clsid, outer, context, iid, out, thread)=>callWithGuids(
+            'CoCreateInstance', [clsid, iid],
+            ([classId, interfaceId])=>[classId, outer, context, interfaceId, out], thread),
+        releaseMedium: (medium, thread)=>asCallOf(thread, ()=>/** @type {Record<string, any>} */ (
+            functions).ReleaseStgMedium.handler([medium])),
         oleInitialized: thread=>(thread?.ole32?.oleDepth ?? 0) > 0,
         hive: host.hive,
         system: host.system,
@@ -2861,9 +2870,10 @@ export function createOleFunctions(host){
     oleEnv.dataCaches = dataCaches;
     oleEnv.defaultHandlers = createDefaultHandlers({ ole: oleEnv, util: oleUtil,
         caches: dataCaches,
-        callExport: (name, guids, args)=>(guids.length > 0 ? callWithGuids(name, guids, args)
-            : Promise.resolve(/** @type {Record<string, any>} */ (functions)[name]
-                .handler(args([]))).then(hr=>hr | 0)) });
+        callExport: (name, guids, args, thread)=>(guids.length > 0
+            ? callWithGuids(name, guids, args, thread)
+            : Promise.resolve(asCallOf(thread, ()=>/** @type {Record<string, any>} */ (
+                functions)[name].handler(args([])))).then(hr=>hr | 0)) });
     registerComponentCategories({ ...oleEnv, registry: host.registry, hive: host.hive });
     // Property sets, which a storage of ours answers IPropertySetStorage for.
     const { storageMethods: propertySetMethods, ...propertySetFunctions } =

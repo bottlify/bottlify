@@ -74,8 +74,8 @@ const SLOT = Object.freeze({
  * @property {import('./oleutil.js').OleEnv} ole
  * @property {ReturnType<typeof import('./oleutil.js').createOleUtil>} util
  * @property {ReturnType<typeof import('./datacache.js').createDataCaches>} caches
- * @property {(name: string, guids: string[], args: (pointers: number[]) => number[])
- *     => Promise<number>} callExport
+ * @property {(name: string, guids: string[], args: (pointers: number[]) => number[],
+ *     thread: unknown) => Promise<number>} callExport
  *     One of ole32's own exports, the GUIDs it takes lent: the registry's
  *     answers about a class, and the advise holders.
  */
@@ -243,8 +243,8 @@ export function createDefaultHandlers(context){
             return ran < 0 ? ran : call(state.server, 11, args, thread);
         } },
         oleMethod('HRESULT EnumVerbs(IEnumOLEVERB **ppEnumOleVerb)',
-            12, (state, [out])=>context.callExport('OleRegEnumVerbs',
-                [state.clsid], ([clsid])=>[clsid, wholeAddress(out)])),
+            12, (state, [out], thread)=>context.callExport('OleRegEnumVerbs',
+                [state.clsid], ([clsid])=>[clsid, wholeAddress(out)], thread)),
         oleMethod('HRESULT Update(void)', 13, async(state, _args, thread)=>{
             const ran = await run(state, thread);
             return ran < 0 ? ran : call(state.server, 13, [], thread);
@@ -265,8 +265,9 @@ export function createDefaultHandlers(context){
                 return S_OK;
             } },
         oleMethod('HRESULT GetUserType(DWORD dwFormOfType, LPOLESTR *pszUserType)',
-            16, (state, [form, out])=>context.callExport(
-                'OleRegGetUserType', [state.clsid], ([clsid])=>[clsid, form >>> 0, out])),
+            16, (state, [form, out], thread)=>context.callExport(
+                'OleRegGetUserType', [state.clsid], ([clsid])=>[clsid, form >>> 0, out],
+                thread)),
         notRunning('HRESULT SetExtent(DWORD dwDrawAspect, SIZEL *psizel)', 17),
         oleMethod('HRESULT GetExtent(DWORD dwDrawAspect, SIZEL *psizel)',
             18, async(state, [aspect, out], thread)=>{
@@ -282,10 +283,10 @@ export function createDefaultHandlers(context){
         { sig: 'HRESULT Advise(IAdviseSink *pAdvise, DWORD *pdwConnection)',
             name: 'Advise', invoke: async(object, [sink, out])=>{
                 const state = stateOf(object);
-                const holder = await oleAdviseHolder(state);
+                const thread = env.callerThread();
+                const holder = await oleAdviseHolder(state, thread);
                 return holder === 0 ? E_OUTOFMEMORY
-                    : call(holder, SLOT.ADVISE, [sink, out],
-                        env.callerThread());
+                    : call(holder, SLOT.ADVISE, [sink, out], thread);
             } },
         { sig: 'HRESULT Unadvise(DWORD dwConnection)',
             name: 'Unadvise', invoke: async(object, [connection])=>{
@@ -305,34 +306,36 @@ export function createDefaultHandlers(context){
                     : call(state.oleAdvise, SLOT.ENUM_ADVISE, [out], env.callerThread());
             } },
         oleMethod('HRESULT GetMiscStatus(DWORD dwAspect, DWORD *pdwStatus)',
-            22, (state, [aspect, out])=>context.callExport(
+            22, (state, [aspect, out], thread)=>context.callExport(
                 'OleRegGetMiscStatus', [state.clsid], ([clsid])=>[clsid, aspect >>> 0,
-                    wholeAddress(out)])),
+                    wholeAddress(out)], thread)),
         notRunning('HRESULT SetColorScheme(LOGPALETTE *pLogpal)', 23),
     ];
 
     /**
      * The IOleAdviseHolder the handler's sinks are kept in, made once.
      *
-     * @param {HandlerState} state
+     * @param {HandlerState} state @param {unknown} thread
      */
-    const oleAdviseHolder = async state=>{
+    const oleAdviseHolder = async(state, thread)=>{
         if (state.oleAdvise === 0)
         {
             state.oleAdvise = await util.withScratch(guest.pointerSize, async slot=>{
-                const hr = await context.callExport('CreateOleAdviseHolder', [], ()=>[slot]);
+                const hr = await context.callExport('CreateOleAdviseHolder', [], ()=>[slot],
+                    thread);
                 return hr < 0 ? 0 : guest.ptr(slot);
             }) ?? 0;
         }
         return state.oleAdvise;
     };
 
-    /** @param {HandlerState} state */
-    const dataAdviseHolder = async state=>{
+    /** @param {HandlerState} state @param {unknown} thread */
+    const dataAdviseHolder = async(state, thread)=>{
         if (state.dataAdvise === 0)
         {
             state.dataAdvise = await util.withScratch(guest.pointerSize, async slot=>{
-                const hr = await context.callExport('CreateDataAdviseHolder', [], ()=>[slot]);
+                const hr = await context.callExport('CreateDataAdviseHolder', [], ()=>[slot],
+                    thread);
                 return hr < 0 ? 0 : guest.ptr(slot);
             }) ?? 0;
         }
@@ -392,16 +395,16 @@ export function createDefaultHandlers(context){
                     return answer;
                 }
                 return context.callExport('OleRegEnumFormatEtc', [state.clsid],
-                    ([clsid])=>[clsid, direction >>> 0, out]);
+                    ([clsid])=>[clsid, direction >>> 0, out], thread);
             } },
         { sig: 'HRESULT DAdvise(FORMATETC *pformatetc, DWORD advf, IAdviseSink *pAdvSink, DWORD '
                 + '*pdwConnection)',
         name: 'DAdvise', invoke: async(object, [format, advf, sink, out])=>{
             const state = stateOf(object);
-            const holder = await dataAdviseHolder(state);
+            const thread = env.callerThread();
+            const holder = await dataAdviseHolder(state, thread);
             return holder === 0 ? E_OUTOFMEMORY : call(holder, SLOT.DATA_DADVISE,
-                [0, format, advf >>> 0, sink, out],
-                env.callerThread());
+                [0, format, advf >>> 0, sink, out], thread);
         } },
         { sig: 'HRESULT DUnadvise(DWORD dwConnection)',
             name: 'DUnadvise', invoke: async(object, [connection])=>{
@@ -452,7 +455,7 @@ export function createDefaultHandlers(context){
             else
             {
                 hr = await env.createInstance(state.clsid, 0, CLSCTX_LOCAL_SERVER, IID_IOLEOBJECT,
-                    slot);
+                    slot, thread);
             }
             return { hr, pointer: hr < 0 ? 0 : guest.ptr(slot) };
         }) ?? { hr: E_OUTOFMEMORY, pointer: 0 };

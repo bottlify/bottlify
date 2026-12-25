@@ -27,6 +27,7 @@ import { WHOLE } from '../common/guest.js';
 import { wholeAddress } from '../common/pointers.js';
 import { VARIANT } from '../common/variant.js';
 import { struct } from '../../../system/layout.js';
+import { afterWait } from '../after-wait.js';
 
 const S_OK = 0;
 const E_INVALIDARG = 0x80070057 | 0;
@@ -136,6 +137,7 @@ const holdable = vt=>{
 
 /**
  * @typedef {Object} PropVariantHost
+ * @property {<T>(thread: any, work: () => T) => T} [answering]
  * @property {import('../common/guest.js').Guest} guest  the guest's memory at the process's width
  * @property {{ allocate: (bytes: number) => number, free: (address: number) => unknown }} heap
  *           Task memory, which what a PROPVARIANT owns is made of.
@@ -177,6 +179,7 @@ const after = (value, then)=>(typeof value?.then === 'function' ? value.then(the
  */
 export function createPropVariantFunctions(host){
     const { guest } = host;
+    const andThen = afterWait(host);
     const PV = VARIANT.at(guest.pointerSize);
     const CD = CLIPDATA.at(guest.pointerSize);
     const elementBytes = vectorElements(guest.pointerSize);
@@ -717,7 +720,7 @@ export function createPropVariantFunctions(host){
                             [wholeAddress(rgvars) + index * PV.SIZE]);
                         if (answer instanceof Promise)
                         {
-                            return answer.then(()=>clear(index + 1));
+                            return andThen(answer, ()=>clear(index + 1));
                         }
                     }
                     return S_OK;

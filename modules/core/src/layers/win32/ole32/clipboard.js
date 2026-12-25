@@ -160,7 +160,7 @@ export function createClipboardFunctions(env){
                 }
                 if (owner !== 0 || handle === 0)
                 {
-                    await env.releaseMedium(medium);
+                    await env.releaseMedium(medium, thread);
                 }
                 if (handle !== 0
                     && ((await user32('SetClipboardData', [format.format, handle], thread)) ?? 0)
