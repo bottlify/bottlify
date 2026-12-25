@@ -1705,8 +1705,9 @@ export function createCorkHost(config){
         return at - again.since < AGAIN_MS;
     };
     /** The frames programs' accesses wait for with no page to be had: since when, and when the
-     * run was last asked for one; `said` after a second, that a run which stands is no riddle.
-     * @type {Map<number, { since: number, asked: number, said?: boolean }>} */
+     * run was last asked for one, and why it gave none; `said` after a second, that a run which
+     * stands is no riddle.
+     * @type {Map<number, { since: number, asked: number, why: string, said?: boolean }>} */
     const short = new Map();
     /**
      * An access of the program's whose frame gets no page (`why`) looks again in a while: on
@@ -1719,7 +1720,8 @@ export function createCorkHost(config){
      */
     const roomLater = (frame, why)=>{
         const at = performance.now();
-        const wait = short.get(frame) ?? { since: at, asked: at };
+        const wait = short.get(frame) ?? { since: at, asked: at, why };
+        wait.why = why;
         if (at - wait.since >= ROOM_MS)
         {
             short.delete(frame);
@@ -1795,12 +1797,14 @@ export function createCorkHost(config){
             let answer = faultOf(opened, frame);
             if (answer === 'later' || (answer === 'failed' && readsOut()))
             {
+                // Between two askings what the last one was refused for still holds.
                 const room = !slice || asksRoom(frame) ? roomFor(1, ()=>faultOf(opened, frame))
-                    : { refused: 'none yet' };
-                if (typeof room === 'object')
+                    : null;
+                if (room === null || typeof room === 'object')
                 {
-                    const why = `frame 0x${frame.toString(16)} of the space was given no page:`
-                        + ` ${room.refused}`;
+                    const why = room === null ? /** @type {any} */ (short.get(frame)).why
+                        : `frame 0x${frame.toString(16)} of the space was given no page:`
+                            + ` ${room.refused}`;
                     if (!slice)
                     {
                         lose(why);
