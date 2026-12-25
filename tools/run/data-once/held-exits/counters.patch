@@ -1,0 +1,274 @@
+diff --git a/modules/core/src/layers/cpu/internal/cork-host.js b/modules/core/src/layers/cpu/internal/cork-host.js
+index f77f60e16..281dbc7a6 100644
+--- a/modules/core/src/layers/cpu/internal/cork-host.js
++++ b/modules/core/src/layers/cpu/internal/cork-host.js
+@@ -3587,6 +3587,27 @@ export function createCorkHost(config){
+     const timings = import.meta.BOTTLIFY_DIAGNOSTICS !== false && corkConfig?.timings === true;
+     const clock = import.meta.BOTTLIFY_DIAGNOSTICS !== false && timings
+         ? ()=>performance.now() : ()=>0;
++    /** The probe: by five seconds of the run, what ran where and why. */
++    const probe = [];
++    const heldAt = {};
++    const probeFrom = performance.now();
++    const bucket = ()=>probe[Math.floor((performance.now() - probeFrom) / 5000)] ??= { all: 0, tier: 0, js: 0, jsMs: 0, jsCalls: 0, jsWhy: {}, jsOps: {}, why: {}, op: {} };
++    let jsWhy = '', probeTurn = 0, tierSeen = 0;
++    const names = createLeftInstructions(codeByte, long);
++    const add = (into, key, n)=>{ into[key] = (into[key] ?? 0) + n; };
++    const noteTier = (first, count, at, weight)=>{
++        if (count <= 0) return;
++        const now = bucket();
++        const noted = Math.min(255, (startIndex() - first) >>> 0);
++        const each = count * weight / (noted + 1);
++        for (let i = 0; i <= noted; i++)
++        {
++            const start = i === 0 ? at : starts[(first + i - 1) & 255];
++            const why = runtime.whyInterpreted(start, hotCounts[(start >>> 2) & HOT_MASK] >= hotThreshold);
++            add(now.why, why, each);
++            if (why === 'an instruction no region takes') add(now.op, names.nameOf(start), each);
++        }
++    };
+     const leftInstructions = import.meta.BOTTLIFY_DIAGNOSTICS !== false && timings
+         ? createLeftInstructions(codeByte, long) : null;
+ 
+@@ -4212,6 +4233,7 @@ export function createCorkHost(config){
+             const left = wasmAfter - account.work;
+             if (left > 0 && !wasmTier.started())
+             {
++                jsWhy = 'the first 8192 units';
+                 const retired = interpretJs(address, Math.min(budget, left), false, jumpedIn,
+                     false);
+                 account.work += retired;
+@@ -4323,6 +4345,7 @@ export function createCorkHost(config){
+                     break;
+                 }
+                 import.meta.BOTTLIFY_DIAGNOSTICS !== false && leftInstructions?.note(at);
++                jsWhy = 'left by the wasm interpreter';
+                 retired += tierFallback(at, left, false, false, true);
+                 if (halted || stopped || trapFlag() || runtime.entryOf(eip(), x87Top()) >= 0)
+                 {
+@@ -4409,6 +4432,25 @@ export function createCorkHost(config){
+      * @returns {number}
+      */
+     const interpretJs = (address, budget, force, jumpedIn, once)=>{
++        const why = jsWhy === '' ? 'other' : jsWhy;
++        jsWhy = '';
++        const name = names.nameOf(address);
++        const from = performance.now();
++        let did = 0;
++        try
++        {
++            did = interpretJsInside(address, budget, force, jumpedIn, once);
++            return did;
++        }
++        finally
++        {
++            const now = bucket();
++            now.js += did; now.jsCalls++; now.jsMs += performance.now() - from;
++            const row = now.jsWhy[why] ??= [0, 0]; row[0]++; row[1] += did;
++            if (why !== 'the first 8192 units') { const op = now.jsOps[`${why} | ${name}`] ??= [0, 0]; op[0]++; op[1] += did; }
++        }
++    };
++    const interpretJsInside = (address, budget, force, jumpedIn, once)=>{
+         const state = interpreter ??= openInterpreter();
+         state.syncIn();
+         startInterpreter(long && address < 0 ? address >>> 0 : address);
+@@ -4472,6 +4514,7 @@ export function createCorkHost(config){
+         const state = interpreter ??= openInterpreter();
+         state.stepping = true;
+         state.shadow = false;
++        jsWhy = 'a step, TF set';
+         const ran = interpretRange(at, 1, true);
+         state.stepping = false;
+         if (ran > 0 && !halted && !state.shadow && trapCrossings === crossed)
+@@ -4811,6 +4854,7 @@ export function createCorkHost(config){
+             const entry = exact ? -1 : runtime.entryOf(at, x87Top());
+             if (entry >= 0 && astray)
+             {
++                jsWhy = 'esp off its stack';
+                 const forced = interpretRange(at, remaining, true);
+                 espAstray += forced;
+                 remaining -= forced;
+@@ -4834,6 +4878,7 @@ export function createCorkHost(config){
+                 {
+                     const inTier = ((wasmTier?.entered() ?? 0) - tierBefore) >>> 0;
+                     tiered += inTier;
++                    if (inTier > 0) { bucket().tier += inTier; if (++probeTurn % 16 === 0) noteTier(startsBefore, inTier, starts[startsBefore & 255], 16); }
+                     const noted = Math.min(256,
+                         ((wasmTier?.startIndex() ?? 0) - startsBefore) >>> 0);
+                     const share = noted > 0 ? Math.round(inTier / noted) : 0;
+@@ -4927,6 +4972,17 @@ export function createCorkHost(config){
+                     // rather than spinning on the same entry. The registers
+                     // are read before it, as the region found them.
+                     forcedRegisters.set(reg32);
++                    jsWhy = `a region ran nothing: ${exit.kind} ${exit.vector}`;
++                    if (exit.vector === 1 && performance.now() - probeFrom > 65000)
++                    {
++                        const seen = heldAt[at] ??= { n: 0, looks: [] };
++                        if (++seen.n % 400 === 1 && seen.looks.length < 4)
++                        {
++                            const bytes = []; for (let i = 0; i < 96; i++) bytes.push(codeByte(at + i).toString(16).padStart(2, '0'));
++                            const regs = [...reg32].slice(0, 8).map(v=>{ const f = v >>> 16; const flags = []; for (let i = 0; i < 16; i++) flags.push((runtime.pages.get((f << 4 | i) >>> 0) ?? 0).toString(16)); return { v: v.toString(16), frame: frames === null ? 'none' : (ramWords[entryWord(frameOf(v))] >>> 0).toString(16), pages: flags.join(' ') }; });
++                            seen.looks.push({ ms: Math.round(performance.now() - probeFrom), top: x87Top(), regs, bytes: bytes.join(' '), end: eip().toString(16) });
++                        }
++                    }
+                     const forced = interpretRange(at, remaining, true);
+                     runtime.forcedStep(at, x87Top(), exit.kind, readForcedRegisters,
+                         exit.vector);
+@@ -4968,11 +5024,13 @@ export function createCorkHost(config){
+                 continue;
+             }
+             const interpretAt = clock();
++            const probeStart = startIndex(), probeTier = wasmRetired;
+             const stepped = interpretRange(at, Math.min(remaining, INTERPRET_CHUNK), exact,
+                 jumpedIn);
+             interpretMs += clock() - interpretAt;
+             interpreted += stepped;
+             runtime.interpretedAt?.(at, stepped);
++            if (wasmRetired !== probeTier) { bucket().tier += wasmRetired - probeTier; noteTier(probeStart, wasmRetired - probeTier, at, 1); }
+             jumpedIn = false;
+             remaining -= stepped;
+             ran += stepped;
+@@ -4981,6 +5039,7 @@ export function createCorkHost(config){
+             {
+                 // A budget of zero, or a first instruction that retired
+                 // nothing: force one instruction rather than spinning on it.
++                jsWhy = 'the interpreter retired nothing';
+                 const forced = interpretRange(at, remaining, true);
+                 runtime.forcedStep(at, x87Top(), 'interpreter retired nothing');
+                 remaining -= forced;
+@@ -5016,6 +5075,7 @@ export function createCorkHost(config){
+                 sliceCells[depth + 1]);
+         }
+         totals[HOT] += ran;
++        bucket().all += ran;
+         return ran;
+     };
+ 
+@@ -6656,7 +6716,7 @@ export function createCorkHost(config){
+         ports: ports.diagnostics,
+         /** What the wasm interpreter left to the JavaScript one, the most met first; null in a
+          * run that keeps no timings. */
+-        leftInstructions: ()=>leftInstructions?.report() ?? null,
++        leftInstructions: ()=>({ probe, heldAt, seam: globalThis.__seam ?? [] }),
+         /** The last thirty-two interpreted run starts (a jump's target, or where
+          * straight-line code resumed) with their first bytes, oldest first, two
+          * per string. */
+diff --git a/modules/core/src/layers/cpu/internal/left-instructions.js b/modules/core/src/layers/cpu/internal/left-instructions.js
+index 7534aa542..ac8ed66ec 100644
+--- a/modules/core/src/layers/cpu/internal/left-instructions.js
++++ b/modules/core/src/layers/cpu/internal/left-instructions.js
+@@ -57,6 +57,7 @@ export function createLeftInstructions(byteAt, long){
+         return parts.join(' ');
+     };
+     return {
++        nameOf,
+         /** The instruction at `address` was left. @param {number} address */
+         note(address){
+             const name = nameOf(address);
+diff --git a/modules/cork/src/runtime/diagnostics.js b/modules/cork/src/runtime/diagnostics.js
+index cd701d114..ea647e873 100644
+--- a/modules/cork/src/runtime/diagnostics.js
++++ b/modules/cork/src/runtime/diagnostics.js
+@@ -487,6 +487,29 @@ export function createDiagnostics(state){
+         return 'unknown';
+     };
+ 
++    const refusedAt = new Map();
++    const whyInterpreted = (address, hot)=>{
++        if (codePages.get(address >>> 12) & PageFlag.VOLATILE) return 'a page rewritten often';
++        if (!rt.translatable(address)) return 'a closed page';
++        let refused = refusedAt.get(address);
++        if (refused === undefined)
++        {
++            refused = typeof read === 'function' && 'refused' in decode(byte=>read(byte), address);
++            refusedAt.set(address, refused);
++        }
++        if (refused) return 'an instruction no region takes';
++        const barren = rt.barrenAt(address);
++        if (barren !== null) return `formed and nothing came: ${barren}`;
++        let tops = 0;
++        for (let top = 0; top < 8; top++) tops += entries.entryOf(address, top) >= 0 ? 1 : 0;
++        if (tops === 8) return 'translated by the time it was looked at';
++        if (tops > 0 && rt.hotWaits.waitingFor(address) < 0) return 'x87 code, translated at another top of its stack';
++        if (rt.closedIn.has(address)) return 'inside a translated loop, no entry there';
++        const waits = rt.hotWaits.waitingFor(address);
++        if (waits >= 0) return waits > 5000 ? 'hot, asked for over 5 s ago' : 'hot, waits for its translation';
++        return hot ? 'hot by the count, not asked for' : 'not hot yet';
++    };
++
+     /** With `translateFirst`, the instructions left to the interpreter, by why.
+      * @type {Record<string, number>} */
+     const interpretedFirst = {};
+@@ -1109,6 +1132,7 @@ export function createDiagnostics(state){
+         relaxedFlagReads,
+         trace,
+         interpretedAt,
++        whyInterpreted,
+         forcedStep,
+         refusedFirst,
+         counters,
+diff --git a/modules/cork/src/runtime/hot-waits.js b/modules/cork/src/runtime/hot-waits.js
+index ced5980c6..4e16b77b6 100644
+--- a/modules/cork/src/runtime/hot-waits.js
++++ b/modules/cork/src/runtime/hot-waits.js
+@@ -47,6 +47,7 @@ export function createHotWaits(now){
+             }
+             since.set(address, { at: now(), asks: 1 });
+         },
++        waitingFor: address=>{ const one = since.get(address); return one === undefined ? -1 : now() - one.at; },
+         /** @param {number} address */
+         ready(address){
+             const waiting = since.get(address);
+diff --git a/modules/cork/src/runtime/runtime.js b/modules/cork/src/runtime/runtime.js
+index c5367b586..233e47ab9 100644
+--- a/modules/cork/src/runtime/runtime.js
++++ b/modules/cork/src/runtime/runtime.js
+@@ -798,6 +798,7 @@ export function createCorkRuntime(env){
+         checkStackStores: stackCodeSeen,
+         noteStack,
+         interpretedAt,
++        whyInterpreted: (address, hot)=>rt.whyInterpreted(address, hot),
+         forcedStep,
+         refusedFirst,
+         counters,
+diff --git a/modules/cork/src/runtime/variants.js b/modules/cork/src/runtime/variants.js
+index 55b27bdbf..db2e9565b 100644
+--- a/modules/cork/src/runtime/variants.js
++++ b/modules/cork/src/runtime/variants.js
+@@ -516,11 +516,20 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
+     };
+     /** @param {RegionRecord} record */
+     const stopAtSeam = record=>{
++        const told = { entry: record.entry, top: record.entryTop, why: 'no window over a seam now' };
++        const all = globalThis.__seam ??= [];
++        all.length < 4000 && all.push(told);
++        const went = stopAtSeamInside(record, told);
++        if (went) told.why = 'stopped at a seam';
++        return went;
++    };
++    const stopAtSeamInside = (record, told)=>{
+         const region = rt.formAt(record.entry, record);
+         // Its entry block's records, decoded again: formed here, the region has none.
+         const block = recorded(region).blocks.find(one=>one.start === record.entry);
+         if (!block || region.hash !== record.hash)
+         {
++            told.why = block ? 'other bytes' : 'no block';
+             return;
+         }
+         const long = layout.bits === 64;
+@@ -529,6 +538,7 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
+         const first = plan.blocks[0].get(0);
+         if (!first)
+         {
++            told.why = 'no window at its first instruction';
+             return;
+         }
+         const table = frameTableOf(memory, layout);
+@@ -548,6 +558,7 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
+             }
+             const boundary = (frame + 1) * 65536 - start + group.lo;
+             const i = seamStop(group, boundary);
++            if (i <= 0) told.why = 'the first access is over the seam';
+             if (i > 0)
+             {
+                 seamStops.set(keyOf(record.entry, record.entryTop), block.instructions[i].eip);
