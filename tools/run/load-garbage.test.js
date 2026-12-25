@@ -25,10 +25,10 @@ test('two loads tell what a start makes from what each megabyte does, by thread 
 
 test('a load is counted on the engine\'s thread and the translator\'s, all of it read',
     { timeout: 120_000 }, ()=>{
-        const { threads, compiled, read } = alone(2, 8192);
+        const { threads, compiled, read } = alone(2, 8192, 128);
         const engine = threads.find(({ name })=>name === 'engine');
         const translator = threads.find(({ name })=>name.startsWith('translator'));
-        assert.ok(compiled > 32, `${compiled} regions of the 128 routines and more`);
+        assert.ok(compiled >= 128, `${compiled} regions of the 128 routines and more`);
         assert.ok(read > 1 << 20, `${read} bytes of the bundle`);
         assert.ok(engine?.sites.some(({ site })=>/^recode .*recode\.js/.test(site)),
             'its blocks unpacked');
