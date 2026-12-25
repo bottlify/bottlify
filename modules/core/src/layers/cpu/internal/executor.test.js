@@ -845,18 +845,19 @@ test('another executor\'s translator keeps its regions in the run\'s store throu
     assert.deepEqual(warm.outcome, cold.outcome, 'and it ran the same');
 });
 
-test('an executor that took the code its thread ran lately interprets next to none of it, its reads'
-    + ' of the store a few at a time', { timeout: 120_000 }, async t=>{
+test('an executor that took the code its thread ran lately interprets next to none of it, having'
+    + ' asked the store for it in a few rounds', { timeout: 120_000 }, async t=>{
     const FUNCTIONS = 2000;
     const TABLE = 0x40000;
     const FIRST = 0x50000;
     /** @type {Map<string, Uint8Array>} */
     const records = new Map();
-    const reads = { now: 0, most: 0, all: 0 };
+    /** Those out now, all, and how often one was asked for with none out. */
+    const reads = { now: 0, all: 0, rounds: 0 };
     const store = {
         get: async(/** @type {string} */ key)=>{
             reads.all++;
-            reads.most = Math.max(reads.most, ++reads.now);
+            reads.rounds += reads.now++ === 0 ? 1 : 0;
             await settle();
             reads.now--;
             return records.get(key) ?? null;
@@ -913,12 +914,12 @@ test('an executor that took the code its thread ran lately interprets next to no
         {
             if (warmed)
             {
-                Object.assign(reads, { most: 0, all: 0 });
+                Object.assign(reads, { all: 0, rounds: 0 });
                 const told = await remote.warm(list, 60_000);
                 assert.equal(told.listed, list.length / 2);
                 assert.ok(told.taken >= told.listed * 0.95, JSON.stringify(told));
-                assert.ok(reads.all > 0 && reads.most <= 32, `${reads.most} reads at once, ${
-                    reads.all} in all`);
+                assert.ok(reads.all > 0 && reads.rounds <= FUNCTIONS / 50, `${
+                    reads.rounds} rounds of ${reads.all} reads`);
             }
             remote.block().set(process.block());
             let ran = 0;
