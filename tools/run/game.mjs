@@ -81,6 +81,7 @@ import { gpuTraceLines, takeGpuTrace } from '../lib/gpu-trace.mjs';
 import { fetchNativeHeap, nameNativeHeap, nativeHeapLines, startNativeHeap } from '../lib/native-heap.mjs';
 import { SYMBOLS_DIR } from '../lib/electron-sym/where.mjs';
 import { describeNeed, describeWakes,
+    describeAway,
     describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames, describeRun,
     describeCauses, describeHeldTwice, describeLinks, describeMade, describeModuleLives,
     describePageFile, describeProcesses, describeRelinkTook, describeRelinkWave,
@@ -1723,6 +1724,7 @@ function describe(result, context, calls, symbols){
     say('');
 
     say(`  ${describePageFile(result.layers)}`);
+    say(`  ${describeAway(result.layers)}`);
     if (result.cork)
     {
         describeCork({ ...result.cork, staleAt: result.staleAt, staleTrail: result.staleTrail },
