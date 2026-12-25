@@ -21,7 +21,8 @@ import { createAddressSet } from './address-set.js';
 export const ANY_TOP = 8;
 
 /** The route chosen by the emitted code, before the diagnostic probes independently. */
-export const TransferPath = Object.freeze({ linked: 0, tail: 1, empty: 2, predicted: 3 });
+export const TransferPath = Object.freeze({ linked: 0, tail: 1, empty: 2, predicted: 3,
+    back: 4 });
 
 /** The key of an address at an x87 top (`ANY_TOP` included) the entries and the
  * runtime's queue, misses, barren addresses and records are kept by. Every "has an entry"

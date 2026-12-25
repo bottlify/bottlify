@@ -5089,6 +5089,12 @@ export class RegionEmitter extends Reused {
                 b.localGet(Local.x87Top).i32const(this.entryTop).op(I32.eq).op(I32.and);
             }
             this.openIf('rejoin');
+            if (this.context.check)
+            {
+                b.i32const(TransferPath.back).i32const(this.region.entry).localGet(Local.eip);
+                this.x87.active ? b.localGet(Local.x87Top) : b.i32const(-1);
+                b.i32const(address).i64const(this.entryLabel(label)).call(this.context.check.hook);
+            }
             b.i32const(label);
             for (let local = Local.budget; local < STATE_PARAMS; local++)
             {
