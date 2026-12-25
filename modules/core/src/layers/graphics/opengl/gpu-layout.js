@@ -92,6 +92,7 @@ const CONSTANT_DIVISOR = 0xffffffff;
  * @typedef {Object} DrawLayout
  * @property {DrawSlot[]} slots
  * @property {DrawAttribute[]} attributes
+ * @property {number} [made]  a planner's: another once it is not the slots alone that moved
  */
 
 /**
@@ -226,15 +227,15 @@ export function planLayout(arrays, attributes = true){
 }
 
 /**
- * `planLayout` for a renderer that lays out a draw at a time. Its answer is the planner's
- * own, filled again by the next draw: the slots are read at the draw (a program moves its
- * arrays' base from draw to draw), while the attributes are the last ones while they lie
- * the same, never written again, so whatever keeps them (a draw state's key) keeps what
- * they were.
+ * `planLayout` for a renderer that lays out a draw at a time. Its answer is its own, filled again
+ * by the next draw, but for the attributes: while they lie the same they are the last ones,
+ * never written again, for whatever keeps them. Arrays of the same `shape` as the draw before,
+ * as most are, only move the slots.
  *
- * @returns {(arrays: readonly ArrayRequest[]) => DrawLayout | null}
+ * @param {{ kept: number, made: number }} [counts]
+ * @returns {(arrays: readonly ArrayRequest[], shape?: number) => DrawLayout | null}
  */
-export function createLayoutPlanner(){
+export function createLayoutPlanner(counts = { kept: 0, made: 0 }){
     /** @type {DrawSlot[]} */
     const slots = [];
     /** The first so many of `slots`, by count: a slot once made is only written in place. */
@@ -244,16 +245,28 @@ export function createLayoutPlanner(){
     const placed = [];
     /** @type {DrawAttribute[]} */
     const made = [];
-    /** @type {DrawLayout} */
-    const layout = { slots: [], attributes: NO_ATTRIBUTES };
+    /** @type {DrawLayout & { made: number }} */
+    const layout = { slots: [], attributes: NO_ATTRIBUTES, made: 0 };
     /**
      * The attribute lists handed out last, the newest first: a frame's draws take turns
      * between a few (a light's passes and a shadow's), each taken again rather than made.
      * @type {DrawAttribute[][]}
      */
     const lately = [];
-    return arrays=>{
-        const count = layOut(arrays, slots, placed, made);
+    /** The shape `layout` was made of, none before the first. */
+    let kept = 0;
+    /** Where in the arrays each of its attributes is, `placed`'s own, and its bytes. */
+    const from = new Int32Array(ATTRIBUTE_NAMES.length);
+    const sizes = new Int32Array(ATTRIBUTE_NAMES.length);
+    return (arrays, shape = 0)=>{
+        if (shape !== 0 && shape === kept && moveSlots(arrays, slots, placed, from, sizes))
+        {
+            counts.kept++;
+            return layout;
+        }
+        counts.made++;
+        kept = 0;
+        const count = layOut(arrays, slots, placed, made, from, sizes);
         if (count < 0)
         {
             return null;
@@ -274,6 +287,8 @@ export function createLayoutPlanner(){
         layout.slots = slotLists[count] ??= /** @type {any} */ (Object.freeze(
             slots.slice(0, count)));
         layout.attributes = attributes;
+        layout.made = layout.made + 1 | 0;
+        kept = shape;
         return layout;
     };
 }
@@ -322,15 +337,71 @@ export function planSlots(arrays, plan){
 }
 
 /**
- * `planLayout`'s work: the slots opened at `slots`' end, or written over those it holds
- * (`planSlots`), and the attributes likewise into `placed`, cut to their count, from the
- * records of `made`, never cut: fewer attributes than the last draw made them again.
+ * Whether an attribute lies within a vertex of a slot there is, and is read from it.
+ *
+ * @param {DrawSlot} slot @param {import('./arrays.js').ArrayPointer} pointer
+ * @param {number} stride @param {number} divisor @param {number} bytes  the attribute's
+ */
+function sharesSlot(slot, pointer, stride, divisor, bytes){
+    const offset = pointer.pointer - slot.base;
+    return !slot.constant && slot.buffer === pointer.buffer && slot.stride === stride
+        && slot.divisor === divisor && offset >= 0 && offset + bytes <= stride
+        && offset % Math.min(4, bytes) === 0;
+}
+
+/**
+ * A layout's slots over the same arrays elsewhere, all but where they lie being as it was:
+ * what `layOut` would make of them, or false where they lie to each other in another way.
+ * Walked in its order, as an attribute goes to the first slot that has it.
+ *
+ * @param {readonly ArrayRequest[]} arrays @param {DrawSlot[]} slots
+ * @param {readonly DrawAttribute[]} placed @param {Int32Array} from @param {Int32Array} sizes
+ */
+function moveSlots(arrays, slots, placed, from, sizes){
+    let opened = 0;
+    for (let k = 0; k < placed.length; k++)
+    {
+        const pointer = /** @type {import('./arrays.js').ArrayPointer} */ (
+            arrays[from[k]].pointer);
+        const { slot: index, offset } = placed[k];
+        const slot = slots[index];
+        for (let before = 0; before < index; before++)
+        {
+            if (!slot.constant
+                && sharesSlot(slots[before], pointer, slot.stride, slot.divisor, sizes[k]))
+            {
+                return false;
+            }
+        }
+        if (index === opened)
+        {
+            // The attribute that opened the slot: its base is the pointer rounded down.
+            if (pointer.pointer % 4 !== offset)
+            {
+                return false;
+            }
+            slot.buffer = pointer.buffer;
+            slot.base = pointer.pointer - offset;
+            opened++;
+        }
+        else if (pointer.buffer !== slot.buffer || pointer.pointer - slot.base !== offset)
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+/**
+ * `planLayout`'s work: slots and attributes written over those `slots` and `placed` hold, the
+ * attributes from the records of `made`, never cut. `from` and `sizes` are filled with each
+ * attribute's place in `arrays` and its bytes. Answers how many slots, -1 for none possible.
  *
  * @param {readonly ArrayRequest[]} arrays @param {DrawSlot[]} slots
  * @param {DrawAttribute[] | null} placed @param {DrawAttribute[] | null} [made]
- * @returns {number} how many slots, -1 where the arrays cannot be laid out
+ * @param {Int32Array | null} [from] @param {Int32Array | null} [sizes]
  */
-function layOut(arrays, slots, placed, made = placed){
+function layOut(arrays, slots, placed, made = placed, from = null, sizes = null){
     let count = 0;
     let attributes = 0;
     for (let k = 0; k < arrays.length; k++)
@@ -366,13 +437,7 @@ function layOut(arrays, slots, placed, made = placed){
         let slot = -1;
         for (let index = 0; index < count; index++)
         {
-            const candidate = slots[index];
-            if (!constant && !candidate.constant
-                && candidate.buffer === pointer.buffer && candidate.stride === stride
-                && candidate.divisor === divisor
-                && pointer.pointer >= candidate.base
-                && pointer.pointer - candidate.base + format.bytes <= stride
-                && (pointer.pointer - candidate.base) % align === 0)
+            if (!constant && sharesSlot(slots[index], pointer, stride, divisor, format.bytes))
             {
                 slot = index;
                 break;
@@ -428,6 +493,11 @@ function layOut(arrays, slots, placed, made = placed){
             kept.components = format.components;
             kept.scalar = format.scalar;
         }
+        if (from !== null && sizes !== null)
+        {
+            from[attributes] = k;
+            sizes[attributes] = format.bytes;
+        }
         attributes++;
     }
     if (placed !== null)
@@ -443,8 +513,7 @@ function layOut(arrays, slots, placed, made = placed){
  */
 export const CANONICAL_STRIDE = 4 * (4 + 4 + 4 + 3 + 1 + 4 * 8);
 
-/** @type {DrawLayout} */
-export const CANONICAL_LAYOUT = Object.freeze({
+export const CANONICAL_LAYOUT = Object.freeze(/** @type {DrawLayout} */ ({
     slots: [{ buffer: 0, base: 0, stride: CANONICAL_STRIDE, divisor: 0 }],
     attributes: [
         { name: 'position', slot: 0, offset: 0, format: 'float32x4', components: 4, scalar: 'f32' },
@@ -470,7 +539,7 @@ export const CANONICAL_LAYOUT = Object.freeze({
         { name: 'texCoord7', slot: 0, offset: 176, format: 'float32x4', components: 4,
             scalar: 'f32' },
     ],
-});
+}));
 
 /**
  * @param {readonly import('./pipeline.js').PipelineVertex[]} vertices

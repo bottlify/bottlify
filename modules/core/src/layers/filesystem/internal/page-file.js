@@ -513,7 +513,8 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
         make(length, source){
             const held = source ? copyHeld(source, length) : holdBytes(length);
             /** @type {Piece} */
-            const piece = { key: String(next++), length, bytes: held.bytes, release: held.release,
+            const piece = { key: String(next++), length, bytes: held.bytes,
+                release: ()=>held.release(),
                 kept: false, refs: 1, from: null, pin: 0 };
             working.add(piece);
             newest = piece;
@@ -623,7 +624,7 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
                 workingTotal -= piece.length;
             }
             piece.bytes = held.bytes;
-            piece.release = held.release;
+            piece.release = ()=>held.release();
             piece.from = null;
             piece.length = length;
             working.add(piece);

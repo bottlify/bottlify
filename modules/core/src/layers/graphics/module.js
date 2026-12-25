@@ -7,6 +7,7 @@
 import { loadGuestCode } from '../../system/guest-code.js';
 import { apiCode, DRAWING_LIBRARIES } from './api-code.js';
 import { reportedBufferTotals } from './buffer-totals.js';
+import { createShares } from './internal/sharing.js';
 import { trackDevice } from './webgpu/ledger.js';
 import { deviceLoss, lossOf } from './webgpu/loss.js';
 import { blockTexturesOn, gpuFacts } from './webgpu/features.js';
@@ -18,10 +19,10 @@ import { cardCaps } from './seam/adapter.js';
 import { videoCard } from '../win32/devices.js';
 import { connectGraphicsWorker } from './remote/connect.js';
 import { createGraphicsLibraries } from './seam/exports.js';
-import { commandPlacement } from './seam/placement.js';
 import { createPresentedWindow } from './seam/present-window.js';
 import { createPresenter, expandRow } from './webgpu/internal/presenter.js';
 import { createGdiDrawing } from './gdi/context.js';
+import { putBytes } from './internal/guest-span.js';
 import { blitPaths } from './gdi/blit.js';
 import { createFontEngine } from './gdi/fonts.js';
 import {
@@ -359,11 +360,11 @@ const DISPLAY_RAMP = 'display';
  *
  * @param {any} cache
  * @returns {{ scratch: (name: string) => import('../cache/scratch.js').Scratch,
- *     hold: (name: string, length: number, whole?: boolean) =>
+ *     hold: (name: string, length: number, whole?: boolean, least?: number) =>
  *         import('../cache/scratch.js').Held }}
  */
 const roomsOf = cache=>({ scratch: name=>cache.scratch(name),
-    hold: (name, length, whole)=>cache.hold(name, length, whole) });
+    hold: (name, length, whole, least)=>cache.hold(name, length, whole, least) });
 
 /** The graphics layer's module for one graph; see `bringLayers`. */
 export function createGraphicsModule(){
@@ -418,7 +419,6 @@ export function createGraphicsModule(){
             const card = videoCard(config?.card);
             const memory = host.requireApi('memory');
             const kernel = host.requireApi('kernel');
-            const placement = { framesAt: memory.framesAt, placedRun: memory.placedRun };
             const win32 = host.requireApi('win32');
             const bridge = host.requireApi('bridge');
             const log = /** @type {any} */ (host.requireApi('log'));
@@ -617,9 +617,14 @@ export function createGraphicsModule(){
                     holdPages: (/** @type {number} */ address, /** @type {number} */ length,
                         /** @type {any} */ reader, /** @type {boolean | undefined} */ anyway)=>
                         memory.holdPages(address, length, reader, anyway) ?? null,
+                    // Whoever waits for the worker lets the program's frames go meanwhile,
+                    // but those it is to read: it may be waiting for one to go itself.
+                    outsideFrames: wait=>memory.outsideFrames(wait),
+                    keepFrames: (address, length)=>memory.keepFrames(address, length),
                     // The bound the run's presenter holds a device here to, for
                     // the devices that draw there.
                     maxFrameLatency: config?.maxFrameLatency,
+                    ringBytes: config?.ringBytes,
                     countsInGuest: config?.countsInGuest,
                     // The process its frames are told apart by on the screen.
                     source: typeof config?.processId === 'number' ? config.processId : undefined,
@@ -645,6 +650,8 @@ export function createGraphicsModule(){
              * @type {Set<string>}
              */
             const here = new Set();
+            /** Whether OpenGL's contexts draw on this thread's device. */
+            const drawsGl = Boolean(device) && !remote;
             /**
              * Has a library's part of the drawing APIs here, and what plays its devices
              * loaded in the graphics worker, before the program calls it: one that waits
@@ -671,7 +678,8 @@ export function createGraphicsModule(){
              */
             const broughtNow = async({ code, played })=>{
                 await Promise.all([
-                    here.has(code) ? null : apiCode.load(code)
+                    here.has(code) ? null : Promise.all([apiCode.load(code),
+                        code === 'opengl' && drawsGl ? apiCode.load('openglDrawn') : null])
                         .then(()=>loadGuestCode(config?.pointerSize === 8 ? 64 : 32))
                         .then(()=>{
                             here.add(code);
@@ -714,6 +722,9 @@ export function createGraphicsModule(){
                 }
                 return owned;
             };
+            // Drawn elsewhere, each root is given what it shares there (`remote/connect.js`).
+            const shares = createShares();
+            let sharers = 0;
             /**
              * A Direct3D 8 or 9 root, drawn here or in the graphics worker.
              *
@@ -728,7 +739,8 @@ export function createGraphicsModule(){
                     // A root drawn on the processor has no renderer: it keeps no
                     // texels, so it holds no names for them.
                     : factory({ ...services, texelCache: device ? ownTexels() : null, scratches,
-                        holds });
+                        holds, ...name === 'd3d9'
+                            ? { sharing: shares.of(++sharers, services.backend) } : {} });
             };
             /**
              * Direct3D 10's root, drawn here or in the graphics worker.
@@ -738,7 +750,8 @@ export function createGraphicsModule(){
             const direct3d10 = options=>{
                 const { createDirect3D10 } = apiCode.get('direct3d10');
                 return remote ? remote.root('d3d10', createDirect3D10, options, cache)
-                    : createDirect3D10(options);
+                    : createDirect3D10({ ...options,
+                        sharing: shares.of(++sharers, options.backend) });
             };
 
             /**
@@ -770,13 +783,17 @@ export function createGraphicsModule(){
                  */
                 sharedMemory: ()=>memory.shared() ?? null,
                 /**
-                 * A stable physical placement for a command reader, or -1
-                 * where the reader must keep the virtual address.
+                 * Where a command ring lies in that RAM for as long as it is there
+                 * (`memory.pinnedRun`), or -1 where it is to be read by its address.
                  *
                  * @param {number} address @param {number} length
                  */
-                placedRun: (address, length)=>commandPlacement(placement, address, length),
+                placedRun: (address, length)=>memory.pinnedRun(address, length),
+                /** The ring's end, before its memory goes back.
+                 * @param {number} address @param {number} length */
+                unpinRun: (address, length)=>memory.unpinRun(address, length),
                 pumpMemory: kernel.pumpMemory,
+                outsideFrames: (/** @type {() => any} */ wait)=>memory.outsideFrames(wait),
                 /**
                  * Watches a range for writes: what a draw from a dynamic buffer
                  * compares is the pages written since its last look.
@@ -996,6 +1013,7 @@ export function createGraphicsModule(){
                     guest: services.guest,
                     // A context's command ring read where it lies.
                     sharedMemory: services.sharedMemory, placedRun: services.placedRun,
+                    unpinRun: services.unpinRun,
                     screen: ()=>services.screen,
                     // A device queues the frame itself. A headless build
                     // draws on the processor and presents guest pixels.
@@ -1003,6 +1021,8 @@ export function createGraphicsModule(){
                     createSampler: device
                         ? (/** @type {any} */ descriptor)=>device.device.createSampler(descriptor)
                         : undefined,
+                    createRenderer: drawsGl
+                        ? apiCode.get('openglDrawn').createGpuRenderer : undefined,
                     // The answer the other APIs get, and ASTC for DXT1 where the
                     // device has no BC.
                     compressedTextures: blocksFor(options).on,
@@ -1070,6 +1090,7 @@ export function createGraphicsModule(){
                     // On the configuration rather than the device handle: it
                     // concerns the build that has no device.
                     raster: drawing ? config?.raster : false,
+                    keepDraws: config?.keepDraws,
                     // With a graphics worker, contexts keep their state here and
                     // draw there, as Direct3D 8 and 9 devices do.
                     remote: remote
@@ -1284,6 +1305,7 @@ export function createGraphicsModule(){
                 schedule: config?.schedule,
                 maxFps: config?.maxFps,
                 maxFrameLatency: config?.maxFrameLatency,
+                frameEnds: ()=>state.backend?.counted('the end of a frame') ?? null,
                 scratches,
             });
             // The backend is asked for on the first present rather than now, so a
@@ -1361,7 +1383,7 @@ export function createGraphicsModule(){
                         const at = whole ? (y + dy) * target.pitch + (rect.left + dx) * 4 : 0;
                         if (surface.bitCount === 32)
                         {
-                            out.set(row.subarray(from, from + width * 4), at);
+                            putBytes(out, at, row, from, width * 4);
                         }
                         else
                         {
@@ -2102,6 +2124,8 @@ export function createGraphicsModule(){
                         // And the rooms of the graphics worker by who asked for them, its roots'
                         // and its backend's; the program's thread's are the cache's `heldByName`.
                         workerHeld: worker?.gpuMemory?.roomsHeld ?? null,
+                        // What it asked in one piece over 1 MiB; this thread's are the cache's.
+                        workerLargeRooms: worker?.gpuMemory?.largeRooms ?? null,
                         // State the program set in the guest, and the calls that never
                         // crossed: the saving is a number here, not a belief.
                         shadow: instance.seam.shadow(),

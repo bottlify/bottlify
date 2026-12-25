@@ -54,7 +54,8 @@ const placeOf = number=>HEAD_BYTES + (number % KEPT) * STRETCH_BYTES;
  */
 export function watchPlayed(memory, at, now){
     const { words, bytes, data } = viewsOf(memory, at);
-    let last = 0;
+    /** When the stretch before ended, 0 for none: a variable's times would be made a number each. */
+    const last = new Float64Array(1);
     let short = 0;
     return {
         /**
@@ -65,13 +66,13 @@ export function watchPlayed(memory, at, now){
         did(name, kind = ''){
             if (words[WAITING] === 0)
             {
-                last = 0;
+                last[0] = 0;
                 return;
             }
             const ended = now();
             // The first since the word went up began before it: how long ago nobody wrote down.
-            const ms = last === 0 ? -1 : ended - last;
-            last = ended;
+            const ms = last[0] === 0 ? -1 : ended - last[0];
+            last[0] = ended;
             if (ms >= 0 && ms < 1)
             {
                 short++;

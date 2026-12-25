@@ -44,7 +44,7 @@ export async function openWorker(url, name){
         post: (/** @type {any} */ message, /** @type {any[]} */ transfer = [])=>
             worker.postMessage(message, transfer),
         onLost: (/** @type {(reason: string) => void} */ handler)=>{
-            worker.on('error', error=>handler(error?.message ?? String(error)));
+            worker.on('error', error=>handler(error?.stack ?? String(error)));
             worker.on('exit', code=>handler(`the worker exited (${code})`));
         },
         terminate: async()=>{

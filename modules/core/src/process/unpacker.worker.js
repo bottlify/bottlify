@@ -12,6 +12,7 @@
  * engine tell each other by lie, and holds nothing of the run between two blocks.
  */
 
+import '../system/last-words.js';
 import { bufferReaching } from '@bottlify/cellar';
 import { rangeFetcher } from '../bundle-fetch.js';
 import { crc32 } from '../system/hash.js';

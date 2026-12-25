@@ -203,8 +203,9 @@ test('recorded: a burst of changes is one upload, one frame and one present', ()
     assert.equal(h.presented[0].surface.format, 'bgra8unorm');
     assert.deepEqual(h.presenter.diagnostics(), {
         presents: 3, uploads: 1, bytes: 64, shownByOwner: 0, shown: 0, gammaShown: 0,
-        dropped: 0, layered: 0, composed: 0, unshown: 0, veiled: 0, shownBy: {}, lastBuffer: 0x1000,
-        pending: false, claimed: 0, attached: 0, gamma: false, failures: [], disposed: false,
+        dropped: 0, layered: 0, kept: 0, composed: 0, unshown: 0, veiled: 0, shownBy: {},
+        lastBuffer: 0x1000, pending: false, claimed: 0, attached: 0, gamma: false,
+        failures: [], disposed: false,
         sent: null, unsent: 0, framesFrom: {}, uploadsFrom: { unnamed: 1 }, layers: [],
         composes: false,
         // No queue was handed over, so nothing is counted against the bound.
@@ -274,6 +275,20 @@ test('rows and targets on two buffers of a memory by turns make no view a row', 
         const made = await bytesPerCall(()=>{
             expandRow(rows[0], 16, bitCount, null, outs[1]);
             expandRow(rows[1], 16, bitCount, null, outs[0]);
+        });
+        assert.ok(made < 4, `${made} bytes two rows of ${bitCount} bits`);
+    }
+});
+
+test('rows read of the memory and rows gathered in the target, by turns, leave nothing', async()=>{
+    const guest = new Uint8Array(0x1000);
+    const out = new Uint8Array(0x1000);
+    const palette = new Array(256).fill(0x336699);
+    for (const bitCount of [8, 16, 32])
+    {
+        const made = await bytesPerCall(()=>{
+            expandRow(guest, 64, bitCount, palette, out, 0x100, 0);
+            expandRow(out, 64, bitCount, palette, out, 0x200, 0x100);
         });
         assert.ok(made < 4, `${made} bytes two rows of ${bitCount} bits`);
     }
@@ -759,6 +774,25 @@ test('a row in a memory of 4 GiB is expanded as in any other', ()=>{
     assert.deepEqual([...out], [1, 2, 3, 255, 5, 6, 7, 255, 9, 10, 11, 255, 13, 14, 15, 255]);
     expandRow(row, 2, 16, null, out);
     assert.deepEqual([...out.subarray(0, 8)], [8, 65, 0, 255, 24, 130, 0, 255]);
+});
+
+// A memory that grows is reached through several buffers, and a surface's pieces through any.
+test('rows read by turns out of two buffers of one memory make no view a row', async()=>{
+    const memory = new WebAssembly.Memory({ initial: 1, maximum: 4, shared: true });
+    const short = memory.buffer;
+    memory.grow(1);
+    const rows = [new Uint8Array(short, 0, 256), new Uint8Array(memory.buffer, 512, 256)];
+    const outs = [new Uint8Array(short, 1024, 256), new Uint8Array(memory.buffer, 2048, 256)];
+    const palette = Array.from({ length: 256 }, (_, at)=>at * 0x010101);
+    for (const bitCount of [8, 16, 32])
+    {
+        let turn = 0;
+        const made = await bytesPerCall(()=>{
+            turn ^= 1;
+            expandRow(rows[turn], 64, bitCount, bitCount === 8 ? palette : null, outs[turn ^ 1]);
+        });
+        assert.ok(made < 8, `${bitCount} bits: ${made} bytes a row`);
+    }
 });
 
 test('a row expanded a word at a time is the row expanded a byte at a time, at every depth', ()=>{

@@ -443,7 +443,7 @@ export function applyRecord(record, view){
     });
     for (const [type, matrix] of record.transforms)
     {
-        view.transforms.set(type, Float32Array.from(matrix));
+        view.transforms.set(type, new Float32Array(matrix));
     }
     if (record.lights.size > 0)
     {
@@ -470,7 +470,7 @@ export function applyRecord(record, view){
     }
     for (const [index, plane] of record.clipPlanes)
     {
-        view.clipPlanes.set(index, Float32Array.from(plane));
+        view.clipPlanes.set(index, new Float32Array(plane));
     }
     if (record.material)
     {

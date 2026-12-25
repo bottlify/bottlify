@@ -97,7 +97,7 @@ function idleController({ runOnce, suspended = ()=>0, idlers = parkedCallers() }
     const loop = { left: 0, retired: 0 };
     const controller = processController({
         core: { modules: [] }, options: {}, wasDisposed: zero, paused: none,
-        kernel: { runOnce }, cpu: { compiledModules: zero, fault: none },
+        kernel: { runOnce, threadReady: ()=>false }, cpu: { compiledModules: zero, fault: none },
         win32: { exitCode: ()=>loop.left-- ? null : 0 }, events: { emit: nothing },
         journal: { begin: nothing, PhaseKind: {}, compiled: nothing,
             end(/** @type {string} */ name, /** @type {any} */ data){

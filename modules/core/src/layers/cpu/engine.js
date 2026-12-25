@@ -821,6 +821,7 @@ export function engineContractProblem(engineModule, url){
  *     it ran since, the regions that stopped there, whether it lies in their own function, and
  *     whether a way from it comes back to it (`loop`), `rejoins` the region or `ends`.
  * @property {number} invalidations    Regions discarded by a write.
+ * @property {number} [formChanges]  Regions let go of as code is made otherwise from then on.
  * @property {number} volatilePages    Times a page written so often was left to the interpreter.
  * @property {number} [volatileNow]     The pages left to the interpreter now.
  * @property {number} [storesKept]      Stores into code that changed no byte a region on the page
@@ -941,10 +942,11 @@ export function engineContractProblem(engineModule, url){
  * @property {(address: number, x87Top?: number, held?: boolean) => void} missAt  One
  *     untranslated exit to an address at an x87 top; it becomes a candidate once enough land
  *     there at that top -- unless the region left it to the host on purpose (`held`).
- * @property {(at?: number, top?: number, why?: string, registers?: () => number[]) => void}
- *     forcedStep  Records one turn
+ * @property {(at?: number, top?: number, why?: string, registers?: () => number[],
+ *     vector?: number) => void} forcedStep  Records one turn
  *     the host forced an interpreted instruction through, for the progress guarantee's
- *     `forcedSteps`, where, at what x87 top and why (`forcedAt`).
+ *     `forcedSteps`, where, at what x87 top and why (`forcedAt`): `why` is the kind of a
+ *     region's exit where its `vector` is given, else the reason itself.
  * @property {(at: number, instructions: number) => void} [interpretedAt]  Instructions the
  *     host interpreted from an address on, for the diagnostics' `interpretedFrom`.
  * @property {() => Promise<number>} translatePending

@@ -25,6 +25,7 @@ import {
 import { GL } from '../../opengl/constants.js';
 import { ANSWERED_TRANSFORMS, TRANSFORMS_7 } from './getters.js';
 import { proofCode } from './proof.js';
+import { keepRepeatCode, repeatCode } from './repeat.js';
 
 /** @typedef {import('./assemble.js').Part} Part */
 
@@ -218,8 +219,9 @@ export const RECT_BYTES = 16;
  * @property {number} args  its arguments, `this` not counted
  * @property {number} [pointer]  the argument pointing at what the method reads
  * @property {number} [bytes]  how many bytes that is, or else
- * @property {{ arg: number, shift: number, most: number }} [count]  the argument
- *     counting its elements, `1 << shift` bytes each, at most `most` of them
+ * @property {{ arg: number, shift: number, most: number, times?: number }} [count]  the
+ *     argument counting its elements, `times << shift` bytes each (`times` one where none is
+ *     given), at most `most` of them
  * @property {number} [second]  another pointer, of a function: as many bytes from it, copied
  *     after the first's. `count` counts both: an element's size is one of each
  * @property {{ type: number, fvf: number, count: number, most: number }} [fvfVertices]
@@ -294,6 +296,8 @@ export const RECT_BYTES = 16;
  *     arguments recorded as the program passed them - with one bound, nothing copied
  * @property {boolean} [thread]  a function rather than a method: no `this`, and
  *     the block is the calling thread's (`threadPrologue`)
+ * @property {import('./repeat.js').Repeat} [repeats]  of such a one: the parameter it
+ *     writes, which makes no record where it holds the values already
  * @property {import('./proof.js').Proof} [proof]  of such a one: what an error of
  *     the call hangs on (`proof.js`)
  * @property {'rect' | 'box'} [dirty]  a texture's AddDirtyRect or AddDirtyBox, its
@@ -785,6 +789,7 @@ export function commandCode(at, trap, shape, width = I386){
             { jcc: 0x74, to: 'out' },                            // jz out
             [0x81, 0xfa, ...imm32(count.most)],                  // cmp edx, most
             { jcc: 0x77, to: 'out' },                            // ja out
+            ...((count.times ?? 1) > 1 ? [[0x6b, 0xd2, count.times ?? 1]] : []), // imul edx, times
             [0xc1, 0xe2, count.shift]);                          // shl edx, shift
     }
     else
@@ -804,6 +809,7 @@ export function commandCode(at, trap, shape, width = I386){
         { label: 'early' },
         { jcc: 0xeb, to: 'slow', near: true },                   // jmp slow
         { label: 'body' },
+        ...(shape.repeats ? repeatCode(shape.repeats) : []),
         ...touchedFirst(shape, sizes, argIndex, width),
         // A device's; a thread's own context (OpenGL) is no other thread's.
         ...(thread ? [] : takeHeld(ECX, 'early')),
@@ -844,9 +850,9 @@ export function commandCode(at, trap, shape, width = I386){
             countLeft(ECX, SHADOW.LEFT_CHECKS)]),                // lock inc dword [ecx+LEFT_CHECKS]
         { jcc: 0xeb, to: 'slow', near: true },                   // jmp slow
         // A mirror that found the call changes nothing (`storeState`): no record.
-        ...(mirror.some(part=>'to' in part && part.to === 'same') ? [
+        ...(shape.repeats || mirror.some(part=>'to' in part && part.to === 'same') ? [
             { label: 'same' },
-            letHeldGo(ECX),                                      // lock and dword [ecx+HELD], 0
+            ...(thread ? [] : [letHeldGo(ECX)]),                 // lock and dword [ecx+HELD], 0
             [0x31, 0xc0],                                        // xor eax, eax
             retOf(first + popped),                               // ret 4*args (+4 for this)
         ] : []),
@@ -977,6 +983,10 @@ export function commandCode(at, trap, shape, width = I386){
             ]),
             { label: `copied${rect}` });
     });
+    if (shape.repeats)
+    {
+        parts.push(...keepRepeatCode(shape.repeats, args));
+    }
     // The length last, with `xchg`: an atomic store on several executors, so a
     // host that reads it with an atomic load finds the record's words, and the
     // bytes the program wrote before the call, there with it.

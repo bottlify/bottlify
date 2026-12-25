@@ -19,6 +19,7 @@ import { GL } from '../opengl/constants.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { createReceiver, createSender } from './channel.js';
+import { fencedLine } from './connect.js';
 import { CALLS_BYTES, REPLIES_BYTES, createRingMemory } from './ring.js';
 import { playedOpengl, recordedOpengl } from './opengl.js';
 import { createLocker } from './fence.js';
@@ -29,6 +30,7 @@ import { STASH_BYTES, createBorrower, createLender } from './lending.js';
 import { lendingOver } from './lending.fixture.js';
 import { serveWhileWaiting } from '@bottlify/cellar';
 import { createWriteStamps } from './write-stamps.js';
+import { createGpuRenderer } from '../opengl/gpu.js';
 import { glRun } from '../opengl/run.fixture.js';
 
 /**
@@ -37,15 +39,17 @@ import { glRun } from '../opengl/run.fixture.js';
  * program asks (`play`).
  *
  * @param {{ remote?: boolean, holdsWait?: boolean, apart?: number, watch?: boolean,
- *     stack?: { address: number, length: number } }} [options]
+ *     stack?: { address: number, length: number },
+ *     keepFrames?: import('./read-back.js').KeepFrames }} [options]
  *     `remote` false: the contexts draw themselves, no played side, the reference;
  *     `holdsWait` false: a write over a held page goes on at once, as a program's would
  *     with no lock; `apart`, a frame placed apart from the one before it; `watch`, the
  *     engine's write watch over the program's writes (`watchWrites`); `stack`, a range whose
- *     stores test no page, as a thread's stack's through esp, so no hold stops them
+ *     stores test no page, as a thread's stack's through esp, so no hold stops them;
+ *     `keepFrames`, the memory layer's, with which nothing can be lent
  */
 async function harness({ remote = true, holdsWait = true, apart = -1, watch = false,
-    stack = { address: 0, length: 0 } } = {})
+    stack = { address: 0, length: 0 }, keepFrames = undefined } = {})
 {
     // The frame table in the RAM's last 256 KiB, every frame where it is but `apart`,
     // whose bytes lie a frame up from it: a space's heap over frames placed apart.
@@ -110,6 +114,7 @@ async function harness({ remote = true, holdsWait = true, apart = -1, watch = fa
         screen: ()=>({ width: 64, height: 64 }),
         present: ()=>{},
         backend: ()=>backend,
+        createRenderer: createGpuRenderer,
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),
         frameQueued: ()=>null,
         remote: remote ? (/** @type {any} */ factory, /** @type {any} */ services)=>{
@@ -120,11 +125,13 @@ async function harness({ remote = true, holdsWait = true, apart = -1, watch = fa
                     receiver?.writeBack(address, data),
                 borrower: /** @type {import('./lending.js').Borrower} */ (borrower) });
             receiver = createReceiver({ played: /** @type {any} */ (played), rings, serve: false });
-            sender = createSender({ rings, lending: lent,
+            // One thread is both sides: a fence is played as it waits.
+            sender = createSender({ rings, lending: lent, keepFrames,
+                whileFull: keepFrames && (()=>receiver?.take()),
                 on: { wrote: services.guest.setBytes,
                     divergence: (_, detail)=>losses.push(detail) } });
             return recordedOpengl(factory, services, /** @type {any} */ (sender),
-                holdsWait ? holds.hold : ()=>({ lend: -1 }));
+                keepFrames ? ()=>null : holdsWait ? holds.hold : ()=>({ lend: -1 }));
         } : undefined,
     });
     const table = /** @type {Record<string, { handler: (args: number[]) => any }>} */ (
@@ -191,6 +198,7 @@ async function harness({ remote = true, holdsWait = true, apart = -1, watch = fa
         },
         lentBy: ()=>/** @type {any} */ (sender).lentBy(),
         sent: ()=>/** @type {any} */ (sender).sent(),
+        fencedFor: ()=>/** @type {any} */ (sender).fencedFor(),
         close(){
             gl('wglMakeCurrent', 0, 0);
             sender?.close();
@@ -467,8 +475,8 @@ const onePiece = (address, length, into)=>{
     into.push(length);
 };
 
-test('a range is lent as it is, the pages it lies on held; pages that cannot be held lend'
-    + ' nothing', ()=>{
+test('a range is lent as it is, the pages it lies on held; a long one whose pages cannot be held'
+    + ' is not lent', ()=>{
     /** @type {[number, number][]} */
     const lent = [];
     const lender = /** @type {import('./lending.js').Lender} */ (/** @type {unknown} */ ({
@@ -494,7 +502,7 @@ test('a range is lent as it is, the pages it lies on held; pages that cannot be 
     assert.equal(locker.lendWhole(0x1800, 0, undefined, into), 0, 'nothing to lend');
     const refused = createLocker({ lender, pages: { hold: ()=>null } });
     into.clear();
-    assert.equal(refused.lendWhole(0, 1 << 20, undefined, into), 0);
+    assert.equal(refused.lendWhole(0, 2 << 20, undefined, into), 0);
     assert.deepEqual(into.slice(), [], 'pages that cannot be held are not lent');
     assert.equal(lent.length, 2, 'and not lent: a lend never sent would hold the stash');
 });
@@ -678,6 +686,58 @@ async()=>{
     assert.ok(!handed.some(bytes=>bytes.includes(0x33)));
     assert.deepEqual(runs[1], runs[0]);
 });
+
+for (const missing of [0, 2])
+{
+    test(`what cannot be lent is kept where it lies until the played side has read it, ${missing}`
+        + ' frames of it gone for good', async()=>{
+        /** @type {string[]} */
+        const kept = [];
+        /** @type {() => number} */
+        let batches = ()=>0;
+        const h = await harness({ keepFrames: (address, length)=>{
+            kept.push(`${address} ${length} before ${batches()} batches`);
+            return { missing, letGo(){
+                kept.push(`let go after ${batches()}`);
+                // As a frame that went, another's bytes in its place.
+                h.bytes.fill(0xee, address, address + length);
+            } };
+        } });
+        batches = ()=>h.sent().batches;
+        try
+        {
+            h.gl('glGenBuffersARB', 1, 0x3800);
+            h.gl('glBindBufferARB', GL.ARRAY_BUFFER, h.view.getUint32(0x3800, true));
+            // Longer than is copied where its pages cannot be held.
+            const length = 0x108000;
+            h.write(0x10000, length, 0x5a);
+            const before = batches();
+            h.gl('glBufferDataARB', GL.ARRAY_BUFFER, length, 0x10000, GL.STATIC_DRAW);
+            assert.deepEqual(kept, [`65536 ${length} before ${before} batches`,
+                `let go after ${before + 1}`]);
+            h.gl('glEnableClientState', GL.VERTEX_ARRAY);
+            h.gl('glVertexPointer', 2, GL.FLOAT, 0, 0);
+            h.gl('glDrawArrays', GL.TRIANGLES, 0, 3);
+            h.play();
+            const given = bufferWrites(h).map(bytes=>Buffer.from(bytes, 'base64'));
+            assert.ok(given.some(bytes=>bytes.equals(Buffer.alloc(length, 0x5a))));
+            assert.ok(!given.some(bytes=>bytes.includes(0xee)));
+            const { fences, unlent, fenceMs } = h.sent();
+            assert.deepEqual({ fences, unlent }, { fences: 1, unlent: length });
+            const { ms, mostMs, ...one } = h.fencedFor()['pages not held, past 1 MiB'];
+            assert.deepEqual(one, { fences: 1, bytes: length, kind: 'buffers' });
+            assert.ok(ms === fenceMs && mostMs === ms);
+            assert.match(fencedLine([h, h]), new RegExp('^pages not held, past 1 MiB 2 \\(.* ms,'
+                + ` at most .* for ${length} bytes of buffers\\)$`));
+            assert.equal(h.losses.length, missing > 0 ? 1 : 0);
+            missing > 0 && assert.match(h.losses[0], /2 frames of 1081344 bytes at 0x10000/);
+        }
+        finally
+        {
+            h.close();
+        }
+    });
+}
 
 test('glBufferData from a block over frames placed apart lends the part in each frame where it'
     + ' lies, and its call waits for nothing', async()=>{
@@ -1132,6 +1192,33 @@ test('a range the program writes again before each lend is read is copied as it 
     assert.ok(lender.lend(0, STASH_BYTES, 'other', true) >= 0);
     assert.equal(locker.lendWhole(at, 16, 'arrays', sent), 16);
     assert.equal(closed.has(at), true);
+});
+
+test('a range whose pages cannot be held is copied as it is lent, up to a mebibyte, and where the'
+    + ' stash has room; else its call is fenced', async t=>{
+    const { run, ram, lending, placed, borrowing } = await lendingOver(STASH_BYTES);
+    const lender = createLender({ lending, identity: run.identity, ramAt: ram.byteOffset,
+        ramBytes: ram.length, lost: detail=>assert.fail(detail) });
+    const borrower = createBorrower(lending, placed, borrowing);
+    t.after(()=>{
+        lender.close();
+        borrower.close();
+    });
+    const pages = createPageHolds({ close: ()=>'closed', open: ()=>{},
+        lost: detail=>assert.fail(detail) });
+    const locker = createLocker({ lender, pages });
+    const sent = new NumberList();
+    ram.fill(5, 0x100, 0x100 + 9000);
+    assert.equal(locker.lendWhole(0x100, 9000, 'texels', sent), 9000);
+    ram.fill(0xee, 0x100, 0x100 + 9000);
+    const read = new Uint8Array(9000);
+    assert.ok(borrower.lends.copyInto(sent.at(2), read));
+    assert.deepEqual([...new Set(read)], [5], 'as it was lent');
+    assert.equal(locker.lendWhole(0, (1 << 20) + 1, 'texels', sent), 0, 'longer than is copied');
+    assert.ok(lender.lend(0, STASH_BYTES, 'other', true) >= 0, 'all of it, and not read');
+    assert.equal(locker.lendWhole(0, 1 << 20, 'texels', sent), 0, 'no room');
+    assert.equal(sent.length, 3);
+    assert.equal(lender.diagnostics().stashRoomless, 1);
 });
 
 test('a stack lend made ahead cannot be published without room for its immediate copy',

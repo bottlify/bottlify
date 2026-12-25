@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-import { wholeViews } from '../../../../system/whole-views.js';
+import { halvesOf, wordsOf } from '../../internal/buffer-words.js';
 import { createPacer } from './pacer.js';
 import { createFrameLatency } from './latency.js';
 import { FORMAT, createRunScreen, rectBytes } from './run-screen.js';
@@ -90,10 +90,6 @@ const six = value=>(value << 2) | (value >>> 4);
  *     composed once a frame, not at every draw of the burst.
  */
 
-/** A surface is expanded a row at a time, and a view made for every row would cost what it saves. */
-const halvesOf = wholeViews(Uint16Array);
-const wordsOf = wholeViews(Uint32Array);
-
 /** A 5-6-5 pixel as its B, G, R, A word, for every pixel there is; made when first needed. */
 let wide565 = new Uint32Array(0);
 
@@ -170,11 +166,11 @@ function expandWords(row, width, bitCount, palette, out, inAt, toAt){
         }
         return;
     }
-    const colours = paletteWords(palette);
-    const bytes = new Uint8Array(row.buffer, inAt, width);
+    const words = paletteWords(palette);
+    const from = inAt - row.byteOffset;
     for (let x = 0; x < width; x++)
     {
-        target[toAt + x] = colours[bytes[x]];
+        target[toAt + x] = words[row[from + x]];
     }
 }
 
@@ -279,6 +275,7 @@ export function expandRow(row, width, bitCount, palette, out, rowAt = 0, outAt =
  *        The frames the device may still be working on when a presenting call
  *        answers; three by default, zero for no bound (see `latency.js`). One
  *        count for the run, as there is one queue.
+ * @param {() => import('./device-answers.js').Asks | null} [options.frameEnds]  counts them owed
  * @param {() => import('./compose.js').WindowOrder} [options.windows]
  *        The run's top-level windows, the topmost first, each with its process
  *        (`user32/manager.js`): with them, the newest frame of each process is
@@ -328,7 +325,8 @@ export function createPresenter(options = {}){
     // Every presenting call of every machine counts against one bound: the
     // frames are all on the one queue.
     const latency = createFrameLatency({
-        queue, limit: options.maxFrameLatency, lost: gpu?.lost ?? null, now,
+        queue, limit: options.maxFrameLatency, device: gpu, now,
+        ends: options.frameEnds,
     });
     // The presenter still coalesces a burst of blits onto one flush; the pacer
     // only decides when that flush happens.

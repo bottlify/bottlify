@@ -123,14 +123,14 @@ const reversed = word=>{
  * @param {Uint8Array} bytes  whole blocks
  */
 export function hasFourthColour(bytes){
-    const source = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    for (let at = 0; at + 8 <= bytes.byteLength; at += 8)
+    for (let at = 0; at + 8 <= bytes.length; at += 8)
     {
-        if (source.getUint16(at, true) > source.getUint16(at + 2, true))
+        if ((bytes[at] | bytes[at + 1] << 8) > (bytes[at + 2] | bytes[at + 3] << 8))
         {
             continue;
         }
-        const indices = source.getUint32(at + 4, true);
+        const indices = bytes[at + 4] | bytes[at + 5] << 8 | bytes[at + 6] << 16
+            | bytes[at + 7] << 24;
         // A texel's two bits both set: index 3.
         if ((indices & (indices >>> 1) & 0x55555555) !== 0)
         {

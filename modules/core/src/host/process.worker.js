@@ -23,6 +23,7 @@
  * journal, diagnostics and layouts return on the link.
  */
 
+import '../system/last-words.js';
 // Its machine's layers with it: this worker builds one at once.
 import { haveMachine } from '../layers/index.js';
 import * as machine from '../layers/machine.js';
@@ -43,6 +44,7 @@ import { translatorInbox } from '../system/translator-loans.js';
 import { remoteStore } from '../layers/cpu/internal/store-link.js';
 import { recordsIn } from '../layers/cpu/internal/translation-store.js';
 import { ringPacing } from './ring-pacing.js';
+import { hostNow } from '../system/host-clock.js';
 import { traceOpfsRejections } from './opfs-trace.js';
 import { joinGraphicsClient } from '../layers/graphics/remote/client-link.js';
 import { sendFrames } from '../layers/graphics/remote/pictures.js';
@@ -356,7 +358,7 @@ export async function serveProcess(start, here, handlers, link, built, loans){
                 doorbell: { posted, bell: link.bell.memory } } },
             onRunMemory: (/** @type {any} */ _run, /** @type {() => Promise<void>} */ macrotask)=>({
                 pacing: ringPacing({ inbound: link, macrotask,
-                    now: ()=>performance.now(), intervalMs: YIELD_MS, posted }) }),
+                    now: hostNow, intervalMs: YIELD_MS, posted }) }),
         });
         // Its image lies in its memory now: the file it was handed is let go
         // of here and in the message it came in (decision A13).

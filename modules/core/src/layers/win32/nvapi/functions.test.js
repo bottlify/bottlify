@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createNvapiFunctions } from './functions.js';
-import { VIDEO_CARDS } from '../devices.js';
+import { videoCard } from '../devices.js';
 import { guestOver } from '../common/guest.fixture.js';
 
 /** @param {4 | 8} [pointerSize] */
@@ -16,7 +16,7 @@ function setup(pointerSize = 4){
     /** @type {string[]} */
     const reported = [];
     const functions = createNvapiFunctions({ guest: guestOver(bytes, pointerSize),
-        card: VIDEO_CARDS.sm5, addressOf: name=>name.length,
+        card: videoCard({ profile: 'sm5' }), addressOf: name=>name.length,
         divergence: (api, detail)=>reported.push(`${api}: ${detail}`) });
     return { view: new DataView(bytes.buffer), reported,
         /** @param {string} name @param {number[]} args */

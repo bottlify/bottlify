@@ -30,6 +30,7 @@ import {
 } from './internal/samples.js';
 import { fileNameOf } from './internal/translation-store.js';
 import { readWaited } from '../../system/waited.js';
+import { hostFailure, isStackSpent } from '../../system/host-stack.js';
 
 /**
  * The translator's zone of the tab's memory: its modules and their compiled
@@ -525,13 +526,14 @@ export function createCpuModule(){
              * @type {{ host: any, thunks: any, running: boolean, tableWritten: boolean,
              *          memorySize: number,
              *          worstInterpreted: number, worstInterpretedAt: number,
-             *          interpretedBefore: number, lastFault: any, disposed: boolean,
+             *          lastFault: any, disposed: boolean,
              *          samples: ReturnType<typeof createSampleTable>,
              *          cork: import('./engine.js').Runtime | null,
              *          corkFrame: { instructions: number, retired: number, translateMs: number,
              *              leaves: number },
              *          faultHandler: ((fault: any) => boolean) | null,
              *          heldPageHandler: ((address: number) => boolean) | null,
+             *          roomWaitHandler: (() => boolean) | null,
              *          unbackedHandler: ((address: number, end: number) => void) | null,
              *          guestClock: (() => number) | null, creditGuest: (() => void) | null,
              *          baseBlock: Uint8Array | null, baseView: DataView | null,
@@ -574,7 +576,7 @@ export function createCpuModule(){
                 memorySize: 0,
                 // The translations' store the run gave, for its figures.
                 store: null,
-                worstInterpreted: 0, worstInterpretedAt: 0, interpretedBefore: 0,
+                worstInterpreted: 0, worstInterpretedAt: 0,
                 lastFault: null, disposed: false,
                 samples: createSampleTable(log.metrics.table('cpu', 'samples', SAMPLE_TABLE)),
                 cork: null,
@@ -641,6 +643,7 @@ export function createCpuModule(){
                 writes: null,
                 faultHandler: null,
                 heldPageHandler: null,
+                roomWaitHandler: null,
                 unbackedHandler: null,
                 // The guest's clock once the kernel gives it (`useGuestClock`).
                 guestClock: null,
@@ -1258,6 +1261,7 @@ export function createCpuModule(){
                         onRunLeft: (/** @type {string} */ detail)=>log.warn('cpu', detail),
                         onStands: (/** @type {string} */ detail)=>log.warn('cpu', detail),
                         onSpace: config?.outlived?.space,
+                        whileOutside: config?.whileOutside,
                         cacheSpace: (/** @type {string} */ name, /** @type {any} */ options)=>
                             cache.space(name, options), warmBody,
                         cacheIndex: ()=>cache.join()?.shared,
@@ -1414,6 +1418,7 @@ export function createCpuModule(){
                     state.host.onFault?.((/** @type {any} */ fault)=>state.faultHandler?.(fault) === true);
                     state.host.onHeldPage?.((/** @type {number} */ address)=>
                         state.heldPageHandler?.(address) === true);
+                    state.host.onRoomWait?.(()=>state.roomWaitHandler?.() === true);
                     state.host.onUnbacked?.((/** @type {number} */ address,
                         /** @type {number} */ end)=>state.unbackedHandler?.(address, end));
                 },
@@ -1708,6 +1713,8 @@ export function createCpuModule(){
                  */
                 outsideFrames: work=>(state.host?.outsideFrames
                     ? state.host.outsideFrames(work) : work()),
+                /** The host's `keepFrames`. @param {number} low @param {number} high */
+                keepFrames: (low, high)=>state.host?.keepFrames?.(low, high) ?? null,
                 /** @param {number} length @param {number} count */
                 makeRuns: (length, count)=>state.host?.makeRuns?.(length, count) === true,
                 /** What may still be committed (`CorkHost.commitRoom`). @returns {number | null} */
@@ -1721,6 +1728,10 @@ export function createCpuModule(){
                 ramInRun: ()=>started().ramInRun?.() === true,
                 /** @param {number} low @param {number} high */
                 pin: (low, high)=>started().pinRange?.(low, high) ?? true,
+                /** @param {number} low @param {number} high */
+                pinRun: (low, high)=>started().pinRun?.(low, high) ?? true,
+                /** @param {number} low @param {number} high */
+                unpinRun: (low, high)=>state.host?.unpinRun?.(low, high),
                 /**
                  * Makes the guest's memory hold [from, to), which the guest is given:
                  * grown to where it grows; false where it could not.
@@ -2090,7 +2101,6 @@ export function createCpuModule(){
                 runSlice(maxInstructions){
                     state.running = true;
                     const machine = started();
-                    const from = machine.eip();
                     let instructions = 0;
                     try
                     {
@@ -2109,56 +2119,26 @@ export function createCpuModule(){
                         const eip = machine.eip();
                         // The engine's own limit, not the program's: the wasm frames
                         // that held the registers are gone, so it cannot go on, but
-                        // it is reported as the loss it is, naming the setting.
-                        if (/call stack|too much recursion/i.test(e.message))
-                        {
-                            state.lastFault ??= hostFault({
-                                vector: 8,
-                                name: 'host stack exhausted',
-                                errorCode: 0,
-                                eip,
-                                detail: 'host stack exhausted at '
-                                    + `0x${eip.toString(16).padStart(8, '0')}`
-                                    + `: translated code's nested calls (callDepth) overran this`
-                                    + ` thread's native stack (${e.name}: ${e.message}); the`
-                                    + ` engine measures callDepth at start, a run may name`
-                                    + ` a lower one`,
-                            });
-                        }
-                        else
-                        {
-                            state.lastFault ??= hostFault({
-                                vector: 8,
-                                name: 'double fault',
-                                errorCode: 0,
-                                eip,
-                                detail: `double fault at 0x${eip.toString(16).padStart(8, '0')}`
-                                    // Memory refused, say: the error's own name and
-                                    // message go first (JavaScriptCore's stack carries
-                                    // no message).
-                                    + `: the host said: ${e.name}: ${e.message} at `
-                                    + String(/** @type {any} */ (e).stack ?? '')
-                                        .split('\n').filter(line=>!line.startsWith(e.name))
-                                        .slice(0, 8).join(' '),
-                            });
-                        }
+                        // it is reported as the loss it is, with whose it was.
+                        const name = isStackSpent(e) ? 'host stack exhausted' : 'double fault';
+                        state.lastFault ??= hostFault({ vector: 8, name, errorCode: 0, eip,
+                            detail: `${name} at 0x${eip.toString(16).padStart(8, '0')}: ${
+                                hostFailure(e)}` });
                         // Nothing more may run: the next slice would only walk
                         // into the same error.
                         machine.halt();
                     }
                     // Folds the machine's word into the count before it can wrap.
-                    machine.instructionCount();
+                    machine.foldCount();
                     takeHostFault();
                     // One counter read and one comparison per slice, so that a
                     // frame can name the code the interpreter was in. The slice is
                     // already thousands of times more expensive than this.
-                    const interpreted = machine.interpretedSteps();
-                    const ran = interpreted - state.interpretedBefore;
-                    state.interpretedBefore = interpreted;
+                    const ran = machine.takeInterpreted();
                     if (ran > state.worstInterpreted)
                     {
                         state.worstInterpreted = ran;
-                        state.worstInterpretedAt = from;
+                        state.worstInterpretedAt = machine.sliceStart();
                     }
                     // Where the slice left the guest, weighted by what it retired
                     // getting there -- the only boundary this layer owns. Only a
@@ -2414,14 +2394,13 @@ export function createCpuModule(){
                  */
                 setContextStack(context, low, high){
                     const { block, layout } = context;
-                    if (!(block instanceof Uint8Array) || state.engine === null)
+                    if (!(block instanceof Uint8Array))
                     {
                         return;
                     }
-                    state.engine.writeStackBounds?.(
+                    state.host?.nameStack?.(
                         new DataView(block.buffer, block.byteOffset, block.byteLength),
                         layout, low, high);
-                    state.host?.pinRange?.(low, high);
                 },
 
                 /**
@@ -2503,13 +2482,13 @@ export function createCpuModule(){
                 /**
                  * Holds whole pages from the program's accesses while another
                  * thread reads them where they lie, or lets them go (the host's
-                 * `holdPages`): false where they cannot be held, and none is.
+                 * `holdPages`): true, or why they cannot be held, and none is.
                  *
                  * @param {number} address @param {number} length @param {boolean} hold
-                 * @returns {boolean}
+                 * @returns {true | string}
                  */
                 holdPages: (address, length, hold)=>
-                    state.host?.holdPages?.(address, length, hold) ?? false,
+                    state.host?.holdPages?.(address, length, hold) ?? 'no pages to hold',
                 /**
                  * Whether every store into the range tests its pages (the host's
                  * `storesTested`): not a thread's stack while stores through esp go
@@ -2536,6 +2515,15 @@ export function createCpuModule(){
                  */
                 onHeldPage(handler){
                     state.heldPageHandler = handler;
+                },
+                /**
+                 * Who is asked at each look of a wait for pages of the run what of them is lent
+                 * to another thread: pinned till it is read there (`readsOut`).
+                 *
+                 * @param {(() => boolean) | null} handler
+                 */
+                onRoomWait(handler){
+                    state.roomWaitHandler = handler;
                 },
                 /**
                  * Who is told of a host write where the space has nothing backed, before a
@@ -2788,7 +2776,6 @@ export function createCpuModule(){
                 current.tableWritten = false;
                 current.worstInterpreted = 0;
                 current.worstInterpretedAt = 0;
-                current.interpretedBefore = 0;
                 current.lastFault = null;
                 current.samples.buckets.clear();
                 current.samples.first = current.samples.last = null;

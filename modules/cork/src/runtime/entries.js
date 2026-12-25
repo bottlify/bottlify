@@ -20,7 +20,8 @@ import { createAddressSet } from './address-set.js';
 export const ANY_TOP = 8;
 
 /** The route chosen by the emitted code, before the diagnostic probes independently. */
-export const TransferPath = Object.freeze({ linked: 0, tail: 1, empty: 2, predicted: 3 });
+export const TransferPath = Object.freeze({ linked: 0, tail: 1, empty: 2, predicted: 3,
+    back: 4 });
 
 /** The key of an address at an x87 top (`ANY_TOP` included) the entries and the
  * runtime's queue, misses, barren addresses and records are kept by. Every "has an entry"
@@ -537,11 +538,17 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
             entered.label = words[at | MARKS] & 0xffff;
             return entered;
         },
-        /** How often the host entered it since the last reading. @param {number} index */
-        takeHeat(index){
-            const row = rowOf(index);
-            const heat = get(row, HEAT);
-            set(row, HEAT, 0);
+        /** How often these entries were entered since last asked, all told. By their places: a load
+         * relinks while this is new to the engine, and an iterator then made an object an entry,
+         * of every region at each look. @param {number[]} indices */
+        takeHeat(indices){
+            let heat = 0;
+            for (let i = 0; i < indices.length; i++)
+            {
+                const row = rowOf(indices[i]);
+                heat += get(row, HEAT);
+                set(row, HEAT, 0);
+            }
             return heat;
         },
         /** @param {number} index @returns {Entry} */

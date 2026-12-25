@@ -203,6 +203,10 @@ jobs:
       - run: npm run cdp:player
         env:
           CDP_TEST_CHROME: ${{ steps.chrome.outputs.chrome-path }}
+      # Each worker of the build made to throw: its stack reaches the page.
+      - run: npm run cdp:words
+        env:
+          CDP_TEST_CHROME: ${{ steps.chrome.outputs.chrome-path }}
       # cork's stand in the browser: the same work as Node's record.
       - run: npm run cdp:bench
         env:

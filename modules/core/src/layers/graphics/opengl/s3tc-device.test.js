@@ -18,13 +18,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { GL } from './constants.js';
-import { createGlContext } from './context.js';
-import { createGpuRenderer } from './gpu.js';
 import { decodeS3tc } from './texture.js';
-import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
-import { roomy, testScratch } from '../../cache/testing.fixture.js';
-import { glRun } from './run.fixture.js';
+import { noise, rig } from './s3tc-rig.fixture.js';
 
 const Bytes = Uint8Array;
 
@@ -61,52 +56,6 @@ async function decodedArrays(work){
     }
     return made;
 }
-
-/** A device with `texture-compression-bc`, a renderer that samples BC, and a context. */
-function rig(){
-    const fake = createFakeDevice({ features: ['texture-compression-bc'] });
-    const backend = createBackend({ scratches: testScratch, device: fake.device,
-        queue: fake.queue, presentTo: ()=>{} });
-    const renderer = createGpuRenderer({
-        backend,
-        compressedTextures: true,
-        createSampler: descriptor=>({ kind: 'sampler', descriptor }),
-        texelCache: roomy.api.owner('texels'),
-        holds: roomy.api.hold,
-    });
-    const gl = /** @type {any} */ (createGlContext({ run: glRun, holds: roomy.api.hold,
-        gpu: renderer }));
-    gl.attach({ width: 8, height: 8, doubleBuffered: true, depthBits: 24 });
-    gl.glEnable(GL.TEXTURE_2D);
-    const frame = async()=>{
-        gl.glBegin(GL.TRIANGLES);
-        gl.glTexCoord2f(0, 0);
-        gl.glVertex2f(-1, -1);
-        gl.glTexCoord2f(1, 0);
-        gl.glVertex2f(1, -1);
-        gl.glTexCoord2f(0, 1);
-        gl.glVertex2f(-1, 1);
-        gl.glEnd();
-        renderer.present(gl);
-        await renderer.settled();
-    };
-    /** The program's texture as the device holds it. */
-    const surface = ()=>fake.calls.filter(call=>call.op === 'createTexture'
-        && /^gl-texture:/.test(call.texture.descriptor.label)).map(call=>call.texture).at(-1);
-    /** @param {number} level  the texel bytes each upload into that level of the texture took */
-    const writes = level=>fake.calls.filter(call=>call.op === 'writeTexture'
-        && call.destination.texture === surface() && call.destination.mipLevel === level);
-    return { gl, frame, surface, writes };
-}
-
-/** @param {number} n @param {number} seed */
-const noise = (n, seed)=>{
-    let state = seed;
-    return new Bytes(n).map(()=>{
-        state = (state * 1103515245 + 12345) >>> 0;
-        return state >>> 24;
-    });
-};
 
 const DXT1 = GL.COMPRESSED_RGB_S3TC_DXT1_EXT;
 const DXT5 = GL.COMPRESSED_RGBA_S3TC_DXT5_EXT;
