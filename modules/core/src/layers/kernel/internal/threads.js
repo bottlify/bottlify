@@ -1896,11 +1896,13 @@ export function createScheduler(options){
         soonAgain: 0,
         spun: /** @type {Map<string, number>} */ (new Map()),
     };
+    /** Whether executor `index` was closed a moment before `at`. @param {number} index @param {number} at */
+    const closedJustBefore = (index, at)=>needs.changes.some(one=>one.index === index
+        && !one.opened && at - one.at < SOON_AGAIN_MS);
     /** @param {number} index @param {boolean} opened */
     const noteNeed = (index, opened)=>{
         const at = wall();
-        if (opened && needs.changes.some(one=>one.index === index && !one.opened
-            && at - one.at < SOON_AGAIN_MS))
+        if (opened && closedJustBefore(index, at))
         {
             needs.soonAgain++;
         }
@@ -2022,8 +2024,17 @@ export function createScheduler(options){
         && thread !== dweller && windowsRested === 0 && allowedOn(thread, 0);
     /** Whether another executor may take `thread` once it is free. @param {any} thread
      * @param {any[]} remotes */
-    const takenElsewhere = (thread, remotes)=>remotes.length === 0 || remotes.some(({ index })=>
-        allowedOn(thread, index) && !dwellersOwn(index, thread));
+    const takenElsewhere = (thread, remotes)=>{
+        for (let at = 0; at < remotes.length; at++)
+        {
+            const { index } = remotes[at];
+            if (allowedOn(thread, index) && !dwellersOwn(index, thread))
+            {
+                return true;
+            }
+        }
+        return remotes.length === 0;
+    };
     let needLooked = -1;
     /** Ends a window of the need once it is over, and lets an executor go that is spare. */
     const lookAtNeed = ()=>{
@@ -3831,6 +3842,28 @@ export function createScheduler(options){
                 }
             }
             return playedBy(0);
+        },
+
+        /**
+         * Whether the thread of a TEB is known to stand outside every `atomicCode` routine: it
+         * runs nowhere, and stopped at an instruction of its own. One that waits for a frame
+         * of the program's memory may stand inside. Asked between this executor's turns, or
+         * by another thread's call.
+         *
+         * @param {number} teb
+         */
+        standsOutside(teb){
+            const thread = threads.find(one=>one.tebAddress === teb
+                && one.state !== ThreadState.TERMINATED);
+            // While another executor's call is answered the processor's registers are the
+            // asker's, and this executor's own thread's lie there.
+            if (!thread || placedElsewhere(thread) || thread === onProcessor?.thread
+                || (thread === current && inSlice))
+            {
+                return false;
+            }
+            const eip = thread === current ? cpu.eip() : thread.context?.eip;
+            return eip !== undefined && !insideAtomic(eip >>> 0);
         },
 
         /**
