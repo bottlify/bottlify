@@ -196,7 +196,7 @@ build.
 | --- | --- |
 | cork | `npm test -w @bottlify/cork` and `npm run test:integration -w @bottlify/cork` — the x86 corpus a real processor answered, kept in the repository (`modules/cork/src/x86-corpus.json.gz`, made by `tools/generators/x86-corpus.mjs`) |
 | a core layer (gdi32, d3d9, dsound, …) | that layer's unit tests by interface and its gates: `node --import ../cork/src/testing/workspace.preload.js --test "src/layers/<layer>/**/*.test.js" "src/layers/<layer>/**/*.itest.js"` in `modules/core` (the preload places the workspace a region emitted on the main thread needs, as the package scripts do) |
-| how cork computes, or how a float is read or copied | `npm run test:jsc`: tests named "keeps a NaN's bits" on Safari's engine, cold (needs Bun; not in CI) |
+| how cork computes, how a float is read or copied, or an atomic on a table | `npm run test:jsc`: tests named "keeps a NaN's bits" or "on Safari's engine too", on Safari's engine (needs Bun; not in CI) |
 | anything, before it goes to main | `npm run typecheck`, `npm run lint`, `npm test`, `npm run test:integration`, `npm run test:realtime` (the tests timed against a clock, alone), `npm run check:boundaries`, `npm run build` |
 
 CI (`.github/workflows/ci.yml`) runs the full set, the tools' tests and the `npm run cdp:*` gates

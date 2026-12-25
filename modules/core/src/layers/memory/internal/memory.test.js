@@ -168,6 +168,18 @@ test('a fold checks every region before the first borrowed byte', ()=>{
     assert.equal(visits, 0);
     assert.equal(foldBytes(0x1fff, 2, (sum, at, part)=>sum + part[0] + part[1], 0), 7);
     assert.equal(visits, 1);
+    // By place: the same check first, a memory's own where it has one, else its views.
+    const add = (/** @type {number} */ sum, /** @type {number} */ _, /** @type {Uint8Array} */ bytes,
+        from = 0)=>sum + bytes[from] + bytes[from + 1];
+    assert.equal(createAccessors({ raw, regions: mapWithCode() }).foldRuns(0x1fff, 2, add, 0), 7);
+    assert.equal(visits, 2);
+    const whole = machine.readPhysical(0, 0x3000);
+    const placed = createAccessors({ regions: mapWithCode(), raw: { ...raw,
+        foldRuns: (address, length, take, seed)=>take(seed, 0, whole, address, length) } });
+    assert.throws(()=>placed.foldRuns(0x2fff, 2, ()=>assert.fail('partial read'), 0), /Unmapped/);
+    assert.equal(placed.foldRuns(0x1fff, 2, add, 0), 7);
+    assert.equal(placed.foldRuns(0x1fff, 0, ()=>assert.fail('empty read'), 5), 5);
+    assert.equal(visits, 2);
 });
 
 test('bytes read into a buffer check their span first, through the machine\'s copy or a fold',

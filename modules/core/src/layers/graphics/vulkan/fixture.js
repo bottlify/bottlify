@@ -36,7 +36,9 @@ export const single = value=>({ f32: value });
 /**
  * @param {{ screen?: { width: number, height: number },
  *           compressedTextures?: boolean,
- *           openDevice?: () => Promise<void> | null }} [options]
+ *           openDevice?: () => Promise<void> | null,
+ *           make?: typeof createVulkan }} [options]  `make`: what builds the root, for one
+ *     a machine's own graphics builds.
  */
 export function createFixture(options = {}){
     const ram = new Uint8Array(RAM_SIZE);
@@ -57,7 +59,7 @@ export function createFixture(options = {}){
     const shownIn = [];
     /** @type {any[]} */
     const makers = [];
-    const vulkan = createVulkan({
+    const vulkan = (options.make ?? createVulkan)({
         guest,
         shownIn: (window, fullscreen, maker)=>{
             shownIn.push([window, fullscreen]);

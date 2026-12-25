@@ -182,6 +182,20 @@ export function describeStoresOnCode(own, remotes){
 }
 
 /**
+ * The longest stretches an executor ran with its code not translated (cork's `stretches`), each
+ * with what the translator did in the five seconds before it and in it.
+ * @typedef {import('../../modules/cork/src/runtime/untranslated-stretches.js').Stretch} Stretch
+ * @param {{ stretches?: Stretch[] }} cork
+ */
+export function describeStretches({ stretches }){
+    return stretches === undefined ? ['stretches not translated: not measured (timings)']
+        : stretches.length === 0 ? ['stretches not translated: none of 100 ms']
+            : stretches.map(({ at, ms, interpreted, eip, events })=>`not translated for ${ms} ms at`
+                + ` ${at}: ${interpreted} instructions, at 0x${eip.toString(16)}; ms from its`
+                + ` start: ${events.join('; ') || 'nothing of the translator\'s'}`);
+}
+
+/**
  * What several executors of a process hold alike (cork's `heldDigests`): of the modules by
  * their bytes, and of the regions, which one executor may hold in a module of its own, the
  * wasm held past one holding of each.
@@ -603,6 +617,14 @@ export function describeMemoryRoad(cork, flatBytesOf){
     }
     const least = Array.from({ length: 64 }, (_, k)=>(k + 1) * 64).find(mb=>
         flatBytesOf(mb * 2 ** 20) > 0);
+    if (cork.oneRun && (cork.runLeft || cork.framesMapped === true))
+    {
+        const { frame, retired } = cork.framesMappedAt ?? {};
+        return `!!! THE RUN WAS LEFT, THE SLOW ROAD: ${cork.runLeft?.why ?? 'no reason given'}`
+            + `${frame === undefined ? '' : `, first at 0x${(frame * 0x10000).toString(16)}`}`
+            + `, after ${retired ?? '?'} instructions; from there on every read goes by the frame`
+            + ' table, and these figures are not to be set beside a run\'s that kept it !!!';
+    }
     return cork.oneRun ? 'memory: oneRun true, read at a constant'
         : `!!! oneRun: false, THE SLOW ROAD: ${cork.noRunFor ?? 'no reason given'}; a 32-bit`
             + ` program has one from ${least} MB up here, and these figures are not to be set`

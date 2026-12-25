@@ -365,10 +365,11 @@ test('the D3DX helpers and the VC runtimes are redistributables, Windows\' own a
     // setup installs, whose table is only the fallback.
     const api = await createBrought({}, stubHost());
     const redistributable = api.redistributables();
-    assert.equal(redistributable.length, 40);
+    assert.equal(redistributable.length, 41);
     assert.deepEqual(redistributable.filter((/** @type {string} */ name)=>/^msvc/i.test(name)),
         ['MSVCR71.dll', 'MSVCP71.dll', 'MSVCP80.dll', 'MSVCR90.dll', 'MSVCP90.dll',
-            'MSVCR120.dll', 'MSVCP120.dll'], 'not MSVCR80, which is always the engine\'s');
+            'MSVCR120.dll', 'MSVCP120.dll', 'MSVCP140.dll'],
+        'not MSVCR80, which is always the engine\'s');
     assert.ok(redistributable.includes('d3dx9_24.dll') && redistributable.includes('d3dx9_43.dll'));
     assert.ok(redistributable.includes('d3dx10_33.dll')
         && redistributable.includes('d3dx10_43.dll'));

@@ -31,9 +31,9 @@ import { SIMD } from '../wasm/simd.js';
 import { I32, I64 } from './flags.js';
 import { Exit, LOW_ALONE, LOW_ZERO, Local, MMX_HELD, MMX_TOP, MMX_WRITTEN_SHIFT, ZERO_VECTOR,
     keepsFlags } from './region.js';
-import { STORE_ONLY, THROUGH, accessAddress, beginWrite, finishWrite, prepare, readOp, writeReg }
-    from './integer.js';
-import { checkAccess, noteStore, ram, ramAt, RARE } from './memory.js';
+import { STORE_ONLY, THROUGH, accessAddress, beginWrite, finishWrite, fixedAddress,
+    prepare, readOp, writeReg } from './integer.js';
+import { alignedAlready, checkAccess, noteStore, ram, ramAt, RARE } from './memory.js';
 import { x87Forget, x87FromMmx } from './x87.js';
 import { atState } from './bases.js';
 
@@ -1781,9 +1781,12 @@ const UNALIGNED = new Set(['movups', 'movupd', 'movdqu', 'lddqu', 'pcmpestri', '
  * @param {boolean} [through]  every access by `accessAddress` (`prepare`)
  */
 function prepareAddress(e, operand, store = false, through = false){
+    const aligned = operand.kind === 'mem' && operand.size === 16 && e.width.bits === 64
+        && !UNALIGNED.has(e.current.op);
+    // One at an address the code fixes is told now.
+    const fixed = aligned ? fixedAddress(e, operand) : -1;
     prepare(e, operand, through ? store ? STORE_ONLY : THROUGH : { store });
-    if (operand.kind === 'mem' && operand.size === 16 && e.width.bits === 64
-        && !UNALIGNED.has(e.current.op))
+    if (aligned && !(fixed >= 0 && fixed % 16 === 0) && !alignedAlready(e, operand))
     {
         // Long mode's reference is the processor's: a legacy SSE instruction's
         // 16-byte operand misaligned is #GP (the 32-bit emitter lets it through).

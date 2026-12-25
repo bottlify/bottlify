@@ -393,6 +393,16 @@ test('a fold borrows disjoint frames in order and leaves the section on failure'
     assert.equal(fold(at, 0, ()=>assert.fail('empty read'), 7), 7);
     assert.throws(()=>fold(at, 4, ()=>{ throw new Error('interrupted'); }, 0), /interrupted/);
     assert.equal(fold(at, 4, (n, offset, bytes)=>n + bytes.length, 0), 4);
+    /** @type {import('../../../system/port.js').FoldRuns} */
+    const runs = h.foldRuns;
+    const met = runs(at, 4, (/** @type {Uint8Array[]} */ list, offset, bytes, from = -1, length = 0)=>{
+        const source = offset === 0 ? first : second;
+        assert.equal(bytes.buffer, source.buffer);
+        assert.deepEqual([bytes.byteOffset + from, length], [source.byteOffset, 2]);
+        return [...list, bytes];
+    }, []);
+    assert.equal(met[0], met[1], 'one view of the whole memory, none made a piece');
+    assert.equal(runs(at, 0, ()=>assert.fail('empty read'), 7), 7);
 });
 
 test('a range from the run writes across disjoint frames', async()=>{
@@ -428,6 +438,13 @@ test('bytes read into a buffer at an offset are the fold\'s, across disjoint fra
             out.set(part, offset);
             return out;
         }, new Uint8Array(length));
+        /** @type {import('../../../system/port.js').FoldRuns} */
+        const runs = h.foldRuns;
+        const placed = runs(at, length, (out, offset, bytes, from = -1, size = 0)=>{
+            assert.equal(offset, out.length);
+            return out.concat([...bytes.subarray(from, from + size)]);
+        }, /** @type {number[]} */ ([]));
+        assert.deepEqual(placed, [...folded]);
         const into = new Uint8Array(length + 10).fill(0xee);
         assert.equal(h.readInto(at, length, into, 5), length);
         assert.deepEqual([...into.subarray(5, 5 + length)], [...folded]);
@@ -2108,6 +2125,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
         // The interpreter runs the cold code from inside wasm, and hands over there too.
         const h = spaceHost({ run: await createMemory({ memory: { hot: SPACE_RAM,
             window: 2 ** 31 } }), ...bits === 64 ? { bits, space: SPACE_64 } : {},
+        stack: [STACK - 0x10000, STACK + 0x10000],
         cork: { flatSpace: true, looseStacks: true, clock: 'virtual', wasmInterpreterAfter: 0,
             hotThreshold: 128 } });
         for (const at of [LOOP, STACK - 0x10000, STACK, WORDS, OFF - 0x10000, OFF])
@@ -2140,8 +2158,8 @@ for (const bits of /** @type {const} */ ([32, 64]))
         }
         assert.deepEqual([h.fault(), h.readReg32('ebx') >>> 0],
             [null, turns * (turns + 1) / 2 % 2 ** 32]);
-        const { stackFar, exits } = h.corkDiagnostics();
-        assert.deepEqual([stackFar, exits.interpreted], [1, 1]);
+        const { stackLeft, exits } = h.corkDiagnostics();
+        assert.deepEqual([stackLeft, exits.interpreted], [1, 1]);
     });
 }
 
@@ -3575,6 +3593,15 @@ test('long mode retries even a low address by its page fault when its frame is a
         assert.ok(h.halted());
         assert.equal(h.fault(), null);
         assert.equal(h.readReg64('rax'), 0x5an);
+        for (const whole of [0x8000000180000002n, 0x7fffffff00000001n, 0xffffffffffffffffn])
+        {
+            h.writeReg64('r11', whole);
+            assert.equal(BigInt(h.readRegHalf('r11', true) >>> 0) << 32n
+                | BigInt(h.readRegHalf('r11', false) >>> 0), whole);
+            h.writeRegHalves('r12', h.readRegHalf('r11', false), h.readRegHalf('r11', true));
+            assert.equal(h.readReg64('r12'), whole);
+        }
+        assert.throws(()=>h.readRegHalf('r16', true), /Unknown register/);
         assert.equal(faults, 1, 'the host reopened the faulting address before retrying');
     });
 
@@ -4866,4 +4893,25 @@ test('the translator is told whether the browser keeps one code for a module\'s 
         + ' (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1'), [false, 'JavaScriptCore']);
     assert.deepEqual(told('Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0'),
         [false, undefined]);
+});
+
+test('a program that runs untranslated for a while is told of, one translated is not', async()=>{
+    // L: inc eax; jmp L
+    const LOOP = Uint8Array.of(0x40, 0xeb, 0xfd);
+    for (const translate of [false, true])
+    {
+        const h = host({ cork: { timings: true, translate } });
+        h.writePhysical(0x20000, LOOP);
+        h.writeReg32('eip', 0x20000);
+        h.runSlice(1);
+        h.cork().noteHot(0x20000, 0);
+        await h.cork().translatePending();
+        for (const began = performance.now(); performance.now() - began < 200;)
+        {
+            h.runSlice(100_000);
+        }
+        const { stretches } = /** @type {any} */ (h.corkDiagnostics());
+        assert.equal(stretches.length, translate ? 0 : 1);
+        assert.ok(translate || stretches[0].ms >= 100 && stretches[0].interpreted > 1000);
+    }
 });

@@ -16,9 +16,10 @@
  * files are transferred under their own request id. The file layout goes on the
  * link with the rest of the report. All later requests go on that
  * link: a request (`engine.request`, answered with a result or a failure),
- * input and visibility (`engine.input`, `engine.visibility`, never waited
- * for), and what the engine tells the page (`page.event`; `frame` is always
- * told, because the page's cursor and viewport depend on it).
+ * input, visibility and the page's going for good (`engine.input`,
+ * `engine.visibility`, `engine.leaving`, never waited for), and what the engine
+ * tells the page (`page.event`; `frame` is always told, because the page's
+ * cursor and viewport depend on it).
  */
 
 /**

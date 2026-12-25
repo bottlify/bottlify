@@ -20,9 +20,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import {
-    D3DFOG, D3DLIGHT, D3DMCS, D3DTA, D3DTOP, TCI, fixedFragmentStage, fogFunctionDeclaration,
-    argumentsRead, generateFixedFunction, sampledWithOnes, vertexColour,
+    D3DFOG, D3DLIGHT, D3DMCS, TCI, fixedFragmentStage, fogFunctionDeclaration,
+    generateFixedFunction, sampledWithOnes, vertexColour,
 } from './fixedfunction.js';
+import { D3DTA, D3DTOP, argumentsRead } from './stage-words.js';
 import { FOG_SOURCE } from './pipeline.js';
 import { FVF, decodeFvf } from './vertexformat.js';
 
