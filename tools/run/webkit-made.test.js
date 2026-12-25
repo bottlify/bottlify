@@ -81,6 +81,10 @@ test('a place is the three nearest functions of ours, a kind what the engine was
     { kind: 'iterator', place: 'walk < (no name) < run' });
     assert.deepEqual(placeOf(['JSC::JSFinalObject::create', 'operationNewObject (x.cpp:1)']),
         { kind: 'object', place: '(not compiled yet: operationNewObject)' });
-    assert.equal(placeOf(['JSC::Heap::addReference', 'possiblySharedBufferImpl', 'js> DFG: f#A'])
-        .kind, 'a count alone');
+    assert.equal(placeOf(['JSC::Heap::addReference', 'JSC::JSArrayBufferView::slowDownAndWasteMemory',
+        'js> DFG: f#A']).kind, 'a count alone', 'a view asked for its buffer');
+    assert.equal(placeOf(['JSC::Heap::addReference', 'JSC::JSWebAssemblyMemory::buffer',
+        'js> DFG: f#A']).kind, 'a count alone', 'the memory wrapped after it grew');
+    assert.notEqual(placeOf(['JSC::Heap::addReference', 'JSC::constructArrayBuffer']).kind,
+        'a count alone', 'a buffer made');
 });

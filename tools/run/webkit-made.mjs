@@ -103,10 +103,12 @@ const KINDS = [['scope', /LexicalEnvironment|createActivation/], ['function', /J
  * @param {string[]} frames  names, machine code's as `js> DFG: cross#C0yvTU`
  */
 export function placeOf(frames){
-    // The same buffer handed out again tells its length anew and takes nothing.
+    // A buffer that is there already and gets one more wrapper tells its whole length anew, the
+    // program's memory at each `memory.buffer` too, and takes nothing.
     const counted = frames.slice(0, 24);
     const again = counted.some(name=>name.includes('Heap::addReference')) && counted.some(name=>
-        /ByteStreamController::(p|commitP)ullInto|possiblySharedBufferImpl|getJSValue/.test(name));
+        /ullInto|slowDownAndWasteMemory|getJSValue|JSWebAssemblyMemory/.test(name))
+        || counted.some(name=>name.includes('Memory::growShared'));
     const near = frames.slice(0, 14).join('|');
     const ours = frames.filter(name=>/^js> (Baseline|DFG|FTL): /.test(name)).map(name=>
         name.replace(/^js> \w+: /, '').replace(/#.*/, '') || '(no name)');
@@ -189,11 +191,13 @@ if (isMain(import.meta.url))
         for (const [thread, list] of threads)
         {
             const alone = list.filter(({ kind })=>kind === 'a count alone');
-            console.log(`thread ${thread}: ${mb(sum(list)).trim()} MB, ${mb(sum(alone)).trim()}`
-                + ' of them a count alone');
-            const places = [...Map.groupBy(list, ({ kind, place })=>`${kind.padEnd(13)}  ${place}`)]
-                .sort(([, a], [, b])=>sum(b) - sum(a)).slice(0, number(argv, '--top', 30));
-            for (const [place, made] of places)
+            const byPlace = (/** @type {typeof rows} */ part, /** @type {number} */ most)=>
+                [...Map.groupBy(part, ({ kind, place })=>`${kind.padEnd(13)}  ${place}`)]
+                    .sort(([, a], [, b])=>sum(b) - sum(a)).slice(0, most);
+            console.log(`thread ${thread}: ${mb(sum(list) - sum(alone)).trim()} MB; ${alone.length}`
+                + ' times a buffer that was there told its length again, last here');
+            for (const [place, made] of [...byPlace(list.filter(({ kind })=>kind !== 'a count alone'),
+                number(argv, '--top', 30)), ...byPlace(alone, 5)])
             {
                 console.log(`${mb(sum(made))}${windows.map(window=>
                     mb(sum(made.filter(inside(window))))).join('')} ${
