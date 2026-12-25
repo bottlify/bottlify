@@ -531,10 +531,33 @@ export function createModules(state){
     /** What a module another executor pays for costs this one. @param {number} bytes */
     const partOf = bytes=>Math.ceil(bytes / settings.sharedModulePart);
     let chargesAt = 0;
-    /**
-     * The whole charge of a module taken up where the executor that paid for its code let it
-     * go: at most a second later, and one of those that run it still.
-     */
+    /** The whole charge of a module, where the executor that paid for its code let it go.
+     * @param {Held} held */
+    const takeUpCharge = held=>{
+        if (!held.elsewhere || !(/** @type {NonNullable<typeof rt.codeShared>} */ (rt.codeShared))
+            .payForModule(/** @type {string} */ (held.wholeKey)))
+        {
+            return;
+        }
+        setElsewhere(held, false);
+        if (held.sharedKey !== undefined)
+        {
+            // The store's holder on this thread pays.
+            return;
+        }
+        const rest = chargeFor(held.bytes - held.charged);
+        if (heldModules.has(held.instance))
+        {
+            held.charged += rest;
+        }
+        else
+        {
+            // Room for it was made of the module itself.
+            settings.charge?.give(rest);
+        }
+    };
+    /** Such charges taken up at most a second later, by one of those that run the module still.
+     * One let go on the way is not come to: no copy of the list is made for it. */
     const takeUpCharges = ()=>{
         const now = rt.nowMs();
         if (rt.codeShared === null || now - chargesAt < 1000)
@@ -542,29 +565,7 @@ export function createModules(state){
             return;
         }
         chargesAt = now;
-        for (const held of [...heldModules.values()])
-        {
-            if (held.elsewhere && heldModules.has(held.instance)
-                && rt.codeShared.payForModule(/** @type {string} */ (held.wholeKey)))
-            {
-                setElsewhere(held, false);
-                if (held.sharedKey !== undefined)
-                {
-                    // The store's holder on this thread pays.
-                    continue;
-                }
-                const rest = chargeFor(held.bytes - held.charged);
-                if (heldModules.has(held.instance))
-                {
-                    held.charged += rest;
-                }
-                else
-                {
-                    // Room for it was made of the module itself.
-                    settings.charge?.give(rest);
-                }
-            }
-        }
+        heldModules.forEach(takeUpCharge);
     };
     /**
      * Lets modules go until `bytes` more fit under `cacheBytes`: those gone
