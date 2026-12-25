@@ -168,6 +168,13 @@ export function createMissingImports({ register, events, journal, classify, faul
             }
             if (returns)
             {
+                // A gap of this build is a loss: what the program asked for did not happen, and
+                // a caller that wanted a double reads what its register held.
+                if (count === 1 && origin === 'system')
+                {
+                    events.emit('loss', { api: label, detail: 'the engine has no such function:'
+                        + ' its calls did nothing and answered zero' });
+                }
                 // Zero, and back to the caller. It reads as failure for the
                 // commonest shapes -- a null pointer, a null handle, FALSE, a
                 // count of none -- so such a caller takes its own failure path

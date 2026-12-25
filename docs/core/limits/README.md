@@ -87,7 +87,8 @@ event, an error. Neither stops the program.
   em, and may be a pixel a character off Windows' (`roadmap/decisions.md` A266); other faces with
   no file here measure at one fixed pitch.
 - An import nothing implements returns 0 when its argument size is known (a decorated name, a cdecl
-  library, a library the program brought). Otherwise the program stops with `unimplemented import`
+  library, a library the program brought), and is a `loss` in the report where the library is the
+  engine's. Otherwise the program stops with `unimplemented import`
   and the function's name.
 - The run's memory is one account, bounded by `machineMemory` where it is named, otherwise by the bottle's RAM (`memorySize`), and never past the RAM and page file (the RAM alone where the run has no disk for one); what a process is given past that RAM fails with `ERROR_COMMITMENT_LIMIT`, wherever in its address space it lies
   ([configuration.md](../configuration.md#memory-zones)). Not every pool of the engine's own heaps
