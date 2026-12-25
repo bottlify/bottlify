@@ -2417,7 +2417,7 @@ export function readOp(e, operand){
                 b.i64Of(/** @type {number} */ (operand.value) | 0, (operand.upper ?? 0) | 0);
                 return;
             }
-            b.i32const(/** @type {number} */ (operand.value));
+            b.i32const(/** @type {number} */ (operand.value) | 0);
             return;
         case 'mem':
             if (operand.size === 8)

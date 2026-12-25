@@ -348,7 +348,7 @@ export function checkAccess(e, size, options = NO_OPTIONS){
         | (e.context.watchWrites ? PageFlag.WATCH : 0);
     pageIndex(e, 0, whole);
     loadFlags(e, table, size > 1 ? 'i32_16u' : 'i32_8u')
-        .localTee(Local.pflags).i32const(size > 1 ? bits * 0x01010101 | 0 : bits).op(I32.and);
+        .localTee(Local.pflags).i32const(size > 1 ? Math.imul(bits, 0x01010101) : bits).op(I32.and);
     if (window)
     {
         beyond(e);
@@ -1336,7 +1336,7 @@ const MEMBER = 0xffff, CHILD = 16;
 // Each window has an address form, a width and a list of disjoint stores.
 // The displacement and the contributions of the two registers need doubles.
 const FORM = 0, WIDTH = 1, ORIGIN = 2, NEXT = 3, SPAN = 4, LOCAL = 5;
-const LOW = 3, DB = 4, DI = 5, WORDS = 8;
+const LOW = 3, WORDS = 8;
 const READS_ONLY = 1 << 14;
 const ROWS = 32;
 
@@ -1346,6 +1346,11 @@ const NO_ROWS = new Int32Array(0);
  * @type {WindowPlan[]} */
 const IDLE_PLANS = [];
 const IDLE_MOST = 4;
+
+/** Offsets handed from one function to the next. Doubles, as a displacement with its registers'
+ * moves passes 32 bits: each as an argument or an answer was a number made on the heap. */
+const PASSED = new Float64Array(3);
+const OFF = 0, OF_BASE = 1, OF_INDEX = 2;
 
 /** One cursor per plan. A lookahead for a stack run reads the table
  * directly and leaves the current instruction selected. */
@@ -1466,20 +1471,26 @@ export class WindowPlan extends AccessSlots {
         this.rows.items[id >>> 5][(id & 31) * WORDS + field] = value;
     }
 
-    /** @param {number} id @param {number} field */
-    offset(id, field){
-        if (field === LOW)
-        {
-            return this.offsets.items[id >>> 5][(id & 31) * (WORDS / 2) + LOW];
-        }
-        return this.deltas[id >>> 5]?.[(id & 31) * 2 + field - DB] ?? 0;
+    /** The lowest byte of a window, from its address form. @param {number} id */
+    low(id){
+        return this.offsets.items[id >>> 5][(id & 31) * (WORDS / 2) + LOW];
     }
 
-    /** @param {number} base @param {number} index @param {number} scale
-     * @param {number} db @param {number} di @param {number} off @param {number} origin */
-    add(base, index, scale, db, di, off, origin){
+    /** What the registers of a window's form had moved by where it opened, into `PASSED`.
+     * @param {number} id */
+    moved(id){
+        const row = this.deltas[id >>> 5];
+        const at = (id & 31) * 2;
+        PASSED[OF_BASE] = row === undefined ? 0 : row[at];
+        PASSED[OF_INDEX] = row === undefined ? 0 : row[at + 1];
+    }
+
+    /** A window that begins at `PASSED`'s offset, its registers moved by the two there.
+     * @param {number} base @param {number} index @param {number} scale @param {number} origin */
+    add(base, index, scale, origin){
         const id = ++this.count;
-        if (id >>> 5 === this.rows.length)
+        const chunk = id >>> 5;
+        if (chunk === this.rows.length)
         {
             const words = lastingI32Table(ROWS * WORDS).fill(0);
             this.rows.push(words);
@@ -1488,32 +1499,30 @@ export class WindowPlan extends AccessSlots {
         const form = (base + 1) | (index + 1) << 5 | scale << 10;
         this.set(id, FORM, form | (origin ? this.get(origin, FORM) & READS_ONLY : 0));
         this.set(id, ORIGIN, origin || id);
-        const row = this.offsets.items[id >>> 5];
-        const at = (id & 31) * (WORDS / 2);
-        row[at + LOW] = off;
-        if (db !== 0 || di !== 0)
+        this.offsets.items[chunk][(id & 31) * (WORDS / 2) + LOW] = PASSED[OFF];
+        if (PASSED[OF_BASE] !== 0 || PASSED[OF_INDEX] !== 0)
         {
-            const chunk = id >>> 5;
-            if (!this.deltas[chunk])
-            {
-                const words = lastingI32Table(ROWS * 4).fill(0);
-                this.deltas[chunk] = doublesOver(words);
-            }
-            this.deltas[chunk][(id & 31) * 2] = db;
-            this.deltas[chunk][(id & 31) * 2 + 1] = di;
+            const moves = this.deltas[chunk]
+                ??= doublesOver(lastingI32Table(ROWS * 4).fill(0));
+            moves[(id & 31) * 2] = PASSED[OF_BASE];
+            moves[(id & 31) * 2 + 1] = PASSED[OF_INDEX];
         }
         return id;
     }
 
-    /** @param {number} id @param {number} off @param {number} size @param {boolean} store */
-    include(id, off, size, store){
-        const lo = this.offset(id, LOW);
+    /** `size` bytes at `PASSED`'s offset into a window.
+     * @param {number} id @param {number} size @param {boolean} store */
+    include(id, size, store){
+        const row = this.offsets.items[id >>> 5];
+        const at = (id & 31) * (WORDS / 2) + LOW;
+        const off = PASSED[OFF];
+        const lo = row[at];
         const hi = Math.max(lo + this.get(id, WIDTH), off + size);
-        this.offsets.items[id >>> 5][(id & 31) * (WORDS / 2) + LOW] = Math.min(lo, off);
-        this.set(id, WIDTH, hi - Math.min(lo, off));
+        row[at] = Math.min(lo, off);
+        this.set(id, WIDTH, hi - row[at]);
         if (store)
         {
-            this.addStore(id, off, off + size);
+            this.addStore(id, size);
         }
     }
 
@@ -1522,24 +1531,35 @@ export class WindowPlan extends AccessSlots {
         return this.spans.items[span >>> 5][(span & 31) * 3 + field];
     }
 
-    /** A negative link borrows a child's store list with a change of
-     * base. Consecutive pushes collapse to a single interval.
-     * @param {number} id @param {number} low @param {number} high @param {number} [child] */
-    addStore(id, low, high, child = 0){
+    /** A store of `size` bytes at `PASSED`'s offset, or a child's store list moved by it: a
+     * negative link borrows that with a change of base. Consecutive pushes collapse to a
+     * single interval.
+     * @param {number} id @param {number} size @param {number} [child] */
+    addStore(id, size, child = 0){
         const head = this.get(id, SPAN);
-        if (child > 0 && !this.span(child, 2))
+        let low = PASSED[OFF];
+        let high = low + size;
+        if (child > 0)
         {
-            high = low + this.span(child, 1);
-            low += this.span(child, 0);
-            child = 0;
+            const from = this.spans.items[child >>> 5];
+            const at = (child & 31) * 3;
+            if (!from[at + 2])
+            {
+                high = low + from[at + 1];
+                low += from[at];
+                child = 0;
+            }
         }
-        if (!child && head > 0 && low <= this.span(head, 1) && high >= this.span(head, 0))
+        if (!child && head > 0)
         {
             const row = this.spans.items[head >>> 5];
             const at = (head & 31) * 3;
-            row[at] = Math.min(row[at], low);
-            row[at + 1] = Math.max(row[at + 1], high);
-            return;
+            if (low <= row[at + 1] && high >= row[at])
+            {
+                row[at] = Math.min(row[at], low);
+                row[at + 1] = Math.max(row[at + 1], high);
+                return;
+            }
         }
         if (head || child)
         {
@@ -1632,9 +1652,10 @@ export class WindowPlan extends AccessSlots {
             const form = this.get(id, FORM);
             const origin = this.get(id, ORIGIN);
             const list = members[id];
+            this.moved(id);
             groups[id] = { base: (form & 31) - 1, index: (form >> 5 & 31) - 1,
-                scale: form >> 10 & 15, lo: this.offset(id, LOW), width: this.get(id, WIDTH),
-                db: this.offset(id, DB), di: this.offset(id, DI), stores: !!this.get(id, SPAN),
+                scale: form >> 10 & 15, lo: this.low(id), width: this.get(id, WIDTH),
+                db: PASSED[OF_BASE], di: PASSED[OF_INDEX], stores: !!this.get(id, SPAN),
                 readsAlone: !!(form & READS_ONLY), origin: groups[origin],
                 members: list, head: 0, tail: list.length - 4, first: list[1] };
         }
@@ -1923,7 +1944,7 @@ function newPlanner(){
                 let reuse = 0;
                 if (g)
                 {
-                    const low = id ? plan.offset(id, LOW)
+                    const low = id ? plan.low(id)
                         : offsets.items[g >>> 5][(g & 31) * (FIELDS / 2) + START];
                     const width = id ? plan.get(id, WIDTH) : Math.abs(get(g, LENGTH));
                     if (Math.max(low + width, off + size) - Math.min(low, off) > 4096)
@@ -1981,8 +2002,10 @@ function newPlanner(){
                     const row = offsets.items[g >>> 5];
                     const pos = (g & 31) * (FIELDS / 2);
                     const low = row[pos + START];
-                    id = plan.add((form & 31) - 1, (form >> 5 & 31) - 1, form >> 10,
-                        row[pos + BASE_DELTA], row[pos + INDEX_DELTA], low, 0);
+                    PASSED[OFF] = low;
+                    PASSED[OF_BASE] = row[pos + BASE_DELTA];
+                    PASSED[OF_INDEX] = row[pos + INDEX_DELTA];
+                    id = plan.add((form & 31) - 1, (form >> 5 & 31) - 1, form >> 10, 0);
                     set(g, KEPT, id);
                     // Until entries are built the original row can hold the
                     // symbol, opening block and current entry's list head.
@@ -1992,7 +2015,7 @@ function newPlanner(){
                     {
                         const length = get(g, LENGTH);
                         bind(g, id);
-                        plan.include(id, low, Math.abs(length), length > 0);
+                        plan.include(id, Math.abs(length), length > 0);
                     }
                 }
                 else if (!id)
@@ -2014,7 +2037,8 @@ function newPlanner(){
                 }
                 if (id)
                 {
-                    plan.include(id, off, size, store);
+                    PASSED[OFF] = off;
+                    plan.include(id, size, store);
                     if (members)
                     {
                         remember(members, id, n, off, size, store);
@@ -2091,7 +2115,7 @@ function newPlanner(){
             for (let k = 0; k < accesses && !inside; k++)
             {
                 const g = ((k ? extra[second] : slots[n]) & MEMBER) >> JOIN;
-                const low = g ? plan.offset(g, LOW) : 0;
+                const low = g ? plan.low(g) : 0;
                 inside = !!g && !(plan.get(g, FORM) & 992)
                     && plan.get(g, ORIGIN) === sym[reg] && depth[plan.get(g, NEXT)] <= depth[p]
                     && delta[reg] + off >= low
@@ -2144,7 +2168,9 @@ function newPlanner(){
                 }
                 if (!id || plan.get(id, ORIGIN) !== g)
                 {
-                    const made = plan.add(from, by, scale, 0, 0, off, g);
+                    PASSED[OFF] = off;
+                    PASSED[OF_BASE] = PASSED[OF_INDEX] = 0;
+                    const made = plan.add(from, by, scale, g);
                     if (!last)
                     {
                         plan.set(g, LOCAL, made);
@@ -2165,7 +2191,8 @@ function newPlanner(){
                     }
                     id = made;
                 }
-                plan.include(id, off, size, false);
+                PASSED[OFF] = off;
+                plan.include(id, size, false);
                 if (store)
                 {
                     // A child's first store fixes the translation of all its
@@ -2177,12 +2204,12 @@ function newPlanner(){
                     }
                     if (!owner)
                     {
-                        plan.addStore(id, off, off + size);
+                        plan.addStore(id, size);
                     }
                     else if (plan.get(owner, LOCAL) >= 0)
                     {
-                        const shift = off - (plan.offset(owner, LOW) + plan.get(owner, LOCAL));
-                        plan.addStore(id, shift, 0, plan.get(owner, SPAN));
+                        PASSED[OFF] = off - (plan.low(owner) + plan.get(owner, LOCAL));
+                        plan.addStore(id, 0, plan.get(owner, SPAN));
                         plan.set(owner, LOCAL, -1);
                     }
                     const link = (joined & MEMBER) | id << CHILD;
@@ -2367,7 +2394,7 @@ function newPlanner(){
             {
                 plan.set(plan.get(id, ORIGIN), LOCAL, 0);
                 // Only the low twelve bits of the difference survive in a page.
-                plan.set(id, LOCAL, (plan.get(id, LOCAL) - plan.offset(id, LOW)) & 4095);
+                plan.set(id, LOCAL, (plan.get(id, LOCAL) - plan.low(id)) & 4095);
             }
             if (into && tail)
             {
@@ -3204,8 +3231,9 @@ export function emitGroupChecks(e, plan, block = -1, at = -1){
         const scale = form >> 10 & 15;
         const readsAlone = !!(form & READS_ONLY);
         const width = plan.get(id, WIDTH);
-        const lo = plan.offset(id, LOW);
-        const start = lo - plan.offset(id, DB) - plan.offset(id, DI) * scale;
+        const lo = plan.low(id);
+        plan.moved(id);
+        const start = lo - PASSED[OF_BASE] - PASSED[OF_INDEX] * scale;
         const own = e.width.bits === 64 ? start : start >>> 0;
         if (e.frames === null && readsAlone && base < 0 && index < 0
             && own >= NULL_RANGE && e.reaches(own + width))
@@ -3332,7 +3360,7 @@ export function emitGroupChecks(e, plan, block = -1, at = -1){
         const bits = e.context.shut | (stores ? STORE_FLAGS : 0);
         pageIndex(e, 0, true);
         loadFlags(e, table, 'i32_16u').localTee(Local.pflags)
-            .i32const(bits * 0x01010101 | 0).op(I32.and);
+            .i32const(Math.imul(bits, 0x01010101)).op(I32.and);
         if (e.width.bits === 64)
         {
             b.op(I32.or);
@@ -4078,7 +4106,7 @@ function settleEntry(e, width, local, whole, pages){
         }
         // Without CHECK the bit it has is SEAM.
         b.localGet(local);
-        long ? b.i64const(BigInt(FRAME_SEAM)).op(I64.xor) : b.i32const(FRAME_SEAM).op(I32.xor);
+        long ? b.i64const(FRAME_SEAM).op(I64.xor) : b.i32const(FRAME_SEAM).op(I32.xor);
         b.localSet(local);
         return;
     }
@@ -4087,7 +4115,7 @@ function settleEntry(e, width, local, whole, pages){
     b.i32const(pages === 'test' ? ~(width - 1) : width - 1).localGet(local)
         .call(e.context.frameEntry);
     b.else().localGet(local);
-    long ? b.i64const(BigInt(FRAME_SEAM)).op(I64.xor) : b.i32const(FRAME_SEAM).op(I32.xor);
+    long ? b.i64const(FRAME_SEAM).op(I64.xor) : b.i32const(FRAME_SEAM).op(I32.xor);
     if (width > 1)
     {
         crossesFrame(e, width);
