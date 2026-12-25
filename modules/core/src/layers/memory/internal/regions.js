@@ -253,8 +253,12 @@ export function createRegionMap({ backed = ()=>true } = {}){
                 && address >= secondMostRecent.base
                 && address < secondMostRecent.base + secondMostRecent.size)
             {
-                [mostRecent, secondMostRecent] = [secondMostRecent, mostRecent];
-                return mostRecent;
+                // Not by a list of two, made and then read by an iterator: a host call's
+                // stack and its thread's block take turns here all through a load.
+                const found = secondMostRecent;
+                secondMostRecent = mostRecent;
+                mostRecent = found;
+                return found;
             }
             table.scans++;
             for (let index = 0; index < regions.length; index++)

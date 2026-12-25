@@ -7,9 +7,11 @@
 import { createPort, observed } from '../../system/port.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { Session } from 'node:inspector/promises';
 import { bytesPerCall } from '../../../../../tools/fixtures/allocation.mjs';
 import { MEMORY_COUNTERS, REGION_COLUMNS, memoryModule } from './module.js';
 import { openTable } from '@bottlify/cellar';
+import { createRegionMap } from './internal/regions.js';
 import { cpuForMemory } from './cpu.fixture.js';
 import { testLog } from '../log/testing.fixture.js';
 
@@ -81,6 +83,37 @@ test('a region mapped, reprotected or gone tells the table without garbage, howe
             memory.protect('view 7', turn++ % 2 ? 'r' : 'rw'), { calls: 2000 });
         assert.ok(bytes < 500, `${bytes} bytes a region reprotected among 299`);
         await memoryModule.dispose();
+    });
+
+test('two regions asked for in turn are found without garbage before V8 has compiled the search',
+    async()=>{
+        const session = new Session();
+        session.connect();
+        let [made, found] = [0, 0];
+        for (let turn = 0; turn < 20; turn++)
+        {
+            // A map of its own each time, its search new to V8.
+            const regions = createRegionMap();
+            regions.register({ name: 'stack', base: 0x10000, size: 0x10000, kind: 'stack',
+                access: 'rw' });
+            regions.register({ name: 'block', base: 0x40000, size: 0x10000, kind: 'image',
+                access: 'rw' });
+            regions.find(0x10000);
+            regions.find(0x40000);
+            await session.post('HeapProfiler.startSampling', { samplingInterval: 64,
+                includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true });
+            for (let call = 0; call < 200; call++)
+            {
+                found += regions.find(call % 2 ? 0x40010 : 0x10010)?.base === 0x40000 ? 1 : 0;
+            }
+            const { profile } = await session.post('HeapProfiler.stopSampling');
+            const of = (/** @type {any} */ node)=>node.children.reduce((/** @type {number} */ sum,
+                /** @type {any} */ one)=>sum + of(one), node.selfSize);
+            made += of(profile.head);
+        }
+        session.disconnect();
+        assert.equal(found, 2000);
+        assert.ok(made / 4000 < 40, `${made / 4000} bytes a search`);
     });
 
 // A region released is gone for good, and the RAM under it with it: every frame it
