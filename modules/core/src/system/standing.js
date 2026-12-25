@@ -16,6 +16,10 @@ export function createStanding(){
     let phase = 'made';
     /** @type {{ run: () => any, resolve: (value: any) => void, reject: (e: unknown) => void }[]} */
     let kept = [];
+    /** @param {(...args: any[]) => any} handler @param {any[]} args @returns {Promise<any>} */
+    const keep = (handler, args)=>new Promise((resolve, reject)=>{
+        kept.push({ run: ()=>handler(...args), resolve, reject });
+    });
     return {
         /**
          * @template {any[]} A @template R
@@ -28,9 +32,7 @@ export function createStanding(){
             {
                 return handler(...args);
             }
-            return phase === 'gone' ? undefined : new Promise((resolve, reject)=>{
-                kept.push({ run: ()=>handler(...args), resolve, reject });
-            });
+            return phase === 'gone' ? undefined : keep(handler, args);
         },
         /** It stands: what was told it while it was made is run, before anything told later. */
         stands(){
