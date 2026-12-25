@@ -177,6 +177,49 @@ for (const [windows, bits, there] of /** @type {const} */ ([
     });
 }
 
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test(`EnumProcessModules names the program first, then in the order of loading (${bits} bits)`,
+        { timeout: 60000 }, async t=>{
+            const COUNT = 5;
+            const program = widthProgram(bits, {
+                imports: { 'KERNEL32.dll': ['GetCurrentProcess', 'K32EnumProcessModules',
+                    'K32GetModuleBaseNameA', 'GetStdHandle', 'WriteFile', 'ExitProcess'],
+                'USER32.dll': ['GetDesktopWindow'] },
+                data: { list: 0x200, needed: 8, name: 0x40, one: 8, output: 8, length: 8,
+                    process: 8, space: [0x20] },
+            }, w=>{
+                w.call('GetCurrentProcess');
+                w.keep('process');
+                w.call('K32EnumProcessModules', [heldBy('process'), addressOf('list'), 0x200,
+                    addressOf('needed')]);
+                w.call('GetStdHandle', [0xfffffff5]);
+                w.keep('output');
+                for (let index = 0; index < COUNT; index++)
+                {
+                    w.copy('list', index * bits / 8, 'one');
+                    w.call('K32GetModuleBaseNameA', [heldBy('process'), heldBy('one'),
+                        addressOf('name'), 0x40]);
+                    w.keep('length');
+                    w.call('WriteFile', [heldBy('output'), addressOf('name'), heldBy('length'),
+                        addressOf('needed'), 0]);
+                    w.call('WriteFile', [heldBy('output'), addressOf('space'), 1,
+                        addressOf('needed'), 0]);
+                }
+                w.exit();
+            });
+            const app = await createApp({ executable: program, windows: 'win7' });
+            t.after(()=>app.dispose());
+            let written = '';
+            app.attachLog((/** @type {number} */ _handle, /** @type {string} */ text)=>{
+                written += text;
+            });
+            await app.run({ timeoutMs: 50000 });
+            assert.equal(written.trim().toLowerCase(),
+                'app.exe ntdll.dll kernel32.dll kernelbase.dll user32.dll');
+        });
+}
+
 test('a module whose code holds another\'s addresses places that one with it, and only then',
     { timeout: 120000 }, async t=>{
         /**
