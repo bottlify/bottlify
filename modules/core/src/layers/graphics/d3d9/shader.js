@@ -296,9 +296,8 @@ const passing = new ShaderRoom();
 /**
  * Reads one shader from its tokens.
  *
- * Never throws: a stream that cannot be read reports where it stopped and what
- * it had read up to there, because a program that hands over a malformed
- * shader is refused with a return code, and the refusal has to come from here.
+ * Never throws: a stream that cannot be read reports where it stopped, as a program that hands
+ * over a malformed shader is refused with a return code.
  *
  * @param {Uint32Array | ArrayLike<number>} tokens
  * @param {ShaderRoom} [room]  a caller's that is done with the last shader read into it

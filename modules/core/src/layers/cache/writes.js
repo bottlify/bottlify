@@ -4,11 +4,13 @@
  * See LICENSE for details
  */
 
+import { NamesHeld } from '../../system/names-held.js';
+
 /** @typedef {import('@bottlify/cellar').Reader} Reader */
 /** @typedef {{ view: Uint8Array, done: (written: boolean) => boolean }} CacheRoom */
 
 /** Spaces on one reader can reach the same whole name.
- * @type {WeakMap<Reader, Set<string>>} */
+ * @type {WeakMap<Reader, NamesHeld<true>>} */
 const reservations = new WeakMap();
 
 /** A room longer than this has to be found in one piece, which a cache nearly full may not have
@@ -54,15 +56,15 @@ export const largeRooms = ()=>[...large].sort(([, one], [, two])=>two.largest - 
  * @param {Reader} reader @param {number} flags
  */
 export function cacheWrites(reader, flags){
-    const out = reservations.get(reader) ?? new Set();
+    const out = reservations.get(reader) ?? new NamesHeld();
     reservations.set(reader, out);
     /** @param {string} body */
     const begin = body=>{
-        if (out.has(body))
+        if (out.get(body))
         {
             return false;
         }
-        out.add(body);
+        out.set(body, true);
         return true;
     };
     /**

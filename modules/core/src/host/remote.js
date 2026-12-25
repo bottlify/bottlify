@@ -473,6 +473,8 @@ export async function createRemoteApp(wiring){
             keeperLink?.close();
             keeper.close();
             pageLink = null;
+            // It holds the memory of the run, which a page may keep the app of.
+            leaving = null;
             keeperLink = null;
             latestLog = null;
             runTable = null;
