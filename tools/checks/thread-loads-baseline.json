@@ -41,6 +41,7 @@
   "core/src/layers/filesystem/module.js",
   "core/src/layers/graphics/api-code.js",
   "core/src/layers/graphics/choice.js",
+  "core/src/layers/graphics/internal/buffer-words.js",
   "core/src/layers/graphics/internal/guest-span.js",
   "core/src/layers/graphics/internal/lost-rooms.js",
   "core/src/layers/graphics/internal/number-list.js",

@@ -761,6 +761,25 @@ test('a row in a memory of 4 GiB is expanded as in any other', ()=>{
     assert.deepEqual([...out.subarray(0, 8)], [8, 65, 0, 255, 24, 130, 0, 255]);
 });
 
+// A memory that grows is reached through several buffers, and a surface's pieces through any.
+test('rows read by turns out of two buffers of one memory make no view a row', async()=>{
+    const memory = new WebAssembly.Memory({ initial: 1, maximum: 4, shared: true });
+    const short = memory.buffer;
+    memory.grow(1);
+    const rows = [new Uint8Array(short, 0, 256), new Uint8Array(memory.buffer, 512, 256)];
+    const outs = [new Uint8Array(short, 1024, 256), new Uint8Array(memory.buffer, 2048, 256)];
+    const palette = Array.from({ length: 256 }, (_, at)=>at * 0x010101);
+    for (const bitCount of [8, 16, 32])
+    {
+        let turn = 0;
+        const made = await bytesPerCall(()=>{
+            turn ^= 1;
+            expandRow(rows[turn], 64, bitCount, bitCount === 8 ? palette : null, outs[turn ^ 1]);
+        });
+        assert.ok(made < 8, `${bitCount} bits: ${made} bytes a row`);
+    }
+});
+
 test('a row expanded a word at a time is the row expanded a byte at a time, at every depth', ()=>{
     // A row that starts off its pixel's alignment is expanded a byte at a
     // time; the same bytes where they align, a word at a time.
