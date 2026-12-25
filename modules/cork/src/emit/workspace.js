@@ -32,6 +32,8 @@ const words = new Array(VIEWS);
 const bytes8 = new Array(VIEWS / 4);
 /** @type {(Float64Array | undefined)[]} */
 const doubles = new Array(VIEWS / 4);
+/** @type {(Uint16Array | undefined)[]} */
+const halves = new Array(VIEWS / 4);
 
 /**
  * @typedef {{ buffer: ArrayBufferLike, offset: number, bytes: number }} Range
@@ -269,11 +271,12 @@ export function workspaceBound(){
 /**
  * Leave half a worker range for emission. If a speculative analysis runs
  * out, discard both ends of its allocation and use the ordinary checks.
- * @template T
- * @param {() => T} build
+ * What it is given goes on to it: a closure of each region's is garbage each leaves.
+ * @template T, A, B, C
+ * @param {(a: A, b: B, c: C) => T} build @param {A} [a] @param {B} [b] @param {C} [c]
  * @returns {T | null}
  */
-export function optionalTables(build){
+export function optionalTables(build, a, b, c){
     const bottom = used;
     const end = top;
     const range = epoch;
@@ -282,7 +285,7 @@ export function optionalTables(build){
     limit = Math.min(previous, spent + used + size - top + budget);
     try
     {
-        return build();
+        return build(/** @type {A} */ (a), /** @type {B} */ (b), /** @type {C} */ (c));
     }
     catch (e){
         if (e !== FULL)
@@ -351,6 +354,7 @@ function dropViews(){
     words.fill(undefined);
     bytes8.fill(undefined);
     doubles.fill(undefined);
+    halves.fill(undefined);
 }
 
 /** Where a kept view of `length` elements at `at` lies among `kept` (a power of two): mixed, as
@@ -407,8 +411,7 @@ export function guardTables(watch){
  */
 export function wordTable(length, value = 0){
     const at = take(length * 4);
-    const wide = length <= LEAST_WIDE ? LEAST_WIDE : 1 << 32 - Math.clz32(length - 1);
-    const view = wordsAt(at, at + wide * 4 <= base + size ? wide : length);
+    const view = wordsAt(at, spanOf(at, length, 4, LEAST_WIDE));
     view.fill(value, 0, length);
     return guard === null ? view : guard(view, length);
 }
@@ -497,31 +500,50 @@ export class LastingWords {
     }
 }
 
-/** @param {number} length @returns {Uint32Array} */
-export function u32Table(length){
-    const at = take(length * 4);
-    const view = new Uint32Array(/** @type {ArrayBufferLike} */ (buffer), at, length);
-    view.fill(0);
-    return view;
+/** Elements the view of a table of `length` spans, `least` of them or a power of two, where
+ * the range has them (`wordTable`).
+ * @param {number} at @param {number} length @param {number} bytes  of one @param {number} least */
+function spanOf(at, length, bytes, least){
+    const wide = length <= least ? least : 1 << 32 - Math.clz32(length - 1);
+    return at + wide * bytes <= base + size ? wide : length;
 }
 
-/** @param {number} length @returns {Uint16Array} */
+/** A table of half words, its view as `wordTable`'s. @param {number} length @returns {Words} */
 export function u16Table(length){
     const at = take(length * 2);
-    return new Uint16Array(/** @type {ArrayBufferLike} */ (buffer), at, length).fill(0);
+    const span = spanOf(at, length, 2, ALIGN / 2);
+    const slot = slotOf(at, span, halves.length);
+    let view = halves[slot];
+    if (view === undefined || view.byteOffset !== at || view.length !== span)
+    {
+        view = new Uint16Array(/** @type {ArrayBufferLike} */ (buffer), at, span);
+        halves[slot] = view;
+    }
+    return view.fill(0, 0, length);
 }
 
-/** @param {number} length @returns {Uint8Array} */
-export function u8Table(length){
-    const at = take(length);
+/** @param {number} at @param {number} length */
+function bytesAt(at, length){
     const slot = slotOf(at, length, bytes8.length);
     let view = bytes8[slot];
-    if (view === undefined || view.byteOffset !== at || view.byteLength !== length)
+    if (view === undefined || view.byteOffset !== at || view.length !== length)
     {
         view = new Uint8Array(/** @type {ArrayBufferLike} */ (buffer), at, length);
         bytes8[slot] = view;
     }
-    return view.fill(0);
+    return view;
+}
+
+/** @param {number} length @returns {Uint8Array} */
+export function u8Table(length){
+    return bytesAt(take(length), length).fill(0);
+}
+
+/** A table of bytes read and written by number alone, its view as `wordTable`'s.
+ * @param {number} length @param {number} [value]  what each byte begins as @returns {Words} */
+export function byteTable(length, value = 0){
+    const at = take(length);
+    return bytesAt(at, spanOf(at, length, 1, ALIGN)).fill(value, 0, length);
 }
 
 /** @param {number} at @param {number} length */

@@ -1453,6 +1453,17 @@ Objects from the first frame keep their ids. Later ids count from that boundary 
 all frames, so a copy encoder needed only for a partial first upload cannot shift every
 later id.
 
+### What do a translator's first thousand regions take, and the same once its own JavaScript is warm, in V8 and in Safari's engine?
+
+[`bench/translator-ramp.mjs`](bench/translator-ramp.mjs): `node tools/bench/translator-ramp.mjs [--runs 10] [--engines node,bun] [--json] [--regions FILE]`
+
+```
+node 32-bit: ms a region, the first 1000 2.28, the same warm 0.72, others warm 0.57; by hundreds 6.4 2.1 3.5 1.9 1.1 2.2 1.7 1.5 1.4 1.1 (2 runs, median)
+bun 32-bit: ms a region, the first 1000 2.44, the same warm 0.68, others warm 0.52; by hundreds 7.6 2.2 2.5 2.0 1.1 1.7 1.7 1.8 2.3 2.3 (2 runs, median)
+```
+
+From `node tools/bench/translator-ramp.mjs --runs 2, Node 24.24.0 and Bun 1.4.5, a 4-core VM with a test suite on it, 2026-12-25`. Forming and emitting alone, minified, one thread. The first number less the second is what code not compiled yet costs, once a translator's thread; the hundreds say how long it lasts. Load on the machine raises them all, so compare shares, or two trees by turns. --regions writes the same regions for another translator to be timed on.
+
 ### How much JS heap and time does each translation stage cost per region, how many bytes of buffers are made and copied per wasm byte from emitting to stored, and how much a relink from stored modules costs beside one that emits?
 
 [`bench/emit-stages.mjs`](bench/emit-stages.mjs): `node tools/bench/emit-stages.mjs [--runs 3] [--json FILE] [--check | --write | --buffers]`
@@ -1531,6 +1542,28 @@ From `node tools/bench/heap-frames.mjs on core 63f3a738a with the heap's kept fr
 
 Needs the shared browser, a GPU or a phone: no sample yet from this
 machine's data. Run `node tools/bench/serve.mjs, then open the address it prints (this checkout); or node tools/bench/build.mjs --arm A=REV --arm B=. and serve or publish tools/bench/dist/ (two builds side by side); an arm takes ,callTargets=off (no predicted callees), compared by what it computes; its arm boxes (or ?arms=NAME,NAME) pick the arms run; its fields (or ?only=NAME,NAME and ?warmMs=N in the address) narrow the run to workloads by their names' beginnings and set the guest work before the rounds, at least (more for a workload of many regions)` and put what it prints here.
+
+### What garbage does the engine's thread make to take in a translated region, and where?
+
+[`bench/region-garbage.mjs`](bench/region-garbage.mjs): `node tools/bench/region-garbage.mjs [--regions 3000] [--rows 40] [--only text]`
+
+```
+made: 9855 bytes a region, 8056 of them garbage
+ garbage     made  site  (made by)
+     421      423  recordOf cellar/src/keeper.js:1255  (Int32Array, next, values)
+     419      428  formOn modules/cork/src/runtime/forming.js:487  (add, next, push)
+     356      358  keepBuilt modules/cork/src/runtime/publish.js:734  (then, catch)
+     266      267  standing modules/cork/src/runtime/first-asked.js:178
+
+from the store: 8772 bytes a region, 7194 of them garbage
+ garbage     made  site  (made by)
+    1223     1225  formOn modules/cork/src/runtime/forming.js:487  (next, add, entries)
+     403      404  get pages modules/cork/src/runtime/summary.js:499  (Set)
+     351      351  hashOfSources modules/cork/src/runtime/summary.js:569  (toString, padStart)
+     329      329  laneText modules/cork/src/region.js:3982  (toString, padStart)
+```
+
+From `region-garbage.mjs --rows 4 at a2589ea1f, Cellar 573215c, node 24.24.0, 4-core Linux VM, 2026-12-25`. Two loads of small regions, one formed and emitted by a translator beside the engine's thread, one taken from the store the first filled; bytes of objects a region, this thread's alone. `made` is all a site made, `garbage` what of it is not alive at the load's end. V8's sampling: a site moves by a tenth from run to run, and one under some 20 bytes is noise. It is V8's price: JavaScriptCore pays more for a Map or a Set emptied and filled again.
 
 ### How long does one write to the GPU stand while hundreds of pipelines are made, and which way of asking for them, or of writing, ends it?
 
@@ -1740,6 +1773,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`checks/check-cache-fallbacks.mjs`](checks/check-cache-fallbacks.mjs) - No site keeps a store of its own beside the run's cache for no cache or no room, and no layer stands in for a missing one (`node tools/checks/check-cache-fallbacks.mjs`)
 - [`checks/check-thread-loads.mjs`](checks/check-thread-loads.mjs) - No thread of a run loads a module it did not: the engine's, a process's, an executor's, a translator's, the graphics worker's (`node tools/checks/check-thread-loads.mjs`)
 - [`checks/check-top-loops.mjs`](checks/check-top-loops.mjs) - No loop runs at the top level of a module we ship, where V8 would compile the whole file for it (`node tools/checks/check-top-loops.mjs`)
+- [`checks/check-region-makes.mjs`](checks/check-region-makes.mjs) - What a translator makes for each region it forms and emits - objects, lists, closures, strings, views - and the room its lists take as they grow, did not grow in any function, at 32 and at 64 bits (against region-makes.json; --write keeps a gain, --list names the functions that make most) (`npm run check:boundaries`)
 - [`checks/check-rare-closures.mjs`](checks/check-rare-closures.mjs) - No function in a hot folder is given a scope at every call for a closure it makes only sometimes, nor makes a list to set variables from or an empty default; what is there already only shrinks (`node tools/checks/check-rare-closures.mjs [--write | --anew] [--list]`)
 - [`checks/check-caller-after-wait.mjs`](checks/check-caller-after-wait.mjs) - What a call goes on with after a wait does not ask whose call it is, nor call a handler that does; what is there already only shrinks (`node tools/checks/check-caller-after-wait.mjs [--write] [--list]`)
 - [`checks/check-library-needs.mjs`](checks/check-library-needs.mjs) - Every library of the engine's another one calls at once is brought with it (`node tools/checks/check-library-needs.mjs`)
@@ -1887,6 +1921,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`lib/native-heap.mjs`](lib/native-heap.mjs) - A renderer's native heap sampled over CDP (Memory.startSampling), its frames named from breakpad .sym files and atos, and the live bytes by the first frame that is not an allocator, for game.mjs --native-heap and tools/read/native-heap.mjs
 - [`lib/electron-sym/chromium-sym.mjs`](lib/electron-sym/chromium-sym.mjs) - A Chrome-compatible launcher (CDP_TEST_CHROME) for the Electron build whose symbols are public: an Electron app that opens pages in windows (hidden under --headless) and a CDP proxy that adds Target.createTarget; where.mjs says where tools/run/electron-sym.mjs put it
 - [`lib/device-lag.mjs`](lib/device-lag.mjs) - How far the device is behind the engine, for game.mjs
+- [`lib/made-sites.mjs`](lib/made-sites.mjs) - How often each place of a module's source makes an object, a list, a closure or a string, and how much room its lists take as they grow, counted in the source as it is loaded, whatever the engine
 - [`lib/made-twice.mjs`](lib/made-twice.mjs) - What one executor of a process translated that another had made already, and why it was not taken, for game.mjs
 - [`lib/run-report.mjs`](lib/run-report.mjs) - Which process a game report is of, the run's cache as its keeper stood, whence its relinks' functions came and how many of its modules are alive, for game.mjs
 - [`lib/frame-window.mjs`](lib/frame-window.mjs) - The frames a watched window holds, for frames.mjs

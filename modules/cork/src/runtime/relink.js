@@ -171,7 +171,7 @@ export function createRelink(state){
         layout, ramOf, settings, table, view } = /** @type {import('./state.js').Base} */ (state);
     const { CALL_SITES_CAP, applyRelink, byPage, copiesWanted, counts, emitOptions,
         finishBatch, forgetClosed, formAt, freeTranslator, logOf, placedLive,
-        precisionFlags, precisionJob, recordAt, regions, stamp, translatorReady
+        precisionFlags, precisionJob, recordAt, regions, stampOf, translatorReady
     } = rt;
     /** The chunks of running regions a relink still has to gather, or null between
      * relinks. @type {RegionRecord[][] | null} */
@@ -918,6 +918,34 @@ export function createRelink(state){
     /** Translated instructions between two looks for them, and what was retired at the last. */
     const DEAD_EVERY = 1 << 26;
     let deadAt = 0;
+    /** The modules `lightenStep` takes, how many regions they hold and how many functions
+     * nothing holds. Looked for a few times a second for as long as a program runs, and most
+     * often there is too little: a list of each module's regions was made to find it.
+     * @type {{ modules: Held[], regions: number, dead: number }} */
+    const lighten = { modules: [], regions: 0, dead: 0 };
+    let allLinked = true;
+    /** @param {RegionRecord} record */
+    const noteLinked = record=>{
+        allLinked &&= record.linked === true;
+    };
+    /** @param {Held} held */
+    const noteDead = held=>{
+        const { functions, records } = held;
+        const gone = functions - records.size;
+        if (gone < settings.deadShare * functions
+            || lighten.regions + records.size > settings.relinkRegions)
+        {
+            return;
+        }
+        allLinked = true;
+        records.forEach(noteLinked);
+        if (allLinked)
+        {
+            lighten.modules.push(held);
+            lighten.regions += records.size;
+            lighten.dead += gone;
+        }
+    };
     /**
      * The regions of gathered modules with many functions no region has any more, gathered into
      * one without them: each module is built again only for as much as was let go of in it.
@@ -932,27 +960,18 @@ export function createRelink(state){
             return false;
         }
         deadAt = rt.corkRetired;
-        /** @type {RegionRecord[]} */
-        const chunk = [];
-        let dead = 0;
-        for (const { functions, records } of rt.heldModules.values())
+        lighten.regions = lighten.dead = 0;
+        rt.heldModules.forEach(noteDead);
+        if (lighten.dead < DEAD_LEAST)
         {
-            const gone = functions - records.size;
-            if (gone < settings.deadShare * functions || chunk.length + records.size
-                > settings.relinkRegions || ![...records].every(record=>record.linked))
-            {
-                continue;
-            }
-            chunk.push(...records);
-            dead += gone;
-        }
-        if (dead < DEAD_LEAST)
-        {
+            lighten.modules.length = 0;
             return false;
         }
+        const chunk = lighten.modules.flatMap(({ records })=>[...records]);
+        lighten.modules.length = 0;
         counts.lightened.steps++;
         counts.lightened.regions += chunk.length;
-        counts.lightened.dead += dead;
+        counts.lightened.dead += lighten.dead;
         relinkQueue = portionsOf(chunk);
         return nextPortion(store);
     };
@@ -1167,7 +1186,7 @@ export function createRelink(state){
             return null;
         }
         noteFormedAnew(as);
-        return { region, entryTop, stamp: stamp(region.pages), cached: null,
+        return { region, entryTop, stamp: stampOf(region), cached: null,
             ...precisionFlags(region, entryTop), loose: rt.loose, wrapped: !rt.readsChecked,
             flat: !rt.mapped, byMap: record.byMap === true, checked: record.checked === true,
             ...as };

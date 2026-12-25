@@ -36,7 +36,7 @@ export function createFirstAsked(state){
         profiling, ramOf, read, copiesCode, readsHere, settings, view
     } = /** @type {import('./state.js').Base} */ (state);
     const { barrenAdd, counts, dropped, formAt, formableFrom, freeTranslator, candidates,
-        precisionJob, precisionNow, refused, seamStops, stackPages, stamp } = rt;
+        precisionJob, precisionNow, refused, seamStops, stackPages, stampOf } = rt;
     const registers = layout.bits === 64 ? 16 : 0;
     const claimed = createPagedWords(settings.run);
     /** @type {ReturnType<typeof createClaims> | null} */
@@ -265,7 +265,7 @@ export function createFirstAsked(state){
             kept.push({ ...as, ...compiledFlags(as, x87),
                 byMap: meta === undefined ? inOne(mapped, address) : meta.byMap === true,
                 first: false, region,
-                entryTop, cached: null, stamp: stamp(region.pages), waited: false });
+                entryTop, cached: null, stamp: stampOf(region), waited: false });
             moveRow(rows, row, kept.length - 1);
         };
         for (let at = 0; at < firsts.count; at++)

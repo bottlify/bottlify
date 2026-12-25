@@ -3295,6 +3295,27 @@ export function createCorkHost(config){
 
     /** Instructions interpreted while esp was a number off its stack (`stackLeft`). */
     let espAstray = 0;
+    /**
+     * Whether the thread's stack is named and, as far as this host knows, held at its place
+     * (`holdStack`): the pins are the process's own executor's to know.
+     */
+    const stackHeld = ()=>{
+        const { stackLo, stackHi } = inBlock;
+        const high = stackHi === undefined ? 0 : blockView.getUint32(stackHi, true);
+        const low = stackLo === undefined ? 0 : blockView.getUint32(stackLo, true);
+        if (high === 0 || executor !== 0)
+        {
+            return high !== 0;
+        }
+        for (const [from, to] of rangePins)
+        {
+            if (from <= low && to >= high)
+            {
+                return true;
+            }
+        }
+        return false;
+    };
     /** Whether esp lies on the thread's stack, as `writeStackBounds` names it - or, with none
      * named, in what the run's memory reaches, by the top last looked at. */
     const espOnStack = ()=>{
@@ -3318,9 +3339,15 @@ export function createCorkHost(config){
      * @returns {0 | 1 | 2}
      */
     const stackLeft = ()=>{
-        if (spaceRun === null || runLeft !== null || runSeen !== RUN_WHOLE)
+        if (spaceRun === null || runLeft !== null || runSeen !== RUN_WHOLE
+            && (runSeen !== RUN_AWAY || !runtime.stacksLoose()))
         {
             return 0;
+        }
+        if (runSeen === RUN_AWAY && !stackHeld())
+        {
+            runtime.stackAstray?.('a stack nobody named, or held');
+            return 2;
         }
         if (espOnStack())
         {
@@ -6392,7 +6419,7 @@ export function createCorkHost(config){
          */
         nameStack: (low, high, view = blockView, at = inBlock)=>{
             stacksNamed.all++;
-            if (!host.pinRange(low, high))
+            if (!host.holdStack(low, high))
             {
                 stacksNamed.apart++;
                 engine.writeStackBounds?.(view, at, 0, 0);
@@ -6413,6 +6440,33 @@ export function createCorkHost(config){
                 }
             }
             engine.writeStackBounds?.(view, at, from, high);
+        },
+        /**
+         * Pins [low, high), a thread's stack from here on (`pinRange`), and has accesses through
+         * esp tested while pages of the run are away where it is not held at its place there
+         * (`stackAstray`): a page pinned stays where it lies, which may be another's place.
+         *
+         * @param {number} low @param {number} high
+         * @returns {boolean} whether it could be pinned
+         */
+        holdStack: (low, high)=>{
+            const pinned = host.pinRange(low, high);
+            if (spaceRun === null || high <= low)
+            {
+                return pinned;
+            }
+            for (let frame = Math.floor(low / 0x10000); frame * 0x10000 < high; frame++)
+            {
+                if (!pinned || !inRunNow(frame))
+                {
+                    const why = pinned ? `frame 0x${frame.toString(16)} lies elsewhere`
+                        : 'not pinned';
+                    runtime.stackAstray?.(`the stack 0x${low.toString(16)}..0x${
+                        high.toString(16)}: ${why}`);
+                    return pinned;
+                }
+            }
+            return pinned;
         },
         /**
          * A program's word about its memory (MEM_RESET, Discard/Offer/Reclaim/Prefetch-

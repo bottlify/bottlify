@@ -997,6 +997,18 @@
    "kind": "instrument"
   },
   {
+   "path": "tools/bench/translator-ramp.mjs",
+   "category": "bench",
+   "browser": false,
+   "question": "What do a translator's first thousand regions take, and the same once its own JavaScript is warm, in V8 and in Safari's engine?",
+   "command": "node tools/bench/translator-ramp.mjs [--runs 10] [--engines node,bun] [--json] [--regions FILE]",
+   "tests": [],
+   "sample": "node 32-bit: ms a region, the first 1000 2.28, the same warm 0.72, others warm 0.57; by hundreds 6.4 2.1 3.5 1.9 1.1 2.2 1.7 1.5 1.4 1.1 (2 runs, median)\nbun 32-bit: ms a region, the first 1000 2.44, the same warm 0.68, others warm 0.52; by hundreds 7.6 2.2 2.5 2.0 1.1 1.7 1.7 1.8 2.3 2.3 (2 runs, median)",
+   "source": "node tools/bench/translator-ramp.mjs --runs 2, Node 24.24.0 and Bun 1.4.5, a 4-core VM with a test suite on it, 2026-12-25",
+   "read": "Forming and emitting alone, minified, one thread. The first number less the second is what code not compiled yet costs, once a translator's thread; the hundreds say how long it lasts. Load on the machine raises them all, so compare shares, or two trees by turns. --regions writes the same regions for another translator to be timed on.",
+   "kind": "instrument"
+  },
+  {
    "path": "tools/bench/emit-stages.mjs",
    "category": "bench",
    "browser": false,
@@ -1041,6 +1053,20 @@
     "tools/bench/build.mjs",
     "tools/bench/.gitignore"
    ],
+   "kind": "instrument"
+  },
+  {
+   "path": "tools/bench/region-garbage.mjs",
+   "category": "bench",
+   "browser": false,
+   "question": "What garbage does the engine's thread make to take in a translated region, and where?",
+   "command": "node tools/bench/region-garbage.mjs [--regions 3000] [--rows 40] [--only text]",
+   "tests": [
+    "tools/bench/region-garbage.test.js"
+   ],
+   "sample": "made: 9855 bytes a region, 8056 of them garbage\n garbage     made  site  (made by)\n     421      423  recordOf cellar/src/keeper.js:1255  (Int32Array, next, values)\n     419      428  formOn modules/cork/src/runtime/forming.js:487  (add, next, push)\n     356      358  keepBuilt modules/cork/src/runtime/publish.js:734  (then, catch)\n     266      267  standing modules/cork/src/runtime/first-asked.js:178\n\nfrom the store: 8772 bytes a region, 7194 of them garbage\n garbage     made  site  (made by)\n    1223     1225  formOn modules/cork/src/runtime/forming.js:487  (next, add, entries)\n     403      404  get pages modules/cork/src/runtime/summary.js:499  (Set)\n     351      351  hashOfSources modules/cork/src/runtime/summary.js:569  (toString, padStart)\n     329      329  laneText modules/cork/src/region.js:3982  (toString, padStart)",
+   "source": "region-garbage.mjs --rows 4 at a2589ea1f, Cellar 573215c, node 24.24.0, 4-core Linux VM, 2026-12-25",
+   "read": "Two loads of small regions, one formed and emitted by a translator beside the engine's thread, one taken from the store the first filled; bytes of objects a region, this thread's alone. `made` is all a site made, `garbage` what of it is not alive at the load's end. V8's sampling: a site moves by a tenth from run to run, and one under some 20 bytes is noise. It is V8's price: JavaScriptCore pays more for a Map or a Set emptied and filled again.",
    "kind": "instrument"
   },
   {
@@ -1411,6 +1437,20 @@
    "command": "node tools/checks/check-top-loops.mjs",
    "tests": [
     "tools/checks/check-top-loops.test.js"
+   ]
+  },
+  {
+   "path": "tools/checks/check-region-makes.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "What a translator makes for each region it forms and emits - objects, lists, closures, strings, views - and the room its lists take as they grow, did not grow in any function, at 32 and at 64 bits (against region-makes.json; --write keeps a gain, --list names the functions that make most)",
+   "command": "npm run check:boundaries",
+   "tests": [
+    "tools/checks/check-region-makes.test.js"
+   ],
+   "parts": [
+    "tools/checks/region-makes.json"
    ]
   },
   {
@@ -3003,6 +3043,17 @@
    "command": "",
    "tests": [
     "tools/lib/device-lag.test.js"
+   ]
+  },
+  {
+   "path": "tools/lib/made-sites.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "How often each place of a module's source makes an object, a list, a closure or a string, and how much room its lists take as they grow, counted in the source as it is loaded, whatever the engine",
+   "command": "",
+   "tests": [
+    "tools/lib/made-sites.test.js"
    ]
   },
   {
