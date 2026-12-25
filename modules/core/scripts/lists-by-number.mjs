@@ -153,7 +153,9 @@ export function listsByNumber(code, name = 'a.js'){
             return null;
         }
         const items = itemsOf(node.right, targets.length);
+        /** @type {string[]} */
         const values = [];
+        /** @type {string[]} */
         const reads = [];
         if (items)
         {
@@ -272,8 +274,8 @@ export function listsByNumber(code, name = 'a.js'){
             const kind = node.initializer.getText(source).startsWith('let') ? 'let' : 'const';
             const list = `${LIST}${++lists}`;
             const names = takenApart(pattern, list, false);
-            text = pieces(node, new Map([[pattern, list],
-                [node.statement, after(node.statement, `${kind} ${names.join(', ')}; `)]]));
+            text = pieces(node, new Map(/** @type {[ts.Node, string][]} */ ([[pattern, list],
+                [node.statement, after(node.statement, `${kind} ${names.join(', ')}; `)]])));
         }
         else if (ts.isExpressionStatement(node) && ts.isBinaryExpression(node.expression)
             && node.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken

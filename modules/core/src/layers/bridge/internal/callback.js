@@ -63,9 +63,7 @@ const LONG_FRAME_SLOTS = 10;
 
 /**
  * @param {Object} deps
- * @param {any} deps.cpu
- * @param {any} deps.kernel
- * @param {any} deps.memory
+ * @param {any} deps.cpu @param {any} deps.kernel @param {any} deps.memory
  * @param {(name: string, popBytes: number, options?: object) => { id: number, address: number }}
  *        deps.reserveTrap
  * @param {(address: number) => { name: string, kind: string } | undefined} [deps.regionAt]
