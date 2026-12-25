@@ -45,6 +45,9 @@
  * The list only shrinks: `--write` lowers a site or takes it off, by the median of five runs,
  * and never adds one. `--anew` makes it anew by the largest of five runs, for a merge of others'
  * code: a site that moves by half between runs is not accused by the next.
+ * An entry its owner has still to read, new or grown and taken in, stands in the thread's
+ * `unread` with whose it is and what it was: said at every run, no failure, and taken off by hand
+ * once read, or with its site.
  * The amounts are held loosely, as the turns a machine idles through a step vary, and what a
  * run is accused of has to stand in a second one.
  *
@@ -139,6 +142,7 @@ export const seesWhatItMade = (seen, made)=>made > 0 && Math.abs(seen / made - 1
 
 /**
  * @typedef {{ sites: Record<string, number>, sometimes?: Record<string, number>,
+ *     unread?: Record<string, string>,
  *     numbers: number, waits?: number,
  *     numbersWaits?: number }} Listed  bytes a step, and the engine's waits a step they were
  *     read at: the sites' in the one pass, the numbers' in the other
@@ -423,6 +427,21 @@ const waitsOf = ({ waits, numbersWaits })=>({
     ...waits ? { waits: Number(shown(waits)) } : {},
     ...numbersWaits ? { numbersWaits: Number(shown(numbersWaits)) } : {} });
 
+/**
+ * A list with the marks for owners of the one before it, where their entries stand still;
+ * `numbers` is the thread's own.
+ * @param {Listed} now @param {Listed | undefined} before @returns {Listed}
+ */
+const marked = (now, before)=>{
+    const left = Object.entries(before?.unread ?? {}).filter(([site])=>site === 'numbers'
+        || now.sites[site] !== undefined || now.sometimes?.[site] !== undefined);
+    return { ...now, ...left.length > 0 ? { unread: Object.fromEntries(left) } : {} };
+};
+
+/** The lines of a scenario's marks. @param {Record<string, Listed>} listed */
+export const unreadLines = listed=>Object.entries(listed).flatMap(([thread, { unread }])=>
+    Object.entries(unread ?? {}).map(([site, owner])=>`unread, ${thread}: ${site}: ${owner}`));
+
 /** A list's `sometimes`, of a thread that has any. @param {[string, number][]} sites */
 const sometimesOf = sites=>(sites.length > 0 ? { sometimes: Object.fromEntries(sites) } : {});
 
@@ -434,7 +453,7 @@ const sometimesOf = sites=>(sites.length > 0 ? { sometimes: Object.fromEntries(s
 export function shrink(measured, listed){
     return Object.fromEntries(Object.entries(listed).map(([thread, list])=>{
         const now = measured[thread];
-        return [thread, !now ? list : {
+        return [thread, !now ? list : marked({
             sites: Object.fromEntries(Object.entries(list.sites)
                 .filter(([site, bytes])=>!gone(site, bytes, now.sites, now.grain))
                 .map(([site, bytes])=>{
@@ -450,7 +469,7 @@ export function shrink(measured, listed){
                 .filter(([site])=>now.sites.has(site))),
             numbers: list.numbers > GROWN * now.numbers ? Number(shown(now.numbers))
                 : list.numbers,
-            ...waitsOf(list) }];
+            ...waitsOf(list) }, list)];
     }));
 }
 
@@ -459,9 +478,11 @@ export function shrink(measured, listed){
  * beside it what fewer have in most of their windows (`sometimes`). A run past what a site may
  * grow by was a burst of its own, and the median stands. A merge brings others'
  * code, whose garbage was no part of the list before; from the new one on it only shrinks again.
- * @param {Record<string, Measured>[]} runs @returns {Record<string, Listed>}
+ * @param {Record<string, Measured>[]} runs
+ * @param {Record<string, Listed>} [before]  the list there is, whose marks stay
+ * @returns {Record<string, Listed>}
  */
-export function anew(runs){
+export function anew(runs, before = {}){
     return Object.fromEntries(Object.entries(medianOf(runs)).map(([thread, made])=>{
         const { sites } = made;
         const all = [...sites.keys()].map(site=>{
@@ -477,11 +498,11 @@ export function anew(runs){
         }).filter(({ bytes })=>bytes > 0).sort((a, b)=>(a.site < b.site ? -1 : 1));
         const listed = (/** @type {typeof all} */ some)=>some.map(({ site, bytes })=>
             /** @type {[string, number]} */ ([site, Number(shown(bytes))]));
-        return [thread, { sites: Object.fromEntries(listed(all.filter(({ most })=>most))),
+        return [thread, marked({ sites: Object.fromEntries(listed(all.filter(({ most })=>most))),
             ...sometimesOf(listed(all.filter(({ site, most, told })=>
                 !most && told && !WAITED.test(site)))),
             numbers: Number(shown(Math.max(...runs.map(run=>run[thread].numbers)))),
-            ...waitsOf(made) }];
+            ...waitsOf(made) }, before[thread])];
     }));
 }
 
@@ -654,7 +675,7 @@ if (isMain(import.meta.url))
             : { runs: [], ...await check(scenario, listed[scenario], place) };
         if (writes)
         {
-            listed[scenario] = argv.includes('--anew') ? anew(runs)
+            listed[scenario] = argv.includes('--anew') ? anew(runs, listed[scenario])
                 : shrink(measured, listed[scenario]);
         }
         const found = writes ? judge(measured, listed[scenario]) : held;
@@ -678,6 +699,10 @@ if (isMain(import.meta.url))
         for (const line of found)
         {
             console.error(`  ${line}`);
+        }
+        for (const line of unreadLines(listed[scenario]))
+        {
+            console.log(`  ${line}`);
         }
     }
     if (writes)
