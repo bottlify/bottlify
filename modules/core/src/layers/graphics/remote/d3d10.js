@@ -31,6 +31,10 @@ const USAGE_STAGING = 3;
 const MAP_READ = 1;
 const MAP_READ_WRITE = 3;
 
+/** First bytes and updates from here on are lent where the program has them, a frame of its
+ * memory: fewer cost less to copy than to hold their pages. */
+const PLACED_BYTES = 0x10000;
+
 /** Every method `answered` may say yes to. */
 const ANSWERS = new Set(['diagnostics', 'idle', 'GetData', 'Map', 'OpenDC']);
 
@@ -101,6 +105,14 @@ export function recordedDirect3D10(factory, options, transport){
                 /** @type {NonNullable<typeof recording>} */ (recording).freed(address,
                     ()=>guest.free?.(address));
             },
+            // First bytes the played side reads later, by the copy that takes them.
+            unseen: createPort(observed(guest.memory, {
+                writing: (address, length)=>recording?.writing(address, length),
+            }), guest.memory.pointerSize),
+            reading: (/** @type {number} */ address, /** @type {number} */ length)=>
+                (transport.lender?.reader.reads(address, length) ?? -1) >= 0,
+            playedFirst: ()=>recording?.playedFirst(),
+            keeps: (/** @type {number} */ address)=>recording?.unplaced(address),
             // What the device reads and writes there the played side is told of.
             memory: createPort(observed(guest.memory, {
                 read: (address, length)=>recording?.read(address, length),
@@ -119,6 +131,7 @@ export function recordedDirect3D10(factory, options, transport){
         answered: answeredByRenderer10,
         counting: D3D10_COUNTS,
         answers: ANSWERS,
+        placesFrom: PLACED_BYTES,
     });
     return recording.root;
 }
