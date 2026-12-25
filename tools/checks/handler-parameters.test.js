@@ -27,6 +27,20 @@ test('each patch on a parameter is found by its dword, whichever way the list is
     ]);
 });
 
+test('a handler handed to a call after its signature is one, whatever the call adds to it', ()=>{
+    const code = `table.f = { ...cdecl('void *f(void *out)', ([out])=>wholeAddress(out)),
+            noRoom: 0 };
+        table.g = nothing('g(int code, ' + 'void *at)', args=>use(args[0] | 0, args[1] >>> 0));
+        table.h = made(\`int h(\${text}name, int *error)\`, async([name, error])=>error >>> 0);
+        told('an address: whole (or none)', ([at])=>wholeAddress(at));
+        list.map(([at])=>wholeAddress(at));`;
+    assert.deepEqual(read(code), [['handler', [['wholeAddress', 0]]],
+        ['handler', [['| 0', 0], ['>>> 0', 1]]], ['handler', [['>>> 0', 1]]]]);
+    assert.deepEqual(handlersOf(sourceOf('one.js', code)).map(({ spec, sites })=>
+        sites.map(({ patch, place })=>settled(patch, declaredOf(spec)?.get(place)))),
+    [[true], [true, true], [true]]);
+});
+
 test('another value is no parameter: one computed, one declared again, an object\'s own', ()=>{
     assert.deepEqual(read(`const spec = { handler: ([at, size])=>{
         const next = (at + size) >>> 0;

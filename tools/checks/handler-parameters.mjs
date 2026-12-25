@@ -9,7 +9,8 @@
  * alone, for the check that counts the patches of width (check-signatures.mjs) and for the
  * rewrite that takes them out. And the traps that hand on to a handler without its declaration.
  *
- * A handler is the function a spec holds under `handler`, `invoke` or `long`; its parameters
+ * A handler is the function a spec holds under `handler`, `invoke` or `long`, or one handed to a
+ * call after the signature it answers (`cdecl('int f(void *out)', ([out])=>...)`); its parameters
  * are the names its list of dwords is taken apart into (`([hwnd, message])=>`), or the places
  * read of a list it keeps whole (`args[1]`). A name declared again inside is another value.
  */
@@ -28,8 +29,8 @@ const CALLS = new Set(['wholeAddress', 'lowDword', 'pointerArg', 'forwarded']);
  *     } Patch
  * @typedef {{ patch: Patch, place: number, node: ts.Node, value: ts.Node }} Site
  *     `place`: the parameter's dword; `node`: the whole patch; `value`: the parameter in it
- * @typedef {{ key: string, fn: ts.FunctionLikeDeclaration, spec: ts.ObjectLiteralExpression,
- *     sites: Site[] }} Handler
+ * @typedef {{ key: string, fn: ts.FunctionLikeDeclaration, spec: ts.Expression,
+ *     sites: Site[] }} Handler  `spec`: the object that holds it, or the signature it follows
  */
 
 /** The kinds the bridge hands unsigned, and those it hands by their sign. */
@@ -54,18 +55,30 @@ const textOf = node=>{
 };
 
 /**
+ * The prototype a text states, its result put in where a helper adds it; undefined of any other.
+ *
+ * @param {ts.Node | undefined} node
+ */
+const prototypeIn = node=>{
+    const text = textOf(node)?.trim();
+    return text && /^[\w\s*]*\w\s*\(.*\)$/s.test(text)
+        ? /^\w+\s*\(/.test(text) ? `X ${text}` : text : undefined;
+};
+
+/**
  * A spec's declared parameters by the dword each starts at; undefined where its signature is
  * not written in it.
  *
- * @param {ts.ObjectLiteralExpression} spec
+ * @param {ts.Expression} spec  the object that holds the signature, or its own text
  * @returns {Map<number, { kind: string | null, written: string }> | undefined}
  */
 export function declaredOf(spec){
-    const sig = spec.properties.find(one=>ts.isPropertyAssignment(one)
-        && ts.isIdentifier(one.name) && one.name.text === 'sig');
-    const text = textOf(sig && ts.isPropertyAssignment(sig) ? sig.initializer : undefined);
+    const sig = ts.isObjectLiteralExpression(spec) ? spec.properties.find(one=>
+        ts.isPropertyAssignment(one) && ts.isIdentifier(one.name) && one.name.text === 'sig')
+        : spec;
+    const text = prototypeIn(sig && ts.isPropertyAssignment(sig) ? sig.initializer : sig);
     // One whose parameters a template puts in is not written here either.
-    if (text === undefined || !text.includes('('))
+    if (text === undefined)
     {
         return undefined;
     }
@@ -251,6 +264,18 @@ export function handlersOf(source){
                 {
                     found.push({ key, fn, spec: node, sites: sitesOf(fn, at) });
                 }
+            }
+        }
+        if (ts.isCallExpression(node) && prototypeIn(node.arguments[0]) !== undefined)
+        {
+            const [spec, ...rest] = node.arguments;
+            const fn = rest.map(bare).find(one=>ts.isArrowFunction(one)
+                || ts.isFunctionExpression(one));
+            if (fn)
+            {
+                found.push({ key: 'handler', spec, sites: sitesOf(
+                    /** @type {ts.FunctionLikeDeclaration} */ (fn), 0),
+                fn: /** @type {ts.FunctionLikeDeclaration} */ (fn) });
             }
         }
         ts.forEachChild(node, walk);

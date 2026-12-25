@@ -75,8 +75,8 @@ export function createCxxThreadFunctions(crt, host,
     /** What a program's mutex has before its block, and a condition variable before kernel32's. */
     const head = inPlace ? pointer : 0;
     /** The block of a mutex, or kernel32's condition variable, by what the program passes. */
-    const behind = (/** @type {number} */ at)=>(inPlace ? wholeAddress(at) + head
-        : guest.ptr(wholeAddress(at)));
+    const behind = (/** @type {number} */ at)=>(inPlace ? at + head
+        : guest.ptr(at));
     /** A _Pad: its vtable, condition variable, mutex and whether the thread has taken over. */
     const PAD = { CONDITION: pointer, MUTEX: pointer * 2, LAUNCHED: pointer * 3 };
     /** A _Thrd_t's id. */
@@ -96,7 +96,7 @@ export function createCxxThreadFunctions(crt, host,
         : Number(BigInt.asIntN(32, (to - from + 999999n) / 1000000n)));
 
     /** A _Thrd_t argument's id. @param {number[]} args @param {number} index */
-    const idOf = (args, index)=>(long ? guest.u32(wholeAddress(args[index]) + ID)
+    const idOf = (args, index)=>(long ? guest.u32(args[index] + ID)
         : args[index * 2 + 1] >>> 0);
     const THREAD = long ? 'const _Thrd_t *' : 'unsigned __int64 ';
 
@@ -106,10 +106,9 @@ export function createCxxThreadFunctions(crt, host,
      * @param {number} thread @param {number} entry @param {number} argument
      */
     const start = (thread, entry, argument)=>{
-        const at = wholeAddress(thread);
-        guest.set32(at + ID, 0);
-        const handle = crt._beginthreadex.handler([0, 0, entry, argument, 0, at + ID]) >>> 0;
-        guest.setPtr(at, handle);
+        guest.set32(thread + ID, 0);
+        const handle = crt._beginthreadex.handler([0, 0, entry, argument, 0, thread + ID]) >>> 0;
+        guest.setPtr(thread, handle);
         return handle === 0 ? FAILED : SUCCESS;
     };
 
@@ -167,7 +166,7 @@ export function createCxxThreadFunctions(crt, host,
     const traps = {
         /** No memory for the call: no time left, and the wait is over. */
         TIME_LEFT: { ...cdecl('int TimeLeft(const xtime *until)',
-            ([until])=>between(now(), timeAt(wholeAddress(until)))), noRoom: 0 },
+            ([until])=>between(now(), timeAt(until))), noRoom: 0 },
         LET_GO: { ...cdecl('void LetGo(void *block)', ([block])=>{
             free(block);
             return 0;
@@ -276,12 +275,12 @@ export function createCxxThreadFunctions(crt, host,
             return self;
         }),
         [named('??0_Pad@std@@QAE@ABV01@@Z')]: thiscall(([self, other])=>{
-            guest.copy(self + pointer, wholeAddress(other) + pointer, 2 * pointer + 1);
+            guest.copy(self + pointer, other + pointer, 2 * pointer + 1);
             guest.setPtr(self, addressOf(vtable));
             return self;
         }),
         [named('??4_Pad@std@@QAEAAV01@ABV01@@Z')]: thiscall(([self, other])=>{
-            guest.copy(self + pointer, wholeAddress(other) + pointer, 2 * pointer + 1);
+            guest.copy(self + pointer, other + pointer, 2 * pointer + 1);
             return self;
         }),
         [named('??1_Pad@std@@QAE@XZ')]: thiscall(([self])=>{
@@ -301,16 +300,15 @@ export function createCxxThreadFunctions(crt, host,
         /** The rest of the object is left as it was: only the lock's own words are its. */
         _Mtx_init_in_situ: nothing('_Mtx_init_in_situ(_Mtx_t *mutex, int flags)',
             ([mutex, flags])=>{
-                const at = wholeAddress(mutex);
-                guest.set32(at, flags);
-                guest.fill(at + head, 0, 2 * pointer);
-                guest.set32(at + head + MUTEX.OWNER, -1);
-                guest.set32(at + head + MUTEX.OWNER + 4, 0);
+                guest.set32(mutex, flags);
+                guest.fill(mutex + head, 0, 2 * pointer);
+                guest.set32(mutex + head + MUTEX.OWNER, -1);
+                guest.set32(mutex + head + MUTEX.OWNER + 4, 0);
                 return 0;
             }),
         _Mtx_destroy_in_situ: nothing('_Mtx_destroy_in_situ(_Mtx_t *mutex)', ()=>0),
         _Cnd_init_in_situ: nothing('_Cnd_init_in_situ(_Cnd_t *condition)', ([condition])=>{
-            guest.fill(wholeAddress(condition), 0, 2 * pointer);
+            guest.fill(condition, 0, 2 * pointer);
             return 0;
         }),
         _Cnd_destroy_in_situ: nothing('_Cnd_destroy_in_situ(_Cnd_t *condition)', ()=>0),
@@ -349,11 +347,11 @@ export function createCxxThreadFunctions(crt, host,
 
         _Mtx_init: status('int _Mtx_init(_Mtx_t *mutex, int flags)', ([mutex, flags])=>{
             const block = makeMutex(flags);
-            guest.setPtr(wholeAddress(mutex), block);
+            guest.setPtr(mutex, block);
             return block === 0 ? NO_MEMORY : SUCCESS;
         }),
         _Mtx_destroy: nothing('_Mtx_destroy(_Mtx_t *mutex)', ([mutex])=>{
-            free(inPlace ? wholeAddress(mutex) : guest.ptr(wholeAddress(mutex)));
+            free(inPlace ? mutex : guest.ptr(mutex));
             return 0;
         }),
         /** Around a wait of the Concurrency Runtime's, which lets go of the lock itself. */
@@ -376,7 +374,7 @@ export function createCxxThreadFunctions(crt, host,
             nothing('_Mtx_new(void **section)', ([out])=>{
                 const section = zeroed(long ? 40 : 24);
                 kernel32().InitializeCriticalSection.handler([section]);
-                guest.setPtr(wholeAddress(out), section);
+                guest.setPtr(out, section);
                 return 0;
             }),
         [named('?_Mtx_delete@threads@stdext@@YAXPAX@Z')]:
@@ -388,29 +386,28 @@ export function createCxxThreadFunctions(crt, host,
 
         _Cnd_init: status('int _Cnd_init(_Cnd_t *condition)', ([condition])=>{
             const block = zeroed(head + pointer);
-            guest.setPtr(wholeAddress(condition), block);
+            guest.setPtr(condition, block);
             return block === 0 ? NO_MEMORY : SUCCESS;
         }),
         _Cnd_destroy: nothing('_Cnd_destroy(_Cnd_t *condition)', ([condition])=>{
-            const at = wholeAddress(condition);
-            if (at !== 0)
+            if (condition !== 0)
             {
-                kernel32().WakeAllConditionVariable.handler([behind(at)]);
-                free(inPlace ? at : guest.ptr(at));
+                kernel32().WakeAllConditionVariable.handler([behind(condition)]);
+                free(inPlace ? condition : guest.ptr(condition));
             }
             return 0;
         }),
         _Cnd_register_at_thread_exit: nothing('_Cnd_register_at_thread_exit('
             + '_Cnd_t *condition, _Mtx_t *mutex, int *done)', ([condition, mutex, done])=>{
             atExit.push({ thread: kernel32().GetCurrentThreadId.handler([]) >>> 0,
-                condition: wholeAddress(condition), mutex: wholeAddress(mutex),
-                done: wholeAddress(done) });
+                condition: condition, mutex: mutex,
+                done: done });
             return 0;
         }),
         /** Whoever registered it. */
         _Cnd_unregister_at_thread_exit: nothing('_Cnd_unregister_at_thread_exit('
             + '_Mtx_t *mutex)', ([mutex])=>{
-            const kept = atExit.filter(entry=>entry.mutex !== wholeAddress(mutex));
+            const kept = atExit.filter(entry=>entry.mutex !== mutex);
             atExit.splice(0, atExit.length, ...kept);
             return 0;
         }),
@@ -442,7 +439,7 @@ export function createCxxThreadFunctions(crt, host,
         _Thrd_join: { ...inGuest(long ? 'joinThreadAt' : 'joinThread'),
             sig: `int _Thrd_join(${THREAD}thread, int *code)` },
         _Thrd_detach: status(`int _Thrd_detach(${THREAD}thread)`, args=>
-            (kernel32().CloseHandle.handler([long ? guest.u32(wholeAddress(args[0])) : args[0]])
+            (kernel32().CloseHandle.handler([long ? guest.u32(args[0]) : args[0]])
                 ? SUCCESS : FAILED)),
         _Thrd_equal: plain(`int _Thrd_equal(${THREAD}one, ${THREAD}other)`, args=>
             (idOf(args, 0) === idOf(args, 1) ? 1 : 0)),
@@ -466,23 +463,23 @@ export function createCxxThreadFunctions(crt, host,
                 host.setRegisters?.({ edx: id });
                 return handle;
             }
-            guest.setPtr(wholeAddress(out), handle);
-            guest.setPtr(wholeAddress(out) + ID, id);
-            return wholeAddress(out);
+            guest.setPtr(out, handle);
+            guest.setPtr(out + ID, id);
+            return out;
         }) } : {},
         _Thrd_sleep: nothing('_Thrd_sleep(const xtime *until)', ([until])=>
-            kernel32().Sleep.handler([between(now(), timeAt(wholeAddress(until)))])),
+            kernel32().Sleep.handler([between(now(), timeAt(until))])),
         _Thrd_yield: nothing('_Thrd_yield(void)', ()=>kernel32().Sleep.handler([0])),
 
         /** The time where the clock asked for is UTC, the one there is. */
         xtime_get: plain('int xtime_get(xtime *time, int clock)', ([time, clock])=>{
-            if ((clock | 0) !== TIME_UTC)
+            if (clock !== TIME_UTC)
             {
                 return 0;
             }
             const at = now();
-            guest.set64(wholeAddress(time), at / 1000000000n);
-            guest.set32(wholeAddress(time) + 8, Number(at % 1000000000n));
+            guest.set64(time, at / 1000000000n);
+            guest.set32(time + 8, Number(at % 1000000000n));
             return TIME_UTC;
         }),
         /** 100 ns since 1970. */
@@ -492,7 +489,7 @@ export function createCxxThreadFunctions(crt, host,
             traps.TIME_LEFT.handler),
         _Xtime_diff_to_millis2: plain('int _Xtime_diff_to_millis2(const xtime *until, '
             + 'const xtime *from)', ([until, from])=>
-            between(timeAt(wholeAddress(from)), timeAt(wholeAddress(until)))),
+            between(timeAt(from), timeAt(until))),
     };
 }
 

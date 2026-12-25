@@ -3703,10 +3703,10 @@ export function createAutomationFunctions(host){
         },
 
         VARIANT_UserSize: noWireForm('ULONG VARIANT_UserSize(ULONG *pFlags, ULONG StartingSize, '
-            + 'VARIANT *pVar)', ([, start])=>start >>> 0),
+            + 'VARIANT *pVar)', ([, start])=>start),
 
         VARIANT_UserMarshal: noWireForm('unsigned char * VARIANT_UserMarshal(ULONG *pFlags, '
-            + 'unsigned char *pBuffer, VARIANT *pVar)', ([, buffer])=>wholeAddress(buffer)),
+            + 'unsigned char *pBuffer, VARIANT *pVar)', ([, buffer])=>buffer),
 
         VARIANT_UserUnmarshal: noWireForm(
             'unsigned char * VARIANT_UserUnmarshal(ULONG *pFlags, unsigned char *pBuffer, '
@@ -3729,12 +3729,12 @@ export function createAutomationFunctions(host){
         },
 
         LPSAFEARRAY_UserSize: noWireForm('ULONG LPSAFEARRAY_UserSize(ULONG *pFlags, '
-            + 'ULONG StartingSize, LPSAFEARRAY *ppsa)', ([, start])=>start >>> 0),
+            + 'ULONG StartingSize, LPSAFEARRAY *ppsa)', ([, start])=>start),
 
         LPSAFEARRAY_UserMarshal: noWireForm(
             'unsigned char * LPSAFEARRAY_UserMarshal(ULONG *pFlags, unsigned char *pBuffer, '
                 + 'LPSAFEARRAY *ppsa)',
-            ([, buffer])=>wholeAddress(buffer)),
+            ([, buffer])=>buffer),
 
         LPSAFEARRAY_UserUnmarshal: noWireForm(
             'unsigned char * LPSAFEARRAY_UserUnmarshal(ULONG *pFlags, unsigned char *pBuffer, '
@@ -3963,7 +3963,7 @@ export function createAutomationFunctions(host){
             'HRESULT VarBstrFromDate(DATE dateIn, LCID lcid, ULONG dwFlags, BSTR *pbstrOut)',
             ([low, high, lcid, flags])=>{
                 english('VarBstrFromDate', lcid);
-                return textOfDate(doubleOf(low, high), flags >>> 0) ?? E_INVALIDARG;
+                return textOfDate(doubleOf(low, high), flags) ?? E_INVALIDARG;
             }),
         VarRound: {
             sig: 'HRESULT VarRound(LPVARIANT pvarIn, int cDecimals, LPVARIANT pvarResult)',

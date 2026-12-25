@@ -11,7 +11,6 @@
  * (`inguest-files.js`).
  */
 
-import { wholeAddress } from '../common/pointers.js';
 import { borrowingFrom } from './borrowing.js';
 import { answeringQuad, cdecl } from './cdecl.js';
 import { codeWith, guestExport } from './guest-code.js';
@@ -132,7 +131,7 @@ export function createCxxFileFunctions(crt, host, named){
                 const why = found !== INVALID_FILE_ATTRIBUTES ? 0
                     : at === 0 && !wide ? ERROR_INVALID_PARAMETER : lastError();
                 const nobodys = NOT_FOUND_ERRORS.has(why);
-                guest.set32(wholeAddress(error), nobodys ? 0 : why);
+                guest.set32(error, nobodys ? 0 : why);
                 return why === 0 ? typeOf(found) : nobodys ? FILE_NOT_FOUND : STATUS_UNKNOWN;
             }), noRoom: STATUS_UNKNOWN });
         table[path('_Stat', 'YA?AW4file_type@123@PB#AAH@Z')] = status('_Stat');
@@ -165,8 +164,7 @@ export function createCxxFileFunctions(crt, host, named){
             joined(name, '\\', at=>ask('GetDiskFreeSpaceEx', at, out + 16, out, out + 8), 0);
         /** The volume's bytes: all of it, what is free, and what of that the caller may take. */
         table[path('_Statvfs', 'YA?AUspace_info@123@PB#@Z')] = { ...cdecl(
-            `void *_Statvfs(void *space, ${text}name)`, ([space, name])=>{
-                const out = wholeAddress(space);
+            `void *_Statvfs(void *out, ${text}name)`, ([out, name])=>{
                 guest.fill(out, 0, 24);
                 if (name !== 0)
                 {
@@ -212,12 +210,12 @@ export function createCxxFileFunctions(crt, host, named){
                     : firstOf(name, found);
                 if (search === INVALID_HANDLE)
                 {
-                    characters.write(wholeAddress(out), '');
-                    guest.set32(wholeAddress(error), ERROR_BAD_PATHNAME);
+                    characters.write(out, '');
+                    guest.set32(error, ERROR_BAD_PATHNAME);
                     return 0;
                 }
-                guest.set32(wholeAddress(error), 0);
-                if (list(wholeAddress(out), wholeAddress(type), found, nextOf(search, found)))
+                guest.set32(error, 0);
+                if (list(out, type, found, nextOf(search, found)))
                 {
                     return search;
                 }
@@ -230,21 +228,21 @@ export function createCxxFileFunctions(crt, host, named){
                     const next = nextOf(search, found);
                     if (next())
                     {
-                        list(wholeAddress(out), wholeAddress(type), found, next);
+                        list(out, type, found, next);
                     }
                     else
                     {
-                        characters.write(wholeAddress(out), '');
-                        guest.set32(wholeAddress(type), STATUS_UNKNOWN);
+                        characters.write(out, '');
+                        guest.set32(type, STATUS_UNKNOWN);
                     }
-                    return wholeAddress(out);
+                    return out;
                 }, 0)), noRoom: 0 };
 
         /** The current folder in the caller's 260 characters. */
         table[path('_Current_get', 'YAPA#AAY0BAE@#@Z')] = { ...cdecl(
             'void *_Current_get(void *out)', ([out])=>{
-                ask('GetCurrentDirectory', 260, wholeAddress(out));
-                return wholeAddress(out);
+                ask('GetCurrentDirectory', 260, out);
+                return out;
             }), noRoom: 0 };
         table[path('_Current_set', 'YA_NPB#@Z')] = { ...cdecl(
             `BOOL _Current_set(${text}name)`, ([name])=>

@@ -333,7 +333,7 @@ export function createProcessFunctions(host){
         _spawnl: cdecl(
             'intptr_t _spawnl(int mode, const char *cmdname, const char *arg0, ...)',
             ([mode, name, first, list])=>{
-                if ((mode >>> 0) >= SPAWN_MODES || wholeAddress(name) === 0)
+                if ((mode >>> 0) >= SPAWN_MODES || name === 0)
                 {
                     host.errno(EINVAL);
                     return 0xffffffff;

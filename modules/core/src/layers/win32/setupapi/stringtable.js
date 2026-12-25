@@ -245,7 +245,7 @@ export function createStringTableFunctions(host){
         StringTableInitialize: stdcall('HSTRING_TABLE StringTableInitialize(void)', ()=>create(0)),
 
         StringTableInitializeEx: stdcall('HSTRING_TABLE StringTableInitializeEx('
-            + 'DWORD MaxExtraDataSize, DWORD Reserved)', ([extraSize])=>create(extraSize >>> 0)),
+            + 'DWORD MaxExtraDataSize, DWORD Reserved)', ([extraSize])=>create(extraSize)),
 
         StringTableDestroy: stdcall('VOID StringTableDestroy(HSTRING_TABLE hStringTable)',
             ([table])=>{

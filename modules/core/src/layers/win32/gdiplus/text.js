@@ -504,7 +504,7 @@ export function createTextFunctions(kit, deps){
             const font = fonts.font(fontAt);
             const brush = brushes.get(brushAt);
             if (!graphics.isGraphics(g) || !text || !font || !brush
-            || !positions || (length | 0) === 0)
+            || !positions || length === 0)
             {
                 return InvalidParameter;
             }

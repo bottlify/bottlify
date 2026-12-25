@@ -906,7 +906,7 @@ export function createThreadingFunctions(host){
     const createWaitableTimerEx = bothNamedForms('HANDLE CreateWaitableTimerEx('
         + 'LPSECURITY_ATTRIBUTES, LPCSTR/LPCWSTR, DWORD dwFlags, '
         + 'DWORD dwDesiredAccess)', ([security, namePointer, flags], wide)=>{
-        if (((flags >>> 0) & ~(CREATE_WAITABLE_TIMER_MANUAL_RESET
+        if ((flags & ~(CREATE_WAITABLE_TIMER_MANUAL_RESET
             | CREATE_WAITABLE_TIMER_HIGH_RESOLUTION)) !== 0)
         {
             host.setLastError(ERROR_INVALID_PARAMETER);
