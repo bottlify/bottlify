@@ -330,9 +330,6 @@ export function createUploads({ device, queue, ends, atMost = UPLOADS_AT_MOST, u
          * the submits made for uploads alone, and how often a batch waited. */
         figures: ()=>({ ...figures }),
 
-        /** HUNT: what is under way now. */
-        now: ()=>({ loose, flying, kept, counts, waiting: waiting !== null, ...figures }),
-
         /** What no frame will take goes, and whoever waits goes on. */
         dispose(){
             leave();

@@ -2250,7 +2250,6 @@ export function createBackend(options){
         /** Asks made of the device at every frame, said when owed for long. */
         counted: answers.counted,
         uploadFigures: uploads.figures,
-        uploadsNow: ()=>({ ...uploads.now(), gpuOwes: answers.owed(), inFrame: inFrame() }),
 
         lastPresented(){
             return lastPresented;

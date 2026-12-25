@@ -1680,9 +1680,6 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, gre
      * until `playBatch` returns, and `given` once nothing played from it views its bytes.
      */
     const batch = { queued: 0, sentAt: 0, taking: false, given: false };
-    /** HUNT (a load that hangs): batches played, those whose end waits for room, and since when. */
-    let batches = 0;
-    let roomSince = 0;
     /** @param {any} call  the reader's, filled again by the next record */
     const playCall = call=>{
         if (call.op === OP.FENCE)
@@ -1727,11 +1724,7 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, gre
         const full = room();
         if (full)
         {
-            roomSince = shared();
-            full.then(()=>{
-                roomSince = 0;
-                batchGiven();
-            });
+            full.then(batchGiven);
             return;
         }
         batchGiven();
@@ -1778,7 +1771,6 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, gre
         catch (e){
             fail(e);
         }
-        batches++;
         // The last call's timing includes this batch. Finish these before
         // letting a later batch into the reader.
         while (immediate > 0)
@@ -1882,19 +1874,6 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, gre
 
         /** Takes what the sender has sent and not been read yet. */
         take: ()=>calls.drain(),
-
-        /** HUNT: what the reading stands on; `prod` reads the ring here, as a wake would have. */
-        standing(/** @type {boolean} */ prod){
-            const before = batches;
-            const unread = calls.unread();
-            const held = calls.released() !== null;
-            const taken = prod && !held ? calls.drain() : 0;
-            return { batches: before, unread, held, call: doing.name,
-                waitsForRoomMs: roomSince ? Math.round(shared() - roomSince) : 0,
-                lastBatchMsAgo: Math.round(shared() - batch.sentAt), prodded: prod, taken,
-                presented, presentsOwed: outstanding, repliesOwed: owed.length, failed,
-                closed: calls.closed() };
-        },
 
         /** Whether a batch sent is not played yet, or held by an answer still to come. */
         unread: ()=>calls.unread(),
