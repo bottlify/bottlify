@@ -294,7 +294,9 @@ export function checkAccess(e, size, options = NO_OPTIONS){
     const { b } = e;
     const stack = e.stackNext;
     const fixed = e.fixedNext;
+    const asks = e.asks !== null && e.asksNext;
     e.stackNext = false;
+    e.asksNext = false;
     e.fixedNext = -1;
     /** Where the address is held (`pageIndex`): a fixed one is its own page's. */
     const whole = e.space !== null && fixed >= 0 ? fixed : options.whole ?? window;
@@ -322,9 +324,11 @@ export function checkAccess(e, size, options = NO_OPTIONS){
             if ((!stack || e.context.looseStacks !== true)
                 && !(fixed >= NULL_RANGE && e.reaches(fixed + size)))
             {
+                const asked = asks ? armAsked(e) : -1;
                 pastRun(e, size, window || whole === true ? undefined : Local.addr);
                 e.openAccessGuard('flagged', EMPTY);
-                faultHere(e);
+                asked < 0 ? faultHere(e)
+                    : askOrFault(e, size, asked, { far: window || whole === true, tested: false });
                 e.close();
             }
         }
@@ -340,6 +344,7 @@ export function checkAccess(e, size, options = NO_OPTIONS){
         }
         return;
     }
+    const asked = asks ? armAsked(e) : -1;
     const table = pageFlagsAt(e.layout);
     const noting = store && size <= 16;
     const bits = e.context.shut | (noting ? STORE_FLAGS : 0)
@@ -367,10 +372,15 @@ export function checkAccess(e, size, options = NO_OPTIONS){
         pageIndex(e, size - 1, whole);
         b.loadAt('i32_8u', table).op(I32.or).localSet(Local.pflags);
     }
-    b.localGet(Local.pflags).i32const(e.context.shut).op(I32.and);
+    b.localGet(Local.pflags).i32const(asked < 0 ? e.context.shut
+        : shutTo(e.context.given, false)).op(I32.and);
     e.openGuard('inaccessible', EMPTY);
-    faultHere(e);
+    asked < 0 ? faultHere(e) : notHere(e);
     e.close();
+    if (asked >= 0)
+    {
+        askOrFault(e, size, asked, { far: false, tested: true });
+    }
     if (e.context.watchWrites)
     {
         // Both flags together are a persistent watch. Leave before even the first
@@ -3187,6 +3197,8 @@ export function emitGroupChecks(e, plan, block = -1, at = -1){
     }
     // Entry windows of one origin are consecutive. Only the first sets its delta.
     let previous = -1;
+    // The one a region that asks sets, or its complement where the next window only holds to it.
+    let asked = 0;
     for (let id = firstCheck; id; id = plan.get(id, NEXT))
     {
         if (e.context.looseStacks === true && plan.looseStack(id))
@@ -3230,8 +3242,9 @@ export function emitGroupChecks(e, plan, block = -1, at = -1){
                 b.localSet(windowLocal(e));
                 groupSum(e, base, index, scale, start, false);
                 b.localSet(Local.addr);
+                asked = groupAsks(e, plan, id, asked);
                 pastRun(e, width);
-                leaveWindowIf(e, at, shared, 'run');
+                leaveOrAsk(e, at, shared, width, asked);
                 continue;
             }
             b.i64const(32n).op(I64.shrU).localSet(Local.t64);
@@ -3263,8 +3276,9 @@ export function emitGroupChecks(e, plan, block = -1, at = -1){
         }
         if (e.frames === null && readsAlone)
         {
+            asked = groupAsks(e, plan, id, asked);
             pastRun(e, width);
-            leaveWindowIf(e, at, shared, 'run');
+            leaveOrAsk(e, at, shared, width, asked);
             continue;
         }
         if (e.frames !== null && readsAlone)
@@ -3325,6 +3339,7 @@ export function emitGroupChecks(e, plan, block = -1, at = -1){
         // pages and the stores' granules looked at.
         const stores = plan.get(id, SPAN);
         const bits = e.context.shut | (stores ? STORE_FLAGS : 0);
+        asked = groupAsks(e, plan, id, asked);
         pageIndex(e, 0, true);
         loadFlags(e, table, 'i32_16u').localTee(Local.pflags)
             .i32const(bits * 0x01010101 | 0).op(I32.and);
@@ -3332,6 +3347,7 @@ export function emitGroupChecks(e, plan, block = -1, at = -1){
         {
             b.op(I32.or);
         }
+        orAsked(e, asked);
         // Out of line: a window seldom finds a flag up, and its test inline
         // was most of the bytes of a region's stack accesses.
         e.openAccessGuard('window', EMPTY);
@@ -3341,16 +3357,25 @@ export function emitGroupChecks(e, plan, block = -1, at = -1){
             highBeyond(e);
             leaveWindowIf(e, at, shared, 'beyond');
         }
+        if (asked !== 0)
+        {
+            // A page held for another thread's read is closed by its flag alone.
+            b.localGet(Local.pflags).i32const(shutTo(e.context.given, false)).op(I32.and);
+            leaveWindowIf(e, at, shared, 'inaccessible');
+            askFrame(e, width, asked < 0 ? ~asked : asked, TESTED | (asked < 0 ? SAME : 0),
+                at, shared);
+        }
         // The next page's flag matters only to a window that reaches it: a stack's last
         // page lies before a closed one, and each store there made the call below.
-        b.localGet(Local.pflags).i32const(bits).op(I32.and);
+        b.localGet(Local.pflags).i32const(asked === 0 ? bits
+            : stores ? STORE_FLAGS : 0).op(I32.and);
         crossesPage(e, width);
         b.op(I32.or);
         e.openGuard('windowPages', EMPTY);
         e.countMechanism(Mechanism.WINDOW_HIT);
         b.localGet(Local.addr).widenGuest()
-            .i32const(width - 1 | (e.context.flat || e.context.given.runBase === undefined ? 0
-                : BY_TABLE));
+            .i32const(width - 1 | (e.context.given.runBase === undefined
+                || e.context.flat && asked === 0 ? 0 : BY_TABLE));
         if (stores > 0 && !plan.span(stores, 2))
         {
             b.i32const(plan.span(stores, 0) - lo).i32const(plan.span(stores, 1) - lo - 1)
@@ -3403,6 +3428,175 @@ export function emitGroupChecks(e, plan, block = -1, at = -1){
 }
 
 /**
+ * The delta of the group whose window `id` is looked at next, its home's until asked: the
+ * local where this window sets it, made that here; its complement where one before it of the
+ * same origin did, whose frame this one's must be; 0 for a region that asks nothing.
+ *
+ * @param {E} e @param {WindowPlan} plan @param {number} id @param {number} before
+ */
+function groupAsks(e, plan, id, before){
+    if (e.asks === null)
+    {
+        return 0;
+    }
+    const origin = plan.get(id, ORIGIN);
+    let delta = plan.get(origin, LOCAL);
+    if (!delta)
+    {
+        delta = e.localTypes.length + STATE_PARAMS;
+        e.localTypes.push(ValType.i32);
+        plan.set(origin, LOCAL, delta);
+    }
+    if (delta === before || ~delta === before)
+    {
+        return ~delta;
+    }
+    atHome(e, delta);
+    return delta;
+}
+
+/** Ors into the look at a window whether one before it of its origin lay off its home.
+ * @param {E} e @param {number} asked  `groupAsks`'s answer */
+function orAsked(e, asked){
+    if (asked < 0)
+    {
+        e.b.localGet(~asked).i32const(/** @type {number} */ (e.layout.runBase)).op(I32.xor)
+            .op(I32.or);
+    }
+}
+
+/**
+ * Leaves a window of reads past the run, as the condition on the stack says, or asks for its
+ * frame (`groupAsks`).
+ * @param {E} e @param {number} at @param {boolean} shared @param {number} width
+ * @param {number} asked
+ */
+function leaveOrAsk(e, at, shared, width, asked){
+    if (asked === 0)
+    {
+        return leaveWindowIf(e, at, shared, 'run');
+    }
+    orAsked(e, asked);
+    e.openAccessGuard('run', EMPTY);
+    if (e.width.bits === 64)
+    {
+        beyond(e);
+        leaveWindowIf(e, at, shared, 'beyond');
+    }
+    askFrame(e, width, asked < 0 ? ~asked : asked, asked < 0 ? SAME : 0, at, shared);
+    e.close();
+}
+
+/** How a page is asked for: for an access ALONE, not a group's window; to be the SAME frame as
+ * the window's before; the pages' flags TESTED by the caller. */
+const ALONE = 1, SAME = 2, TESTED = 4;
+
+/** Leaves, as the condition on the stack says, for bytes `askFrame` found no frame for.
+ * @param {E} e @param {number} how @param {number} at @param {boolean} shared */
+function leaveAsked(e, how, at, shared){
+    if (!(how & ALONE))
+    {
+        leaveWindowIf(e, at, shared, 'frames');
+        return;
+    }
+    e.openGuard('frames', EMPTY);
+    notHere(e);
+    e.close();
+}
+
+/**
+ * Asks where the page of the `width` bytes at `addr`, off its home or past the run, lies: the
+ * delta by the frame table goes into `local`, or is held to the one there (SAME). It leaves
+ * (`leaveAsked`) where the bytes lie in two frames apart or a page is closed or put out. No
+ * helper is called: V8 saves every register about a call. It holds as the table's do
+ * (`takeFrameEntry`).
+ *
+ * @param {E} e @param {number} width @param {number} local
+ * @param {number} how  ALONE, SAME and TESTED @param {number} [at] @param {boolean} [shared]
+ */
+function askFrame(e, width, local, how, at = 0, shared = false){
+    const { b } = e;
+    const same = (how & SAME) !== 0;
+    const { given } = e.context;
+    const found = same ? e.lazyLocal(ValType.i32, 'runDelta') : local;
+    e.countMechanism(Mechanism.ASKED);
+    b.localGet(Local.addr).i32const(16).op(I32.shrU).i32const(2).op(I32.shl)
+        .loadAt('i32', mmuAt(given)).localTee(found).i32const(FRAME_ENTRY_BITS).op(I32.and);
+    e.openGuard('frameBits', EMPTY);
+    b.localGet(found).i32const(FRAME_CHECK).op(I32.and);
+    e.openGuard('checked', EMPTY);
+    notClosedAlone(e, found);
+    if (!(how & TESTED))
+    {
+        for (const byte of width > 1 ? [0, width - 1] : [0])
+        {
+            pageIndex(e, byte);
+            b.loadAt('i32_8u', pageFlagsAt(given)).i32const(shutTo(given, false)).op(I32.and)
+                .op(I32.or);
+        }
+    }
+    leaveAsked(e, how, at, shared);
+    e.close();
+    if (width > 1)
+    {
+        crossesFrame(e, width);
+        b.localGet(found).i32const(Math.log2(FRAME_SEAM)).op(I32.shrU).op(I32.and);
+        leaveAsked(e, how, at, shared);
+    }
+    b.localGet(found).i32const(~FRAME_ENTRY_BITS).op(I32.and).localSet(found);
+    e.close();
+    if (given.ramBase !== 0)
+    {
+        b.localGet(found).i32const(given.ramBase).op(I32.add).localSet(found);
+    }
+    if (same)
+    {
+        b.localGet(found).localGet(local).op(I32.ne);
+        leaveAsked(e, how, at, shared);
+    }
+}
+
+/** The delta of a page at its home: where the run lies, the page asked for lying anywhere, below
+ * it too. @param {E} e @param {number} local */
+const atHome = (e, local)=>e.b.i32const(/** @type {number} */ (e.layout.runBase)).localSet(local);
+
+/** The local a single access's delta is asked into, armed and made its home's. @param {E} e */
+function armAsked(e){
+    const asks = /** @type {NonNullable<E['asks']>} */ (e.asks);
+    asks.armed = e.lazyLocal(ValType.i32, 'asked');
+    e.b.frames = asks;
+    atHome(e, asks.armed);
+    return asks.armed;
+}
+
+/** Asks for the single access at `addr`, or faults it. `far`, it may lie past 4 GiB, a miss the
+ * frame table answers; `tested` as `askFrame`'s.
+ * @param {E} e @param {number} size @param {number} local
+ * @param {{ far: boolean, tested: boolean }} how */
+function askOrFault(e, size, local, { far, tested }){
+    if (far && e.width.bits === 64)
+    {
+        beyond(e);
+        e.openGuard('beyond', EMPTY);
+        faultHere(e);
+        e.close();
+    }
+    askFrame(e, Math.max(size, 1), local, ALONE | (tested ? TESTED : 0));
+}
+
+/**
+ * The plan's say of the instruction about to be emitted, or null: a region that asks takes an
+ * access whose group finds it no delta of its own (`planDelta`) as one no group took, `push [m]`
+ * among them, whose slot names no group.
+ *
+ * @template {object | null} T @param {E} e @param {T} plan @returns {T | null}
+ */
+export function plannedHere(e, plan){
+    return e.asks !== null && plan instanceof WindowPlan && plan.access !== null
+        && !(plan.slot & DELTA) ? null : plan;
+}
+
+/**
  * Leaves a window not clean, as the condition on the stack says. Hinted unlikely where no
  * guard holds it: inside one it is out of line already (`openAccessGuard`), and V8 keeps
  * each hint for the module's life.
@@ -3428,7 +3622,8 @@ function leaveWindowIf(e, at, shared, name){
  * @param {E} e @param {number} at
  */
 function exitWindow(e, at){
-    const vector = missVector(e, HELD);
+    // One that asks finds what there is to find: a window it leaves for is a false alarm.
+    const vector = e.asks === null ? missVector(e, HELD) : HELD;
     if (at >= 0)
     {
         e.exitAt(at, Exit.UNTRANSLATED, vector);
@@ -3886,6 +4081,11 @@ function planned(e, size, store){
     {
         e.frames.armed = planDelta(e, plan);
     }
+    else if (e.asks !== null && planDelta(e, plan) >= 0)
+    {
+        e.asks.armed = planDelta(e, plan);
+        e.b.frames = e.asks;
+    }
     // A read a group that tests no flags took: wrapped into RAM as an untested read
     // is (`checkAccess`), with the group's delta where the instruction has one. Flat,
     // the group's look at the run's ends was all of its test.
@@ -4144,9 +4344,14 @@ export function placedAddress(e){
         // The delta its check armed, where one did (`Body.framed`).
         e.b.framed(undefined, false, 0);
     }
-    if (e.layout.ramBase !== 0)
+    else
     {
-        e.b.i32const(e.layout.ramBase).op(I32.add);
+        e.b.guestAddress(undefined, undefined);
+    }
+    const base = e.b.settled(e.layout.ramBase);
+    if (base !== 0)
+    {
+        e.b.i32const(base).op(I32.add);
     }
 }
 
@@ -4225,6 +4430,7 @@ export function takeFrames(e, pointer, bytes){
 export function inFrame(e, pointer, emit){
     if (e.frames === null)
     {
+        unarm(e);
         return emit();
     }
     e.frames.armed = e.frameDelta(pointer);
@@ -4244,6 +4450,10 @@ export function placedIn(e, pointer){
     if (e.frames !== null)
     {
         e.frames.armed = e.frameDelta(pointer);
+    }
+    else
+    {
+        unarm(e);
     }
     placedAddress(e);
     unarm(e);
@@ -4323,6 +4533,10 @@ function unarm(e){
     if (e.frames !== null)
     {
         e.frames.armed = -1;
+    }
+    else
+    {
+        e.b.frames = null;
     }
 }
 
@@ -4624,6 +4838,10 @@ function windowTest(e, size){
  */
 const missVector = (e, vector)=>(e.context.flat === true && e.layout.runBase !== undefined
     ? vector | regionMark(guestOf(e.region.entry)) << 8 : vector);
+
+/** `faultHere` at a page that is closed or not there, which no other way to memory finds either:
+ * no miss of the region that asked. @param {E} e */
+const notHere = e=>e.exitBefore(e.current.eip, Exit.FAULT, 13);
 
 /** Leaves with #GP at the current instruction. @param {E} e */
 const faultHere = e=>e.exitBefore(e.current.eip, Exit.FAULT, missVector(e, 13));

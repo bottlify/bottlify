@@ -77,7 +77,7 @@ the reference arm of a differential gate.
 | `formsApart` | `true` | `false` forms every new region on the engine's thread, rather than on the translator that emits it. |
 | `helpers` | `true` | `false` makes every call to a compiler's or C runtime's function the dictionary knows as it is, rather than as what it does (`memcpy` as one `memory.copy`). |
 | `helpersAlso` | none | Routines told by their whole code, each a name, an operation and its bytes, and formed as that operation beside the dictionary: Bottlify's own C runtime routines, which the app hands it. |
-| `tableAfter` | 8 | Accesses off the space's one run a flat region leaves for, before it is formed again reading the frame table (0: never). |
+| `tableAfter` | 8 | Accesses off the space's one run a flat region leaves for, before it is formed again asking where the page lies; as many more, and it is formed again reading the frame table (0: neither). |
 | `tableWait` | 8192 MiB | Instructions of translated code after which a running region that went to the frame table is tried flat again, its pages home by then or not; four times as many after each time it went back (0: it stays). |
 | `formDepth` | 1 | Levels of callees formed in that may keep direct calls of their own (0: leaves alone); 2 and 3 measured slower. |
 | `emptyCalls` | `true` | `false` enters a function that does nothing rather than returning from it in the transfer. |
@@ -109,6 +109,7 @@ default is the product's.
 <!-- settings: test -->
 | Setting | Default | What it moves |
 | --- | --- | --- |
+| `asks` | `true` | A region that keeps missing the run asks where the page lies before it goes to the frame table (`tableAfter`); off, for the gates of the two side by side. |
 | `firstCallBytes` | 16384 | The wasm body from which on a new region waits for a translator to compile it, rather than its first call on the engine's thread; the rest of its batch does not wait. |
 | `translateFirst` | `false` | Code is translated before one instruction of it is interpreted, on the calling thread and however slow, with no store: a short program judges the translator. Its reads are tested from the start, a game's from its first fault on: `checkReads: null` has that, and `false`, none ever tested, is no game's. What the translator refuses is interpreted an instruction at a time, `interpretedFirst` in the diagnostics by why. All a region reaches is in it, not only what ran. |
 | `hotThreshold` | 64 (`createMachine`: 50) | Jumps to a target before it is a candidate, 128 at most: past it no count of a byte reaches it. |

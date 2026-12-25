@@ -2026,148 +2026,176 @@ test('a page shared at a second address of a space in one run is one page to cod
         assert.ok(h.ramView().byteOffset < kept, 'the RAM is seen whole');
     });
 
-test('a loop over memory off the run reads the frame table, the process flat', async()=>{
-    // L: add eax, [ebx]; dec ecx; jnz L; hlt - by a clock of instructions: within a second.
-    const { h } = await flatHost([0x03, 0x03, 0x49, 0x75, 0xfb, 0xf4], { clock: 'virtual' });
-    const own = h.shareFrames(0x400000, 0x10000);
-    assert.ok(own !== null && h.shareFrames(0x410000, 0x10000, own) !== null);
-    h.writeU32Data(0x400000, 1);
-    const exits = ()=>{
-        const { fault, untranslated } = h.corkDiagnostics().exits;
-        return fault + untranslated;
-    };
-    /** The loop's turns at an address, and the times it left for the interpreter.
-     * @param {number} address @param {number} turns */
-    const left = async(address, turns)=>{
-        const before = exits();
-        const registers = { eax: 0, ebx: address, ecx: turns, eip: 0x20000 };
-        for (const [name, value] of Object.entries(registers))
-        {
-            h.writeReg32(/** @type {'eax'} */ (name), value);
-        }
-        while (h.readReg32('ecx') !== 0)
-        {
-            h.runSlice(100_000);
-            h.cork().noteHot(0x20000, 0);
-            await h.cork().translatePending();
-        }
-        assert.equal(h.readReg32('eax'), turns);
-        return exits() - before;
-    };
-    assert.ok(await left(0x400000, 400_000) < 100);
-    assert.equal(h.corkDiagnostics().tabled, 0, 'not for what lies in the run');
-    const missed = await left(0x410000, 50_000);
-    assert.ok(missed >= 8 && missed < 100, `${missed} times`);
-    assert.ok(await left(0x410000, 100_000) < 100, 'found by the table');
-    const { framesMapped, runLeft, tabled } = h.corkDiagnostics();
-    assert.deepEqual([framesMapped, runLeft, tabled], [false, null, 1]);
-});
+/** The two ways a region that keeps missing the run is formed again. */
+const WAYS = [{ asks: true, way: 'asks for the page' },
+    { asks: false, way: 'reads the frame table' }];
 
-test('a region that misses the run once a frame reads the frame table in the end', async()=>{
-    // O: add eax, [ebx]; mov ecx, 2^24; L: dec ecx; jnz L; dec edx; jnz O; hlt
-    const { h } = await flatHost([0x03, 0x03, 0xb9, 0, 0, 0, 1, 0x49, 0x75, 0xfd, 0x4a, 0x75, 0xf3,
-        0xf4], { clock: 'virtual' });
-    const own = h.shareFrames(0x400000, 0x10000);
-    assert.ok(own !== null && h.shareFrames(0x410000, 0x10000, own) !== null);
-    h.writeU32Data(0x400000, 1);
-    for (const [name, value] of Object.entries({ eax: 0, ebx: 0x410000, edx: 14, eip: 0x20000 }))
-    {
-        h.writeReg32(/** @type {'eax'} */ (name), value);
-    }
-    while (h.readReg32('edx') !== 0)
-    {
-        h.runSlice(20_000_000);
-        h.cork().noteHot(0x20000, 0);
-        await h.cork().translatePending();
-    }
-    assert.equal(h.readReg32('eax'), 14);
-    const { runMisses, tabled } = h.corkDiagnostics();
-    assert.deepEqual([runMisses, tabled], [8, 1]);
-});
+/** How many regions went one way, none having gone the other.
+ * @param {any} h @param {boolean} asks */
+function wentBy(h, asks){
+    const { asking, tabled } = h.corkDiagnostics();
+    assert.equal(asks ? tabled : asking, 0, 'none the other way');
+    return asks ? asking : tabled;
+}
 
-test('of a routine\'s callers the one that misses the run goes to the table, the others stay flat',
-    async()=>{
-        // Eight of L: call R; dec ecx; jnz L; hlt, and R: add eax, [ebx]; ret, formed into each.
-        const code = new Uint8Array(0x1000).fill(0xcc);
-        code.set([0x90, 0xf4]);
-        for (let k = 1; k <= 8; k++)
-        {
-            code.set([0xe8, ...[0, 8, 16, 24].map(by=>0x800 - k * 0x40 - 5 >> by & 255),
-                0x49, 0x75, 0xf8, 0xf4], k * 0x40);
-        }
-        code.set([0x03, 0x03, 0xc3], 0x800);
-        const { h } = await flatHost([...code], { clock: 'virtual' });
-        assert.ok(h.back(0x500000, 0x510000));
+for (const { asks, way } of WAYS)
+{
+    test(`a loop over memory off the run ${way}, the process flat`, async()=>{
+        // L: add eax, [ebx]; dec ecx; jnz L; hlt - by a clock of instructions: within a second.
+        const { h } = await flatHost([0x03, 0x03, 0x49, 0x75, 0xfb, 0xf4],
+            { clock: 'virtual', asks });
         const own = h.shareFrames(0x400000, 0x10000);
         assert.ok(own !== null && h.shareFrames(0x410000, 0x10000, own) !== null);
         h.writeU32Data(0x400000, 1);
-        /** @param {number} k @param {number} address */
-        const loop = async(k, address)=>{
-            for (const [name, value] of Object.entries({ eax: 0, ebx: address, ecx: 50_000,
-                esp: 0x508000, eip: 0x20000 + k * 0x40 }))
+        const exits = ()=>{
+            const { fault, untranslated } = h.corkDiagnostics().exits;
+            return fault + untranslated;
+        };
+        /** The loop's turns at an address, and the times it left for the interpreter.
+         * @param {number} address @param {number} turns */
+        const left = async(address, turns)=>{
+            const before = exits();
+            const registers = { eax: 0, ebx: address, ecx: turns, eip: 0x20000 };
+            for (const [name, value] of Object.entries(registers))
             {
                 h.writeReg32(/** @type {'eax'} */ (name), value);
             }
             while (h.readReg32('ecx') !== 0)
             {
-                h.runSlice(10_000);
-                h.cork().noteHot(0x20000 + k * 0x40, 0);
+                h.runSlice(100_000);
+                h.cork().noteHot(0x20000, 0);
                 await h.cork().translatePending();
             }
-            assert.equal(h.readReg32('eax'), 50_000);
+            assert.equal(h.readReg32('eax'), turns);
+            return exits() - before;
         };
-        for (let k = 1; k <= 8; k++)
-        {
-            await loop(k, 0x400000);
-        }
-        assert.equal(h.corkDiagnostics().tabled, 0);
-        await loop(3, 0x410000);
-        // That caller, once more with ways into its loop, which the interpreter met, and the
-        // first, whose region has the routine's entry for calls from there.
-        const gone = h.corkDiagnostics().tabled;
-        assert.ok(gone >= 1 && gone <= 3, `${gone} regions`);
-        const byTable = (/** @type {number} */ k)=>((h.cork().recordOf(
-            h.cork().entryOf(0x20000 + k * 0x40 + 5, 0))?.frameFallback ?? 0) & 4) !== 0;
-        assert.ok(byTable(3));
-        assert.deepEqual([2, 4, 5, 6, 7, 8].filter(byTable), []);
-        for (let k = 1; k <= 8; k++)
-        {
-            await loop(k, 0x400000);
-        }
-        assert.equal(h.corkDiagnostics().tabled, gone);
+        assert.ok(await left(0x400000, 400_000) < 100);
+        assert.equal(wentBy(h, asks), 0, 'not for what lies in the run');
+        const missed = await left(0x410000, 50_000);
+        assert.ok(missed >= 8 && missed < 100, `${missed} times`);
+        assert.ok(await left(0x410000, 100_000) < 100, 'found then');
+        const { framesMapped, runLeft } = h.corkDiagnostics();
+        assert.deepEqual([framesMapped, runLeft, wentBy(h, asks)], [false, null, 1]);
     });
+}
 
-test('a loop whose accesses share a look goes to the frame table as it is, each not its own',
-    async()=>{
-        // O: mov ecx, 6; call R; dec edx; jnz O; hlt. R: L: mov eax, [ebx]; add eax, [ebx+4];
-        // mov [ebx+8], eax; mov ebx, [ebx+12]; dec ecx; jnz L; ret - formed into O, where the
-        // loop has no entry to come back to. The pointer is loaded each turn, so its accesses
-        // are looked at together.
-        const code = new Uint8Array(0x80).fill(0xcc);
-        code.set([0x90, 0xf4]);
-        code.set([0xb9, 6, 0, 0, 0, 0xe8, 0x36, 0, 0, 0, 0x4a, 0x75, 0xf3, 0xf4], 0x10);
-        code.set([0x8b, 0x03, 0x03, 0x43, 0x04, 0x89, 0x43, 0x08, 0x8b, 0x5b, 0x0c, 0x49, 0x75,
-            0xf2, 0xc3], 0x50);
-        const { h } = await flatHost([...code], { clock: 'virtual' });
-        assert.ok(h.back(0x500000, 0x510000));
+for (const { asks, way } of WAYS)
+{
+    test(`a region that misses the run once a frame ${way} in the end`, async()=>{
+        // O: add eax, [ebx]; mov ecx, 2^24; L: dec ecx; jnz L; dec edx; jnz O; hlt
+        const { h } = await flatHost([0x03, 0x03, 0xb9, 0, 0, 0, 1, 0x49, 0x75, 0xfd, 0x4a, 0x75,
+            0xf3, 0xf4], { clock: 'virtual', asks });
         const own = h.shareFrames(0x400000, 0x10000);
         assert.ok(own !== null && h.shareFrames(0x410000, 0x10000, own) !== null);
-        h.writeU32Data(0x40000c, 0x410000);
-        for (const [name, value] of Object.entries({ ebx: 0x410000, edx: 40_000, esp: 0x508000,
-            eip: 0x20010 }))
+        h.writeU32Data(0x400000, 1);
+        for (const [name, value] of Object.entries({ eax: 0, ebx: 0x410000, edx: 14,
+            eip: 0x20000 }))
         {
             h.writeReg32(/** @type {'eax'} */ (name), value);
         }
         while (h.readReg32('edx') !== 0)
         {
-            h.runSlice(5_000);
-            h.cork().noteHot(0x20010, 0);
+            h.runSlice(20_000_000);
+            h.cork().noteHot(0x20000, 0);
             await h.cork().translatePending();
         }
-        const { tabled, windowsOwn, framesMapped, untranslatedBy } = h.corkDiagnostics();
-        assert.ok(tabled > 0 && untranslatedBy.held < 200, `${tabled}, ${untranslatedBy.held}`);
-        assert.deepEqual([windowsOwn, framesMapped], [0, false]);
+        assert.equal(h.readReg32('eax'), 14);
+        assert.deepEqual([h.corkDiagnostics().runMisses, wentBy(h, asks)], [8, 1]);
     });
+}
+
+for (const { asks, way } of WAYS)
+{
+    test(`of a routine's callers the one that misses the run ${way}, the others stay as they are`,
+        async()=>{
+            // Eight of L: call R; dec ecx; jnz L; hlt, and R: add eax, [ebx]; ret, formed into
+            // each.
+            const code = new Uint8Array(0x1000).fill(0xcc);
+            code.set([0x90, 0xf4]);
+            for (let k = 1; k <= 8; k++)
+            {
+                code.set([0xe8, ...[0, 8, 16, 24].map(by=>0x800 - k * 0x40 - 5 >> by & 255),
+                    0x49, 0x75, 0xf8, 0xf4], k * 0x40);
+            }
+            code.set([0x03, 0x03, 0xc3], 0x800);
+            const { h } = await flatHost([...code], { clock: 'virtual', asks });
+            assert.ok(h.back(0x500000, 0x510000));
+            const own = h.shareFrames(0x400000, 0x10000);
+            assert.ok(own !== null && h.shareFrames(0x410000, 0x10000, own) !== null);
+            h.writeU32Data(0x400000, 1);
+            /** @param {number} k @param {number} address */
+            const loop = async(k, address)=>{
+                for (const [name, value] of Object.entries({ eax: 0, ebx: address, ecx: 50_000,
+                    esp: 0x508000, eip: 0x20000 + k * 0x40 }))
+                {
+                    h.writeReg32(/** @type {'eax'} */ (name), value);
+                }
+                while (h.readReg32('ecx') !== 0)
+                {
+                    h.runSlice(10_000);
+                    h.cork().noteHot(0x20000 + k * 0x40, 0);
+                    await h.cork().translatePending();
+                }
+                assert.equal(h.readReg32('eax'), 50_000);
+            };
+            for (let k = 1; k <= 8; k++)
+            {
+                await loop(k, 0x400000);
+            }
+            assert.equal(wentBy(h, asks), 0);
+            await loop(3, 0x410000);
+            // That caller, once more with ways into its loop, which the interpreter met, and the
+            // first, whose region has the routine's entry for calls from there.
+            const gone = wentBy(h, asks);
+            assert.ok(gone >= 1 && gone <= 3, `${gone} regions`);
+            const went = (/** @type {number} */ k)=>((h.cork().recordOf(
+                h.cork().entryOf(0x20000 + k * 0x40 + 5, 0))?.frameFallback ?? 0)
+                & (asks ? 16 : 4)) !== 0;
+            assert.ok(went(3));
+            assert.deepEqual([2, 4, 5, 6, 7, 8].filter(went), []);
+            for (let k = 1; k <= 8; k++)
+            {
+                await loop(k, 0x400000);
+            }
+            assert.equal(wentBy(h, asks), gone);
+        });
+}
+
+for (const { asks, way } of WAYS)
+{
+    test(`a loop whose accesses share a look ${way} as it is, each not its own`,
+        async()=>{
+            // O: mov ecx, 6; call R; dec edx; jnz O; hlt. R: L: mov eax, [ebx]; add eax, [ebx+4];
+            // mov [ebx+8], eax; mov ebx, [ebx+12]; dec ecx; jnz L; ret - formed into O, where the
+            // loop has no entry to come back to. The pointer is loaded each turn, so its accesses
+            // are looked at together.
+            const code = new Uint8Array(0x80).fill(0xcc);
+            code.set([0x90, 0xf4]);
+            code.set([0xb9, 6, 0, 0, 0, 0xe8, 0x36, 0, 0, 0, 0x4a, 0x75, 0xf3, 0xf4], 0x10);
+            code.set([0x8b, 0x03, 0x03, 0x43, 0x04, 0x89, 0x43, 0x08, 0x8b, 0x5b, 0x0c, 0x49, 0x75,
+                0xf2, 0xc3], 0x50);
+            const { h } = await flatHost([...code], { clock: 'virtual', asks });
+            assert.ok(h.back(0x500000, 0x510000));
+            const own = h.shareFrames(0x400000, 0x10000);
+            assert.ok(own !== null && h.shareFrames(0x410000, 0x10000, own) !== null);
+            h.writeU32Data(0x40000c, 0x410000);
+            for (const [name, value] of Object.entries({ ebx: 0x410000, edx: 40_000, esp: 0x508000,
+                eip: 0x20010 }))
+            {
+                h.writeReg32(/** @type {'eax'} */ (name), value);
+            }
+            while (h.readReg32('edx') !== 0)
+            {
+                h.runSlice(5_000);
+                h.cork().noteHot(0x20010, 0);
+                await h.cork().translatePending();
+            }
+            const { windowsOwn, framesMapped, untranslatedBy } = h.corkDiagnostics();
+            const gone = wentBy(h, asks);
+            assert.ok(gone > 0 && untranslatedBy.held < 200, `${gone}, ${untranslatedBy.held}`);
+            assert.deepEqual([windowsOwn, framesMapped], [0, false]);
+        });
+}
 
 test('a report counts the frames at home, those past the last home not among them', async()=>{
     const { h } = await flatHost(READ);
@@ -2178,40 +2206,43 @@ test('a report counts the frames at home, those past the last home not among the
     assert.deepEqual([past.mapped, past.home], [mapped + 3, home]);
 });
 
-test('a store off the run, beside code in its page, is made by the table, none left', async()=>{
-    // L: mov eax, [ebx]; add eax, [ebx+4]; mov [ebx+8], eax; mov ebx, [ebx+12]; dec ecx; jnz L;
-    // hlt - the pointer loaded each turn, so its accesses are looked at together.
-    const { h } = await flatHost([0x8b, 0x03, 0x03, 0x43, 0x04, 0x89, 0x43, 0x08, 0x8b, 0x5b, 0x0c,
-        0x49, 0x75, 0xf2, 0xf4], { clock: 'virtual' });
-    const own = h.shareFrames(0x400000, 0x10000);
-    assert.ok(own !== null && h.shareFrames(0x410000, 0x10000, own) !== null);
-    h.writeU32Data(0x40000c, 0x410000);
-    // Code far from the loop's bytes, in the same page: inc edx; hlt
-    h.writePhysical(0x410800, Uint8Array.of(0x42, 0xf4));
-    h.writeReg32('eip', 0x410800);
-    h.runSlice(1);
-    h.cork().noteHot(0x410800, 0);
-    await h.cork().translatePending();
-    assert.equal(h.cork().pages.get(0x410) & 2, 2, 'the page holds translated code');
-    /** The times the loop left before an access. @param {number} turns */
-    const left = async turns=>{
-        const before = h.corkDiagnostics().untranslatedBy.held;
-        for (const [name, value] of Object.entries({ ebx: 0x410000, ecx: turns, eip: 0x20000 }))
-        {
-            h.writeReg32(/** @type {'eax'} */ (name), value);
-        }
-        while (h.readReg32('ecx') !== 0)
-        {
-            h.runSlice(5_000);
-            h.cork().noteHot(0x20000, 0);
-            await h.cork().translatePending();
-        }
-        return h.corkDiagnostics().untranslatedBy.held - before;
-    };
-    await left(10_000);
-    assert.equal(h.corkDiagnostics().tabled, 1);
-    assert.equal(await left(50_000), 0);
-});
+for (const { asks, way } of WAYS)
+{
+    test(`a store off the run, beside code in its page, whose loop ${way}: none left`, async()=>{
+        // L: mov eax, [ebx]; add eax, [ebx+4]; mov [ebx+8], eax; mov ebx, [ebx+12]; dec ecx; jnz L;
+        // hlt - the pointer loaded each turn, so its accesses are looked at together.
+        const { h } = await flatHost([0x8b, 0x03, 0x03, 0x43, 0x04, 0x89, 0x43, 0x08, 0x8b, 0x5b,
+            0x0c, 0x49, 0x75, 0xf2, 0xf4], { clock: 'virtual', asks });
+        const own = h.shareFrames(0x400000, 0x10000);
+        assert.ok(own !== null && h.shareFrames(0x410000, 0x10000, own) !== null);
+        h.writeU32Data(0x40000c, 0x410000);
+        // Code far from the loop's bytes, in the same page: inc edx; hlt
+        h.writePhysical(0x410800, Uint8Array.of(0x42, 0xf4));
+        h.writeReg32('eip', 0x410800);
+        h.runSlice(1);
+        h.cork().noteHot(0x410800, 0);
+        await h.cork().translatePending();
+        assert.equal(h.cork().pages.get(0x410) & 2, 2, 'the page holds translated code');
+        /** The times the loop left before an access. @param {number} turns */
+        const left = async turns=>{
+            const before = h.corkDiagnostics().untranslatedBy.held;
+            for (const [name, value] of Object.entries({ ebx: 0x410000, ecx: turns, eip: 0x20000 }))
+            {
+                h.writeReg32(/** @type {'eax'} */ (name), value);
+            }
+            while (h.readReg32('ecx') !== 0)
+            {
+                h.runSlice(5_000);
+                h.cork().noteHot(0x20000, 0);
+                await h.cork().translatePending();
+            }
+            return h.corkDiagnostics().untranslatedBy.held - before;
+        };
+        await left(10_000);
+        assert.equal(wentBy(h, asks), 1);
+        assert.equal(await left(50_000), 0);
+    });
+}
 
 test('a page past 4 GiB of a process in one run is held for a reader, and a store there waits',
     async()=>{
@@ -2297,41 +2328,44 @@ for (const bits of /** @type {const} */ ([32, 64]))
     });
 }
 
-test('a region gone to the frame table is taken so from the store, never flat first', async()=>{
-    const records = new Map();
-    const store = { get: async(/** @type {string} */ key)=>records.get(key) ?? null,
-        getNow: (/** @type {string} */ key)=>records.get(key) ?? null,
-        put: async(/** @type {string} */ key, /** @type {any} */ value)=>{
-            records.set(key, value);
-        } };
-    /** A run of the loop over memory off the run: the times it left there, and what was made. */
-    const runs = async()=>{
-        const memory = await createMemory({ memory: { hot: SPACE_RAM, window: 2 ** 31 } });
-        const h = spaceHost({ run: memory, cork: { flatSpace: true, clock: 'virtual', store } });
-        assert.ok(h.back(0x20000, 0x30000) && h.back(0x400000, 0x420000));
-        const own = h.shareFrames(0x400000, 0x10000);
-        assert.ok(own !== null && h.shareFrames(0x410000, 0x10000, own) !== null);
-        h.writeU32Data(0x400000, 1);
-        // L: add eax, [ebx]; dec ecx; jnz L; hlt
-        h.writePhysical(0x20000, Uint8Array.of(0x03, 0x03, 0x49, 0x75, 0xfb, 0xf4));
-        for (const [name, value] of Object.entries({ eax: 0, ebx: 0x410000, ecx: 100_000,
-            eip: 0x20000 }))
-        {
-            h.writeReg32(/** @type {'eax'} */ (name), value);
-        }
-        while (h.readReg32('ecx') !== 0)
-        {
-            h.runSlice(5_000);
-            h.cork().noteHot(0x20000, 0);
-            await h.cork().translatePending();
-        }
-        assert.equal(h.readReg32('eax'), 100_000);
-        const { runMisses, tabled } = h.corkDiagnostics();
-        return { runMisses, tabled };
-    };
-    assert.deepEqual(await runs(), { runMisses: 8, tabled: 1 });
-    assert.deepEqual(await runs(), { runMisses: 0, tabled: 0 }, 'warm');
-});
+for (const { asks, way } of WAYS)
+{
+    test(`a region that ${way} is taken so from the store, never formed first as others`, async()=>{
+        const records = new Map();
+        const store = { get: async(/** @type {string} */ key)=>records.get(key) ?? null,
+            getNow: (/** @type {string} */ key)=>records.get(key) ?? null,
+            put: async(/** @type {string} */ key, /** @type {any} */ value)=>{
+                records.set(key, value);
+            } };
+        /** A run of the loop over memory off the run: the times it left there, and what was made. */
+        const runs = async()=>{
+            const memory = await createMemory({ memory: { hot: SPACE_RAM, window: 2 ** 31 } });
+            const h = spaceHost({ run: memory, cork: { flatSpace: true, clock: 'virtual', store,
+                asks } });
+            assert.ok(h.back(0x20000, 0x30000) && h.back(0x400000, 0x420000));
+            const own = h.shareFrames(0x400000, 0x10000);
+            assert.ok(own !== null && h.shareFrames(0x410000, 0x10000, own) !== null);
+            h.writeU32Data(0x400000, 1);
+            // L: add eax, [ebx]; dec ecx; jnz L; hlt
+            h.writePhysical(0x20000, Uint8Array.of(0x03, 0x03, 0x49, 0x75, 0xfb, 0xf4));
+            for (const [name, value] of Object.entries({ eax: 0, ebx: 0x410000, ecx: 100_000,
+                eip: 0x20000 }))
+            {
+                h.writeReg32(/** @type {'eax'} */ (name), value);
+            }
+            while (h.readReg32('ecx') !== 0)
+            {
+                h.runSlice(5_000);
+                h.cork().noteHot(0x20000, 0);
+                await h.cork().translatePending();
+            }
+            assert.equal(h.readReg32('eax'), 100_000);
+            return { runMisses: h.corkDiagnostics().runMisses, gone: wentBy(h, asks) };
+        };
+        assert.deepEqual(await runs(), { runMisses: 8, gone: 1 });
+        assert.deepEqual(await runs(), { runMisses: 0, gone: 0 }, 'warm');
+    });
+}
 
 /**
  * A loop that begins with its read, L: add eax, [ebx]; dec ecx; jnz L; hlt, run by the table.

@@ -47,9 +47,9 @@ const MODES = {
     'by the table, reads tested': { cork: { flatSpace: false, checkReads: true } },
     'reads tested from a fault on': { cork: {}, passes: ['faulted'] },
     'by the table from a frame laid elsewhere on': { cork: {}, passes: ['moved'] },
-    'to the table and back': { cork: { tableAfter: 1, tableWait: 500 } },
-    'to the table and back, both on the way': { cork: { tableAfter: 1, tableWait: 300 },
-        passes: ['faulted', 'moved'] },
+    'to the table and back': { cork: { asks: false, tableAfter: 1, tableWait: 500 } },
+    'to the table and back, both on the way': { passes: ['faulted', 'moved'],
+        cork: { asks: false, tableAfter: 1, tableWait: 300 } },
     'both, one after the other': { cork: {}, passes: ['faulted', 'moved'] },
 };
 

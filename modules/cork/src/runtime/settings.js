@@ -288,7 +288,11 @@ export const SETTINGS = {
     // Ever, and not within a while: a region that misses once a frame does so for good.
     tableAfter: { kind: 'debug', value: 8,
         doc: 'Accesses off the space\'s one run a flat region leaves for, before it is formed'
-            + ' again reading the frame table (0: never).' },
+            + ' again asking where the page lies; as many more, and it is formed again reading'
+            + ' the frame table (0: neither).' },
+    asks: { kind: 'test', value: true,
+        doc: 'A region that keeps missing the run asks where the page lies before it goes to the'
+            + ' frame table (`tableAfter`); off, for the gates of the two side by side.' },
     // A window of `enteredMs` at 430 million instructions a second.
     tableWait: { kind: 'debug', value: 2 ** 33,
         doc: 'Instructions of translated code after which a running region that went to the frame'

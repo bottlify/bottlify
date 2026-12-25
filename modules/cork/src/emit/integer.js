@@ -2035,6 +2035,7 @@ export function prepare(e, operand, options){
             && operand.segment !== 4 && operand.segment !== 5
             && operand.addressSize !== (isLong(e) ? 32 : 16);
         e.fixedNext = fixedAddress(e, operand);
+        e.asksNext = e.asks !== null;
         const shared = options?.through === true && sharesBase(e, operand);
         e.shared = shared ? operand : null;
         if (shared && addressUnasked(e, operand.size, options?.store === true))

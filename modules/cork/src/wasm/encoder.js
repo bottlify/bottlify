@@ -481,10 +481,14 @@ export class Body {
          * is the access's own displacement is the rest.
          * `armed`, where not -1, the local of the delta the next access adds in
          * place of looking it up: its group's, found at the group's check.
-         * @type {{ at: number | Placed, base: number, address: () => number,
+         * `held` is what the deltas have in them of `base` (`armAsked`): the access's offset
+         * goes without it, as the page may lie below `base`.
+         * @type {{ at: number | Placed, base: number, held?: number, address: () => number,
          *     scratch: (type: number, second?: number) => number, armed: number } | null}
          */
         this.frames = null;
+        /** What the offset of the guest access being written goes without (`guestAddress`). */
+        this.held = 0;
         /**
          * A memory64's (Cellar's `address: 'i64'`, its frame entries 8 bytes), when given:
          * every access takes an i64 address. The code's own addresses stay i32 and are
@@ -837,14 +841,14 @@ export class Body {
         const above = lane !== undefined || opcode === SIMD_STORE ? ValType.v128 : undefined;
         memory = guest ? this.guestAddress(above, memory, false, offset) : memory;
         this.widened(above, false, guest || place);
-        this.byte(0xfd).u32(opcode).memarg(align, offset, memory);
+        this.byte(0xfd).u32(opcode).memarg(align, this.settled(offset), memory);
         return lane === undefined ? this : this.byte(lane);
     }
 
     /**
      * A guest access's address made where it lies in the memory, through the
-     * frame table (`framed`); answers the memory the access goes to.
-     *
+     * frame table (`framed`); answers the memory the access goes to. `held` is what its
+     * offset then goes without (`settled`).
      * @param {number | undefined} above  the type of the value over the address
      * @param {number | undefined} memory
      * @param {boolean} [twice]  two values of that type over it (a compare-exchange)
@@ -855,8 +859,16 @@ export class Body {
         if (this.frames !== null)
         {
             this.framed(above, twice, offset - this.frames.base);
+            this.held = this.frames.held ?? 0;
         }
         return memory;
+    }
+
+    /** The offset an access is written with, less what its delta holds. @param {number} offset */
+    settled(offset){
+        const { held } = this;
+        this.held = 0;
+        return offset - held;
     }
 
     /**
@@ -1271,7 +1283,7 @@ export class Body {
         }
         memory = guest ? this.guestAddress(undefined, memory, false, offset) : memory;
         this.widened(undefined, false, guest || place);
-        return this.byte(opcode).memarg(align ?? natural, offset, memory);
+        return this.byte(opcode).memarg(align ?? natural, this.settled(offset), memory);
     }
 
     /**
@@ -1316,7 +1328,7 @@ export class Body {
         const opcode = STORES[kind][0], natural = STORES[kind][1];
         memory = guest ? this.guestAddress(valueOf(kind), memory, false, offset) : memory;
         this.widened(valueOf(kind), false, guest || place);
-        return this.byte(opcode).memarg(align ?? natural, offset, memory);
+        return this.byte(opcode).memarg(align ?? natural, this.settled(offset), memory);
     }
 
     /**
@@ -1337,7 +1349,7 @@ export class Body {
         const twice = kind.startsWith('cmpxchg');
         memory = guest ? this.guestAddress(above, memory, twice, offset) : memory;
         this.widened(above, twice, guest || place);
-        return this.byte(0xfe).u32(opcode).memarg(natural, offset, memory);
+        return this.byte(0xfe).u32(opcode).memarg(natural, this.settled(offset), memory);
     }
 
     /** `atomic.fence`: every access before it is seen before any after it. */
@@ -1350,7 +1362,7 @@ export class Body {
     loadV128({ offset = 0, align = 4, memory, guest = false, place = false } = {}){
         memory = guest ? this.guestAddress(undefined, memory, false, offset) : memory;
         this.widened(undefined, false, guest || place);
-        return this.byte(0xfd).u32(SIMD_LOAD).memarg(align, offset, memory);
+        return this.byte(0xfd).u32(SIMD_LOAD).memarg(align, this.settled(offset), memory);
     }
 
     /** @param {{ offset?: number, align?: number, memory?: number,
@@ -1358,7 +1370,7 @@ export class Body {
     storeV128({ offset = 0, align = 4, memory, guest = false, place = false } = {}){
         memory = guest ? this.guestAddress(ValType.v128, memory, false, offset) : memory;
         this.widened(ValType.v128, false, guest || place);
-        return this.byte(0xfd).u32(SIMD_STORE).memarg(align, offset, memory);
+        return this.byte(0xfd).u32(SIMD_STORE).memarg(align, this.settled(offset), memory);
     }
 
     /** `loadV128({ offset })` with no options object made (`loadAt`). @param {number} offset */

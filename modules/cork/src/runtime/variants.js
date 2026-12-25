@@ -549,10 +549,9 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
     /**
      * The interpreter made an access at `eip` a flat region left, finding nothing where the
      * space's run would have it (`inRun`): a region that keeps missing goes, to be formed again
-     * reading the frame table, the rest of the process flat as it was. The one that left, by
-     * the mark in its code (`regionMark`): a small routine's instruction lies in each of its
-     * callers' regions. Within a span, so that a miss an hour never adds up.
-     *
+     * asking where its page lies, and if it still misses, reading the frame table. The one that
+     * left, by the mark in its code (`regionMark`): a small routine's instruction lies in each of
+     * its callers' regions.
      * @param {number} eip @param {number} mark
      * @returns {RegionRecord[]}  those that went, one a top it is entered at
      */
@@ -571,6 +570,12 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
         for (const record of going)
         {
             const key = keyOf(record.entry, record.entryTop);
+            if (asksFirst && !((record.frameFallback ?? 0) & FrameFallback.ASKS))
+            {
+                frameFallbacks.set(key, (frameFallbacks.get(key) ?? 0) | FrameFallback.ASKS);
+                counts.asking++;
+                continue;
+            }
             const times = (tabled.get(key)?.times ?? 0) + 1;
             frameFallbacks.set(key, (frameFallbacks.get(key) ?? 0) | FrameFallback.TABLE);
             tabled.set(key, { times,
@@ -583,6 +588,9 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
         }
         return going;
     };
+    /** Whether a region asks where its missing pages lie (`FrameFallback.ASKS`) before it goes to
+     * the table: not one of an image past 4 GiB, whose own data has no home there. */
+    const asksFirst = settings.asks && (layout.codeBase ?? 0) === 0;
     /** The regions gone to the frame table: how often each did, and when it is tried flat again.
      * @type {Map<number, { times: number, until: number }>} */
     const tabled = new Map();

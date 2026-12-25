@@ -36,10 +36,12 @@ export const OPTIONS = [
     { checked: false },
 ].map(options=>({ ...options, hostFeatures: HOST }));
 
-/** Those of a process of one run: its flat code, a region gone to the frame table there, and the
- * flat code as a process's executors share it, wherever its range lies. */
+/** Those of a process of one run: its flat code, a region gone to the frame table there, the
+ * flat code as a process's executors share it, wherever its range lies, and a region that asks
+ * where a page off its home does. */
 export const RUN_OPTIONS = [{ frameFallback: 0 }, { frameFallback: FrameFallback.TABLE },
-    { frameFallback: 0, placed: true }].map(options=>({ hash: true, callReturn: true,
+    { frameFallback: 0, placed: true },
+    { frameFallback: FrameFallback.ASKS }].map(options=>({ hash: true, callReturn: true,
     looseStacks: true, run: RUN, hostFeatures: HOST, ...options }));
 
 /** @param {Uint8Array} image @param {32 | 64} bits @param {number} [limit] @param {number} [outside] */

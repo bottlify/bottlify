@@ -194,6 +194,8 @@ export const Mechanism = Object.freeze({
     APART_TRANSLATED: 23,
     /** An access group's window looked at by the helper: a flag up on a page it reaches. */
     WINDOW_HIT: 24,
+    /** An access or a window off the run whose place the frame table told (`askFrame`). */
+    ASKED: 25,
 });
 
 /** The names of `Mechanism`'s counts, by index. */

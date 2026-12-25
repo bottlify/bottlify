@@ -5,11 +5,12 @@
  */
 
 /**
- * The gate of the two ways translated code finds memory in one process: a region over the
- * space's one run (`inRun`), and one that kept missing it and reads the frame table, calling
- * each other. Seeded programs at both widths, whose pointers lie in the run and out of it and
- * whose host lays frames elsewhere, gives them again and puts them out between two pushes, run
- * so, with every region at the table, and interpreted: registers, memory and faults the same.
+ * The gate of the ways translated code finds memory in one process: a region over the space's
+ * one run (`inRun`), and one that kept missing it and asks for the page or, without that
+ * (`asks`), reads the frame table, calling each other. Seeded programs at both widths, whose
+ * pointers lie in the run and out of it and whose host lays frames elsewhere, gives them again
+ * and puts them out between two pushes, run so, with every region at the table, and
+ * interpreted: registers, memory and faults the same.
  *
  * Another half of the seeds has every frame at its home to the end, where a read tests no
  * page's flags and an address is all that says the run does not have it. At 64 bits their far
@@ -247,14 +248,14 @@ async function run(seed, bits, home, cork){
         both ||= bothKinds(h.cork(), [[CODE, body.length], [ROUTINE, routine.length]]);
     }
     assert.ok(h.halted(), 'ended');
-    const { tabled, runMisses, framesMapped } = h.corkDiagnostics();
+    const { asking, tabled, runMisses, framesMapped } = h.corkDiagnostics();
     const registers = REGISTERS.map(name=>(bits === 32 ? h.readReg32(name) >>> 0
         : h.readReg64(/** @type {any} */ (name.replace('e', 'r'))).toString(16)));
     const left = { fault, traps, registers,
         memory: data.map(([from, to])=>Buffer.from(h.readPhysical(from, to - from))
             .toString('base64')) };
     memory.close();
-    return { left, tabled, runMisses, framesMapped, both };
+    return { left, asking, tabled, runMisses, framesMapped, both };
 }
 
 /**
@@ -476,19 +477,22 @@ for (const [bits, home] of /** @type {const} */ ([[32, false], [64, false], [32,
 {
     test(`${bits} bits, ${home ? 'every frame at its home' : 'frames moved'}: a program cannot`
         + ' tell which of its regions read the frame table', { timeout: 600_000 }, async()=>{
-        const met = { tabled: 0, mixed: 0, faults: 0 };
+        const met = { asked: 0, tabled: 0, mixed: 0, faults: 0 };
         for (let seed = 1; seed <= SEEDS; seed++)
         {
             const interpreted = await run(seed, bits, home, { translate: false, flatSpace: false });
             const table = await run(seed, bits, home, { flatSpace: false });
-            const flat = await run(seed, bits, home, {});
+            const flat = await run(seed, bits, home, { asks: false });
+            const asking = await run(seed, bits, home, {});
             // As a program that met a fault on a closed page runs from then on.
             const tested = await run(seed, bits, home, { checkReads: true });
             assert.deepEqual(table.left, interpreted.left, `seed ${seed}: at the table`);
             assert.deepEqual(flat.left, interpreted.left, `seed ${seed}: over the run`);
+            assert.deepEqual(asking.left, interpreted.left, `seed ${seed}: asking`);
             assert.deepEqual(tested.left, interpreted.left, `seed ${seed}: its reads tested`);
             assert.deepEqual([flat.framesMapped, table.framesMapped, table.tabled],
                 [false, true, 0], `seed ${seed}`);
+            met.asked += asking.asking;
             met.tabled += flat.tabled;
             met.mixed += Number(flat.both);
             met.faults += Number(flat.left.fault !== null);
@@ -496,8 +500,8 @@ for (const [bits, home] of /** @type {const} */ ([[32, false], [64, false], [32,
         // At home a program of 32 bits has a stack alone off its run, and none meets a closed page.
         const [tabled, mixed, faults] = !home ? [SEEDS / 2, 10, 3]
             : [SEEDS / 2, bits === 64 ? 10 : 5, 0];
-        assert.ok(met.tabled >= tabled && met.mixed >= mixed && met.faults >= faults,
-            JSON.stringify(met));
+        assert.ok(met.asked >= tabled && met.tabled >= tabled && met.mixed >= mixed
+            && met.faults >= faults, JSON.stringify(met));
         home && assert.equal(met.faults, 0);
     });
 }

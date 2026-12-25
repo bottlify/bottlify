@@ -61,7 +61,7 @@ import { emitInstruction, keepSwitchIndex, profileCall } from './integer.js';
 import { copyLoopOf, emitCopyAtOnce, emitIndexedCopyAtOnce, indexedCopyOf } from './copy-loop.js';
 import {
     addUndoHelper, armFixed, describeAccesses, emitGroupChecks, emitStaleExit, emitStreamWindow,
-    forgetAligned,
+    forgetAligned, plannedHere,
     fixedFrameMiss, isStackPointer, leftUnwritten,
     planLoop, planInTables, WindowPlan, ramAlways, readsWrapped,
     registersChanged, registerValues,
@@ -332,7 +332,7 @@ const LOCAL_USES = { scratch: 0, second: 5, whole: 10, address: 11, to: 12, from
     runAt: 14, runEnd: 15, runDelta: 16, stackLimit: 17, stackMissed: 18, frameEntry: 19,
     fixedBits: 20, frameMiss: 21, runAway: 22, crtSize: 23, stackFrom: 24, stackRoom: 25,
     runTop: 26, switchIndex: 27, stackWas: 28, rangeBase: 29,
-    stateBase: 30, tablesBase: 31 };
+    stateBase: 30, tablesBase: 31, asked: 32 };
 
 /** The mark of the region's end, before its epilogue (`markBlock`). */
 export const BLOCK_MARK_END = 0xfff;
@@ -488,6 +488,7 @@ class FrameAccess {
         this.emitter = emitter;
         this.at = mmuAt(emitter.layout);
         this.base = emitter.layout.ramBase;
+        this.held = 0;
         /** The local holding the next access's delta, or -1. */
         this.armed = -1;
     }
@@ -1455,8 +1456,9 @@ function addResume(m, layout, bases, materialise, transfer, width = WIDTH_32, in
  * What a region may no longer take for granted of the frames, one bit each: the stack in one
  * run of them, the frames its code addresses fixed, its memory in the space's one run
  * (`inRun`), whose region reads the frame table, or no closed page in a frame it reads there.
+ * ASKS comes before TABLE: flat still, but where it misses the run it asks where the page lies.
  */
-export const FrameFallback = Object.freeze({ STACK: 1, FIXED: 2, TABLE: 4, CLOSED: 8 });
+export const FrameFallback = Object.freeze({ STACK: 1, FIXED: 2, TABLE: 4, CLOSED: 8, ASKS: 16 });
 
 /** Each flat module's context for the regions of it that read the frame table.
  * @type {WeakMap<ModuleContext, ModuleContext>} */
@@ -2221,6 +2223,16 @@ export class RegionEmitter extends Reused {
         // Null where the module is flat (`ModuleContext.flat`): each access site's own way.
         this.frames = context.flat === true ? null : new FrameAccess(this);
         this.b.frames = this.frames;
+        /** What a flat region that asks (`FrameFallback.ASKS`) adds to an access whose page is off
+         * its home: the body's `frames` while one is armed (`armAsked`), and else null. */
+        this.asks = context.flat === true && this.layout.runBase !== undefined
+            && frameFallback & FrameFallback.ASKS ? new FrameAccess(this) : null;
+        if (this.asks !== null)
+        {
+            this.asks.held = this.layout.ramBase;
+        }
+        /** The next access checked is an operand's alone, one that may ask. */
+        this.asksNext = false;
         this.b.range = this.width.range ?? -1;
         this.b.bases = this;
         /** A memory64's (`Body.memory64`): a store's values held in the frames' scratch. */
@@ -2250,7 +2262,7 @@ export class RegionEmitter extends Reused {
         this.fixedPages = spareMap();
         /** Whether the locals of the places the instance is given are set (`heldBase`). */
         this.basesHeld = false;
-        this.lazyLocals = wordTable(LOCAL_USES.tablesBase + 1, -1);
+        this.lazyLocals = wordTable(LOCAL_USES.asked + 1, -1);
         /** Flat over a run, the end of what the code reads at addresses of its own, looked
          * at once as the function is entered (`reaches`): 0 where it looks at each. */
         this.fixedReach = 0;
@@ -7357,7 +7369,7 @@ export class RegionEmitter extends Reused {
             // call) has it charged; an exit *before* it uncounts it.
             this.blockRetired++;
             this.instructions++;
-            this.memPlan = plan?.select(i) ?? null;
+            this.memPlan = plannedHere(this, plan?.select(i) ?? null);
             this.accessUsed[i] = 0;
             if (i === block.instructions.length - 1 && block.exit.kind !== 'fallthrough')
             {
@@ -7409,6 +7421,11 @@ export class RegionEmitter extends Reused {
                     this.loadStackDelta();
                     this.checkStack(instruction.eip + instruction.length);
                 }
+            }
+            else
+            {
+                // One it asked for is the instruction's own.
+                this.b.frames = null;
             }
             this.owesResult = false;
             if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && this.context.expansion)

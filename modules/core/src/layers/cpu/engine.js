@@ -369,6 +369,8 @@ export function engineContractProblem(engineModule, url){
  * @property {number} [relinkQuiet]  Instructions of translated code since the last batch
  *     module before the running regions are gathered. Default 2^30.
  * @property {number} [relinkRegions]  Regions in each gathered module. Default 512.
+ * @property {boolean} [asks]  A flat region that keeps missing its run asks where the page lies
+ *     before it goes to the frame table (default true).
  * @property {boolean} [absorb]  A region with every entry of a running one takes them, and that
  *     one goes.
  * @property {number} [mergeAfter]  Transfers between two modules' regions before the two are
@@ -794,6 +796,8 @@ export function engineContractProblem(engineModule, url){
  *     after they kept leaving for a wider one.
  * @property {number} [framesClosed]  Regions translated again asking which pages of a frame are
  *     closed, after they kept leaving for one that has some.
+ * @property {number} [asking]  Flat regions translated again asking where a page off its home
+ *     lies, after they kept leaving for one.
  * @property {number} [floatsRounded]  Entries translated again rounding doubles after they kept
  *     leaving so.
  * @property {number} [x87RelaxedReads]  Translated x87 status-word reads (`fnstsw` into memory or

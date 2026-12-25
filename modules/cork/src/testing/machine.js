@@ -17,7 +17,8 @@ import { ModuleBuilder, RANGE_IMPORT } from '../wasm/encoder.js';
 import { features } from '../wasm/features.js';
 import { widthOf } from '../emit/width.js';
 import {
-    emitRegion, enterRegion, finishModule, MARK_SHIFT, mathImports, prepareModule, TIER_SLOT,
+    FrameFallback, emitRegion, enterRegion, finishModule, MARK_SHIFT, mathImports,
+    prepareModule, TIER_SLOT,
 } from '../emit/region.js';
 import { buildHelpersModule } from '../emit/helpers.js';
 import { PAGE, Tables, apicWord, basesOf, closeFramesPastRam, executorBytes, executorLayout,
@@ -42,7 +43,7 @@ const REGISTERS = ['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi'];
  *     executor?: number, hashSlots?: number,
  *     processors?: number, shared?: boolean, growing?: { floor: number, tablesAt: number },
  *     atomic?: boolean, features?: Partial<import('../wasm/features.js').Features>,
- *     rangeAt?: number, runAt?: number }} [given]
+ *     rangeAt?: number, runAt?: number, asks?: boolean }} [given]
  *     trapPort: `out dx, eax` to it calls
  *     `trap` from inside the region (answering 1 when it moved EIP), as under a host with
  *     a call channel; without `trap`, one that answers 0; precise: nothing relaxed -- on
@@ -50,7 +51,8 @@ const REGISTERS = ['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi'];
  *     resume: a miss of the hash calls what `setTier` put in the
  *     table's `TIER_SLOT`; looseStacks: a store through esp alone tests no page, outside
  *     precise (`prepareModule`); stackRun: a thread's stack is named, all of its RAM, on unless a
- *     test asks for none; executor: the machine is that executor of a memory with room
+ *     test asks for none; asks: its flat regions ask for a page off its home;
+ *     executor: the machine is that executor of a memory with room
  *     for it, its state page and tables past the first's (`executorLayout`), 0 by default;
  *     processors: the executors `cpuid` says the machine has (`ownLayout`), one by default;
  *     shared: regions translated for the process's shared layout (`sharedLayout`) and run
@@ -67,7 +69,7 @@ const REGISTERS = ['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi'];
  */
 export function createTestMachine(given = {}){
     const { ramSize = 1 << 20, trapPort, trap, rdtsc, leaveOut = [],
-        precise = true, resume = false, looseStacks = false, stackRun = true,
+        precise = true, resume = false, looseStacks = false, stackRun = true, asks = false,
         executor = 0, shared = false,
         atomic = false, rangeAt, runAt } = given;
     // A small entry hash: a test's program has few block starts, and a machine
@@ -307,7 +309,8 @@ export function createTestMachine(given = {}){
                 throw new Error('machine: a loose stack asked for, and none named: the region'
                     + ' would be compiled strict');
             }
-            const fallback = (frameFallback ?? 0) | (noStackRun ? 1 : 0);
+            const fallback = (frameFallback ?? 0) | (noStackRun ? 1 : 0)
+                | (asks ? FrameFallback.ASKS : 0);
             const read = (/** @type {number} */ address)=>{
                 const byte = codeByte(address);
                 formedOf?.set(address, byte);

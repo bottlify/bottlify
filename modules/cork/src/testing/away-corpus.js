@@ -9,6 +9,7 @@
  * code would look (`shutTo`): every access has to find that out and leave the instruction to
  * the interpreter, which reads the frame table. Where the frame would lie is filled with a
  * pattern, so a read that did not ask answers wrong and a store that did not is seen there.
+ * Code that asks (`FrameFallback.ASKS`) finds the frame, and goes on.
  */
 
 import { test } from 'node:test';
@@ -25,14 +26,15 @@ const POISON = 0xa5;
  * to run there, and a fault, which may be the frame's being elsewhere. */
 const STUCK = -2, FAULT = 4, HALT = 3;
 
-/** @param {number} part @param {number} of */
-export function testAwayCorpus(part, of){
-    test(`flat code leaves each access to a frame elsewhere (part ${part + 1} of ${of})`, ()=>{
+/** @param {number} part @param {number} of @param {boolean} asks */
+export function testAwayCorpus(part, of, asks){
+    test(`flat code ${asks ? 'finds a frame elsewhere where it asks'
+        : 'leaves each access to a frame elsewhere'} (part ${part + 1} of ${of})`, ()=>{
         const cases = loadX86Corpus().filter((one, index)=>index % of === part);
         let left = 0;
         const result = judgeAll(cases, 'translated', one=>{
             const m = createTestMachine({ ramSize: 2 << 20, precise: true, rangeAt: RANGE_AT,
-                runAt: RUN_AT });
+                runAt: RUN_AT, asks });
             const view = new DataView(m.memory.buffer);
             const flat = flatLayout(m.layout);
             placeCase(view, flat, one);
@@ -92,7 +94,9 @@ export function testAwayCorpus(part, of){
             return { outcome: outcome() };
         });
         console.log(`away: ${result.summary}; ${left} instructions left to the interpreter`);
-        assert.ok(left > cases.length / 4, 'the frame was asked for');
+        // Strings and the like leave where it asks too.
+        assert.ok(asks ? left < cases.length / 2 : left > cases.length / 4,
+            asks ? 'the frame was found' : 'the frame was asked for');
         assert.equal(result.failures.length, 0,
             `${result.failures.length} diverged:\n${result.failures.slice(0, 40).join('\n')}`);
     });

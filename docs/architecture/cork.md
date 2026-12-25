@@ -318,11 +318,14 @@ for the access keeps testing one window for several (`closedReached`).
   shorter one is read as it is mapped), or the RAM ran short - until every page is back, a few
   times a run; for good once the program closed memory it had committed. An access to memory the
   run does not have - a page that lies elsewhere, an address past its end - is the interpreter's,
-  and a region that leaves eight such within a span of the run's instructions is made again
-  reading the frame table (`runMissed`), beside flat ones in the same module and the rest of the
-  process flat as it was. Its record in the store says so: a later run takes it as it is and does
-  not make it flat first, until the record goes. The diagnostics count both (`runMisses`,
-  `tabled`) and say how the frames lay (`runHomes`). The host sees the RAM from the run on, a
+  and a region that leaves eight such is made again (`runMissed`), beside flat ones in the same
+  module and the rest of the process flat as it was. First it asks: each of its accesses adds a
+  distance, the run's own until its page is found away, and then the one the frame table has for
+  it (`askFrame`); it still leaves for a frame with a closed page, one put out, an address past
+  4 GiB and bytes that lie in two frames apart. One that leaves eight times more reads the frame table at
+  every access, as does at once the code of an image past 4 GiB, whose own data has no home. Its record in the store says so: a later run takes it as it is and does
+  not make it flat first, until the record goes. The diagnostics count them (`runMisses`,
+  `asking`, `tabled`) and say how the frames lay (`runHomes`). The host sees the RAM from the run on, a
   place in it the guest's own address. Outside
   precise mode reads of a mapped frame are not checked until the program first touches a page it
   cannot reach; from that fault on, every region tests the pages it reads. Every write checks the page's flag byte (the accesses a block makes off one register once

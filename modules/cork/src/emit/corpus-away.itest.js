@@ -7,7 +7,7 @@
 /**
  * The corpus on code flat over a run, its data and stack in a frame elsewhere
  * (`testing/away-corpus.js`): a slice of it here, the whole with `CORPUS_AWAY=whole`, four
- * minutes of one core.
+ * minutes of one core and way.
  */
 
 import { readFileSync, readdirSync } from 'node:fs';
@@ -18,7 +18,8 @@ import { testAwayCorpus } from '../testing/away-corpus.js';
 const [first, last, of] = process.env.CORPUS_AWAY === 'whole' ? [0, 5, 6] : [5, 5, 24];
 for (let part = first; part <= last; part++)
 {
-    testAwayCorpus(part, of);
+    testAwayCorpus(part, of, false);
+    testAwayCorpus(part, of, true);
 }
 
 // The corpus's copies have their source and target on one page, so a bulk path that forgets

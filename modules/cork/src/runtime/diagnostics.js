@@ -271,6 +271,8 @@ export function createDiagnostics(state){
         windowsOwn: 0,
         framesClosed: 0,
         runMisses: 0,
+        // Formed again asking where the page lies, and those that missed on, at the table.
+        asking: 0,
         tabled: 0,
         // Of those, tried flat again (`askFlat`); and the slices that ended in translated code, by
         // how the region there finds memory: a sample of its time.
@@ -855,8 +857,9 @@ export function createDiagnostics(state){
             // And those formed again asking which pages of a frame are closed.
             framesClosed: counts.framesClosed,
             // Accesses flat regions left that lie out of the space's run, and the regions made
-            // again reading the frame table for them (`runMissed`).
+            // again for them (`runMissed`): asking for the page, then reading the frame table.
             runMisses: counts.runMisses,
+            asking: counts.asking,
             tabled: counts.tabled,
             flatAgain: counts.flatAgain,
             sliceEnds: counts.sliceEnds,

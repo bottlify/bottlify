@@ -88,9 +88,13 @@ async function run({ code, table }, last, cork, hot = RAM, { esp, before = [] } 
     {
         if (cork !== INTERPRETED)
         {
-            // Translated before it runs: its last access faults once and for all.
-            h.cork().noteHot(at, 0);
-            await h.cork().translatePending();
+            // Translated before it runs: its last access faults once and for all. A region the
+            // program left to be formed again may be ahead of it.
+            for (let turns = 0; turns < 4 && h.cork().entryOf(at, 0) < 0; turns++)
+            {
+                h.cork().noteHot(at, 0);
+                await h.cork().translatePending();
+            }
             assert.ok(h.cork().entryOf(at, 0) >= 0, `0x${at.toString(16)} is translated`);
         }
         h.writeReg32('eip', at);
