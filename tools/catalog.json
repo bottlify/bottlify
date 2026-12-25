@@ -220,6 +220,23 @@
    "read": "Three readings at one place of the program. From `as it stopped` to `collected` is garbage; from there to `its modules let go of` is what the translated code cost, which the last line gives a byte of wasm. The parts of a reading add up to what is resident. `alive` far over `held` is modules a relink replaced and nothing collected. Extra is what JavaScriptCore counts as alive outside its heap and puts its collections off by: twice the bottle at rest, and once more for every older length of it something still holds. Two arms are compared at the same --calls, never at the same second; one run differs from the next by some 50 MB. No page, no network and no GPU are in it, and Linux is not macOS."
   },
   {
+   "path": "tools/run/replaced-code.mjs",
+   "category": "run",
+   "kind": "instrument",
+   "browser": false,
+   "question": "Does a WebKit, a Safari on a Mac too, keep wasm code that better code took the place of while a thread of the page sleeps?",
+   "command": "node tools/run/replaced-code.mjs [--runs 1] | --serve [--port 8123]",
+   "parts": [
+    "tools/run/replaced-code/"
+   ],
+   "tests": [
+    "tools/run/replaced-code.test.js"
+   ],
+   "sample": "machine code at the end, MB: 0.2 alone, 8.7 with a worker asleep: replaced code is kept while a thread sleeps",
+   "source": "`node tools/run/replaced-code.mjs` in WebKitGTK 2.52.6 on Linux",
+   "read": "48 modules of 10 functions, 8 MB of first code, each let go of. Alone, all of it is freed. With one worker asleep in Atomics.wait it stays: no thread of a page may go without a collection of its own."
+  },
+  {
    "path": "tools/run/webkit.mjs",
    "category": "run",
    "kind": "instrument",
