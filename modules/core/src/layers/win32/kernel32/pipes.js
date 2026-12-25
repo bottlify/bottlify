@@ -171,13 +171,16 @@ const NAME_BYTES = 520;
 /** What a server end's client is, by its handle (`functions[PIPE_CLIENT]`). */
 export const PIPE_CLIENT = Symbol('pipeClient');
 
+/** Whether a name is one of the pipe device's. @param {string} lower  the name in lower case */
+const hasPipePrefix = lower=>PREFIXES.some(prefix=>
+    lower.startsWith(prefix) && lower.length > prefix.length);
+
 /**
  * Whether a name is a pipe's, as CreateFile is handed one.
  *
  * @param {string} name
  */
-export const isPipeName = name=>name.startsWith('\\\\') && PREFIXES.some(prefix=>
-    name.toLowerCase().startsWith(prefix) && name.length > prefix.length);
+export const isPipeName = name=>name.startsWith('\\\\') && hasPipePrefix(name.toLowerCase());
 
 /**
  * A pipe's name in the object namespace - `\??\pipe\` (or `\DosDevices\`,
