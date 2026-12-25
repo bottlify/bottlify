@@ -22,7 +22,7 @@ import { decode } from '../decode/decoder.js';
 import { emitBatch } from './emit-built.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { PageFlag } from './pages.js';
-import { Tables, frameRuns } from './layout.js';
+import { Tables, frameRuns, hashSlotsOf } from './layout.js';
 import { blockCounts, mechanismCounts, reachRows, stopRows, topBlocks, transferTargets }
     from './block-profile.js';
 import { profileForms } from './profile-forms.js';
@@ -683,6 +683,8 @@ export function createDiagnostics(state){
             // Every entry, hashed or not: past the hash's room the rest are
             // reached from translated code only through the host.
             entriesAll: entries.count(),
+            // What the hash has room for, three quarters of it live at the most.
+            hashSlots: table ? hashSlotsOf(layout) : 0,
             translateMs: counts.formingMs + counts.lookupMs + counts.emitMs
                 + counts.encodeMs + counts.storeMs + counts.instantiateMs + counts.publishMs,
             formingMs: counts.formingMs,

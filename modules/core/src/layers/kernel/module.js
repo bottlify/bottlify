@@ -409,6 +409,7 @@ export function createKernelModule(){
                 // spread, unless a debugging run concentrates them.
                 placement: config?.placement === 'concentrate' ? 'concentrate' : null,
                 needRule: { ...NEED_RULE, ...config?.needRule },
+                fillerBeside: config?.fillerBeside,
                 // The guest's Sleep reads it (`mirrorReady`).
                 readyChanged: (/** @type {number} */ count)=>{
                     if (state.readyWord !== 0)
@@ -818,6 +819,13 @@ export function createKernelModule(){
                         state.scheduler.atomicCode(address, length);
                     }
                 },
+                /**
+                 * Whether the thread of a TEB runs nowhere and stands inside no `atomicCode`
+                 * routine (the scheduler's `standsOutside`).
+                 *
+                 * @param {number} teb
+                 */
+                standsOutside: teb=>live() && state.scheduler.standsOutside(teb),
                 /**
                  * How the guest's clock is brought up to the host's between turns,
                  * so a wait can come due inside a slice of many crossings.
