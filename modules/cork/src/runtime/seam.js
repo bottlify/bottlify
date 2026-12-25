@@ -16,9 +16,10 @@ const FOLLOWED = new RegisterValues();
 const PUSHES = new Set(['push', 'call', 'enter', 'pushf']), POPS = new Set(['pop', 'ret', 'popf']);
 
 /**
- * The first instruction of a block whose access, by registers an earlier one went by, lies past a
- * seam from that one's: its address, or -1. One that lies on the seam itself needs both frames
- * wherever the region stops, and ends the look for its registers.
+ * The first instruction of a block whose access, by the registers the block's first instruction
+ * goes by, lies past a seam from that one's: its address, or -1. By others it is no matter: the
+ * window that left the region held at its entry is one tested there. An access that lies on the
+ * seam itself needs both frames wherever the region stops, and ends the look for its registers.
  *
  * @param {import('../region.js').Block} block  its instructions read
  * @param {{ word: 4 | 8, reg: (register: number) => number,
@@ -29,7 +30,8 @@ const PUSHES = new Set(['push', 'call', 'enter', 'pushf']), POPS = new Set(['pop
 export function seamStop({ instructions }, { word, reg, seam }){
     const count = word === 8 ? 16 : 8;
     const values = freshValues(FOLLOWED.of(count));
-    /** By the registers of an address, the frame of the first access by them, -1 past a look.
+    let at = 0;
+    /** By the registers of an address, the frame the first instruction's lies in, -1 past a look.
      * @type {Map<string, number>} */
     const frames = new Map();
     /** @param {number} base @param {number} index @param {number} scale @param {number} disp
@@ -48,19 +50,20 @@ export function seamStop({ instructions }, { word, reg, seam }){
         const frame = Math.floor(start / 65536);
         const key = `${from} ${by} ${by < 0 ? 0 : scale}`;
         const first = frames.get(key);
-        if (Math.floor((start + size - 1) / 65536) !== frame)
+        if ((first !== undefined || at === 0)
+            && Math.floor((start + size - 1) / 65536) !== frame)
         {
             frames.set(key, -1);
             return false;
         }
-        if (first === undefined)
+        if (first === undefined && at === 0)
         {
             frames.set(key, frame);
         }
         return first !== undefined && first >= 0 && Math.abs(first - frame) === 1
             && seam(Math.min(first, frame));
     };
-    for (let at = 0; at < instructions.length; at++)
+    for (; at < instructions.length; at++)
     {
         const one = instructions[at];
         const { op, operands, prefixes } = one;

@@ -26,7 +26,8 @@ test('a region stops at the first access past a seam from an earlier one by the 
             return at < 0 ? at : at - 0x1000;
         };
         assert.equal(stop(APART, { [EBX]: 0x2fff8, [ESI]: 0x51000 }), 4, 'the store off ebx');
-        assert.equal(stop(APART, { [EBX]: 0x51000, [ESI]: 0x2fff0 }), 7, 'the store off esi');
+        assert.equal(stop(APART, { [EBX]: 0x51000, [ESI]: 0x2fff0 }), -1,
+            'by esi the first instruction does not go: it is not what held the region');
         assert.equal(stop(APART, { [EBX]: 0x2fff8, [ESI]: 0x51000 }, frame=>frame !== 2), -1,
             'two frames side by side in the memory are no seam');
         assert.equal(stop(APART, { [EBX]: 0x2fff6, [ESI]: 0x51000 }), -1,
