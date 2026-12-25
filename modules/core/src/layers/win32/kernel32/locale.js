@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { once } from '../../../system/once.js';
 import { writeRecords } from '../../../system/records.js';
 import { byteAt, guestInput } from './byte-input.js';
 import { ThreadValues } from '../common/thread-values.js';
@@ -14,7 +15,9 @@ import { STATUS } from '../ntdll/status.js';
 import { decodeUtf7, encodeUtf7 } from './utf7.js';
 import { textFromUtf8, utf8FromUnits } from './utf8.js';
 import { bestFit, codePages } from './codepages.js';
-import { ALTERNATE_SORTS, LOCALES, lcidOfName, localeByLcid, localeByName } from './locales.js';
+import {
+    ALTERNATE_SORTS, MACHINE_LOCALE, lcidOfName, localeByLcid, localeByName, locales,
+} from './locales.js';
 import { renderDate, renderTime } from './datetime-format.js';
 import { forwarded, wholeAddress } from '../common/pointers.js';
 import { compareText, isSymbol, sortKey } from './collation.js';
@@ -44,10 +47,11 @@ import { downcaseUnit, foldName, upcaseUnit } from '../../../system/text.js';
  */
 
 /** The locales by name, as EnumSystemLocalesEx hands them out. */
-const BY_NAME_ORDER = Object.freeze([...LOCALES].sort((left, right)=>{
-    const [a, b] = [left.name.toLowerCase(), right.name.toLowerCase()];
-    return a < b ? -1 : a > b ? 1 : 0;
-}));
+const byNameOrder = once(()=>{
+    const named = locales().map(locale=>({ locale, key: locale.name.toLowerCase() }));
+    return named.sort((a, b)=>(a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
+        .map(({ locale })=>locale);
+});
 
 /** GetUserGeoID's class of a country, and the United States' number among them. */
 const GEOCLASS_NATION = 16;
@@ -393,9 +397,6 @@ const LOCALE_CUSTOM_DEFAULTS = [0x0c00, 0x1000, 0x1400];
 /** The invariant locale's identity, LOCALE_INVARIANT's. */
 const INVARIANT_LOCALE = Object.freeze({ lcid: LOCALE_INVARIANT, name: '', ansi: 1252, oem: 437,
     mac: 10000, neutral: false, specific: LOCALE_INVARIANT });
-
-/** The machine's own locale. */
-const MACHINE_LOCALE = /** @type {import('./locales.js').Locale} */ (localeByLcid(LCID_EN_US));
 
 /**
  * Whether an LCID is one of the placeholders for the user's or the system's
@@ -1117,7 +1118,7 @@ export function createLocaleFunctions(host){
         const alternates = (flags & LCID_ALTERNATE_SORTS) !== 0
             ? [...ALTERNATE_SORTS.keys()].map(hex) : [];
         const defaults = (flags & ~LCID_ALTERNATE_SORTS) === 0 && flags !== 0 ? []
-            : LOCALES.filter(locale=>!locale.neutral).map(locale=>hex(locale.lcid));
+            : locales().filter(locale=>!locale.neutral).map(locale=>hex(locale.lcid));
         return [...defaults, ...alternates];
     };
 
@@ -3029,7 +3030,7 @@ export function createLocaleFunctions(host){
         const LOCALE_NEUTRALDATA = 0x10;
         const LOCALE_SPECIFICDATA = 0x20;
         const wanted = flags & (LOCALE_WINDOWS | LOCALE_NEUTRALDATA | LOCALE_SPECIFICDATA);
-        const listed = BY_NAME_ORDER.filter(locale=>wanted === 0 || (wanted & LOCALE_WINDOWS) !== 0
+        const listed = byNameOrder().filter(locale=>wanted === 0 || (wanted & LOCALE_WINDOWS) !== 0
             || (wanted & (locale.neutral ? LOCALE_NEUTRALDATA : LOCALE_SPECIFICDATA)) !== 0);
         const call = host.call;
         const thread = host.callerThread?.();

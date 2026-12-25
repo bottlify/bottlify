@@ -31,7 +31,7 @@
  * setlocale takes ("German", "English_United States.1252").
  */
 
-import { LOCALES } from '../kernel32/locales.js';
+import { locales } from '../kernel32/locales.js';
 import { LCTYPE, localeValues } from '../kernel32/locale-data.js';
 import { WHOLE } from '../common/guest.js';
 import { utf8 } from '../../../system/text.js';
@@ -316,7 +316,7 @@ export function createStreams(context){
     const windowsLocale = name=>{
         const [place] = name.split('.');
         const [language, country] = place.split('_').map(part=>part.trim().toLowerCase());
-        return LOCALES.find(locale=>{
+        return locales().find(locale=>{
             if (locale.neutral)
             {
                 return false;

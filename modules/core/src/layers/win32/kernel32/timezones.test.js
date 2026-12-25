@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ZONE_KEYS, zoneForYear, zoneNames } from './timezones.js';
+import { zoneKeys, zoneForYear, zoneNames } from './timezones.js';
 
 /**
  * A zone's year as the fields Windows answers: the biases, and each
@@ -50,8 +50,8 @@ test('a year without a change has none; a move for good is "daylight" from 1 Jan
 
 test('only Windows\' keys are zones, listed in their order, named by their key', ()=>{
     assert.equal(zoneForYear('Greenland Daylight Time', 2015), null);
-    assert.ok(ZONE_KEYS.includes('UTC'));
-    assert.deepEqual([...ZONE_KEYS].sort(), ZONE_KEYS);
+    assert.ok(zoneKeys().includes('UTC'));
+    assert.deepEqual([...zoneKeys()].sort(), zoneKeys());
     assert.deepEqual(zoneNames('Greenland Standard Time'),
         { standard: 'Greenland Standard Time', daylight: 'Greenland Daylight Time' });
     assert.deepEqual(zoneNames('UTC-11'), { standard: 'UTC-11', daylight: 'UTC-11' });

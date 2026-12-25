@@ -23,8 +23,10 @@
  * at local midnight is written as the last millisecond of the day before.
  */
 
+import { once } from '../../../system/once.js';
+
 /** CLDR's windowsZones.xml, its territory "001" rows: Windows key, then IANA zone. */
-const WINDOWS_ZONES = [
+const windowsZones = ()=>[
     'Dateline Standard Time|Etc/GMT+12', 'UTC-11|Etc/GMT+11',
     'Aleutian Standard Time|America/Adak', 'Hawaiian Standard Time|Pacific/Honolulu',
     'Marquesas Standard Time|Pacific/Marquesas', 'Alaskan Standard Time|America/Anchorage',
@@ -100,11 +102,11 @@ const WINDOWS_ZONES = [
     'Line Islands Standard Time|Pacific/Kiritimati',
 ];
 
-/** @type {ReadonlyMap<string, string>} */
-const IANA = new Map(WINDOWS_ZONES.map(row=>/** @type {[string, string]} */ (row.split('|'))));
+const iana = once(()=>new Map(windowsZones().map(row=>/** @type {[string, string]} */ (row.split('|')))));
 
 /** The keys as the registry lists them, which EnumDynamicTimeZoneInformation walks. */
-export const ZONE_KEYS = Object.freeze([...IANA.keys()].sort((a, b)=>(a < b ? -1 : a > b ? 1 : 0)));
+export const zoneKeys = once(()=>Object.freeze([...iana().keys()].sort((a, b)=>(
+    a < b ? -1 : a > b ? 1 : 0))));
 
 /** TIME_ZONE_INFORMATION's fields and size. */
 const TZI = Object.freeze({
@@ -246,7 +248,7 @@ const years = new Map();
  * @returns {Uint8Array | null}
  */
 function rulesForYear(key, year){
-    const zone = IANA.get(key);
+    const zone = iana().get(key);
     if (zone === undefined)
     {
         return null;

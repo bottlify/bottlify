@@ -23,8 +23,9 @@
  * DWORD itself; the two LANGIDs are four hex digits.
  */
 
-import { LOCALES, localeByLcid } from './locales.js';
-import { LANGUAGE_ABBREVIATIONS, LANGUAGE_ALPHA3, REGION_ALPHA3 } from './locale-codes.js';
+import { once } from '../../../system/once.js';
+import { localeByLcid, locales } from './locales.js';
+import { languageAbbreviations, languageAlpha3, regionAlpha3 } from './locale-codes.js';
 
 /**
  * @typedef {import('./locales.js').Locale} Locale
@@ -104,8 +105,8 @@ const calendarNames = (days, shortDays, shortestDays, months, shortMonths)=>[
     [T.SMONTHNAME13, ''], [T.SABBREVMONTHNAME13, ''],
 ];
 
-/** en-US, as Windows answers it. @type {LocaleValues} */
-const EN_US = {
+/** en-US, as Windows answers it. @type {() => LocaleValues} */
+const enUs = once(()=>({
     strings: new Map([
         [T.SLANGUAGE, 'English (United States)'], [T.SABBREVLANGNAME, 'ENU'],
         [T.SNATIVELANGNAME, 'English'], [T.SCOUNTRY, 'United States'],
@@ -145,12 +146,12 @@ const EN_US = {
         [T.IFIRSTWEEKOFYEAR, 0], [T.INEGNUMBER, 1], [T.IDEFAULTMACCODEPAGE, 10000],
         [T.IDEFAULTEBCDICCODEPAGE, 37], [T.IDIGITSUBSTITUTION, 1],
     ]),
-};
+}));
 
-/** The invariant locale, LOCALE_INVARIANT, as Windows answers it. @type {LocaleValues} */
-const INVARIANT = {
+/** The invariant locale, LOCALE_INVARIANT, as Windows answers it. @type {() => LocaleValues} */
+const invariant = once(()=>({
     strings: new Map([
-        ...EN_US.strings,
+        ...enUs().strings,
         [T.SLANGUAGE, 'Invariant Language (Invariant Country)'],
         [T.SENGLANGUAGE, 'Invariant Language'], [T.SABBREVLANGNAME, 'IVL'],
         [T.SNATIVELANGNAME, 'Invariant Language'], [T.SCOUNTRY, 'Invariant Country'],
@@ -169,14 +170,14 @@ const INVARIANT = {
         [T.SCONSOLEFALLBACKNAME, ''], [T.SSORTLOCALE, ''],
     ]),
     numbers: new Map([
-        ...EN_US.numbers,
+        ...enUs().numbers,
         [T.ILANGUAGE, 0x007f], [T.IMEASURE, 0], [T.ILDATE, 1], [T.ITIME, 1], [T.ITLZERO, 1],
         [T.IDAYLZERO, 1], [T.IMONLZERO, 1], [T.IPAPERSIZE, 9], [T.IGEOID, 0],
     ]),
-};
+}));
 
 /** @type {Map<number, LocaleValues>} */
-const cache = new Map([[0x0409, EN_US], [0x007f, INVARIANT]]);
+const cache = new Map();
 
 /**
  * What a locale answers. The en-US and invariant answers are written out;
@@ -189,7 +190,8 @@ export function localeValues(locale){
     let values = cache.get(locale.lcid);
     if (values === undefined)
     {
-        values = derive(locale);
+        values = locale.lcid === 0x0409 ? enUs() : locale.lcid === 0x007f ? invariant()
+            : derive(locale);
         cache.set(locale.lcid, values);
     }
     return values;
@@ -223,8 +225,8 @@ const picture = (parts, letters)=>parts.map(part=>{
  * The languages Windows names with their script, by the neutral locales it
  * has for one script of theirs: "zh-Hans", "sr-Latn".
  */
-const SCRIPTED = new Set(LOCALES.filter(locale=>locale.neutral
-    && /-[A-Z][a-z]{3}$/.test(locale.name)).map(locale=>locale.name));
+const scripted = once(()=>new Set(locales().filter(locale=>locale.neutral
+    && /-[A-Z][a-z]{3}$/.test(locale.name)).map(locale=>locale.name)));
 
 /**
  * The language a locale's language names name: its script with it where the
@@ -248,7 +250,7 @@ const languageOf = (tag, language, rest, region)=>{
     try
     {
         const implied = new Intl.Locale(tag).maximize().script;
-        return SCRIPTED.has(`${language}-${implied}`) ? `${language}-${implied}` : language;
+        return scripted().has(`${language}-${implied}`) ? `${language}-${implied}` : language;
     }
     catch (e){
         void e;
@@ -268,7 +270,7 @@ function derive(locale){
     // country, dates and numbers ("en" is in the United States) - and only
     // its identity and its language's names are its own.
     const specific = locale.neutral ? localeByLcid(locale.specific) : null;
-    const base = specific ? localeValues(specific) : EN_US;
+    const base = specific ? localeValues(specific) : enUs();
     const strings = new Map(base.strings);
     const numbers = new Map(base.numbers);
     const tag = locale.name.split('_')[0];
@@ -276,7 +278,7 @@ function derive(locale){
     const region = rest.find(part=>/^([A-Z]{2}|\d{3})$/.test(part)) ?? '';
     const parent = locale.neutral ? '' : tag.split('-').slice(0, -1).join('-');
     const languageTag = languageOf(tag, language, rest, region);
-    const abbreviation = LANGUAGE_ABBREVIATIONS.get(tag)
+    const abbreviation = languageAbbreviations().get(tag)
         ?? (specific ? null : language.toUpperCase());
 
     // A neutral locale's language is its specific locale's: GetLocaleInfoEx
@@ -293,7 +295,7 @@ function derive(locale){
     strings.set(T.SCONSOLEFALLBACKNAME, locale.name);
     strings.set(T.SPARENT, parent);
     strings.set(T.SISO639LANGNAME, language);
-    strings.set(T.SISO639LANGNAME2, LANGUAGE_ALPHA3.get(language) ?? language);
+    strings.set(T.SISO639LANGNAME2, languageAlpha3().get(language) ?? language);
     if (abbreviation !== null)
     {
         strings.set(T.SABBREVLANGNAME, abbreviation);
@@ -320,8 +322,8 @@ function derive(locale){
         return { strings, numbers };
     }
     strings.set(T.SISO3166CTRYNAME, region);
-    strings.set(T.SISO3166CTRYNAME2, REGION_ALPHA3.get(region) ?? region);
-    strings.set(T.SABBREVCTRYNAME, REGION_ALPHA3.get(region) ?? region);
+    strings.set(T.SISO3166CTRYNAME2, regionAlpha3().get(region) ?? region);
+    strings.set(T.SABBREVCTRYNAME, regionAlpha3().get(region) ?? region);
 
     try
     {

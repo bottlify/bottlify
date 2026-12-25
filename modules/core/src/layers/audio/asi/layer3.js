@@ -15,6 +15,7 @@
  * also in the guest's memory. Nothing of the stream is held anywhere else.
  */
 
+import { once } from '../../../system/once.js';
 import {
     HUFFMAN_CODES, TABLE_CODES, TABLE_LINBITS, COUNT1_A, COUNT1_B, BANDS_LONG, BANDS_SHORT,
     PRETAB, SLEN, LSF_SCALEFACTORS, ALIAS, WINDOW,
@@ -76,57 +77,22 @@ function codeTree(codes){
     return Int32Array.from(tree);
 }
 
-/** @type {Record<number, Int32Array>} */
-const TREES = {};
-/** Each table's codes as a tree. */
-function growTrees(){
-    for (const [table, codes] of Object.entries(HUFFMAN_CODES))
-    {
-        TREES[Number(table)] = codeTree(codes);
-    }
-}
-growTrees();
 /** Each table's x and y run 0..size-1: the side of its square. */
 const TABLE_SIZE = { 1: 2, 2: 3, 3: 3, 5: 4, 6: 4, 7: 6, 8: 6, 9: 6, 10: 8, 11: 8, 12: 8,
     13: 16, 15: 16, 16: 16, 24: 16 };
-const COUNT1_TREES = [codeTree(COUNT1_A), codeTree(COUNT1_B)];
 
 /** |i|^(4/3) for every value the largest table and linbits can code. */
-const POW43 = new Float64Array(8207);
-function fillPowers(){
-    for (let i = 0; i < POW43.length; i++)
-    {
-        POW43[i] = i ** (4 / 3);
-    }
-}
-fillPowers();
+const powers = ()=>Float64Array.from({ length: 8207 }, (_, i)=>i ** (4 / 3));
 
 /** 2.4.3.4.10.2: the IMDCT's cosines, 36-point and 12-point. */
-const COS36 = new Float64Array(36 * 18);
-function fillCosines36(){
-    for (let i = 0; i < 36; i++)
-    {
-        for (let k = 0; k < 18; k++)
-        {
-            COS36[i * 18 + k] = Math.cos(Math.PI / 72 * (2 * i + 1 + 18) * (2 * k + 1));
-        }
-    }
-}
-fillCosines36();
-const COS12 = new Float64Array(12 * 6);
-function fillCosines12(){
-    for (let i = 0; i < 12; i++)
-    {
-        for (let k = 0; k < 6; k++)
-        {
-            COS12[i * 6 + k] = Math.cos(Math.PI / 24 * (2 * i + 1 + 6) * (2 * k + 1));
-        }
-    }
-}
-fillCosines12();
+const cosines = (/** @type {number} */ points)=>{
+    const lines = points / 2;
+    return Float64Array.from({ length: points * lines }, (_, at)=>Math.cos(Math.PI / (2 * points)
+        * (2 * Math.floor(at / lines) + 1 + lines) * (2 * (at % lines) + 1)));
+};
 
 /** 2.4.3.4.10.3: the windows by block type (2's is one short window, 12 long). */
-const WINDOWS = [0, 1, 2, 3].map(type=>{
+const windowOf = (/** @type {number} */ type)=>{
     const window = new Float64Array(36);
     for (let i = 0; i < 36; i++)
     {
@@ -151,37 +117,21 @@ const WINDOWS = [0, 1, 2, 3].map(type=>{
         }
     }
     return window;
-});
+};
 
-/** 2.4.3.4.9: alias reduction's butterflies. */
-const ALIAS_CS = ALIAS.map(c=>1 / Math.sqrt(1 + c * c));
-const ALIAS_CA = ALIAS.map(c=>c / Math.sqrt(1 + c * c));
-
-/** Annex A, Figure A.2: the synthesis matrixing N[i][k] and the window D. */
-const MATRIX = new Float64Array(64 * 32);
-function fillMatrix(){
-    for (let i = 0; i < 64; i++)
-    {
-        for (let k = 0; k < 32; k++)
-        {
-            MATRIX[i * 32 + k] = Math.cos((16 + i) * (2 * k + 1) * Math.PI / 64);
-        }
-    }
-}
-fillMatrix();
-const D = new Float64Array(512);
-/** The window from its half, mirrored. */
-function fillWindow(){
+/** Annex A, Figure A.2: the window D from its half, mirrored. */
+function synthesisWindow(){
+    const whole = new Float64Array(512);
     for (let i = 0; i <= 256; i++)
     {
-        D[i] = WINDOW[i] / 65536;
+        whole[i] = WINDOW[i] / 65536;
         if (i > 0)
         {
-            D[512 - i] = (i & 63) === 0 ? D[i] : -D[i];
+            whole[512 - i] = (i & 63) === 0 ? whole[i] : -whole[i];
         }
     }
+    return whole;
 }
-fillWindow();
 
 /**
  * The scalefactor bands of one granule in the order its lines are coded:
@@ -222,8 +172,26 @@ function bandPlan(rate, kind){
     }
     return Int32Array.from(plan);
 }
-const PLANS = BANDS_LONG.map((_, rate)=>({
-    long: bandPlan(rate, 'long'), short: bandPlan(rate, 'short'), mixed: bandPlan(rate, 'mixed'),
+
+/** What decoding reads, made with the first frame: few programs play one. */
+const decoding = once(()=>({
+    /** Each table's codes as a tree, by its number. @type {Record<string, Int32Array>} */
+    trees: Object.fromEntries(Object.entries(HUFFMAN_CODES).map(([table, codes])=>
+        [table, codeTree(codes)])),
+    count1Trees: [codeTree(COUNT1_A), codeTree(COUNT1_B)],
+    pow43: powers(),
+    cos36: cosines(36),
+    cos12: cosines(12),
+    windows: [0, 1, 2, 3].map(windowOf),
+    // 2.4.3.4.9: alias reduction's butterflies.
+    aliasCs: ALIAS.map(c=>1 / Math.sqrt(1 + c * c)),
+    aliasCa: ALIAS.map(c=>c / Math.sqrt(1 + c * c)),
+    // Annex A, Figure A.2: the synthesis matrixing N[i][k].
+    matrix: Float64Array.from({ length: 64 * 32 }, (_, at)=>
+        Math.cos((16 + (at >> 5)) * (2 * (at & 31) + 1) * Math.PI / 64)),
+    synthesis: synthesisWindow(),
+    plans: BANDS_LONG.map((_, rate)=>({ long: bandPlan(rate, 'long'),
+        short: bandPlan(rate, 'short'), mixed: bandPlan(rate, 'mixed') })),
 }));
 
 // The bit reader: one stream of bits at a time, as decoding is one frame at a time.
@@ -279,6 +247,7 @@ const readCode = tree=>{
  * @param {boolean} lsf @param {number} channels @param {number} rate
  */
 function readSideInfo(lsf, channels, rate){
+    const plans = decoding().plans[rate];
     const mainBegin = read(lsf ? 8 : 9);
     read(lsf ? channels : channels === 1 ? 5 : 3);
     /** @type {number[][]} */
@@ -317,8 +286,8 @@ function readSideInfo(lsf, channels, rate){
                 subblockGain[0] = read(3);
                 subblockGain[1] = read(3);
                 subblockGain[2] = read(3);
-                plan = blockType !== 2 ? PLANS[rate].long : mixed ? PLANS[rate].mixed
-                    : PLANS[rate].short;
+                plan = blockType !== 2 ? plans.long : mixed ? plans.mixed
+                    : plans.short;
                 // 2.4.2.7 region0_count's defaults, 8 for a short block and 7
                 // otherwise, count the plan's entries - a short band once per
                 // window; region 1 runs to the end.
@@ -335,7 +304,7 @@ function readSideInfo(lsf, channels, rate){
                 tables[2] = read(5);
                 const count0 = read(4);
                 const count1 = read(3);
-                plan = PLANS[rate].long;
+                plan = plans.long;
                 region1 = BANDS_LONG[rate][Math.min(22, count0 + 1)];
                 region2 = BANDS_LONG[rate][Math.min(22, count0 + count1 + 2)];
             }
@@ -479,6 +448,7 @@ function readLsfScalefactors(g, scale, base, limit, intensityRight){
  * @param {number} end  the bit the granule's code ends at
  */
 function readSpectrum(g, raw, end){
+    const { trees, count1Trees } = decoding();
     raw.fill(0);
     const big = Math.min(576, g.bigValues * 2);
     let line = 0;
@@ -491,7 +461,7 @@ function readSpectrum(g, raw, end){
             continue;
         }
         const linbits = TABLE_LINBITS[select];
-        const symbol = readCode(TREES[table]);
+        const symbol = readCode(trees[table]);
         const size = TABLE_SIZE[/** @type {keyof typeof TABLE_SIZE} */ (table)];
         let x = Math.floor(symbol / size);
         let y = symbol % size;
@@ -514,7 +484,7 @@ function readSpectrum(g, raw, end){
         raw[line] = x;
         raw[line + 1] = y;
     }
-    const tree = COUNT1_TREES[g.count1Table];
+    const tree = count1Trees[g.count1Table];
     // A big values region of an odd pair count leaves the last quadruple
     // half past line 575: its first two lines are kept.
     // `at` moves inside readCode and read.
@@ -552,6 +522,7 @@ function readSpectrum(g, raw, end){
  * @param {Uint8Array} nonzero
  */
 function requantize(g, raw, lines, base, scale, scaleBase, nonzero){
+    const { pow43 } = decoding();
     lines.fill(0, base, base + 576);
     const plan = g.plan;
     const multiplier = g.scaleShift ? 1 : 0.5;
@@ -578,7 +549,7 @@ function requantize(g, raw, lines, base, scale, scaleBase, nonzero){
             }
             any = 1;
             const magnitude = value < 0 ? -value : value;
-            const scaled = (magnitude < POW43.length ? POW43[magnitude] : magnitude ** (4 / 3))
+            const scaled = (magnitude < pow43.length ? pow43[magnitude] : magnitude ** (4 / 3))
                 * gain;
             lines[base + (window < 0 ? first + i : 3 * (first + i) + window)] =
                 value < 0 ? -scaled : scaled;
@@ -698,6 +669,7 @@ const NONZERO = [new Uint8Array(40), new Uint8Array(40)];
  * @param {Granule} g @param {Float32Array} lines @param {number} base @param {Float32Array} overlap
  */
 function hybrid(g, lines, base, overlap){
+    const { aliasCs, aliasCa, windows, cos12, cos36 } = decoding();
     const short = g.blockType === 2;
     const boundaries = short ? (g.mixed ? 2 : 0) : 32;
     for (let sb = 1; sb < boundaries; sb++)
@@ -708,8 +680,8 @@ function hybrid(g, lines, base, overlap){
             const upper = base + sb * 18 + i;
             const a = lines[lower];
             const b = lines[upper];
-            lines[lower] = a * ALIAS_CS[i] - b * ALIAS_CA[i];
-            lines[upper] = b * ALIAS_CS[i] + a * ALIAS_CA[i];
+            lines[lower] = a * aliasCs[i] - b * aliasCa[i];
+            lines[upper] = b * aliasCs[i] + a * aliasCa[i];
         }
     }
     const input = HYBRID_IN;
@@ -731,7 +703,7 @@ function hybrid(g, lines, base, overlap){
         // it gives nothing but what overlaps from before.
         if (any && type === 2)
         {
-            const window = WINDOWS[2];
+            const window = windows[2];
             for (let w = 0; w < 3; w++)
             {
                 for (let i = 3; i < 9; i++)
@@ -739,7 +711,7 @@ function hybrid(g, lines, base, overlap){
                     let sum = 0;
                     for (let k = 0; k < 6; k++)
                     {
-                        sum += input[3 * k + w] * COS12[i * 6 + k];
+                        sum += input[3 * k + w] * cos12[i * 6 + k];
                     }
                     if (i < 6)
                     {
@@ -756,13 +728,13 @@ function hybrid(g, lines, base, overlap){
         }
         else if (any)
         {
-            const window = WINDOWS[type];
+            const window = windows[type];
             for (let i = 9; i < 27; i++)
             {
                 let sum = 0;
                 for (let k = 0; k < 18; k++)
                 {
-                    sum += input[k] * COS36[i * 18 + k];
+                    sum += input[k] * cos36[i * 18 + k];
                 }
                 if (i < 18)
                 {
@@ -802,6 +774,7 @@ const SUBBANDS = new Float64Array(32);
  * @param {Int16Array} pcm @param {number} into  the granule's first sample frame
  */
 function synthesize(lines, base, synth, words, ch, channels, pcm, into){
+    const { matrix, synthesis } = decoding();
     const v = ch * 1024;
     let offset = words[SYNTH_AT + ch];
     for (let t = 0; t < 18; t++)
@@ -828,7 +801,7 @@ function synthesize(lines, base, synth, words, ch, channels, pcm, into){
             let sum = 0;
             for (let k = 0; k < top; k++)
             {
-                sum += MATRIX[i * 32 + k] * SUBBANDS[k];
+                sum += matrix[i * 32 + k] * SUBBANDS[k];
             }
             synth[v + offset + i] = sum;
         }
@@ -845,7 +818,7 @@ function synthesize(lines, base, synth, words, ch, channels, pcm, into){
             let sum = 0;
             for (let i = 0; i < 16; i++)
             {
-                sum += D[j + 32 * i]
+                sum += synthesis[j + 32 * i]
                     * synth[v + ((offset + 128 * (i >>> 1) + (i & 1) * 96 + j) & 1023)];
             }
             const sample = Math.round(sum * 32768);
