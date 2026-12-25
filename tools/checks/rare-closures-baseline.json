@@ -89,8 +89,7 @@
   "(anonymous)",
   "diagnostics",
   "executorRow",
-  "wantExecutor",
-  "watchIdle"
+  "wantExecutor"
  ],
  "modules/core/src/layers/filesystem/internal/iso/source.js": [
   "reader"
@@ -1047,9 +1046,6 @@
  ],
  "modules/core/src/layers/memory/internal/page-holds.js": [
   "write"
- ],
- "modules/core/src/layers/memory/internal/regions.js": [
-  "a list to change over"
  ],
  "modules/core/src/layers/memory/module.js": [
   "compareExchangeU32",
