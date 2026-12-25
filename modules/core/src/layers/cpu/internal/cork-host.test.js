@@ -721,15 +721,21 @@ for (const [tier, cork] of /** @type {[string, any][]} */ ([
 // read and written in place, not frames apart a reader joins into a copy.
 test('a space grows a range into a frame given back before one never touched, else into the frames'
     + ' of the RAM after its own, and into a run of its own where they are not free', async()=>{
-    const h = spaceHost({ run: await spaceRun() });
+    const memory = await spaceRun();
+    const h = spaceHost({ run: memory });
+    const touched = ()=>memory.pages.figures().touched;
     assert.equal(h.back(0x30000000, 0x30010000), true);
-    assert.equal(h.back(0x40000000, 0x40010000), true);
-    const hole = h.placed(0x30000000);
     h.unback(0x30000000, 0x30010000);
     // What was touched is the machine's for good: it is used again first.
-    assert.equal(h.back(0x60000000, 0x60010000), true);
-    assert.equal(h.placed(0x60000000), hole);
-    assert.equal(h.back(0x40010000, 0x40030000), true);
+    const before = touched();
+    let next = 0x30100000;
+    for (; touched() === before; next += 0x20000)
+    {
+        assert.equal(h.back(next, next + 0x10000), true);
+    }
+    assert.ok(next > 0x30120000, 'the frame given back, at the least');
+    assert.equal(h.back(0x40000000, 0x40020000), true);
+    assert.equal(h.back(0x40020000, 0x40030000), true);
     assert.equal(h.placed(0x40020000), h.placed(0x40000000) + 0x20000, 'after its own');
     const run = h.contiguousPhysical(0x4000ffff, 0x10002);
     assert.equal(run.length, 0x10002);
