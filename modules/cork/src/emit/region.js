@@ -126,8 +126,8 @@ const MATH_IMPORTS = Object.freeze([
  * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
  * @param {number | bigint} [range]  where the process's range lies, for regions whose last
  *     parameter carries it (`Width.range`) in place of ebx: a memory64's an i64
- * @param {((label: number, budget: number, index: number) => number) | null} [doorstep]  long
- *     mode's way in with no bigint made of a register (`buildHelpersModule`)
+ * @param {((label: number, budget: number, index: number) => number) | null} [doorstep]  the
+ *     way in with no object made of a register (`buildHelpersModule`)
  * @param {number} [index]  the function's place in the table it goes by, or -1
  * @returns {number} the exit code
  */

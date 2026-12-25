@@ -113,7 +113,8 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
     // A memory64's range is an i64, past 4 GiB as may be, and the code's addresses offsets
     // from it (`Body.memory64`): the bases too.
     const wide = layout.address === 'i64';
-    const rangeParam = widthOf(emitLayout, found).range === undefined ? undefined
+    const emitWidth = widthOf(emitLayout, found);
+    const rangeParam = emitWidth.range === undefined ? undefined
         : wide ? BigInt(rangeAt) : rangeAt;
     /** @param {number} at */
     const constant = at=>new WebAssembly.Global({ value: 'i32', mutable: false }, at);
@@ -274,7 +275,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
     const sharesStore = sharedStoreOf(settings.store ?? null);
     return { memory, layout, sharedLayout, config, imports, features, nowMs, ramOf, codeBase,
         read, settings, cacheVersion, clock, formOptions, formedAs, formHere, leaveOut, found,
-        emitLayout, rangeParam, baseGlobals, sharedMemory, codeShared, pages, codePages,
+        emitLayout, emitWidth, rangeParam, baseGlobals, sharedMemory, codeShared, pages, codePages,
         table, resumable, entries, facts, view, guestBytes, readsHere, bytesAt, copiesCode,
         counterWord, profiling,
         transfersCounted, sharesStore };
