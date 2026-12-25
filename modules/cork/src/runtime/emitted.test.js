@@ -351,6 +351,8 @@ const EMITTED = {
     290: 'aa03cfbad8d46e58',
     // Those of 290 and 297.
     300: '33c0b4116ae1d266',
+    // A double loaded into the x87 that no operation takes is made quiet.
+    302: '33c0b4116ae1d266',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */
