@@ -217,11 +217,6 @@ engine's own cabinet and installer-database readers; without them every row is "
 The report is `to_install/vcredist/matrix/report.md`, or `--out DIR`. Run it after any change to
 activation contexts, the loader's search or a runtime the engine answers itself.
 
-`tools/checks/arg-bytes-audit.mjs <spec directory>` checks the bytes every stdcall
-entry of the win32 layer pops against Wine's export spec files kept locally:
-one argument too many moves the caller's stack a call at a time, and the
-program returns to nowhere far from the call that did it.
-
 ## [`frames.mjs`](frames.mjs): where a frame's time goes
 
 The whole-run scenario is the wrong question for a frame rate: a run is

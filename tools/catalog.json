@@ -953,18 +953,6 @@
    "kind": "instrument"
   },
   {
-   "path": "tools/checks/arg-bytes-audit.mjs",
-   "category": "checks",
-   "browser": false,
-   "question": "Do our stdcall entries pop the bytes Windows' do?",
-   "command": "node tools/checks/arg-bytes-audit.mjs <Wine spec directory> [--all]",
-   "tests": [],
-   "sample": "2641 stdcall entries checked, 0 pop a different number of bytes",
-   "source": "arg-bytes-audit.mjs dbg/wine-specs",
-   "read": "Every stdcall entry of the win32 layer against its Wine spec; a line per entry that pops another number of bytes, each one a caller's stack moved a call at a time. Run by hand: the specs are fetched once (import-audit --fetch-specs) and not kept in the repository.",
-   "kind": "instrument"
-  },
-  {
    "path": "tools/checks/loaded-source.mjs",
    "category": "checks",
    "browser": false,
@@ -994,13 +982,18 @@
    "path": "tools/checks/diff-handlers.mjs",
    "category": "checks",
    "browser": false,
-   "question": "Do two checkouts' win32 handlers do the same for the same calls, each through its own decode of the arguments?",
-   "command": "node tools/checks/diff-handlers.mjs <old checkout> [--bits 32|64] [--only REGEXP] [--calls N] [--seed N]",
-   "tests": [],
-   "sample": "KERNEL32.dll!DeleteAtom: ffffffff was, ffff is: ffffffff:ffffffff ffff\ndiff-handlers: 9414 handlers at 32 bits, 8 calls each: 1 differ, 1 not steady (msvcrt.dll!rand_s), 1 did not come back (msvcrt.dll!_memicmp_l)",
-   "source": "diff-handlers.mjs <97b349e> --bits 32 --calls 8, the bridge's decode by kind at both widths against the tree before it, 2026-12-23",
-   "read": "A line for each function that differs: what it answered in the old tree and in the new, whether the memory it wrote differs, and the slots it was given (high:low). Here DeleteAtom, handed an ATOM with ones above it, answers the sixteen bits. Not steady: two calls of the old tree differ by themselves. Did not come back: stopped after eight seconds, and not compared.",
-   "kind": "instrument"
+   "question": "Do two checkouts' win32 handlers, or their COM methods, do the same for the same calls, each through its own decode of the arguments?",
+   "command": "node tools/checks/diff-handlers.mjs <old checkout> [--new CHECKOUT] [--bits 32|64] [--only REGEXP] [--calls N] [--seed N] [--methods] [--exact]",
+   "tests": [
+    "tools/checks/method-tables.test.js"
+   ],
+   "sample": "win32/ieframe/browser.js!put_Silent#1: , made given (32769) .state.flags.Silent = boolean0 was, , made given (4294934529) .state.flags.Silent = boolean0 is: 7ffe8000 bb1d3de:8001\ndiff-handlers: 2084 methods at 64 bits, 12 calls each: 20 differ, 5 not steady (graphics/seam/vtables.js!GetDDInterface#1), 5 did not come back (graphics/seam/vtables.js!OMSetRenderTargets#1)",
+   "source": "diff-handlers.mjs <00b0e8f80> --new <c4d6ed763> --methods, the declarations against the tree before them, 2026-12-24, lines cut",
+   "read": "A line for each that differs: what it answered in the old tree and in the new, with --methods what it was handed and did to its object, whether the memory it wrote differs, and the slots it was given (high:low). Here a VARIANT_BOOL of 0x8001 came as it stood and now comes by its sign; the method did the same. With --exact the slots hold what a compiler leaves, so what still differs is not a slot's leftover. Not steady: two calls of the old tree differ by themselves. Did not come back: stopped after eight seconds, and not compared.",
+   "kind": "instrument",
+   "parts": [
+    "tools/checks/method-tables.mjs"
+   ]
   },
   {
    "path": "tools/checks/unused-code.mjs",
@@ -1574,6 +1567,7 @@
    "command": "node tools/checks/check-wide-addresses.mjs [--list] [--high 0x90100000] [--known FILE] [--write-known] [--trace]",
    "tests": [
     "tools/checks/check-wide-addresses.test.js",
+    "tools/checks/wide-structures.test.js",
     "tools/checks/whole-sizes.test.js",
     "tools/checks/exports-register.test.js"
    ],
@@ -1679,22 +1673,15 @@
    "tests": []
   },
   {
-   "path": "tools/checks/check-overlapped-layout.mjs",
-   "category": "checks",
-   "kind": "check",
-   "browser": false,
-   "question": "OVERLAPPED's offsets are written in one file",
-   "command": "npm run check:boundaries",
-   "tests": []
-  },
-  {
    "path": "tools/checks/check-struct-tables.mjs",
    "category": "checks",
    "kind": "check",
    "browser": false,
-   "question": "no structure's offsets are written down by hand past the baseline",
-   "command": "node tools/checks/check-struct-tables.mjs [--write] [--list]",
-   "tests": [],
+   "question": "no structure's offsets are written down by hand past the baseline: a table of them, or guest memory read at an address and a number",
+   "command": "node tools/checks/check-struct-tables.mjs [--write] [--list [part of a path]]",
+   "tests": [
+    "tools/checks/check-struct-tables.test.js"
+   ],
    "parts": [
     "tools/checks/struct-tables-baseline.json"
    ]
@@ -1861,7 +1848,7 @@
    "category": "checks",
    "kind": "check",
    "browser": false,
-   "question": "A UTF-16 read's limit is in bytes",
+   "question": "A UTF-16 string read with the width named is given its limit in bytes, by the guest's present readers",
    "command": "npm run check:boundaries",
    "tests": [
     "tools/checks/check-wide-limits.test.js"
@@ -1876,17 +1863,6 @@
    "command": "npm run check:boundaries",
    "tests": [
     "tools/checks/check-buffer-words.test.js"
-   ]
-  },
-  {
-   "path": "tools/checks/check-wide-arguments.mjs",
-   "category": "checks",
-   "kind": "check",
-   "browser": false,
-   "question": "A host function or COM method taking a 64-bit, floating or wide structure argument by value says so to the bridge, for an x86-64 caller, and keeps an address the bridge hands it whole",
-   "command": "npm run check:boundaries",
-   "tests": [
-    "tools/checks/check-wide-arguments.test.js"
    ]
   },
   {
@@ -2105,17 +2081,6 @@
    "tests": [],
    "parts": [
     "tools/generators/x64-edges.s"
-   ]
-  },
-  {
-   "path": "tools/generators/sign-specs.mjs",
-   "category": "generators",
-   "kind": "generator",
-   "browser": false,
-   "question": "Move each signature comment over a host function into its spec as sig, and take out the fields the signature derives (--table <module> gives the specs an old table of address arguments knew by name theirs)",
-   "command": "node tools/generators/sign-specs.mjs [--write] [--table <module>] [path...]",
-   "tests": [
-    "tools/generators/sign-specs.test.js"
    ]
   },
   {
