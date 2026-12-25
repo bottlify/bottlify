@@ -3504,11 +3504,9 @@ its birth: 49 MiB of a bottle at four, used or not. *2026-12-24.*
 
 **A343. A thread that fills an executor lives beside the process's own.** On Windows any processor
 does; here the process's own thread also plays the graphics' commands and answers every host call,
-and a game's main thread stood behind both while the other executor idled. Found by its last
-seconds, alone at it, it lives on another that is open, and the short threads live here: one of
-those there while it waited a moment had it find its executor taken. A level's load by another
-thread does not move it. Its affinity mask goes before, and so does a rate of calls that keeps it
-here (`HOST_BOUND`). Two that fill one each stay as they are. On the owner's machine, two executors,
-one pair each, the first thread put there from its start: Doom 3 34 to 36 frames a second for 25 to
-27, System Shock 6.65 for 3.54. Whether another program loses by it is not measured:
-`cpu.fillerBeside: false` puts it back. *2026-12-25.*
+and a game's main thread stood behind both while the other executor idled. Found by its last seconds,
+alone at it, it lives on another that is open, and the short threads live here. Its affinity mask
+goes before, and so does a rate of calls that keeps it here (`HOST_BOUND`). Two that fill one each
+stay as they are. On the owner's machine, two executors, one pair each, the first thread put there
+from its start: Doom 3 34 to 36 frames a second for 25 to 27, System Shock 6.65 for 3.54. Whether
+another program loses by it is not measured: `cpu.fillerBeside: false` puts it back. *2026-12-25.*
