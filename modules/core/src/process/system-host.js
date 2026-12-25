@@ -470,9 +470,6 @@ export async function buildSystemHost(deps){
             { name: 'audio', status: 'ready', metrics: output?.diagnostics() ?? {} },
             { name: 'windows', status: 'ready',
                 metrics: system.windows.manager.diagnostics() },
-            // The bundle, mounted here for every process to read.
-            { name: 'system-bundle', status: 'ready',
-                metrics: { bytesHeld: { heaps: blocks?.held?.() ?? {} } } },
             // The run's translation store, which only this thread holds, and the
             // compiled modules it keeps alive for the processes in workers.
             { name: 'system-store', status: 'ready',

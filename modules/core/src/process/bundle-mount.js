@@ -36,7 +36,7 @@ import { URGENT, notKept } from '../layers/filesystem/internal/urgent.js';
  *     ranges: () => { requests: number, bytes: number }, ahead: () => number,
  *     stop: () => Promise<void> | void, refetched: () => { blocks: number, bytes: number },
  *     decoded: () => { blocks: number, bytes: number, ms: number },
- *     held: () => Record<string, number | string>, registry: Promise<any>,
+ *     registry: Promise<any>,
  *     layerRegistries?: Promise<any[]> } & BlockBringer} MountedBundle
  *     `layerRegistries`: the hives the layers carry, the first layer's first.
  */
@@ -709,7 +709,6 @@ export async function mountBundle({ options, events, translationStore, home, fra
         decoded: ()=>/** @type {any} */ (added(one=>one.decoded())),
         unpacked: ()=>/** @type {any} */ (added(one=>one.unpacked())),
         ranges: ()=>/** @type {any} */ (added(one=>one.ranges())),
-        held: ()=>added(one=>one.held()),
         async stop(){
             await Promise.all(mounted.map(one=>one.stop()));
         },
@@ -739,7 +738,6 @@ const NO_BOTTLE = Object.freeze({
     ranges: ()=>({ requests: 0, bytes: 0 }),
     decoded: ()=>({ blocks: 0, bytes: 0, ms: 0 }),
     unpacked: ()=>({ blocks: 0, bytes: 0, opened: 0, lost: 0 }),
-    held: ()=>({}),
     registry: Promise.resolve(null),
 });
 
@@ -1827,13 +1825,6 @@ async function mountOneBundle(deps){
         refetched: ()=>({ ...refetched }),
         decoded: ()=>({ ...decoded }),
         unpacked: ()=>unpacker?.counts() ?? { blocks: 0, bytes: 0, opened: 0, lost: 0 },
-        /**
-         * What the bundle holds that no account counts: its keeper's index (its
-         * blocks are the run's account's, kind `blocks`, `memory-zones.js`).
-         */
-        held: ()=>({
-            blockIndex: cache.diagnostics().cellar?.indexBytes ?? NOT_MEASURED,
-        }),
         /** Range requests made and bytes asked for, ever. */
         ranges: ()=>({ ...ranges }),
         stop(){

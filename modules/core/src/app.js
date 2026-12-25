@@ -1917,11 +1917,8 @@ async function buildApp(options){
      *          refetched: () => { blocks: number, bytes: number },
      *          ranges: () => { requests: number, bytes: number },
      *          decoded?: () => { blocks: number, bytes: number, ms: number },
-     *          held?: () => Record<string, number | string>,
      *          registry: Promise<any> } | null} */
     let blocks = null;
-    /** Whether this process mounted the bundle, and so reports what its pools hold. */
-    let mountedBlocks = false;
     /**
      * Where a thread's environment block comes from, once the process has
      * one to hand out. Every thread needs its own: FS points at it, and a
@@ -2044,8 +2041,6 @@ async function buildApp(options){
      * @type {import('@bottlify/cellar').Table | null}
      */
     let bundleFigures = null;
-    /** And the heaps its index takes, which no account counts. @type {any} */
-    let bundleHeld = null;
 
     // A call that is waiting -- a message loop with an empty queue -- is let go
     // once per scheduler turn to look again.
@@ -2262,7 +2257,6 @@ async function buildApp(options){
         return fetchedBy(()=>/** @type {any} */ (blocks).fetch(needed)).finally(()=>{
             // What the bundle's ranges have spanned, as they stand once the wait is over.
             bundleFigures?.set(0, 1, blocks?.ranges().bytes ?? 0);
-            bundleHeld?.set('bundleIndex', blocks?.held?.().blockIndex ?? NOT_MEASURED);
             fetching--;
             if (fetching === 0)
             {
@@ -2334,7 +2328,6 @@ async function buildApp(options){
 
     const journal = core.api('log');
     bundleFigures = journal.metrics.counters('app', APP_COUNTERS);
-    bundleHeld = journal.metrics.held('app', 'heaps', ['bundleIndex']);
     // The run's processes share one event bus and one journal, so only the
     // machine that made the journal writes the bus into it, and straight into
     // the journal rather than through its own view: that view closes with the
@@ -2394,7 +2387,6 @@ async function buildApp(options){
     // and every process after it mounts the same one, rather than each reading
     // the index again and filling a second cache from the network beside the
     // first.
-    mountedBlocks = !options.system?.bundle;
     blocks = options.system?.bundle
         ?? await mountBundle({ options, events, translationStore,
             home: /** @type {any} */ (options.cache).home,
@@ -3644,7 +3636,6 @@ async function buildApp(options){
         fetched: ()=>fetched,
         fetching: ()=>fetching,
         mainModule: ()=>mainModule,
-        mountedBlocks: ()=>mountedBlocks,
         paused: ()=>paused,
     });
 }
