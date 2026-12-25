@@ -76,43 +76,107 @@ const DWORD_KINDS = Object.freeze({ u32: ArgumentKind.U32, handle: ArgumentKind.
 const AS_THEY_STAND = new Set([ArgumentKind.WORD, ArgumentKind.QUAD, ArgumentKind.F32,
     ArgumentKind.F64, ArgumentKind.STRUCT, ArgumentKind.IPTR]);
 
+/** The slots of the plan being made, as many as a call can have. */
+const MOST_SLOTS = 256;
+const found = { kinds: new Uint8Array(MOST_SLOTS), word: new Uint16Array(MOST_SLOTS),
+    words: new Uint8Array(MOST_SLOTS) };
+/**
+ * Every plan made, by its hash: the thousands of functions have some hundred between them.
+ *
+ * @type {Map<number, ArgumentPlan & { next?: any }>}
+ */
+const plans = new Map();
+
+/** @param {ArgumentPlan} plan */
+const isFound = ({ kinds, words })=>{
+    for (let slot = 0; slot < kinds.length; slot++)
+    {
+        if (kinds[slot] !== found.kinds[slot] || words[slot] !== found.words[slot])
+        {
+            return false;
+        }
+    }
+    return true;
+};
+
+/** What the dword `word` of a call begins. @param {number} word @param {Declared} declared */
+function kindAt(word, declared){
+    const { quadwords, floats, structs, addresses, sizes, numbers, dwords } = declared;
+    if (structs?.[word] !== undefined)
+    {
+        return ArgumentKind.STRUCT;
+    }
+    const float = floats?.[word];
+    if (float !== undefined)
+    {
+        return float === 'f64' ? ArgumentKind.F64 : ArgumentKind.F32;
+    }
+    if (quadwords?.includes(word))
+    {
+        return ArgumentKind.QUAD;
+    }
+    if (addresses?.includes(word))
+    {
+        return ArgumentKind.PTR;
+    }
+    if (sizes?.includes(word))
+    {
+        return ArgumentKind.SIZE;
+    }
+    const number = numbers?.[word];
+    if (number !== undefined)
+    {
+        return number === 'iptr' ? ArgumentKind.IPTR : ArgumentKind.UPTR;
+    }
+    const dword = dwords?.[word];
+    return dword === undefined ? ArgumentKind.WORD : DWORD_KINDS[dword];
+}
+
 /**
  * The slots of a signature of `count` dwords, by what it declares: a
  * quadword or a double one slot of two dwords, a structure one slot holding a
- * pointer to it, any other dword a slot of its own.
+ * pointer to it, any other dword a slot of its own. Alike for functions declared alike.
  *
  * @param {number} count @param {Declared} declared
  * @returns {ArgumentPlan}
  */
 export function argumentPlan(count, declared){
-    const { quadwords, floats, structs, addresses, sizes, numbers, dwords } = declared;
-    /** @type {number[][]} */
-    const slots = [];
+    let slots = 0;
+    let typed = 0;
+    let hash = count;
     for (let word = 0; word < count;)
     {
-        const float = floats?.[word];
-        const struct = structs?.[word];
-        const [kind, words] = struct !== undefined ? [ArgumentKind.STRUCT, struct]
-            : float === 'f64' ? [ArgumentKind.F64, 2]
-                : float === 'f32' ? [ArgumentKind.F32, 1]
-                    : quadwords?.includes(word) ? [ArgumentKind.QUAD, 2]
-                        : addresses?.includes(word) ? [ArgumentKind.PTR, 1]
-                            : sizes?.includes(word) ? [ArgumentKind.SIZE, 1]
-                                : numbers?.[word] === 'iptr' ? [ArgumentKind.IPTR, 1]
-                                    : numbers?.[word] === 'uptr' ? [ArgumentKind.UPTR, 1]
-                                        : dwords?.[word] ? [DWORD_KINDS[dwords[word]], 1]
-                                            : [ArgumentKind.WORD, 1];
-        slots.push([kind, word, words]);
+        const kind = kindAt(word, declared);
+        const words = kind === ArgumentKind.STRUCT ? declared.structs?.[word] ?? 1
+            : kind === ArgumentKind.F64 || kind === ArgumentKind.QUAD ? 2 : 1;
+        typed += AS_THEY_STAND.has(kind) ? 0 : 1;
+        found.kinds[slots] = kind;
+        found.word[slots] = word;
+        found.words[slots++] = words;
+        hash = Math.imul(hash ^ kind << 8 ^ words, 0x01000193);
         word += words;
     }
-    const typed = slots.flatMap(([kind], slot)=>(AS_THEY_STAND.has(kind) ? [] : [slot]));
-    return {
-        typed: typed.length > 0 ? Uint8Array.from(typed) : null,
-        kinds: Uint8Array.from(slots, slot=>slot[0]),
-        word: Uint16Array.from(slots, slot=>slot[1]),
-        words: Uint8Array.from(slots, slot=>slot[2]),
-        count,
-    };
+    const alike = plans.get(hash);
+    for (let plan = alike; plan; plan = plan.next)
+    {
+        if (plan.count === count && plan.kinds.length === slots && isFound(plan))
+        {
+            return plan;
+        }
+    }
+    const kinds = found.kinds.slice(0, slots);
+    const plan = { typed: typed > 0 ? new Uint8Array(typed) : null, kinds,
+        word: found.word.slice(0, slots), words: found.words.slice(0, slots), count,
+        next: alike };
+    for (let slot = 0, at = 0; slot < slots; slot++)
+    {
+        if (plan.typed && !AS_THEY_STAND.has(kinds[slot]))
+        {
+            plan.typed[at++] = slot;
+        }
+    }
+    plans.set(hash, plan);
+    return plan;
 }
 
 /** The high halves an address can have: user space ends below 2^53 (and Windows' below 2^47). */
