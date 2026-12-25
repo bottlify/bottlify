@@ -44,12 +44,11 @@ export function prepareModule(m, layout, features, memory, options){
     return context;
 }
 
-/** @type {typeof emitter.emitRegion} */
-export function emitRegion(context, formed, options){
+/** @type {typeof emitter.emitRegionTo} */
+export function emitRegionTo(to, context, formed, options){
     const start = performance.now();
-    const result = emitter.emitRegion(context, formed, options);
+    emitter.emitRegionTo(to, context, formed, options);
     clocks.emit += performance.now() - start;
-    return result;
 }
 
 /** @type {typeof emitter.finishModule} */
