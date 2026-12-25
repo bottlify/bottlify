@@ -223,7 +223,8 @@ export const SETTINGS = {
     flatSpace: { kind: 'debug', value: true,
         doc: 'A process\'s memory asked for as one run, which its translated code addresses with'
             + ' no table read; the frame table where none is had, and in a region that keeps'
-            + ' missing the run. `false` keeps every process to the table.' },
+            + ' missing the run. `false` keeps every process to the table; `true`, named, has the'
+            + ' run on JavaScriptCore too.' },
     // Left unset, reads are wrapped into RAM (one `and` for a shift, a load and
     // a branch) until the program first touches a closed page where it is
     // tested -- the interpreter, a store -- and tested from then on

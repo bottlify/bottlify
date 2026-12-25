@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import * as matrices from './matrix.js';
 import { bytesMadeIn } from './allocation-by-file.fixture.js';
 import { glRun } from './run.fixture.js';
+import { liesIn } from '../../../system/buffer-now.js';
 
 /**
  * Where the matrices lie and what working on them costs. The module is read
@@ -25,7 +26,7 @@ test('a context\'s matrices lie in one place of the run\'s memory, every cell a 
         placed.operand, placed.product, placed.mvp, placed.inverse, placed.transposed];
     for (const cell of cells)
     {
-        assert.equal(cell.buffer, glRun.memory.buffer, 'a cell is a view of the run\'s memory');
+        assert.ok(liesIn(cell, glRun.memory), 'a cell is a view of the run\'s memory');
     }
     assert.deepEqual([...placed.modelview.current], [...M.IDENTITY], 'a stack starts at identity');
     placed.give();
@@ -118,7 +119,7 @@ test('a context places its matrices when first asked and gives them back when de
     deleted.glLoadIdentity();
     kept.glTranslatef(1, 2, 3);
     assert.notDeepEqual(used(), before, 'each placed its own');
-    assert.equal(kept.matrices.modelview.current.buffer, glRun.memory.buffer);
+    assert.ok(liesIn(kept.matrices.modelview.current, glRun.memory));
     deleted.destroy();
     root.close();
     assert.deepEqual(used(), before, 'every place is the run\'s again');

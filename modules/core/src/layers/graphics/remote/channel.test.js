@@ -173,6 +173,43 @@ test('a long turn flushes at the fractional gap, even before its end', ()=>{
     assert.ok(s.batches[1] > 128);
 });
 
+// A growth is met in the middle of an access to the memory that grew: a wait there would let its
+// frames go under it.
+test('the memory\'s growth waits for no room in a full ring, and is read before the call after it',
+    ()=>{
+        const replies = createRingMemory({ capacity: 1024, align: 8 });
+        const rings = { replies, calls: createRingMemory({ capacity: 1024, align: 8,
+            roomBell: replies.bell }) };
+        /** @type {(string | number)[]} */
+        const read = [];
+        const calls = openRingIn(rings.calls, (kind, buffer, start, length)=>{
+            const bytes = buffer.slice(start, start + length);
+            read.push(kind === KIND.GREW ? new Float64Array(bytes)[1] : 'batch');
+        });
+        let waits = 0;
+        const made = createSender({ rings, serve: false, later: ()=>{}, whileFull: ()=>{
+            waits++;
+            calls.drain();
+        } });
+        const wanted = [];
+        for (let length = 1; length <= 200; length++)
+        {
+            const before = waits;
+            made.grew(0, length);
+            assert.equal(waits, before, `growth ${length} waited`);
+            made.writing();
+            made.writer.u8(0x55);
+            made.called(WAIT.NONE, 'Draw');
+            made.flush();
+            wanted.push(length, 'batch');
+        }
+        calls.drain();
+        assert.ok(waits > 5, `the ring was full ${waits} times`);
+        assert.deepEqual(read, wanted);
+        made.close();
+        calls.close();
+    });
+
 test('a call that waits for its answer goes at once, with what the turns before it left', ()=>{
     const s = sender(1);
     s.turn();
