@@ -49,6 +49,13 @@ const functionOf = scope=>{
     return at;
 };
 
+/** The kind of a place that goes over a list by an iterator: an array taken apart, `for...of`.
+ * WebKitGTK 2.52 makes one where the optimiser has not compiled the function yet, and none once
+ * it has; Bun 1.4.5 none in either, so its count bears none of them out. */
+export const ITERATOR = 'iterator before the optimiser';
+/** @param {any} node @param {any} parent */
+const walks = (node, parent)=>node.type === 'ForOfStatement' || (node.type === 'ArrayPattern'
+    && !(parent.type === 'AssignmentExpression' && parent.right.type === 'ArrayExpression'));
 const ARITHMETIC = new Set(['+', '-', '*', '/', '%', '**', '&', '|', '^', '<<', '>>']);
 /** Whether an expression says itself that it is a bigint. @param {any} node @returns {boolean} */
 const isBig = node=>node.type === 'Literal' ? typeof node.bigint === 'string'
@@ -116,6 +123,15 @@ export function countedPlaces(text, { counters, next }){
     const counted = new Map();
     /** @type {Map<any, string>} */
     const names = new Map();
+    /** The counter of a loop's body, given before it is come to. @param {any} loop */
+    const turnOf = ({ body })=>{
+        if (!counted.has(body))
+        {
+            counted.set(body, next());
+            put.push([body.range[0] + 1, `${counters}[${counted.get(body)}]++;`]);
+        }
+        return /** @type {number} */ (counted.get(body));
+    };
     /** A counter that moves as the expression is reached. @param {any} node */
     const around = node=>{
         const own = next();
@@ -137,7 +153,7 @@ export function countedPlaces(text, { counters, next }){
             counter = around(node);
         }
         else if (counter >= 0 && parent.type === 'BlockStatement'
-            && node.type === 'VariableDeclaration')
+            && /^(?:VariableDeclaration|ForOfStatement|ExpressionStatement)$/.test(node.type))
         {
             counter = next();
             put.push([node.range[0], `${counters}[${counter}]++;`]);
@@ -178,13 +194,20 @@ export function countedPlaces(text, { counters, next }){
             }
             counter = own;
         }
+        if (counter >= 0 && walks(node, parent))
+        {
+            places.push({ kind: ITERATOR, line, name: within, counter });
+        }
         for (const key of Object.keys(node))
         {
+            // What a loop takes each one apart into runs at each turn, as its body does.
+            const turns = node.type === 'ForOfStatement' && key !== 'right'
+                && node.body.type === 'BlockStatement' && counter >= 0 ? turnOf(node) : counter;
             for (const child of [node[key]].flat())
             {
                 if (typeof child?.type === 'string' && child.loc)
                 {
-                    visit(child, node, within, counter, chained);
+                    visit(child, node, within, turns, chained);
                 }
             }
         }
