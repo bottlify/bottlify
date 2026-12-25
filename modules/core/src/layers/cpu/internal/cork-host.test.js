@@ -346,13 +346,14 @@ test('an interpreted slice looks at its time after a chunk of work or a call int
     const h = timed();
     // dec ecx; jnz -3, for ever.
     load(h, 0x12000, [0x49, 0x75, 0xfd]);
-    looks = 0;
-    for (let slice = 0; slice < 50; slice++)
+    for (let slice = 0; slice < 100; slice++)
     {
+        // The translator looks as the loop is handed to it, once, some twenty slices in.
+        looks = slice === 50 ? 0 : looks;
         assert.equal(h.runSlice(100, false, true), 100);
     }
-    // One is the first slice's own, whatever it runs; its start is the reading the thread has.
-    assert.ok(looks <= 1, `${looks} looks in fifty short slices`);
+    // A slice's start is the reading the thread has.
+    assert.equal(looks, 0, 'looks in fifty short slices');
     looks = 0;
     h.runSlice(1 << 16, false, true);
     assert.ok(looks >= 4 && looks <= 8, `${looks} looks in 65536 instructions`);
