@@ -65,6 +65,7 @@ the reference arm of a differential gate.
 | `precise` | `false` | x87 exception flags, signalling NaNs, underflow, C1 and the flags an instruction leaves undefined kept as the processor keeps them; the conformance tests and the hardware corpus turn it on. |
 | `exactNaN` | `false` | Every NaN a float operation makes carries x86's sign, not the host's. |
 | `flatSpace` | `true` | A process's memory asked for as one run, which its translated code addresses with no table read; the frame table where none is had, and in a region that keeps missing the run. `false` keeps every process to the table; `true`, named, has the run on JavaScriptCore below 640 MiB too. |
+| `wholeBottle` | `false` | `true` makes the run's memory at the bottle's whole length and never grows it: JavaScriptCore writes every page a memory grows by, and none of one made so long, but puts its collections off by that length. |
 | `checkReads` | unset | `true` tests every read's pages from the start, `false` never closes a page; unset, reads are wrapped into RAM until the program first faults on a closed page, and tested from then on. |
 | `looseStacks` | `true` | `false` tests the pages of every store through `esp`. |
 | `callReturn` | `true` | `false` makes every call and return out of a region a transfer through the entry hash. |

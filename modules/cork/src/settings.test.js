@@ -52,6 +52,8 @@ function hostReads(){
         ...namesRead(host, ['\\bcorkConfig\\??\\.', '\\bconfig\\.cork\\??\\.',
             '\\bsettings\\.cork\\??\\.']),
         ...namesRead(read('./machine.js'), ['\\bconfig\\.']),
+        // The run's memory is made before any host of it.
+        ...namesRead(read('../../core/src/app.js'), ['\\boptions\\.cork\\?\\.config\\?\\.']),
     ]);
 }
 

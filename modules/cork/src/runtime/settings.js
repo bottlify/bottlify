@@ -225,6 +225,10 @@ export const SETTINGS = {
             + ' no table read; the frame table where none is had, and in a region that keeps'
             + ' missing the run. `false` keeps every process to the table; `true`, named, has the'
             + ' run on JavaScriptCore below 640 MiB too.' },
+    wholeBottle: { kind: 'debug', value: false,
+        doc: '`true` makes the run\'s memory at the bottle\'s whole length and never grows it:'
+            + ' JavaScriptCore writes every page a memory grows by, and none of one made so long,'
+            + ' but puts its collections off by that length.' },
     // Left unset, reads are wrapped into RAM (one `and` for a shift, a load and
     // a branch) until the program first touches a closed page where it is
     // tested -- the interpreter, a store -- and tested from then on
