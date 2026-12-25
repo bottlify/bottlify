@@ -52,7 +52,8 @@ for (const [name, batches] of /** @type {const} */ ([['32 bits', batchesOf(32, o
 {
     const { batches: count, regions, taken, refused, thrown, bytes, differ, differences } =
         compareEmitters(emitBatch, other.emitBatch, batches, { watch, took: other.taken });
-    console.log(`${name}: ${count} batches, ${regions} regions, ${taken} by the second, ${refused} refused, ${thrown
+    console.log(`${name}: ${count} batches, ${regions} regions, ${
+        taken} by the second, ${refused} refused, ${thrown
     } batches refused whole, ${bytes} bytes; ${differ} batches differ`);
     differences.forEach(one=>console.error(`  ${one}`));
     if (regions > 0 && taken === 0)
