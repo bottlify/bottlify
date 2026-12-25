@@ -10,7 +10,7 @@
  * through another, every record built and read where it lies.
  *
  * A record is a body - a batch of calls as `wire.js` writes them, a value the
- * played side says, or nothing for a mark - and a tail after it: what it is
+ * played side says, or where the program's memory lies now - and a tail after it: what it is
  * (`KIND`), a number it carries and the time it was sent at on the clock both
  * threads read. The tail is written as the record ends, so it is the writer's
  * however long the record grew.
@@ -143,8 +143,8 @@ export function ringsAt(memory, [calls, replies, at]){
 export const KIND = Object.freeze({
     /** a batch of calls (`wire.js`) */
     BATCH: 1,
-    /** a mark the writing side placed among its batches; its number says which */
-    MARK: 3,
+    /** the program's memory grew: where it lies in the run's from here on, and its length */
+    GREW: 3,
     /** a value the played side says (`createWriter`'s `value`) */
     VALUE: 4,
     /** A guest destination and the bytes to write there, borrowed while consumed. */
@@ -578,18 +578,39 @@ export function openRingOut(memory, { strings = Infinity, whileFull = null, iden
 
         /**
          * A mark among the records, after every one published so far: what
-         * the reader is told in order with them (`KIND.MARK`). The writer
-         * must hold nothing unpublished.
+         * the reader is told in order with them. The writer must hold
+         * nothing unpublished.
          *
-         * @param {number} number @param {number} [kind]
+         * @param {number} number @param {number} kind
          */
-        mark(number, kind = KIND.MARK){
+        mark(number, kind){
             if (closed)
             {
                 return;
             }
             begin('a mark');
             end(kind, number, 0);
+        },
+
+        /**
+         * The program's memory grown to `length` bytes at `at` of the run's, among the records
+         * in its order (`KIND.GREW`). The writer must hold nothing unpublished.
+         *
+         * @param {number} at @param {number} length
+         */
+        grew(at, length){
+            if (closed)
+            {
+                return;
+            }
+            if (!writer.empty())
+            {
+                throw new Error('remote: a growth in the middle of a batch');
+            }
+            writer.f64(at);
+            writer.f64(length);
+            writer.finish();
+            end(KIND.GREW, 0, 0);
         },
 
         /** What `figures` above counts, as it stands. */

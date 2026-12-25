@@ -156,6 +156,8 @@ export function engineContractProblem(engineModule, url){
  *     low block retires its own unchecked stack translations.
  * @property {() => void} [onFramesMapped]  Told as the executor's code reads the frame table
  *     from then on, whichever executor of the process found that it has to.
+ * @property {(look: () => boolean) => boolean} [settled]  Runs a look at the frame table with no
+ *     frame of the space moving meanwhile, and answers what it found.
  * @property {(labels: ArrayLike<number>) => void} [onPublished]  Told the block starts of a
  *     region that has entries from now on, each before its label. The host counts them anew:
  *     they are met interpreted again only at another x87 top or once the region is gone, and a

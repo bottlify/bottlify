@@ -20,10 +20,10 @@
  *
  * Sender to receiver:  a batch, as `wire.js` writes it (`KIND.BATCH`), with
  *                      the time it was sent on the clock both threads read;
- *                      a mark (`KIND.MARK`, `grew`): the guest's memory grew,
- *                      its longer view sent by message, which the receiver
- *                      waits for before it reads on; and the two marks that
- *                      keep the roots of a process in order (`order.js`)
+ *                      the guest's memory grown (`KIND.GREW`, `grew`): where it
+ *                      lies in the run's and its length, for every batch after;
+ *                      and the two marks that keep the roots of a process in
+ *                      order (`order.js`)
  * Receiver to sender: a guest address and read-back bytes (`KIND.WRITE_BACK`),
  *                     a played frame (`KIND.PRESENT`), its clocks and optional device figures,
  *                     or a value (`KIND.VALUE`):
@@ -236,8 +236,6 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
         ? grantWrites(rings.write, on.openWrite, n=>on.shared?.(n), run?.identity) : null;
     const out = openRingOut(rings.calls, { identity: run?.identity, whileFull });
     const { writer } = out;
-    /** The growth `number` marked after what was sent. @param {number} number */
-    const mark = number=>out.mark(number);
     // A claim that would wait for a lend with no room sends the batch first, where no
     // record is open; inside one it waits for no lend not sent (`writing`).
     const lender = lending && createLender({ ...lending,
@@ -278,18 +276,19 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
         waits.set(name, held);
     };
     let pending = false;
-    /** Records begun and not ended yet (`writing`), and the mark that waits for them. */
+    /** Records begun and not ended yet (`writing`), and the growth said in them. */
     let open = 0;
-    let markAfter = 0;
-    /** A record ended (`called`): the growth said in it is marked once none is open. */
+    let grownAt = 0;
+    let grownTo = 0;
+    /** A record ended (`called`): the growth said in it goes once none is open. */
     const recordEnded = ()=>{
         open = Math.max(0, open - 1);
-        if (open === 0 && markAfter > 0)
+        if (open === 0 && grownTo > 0)
         {
-            const number = markAfter;
-            markAfter = 0;
+            const length = grownTo;
+            grownTo = 0;
             flush();
-            mark(number);
+            out.grew(grownAt, length);
         }
         if (open === 0)
         {
@@ -1000,26 +999,26 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
         flush,
 
         /**
-         * The guest's memory grew and the played side was sent the longer
-         * view as a message, `number` the how-manieth: it reads nothing sent
-         * after this before that message has come (`KIND.MARK`).
+         * The guest's memory grew: `length` bytes at `at` of the run's memory, which what is
+         * sent after this is read in (`KIND.GREW`).
          *
-         * @param {number} number
+         * @param {number} at @param {number} length
          */
-        grew(number){
+        grew(at, length){
             // In the middle of a record (the memory grew under a call): after it ends
             // (`called`), so the batch never ends inside one. What the record itself
             // reads it read before.
             if (open > 0)
             {
-                markAfter = number;
+                grownAt = at;
+                grownTo = length;
                 return;
             }
             flush();
-            mark(number);
+            out.grew(at, length);
         },
 
-        /** A call's record is begun: a growth said before it ends is marked after it. */
+        /** A call's record is begun: a growth said before it ends goes after it. */
         writing(){
             if (open === 0)
             {
@@ -1321,8 +1320,8 @@ export { shared as sharedNow };
  *     `take`, for a caller that drives both sides itself
  * @param {(buffer: ArrayBufferLike, start: number, length: number) => void} [options.seen]
  *     told of each batch before it is played, where it lies (a capture's)
- * @param {(number: number) => boolean} [options.marked]  a mark the sender placed
- *     among its batches (`grew`): false holds the reading until `resume`
+ * @param {(at: number, length: number) => void} [options.grew]  told the guest's memory
+ *     grew (the sender's `grew`), before any batch sent after it is played
  * @param {() => FrameLatencyState} [options.latency]  the bound the played device's
  *     presents wait on, where it has one
  * @param {() => any} [options.gpuMemory]  what the worker's device holds (`ledger.js`)
@@ -1342,7 +1341,7 @@ export { shared as sharedNow };
  * @param {() => Promise<void> | null} [options.room]  asked after each batch: what the next
  *     waits for, where the device has too much under way
  */
-export function createReceiver({ played, rings, serve = true, seen = ()=>{}, marked = ()=>true,
+export function createReceiver({ played, rings, serve = true, seen = ()=>{}, grew = ()=>{},
     latency, gpuMemory, holding = ()=>null, times, whileFull = null, run = null,
     did = ()=>{}, doing = { name: '' }, order = null, room = ()=>null })
 {
@@ -1710,10 +1709,12 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
     };
 
     /** The root's ring of calls, read as its records come. */
-    const calls = openRingIn(rings.calls, (kind, buffer, start, length, number, sentAt)=>{
-        if (kind === KIND.MARK)
+    const calls = openRingIn(rings.calls, (kind, buffer, start, length, number, sentAt, words)=>{
+        if (kind === KIND.GREW)
         {
-            return marked(number);
+            const at = start - words.byteOffset;
+            grew(words.getFloat64(at, true), words.getFloat64(at + 8, true));
+            return true;
         }
         if (kind === KIND.PASSED)
         {
@@ -1794,9 +1795,6 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
                         + ' to keep them until the program reads' });
             }
         },
-
-        /** Reads on after a mark `marked` held the reading at. */
-        resume: ()=>calls.resume(),
 
         /** Takes what the sender has sent and not been read yet. */
         take: ()=>calls.drain(),

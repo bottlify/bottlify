@@ -576,7 +576,7 @@ function join(worker, connection, run, link){
  *     root lends from it, its lending placed there too (`lending.js`)
  * @param {(listener: () => void) => void} [options.memoryGrown]  told each time the
  *     guest's memory grows (the memory layer's `onGrow`): a root that lends from it is
- *     sent the longer view, ahead of any batch that may lend from what it gained
+ *     told where it lies now, ahead of any batch that may lend from what it gained
  * @param {import('./read-back.js').OpenWrite} [options.openWrite]
  * @param {(address: number, length: number) => void} [options.adoptMemory]
  *     told where the worker wrote the shared RAM, which this thread takes as its own write
@@ -669,28 +669,23 @@ export function connectGraphicsWorker(options){
         }
     };
     /**
-     * The roots that lend: the number the worker knows each by, and the growths it was told.
+     * The roots that lend, told of each growth.
      *
-     * @type {Map<ReturnType<typeof createSender>, { id: number, grown: number }>}
+     * @type {Set<ReturnType<typeof createSender>>}
      */
-    const lentTo = new Map();
+    const lentTo = new Set();
     memoryGrown?.(()=>{
         const now = sharedMemory?.() ?? null;
         if (now === null)
         {
             return;
         }
-        for (const [sender, one] of lentTo)
+        for (const sender of lentTo)
         {
             if (!sender.closed())
             {
-                one.grown++;
-                // A lending root's RAM lies in the run's memory (`lendable`): on the
-                // link it goes as its place there. As a view it would span the link's
-                // own stash, which the link copies rather than names.
-                link.link.tell('graphics', 'memory', [one.id, now.byteOffset, now.byteLength,
-                    one.grown]);
-                sender.grew(one.grown);
+                // A lending root's RAM lies in the run's memory (`lendable`).
+                sender.grew(now.byteOffset, now.byteLength);
             }
         }
     });
@@ -780,7 +775,7 @@ export function connectGraphicsWorker(options){
          */
         root(api, factory, services, cache){
             // Numbered across every connection on this thread's worker, as
-            // its messages name the root.
+            // what it shares is named by it.
             const id = ++rootsMade;
             roots++;
             // Joined to the run's cache, its one memory handed on by message. The
@@ -840,7 +835,7 @@ export function connectGraphicsWorker(options){
             });
             if (lending)
             {
-                lentTo.set(sender, { id, grown: 0 });
+                lentTo.add(sender);
             }
             senders.push(sender);
             const letGo = ()=>void ending.set(sender, end(sender));
