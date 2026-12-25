@@ -80,8 +80,8 @@ flowchart TB
   before that stashes it; one wholly under a newer lend told is read by nothing more, and is
   given back then. A block a device lets go of goes back to the program's heap once every lend
   made of it is read (`whenRead`): one made ahead is found by its address, and that address given
-  away meanwhile read as zeros, or as what the program wrote there next. No more waits so than
-  the stash holds: a call past that waits for the worker, as the blocks' pages are pinned; and a
+  away meanwhile read as zeros, or as what the program wrote there next. No more than 16 MiB
+  waits so (`LEAVING_BYTES`): a call past that waits for the worker, as the blocks' pages are pinned; and a
   heap about to refuse the program asks for them first (`takeBack`). A call's lend takes a slot
   and no room of the stash; a claim of one not begun
   copies it into one room (never in pieces: Cellar's borrower reads a lend in pieces by its
@@ -157,7 +157,11 @@ flowchart TB
   with its devices held leaves nothing. Frames are counted for each scope alone: what an owner lets
   go of waits for the recording it has open, whatever another process presents. A Direct3D 10 or 11 resource's GPU objects live while the
   resource, a view, another device's object of its share or its swap chain does, and are destroyed
-  once the frames that read them are submitted. The bytes of the worker's
+  once the frames that read them are submitted. What two roots share, of Direct3D 9Ex and of 10 or
+  11, is one texture of the thread's own backend, gone with the last renderer over it
+  (`internal/sharing.js`); each root has rings of its own, so from the first share on a mark is put
+  in them wherever the program goes from one root to another, and the second is read on only once
+  the first was played as far (`remote/order.js`). The bytes of the worker's
   buffers and textures also come with every frame it presents (`worker.deviceBytes`), so the memory
   zones have them in play, when nobody asks the worker.
 - **Pipelines, layouts and bind groups** are kept by what they were made from, in one kind of
@@ -355,6 +359,9 @@ flowchart TB
   word, with `xchg`: the engine makes both atomic there. The host reads each length with an
   atomic load before the record, and lets the lock go with an atomic swap. What the routine
   wrote before, the vertices the program wrote before the call included, is then there too.
+  A routine reads a byte of each page it is to copy before it takes the lock or room in the ring:
+  a pointer that faults is the program's fault there, with nothing left half done. Every version's
+  does so.
 - **Where a ring is read.** A device's ring and its block are read where they lie in the RAM, never
   word by word through the guest's addresses (`createCommandReader`): their frames are pinned while
   the device lives (`memory.pinnedRun`), so they neither move nor go to the page file. That is 64 KiB
@@ -605,7 +612,10 @@ flowchart TB
   process's frames come by its ring and its own surfaces by the link, so each picture says when
   its program presented it, on that program's thread, and one older than the newest is not shown;
   of two presents of one device that wait for their pipelines at once, a later one done first
-  counts as the earlier. A program is told nothing of this: its waits are on the GPU and the raster.
+  counts as the earlier. A program is told nothing of this: its waits are on the GPU and the raster. A picture the graphics worker drew is
+  not copied to be kept: the surface it was drawn into is that picture until the backend says it is
+  about to be written, submitted over without a next present, or destroyed (`onScreen`), and only then
+  is a copy made (`kept` in the report's `screen`).
 - **When something breaks.** If the graphics thread does not open, Direct3D and OpenGL draw on the
   engine thread and a warning goes to the console. A lost WebGPU device is not recovered for the
   program's devices ([`core/limits.md`](../core/limits/graphics.md)); the screen takes another

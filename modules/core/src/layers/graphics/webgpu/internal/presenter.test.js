@@ -23,6 +23,7 @@ import {
 import { GAMMA_ENTRIES, GAMMA_WGSL, gammaTable, isIdentityRamp } from './run-screen.js';
 import { createScratches } from '../../../cache/scratch.js';
 import { testCache, testScratch } from '../../../cache/testing.fixture.js';
+import { foldOver, runsIn } from './fold-over.fixture.js';
 
 /**
  * Where a sending presenter writes its frames, as a process in a worker of
@@ -61,9 +62,10 @@ const roomy = await testCache();
 /**
  * Guest memory is a flat buffer; surfaces are wherever the test puts them.
  *
- * @param {{ windowed?: boolean,
+ * @param {{ piece?: number,
  *     scratches?: (name: string) => import('../../../cache/scratch.js').Scratch }} [options]
- *     Whether the machine offers a window; where the presenter keeps what it converts.
+ *     The pieces the memory is read by where it lies, a copy of each range if not given; where
+ *     the presenter keeps what it converts.
  */
 function harness(options = {}){
     const gpu = createFakeDevice();
@@ -79,24 +81,14 @@ function harness(options = {}){
     const ram = new Uint8Array(0x10000);
     /** @type {(() => void)[]} */
     const scheduled = [];
-    const reads = { copies: 0, windows: 0 };
     const presenter = createPresenter({
         backend: ()=>backend,
-        readMemory: (address, length)=>{
-            reads.copies++;
-            return ram.slice(address, address + length);
-        },
-        windowMemory: options.windowed
-            ? (address, length)=>{
-                reads.windows++;
-                return ram.subarray(address, address + length);
-            }
-            : undefined,
+        foldRuns: options.piece ? runsIn(ram, options.piece)
+            : foldOver((address, length)=>ram.slice(address, address + length)),
         schedule: flush=>scheduled.push(flush),
         scratches: options.scratches ?? roomy.api.scratch,
     });
     return {
-        reads,
         gpu,
         ram,
         presented,
@@ -211,8 +203,9 @@ test('recorded: a burst of changes is one upload, one frame and one present', ()
     assert.equal(h.presented[0].surface.format, 'bgra8unorm');
     assert.deepEqual(h.presenter.diagnostics(), {
         presents: 3, uploads: 1, bytes: 64, shownByOwner: 0, shown: 0, gammaShown: 0,
-        dropped: 0, layered: 0, composed: 0, unshown: 0, veiled: 0, shownBy: {}, lastBuffer: 0x1000,
-        pending: false, claimed: 0, attached: 0, gamma: false, failures: [], disposed: false,
+        dropped: 0, layered: 0, kept: 0, composed: 0, unshown: 0, veiled: 0, shownBy: {},
+        lastBuffer: 0x1000, pending: false, claimed: 0, attached: 0, gamma: false,
+        failures: [], disposed: false,
         sent: null, unsent: 0, framesFrom: {}, uploadsFrom: { unnamed: 1 }, layers: [],
         composes: false,
         // No queue was handed over, so nothing is counted against the bound.
@@ -247,7 +240,7 @@ test('recorded: with no GPU the change is noted and nothing is shown', ()=>{
         backend: ()=>{
             throw new Error('graphics: no GPU device was supplied to this build');
         },
-        readMemory: ()=>new Uint8Array(4),
+        foldRuns: foldOver(()=>new Uint8Array(4)),
         schedule: flush=>scheduled.push(flush),
     });
     presenter.present({ buffer: 0, width: 1, height: 1, pitch: 4, bitCount: 32, palette: null });
@@ -272,9 +265,24 @@ test('a queued frame takes no address and replaces the previous picture in a bur
     assert.equal(draws, 1, 'the surface still owns its address');
 });
 
+test('rows read of the memory and rows gathered in the target, by turns, leave nothing', async()=>{
+    const guest = new Uint8Array(0x1000);
+    const out = new Uint8Array(0x1000);
+    const palette = new Array(256).fill(0x336699);
+    for (const bitCount of [8, 16, 32])
+    {
+        const made = await bytesPerCall(()=>{
+            expandRow(guest, 64, bitCount, palette, out, 0x100, 0);
+            expandRow(out, 64, bitCount, palette, out, 0x200, 0x100);
+        });
+        assert.ok(made < 4, `${made} bytes two rows of ${bitCount} bits`);
+    }
+});
+
 test('a burst keeps only the last surface and the machine it belongs to', async()=>{
     const presenter = createPresenter({ scratches: testScratch, schedule: ()=>{} });
-    const child = presenter.attach({ backend: ()=>assert.fail(), readMemory: ()=>assert.fail() });
+    const child = presenter.attach({ backend: ()=>assert.fail(),
+        foldRuns: foldOver(()=>assert.fail()) });
     let draws = 0;
     const pixel = { buffer: 0x1000, width: 1, height: 1, pitch: 4, bitCount: 32, palette: null };
     child.claim(pixel.buffer, ()=>{ draws++; });
@@ -297,10 +305,10 @@ test('recorded: a claimed address is shown by its owner and its bytes are never 
         backend: ()=>{
             throw new Error('the owner shows it, not the backend');
         },
-        readMemory: ()=>{
+        foldRuns: foldOver(()=>{
             read++;
             return new Uint8Array(4);
-        },
+        }),
         schedule: flush=>flush(),
     });
     presenter.claim(0x1000, ()=>{
@@ -339,7 +347,7 @@ test('recorded: a presenter with no canvas hands every frame to the caller\'s ow
         const presenter = createPresenter({
             scratches: roomy.api.scratch,
             backend: ()=>backend,
-            readMemory: (address, length)=>ram.slice(address, address + length),
+            foldRuns: foldOver((address, length)=>ram.slice(address, address + length)),
             presentTo: (/** @type {any} */ frame)=>shown.push(frame),
         });
         presenter.present({ buffer: 0, width: 1, height: 1, pitch: 4, bitCount: 32,
@@ -373,7 +381,7 @@ test('the run\'s presenter serves two machine lifetimes, configures the canvas o
             });
             const view = presenter.attach({
                 backend: ()=>backend,
-                readMemory: (address, length)=>ram.slice(address, address + length),
+                foldRuns: foldOver((address, length)=>ram.slice(address, address + length)),
             });
             return { backend, view };
         };
@@ -432,7 +440,7 @@ test('a machine that goes takes its pending frame and its claims with it', ()=>{
                 reached.backend++;
                 return backend;
             },
-            readMemory: (address, length)=>ram.slice(address, address + length),
+            foldRuns: foldOver((address, length)=>ram.slice(address, address + length)),
         });
         return { view, reached };
     };
@@ -527,8 +535,8 @@ test('every machine attached to one presenter counts against one bound', async()
         now: ()=>0, maxFrameLatency: 2,
     });
     const reader = ()=>new Uint8Array(4);
-    const parent = presenter.attach({ backend: ()=>null, readMemory: reader });
-    const child = presenter.attach({ backend: ()=>null, readMemory: reader });
+    const parent = presenter.attach({ backend: ()=>null, foldRuns: foldOver(reader) });
+    const child = presenter.attach({ backend: ()=>null, foldRuns: foldOver(reader) });
     gpu.queue.submit([]);
     assert.equal(parent.queued(), null);
     gpu.queue.submit([]);
@@ -560,7 +568,7 @@ test('every canvas copy is recorded under the label of what was shown', ()=>{
     });
     presenter.attach({
         backend: ()=>backend,
-        readMemory: (address, length)=>ram.slice(address, address + length),
+        foldRuns: foldOver((address, length)=>ram.slice(address, address + length)),
     });
 
     presenter.present({ buffer: 0x100, width: 1, height: 1, pitch: 4, bitCount: 32,
@@ -606,7 +614,7 @@ function canvasHarness(){
     });
     presenter.attach({
         backend: ()=>backend,
-        readMemory: (address, length)=>ram.slice(address, address + length),
+        foldRuns: foldOver((address, length)=>ram.slice(address, address + length)),
     });
     return {
         gpu, presenter, backend,
@@ -711,36 +719,37 @@ test('without a canvas no ramp reaches the picture, and the presenter says so', 
     assert.equal(canvasHarness().presenter.appliesGamma(), true);
 });
 
-test('byte-exact: a surface read through a window is the picture its rows copied give', ()=>{
-    // One window over the rows in place of a copy of each: the padding past
-    // each row is still no part of the picture, whatever the depth.
+test('byte-exact: a surface in frames apart is read by its pieces, wherever they cut a row', ()=>{
     /** @type {[number, number[] | null][]} */
     const depths = [[32, null], [16, null], [8, Array.from({ length: 256 }, (_, i)=>i * 0x010203)]];
+    const [width, height] = [5, 3];
     for (const [bitCount, palette] of depths)
     {
-        const copied = harness();
-        const windowed = harness({ windowed: true });
-        const width = 5;
-        const height = 3;
-        const pitch = width * (bitCount >>> 3) + 6;
-        for (const h of [copied, windowed])
+        // A pitch wider than the pixels: the padding is no part of the picture.
+        for (const pitch of [width * (bitCount >>> 3), width * (bitCount >>> 3) + 6])
         {
-            for (let at = 0; at < pitch * height; at++)
+            for (const piece of [1, 3, 4, 7, 16, pitch, 64, 4096])
             {
-                h.ram[0x2000 + at] = (at * 37 + 11) & 0xff;
+                const h = harness({ piece });
+                for (let at = 0; at < pitch * height; at++)
+                {
+                    h.ram[0x2002 + at] = (at * 37 + 11) & 0xff;
+                }
+                h.presenter.present({ buffer: 0x2002, width, height, pitch, bitCount, palette });
+                h.settle();
+                const wanted = new Uint8Array(width * height * 4);
+                for (let y = 0; y < height; y++)
+                {
+                    expandRow(h.ram, width, bitCount, palette, wanted, 0x2002 + y * pitch,
+                        y * width * 4);
+                }
+                assert.deepEqual([...h.uploaded()], [...wanted],
+                    `${bitCount} bits, pitch ${pitch}, pieces of ${piece}`);
             }
-            h.presenter.present({ buffer: 0x2000, width, height, pitch, bitCount, palette });
-            h.settle();
         }
-        assert.deepEqual([...windowed.uploaded()], [...copied.uploaded()], `${bitCount} bits`);
-        assert.equal(windowed.reads.copies, 0, 'no row was copied');
-        assert.equal(windowed.reads.windows, 1, 'one window for the surface');
-        assert.equal(copied.reads.copies, height);
     }
 });
 
-// A process whose memory lies in one run has a memory of the longest there is, 2 ** 32 bytes:
-// 0 to a shift, and words of none.
 test('a row in a memory of 4 GiB is expanded as in any other', ()=>{
     const memory = new WebAssembly.Memory({ initial: 65536, maximum: 65536, shared: true });
     const row = new Uint8Array(memory.buffer, 2 ** 32 - 64, 16);
@@ -798,8 +807,8 @@ test('gate: the bytes a presenter sends are the bytes it would upload, for every
     };
     for (let round = 0; round < 200; round++)
     {
-        const windowed = round % 2 === 0;
-        const h = harness({ windowed });
+        const piece = [undefined, 16, 100, 4096][round % 4];
+        const h = harness({ piece });
         for (let at = 0; at < h.ram.length; at++)
         {
             h.ram[at] = next() & 0xff;
@@ -811,9 +820,7 @@ test('gate: the bytes a presenter sends are the bytes it would upload, for every
         const display = heldDisplay(roomy.space('frames'), sent);
         const sending = createPresenter({
             scratches: roomy.api.scratch,
-            readMemory: (address, length)=>h.ram.slice(address, address + length),
-            windowMemory: windowed
-                ? (address, length)=>h.ram.subarray(address, address + length) : undefined,
+            foldRuns: runsIn(h.ram, piece),
             schedule: flush=>scheduled.push(flush),
             display,
         });
@@ -828,7 +835,7 @@ test('gate: the bytes a presenter sends are the bytes it would upload, for every
         h.settle();
         sending.present(surface);
         scheduled.splice(0).forEach(flush=>flush());
-        const detail = JSON.stringify({ round, bitCount, width, height, pitch, windowed });
+        const detail = JSON.stringify({ round, bitCount, width, height, pitch, piece });
         assert.equal(sent.length, 1, detail);
         const [frame] = sent;
         assert.deepEqual([frame.width, frame.height, frame.bytesPerRow, frame.format],
@@ -850,7 +857,7 @@ test('a sending presenter writes each frame into memory of its own in the run\'s
     const display = heldDisplay(cache.space('frames'), sent);
     const presenter = createPresenter({
         scratches: roomy.api.scratch,
-        readMemory: (address, length)=>ram.slice(address, address + length),
+        foldRuns: foldOver((address, length)=>ram.slice(address, address + length)),
         schedule: flush=>scheduled.push(flush),
         display,
     });
@@ -871,7 +878,7 @@ test('a sending presenter writes each frame into memory of its own in the run\'s
     assert.equal(cache.keeper.under('frames/').bodies, 0, 'shown, the memory is the cache\'s');
     const refused = createPresenter({
         scratches: roomy.api.scratch,
-        readMemory: (address, length)=>ram.slice(address, address + length),
+        foldRuns: foldOver((address, length)=>ram.slice(address, address + length)),
         schedule: flush=>scheduled.push(flush),
         display: { bytes: ()=>null, send: ()=>assert.fail('nothing sent') },
     });
@@ -891,20 +898,18 @@ async()=>{
     // One segment of 64 KiB: a frame's hold takes a block the one shown
     // before it let go of, with that frame's bytes still in it.
     const cramped = await testCache({ budget: 1 << 16, segmentBytes: 1 << 16 });
-    for (const windowed of [false, true])
+    for (const piece of [undefined, 100])
     {
-        const reference = harness({ windowed });
+        const reference = harness({ piece });
         /** @type {(() => void)[]} */
         const scheduled = [];
         const arms = [roomy, cramped].map(cache=>{
             /** @type {any[]} */
             const sent = [];
-            const display = heldDisplay(cache.space(`frames-${windowed}`), sent);
+            const display = heldDisplay(cache.space(`frames-${piece}`), sent);
             const presenter = createPresenter({
                 scratches: roomy.api.scratch,
-                readMemory: (address, length)=>reference.ram.slice(address, address + length),
-                windowMemory: windowed ? (address, length)=>reference.ram.subarray(address,
-                    address + length) : undefined,
+                foldRuns: runsIn(reference.ram, piece),
                 schedule: flush=>scheduled.push(flush),
                 display,
             });
@@ -941,7 +946,7 @@ async()=>{
             {
                 assert.equal(arm.sent.length, frame + 1, 'room for every frame');
                 assert.deepEqual(arm.sent.at(-1)?.pixels, expected,
-                    JSON.stringify({ frame, windowed, ...surface, palette: undefined }));
+                    JSON.stringify({ frame, piece, ...surface, palette: undefined }));
                 // Shown a frame late, as an answer comes back, and the room
                 // taken back by the keeper's sweep.
                 if (arm.display.figures().held > 1)
@@ -957,7 +962,7 @@ async()=>{
             assert.equal(arm.sent.length, 120);
             arm.display.shown();
             arm.cache.idle(0);
-            assert.equal(arm.cache.keeper.under(`frames-${windowed}/`).bodies, 0,
+            assert.equal(arm.cache.keeper.under(`frames-${piece}/`).bodies, 0,
                 'every frame shown, none of their memory held');
         }
     }
@@ -1035,7 +1040,7 @@ test('a process\'s windows over its GPU frame that has the screen are laid over 
         device: gpu.device, queue: gpu.queue,
         presentTo: frame=>handed.push(frame), windows: ()=>windows, foreground: ()=>1 });
     const view = presenter.attach({ backend: ()=>null, source: 1,
-        readMemory: (address, length)=>ram.slice(address, address + length) });
+        foldRuns: foldOver((address, length)=>ram.slice(address, address + length)) });
     /** @param {number} value */
     const frameOf = value=>{
         const texture = gpu.device.createTexture({ label: 'frame', size: { width: 8, height: 4 },
@@ -1091,12 +1096,10 @@ test('of a desktop laid over a picture only the windows\' pixels are read and up
                 rect: { left: 0, top: 0, right: width, bottom: height } }] });
         const read = { bytes: 0 };
         const view = presenter.attach({ backend: ()=>null, source: 1,
-            readMemory: (address, length)=>{
+            foldRuns: foldOver((address, length)=>{
                 read.bytes += length;
                 return ram.slice(address, address + length);
-            },
-            ...turn % 2 ? { windowMemory: (address, length)=>
-                ram.subarray(address, address + length) } : {} });
+            }) });
         const texture = gpu.device.createTexture({ label: 'frame', size: { width, height },
             format: 'bgra8unorm', usage: 0x1f });
         texture.bytes.fill(0x55);
@@ -1131,7 +1134,8 @@ test('of a desktop laid over a picture only the windows\' pixels are read and up
         assert.deepEqual(handed.at(-1).surface.texture.bytes, wanted, said);
         assert.equal(gpu.of('writeTexture').reduce((sum, call)=>sum + call.bytes.length, 0),
             pixels * 4, said);
-        assert.equal(read.bytes, turn % 2 ? 0 : pixels * bitCount / 8, said);
+        assert.equal(read.bytes, rects.reduce((sum, { left, top, right, bottom })=>
+            sum + (bottom - top - 1) * desktop.pitch + (right - left) * bitCount / 8, 0), said);
         presenter.dispose();
     }
 });
@@ -1145,7 +1149,7 @@ test('a guest surface is uploaded into its own process\'s texture, which goes wi
         const backend = createBackend({ scratches: testScratch, device: gpu.device,
             queue: gpu.queue, presentTo: frame=>presenter.show(frame), now: ()=>0 });
         const view = presenter.attach({ backend: ()=>backend,
-            readMemory: (_address, length)=>new Uint8Array(length) });
+            foldRuns: foldOver((_address, length)=>new Uint8Array(length)) });
         return { backend, view, show: (/** @type {number} */ side)=>{
             view.present({ buffer: 0x1000, width: side, height: side, pitch: side * 4,
                 bitCount: 32, palette: null });
@@ -1183,9 +1187,9 @@ test('gate: a surface converted in a room of the run\'s cache, in a dirty one an
         seed = (seed * 1103515245 + 12345) >>> 0;
         return seed >>> 8;
     };
-    for (const windowed of [false, true])
+    for (const piece of [undefined, 100])
     {
-        const arms = [held, dirty].map(scratches=>harness({ windowed,
+        const arms = [held, dirty].map(scratches=>harness({ piece,
             scratches: scratches.scratch }));
         /** @type {any[]} */
         const sent = [];
@@ -1195,9 +1199,7 @@ test('gate: a surface converted in a room of the run\'s cache, in a dirty one an
         const display = heldDisplay(roomy.space('converted'), sent);
         const sending = createPresenter({
             scratches: roomy.api.scratch,
-            readMemory: (address, length)=>ram.slice(address, address + length),
-            windowMemory: windowed ? (address, length)=>ram.subarray(address, address + length)
-                : undefined,
+            foldRuns: foldOver((address, length)=>ram.slice(address, address + length)),
             schedule: flush=>scheduled.push(flush),
             display,
         });
@@ -1227,7 +1229,7 @@ test('gate: a surface converted in a room of the run\'s cache, in a dirty one an
                 arm.presenter.present(surface);
                 arm.settle();
                 assert.deepEqual(arm.uploaded(), expected,
-                    JSON.stringify({ frame, bitCount, width, height, pitch, windowed }));
+                    JSON.stringify({ frame, bitCount, width, height, pitch, piece }));
             }
             display.shown();
         }

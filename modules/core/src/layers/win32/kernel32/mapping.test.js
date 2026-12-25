@@ -22,6 +22,7 @@ import { trackedRun } from '../../../system/byte-range.fixture.js';
 import { readIntoBy, writeAt } from './vfs.js';
 import { buildExe } from '../../../../../../tools/fixtures/make-pe.mjs';
 import { argBytesOf } from '../../../system/signature.js';
+import { Walked } from '../../../system/walked.js';
 
 const testRun = await createMemory({ memory: { hot: 16 << 20 } });
 
@@ -1511,7 +1512,7 @@ test('a refused second frame releases the requested address and its service watc
             }
             return testRun.place(bytes);
         } });
-    const regions = new Map();
+    const regions = new Walked();
     const { fns, bytes, errors, table } = setup({}, { viewRegions: regions,
         sharedViews: { shared, process: 1 } });
     const handle = fns.CreateFileMappingA.handler(
@@ -1530,7 +1531,7 @@ test('a refused second frame releases the requested address and its service watc
     const b = 0x40000;
     assert.equal(map(b), 0);
     assert.equal(errors.at(-1), 8);
-    assert.equal(regions.has(b), false);
+    assert.equal(regions.list.some(view=>view.base === b), false);
     assert.equal(watches, 1);
     assert.equal(fns.UnmapViewOfFile.handler([b]), 0);
     assert.equal(shared.diagnostics().reservedBytes, 0);
@@ -1581,7 +1582,7 @@ test('a refused unmap keeps both frames writable until a successful retry', ()=>
             }
             return testRun.place(bytes);
         } });
-    const regions = new Map();
+    const regions = new Walked();
     const { fns, bytes, errors, table, said } = setup({}, { viewRegions: regions,
         sharedViews: { shared, process: 1 } });
     const handle = fns.CreateFileMappingA.handler(
@@ -1593,14 +1594,14 @@ test('a refused unmap keeps both frames writable until a successful retry', ()=>
     assert.equal(fns.UnmapViewOfFile.handler([a]), 0);
     assert.equal(errors.at(-1), 8);
     assert.ok(said.some(line=>line.startsWith('UnmapViewOfFile:')));
-    assert.equal(regions.has(a), true);
+    assert.equal(regions.list.some(view=>view.base === a), true);
     assert.equal(shared.diagnostics().reservedBytes, 0);
     assert.equal(map(), 0);
     bytes[a] = 77;
     bytes[a + 65536] = 66;
     left = 2;
     assert.equal(fns.UnmapViewOfFile.handler([a]), 1);
-    assert.equal(regions.has(a), false);
+    assert.equal(regions.list.some(view=>view.base === a), false);
     bytes.fill(0, a, a + size);
     assert.equal(map(), a);
     assert.equal(bytes[a], 77);

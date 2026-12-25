@@ -110,7 +110,8 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas
      * A frame presented on this thread, taken as it is now: on the canvas as the task ends, where
      * of several drawn in one task only the last would be seen.
      *
-     * @param {{ surface: any, frameIndex: number, source?: number }} frame
+     * @param {{ surface: any, frameIndex: number, source?: number, lent?: boolean }} frame
+     *     `lent`: its drawer tells before the surface changes (`wrote` and those after it)
      * @param {number} at  when the program presented it
      * @param {any} [on]  the device it is on: a lost one's is no picture
      */
@@ -173,7 +174,8 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas
         let own = uploads.get(source);
         if (!own)
         {
-            own = framePresenter(device, frame=>put({ ...frame }, uploading), ()=>{});
+            // Written again only as the next picture, which is then put here at once.
+            own = framePresenter(device, frame=>put({ ...frame, lent: true }, uploading), ()=>{});
             uploads.set(source, own);
         }
         uploading = at;
@@ -280,6 +282,13 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas
     return {
         put,
         lost,
+        /** What the backend that draws tells of the surfaces it presented (`run-screen.js`).
+         * @param {any} texture */
+        wrote: texture=>screen?.wrote(texture),
+        /** @param {number | null} presents */
+        submitting: presents=>screen?.submitting(presents),
+        /** @param {any} [texture] */
+        overwriting: texture=>screen?.overwriting(texture),
         /**
          * The run is over here: what waits is shown, everything of the run let go of, and the
          * canvas answered for the next, null where this worker has none.
@@ -302,6 +311,11 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas
             ownDevice?.destroy?.();
             screen = windows = make = device = ownDevice = null;
             return kept;
+        },
+        /** The page goes for good: nothing is shown any more, and the canvas lets its pictures go. */
+        destroy(){
+            make && kept?.getContext('webgpu')?.unconfigure();
+            ownDevice?.destroy?.();
         },
         showing: ()=>make !== null,
         figures: ()=>(make && { unseen, lost: lostFrames, ...screen?.figures() }),

@@ -41,8 +41,8 @@ function ram(size = 0x800){
         // A copy, as memory whose frames lie apart gives: what is written into it is lost.
         windowMemory: (/** @type {number} */ at, /** @type {number} */ length)=>
             bytes.slice(at, at + length),
-        writeMemory: (/** @type {number} */ at, /** @type {Uint8Array} */ value)=>
-            bytes.set(value, at),
+        writeMemory: (/** @type {number} */ at, /** @type {Uint8Array} */ value, from = 0,
+            length = value.length)=>bytes.set(value.subarray(from, from + length), at),
     };
 }
 
@@ -379,8 +379,9 @@ test('a fill, a copy and a source-keyed copy with nothing clipped land as the cl
                         bytes.slice(at, at + length),
                     windowMemory: (/** @type {number} */ at, /** @type {number} */ length)=>
                         bytes.subarray(at, at + length),
-                    writeMemory: (/** @type {number} */ at, /** @type {Uint8Array} */ value)=>
-                        bytes.set(value, at),
+                    writeMemory: (/** @type {number} */ at, /** @type {Uint8Array} */ value,
+                        from = 0, length = value.length)=>
+                        bytes.set(value.subarray(from, from + length), at),
                 };
                 const dest = { ...surface(0x100, 13, 9, bytesPerPixel, 13 * bytesPerPixel + 3),
                     keyMask: trial % 3 === 0 ? 0x0f0f0f0f : undefined };

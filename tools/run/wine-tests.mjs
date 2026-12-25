@@ -79,6 +79,11 @@ import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'nod
 import { join } from 'node:path';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { parsePe, readImports, rvaToFileOffset }
+    from '../../modules/core/src/layers/loader/internal/pe.js';
+import { listResources, loadString }
+    from '../../modules/core/src/layers/loader/internal/resources.js';
+import { newerLibrary } from '../../modules/core/src/layers/win32/kernel32/versions.js';
 import { isMain } from '../lib/common.mjs';
 
 const ROOT = new URL('../../', import.meta.url);
@@ -154,12 +159,19 @@ export const PRESETS = {
 export const WINDOWS_10_LIBRARIES = new Set(['combase', 'shcore']);
 
 /**
- * @param {string} module
+ * By the library's name, and by what its test program imports: one that needs a library newer
+ * than Windows 7 would stop as it loads there, and be counted as a gap of ours.
+ *
+ * @param {string} module @param {string[]} [imports]  of its test program
  * @returns {'win7' | 'win10'}
  */
-export function windowsOf(module){
-    return WINDOWS_10_LIBRARIES.has(module) || module.startsWith('windows.') ? 'win10' : 'win7';
+export function windowsOf(module, imports = []){
+    return WINDOWS_10_LIBRARIES.has(module) || module.startsWith('windows.')
+        || newerLibrary(imports) ? 'win10' : 'win7';
 }
+
+/** @param {Uint8Array} exe */
+const importsOf = exe=>readImports(exe, parsePe(exe, { wide: true })).map(table=>table.dll);
 
 /**
  * @typedef {Object} FailedCheck
@@ -273,6 +285,73 @@ export function parseOutput(text, test, mainProcess){
     return parsed;
 }
 
+/** Copies of a line kept, and copies in a row of a program that prints nothing else. */
+const COPIES_KEPT = 100;
+const COPIES_SPUN = 5000;
+/** The most lines a round of a loop's prints is told by. */
+const ROUND = 4;
+/** Where a line that does not end is taken for one: joined and read anew at each print, it costs
+ * the square of its length. */
+const LINE_MOST = 4096;
+
+/**
+ * What a program prints, as it is kept: lines that come round and round, past `COPIES_KEPT`
+ * times, are counted and not kept. One line 2.8 million times over was 9 GB in the runner, and
+ * the system ended a program beside it.
+ *
+ * @param {(line: string) => void} spins  told once, of the line a program does nothing but print
+ */
+export function createTranscript(spins){
+    /** The lines before, the last first, and how many in a row each is as the one so far back. */
+    const before = /** @type {string[]} */ ([]);
+    const same = new Array(ROUND).fill(0);
+    let rest = '';
+    let left = 0;
+    let told = false;
+    const note = ()=>{
+        const said = left > 0 ? `[${left} more lines as these before, not kept]\n` : '';
+        left = 0;
+        return said;
+    };
+    /** @param {string} line */
+    const kept = line=>{
+        let rounds = 0;
+        for (let back = 0; back < ROUND; back++)
+        {
+            same[back] = before[back] === line ? same[back] + 1 : 0;
+            rounds = Math.max(rounds, same[back] / (back + 1));
+        }
+        before.unshift(line);
+        before.length = Math.min(before.length, ROUND);
+        if (rounds >= COPIES_SPUN && !told)
+        {
+            told = true;
+            spins(line);
+        }
+        if (rounds >= COPIES_KEPT)
+        {
+            left++;
+            return '';
+        }
+        return `${note()}${line}\n`;
+    };
+    return {
+        /** What of `text` is kept: whole lines, the last once it ends. @param {string} text */
+        write(text){
+            const lines = (rest + text).split('\n');
+            rest = /** @type {string} */ (lines.pop());
+            if (rest.length > LINE_MOST)
+            {
+                lines.push(rest);
+                rest = '';
+            }
+            return lines.map(kept).join('');
+        },
+        /** What is left as the program ends. */
+        end: ()=>note() + rest,
+    };
+}
+
 /**
  * @typedef {Object} ChildResult
  * @property {string} output
@@ -281,6 +360,7 @@ export function parseOutput(text, test, mainProcess){
  *     trace?: string } | null} error
  * @property {boolean} killed    ended from outside after the wall budget
  * @property {string | null} died  how the child process ended, when it ended unasked
+ * @property {string | null} [spins]  the line it did nothing but print, and was stopped for
  * @property {number} wallMs
  * @property {string[]} unimplemented
  * @property {string[]} divergences
@@ -302,6 +382,7 @@ const NOT_STARTED = new Set([0xc0000135, 0xc0150002, 0xc0000135 | 0, 0xc0150002 
  * `not-loaded` is a program the system refused to start: its manifest names a
  * side-by-side assembly the machine does not have, or a library it imports is
  * nowhere (STATUS_DLL_NOT_FOUND, STATUS_SXS_CANT_GEN_ACTCTX as its exit code).
+ * `spinning` is a program stopped for printing the same over and over (`createTranscript`).
  * `empty` is a program that got to its closing count having checked nothing:
  * every check skipped (a library or class it looks for is not there) or none
  * compiled in. It is not a pass - nothing was held to Windows.
@@ -311,6 +392,10 @@ const NOT_STARTED = new Set([0xc0000135, 0xc0150002, 0xc0000135 | 0, 0xc0150002 
  * @returns {string}
  */
 export function classify(result, parsed){
+    if (result.spins)
+    {
+        return 'spinning';
+    }
     if (result.killed)
     {
         return 'timeout';
@@ -374,6 +459,7 @@ export function classify(result, parsed){
  * @property {string | null} lastSeen
  * @property {ChildResult['error']} error
  * @property {string | null} died
+ * @property {string | null} spins
  * @property {string[]} unimplemented
  * @property {string[]} divergences
  * @property {string[]} missing
@@ -405,6 +491,7 @@ export function summarise(module, test, result, mainProcess = MAIN_PROCESS){
         lastSeen: parsed.lastSeen,
         error: result.error,
         died: result.died,
+        spins: result.spins ?? null,
         unimplemented: result.unimplemented,
         divergences: result.divergences,
         missing: result.missing,
@@ -428,10 +515,6 @@ const EXPECTED_MISSING = new Set(['ntdll.dll!wine_server_call']);
  * @returns {Promise<Uint8Array | null>}
  */
 export async function extractTest(winetest, module){
-    const { parsePe, rvaToFileOffset } = await import(
-        '../../modules/core/src/layers/loader/internal/pe.js');
-    const { listResources } = await import(
-        '../../modules/core/src/layers/loader/internal/resources.js');
     const image = parsePe(winetest, { wide: true });
     const wanted = `${module}_test.exe`.toUpperCase();
     const found = listResources(winetest, image)
@@ -451,8 +534,6 @@ export async function extractTest(winetest, module){
  * @returns {Promise<string | null>}
  */
 async function buildId(winetest){
-    const { parsePe } = await import('../../modules/core/src/layers/loader/internal/pe.js');
-    const { loadString } = await import('../../modules/core/src/layers/loader/internal/resources.js');
     return loadString(winetest, parsePe(winetest, { wide: true }), 1);
 }
 
@@ -463,7 +544,6 @@ async function buildId(winetest){
  * @returns {Promise<Width>}
  */
 export async function widthOf(winetest){
-    const { parsePe } = await import('../../modules/core/src/layers/loader/internal/pe.js');
     return parsePe(winetest, { wide: true }).bits === 64 ? 'x86-64' : 'i386';
 }
 
@@ -555,6 +635,13 @@ async function runChild(exePath, test, settings){
     const send = (/** @type {any} */ message)=>new Promise(resolve=>{
         process.send?.(message, undefined, {}, ()=>resolve(undefined));
     });
+    const transcript = createTranscript(line=>{
+        void send({ type: 'spins', line });
+    });
+    /** @param {string} text */
+    const tell = text=>{
+        text === '' || void send({ type: 'output', text });
+    };
     const { createApp } = await import('../../modules/core/src/app.js');
     const executable = new Uint8Array(await readFile(exePath));
     const name = exePath.split(/[\\/]/).pop() ?? 'test.exe';
@@ -593,8 +680,8 @@ async function runChild(exePath, test, settings){
             storage: null,
             ...settings.windows ? { windows: /** @type {any} */ (settings.windows) } : {},
         });
-        app.attachLog((/** @type {number} */ stream, /** @type {string} */ text)=>
-            send({ type: 'output', stream, text }));
+        app.attachLog((/** @type {number} */ _stream, /** @type {string} */ text)=>
+            tell(transcript.write(text)));
         app.on('unimplemented', (/** @type {any} */ payload)=>unimplemented.add(payload.import));
         app.on('divergence', (/** @type {any} */ payload)=>
             divergences.add(`${payload.api}: ${payload.detail}`));
@@ -617,6 +704,7 @@ async function runChild(exePath, test, settings){
             trace: thrown.traceText,
         };
     }
+    tell(transcript.end());
     // Waited for: the process exits next, and a message still in the channel
     // when it does is lost.
     await send({
@@ -646,7 +734,7 @@ async function runChild(exePath, test, settings){
  * @param {{ timeout: number, corkConfig: object }} settings
  * @returns {Promise<ChildResult>}
  */
-function runInChild(exePath, test, settings){
+export function runInChild(exePath, test, settings){
     return new Promise(resolve=>{
         const began = performance.now();
         const child = fork(fileURLToPath(import.meta.url),
@@ -657,6 +745,8 @@ function runInChild(exePath, test, settings){
         /** @type {any} */
         let done = null;
         let killed = false;
+        /** @type {string | null} */
+        let spins = null;
         // The engine's own budget comes first and reports where the guest stood;
         // this one is for a turn that never returns to look at the clock.
         const timer = setTimeout(()=>{
@@ -671,6 +761,11 @@ function runInChild(exePath, test, settings){
             {
                 output += message.text;
             }
+            else if (message.type === 'spins')
+            {
+                spins = message.line;
+                child.kill('SIGKILL');
+            }
             else if (message.type === 'done')
             {
                 done = message;
@@ -683,7 +778,8 @@ function runInChild(exePath, test, settings){
                 exitCode: done?.exitCode ?? null,
                 error: done?.error ?? null,
                 killed,
-                died: done || killed ? null : `child exited ${signal ?? code}: `
+                spins,
+                died: done || killed || spins !== null ? null : `child exited ${signal ?? code}: `
                     + stderr.trim().split('\n').slice(-8).join('\n'),
                 wallMs: done?.wallMs ?? performance.now() - began,
                 unimplemented: done?.unimplemented ?? [],
@@ -770,10 +866,16 @@ function runInBrowser(bundle, module, test, settings){
                 ? readFileSync(reportPath, 'latin1') : '';
             const stopped = /^stopped: (.*)$/m.exec(report)?.[1] ?? null;
             const exited = stopped ? /^exited with (\d+)$/.exec(stopped) : null;
-            const text = existsSync(output) ? readFileSync(output, 'latin1') : '';
+            let spins = /** @type {string | null} */ (null);
+            const transcript = createTranscript(line=>{
+                spins = line;
+            });
+            const text = existsSync(output)
+                ? transcript.write(readFileSync(output, 'latin1')) + transcript.end() : '';
             rmSync(output, { force: true });
             resolve({
                 output: text,
+                spins,
                 exitCode: exited ? Number(exited[1]) | 0 : null,
                 error: stopped && !exited
                     ? { reason: 'host', message: `${stopped} (${reportPath})` } : null,
@@ -1018,7 +1120,7 @@ export function markdown(report, { failures, baseline }){
                 baseline ? ` ${compared(test, earlier.get(key(test)))} |` : ''}`);
     }
 
-    const crashed = report.tests.filter(t=>t.error || t.died);
+    const crashed = report.tests.filter(t=>t.error || t.died || t.spins);
     if (crashed.length > 0)
     {
         lines.push('', '## Where the engine stopped', '');
@@ -1046,6 +1148,10 @@ export function markdown(report, { failures, baseline }){
             if (test.died)
             {
                 lines.push(test.died);
+            }
+            if (test.spins)
+            {
+                lines.push(`it does nothing but print this line: ${test.spins.trim()}`);
             }
             if (test.lastSeen)
             {
@@ -1230,7 +1336,8 @@ async function main(){
             bundles.set(module, packTest(module, exePath,
                 options.build === WINETEST.x64));
         }
-        const machine = { ...settings, windows: options.windows ?? windowsOf(module) };
+        const machine = { ...settings, windows: options.windows
+            ?? windowsOf(module, importsOf(exe)) };
         let names = tests;
         if (!names)
         {
@@ -1273,6 +1380,7 @@ async function main(){
             + ` ${(report.wallMs / 1000).toFixed(1).padStart(6)} s`
             + (report.error
                 ? `  ${report.error.reason}: ${report.error.message.slice(0, 100)}` : '')
+            + (report.spins ? `  spins on the line "${report.spins.trim().slice(0, 120)}"` : '')
             + (report.died ? `  ${report.died.split('\n')[0]}` : ''));
         return report;
     }), options.jobs);

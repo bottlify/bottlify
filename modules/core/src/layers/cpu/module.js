@@ -1029,6 +1029,10 @@ export function createCpuModule(){
             const fpu = {
                 /** @param {number} value */
                 setResult: value=>activeFpu().setResult(value),
+                /** @param {number} low @param {number} high */
+                setWords: (low, high)=>activeFpu().setWords(low, high),
+                /** @param {number} index */
+                getWords: index=>activeFpu().getWords(index),
                 /** @param {number} index */
                 get: index=>activeFpu().get(index),
                 pop: ()=>activeFpu().pop(),
@@ -1243,7 +1247,9 @@ export function createCpuModule(){
                         onRunLeft: (/** @type {string} */ detail)=>log.warn('cpu', detail),
                         onStands: (/** @type {string} */ detail)=>log.warn('cpu', detail),
                         onSpace: config?.outlived?.space,
-                        cacheSpace: (/** @type {string} */ name)=>cache.space(name), warmBody,
+                        cacheSpace: (/** @type {string} */ name, /** @type {any} */ options)=>
+                            cache.space(name, options), warmBody,
+                        cacheIndex: ()=>cache.join()?.shared,
                         bringBody, needBodies: cache.need });
                     if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && config?.stretch === true)
                     {
@@ -1570,6 +1576,9 @@ export function createCpuModule(){
                 /** @type {import('../../system/port.js').FoldBytes} */
                 foldPhysical: (address, length, take, seed)=>
                     started().foldPhysical(address, length, take, seed),
+                /** @type {import('../../system/port.js').FoldRuns} */
+                foldRuns: (address, length, take, seed)=>
+                    started().foldRuns(address, length, take, seed),
                 /**
                  * Bytes copied into `into` at `at`, with no region check (the
                  * memory layer's checks the span first) and no view made of them.
@@ -1817,8 +1826,12 @@ export function createCpuModule(){
                  * @param {string} name @returns {bigint}
                  */
                 readReg64: name=>started().readReg64(name),
+                /** @param {string} name @param {boolean} high */
+                readRegHalf: (name, high)=>started().readRegHalf(name, high),
                 /** @param {string} name @param {bigint} value */
                 writeReg64: (name, value)=>started().writeReg64(name, value),
+                /** @param {string} name @param {number} low @param {number} high */
+                writeRegHalves: (name, low, high)=>started().writeRegHalves(name, low, high),
                 /**
                  * One XMM register's four lanes, low first, as their bit
                  * patterns: where an x64 call passes a float argument.

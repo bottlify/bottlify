@@ -11,6 +11,7 @@
  */
 
 import { bufferReaching } from '@bottlify/cellar';
+import { whole } from '../whole.js';
 
 /**
  * @typedef {Parameters<typeof import('./emit-built.js').relinkBatch>[0]} Request
@@ -53,7 +54,7 @@ class RecordWords {
 
     /** @param {number} at */
     get(at){
-        return this.words && at < this.limit ? this.words[at] : this.tail[at - this.limit];
+        return whole(this.words && at < this.limit ? this.words[at] : this.tail[at - this.limit]);
     }
 
     /** @param {number} value */

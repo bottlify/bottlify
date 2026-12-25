@@ -392,6 +392,16 @@ test('a fold borrows disjoint frames in order and leaves the section on failure'
     assert.equal(fold(at, 0, ()=>assert.fail('empty read'), 7), 7);
     assert.throws(()=>fold(at, 4, ()=>{ throw new Error('interrupted'); }, 0), /interrupted/);
     assert.equal(fold(at, 4, (n, offset, bytes)=>n + bytes.length, 0), 4);
+    /** @type {import('../../../system/port.js').FoldRuns} */
+    const runs = h.foldRuns;
+    const met = runs(at, 4, (/** @type {Uint8Array[]} */ list, offset, bytes, from = -1, length = 0)=>{
+        const source = offset === 0 ? first : second;
+        assert.equal(bytes.buffer, source.buffer);
+        assert.deepEqual([bytes.byteOffset + from, length], [source.byteOffset, 2]);
+        return [...list, bytes];
+    }, []);
+    assert.equal(met[0], met[1], 'one view of the whole memory, none made a piece');
+    assert.equal(runs(at, 0, ()=>assert.fail('empty read'), 7), 7);
 });
 
 test('a range from the run writes across disjoint frames', async()=>{
@@ -427,6 +437,13 @@ test('bytes read into a buffer at an offset are the fold\'s, across disjoint fra
             out.set(part, offset);
             return out;
         }, new Uint8Array(length));
+        /** @type {import('../../../system/port.js').FoldRuns} */
+        const runs = h.foldRuns;
+        const placed = runs(at, length, (out, offset, bytes, from = -1, size = 0)=>{
+            assert.equal(offset, out.length);
+            return out.concat([...bytes.subarray(from, from + size)]);
+        }, /** @type {number[]} */ ([]));
+        assert.deepEqual(placed, [...folded]);
         const into = new Uint8Array(length + 10).fill(0xee);
         assert.equal(h.readInto(at, length, into, 5), length);
         assert.deepEqual([...into.subarray(5, 5 + length)], [...folded]);
@@ -3553,6 +3570,15 @@ test('long mode retries even a low address by its page fault when its frame is a
         assert.ok(h.halted());
         assert.equal(h.fault(), null);
         assert.equal(h.readReg64('rax'), 0x5an);
+        for (const whole of [0x8000000180000002n, 0x7fffffff00000001n, 0xffffffffffffffffn])
+        {
+            h.writeReg64('r11', whole);
+            assert.equal(BigInt(h.readRegHalf('r11', true) >>> 0) << 32n
+                | BigInt(h.readRegHalf('r11', false) >>> 0), whole);
+            h.writeRegHalves('r12', h.readRegHalf('r11', false), h.readRegHalf('r11', true));
+            assert.equal(h.readReg64('r12'), whole);
+        }
+        assert.throws(()=>h.readRegHalf('r16', true), /Unknown register/);
         assert.equal(faults, 1, 'the host reopened the faulting address before retrying');
     });
 
@@ -4785,7 +4811,8 @@ test('aligned and block writes keep their byte count past four gigabytes', async
     assert.ok(bytes < 16, `${bytes} bytes a pair of stores`);
 });
 
-test('the translator is told whether the browser keeps one code for a module\'s bytes', t=>{
+test('the translator is told whether the browser keeps one code for a module\'s bytes, and of'
+    + ' JavaScriptCore by name', t=>{
     const told = (/** @type {string} */ agent)=>{
         t.mock.getter(globalThis, 'navigator', ()=>({ userAgent: agent }));
         /** @type {any} */
@@ -4795,11 +4822,12 @@ test('the translator is told whether the browser keeps one code for a module\'s 
             return engine.createEngine(env);
         } } });
         t.mock.restoreAll();
-        return config.codeByBytes;
+        return [config.codeByBytes, config.engine];
     };
-    assert.equal(told('Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko)'
-        + ' Chrome/140.0.0.0 Safari/537.36'), true);
-    assert.equal(told('Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15'
-        + ' (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1'), false);
-    assert.equal(told('Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0'), false);
+    assert.deepEqual(told('Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko)'
+        + ' Chrome/140.0.0.0 Safari/537.36'), [true, undefined]);
+    assert.deepEqual(told('Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15'
+        + ' (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1'), [false, 'JavaScriptCore']);
+    assert.deepEqual(told('Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0'),
+        [false, undefined]);
 });

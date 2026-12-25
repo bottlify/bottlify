@@ -146,7 +146,7 @@ const BETWEEN_FRAMES = 120;
  * @returns {any}
  */
 export function createBackend(options){
-    const { device, queue, presentTo } = options;
+    const { device, queue, presentTo, onScreen = null } = options;
     const now = import.meta.BOTTLIFY_DIAGNOSTICS === false ? ()=>0
         : options.now === undefined ? ()=>performance.now() : options.now;
     // A measurement nothing draws by, left out of a production bundle.
@@ -483,6 +483,7 @@ export function createBackend(options){
             if (dying[i].at < dying[i].owner.frames.submits)
             {
                 forgetCarries(dying[i].gpu);
+                onScreen?.overwriting(dying[i].gpu);
                 dying[i].gpu.destroy();
                 dying.splice(i, 1);
             }
@@ -610,6 +611,7 @@ export function createBackend(options){
         queue: {
             writeTexture(destination, data, layout, size){
                 uploads.ahead();
+                onScreen?.overwriting(destination.texture);
                 queue.writeTexture(destination, data, layout, size);
             },
         },
@@ -626,6 +628,8 @@ export function createBackend(options){
                 openFrame.encodeCopy(source, destination, size);
                 return;
             }
+            // It goes in a submit of its own, which no frame tells of.
+            onScreen?.overwriting(destination.texture);
             uploads.copy(source, destination, size, direct);
         },
     });
@@ -635,6 +639,34 @@ export function createBackend(options){
         const texture = device.createTexture(descriptor);
         profiler.count('surfacesCreated');
         return texture;
+    };
+
+    /**
+     * A surface over a texture there is already, as `createSurface` describes one.
+     *
+     * @param {any} texture @param {any} descriptor
+     * @returns {import('./contract.js').Surface}
+     */
+    const surfaceOver = (texture, descriptor)=>{
+        const { label = 'surface', mipLevelCount = 1 } = descriptor;
+        const dimension = descriptor.dimension === undefined ? {}
+            : { dimension: descriptor.dimension };
+        // The same texels read through their sRGB twin, decoded to linear
+        // before filtering: what a sampler asked to read sRGB is given.
+        const srgb = /** @type {string[] | undefined} */ (descriptor.viewFormats)
+            ?.find(format=>format.endsWith('-srgb'));
+        return {
+            texture,
+            view: texture.createView({ label, ...dimension }),
+            ...(srgb ? { srgbView: texture.createView({ label: `${label}-srgb`, format: srgb,
+                ...dimension }) } : {}),
+            width: descriptor.width,
+            height: descriptor.height,
+            format: descriptor.format,
+            mipLevelCount,
+            layers: descriptor.dimension === '3d' ? descriptor.depth ?? 1 : descriptor.layers ?? 1,
+            label,
+        };
     };
 
     /**
@@ -672,24 +704,7 @@ export function createBackend(options){
                 : descriptor.usage,
             ...(descriptor.viewFormats?.length ? { viewFormats: descriptor.viewFormats } : {}),
         });
-        const dimension = descriptor.dimension === undefined ? {}
-            : { dimension: descriptor.dimension };
-        // The same texels read through their sRGB twin, decoded to linear
-        // before filtering: what a sampler asked to read sRGB is given.
-        const srgb = /** @type {string[] | undefined} */ (descriptor.viewFormats)
-            ?.find(format=>format.endsWith('-srgb'));
-        return {
-            texture,
-            view: texture.createView({ label, ...dimension }),
-            ...(srgb ? { srgbView: texture.createView({ label: `${label}-srgb`, format: srgb,
-                ...dimension }) } : {}),
-            width: descriptor.width,
-            height: descriptor.height,
-            format: descriptor.format,
-            mipLevelCount,
-            layers,
-            label,
-        };
+        return surfaceOver(texture, descriptor);
     };
 
     /**
@@ -743,6 +758,7 @@ export function createBackend(options){
                 view: null, depthSlice: undefined, loadOp: '', storeOp: 'store',
                 clearValue: OPAQUE_BLACK };
             attachment.view = target.view;
+            onScreen?.wrote(target.texture);
             // A slice of a volume is drawn into through a view of it whole.
             attachment.depthSlice = target.depthSlice;
             attachment.loadOp = clearValue ? 'clear' : 'load';
@@ -1200,6 +1216,7 @@ export function createBackend(options){
      */
     const destroyTexture = texture=>{
         uploads.flush();
+        onScreen?.overwriting(texture);
         texture.destroy();
         profiler.count('surfacesDestroyed');
     };
@@ -1295,6 +1312,7 @@ export function createBackend(options){
             // encoder is shared, so an upload mid-frame closes the pass
             // it interrupted rather than corrupting the recording.
             closeCurrentPass();
+            onScreen?.wrote(destination.texture);
             encoder.copyBufferToTexture(source, destination, size);
         },
 
@@ -1318,6 +1336,7 @@ export function createBackend(options){
          */
         copyTexture(source, destination, size){
             closeCurrentPass();
+            onScreen?.wrote(destination.texture);
             encoder.copyTextureToTexture(source, destination, size);
         },
 
@@ -1349,6 +1368,7 @@ export function createBackend(options){
             BETWEEN.bytesPerRow = bytesPerRow;
             BETWEEN.rowsPerImage = size.height;
             encoder.copyTextureToBuffer(source, BETWEEN, size);
+            onScreen?.wrote(destination.texture);
             encoder.copyBufferToTexture(BETWEEN, destination, size);
             BETWEEN.buffer = null;
         },
@@ -1752,6 +1772,7 @@ export function createBackend(options){
                     list[last++] = carried;
                 }
                 list[last] = commands;
+                onScreen?.submitting(presenting !== null);
                 queue.submit(list);
                 list.fill(null);
                 uploads.submitted();
@@ -1855,6 +1876,7 @@ export function createBackend(options){
         createTexture,
         destroyTexture,
         createSurface,
+        surfaceOver,
 
         /**
          * Whether the device was made with an optional feature: what a
@@ -2259,6 +2281,8 @@ export function createBackend(options){
         },
 
         dispose(){
+            // Pictures presented outlive what drew them.
+            onScreen?.overwriting();
             disposed = true;
             carriedFirst = null;
             gpuTimer.dispose();

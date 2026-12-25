@@ -5,13 +5,13 @@
  */
 
 /**
- * WaitForSingleObject, SetEvent, ResetEvent, ReleaseMutex and ReleaseSemaphore
- * in the guest, over the words `kernel/internal/sync-words.js` lays out: a
- * handle's says where its object's own word is and of which kind, or nothing.
- * A word is changed with `lock cmpxchg`, one written back as it was too, which
- * orders the caller's memory as the host's crossing did. What has to
- * wait, is refused or is kept by the host goes there as it was made.
- * Sleep and SleepEx beside them: a time of zero with no thread to give the turn to.
+ * The waits on one object (WaitForSingleObject, WaitForMultipleObjects of one, and their Ex
+ * forms), SetEvent, ResetEvent, ReleaseMutex and ReleaseSemaphore in the guest, over the words
+ * `kernel/internal/sync-words.js` lays out: a handle's says where its object's own word is and
+ * of which kind, or nothing. A word is changed with `lock cmpxchg`, one written back as it was
+ * too, which orders the caller's memory as the host's crossing did. What has to wait, is
+ * refused or is kept by the host goes there as it was made. Sleep and SleepEx beside them: a
+ * time of zero with no thread to give the turn to.
  */
 
 /** @typedef {import('../msvcrt/guest-code.js').Guest} Guest */
@@ -46,6 +46,8 @@ const WAIT_OBJECT_0 = 0;
 const WAIT_TIMEOUT = 0x102;
 const WAIT_FAILED = 0xffffffff;
 const ERROR_INVALID_HANDLE = 6;
+/** What `waitOne` answers for a call that is the host's: no wait's own answer. */
+const HANDED = 1;
 
 /**
  * The kernel's table of handle words: its address, written into the code's
@@ -54,6 +56,8 @@ const ERROR_INVALID_HANDLE = 6;
 export const HANDLE_WORDS = new Uint32Array(1);
 /** The kernel's word of how many threads wait to run with no executor: its address, the same way. */
 export const READY_WORD = new Uint32Array(1);
+/** The word of how many routines (APCs) the process's threads have queued, the same way. */
+export const QUEUED_WORD = new Uint32Array(1);
 /**
  * How often a wait looks again at a mutex another thread holds before the host
  * queues it: `LOOKS_BESIDE` where that thread may be running on another executor,
@@ -65,6 +69,96 @@ export const MUTEX_LOOKS = new Uint32Array(1);
 export const LOOKS_BESIDE = 4000;
 
 /**
+ * One wait on one handle: its answer, or `HANDED` for the host's. An alertable one with a
+ * routine queued is, its object signalled or not (Wine's file.c, test_overlapped); that is
+ * looked at after the object, which another thread may signal once it has queued one.
+ *
+ * @guestCode stdcall
+ * @param {Pick<Guest, 'u32' | 'setU32' | 'compareExchange' | 'teb' | 'pointerBytes'>} guest
+ * @param {u32} handle @param {u32} timeout @param {u32} alertable
+ * @returns {u32}
+ */
+export function waitOne({ u32, setU32, compareExchange, teb, pointerBytes }, handle, timeout,
+    alertable)
+{
+    const index = handle >>> 2;
+    if (index >= EVENT_SLOTS)
+    {
+        return HANDED;
+    }
+    const word = u32(HANDLE_WORDS[0] + index * 4);
+    if (word < 4)
+    {
+        if (word !== INVALID || handle !== 0 || alertable !== 0)
+        {
+            return HANDED;
+        }
+        setU32(teb() + (pointerBytes === 8 ? 0x68 : 0x34), ERROR_INVALID_HANDLE);
+        return WAIT_FAILED;
+    }
+    const kind = word & 3;
+    const at = (word - kind) >>> 0;
+    let state = u32(at);
+    let mine = 0;
+    if (kind === MUTEX_TAG)
+    {
+        mine = u32(teb() + (pointerBytes === 8 ? 0x48 : 0x24)) << OWNER_SHIFT;
+        for (let looks = timeout === 0 ? 0 : MUTEX_LOOKS[0]; looks !== 0 && state !== 0
+            && (state & MUTEX_HOST) === 0 && ((state ^ mine) >>> 0) >= RECURSION;
+            looks = (looks - 1) >>> 0)
+        {
+            state = u32(at);
+        }
+    }
+    if (alertable !== 0 && u32(QUEUED_WORD[0]) !== 0)
+    {
+        return HANDED;
+    }
+    let next = state;
+    if (kind === EVENT_TAG)
+    {
+        if ((state & SIGNALLED) === 0)
+        {
+            return timeout !== 0 ? HANDED : WAIT_TIMEOUT;
+        }
+        if (state > (SIGNALLED | MANUAL))
+        {
+            return HANDED;
+        }
+        if ((state & MANUAL) === 0)
+        {
+            next = 0;
+        }
+    }
+    else if (kind === MUTEX_TAG)
+    {
+        // Free, or the caller's already: any other word differs past the count.
+        if (state !== 0 && ((state ^ mine) >>> 0) >= RECURSION)
+        {
+            return HANDED;
+        }
+        next = state === 0 ? (mine | 1) >>> 0 : (state + 1) >>> 0;
+    }
+    else
+    {
+        if ((state & COUNT) === 0)
+        {
+            return timeout !== 0 ? HANDED : WAIT_TIMEOUT;
+        }
+        if ((state & HOST) !== 0)
+        {
+            return HANDED;
+        }
+        next = (state - 1) >>> 0;
+    }
+    if (compareExchange(at, state, next) !== state)
+    {
+        return HANDED;
+    }
+    return WAIT_OBJECT_0;
+}
+
+/**
  * DWORD WaitForSingleObject(HANDLE, DWORD dwMilliseconds)
  *
  * @guestCode stdcall
@@ -74,81 +168,81 @@ export const LOOKS_BESIDE = 4000;
 export function WaitForSingleObject({ u32, setU32, compareExchange, teb, host, pointerBytes },
     handle, timeout)
 {
-    const index = handle >>> 2;
-    if (index >= EVENT_SLOTS)
+    const answer = waitOne({ u32, setU32, compareExchange, teb, pointerBytes }, handle, timeout,
+        0);
+    if (answer === HANDED)
     {
         return host();
     }
-    const word = u32(HANDLE_WORDS[0] + index * 4);
-    if (word < 4)
-    {
-        if (word !== INVALID || handle !== 0)
-        {
-            return host();
-        }
-        setU32(teb() + (pointerBytes === 8 ? 0x68 : 0x34), ERROR_INVALID_HANDLE);
-        return WAIT_FAILED;
-    }
-    const kind = word & 3;
-    const at = (word - kind) >>> 0;
-    let state = u32(at);
-    let next = state;
-    if (kind === EVENT_TAG)
-    {
-        if ((state & SIGNALLED) === 0)
-        {
-            if (timeout !== 0)
-            {
-                return host();
-            }
-            return WAIT_TIMEOUT;
-        }
-        if (state > (SIGNALLED | MANUAL))
-        {
-            return host();
-        }
-        if ((state & MANUAL) === 0)
-        {
-            next = 0;
-        }
-    }
-    else if (kind === MUTEX_TAG)
-    {
-        const mine = u32(teb() + (pointerBytes === 8 ? 0x48 : 0x24)) << OWNER_SHIFT;
-        for (let looks = timeout === 0 ? 0 : MUTEX_LOOKS[0]; looks !== 0 && state !== 0
-            && (state & MUTEX_HOST) === 0 && ((state ^ mine) >>> 0) >= RECURSION;
-            looks = (looks - 1) >>> 0)
-        {
-            state = u32(at);
-        }
-        // Free, or the caller's already: any other word differs past the count.
-        if (state !== 0 && ((state ^ mine) >>> 0) >= RECURSION)
-        {
-            return host();
-        }
-        next = state === 0 ? (mine | 1) >>> 0 : (state + 1) >>> 0;
-    }
-    else
-    {
-        if ((state & COUNT) === 0)
-        {
-            if (timeout !== 0)
-            {
-                return host();
-            }
-            return WAIT_TIMEOUT;
-        }
-        if ((state & HOST) !== 0)
-        {
-            return host();
-        }
-        next = (state - 1) >>> 0;
-    }
-    if (compareExchange(at, state, next) !== state)
+    return answer;
+}
+
+/**
+ * DWORD WaitForSingleObjectEx(HANDLE, DWORD dwMilliseconds, BOOL bAlertable)
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {u32} handle @param {u32} timeout @param {u32} alertable
+ * @returns {u32}
+ */
+export function WaitForSingleObjectEx({ u32, setU32, compareExchange, teb, host, pointerBytes },
+    handle, timeout, alertable)
+{
+    const answer = waitOne({ u32, setU32, compareExchange, teb, pointerBytes }, handle, timeout,
+        alertable);
+    if (answer === HANDED)
     {
         return host();
     }
-    return WAIT_OBJECT_0;
+    return answer;
+}
+
+/**
+ * DWORD WaitForMultipleObjects(DWORD, const HANDLE *, BOOL bWaitAll, DWORD): one handle's
+ * wait is that handle's, as .NET makes most of its own.
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {u32} count @param {ptr} handles @param {u32} all
+ * @param {u32} timeout
+ * @returns {u32}
+ */
+export function WaitForMultipleObjects({ u32, setU32, compareExchange, teb, host, pointerBytes },
+    count, handles, all, timeout)
+{
+    if (count !== 1 || handles === 0)
+    {
+        return host();
+    }
+    const answer = waitOne({ u32, setU32, compareExchange, teb, pointerBytes }, u32(handles),
+        timeout, 0);
+    if (answer === HANDED)
+    {
+        return host();
+    }
+    return answer;
+}
+
+/**
+ * DWORD WaitForMultipleObjectsEx(DWORD, const HANDLE *, BOOL, DWORD, BOOL bAlertable)
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {u32} count @param {ptr} handles @param {u32} all
+ * @param {u32} timeout @param {u32} alertable
+ * @returns {u32}
+ */
+export function WaitForMultipleObjectsEx({ u32, setU32, compareExchange, teb, host,
+    pointerBytes }, count, handles, all, timeout, alertable)
+{
+    if (count !== 1 || handles === 0)
+    {
+        return host();
+    }
+    const answer = waitOne({ u32, setU32, compareExchange, teb, pointerBytes }, u32(handles),
+        timeout, alertable);
+    if (answer === HANDED)
+    {
+        return host();
+    }
+    return answer;
 }
 
 /**

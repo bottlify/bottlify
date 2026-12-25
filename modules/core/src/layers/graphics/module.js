@@ -7,7 +7,7 @@
 import { loadGuestCode } from '../../system/guest-code.js';
 import { apiCode, DRAWING_LIBRARIES } from './api-code.js';
 import { reportedBufferTotals } from './buffer-totals.js';
-import { createBackend } from './webgpu/backend.js';
+import { createShares } from './internal/sharing.js';
 import { trackDevice } from './webgpu/ledger.js';
 import { deviceLoss } from './webgpu/loss.js';
 import { blockTexturesOn, gpuFacts } from './webgpu/features.js';
@@ -22,6 +22,7 @@ import { createGraphicsLibraries } from './seam/exports.js';
 import { createPresentedWindow } from './seam/present-window.js';
 import { createPresenter, expandRow } from './webgpu/internal/presenter.js';
 import { createGdiDrawing } from './gdi/context.js';
+import { putBytes } from './internal/guest-span.js';
 import { blitPaths } from './gdi/blit.js';
 import { createFontEngine } from './gdi/fonts.js';
 import {
@@ -567,6 +568,7 @@ export function createGraphicsModule(){
             if (device?.device)
             {
                 watchDevice();
+                await apiCode.load('webgpu');
             }
             /**
              * Has this thread's own GPU device made: a run whose graphics worker draws and
@@ -579,7 +581,8 @@ export function createGraphicsModule(){
                 {
                     return null;
                 }
-                return Promise.resolve(device?.openDevice?.()).then(made=>{
+                return Promise.all([device?.openDevice?.(),
+                    apiCode.load('webgpu')]).then(([made])=>{
                     if (!made)
                     {
                         throw new Error('no GPU device is to be had on this thread');
@@ -742,6 +745,9 @@ export function createGraphicsModule(){
                 }
                 return owned;
             };
+            // Drawn elsewhere, each root is given what it shares there (`remote/connect.js`).
+            const shares = createShares();
+            let sharers = 0;
             /**
              * A Direct3D 8 or 9 root, drawn here or in the graphics worker.
              *
@@ -756,7 +762,8 @@ export function createGraphicsModule(){
                     // A root drawn on the processor has no renderer: it keeps no
                     // texels, so it holds no names for them.
                     : factory({ ...services, texelCache: device ? ownTexels() : null, scratches,
-                        holds });
+                        holds, ...name === 'd3d9'
+                            ? { sharing: shares.of(++sharers, services.backend) } : {} });
             };
             /**
              * Direct3D 10's root, drawn here or in the graphics worker.
@@ -766,7 +773,8 @@ export function createGraphicsModule(){
             const direct3d10 = options=>{
                 const { createDirect3D10 } = apiCode.get('direct3d10');
                 return remote ? remote.root('d3d10', createDirect3D10, options, cache)
-                    : createDirect3D10(options);
+                    : createDirect3D10({ ...options,
+                        sharing: shares.of(++sharers, options.backend) });
             };
 
             /**
@@ -1196,7 +1204,7 @@ export function createGraphicsModule(){
                             throw new Error(
                                 'graphics: no GPU device was supplied to this build');
                         }
-                        state.backend = createBackend({
+                        state.backend = apiCode.get('webgpu').createBackend({
                             device: device.device,
                             queue: device.queue,
                             presentTo: device.presentTo,
@@ -1322,8 +1330,7 @@ export function createGraphicsModule(){
             // attachment answers, so none of it outlives the machine.
             state.shown = state.presenter.attach({
                 backend: ()=>api.backend(),
-                readMemory: services.readMemory,
-                windowMemory: services.windowMemory,
+                foldRuns: services.guest.foldRuns,
                 ...(typeof config?.processId === 'number' ? { source: config.processId } : {}),
             });
 
@@ -1371,10 +1378,10 @@ export function createGraphicsModule(){
                         + rect.left * bytesPerPixel;
                     const span = (rect.bottom - rect.top - 1) * surface.pitch
                         + width * bytesPerPixel;
-                    const rows = services.windowMemory(begins, span);
-                    // Straight into its bytes where both lie in the memory at once, else a row
-                    // at a time by the memory's own calls.
-                    const whole = target.surface.words && target.surface.stands?.()
+                    const rows = pixelMemory.contiguous(begins, span);
+                    // Straight into its bytes where both lie in the memory in one piece, else a
+                    // row at a time by the memory's own calls.
+                    const whole = rows && target.surface.words && target.surface.stands?.()
                         && stillLies(pixelMemory, rows, begins) ? target.surface.bytes : null;
                     const words = whole ? null : new Uint32Array(width);
                     const out = whole ?? new Uint8Array(/** @type {any} */ (words).buffer);
@@ -1383,7 +1390,7 @@ export function createGraphicsModule(){
                     for (let y = rect.top; y < rect.bottom; y++)
                     {
                         const lies = (y - rect.top) * surface.pitch;
-                        const row = line ?? rows;
+                        const row = line ?? /** @type {Uint8Array} */ (rows);
                         if (line)
                         {
                             pixelMemory.readInto(begins + lies, line.length, line);
@@ -1392,7 +1399,7 @@ export function createGraphicsModule(){
                         const at = whole ? (y + dy) * target.pitch + (rect.left + dx) * 4 : 0;
                         if (surface.bitCount === 32)
                         {
-                            out.set(row.subarray(from, from + width * 4), at);
+                            putBytes(out, at, row, from, width * 4);
                         }
                         else
                         {
@@ -1778,7 +1785,7 @@ export function createGraphicsModule(){
              * into -- a bitmap's own bytes in guest memory for a memory
              * context, a view of the desktop for a context over a window.
              */
-            const gdiDrawing = ()=>({
+            const drawingOfGdi = {
                 /** @param {{ objects: any, metrics: (font: number) => any }} options */
                 create: options=>createGdiDrawing({ ...options, fonts }),
                 /**
@@ -1952,7 +1959,8 @@ export function createGraphicsModule(){
                 displayGamma: ()=>state.presenter?.gammaRamp?.() ?? null,
                 /** Whether a ramp set reaches the picture at all. */
                 appliesGamma: ()=>displayGamma.applies(),
-            });
+            };
+            const gdiDrawing = ()=>drawingOfGdi;
 
             // The figures a live view follows, into the log's tables once a
             // frame (`figures.js`). A device in the graphics worker says its own

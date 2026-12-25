@@ -272,3 +272,16 @@ test('a function taken leaves little on the heap, its record read included', asy
     assert.ok(each < 3200, `${each} bytes a region`);
     assert.ok(records / jobs.length < 1500, `${records / jobs.length} bytes a record`);
 });
+
+test('two readers on a thread share the room a module lies in, and neither the other\'s', ()=>{
+    /** @param {number} fill */
+    const moduleOf = fill=>frame(packRegion({ labels: [], cut: [], entryTop: 0, instructions: 0,
+        // One empty function, and a section of its own whose last byte tells them apart.
+        module: Uint8Array.from([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, 1, 4, 1, 0x60, 0, 0,
+            3, 2, 1, 0, 10, 4, 1, 2, 0, 0x0b, 0, 3, 1, 0x61, fill]) }));
+    const readers = [1, 2].map(fill=>storedFunctions((_, take)=>take(moduleOf(fill))));
+    for (let turn = 0; turn < 3; turn++)
+    {
+        readers.forEach((reader, i)=>assert.equal(reader.module('module/a')?.at(-1), i + 1));
+    }
+});

@@ -6,7 +6,7 @@
 
 import { createSeqlockMemory, openSeqlock } from '@bottlify/cellar';
 import { TEB, TEB64, blockLayouts } from './teb.js';
-import { lowDword, pointerWidth, wholeAddress } from '../common/pointers.js';
+import { pointerWidth, wholeAddress } from '../common/pointers.js';
 import { setCondition, verifyVersion, windowsVersion } from './versions.js';
 import { UPTIME_MS } from '../../../system/guest-time.js';
 import { imm32 } from '../../../system/x86.js';
@@ -205,8 +205,6 @@ const ERROR_NOACCESS = 998;
  *           pinned one is never let go.
  * @property {(milliseconds: number) => void} sleep
  * @property {() => any} park  The token that says the caller has been stopped.
- * @property {(reason: string, result: number) => void} [reschedule]  The caller gives up
- *           its turn and is woken at once with `result`, its processor chosen again.
  * @property {() => boolean} [yieldTurn]  Puts the caller behind another thread ready to
  *           run, for Sleep(0); false, and nothing done, when there is none.
  * @property {(address: number) => void} [readyWord]  Has the kernel keep the word at
@@ -1841,14 +1839,7 @@ export function createProcessFunctions(host){
                     setError(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                const self = host.currentThread();
-                if (self && host.reschedule
-                    && (lowDword(mask) >>> processors.processorOf(self) & 1) === 0)
-                {
-                    host.reschedule('SetProcessAffinityMask', 1);
-                    return host.park();
-                }
-                return 1;
+                return processors.answer('SetProcessAffinityMask', 1);
             },
         },
 
