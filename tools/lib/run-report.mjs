@@ -494,6 +494,23 @@ export function describeTogether(together){
 }
 
 /**
+ * Which of the blocks with too little there were sounds cut short: the rest is silence.
+ *
+ * @param {any} audio
+ */
+function describeGaps(audio){
+    if (typeof audio.queueGaps !== 'number')
+    {
+        return '';
+    }
+    return `; ran out while they played: queues ${audio.queueGaps} times, ${audio.queueGapMs} ms,`
+        + ` streams ${audio.streamGaps} times, ${audio.streamGapMs} ms, the longest ${
+            audio.longestGapMs} ms; pauses of a second and more ${audio.pauses}; the longest the`
+        + ` engine left it unpumped ${audio.longestUnpumpedMs} ms${
+            audio.gapsTold.map((/** @type {string} */ gap)=>`\n    a gap at ${gap}`).join('')}`;
+}
+
+/**
  * Whether the audio device took what the program played. Loud where it took nothing: the player
  * page was mute for a week, each run's figures saying so and no one reading them.
  *
@@ -509,7 +526,7 @@ export function describeSoundTaken(audio){
     const played = audio.pumps > audio.idlePumps;
     return !played ? 'sound: the program opened none'
         : audio.deviceBlocks > 0 ? `sound: the device took ${audio.deviceBlocks} blocks,`
-            + ` ${audio.starvedBlocks ?? 0} of them with too little there`
+            + ` ${audio.starvedBlocks ?? 0} of them with too little there${describeGaps(audio)}`
             : '!!! NO SOUND: the program plays and the audio device took no block of it: no one'
                 + ' pressed to start it, the page connected no speaker, or its worklet is not'
                 + ' this build\'s !!!';

@@ -166,7 +166,20 @@ const ARENA_UNIT = 512;
 export const BLOCKS = 0;
 export const STARVED_BLOCKS = 1;
 export const STARVED_FRAMES = 2;
-const GLOBAL_DEVICE_WORDS = 3;
+/**
+ * The sounds that ran out of data while they played and went on: a queue, or a stream the
+ * program writes as it plays, how many times and for how many output frames, and the longest.
+ * One that took a second or more is a pause: it cannot be told from a sound that had ended. Nor
+ * can a sound that ended be told from a gap where another follows it on its queue in less.
+ */
+export const QUEUE_GAPS = 3;
+export const QUEUE_GAP_FRAMES = 4;
+export const STREAM_GAPS = 5;
+export const STREAM_GAP_FRAMES = 6;
+export const LONGEST_GAP = 7;
+export const PAUSES = 8;
+export const LONGEST_PAUSE = 9;
+const GLOBAL_DEVICE_WORDS = 10;
 const GLOBAL_ENGINE_BYTES = seqlockBytes({ words: GLOBAL_ENGINE_WORDS });
 const COUNTS_BYTES = seqlockBytes({ words: GLOBAL_DEVICE_WORDS });
 /** The claims of the slots, a row each: no cells but a claim's own. */
@@ -216,13 +229,17 @@ const ROW = 6;
 /**
  * The resampler's seam between one output block and the next, kept per slot by the device: the
  * `GENERATION` it was built against, whether the row holds a tail, and the output frames a
- * stream has waited, unbroken.
+ * stream has waited, unbroken. For the count of gaps: `dry`, how long a queue that played has had
+ * nothing, -1 while it has or never had; `sounded`, the Play a voice was last heard in; and
+ * `over`, the frames of a gap that ended in this block.
  *
- * @typedef {{ carried: boolean, generation: number, held: number }} Seam
+ * @typedef {{ carried: boolean, generation: number, held: number, dry: number, sounded: number,
+ *     over: number }} Seam
  */
 
 /** @returns {Seam} */
-const createSeam = ()=>({ carried: false, generation: -1, held: 0 });
+const createSeam = ()=>({ carried: false, generation: -1, held: 0, dry: -1, sounded: 0,
+    over: 0 });
 
 /**
  * The words of a seqlock as its one writer keeps them: its copy is the block,
@@ -740,12 +757,14 @@ export function resampleInto(slot, claims, block, blockFrames, arena, outputRate
     }
     if (engine[PAUSED] !== 0)
     {
+        seam.dry = -1;
         return 0;
     }
     if (engine[GENERATION] !== seam.generation)
     {
         seam.generation = engine[GENERATION];
         seam.carried = false;
+        seam.dry = -1;
         row[AT] = 0;
         slot.led = false;
         slot.waited = 0;
@@ -764,12 +783,15 @@ export function resampleInto(slot, claims, block, blockFrames, arena, outputRate
     const availableFrames = Math.floor(there / stride);
     if (availableFrames === 0)
     {
+        // It may have run out at the very end of the block before.
+        seam.dry = slot.led ? blockFrames : seam.dry < 0 ? -1 : seam.dry + blockFrames;
         slot.led = false;
         slot.waited = 0;
         return 0;
     }
     if (!hasLead(slot, availableFrames, rate, blockFrames, outputRate, engine[WHOLE] !== 0))
     {
+        seam.dry += seam.dry < 0 ? 0 : blockFrames;
         return 0;
     }
     source.bytes = slot.pcm;
@@ -830,6 +852,8 @@ export function resampleInto(slot, claims, block, blockFrames, arena, outputRate
     }
     // Run dry inside the block: what comes next waits for a lead again.
     slot.led = produced === blockFrames;
+    seam.over = Math.max(seam.dry, 0);
+    seam.dry = slot.led ? -1 : blockFrames - produced;
     if (produced > 0)
     {
         device.set(MIXED_FRAMES, device.words[MIXED_FRAMES] + produced);
@@ -935,13 +959,18 @@ function playVoiceBlock(slot, engine, block, blockFrames, arena, outputRate, pla
         if (streaming && seam.held > outputRate * Math.max(GIVE_UP_SECONDS, frames / rate))
         {
             device.put(GAVE_UP, engine[STREAM]);
+            // The gap ends here, in sound heard before.
+            seam.over = seam.sounded === playing ? seam.held : 0;
             seam.held = 0;
         }
     }
     else
     {
+        // Before its first sound a stream waits to be written: no gap.
+        seam.over = seam.sounded === playing ? seam.held : 0;
         seam.held = 0;
     }
+    seam.sounded = produced > 0 ? playing : seam.sounded;
     if (ended)
     {
         row[AT] = 0;
@@ -964,6 +993,33 @@ function playVoiceBlock(slot, engine, block, blockFrames, arena, outputRate, pla
         device.put(MIXED_FRAMES, own[MIXED_FRAMES] + produced);
     }
     return produced;
+}
+
+/**
+ * A sound that had run out goes on: its gap into the table's counts.
+ *
+ * @param {ReturnType<typeof writerOf>} counts @param {PlayedSlot} slot
+ * @param {number} outputRate
+ */
+function noteGap(counts, slot, outputRate){
+    const frames = slot.seam.over;
+    slot.seam.over = 0;
+    const { words } = counts;
+    const pause = frames >= outputRate;
+    const longest = pause ? LONGEST_PAUSE : LONGEST_GAP;
+    counts.begin();
+    if (pause)
+    {
+        counts.put(PAUSES, words[PAUSES] + 1);
+    }
+    else
+    {
+        const gaps = slot.engine.look()[KIND] === KIND_QUEUE ? QUEUE_GAPS : STREAM_GAPS;
+        counts.put(gaps, words[gaps] + 1);
+        counts.put(gaps + 1, words[gaps + 1] + frames);
+    }
+    counts.put(longest, Math.max(words[longest], frames));
+    counts.end();
 }
 
 /**
@@ -999,6 +1055,10 @@ export function mixBlock(played, block, blockFrames){
         if (produced > maxProduced)
         {
             maxProduced = produced;
+        }
+        if (played.slots[slot].seam.over > 0)
+        {
+            noteGap(counts, played.slots[slot], outputRate);
         }
     }
     counts.begin();

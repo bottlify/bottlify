@@ -1264,6 +1264,24 @@ export function createScheduler(options){
         return resumed;
     };
 
+    /** Which threads held this executor since `from`, by the last turns kept, and how long it was
+     * outside a slice. @param {number} from  host ms */
+    const ranSince = from=>{
+        /** @type {Map<string, number>} */
+        const held = new Map();
+        let outside = 0;
+        for (let at = 0; at < RECENT_TURNS; at++)
+        {
+            if (recentTurns.ends[at] > from)
+            {
+                const by = recentTurns.threads[at];
+                held.set(by, (held.get(by) ?? 0) + recentTurns.ms[at]);
+                outside += recentTurns.outside[at];
+            }
+        }
+        const by = [...held].map(([name, ms])=>`${name}:${Math.round(ms)}`).join(',');
+        return `${by} out:${Math.round(outside)}`;
+    };
     /** @param {any} next */
     const noteGap = next=>{
         // A mixer that waits in short periods can drain its output if a
@@ -1286,21 +1304,7 @@ export function createScheduler(options){
         if (gap >= LATE_GAP_MS)
         {
             next.lateGaps = (next.lateGaps ?? 0) + 1;
-            /** @type {Map<string, number>} */
-            const held = new Map();
-            let outside = 0;
-            for (let at = 0; at < RECENT_TURNS; at++)
-            {
-                if (recentTurns.ends[at] > lastRan)
-                {
-                    const by = recentTurns.threads[at];
-                    held.set(by, (held.get(by) ?? 0) + recentTurns.ms[at]);
-                    outside += recentTurns.outside[at];
-                }
-            }
-            const by = [...held].map(([name, ms])=>`${name}:${Math.round(ms)}`).join(',');
-            lateGaps.push(`${next.name}@${Math.round(t)}+${Math.round(gap)} ${by} out:${
-                Math.round(outside)}`);
+            lateGaps.push(`${next.name}@${Math.round(t)}+${Math.round(gap)} ${ranSince(lastRan)}`);
             if (lateGaps.length > 32)
             {
                 lateGaps.shift();
@@ -4457,6 +4461,9 @@ export function createScheduler(options){
             counters.set(0, 13, busiestRetired);
             table?.use(rows);
         },
+
+        /** Which threads held this executor in the last `ms`. @param {number} ms */
+        ranIn: ms=>ranSince(wall() - ms),
 
         diagnostics(){
             /** The busy time by thread over the window, and what it says of more executors. */

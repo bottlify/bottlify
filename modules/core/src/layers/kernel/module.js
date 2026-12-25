@@ -1134,6 +1134,10 @@ export function createKernelModule(){
                  */
                 settleThread: thread=>!live() || state.scheduler.settle(thread),
 
+                /** Which threads held this executor in the last so many ms, for a report.
+                 * @param {number} ms @returns {string} */
+                ranIn: ms=>state.scheduler?.ranIn(ms) ?? 'nothing yet',
+
                 /**
                  * Answers the traps the other executors are waiting on, between
                  * turns (`scheduler.answerOthers`).

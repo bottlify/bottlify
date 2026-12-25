@@ -550,6 +550,12 @@ test('a program that plays to a device that takes nothing is said loudly', ()=>{
     assert.equal(describeSoundTaken(audio),
         'sound: the device took 700 blocks, 3 of them with too little there');
     assert.match(describeSoundTaken({ ...audio, deviceBlocks: 0 }), /^!!! NO SOUND: /);
+    assert.equal(describeSoundTaken({ ...audio, queueGaps: 1, queueGapMs: 250, streamGaps: 2,
+        streamGapMs: 40, longestGapMs: 250, pauses: 0, longestUnpumpedMs: 310,
+        gapsTold: ['1.9 s: 1 of 250 ms'] }), 'sound: the device took 700 blocks, 3 of them with too'
+        + ' little there; ran out while they played: queues 1 times, 250 ms, streams 2 times,'
+        + ' 40 ms, the longest 250 ms; pauses of a second and more 0; the longest the engine left'
+        + ' it unpumped 310 ms\n    a gap at 1.9 s: 1 of 250 ms');
     assert.equal(describeSoundTaken({ ...audio, idlePumps: 90, deviceBlocks: 0 }),
         'sound: the program opened none');
     assert.equal(describeSoundTaken({}), 'sound: what the device took is not measured');

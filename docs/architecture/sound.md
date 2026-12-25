@@ -130,6 +130,11 @@ flowchart TB
   each reason. A track takes a slot as soon as one is free, and once the AudioWorklet runs is heard
   from where it has come to. A closed slot is the AudioWorklet's to free, once it has begun its
   first block; the report's `slotsHeld` counts those not free, closed ones among them.
+- **A sound cut short is counted apart from silence**, on the audio thread (`noteGap`,
+  `output/mix.js`): `starvedBlocks` has every block nothing filled, silence among them, while
+  `queueGaps` and `streamGaps` have the sounds that ran out as they played and went on, with
+  their ms and the longest. `gapsTold` has the last of them, each with the longest the engine
+  left the sound unpumped and which threads held its executor meanwhile.
 - **WASAPI** shared-mode streams hand what `ReleaseBuffer` released to their track at once; the
   padding is what the adapter has not taken yet. An event-driven stream's event is set when the
   program has a period's room, looked at twice a period by a timer the kernel's clock fires on the

@@ -1054,8 +1054,8 @@ From `executor-sweep.mjs --threads 2 --executors 1,2 --host 0 --sync 0 --reps 3`
 [`bench/turn-bench.mjs`](bench/turn-bench.mjs): `node tools/bench/turn-bench.mjs [--root DIR]`
 
 ```
-a turn, executors 1: 10 threads 1.66 us, 100 threads 1.99 us, 1000 threads 1.95 us
-a turn, executors 2: 10 threads 2.58 us, 100 threads 2.84 us, 1000 threads 2.66 us
+a turn, executors 1: 10 threads 1.48 us, 100 threads 1.78 us, 1000 threads 1.77 us
+a turn, executors 2: 10 threads 2.42 us, 100 threads 2.59 us, 1000 threads 4.56 us
 ```
 
 From `node tools/bench/turn-bench.mjs, Node 24.24.0, a 4-core VM with other work on it, 2026-12-24`. Microseconds of the scheduler alone, two threads ready, a third blocked, the rest ended. A line that grows from left to right is a walk over every thread in a turn; the numbers are this machine's. --root measures another checkout.

@@ -162,6 +162,7 @@ export function createAudioModule(){
                     beside: config?.beside === true,
                     now: config?.now,
                     deviceNow: config?.deviceNow,
+                    ranIn: config?.ranIn,
                     divergence: (detail, severity)=>
                         config?.divergence?.('audio', detail, severity),
                 });
