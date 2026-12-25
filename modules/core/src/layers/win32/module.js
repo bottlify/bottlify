@@ -1267,7 +1267,7 @@ export function createWin32Module(){
              * @type {import('./kernel32/cross-process.js').AskHost['askChild']}
              */
             const askChild = config?.askChild && ((record, call)=>{
-                kernel.answeredElsewhere(kernel.currentThread());
+                kernel.answeredElsewhere(callerThread());
                 return /** @type {Function} */ (config.askChild)(record, call);
             });
             // Absent unless a bundle is mounted, in which case a read of a block
@@ -4271,6 +4271,8 @@ export function createWin32Module(){
                     }),
                     ...createSyncFunctions({
                         guest,
+                        callerThread,
+                        answering: (thread, fn)=>bridge.answering(thread, fn),
                         pointerSize,
                         processId,
                         debugged: ()=>debuggerNow() !== null,
