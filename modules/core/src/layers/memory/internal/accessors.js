@@ -435,6 +435,12 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
         raw.writePhysicalInto(address, length, make, preserve);
     };
 
+    /** A fill written as stores. Apart from `fill`, whose every call would make the context this
+     * closure takes `each` from.
+     * @param {number} address @param {number} each @param {number} length */
+    const fillByStores = (address, each, length)=>
+        writeMade(write, address, length, chunk=>void chunk.fill(each));
+
     /**
      * Sets a range to one byte value.
      *
@@ -462,7 +468,7 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
         // can only do so through its ordinary stores.
         if (!raw.fillData || (code && !raw.wrote))
         {
-            writeMade(write, address, length, chunk=>void chunk.fill(value & 0xff));
+            fillByStores(address, value & 0xff, length);
             return;
         }
         if (charge)
