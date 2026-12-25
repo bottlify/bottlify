@@ -170,6 +170,24 @@ const executorAt = (remotes, index)=>{
     return null;
 };
 
+/**
+ * Each executor's epoch in its place of `counts`; one gone counts none, as one never there.
+ * Asked at a buffer's every unmap, so by index: a `for of` makes an object a step.
+ *
+ * @param {{ index: number, epoch?: () => number }[]} remotes @param {number[]} counts
+ */
+export const epochsOf = (remotes, counts)=>{
+    for (let at = 0; at < counts.length; at++)
+    {
+        counts[at] = 0;
+    }
+    for (let at = 0; at < remotes.length; at++)
+    {
+        counts[remotes[at].index] = remotes[at].epoch?.() ?? 0;
+    }
+    return counts;
+};
+
 /** @param {any[]} remotes */
 const retiredBy = remotes=>{
     let total = 0;
@@ -1103,15 +1121,7 @@ export function createCpuModule(){
                         return bytes / 4096;
                     },
                     // One list, filled again: the clock reads it at once.
-                    epochs: ()=>{
-                        // An executor gone counts none, as one never there.
-                        epochCounts.fill(0);
-                        for (const remote of state.remotes)
-                        {
-                            epochCounts[remote.index] = remote.epoch?.() ?? 0;
-                        }
-                        return epochCounts;
-                    },
+                    epochs: ()=>epochsOf(state.remotes, epochCounts),
                 }, forLife);
             };
 
