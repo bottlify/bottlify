@@ -32,6 +32,16 @@ test('a line answers as an array does, whatever is done to it', ()=>{
             assert.equal(line.at(at), array.at(at), `at ${at} of ${array.length}`);
         }
         assert.deepEqual(line.list(), array);
+        for (let round = 0; round < 50; round++)
+        {
+            line.push(round);
+            array.push(round);
+            const from = next() % array.length;
+            const count = next() % (array.length - from + 1);
+            line.drop(from, count);
+            array.splice(from, count);
+            assert.deepEqual(line.list(), array, `${count} from ${from}`);
+        }
         assert.equal(line.places.filter(place=>place !== undefined).length, array.length,
             'what was taken out is not held');
     }

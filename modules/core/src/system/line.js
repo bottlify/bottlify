@@ -54,6 +54,17 @@ export class Line {
         return this.taken(at);
     }
 
+    /** `count` of them from the place `from` out, those past them closing up. @param {number} from @param {number} count */
+    drop(from, count){
+        const last = this.places.length - 1;
+        for (let at = from; at < this.length; at++)
+        {
+            this.places[(this.first + at) & last] = at + count < this.length
+                ? this.places[(this.first + at + count) & last] : undefined;
+        }
+        this.length -= count;
+    }
+
     /** @param {number} at @returns {T | undefined} */
     taken(at){
         const value = this.places[at];
