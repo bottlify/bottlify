@@ -175,6 +175,47 @@ test('a program that presents no frame has its translator fed as it runs: a call
     await cpuModule.dispose();
 });
 
+/** Loops a program enters once and never leaves. */
+const LOOPS = [
+    // mov ecx, 2^30; L: inc edx; dec ecx; jnz L; jmp $
+    { name: 'of one block',
+        code: [0xb9, ...u32(2 ** 30), 0xff, 0xc2, 0xff, 0xc9, 0x75, 0xfa, 0xeb, 0xfe] },
+    // mov ecx, 2^30; L: test cl, 1; jz M; inc edx; M: dec ecx; jnz L; jmp $
+    { name: 'of three blocks', code: [0xb9, ...u32(2 ** 30), 0xf6, 0xc1, 1, 0x74, 2,
+        0xff, 0xc2, 0xff, 0xc9, 0x75, 0xf5, 0xeb, 0xfe] },
+    // mov ecx, 2^30; L: inc edx; loop L; jmp $
+    { name: 'closed by loop',
+        code: [0xb9, ...u32(2 ** 30), 0xff, 0xc2, 0xe2, 0xfc, 0xeb, 0xfe] },
+    // L: pause; jmp L
+    { name: 'that waits', code: [0xf3, 0x90, 0xeb, 0xfc] },
+];
+for (const bits of [32, 64])
+{
+    for (const wasmInterpreter of [true, false])
+    {
+        test(`a loop entered once is translated by its turns alone, ${bits} bits, ${
+            wasmInterpreter ? 'the wasm' : 'the JavaScript'} interpreter`, async()=>{
+            for (const { name, code } of LOOPS)
+            {
+                const { api } = await booted(new Uint8Array(code), GUEST_CODE,
+                    { bits, cork: { wasmInterpreter } });
+                const cork = ()=>/** @type {any} */ (cpuModule.diagnostics().whole?.() ?? {}).cork;
+                for (let slice = 0; slice < 400 && !(cork()?.regions > 0); slice++)
+                {
+                    api.runSlice(1 << 16);
+                    await new Promise(resolve=>setTimeout(resolve, 0));
+                }
+                const before = cork().retired;
+                const ran = api.runSlice(1 << 20);
+                assert.ok(cork().retired - before > 0.9 * ran && ran > 0,
+                    `${name}: ${cork().retired - before} of ${ran} translated`);
+                api.stop();
+                await cpuModule.dispose();
+            }
+        });
+    }
+}
+
 test('slices credit the address the guest ran at', async()=>{
     const { api } = await booted(new Uint8Array([0x48, 0xeb, 0xfd]), GUEST_CODE);
 
