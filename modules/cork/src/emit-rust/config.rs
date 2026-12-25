@@ -11,7 +11,7 @@ use crate::module::IMPORTED;
 use crate::x87::math;
 
 /// The words, in the order `emit-rust-regions.js` writes them.
-pub const WORDS: usize = 41;
+pub const WORDS: usize = 42;
 
 #[derive(Clone, Copy)]
 pub struct Config {
@@ -25,6 +25,8 @@ pub struct Config {
     pub by_table: bool,
     /// Every read has its pages tested too, else one instruction that only reads has not.
     pub check_reads: bool,
+    /// Nothing relaxed: the x87's exceptions, flags left undefined, every read tested.
+    pub precise: bool,
     /// A store leaves before a page a watch is kept of: each access is tested by itself.
     pub watch_writes: bool,
     /// The region left windows of several accesses too often: each has its own.
@@ -105,6 +107,8 @@ pub struct Config {
     pub f64_to_bcd: u32,
     pub x87_round: u32,
     pub remainder: u32,
+    /// Raises the invalid operation of a NaN's operands, and notes it for a NaN hunt.
+    pub x87_invalid: u32,
     pub math: [u32; math::COUNT],
 }
 
@@ -116,7 +120,7 @@ impl Config {
         let tables = TABLES + ram_size;
         let mmu = tables + (3 << 20) + (1 << 18);
         Config {
-            flat: false, hash: false, loose: false, by_table: false, check_reads: false,
+            flat: false, hash: false, loose: false, by_table: false, check_reads: false, precise: false,
             watch_writes: false, own_windows: false, closed: false, placed: false, moved: false, shared: false,
             stack_rebased: false, fixed_loose: false, ram_base: TABLES, ram_size,
             page_flags: tables, mmu, used: tables + (3 << 20), stale: mmu + (3 << 17), state: 0,
@@ -127,7 +131,7 @@ impl Config {
             first: IMPORTED, entry_top: 0, checked: true, wide: false,
             narrow: false, floats: false, signs_nan: false, owes_loads: false,
             f80_to_f64: 0, f64_to_f80: 0, f64_to_bcd: 0,
-            x87_round: 0, remainder: 0, math: [0; math::COUNT],
+            x87_round: 0, remainder: 0, x87_invalid: 0, math: [0; math::COUNT],
         }
     }
 
@@ -150,9 +154,10 @@ impl Config {
             f64_to_bcd: words[25], x87_round: words[26], remainder: words[27],
             math: core::array::from_fn(|k| words[28 + k]),
             trap_port: words[35], trap: words[36], rdtsc: words[37], atomic: flag(13),
-            tail_calls: flag(14), roomy: flag(15), check_reads: flag(16),
+            tail_calls: flag(14), roomy: flag(15), check_reads: flag(16) || flag(26),
+            precise: flag(26), x87_invalid: words[41],
             watch_writes: flag(17), interrupt: words[38],
-            closed: flag(24), own_windows: flag(25), frame_entry: words[39], lock_word: words[40],
+            closed: flag(24) || flag(26), own_windows: flag(25), frame_entry: words[39], lock_word: words[40],
             arm_host: flag(19),
         }
     }

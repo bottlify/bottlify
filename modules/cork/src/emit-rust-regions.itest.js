@@ -73,11 +73,8 @@ SETS.forEach((set, which)=>{
                 assert.deepEqual(batch.rows, wanted[k].rows, `batch ${k}: the rows`);
                 assert.deepEqual(batch.bodies, wanted[k].bodies, `batch ${k}: the bodies`);
             });
-            // What it has no code for whole: exact x87 state.
-            const none = set.precise === true;
             const taken = told.taken.regions;
-            assert.ok(none ? taken === 0 : taken >= LEAST * regions.length,
-                `${taken} of ${regions.length} taken`);
+            assert.ok(taken >= LEAST * regions.length, `${taken} of ${regions.length} taken`);
         }
     });
 });
@@ -133,9 +130,6 @@ function sameByRust(asked, wanted){
     assert.equal(told.taken.regions, asked.length);
 }
 
-/** Exact x87 state is the JavaScript's alone. */
-const SEEDED = SETS.filter(({ precise })=>!precise);
-
 /** Each instruction that may be locked, by its opcode bytes, the modrm's middle field and what
  * follows it, at a byte and at a word or dword. */
 const LOCKED = /** @type {{ wide: number[], narrow?: number[], middle: number,
@@ -180,10 +174,6 @@ test('every locked instruction, by width, place and flags read: taken, and the s
     {
         SETS.forEach((set, which)=>{
             const { layout, features, options, job } = batchOptions({ ...set, atomic });
-            if (set.precise)
-            {
-                return;
-            }
             const emit = ()=>regions.map(region=>Buffer.from(emitBatch(
                 [{ region, entryTop: 0, copies: false, ...job }], layout, features,
                 options).module));
@@ -204,7 +194,7 @@ test('every locked instruction, by width, place and flags read: taken, and the s
 
 test('seeded x87 programs, entered at any top under each precision: every one taken, the same',
     ()=>{
-        const sets = SEEDED.map(batchOptions);
+        const sets = SETS.map(batchOptions);
         const precisions = /** @type {const} */ (['mixed', 'wide', 'narrow', 'narrow', undefined]);
         const met = new Set();
         const asked = Array.from({ length: X87_SEEDS }, (_, seed)=>{
@@ -228,7 +218,7 @@ test('seeded x87 programs, entered at any top under each precision: every one ta
             !emit(false).module.equals(wanted[seed].module)).length;
         assert.ok(inFloats > X87_SEEDS / 8, `${inFloats} programs compute in floats`);
         sameByRust(asked, wanted);
-        assert.ok(met.size >= 84, `${met.size} of the x87's operations met`);
+        assert.ok(met.size >= 86, `${met.size} of the x87's operations met`);
     });
 
 test('seeded SSE programs, on hosts of either NaN and either kind: every one taken, the same', ()=>{
@@ -236,7 +226,7 @@ test('seeded SSE programs, on hosts of either NaN and either kind: every one tak
     const hosts = [{ defaultNaNNegative: true }, { defaultNaNNegative: false },
         { defaultNaNNegative: false, armHost: false },
         { defaultNaNNegative: false, armHost: true }];
-    const sets = SEEDED.map(batchOptions);
+    const sets = SETS.map(batchOptions);
     const met = new Set();
     const asked = Array.from({ length: SIMD_SEEDS }, (_, seed)=>{
         const code = integerProgram(seed + 1, undefined, seed % 5 === 0 ? 0.2 : 0,
@@ -257,7 +247,7 @@ test('seeded SSE programs, on hosts of either NaN and either kind: every one tak
 });
 
 test('seeded MMX programs, alone and beside the x87\'s and SSE\'s: every one taken, the same', ()=>{
-    const sets = SEEDED.map(batchOptions);
+    const sets = SETS.map(batchOptions);
     const met = new Set();
     let both = 0;
     const asked = Array.from({ length: MMX_SEEDS }, (_, seed)=>{

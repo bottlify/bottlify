@@ -23,7 +23,7 @@ const KINDS = new Map([['fallthrough', 1], ['jcc', 2], ['jump', 3], ['call', 4],
     ['ret', 6], ['hlt', 7], ['cut', 8], ['refused', 8],
     ['trap', 9]]);
 /** Contexts the Rust has no code for: each asks something of every access or call. */
-const LEFT = Object.freeze(['precise', 'undo', 'check',
+const LEFT = Object.freeze(['undo', 'check',
     'blockProfile', 'countTransfers', 'markBlocks', 'expansion']);
 /** What a function's words are, from the answer's sixteenth. */
 const FUNCTIONS = 16, FUNCTION_WORDS = 8;
@@ -46,7 +46,7 @@ function leftFor(context){
     }
     if (layout.wrap !== undefined || layout.staleSpan !== undefined
         || layout.stackSafe === undefined || layout.ramFloor !== undefined
-        || layout.regs + 32 !== layout.eip
+        || layout.regs + 32 !== layout.eip || layout.nanFirst !== layout.regs + 1024
         || given.runBase === undefined && context.flat === true)
     {
         return 'layout';
@@ -132,7 +132,8 @@ export function rustEmitter(memory, place, { room, module, counts = false, layer
             | (context.features.armHost === true ? 1 << 19 : 0)
             | (context.features.armHost ?? !context.features.defaultNaNNegative ? 1 << 20 : 0)
             | (frameFallback & FrameFallback.CLOSED ? 1 << 24 : 0)
-            | (options.ownWindows === true ? 1 << 25 : 0),
+            | (options.ownWindows === true ? 1 << 25 : 0)
+            | (context.precise === true ? 1 << 26 : 0),
         layout.ramBase, layout.ramSize, pageFlagsAt(layout), mmuAt(layout), usedAt(layout),
         layout.tables + Tables.STALE_LOW, layout.regs, (layout.runTop ?? 0) - layout.regs,
         context.stateBase ?? 0, context.tablesBase ?? 0, context.materialise, context.codeHit,
@@ -144,7 +145,7 @@ export function rustEmitter(memory, place, { room, module, counts = false, layer
         math.log1p, context.trapPort ?? 0,
         context.trap ?? 0, context.rdtsc,
         layout.interrupt === undefined ? 0 : layout.interrupt - layout.regs,
-        context.frameEntry, layout.lockWord ?? 0],
+        context.frameEntry, layout.lockWord ?? 0, context.x87Invalid],
         config);
     };
 
@@ -308,8 +309,10 @@ export function rustEmitter(memory, place, { room, module, counts = false, layer
                 closed.add(view[pair + 1]);
             }
         }
-        return { functionIndex: own, copiesIndex, labels, unsupported: NO_COUNTS,
-            refusals: NO_COUNTS, relaxedReads: words[13] === 0 ? NO_COUNTS
+        const { unsupported, refusals } = words[Answer.REFUSALS_LENGTH] === 0 ? NONE_REFUSED
+            : refusedOf(view, words[Answer.REFUSALS] >>> 2, words[Answer.REFUSALS_LENGTH]);
+        return { functionIndex: own, copiesIndex, labels, unsupported, refusals,
+            relaxedReads: words[13] === 0 ? NO_COUNTS
                 : new Map(Array.from({ length: words[13] }, (_, k)=>[
                     opcodeText(view[relaxed + 2 * k]), view[relaxed + 2 * k + 1]])),
             instructions: words[Answer.INSTRUCTIONS], cut, closed, entryTop,
@@ -362,6 +365,29 @@ export function rustEmitter(memory, place, { room, module, counts = false, layer
 
 /** @param {number} byte */
 const hex = byte=>byte.toString(16).padStart(2, '0');
+
+/** Why an instruction was left out (`Refused` of `region.rs`), and the ways its block is come to
+ * (`entryKinds` of `region.js`), by their bits. */
+const REFUSED = ['step-null', 'no-known-state'];
+const WAYS = ['region-entry', 'call-return', 'fall-through', 'branch-target'];
+const NONE_REFUSED = { unsupported: NO_COUNTS, refusals: NO_COUNTS };
+
+/** The instructions left out, counted by opcode, and by opcode and why. @param {Uint32Array} view
+ * @param {number} at @param {number} count */
+function refusedOf(view, at, count){
+    const unsupported = new Map();
+    const refusals = new Map();
+    for (let k = at; k < at + 4 * count; k += 4)
+    {
+        const opcode = opcodeText(view[k]);
+        const ways = WAYS.filter((_, bit)=>view[k + 2] >> bit & 1).join('+') || 'indirect-target';
+        const key = `${opcode} (${REFUSED[view[k + 1]]}; ${ways}; entry-${
+            view[k + 3] ? 'known' : 'unknown'})`;
+        unsupported.set(opcode, (unsupported.get(opcode) ?? 0) + 1);
+        refusals.set(key, (refusals.get(key) ?? 0) + 1);
+    }
+    return { unsupported, refusals };
+}
 
 /** An opcode as the decoder names it. @param {number} opcode */
 function opcodeText(opcode){

@@ -23,6 +23,7 @@ and the JavaScript emits it.
 | `region.rs` | the function around the instructions: entries, exits, state, calls |
 | `integer.rs`, `rest.rs`, `flags.rs` | the integer instructions, and those written less often |
 | `x87.rs`, `x87_plan.rs`, `x87_stack.rs` | the x87: its instructions, what is known of the stack over the region, one instruction's effect on it |
+| `x87_precise.rs` | what a module with nothing relaxed adds: the exceptions, the NaN chosen of two, a NaN hunt's record |
 | `mmx.rs` | MMX: its registers, the stack's state after it, the forms that are not SSE's in a half |
 | `simd.rs`, `packed.rs` | SSE: the vectors and the low lanes held apart, the floats and the conversions; the packed integers and the shuffles |
 | `locked.rs` | those no other executor may come between, as the host's atomics |

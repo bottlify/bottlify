@@ -30,6 +30,10 @@ pub fn empty(shape: Shape) -> i32 {
     shape >> 8 & 0xff
 }
 
+pub fn c1_clear(shape: Shape) -> bool {
+    shape & C1_CLEAR != 0
+}
+
 /// What is known after an instruction of the given use. A check that fails leaves the registers
 /// it read as they were, so a read teaches nothing.
 pub fn advance(known: Shape, used: &Use, top: i32) -> Shape {

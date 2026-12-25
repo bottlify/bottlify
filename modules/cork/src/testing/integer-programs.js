@@ -15,14 +15,13 @@ import { ByMod, Group, Prefixed, THREE_BYTE_38, THREE_BYTE_3A, TWO_BYTE, X87 }
     from '../decode/table.js';
 import { HALT, random } from './sequences.js';
 
-/** Every x87 instruction but `fbld`, which no emitter carries: its first byte, and its second or
- * the row of its memory form.
+/** Every x87 instruction: its first byte, and its second or the row of its memory form.
  * @type {{ op: string, escape: number, second: number, memory: boolean }[]} */
 const FORMS = X87.flatMap(({ mem, reg }, k)=>[
     ...mem.map((entry, row)=>({ entry, second: row, memory: true })),
     ...Object.entries(reg).map(([second, entry])=>({ entry, second: Number(second),
         memory: false })),
-].flatMap(({ entry, ...form })=>(entry && entry.op !== 'fbld'
+].flatMap(({ entry, ...form })=>(entry
     ? [{ op: entry.op, escape: 0xd8 + k, ...form }] : [])));
 const FORM_OPS = [...new Set(FORMS.map(({ op })=>op))];
 /** The values a program's expressions keep on the stack from one to another. */
