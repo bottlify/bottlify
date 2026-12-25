@@ -112,6 +112,8 @@ const sumOf = (sum, one)=>sum + one;
 
 /** Over how many seconds together the time two threads could run at once is at its most. */
 const TOGETHER_SECONDS = 5;
+/** The windows whose loss a report gives: a game's load is a minute or two. */
+const NEED_SECONDS = 180;
 /** How many openings and closings of executors a report names, the last of them. */
 const NEEDS_KEPT = 16;
 /** The host ms threads stood ready beside slices that are told at once, not a slice at a time. */
@@ -1782,13 +1784,42 @@ export function createScheduler(options){
     /**
      * Whether `thread` may run on executor `index`: the processor that
      * executor plays is in its affinity mask (SetThreadAffinityMask), or it
-     * has none.
+     * has none. By need, one bound to processors nobody plays runs here, this
+     * executor playing the one it names for its slices (`processorHere`): it
+     * waits for no opening, and one it is not worth is not made.
      *
      * @param {any} thread @param {number} index
      */
     const allowedOn = (thread, index)=>{
         const mask = queue.mask(thread);
-        return mask === undefined || (mask >>> playedBy(index) & 1) === 1;
+        return mask === undefined || (mask >>> playedBy(index) & 1) === 1
+            || index === 0 && byNeed && (mask & openProcessors) === 0;
+    };
+    /** The processors the open executors play, a bit each, as of this turn. */
+    let openProcessors = 1;
+    /** @param {any[]} remotes */
+    const notePlayed = remotes=>{
+        openProcessors = 1 << playedBy(0);
+        for (let at = 0; at < remotes.length; at++)
+        {
+            openProcessors |= 1 << playedBy(remotes[at].index);
+        }
+    };
+    /** The processor this executor plays when `thread` runs here. @param {any} thread */
+    const processorHere = thread=>{
+        const mask = queue.mask(thread);
+        return mask === undefined || mask === 0 || (mask >>> playedBy(0) & 1) === 1 || !byNeed
+            ? playedBy(0) : 31 - Math.clz32(mask & -mask);
+    };
+    /** The one it plays now: what `cpuid` names here. */
+    let playing = 0;
+    /** @param {number} processor */
+    const play = processor=>{
+        if (processor !== playing)
+        {
+            playing = processor;
+            cpu.playProcessor(processor === 0 ? undefined : processor);
+        }
     };
 
     /**
@@ -1809,7 +1840,7 @@ export function createScheduler(options){
         played[index] = here;
         // What `cpuid` names on each, as GetCurrentProcessorNumber answers
         // (`processorOf`): a thread pinned to a processor reads its number there.
-        cpu.playProcessor(played[0] === 0 ? undefined : played[0]);
+        play(played[0]);
         remotes.find(remote=>remote.index === index)?.playProcessor?.(
             played[index] === index ? undefined : played[index]);
         tradeWanted = -1;
@@ -1897,8 +1928,10 @@ export function createScheduler(options){
     let needOpening = 0;
     /** What the report says of it: the last openings and closings, and the threads that spin. */
     const needs = {
-        changes: /** @type {{ at: number, index: number, opened: boolean, share: number }[]} */ ([]),
+        changes: /** @type {{ at: number, index: number, opened: boolean, lostMs: number }[]} */ ([]),
         soonAgain: 0,
+        /** What was lost as each window ended, in tenths of a second. @type {number[]} */
+        lost: [],
         spun: /** @type {Map<string, number>} */ (new Map()),
     };
     /** Whether executor `index` was closed a moment before `at`. @param {number} index @param {number} at */
@@ -1911,7 +1944,7 @@ export function createScheduler(options){
         {
             needs.soonAgain++;
         }
-        needs.changes.push({ at, index, opened, share: need.share() });
+        needs.changes.push({ at, index, opened, lostMs: Math.round(need.lost()) });
         if (needs.changes.length > NEEDS_KEPT)
         {
             needs.changes.shift();
@@ -2030,8 +2063,17 @@ export function createScheduler(options){
         && thread !== dweller && windowsRested === 0 && allowedOn(thread, 0);
     /** Whether another executor may take `thread` once it is free. @param {any} thread
      * @param {any[]} remotes */
-    const takenElsewhere = (thread, remotes)=>remotes.length === 0 || remotes.some(({ index })=>
-        allowedOn(thread, index) && !dwellersOwn(index, thread));
+    const takenElsewhere = (thread, remotes)=>{
+        for (let at = 0; at < remotes.length; at++)
+        {
+            const { index } = remotes[at];
+            if (allowedOn(thread, index) && !dwellersOwn(index, thread))
+            {
+                return true;
+            }
+        }
+        return remotes.length === 0;
+    };
     let needLooked = -1;
     /** Ends a window of the need once it is over, and lets an executor go that is spare. */
     const lookAtNeed = ()=>{
@@ -2061,6 +2103,10 @@ export function createScheduler(options){
         }
         needLooked = at;
         need.look(at, remotes, needOpening !== 0);
+        if (byNeed && needs.lost.push(Math.round(need.lost() / 100)) > NEED_SECONDS)
+        {
+            needs.lost.shift();
+        }
         if (byNeed && filling !== null && dweller === null && need.wantsMore())
         {
             // It fills the only one it may live on, and nobody stands ready to ask.
@@ -2761,6 +2807,14 @@ export function createScheduler(options){
             threadFields.numbers(current)[READY_SINCE] = now();
         }
         current = next;
+        const processor = processorHere(next);
+        if (processor !== playedBy(0))
+        {
+            // It runs here for want of its own, which it asks for though it stands for nobody.
+            askedFor = 0;
+            askFor(next, cpu.executors());
+        }
+        play(processor);
         startsRunning(next);
 
         // Before the slice, not after: the value on the processor when a
@@ -3807,7 +3861,8 @@ export function createScheduler(options){
                     return playedBy(placed[at].remote.index);
                 }
             }
-            return playedBy(0);
+            // Its own mask just changed may name another than its slice was given.
+            return thread === current ? playing : processorHere(thread);
         },
 
         /**
@@ -3898,6 +3953,7 @@ export function createScheduler(options){
                 lookAtNeed();
             }
             const remotes = cpu.executors();
+            notePlayed(remotes);
             if (remotes.length > 0)
             {
                 return runShared(remotes);
@@ -4501,9 +4557,10 @@ export function createScheduler(options){
                 // that ran whole windows with no call into the host.
                 fills: { thread: dweller?.name ?? null, on: dwellsOn, moves: dwellerMoves,
                     crowd: need.crowd() },
-                executorNeed: { share: need.share(), soonAgain: needs.soonAgain,
-                    changes: needs.changes.map(({ at, index, opened, share })=>
-                        ({ atMs: Math.round(at - together.first * 1000), index, opened, share })),
+                executorNeed: { share: need.share(), lostMs: Math.round(need.lost()),
+                    lost: needs.lost.join(' '), soonAgain: needs.soonAgain,
+                    changes: needs.changes.map(({ at, index, opened, lostMs })=>
+                        ({ atMs: Math.round(at - together.first * 1000), index, opened, lostMs })),
                     spun: Object.fromEntries(needs.spun) },
                 slowSlices: slowSlices.map(s=>`${Math.round(s.ms)}ms ${s.instructions} ${
                     s.thread ?? '?'} 0x${s.from.toString(16)}->0x${s.at.toString(16)}`).join('; '),

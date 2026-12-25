@@ -840,8 +840,6 @@ test('one executor more is asked for by need, once it has lasted, or at once by 
     + ' none open; and the report names it and a thread that spins', ()=>{
     /** @type {number[]} */
     const asked = [];
-    /** @returns {number[]} */
-    const all = ()=>asked;
     const withNeed = (/** @type {any} */ cpu)=>({ ...cpu, processors: ()=>3,
         executorsByNeed: ()=>true, wantExecutor: (/** @type {number} */ index)=>{
             asked.push(index);
@@ -865,28 +863,65 @@ test('one executor more is asked for by need, once it has lasted, or at once by 
     };
     made('a');
     const b = made('b');
-    run(2900);
-    assert.equal(asked.length, 0, 'two compute, for less than it takes');
+    run(3900);
+    assert.equal(asked.length, 0, 'two compute, for less than an opening costs');
     sched.block(b, 'an event');
-    run(3000);
+    run(120_000);
     sched.wake(b);
-    run(2900);
-    assert.equal(asked.length, 0, 'counted afresh after a rest');
-    run(1200);
+    run(3900);
+    assert.equal(asked.length, 0, 'what was lost then has faded');
+    run(3000);
     assert.equal(asked.at(0), 1);
     run(10_000);
     assert.ok(asked.every(index=>index === 1), 'no other while that one is on its way');
     const { changes, spun } = sched.diagnostics().executorNeed;
-    assert.deepEqual(changes.map((/** @type {any} */ one)=>[one.index, one.opened, one.share]),
-        [[1, true, 1]]);
-    assert.ok(changes[0].atMs > 8000 && changes[0].atMs < 10_100, `${changes[0].atMs}`);
+    assert.deepEqual(changes.map((/** @type {any} */ one)=>[one.index, one.opened]), [[1, true]]);
+    assert.ok(changes[0].lostMs >= 5000 && changes[0].lostMs < 6100, `${changes[0].lostMs}`);
+    assert.ok(changes[0].atMs > 127_800 && changes[0].atMs < 130_900, `${changes[0].atMs}`);
     assert.deepEqual(Object.keys(spun), ['a'], 'alone for whole windows, and never a call');
-    // Bound to a processor whose executor is not open.
-    const before = asked.length;
-    const pinned = made('pinned');
-    pinned.affinityMask = 4;
-    run(1);
-    assert.ok(all().slice(before).includes(2), `at once: ${asked.slice(before)}`);
+});
+
+test('a thread bound to a processor nobody plays runs here at once, told that one, and has one'
+    + ' opened by what was lost, as any other', ()=>{
+    /** @type {number[]} */
+    const asked = [];
+    /** @type {(number | undefined)[]} */
+    const plays = [];
+    let wall = 0;
+    const cpu = { ...fakeCpu(Infinity), processors: ()=>3, executorsByNeed: ()=>true,
+        wantExecutor: (/** @type {number} */ index)=>asked.push(index) > 0,
+        playProcessor: (/** @type {number | undefined} */ processor)=>plays.push(processor),
+        runSlice: (/** @type {number} */ max)=>{
+            wall += 0.25;
+            return max;
+        } };
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000, turnMs: 0.25,
+        wall: ()=>wall, now: ()=>wall });
+    const made = (/** @type {string} */ name, /** @type {number} */ mask)=>Object.assign(
+        sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name }), { affinityMask: mask });
+    const main = made('main', 1);
+    const bound = made('bound', 4);
+    const seen = new Map();
+    for (let turn = 0; turn < 4000; turn++)
+    {
+        const { ran } = sched.runOnce();
+        assert.ok(ran, 'no turn waits for an executor to open');
+        seen.set(ran, (seen.get(ran) ?? new Set()).add(sched.processorOf(ran)));
+    }
+    assert.deepEqual([...seen.get(main)], [0]);
+    assert.deepEqual([...seen.get(bound)], [2]);
+    assert.ok(plays.includes(2) && plays.includes(undefined), 'and cpuid names the same');
+    assert.deepEqual(asked, [], 'a second of two threads is not worth one');
+    for (let turn = 0; turn < 24_000; turn++)
+    {
+        sched.runOnce();
+    }
+    assert.equal(asked[0], 2, 'the one its mask names');
+    // Bound anew inside its slice: it is still told the processor the slice was given.
+    const { ran } = sched.runOnce();
+    const was = sched.processorOf(ran);
+    ran.affinityMask = 2;
+    assert.equal(sched.processorOf(ran), was, 'till it has given its turn up');
 });
 
 test('a thread keeps its place among its equals until its quantum is used, however many turns'
@@ -2505,7 +2540,7 @@ test('a thread alone that its executor\'s other work keeps waiting has one more 
         const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 100_000,
             turnMs: 0.25, quantumMs: 3, wall: ()=>wall, now: ()=>wall });
         sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'main' });
-        while (wall < 10_000 && asked.length === 0)
+        while (wall < 200_000 && asked.length === 0)
         {
             sched.runOnce();
             wall += plays;
@@ -2513,7 +2548,7 @@ test('a thread alone that its executor\'s other work keeps waiting has one more 
         assert.equal(asked.length > 0, opens, `${plays} ms of its own in some 2`);
         if (opens)
         {
-            assert.ok(wall > 3000 && wall < 8000, `once it has lasted: at ${wall}`);
+            assert.ok(wall > 10_000 && wall < 120_000, `once it has cost as much: at ${wall}`);
             open = true;
             for (let turn = 0; turn < 5000 && remote.started === 0; turn++)
             {
