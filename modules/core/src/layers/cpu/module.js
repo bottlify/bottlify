@@ -1710,6 +1710,10 @@ export function createCpuModule(){
                 ramInRun: ()=>started().ramInRun?.() === true,
                 /** @param {number} low @param {number} high */
                 pin: (low, high)=>started().pinRange?.(low, high) ?? true,
+                /** @param {number} low @param {number} high */
+                pinRun: (low, high)=>started().pinRun?.(low, high) ?? true,
+                /** @param {number} low @param {number} high */
+                unpinRun: (low, high)=>state.host?.unpinRun?.(low, high),
                 /**
                  * Makes the guest's memory hold [from, to), which the guest is given:
                  * grown to where it grows; false where it could not.

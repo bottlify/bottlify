@@ -320,7 +320,6 @@
   "core/src/layers/graphics/seam/com.js",
   "core/src/layers/graphics/seam/exports.js",
   "core/src/layers/graphics/seam/library-services.js",
-  "core/src/layers/graphics/seam/placement.js",
   "core/src/layers/graphics/seam/present-window.js",
   "core/src/layers/graphics/seam/ring-tally.js",
   "core/src/layers/graphics/seam/structs.js",

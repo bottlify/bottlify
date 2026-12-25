@@ -9,10 +9,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { GuestSpan, putBytes } from '../internal/guest-span.js';
 import { D3D10_COMMANDS } from '../d3d10/commands.js';
+import { commandWord, recordWords, wordBase } from '../d3d8/commands.js';
 import { deviceRooms } from '../../cache/testing.fixture.js';
-import { commandPlacement } from './placement.js';
-import { HOST_MIRRORS, createCommandReader, createDeviceRings, createShadow, syncedMethods } from
-    './shadow.js';
+import {
+    HOST_MIRRORS, createCommandReader, createDeviceRings, createShadow, syncedMethods, wordsInPlace,
+} from './shadow.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import {
     BUFFER, COMMAND, COMMAND_RING_BYTES, FLAG_SLOW_PATH, FLAG_STALE, HELD_GUEST, HELD_HOST, LEVEL,
@@ -1281,8 +1282,10 @@ test('with the RAM shared, a take reads the ring where it lies: no copy or windo
     const block = 0x1000;
     const ring = 0x2000;
     let reads = 0;
-    /** @type {Uint8Array[]} */
+    /** @type {{ span: any, view: any, place: number }[]} */
     const handed = [];
+    /** What the played side and the wire take of the records. */
+    const copy = new Uint8Array(32);
     const reader = createCommandReader({
         block, ring,
         shared: ()=>memory, placedRun: address=>address,
@@ -1301,8 +1304,14 @@ test('with the RAM shared, a take reads the ring where it lies: no copy or windo
             },
         }),
         take: records=>{
-            assert.ok(records instanceof Uint8Array);
-            handed.push(records);
+            assert.ok(records instanceof GuestSpan && records.within !== null);
+            handed.push({ span: records, view: records.within, place: records.place });
+            const turn = handed.length - 1;
+            assert.equal(commandWord(recordWords(records), wordBase(records) + 6), turn);
+            putBytes(copy, 0, records);
+            assert.equal(copy[24], turn);
+            putBytes(copy, 0, records.subarray(8, 16));
+            assert.equal(copy[0], turn);
             return records.length / 8;
         },
         refuse: detail=>assert.fail(detail),
@@ -1321,8 +1330,11 @@ test('with the RAM shared, a take reads the ring where it lies: no copy or windo
     }
     assert.equal(reads, 0, 'nothing read through the memory\'s copy, window or word reads');
     assert.equal(handed.length, 50, 'one hand-over a take that found records');
-    assert.ok(handed.every(records=>records.buffer === memory.buffer), 'the RAM\'s own bytes');
-    assert.equal(handed[49].byteOffset, ring + 49 * 32, 'where the records lie');
+    assert.equal(handed[0].view.buffer, memory.buffer, 'the RAM\'s own bytes');
+    assert.ok(handed.every(({ span, view })=>span === handed[0].span && view === handed[0].view),
+        'one record and one view for every take');
+    assert.equal(handed[49].view.byteOffset + handed[49].place, ring + 49 * 32,
+        'where the records lie');
     assert.equal(reader.queued(), 0);
     assert.equal(reader.holds(word=>word === 7), false, 'nothing waits');
     assert.equal(reads, 0, 'queued and holds read in place too');
@@ -1767,7 +1779,7 @@ test('one split command batch resolves objects and updates from the original gue
     assert.deepEqual(calls, [[ring + 24, 0x2008], [ring + 48 + 0x2008, 24]]);
 });
 
-test('a command reader follows remapped frames before and during a take', ()=>{
+test('a command reader whose frames may move follows them before and during a take', ()=>{
     const memory = new Uint8Array(new SharedArrayBuffer(0x60000));
     const words = new DataView(memory.buffer);
     const block = 0x1000;
@@ -1775,8 +1787,6 @@ test('a command reader follows remapped frames before and during a take', ()=>{
     let offset = 0;
     /** @param {number} address */
     const placedRun = address=>address + offset;
-    const space = { framesAt: ()=>0, placedRun };
-    assert.equal(commandPlacement({ ...space, framesAt: ()=>-1 }, ring, 32), ring);
     const guest = portOver(memory, {
         readU32: address=>words.getUint32(placedRun(address), true),
         loadU32: address=>words.getUint32(placedRun(address), true),
@@ -1784,7 +1794,7 @@ test('a command reader follows remapped frames before and during a take', ()=>{
     });
     const reader = createCommandReader({
         block, ring, guest, shared: ()=>memory,
-        placedRun: (address, length)=>commandPlacement(space, address, length),
+        placedRun: ()=>-1,
         take: records=>{
             assert.ok(records instanceof GuestSpan);
             assert.equal(records.guest.u32(records.address), 77);
@@ -1876,4 +1886,72 @@ test('a fresh mirror resets the high validity bits and keeps raw viewport depth 
     m.shadow.remirror();
     assert.equal(m.u32(block + SHADOW.RENDER_STATE_VALID + 28), 0);
     assert.equal(m.u32(block + SHADOW.RENDER_STATES + 255 * 4), 0);
+});
+
+test('a command reader holds its ring from its start to its end, and one refused looks again as'
+    + ' the ring starts over', ()=>{
+    const memory = new Uint8Array(new SharedArrayBuffer(0x20000));
+    const words = new DataView(memory.buffer);
+    const [block, ring, bytes] = [0x1000, 0x4000, 0x4000];
+    /** What is held now, by its address. @type {Map<number, number>} */
+    const held = new Map();
+    /** @type {Set<number>} */
+    const refused = new Set([ring]);
+    /** @type {boolean[]} */
+    const inPlace = [];
+    const reader = createCommandReader({ block, ring, bytes, guest: portOver(memory),
+        shared: ()=>memory,
+        placedRun: (address, length)=>{
+            if (refused.has(address))
+            {
+                return -1;
+            }
+            held.set(address, (held.get(address) ?? 0) + length);
+            return address;
+        },
+        unpinRun: (address, length)=>{
+            held.set(address, (held.get(address) ?? 0) - length);
+        },
+        take: records=>{
+            inPlace.push(records instanceof GuestSpan && records.within !== null);
+            return 1;
+        },
+        refuse: detail=>assert.fail(detail) });
+    const holds = ()=>[...held].filter(([, length])=>length !== 0);
+    assert.deepEqual(holds(), [], 'the block alone is of no use');
+    /** One record from `at` that fills the ring to its end, so that it starts over. */
+    const fill = ()=>{
+        words.setUint32(ring + COMMAND.BYTES, bytes, true);
+        words.setUint32(block + SHADOW.COMMAND_HEAD, bytes, true);
+        reader.take();
+        assert.equal(words.getUint32(block + SHADOW.COMMAND_HEAD, true), 0, 'started over');
+    };
+    fill();
+    refused.clear();
+    fill();
+    assert.deepEqual(holds(), [[block, SHADOW.SIZE], [ring, bytes]]);
+    fill();
+    assert.deepEqual(inPlace, [false, false, true]);
+    assert.notEqual(reader.blockInPlace(), null);
+    reader.close();
+    assert.deepEqual(holds(), []);
+    assert.equal(reader.blockInPlace(), null);
+    fill();
+    assert.deepEqual([inPlace.at(-1), holds()], [false, []], 'over, it holds nothing again');
+});
+
+test('a span is read by its place only where it lies whole in the shared RAM', ()=>{
+    const ram = new Uint8Array(new SharedArrayBuffer(0x4000));
+    new Int32Array(ram.buffer)[0x1010 / 4] = 77;
+    // The frame table puts the page at 0x40001000 at 0x1000.
+    const placedRun = (/** @type {number} */ address)=>address - 0x40000000;
+    const memory = { shared: ()=>ram, placedRun };
+    const found = wordsInPlace(memory, 0x40001000, 0x1000);
+    assert.equal(found?.words[found.at + 0x10 / 4], 77);
+    assert.equal(wordsInPlace({ ...memory, placedRun: ()=>-1 }, 0x40001000, 8), null,
+        'its frames lie apart');
+    assert.equal(wordsInPlace({ shared: ()=>ram }, 0x1000, 8), null, 'nothing tells where');
+    assert.equal(wordsInPlace({ ...memory, shared: ()=>null }, 0x40001000, 8), null, 'no RAM');
+    assert.equal(wordsInPlace(memory, 0x40003ffc, 8), null, 'past its end');
+    assert.equal(wordsInPlace(memory, 0x40001002, 8), null, 'between two words');
 });
