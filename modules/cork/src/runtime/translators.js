@@ -16,7 +16,7 @@ import { batchWords, readAnswer, writeRequest } from './batch-record.js';
 import { addFirstCalls } from './compiled-ahead.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { AGAINS } from './queue.js';
-import { RUST_BYTES, addEmitters } from './emitters.js';
+import { RUST_BYTES, RUST_LEAST, addEmitters } from './emitters.js';
 import { createImageScans } from './image-scans.js';
 import { openTranslationWorker } from './translator.js';
 import { usesX87 } from './variants.js';
@@ -264,20 +264,24 @@ export function createTranslators(state){
         }
     };
     /** Where a worker's trial emitter lies (`emitRust`), or none: the worker then emits without.
-     * @returns {number | null} */
+     * @returns {{ at: number, bytes: number } | null} */
     const rustPlace = ()=>{
         if (settings.emitRust === false || runOfWorkspace === null)
         {
             return null;
         }
-        try
+        // Less where the run has no such stretch free: only the largest regions ask for all of it.
+        for (let bytes = RUST_BYTES; bytes >= RUST_LEAST; bytes /= 2)
         {
-            return runOfWorkspace.place(RUST_BYTES);
+            try
+            {
+                return { at: runOfWorkspace.place(bytes), bytes };
+            }
+            catch (e){
+                refused[`emitter in Rust, ${bytes >> 20} MB: ${String(e).slice(0, 120)}`] = 1;
+            }
         }
-        catch (e){
-            refused[`emitter in Rust: ${String(e).slice(0, 120)}`] = 1;
-            return null;
-        }
+        return null;
     };
     /** The images' scans take a translator only while no batch is out. */
     const imageScans = createImageScans(runOfWorkspace, emitLayout.codeBase ?? 0,
@@ -492,7 +496,7 @@ export function createTranslators(state){
             translator.workspace = null;
             if (translator.rust !== null)
             {
-                runOfWorkspace?.give(translator.rust);
+                runOfWorkspace?.give(translator.rust.at);
                 translator.rust = null;
             }
         }
@@ -665,7 +669,7 @@ export function createTranslators(state){
             workspace, current, setup: { layout: emitLayout, features: found, form: formOptions,
                 options: fixedOptions, inFlightMs: settings.inFlightMs },
             stored: translator.stored ?? null, ...translator.rust === null ? {}
-                : { rust: { at: translator.rust, bytes: RUST_BYTES,
+                : { rust: { ...translator.rust,
                     counts: settings.emitRust === 'counted',
                     layers: settings.emitRust === 'layers',
                     guest: runOfWorkspace?.memory === ramOf } } }, []);
