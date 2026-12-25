@@ -79,6 +79,11 @@ const KINDS = /** @type {ExitKind[]} */ (
 
 /** An address no program has code at: a page Windows keeps. */
 const NOWHERE = 0xffffffff;
+/** The steps of the translator an address is given to have its entry (`translateAt`): a relink's
+ * or another region's may come before its own. */
+const FIRST_STEPS = 64;
+/** The modules made for it after which it is taken to have none until its page is written. */
+const FIRST_MODULES = 4;
 
 /**
  * @param {Parameters<typeof baseState>[0]} env
@@ -120,8 +125,8 @@ export function createCorkRuntime(env){
         } });
     // The parts, each made over what the base and the parts before it hold (a part reads
     // what a later one makes through the state, when it runs).
-    const { noteStall, exits, untranslatedBy, interpretedAt, forcedStep, counters, counts,
-        figures, diagnostics
+    const { noteStall, exits, untranslatedBy, interpretedAt, forcedStep, refusedFirst, counters,
+        counts, figures, diagnostics
     } = join(rt, createDiagnostics(rt));
     const { queue, buckets, heatOf, bucketOf, enqueue, barrenHas, misses, exitTargets, bornAt,
         EXIT_TARGETS_CAP, variantHeat, MISSES_CAP, decay, decayMisses, inFlight, overdue
@@ -660,6 +665,44 @@ export function createCorkRuntime(env){
                 note(eip, top, hotness);
             }
         },
+        /**
+         * The entry at an address and top, its code formed, compiled and published here where it
+         * has none (`translateFirst`); -1 where the translator makes none of it.
+         * @param {number} eip @param {number} top @returns {number}
+         */
+        translateAt(eip, top){
+            const key = keyOf(eip, top & 7);
+            const made = counts.modules;
+            for (let steps = 0; steps < FIRST_STEPS; steps++)
+            {
+                const entry = this.entryOf(eip, top);
+                if (entry >= 0)
+                {
+                    return entry;
+                }
+                if (counts.modules - made >= FIRST_MODULES)
+                {
+                    // Asked for again each time it is made, as one hot is: not at every visit.
+                    rt.barrenAdd(eip, top & 7, 'made, and no entry of it stood');
+                    return -1;
+                }
+                if (closedIn.has(eip))
+                {
+                    // Its region, formed again with a copy of it to enter.
+                    closedIn.of(eip).forEach(record=>copiesWanted.add(record));
+                }
+                else
+                {
+                    note(eip, top, 256);
+                    if (!queue.has(key))
+                    {
+                        return -1;
+                    }
+                }
+                translateNow();
+            }
+            return this.entryOf(eip, top);
+        },
         seedRecords,
         attachTranslator,
         /** An image is mapped from its file, which a translator may scan (`image-scans.js`). */
@@ -755,6 +798,7 @@ export function createCorkRuntime(env){
         noteStack,
         interpretedAt,
         forcedStep,
+        refusedFirst,
         counters,
         figures,
         diagnostics: env.writeWatch ? kindOf=>({ ...diagnostics(kindOf),

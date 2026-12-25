@@ -453,6 +453,15 @@ export function createDiagnostics(state){
         return 'unknown';
     };
 
+    /** With `translateFirst`, the instructions left to the interpreter, by why.
+     * @type {Record<string, number>} */
+    const interpretedFirst = {};
+    /** @param {number} address @param {number} count
+     * @param {string} [why]  where a region stands there and left */
+    const refusedFirst = (address, count, why = missReason(address))=>{
+        interpretedFirst[why] = (interpretedFirst[why] ?? 0) + count;
+    };
+
     /** The last `hotForms` answer and when it was taken. @type {{ at: number, forms: any } | null} */
     let formsTaken = null;
 
@@ -730,6 +739,7 @@ export function createDiagnostics(state){
             moduleBytes: counts.moduleBytes,
             modules: counts.modules,
             translatedShare: translatedShare(),
+            ...settings.translateFirst ? { interpretedFirst: { ...interpretedFirst } } : {},
             retired: rt.corkRetired,
             // All there were here, the interpreter's too.
             allRetired: rt.allRetired(),
@@ -1037,6 +1047,7 @@ export function createDiagnostics(state){
         trace,
         interpretedAt,
         forcedStep,
+        refusedFirst,
         counters,
         figures,
         diagnostics,

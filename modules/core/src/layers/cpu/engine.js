@@ -202,6 +202,9 @@ export function engineContractProblem(engineModule, url){
  * The engine's own configuration, the `cork` object of the cpu layer's.
  *
  * @typedef {Object} EngineConfig
+ * @property {boolean} [translateFirst]  Test-only: code is translated before one instruction of
+ *     it is interpreted, on the calling thread and with no store, and what the translator refuses
+ *     is counted by why. Default false.
  * @property {number} [hotThreshold]     Times the interpreter reaches a jump target before the
  *     address is a region candidate (the cork host's count), 128 at most: past it no count
  *     of a byte reaches it. Default 64.
@@ -915,6 +918,10 @@ export function engineContractProblem(engineModule, url){
  * @property {(eip: number, x87Top?: number, hotness?: number) => void} noteHot
  *     A candidate from the layer's
  *     sampler, with the x87 top a region there is compiled for.
+ * @property {(eip: number, x87Top: number) => number} translateAt  The entry there, its code
+ *     translated in the call where it has none (`translateFirst`); -1 where there is to be none.
+ * @property {(eip: number, count: number, why?: string) => void} refusedFirst  Instructions
+ *     interpreted there for that, or for what its region left by.
  * @property {() => void} [readsFaulted]  The program faulted on a page it cannot reach: translated
  *     reads test their pages from now on (`checkReads` left unset).
  * @property {() => void} [runWhole]  Every frame mapped in the space's run has its memory and
