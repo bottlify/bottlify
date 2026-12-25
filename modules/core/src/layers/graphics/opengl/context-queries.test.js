@@ -361,8 +361,8 @@ test('whoever waits for a count is answered where the read fails or the frame do
     assert.deepEqual(gl.glGetQueryObject(after, QUERY.QUERY_RESULT), [14]);
 });
 
-test('a context destroyed, or a device lost, with counts out: who waits is answered, and the sets'
-    + ' and read-back buffers go back', async()=>{
+test('a context destroyed, or a device lost, with counts out: who waits is answered, and the'
+    + ' read-back buffers go back', async()=>{
     for (const end of ['destroyed', 'lost'])
     {
         const { gl, gpu, reads, counted, swap } = heldFixture();
@@ -387,12 +387,13 @@ test('a context destroyed, or a device lost, with counts out: who waits is answe
         }
         assert.deepEqual([await waited, await later], end === 'lost' ? [[0], [0]] : [[14], [7]]);
         await turns();
-        assert.equal(made(), before, `${end}: every set destroyed`);
+        // The device's own, for every context's frames (`occlusion-rooms.js`).
+        assert.equal(made(), before + 1, `${end}: one set`);
         const readBacks = gpu.of('createBuffer').filter((/** @type {any} */ call)=>
             call.descriptor.label === 'occlusion').map((/** @type {any} */ call)=>call.createBuffer);
         const given = new Set(gpu.of('destroy').map((/** @type {any} */ call)=>call.buffer));
         assert.equal(readBacks.length, 2);
-        assert.ok(readBacks.every((/** @type {any} */ buffer)=>given.has(buffer)),
-            `${end}: every buffer destroyed`);
+        assert.equal(readBacks.filter((/** @type {any} */ buffer)=>given.has(buffer)).length,
+            end === 'lost' ? 2 : 0, `${end}: one read waits for the next frame, one lost goes`);
     }
 });

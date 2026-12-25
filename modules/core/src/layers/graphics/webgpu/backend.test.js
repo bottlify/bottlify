@@ -994,7 +994,7 @@ test('occlusion queries count through the frame\'s query set, read once the fram
         assert.deepEqual([zero, one], [0, 1]);
         const [made] = gpu.of('createQuerySet');
         assert.equal(made.descriptor.type, 'occlusion');
-        assert.equal(gpu.count('createQuerySet'), 1, 'one set for the frame');
+        assert.equal(gpu.count('createQuerySet'), 1, 'one set');
         for (const pass of gpu.of('beginRenderPass'))
         {
             assert.equal(pass.descriptor.occlusionQuerySet, made.createQuerySet);
@@ -1002,7 +1002,19 @@ test('occlusion queries count through the frame\'s query set, read once the fram
         const [resolved] = gpu.of('resolveQuerySet');
         assert.deepEqual([resolved.firstQuery, resolved.queryCount], [0, 2]);
         assert.deepEqual(await read(), [10, 20]);
-        assert.ok(gpu.of('destroyQuerySet').length === 1, 'the set goes with the frame');
+        // The next frame counts in the same, and reads back what was read already.
+        const buffers = gpu.count('createBuffer');
+        const next = backend.beginFrame();
+        const pass = next.beginPass({ target: target(backend), occlusion: true });
+        assert.equal(pass.beginOcclusionQuery(), 0);
+        pass.endOcclusionQuery();
+        const again = next.occlusionResults();
+        next.end();
+        assert.deepEqual(await again(), [10]);
+        assert.equal(gpu.count('createQuerySet'), 1);
+        assert.equal(gpu.count('createBuffer'), buffers);
+        backend.dispose();
+        assert.equal(gpu.count('destroyQuerySet'), 1, 'the set goes with the backend');
     });
 
 test('a pass not opened for occlusion cannot count, and a frame that counts nothing makes no set',

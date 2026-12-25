@@ -72,12 +72,14 @@ const VERTEX_PATCH_ENTRIES = [
  * The renderer's, of the passes before a draw: `diverge` says once what is drawn otherwise than
  * asked, `placeholder` is a storage buffer of zeros for one not bound.
  *
- * @typedef {ComputePipelines & { backend: any, BufferUsage: any,
+ * @typedef {ComputePipelines & PassReads & { backend: any, BufferUsage: any,
  *     records: import('./draw-records.js').DrawRecords, lose: (detail: string) => void,
- *     diverge?: (detail: string) => void, idOf: (object: any) => number,
- *     translationOf: (shader: any, variant?: string) => any, backingOf: (resource: any) => any,
- *     placeholder: () => any, bindingsFor: BindingsFor,
- *     vertexLayouts: VertexLayouts }} PassServices
+ *     diverge?: (detail: string) => void, idOf: (object: any) => number }} PassServices
+ */
+/**
+ * @typedef {{ translationOf: (shader: any, variant?: string) => any,
+ *     backingOf: (resource: any) => any, placeholder: () => any, bindingsFor: BindingsFor,
+ *     vertexLayouts: VertexLayouts }} PassReads
  */
 /**
  * @typedef {(stage: any, entries: any[], uavs?: readonly any[],
