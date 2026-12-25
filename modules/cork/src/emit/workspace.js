@@ -544,6 +544,37 @@ export class LastingWords {
     }
 }
 
+/**
+ * Records valid until the translation ends, as a lasting table is: the next one's are the same,
+ * written over. What they hold of the run's memory goes with the workspace.
+ * @template T
+ */
+export class LastingRecords {
+    /** @type {T[]} */
+    items = [];
+    handed = 0;
+    translation = -1;
+
+    /** @param {() => T} make  one more, of nothing yet */
+    constructor(make){
+        this.make = make;
+        letGo.push(()=>{
+            this.items = [];
+            this.handed = 0;
+        });
+    }
+
+    /** One nobody holds in this translation, as it was left. @returns {T} */
+    take(){
+        if (this.translation !== translation)
+        {
+            this.translation = translation;
+            this.handed = 0;
+        }
+        return this.items[this.handed++] ??= this.make();
+    }
+}
+
 /** `wordTable` of half words. @param {number} length @returns {Words} */
 export function u16Table(length){
     return handed(halvesFrom(take(length * 2)).fill(0, 0, length), length);

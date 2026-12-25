@@ -38,7 +38,7 @@ import { RegisterValues } from './register-values.js';
 import { KeptList } from '../kept-list.js';
 import { guestOf } from '../region.js';
 import { atWorkspaceEnd, byteTable, closeTables, doublesThere, doubleTable, fillWords, i32Table,
-    listOf, openTables, optionalTables, tablePlace, u8Table, wordsThere,
+    LastingRecords, listOf, openTables, optionalTables, tablePlace, u8Table, wordsThere,
     wordTable }
     from './workspace.js';
 import {
@@ -1268,6 +1268,10 @@ function placeOf(ins, descriptor, word, k, codeBase){
     return PLACE;
 }
 
+/** What `describeAccesses` answers, valid until the translation ends.
+ * @type {LastingRecords<{ startOf: Int32Array, descriptors: Uint8Array, longest: number }>} */
+const SOURCES = new LastingRecords(()=>({ startOf: NO_ROWS, descriptors: NO_BYTES, longest: 0 }));
+
 /**
  * One descriptor per instruction for the region and its loops. The caller
  * keeps this workspace scope open until both functions have been emitted.
@@ -1296,7 +1300,11 @@ export function describeAccesses(blocks, long, known){
             }
         }
     }
-    return { startOf, descriptors, longest };
+    const sources = SOURCES.take();
+    sources.startOf = startOf;
+    sources.descriptors = descriptors;
+    sources.longest = longest;
+    return sources;
 }
 
 /**
@@ -3529,8 +3537,7 @@ function exitWindow(e, at){
  * @param {boolean} [long]  long mode's: sixteen registers, quadword pointers
  * @param {number} [codeBase]  the code block's (`placeOf`)
  * @param {Uint8Array} [descriptors]  the block's slice of the region's descriptors
- * @returns {{ plan: AccessSlots, streams: Stream[], turns: number,
- *     forward: boolean, ranges: Range[] } | null}
+ * @returns {LoopPlan | null}
  */
 export function planLoop(instructions, long = false, codeBase = 0, descriptors){
     const word = long ? 8 : 4;
@@ -3642,25 +3649,38 @@ export function planLoop(instructions, long = false, codeBase = 0, descriptors){
                 | (flags >> 1) << SIZE | (flags & 1 ? WRITE : 0) : 0;
         }
         // The loop's from here on: those kept for the next walk are the rest.
-        const plan = new AccessSlots(slots);
-        /** @type {Stream[]} */
-        const streams = plan.streams = [];
-        for (let i = 0; i < met; i++)
+        const loop = LOOPS.take();
+        const streams = loop.streams = loop.streamsBy[count] ??= new Array(count);
+        for (let i = 0, to = 0; i < met; i++)
         {
             if (STREAMS[i].id > 0)
             {
-                streams.push(STREAMS[i]);
-                STREAMS[i] = /** @type {any} */ (undefined);
+                const past = streams[to];
+                streams[to++] = STREAMS[i];
+                STREAMS[i] = past;
             }
         }
-        const turns = widest === 0 ? 1 << 16 : 1 + Math.floor(4096 / widest);
-        return { plan, streams, turns, forward: forward && strings, ranges: rangesOf(values) };
+        loop.plan.slots = slots;
+        loop.plan.slot = 0;
+        loop.plan.streams = streams;
+        loop.turns = widest === 0 ? 1 << 16 : 1 + Math.floor(4096 / widest);
+        loop.forward = forward && strings;
+        loop.ranges = rangesOf(values, loop.rangesBy);
+        return loop;
     }
     finally
     {
         closeTables();
     }
 }
+
+/** What `planLoop` answers, valid until the translation ends. Its lists are kept by their length,
+ * and what one held is the next walk's (`STREAMS`, `CUTS`).
+ * @typedef {{ plan: AccessSlots, streams: Stream[], turns: number, forward: boolean,
+ *     ranges: Range[], streamsBy: (Stream & { id: number })[][], rangesBy: Range[][] }} LoopPlan */
+/** @type {LastingRecords<LoopPlan>} */
+const LOOPS = new LastingRecords(()=>({ plan: new AccessSlots(NO_ROWS), streams: [], turns: 0,
+    forward: false, ranges: NO_RANGES, streamsBy: [], rangesBy: [] }));
 
 /** The values a walk of a loop met cut to 32 bits (`cut`), the first `cuts` of them its own; one
  * the loop's window looks at is let go of to it (`rangesOf`). @type {Range[]} */
@@ -3733,30 +3753,46 @@ function cut(values, at){
 /** @type {Range[]} */
 const NO_RANGES = [];
 
-/** @param {Values} values */
-function rangesOf(values){
-    /** @type {Range[]} */
-    let ranges = NO_RANGES;
+/** @param {Values} values @param {number} at  of the cuts */
+const constrains = (values, at)=>fixedRegister(values, CUTS[at].base)
+    && fixedRegister(values, CUTS[at].index);
+
+/** @param {Values} values @param {Range[][]} by  a loop's lists by length */
+function rangesOf(values, by){
+    let count = 0;
     for (let i = 0; i < values.cuts; i++)
     {
-        const row = CUTS[i];
-        const { base, index, scale } = row;
-        if (fixedRegister(values, base) && fixedRegister(values, index))
+        count += constrains(values, i) ? 1 : 0;
+    }
+    if (count === 0)
+    {
+        return NO_RANGES;
+    }
+    const ranges = by[count] ??= new Array(count);
+    for (let i = 0, to = 0; i < values.cuts; i++)
+    {
+        if (constrains(values, i))
         {
-            row.stride = values.delta[base] + (index < 0 ? 0 : values.delta[index] * scale);
-            ranges = ranges === NO_RANGES ? [] : ranges;
-            ranges.push(row);
-            CUTS[i] = /** @type {any} */ (undefined);
+            const row = CUTS[i];
+            row.stride = values.delta[row.base]
+                + (row.index < 0 ? 0 : values.delta[row.index] * row.scale);
+            CUTS[i] = ranges[to];
+            ranges[to++] = row;
         }
     }
     return ranges;
 }
 
+/** @param {import('../decode/decoder.js').Operand | undefined} operand  through fs or gs */
+const onThreadSegment = operand=>operand?.kind === 'mem'
+    && (operand.segment === 4 || operand.segment === 5);
+
 /** @param {import('../decode/decoder.js').Instruction} ins */
 function streamableString(ins){
     const { prefixes } = ins;
     return !prefixes.rep && !prefixes.repne && !prefixes.lock && !prefixes.address
-        && !ins.operands.some(o=>o.kind === 'mem' && (o.segment === 4 || o.segment === 5));
+        && !onThreadSegment(ins.operands[0]) && !onThreadSegment(ins.operands[1])
+        && !onThreadSegment(ins.operands[2]);
 }
 
 /** @param {[number, boolean]} access @param {number} size */
@@ -3788,7 +3824,7 @@ const REACHES = 3;
  * @param {Range[]} [ranges]  values the turns cut to 32 bits: 0 unless each
  *     lies in [0, 2^32) through the turns
  */
-export function emitStreamWindow(e, streams, turns, forward = false, ranges = []){
+export function emitStreamWindow(e, streams, turns, forward = false, ranges = NO_RANGES){
     const { b } = e;
     const table = pageFlagsAt(e.layout);
     if (forward)
@@ -3800,8 +3836,9 @@ export function emitStreamWindow(e, streams, turns, forward = false, ranges = []
         b.i32const(0);
     }
     const long = e.width.bits === 64;
-    for (const stream of streams)
+    for (let nth = 0; nth < streams.length; nth++)
     {
+        const stream = streams[nth];
         const span = (turns - 1) * stream.stride;
         const from = stream.lo + Math.min(0, span);
         const width = stream.hi - stream.lo + Math.abs(span);
@@ -3933,8 +3970,9 @@ export function emitStreamWindow(e, streams, turns, forward = false, ranges = []
             b.op(I32.or);
         }
     }
-    for (const range of ranges)
+    for (let k = 0; k < ranges.length; k++)
     {
+        const range = ranges[k];
         const span = (turns - 1) * range.stride;
         b.localGet(registerLocal(e, range.base));
         if (range.index >= 0)
@@ -4384,6 +4422,15 @@ export function placedPointer(e, pointer, use){
     return local;
 }
 
+/** @param {E} e @param {number} pointer  a guest address in a frame taken */
+function pushPlace(e, pointer){
+    e.b.localGet(pointer);
+    if (e.frames !== null)
+    {
+        placedIn(e, pointer);
+    }
+}
+
 /**
  * Pushes how many bytes the place of the guest address in `to` lies past that of `from`, both
  * in frames taken (`takeFrame`): one frame may lie at two addresses, so a copy that overlaps
@@ -4394,14 +4441,8 @@ export function placedPointer(e, pointer, use){
  */
 export function leadOf(e, to, from){
     const { b } = e;
-    for (const pointer of [to, from])
-    {
-        b.localGet(pointer);
-        if (e.frames !== null)
-        {
-            placedIn(e, pointer);
-        }
-    }
+    pushPlace(e, to);
+    pushPlace(e, from);
     if (e.frames !== null && e.layout.address === 'i64')
     {
         b.op(I64.sub).op(I64.wrap);
@@ -4460,6 +4501,21 @@ export function armFixed(e, address, size){
     }
 }
 
+/** Whose pages' flags are being or-ed, and how many are: a set is walked by a function, as an
+ * iterator is made for each walk. */
+const MISSED = { e: /** @type {E | null} */ (null), flags: 0 };
+
+/** @param {number} page */
+function orPageFlags(page){
+    const e = /** @type {E} */ (MISSED.e);
+    e.b.i32const(page);
+    loadFlags(e, pageFlagsAt(e.layout), 'i32_8u');
+    if (MISSED.flags++ > 0)
+    {
+        e.b.op(I32.or);
+    }
+}
+
 /**
  * Pushes whether a frame the code addresses fixed, its entry in `local`, may not be
  * taken: CHECK for any reason but CLOSED alone, or a closed page among `pages`, the
@@ -4467,7 +4523,8 @@ export function armFixed(e, address, size){
  * of its own, so these are tested where its delta is loaded; a frame that held one
  * closed page elsewhere left every region addressing it at its entry.
  *
- * @param {E} e @param {number} local @param {Iterable<number>} pages
+ * @param {E} e @param {number} local
+ * @param {{ forEach(each: (page: number) => void): void }} pages
  */
 export function fixedFrameMiss(e, local, pages){
     const { b } = e;
@@ -4475,18 +4532,11 @@ export function fixedFrameMiss(e, local, pages){
     entryOf(e, local).i32const(FRAME_CHECK).op(I32.and);
     b.unlikely().if(ValType.i32);
     notClosedAlone(e, local);
-    let first = true;
-    for (const page of pages)
-    {
-        b.i32const(page);
-        loadFlags(e, pageFlagsAt(e.layout), 'i32_8u');
-        if (!first)
-        {
-            b.op(I32.or);
-        }
-        first = false;
-    }
-    if (!first)
+    MISSED.flags = 0;
+    MISSED.e = e;
+    pages.forEach(orPageFlags);
+    MISSED.e = null;
+    if (MISSED.flags > 0)
     {
         b.i32const(e.context.shut).op(I32.and).op(I32.or);
     }

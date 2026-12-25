@@ -51,6 +51,9 @@ import { TransferPath } from '../runtime/entries.js';
 import { emitLocked, emitLockedLong, isLocked, lockHeld } from './locked.js';
 import { emitX87, topAfterCall, x87AfterCall, x87Normalise, x87Reloaded } from './x87.js';
 import { isX87 } from './x87-stack.js';
+import { doubleTable, wordTable } from './workspace.js';
+
+/** @typedef {import('./workspace.js').Words} Words */
 
 const I32_EXTRA = Object.freeze({
     clz: 0x67, ctz: 0x68, mul: 0x6c, divS: 0x6d, divU: 0x6e, remS: 0x6f, remU: 0x70,
@@ -395,9 +398,32 @@ function returnToCall(e, popped = 0){
  * a guest one). */
 const PREDICT_CHAIN = 8;
 
-/** The addresses that begin a block of the region, in a list anew.
- * @param {E} e @param {readonly number[]} targets */
-const blocksHere = (e, targets)=>targets.filter(target=>e.labels.has(target));
+/** Where `value` lies among the first `count` numbers of a table, or -1.
+ * @param {Words} table @param {number} count @param {number} value */
+function placeIn(table, count, value){
+    for (let k = 0; k < count; k++)
+    {
+        if (table[k] === value)
+        {
+            return k;
+        }
+    }
+    return -1;
+}
+
+/** The addresses that begin a block of the region, each once, into a table: how many.
+ * @param {E} e @param {readonly number[]} targets @param {Words} into */
+function blocksHere(e, targets, into){
+    let count = 0;
+    for (let i = 0; i < targets.length; i++)
+    {
+        if (e.labels.has(targets[i]) && placeIn(into, count, targets[i]) < 0)
+        {
+            into[count++] = targets[i];
+        }
+    }
+    return count;
+}
 
 /**
  * An indirect call whose callees the runtime predicted, with the ones formed
@@ -416,13 +442,29 @@ function predictCall(e){
     const whole = farPastPrediction(e);
     if (exit.kind === 'indirect' && exit.predicted)
     {
-        compareCallees(e, blocksHere(e, exit.targets), whole);
+        const callees = doubleTable(exit.targets.length);
+        compareCallees(e, callees, blocksHere(e, exit.targets, callees), whole);
     }
 }
 
-/** @param {E} e @param {number[]} callees @param {boolean} whole */
-function compareCallees(e, callees, whole){
-    if (callees.length === 0)
+/** The first `count` numbers of a table put in order. @param {Words} table
+ * @param {number} count */
+function sortNumbers(table, count){
+    for (let i = 1; i < count; i++)
+    {
+        const one = table[i];
+        let at = i;
+        for (; at > 0 && table[at - 1] > one; at--)
+        {
+            table[at] = table[at - 1];
+        }
+        table[at] = one;
+    }
+}
+
+/** @param {E} e @param {Words} callees @param {number} count @param {boolean} whole */
+function compareCallees(e, callees, count, whole){
+    if (count === 0)
     {
         return;
     }
@@ -439,8 +481,8 @@ function compareCallees(e, callees, whole){
     // compares where a chain took twelve. A chain goes from the highest
     // address down: from the lowest up, the same eight callees cost 3 to 4 %
     // more of the loop in V8's code, for no reason found in what is emitted.
-    const sorted = callees.sort((one, two)=>one - two);
-    comparePredicted(e, sorted, 0, sorted.length, whole);
+    sortNumbers(callees, count);
+    comparePredicted(e, callees, 0, count, whole);
     if (e.staleCheck)
     {
         e.close();
@@ -449,7 +491,7 @@ function compareCallees(e, callees, whole){
 
 /**
  * The target compared with `sorted` from `from` to `to`, halved while longer than a chain.
- * @param {E} e @param {number[]} sorted @param {number} from @param {number} to
+ * @param {E} e @param {Words} sorted @param {number} from @param {number} to
  * @param {boolean} whole  whether the target is the quadword in `LONG_WIDE`
  */
 function comparePredicted(e, sorted, from, to, whole){
@@ -472,8 +514,9 @@ function comparePredicted(e, sorted, from, to, whole){
         e.close();
         return;
     }
-    for (const callee of sorted.slice(from, to).reverse())
+    for (let k = to - 1; k >= from; k--)
     {
+        const callee = sorted[k];
         if (whole)
         {
             b.localGet(LONG_WIDE).i64const(codeAddress(e, callee)).op(I64.eq);
@@ -3773,6 +3816,11 @@ function mulQuad(e, signed, operand, flagsLive){
     }
 }
 
+/** @param {import('../wasm/encoder.js').Body} b @param {number} local  an i64 */
+const lowHalf = (b, local)=>b.localGet(local).i64const(0xffffffffn).op(I64.and);
+/** @param {import('../wasm/encoder.js').Body} b @param {number} local  an i64 */
+const highHalf = (b, local)=>b.localGet(local).i64const(32n).op(I64.shrU);
+
 /**
  * The high quadword of the 128-bit product of `t64` and `t64b` into
  * `LONG_WIDE + 1`: the unsigned one from four 32-bit products, then for a
@@ -3784,15 +3832,13 @@ function productHigh(e, signed){
     const { b } = e;
     const middle = LONG_WIDE;
     const high = LONG_WIDE + 1;
-    const lo = (/** @type {number} */ local)=>b.localGet(local).i64const(0xffffffffn).op(I64.and);
-    const hi = (/** @type {number} */ local)=>b.localGet(local).i64const(32n).op(I64.shrU);
     // middle = (lo*lo >> 32) + hi(a)*lo(b), below 2^64
-    lo(Local.t64); lo(Local.t64b); b.op(I64.mul).i64const(32n).op(I64.shrU);
-    hi(Local.t64); lo(Local.t64b); b.op(I64.mul).op(I64.add).localSet(middle);
+    lowHalf(b, Local.t64); lowHalf(b, Local.t64b); b.op(I64.mul).i64const(32n).op(I64.shrU);
+    highHalf(b, Local.t64); lowHalf(b, Local.t64b); b.op(I64.mul).op(I64.add).localSet(middle);
     // high = hi*hi + middle's high half + (lo(a)*hi(b) + middle's low half)'s high half
-    lo(Local.t64); hi(Local.t64b); b.op(I64.mul);
+    lowHalf(b, Local.t64); highHalf(b, Local.t64b); b.op(I64.mul);
     b.localGet(middle).i64const(0xffffffffn).op(I64.and).op(I64.add).i64const(32n).op(I64.shrU);
-    hi(Local.t64); hi(Local.t64b); b.op(I64.mul).op(I64.add);
+    highHalf(b, Local.t64); highHalf(b, Local.t64b); b.op(I64.mul).op(I64.add);
     b.localGet(middle).i64const(32n).op(I64.shrU).op(I64.add).localSet(high);
     if (signed)
     {
@@ -4176,6 +4222,19 @@ function fusedCarry(e, op, flagsLive){
     return e.fuseBitTest(e.region.blocks[e.blockIndex].instructions.indexOf(e.current), keepsFlags);
 }
 
+/** The single bit at the count, of the operand's type.
+ * @param {import('../wasm/encoder.js').Body} b @param {number} size */
+function pushBit(b, size){
+    if (size === 8)
+    {
+        b.i64const(1n).localGet(Local.count).op(I64.extendU).op(I64.shl);
+    }
+    else
+    {
+        b.i32const(1).localGet(Local.count).op(I32.shl);
+    }
+}
+
 /**
  * Long mode's bt/bts/btr/btc: as `bitTest`, the bit string's address taken in
  * i64 from the offset sign-extended (a quadword's names a bit anywhere in the
@@ -4227,17 +4286,6 @@ function bitTestLong(e, instruction, flagsLive){
     }
     readOp(e, dst);
     b.localSet(value);
-    /** The single bit at the count, of the operand's type. */
-    const pushBit = ()=>{
-        if (size === 8)
-        {
-            b.i64const(1n).localGet(Local.count).op(I64.extendU).op(I64.shl);
-        }
-        else
-        {
-            b.i32const(1).localGet(Local.count).op(I32.shl);
-        }
-    };
     const carry = fusedCarry(e, op, flagsLive);
     if (carry >= 0 || flagsLive)
     {
@@ -4246,7 +4294,7 @@ function bitTestLong(e, instruction, flagsLive){
             e.eagerWrite(CF);
         }
         b.localGet(value);
-        pushBit();
+        pushBit(b, size);
         b.op(ops.and);
         if (size === 8)
         {
@@ -4270,7 +4318,7 @@ function bitTestLong(e, instruction, flagsLive){
     {
         const into = beginWrite(e, dst);
         b.localGet(value);
-        pushBit();
+        pushBit(b, size);
         if (op === 'bts')
         {
             b.op(ops.or);
@@ -5070,6 +5118,73 @@ function bulkScan(e, instruction){
     e.close();
 }
 
+/** @param {import('../wasm/encoder.js').Body} b @param {number} local  a string's pointer @param {number} step
+ * @param {boolean} long */
+const advance = (b, local, step, long)=>b.localGet(local).localGet(step)
+    .op(long ? I64.add : I32.add).localSet(local);
+
+/** The accumulator's low `size` bytes, as `readOp` has them. @param {E} e @param {number} size */
+const pushAccumulator = (e, size)=>readOp(e, ACCUMULATOR[size]);
+/** By size. @type {Readonly<Record<number, Operand>>} */
+const ACCUMULATOR = Object.fromEntries([1, 2, 4, 8].map(size=>
+    [size, /** @type {Operand} */ ({ kind: 'reg', reg: 0, size })]));
+
+/** What a string's access is told of (`checkAccess`): long mode's pointers are quadwords. */
+const STRING_LOAD = Object.freeze({ window: false });
+const STRING_LOAD_LONG = Object.freeze({ window: true });
+const STRING_STORE = Object.freeze({ store: true, window: false });
+const STRING_STORE_LONG = Object.freeze({ store: true, window: true });
+
+/** A string's element at a pointer, checked. @param {E} e @param {number} pointer
+ * @param {number} size @param {boolean} onFs  whether the segment is fs, the one with a base */
+function checkedLoad(e, pointer, size, onFs){
+    const { b } = e;
+    const long = isLong(e);
+    b.localGet(pointer);
+    if (long)
+    {
+        windowAddress(e);
+    }
+    else
+    {
+        if (onFs)
+        {
+            atState(e.context, b).loadAt('i32', e.layout.fsBase).op(I32.add);
+        }
+        b.localSet(Local.addr);
+    }
+    checkAccess(e, size, long ? STRING_LOAD_LONG : STRING_LOAD);
+    b.localGet(Local.addr).load(size === 8 ? 'i64' : loadKind(size), ram(e));
+}
+
+/** A checked store at a string's pointer of what `held` keeps, or of the accumulator where it
+ * is -1. @param {E} e @param {number} pointer @param {number} size @param {number} held */
+function checkedStore(e, pointer, size, held){
+    const { b } = e;
+    const long = isLong(e);
+    b.localGet(pointer);
+    if (long)
+    {
+        windowAddress(e);
+    }
+    else
+    {
+        b.localSet(Local.addr);
+    }
+    checkAccess(e, size, long ? STRING_STORE_LONG : STRING_STORE);
+    noteStore(e, size);
+    b.localGet(Local.addr);
+    if (held < 0)
+    {
+        pushAccumulator(e, size);
+    }
+    else
+    {
+        b.localGet(held);
+    }
+    b.store(size === 8 ? 'i64' : storeKind(size), ram(e));
+}
+
 /**
  * The string instructions, with and without a repeat prefix: a loop over
  * ecx with the direction from DF. A `rep` is one instruction, run whole, as a
@@ -5104,8 +5219,6 @@ function stringInstruction(e, instruction){
     const esi = registerLocal(e, 6);
     const edi = registerLocal(e, 7);
     const ecx = registerLocal(e, 1);
-    /** @param {number} local */
-    const advance = local=>b.localGet(local).localGet(step).op(pointerOps.add).localSet(local);
     // An element read and held: a quadword's in an i64.
     const held = size === 8 ? Local.t64b : Local.t1;
     const compare = op === 'cmps' || op === 'scas';
@@ -5147,73 +5260,31 @@ function stringInstruction(e, instruction){
     // Each access is checked where it happens; a fault inside a `rep` leaves
     // EIP on the instruction with the count and the pointers as far as they
     // got, which is what the processor does too.
-    /** @param {number} pointer */
-    const checkedLoad = pointer=>{
-        if (long)
-        {
-            b.localGet(pointer);
-            windowAddress(e);
-        }
-        else
-        {
-            b.localGet(pointer);
-            if (pointer === esi && fsSource)
-            {
-                atState(e.context, b).loadAt('i32', e.layout.fsBase).op(I32.add);
-            }
-            b.localSet(Local.addr);
-        }
-        checkAccess(e, size, { window: long });
-        b.localGet(Local.addr).load(size === 8 ? 'i64' : loadKind(size),
-            ram(e));
-    };
-    /**
-     * A checked store at the pointer of the value `pushValue` pushes.
-     * @param {number} pointer @param {() => void} pushValue
-     */
-    const checkedStore = (pointer, pushValue)=>{
-        if (long)
-        {
-            b.localGet(pointer);
-            windowAddress(e);
-        }
-        else
-        {
-            b.localGet(pointer).localSet(Local.addr);
-        }
-        checkAccess(e, size, { store: true, window: long });
-        noteStore(e, size);
-        b.localGet(Local.addr);
-        pushValue();
-        b.store(size === 8 ? 'i64' : storeKind(size), ram(e));
-    };
-    /** The accumulator's low `size` bytes, as `readOp` has them. */
-    const accumulator = ()=>readOp(e, /** @type {Operand} */ ({ kind: 'reg', reg: 0, size }));
     switch (op)
     {
         case 'movs':
-            checkedLoad(esi);
+            checkedLoad(e, esi, size, fsSource);
             b.localSet(held);
-            checkedStore(edi, ()=>b.localGet(held));
-            advance(esi);
-            advance(edi);
+            checkedStore(e, edi, size, held);
+            advance(b, esi, step, long);
+            advance(b, edi, step, long);
             break;
         case 'stos':
-            checkedStore(edi, accumulator);
-            advance(edi);
+            checkedStore(e, edi, size, -1);
+            advance(b, edi, step, long);
             break;
         case 'lods':
-            checkedLoad(esi);
+            checkedLoad(e, esi, size, fsSource);
             writeReg(e, 0, size, false, true);
-            advance(esi);
+            advance(b, esi, step, long);
             break;
         case 'cmps':
             // The source's element waits in t1 until the destination's is
             // read: a fault there leaves the record of the compare before,
             // whose first operand the flags are folded from.
-            checkedLoad(esi);
+            checkedLoad(e, esi, size, fsSource);
             b.localSet(held);
-            checkedLoad(edi);
+            checkedLoad(e, edi, size, false);
             setOperand(e, Local.op2, size);
             if (long)
             {
@@ -5230,13 +5301,13 @@ function stringInstruction(e, instruction){
             mask(e, size);
             e.record(Kind.SUB, size);
             b.drop();
-            advance(esi);
-            advance(edi);
+            advance(b, esi, step, long);
+            advance(b, edi, step, long);
             break;
         default: // scas
-            accumulator();
+            pushAccumulator(e, size);
             setOperand(e, Local.op1, size);
-            checkedLoad(edi);
+            checkedLoad(e, edi, size, false);
             setOperand(e, Local.op2, size);
             getOperand(e, Local.op1, size);
             getOperand(e, Local.op2, size);
@@ -5244,7 +5315,7 @@ function stringInstruction(e, instruction){
             mask(e, size);
             e.record(Kind.SUB, size);
             b.drop();
-            advance(edi);
+            advance(b, edi, step, long);
     }
     if (repeat)
     {
@@ -5289,17 +5360,6 @@ function stringInstruction(e, instruction){
     return true;
 }
 
-/** The entries of a table that lead to a block here, by number. @param {E} e
- * @param {readonly number[]} entries */
-const armsOf = (e, entries)=>entries.map((_, i)=>i).filter(i=>e.labels.has(entries[i]));
-
-/** By a table's entry, the depth of its arm. @param {E} e @param {readonly number[]} entries
- * @param {number[]} arms */
-const armDepths = (e, entries, arms)=>entries.map((_, i)=>{
-    const k = arms.indexOf(i);
-    return e.depthOf(k < 0 ? 'switchOut' : controlName('entry', k));
-});
-
 /**
  * A switch's jump at 32 bits whose table read goes untested (`wrapsRead`) and
  * lies in RAM: the index picks its table entry by a `br_table` before any
@@ -5323,21 +5383,36 @@ function casesByEntry(e){
     {
         return false;
     }
-    const arms = armsOf(e, table.entries);
-    if (arms.length === 0)
+    const { entries } = table;
+    // The entries that lead to a block here, by number.
+    const arms = wordTable(entries.length);
+    let count = 0;
+    for (let i = 0; i < entries.length; i++)
+    {
+        if (e.labels.has(entries[i]))
+        {
+            arms[count++] = i;
+        }
+    }
+    if (count === 0)
     {
         return false;
     }
     // Charged once, at the block's depth, for every way out below.
     e.charge();
     e.open('switchOut', EMPTY);
-    for (let k = arms.length - 1; k >= 0; k--)
+    for (let k = count - 1; k >= 0; k--)
     {
         e.open(controlName('entry', k), EMPTY);
     }
     b.localGet(registerLocal(e, table.index));
-    b.brTable(armDepths(e, table.entries, arms), e.depthOf('switchOut'));
-    for (let k = 0; k < arms.length; k++)
+    const depths = wordTable(entries.length, e.depthOf('switchOut'));
+    for (let k = 0; k < count; k++)
+    {
+        depths[arms[k]] = e.depthOf(controlName('entry', k));
+    }
+    b.brTable(depths, e.depthOf('switchOut'), entries.length);
+    for (let k = 0; k < count; k++)
     {
         e.close();
         e.markArm();
@@ -5396,13 +5471,15 @@ function switchCases(e){
     const table = e.region.blocks[e.blockIndex].exit.table;
     if (table !== undefined)
     {
-        openCases(e, table, blocksHere(e, [...new Set(table.entries)]));
+        const cases = doubleTable(table.entries.length);
+        openCases(e, table, cases, blocksHere(e, table.entries, cases));
     }
 }
 
-/** @param {E} e @param {import('../region.js').SwitchTable} table @param {number[]} cases */
-function openCases(e, table, cases){
-    if (cases.length === 0)
+/** @param {E} e @param {import('../region.js').SwitchTable} table @param {Words} cases
+ * @param {number} count */
+function openCases(e, table, cases, count){
+    if (count === 0)
     {
         return;
     }
@@ -5410,7 +5487,7 @@ function openCases(e, table, cases){
     // Charged once, at the block's depth, for every way out below.
     e.charge();
     e.open('switchOut', EMPTY);
-    for (let k = cases.length - 1; k >= 0; k--)
+    for (let k = count - 1; k >= 0; k--)
     {
         e.open(controlName('case', k), EMPTY);
     }
@@ -5422,11 +5499,15 @@ function openCases(e, table, cases){
     {
         b.localGet(e.lazyLocal(ValType.i32, 'switchIndex'));
     }
-    b.brTable(table.entries.map(target=>{
-        const k = cases.indexOf(target);
-        return k < 0 ? e.depthOf('switchOut') : e.depthOf(controlName('case', k));
-    }), e.depthOf('switchOut'));
-    for (let k = 0; k < cases.length; k++)
+    const { entries } = table;
+    const depths = wordTable(entries.length, e.depthOf('switchOut'));
+    for (let i = 0; i < entries.length; i++)
+    {
+        const k = placeIn(cases, count, entries[i]);
+        depths[i] = k < 0 ? depths[i] : e.depthOf(controlName('case', k));
+    }
+    b.brTable(depths, e.depthOf('switchOut'), entries.length);
+    for (let k = 0; k < count; k++)
     {
         e.close();
         e.markArm();

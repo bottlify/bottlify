@@ -482,9 +482,10 @@ const I32_SUB = 0x6b;
 const START_COST = 4;
 
 /** Where a `br_table`'s targets end, what goes to the fallback after them left out.
- * @param {ArrayLike<number>} depths @param {number} fallback */
-export function tableEnd(depths, fallback){
-    let end = depths.length;
+ * @param {{ [at: number]: number, length?: number }} depths @param {number} fallback
+ * @param {number} [count] */
+export function tableEnd(depths, fallback, count = /** @type {number} */ (depths.length)){
+    let end = count;
     while (end > 0 && depths[end - 1] === fallback)
     {
         end--;
@@ -493,7 +494,7 @@ export function tableEnd(depths, fallback){
 }
 
 /** Where they start: past those to the fallback, where these pay for being left out.
- * @param {ArrayLike<number>} depths @param {number} fallback @param {number} end */
+ * @param {{ [at: number]: number }} depths @param {number} fallback @param {number} end */
 export function tableStart(depths, fallback, end){
     let first = 0;
     while (first < end && depths[first] === fallback)
@@ -1239,11 +1240,12 @@ export class Body {
      * The ends of the table that go where an index past it does are not written: JavaScriptCore
      * holds 12 bytes a target beside the code. Those before the first come off the index, which
      * wraps below it.
-     * @param {ArrayLike<number>} depths @param {number} fallback
+     * @param {{ [at: number]: number, length?: number }} depths @param {number} fallback
+     * @param {number} [count]  of the depths, a table's
      */
-    brTable(depths, fallback){
-        this.reserve(5 * depths.length);
-        const end = tableEnd(depths, fallback);
+    brTable(depths, fallback, count = /** @type {number} */ (depths.length)){
+        this.reserve(5 * count);
+        const end = tableEnd(depths, fallback, count);
         const first = tableStart(depths, fallback, end);
         if (first > 0)
         {
