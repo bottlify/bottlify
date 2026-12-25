@@ -82,6 +82,20 @@ export function describeRelinkTook({ relinkTook: took }){
 }
 
 /**
+ * The modules built again without what was dead or idle in them (cork's `lightened`), in one line.
+ *
+ * @param {any} cork  a runtime's diagnostics
+ * @returns {string}
+ */
+export function describeLightened({ lightened: of }){
+    return of ? `modules lightened: ${of.steps} times, ${of.regions} regions gathered out of`
+        + ` ${mib(of.bytes)} MiB, ${of.idle} idle ones let go and ${of.dead - of.idle} dead left;`
+        + ` last at ${Math.round(of.lastAtMs / 1000)} s, at most ${of.longestMs.toFixed(1)}`
+        + ' ms at once'
+        : 'modules lightened: not measured';
+}
+
+/**
  * Where the translator's batches were made, in one line (cork's `batchRooms`): in ranges of
  * the run's free pages, or in arrays of their own.
  *

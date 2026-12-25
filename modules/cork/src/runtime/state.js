@@ -298,12 +298,12 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * time (`ranAt`) when one of its functions was last seen entered (its
  * `entered`, read by `readMarks`), and until when one brought back after an
  * eviction is kept whatever that says; `wentTimes`, the most times one of its regions had been
- * let go as it came; `charged`, its bytes taken from the
+ * let go as it came; `since`, when it came; `charged`, its bytes taken from the
  * host's bound (`charge`); `functions`, the region functions it exports; `taken`, whether
  * it was read from the store or another runtime (`noteTaken`).
  *
  * @typedef {{ instance: WebAssembly.Instance, bytes: number, functions: number,
- *     records: Set<RegionRecord>, ran: number, ranAt: number,
+ *     records: Set<RegionRecord>, ran: number, since: number, ranAt: number,
  *     keepUntil: number, wentTimes: number, charged: number, sharedKey?: string, wholeKey?: string,
  *     elsewhere: boolean,
  *     taken: boolean,

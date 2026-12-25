@@ -83,7 +83,8 @@ import { SYMBOLS_DIR } from '../lib/electron-sym/where.mjs';
 import { describeNeed, describeWakes,
     describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames, describeRun,
     describeCauses, describeHeldTwice, describeLinks, describeMade, describeModuleLives,
-    describePageFile, describeProcesses, describeRelinkTook, describeRelinkWave,
+    describeLightened, describePageFile, describeProcesses, describeRelinkTook,
+    describeRelinkWave,
     describeRelinked, describeReturns, describeRunCache, describeRunPlaces, describeBottle,
     describeEntryHash, describePaging,
     describeWatchedLeft,
@@ -1073,6 +1074,7 @@ function describeCork(cork, say){
     say(`    ${describeRelinked(cork)}`);
     say(`    ${describeRelinkWave(cork)}`);
     say(`    ${describeRelinkTook(cork)}`);
+    say(`    ${describeLightened(cork)}`);
     say(`    ${describeBatchRooms(cork)}`);
     say(`    ${describeStart(cork)}`);
     say(`    ${describeCodeMarks(cork)}`);

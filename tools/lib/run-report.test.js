@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { flatBytesOf } from '../../modules/core/src/app.js';
 import { describeBatchRooms, describeBuffers, describeCauses, describeFrames, describeRun,
-    describeRelinkTook, describeRelinkWave, describeRelinked,
+    describeLightened, describeRelinkTook, describeRelinkWave, describeRelinked,
     describeNeed, describeShare, describeWakes,
     describeLinks,
     describeCodeDrops, describeCodeMarks, describeFootprint, describeHeldTwice, describeMade,
@@ -319,6 +319,11 @@ test('the line of what relinks took says how much of it was not entered lately',
     'the relinks took 4232 regions of 146 modules, 73.0 MiB; not entered lately: 2100 regions,'
         + ' and all of 40 modules, 11.0 MiB');
     assert.match(describeRelinkTook({}), /not measured$/);
+    assert.equal(describeLightened({ lightened: { steps: 2, regions: 381, dead: 1390, idle: 986,
+        bytes: 10 << 20, lastAtMs: 61_400, longestMs: 3.14 } }), 'modules lightened: 2 times,'
+        + ' 381 regions gathered out of 10.0 MiB, 986 idle ones let go and 404 dead left;'
+        + ' last at 61 s, at most 3.1 ms at once');
+    assert.match(describeLightened({}), /not measured$/);
 });
 
 test('the line of a relink says what was held at once and what kept the old', ()=>{

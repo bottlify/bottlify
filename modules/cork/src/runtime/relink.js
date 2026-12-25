@@ -868,46 +868,85 @@ export function createRelink(state){
 
     /** The fewest dead functions gathered modules are built again for. */
     const DEAD_LEAST = 16;
-    /** Translated instructions between two looks for them, and what was retired at the last. */
-    const DEAD_EVERY = 1 << 26;
+    /** What was retired at the last look for them (`lightenEvery`). */
     let deadAt = 0;
     /**
-     * The regions of gathered modules with many functions no region has any more, gathered into
-     * one without them: each module is built again only for as much as was let go of in it.
-     * With one executor: several run one module, and what one built anew would be held beside it.
+     * The regions of a module that run, where the rest of it is worth letting go (`idleShare`);
+     * null for one held not long enough to tell, or of too little.
+     * @param {import('./state.js').Held} held
+     */
+    const runningOf = ({ functions, records, bytes, since })=>{
+        if (!(settings.idleShare > 0) || rt.workMs() - since < settings.coldMs)
+        {
+            return null;
+        }
+        const running = [...records].filter(record=>rt.entered.lately(record.entry));
+        const idle = 1 - running.length / functions;
+        return running.length > 0 && idle >= settings.idleShare
+            && idle * bytes > settings.moduleBytes ? running : null;
+    };
+    /**
+     * The regions of gathered modules with many functions no region has any more, and those that
+     * run in modules most of which does not, gathered into others without the rest: each module
+     * is built again only for as much as was let go of in it. Not where the executors run one
+     * module together, and what one built anew would be held beside it.
      *
      * @param {any} store @returns {boolean} whether a chunk was taken this call
      */
     const lightenStep = store=>{
-        if (!(settings.deadShare > 0) || codeShared !== null
-            || rt.corkRetired - deadAt < DEAD_EVERY || !translatorReady() || !relinkQuiet())
+        if (!(settings.deadShare > 0 || settings.idleShare > 0)
+            || codeShared !== null && settings.codeByBytes
+            || rt.corkRetired - deadAt < settings.lightenEvery || !relinkQuiet()
+            || !translatorReady() && settings.worker !== false)
         {
             return false;
         }
         deadAt = rt.corkRetired;
+        const began = performance.now();
         /** @type {RegionRecord[]} */
         const chunk = [];
+        /** @type {RegionRecord[]} */
+        const idle = [];
         let dead = 0;
-        for (const { functions, records } of rt.heldModules.values())
+        let bytes = 0;
+        let worth = false;
+        for (const held of rt.heldModules.values())
         {
+            const { functions, records } = held;
+            const running = store === null ? null : runningOf(held);
             const gone = functions - records.size;
-            if (gone < settings.deadShare * functions || chunk.length + records.size
-                > settings.relinkRegions || ![...records].every(record=>record.linked))
+            const lasting = running ?? (settings.deadShare > 0
+                && gone >= settings.deadShare * functions
+                && [...records].every(record=>record.linked) ? [...records] : []);
+            if (lasting.length === 0 || chunk.length + lasting.length > settings.relinkRegions)
             {
                 continue;
             }
-            chunk.push(...records);
-            dead += gone;
+            chunk.push(...lasting);
+            dead += functions - lasting.length;
+            worth ||= running !== null;
+            bytes += held.bytes;
+            if (running !== null)
+            {
+                idle.push(...[...records].filter(record=>!running.includes(record)));
+            }
         }
-        if (dead < DEAD_LEAST)
+        if (!worth && dead < DEAD_LEAST)
         {
             return false;
         }
-        counts.lightened.steps++;
-        counts.lightened.regions += chunk.length;
-        counts.lightened.dead += dead;
+        const told = counts.lightened;
+        told.steps++;
+        told.regions += chunk.length;
+        told.dead += dead;
+        told.idle += idle.length;
+        told.bytes += bytes;
+        told.lastAtMs = Math.round(rt.nowMs());
+        rt.letGoIdle(idle);
         relinkQueue = portionsOf(chunk);
-        return nextPortion(store);
+        const took = nextPortion(store);
+        told.longestMs = Math.max(told.longestMs, performance.now() - began);
+        return took;
     };
 
     // Samples of one call before its callees are looked at: sixteen come in

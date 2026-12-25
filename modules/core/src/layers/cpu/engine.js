@@ -384,6 +384,10 @@ export function engineContractProblem(engineModule, url){
  * @property {number} [deadShare]  The share of a gathered module's functions no region has any
  *     more from which on the others are gathered anew without them, 0 for never.
  *     Default 0.25.
+ * @property {number} [idleShare]  The share of a module's functions not entered lately from which
+ *     on, held for `coldMs`, those that were are gathered into another and the module is let go,
+ *     0 for never. Default 0, JavaScriptCore 0.6.
+ * @property {number} [lightenEvery]  Translated instructions between two looks for such modules.
  * @property {boolean} [relinkUnrun]  A relink takes along regions no entry ever reached, else
  *     they are let go to the store. Default false.
  * @property {boolean} [summaries]  A stored region is taken by its record's summary, without

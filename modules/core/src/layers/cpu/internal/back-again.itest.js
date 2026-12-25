@@ -230,6 +230,10 @@ const MODES = {
         went: ['evictedCold', 'module', 'relinked'] },
     'all of it at once, relinked between': { cork: { ...GATHERED, coldMs: 0 }, drops: 0.002,
         turns: 8, went: ['evictions', 'module', 'relinked'] },
+    // What runs of a module gathered into another and the rest let go, again and again.
+    'what is idle in modules that run': { cork: { relinkAfter: 0, coldMs: 0.02, enteredMs: 0.01,
+        idleShare: 0.2, moduleBytes: 0, lightenEvery: 0, relinkQuiet: 0, relinkPauseMs: 0 },
+    turns: 8, went: ['idle', 'module', 'relinked'] },
 };
 const SEEDS = { 32: 12, 64: 6 };
 
@@ -250,9 +254,11 @@ for (const bits of /** @type {const} */ ([32, 64]))
                     const { left, figures } = await run(seed, bits, { window, drops, turns,
                         cork: { store: memoryTranslationStore(), ...cork } });
                     assert.deepEqual(left, wanted.left, `seed ${seed}, ${name}`);
-                    const { evictions, evictedCold, relinked, translatedShare, returns } = figures;
+                    const { evictions, evictedCold, relinked, translatedShare, returns,
+                        lightened: { idle } } = figures;
                     const all = met[name] ??= {};
-                    for (const [what, count] of Object.entries({ evictions, evictedCold, relinked,
+                    for (const [what, count] of Object.entries({ evictions, evictedCold,
+                        relinked, idle,
                         translatedShare, ...returns.from }))
                     {
                         all[what] = (all[what] ?? 0) + Number(count);

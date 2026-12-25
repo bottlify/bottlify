@@ -384,7 +384,8 @@ export function createModules(state){
                     : chargeFor(whole === 'paid' ? partOf(bytes) : bytes);
                 const functions = regionFunctions(instance);
                 held = { instance, bytes, functions, records: new Set(), ran: rt.corkRetired,
-                    ranAt: workMs(), keepUntil: 0, wentTimes: 0, charged, sharedKey,
+                    since: workMs(), ranAt: workMs(),
+                    keepUntil: 0, wentTimes: 0, charged, sharedKey,
                     wholeKey: whole === null ? undefined : runs,
                     elsewhere: false,
                     taken: taken.has(instance),
@@ -823,6 +824,10 @@ export function createModules(state){
         leaveHeld,
         releaseModules,
         letGoUnrun,
+        /** Regions of a module most of which does not run (`lightenStep`).
+         * @param {RegionRecord[]} records */
+        letGoIdle: records=>letGo(records, 'cold'),
+        workMs,
         unrun,
         cameTo,
         noteComing,

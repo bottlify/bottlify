@@ -134,6 +134,10 @@ for the access keeps testing one window for several (`closedReached`).
   millisecond. It releases a whole module after `coldMs` without an observed entry.
   Every function sets the same Wasm mark, even on a tail call the host never sees. One
   active function therefore keeps its neighbours, including any that went idle after relink.
+  Where the engine keeps wasm by the thread and in several times its bytes (JavaScriptCore), a
+  module held that long of which `idleShare` was not entered lately is let go all the same: what
+  runs of it is gathered into another as its functions are in the store, a portion at a time as
+  a relink's, and the rest comes back from the store if asked for (`lightenStep`).
   When the last region leaves a batch, the runtime removes the instance from its
   lookup table immediately. Eviction and replacement by a different stored module
   also retire the compiled code here and at the store. A paid shared module stays

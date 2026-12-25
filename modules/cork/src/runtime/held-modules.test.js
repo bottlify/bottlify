@@ -275,11 +275,12 @@ test('a gathered module with many functions no region has is built again without
                     await m.runtime.translatePending();
                     await turn();
                 }
-                const { lightened, heldFunctions, heldBytes } = diagnostics(m);
+                const { lightened: { steps, regions, dead, idle }, heldFunctions,
+                    heldBytes } = diagnostics(m);
                 // Those written are translated again, in a module of their own.
-                assert.deepEqual(lightened, deadShare > 0
-                    ? { steps: 1, regions: FUNCTIONS - WRITTEN, dead: WRITTEN }
-                    : { steps: 0, regions: 0, dead: 0 });
+                assert.deepEqual({ steps, regions, dead, idle }, deadShare > 0
+                    ? { steps: 1, regions: FUNCTIONS - WRITTEN, dead: WRITTEN, idle: 0 }
+                    : { steps: 0, regions: 0, dead: 0, idle: 0 });
                 assert.equal(heldFunctions, FUNCTIONS + 1 + (deadShare > 0 ? 0 : WRITTEN));
                 bytes.push(heldBytes);
                 for (const k of all.slice(WRITTEN))
@@ -295,6 +296,71 @@ test('a gathered module with many functions no region has is built again without
         }
         assert.ok(bytes[1] < bytes[0], `${bytes} bytes held`);
     });
+
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test('what runs of a module most of which does not is gathered into another and the module let'
+        + ` go, the rest back when asked for: ${bits} bits`, async t=>{
+        if (!probeFeatures().tailCalls)
+        {
+            t.skip(NO_TAIL_CALLS);
+            return;
+        }
+        const LOOP = 0x60000, FUNCTIONS = 60, RUNNING = 6;
+        const at = (/** @type {number} */ k)=>0x4000 + (k << 12);
+        const all = Array.from({ length: FUNCTIONS }, (_, k)=>k);
+        let clock = 0;
+        /** @type {{ bytes: number, functions: number }[]} */
+        const held = [];
+        for (const idleShare of [0, 0.6])
+        {
+            const m = machine({ store: memoryTranslationStore(), worker: true, idleShare,
+                batchRegions: FUNCTIONS, maxBatchRegions: FUNCTIONS, relinkAfter: 0,
+                relinkQuiet: 0, relinkPauseMs: 0, moduleBytes: 0, coldMs: 60, enteredMs: 1000 },
+            ()=>clock, bits);
+            const run = (/** @type {number} */ k)=>{
+                assert.equal(m.runtime.run(m.runtime.entryOf(at(k)), 100).kind, 'halt');
+                assert.equal(m.reg(0), k + 1);
+            };
+            const there = (/** @type {number} */ k)=>m.runtime.entryOf(at(k)) >= 0;
+            try
+            {
+                // mov eax, k + 1; hlt, each on a page of its own.
+                all.forEach(k=>m.write(at(k), [0xb8, ...le32(k + 1), 0xf4]));
+                // mov ecx, n; L: dec ecx; jnz L; hlt: work, by which a module ages.
+                m.write(LOOP, [0xb9, ...le32(5e6), 0xff, 0xc9, 0x75, 0xfc, 0xf4]);
+                await untilWorkerLoaded(m);
+                [...all.map(at), LOOP].forEach(eip=>m.runtime.noteHot(eip, 0, 64));
+                await until(m, ()=>all.every(there) && m.runtime.entryOf(LOOP) >= 0);
+                all.forEach(run);
+                for (let turns = 0; turns < 60; turns++)
+                {
+                    clock += 500;
+                    m.runtime.run(m.runtime.entryOf(LOOP), 2e8);
+                    all.slice(0, RUNNING).forEach(run);
+                    await m.runtime.translatePending();
+                    await turn();
+                }
+                const { heldFunctions, heldBytes,
+                    lightened: { steps, regions, dead, idle } } = diagnostics(m);
+                held.push({ bytes: heldBytes, functions: heldFunctions });
+                assert.deepEqual({ steps, regions, dead, idle }, idleShare > 0
+                    ? { steps: 1, regions: RUNNING, dead: FUNCTIONS - RUNNING, idle: FUNCTIONS - RUNNING }
+                    : { steps: 0, regions: 0, dead: 0, idle: 0 });
+                assert.deepEqual(all.map(there), all.map(k=>idleShare === 0 || k < RUNNING));
+                all.slice(RUNNING).forEach(k=>m.runtime.noteHot(at(k), 0, 64));
+                await until(m, ()=>all.every(there));
+                all.forEach(run);
+            }
+            finally
+            {
+                await m.runtime.flush();
+            }
+        }
+        assert.deepEqual(held.map(one=>one.functions), [FUNCTIONS + 1, RUNNING + 1]);
+        assert.ok(held[1].bytes < held[0].bytes / 3, `${held[1].bytes} of ${held[0].bytes} bytes`);
+    });
+}
 
 test('a relink lets go to the store what no entry ever reached, and it comes back when asked for',
     async t=>{

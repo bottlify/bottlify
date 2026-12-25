@@ -24,7 +24,7 @@ page or the core's `EngineConfig` parts from it.
 | `translators` | 1 | Workers the runtime opens itself; 0 when a host's pool lends them. Each takes 512 KiB of the run's memory for its translation tables and one word for progress. |
 | `run` | none | The run's memory as this thread opened it (Cellar's `MemoryHandle`): this thread and its translation workers each take one range of it for a translation's working tables; without it a thread that translates fails. |
 | `sharedCode` | none | Where the process's record of code shared between its executors lies, and which executor this runtime is, when other executors share its page flags. |
-| `engine` | none | The browser's wasm engine by name, where a default is its own: `'JavaScriptCore'` has shorter regions and relinks none. |
+| `engine` | none | The browser's wasm engine by name, where a default is its own: `'JavaScriptCore'` has shorter regions, relinks none, and gathers what runs of a module that mostly does not (`idleShare`). |
 | `codeByBytes` | `false` | Whether the engine keeps one compiled code for a module's bytes in every worker of the process, as V8 does: a stored module another executor runs is then taken whole and charged in part (`sharedWholeBytes`); else it is cut and charged as if nobody ran it. |
 | `doorbell` | none | The words a translation worker rings after it answers: the count of answers posted and the bell the engine thread sleeps on, its count followed by the count of the waits asleep on it. |
 | `tablesZeroed` | `false` | The host made the tables zero itself (a memory just made, or zeroed where they lie): the entry hash is not cleared at the start, which made all of it resident. |
@@ -137,6 +137,8 @@ default is the product's.
 | `relinkQuiet` | 2^30 | Instructions of translated code since the last batch module before the running regions are gathered. |
 | `relinkWait` | 2^32 | Instructions of translated code a relink that has enough waits for such a quiet; then it begins without one. |
 | `deadShare` | 0.25 | The share of a gathered module's functions no region has any more from which on its other regions are gathered anew without them, the program quiet (0: never). |
+| `idleShare` | 0 | The share of a module's functions that were not entered lately from which on, held for `coldMs`, those that were are gathered into another and the module is let go, the program quiet (0: never; JavaScriptCore: 0.6). |
+| `lightenEvery` | 2^26 | Translated instructions between two looks for such modules. |
 | `relinkRegions` | 512 | Regions in each gathered module. |
 | `relinkLive` | 40 | Regions the program runs in a module a relink builds, and so moved at once. |
 | `relinkPauseMs` | 1000 | Milliseconds between two such modules let in, where a worker translates. |

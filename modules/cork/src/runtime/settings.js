@@ -71,8 +71,8 @@ export const SETTINGS = {
             + ' executor this runtime is, when other executors share its page flags.' },
     engine: { kind: 'host', value: undefined, shown: 'none',
         doc: 'The browser\'s wasm engine by name, where a default is its own:'
-            + ' `\'JavaScriptCore\'` has shorter regions and relinks'
-            + ' none.' },
+            + ' `\'JavaScriptCore\'` has shorter regions, relinks none,'
+            + ' and gathers what runs of a module that mostly does not (`idleShare`).' },
     codeByBytes: { kind: 'host', value: false,
         doc: 'Whether the engine keeps one compiled code for a module\'s bytes in every worker of'
             + ' the process, as V8 does: a stored module another executor runs is then taken whole'
@@ -508,6 +508,15 @@ export const SETTINGS = {
     deadShare: { kind: 'test', value: 0.25,
         doc: 'The share of a gathered module\'s functions no region has any more from which on its'
             + ' other regions are gathered anew without them, the program quiet (0: never).' },
+    // One region that runs keeps its whole module: of 36 MB of wasm Doom 3 held in play by
+    // JavaScriptCore's settings 17.5 had not run for 20 s, 9 of them in modules that hold 1.3
+    // of what does.
+    idleShare: { kind: 'test', value: 0,
+        doc: 'The share of a module\'s functions that were not entered lately from which on, held'
+            + ' for `coldMs`, those that were are gathered into another and the module is let go,'
+            + ' the program quiet (0: never; JavaScriptCore: 0.6).' },
+    lightenEvery: { kind: 'test', value: 2 ** 26, shown: '2^26',
+        doc: 'Translated instructions between two looks for such modules.' },
     relinkRegions: { kind: 'test', value: 512, doc: 'Regions in each gathered module.' },
     // Forty of Doom 3's left no mark in its frames, and hot code in one module of 512 had won
     // nothing over many (`mergeAfter` in negative-results.md).
@@ -583,8 +592,10 @@ export const DEFAULTS = valuesOf(SETTINGS);
  * in 600 s with relinks and without 122 and 121 MB of dead code against 83 and 84, 6929 and 6838
  * frames against 7639 and 9058, the tab no smaller, 61 and 101 modules held against 657 and 675.
  */
-/** @type {Record<string, { maxRegionBlocks?: number, relinkAfter?: number }>} */
-const BY_ENGINE = { JavaScriptCore: { maxRegionBlocks: 16, relinkAfter: 0 } };
+/** @type {Record<string, { maxRegionBlocks?: number, relinkAfter?: number,
+ *     idleShare?: number }>} */
+const BY_ENGINE = { JavaScriptCore: { maxRegionBlocks: 16, relinkAfter: 0,
+    idleShare: 0.6 } };
 
 /** @param {import('../../../core/src/layers/cpu/engine.js').EngineConfig} config */
 export function runtimeSettings(config){
