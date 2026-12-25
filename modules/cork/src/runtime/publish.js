@@ -30,8 +30,9 @@ import { packWords } from './cache.js';
 import { NamedModules } from './named-modules.js';
 import { CLOSED, CUT, ENTRY_TOP, FLAGS, LABELS, LINKED, exportOf, listHas, placeOf }
     from './record-words.js';
-import { SUMMARY_PARTS, crtOf, emptyAt, outside, summaryOf, throughStack } from './summary.js';
-import { eachPiece } from './region-words.js';
+import { SUMMARY_PARTS, crtOf, emptyAt, outside, ownPageAt, pagesFrom, summaryOf, throughStack }
+    from './summary.js';
+import { PAGES, eachPiece } from './region-words.js';
 import { usesX87 } from './variants.js';
 
 /** @typedef {import('./state.js').RegionRecord} RegionRecord */
@@ -84,7 +85,7 @@ export function createPublish(state, onPublished){
         candidates, instantiate, joinHeld, noteTaken, keepBatch, noteWay, ownKeys,
         precisionFlags, precisionJob, precisionOf, recordOf, refused, refusedWhy,
         regions, relaxedFlagReads, roundedKeys, shapeOf, share, stackCodeSeen,
-        stackPages, stamp, storeKey, storedOf, storeModule, trace,
+        stackPages, stampOf, storeKey, storedOf, storeModule, trace,
         uncoverKeys, unpublish, watch } = rt;
     // The milliseconds emitted on this thread, read on every build: what a
     // host's pool takes as a want for a worker (`translatedHere`). The
@@ -119,15 +120,16 @@ export function createPublish(state, onPublished){
     // relink waits until none has come for a while (`relinkQuiet`).
     let modulePublishedAt = 0;
 
-    /** @param {import('../region.js').Region['pages']} pages */
-    const touched = pages=>{
+    /** Whether a write dropped code on a page of a region before.
+     * @param {import('./summary.js').RegionSummary} summary */
+    const touched = summary=>{
         if (dropped.size === 0)
         {
             return false;
         }
-        for (const page of pages)
+        for (let i = pagesFrom(summary), end = i + summary[PAGES]; i < end; i++)
         {
-            if (dropped.has(page))
+            if (dropped.has(ownPageAt(summary, i)))
             {
                 return true;
             }
@@ -174,9 +176,11 @@ export function createPublish(state, onPublished){
         // A store before publication need not move a generation. Recheck
         // regions the guest ran past and keep sources on previously dropped pages.
         const known = region.sources !== undefined || region.summary !== undefined;
-        const keepsSources = known && touched(region.pages);
-        const moved = one.stamp !== stamp(region.pages) || one.waited === true || keepsSources;
-        if ((moved && (!known && one.stamp !== stamp(region.pages) || rt.regionWritten(region)))
+        // Kept for the record a relink stores this region under again too.
+        const summary = summaryOf(region, one.entryTop);
+        const keepsSources = known && touched(summary);
+        const moved = one.stamp !== stampOf(region) || one.waited === true || keepsSources;
+        if ((moved && (!known && one.stamp !== stampOf(region) || rt.regionWritten(region)))
             || ((one.wide === true || one.narrow === true)
                 && precisionOf(region) !== (one.wide === true ? 'wide' : 'narrow'))
             || (one.floats === true && roundedKeys.has(keyOf(region.entry, one.entryTop)))
@@ -237,8 +241,6 @@ export function createPublish(state, onPublished){
             barrenAdd(eip, top, 'every block cut');
             return 0;
         }
-        // Kept for the record a relink stores this region under again.
-        const summary = summaryOf(region, one.entryTop);
         if (outside(summary))
         {
             // No entry, page or holder has been published at this point.
@@ -398,9 +400,10 @@ export function createPublish(state, onPublished){
         // Only a low code page can coincide with an unchecked stack store.
         if (codeBase === 0 && rt.loose && (stackPages.bounds.length > 0 || codeShared !== null))
         {
-            for (const page of region.pages)
+            for (let i = pagesFrom(summary), end = i + summary[PAGES]; i < end; i++)
             {
-                if (!rt.watchable(page))
+                const page = ownPageAt(summary, i);
+                if (page >= 0 && !rt.watchable(page))
                 {
                     stackCodeSeen('stackCode', `code at 0x${startOn(region, page).toString(16)}`
                         + ` on a stack, in the region at 0x${region.entry.toString(16)}`);
@@ -410,8 +413,13 @@ export function createPublish(state, onPublished){
                 }
             }
         }
-        for (const page of region.pages)
+        for (let i = pagesFrom(summary), end = i + summary[PAGES]; i < end; i++)
         {
+            const page = ownPageAt(summary, i);
+            if (page < 0)
+            {
+                continue;
+            }
             let set = byPage.get(page);
             if (!set)
             {
@@ -535,7 +543,7 @@ export function createPublish(state, onPublished){
      *
      * @param {any} one
      */
-    const writtenSince = ({ stamp: formed, region })=>formed !== stamp(region.pages)
+    const writtenSince = ({ stamp: formed, region })=>formed !== stampOf(region)
         || (region.sources !== undefined || region.summary !== undefined)
             && rt.regionWritten(region);
 

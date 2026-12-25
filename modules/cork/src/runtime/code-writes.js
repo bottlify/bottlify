@@ -20,7 +20,8 @@ import { hashRegion } from '../region.js';
 import { createCodeGranules } from './code-granules.js';
 import { GUEST_PAGE, PageFlag, pageOf } from './pages.js';
 import { SharedSwitch } from './shared-code.js';
-import { hashOfSources, sourcesOf as readBySummary } from './summary.js';
+import { PAGES } from './region-words.js';
+import { hashOfSources, ownPageAt, pagesFrom, sourcesOf as readBySummary } from './summary.js';
 
 /** @typedef {import('./state.js').RegionRecord} RegionRecord */
 
@@ -136,6 +137,22 @@ export function createCodeWrites(state){
         for (const page of of)
         {
             sum += generation.get(page) ?? 0;
+        }
+        return sum;
+    };
+    /** The same of the pages a region's code lies on.
+     * @param {import('./summary.js').SummedRegion} region */
+    const stampOf = region=>{
+        const { summary } = region;
+        if (summary === undefined)
+        {
+            return stamp(region.pages);
+        }
+        let sum = 0;
+        for (let i = pagesFrom(summary), end = i + summary[PAGES]; i < end; i++)
+        {
+            const page = ownPageAt(summary, i);
+            sum += page < 0 ? 0 : generation.get(page) ?? 0;
         }
         return sum;
     };
@@ -686,6 +703,7 @@ export function createCodeWrites(state){
         volatileUntil,
         liftVolatile,
         stamp,
+        stampOf,
         regionWritten,
         sourcesNow,
         invalidatePage,

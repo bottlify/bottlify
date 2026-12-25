@@ -67,7 +67,7 @@ export function createStore(state){
      */
     const takenHere = new Map();
     const { batchInstances, checkedAt, counts, formableFrom, precisionAt, precisionFlags,
-        precisionOf, refused, regions, sharedModule, stamp, stubPage, trace,
+        precisionOf, refused, regions, sharedModule, stampOf, stubPage, trace,
         translatable } = rt;
     // The store is opened (a directory store reads its index) while the host
     // is still starting, so it can answer the first batch's lookups at once.
@@ -476,7 +476,7 @@ export function createStore(state){
             one.formedRegion = region;
         }
         one.region = region;
-        one.stamp = stamp(region.pages);
+        one.stamp = stampOf(region);
         Object.assign(one, precisionFlags(region, one.entryTop),
             { checked: checkedAt(region, one.entryTop) });
         if (region.hash === stood.hash)
@@ -602,7 +602,7 @@ export function createStore(state){
         if (region !== one.region)
         {
             one.region = region;
-            one.stamp = stamp(region.pages);
+            one.stamp = stampOf(region);
         }
         one.wide = shape.wide === true;
         one.narrow = shape.narrow === true;

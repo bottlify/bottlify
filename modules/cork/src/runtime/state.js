@@ -461,7 +461,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  *     modules: Map<string, Uint8Array | WebAssembly.Module | null>, done: boolean,
  *     keys?: string[] }} Lookup
  * @typedef {{ batch: number[], next: number, formed: any[],
- *     covered: Set<number>, ceiling: number, takenAt: number,
+ *     ceiling: number, takenAt: number,
  *     forTranslator: boolean, lookup?: Lookup | null,
  *     known?: Map<string, Candidate>, asked?: number[], askedMode?: number,
  *     asking?: boolean, firsts?: any[] | null, stored?: number,
