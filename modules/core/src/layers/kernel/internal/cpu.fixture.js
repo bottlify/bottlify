@@ -29,6 +29,7 @@ export const oneExecutorCpu = Object.freeze({
     executorsByNeed: ()=>false,
     newCodeBytes: ()=>0,
     readyCodeBytes: ()=>0,
+    accountsInto: ()=>{},
     awaitedBy: ()=>{},
     beforeTrap: ()=>{},
     interruptible: ()=>false,

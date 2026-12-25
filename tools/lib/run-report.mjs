@@ -401,7 +401,8 @@ export function describeSpoiled({ memoryDumps, cpuProfile, heapSnapshots }){
  *
  * @param {{ soonAgain: number, changes: { atMs: number, index: number, opened: boolean,
  *     lostMs: number, heldOff?: number }[], heldOff?: number, newCode?: number,
- *     spun: Record<string, number>, lost?: string } | null | undefined} need
+ *     spun: Record<string, number>, lost?: string, accounts?: string } | null
+ *     | undefined} need
  *     The scheduler's `executorNeed`.
  * @param {{ bytes: number, refused: number } | null} [room]  The cpu layer's `executorRoom`.
  * @returns {string[]}
@@ -427,6 +428,8 @@ export function describeNeed(need, room = null){
         Math.round(room.bytes / 1048576)} MiB, none free for one ${room.refused} times`}`,
     ...need.lost ? [`  lost for want of one as each second ended, in tenths of a second: ${
         need.lost}`] : [],
+    ...need.accounts ? [`  each second, by executor, M instructions / per cent interpreted /`
+        + ` regions held: ${need.accounts}`] : [],
     ...spun.length === 0 ? [] : [`  seconds a thread ran through with no call into the host: ${
         spun.map(([name, seconds])=>`${name} ${seconds}`).join(', ')}`]];
 }
