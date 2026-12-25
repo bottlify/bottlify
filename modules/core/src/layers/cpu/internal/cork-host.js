@@ -249,6 +249,12 @@ const faultFrame = (opened, frame)=>opened.fault(frame);
 const pinBytes = (opened, from, bytes)=>opened.pin(from, bytes);
 /** @param {import('@bottlify/cellar').Frames} opened @param {number} first @param {number} end */
 const mapRun = (opened, first, end)=>opened.map(first * 0x10000, (end - first) * 0x10000);
+/** How a thread's stack is backed: what its code reaches by one delta is as long as its row
+ * (`nameStack`), so it takes one never touched before the pieces a program gave back. */
+const IN_A_ROW = Object.freeze({ row: /** @type {const} */ (true) });
+/** @param {import('@bottlify/cellar').Frames} opened @param {number} first @param {number} end */
+const mapRow = (opened, first, end)=>opened.map(first * 0x10000, (end - first) * 0x10000,
+    IN_A_ROW);
 /**
  * One ask of `call` (a `map`, `source` or `fault` of a space's frames) for Cellar's
  * `withRoom`: every space of this thread settled first, so each gives for the demand
@@ -2135,8 +2141,8 @@ export function createCorkHost(config){
         .map(([name, [maps, unmaps]])=>[name, [maps, unmaps]]));
     /** `map` of frames asked for again as room is made (`roomFor`).
      * @param {NonNullable<typeof frames>} opened @param {number} first @param {number} end
-     * @param {number} wanted */
-    const mapLater = (opened, first, end, wanted)=>roomFor(wanted, mapRun, opened,
+     * @param {number} wanted @param {typeof mapRun} map */
+    const mapLater = (opened, first, end, wanted, map)=>roomFor(wanted, map, opened,
         first, end);
     /**
      * The requests waiting for room, the last inside the wait of the one before it: the spans of
@@ -2192,10 +2198,10 @@ export function createCorkHost(config){
      * back, and none of a refused request stays mapped.
      *
      * @param {string} said @param {number} first @param {number} end @param {number} wanted
-     * @param {number[]} spans
+     * @param {number[]} spans @param {typeof mapRun} map
      * @returns {number[] | null}  the spans that are the request's, null where it is refused
      */
-    const waitForRoom = (said, first, end, wanted, spans)=>{
+    const waitForRoom = (said, first, end, wanted, spans, map)=>{
         const opened = /** @type {NonNullable<typeof frames>} */ (frames);
         const request = { spans, taken: /** @type {Set<number>} */ (new Set()) };
         requests.push(request);
@@ -2203,7 +2209,7 @@ export function createCorkHost(config){
         let answer;
         try
         {
-            answer = said === 'later' ? mapLater(opened, first, end, wanted) : 'failed';
+            answer = said === 'later' ? mapLater(opened, first, end, wanted, map) : 'failed';
         }
         finally
         {
@@ -2265,6 +2271,7 @@ export function createCorkHost(config){
             high = frame + 1;
             wanted++;
         }
+        const map = caller === 'stack' ? mapRow : mapRun;
         if (wanted === 0)
         {
             return true;
@@ -2274,12 +2281,12 @@ export function createCorkHost(config){
             return false;
         }
         lentRecords?.grows();
-        const answer = opened.map(first * 0x10000, (end - first) * 0x10000);
+        const answer = map(opened, first, end);
         if (answer !== 'ok')
         {
             // What was mapped before it stays, as Cellar answers `later` and `failed`.
-            earlier = waitForRoom(answer, first, end, wanted, [...earlier ?? [], low, high])
-                ?? undefined;
+            earlier = waitForRoom(answer, first, end, wanted, [...earlier ?? [], low, high],
+                map) ?? undefined;
             if (earlier === undefined)
             {
                 return false;
