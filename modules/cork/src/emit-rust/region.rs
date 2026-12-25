@@ -660,8 +660,10 @@ fn record_at_end(code: &[Ins]) -> Option<Record> {
     Some(Record::new(kind, one.size))
 }
 
-/// The most instructions a region is given room for.
-const CODE_MOST: usize = 4096;
+/// The most instructions a region is taken with. The JavaScript goes on without a window plan
+/// once the planner's tables pass 256 KB; a region of 515 instructions and 257 blocks takes 83,
+/// so one of these stays short of it.
+const CODE_MOST: usize = 1024;
 
 /// Room in a function for the ways out, the fix-ups and the marks a region may need.
 fn rows_for(region: &Region) -> usize {

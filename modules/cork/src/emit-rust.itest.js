@@ -29,6 +29,8 @@ const RAM = 16 << 20;
 /** The corpus regions of integer instructions alone, at least so many of which it takes. */
 const TAKEN = 316;
 const SEEDS = 4000;
+/** Long ones: so many, of so many instructions at most. */
+const LONG = 150, LONGEST = 900;
 
 before(placeTestWorkspace);
 
@@ -98,6 +100,7 @@ function answered(rust){
 function compare(regions){
     const rust = createRustEmitter();
     let loaded = null;
+    let from = 0;
     let taken = 0;
     /** @type {{ name: string, why: string }[]} */
     const left = [];
@@ -105,10 +108,11 @@ function compare(regions){
     {
         if (loaded !== asked.code)
         {
-            rust.load(asked.code);
+            rust.clear();
+            from = rust.load(asked.code);
             loaded = asked.code;
         }
-        if (rust.emit(asked.at, asked.entry, RAM) !== 0)
+        if (rust.emit(from, asked.code.length, asked.at, asked.entry, RAM) !== 0)
         {
             left.push({ name: asked.name, why: rust.refusal() });
             continue;
@@ -146,4 +150,16 @@ test('seeded integer programs: every one taken, byte for byte', ()=>{
     })());
     assert.deepEqual(left, []);
     assert.equal(taken, SEEDS);
+});
+
+test('long seeded programs: byte for byte, none left but for its size', ()=>{
+    const { taken, left } = compare((function* (){
+        for (let seed = 1; seed <= LONG; seed++)
+        {
+            yield { name: `long${seed}`, at: 0x80000, entry: 0x80000,
+                code: integerProgram(seed, Math.ceil(seed * LONGEST / LONG)) };
+        }
+    })());
+    assert.deepEqual(left.filter(({ why })=>!/^(room|forming) at/.test(why)), []);
+    assert.ok(taken >= LONG * 0.8, `${taken} of ${LONG} taken`);
 });

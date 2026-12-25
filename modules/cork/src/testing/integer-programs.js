@@ -22,9 +22,10 @@ const dword = value=>[value & 0xff, value >>> 8 & 0xff, value >>> 16 & 0xff, val
  * One program's bytes, ending in `hlt`.
  *
  * @param {number} seed
+ * @param {number} [length]  its instructions, chosen by the seed where not given
  * @returns {Uint8Array}
  */
-export function integerProgram(seed){
+export function integerProgram(seed, length){
     const next = random(seed);
     /** @param {number} n */
     const below = n=>Math.floor(next() * n);
@@ -51,7 +52,7 @@ export function integerProgram(seed){
     const either = reg=>(next() < 0.45 ? [0xc0 | reg << 3 | written()] : memory(reg));
     /** @type {(number[] | { cc: number, to: number, near: boolean })[]} */
     const items = [];
-    const count = 3 + below(next() < 0.2 ? 60 : 18);
+    const count = length ?? 3 + below(next() < 0.2 ? 60 : 18);
     for (let i = 0; i < count; i++)
     {
         const wide = next() < 0.8 ? 1 : 0;

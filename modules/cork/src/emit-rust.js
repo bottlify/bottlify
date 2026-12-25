@@ -37,29 +37,35 @@ export function createRustEmitter(module = compileRustEmitter()){
     const code = exports.code_at();
     const room = exports.code_room();
     const words = new Uint32Array(memory.buffer, exports.answer_at(), 32);
-    let length = 0;
+    let used = 0;
     return {
         /** The answer's words (`Answer`). */
         words,
         bytes,
         exports,
-        /** Puts in the image the regions asked for next are of. @param {Uint8Array} image */
+        /** Puts an image in; answers its place, which `emit` takes. @param {Uint8Array} image */
         load(image){
-            if (image.length > room)
+            const from = used;
+            if (from + image.length > room)
             {
-                throw new RangeError(`emit-rust: an image of ${image.length} bytes, past ${room}`);
+                throw new RangeError(`emit-rust: ${from + image.length} bytes, past ${room}`);
             }
-            bytes.set(image, code);
-            length = image.length;
+            bytes.set(image, code + from);
+            used += image.length;
+            return from;
+        },
+        /** Lets go of the images. */
+        clear(){
+            used = 0;
         },
         /**
-         * Emits the region at `entry`, the image lying at `at`; answers why it is not this
-         * emitter's, 0 where it is.
+         * Emits the region at `entry` of the image of `length` bytes put in at `from`, which lies
+         * at the guest address `at`; answers why it is not this emitter's, 0 where it is.
          *
-         * @param {number} at @param {number} entry @param {number} [ramSize]
-         * @returns {number}
+         * @type {(from: number, length: number, at: number, entry: number, ramSize: number)
+         *     => number}
          */
-        emit: (at, entry, ramSize = 16 << 20)=>exports.emit(length, at, entry, ramSize),
+        emit: exports.emit,
         /** The module emitted last, in the emitter's memory. */
         wasm: ()=>bytes.subarray(words[Answer.WASM],
             words[Answer.WASM] + words[Answer.WASM_LENGTH]),

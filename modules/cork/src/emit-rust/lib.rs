@@ -65,11 +65,11 @@ const ANSWER: usize = 32;
 static mut OUT: [u32; ANSWER] = [0; ANSWER];
 static mut ARENA: Arena = Arena::new();
 
-/// The code's room: an image is copied in once and its regions name their places in it.
+/// The code's room: images are copied in once and a region names its image's place in it.
 const CODE_ROOM: usize = 1 << 20;
 static mut CODE: [u8; CODE_ROOM] = [0; CODE_ROOM];
 
-/// Where the caller puts an image's bytes.
+/// Where the caller puts the images' bytes.
 #[no_mangle]
 pub extern "C" fn code_at() -> *mut u8 {
     addr_of_mut!(CODE) as *mut u8
@@ -93,14 +93,14 @@ pub extern "C" fn arena_most() -> usize {
     unsafe { (*addr_of!(ARENA)).most }
 }
 
-/// Emits the region at `entry` of the `length` bytes in the code's room, which lie at the guest
-/// address `at`; answers `Why`, the answer's words written.
+/// Emits the region at `entry` of the `length` bytes from `from` in the code's room, which lie at
+/// the guest address `at`; answers `Why`, the answer's words written.
 #[no_mangle]
-pub extern "C" fn emit(length: usize, at: u32, entry: u32, ram_size: u32) -> u32 {
+pub extern "C" fn emit(from: usize, length: usize, at: u32, entry: u32, ram_size: u32) -> u32 {
     // One thread, one call at a time, and nothing here calls back in: the only borrows of these.
     let (arena, out) = unsafe { (&mut *addr_of_mut!(ARENA), &mut *addr_of_mut!(OUT)) };
     arena.clear();
-    let code = T::over(code_at(), length.min(CODE_ROOM));
+    let code = T::over(code_at(), CODE_ROOM).part(from, length);
     let (why, detail) = region::translate(arena, code, at, entry, ram_size, out);
     out[0] = why as u32;
     out[1] = detail;
