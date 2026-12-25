@@ -84,7 +84,7 @@ const DEVICE_WRITES = new Set(/** @type {number[]} */ ([GL.TRANSFORM_FEEDBACK_BU
  * @param {import('./kernel.js').ContextKernel} kernel
  */
 export function installUniformBufferCalls(context, kernel){
-    const { enter, setError, setValue } = kernel;
+    const { enterList, setError, setValue } = kernel;
     /** @type {Map<number, (BufferBinding | null)[]>} */
     const tables = new Map([...TARGETS].map(([target, row])=>[target,
         new Array(row.points).fill(null)]));
@@ -114,8 +114,8 @@ export function installUniformBufferCalls(context, kernel){
      * @param {number} offset @param {number | null} size
      */
     const bind = (call, target, index, name, offset, size)=>{
-        if (!(size === null ? enter(call, target, index, name)
-            : enter(call, target, index, name, offset, size)))
+        if (!enterList(call, size === null ? [target, index, name] : [target, index, name, offset,
+            size]))
         {
             return;
         }
@@ -189,17 +189,8 @@ export function installUniformBufferCalls(context, kernel){
         {
             buffer.device = true;
         }
-        if (!buffer)
-        {
-            points[index] = null;
-            return true;
-        }
-        // The point's own record, filled again: a program binds a range before each draw.
-        const point = points[index] ??= { name, buffer, offset: 0, size: 0 };
-        point.name = name;
-        point.buffer = buffer;
-        point.offset = size === null ? 0 : offset;
-        point.size = size ?? 0;
+        points[index] = buffer ? { name, buffer, offset: size === null ? 0 : offset,
+            size: size ?? 0 } : null;
         return true;
     };
 
@@ -216,49 +207,24 @@ export function installUniformBufferCalls(context, kernel){
         indexed.set(row.size, query(point=>point?.size ?? 0));
     }
 
-    /** @typedef {{ buffer: import('./objects.js').BufferObject, offset: number,
-     *     size: number }} BufferRange */
-
     /**
-     * What each point of a target holds: the buffer and its range, a whole buffer's from 0.
-     *
      * @param {number} target
-     * @param {{ held: BufferRange[], list: (BufferRange | null)[] }} [into]  the target's own
-     *     records, filled again: every GLSL draw asks
-     * @returns {(BufferRange | null)[]}
+     * @returns {({ buffer: import('./objects.js').BufferObject, offset: number,
+     *     size: number } | null)[]}
      */
-    const ranges = (target, into = { held: [], list: [] })=>{
-        const { held, list } = into;
-        const count = tables.get(target)?.length ?? 0;
-        for (let k = 0; k < count; k++)
-        {
-            const point = live(target, k);
-            if (!point)
-            {
-                list[k] = null;
-                continue;
-            }
-            const range = held[k] ??= { buffer: point.buffer, offset: 0, size: 0 };
-            range.buffer = point.buffer;
-            range.offset = point.offset;
-            range.size = point.size === 0 ? point.buffer.size - point.offset : point.size;
-            list[k] = range;
-        }
-        return list;
-    };
-    /** A draw's answer for a target. @param {number} target */
-    const drawnFrom = target=>{
-        const into = { held: [], list: [] };
-        return ()=>ranges(target, into);
-    };
+    const ranges = target=>(tables.get(target) ?? []).map((unused, index)=>{
+        const point = live(target, index);
+        return point ? { buffer: point.buffer, offset: point.offset,
+            size: point.size === 0 ? point.buffer.size - point.offset : point.size } : null;
+    });
 
     Object.assign(kernel.side, {
         /** What each transform feedback point holds: what a capture writes into. */
         feedbackBuffers: ()=>ranges(GL.TRANSFORM_FEEDBACK_BUFFER),
         /** What each shader storage point holds (4.3). */
-        storageBuffers: drawnFrom(GL.SHADER_STORAGE_BUFFER),
+        storageBuffers: ()=>ranges(GL.SHADER_STORAGE_BUFFER),
         /** What each atomic counter buffer point holds (4.2). */
-        counterBuffers: drawnFrom(GL.ATOMIC_COUNTER_BUFFER),
+        counterBuffers: ()=>ranges(GL.ATOMIC_COUNTER_BUFFER),
         /**
          * The transform feedback points of each feedback object (OpenGL 4.0:
          * the points are the bound object's state).
@@ -295,8 +261,18 @@ export function installUniformBufferCalls(context, kernel){
              */
             read: (points, index)=>live(GL.TRANSFORM_FEEDBACK_BUFFER, index, points),
         },
-        /** What each uniform buffer point holds: what a block reads from. */
-        uniformBuffers: drawnFrom(GL.UNIFORM_BUFFER),
+        /**
+         * What each uniform buffer point holds for a draw: the buffer, and
+         * the range a block reads from (a whole buffer from 0).
+         *
+         * @returns {({ buffer: import('./objects.js').BufferObject, offset: number,
+         *     size: number } | null)[]}
+         */
+        uniformBuffers: ()=>(tables.get(GL.UNIFORM_BUFFER) ?? []).map((unused, index)=>{
+            const point = live(GL.UNIFORM_BUFFER, index);
+            return point ? { buffer: point.buffer, offset: point.offset,
+                size: point.size === 0 ? point.buffer.size : point.size } : null;
+        }),
     });
 
     Object.assign(context, {

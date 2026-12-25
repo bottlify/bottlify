@@ -1570,6 +1570,9 @@ export function createCpuModule(){
                 /** @type {import('../../system/port.js').FoldBytes} */
                 foldPhysical: (address, length, take, seed)=>
                     started().foldPhysical(address, length, take, seed),
+                /** @type {import('../../system/port.js').FoldRuns} */
+                foldRuns: (address, length, take, seed)=>
+                    started().foldRuns(address, length, take, seed),
                 /**
                  * Bytes copied into `into` at `at`, with no region check (the
                  * memory layer's checks the span first) and no view made of them.
@@ -1701,10 +1704,6 @@ export function createCpuModule(){
                 ramInRun: ()=>started().ramInRun?.() === true,
                 /** @param {number} low @param {number} high */
                 pin: (low, high)=>started().pinRange?.(low, high) ?? true,
-                /** @param {number} low @param {number} high */
-                pinRun: (low, high)=>started().pinRun?.(low, high) ?? true,
-                /** @param {number} low @param {number} high */
-                unpinRun: (low, high)=>state.host?.unpinRun?.(low, high),
                 /**
                  * Makes the guest's memory hold [from, to), which the guest is given:
                  * grown to where it grows; false where it could not.

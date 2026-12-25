@@ -29,7 +29,7 @@ import * as inGuest from './inguest.js';
 import { COMPILED } from './inguest.calls.js';
 import {
     CONTROL, GUEST_HEAP, globalAllocCode, globalFreeCode, heapAllocCode, heapFreeCode,
-    heapReAllocCode, heapSizeCode,
+    heapReAllocCode, heapSizeCode, zeroedTo,
 } from './guest-heap.js';
 import {
     bindLong, globalAllocLongCode, globalFreeLongCode, heapAllocLongCode, heapFreeLongCode,
@@ -1713,12 +1713,12 @@ export function createHeapFunctions(host){
      * Recycled memory is the case that has to be cleared, and it is the one
      * that matters: without it one allocation's data leaks into the next.
      *
-     * @param {number} address @param {number} length
+     * @param {number} address @param {number} length  To the end of its last pointer (`zeroedTo`).
      */
     const zeroHandedOver = (address, length)=>{
         if (!allocator.block(address)?.fresh)
         {
-            zero(address, length);
+            zero(address, zeroedTo(length, guest.pointerSize));
         }
     };
     /**
@@ -2540,7 +2540,7 @@ export function createHeapFunctions(host){
         {
             if (zeroTail && wanted > previous)
             {
-                zero(address + previous, wanted - previous);
+                zero(address + previous, zeroedTo(wanted, guest.pointerSize) - previous);
             }
             return address;
         }
@@ -2557,7 +2557,7 @@ export function createHeapFunctions(host){
         guest.copy(moved, address, kept);
         if (zeroTail && wanted > kept)
         {
-            zero(moved + kept, wanted - kept);
+            zero(moved + kept, zeroedTo(wanted, guest.pointerSize) - kept);
         }
         allocator.free(address);
         return moved;

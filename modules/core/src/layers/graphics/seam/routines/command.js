@@ -220,6 +220,8 @@ export const RECT_BYTES = 16;
  * @property {number} [bytes]  how many bytes that is, or else
  * @property {{ arg: number, shift: number, most: number }} [count]  the argument
  *     counting its elements, `1 << shift` bytes each, at most `most` of them
+ * @property {number} [second]  another pointer, of a function: as many bytes from it, copied
+ *     after the first's. `count` counts both: an element's size is one of each
  * @property {{ type: number, fvf: number, count: number, most: number }} [fvfVertices]
  *     or the vertices a draw by pointer names -- `count` of them, a whole
  *     number of primitives of `type` -- each as wide as `fvf` is in
@@ -378,6 +380,37 @@ const vertexBytesOf = (indexed, reg, argIndex, pushed)=>[
     argAt([0x0f, 0xaf], reg, argIndex(indexed.stride), [], pushed), // imul reg, [esp+stride]
 ];
 
+/** The bytes of a page, the most two touches lie apart. */
+const PAGE_BYTES = 4096;
+
+/**
+ * Two arrays a record copies, EDX the bytes of both and left so, read a byte a page before any
+ * space is taken: a pointer that faults does so here, where one met in the copy left a record
+ * half written, which hides every one after it.
+ *
+ * @param {readonly number[]} pointers @param {{ arg: number, shift: number }} count
+ * @param {(arg: number) => number} argIndex
+ * @returns {Part[]}
+ */
+const touchBoth = (pointers, count, argIndex)=>[
+    ...pointers.flatMap((pointer, index)=>/** @type {Part[]} */ ([
+        argAt([0x8b], EDX, argIndex(count.arg)),                 // mov edx, [esp+entry+4c]
+        [0xc1, 0xe2, count.shift - 1],                           // shl edx, shift - 1
+        argAt([0x8b], EAX, argIndex(pointer)),                   // mov eax, [esp+entry+4p]
+        [0x85, 0xc0],                                            // test eax, eax
+        { jcc: 0x74, to: 'out', near: true },                    // jz out
+        [0x8d, 0x54, 0x10, 0xff],                                // lea edx, [eax+edx-1]
+        { label: `touch${index}` },
+        [0xf6, 0x00, 0x00],                                      // test byte [eax], 0
+        [0x05, ...imm32(PAGE_BYTES)],                            // add eax, page
+        [0x39, 0xd0],                                            // cmp eax, edx
+        { jcc: 0x72, to: `touch${index}` },                      // jb touch
+        [0xf6, 0x02, 0x00],                                      // test byte [edx], 0
+    ])),
+    argAt([0x8b], EDX, argIndex(count.arg)),                     // mov edx, [esp+entry+4c]
+    [0xc1, 0xe2, count.shift],                                   // shl edx, shift
+];
+
 /**
  * A call as guest code that writes it into the device's command ring for the
  * host to make at its next entry -- the arguments, and a copy of what a
@@ -434,13 +467,17 @@ const vertexBytesOf = (indexed, reg, argIndex, pushed)=>[
  * @returns {Uint8Array}
  */
 export function commandCode(at, trap, shape, width = I386){
-    const { slot, args, pointer = -1, bytes = 0, count, choose, vertices, mirror = [],
+    const { slot, args, pointer = -1, second = -1, bytes = 0, count, choose, vertices, mirror = [],
         indexedVertices: indexed, elements, arrays = elements !== undefined,
         draws = false, thread = false, self = false, stale = false, staleDraws = false,
         nullable = false, fresh = false, rects = [] } = shape;
     if (rects.length > 0 && (pointer >= 0 || self || thread))
     {
         throw new Error('shadow: a record copies rectangles or what one pointer points at');
+    }
+    if (second >= 0 && (pointer < 0 || !count || !thread || nullable))
+    {
+        throw new Error('shadow: a second array is a function\'s, as long as its first');
     }
     if (nullable && !count)
     {
@@ -699,7 +736,8 @@ export function commandCode(at, trap, shape, width = I386){
             { jcc: 0x74, to: 'out' },                            // jz out
             [0x81, 0xfa, ...imm32(count.most)],                  // cmp edx, most
             { jcc: 0x77, to: 'out' },                            // ja out
-            [0xc1, 0xe2, count.shift]);                          // shl edx, shift
+            [0xc1, 0xe2, count.shift],                           // shl edx, shift
+            ...(second >= 0 ? touchBoth([pointer, second], count, argIndex) : []));
     }
     else
     {
@@ -799,8 +837,14 @@ export function commandCode(at, trap, shape, width = I386){
             pointerAt(ESI, argIndex(pointer), 3),                // mov esi, [esp+pushed+4p]
             [0x8d, 0xbf, ...imm32(header)],                      // lea edi, [edi+header]
             [0x89, 0xd1],                                        // mov ecx, edx
-            [0xc1, 0xe9, 0x02],                                  // shr ecx, 2
+            [0xc1, 0xe9, second >= 0 ? 0x03 : 0x02],             // shr ecx, 2 or, of half, 3
             [0xf3, 0xa5],                                        // rep movsd
+            ...(second >= 0 ? [
+                pointerAt(ESI, argIndex(second), 3),             // mov esi, [esp+pushed+4s]
+                [0x89, 0xd1],                                    // mov ecx, edx
+                [0xc1, 0xe9, 0x03],                              // shr ecx, 3
+                [0xf3, 0xa5],                                    // rep movsd
+            ] : []),
             ...(ragged ? [
                 [0x89, 0xd1],                                    // mov ecx, edx
                 [0x83, 0xe1, 0x03],                              // and ecx, 3

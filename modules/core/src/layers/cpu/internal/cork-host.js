@@ -1525,10 +1525,6 @@ export function createCorkHost(config){
         };
         return /** @type {NonNullable<typeof section>} */ (section).outside(ask);
     };
-    /** A pin whose frames are out: room made for them first. @param {number} start
-     * @param {number} bytes */
-    const pinnedLater = (start, bytes)=>roomFor(bytes / 0x10000, ()=>
-        /** @type {NonNullable<typeof frames>} */ (frames).pin(start, bytes));
     /**
      * What Cellar answers a call that waits for the threads inside a section, asked outside
      * this one's where only the call is in it: where it changes how a space's run is read
@@ -2518,10 +2514,14 @@ export function createCorkHost(config){
     }
     /**
      * The surrounding section keeps every borrowed frame resident while
-     * `take` runs. No generator, tuple or backing store per piece.
-     * @type {import('../../../system/port.js').FoldBytes}
+     * `take` runs. No generator, tuple or backing store per piece; `inPlace`, no view either.
+     *
+     * @template T @param {number} address @param {number} length
+     * @param {(state: T, offset: number, bytes: Uint8Array, from?: number,
+     *     length?: number) => T} take
+     * @param {T} seed @param {boolean} inPlace  each piece as a place in the RAM (`FoldRuns`)
      */
-    const foldPhysical = (address, length, take, seed)=>{
+    const foldPieces = (address, length, take, seed, inPlace)=>{
         const start = hostAt(address);
         for (let offset = 0; offset < length;)
         {
@@ -2529,9 +2529,10 @@ export function createCorkHost(config){
             const size = mmuWord < 0 ? length
                 : Math.min(length - offset, 0x10000 - at % 0x10000);
             const from = placed(at);
-            const bytes = holds(from, size) ? ram.subarray(from, from + size)
-                : padded(from, size);
-            seed = take(seed, offset, bytes);
+            const whole = holds(from, size);
+            seed = !inPlace ? take(seed, offset, whole ? ram.subarray(from, from + size)
+                : padded(from, size)) : whole ? take(seed, offset, ram, from, size)
+                : take(seed, offset, padded(from, size), 0, size);
             offset += size;
         }
         return seed;
@@ -5105,7 +5106,11 @@ export function createCorkHost(config){
             }
             return padded(address, length);
         },
-        foldPhysical,
+        /** @type {import('../../../system/port.js').FoldBytes} */
+        foldPhysical: (address, length, take, seed)=>
+            foldPieces(address, length, take, seed, false),
+        /** @type {import('../../../system/port.js').FoldRuns} */
+        foldRuns: (address, length, take, seed)=>foldPieces(address, length, take, seed, true),
         readInto,
         /** @param {number} at */
         readU32: at=>{
@@ -5862,29 +5867,6 @@ export function createCorkHost(config){
             return true;
         },
         /**
-         * Pins the frames of [low, high) for a reader that ends before they are unbacked
-         * (`unpinRun`): counted by Cellar, whoever else pins them. One freed meanwhile stays
-         * mapped, and that is said; a space that ends lets go of them all. False where they
-         * could not be pinned, which the reader does without.
-         *
-         * @param {number} low @param {number} high
-         */
-        pinRun: (low, high)=>{
-            if (frames === null)
-            {
-                return true;
-            }
-            const start = Math.floor(low / 65536) * 65536;
-            const bytes = Math.ceil(high / 65536) * 65536 - start;
-            const first = frames.pin(start, bytes);
-            return (first === 'later' ? pinnedLater(start, bytes) : first) === 'ok';
-        },
-        /** @param {number} low @param {number} high */
-        unpinRun: (low, high)=>{
-            const start = Math.floor(low / 65536) * 65536;
-            frames?.release(start, Math.ceil(high / 65536) * 65536 - start);
-        },
-        /**
          * A program's word about its memory (MEM_RESET, Discard/Offer/Reclaim/Prefetch-
          * VirtualMemory) said to the whole frames of [from, to): `discard` lets them go now,
          * `offer` when room is wanted, `reclaim` takes them back (false where some went),
@@ -6180,9 +6162,9 @@ export function createCorkHost(config){
     {
         const inside = section;
         for (const name of /** @type {const} */ (['readPhysical', 'contiguousPhysical',
-            'viewStands', 'foldPhysical', 'readInto', 'readU32', 'readU32sInto', 'readF32',
-            'writePhysical', 'writeData', 'moveData', 'writePhysicalInto', 'writeU32Data',
-            'fillData']))
+            'viewStands', 'foldPhysical', 'foldRuns', 'readInto', 'readU32', 'readU32sInto',
+            'readF32', 'writePhysical', 'writeData', 'moveData', 'writePhysicalInto',
+            'writeU32Data', 'fillData']))
         {
             const access = /** @type {(...args: any[]) => any} */ (host[name]);
             // Four, the most one takes: a list of them was an array made at each access.

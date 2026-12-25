@@ -345,14 +345,6 @@ flowchart TB
   word, with `xchg`: the engine makes both atomic there. The host reads each length with an
   atomic load before the record, and lets the lock go with an atomic swap. What the routine
   wrote before, the vertices the program wrote before the call included, is then there too.
-- **Where a ring is read.** A device's ring and its block are read where they lie in the RAM, never
-  word by word through the guest's addresses (`createCommandReader`): their frames are pinned while
-  the device lives (`memory.pinnedRun`), so they neither move nor go to the page file. That is 64 KiB
-  for Direct3D 10 and 11 and some 1.1 MB a device or context for the others, let go of with it,
-  before its memory goes back to the heap; a process that ends lets go of all. A ring whose frames
-  lie apart, or for which a full bottle has no room, is read by address, slower, and looked for again
-  each time it starts over. The memory layer's report counts them (`pinnedRuns`: held, their bytes,
-  apart, refused).
 - **Direct3D 10's command ring.** This version's setters and draws are `void`, so the guest's
   routines (`graphics/seam/d3d10-inguest.js`, written as `@guestCode`) carry every call they
   can with no state to check: the shaders, layouts, buffers, views, samplers and states bound,

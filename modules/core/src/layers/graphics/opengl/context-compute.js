@@ -138,32 +138,11 @@ export function installComputeCalls(context, kernel, gpu){
     indexed.set(GL.IMAGE_BINDING_LAYER, unitQuery(unit=>unit.layer));
     indexed.set(GL.IMAGE_BINDING_ACCESS, unitQuery(unit=>unit.access));
     indexed.set(GL.IMAGE_BINDING_FORMAT, unitQuery(unit=>unit.format));
-    /** What each unit binds as a draw asks for it, and the list of them, filled again by each. */
-    const bound = units.map(()=>({ texture: /** @type {any} */ (null), level: 0, layered: false,
-        layer: 0, access: 0, format: 0 }));
-    /** @type {(typeof bound[0] | null)[]} */
-    const boundUnits = units.map(()=>null);
-    kernel.side.imageUnits = ()=>{
-        for (let k = 0; k < units.length; k++)
-        {
-            const unit = units[k];
-            const texture = textureNamed(unit.name);
-            if (!texture)
-            {
-                boundUnits[k] = null;
-                continue;
-            }
-            const into = bound[k];
-            into.texture = texture;
-            into.level = unit.level;
-            into.layered = unit.layered;
-            into.layer = unit.layer;
-            into.access = unit.access;
-            into.format = unit.format;
-            boundUnits[k] = into;
-        }
-        return boundUnits;
-    };
+    kernel.side.imageUnits = ()=>units.map(unit=>{
+        const texture = textureNamed(unit.name);
+        return texture ? { texture, level: unit.level, layered: unit.layered,
+            layer: unit.layer, access: unit.access, format: unit.format } : null;
+    });
 
     // A buffer a shader wrote, read on this side (`context-arrays.js`).
     kernel.side.readDeviceBuffer = (/** @type {any} */ buffer)=>gpu?.readBuffer?.(context,

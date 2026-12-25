@@ -7,7 +7,6 @@
 import { loadGuestCode } from '../../system/guest-code.js';
 import { apiCode, DRAWING_LIBRARIES } from './api-code.js';
 import { reportedBufferTotals } from './buffer-totals.js';
-import { createBackend } from './webgpu/backend.js';
 import { trackDevice } from './webgpu/ledger.js';
 import { deviceLoss } from './webgpu/loss.js';
 import { blockTexturesOn, gpuFacts } from './webgpu/features.js';
@@ -19,6 +18,7 @@ import { cardCaps } from './seam/adapter.js';
 import { videoCard } from '../win32/devices.js';
 import { connectGraphicsWorker } from './remote/connect.js';
 import { createGraphicsLibraries } from './seam/exports.js';
+import { commandPlacement } from './seam/placement.js';
 import { createPresentedWindow } from './seam/present-window.js';
 import { createPresenter, expandRow } from './webgpu/internal/presenter.js';
 import { createGdiDrawing } from './gdi/context.js';
@@ -449,6 +449,7 @@ export function createGraphicsModule(){
             const card = videoCard(config?.card);
             const memory = host.requireApi('memory');
             const kernel = host.requireApi('kernel');
+            const placement = { framesAt: memory.framesAt, placedRun: memory.placedRun };
             const win32 = host.requireApi('win32');
             const bridge = host.requireApi('bridge');
             const log = /** @type {any} */ (host.requireApi('log'));
@@ -567,6 +568,7 @@ export function createGraphicsModule(){
             if (device?.device)
             {
                 watchDevice();
+                await apiCode.load('webgpu');
             }
             /**
              * Has this thread's own GPU device made: a run whose graphics worker draws and
@@ -579,7 +581,8 @@ export function createGraphicsModule(){
                 {
                     return null;
                 }
-                return Promise.resolve(device?.openDevice?.()).then(made=>{
+                return Promise.all([device?.openDevice?.(),
+                    apiCode.load('webgpu')]).then(([made])=>{
                     if (!made)
                     {
                         throw new Error('no GPU device is to be had on this thread');
@@ -798,15 +801,12 @@ export function createGraphicsModule(){
                  */
                 sharedMemory: ()=>memory.shared() ?? null,
                 /**
-                 * Where a command ring lies in that RAM for as long as it is there
-                 * (`memory.pinnedRun`), or -1 where it is to be read by its address.
+                 * A stable physical placement for a command reader, or -1
+                 * where the reader must keep the virtual address.
                  *
                  * @param {number} address @param {number} length
                  */
-                placedRun: (address, length)=>memory.pinnedRun(address, length),
-                /** The ring's end, before its memory goes back.
-                 * @param {number} address @param {number} length */
-                unpinRun: (address, length)=>memory.unpinRun(address, length),
+                placedRun: (address, length)=>commandPlacement(placement, address, length),
                 pumpMemory: kernel.pumpMemory,
                 /**
                  * Watches a range for writes: what a draw from a dynamic buffer
@@ -1027,7 +1027,6 @@ export function createGraphicsModule(){
                     guest: services.guest,
                     // A context's command ring read where it lies.
                     sharedMemory: services.sharedMemory, placedRun: services.placedRun,
-                    unpinRun: services.unpinRun,
                     screen: ()=>services.screen,
                     // A device queues the frame itself. A headless build
                     // draws on the processor and presents guest pixels.
@@ -1196,7 +1195,7 @@ export function createGraphicsModule(){
                             throw new Error(
                                 'graphics: no GPU device was supplied to this build');
                         }
-                        state.backend = createBackend({
+                        state.backend = apiCode.get('webgpu').createBackend({
                             device: device.device,
                             queue: device.queue,
                             presentTo: device.presentTo,

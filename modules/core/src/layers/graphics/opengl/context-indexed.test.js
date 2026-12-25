@@ -31,7 +31,7 @@ test('blending per draw buffer: glEnable sets every buffer, glEnablei one, the u
     assert.equal(gl.glIsEnabled(GL.BLEND), GL.FALSE, 'the first is GL_BLEND');
     assert.deepEqual(gl.glGetBooleani_v(GL.BLEND, 1), [GL.TRUE]);
     assert.deepEqual(gl.side.perBuffer(), { blend: [false, true, false, true],
-        masks: [15, 15, 15, 15], functions: null });
+        masks: [15, 15, 15, 15] });
     gl.glDisable(GL.BLEND);
     assert.equal(gl.side.perBuffer(), null, 'all agree again');
     assert.equal(gl.glGetError(), GL.NO_ERROR);

@@ -487,22 +487,17 @@ export function installShaderCalls(context, kernel){
         kernel.setState(GL.CURRENT_PROGRAM, [currentName]);
     };
 
-    /** The matrix form `uniformMatrix` writes by, filled again by each call. */
-    const MATRIX = { cols: 0, rows: 0, transpose: false };
-    /** What `uniformAt` answers with, filled again by each call. */
-    const UNIFORM_AT = /** @type {any} */ ({ executable: null, leaf: null, element: 0 });
-
     /**
      * The executable a uniform call writes, and the element a location
      * names, or null with the error set.
      *
-     * @param {number} location
+     * @param {string} call @param {number} location
      * @param {ProgramObject | null} [program]  glProgramUniform's (4.1), the current
      *     one's otherwise, whose executable stays in use through a failed relink
      * @returns {{ executable: Executable,
      *     leaf: import('./glsl-link.js').UniformLeaf, element: number } | null}
      */
-    const uniformAt = (location, program)=>{
+    const uniformAt = (call, location, program)=>{
         // With no program in use, a bound pipeline's active program (4.1).
         const executable = program === undefined
             ? (currentProgram ?? boundPipeline?.active ?? null)?.executable
@@ -522,10 +517,7 @@ export function installShaderCalls(context, kernel){
             setError(GL.INVALID_OPERATION);
             return null;
         }
-        UNIFORM_AT.executable = executable;
-        UNIFORM_AT.leaf = found.leaf;
-        UNIFORM_AT.element = found.element;
-        return UNIFORM_AT;
+        return { executable, ...found };
     };
 
     /**
@@ -533,6 +525,7 @@ export function installShaderCalls(context, kernel){
      * uniform, from the location's element on, checking the call's type and
      * size against the uniform's.
      *
+     * @param {string} call  for a message
      * @param {number} location
      * @param {number} count
      * @param {ArrayLike<number>} values
@@ -541,13 +534,13 @@ export function installShaderCalls(context, kernel){
      * @param {{ cols: number, rows: number, transpose: boolean } | null} matrix
      * @param {ProgramObject} [program]  glProgramUniform's (4.1), the current one's otherwise
      */
-    const writeUniform = (location, count, values, kind, components, matrix, program)=>{
+    const writeUniform = (call, location, count, values, kind, components, matrix, program)=>{
         if (count < 0)
         {
             setError(GL.INVALID_VALUE);
             return;
         }
-        const target = uniformAt(location, program);
+        const target = uniformAt(call, location, program);
         if (!target)
         {
             return;
@@ -2157,9 +2150,11 @@ export function installShaderCalls(context, kernel){
          * @param {'f' | 'i' | 'u' | 'd'} kind @param {number} components
          */
         uniform(location, count, values, kind, components){
-            if (enter('uniform', location, count, values, kind, components))
+            // A list replays the values, not the program's memory they came from.
+            if (enter('uniform', location, count, Array.from(values), kind, components))
             {
-                writeUniform(location, count, values, kind, components, null);
+                writeUniform(`glUniform${components}${kind}`, location, count, values, kind,
+                    components, null);
             }
         },
 
@@ -2171,13 +2166,11 @@ export function installShaderCalls(context, kernel){
          * @param {'f' | 'd'} [kind]
          */
         uniformMatrix(location, count, transpose, values, cols, rows, kind = 'f'){
-            if (enter('uniformMatrix', location, count, transpose, values, cols,
+            if (enter('uniformMatrix', location, count, transpose, Array.from(values), cols,
                 rows, kind))
             {
-                MATRIX.cols = cols;
-                MATRIX.rows = rows;
-                MATRIX.transpose = transpose !== 0;
-                writeUniform(location, count, values, kind, cols * rows, MATRIX);
+                writeUniform(`glUniformMatrix${cols}x${rows}${kind}v`, location, count, values,
+                    kind, cols * rows, { cols, rows, transpose: transpose !== 0 });
             }
         },
 
@@ -2192,7 +2185,7 @@ export function installShaderCalls(context, kernel){
          * @param {{ cols: number, rows: number, transpose: boolean } | null} matrix
          */
         programUniform(programName, location, count, values, kind, components, matrix){
-            if (!enter('programUniform', programName, location, count, values, kind,
+            if (!enter('programUniform', programName, location, count, Array.from(values), kind,
                 components, matrix))
             {
                 return;
@@ -2202,7 +2195,9 @@ export function installShaderCalls(context, kernel){
             {
                 return;
             }
-            writeUniform(location, count, values, kind, components, matrix, program);
+            writeUniform(matrix ? `glProgramUniformMatrix${matrix.cols}x${matrix.rows}${kind}v`
+                : `glProgramUniform${components}${kind}`, location, count, values, kind,
+            components, matrix, program);
         },
 
         /**
