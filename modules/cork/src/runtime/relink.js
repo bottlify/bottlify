@@ -222,6 +222,10 @@ export function createRelink(state){
                 }
             }
         }
+        if (rt.uncompiled.size === 0)
+        {
+            return false;
+        }
         for (const one of rt.uncompiled)
         {
             if ((one.relink?.store ?? null) !== null)
@@ -231,6 +235,10 @@ export function createRelink(state){
         }
         return false;
     };
+    /** Whether the relink this runtime has is all published. */
+    const relinkDone = ()=>relinkQueue === null && adopting === null && !relinkOut();
+    /** Whether `relinkEnded` has anything to do. Asked at every turn, a relink taking minutes. */
+    const relinkPending = ()=>(claimed ? relinkDone() : rt.relinkPuts.length > 0);
     /**
      * The process's relink given back once this runtime's chunks are all published, and the
      * others told once their records are in the store. Not once every batch is in: an
@@ -243,7 +251,7 @@ export function createRelink(state){
             rt.relinkPuts.length = 0;
             return;
         }
-        if (relinkQueue === null && adopting === null && !relinkOut())
+        if (relinkDone())
         {
             claimed = false;
             const shared = /** @type {NonNullable<typeof codeShared>} */ (codeShared);
@@ -1592,7 +1600,7 @@ export function createRelink(state){
         relinkStep,
         relinkEnded,
         relinkApplied,
-        relinkPending: ()=>claimed || rt.relinkPuts.length > 0,
+        relinkPending,
         readModules,
         profileAt,
         sampleCalls,
