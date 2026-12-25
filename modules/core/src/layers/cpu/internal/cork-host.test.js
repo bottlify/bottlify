@@ -2340,6 +2340,36 @@ test('the stack of a thread is pinned until its frames are given back', async()=
     assert.throws(()=>h.writePhysical(0x40000000, Uint8Array.of(1)), /no region holds/);
 });
 
+test('frames kept for another thread are brought back and stay until they are let go of; one that'
+    + ' cannot come is counted', async()=>{
+    const pageFile = testPageFile();
+    const h = spaceHost({ pageFile, run: await spaceRun() });
+    const base = 0x40000000;
+    assert.equal(h.back(base, base + 0x40000), true);
+    [0, 1, 2, 3].forEach(k=>h.writePhysical(base + k * 0x10000, Uint8Array.of(0x50 + k)));
+    const frames = h.frames();
+    const putOut = ()=>{
+        frames.evictNow(base, 0x40000);
+        frames.settle();
+        return pageFile.out.size;
+    };
+    assert.equal(putOut(), 4);
+    // From the middle of one to the middle of another, the space's end past them.
+    const { missing, letGo } = h.keepFrames(base + 0x18000, base + 0x50000);
+    assert.equal(missing, 1);
+    assert.equal(frames.figures().pinsNow, 3);
+    pageFile.out.clear();
+    putOut();
+    assert.equal(pageFile.out.size, 0, 'none of them goes');
+    // A stack among them is pinned by itself, and stays so.
+    assert.equal(h.pinRange(base + 0x20000, base + 0x30000), true);
+    letGo();
+    assert.equal(frames.figures().pinsNow, 1);
+    assert.equal(putOut(), 2);
+    assert.deepEqual([1, 2, 3].map(k=>h.readPhysical(base + k * 0x10000, 1)[0]),
+        [0x51, 0x52, 0x53]);
+});
+
 test('a stack put out before it is named is brought back and pinned, in a RAM with no page free',
     async()=>{
         const run = await createMemory({ memory: { hot: SPACE_RAM, limit: 2 * SPACE_RAM } });

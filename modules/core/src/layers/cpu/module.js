@@ -1708,6 +1708,8 @@ export function createCpuModule(){
                  */
                 outsideFrames: work=>(state.host?.outsideFrames
                     ? state.host.outsideFrames(work) : work()),
+                /** The host's `keepFrames`. @param {number} low @param {number} high */
+                keepFrames: (low, high)=>state.host?.keepFrames?.(low, high) ?? null,
                 /** @param {number} length @param {number} count */
                 makeRuns: (length, count)=>state.host?.makeRuns?.(length, count) === true,
                 /** What may still be committed (`CorkHost.commitRoom`). @returns {number | null} */

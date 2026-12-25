@@ -94,7 +94,10 @@ flowchart TB
   lent (no slot, pages or frames that cannot be held) is copied nowhere: the call that
   reads it is fenced - its batch sent, and the program's thread waits until the worker has played
   it (`fence`, a `FENCE` record answered `fenced`; counted in the sender's `fences` and
-  `fenceMs`). The lending is Cellar's (`openLender`, `openBorrower`), placed in the run's
+  `fenceMs`), the frames it reads there kept from going (`keepFrames`). Every wait of the
+  program's thread for the worker - a fence, a claim, a full ring, a block still read - is made
+  outside the thread's section of the space's frames (`outsideFrames`): the worker may itself
+  wait for room, which only a frame that goes out gives. The lending is Cellar's (`openLender`, `openBorrower`), placed in the run's
   memory beside the RAM (`run.place`) and given back when the root ends; a claim stashes a lend
   the worker has not begun, waits out one it is reading, and does nothing for one it has read.
   OpenGL reads the program's memory at
