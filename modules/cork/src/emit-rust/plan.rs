@@ -149,6 +149,11 @@ impl Values {
                 self.bump(2);
                 return;
             }
+            // The answer goes to ecx, no operand of theirs.
+            PCMPESTRI | PCMPISTRI => {
+                self.bump(1);
+                return;
+            }
             CLD | STD | CLC | STC | CMC | SAHF | JECXZ => return,
             CRT => {
                 let routine = &ROUTINES[one.routine().kind as usize];

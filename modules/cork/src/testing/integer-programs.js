@@ -200,9 +200,12 @@ export function integerProgram(seed, length, x87 = 0, rest = 0, vectors = 0, mmx
                 return [[...word, ...[[], [0xf3], [0xf2]][below(3)],
                     ...next() < 0.15 ? [[0x64], [0x3e]][below(2)] : [], form]];
             case 2:
-                // mov ecx, count; maybe a load of esi; rep movs or stos
+                // mov ecx, count; maybe a load of esi, or a pcmpistri, whose answer is in ecx; rep
+                // movs or stos
                 return [[0xb9, ...dword(next() < 0.1 ? 0 : 1 + below(90))],
                     ...next() < 0.3 ? [[0x8b, ...memory(6)]] : [],
+                    ...next() < 0.15
+                        ? [[0x66, 0x0f, 0x3a, 0x63, 0xc0 | below(64), below(256)]] : [],
                     [...word, 0xf3, (next() < 0.5 ? 0xa4 : 0xaa) | form & 1]];
             case 3:
                 // movs; cmp edi or esi with a register, either way round; jne

@@ -3007,6 +3007,12 @@ function effect(ins, values, forward = false, word = 4){
     {
         return;
     }
+    if (op === 'pcmpistri' || op === 'pcmpestri')
+    {
+        // Its answer goes to ecx, which is no operand it is read by.
+        bumpReg(values, 1);
+        return;
+    }
     let byOp = KNOWN_OPS.get(op);
     if (byOp === undefined)
     {
