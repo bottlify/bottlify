@@ -1126,69 +1126,85 @@ for (const bits of /** @type {const} */ ([32, 64]))
         });
     }
 
-    test(`what another relinked is taken over by portions of what runs, ${bits}-bit`, async()=>{
-        // The adopting executor's clock stands but between two looks.
-        let now = 0;
-        const portion = 5;
-        const { a, b, place } = executorPair(bits, [{}, { relinkAfter: 0, worker: true,
-            translators: 0, relinkLive: portion }], false, [undefined, ()=>now]);
-        lendOnce(b);
-        const live = Array.from({ length: 23 }, (_, i)=>0x100000 + i * 64);
-        const idle = Array.from({ length: 30 }, (_, i)=>0x200000 + i * 64);
-        const all = [...live, ...idle];
-        all.forEach(place);
-        const turn = ()=>new Promise(resolve=>setTimeout(resolve, 0));
-        const adopted = ()=>b.diagnostics().adopted ?? 0;
-        /** Each runs what it has entries for: the first all of it, the second its live code.
-         * @param {typeof a} who @param {number[]} those */
-        const run = (who, those)=>{
-            for (const at of those)
+    for (const early of [53, 13])
+    {
+        test(`what another relinked is taken over by portions of what runs, ${bits}-bit${early < 53
+            ? ', some of it met only after' : ''}`, async()=>{
+            // The adopting executor's clock stands but between two looks.
+            let now = 0;
+            const portion = 5;
+            const { a, b, place } = executorPair(bits, [{}, { relinkAfter: 0, worker: true,
+                translators: 0, relinkLive: portion }], false, [undefined, ()=>now]);
+            lendOnce(b);
+            const live = Array.from({ length: 23 }, (_, i)=>0x100000 + i * 64);
+            const idle = Array.from({ length: 30 }, (_, i)=>0x200000 + i * 64);
+            const all = [...live, ...idle];
+            // What it has by then moves; what it meets later comes from the store as relinked.
+            const had = all.slice(0, early);
+            all.forEach(place);
+            const turn = ()=>new Promise(resolve=>setTimeout(resolve, 0));
+            const adopted = ()=>b.diagnostics().adopted ?? 0;
+            /** Each runs what it has entries for: the first all of it, the second its live code.
+             * @param {typeof a} who @param {number[]} those */
+            const run = (who, those)=>{
+                for (const at of those)
+                {
+                    const entry = who.entryOf(at);
+                    entry >= 0 && who.run(entry, 100);
+                    entry < 0 && who.noteHot(at, 0, 64);
+                }
+            };
+            // As many turns as a busy machine takes: the test's own timeout is the bound.
+            while (!had.every(at=>b.entryOf(at) >= 0))
             {
-                const entry = who.entryOf(at);
-                entry >= 0 && who.run(entry, 100);
-                entry < 0 && who.noteHot(at, 0, 64);
-            }
-        };
-        for (let i = 0; i < 80 && !all.every(at=>b.entryOf(at) >= 0); i++)
-        {
-            run(b, all.filter(at=>b.entryOf(at) < 0));
-            await b.translatePending();
-            await turn();
-        }
-        // Long after all of it was made, what runs is what was entered lately.
-        now += 100_000;
-        for (let i = 0; i < 3; i++)
-        {
-            run(b, live);
-            await b.translatePending();
-        }
-        for (let i = 0; i < 80 && (a.diagnostics().relinked ?? 0) < all.length; i++)
-        {
-            run(a, all);
-            await a.translatePending();
-            await turn();
-        }
-        /** Moved at each stand of the clock. @type {number[]} */
-        const moved = [];
-        for (let stand = 0; stand < 60 && adopted() < all.length; stand++)
-        {
-            const before = adopted();
-            for (let i = 0; i < 20; i++)
-            {
-                run(b, live);
+                run(b, had.filter(at=>b.entryOf(at) < 0));
                 await b.translatePending();
                 await turn();
             }
-            moved.push(adopted() - before);
-            now += 500;
-        }
-        assert.equal(adopted(), all.length, `${moved}`);
-        assert.ok(moved.every(count=>count <= portion + idle.length), `${moved} at once`);
-        assert.ok(moved.filter(count=>count > 0).length >= Math.ceil(live.length / portion),
+            // Long after all of it was made, what runs is what was entered lately.
+            now += 100_000;
+            for (let i = 0; i < 3; i++)
+            {
+                run(b, live.slice(0, early));
+                await b.translatePending();
+            }
+            while ((a.diagnostics().relinked ?? 0) < all.length)
+            {
+                run(a, all);
+                await a.translatePending();
+                await turn();
+            }
+            /** Moved at each stand of the clock. @type {number[]} */
+            const moved = [];
+            for (let stand = 0; stand < 60 && adopted() < had.length; stand++)
+            {
+                const before = adopted();
+                for (let i = 0; i < 20; i++)
+                {
+                    run(b, live);
+                    await b.translatePending();
+                    await turn();
+                }
+                moved.push(adopted() - before);
+                now += 500;
+            }
+            assert.equal(adopted(), had.length, `${moved}`);
+            assert.ok(moved.every(count=>count <= portion + idle.length), `${moved} at once`);
+            assert.ok(moved.filter(count=>count > 0).length >= Math.ceil(
+                Math.min(early, live.length) / portion),
             `${moved}: more than a portion of what runs`);
-        assert.ok(live.every(at=>b.run(b.entryOf(at), 100).kind === 'halt'));
-        await Promise.all([a.flush(), b.flush()]);
-    });
+            while (!all.every(at=>b.entryOf(at) >= 0))
+            {
+                run(b, all);
+                await b.translatePending();
+                await turn();
+            }
+            assert.ok(all.every(at=>/** @type {any} */ (b).recordOf(b.entryOf(at)).linked),
+                'none stays on a module of before the relink');
+            assert.ok(live.every(at=>b.run(b.entryOf(at), 100).kind === 'halt'));
+            await Promise.all([a.flush(), b.flush()]);
+        });
+    }
 
     for (const [why, options] of /** @type {const} */ ([['runs none of its code',
         { disjoint: true }], ['cannot read the store', { failing: true }]]))

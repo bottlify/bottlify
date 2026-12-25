@@ -303,11 +303,11 @@ export const SETTINGS = {
     emptyCalls: { kind: 'debug', value: true,
         doc: '`false` enters a function that does nothing rather than returning from it in'
             + ' the transfer.' },
-    // From JavaScript a quadword is a bigint, an object: four at every entry (`addDoorstep`
-    // in emit/helpers.js).
+    // From JavaScript a quadword is a bigint, and in Chrome a number past 30 bits an object too:
+    // four at every entry (`addDoorstep` in emit/helpers.js).
     doorstep: { kind: 'debug', value: true,
-        doc: '`false` hands a long-mode region its registers from JavaScript rather than by a'
-            + ' wasm function that reads them.' },
+        doc: '`false` hands a region its registers from JavaScript rather than by a wasm function'
+            + ' that reads them.' },
     // Where the entry in the target's first slot is the one the transfer would
     // take at its first look, the transfer's hashing, probe and checks are not
     // run (`addGuestCall` in emit/calls.js).
@@ -401,7 +401,7 @@ export const SETTINGS = {
     emitRust: { kind: 'test', value: /** @type {boolean | 'counted'} */ (false),
         doc: 'The trial emitter in Rust asked first for each region a translation worker emits,'
             + ' the JavaScript taking what it leaves: the same modules (`emitters` in the'
-            + ' diagnostics). Each worker takes 8 MiB of the run\'s memory for it, touched as'
+            + ' diagnostics). Each worker takes 2 MiB of the run\'s memory for it, touched as'
             + ' far as a region needs. `\'counted\'`: the JavaScript alone, counted as with it.' },
     hotThreshold: { kind: 'test', value: undefined, shown: '64 (`createMachine`: 50)',
         doc: 'Jumps to a target before it is a candidate, 128 at most: past it no count'

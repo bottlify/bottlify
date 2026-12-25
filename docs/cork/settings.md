@@ -81,7 +81,7 @@ the reference arm of a differential gate.
 | `tableWait` | 8192 MiB | Instructions of translated code after which a running region that went to the frame table is tried flat again, its pages home by then or not; four times as many after each time it went back (0: it stays). |
 | `formDepth` | 1 | Levels of callees formed in that may keep direct calls of their own (0: leaves alone); 2 and 3 measured slower. |
 | `emptyCalls` | `true` | `false` enters a function that does nothing rather than returning from it in the transfer. |
-| `doorstep` | `true` | `false` hands a long-mode region its registers from JavaScript rather than by a wasm function that reads them. |
+| `doorstep` | `true` | `false` hands a region its registers from JavaScript rather than by a wasm function that reads them. |
 | `callTargets` | `true` | `false` samples no indirect call and forms no predicted callee in. |
 | `wideFirst` | `true` | `false` tests the precision control at every x87 rounding operation. |
 | `floatSingles` | `true` | `false` rounds every single-precision x87 result from a double. |
@@ -111,7 +111,7 @@ default is the product's.
 | --- | --- | --- |
 | `firstCallBytes` | 16384 | The wasm body from which on a new region waits for a translator to compile it, rather than its first call on the engine's thread; the rest of its batch does not wait. |
 | `translateFirst` | `false` | Code is translated before one instruction of it is interpreted, on the calling thread and however slow, with no store: a short program judges the translator. Its reads are tested from the start, a game's from its first fault on: `checkReads: null` has that, and `false`, none ever tested, is no game's. What the translator refuses is interpreted an instruction at a time, `interpretedFirst` in the diagnostics by why. All a region reaches is in it, not only what ran. |
-| `emitRust` | `false` | The trial emitter in Rust asked first for each region a translation worker emits, the JavaScript taking what it leaves: the same modules (`emitters` in the diagnostics). Each worker takes 8 MiB of the run's memory for it, touched as far as a region needs. `'counted'`: the JavaScript alone, counted as with it. |
+| `emitRust` | `false` | The trial emitter in Rust asked first for each region a translation worker emits, the JavaScript taking what it leaves: the same modules (`emitters` in the diagnostics). Each worker takes 2 MiB of the run's memory for it, touched as far as a region needs. `'counted'`: the JavaScript alone, counted as with it. |
 | `hotThreshold` | 64 (`createMachine`: 50) | Jumps to a target before it is a candidate, 128 at most: past it no count of a byte reaches it. |
 | `moduleBytes` | 16 KiB | What the process keeps for a wasm module beside its bytes. Regions are cut out of a stored batch until the cuts, each with this, have cost its wasm; then the batch is taken whole. |
 | `cutStored` | `true` | Regions are cut out of a stored batch while that is less than the batch; `false` takes each batch whole. |

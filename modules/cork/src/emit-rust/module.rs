@@ -42,6 +42,19 @@ pub struct Function {
     pub body: Body,
 }
 
+impl Function {
+    /// Moved down to `mark` with nothing else kept of what was taken since: the parts in the order
+    /// they lie in, so that none is written over before it is moved.
+    pub fn settle(&mut self, arena: &mut Arena, mark: usize) {
+        let (size, hints, calls) = (self.body.size, self.body.hints.n, self.body.calls.n);
+        arena.back_to(mark);
+        self.body.bytes = arena.settle(self.body.bytes.part(0, size));
+        self.body.hints.t = arena.settle(self.body.hints.t.part(0, hints));
+        self.body.calls.t = arena.settle(self.body.calls.t.part(0, calls));
+        self.declared = arena.settle(self.declared);
+    }
+}
+
 /// The functions a module of its own has before the region's.
 pub const IMPORTED: u32 = IMPORTS.len() as u32;
 

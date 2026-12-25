@@ -1440,6 +1440,17 @@ Objects from the first frame keep their ids. Later ids count from that boundary 
 all frames, so a copy encoder needed only for a partial first upload cannot shift every
 later id.
 
+### What do a translator's first thousand regions take, and the same once its own JavaScript is warm, in V8 and in Safari's engine?
+
+[`bench/translator-ramp.mjs`](bench/translator-ramp.mjs): `node tools/bench/translator-ramp.mjs [--runs 10] [--engines node,bun] [--json] [--regions FILE]`
+
+```
+node 32-bit: ms a region, the first 1000 2.28, the same warm 0.72, others warm 0.57; by hundreds 6.4 2.1 3.5 1.9 1.1 2.2 1.7 1.5 1.4 1.1 (2 runs, median)
+bun 32-bit: ms a region, the first 1000 2.44, the same warm 0.68, others warm 0.52; by hundreds 7.6 2.2 2.5 2.0 1.1 1.7 1.7 1.8 2.3 2.3 (2 runs, median)
+```
+
+From `node tools/bench/translator-ramp.mjs --runs 2, Node 24.24.0 and Bun 1.4.5, a 4-core VM with a test suite on it, 2026-12-25`. Forming and emitting alone, minified, one thread. The first number less the second is what code not compiled yet costs, once a translator's thread; the hundreds say how long it lasts. Load on the machine raises them all, so compare shares, or two trees by turns. --regions writes the same regions for another translator to be timed on.
+
 ### What does the trial emitter in Rust take to form, emit and encode a region beside the JavaScript one, cold and warm, in V8 and Safari's engine, and what garbage does each make?
 
 [`bench/emit-rust.mjs`](bench/emit-rust.mjs): `node tools/bench/emit-rust.mjs [--runs 5] [--engines node,bun] [--other TREE] [--json]`
@@ -1533,6 +1544,28 @@ From `node tools/bench/heap-frames.mjs on core 63f3a738a with the heap's kept fr
 
 Needs the shared browser, a GPU or a phone: no sample yet from this
 machine's data. Run `node tools/bench/serve.mjs, then open the address it prints (this checkout); or node tools/bench/build.mjs --arm A=REV --arm B=. and serve or publish tools/bench/dist/ (two builds side by side); an arm takes ,callTargets=off (no predicted callees), compared by what it computes; its arm boxes (or ?arms=NAME,NAME) pick the arms run; its fields (or ?only=NAME,NAME and ?warmMs=N in the address) narrow the run to workloads by their names' beginnings and set the guest work before the rounds, at least (more for a workload of many regions)` and put what it prints here.
+
+### What garbage does the engine's thread make to take in a translated region, and where?
+
+[`bench/region-garbage.mjs`](bench/region-garbage.mjs): `node tools/bench/region-garbage.mjs [--regions 3000] [--rows 40] [--only text]`
+
+```
+made: 9855 bytes a region, 8056 of them garbage
+ garbage     made  site  (made by)
+     421      423  recordOf cellar/src/keeper.js:1255  (Int32Array, next, values)
+     419      428  formOn modules/cork/src/runtime/forming.js:487  (add, next, push)
+     356      358  keepBuilt modules/cork/src/runtime/publish.js:734  (then, catch)
+     266      267  standing modules/cork/src/runtime/first-asked.js:178
+
+from the store: 8772 bytes a region, 7194 of them garbage
+ garbage     made  site  (made by)
+    1223     1225  formOn modules/cork/src/runtime/forming.js:487  (next, add, entries)
+     403      404  get pages modules/cork/src/runtime/summary.js:499  (Set)
+     351      351  hashOfSources modules/cork/src/runtime/summary.js:569  (toString, padStart)
+     329      329  laneText modules/cork/src/region.js:3982  (toString, padStart)
+```
+
+From `region-garbage.mjs --rows 4 at a2589ea1f, Cellar 573215c, node 24.24.0, 4-core Linux VM, 2026-12-25`. Two loads of small regions, one formed and emitted by a translator beside the engine's thread, one taken from the store the first filled; bytes of objects a region, this thread's alone. `made` is all a site made, `garbage` what of it is not alive at the load's end. V8's sampling: a site moves by a tenth from run to run, and one under some 20 bytes is noise. It is V8's price: JavaScriptCore pays more for a Map or a Set emptied and filled again.
 
 ### What does a title import, or look up by name, that this build does not export?
 
@@ -1723,6 +1756,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`checks/check-cache-fallbacks.mjs`](checks/check-cache-fallbacks.mjs) - No site keeps a store of its own beside the run's cache for no cache or no room, and no layer stands in for a missing one (`node tools/checks/check-cache-fallbacks.mjs`)
 - [`checks/check-thread-loads.mjs`](checks/check-thread-loads.mjs) - No thread of a run loads a module it did not: the engine's, a process's, an executor's, a translator's, the graphics worker's (`node tools/checks/check-thread-loads.mjs`)
 - [`checks/check-top-loops.mjs`](checks/check-top-loops.mjs) - No loop runs at the top level of a module we ship, where V8 would compile the whole file for it (`node tools/checks/check-top-loops.mjs`)
+- [`checks/check-undefined-fill.mjs`](checks/check-undefined-fill.mjs) - No list that is kept is emptied by `fill(undefined)`, which makes a new array each time in Chrome (`node tools/checks/check-undefined-fill.mjs`)
 - [`checks/check-region-makes.mjs`](checks/check-region-makes.mjs) - What a translator makes for each region it forms and emits - objects, lists, closures, strings, views - and the room its lists take as they grow, did not grow in any function, at 32 and at 64 bits (against region-makes.json; --write keeps a gain, --list names the functions that make most) (`npm run check:boundaries`)
 - [`checks/check-rare-closures.mjs`](checks/check-rare-closures.mjs) - No function in a hot folder is given a scope at every call for a closure it makes only sometimes, nor changes two variables over by a list; what is there already only shrinks (`node tools/checks/check-rare-closures.mjs [--write | --anew] [--list]`)
 - [`checks/check-caller-after-wait.mjs`](checks/check-caller-after-wait.mjs) - What a call goes on with after a wait does not ask whose call it is, nor call a handler that does; what is there already only shrinks (`node tools/checks/check-caller-after-wait.mjs [--write] [--list]`)
@@ -1779,6 +1813,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`checks/check-method-signatures.mjs`](checks/check-method-signatures.mjs) - Every COM method is declared by its signature, which names the addresses it is handed whole; what is not yet is a baseline that only shrinks (`npm run check:boundaries`)
 - [`checks/check-signatures.mjs`](checks/check-signatures.mjs) - How many exports have no signature, name a type of no kind, take their variadic arguments by hand, or patch a parameter's width; each number only falls (--list says which) (`node tools/checks/check-signatures.mjs [--write] [--list [library]]`)
 - [`checks/check-decision-numbers.mjs`](checks/check-decision-numbers.mjs) - Each decision number is one heading, and every citation of one is carried (`npm run check:boundaries`)
+- [`checks/two-emitters.mjs`](checks/two-emitters.mjs) - A second emitter answers as the JavaScript one: the module's bytes, the rows and the refusals of the digest's regions, at both widths, under every option, layout and host (`node tools/checks/two-emitters.mjs --other <module>`)
 - [`checks/emit-digest.mjs`](checks/emit-digest.mjs) - The 32-bit translation is unchanged (--check against emit-digest.json) (`npm run check:boundaries`)
 - [`checks/check-emit-density.mjs`](checks/check-emit-density.mjs) - The wasm bytes a guest byte takes did not grow, at 32 and at 64 bits (against emit-density.json; --write keeps a gain) (`npm run check:boundaries`)
 - [`checks/check-catalog.mjs`](checks/check-catalog.mjs) - Every file under tools/ is in this catalog, in its category, and every instrument has a real sample (`npm run check:boundaries`)
@@ -1822,6 +1857,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`lib/view-lengths.mjs`](lib/view-lengths.mjs) - In a node run (node --import), which functions of ours ask a view of a whole memory for its `length`, which V8 13.6 can take for a negative number from 2 GiB on? BOTTLIFY_VIEW_LENGTHS names the file they go to; its test holds core and cork to none.
 - [`lib/copy-guard.mjs`](lib/copy-guard.mjs) - In a node test run (node --import), which core functions copy the bytes of memories marked as the program's, or write host bytes into them - for copy-guard.mjs
 - [`lib/emit-corpus.mjs`](lib/emit-corpus.mjs) - The image walk, seeded sequences and host options shared by the emit digest and translation benchmark
+- [`lib/two-emitters.mjs`](lib/two-emitters.mjs) - The same batches down two emitters, everything they answer compared, an option read with one case alone told, and what is left where room runs out
 - [`lib/region-pairs.mjs`](lib/region-pairs.mjs) - Two runtimes' live regions laid side by side, for two-writers.mjs
 - [`lib/wasm-code.mjs`](lib/wasm-code.mjs) - A wasm function's body read an instruction at a time: bytes by kind, runs of instructions that repeat, for live-wasm.mjs
 - [`lib/common.mjs`](lib/common.mjs) - isMain, options, a median, where bundles lie (BOTTLIFY_BUNDLES)

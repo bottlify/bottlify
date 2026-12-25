@@ -29,21 +29,36 @@ pub mod op {
     pub const LE_U: u8 = 0x4d;
     pub const GE_S: u8 = 0x4e;
     pub const GE_U: u8 = 0x4f;
+    pub const CLZ: u8 = 0x67;
+    pub const CTZ: u8 = 0x68;
     pub const POPCNT: u8 = 0x69;
     pub const ADD: u8 = 0x6a;
     pub const SUB: u8 = 0x6b;
     pub const MUL: u8 = 0x6c;
+    pub const DIV_S: u8 = 0x6d;
+    pub const DIV_U: u8 = 0x6e;
+    pub const REM_S: u8 = 0x6f;
+    pub const REM_U: u8 = 0x70;
     pub const AND: u8 = 0x71;
     pub const OR: u8 = 0x72;
     pub const XOR: u8 = 0x73;
     pub const SHL: u8 = 0x74;
     pub const SHR_S: u8 = 0x75;
     pub const SHR_U: u8 = 0x76;
+    pub const ROTL: u8 = 0x77;
+    pub const ROTR: u8 = 0x78;
     pub const EXTEND8_S: u8 = 0xc0;
     pub const EXTEND16_S: u8 = 0xc1;
     pub const SELECT: u8 = 0x1b;
+    pub const EQ_64: u8 = 0x51;
     pub const NE_64: u8 = 0x52;
+    pub const GT_U_64: u8 = 0x56;
     pub const MUL_64: u8 = 0x7e;
+    pub const DIV_S_64: u8 = 0x7f;
+    pub const DIV_U_64: u8 = 0x80;
+    pub const REM_S_64: u8 = 0x81;
+    pub const REM_U_64: u8 = 0x82;
+    pub const OR_64: u8 = 0x84;
     pub const SHL_64: u8 = 0x86;
     pub const SHR_S_64: u8 = 0x87;
     pub const SHR_U_64: u8 = 0x88;
@@ -58,6 +73,7 @@ pub struct Access(pub u8, pub u8);
 pub const LOAD: Access = Access(0x28, 2);
 pub const LOAD_8U: Access = Access(0x2d, 0);
 pub const LOAD_16U: Access = Access(0x2f, 1);
+pub const LOAD_F64: Access = Access(0x2b, 3);
 pub const STORE: Access = Access(0x36, 2);
 pub const STORE_8: Access = Access(0x3a, 0);
 pub const STORE_16: Access = Access(0x3b, 1);
@@ -210,6 +226,9 @@ impl Body {
 
     #[inline(always)]
     pub fn byte(&mut self, value: u8) -> &mut Self {
+        if self.size == self.bytes.len() {
+            crate::out_of_room();
+        }
         self.bytes[self.size] = value;
         self.size += 1;
         self
@@ -240,6 +259,9 @@ impl Body {
     }
 
     pub fn raw(&mut self, bytes: &[u8]) -> &mut Self {
+        if self.size + bytes.len() > self.bytes.len() {
+            crate::out_of_room();
+        }
         self.bytes.items_mut()[self.size..self.size + bytes.len()].copy_from_slice(bytes);
         self.size += bytes.len();
         self

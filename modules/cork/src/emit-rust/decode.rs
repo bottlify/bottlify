@@ -48,12 +48,14 @@ pub struct Operand {
     pub scale: u8,
     /// The displacement is an address of its own, unsigned (`mov eax, [moffs]`).
     pub absolute: bool,
+    /// From the thread block's base (`fs:`).
+    pub fs: bool,
     pub value: u32,
 }
 
 pub const NONE: Operand = Operand {
     kind: 0, size: 0, reg: 0, high: false, base: -1, index: -1, scale: 1, absolute: false,
-    value: 0,
+    fs: false, value: 0,
 };
 
 impl Operand {
@@ -86,6 +88,8 @@ pub struct Ins {
     /// The operand-size prefix.
     pub narrow: bool,
     pub lock: bool,
+    /// A call through the slot of a stub it was made to, whose jump runs with it.
+    pub stub: bool,
     /// Outside the slice for a prefix, a segment or an operand it has.
     pub odd: bool,
     pub r: u16,
@@ -112,13 +116,18 @@ impl Ins {
         (self.w | self.u) as u32
     }
 
+    /// The flags it reads: a divide all of them, which its fault's handler sees.
+    pub fn reads(&self) -> u32 {
+        self.r as u32 | if self.faults == 4 { ARITH_FLAGS } else { 0 }
+    }
+
     pub fn next(&self) -> u32 {
         self.eip.wrapping_add(self.length as u32)
     }
 
     /// The same count of a shift: -2 for no shift, -1 where it is dynamic.
     pub fn shift_count(&self) -> i32 {
-        if !matches!(self.op, SHL | SAL | SHR | SAR) {
+        if !matches!(self.op, SHL | SAL | SHR | SAR | ROL | ROR | SHLD | SHRD) {
             return -2;
         }
         let count = &self.ops[self.n as usize - 1];
@@ -221,7 +230,7 @@ fn register(index: u32, size: u8) -> Operand {
 pub fn decode<R: FnMut(u32) -> u8>(read: &mut R, eip: u32) -> Decoded {
     let mut c = Cursor { read, from: eip, at: eip, long: false, modrm: -1 };
     let (mut lock, mut rep, mut repne, mut narrow, mut near) = (false, false, false, false, false);
-    let mut segment = false;
+    let (mut segment, mut fs) = (false, false);
     let mut opcode = c.next();
     loop {
         match opcode {
@@ -230,8 +239,8 @@ pub fn decode<R: FnMut(u32) -> u8>(read: &mut R, eip: u32) -> Decoded {
             0xf0 => lock = true,
             0xf2 => (repne, rep) = (true, false),
             0xf3 => (rep, repne) = (true, false),
-            0x26 | 0x2e | 0x36 | 0x3e => segment = false,
-            0x64 | 0x65 => segment = true,
+            0x26 | 0x2e | 0x36 | 0x3e => (segment, fs) = (false, false),
+            0x64 | 0x65 => (segment, fs) = (opcode == 0x65, opcode == 0x64),
             _ => break,
         }
         if c.long {
@@ -299,7 +308,7 @@ pub fn decode<R: FnMut(u32) -> u8>(read: &mut R, eip: u32) -> Decoded {
     let mut ops = [NONE; 3];
     let mut memory = false;
     let mut main = 0;
-    let mut odd = lock || near || repne;
+    let mut odd = near || repne;
     for k in 0..row.n as usize {
         let form = row.forms[k];
         let size = sized(form);
@@ -376,6 +385,7 @@ pub fn decode<R: FnMut(u32) -> u8>(read: &mut R, eip: u32) -> Decoded {
             0xf => Operand { kind: MEM, size, ..NONE },
             _ => Operand { kind: OTHER, ..NONE },
         };
+        let one = Operand { fs: fs && one.kind == MEM, ..one };
         memory |= one.kind == MEM;
         odd |= matches!(one.kind, OTHER | SEG);
         if k == 0 && one.kind != SEG {
@@ -390,7 +400,8 @@ pub fn decode<R: FnMut(u32) -> u8>(read: &mut R, eip: u32) -> Decoded {
     if row.n > 0 && ops[0].kind == REL {
         ops[0].value = eip.wrapping_add(length).wrapping_add(ops[0].value);
     }
-    let lockable = matches!(row.op, ADD | ADC | AND | DEC | INC | NEG | NOT | OR | SBB | SUB | XOR);
+    let lockable = matches!(row.op, ADD | ADC | AND | DEC | INC | NEG | NOT | OR | SBB | SUB | XOR
+        | BTC | BTR | BTS | CMPXCHG | XADD | XCHG);
     // Of the operations outside the slice some take a lock and some do not: `form` leaves a
     // region that looks through one to the other emitter.
     if lock && row.op < MINE && (!lockable || ops[0].kind != MEM) || lock && !memory
@@ -409,6 +420,7 @@ pub fn decode<R: FnMut(u32) -> u8>(read: &mut R, eip: u32) -> Decoded {
         rep,
         narrow,
         lock,
+        stub: false,
         odd,
         r: row.r,
         w: row.w,

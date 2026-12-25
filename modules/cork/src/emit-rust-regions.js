@@ -20,12 +20,15 @@ import { shutTo } from './runtime/pages.js';
 
 /** The exits' kinds by the number the Rust reads (`read_formed` of `form.rs`). */
 const KINDS = new Map([['fallthrough', 1], ['jcc', 2], ['jump', 3], ['call', 4], ['indirect', 5],
-    ['ret', 6], ['hlt', 7], ['cut', 8], ['refused', 8]]);
+    ['ret', 6], ['hlt', 7], ['cut', 8], ['refused', 8],
+    ['trap', 9]]);
 /** Contexts the Rust has no code for: each asks something of every access or call. */
 const LEFT = Object.freeze(['precise', 'undo', 'watchWrites', 'checkReads', 'check',
     'blockProfile', 'countTransfers', 'markBlocks', 'expansion']);
 /** What a function's words are, from the answer's sixteenth. */
 const FUNCTIONS = 16, FUNCTION_WORDS = 8;
+/** The last reason, for which a region is tried once more with tables eight times over. */
+const ROOM = WHY[7], ROOMY = 1 << 15;
 const NO_COUNTS = new Map();
 const NO_LABELS = new Set();
 
@@ -64,7 +67,7 @@ const none = ()=>({ regions: 0, bytes: 0, ms: 0 });
 /** What a layer of the emitter is for, by an instruction: what the Rust lacks, in a word.
  * @param {any} instruction */
 function layerOf({ op, operands, prefixes, helper, thunk }){
-    return helper !== undefined || thunk !== undefined ? 'routine'
+    return helper !== undefined && thunk === undefined ? 'routine'
         : operands.some((/** @type {any} */ { kind })=>kind === 'xmm' || kind === 'mm') ? 'simd'
             : /^f(?!s$)/.test(op) || op === 'wait' ? 'x87'
                 : /^(movs|stos|lods|scas|cmps|rep)/.test(op) && !/^movs[sdx]/.test(op) ? 'string'
@@ -108,7 +111,8 @@ export function rustEmitter(memory, place, { room, module, counts = false } = {}
             | (precision === 'narrow' ? 1024 : 0)
             | (context.features.defaultNaNNegative ? 0 : 2048)
             | (precision === 'narrow' && options.floats ? 4096 : 0)
-            | (context.features.armHost ?? !context.features.defaultNaNNegative ? 8192 : 0),
+            | (context.atomic === true ? 8192 : 0) | (context.features.tailCalls ? 16384 : 0)
+            | (context.features.armHost ?? !context.features.defaultNaNNegative ? 65536 : 0),
         layout.ramBase, layout.ramSize, pageFlagsAt(layout), mmuAt(layout), usedAt(layout),
         layout.tables + Tables.STALE_LOW, layout.regs, (layout.runTop ?? 0) - layout.regs,
         context.stateBase ?? 0, context.tablesBase ?? 0, context.materialise, context.codeHit,
@@ -117,13 +121,14 @@ export function rustEmitter(memory, place, { room, module, counts = false } = {}
         context.sampledCall ?? 0, context.profileCalls ? layout.callProfile : 0,
         entryTop, context.f80ToF64, context.f64ToF80, context.f64ToBcd, context.round,
         context.remainder, math.sin, math.cos, math.tan, math.atan2, math.exp2m1, math.log2,
-        math.log1p],
+        math.log1p, context.trapPort ?? 0,
+        context.trap ?? 0, context.rdtsc],
         config);
     };
 
     /** The region's words and bytes in the emitter's room: their place and counts, or why not.
-     * @param {Region} region */
-    const put = region=>{
+     * @param {Region} region @param {any} context */
+    const put = (region, context)=>{
         const { blocks } = region;
         if (blocks.length === 0)
         {
@@ -137,11 +142,15 @@ export function rustEmitter(memory, place, { room, module, counts = false } = {}
             {
                 return `exit: ${exit.kind}`;
             }
-            if (instructions.some(one=>one.thunk !== undefined || one.helper !== undefined))
+            if (instructions.some(one=>one.helper !== undefined && one.thunk === undefined))
             {
-                return 'call: a routine or a stub';
+                return 'a routine';
             }
-            count += 6 + exit.targets.length + (exit.table ? 2 + exit.table.entries.length : 0);
+            if (exit.kind === 'trap' && context.trap === undefined)
+            {
+                return 'exit: trap';
+            }
+            count += 7 + exit.targets.length + (exit.table ? 2 + exit.table.entries.length : 0);
             length += end - start;
         }
         const from = exports.input(count, length);
@@ -150,13 +159,19 @@ export function rustEmitter(memory, place, { room, module, counts = false } = {}
         const read = region.read ?? readerOf(region);
         view[word++] = region.entry;
         view[word++] = blocks.length;
-        for (const { start, end, exit } of blocks)
+        for (const { start, end, exit, instructions } of blocks)
         {
+            const last = instructions[instructions.length - 1];
+            const stub = last?.thunk === undefined ? undefined : last;
             view[word++] = start;
             view[word++] = end;
             view[word++] = /** @type {number} */ (KINDS.get(exit.kind)) | (exit.predicted ? 0x100 : 0)
-                | (exit.quiet ? 0x200 : 0) | coldOf(exit);
+                | (exit.quiet ? 0x200 : 0) | (stub === undefined ? 0 : 0x400) | coldOf(exit);
             view[word++] = exit.next;
+            if (stub !== undefined)
+            {
+                view[word++] = /** @type {number} */ (stub.operands[0].disp);
+            }
             view[word++] = exit.targets.length;
             for (let k = 0; k < exit.targets.length; k++)
             {
@@ -200,6 +215,36 @@ export function rustEmitter(memory, place, { room, module, counts = false } = {}
         return m.defined(regionType, declared, body, NONE_WRITTEN, at, undefined);
     };
 
+    /** Has the Rust emit a region: null, or why not. `more` is of the configuration's flags.
+     * @param {any} context @param {Region} region @param {any} options @param {boolean} copies
+     * @param {number} more @returns {string | null} */
+    const run = (context, region, options, copies, more)=>{
+        configure(context, options);
+        view[config] |= more;
+        const at = put(region, context);
+        if (typeof at === 'string')
+        {
+            return at;
+        }
+        words[0] = words[3] = 0;
+        try
+        {
+            exports.emit_formed(at.from, at.count, at.length, copies ? 1 : 0);
+        }
+        catch (e){
+            if (!(e instanceof WebAssembly.RuntimeError))
+            {
+                throw e;
+            }
+            rust.again();
+            return words[0] !== 0 ? WHY[words[0]] : `fault: ${words[3] === 0 ? e.message
+                : `${String.fromCharCode(...bytes.subarray(words[2], words[2] + words[3]))}:${
+                    words[1]}`}`;
+        }
+        return words[0] === 0 ? null : words[0] === 1 || words[0] === 5
+            ? `${WHY[words[0]]}: ${OPERATIONS[words[1]]}` : WHY[words[0]];
+    };
+
     /** Emits a region into the module, or says why not.
      * @param {any} context @param {Region} region @param {EmitOptions} options */
     const emit = (context, region, options)=>{
@@ -211,29 +256,14 @@ export function rustEmitter(memory, place, { room, module, counts = false } = {}
             return why;
         }
         const { m } = context;
-        configure(context, options);
-        const at = put(region);
-        if (typeof at === 'string')
+        let refused = run(context, region, options, copies, 0);
+        if (refused === ROOM)
         {
-            return at;
+            refused = run(context, region, options, copies, ROOMY);
         }
-        words[0] = 0;
-        try
+        if (refused !== null)
         {
-            exports.emit_formed(at.from, at.count, at.length, copies ? 1 : 0);
-        }
-        catch (e){
-            if (!(e instanceof WebAssembly.RuntimeError))
-            {
-                throw e;
-            }
-            rust.again();
-            return words[0] === 0 ? `trap: ${e.message}` : WHY[words[0]];
-        }
-        if (words[0] !== 0)
-        {
-            return words[0] === 1 || words[0] === 5
-                ? `${WHY[words[0]]}: ${OPERATIONS[words[1]]}` : WHY[words[0]];
+            return refused;
         }
         const inHash = context.hash === true;
         const two = words[14] === 2;

@@ -18,7 +18,7 @@
 import { bufferReaching } from '@bottlify/cellar';
 import { neededBy, reportingWrites, writeInput } from './store-writes.js';
 import { cacheSpace, joinedReader, joinedSpace } from '../../cache/module.js';
-import { asFramed, fileNameOf } from './translation-store.js';
+import { asFramed, namesUnder } from './translation-store.js';
 
 /**
  * The names of the run's cache the process puts those records under, read by
@@ -369,6 +369,10 @@ export function storeClient({ call, tell }, frames){
                 return;
             }
             const reader = joinedReader(joined);
+            const nameOf = namesUnder(records);
+            /** Whether the store has answered: a seed on its way in was in by then, and a name
+             * the run's cache does not know after it is no record. */
+            let seeded = false;
             const scratch = cacheSpace(reader, STORE_SPACE);
             const { memory } = joined.shared;
             record = async(key, bytes, framed)=>{
@@ -409,30 +413,55 @@ export function storeClient({ call, tell }, frames){
                     tell('release', [room]);
                 }
             };
+            /** What a read in hand takes the record with, whether there is one, and whether it
+             * is compressed: one function takes them all, so a read that finds none makes
+             * nothing. A read made within another puts them back as they were. */
+            let taking = /** @type {(bytes: Uint8Array, lent: boolean) => any} */ (()=>null);
+            let found = false;
+            let compressed = false;
+            /** @param {Uint8Array} body */
+            const taken = body=>{
+                found = true;
+                compressed = body[0] !== 0;
+                if (compressed)
+                {
+                    return null;
+                }
+                counts.reads++;
+                counts.borrowedBytes += body.length - 1;
+                const answer = taking(body.subarray(1), true);
+                found = true;
+                compressed = false;
+                return answer;
+            };
             /** The record under `name` as the cache holds it, `ABSENT` where it does not.
              * @template T @param {string} name @param {string} key
              * @param {(bytes: Uint8Array, lent: boolean) => T} take */
             const read = (name, key, take)=>{
-                let found = false;
-                let compressed = false;
-                const result = reader.with(name, body=>{
-                    found = true;
-                    if (body[0] !== 0)
-                    {
-                        compressed = true;
-                        return null;
-                    }
-                    counts.reads++;
-                    counts.borrowedBytes += body.length - 1;
-                    return take(body.subarray(1), true);
-                });
+                const outer = taking;
+                taking = take;
+                found = false;
+                compressed = false;
+                let result;
+                try
+                {
+                    result = reader.with(name, taken);
+                }
+                finally
+                {
+                    taking = outer;
+                }
                 return compressed ? inflated(key, take) : found ? result ?? null : ABSENT;
             };
             /** @template T @param {string} name @param {string} key
              * @param {(bytes: Uint8Array, lent: boolean) => T} take
              * @returns {Promise<T | null>} */
             const warmed = async(name, key, take)=>{
-                if (!await call('warm', [key]).catch(()=>false))
+                const warm = await call('warm', [key]).then(answer=>{
+                    seeded = true;
+                    return answer;
+                }, ()=>false);
+                if (!warm)
                 {
                     return null;
                 }
@@ -444,11 +473,11 @@ export function storeClient({ call, tell }, frames){
              * @param {(bytes: Uint8Array, lent: boolean) => T} take
              * @returns {T | null | Promise<T | null>} */
             const current = (key, take)=>{
-                const name = records + fileNameOf(key);
+                const name = nameOf(key);
                 const result = read(name, key, take);
                 if (result === ABSENT)
                 {
-                    return warmed(name, key, take);
+                    return seeded && reader.look(name) === null ? null : warmed(name, key, take);
                 }
                 counts.cacheHits++;
                 return result;
@@ -456,7 +485,7 @@ export function storeClient({ call, tell }, frames){
             store.readCurrent = current;
             store.withRecord = current;
             store.recordIndex = joined.shared;
-            store.nameOf = key=>records + fileNameOf(key);
+            store.nameOf = nameOf;
             store.warm = key=>call('warm', [key]).catch(()=>false);
         },
     };

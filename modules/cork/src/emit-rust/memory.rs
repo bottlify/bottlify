@@ -28,6 +28,8 @@ const BY_TABLE: i32 = 4096;
 /// Below it no run begins, and an access this wide needs no more than the run's top.
 const NULL_RANGE: i64 = 0x10000;
 const WIDEST: i64 = 16;
+/// The bytes whose code is told together.
+const GRANULE: i32 = 32;
 /// An offset of a shared base is at most so far below the address it is of.
 const SHARED_REACH: i64 = 4096;
 
@@ -159,13 +161,13 @@ impl Emitter<'_> {
 
     /// The address an operand has whatever the registers hold, or -1.
     fn fixed_address(operand: &Operand) -> i64 {
-        if operand.base >= 0 || operand.index >= 0 { -1 } else { operand.value as i64 }
+        if operand.base >= 0 || operand.index >= 0 || operand.fs { -1 } else { operand.value as i64 }
     }
 
     /// An operand's place by the stack pointer, where the plan answers for the access.
     fn stack_offset(&self, operand: &Operand) -> Option<u32> {
         let disp = operand.disp();
-        (operand.on_stack() && self.selected().size() > 0 && (0..0x10000).contains(&disp))
+        (operand.on_stack() && !operand.fs && self.selected().size() > 0 && (0..0x10000).contains(&disp))
             .then_some(disp as u32)
     }
 
@@ -174,7 +176,7 @@ impl Emitter<'_> {
         if operand.kind != MEM {
             return;
         }
-        self.stack_next = operand.on_stack();
+        self.stack_next = operand.on_stack() && !operand.fs;
         self.fixed_next = Self::fixed_address(operand);
         self.shared = options.through && self.shares_base(operand);
         if self.shared && self.address_unasked(operand.size, options.store) {
@@ -211,7 +213,7 @@ impl Emitter<'_> {
     /// Whether an access of the run's flat code pushes its base again in place of the address
     /// local, so that accesses by one base are seen to be.
     fn shares_base(&self, operand: &Operand) -> bool {
-        self.cfg.flat && self.selected().size() > 0 && operand.size <= 8
+        self.cfg.flat && self.selected().size() > 0 && operand.size <= 8 && !operand.fs
             && (operand.base >= 0 || operand.index >= 0)
             && (operand.base != 4 || operand.index >= 0
                 || (0..NULL_RANGE).contains(&operand.disp()))
@@ -433,7 +435,14 @@ impl Emitter<'_> {
             self.noted = -1;
             return;
         }
-        self.b.get(local::PFLAGS).i32(four(STORE_FLAGS)).op(op::AND);
+        self.b.get(local::PFLAGS);
+        if size > WIDEST as u8 {
+            // A state's store was looked at as a read: its last page's flags are asked here.
+            self.page_index(size as i32 - 1);
+            self.page_flags(LOAD_8U);
+            self.b.op(op::OR);
+        }
+        self.b.i32(four(STORE_FLAGS)).op(op::AND);
         self.open_guard(name::ANY);
         self.note_code_store(size);
         self.close();
@@ -441,8 +450,10 @@ impl Emitter<'_> {
 
     fn note_code_store(&mut self, size: u8) {
         self.b.get(local::ADDR).call(self.cfg.code_hit);
-        if size > 1 {
-            self.b.get(local::ADDR).i32(size as i32 - 1).op(op::ADD).call(self.cfg.code_hit).op(op::OR);
+        // To the granule: its first byte, its last, and one in every granule between.
+        let last = size as i32 - 1;
+        for at in (GRANULE..last).step_by(GRANULE as usize).chain((size > 1).then_some(last)) {
+            self.b.get(local::ADDR).i32(at).op(op::ADD).call(self.cfg.code_hit).op(op::OR);
         }
         self.open_guard(name::ANY);
         self.b.i32(1).set(local::STALE);
@@ -773,6 +784,8 @@ pub fn stores_any(plan: &LoopPlan) -> bool {
 /// Whether a loop's instructions only read memory and count, none left to the host.
 pub fn reads_alone(code: &[Ins]) -> bool {
     use crate::tables::*;
-    code.iter().all(|one| !one.rep && matches!(one.op, MOV | MOVZX | MOVSX | ADD | SUB | ADC | SBB
-        | AND | OR | XOR | CMP | TEST | INC | DEC | NEG | NOT | LEA | SHL | SHR | SAR | IMUL | JCC))
+    code.iter().all(|one| !one.rep && !one.lock && !one.ops.iter().any(|operand| operand.fs)
+        && (one.op != IMUL || one.n > 0) && matches!(one.op, MOV | MOVZX | MOVSX | ADD | SUB | ADC | SBB
+        | AND | OR | XOR | CMP | TEST | INC | DEC | NEG | NOT | LEA | SHL | SHR | SAR | ROL | ROR | IMUL
+        | JCC))
 }

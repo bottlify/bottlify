@@ -17,6 +17,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createTestMachine } from '../testing/machine.js';
 import { blockState, interpret } from '../interp.js';
+import { formRegion } from '../region.js';
+import { emitBatch } from '../runtime/emit-built.js';
+import { ownLayout } from '../runtime/layout.js';
+import { placeTestWorkspace } from '../testing/workspace.fixture.js';
 
 const CODE = 0x1000;
 const ONE = 0x1ff8;
@@ -217,3 +221,23 @@ test('a region compiled for single rounds with no test of its own and leaves whe
     assert.equal(count(narrow, single), 0);
     assert.equal(count(narrow, other), 1, 'one test in the block, and none at the rounding');
 });
+
+test('a block no way in the region comes to, as an fldenv leaves before it, takes no float unmade',
+    async()=>{
+        await placeTestWorkspace();
+        const code = [
+            0xd9, 0x25, ...at(DATA), // L: fldenv [DATA], which leaves the region
+            0xd9, 0x5d, 0x08, // fstp dword [ebp + 8]
+            0xde, 0xf5, // fdivrp st5, st0
+            0xd9, 0xee, 0xd9, 0xe8, // fldz; fld1
+            0x7e, 0xef, // jle L
+            0xde, 0xf9, // fdivp st1, st0
+            0x7f, 0xeb, // jg L
+            0xf4, // hlt
+        ];
+        const region = formRegion(address=>code[address - CODE] ?? 0xf4, CODE);
+        const { rows } = emitBatch([{ region, entryTop: 0, copies: false, precision: 'narrow',
+            floats: true }], ownLayout({ ramSize: 1 << 20 }),
+        { simd: true, tailCalls: true, defaultNaNNegative: true }, {});
+        assert.deepEqual(rows.text, [], 'the region is emitted');
+    });

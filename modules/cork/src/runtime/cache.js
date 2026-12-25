@@ -334,9 +334,14 @@ function putShape(shape){
     }
 }
 
-/** The key read last, and its words: a batch's regions name one module. */
-let lastKey = '';
-let lastWords = new Uint32Array(0);
+/** The modules' keys last read, by a hash of their words: every region of a batch names one, and
+ * regions of a few dozen batches are looked up together. */
+const KEYS_KEPT = 1024;
+/** @type {string[]} */
+const keptKeys = new Array(KEYS_KEPT).fill('');
+/** How many places a key may lie at, each given up in turn. */
+const KEYS_BESIDE = 4;
+let keysTurn = 0;
 
 /**
  * A record read back: its words, copied once out of the store's memory, and what
@@ -408,20 +413,36 @@ const addressAt = (words, at)=>words[at] + (words[at + 1] | 0) * 2 ** 32;
 
 /** @param {Uint32Array} words */
 function keyOfWords(words){
-    const from = placeOf(words, 0, KEY);
-    const length = words[KEY] - 1;
-    const count = lengthOf(words, 0, KEY);
-    let same = lastKey.length === length;
-    for (let i = 0; same && i < count; i++)
+    const from = placeOf(words, 0, KEY), length = words[KEY] - 1, count = lengthOf(words, 0, KEY);
+    let place = length;
+    for (let i = from; i < from + count; i++)
     {
-        same = lastWords[i] === words[from + i];
+        place = Math.imul(place ^ words[i], 0x9e3779b1);
+        place ^= place >>> 15;
     }
-    if (!same)
+    for (let k = 0; k < KEYS_BESIDE; k++)
     {
-        lastWords = words.slice(from, from + count);
-        lastKey = String.fromCharCode(...new Uint8Array(lastWords.buffer, 0, length));
+        const key = keptKeys[place + k & KEYS_KEPT - 1];
+        if (isKey(key, words, from, length))
+        {
+            return key;
+        }
     }
-    return lastKey;
+    const key = String.fromCharCode(
+        ...new Uint8Array(words.buffer, words.byteOffset + 4 * from, length));
+    keptKeys[place + keysTurn++ % KEYS_BESIDE & KEYS_KEPT - 1] = key;
+    return key;
+}
+
+/** Whether a key is the one whose characters lie in the words, four in each.
+ * @param {string} key @param {Uint32Array} words @param {number} from @param {number} length */
+function isKey(key, words, from, length){
+    let same = key.length === length;
+    for (let i = 0; same && i < length; i++)
+    {
+        same = key.charCodeAt(i) === (words[from + (i >> 2)] >>> 8 * (i & 3) & 0xff);
+    }
+    return same;
 }
 
 /** @param {Uint32Array} words @returns {RegionShape} */
