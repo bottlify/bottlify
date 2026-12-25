@@ -4129,6 +4129,16 @@ export function createCorkHost(config){
         },
     } : runtime;
 
+    /** `wait` with this thread in no section of the space's frames: any of them may go. @template T
+     * @param {() => T} wait @returns {T} */
+    const outsideOf = wait=>(section === null ? wait() : section.outside(wait));
+    /**
+     * A held page waited for outside the section, as its reader may wait for a frame to go out;
+     * the access is made again, from nothing found before it.
+     *
+     * @param {number} address
+     */
+    const waitedOut = address=>outsideOf(()=>heldPageHandler?.(address) === true);
     /**
      * Whether the page an access found closed is open now, the access to be made
      * again: a hold (`holdPages`) waited out, or one another thread let go of
@@ -4161,7 +4171,7 @@ export function createCorkHost(config){
                 + ` for ${AGAIN_MS} ms`);
             return false;
         }
-        if (heldPageHandler?.(address) === true)
+        if (heldPageHandler !== null && waitedOut(address))
         {
             return true;
         }
@@ -5787,7 +5797,7 @@ export function createCorkHost(config){
          * @param {() => T} wait
          * @returns {T}
          */
-        outsideFrames: wait=>(section === null ? wait() : section.outside(wait)),
+        outsideFrames: outsideOf,
         /**
          * The bytes the run may still commit to programs: its limit less what they hold and what
          * the run has taken for itself by now - tables, rings, the cache's bodies that stay. Null
