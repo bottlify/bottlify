@@ -265,6 +265,7 @@ export function createDiagnostics(state){
         formedWaiting: 0,
         shapeMisses: 0, shapeChecked: 0, x87RelaxedReads: 0, floatMisses: 0, floatsRounded: 0,
         windowsOwn: 0,
+        framesClosed: 0,
         runMisses: 0,
         tabled: 0,
         // Stores into pages of code the runtime was told of (`storedInto`).
@@ -811,6 +812,8 @@ export function createDiagnostics(state){
             // Regions translated again with each access a window of its own after
             // they kept leaving held (`heldMissed`).
             windowsOwn: counts.windowsOwn,
+            // And those formed again asking which pages of a frame are closed.
+            framesClosed: counts.framesClosed,
             // Accesses flat regions left that lie out of the space's run, and the regions made
             // again reading the frame table for them (`runMissed`).
             runMisses: counts.runMisses,

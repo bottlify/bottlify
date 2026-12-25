@@ -1338,6 +1338,7 @@ function describeCork(cork, say){
         + `  stack code: ${cork.stackCode ?? 'not measured'}`
         + `  held entries: ${cork.heldEntries ?? 'not measured'}`
         + `  regions without windows: ${cork.windowsOwn ?? 'not measured'}`
+        + `  asking for closed pages: ${cork.framesClosed ?? 'not measured'}`
         // What code made for the space's one run left as it lies outside, and who gave the run up.
         + `  accesses past the run: ${cork.runMisses ?? 'not measured'}`
         + `  regions on the frame table for them: ${cork.tabled ?? 'not measured'}`);

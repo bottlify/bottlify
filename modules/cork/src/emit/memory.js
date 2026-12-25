@@ -415,11 +415,6 @@ function armKnown(e, stack, fixed, size){
     }
 }
 
-/** Whether a frame's entry says it is paged out. @param {E} e @param {number} entry */
-function entryAway(e, entry){
-    entryOf(e, entry).i32const(FRAME_OUT | FRAME_TRIMMED).op(I32.and);
-}
-
 /**
  * The exit of an access of `size` bytes that leaves: bytes past a page's end are held, for the
  * interpreter to make or fault byte by byte; an access inside one page faults.
@@ -455,62 +450,23 @@ function takeFrameEntry(e, size, testPages, whole){
     loadEntry(e).localTee(entry);
     entryLow(e).i32const(FRAME_CHECK | FRAME_SEAM).op(I32.and);
     e.openAccessGuard('frameBits', EMPTY);
-    // Whether the access may leave: its frame away, its bytes past a seam or, for a read under
-    // CHECK, its page or the next one closed. With no seam the next frame lies after this one
-    // and the access goes on: held there, it would leave for the interpreter at every turn.
-    // Away has CHECK too, so a seam alone, as a stack's last frame has, asks one thing.
-    if (size > 1)
-    {
-        // The compare's one bit, against SEAM moved to it.
-        crossesFrame(e, size);
-        entryOf(e, entry).i32const(Math.log2(FRAME_SEAM)).op(I32.shrU).op(I32.and);
-    }
-    if (testPages)
-    {
-        entryOf(e, entry).i32const(FRAME_CHECK).op(I32.and);
-        b.if(ValType.i32);
-        pageIndex(e, 0, whole);
-        loadFlags(e, pageFlagsAt(e.layout), size > 1 ? 'i32_16u' : 'i32_8u')
-            .i32const(size > 1 ? e.context.shut * 0x0101 : e.context.shut)
-            .op(I32.and);
-        entryAway(e, entry);
-        b.op(I32.or).else().i32const(0).end();
-    }
-    else
-    {
-        entryAway(e, entry);
-    }
-    if (size > 1)
-    {
-        b.op(I32.or);
-    }
-    // Then whether it does: not where the next page alone is closed and the bytes end before
-    // it. Nothing is called to decide it: what a call inside a loop needs saved took the
-    // loop's registers on every turn, the call never made (lz 0.84 of the time without it).
-    const nextPage = testPages && size > 1;
-    if (nextPage)
-    {
-        // The next page's flag is the test's second byte; every other reason is in its first.
-        const why = e.lazyLocal(ValType.i32, 'frameWhy');
-        b.localTee(why);
-        e.openGuard('frameHit', EMPTY);
-        b.localGet(why).i32const(0xff).op(I32.and);
-        crossesPage(e, size);
-        b.op(I32.or);
-    }
+    settleEntry(e, size, entry, whole, testPages ? 'test' : 'tested');
     e.openGuard('frameExit', EMPTY);
     const eip = e.current.eip;
     e.blockRetired--;
     e.charge();
     b.i32const(guestOf(eip)).localSet(Local.eip);
-    e.exitWithKind(Exit.FAULT, 0, e.flagsLiveAt(eip), pushFaultOf, size);
+    if (e.framesClosed)
+    {
+        e.exitWithKind(Exit.FAULT, 0, e.flagsLiveAt(eip), pushFaultOf, size);
+    }
+    else
+    {
+        // A closed page may lie beside the bytes: the interpreter makes the access, or faults it.
+        e.exitWithKind(Exit.UNTRANSLATED, HELD, e.flagsLiveAt(eip));
+    }
     e.blockRetired++;
     e.close();
-    if (nextPage)
-    {
-        e.close();
-    }
-    maskEntry(e, entry);
     e.close();
     // Either way its delta now: a memory64's, the address's high half added.
     addHigh(e, entry, whole);
@@ -974,6 +930,70 @@ export function addWindowHitHelper(m, layout, spanHit){
     past(3);
     b.call(spanHit);
     return m.function(type, locals, b);
+}
+
+/**
+ * Adds the helper `frameEntry(address, last, entry) -> delta`: the frame entry, which has
+ * CHECK, without its bits, and its low bit up where the bytes from the address to `last` past
+ * it may not take it: the frame out, trimmed or not mapped; over its end with SEAM; or, where
+ * `last` is given as its complement, the page of either end closed.
+ *
+ * @param {import('../wasm/encoder.js').ModuleBuilder} m
+ * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
+ * @returns {number} the function index
+ */
+export function addFrameEntryHelper(m, layout){
+    const { i32, i64 } = ValType;
+    const wide = layout.space !== undefined;
+    const long = layout.entryBytes === 8;
+    const entry = long ? i64 : i32;
+    const b = new Body();
+    /** The entry's low half, and whether the bytes may not take it. */
+    const [low, leaves] = [3, 4];
+    const locals = [i32, i32];
+    b.memory64 = helperMemory(layout, locals, 3);
+    const flags = pageFlagsAt(layout);
+    /** @param {boolean} end */
+    const pageOf = end=>{
+        b.localGet(0);
+        if (end)
+        {
+            b.localGet(1);
+            wide ? b.op(I64.extendU).op(I64.add) : b.op(I32.add);
+        }
+        if (wide)
+        {
+            b.i64const(12n).op(I64.shrU).op(I64.wrap).i32const(spacePagesMask(layout)).op(I32.and);
+        }
+        else
+        {
+            b.i32const(12).op(I32.shrU);
+        }
+        b.loadAt('i32_8u', flags);
+    };
+    b.localGet(2);
+    long && b.op(I64.wrap);
+    b.localTee(low).i32const(FRAME_CHECK | FRAME_CLOSED | FRAME_OUT | FRAME_TRIMMED).op(I32.and)
+        .i32const(FRAME_CHECK | FRAME_CLOSED).op(I32.ne).localSet(leaves);
+    b.localGet(1).i32const(0).op(I32.ltS);
+    b.if(EMPTY);
+    b.localGet(1).i32const(-1).op(I32.xor).localSet(1);
+    pageOf(false);
+    pageOf(true);
+    b.op(I32.or).i32const(shutTo(layout, false)).op(I32.and).localGet(leaves).op(I32.or)
+        .localSet(leaves);
+    b.end();
+    // Over the frame's end, against SEAM moved to the compare's bit.
+    b.localGet(0);
+    wide && b.op(I64.wrap);
+    b.i32const(0xffff).op(I32.and).localGet(1).op(I32.add).i32const(0xffff).op(I32.gtU)
+        .localGet(low).i32const(Math.log2(FRAME_SEAM)).op(I32.shrU).op(I32.and)
+        .localGet(leaves).op(I32.or).localSet(leaves);
+    b.localGet(2);
+    long ? b.i64const(DELTA_MASK).op(I64.and).localGet(leaves).op(I64.extendU).op(I64.or)
+        : b.i32const(~FRAME_ENTRY_BITS).op(I32.and).localGet(leaves).op(I32.or);
+    return m.function(m.type({ params: [wide ? i64 : i32, i32, entry], results: [entry] }),
+        locals, b);
 }
 
 /**
@@ -3997,34 +4017,69 @@ export const FRAME_REACH = 0x10000;
  * @param {number} type
  */
 function openWindow(e, width, first, whole, pages, type){
-    const { b } = e;
     frameSlot(e, whole);
     loadEntry(e).localTee(first);
     entryLow(e).i32const(FRAME_CHECK | FRAME_SEAM).op(I32.and);
     e.openAccessGuard('frameBits', type);
-    if (pages === 'leave')
+    settleEntry(e, width, first, whole, pages);
+}
+
+/**
+ * Makes the entry with a bit in `local` the delta of `width` bytes at `addr`, its low bit up
+ * where they may not take it, which is pushed. SEAM alone, as a stack's last frame has, asks
+ * here whether they run past the frame's end. CHECK is rare, and a call kept for it had V8 save
+ * registers about it, never made: a region takes no frame of its to have a closed page, leaves
+ * where one has, and is formed again asking `frameEntry` (`FrameFallback.CLOSED`).
+ *
+ * @param {E} e @param {number} width @param {number} local
+ * @param {boolean | number} whole  where the address is held @param {ClosedPages} pages
+ */
+function settleEntry(e, width, local, whole, pages){
+    const { b } = e;
+    const long = e.layout.entryBytes === 8;
+    entryOf(e, local).i32const(FRAME_CHECK).op(I32.and);
+    b.if(deltaType(e.layout));
+    if (pages === 'leave' || !e.framesClosed)
     {
-        entryOf(e, first).i32const(FRAME_CHECK).op(I32.and);
+        long ? b.i64const(1n) : b.i32const(1);
     }
     else
     {
-        // The compare's 0 or 1 and the entry is CHECK's bit.
-        notClosedAlone(e, first);
-        entryOf(e, first).op(I32.and);
-        if (pages === 'test')
-        {
-            closedUnder(e, first, width, whole);
-            b.op(I32.or);
-        }
+        pushGuest(e, whole);
+        b.i32const(pages === 'test' ? ~(width - 1) : width - 1).localGet(local)
+            .call(e.context.frameEntry);
     }
+    b.else().localGet(local);
+    long ? b.i64const(BigInt(FRAME_SEAM)).op(I64.xor) : b.i32const(FRAME_SEAM).op(I32.xor);
     if (width > 1)
     {
-        // SEAM's bit, by the compare's 0 or 1.
-        entryOf(e, first).i32const(1).op(I32.shrU);
         crossesFrame(e, width);
-        b.op(I32.and).op(I32.or);
+        long ? b.op(I64.extendU).op(I64.or) : b.op(I32.or);
     }
-    maskEntry(e, first);
+    b.end().localTee(local);
+    entryLow(e).i32const(1).op(I32.and);
+}
+
+/** Pushes the address a helper takes (`frameEntry`), as `pageIndex` finds it.
+ * @param {E} e @param {boolean | number} whole */
+function pushGuest(e, whole){
+    const { b } = e;
+    if (e.layout.space === undefined)
+    {
+        b.localGet(Local.addr);
+    }
+    else if (typeof whole === 'number')
+    {
+        b.i64const(BigInt(whole));
+    }
+    else if (e.space !== null && whole && !e.space.flat)
+    {
+        b.localGet(e.space.whole);
+    }
+    else
+    {
+        b.localGet(Local.addr).op(I64.extendU);
+    }
 }
 
 /** The end of `openWindow`'s branch.
@@ -4044,44 +4099,6 @@ function closeWindow(e, first, whole){
 function notClosedAlone(e, local){
     entryOf(e, local).i32const(FRAME_CHECK | FRAME_CLOSED | FRAME_OUT | FRAME_TRIMMED)
         .op(I32.and).i32const(FRAME_CHECK | FRAME_CLOSED).op(I32.ne);
-}
-
-/**
- * Pushes whether a closed page lies under a `width`-byte window at `addr` in a frame whose
- * entry `first` holds (0 without CHECK). A page found open stays known open (`openPage`,
- * plus one) until the run leaves or a call comes back (`loadState`), so a loop's turns in
- * it load no flags. The program closes a page in a host call, which the run leaves for;
- * another executor's close is found at this one's next slice, as a frame it remaps is.
- *
- * @param {E} e @param {number} first @param {number} width @param {boolean | number} whole
- */
-function closedUnder(e, first, width, whole){
-    const { b } = e;
-    const low = e.lazyLocal(ValType.i32, 'pageLow');
-    const high = e.lazyLocal(ValType.i32, 'pageHigh');
-    const open = e.lazyLocal(ValType.i32, 'openPage');
-    const shut = e.lazyLocal(ValType.i32, 'pagesShut');
-    const table = pageFlagsAt(e.layout);
-    entryOf(e, first).i32const(FRAME_CHECK).op(I32.and);
-    b.if(ValType.i32);
-    pageIndex(e, 0, whole);
-    b.localTee(low);
-    pageIndex(e, width - 1, whole);
-    b.localTee(high).op(I32.ne);
-    b.localGet(low).i32const(1).op(I32.add).localGet(open).op(I32.ne).op(I32.or);
-    b.if(ValType.i32);
-    b.localGet(low);
-    loadFlags(e, table, 'i32_8u');
-    b.localGet(high);
-    loadFlags(e, table, 'i32_8u').op(I32.or).i32const(e.context.shut).op(I32.and)
-        .localTee(shut);
-    b.op(I32.eqz).localGet(low).localGet(high).op(I32.eq).op(I32.and);
-    b.if(EMPTY);
-    b.localGet(low).i32const(1).op(I32.add).localSet(open);
-    b.end();
-    b.localGet(shut);
-    b.else().i32const(0).end();
-    b.else().i32const(0).end();
 }
 
 /**

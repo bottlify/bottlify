@@ -14,7 +14,9 @@
  * or the whole program, to the variant that holds; the old code goes.
  */
 
-import { FRAME_SEAM, frameBits } from '@bottlify/cellar';
+import {
+    FRAME_CHECK, FRAME_CLOSED, FRAME_OUT, FRAME_SEAM, frameBits,
+} from '@bottlify/cellar';
 import { planRegion, seamStop } from '../emit/memory.js';
 import { FrameFallback, regionMark } from '../emit/region.js';
 import { recorded } from '../region.js';
@@ -490,20 +492,38 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
     /** @type {RegionRecord[]} */
     let leaving = [];
     let heldSpan = 0;
+    /** Whether a region reads frames taken to have no closed page (`settleEntry`).
+     * @param {RegionRecord} record */
+    const takesOpen = record=>((record.frameFallback ?? 0) & FrameFallback.CLOSED) === 0
+        && (!record.flat || ((record.frameFallback ?? 0) & FrameFallback.TABLE) !== 0);
     /** @param {RegionRecord} record */
     const countHeld = record=>{
-        if (record.ownWindows || !rt.facts.holds(record.facts, heldAddress))
+        if (record.ownWindows && !takesOpen(record)
+            || !rt.facts.holds(record.facts, heldAddress))
         {
             return;
         }
         record.heldMisses = record.heldSpan === heldSpan ? (record.heldMisses ?? 0) + 1 : 1;
         record.heldSpan = heldSpan;
         // The key last: it is a number past 31 bits, an object of the heap each time.
-        if (record.heldMisses >= HELD_OWN
-            && !ownKeys.has(keyOf(record.entry, record.entryTop)))
+        if (record.heldMisses >= HELD_OWN && (takesOpen(record)
+            || !ownKeys.has(keyOf(record.entry, record.entryTop))))
         {
             leaving.push(record);
         }
+    };
+    /** Whether a frame of the process has a closed page and lies in the RAM. */
+    const hasClosed = ()=>{
+        const table = frameTableOf(memory, layout);
+        for (let frame = 0; frame < table.length; frame++)
+        {
+            if ((frameBits(table, frame) & (FRAME_CHECK | FRAME_CLOSED | FRAME_OUT))
+                === (FRAME_CHECK | FRAME_CLOSED))
+            {
+                return true;
+            }
+        }
+        return false;
     };
     /**
      * The interpreter made an access at `eip` a flat region left, finding nothing where the
@@ -541,7 +561,8 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
     };
     /** A window can fail for a branch never taken, or lie over a seam of the frames that
      * none of its accesses crosses: every turn of its loop then left to the host.
-     * Rebuild frequent misses with each access a window of its own. One of a flat region's
+     * Rebuild frequent misses with each access a window of its own - first asking the pages of
+     * a frame, where the process has closed ones (`FrameFallback.CLOSED`). One of a flat region's
      * while the program has memory off the run is a miss of that first (`runMissed`): rebuilt
      * so, the region reached the frame table with none of its accesses grouped.
      * @param {number} eip @param {number} [mark]  of the flat region that left (`regionMark`)
@@ -560,12 +581,26 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
         }
         const going = leaving;
         leaving = [];
-        for (const record of going)
-        {
-            ownKeys.add(keyOf(record.entry, record.entryTop));
+        const closed = going.some(takesOpen) && hasClosed();
+        const again = going.filter(record=>{
+            const key = keyOf(record.entry, record.entryTop);
+            if (closed && takesOpen(record))
+            {
+                frameFallbacks.set(key, (frameFallbacks.get(key) ?? 0) | FrameFallback.CLOSED);
+                counts.framesClosed++;
+                return true;
+            }
+            if (ownKeys.has(key))
+            {
+                // It means its exits: counted from nothing, the frames are looked over seldom.
+                record.heldMisses = 0;
+                return false;
+            }
+            ownKeys.add(key);
             counts.windowsOwn++;
-        }
-        unpublish(going, 'form');
+            return true;
+        });
+        unpublish(again, 'form');
         return leaving;
     };
 
