@@ -77,7 +77,8 @@ import { takeTab } from '../lib/take-tab.mjs';
 import { gpuTraceLines, takeGpuTrace } from '../lib/gpu-trace.mjs';
 import { fetchNativeHeap, nameNativeHeap, nativeHeapLines, startNativeHeap } from '../lib/native-heap.mjs';
 import { SYMBOLS_DIR } from '../lib/electron-sym/where.mjs';
-import { describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames, describeRun,
+import { describeNeed, describeWakes,
+    describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames, describeRun,
     describeHeldTwice, describeLinks, describeModuleLives, describePageFile, describeProcesses,
     describeRelinked, describeReturns, describeRunCache, describeRunPlaces, describeBottle,
     describeEntryHash,
@@ -1384,6 +1385,15 @@ function describe(result, context, calls, symbols){
     say(`  entry image: ${context.executableBytes} bytes`);
     say(`  mode: ${context.mode}`);
     for (const line of describeTogether(result.together))
+    {
+        say(`  ${line}`);
+    }
+    for (const line of describeNeed(result.executorNeed, result.executorRoom))
+    {
+        say(`  ${line}`);
+    }
+    for (const line of describeWakes(result.wakes,
+        (result.executors?.remotes ?? []).map((/** @type {any} */ one)=>one.spent)))
     {
         say(`  ${line}`);
     }
