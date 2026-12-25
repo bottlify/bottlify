@@ -6524,6 +6524,7 @@ function twoBlockRuntime(image, low){
         },
         /** @param {import('@bottlify/cellar').Frames['kindOf']} [kindOf] */
         diagnostics: kindOf=>({ ...image.diagnostics(kindOf), belowBlock: low.diagnostics() }),
+        figures: ()=>({ ...image.figures(), belowBlock: low.figures() }),
         // Into one record kept, as each runtime's own: asked at every slice.
         counters: ()=>{
             const first = /** @type {Record<string, any>} */ (image.counters());

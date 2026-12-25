@@ -203,7 +203,9 @@ test('long mode, below 4 GiB and past it, is translated before it runs', async()
         {
             h.runSlice(1000);
         }
-        assert.deepEqual([h.halted(), h.readReg64('rax'), h.interpretedSteps?.() ?? 0],
-            [true, 3n, 0], at.toString(16));
+        const { retired, allRetired, belowBlock } = h.corkFigures();
+        assert.deepEqual([h.halted(), h.readReg64('rax'),
+            allRetired - retired - belowBlock.retired],
+        [true, 3n, 0], at.toString(16));
     }
 });
