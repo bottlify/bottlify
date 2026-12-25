@@ -675,3 +675,25 @@ test('in a bottle of 256 MB, whose stash is a share of it, the largest lend is r
     assert.equal(lender.lend(0, length, 'level', false, true), -1);
     assert.ok(lender.lend(0, 4 * MIB, 'level', false, true) >= 0, 'one the stash holds');
 });
+
+test('the roots of a thread read the memory through one view, that of the root that needed most',
+    async()=>{
+        const { ram, lending, placed, borrowing, run } = await lendingOver(1 << 16);
+        const other = placeLending(run, STASH_BYTES);
+        const from = ram.byteOffset;
+        const idle = createBorrower(lending, placed, borrowing, unexpected, from);
+        const busy = createBorrower(other, placed, borrowing, unexpected, from);
+        const [whole, past] = [idle.memory(16), idle.past(16)];
+        const { buffer } = whole;
+        /** @type {WebAssembly.Memory} */ (lending.memory).grow(16);
+        const { byteLength } = /** @type {WebAssembly.Memory} */ (lending.memory).buffer;
+        assert.ok(byteLength > buffer.byteLength);
+        const longer = busy.memory(byteLength);
+        assert.equal(longer.byteLength, byteLength);
+        assert.ok(idle.memory(16) === longer && longer !== whole, 'the idle one\'s is it too');
+        const further = busy.past(byteLength - from);
+        assert.ok(idle.past(16) === further && further !== past);
+        assert.ok(further.buffer === longer.buffer, 'one buffer for both');
+        idle.close();
+        busy.close();
+    });
