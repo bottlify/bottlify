@@ -4720,6 +4720,29 @@ export function createRenderer(services){
     };
 
     /**
+     * One level of one slice of a texture, as a pass draws into it or a shader reads it: one view
+     * for the texture's life, so that what is done each frame - levels made, a target resolved -
+     * makes no view and no bind group, which only the browser's collector gives back.
+     *
+     * @param {any} backing @param {number} level @param {number | null} slice  null of a volume
+     * @param {string} [format]  the texture's own by default
+     * @param {string} [aspect]
+     */
+    const levelView = (backing, level, slice, format, aspect = 'all')=>{
+        const kept = backing.levelViews ??= new Map();
+        const key = `${level}:${slice}:${format}:${aspect}`;
+        let view = kept.get(key);
+        if (!view)
+        {
+            view = backing.texture.createView({ label: `d3d10:level:${level}`, format, aspect,
+                baseMipLevel: level, mipLevelCount: 1, ...slice === null ? { dimension: '3d' }
+                    : { dimension: '2d', baseArrayLayer: slice, arrayLayerCount: 1 } });
+            kept.set(key, view);
+        }
+        return view;
+    };
+
+    /**
      * A depth texture's level and slice read back into a staging resource:
      * WebGPU copies no depth with stencil, and no 24-bit depth, out of a
      * texture, so a compute pass loads every texel and writes the words
@@ -4763,9 +4786,7 @@ export function createRenderer(services){
             usage: BufferUsage.STORAGE | BufferUsage.COPY_SRC, keep: false, gpuOnly: true });
         out.markRead();
         /** @param {string} aspect */
-        const view = aspect=>from.texture.createView({ label: `d3d10:depth-readback:${aspect}`,
-            dimension: '2d', aspect, baseMipLevel: src.level, mipLevelCount: 1,
-            baseArrayLayer: src.slice, arrayLayerCount: 1 });
+        const view = aspect=>levelView(from, src.level, src.slice, undefined, aspect);
         const entries = [{ binding: 0, resource: view('depth-only') },
             ...(shape.stencil ? [{ binding: 1, resource: view('stencil-only') }] : []),
             { binding: 2, resource: { buffer: out.gpu, offset: 0, size: Math.max(16, bytes) } }];
@@ -4845,9 +4866,7 @@ export function createRenderer(services){
             ids: [backing.id],
             pipeline: depthWritePipelines(format),
             stencil,
-            view: backing.texture.createView({ label: 'd3d10:depth-upload', dimension: '2d',
-                baseMipLevel: level, mipLevelCount: 1, baseArrayLayer: slice,
-                arrayLayerCount: 1 }),
+            view: levelView(backing, level, slice),
             surface: { width: geometry.width, height: geometry.height, format,
                 label: 'd3d10:depth-upload' },
             entries: [{ binding: 0, resource: { buffer: buffer.gpu, offset: 0,
@@ -5021,15 +5040,11 @@ export function createRenderer(services){
         {
             for (let level = range.mip + 1; level < range.mip + range.levels; level++)
             {
-                /** @param {number} mip @param {string} label */
-                const view = (mip, label)=>backing.texture.createView({
-                    label, format, dimension, baseMipLevel: mip, mipLevelCount: 1,
-                    ...volume ? {} : { baseArrayLayer: slice, arrayLayerCount: 1 },
-                });
                 const geometry = backing.layout.levels[level];
-                const target = view(level, 'd3d10:mips:target');
+                const layer = volume ? null : slice;
+                const target = levelView(backing, level, layer, format);
                 const entries = [
-                    { binding: 0, resource: view(level - 1, 'd3d10:mips:source') },
+                    { binding: 0, resource: levelView(backing, level - 1, layer, format) },
                     { binding: 1, resource: mipSampler },
                 ];
                 for (let depthSlice = 0; depthSlice < (volume ? geometry.depth : 1); depthSlice++)
@@ -5118,20 +5133,13 @@ export function createRenderer(services){
             steps: [{
                 surface: {
                     texture: to.texture,
-                    view: to.texture.createView({
-                        label: `d3d10:${kind}:target`, format: written, dimension: '2d',
-                        baseMipLevel: level, mipLevelCount: 1, baseArrayLayer: slice,
-                        arrayLayerCount: 1,
-                    }),
+                    view: levelView(to, level, slice, written),
                     width: geometry.width,
                     height: geometry.height,
                     format: written,
                     label: `d3d10:${kind}`,
                 },
-                entries: [{ binding: 0, resource: from.texture.createView({
-                    label: `d3d10:${kind}:source`, format, dimension: '2d', baseMipLevel: 0,
-                    mipLevelCount: 1, baseArrayLayer: 0, arrayLayerCount: 1,
-                }) }],
+                entries: [{ binding: 0, resource: levelView(from, 0, 0, format) }],
             }],
         });
         wroteOnGpu(to);
