@@ -5,10 +5,11 @@
  */
 
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { collectionsOf, regionsOf } from './webkit.mjs';
+import { bottleOf, collectionsOf, regionsOf } from './webkit.mjs';
 
 const MB = 1048576;
 
@@ -42,6 +43,21 @@ test('the engine\'s log is read heap by heap: what stood between two, what a ful
         { heap: '0xa', count: 2, full: 1, alive: 50 * 1024, made: 8000, pauses: 5, longest: 2.5 },
         { heap: '0xb', count: 1, full: 0, alive: 0, made: 0, pauses: 0.5, longest: 0.5 }]);
 });
+
+test('a memory\'s pages of zeros are counted among those in, and pages never touched are not',
+    async t=>{
+        // 96 MB of one shared memory: a third of ones, a third of zeros written, a third untouched.
+        const child = spawn(process.execPath, ['-e', `const third = 32 * 1048576;
+            globalThis.held = new Uint8Array(new SharedArrayBuffer(3 * third));
+            held.fill(1, 0, 2 * third).fill(0, third, 2 * third);
+            process.stdout.write('ready');
+            setInterval(()=>held[0], 1000);`], { stdio: ['ignore', 'pipe', 'inherit'] });
+        t.after(()=>child.kill('SIGKILL'));
+        await once(child.stdout, 'data');
+        const { resident, zero } = bottleOf(/** @type {number} */ (child.pid));
+        assert.equal(Math.round(resident / MB), 64);
+        assert.equal(Math.round(zero / MB), 32);
+    });
 
 test('without a program it says so and fails, and gives no figure', ()=>{
     const { stdout, stderr, status } = spawnSync(process.execPath,
