@@ -217,7 +217,7 @@ class HeldRoom {
  * @typedef {{ holding: Set<{ release: () => void }>,
  *     owned: FinalizationRegistry<{ release: () => void }>,
  *     letGo: (held: HeldRoom) => void, leave: (room: Room) => void,
- *     roomOf: (name: string, length: number, whole: boolean) => Room }} HeldRooms
+ *     roomOf: (name: string, length: number, whole: boolean, least?: number) => Room }} HeldRooms
  */
 
 /**
@@ -405,16 +405,28 @@ export function createScratches(hold, reserve = null){
             counted(room.name, room.size, -1);
             keep(room);
         },
-        roomOf(name, length, whole){
-            const size = roomFor(length);
+        roomOf(name, length, whole, least = length){
             spare.asked[name] = (spare.asked[name] ?? 0) + 1;
-            const kept = spareFor(name, size);
+            const kept = spareFor(name, roomFor(length));
             if (kept !== null)
             {
                 counted(name, kept.size, 1);
                 return kept;
             }
             const key = freeKeys.get(name)?.pop() ?? `${name}/${++keys}`;
+            // Half as much for as long as less will do, nobody waited for yet.
+            for (let pieces = Math.floor(length / least); pieces > 1; pieces >>= 1)
+            {
+                const size = roomFor(pieces * least);
+                const got = ask(key, size, whole ? undefined : ZERO);
+                if (got !== null)
+                {
+                    spare.taken[name] = (spare.taken[name] ?? 0) + 1;
+                    counted(name, size, 1);
+                    return { name, key, size, got, since: 0, zero: !whole };
+                }
+            }
+            const size = roomFor(least);
             return { name, key, size, got: take(name, key, size, !whole), since: 0,
                 zero: !whole };
         },
@@ -611,15 +623,17 @@ export function createScratches(hold, reserve = null){
         /**
          * Memory of `length` bytes, zero - but with `whole`, whose caller writes all of it
          * next - kept until `release`: held in the cache under `name`, as any body is placed.
-         * Every hold is one of its own, two of one name included.
+         * With `least`, which `length` is a multiple of, as many times that as there is room for.
          *
          * @param {string} name @param {number} length @param {boolean} [whole]
+         * @param {number} [least]
          * @returns {Held}
          */
-        hold(name, length, whole = false){
+        hold(name, length, whole = false, least = length){
             counts.holds++;
-            const held = new HeldRoom(rooms, rooms.roomOf(name, length, whole), length,
-                whole);
+            const room = rooms.roomOf(name, length, whole, least);
+            const held = new HeldRoom(rooms, room, room.size >= length ? length
+                : Math.floor(room.size / least) * least, whole);
             holding.add(held);
             return held;
         },

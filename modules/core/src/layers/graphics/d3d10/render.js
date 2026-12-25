@@ -116,7 +116,7 @@ const DEPTH_DIMENSIONS = new Set([RESOURCE_DIMENSION.TEXTURE2D, RESOURCE_DIMENSI
  * @property {boolean} [rg11b10Renderable]  Likewise, rg11b10ufloat-renderable.
  * @property {GuestStorage} [guest]  Where a resource the program maps keeps the bytes a
  *     map hands out: guest memory, so a map is an address and no copy.
- * @property {(name: string, length: number, whole?: boolean)
+ * @property {(name: string, length: number, whole?: boolean, least?: number)
  *     => import('../../cache/scratch.js').Held} [holds]
  *     Where each resource's bytes are held for its life (`backingOf`): the run's cache
  *     (`cache/scratch.js` `hold`). Required.
@@ -175,6 +175,8 @@ const DEPTH_FAMILIES = new Set([DXGI_FORMAT.R32_TYPELESS, DXGI_FORMAT.R32_FLOAT,
 
 /** The most a texel upload takes of the bottle at a time, on its way to the GPU. */
 const PASSING_BYTES = 4 << 20;
+/** What a fill's room is made of: whole elements, of three dwords too. */
+const FILL_BYTES = 12288;
 
 /** The formats whose fourth byte is unused, kept on the GPU as an alpha of one. */
 const X8_FORMATS = new Set([DXGI_FORMAT.B8G8R8X8_UNORM, DXGI_FORMAT.B8G8R8X8_UNORM_SRGB,
@@ -1218,6 +1220,16 @@ export function createRenderer(services){
     };
 
     /**
+     * Room for bytes on their way, `rows` of them at a time: as many as `PASSING_BYTES` holds, or
+     * as the bottle has room for in one piece, down to one.
+     *
+     * @param {number} rows @param {number} rowBytes
+     */
+    const passingRoom = (rows, rowBytes)=>holds('d3d10/passing',
+        Math.min(rows, Math.max(1, Math.floor(PASSING_BYTES / rowBytes))) * rowBytes, true,
+        rowBytes);
+
+    /**
      * First bytes put where a map finds them: a resource kept in the program's memory alone.
      *
      * @param {any} backing @param {number} at  the subresource's offset in the resource
@@ -1227,8 +1239,8 @@ export function createRenderer(services){
     const guestGiven = (backing, at, geometry, data, pitch, slicePitch)=>{
         const guest = /** @type {GuestStorage} */ (services.guest);
         const { rowPitch, depthPitch } = geometry;
-        const most = Math.min(geometry.rows, Math.max(1, Math.floor(PASSING_BYTES / rowPitch)));
-        const room = holds('d3d10/passing', most * rowPitch, true);
+        const room = passingRoom(geometry.rows, rowPitch);
+        const most = Math.floor(room.bytes.length / rowPitch);
         try
         {
             for (let z = 0; z < geometry.depth; z++)
@@ -2264,8 +2276,8 @@ export function createRenderer(services){
         const is3D = resource.dimension === D3D10_RESOURCE_DIMENSION.TEXTURE3D;
         const x = region.left / layout.texelBytes * edge;
         const width = Math.min(x + rowBytes / layout.texelBytes * edge, geometry.width) - x;
-        const most = Math.min(region.rows, Math.max(1, Math.floor(PASSING_BYTES / rowBytes)));
-        const room = holds('d3d10/passing', most * rowBytes, true);
+        const room = passingRoom(region.rows, rowBytes);
+        const most = Math.floor(room.bytes.length / rowBytes);
         try
         {
             for (let z = 0; z < region.depth; z++)
@@ -2560,8 +2572,8 @@ export function createRenderer(services){
      * @param {any} resource @param {number} start @param {number} end @param {Uint8Array} element
      */
     const fillBytes = (resource, start, end, element)=>{
-        const most = Math.min(end - start, PASSING_BYTES);
-        const room = holds('d3d10/passing', most, true);
+        const room = passingRoom(Math.ceil((end - start) / FILL_BYTES), FILL_BYTES);
+        const most = Math.min(end - start, room.bytes.length);
         try
         {
             for (let at = 0; at < most; at++)

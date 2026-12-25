@@ -161,7 +161,7 @@ const PREDICATE_QUERIES = new Set([
 /**
  * A device's options: one that draws is handed the run's holds with its backend.
  *
- * @typedef {(name: string, length: number, whole?: boolean)
+ * @typedef {(name: string, length: number, whole?: boolean, least?: number)
  *     => import('../../cache/scratch.js').Held} Holds
  * @typedef {DeviceSettings & ({ backend?: null, holds?: Holds } | {
  *     backend: object, holds: Holds })} DeviceOptions
