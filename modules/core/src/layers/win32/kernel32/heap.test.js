@@ -3788,6 +3788,19 @@ test('a heap\'s block of frames of its own zeroes the kept frames it takes, and 
     assert.deepEqual(calls, [[GRANULARITY, 9 * GRANULARITY]], 'the guest heap\'s too, in one call');
 });
 
+test('a block asked for lowest has the lowest hole it fits, the newest any other', ()=>{
+    const allocator = createHeapAllocator({ base: 0x100000, size: 0x1000000 });
+    const ask = { alignment: 0x10000, lowest: true };
+    const [low, , high] = [0, 1, 2, 3].map(()=>allocator.allocate(0x40000));
+    allocator.free(low);
+    allocator.free(high);
+    assert.equal(allocator.allocate(0x40000, ask), low);
+    assert.equal(allocator.allocate(0x40000, ask), high, 'then the next');
+    allocator.free(high);
+    assert.ok(allocator.allocate(0x50000, ask) > high, 'a hole too small is passed over');
+    assert.equal(allocator.allocate(0x2000000, ask), 0, 'none');
+});
+
 test('a 32-bit process\'s whole blocks lie as any others, side by side', ()=>{
     const allocator = createHeapAllocator({ base: 0x100000, size: 0x100000 });
     assert.deepEqual([1, 2, 3].map(()=>allocator.allocate(0x12000, { whole: true })),
