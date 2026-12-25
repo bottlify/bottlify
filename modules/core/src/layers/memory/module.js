@@ -110,7 +110,9 @@ export function createMemoryModule(){
             // The module contract describes an API as an open record, so the shape
             // this layer needs from cpu is asserted here rather than inferred.
             const cpu = /** @type {import('./internal/accessors.js').RawMemory & {
-                pin: (low: number, high: number) => boolean }} */ (
+                pin: (low: number, high: number) => boolean,
+                pinRun: (low: number, high: number) => boolean,
+                unpinRun: (low: number, high: number) => void }} */ (
                 /** @type {unknown} */ (host.requireApi('cpu')));
             const log = host.requireApi('log');
 
@@ -127,10 +129,13 @@ export function createMemoryModule(){
              *          reader: DwordReader | null,
              *          writers: import('./internal/writers.js').WriterAccount | null,
              *          holds: ReturnType<typeof createPageHolds> | null,
+             *          pinnedRuns: { held: number, bytes: number, apart: number,
+             *              refused: number } | null,
              *          disposed: boolean }}
              */
             const state = {
                 regions: null, accessors: null, reader: null, writers: null, holds: null,
+                pinnedRuns: null,
                 disposed: false,
             };
             state.regions = createRegionMap({
@@ -278,6 +283,9 @@ export function createMemoryModule(){
                 }
                 return start;
             };
+            /** What `pinnedRuns` answers. */
+            const pinnedRuns = { held: 0, bytes: 0, apart: 0, refused: 0 };
+            state.pinnedRuns = pinnedRuns;
             /**
              * A compare-exchange can store on the first attempt. Settle
              * loans and check the current mapping before taking ownership.
@@ -310,19 +318,60 @@ export function createMemoryModule(){
                 return ramQuads;
             };
             /**
-             * A swap no one access makes is a read and a write, which only a process with
-             * one executor may do: beside another, its store between the two would be undone.
+             * A swap no one access makes, a read and a write: beside another executor, across two
+             * quadwords it is made as the guest's own split lock is (`lockHeld`), its bytes the
+             * guest's and writable first; elsewhere a store between the two would be undone.
              *
-             * @param {number} address
+             * @template T
+             * @param {number} address @param {4 | 8} length @param {() => T} swap
+             * @returns {T}
              */
-            const alone = address=>{
-                if (/** @type {any} */ (cpu).executorBell() !== null)
+            const inSteps = (address, length, swap)=>{
+                if (/** @type {any} */ (cpu).executorBell() === null)
+                {
+                    return swap();
+                }
+                if (address % 8 + length <= 8 || sharedWords(0) === null)
                 {
                     throw new Error('memory: the word at 0x'
                         + `${wholeAddress(address).toString(16)} cannot be swapped in one step`
                         + ' beside another executor');
                 }
+                atomicDestination(address, length);
+                return /** @type {any} */ (cpu).lockHeld(swap);
             };
+            /**
+             * The dword across two quadwords: apart from the swap every lock makes, whose
+             * arguments a closure of its own would keep on the heap at each call.
+             *
+             * @param {number} address @param {number} expected @param {number} value
+             */
+            const swapSplit32 = (address, expected, value)=>inSteps(address, 4, ()=>{
+                const was = state.accessors.readU32(address);
+                if (was === expected >>> 0)
+                {
+                    state.accessors.writeU32(address, value);
+                }
+                return was;
+            });
+            /** The same of a quadword. @param {number} address @param {bigint} expected @param {bigint} value */
+            const swapSplit64 = (address, expected, value)=>inSteps(address, 8, ()=>{
+                const was = BigInt(state.accessors.readU32(address))
+                    | BigInt(state.accessors.readU32(address + 4)) << 32n;
+                if (was === BigInt.asUintN(64, expected))
+                {
+                    // An unaligned word can straddle two unrelated frames.
+                    state.accessors.writeInto(address, 8, (/** @type {Uint8Array} */ part,
+                        /** @type {number} */ offset)=>
+                    {
+                        for (let i = 0; i < part.length; i++)
+                        {
+                            part[i] = Number((value >> BigInt((offset + i) * 8)) & 255n);
+                        }
+                    });
+                }
+                return was;
+            });
             /**
              * An unaligned dword swapped with the aligned quadword it lies in.
              *
@@ -771,7 +820,7 @@ export function createMemoryModule(){
                     return 0;
                 },
                 readF32sInto: (/** @type {number} */ address, /** @type {number} */ count,
-                    /** @type {number[] | Float32Array} */ into)=>
+                    /** @type {number[]} */ into)=>
                 {
                     if (live())
                     {
@@ -802,6 +851,42 @@ export function createMemoryModule(){
                     }
                 },
                 placedRun,
+                /**
+                 * Where a span lies whole in the shared RAM (`placedRun`), for a reader that
+                 * keeps the place until `unpinRun`: its frames are pinned meanwhile, so they
+                 * neither move nor are paged out. -1, and nothing pinned, where they lie apart
+                 * or cannot be pinned.
+                 *
+                 * @param {number} address @param {number} length
+                 */
+                pinnedRun: (address, length)=>{
+                    const whole = wholeAddress(address);
+                    // Pinned first: bringing a frame back may put it elsewhere.
+                    if (!live() || !cpu.pinRun(whole, whole + length))
+                    {
+                        pinnedRuns.refused++;
+                        return -1;
+                    }
+                    const at = placedRun(whole, length);
+                    if (at < 0)
+                    {
+                        cpu.unpinRun(whole, whole + length);
+                        pinnedRuns.apart++;
+                        return -1;
+                    }
+                    pinnedRuns.held++;
+                    pinnedRuns.bytes += length;
+                    return at;
+                },
+                /** Lets go of a run `pinnedRun` placed. @param {number} address
+                 * @param {number} length */
+                unpinRun: (address, length)=>{
+                    pinnedRuns.held--;
+                    pinnedRuns.bytes -= length;
+                    cpu.unpinRun(wholeAddress(address), wholeAddress(address) + length);
+                },
+                /** The runs held in place now, their bytes, and how often one was refused and why. */
+                pinnedRuns: ()=>({ ...pinnedRuns }),
                 /**
                  * Lend one writable, unbroken range of this run's RAM. Pin
                  * before translating, make source pages private, and charge
@@ -872,6 +957,8 @@ export function createMemoryModule(){
                  */
                 makeRuns: (length, count)=>live()
                     && /** @type {any} */ (cpu).makeRuns(length, count),
+                /** The bytes that may still be committed (the cpu layer's `commitRoom`), or null. */
+                commitRoom: ()=>(live() ? /** @type {any} */ (cpu).commitRoom() : null),
                 /**
                  * @param {number} at @param {number} length @param {unknown} pages
                  * @param {(reason: string) => void} [refused]
@@ -1022,20 +1109,13 @@ export function createMemoryModule(){
                     {
                         return swapInside(address, within8, expected >>> 0, value >>> 0);
                     }
-                    alone(address);
-                    const was = state.accessors.readU32(address);
-                    if (was === expected >>> 0)
-                    {
-                        state.accessors.writeU32(address, value);
-                    }
-                    return was;
+                    return swapSplit32(address, expected, value);
                 },
                 /**
                  * The same for a quadword, as `lock cmpxchg8b` takes one: a
                  * 64-bit word the guest's threads move that way -- a counter's
                  * last answer, an SList's header -- moved by the host too.
-                 * Indivisible where the RAM is shared and the address
-                 * 8-aligned; a read then a write elsewhere.
+                 * Indivisible wherever it lies, as the guest's own is.
                  *
                  * @param {number} address @param {bigint} expected @param {bigint} value
                  * @returns {bigint}  what the quadword held, unsigned
@@ -1059,22 +1139,7 @@ export function createMemoryModule(){
                         }
                         return was;
                     }
-                    alone(address);
-                    const was = BigInt(state.accessors.readU32(address))
-                        | BigInt(state.accessors.readU32(address + 4)) << 32n;
-                    if (was === BigInt.asUintN(64, expected))
-                    {
-                        // An unaligned word can straddle two unrelated frames.
-                        state.accessors.writeInto(address, 8, (/** @type {Uint8Array} */ part,
-                            /** @type {number} */ offset)=>
-                        {
-                            for (let i = 0; i < part.length; i++)
-                            {
-                                part[i] = Number((value >> BigInt((offset + i) * 8)) & 255n);
-                            }
-                        });
-                    }
-                    return was;
+                    return swapSplit64(address, expected, value);
                 },
                 /**
                  * A pointer of `bytes` bytes - 4 in a 32-bit process, 8 in a
@@ -1184,6 +1249,9 @@ export function createMemoryModule(){
                     // What the graphics worker's lends cost the program: stores that
                     // waited on a held page, how long, and holds refused.
                     pageHolds: instance.holds?.figures() ?? null,
+                    // The command rings and their blocks read where they lie, now; and how
+                    // often one was read by its address: its frames apart, or not to be held.
+                    pinnedRuns: { ...instance.pinnedRuns },
                     // Worth having in a snapshot: a layout that looks wrong usually
                     // explains a fault faster than the fault itself does.
                     layout: mapped.map((/** @type {any} */ region)=>

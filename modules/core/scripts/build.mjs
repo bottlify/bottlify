@@ -13,6 +13,7 @@ import { binaryGuestCode, buildGuestCode, compileGuestCode } from './build-guest
 import { buildCompilerVersion } from './build-compiler-version.mjs';
 import { buildLibrarySizes } from './build-library-sizes.mjs';
 import { importsAhead, writeChunksBehind } from './import-ahead.mjs';
+import { cellarStanding, refuseWrongCellar } from '../../../tools/lib/cellar-commit.mjs';
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const REPO = resolve(ROOT, '..', '..');
@@ -155,6 +156,8 @@ async function copyVendor(){
     return Object.keys(artifacts).length;
 }
 
+// Before anything is written: a dist of another Cellar's looks like any other.
+refuseWrongCellar(cellarStanding({ root: REPO }), console.warn);
 await mkdir(DIST, { recursive: true });
 // The runtime functions written as @guestCode are compiled to x86 again before
 // anything is bundled: the committed modules are what the source tree runs,
@@ -225,8 +228,9 @@ const ENGINE_BUILD = {
 // uses (one width of guest code; for a page whose program runs in a worker, the
 // side that talks to it), and what two threads share is one file. The workers
 // are the ones the page starts -- the engine and the log keeper -- and the ones
-// the engine starts: the one Direct3D draws in, a child process's own, and a
-// process's further executors. The chunks sit in dist/ beside them, because the
+// the engine starts: the one Direct3D draws in, a child process's own, a
+// process's further executors, and the one a bundle's blocks are unpacked on.
+// The chunks sit in dist/ beside them, because the
 // engine finds its workers, the translator and the vendor directory beside the
 // module it runs from.
 await removeChunks(DIST);
@@ -240,6 +244,7 @@ const { metafile } = await build({
         join(SRC, 'host', 'graphics.worker.js'),
         join(SRC, 'host', 'process.worker.js'),
         join(SRC, 'layers', 'cpu', 'internal', 'executor.worker.js'),
+        join(SRC, 'process', 'unpacker.worker.js'),
     ],
     splitting: true,
     chunkNames: 'core-[name]-[hash]',
@@ -297,5 +302,5 @@ for (const name of LEGAL)
 await writeChecksums();
 console.log('dist: core.js + engine.worker.js + program.engine.worker.js'
     + ' + log.worker.js + graphics.worker.js'
-    + ' + process.worker.js + executor.worker.js + cork/ + '
+    + ' + process.worker.js + executor.worker.js + unpacker.worker.js + cork/ + '
     + `${vendored} vendor artifacts + checksums.json`);

@@ -102,7 +102,11 @@ const PIPES = ['create', 'open', 'query', 'wait', 'read', 'write', 'peek', 'conn
 /** What a process asks of the run's file-security store (`named-security.js`). */
 const FILE_SECURITY = ['get', 'set'];
 
-/** What a process answers about its own windows (`directory.js`'s `WindowEndpoint`). */
+/**
+ * What a process answers about its own windows (`directory.js`'s `WindowEndpoint`). None touches
+ * the guest's memory: the run's thread stands still for the answer, and may be the one thread
+ * that brings the page such a touch would wait for.
+ */
 const ENDPOINT = ['find', 'describe', 'post', 'send', 'answer', 'withdraw', 'lostForeground',
     'activate'];
 
@@ -254,9 +258,11 @@ export function systemHandlers(system, askBack, attached){
  *     the run's foreground window, focus and capture
  * @param {import('./system/object-names.js').NameMemory | null} [objectNames]
  * @param {import('./system/wait-words.js').Memory} [run]  the run's memory, as joined
+ * @param {import('./system/process-directory.js').ListedProcesses | null} [listed]
+ *     the run's processes, read where the run lists them
  */
 export function remoteSystem(ask, handlers = {}, link = undefined, volume = null,
-    windowCells = null, objectNames = null, run = undefined)
+    windowCells = null, objectNames = null, run = undefined, listed = null)
 {
     const windowWords = windowCells && openWords(windowCells);
     /** @param {number} at */
@@ -325,7 +331,7 @@ export function remoteSystem(ask, handlers = {}, link = undefined, volume = null
             /** @param {number} processId @param {Int32Array} words */
             mirror: (processId, words)=>ask('windows', 'mirror', [processId, words.byteOffset]),
         },
-        objects: remoteObjects(ask, objectNames, run),
+        objects: { ...remoteObjects(ask, objectNames, run), listed },
         // The run's pipes (`system-pipes.js`): what the run answers at once
         // comes back at once; what waits there is a token whose answer is
         // waited on as the network is, its thread parked and the link looked at.
@@ -442,7 +448,7 @@ function stopWake(remove, handler){
 
 /** What a process asks of the run's named objects (`system-objects.js`). */
 const OBJECTS = ['create', 'reference', 'close', 'wait', 'cancel', 'giveBack', 'poll', 'set',
-    'reset', 'release', 'releaseMutex', 'abandon', 'lend', 'process', 'exitCode'];
+    'reset', 'release', 'releaseMutex', 'abandon', 'lend'];
 
 /**
  * The run's named objects, asked across a link; and where the word that one

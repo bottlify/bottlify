@@ -30,7 +30,7 @@
  * compiled module for the bytes of any module alive in its process. Without
  * it each process of the run, ngen's `mscorsvw.exe` once an assembly, ran its
  * hot code in the baseline tier again until it tiered up anew. Only where the
- * engine is V8: JavaScriptCore is not known to hand a module compiled in one
+ * engine is V8: no other is known to hand a module compiled in one
  * worker to another by its bytes, and there the modules kept would cost up to
  * their cap and pay nothing.
  *
@@ -43,20 +43,20 @@
 
 import { writeRange } from '../../../system/port.js';
 import { neededBy, readsImmediately, reportingWrites, writeInput } from './store-writes.js';
-import { runsJavaScriptCore } from './gc-nudge.js';
+import { runsV8 } from './gc-nudge.js';
 import { errorText } from '../../../system/error-text.js';
 
 /** @typedef {import('../engine.js').TranslationStore} TranslationStore */
 /** @typedef {{ take: (bytes: number) => boolean, give: (bytes: number) => void }} Charge */
 /**
  * Cork's holder of compiled modules for a store and a charge (`sharedModulesOf`).
- *
  * @typedef {(store: object, cap: number, charge: Charge | null) => ({
  *     get: (key: string, now?: number) => { module: WebAssembly.Module, bytes: number }
  *         | undefined, retire: (key: string) => void,
  *     set: (key: string, module: WebAssembly.Module, bytes: number, now?: number) => boolean,
- *     stats: () => { held: number, bytes: number, hits: number, added: number,
- *         dropped: number } } | null)} HolderOf
+ *     sweep: (now: number, age?: number) => number,
+ *     stats: () => Record<'held' | 'bytes' | 'hits' | 'added' | 'dropped', number> } | null)
+ * } HolderOf
  */
 
 /**
@@ -105,24 +105,21 @@ export const SHARED_MODULE_BYTES = 256 << 20;
 /**
  * Whether a module kept alive in one thread hands its compiled code to another
  * thread compiling the same bytes: V8 keeps one compiled module for the bytes
- * of any module alive in its process; JavaScriptCore is not known to.
+ * of any module alive in its process; no other engine is known to.
  *
  * @param {string} [agent]  the thread's agent string
  */
 function keepsCodeByBytes(agent = globalThis.navigator?.userAgent ?? ''){
-    return !runsJavaScriptCore(agent);
+    return runsV8(agent);
 }
 
 /**
- * The run's store, its batch modules kept alive for the run by the thread
- * that holds it: in the holder cork keeps for the store on this thread
- * (`sharedModulesOf`), the one its own runtimes keep theirs in and find them
- * in, paid from the tab's account by `charge` (`runSharedCharge`) - one
- * holder and one budget, not a second LRU beside cork's that no account saw.
- * Up to `cap` bytes of wasm: those used longest ago go first, a module held
- * again counts as used, one no runtime took for cork's `coldMs` goes as its
- * own do. The store as it is where the engine hands no code by bytes
- * (`keepsCodeByBytes`), or with a cap of 0.
+ * The run's store, its batch modules kept alive for the run by the thread that holds it, in
+ * the holder cork keeps for the store there (`sharedModulesOf`), paid from the tab's account by
+ * `charge` (`runSharedCharge`). Up to `cap` bytes of wasm, those used longest ago going first;
+ * one no runtime took for cork's `coldMs` goes by a timer, as no runtime sweeps on this thread
+ * and once the program settles no module comes to sweep for the last. The store as it is where
+ * the engine hands no code by bytes (`keepsCodeByBytes`), or with a cap of 0.
  *
  * @template {TranslationStore} T
  * @param {T} store @param {number} cap
@@ -150,6 +147,18 @@ export function withHeldModules(store, cap, { holderOf, agent = undefined, charg
     }
     // Count only immediate releases. Another runtime can still be using the code.
     let retired = 0;
+    let timed = false;
+    const sweep = ()=>{
+        timed = false;
+        const next = modules.sweep(performance.now());
+        if (next < Infinity)
+        {
+            timed = true;
+            const timer = /** @type {any} */ (setTimeout(sweep, Math.max(1, Math.ceil(next))));
+            // Under node it keeps no process alive.
+            timer.unref?.();
+        }
+    };
     return Object.assign(kept, {
         /** @type {NonNullable<TranslationStore['hold']>} */
         hold(key, module, size){
@@ -158,6 +167,10 @@ export function withHeldModules(store, cap, { holderOf, agent = undefined, charg
             if (modules.get(key, now) === undefined)
             {
                 modules.set(key, module, size, now);
+            }
+            if (!timed)
+            {
+                sweep();
             }
         },
         /** @type {NonNullable<TranslationStore['retire']>} */

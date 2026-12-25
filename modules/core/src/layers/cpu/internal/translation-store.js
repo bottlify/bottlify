@@ -27,6 +27,7 @@ import { fnv1aString } from '../../../system/hash.js';
 import { utf8 } from '../../../system/text.js';
 import { cacheWrites } from '../../cache/writes.js';
 import { forgetLater } from '../../cache/store.js';
+import { readWaited } from '../../../system/waited.js';
 
 /** @typedef {import('../engine.js').TranslationStore} TranslationStore */
 
@@ -246,7 +247,7 @@ export function recordsIn(reader, prefix, frames){
     const writes = cacheWrites(reader, KEPT);
     /** @template T @param {string} key @param {(body: Uint8Array) => T | typeof UNREAD | typeof NO_ROOM} take */
     const lookup = (key, take)=>{
-        const got = reader.with(`${prefix}${fileNameOf(key)}`, take, { wait: true });
+        const got = readWaited(reader, `${prefix}${fileNameOf(key)}`, take);
         return got === undefined || got === UNREAD || got === NO_ROOM ? null
             : /** @type {T} */ (got);
     };
@@ -437,7 +438,7 @@ export function createCacheTranslationStore(home, name, frames, said = console.e
         const recordName = fileNameOf(key);
         try
         {
-            const got = reader.with(bodyOf(recordName), take, { wait: true });
+            const got = readWaited(reader, bodyOf(recordName), take);
             if (got === undefined)
             {
                 counts.misses++;

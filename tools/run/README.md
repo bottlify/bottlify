@@ -20,6 +20,12 @@ without it a title's films do not play. The title scenarios need a bundle under
 repository; without one they say so and stop. A bundle mounts at `C:\App` in
 the guest, its files directly in that directory.
 
+> **`oneRun: false` is the slow road: a small bottle.** Its memory has no one run, every
+> access of 32-bit code reads the frame table, and a program that does little else ran 1.45 times
+> slower (24.12.2026, node and Chromium alike). The report's cork section says which road a run was
+> on and the size from which a bottle has the fast one (`flatBytesOf` in core's app.js); never set
+> a figure from one road beside one from the other.
+
 ## [`game.mjs`](game.mjs): a title, a run, a report
 
 ```
@@ -94,6 +100,8 @@ too).
 | `--concurrency N` | the engine's | processes at once, each child in a worker of its own |
 | `--memory MB` | 2048 | the machine's memory as the launcher's setting gives it, so a run meets a player's address space |
 | `--machine-memory MB` | 0 | every process of the run together (`machineMemory`); 0 bounds each process by `--memory` alone |
+| `--watch-left` | off | the rooms of the run's cache and the pages of its memory filled with a pattern as they are given back and looked at as they are taken again: a write between is printed as it is found, and in the report, with whose the room was (`watchLeft`) |
+| `--cache-hot JSON` | `{"blocks":32}` | MiB of a space of the run's cache in memory at most, by its name (`cache.hotMost`): `{"blocks":16,"texels":8,"translations":8}`; the player's is `cacheHot=` in its address |
 | `--disc FILE` | none | a disc image mounted as D: for the run, as the disc a program was installed from stays in the drive |
 | `--type text,after` | off | text typed into whatever has the focus, a character a presented frame from `after`, each a key press with its character. Repeatable |
 | `--paste text,after` | off | text put on the clipboard and pasted with Control-V at `after`. Repeatable |
@@ -398,7 +406,9 @@ Reading it:
   was written of the `surfaceBytes` that went up (too low where `boxless` is not 0).
 - Whose the run cache's rooms are: `workerHeld` on the graphics line is the graphics worker's, by
   who asked for them (its roots' and its backend's), and `heldByName` on the cache line the
-  program's thread's; each with the most it came to. `texelsHeld` is the texels a device keeps past
+  program's thread's; each with the most it came to. `reserve` at its end is the room
+  the worker gives up where a frame's is refused, how many times it had to, and how many waits of
+  up to a second brought no room (one a second at first, then after 2, 4, 8 and 16): more than a few, and the bottle is too full. `texelsHeld` is the texels a device keeps past
   the call that gave them: an oldest one thousands of puts ago is one no frame will let go of.
 - What Direct3D 10 and 11 resources hold in the bottle, by kind: `d3d10Held` on the graphics line
   for the side that draws, and `heldByName` on the cache line (`d3d10/resource/<kind>`) for the
@@ -584,10 +594,13 @@ Any other bad frame is the browser's, and its first dark cell says how far the G
 ## `../webkit-probe/index-order.html`: do draws by index go missing as their buffer is written
 
 One file, opened as it is or served (`?frames=N`, 600 by default). 400 draws by index a frame, the
-index buffer written between the encoding and the submit, as the engine does, before the encoding,
-or a new one each frame; every frame read back, its missing draws counted and its time beside them,
-on the page and in a worker. The two rows named CHECK say whether it can answer. WebGPU allows each
-of these orders, so a missing draw in any other row is the browser's.
+index buffer written between the encoding and the submit, before the encoding, or a new one each
+frame; every frame read back, its missing draws counted and its time beside them, on the page and
+in a worker. The two rows named CHECK say whether it can answer. WebGPU allows each of these orders,
+so a missing draw in any other row is the browser's. Safari 26.6.2 is WRONG in d and in e, a larger
+mesh written over a smaller one's indices after it is encoded, and right in e2, the same written
+before; Chrome 159 is right in all. The engine writes before it encodes for that (A331), and may
+stop once Safari is right in e.
 
 ## `../webkit-probe/storage.html`: what the origin keeps in a browser with no devtools
 

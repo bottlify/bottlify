@@ -16,7 +16,7 @@ import { createEvents } from './events.js';
 import { captureTrace, formatTrace } from './trace.js';
 import { NOT_MEASURED } from './memory-zones.js';
 import {
-    DEFAULT_INITIAL_STACK, DEFAULT_MEMORY_SIZE, DEFAULT_THUNK_BASE, DEFAULT_THUNK_CAPACITY,
+    DEFAULT_INITIAL_STACK, DEFAULT_THUNK_BASE, DEFAULT_THUNK_CAPACITY, defaultMemorySize,
     MAX_EXECUTORS, processorsFor,
 } from './layers/cpu/machine.js';
 import { engineContractProblem } from './layers/cpu/engine.js';
@@ -63,6 +63,7 @@ import { createCallRepeats } from './call-repeats.js';
 import { withConcurrency } from './concurrency.js';
 import { SHARED_MODULE_BYTES, withHeldModules } from './layers/cpu/internal/store-link.js';
 import { runSharedCharge } from './layers/cpu/internal/shared-charge.js';
+import { runsJavaScriptCore } from './layers/cpu/internal/gc-nudge.js';
 import { bufferReaching, createDoorbell, createMemory, deadlineOf, doorbellBytes, openAccount,
     openDoorbell } from '@bottlify/cellar';
 import { timerAt, waitForWake } from '@bottlify/cellar/advanced';
@@ -86,6 +87,7 @@ import { createSystemModules } from './process/system-modules.js';
 import { libraryPlaces } from './process/library-layout.js';
 import { bindSidecar } from './process/sidecar.js';
 import { joinedScratches, openRunCache } from './process/run-cache.js';
+import { runPlaces } from './process/run-places.js';
 import { createRunAccount } from './layers/cache/account.js';
 import { cacheSpace, ownedSpace } from './layers/cache/module.js';
 import { processesBeside } from './process/beside.js';
@@ -446,8 +448,14 @@ export function answeredByEngine(knownDlls, runtimes){
 // so this module stays what a caller of `debug.hook` imports them from.
 export { jumpBytes, relocatablePrefix };
 
-/** Where the heap's arena begins under an image that ends below it (`spaceAbove`). */
-const HEAP_FLOOR = 0x0c000000;
+/** Where the stacks of threads begin under an image that ends below them (`spaceAbove`): the
+ * engine's own libraries take 19 of the 32 MiB before them, and one with no room there goes to
+ * the heap's span. */
+const STACKS_FLOOR = 0x04000000;
+
+/** Where the heap's arena begins under such an image: as low as may be, as a program's memory
+ * is found by a constant only in the first of its addresses (`flatBytesOf`). */
+const HEAP_FLOOR = 0x08000000;
 
 /**
  * Where a large-address-aware 32-bit process's space ends on a 64-bit Windows:
@@ -488,7 +496,7 @@ export function spaceAbove(imageEnd, imageBase = 0){
         : Math.max(0, Math.ceil(imageEnd / granule) * granule - lowest);
     return {
         moduleBase: lowest + shift,
-        stackPoolBase: 0x08000000 + shift,
+        stackPoolBase: STACKS_FLOOR + shift,
         heapBase: HEAP_FLOOR + shift,
     };
 }
@@ -552,7 +560,7 @@ export function placeMainStack(reserve, poolBase, poolSize){
  * @param {number} [asked]
  * @param {number} [base]
  */
-export function heapSizeFor(memorySize, asked, base = 0x0c000000){
+export function heapSizeFor(memorySize, asked, base = HEAP_FLOOR){
     if (asked !== undefined)
     {
         return asked;
@@ -1548,7 +1556,7 @@ async function buildApp(options){
     const largeSpace = mainImage.largeAddressAware && options.heapSize === undefined;
     // The RAM: the bottle, at most what the space holds - a 64-bit process's 16 GiB, a
     // 32-bit one's 2 GiB, a large-address-aware one's 4 GiB (`roadmap/mmu.md` B4).
-    const ramLimit = Math.min(options.memorySize ?? DEFAULT_MEMORY_SIZE,
+    const ramLimit = Math.min(options.memorySize ?? defaultMemorySize(),
         long ? SPACE_RAM_MOST : largeSpace ? 2 ** 32 : 2 ** 31);
     /** The space below 4 GiB: 4 GiB for a large-address-aware 32-bit process, else 2 GiB. */
     const memorySize = largeSpace && !long ? 2 ** 32 : 2 ** 31;
@@ -1560,7 +1568,7 @@ async function buildApp(options){
     // libraries are mapped into and below the heap, because a stack of the size
     // a program was linked for is a megabyte or more and the megabyte under the
     // image will not hold several of them.
-    const STACK_POOL_WHOLE = 0x04000000;
+    const STACK_POOL_WHOLE = HEAP_FLOOR - STACKS_FLOOR;
     const mainStack = placeMainStack(mainImage.stackReserve, STACK_POOL_START, STACK_POOL_WHOLE);
     const STACK_POOL_BASE = mainStack.poolBase;
     const STACK_POOL_SIZE = mainStack.poolSize;
@@ -3711,7 +3719,7 @@ const SPACE_RAM_MOST = 2 ** 34;
  * @param {import('./app-options.js').AppOptions} options
  */
 function refuseNoSpace(options){
-    const bottle = options.memorySize ?? DEFAULT_MEMORY_SIZE;
+    const bottle = options.memorySize ?? defaultMemorySize();
     if (bottle > SPACE_RAM_MOST)
     {
         throw new Error(`a bottle of ${bottle / 2 ** 30} GiB: the run's memory, every process's`
@@ -3732,15 +3740,23 @@ const GUEST_SPACE = 2 ** 31;
  * keeps it for what never moves, as the translator's tables. */
 const HOMES_AT = 128 << 20;
 
+/** The least bottle in one run where the engine pays for a memory's length: with Doom 3 in 512 MiB
+ * Safari showed 30 frames a second so, and 45 by the table (`roadmap/decisions.md` A340). */
+const LENGTH_FROM = 640 << 20;
+
 /**
  * How many bytes of a 32-bit process's memory a bottle of `hot` bytes is asked to give each a
  * place of its own, so code finds it by a constant (`flatSpace`): all a program addresses, or
- * none. The places are the bottle's own RAM, and a program's allocations begin at `HEAP_FLOOR`:
- * a bottle with places for fewer of them than half its RAM would have too much of a program lie
- * where such code does not find it.
- * @param {number} hot
+ * none. The places are the bottle's RAM, allocations begin at `HEAP_FLOOR`, and places for a part
+ * of a program are worth nothing: a region whose accesses go both ways reads the table for all.
+ *
+ * @param {number} hot @param {boolean} [byLength]  the engine pays for a memory's length
  */
-export function flatBytesOf(hot){
+export function flatBytesOf(hot, byLength = runsJavaScriptCore()){
+    if (byLength && hot < LENGTH_FROM)
+    {
+        return 0;
+    }
     const homes = Math.min(GUEST_SPACE, hot - Math.min(HOMES_AT, hot / 4));
     // Past 4 GiB every address would be a memory64's.
     return hot <= 2 ** 32 && (homes === GUEST_SPACE || homes - HEAP_FLOOR >= hot / 2)
@@ -3761,14 +3777,14 @@ const RUN_THREADS = 256;
  * @param {import('./app-options.js').AppOptions} options
  */
 export async function runMemoryOf(options){
-    const hot = options.memorySize ?? DEFAULT_MEMORY_SIZE;
+    const hot = options.memorySize ?? defaultMemorySize();
     // A browser can report spare disk on a thread that cannot use it.
     // Ask for no backing there, without opening the store a second time.
     const spec = options.pageFile ?? 'local';
     const disk = spec === 'local' ? hasOriginRoot() : spec !== false && Boolean(spec.root);
     const window = options.cork?.config?.flatSpace === false ? 0 : flatBytesOf(hot);
     const run = await createMemory({ memory: { hot, window }, threads: RUN_THREADS,
-        diskRoom: disk ? undefined : 0 });
+        diskRoom: disk ? undefined : 0, watchLeft: options.watchLeft === true });
     markGuest(noteBuffer({ layer: 'cpu', purpose: 'guest memory', kind: 'guest' }, run.memory));
     return run;
 }
@@ -4002,7 +4018,7 @@ async function startApp(options, onFailure){
         // A cache in the guest's memory has no budget of its own: the bottle bounds it
         // with the guest, and the guest's need lets its cold bodies go.
         const inGuest = !options.system;
-        const asked = options.machineMemory ?? options.memorySize ?? DEFAULT_MEMORY_SIZE;
+        const asked = options.machineMemory ?? options.memorySize ?? defaultMemorySize();
         if (asked > run.limit)
         {
             machineSaid = `machineMemory of ${asked / 2 ** 20} MiB is past the commit limit,`
@@ -4180,7 +4196,12 @@ async function startApp(options, onFailure){
         // Opened only where the origin's store is not the cache's disk.
         runFolder: ()=>openRunFolderOf(options, events),
         account: options.memoryBudget?.machine,
+        hotMost: options.cache?.hotMost,
         onLoss: detail=>events.emit('loss', { api: 'cache', detail }),
+        ...options.watchLeft ? { watchLeft: write=>console.error('cache: a room of'
+            + ` ${write.name} was written after it was given back, ${write.ms} ms before at the`
+            + ` most: ${write.length} bytes from its byte ${write.at}, found at a ${write.seen}: ${
+                write.bytes.map(byte=>byte.toString(16)).join(' ')}`) } : {},
         // The person is told there is no room, once; the store lets its least
         // recently used packs go for what comes next (Cellar), and what is
         // kept of the layouts before it and of other bundles' translations
@@ -5076,6 +5097,11 @@ async function startApp(options, onFailure){
          */
         runCacheHeldFor: ()=>runCache?.heldFor()
             ?? `${NOT_MEASURED}: the run's cache is kept where the run is, not here`,
+        /**
+         * What the run's memory holds beside the frames and the cache, each range and how much
+         * of it was ever written (`run-places.js`). A read of every byte of them.
+         */
+        runPlaces: ()=>runPlaces(run),
         /**
          * The compiled modules this thread keeps alive for the run's processes
          * (`withHeldModules`), including how many it dropped on a runtime's

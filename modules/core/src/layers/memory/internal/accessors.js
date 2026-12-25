@@ -436,6 +436,15 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
     };
 
     /**
+     * `fill` through the ordinary stores: apart, since what its closure keeps is made on entry,
+     * for every fill the memory does itself too.
+     *
+     * @param {number} address @param {number} filler @param {number} length
+     */
+    const fillChunks = (address, filler, length)=>
+        writeMade(write, address, length, chunk=>void chunk.fill(filler));
+
+    /**
      * Sets a range to one byte value.
      *
      * The point is the buffer that is not made. Clearing recycled guest memory
@@ -462,7 +471,7 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
         // can only do so through its ordinary stores.
         if (!raw.fillData || (code && !raw.wrote))
         {
-            writeMade(write, address, length, chunk=>void chunk.fill(value & 0xff));
+            fillChunks(address, value & 0xff, length);
             return;
         }
         if (charge)
@@ -575,13 +584,12 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
     };
 
     /**
-     * The float form of the same read, for a fixed-count vector argument
-     * (`glProgramEnvParameter4fvARB`'s four words, `glLoadMatrixf`'s sixteen):
-     * one span check, `raw.readF32` per word, nothing allocated.
+     * The float form of the same read, for numbers to compute with: one span check,
+     * `raw.readF32` per word, nothing allocated.
      *
      * @param {number} address
      * @param {number} count
-     * @param {number[] | Float32Array} into
+     * @param {number[]} into
      */
     const readF32sInto = (address, count, into)=>{
         address = wholeAddress(address);

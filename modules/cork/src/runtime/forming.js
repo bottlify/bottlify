@@ -27,6 +27,10 @@ import { reachesOf } from './block-profile.js';
  */
 const HOLD_SHARE = 0.5;
 
+/** How soon what was left to another executor is asked for again, and as how hot: a thread may
+ * be interpreting it meanwhile. */
+const ASK_AGAIN_MS = 25, HOTTEST = 255;
+
 /** The batches formed that may wait to be published, their modules compiled meanwhile. */
 const PUBLISH_AHEAD = 2;
 
@@ -51,7 +55,8 @@ export function createForming(state){
         formNew, formTogether,
         dropTranslator, freeTranslator, inFlight, lookUpLater, lookUpOn, noteWay, overdue,
         precisionFlags,
-        askBefore, prefetch, profileAt, publishOn, queue, readModules, recordBefore, recordMissing,
+        askBefore, enqueue,
+        prefetch, profileAt, publishOn, queue, readModules, recordBefore, recordMissing,
         reformStep,
         refused,
         refusedWhy,
@@ -138,14 +143,14 @@ export function createForming(state){
      */
     const holding = ()=>settings.holdMs > 0 && workerUrl !== null;
     /** The engine thread's time forming may take now (`holdMs`), refilled at
-     * `HOLD_SHARE` of the time that passes, and when it was last brought up to date. */
-    let credit = settings.holdMs;
-    let creditAt = performance.now();
+     * `HOLD_SHARE` of the time that passes, and when it was last brought up to date. Numbers in
+     * place: a variable the functions share is given a new one at each write. */
+    const credit = Float64Array.of(settings.holdMs, performance.now());
     const creditNow = ()=>{
         const now = performance.now();
-        credit = Math.min(settings.holdMs, credit + (now - creditAt) * HOLD_SHARE);
-        creditAt = now;
-        return credit;
+        credit[0] = Math.min(settings.holdMs, credit[0] + (now - credit[1]) * HOLD_SHARE);
+        credit[1] = now;
+        return credit[0];
     };
     const hasCompile = ()=>toPublish.some(batch=>batch.compile.length > 0);
     const sendNext = ()=>{
@@ -164,6 +169,33 @@ export function createForming(state){
      */
     let resumeWanted = false;
     let resumeArmed = false;
+    /** What was left to another executor, by key: asked for again until it has come, or that
+     * one's mark is old. A thread may stand in it, and its start is told as hot but once.
+     * @type {Map<number, number>} */
+    const leftElsewhere = new Map();
+    /** @param {number} key @param {number} eip */
+    const askLater = (key, eip)=>{
+        if (leftElsewhere.size === 0)
+        {
+            setTimeout(askElsewhere, ASK_AGAIN_MS);
+        }
+        leftElsewhere.set(key, eip);
+    };
+    const askElsewhere = ()=>{
+        if (rt.workerClosed)
+        {
+            return;
+        }
+        for (const [key, eip] of leftElsewhere)
+        {
+            if (entries.entryOf(eip, key % 16) < 0 && !inFlight.has(key) && !queue.has(key))
+            {
+                enqueue(key, eip, HOTTEST);
+            }
+        }
+        leftElsewhere.clear();
+        runtimeApi?.translatePending().catch(()=>{});
+    };
     const armResume = ()=>{
         if (!resumeWanted || resumeArmed)
         {
@@ -204,6 +236,14 @@ export function createForming(state){
         return top;
     };
 
+    const phasesNow = ()=>PHASES.map(phase=>counts[phase]);
+    /** The turn begun at `startedAt`, by the phase it spent the most on. Apart from
+     * `translateNow`: what an inner function takes of it is an object made at every call.
+     * @param {number[]} before @param {number} startedAt */
+    const notePhases = (before, startedAt)=>{
+        const took = phasesNow().map((ms, k)=>ms - before[k]);
+        noteHeld(PHASES[took.indexOf(Math.max(...took))].slice(0, -2), startedAt);
+    };
     /**
      * One batch: formed here, and emitted here too while no worker takes it.
      * What `translatePending` runs, synchronously throughout; the time it
@@ -217,7 +257,7 @@ export function createForming(state){
             return translateStep();
         }
         const startedAt = performance.now();
-        const before = settings.timings === true ? PHASES.map(phase=>counts[phase]) : null;
+        const before = settings.timings === true ? phasesNow() : null;
         try
         {
             return translateStep();
@@ -225,12 +265,11 @@ export function createForming(state){
         finally
         {
             creditNow();
-            credit -= performance.now() - startedAt;
+            credit[0] -= performance.now() - startedAt;
             armResume();
             if (before !== null)
             {
-                const took = PHASES.map((phase, k)=>counts[phase] - before[k]);
-                noteHeld(PHASES[took.indexOf(Math.max(...took))].slice(0, -2), startedAt);
+                notePhases(before, startedAt);
             }
         }
     };
@@ -493,6 +532,7 @@ export function createForming(state){
                 {
                     counts.formingElsewhere++;
                     inFlight.delete(key);
+                    askLater(key, eip);
                     continue;
                 }
                 codeShared.markForming(key);

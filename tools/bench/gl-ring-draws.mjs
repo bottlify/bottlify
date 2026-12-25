@@ -29,7 +29,7 @@
  *       [--batch 64] [--resident 3000] [--state doom|none] [--mode remote|direct] [--runs 3]
  *       [--sites 12] [--profile <file>] [--watch clock|cellar-stamps] [--dynamic] [--beside]
  *       [--models 1]
- *       [--fresh 0] [--warm 3] [--doubted] [--walked]
+ *       [--fresh 0] [--warm 3] [--doubted]
  *
  * --lights sets the frame's size (23 draws a light: 690 at 30, Doom 3's frame of a lit
  * room). --batch is how many draws the ring holds when the host reads it (a crossing call
@@ -55,8 +55,7 @@
  * buffer objects, a draw reading its model's, as a level's models each have their own.
  * --doubted plays every call of the ring on the engine's side too, as a run is whose routines
  * could not rule an error out; without it the calls of `PASSED` are the worker's alone.
- * --walked has the engine find the calls it makes by a walk over the ring, not by the list the
- * routines keep. --fresh makes that many of the draws' textures anew each frame (deleted, named and
+ * --fresh makes that many of the draws' textures anew each frame (deleted, named and
  * specified again), as a level streamed in or a texture of a video is. Each run prints its
  * bind groups: made, held and let go of, and the pipelines its draws had made.
  */
@@ -69,7 +68,6 @@ const graphics = new URL('../../modules/core/src/layers/graphics/', import.meta.
 const inGraphics = (/** @type {string} */ path)=>new URL(path, graphics).href;
 const { createOpengl } = await import(inGraphics('opengl/exports.js'));
 const { GL } = await import(inGraphics('opengl/constants.js'));
-const { walkListed } = await import(inGraphics('opengl/block-words.js'));
 const { GL_COMMANDS, PASSED, playRing } = await import(inGraphics('opengl/commands.js'));
 const { keptLooks } = await import(inGraphics('opengl/kept-ranges.js'));
 const { createBackend } = await import(inGraphics('webgpu/backend.js'));
@@ -99,7 +97,6 @@ const remote = flag('--mode', 'remote') === 'remote';
 const runs = Number(flag('--runs', '3'));
 const resident = Number(flag('--resident', '3000'));
 const doubted = process.argv.includes('--doubted');
-const walked = process.argv.includes('--walked');
 const topSites = Number(flag('--sites', '12'));
 const clockWatch = flag('--watch', 'clock') === 'clock';
 const dynamicGeometry = args.includes('--dynamic');
@@ -742,14 +739,6 @@ async function run(profiler = null){
         ringNow.records = new GuestSpan(shared.guest, ringAt, write - ringAt);
         const now = keptLooks();
         ringNow.since = since;
-        if (!doubted && !walked)
-        {
-            // As the routines list them while they write the ring.
-            const found = walkListed(ringNow.records);
-            looked.at.set(found);
-            looked.count = found.length;
-            looked.next = 0;
-        }
         const ms = timed(()=>engineSide(playNow));
         since = now;
         return ms;
@@ -757,14 +746,13 @@ async function run(profiler = null){
     let since = 0;
     // The ring a read plays, and its play: made once, so the engine's side counts the
     // engine's garbage and not the bench's.
-    const looked = { count: 0, next: 0, calls: 0, at: new Int32Array(1 << 16) };
     const ringNow = { records: /** @type {any} */ (null), since: 0,
         named: { kept: 0, handed: 0, written: 0 } };
     /** @param {any} context */
     const playOn = context=>{
         // As a run its routines had no doubt of (`opengl/exports.js`), or one they had.
         return playRing(context, ringNow.records, ringNow.since, ringNow.named,
-            doubted ? null : PASSED.bound, doubted || walked ? null : looked);
+            doubted ? null : PASSED.bound);
     };
     const playNow = ()=>opengl.withContext(playOn);
     /** @type {number[]} */
@@ -891,12 +879,6 @@ for (let r = 0; r < runs; r++)
     console.log(`  memory grown mid-run from ${grown.from >> 20} to ${grown.to >> 20} MiB;`
         + (copies ? ` copies past 64 bytes: ${copies.within} within one buffer,`
             + ` ${copies.viewed} through a view` : ' copies: not measured'));
-}
-if (process.versions.bun)
-{
-    // JavaScriptCore has no such profiler: `bun --cpu-prof` and `--heap-prof` are its own.
-    console.log('allocated a frame: not measured in Bun');
-    process.exit(0);
 }
 const profiler = new Session();
 profiler.connect();

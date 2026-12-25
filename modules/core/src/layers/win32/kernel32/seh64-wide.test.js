@@ -15,7 +15,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { guestOver } from '../common/guest.fixture.js';
-import { createSeh64 } from './seh64.js';
+import { addressIn, createSeh64 } from './seh64.js';
 import { createUnwinder } from './unwind.js';
 import { argumentPlan, typedArguments } from '../../bridge/internal/arguments.js';
 import { shapeOf } from '../../../system/signature.js';
@@ -78,9 +78,12 @@ function wideMachine({ callFunclet = ()=>0n, interpreter, vectored, host = {} } 
         vectored,
         handlerStubs: ()=>(interpreter ? [] : [WIDE + 0x3000]),
         interpreters: ()=>(interpreter ? [{ stubs: [WIDE + 0x3000], interpreter }] : []),
-        callFunclet: (/** @type {any} */ call)=>{
+        callGuest: (/** @type {any} */ { entry, args: [rcx, rdx, r8, r9], stackAtRest })=>{
+            const call = { entry, rcx, rdx, r8, r9, stack: stackAtRest };
             funclets.push(call);
-            return Promise.resolve(callFunclet(call, read));
+            const rax = callFunclet(call, read);
+            return Object.assign(Promise.resolve(Number(BigInt.asIntN(32, rax))),
+                { high: Number(BigInt.asUintN(32, rax >> 32n)) });
         },
         continueAt: (/** @type {any} */ where)=>({ continued: where }),
         ...host,
@@ -132,12 +135,12 @@ test('a catch block\'s continuation past 4 GiB comes back from RAX whole', async
     // where its function goes on.
     const interpreter = {
         /** @param {any} visit @param {any} pass */
-        search: async(visit, pass)=>{
-            const rip = await pass.callNested(WIDE + 0x1090, { rcx: 0, rdx: visit.establisher },
-                visit.context);
+        search: function*(visit, pass){
+            const rip = addressIn(yield* pass.call(WIDE + 0x1090,
+                { rcx: 0, rdx: visit.establisher }));
             return pass.continueAt({ ...visit.context, rip });
         },
-        unwind: async()=>{},
+        *unwind(){},
     };
     const { seh, funclets } = wideMachine({ interpreter, callFunclet: ()=>BigInt(WIDE + 0x10a0) });
     const answer = await seh.raise({ code: 0xe06d7363,
@@ -229,6 +232,21 @@ test('the unwind tables\' entries take a 64-bit caller\'s addresses whole, as th
         instanceof Promise, 'the range is the one the address lies in');
 });
 
+test('a JIT\'s lookup a walk makes runs below the record and context its handlers share', async()=>{
+    // F's caller is code a callback describes: the filter is asked, passes the
+    // exception on, and the walk asks the callback for the caller's entry.
+    const { seh, view, funclets } = wideMachine();
+    view.setBigUint64(0xc030, BigInt(WIDE + 0x9010), true);
+    seh.table.RtlInstallFunctionTableCallback.handler([WIDE + 0x9003, 1, WIDE + 0x9000, 1,
+        0x1000, WIDE + 0x5000, 0, 0]);
+    // Nothing takes it: the call never returns.
+    void seh.table.RaiseException.handler([0xe0001234, 0, 0, 0]);
+    await new Promise(resolve=>setTimeout(resolve, 20));
+    assert.deepEqual(funclets.slice(0, 2).map(call=>call.entry), [WIDE + 0x1050, WIDE + 0x5000]);
+    const laid = Number(view.getBigUint64(funclets[0].rcx - WIDE, true));
+    assert.ok(funclets[1].stack <= laid, 'the callback\'s stack is under the record');
+});
+
 test('RtlUnwindEx to a target past 4 GiB goes on there whole, its return value and a'
     + ' consolidation callback\'s answer too', async()=>{
     // From the host call F made, to F's own frame: no termination handler
@@ -307,9 +325,12 @@ test('the 64-bit last-chance filter is asked while there is stack left for it', 
             stackOverflowed: ()=>ended.push('overflowed'),
             terminate: (/** @type {any} */ what)=>ended.push(what.code) } });
         seh.table.SetUnhandledExceptionFilter.handler([0x71000]);
-        await seh.table.RaiseException.handler([0xe0001234, 0, 0, 0]);
+        const answered = await Promise.race([
+            Promise.resolve(seh.table.RaiseException.handler([0xe0001234, 0, 0, 0])).then(()=>true),
+            new Promise(resolve=>setTimeout(resolve, 20, false))]);
         assert.deepEqual(funclets.map(call=>call.entry), room ? [WIDE + 0x1050, 0x71000] : []);
         assert.deepEqual(ended, room ? [0xe0001234] : ['overflowed', 0xe0001234]);
+        assert.equal(answered, false, 'the call does not return into a process that ended');
     }
 });
 

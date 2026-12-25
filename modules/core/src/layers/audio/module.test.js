@@ -19,7 +19,7 @@ import { audioModule } from './module.js';
 import { DSBPLAY_LOOPING } from './dsound/buffers.js';
 import {
     RATE as SLOT_RATE, resampleInto, mixBlock, KIND, KIND_DMA, BASE, LENGTH, PLAY, LOOPING,
-    POSITION, SEEK, SEEK_TO, SOUGHT, ENDED, ARENA_BYTES, TABLE_BYTES, SLOTS, STARVED_BLOCKS,
+    POSITION, SEEK, SEEK_TO, SOUGHT, ENDED, TABLE_BYTES, SLOTS, STARVED_BLOCKS,
     BLOCKS, tableViews, playedTable,
 } from './output/mix.js';
 import {
@@ -32,6 +32,7 @@ import { LAYER3_STATE_BYTES, decodeLayer3Frame } from './asi/layer3.js';
 import { makeStream } from './asi/layer3-frames.fixture.js';
 import { argBytesOf } from '../../system/signature.js';
 import { copyOf } from '../../system/seqlock-copy.js';
+import { reservedOf } from '../../system/reserved.js';
 
 /**
  * A run's memory with room for one sound output (its table and arena, 21 MiB)
@@ -275,7 +276,7 @@ test('the sound output is placed in the run\'s memory: its table and its arena\'
     assert.equal(table.buffer, run.memory.buffer, 'in the run\'s memory');
     assert.equal(placed(run), 2, 'the table and its arena, each a place of the run\'s');
     const { arenaAt } = tableViews(table);
-    assert.equal(run.spansAt(arenaAt).bytes, ARENA_BYTES, 'an arena of 16 MiB of spans');
+    assert.equal(run.spansAt(arenaAt).bytes, reservedOf(run), 'an arena, the bottle\'s share');
     f.call(f.buffer, 'Play', [0, 0, DSBPLAY_LOOPING]);
     f.api.pump();
     assert.deepEqual(playingVoices(f), [BUFFER_BYTES], 'a voice in it, read where it lies');
@@ -324,7 +325,7 @@ test('with no room for the sound output in the run\'s memory the machine starts,
     + ' devices answer that there is none, as Windows does without one', async()=>{
     /** @type {string[]} */
     const said = [];
-    const f = await bare(await createMemory({ memory: { hot: 16 << 20 }, threads: 4 }),
+    const f = await bare(await createMemory({ memory: { hot: 8 << 20 }, threads: 4 }),
         { divergence: (/** @type {string} */ api, /** @type {string} */ detail)=>
             said.push(`${api}: ${detail}`) });
     const DSERR_NODRIVER = 0x88780078 | 0;
@@ -914,3 +915,46 @@ test('a win32 refusing its class registry or the MP3 codec is a failure', async(
         throw new Error('the codec manager refused it');
     } })), /the codec manager refused it/);
 });
+
+for (const [why, held] of /** @type {const} */ ([['every slot of the output held', true],
+    ['the sound device standing', false]]))
+{
+    test(`a DirectSound buffer plays a second of sound in a second, ${why}, says it is not heard,`
+        + ' and is heard once it can be', async()=>{
+        /** @type {string[]} */
+        const said = [];
+        const f = await playing({ divergence: (/** @type {any[]} */ ...one)=>
+            said.push(one.join(' ')) });
+        const others = Array.from({ length: held ? SLOTS : 0 }, ()=>f.api.output().open({
+            sampleRate: 48000, channels: 2, bitsPerSample: 16 }));
+        f.call(f.buffer, 'Play', [0, 0, DSBPLAY_LOOPING]);
+        const BYTES_A_MS = BUFFER_BYTES / 1000;
+        let last = 0;
+        /** What the play cursor goes in `ms`, the device running or not. */
+        const goes = (/** @type {number} */ ms, /** @type {boolean} */ runs)=>{
+            let went = 0;
+            for (let at = 0; at < ms; at += 8)
+            {
+                f.advance(8);
+                runs && deviceReads(f, 8);
+                f.api.pump();
+                assert.equal(f.call(f.buffer, 'GetCurrentPosition', [OUT_AT + 8, 0]), DS_OK);
+                const play = f.view.getUint32(OUT_AT + 8, true);
+                const by = (play - last + BUFFER_BYTES) % BUFFER_BYTES;
+                assert.ok(by < BUFFER_BYTES / 2, `from ${last} to ${play}`);
+                went += by;
+                last = play;
+            }
+            return went / BYTES_A_MS;
+        };
+        goes(800, held);
+        const went = goes(2000, held);
+        assert.ok(went > 1960 && went < 2040, `${went} ms in 2000`);
+        assert.equal(said.filter(one=>/not heard.* loss$/.test(one)).length, 1, said.join('; '));
+        assert.deepEqual(playingVoices(f), []);
+        others.forEach(track=>track.close());
+        const after = goes(1000, true);
+        assert.ok(after > 900 && after < 1100, `${after} ms in 1000 as it comes back`);
+        assert.deepEqual(playingVoices(f), [BUFFER_BYTES], 'a voice of the device\'s');
+    });
+}

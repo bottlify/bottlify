@@ -23,6 +23,7 @@
 
 import { LinkRecordRefused } from '@bottlify/cellar';
 import { decodeValue, encodeValue } from '@bottlify/cellar/advanced';
+import { ROOM_TRIES } from '../../../system/byte-range.js';
 import { ErrorCode, fsError } from './errors.js';
 import { createSharing } from './handles.js';
 import { PIECE_SIZE } from './memory-store.js';
@@ -32,7 +33,7 @@ import { openSharedSharing } from './shared-sharing.js';
 const OPERATIONS = new Set(['stat', 'list', 'size', 'read', 'write', 'truncate', 'createFile',
     'createDirectory', 'moveFile', 'removeFile', 'removeDirectory', 'setModified', 'link',
     'setReparse', 'reparseOf', 'setAttributes', 'namesOf', 'fileId', 'pathOfId',
-    'finalPath', 'placeOf', 'sayFull']);
+    'finalPath', 'placeOf', 'makeRoom', 'sayFull']);
 
 /**
  * What the system answers about the run's volume, as a link's handlers.
@@ -374,7 +375,18 @@ export function remoteVolume(ask, memory = null, tell = null){
         // its call meanwhile: the room is made here, by whose the frames are.
         drive.roomAhead = (/** @type {MakeRuns} */ runs, /** @type {number} */ length)=>
             runs(PIECE_SIZE, Math.ceil(length / PIECE_SIZE) + 1);
-        drive.makeRoom = (/** @type {MakeRuns} */ runs)=>drive.roomAhead(runs, PIECE_SIZE);
+        // Freed, a page of it is anybody's: the volume holds the room before this process touches
+        // its memory again, and is asked anew where another was first.
+        drive.makeRoom = (/** @type {MakeRuns} */ runs)=>{
+            for (let tries = 0; tries < ROOM_TRIES && drive.roomAhead(runs, PIECE_SIZE); tries++)
+            {
+                if (call('makeRoom', [false]))
+                {
+                    return true;
+                }
+            }
+            return false;
+        };
         drives.set(letter, drive);
         if (volume)
         {

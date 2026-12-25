@@ -71,8 +71,8 @@ import { packImage } from './context-pixels.js';
 import { createCommandReader, placeCommandRing } from '../seam/shadow.js';
 import { TEB_GL_CONTEXT } from '../seam/routines/assemble.js';
 import { DEVICE_RING_BYTES, GL_BLOCK, GL_BOUND, GL_DOUBT, GL_POINTERS,
-    GL_PROOFS, TRAIL } from '../seam/block.js';
-import { verifyListed, verifyWords } from './block-words.js';
+    GL_PROOFS } from '../seam/block.js';
+import { verifyWords } from './block-words.js';
 import { keepStore } from '../seam/routines/proof.js';
 import { createDoubts } from './doubts.js';
 import { ASKS, PROOF_BYTES } from './proofs.js';
@@ -475,6 +475,7 @@ const LIST_TYPES = new Map([
 /**
  * @typedef {Object} OpenglServices
  * @property {import('../../../system/port.js').Port} guest
+ * @property {(address: number, length: number) => void} [unpinRun]  lets go of one placed
  * @property {(address: number, length: number) => number} [placedRun]  where a span
  *     lies whole in the shared RAM, or -1 (the frame table's place)
  * @property {() => Uint8Array | null} [sharedMemory]  the RAM over shared memory, byte 0
@@ -829,38 +830,40 @@ export function createOpengl(services){
             return made ?? null;
         }
         const span = services.scratch.allocate(
-            GL_PROOFS + PROOF_BYTES + DEVICE_RING_BYTES + TRAIL.SIZE + 2 * RING_PAGE);
+            GL_PROOFS + PROOF_BYTES + DEVICE_RING_BYTES + 2 * RING_PAGE);
         if (span === 0)
         {
             return null;
         }
         // Pages of their own: the routines write them on every call.
-        const block = (span + RING_PAGE - 1) & ~(RING_PAGE - 1);
+        const block = ((span + RING_PAGE - 1) & ~(RING_PAGE - 1)) >>> 0;
         const ring = block + GL_PROOFS + PROOF_BYTES;
         services.guest.fill(block, 0, GL_PROOFS + PROOF_BYTES);
         placeCommandRing(block, ring, services.guest, DEVICE_RING_BYTES);
-        services.guest.fill(ring + DEVICE_RING_BYTES, 0, TRAIL.SIZE);
         const reader = createCommandReader({
             block, ring, guest: services.guest, bytes: DEVICE_RING_BYTES,
             shared: services.sharedMemory, placedRun: services.placedRun,
-            trailed: true,
-            take: (records, listed)=>{
-                if (services.verifyBlock && listed)
-                {
-                    verifyListed(records, listed,
-                        detail=>services.divergence?.('OpenGL', detail, 'loss'));
-                }
+            unpinRun: services.unpinRun,
+            take: records=>{
                 // With no doubt no call of the run is an error: those whose effect is known
                 // here by other means are the drawing side's alone.
                 const left = !services.remote || entry.reader.doubted() || context.listOpen ? null
                     : settling === context || stands(context) ? PASSED.bound : PASSED.unread;
-                const played = playRing(context, records, entry.since, ringIndices, left, listed);
-                const calls = listed?.calls ?? played;
+                const calls = playRing(context, records, entry.since, ringIndices, left);
                 if (left === PASSED.bound)
                 {
                     ringUnbound += calls;
-                    guest.i32s(block + GL_BLOCK.ARRAY_BUFFER, TAKEN.length, TAKEN);
-                    context.takeBound(TAKEN, entry.pointers);
+                    const words = entry.reader.blockInPlace();
+                    if (words)
+                    {
+                        context.takeBound(words.words, words.at + GL_BLOCK.ARRAY_BUFFER / 4,
+                            entry.pointers);
+                    }
+                    else
+                    {
+                        guest.i32s(block + GL_BLOCK.ARRAY_BUFFER, TAKEN.length, TAKEN);
+                        context.takeBound(TAKEN, 0, entry.pointers);
+                    }
                 }
                 else
                 {
@@ -997,6 +1000,41 @@ export function createOpengl(services){
         }
     };
     /**
+     * Writes a run of a block's words, those that differ: the routines keep most of them as the
+     * context has them, and a write through the memory makes a number of its address.
+     *
+     * @param {{ block: number, reader: CommandReader }} ring
+     * @param {number} byte  of the block @param {ArrayLike<number>} values
+     */
+    const writeChanged = ({ block, reader }, byte, values)=>{
+        const words = reader.blockInPlace();
+        if (!words)
+        {
+            guest.set32s(block + byte, values);
+            return;
+        }
+        const from = words.at + (byte >>> 2);
+        for (let k = 0; k < values.length; k++)
+        {
+            if (words.words[from + k] !== (values[k] | 0))
+            {
+                guest.set32(block + byte + k * 4, values[k]);
+            }
+        }
+    };
+    /** Whether `count` words of a block are zero already, as far as can be seen in place.
+     * @param {{ reader: CommandReader }} ring @param {number} byte @param {number} count */
+    const isZero = ({ reader }, byte, count)=>{
+        const words = reader.blockInPlace();
+        const from = (words?.at ?? 0) + (byte >>> 2);
+        let zero = words !== null;
+        for (let k = 0; k < count && zero; k++)
+        {
+            zero = words?.words[from + k] === 0;
+        }
+        return zero;
+    };
+    /**
      * Writes what a draw's routine checks (`GL_BLOCK`) into the block of the
      * calling thread's context as the context holds it, after each entry into
      * the host: the routines keep it only for the calls they take.
@@ -1006,12 +1044,15 @@ export function createOpengl(services){
         const ring = context ? rings.get(context) : undefined;
         if (ring !== undefined)
         {
-            guest.set32s(ring.block + GL_BLOCK.ARRAY_BUFFER, context.drawSources);
+            writeChanged(ring, GL_BLOCK.ARRAY_BUFFER, context.drawSources);
             if (!stand || ring.wrong)
             {
-                guest.set32s(ring.block + GL_BOUND.ACTIVE_UNIT, context.boundWords);
+                writeChanged(ring, GL_BOUND.ACTIVE_UNIT, context.boundWords);
                 // Said by the context's own arrays now: what a routine keeps next is new.
-                guest.fill(ring.block + GL_POINTERS.AT, 0, ring.pointers.byteLength);
+                if (!isZero(ring, GL_POINTERS.AT, ring.pointers.length))
+                {
+                    guest.fill(ring.block + GL_POINTERS.AT, 0, ring.pointers.byteLength);
+                }
                 ring.pointers.fill(0);
             }
             ring.wrong = false;
@@ -1109,28 +1150,34 @@ export function createOpengl(services){
         return answerDataView;
     };
 
-    /** Reused decode targets for the two fixed-count float vectors below. */
-    const floatScratch4 = new Float32Array(4);
-    const floatScratch16 = new Float32Array(16);
+    /** A reused run of floats and the words under them. @param {number} count */
+    const floatRoom = count=>{
+        const floats = new Float32Array(count);
+        return { floats, words: new Int32Array(floats.buffer) };
+    };
+    const parameterRoom = floatRoom(4);
+    const matrixRoom = floatRoom(16);
 
     /**
      * A fixed-count float vector -- a program parameter (4) or a matrix (16)
      * -- decoded into the scratch it is always asked for, reused on every
-     * call: no window, no copy, no per-call array, through the port's
-     * `f32s`. The context copies what it needs (`env.set`, the matrix
+     * call: no window, no copy, no per-call array. Read as words, so that a NaN
+     * keeps its bits on every engine. The context copies what it needs (`env.set`, the matrix
      * stack's `settle`) before the next call overwrites it; `enter`'s
      * display-list capture snapshots it too, for a call recorded rather than
      * run now.
      *
-     * @param {number} address
-     * @param {Float32Array} scratch
+     * @param {number} address @param {ReturnType<typeof floatRoom>} room
+     * @param {number} [count]
      * @returns {Float32Array}
      */
-    const readF32Vector = (address, scratch)=>guest.f32s(wholeAddress(address), scratch.length,
-        scratch);
+    const readF32Vector = (address, room, count = room.words.length)=>{
+        guest.i32s(wholeAddress(address), count, room.words);
+        return room.floats;
+    };
 
     /** Where the `*v` forms below decode their one to four components. */
-    const vectorFloats = new Float32Array(4);
+    const vectorRoom = floatRoom(4);
     const vectorValues = new Float64Array(4);
     /** @type {Record<string, (address: number) => number>} */
     const scalar = {
@@ -1143,7 +1190,7 @@ export function createOpengl(services){
      * chosen when the entry point is bound: up to four components decoded
      * into a scratch reused on every call, which the caller consumes before
      * it returns, handing the context scalars rather than the scratch. A
-     * float vector goes through the port's `f32s`. The rest are read
+     * float vector is read as its words. The rest are read
      * directly by the scalar accessor chosen once for each form.
      *
      * @param {string} type
@@ -1152,7 +1199,7 @@ export function createOpengl(services){
     const vectorReader = type=>{
         if (type === 'f')
         {
-            return (address, count)=>guest.f32s(wholeAddress(address), count, vectorFloats);
+            return (address, count)=>readF32Vector(address, vectorRoom, count);
         }
         const read = scalar[type];
         const stride = TYPES[type].bytes;
@@ -1202,6 +1249,13 @@ export function createOpengl(services){
                 bytes[index] = values[index] !== 0 ? 1 : 0;
             }
             guest.setBytes(wholeAddress(address), bytes);
+            return;
+        }
+        if (as === 'float' && values instanceof Float32Array)
+        {
+            // As the bits they are, a NaN's too.
+            guest.setBytes(wholeAddress(address),
+                new Uint8Array(values.buffer, values.byteOffset, values.byteLength));
             return;
         }
         const wide = as === 'pointer' && guest.pointerSize === 8;
@@ -1913,6 +1967,7 @@ export function createOpengl(services){
             if (ring && (teb === undefined || teb === services.currentTeb?.()))
             {
                 rings.delete(context);
+                ring.reader.close();
                 services.scratch?.free?.(ring.span);
             }
             // The handle is not reused: a program that deletes a context and
@@ -2170,10 +2225,10 @@ export function createOpengl(services){
         glPopMatrix: ()=>answer(current()?.glPopMatrix()),
         glLoadIdentity: ()=>answer(current()?.glLoadIdentity()),
         glLoadMatrixf: ([m])=>answer(
-            current()?.glLoadMatrixf(readF32Vector(m, floatScratch16))),
+            current()?.glLoadMatrixf(readF32Vector(m, matrixRoom))),
         glLoadMatrixd: ([m])=>answer(current()?.glLoadMatrixf(readTyped('d', m, 16))),
         glMultMatrixf: ([m])=>answer(
-            current()?.glMultMatrixf(readF32Vector(m, floatScratch16))),
+            current()?.glMultMatrixf(readF32Vector(m, matrixRoom))),
         glMultMatrixd: ([m])=>answer(current()?.glMultMatrixf(readTyped('d', m, 16))),
         glTranslatef: ([x, y, z])=>
             answer(current()?.glTranslatef(asFloat(x), asFloat(y), asFloat(z))),
@@ -2387,7 +2442,7 @@ export function createOpengl(services){
                 [asFloat(x), asFloat(y), asFloat(z), asFloat(w)])),
         glProgramEnvParameter4fvARB: ([target, index, address])=>answer(
             current()?.glProgramEnvParameter4fARB(target >>> 0, index >>> 0,
-                readF32Vector(address, floatScratch4))),
+                readF32Vector(address, parameterRoom))),
         glProgramEnvParameter4dARB: a=>answer(current()?.glProgramEnvParameter4fARB(
             a[0] >>> 0, a[1] >>> 0,
             [asDouble(a[2], a[3]), asDouble(a[4], a[5]), asDouble(a[6], a[7]),
@@ -2400,7 +2455,7 @@ export function createOpengl(services){
                 [asFloat(x), asFloat(y), asFloat(z), asFloat(w)])),
         glProgramLocalParameter4fvARB: ([target, index, address])=>answer(
             current()?.glProgramLocalParameter4fARB(target >>> 0, index >>> 0,
-                readF32Vector(address, floatScratch4))),
+                readF32Vector(address, parameterRoom))),
         glProgramLocalParameter4dARB: a=>answer(current()?.glProgramLocalParameter4fARB(
             a[0] >>> 0, a[1] >>> 0,
             [asDouble(a[2], a[3]), asDouble(a[4], a[5]), asDouble(a[6], a[7]),

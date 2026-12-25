@@ -130,6 +130,10 @@ export async function layerConfig(deps){
             // Spread over the executors, or for a debugging run kept on the
             // process's own (the kernel's `placement`).
             placement: options.cpu?.placement,
+            // When one executor more is opened and one let go, in place of the kernel's rule.
+            needRule: options.cpu?.executorNeed,
+            // False leaves a thread that fills an executor on the process's own.
+            fillerBeside: options.cpu?.fillerBeside,
             // Every thread gets the stack the image was linked to expect, the
             // way Windows does -- not a fixed small one. A program that recurses
             // in a worker thread, or builds a large structure on its stack,
@@ -188,9 +192,8 @@ export async function layerConfig(deps){
             ...(options.cpu?.executorWorker ? { executorWorker: options.cpu.executorWorker } : {}),
             // An executor whose worker went is a loss of the run's (`executorsLost`).
             divergence: reportDivergence,
-            learnExecutors: options.startedBeside !== true,
-            executorIdleMs: options.cpu?.executorIdleMs,
             ...options.cpu?.outlived ? { outlived: options.cpu.outlived } : {},
+            executorsAfterMs: options.cpu?.executorsAfterMs,
             ...options.cpu?.stretch === undefined ? {} : { stretch: options.cpu.stretch },
             librarySlots: deps.librarySlots,
             engineUrl: corkArtifacts(options.cork).moduleUrl,
@@ -335,8 +338,11 @@ export async function layerConfig(deps){
             // The run's memory as this thread holds it: the output is placed
             // there, and its arena's spans opened through it.
             run: options.run,
-            // The rate the time-stamp counter runs at against `now`, for the cursors the guest
-            // answers itself; `soundRows: false` keeps every such call the host's.
+            // The time-stamp counter, and the rate it runs at, for the cursors the guest answers
+            // itself: by the clock last credited, behind it, a cursor went back. `soundRows:
+            // false` keeps every such call the host's.
+            readTimeStamp: (/** @type {Float64Array} */ into, /** @type {number} */ at)=>
+                core().api('cpu').readTimeStamp(into, at),
             timeStampMhz: CORK_TSC_MHZ,
             soundRows: options.audio?.soundRows,
             // A 64-bit process's DirectSound structures and out pointers.

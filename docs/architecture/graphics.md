@@ -78,7 +78,12 @@ flowchart TB
   `viewOf`). The call played, what it began is done, and a lend of its own no read reached given
   back unread (`release`). A lend made ahead waits unbegun until a read reaches it, so a store
   before that stashes it; one wholly under a newer lend told is read by nothing more, and is
-  given back then. A call's lend takes a slot and no room of the stash; a claim of one not begun
+  given back then. A block a device lets go of goes back to the program's heap once every lend
+  made of it is read (`whenRead`): one made ahead is found by its address, and that address given
+  away meanwhile read as zeros, or as what the program wrote there next. No more waits so than
+  the stash holds: a call past that waits for the worker, as the blocks' pages are pinned; and a
+  heap about to refuse the program asks for them first (`takeBack`). A call's lend takes a slot
+  and no room of the stash; a claim of one not begun
   copies it into one room (never in pieces: Cellar's borrower reads a lend in pieces by its
   number only whole), and a copy that finds no room sends the batch first (`beforeWait`) and
   waits for the read. A lend made ahead may never be read, so it takes its copy's room at the
@@ -196,15 +201,21 @@ flowchart TB
   cache and reused by the next level, so a texture written every frame grows them once; on a
   root drawn in the graphics worker they are held under the root's names there, a root that
   lends guest memory too (the program's thread waits on the worker only for a lend being read,
-  which asks the keeper nothing). A room the cache has none for is refused (`NoRoom`): the call fails. Direct3D 10's
+  which asks the keeper nothing). A room the cache has none for is refused (`NoRoom`): the
+  call fails, and where the graphics worker plays it, it alone - or the one record of a ring - is
+  not made and is a loss (`internal/lost-rooms.js`), as the program has gone on. Before that the
+  worker gives up a reserve of 1 MiB it holds for it (`cache/scratch.js` `createReserve`), and
+  holds it again at the next frame shown: no room a frame of Direct3D 8 or 9 asks for is larger -
+  a level goes up in bands, a buffer that is not dynamic straight from guest memory, and a dynamic
+  one the cache has no room for as that one does. Direct3D 10's
   converted formats, each volume slice in its place, are bytes of the call, gone when it
   returns. A
   DirectDraw blit works in rooms kept between blits - its copy of the source rectangle, it
   converted to the destination's format, a DXTn source's texels and the row it builds - each a
   scratch held in the run's cache (`ddraw/blit.js` `blitRooms`, `cache/scratch.js`): a program
   that blits its whole screen every frame grows them once. The WebGPU backend's copy of its
-  uniform ring on this side (`webgpu/internal/bindings.js` `createUniformPool`), as large as
-  the ring and zeroed when the ring is made, a page for each ring a recorded frame still holds
+  uniform ring on this side (`webgpu/internal/bindings.js` `createUniformPool`), in
+  pages of 1 MiB, as many as a frame needs and a recorded frame still holds
   (an OpenGL draw's parameters are written straight into the slot it reserves there), each dynamic buffer's copy of its bytes from its
   first lock (`webgpu/internal/buffers.js`, `room`) - but a Direct3D 8 or 9
   buffer that is not dynamic, whose bytes are guest memory's alone and go up from there (decision A302) - and the picture the presenter converts a surface
@@ -274,7 +285,7 @@ flowchart TB
   reads a buffer's bytes (`storesAsked`: a read, a map that shows them, the bounds of indices over
   client arrays, an unpack buffer), which waits for the worker's answer once and keeps them from
   then on; `openglStoresAsked` counts those by call. There `GL_OUT_OF_MEMORY` is not raised
-  (decision A328). A linked program's uniform values are memory held there as well
+  (decision A332). A linked program's uniform values are memory held there as well
   (`opengl/context-glsl.js` `executableOf`), written with the link's defaults where they lie and
   let go of with the executable; no room is `GL_OUT_OF_MEMORY`, said as a loss, and the program
   keeps what linked last. An OpenGL context's matrix stacks, one a mode and one a texture unit, of
@@ -334,6 +345,14 @@ flowchart TB
   word, with `xchg`: the engine makes both atomic there. The host reads each length with an
   atomic load before the record, and lets the lock go with an atomic swap. What the routine
   wrote before, the vertices the program wrote before the call included, is then there too.
+- **Where a ring is read.** A device's ring and its block are read where they lie in the RAM, never
+  word by word through the guest's addresses (`createCommandReader`): their frames are pinned while
+  the device lives (`memory.pinnedRun`), so they neither move nor go to the page file. That is 64 KiB
+  for Direct3D 10 and 11 and some 1.1 MB a device or context for the others, let go of with it,
+  before its memory goes back to the heap; a process that ends lets go of all. A ring whose frames
+  lie apart, or for which a full bottle has no room, is read by address, slower, and looked for again
+  each time it starts over. The memory layer's report counts them (`pinnedRuns`: held, their bytes,
+  apart, refused).
 - **Direct3D 10's command ring.** This version's setters and draws are `void`, so the guest's
   routines (`graphics/seam/d3d10-inguest.js`, written as `@guestCode`) carry every call they
   can with no state to check: the shaders, layouts, buffers, views, samplers and states bound,
@@ -401,10 +420,8 @@ flowchart TB
   draw whose copied indices the engine's write watch finds unwritten since before the ring was
   last read names them by their address instead (`playRing`, `kept-ranges.js` `stillAt`): the
   renderer keeps that range, so a graphics worker is sent the copy once and the address after,
-  until the program writes the indices again. The routines also keep a trail behind the ring
-  (`TRAIL`): how far the ring is whole, and where each record begins that the engine has to look
-  at (the table's `listed`), so that a run with calls left out is not walked; where more were
-  listed than the trail holds, it is. A run of the ring goes to the worker as one `commands`
+  until the program writes the indices again.
+  A run of the ring goes to the worker as one `commands`
   call: its records in pieces, each draw by address a piece of its own, marked kept (its
   header and arguments only) or handed (the whole record). The pieces travel as one run of
   bytes with the cuts between them and their marks (`BytePieces`), which the worker reads

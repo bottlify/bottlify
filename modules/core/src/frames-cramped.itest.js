@@ -207,6 +207,7 @@ for (const { how, blocks, roomy, cramped, cores } of [
     { how: 'through the frame table', blocks: 7, roomy: 512, cramped: 128, cores: 1 },
     { how: 'through the frame table', blocks: 7, roomy: 512, cramped: 128, cores: 3 },
     { how: 'in the one run of a flat process', blocks: 36, roomy: 1024, cramped: 640, cores: 1 },
+    { how: 'in the one run of a flat process', blocks: 29, roomy: 1024, cramped: 512, cores: 1 },
 ])
 {
     test(`a program observes the same in a bottle short of memory, ${how}, on ${cores} executor(s)`,
@@ -225,7 +226,7 @@ for (const { how, blocks, roomy, cramped, cores } of [
 
 test('a disk that takes no more ends the program or its block, said, never the wait', {
     timeout: 60_000 }, async()=>{
-    const executable = program({ blocks: 7, threads: 3, seed: 5, steps: 6000 });
+    const executable = program({ blocks: 8, threads: 3, seed: 5, steps: 6000 });
     // Less than the frames out at once, a slot each: 40 MiB, too few for packs, hold them all.
     for (const quota of [4 * MiB, 12 * MiB])
     {

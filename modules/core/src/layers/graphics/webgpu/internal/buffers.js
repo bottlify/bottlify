@@ -22,6 +22,7 @@
 
 import { verifyGuestRange } from '../../../../system/port.js';
 import { GuestSpan, byteOf } from '../../../../system/byte-source.js';
+import { refusedRoom } from '../../internal/lost-rooms.js';
 import { visitRecordRanges } from '../../internal/guest-records.js';
 
 /** What the guest promised when it took the lock. */
@@ -333,7 +334,7 @@ export function createDynamicBuffer(options){
             {
                 throw new TypeError(`"${label}" is handed no room in the run cache for its bytes`);
             }
-            shadow = options.room.bytes(capacity).fill(0);
+            shadow = options.room.bytes(capacity, true);
         }
         return shadow;
     };
@@ -678,6 +679,27 @@ export function createDynamicBuffer(options){
             return held;
         },
 
+        /** Whether its copy on the processor has its room, asked for where it has none yet. */
+        roomed(){
+            try
+            {
+                return shadowed().length === capacity;
+            }
+            catch (e){
+                if (!refusedRoom(e))
+                {
+                    throw e;
+                }
+                return false;
+            }
+        },
+
+        /** What it holds is no draw's to come: those recorded keep what they read. */
+        discard(){
+            begin(0, options.size, LockFlags.DISCARD);
+            touch();
+        },
+
         /**
          * Before the bytes of a lock held are written: a draw made inside it keeps what it
          * read, the backing renamed under it as for a lock taken now.
@@ -695,14 +717,15 @@ export function createDynamicBuffer(options){
 
         /**
          * Bytes put into a buffer with no shadow: `length` of `bytes` from `from`, at the word
-         * `at`; nothing is said of what a buffer larger than that holds past them, unless it
-         * keeps its contents (`keep`), whose last word is then whole or the buffer's own last. Each
-         * write reaches the queue before the frame is released. Only a split or final
-         * partial word needs scratch, and an unsubmitted draw keeps its old backing.
+         * `at`. Of one that keeps its contents (`keep`) the last word is whole, or the buffer's
+         * own last; else nothing is said of what it holds past them. Each write reaches the queue
+         * before the frame is released, and an unsubmitted draw keeps its old backing.
+         *
          * @param {import('../../internal/guest-span.js').ByteSource} bytes
          * @param {number} [from] @param {number} [length] @param {number} [at]
+         * @param {number} [flags]  a lock's: by NOOVERWRITE only draws that read these bytes do
          */
-        replace(bytes, from = 0, length = bytes.length - from, at = 0){
+        replace(bytes, from = 0, length = bytes.length - from, at = 0, flags = LockFlags.NONE){
             if (!options.gpuOnly)
             {
                 throw new Error('Only a GPU-only buffer is replaced');
@@ -722,7 +745,7 @@ export function createDynamicBuffer(options){
             {
                 verifyGuestRange(bytes.guest, bytes.address + from, length);
             }
-            begin(at, length, LockFlags.NONE);
+            begin(at, length, flags);
             lockedBytes += length;
             marked += length;
             const whole = length - length % alignment;

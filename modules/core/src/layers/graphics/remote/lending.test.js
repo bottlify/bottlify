@@ -7,9 +7,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Worker } from 'node:worker_threads';
-import { FRAME_CHECK, FRAME_CLOSED, FRAME_OUT, FRAME_TRIMMED } from '@bottlify/cellar';
+import { FRAME_CHECK, FRAME_CLOSED, FRAME_OUT, FRAME_TRIMMED, createMemory, openMemory }
+    from '@bottlify/cellar';
 import { settledBytes } from '../opengl/allocation.fixture.js';
-import { STASH_BYTES, createBorrower, createLender, placeOf } from './lending.js';
+import { STASH_BYTES, createBorrower, createLender, placeLending, placeOf } from './lending.js';
 import { lendingOver } from './lending.fixture.js';
 import { staleMemory } from '../../../system/stale-memory.fixture.js';
 import { NumberList } from '../internal/number-list.js';
@@ -85,6 +86,40 @@ test('a claim leaves the lends it does not overlap to be read in place', async()
     assert.deepEqual(read(slot, 0x100), [7, 7, 7, 7]);
     assert.equal(lender.diagnostics().stashed, 0);
 });
+
+test('a block let go of is given back once every lend made of it is read, a stashed one too',
+    async()=>{
+        const { lender, read } = await pair();
+        /** @type {string[]} */
+        const given = [];
+        lender.whenRead(0x4000, 0x1000, ()=>given.push('never lent'));
+        assert.deepEqual(given, ['never lent'], 'at once');
+        const lends = [lender.lend(0x0800, 0x900), lender.lend(0x1800, 0x100),
+            lender.lend(0x1a00, 0x100, 'unlocked', false, true)];
+        const beside = lender.lend(0x2000, 0x100);
+        lender.whenRead(0x1000, 0x1000, ()=>given.push('block'));
+        for (const lend of lends)
+        {
+            lender.sent();
+            lender.giveHeard();
+            assert.equal(given.length, 1, 'something of it is unread');
+            read(lend, 0);
+        }
+        lender.giveHeard();
+        assert.equal(given.length, 1, 'nothing heard of since: not looked at');
+        lender.played();
+        assert.equal(given.length, 1, 'nor given back from inside the hearing');
+        assert.equal(lender.leaving(), 1);
+        lender.giveHeard();
+        assert.deepEqual([given.slice(1), lender.leaving()], [['block'], 0]);
+        assert.equal(lender.settled(beside), false, 'what lies beside it held nothing up');
+
+        lender.lend(0x3000, 4);
+        lender.whenRead(0x3000, 4, ()=>given.push('at the end'));
+        assert.equal(given.length, 2);
+        lender.close();
+        assert.deepEqual(given.slice(2), ['at the end']);
+    });
 
 test('a range outside the RAM or of no bytes is not lent; one longer than the stash is',
     async()=>{
@@ -604,4 +639,31 @@ test('the played side sees a place whole, though its thread sees the memory shor
     assert.equal(seen(at), seen(at + 3), 'one that reaches is kept, the memory not asked');
     assert.throws(()=>borrower.memory(2 ** 33), RangeError, 'never one cut short');
     borrower.close();
+});
+
+test('in a bottle of 256 MB, whose stash is a share of it, the largest lend is read where it lies,'
+    + ' and one that must be copied at once is refused, to be fenced', async()=>{
+    const MIB = 1 << 20;
+    const run = await createMemory({ memory: { hot: 256 * MIB } });
+    const lending = placeLending(run);
+    assert.equal(lending.stash, 4 * MIB);
+    const length = 16 * MIB;
+    const at = run.place(length);
+    const ram = new Uint8Array(run.memory.buffer, at, length);
+    const lender = createLender({ lending, identity: run.identity, ramAt: at, ramBytes: length,
+        lost: unexpected });
+    const borrower = createBorrower(lending, address=>at + address, openMemory(run.memory));
+    ram[0] = 3;
+    ram[length - 1] = 5;
+    for (const ahead of [false, true])
+    {
+        const slot = lender.lend(0, length, 'level', ahead);
+        assert.ok(slot >= 0, `ahead ${ahead}`);
+        const seen = new Uint8Array(length);
+        assert.ok(borrower.lends.copyInto(slot, seen));
+        assert.deepEqual([seen[0], seen[length - 1]], [3, 5]);
+        assert.ok(lender.settled(slot));
+    }
+    assert.equal(lender.lend(0, length, 'level', false, true), -1);
+    assert.ok(lender.lend(0, 4 * MIB, 'level', false, true) >= 0, 'one the stash holds');
 });

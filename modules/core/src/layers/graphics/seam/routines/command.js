@@ -20,7 +20,7 @@ import {
 import {
     COMMAND, D3DFMT_D24S8, D3DUSAGE_RENDERTARGET, DRAW, FLAG_DRAW_STALE, FLAG_SLOW_PATH, FLAG_STALE,
     GL_ARRAY_BIT, GL_BLOCK, GL_BOUND, GL_DOUBT, GL_POINTERS, GL_TEXTURE_SLOTS, GL_UNITS,
-    GL_UNIT_WORDS, SHADOW, SURFACE, TRAIL, VERTEX_BUFFER7, WORLD_SLOT, WORLD_TYPE,
+    GL_UNIT_WORDS, SHADOW, SURFACE, VERTEX_BUFFER7, WORLD_SLOT, WORLD_TYPE,
 } from '../block.js';
 import { GL } from '../../opengl/constants.js';
 import { ANSWERED_TRANSFORMS, TRANSFORMS_7 } from './getters.js';
@@ -216,8 +216,6 @@ export const RECT_BYTES = 16;
  * @typedef {Object} CommandShape
  * @property {number} slot  the method's slot, which names it to the host
  * @property {number} args  its arguments, `this` not counted
- * @property {boolean} [trailed]  its ring has a `TRAIL` @property {boolean | number} [listed]
- *     and the record is in its list, always or from so many bytes on
  * @property {number} [pointer]  the argument pointing at what the method reads
  * @property {number} [bytes]  how many bytes that is, or else
  * @property {{ arg: number, shift: number, most: number }} [count]  the argument
@@ -378,59 +376,6 @@ const vertexBytesOf = (indexed, reg, argIndex, pushed)=>[
     argAt([0x8b], reg, argIndex(indexed.minIndex), [], pushed),  // mov reg, [esp+minIndex]
     argAt([0x03], reg, argIndex(indexed.vertices), [], pushed),  // add reg, [esp+vertices]
     argAt([0x0f, 0xaf], reg, argIndex(indexed.stride), [], pushed), // imul reg, [esp+stride]
-];
-
-/** The bytes of a page, the most two touches lie apart. */
-const PAGE_BYTES = 4096;
-/**
- * The program's bytes a record copies, read a byte a page before its space is taken: a pointer
- * that faults does so here, with nothing of the ring taken, where a record left half written
- * would hide every one after it; and a page not there is waited for here.
- *
- * @param {Part} source  EAX = the pointer @param {number | null} bytes  null: EDX has them
- * @returns {Part[]}
- */
-const touched = (source, bytes)=>[
-    source,
-    ...(bytes !== null && bytes <= PAGE_BYTES ? /** @type {Part[]} */ ([
-        [0xf6, 0x00, 0x00],                                      // test byte [eax], 0
-        [0xf6, 0x80, ...imm32(bytes - 1), 0x00]]) : /** @type {Part[]} */ ([ // the last
-        [0x85, 0xd2],                                            // test edx, edx
-        { jcc: 0x74, to: 'touched' },                            // jz touched
-        [0x8d, 0x7c, 0x10, 0xff],                                // lea edi, [eax+edx-1]
-        { label: 'touch' },
-        [0xf6, 0x00, 0x00],                                      // test byte [eax], 0
-        [0x05, ...imm32(PAGE_BYTES)],                            // add eax, page
-        [0x39, 0xf8],                                            // cmp eax, edi
-        { jcc: 0x72, to: 'touch' },                              // jb touch
-        [0xf6, 0x07, 0x00],                                      // test byte [edi], 0
-        { label: 'touched' }])),
-];
-
-/**
- * What a `trailed` ring's routine writes behind the ring before its record counts: EDX = the
- * trail (`TRAIL`), ECX = where the record ends in the ring, and the record in the list where
- * the host has to look at it. EDI is the record and ESI its length.
- *
- * @param {boolean | number} [listed]  a record always listed, or one of so many bytes
- * @returns {Part[]}
- */
-const trailBefore = (listed = false)=>[
-    [0x8b, 0x93, ...imm32(SHADOW.COMMANDS)],                     // mov edx, [ebx+COMMANDS]
-    [0x89, 0xf8],                                                // mov eax, edi
-    [0x29, 0xd0],                                                // sub eax, edx: its place
-    [0x03, 0x93, ...imm32(SHADOW.COMMAND_BYTES)],                // add edx, [ebx+COMMAND_BYTES]
-    [0xff, 0x42, TRAIL.CALLS],                                   // inc dword [edx+CALLS]
-    ...(listed === false ? [] : /** @type {Part[]} */ ([
-        ...(typeof listed === 'number' ? /** @type {Part[]} */ ([
-            [0x81, 0xfe, ...imm32(listed)],                      // cmp esi, listed
-            { jcc: 0x72, to: 'unlisted' }]) : []),               // jb unlisted
-        [0x8b, 0x4a, TRAIL.LISTED],                              // mov ecx, [edx+LISTED]
-        [0x81, 0xe1, ...imm32(TRAIL.ENTRIES - 1)],               // and ecx, entries - 1
-        [0x89, 0x44, 0x8a, TRAIL.AT],                            // mov [edx+ecx*4+AT], eax
-        [0xff, 0x42, TRAIL.LISTED],                              // inc dword [edx+LISTED]
-        { label: 'unlisted' }])),
-    [0x8d, 0x0c, 0x30],                                          // lea ecx, [eax+esi]
 ];
 
 /**
@@ -796,10 +741,6 @@ export function commandCode(at, trap, shape, width = I386){
         saveOf([EBX, ESI, EDI]),                                 // push ebx; push esi; push edi
         [0x89, 0xcb],                                            // mov ebx, ecx
         ...recordLength,
-        // A function's: a device's routine holds its lock already (`HELD_WAIT_MS`).
-        ...(thread && (pointer >= 0 || elements) ? touched(
-            pointerAt(EAX, argIndex(elements ? elements.indices : pointer), 3),
-            count || choose || elements ? null : bytes) : []),
         { label: 'reserve' },
         [0x8b, 0x83, ...imm32(SHADOW.COMMAND_HEAD)],             // mov eax, [ebx+disp]
         [0x8d, 0x3c, 0x30],                                      // lea edi, [eax+esi]
@@ -917,19 +858,10 @@ export function commandCode(at, trap, shape, width = I386){
             ]),
             { label: `copied${rect}` });
     });
-    if (shape.trailed)
-    {
-        parts.push(...trailBefore(shape.listed));
-    }
     // The length last, with `xchg`: an atomic store on several executors, so a
     // host that reads it with an atomic load finds the record's words, and the
     // bytes the program wrote before the call, there with it.
     parts.push([0x87, 0x77, COMMAND.BYTES]);                     // xchg [edi+4], esi
-    if (shape.trailed)
-    {
-        // And how far the ring is whole, after all of it.
-        parts.push([0x87, 0x4a, TRAIL.DONE]);                    // xchg [edx+DONE], ecx
-    }
     if (draws)
     {
         parts.push([0xc7, 0x83, ...imm32(SHADOW.DRAWS_PENDING), ...imm32(1)]); // mov [ebx+disp], 1

@@ -69,6 +69,11 @@ export const SETTINGS = {
         value: /** @type {{ at: number, index: number } | null} */ (null), shown: 'none',
         doc: 'Where the process\'s record of code shared between its executors lies, and which'
             + ' executor this runtime is, when other executors share its page flags.' },
+    codeByBytes: { kind: 'host', value: false,
+        doc: 'Whether the engine keeps one compiled code for a module\'s bytes in every worker of'
+            + ' the process, as V8 does: a stored module another executor runs is then taken whole'
+            + ' and charged in part (`sharedWholeBytes`); else it is cut and charged as if nobody'
+            + ' ran it.' },
     doorbell: { kind: 'host', value: undefined, shown: 'none',
         doc: 'The words a translation worker rings after it answers: the count of answers'
             + ' posted and the bell the engine thread sleeps on, its count followed by the'
@@ -355,6 +360,14 @@ export const SETTINGS = {
         doc: 'What the process keeps for a wasm module beside its bytes. Regions are cut out of'
             + ' a stored batch until the cuts, each with this, have cost its wasm; then the'
             + ' batch is taken whole.' },
+    sharedWholeBytes: { kind: 'test', value: 10 << 20, shown: '10 MiB',
+        doc: 'The largest stored module taken whole for a few of its regions because another'
+            + ' executor of the process runs it so: the code is then one for both, where regions'
+            + ' cut out of it are a copy. Its bytes are walked again on the thread that takes it,'
+            + ' some 0.5 ms a megabyte; a larger one is cut as if nobody ran it, and 0 cuts all.' },
+    sharedModulePart: { kind: 'test', value: 3,
+        doc: 'An executor running a stored module whole that another pays for is charged this'
+            + ' part of it (a third): its instance and the records of its regions.' },
     hotDecay: { kind: 'test', value: 2 ** 27, shown: '2^27',
         doc: 'Instructions a host retires between two halvings of every hot count, which makes'
             + ' a count a rate (0: counts only grow).' },
@@ -447,7 +460,8 @@ export const SETTINGS = {
     checkedAfter: { kind: 'test', value: 4,
         doc: 'Failed x87 shape tests before a region is formed again without one.' },
     hashSlots: { kind: 'test', value: undefined, shown: '2^20',
-        doc: 'Slots of the entry hash (12 bytes each).' },
+        doc: 'Slots of the entry hash (12 bytes each); the core gives a bottle under 1 GiB'
+            + ' fewer, 2^18 at the least (`entrySlotsOf`).' },
     yieldChunk: { kind: 'test', value: undefined, shown: '2^24',
         doc: '`createMachine` alone (cork\'s machine for its tests): the instructions translated'
             + ' code runs at a time.' },

@@ -22,18 +22,18 @@ import { openEngineEnd, placePageLink } from '../../modules/core/src/host/page-l
 import { createFakeDevice }
     from '../../modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js';
 import { FILE_CALLS } from '../fixtures/file-rounds-program.mjs';
+import { LOAD_CALLS } from '../fixtures/load-rounds-program.mjs';
 import { INPUT_CALLS } from '../fixtures/input-program.mjs';
 import { RATE } from '../fixtures/tone-program.mjs';
 import { ENDLESS } from '../lib/endless-programs.mjs';
 import { listen } from '../lib/audio-thread.mjs';
 import { heapSites } from '../lib/heap-sites.mjs';
 import { MAIN, sampleHeaps } from '../lib/node-heaps.mjs';
-import { INTERVAL, seesWhatItMade } from './check-garbage.mjs';
+import { INTERVAL, WINDOWS, seesWhatItMade } from './check-garbage.mjs';
 
 /** Milliseconds a program runs before it is measured: translated, and its JS compiled. */
 const SETTLE_MS = 3500;
-/** The windows and the length of each. */
-const WINDOWS = 3;
+/** The length of a window, of a run not asked for longer ones. */
 const WINDOW_MS = 600;
 
 /** A layer's figures. @param {any} app @param {string} name */
@@ -52,21 +52,24 @@ const pictures = (/** @type {any} */ app)=>metricsOf(app, 'graphics').presenter.
  * @type {Record<string, (app: any) => number>}
  */
 const STEPS = { threads: hostCalls, input: app=>hostCalls(app) / INPUT_CALLS,
-    files: app=>hostCalls(app) / FILE_CALLS, sound: turns,
-    'sound-heard': turns, 'sound-voices': turns, 'sound-waves': turns, 'sound-stream': turns,
-    gdi: pictures, 'gdi-depths': pictures, gl: frames, 'gl-lists': frames, d3d8: frames,
-    d3d9: frames, 'gl-high': frames, 'd3d8-high': frames, 'd3d9-high': frames, d3d11: frames };
+    files: app=>hostCalls(app) / FILE_CALLS, load: app=>hostCalls(app) / LOAD_CALLS, sound: turns,
+    'sound-heard': turns, 'sound-voices': turns, 'sound-waves': turns, play: turns,
+    'sound-stream': turns, gdi: pictures, 'gdi-depths': pictures, gl: frames,
+    'gl-lists': frames, d3d8: frames, d3d9: frames, 'gl-high': frames, 'd3d8-high': frames,
+    'd3d9-high': frames, d3d11: frames };
 
 /** A thread by what it does. @param {string} name */
 const kindOf = name=>(name === MAIN ? 'engine' : name.startsWith('executor') ? 'executor'
     : name.startsWith('fake-graphics-worker') ? 'graphics'
         : name.startsWith('translator') ? 'translator' : name);
 
-const [name, what] = process.argv.slice(2);
+const [name, what, longer = '1'] = process.argv.slice(2);
 const scenario = ENDLESS[name];
-if (!scenario || !['objects', 'numbers'].includes(what))
+if (!scenario || !['objects', 'numbers'].includes(what)
+    || !(Number(longer) >= 1))
 {
-    throw new Error(`garbage-run.mjs ${Object.keys(STEPS).join('|')} objects|numbers`);
+    throw new Error(`garbage-run.mjs ${Object.keys(STEPS).join('|')} objects|numbers`
+        + ' [times longer]');
 }
 const heaps = await sampleHeaps({ interval: INTERVAL });
 const gpu = createFakeDevice({ workDone: true, quiet: true });
@@ -107,7 +110,9 @@ const app = await createApp({ executable: scenario.program(), imagePath: 'C:\\st
     onRunMemory: paced,
     ...(scenario.windows ? { windows: /** @type {any} */ (scenario.windows) } : {}),
     ...(scenario.heard ? { audio: { drained: true, sampleRate: RATE } } : {}),
-    ...(scenario.cores ? { cpu: { cores: scenario.cores }, cork: { config: { workerUrl:
+    ...(scenario.cores ? { cpu: { cores: scenario.cores,
+        // One not needed is closed after some 30 s, which the longest windows live to see.
+        executorNeed: { closeAfter: Infinity } }, cork: { config: { workerUrl:
         new URL('../../modules/cork/src/runtime/translator.worker.js', import.meta.url).href } } }
         : {}),
     device: { device: gpu.device, queue: gpu.queue, screen: gpu.screen, canvas: gpu.canvas,
@@ -138,10 +143,13 @@ for (let window = 0; window < WINDOWS; window++)
     const madeBefore = known.made;
     await heaps.begin();
     const began = performance.now();
-    await sleep(WINDOW_MS);
+    await sleep(WINDOW_MS * Number(longer));
     const ms = performance.now() - began;
     const madeHere = known.made - madeBefore;
-    const profiles = await heaps.end();
+    const profiles = await heaps.end().catch(error=>{
+        // The threads end with the program: why it did says more than that they have.
+        throw ended === '' ? error : new Error(`not measured: ${ended}`, { cause: error });
+    });
     if (what === 'objects')
     {
         const { profile } = /** @type {any} */ (profiles.find(({ name: at })=>at === MAIN));

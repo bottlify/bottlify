@@ -532,10 +532,15 @@ test('a lock\'s word is swapped in one step where the RAM is only for who looks 
         await memoryModule.dispose();
     });
 
-test('beside another executor a swap is one step or an error, never a read and a write', async()=>{
-    const ram = new Uint8Array(new SharedArrayBuffer(0x4000));
+test('beside another executor a swap is one step to every thread, or an error', async()=>{
+    const { ram, cpu } = wideMachine();
     const view = new DataView(ram.buffer);
-    const machine = { ...wideMachine().cpu, executorBell: ()=>({}) };
+    let underLock = 0;
+    const machine = { ...cpu, executorBell: ()=>({}),
+        lockHeld: (/** @type {() => any} */ work)=>{
+            underLock++;
+            return work();
+        } };
     /** @param {any} shown */
     const opened = async shown=>{
         const memory = await open(await testLog(), { ...machine, ramView: ()=>shown,
@@ -557,9 +562,15 @@ test('beside another executor a swap is one step or an error, never a read and a
         view.setUint32(at, held, true);
         assert.equal(view.getBigUint64(0x1000, true), 0x8877665544332211n, 'its neighbours stay');
     }
-    // Across two quadwords no one access reaches it.
-    assert.throws(()=>memory.compareExchangeU32(0x1005, 0, 1), /one step/);
-    assert.throws(()=>memory.compareExchangeU64(0x1004, 0n, 1n), /one step/);
+    assert.equal(underLock, 0, 'none of them needs the word split locks are made under');
+    // Across two quadwords no one access reaches it: made holding that word, as the guest's is.
+    assert.equal(memory.compareExchangeU32(0x1005, 0x00887766, 0xaabbccdd), 0x00887766);
+    assert.equal(view.getUint32(0x1005, true), 0xaabbccdd);
+    assert.equal(memory.compareExchangeU32(0x1005, 1, 2), 0xaabbccdd, 'refused');
+    const quad = view.getBigUint64(0x1004, true);
+    assert.equal(memory.compareExchangeU64(0x1004, quad, 0x1122334455667788n), quad);
+    assert.equal(view.getBigUint64(0x1004, true), 0x1122334455667788n);
+    assert.equal(underLock, 3);
     await memoryModule.dispose();
     // And where the RAM is shown to nobody.
     const hidden = await opened(null);
@@ -1107,6 +1118,45 @@ test('engine words pin their frame before translation and refuse a failed pin', 
         room = false;
         assert.equal(memory.wordsOver(0x10008, 4), null);
         assert.equal(attempts, 2);
+    }
+    finally
+    {
+        await memoryModule.dispose();
+    }
+});
+
+test('a run of frames is pinned before its place is told, and left unpinned where one is refused'
+    + ' or lies apart', async()=>{
+    const bytes = new Uint8Array(new SharedArrayBuffer(0x80000));
+    /** @type {string[]} */
+    const seen = [];
+    let refuses = false;
+    /** Each frame's place, moved as a pin brings it back. @type {Map<number, number>} */
+    const places = new Map([[1, 0x50000], [2, 0x20000], [3, 0x70000]]);
+    /** @param {string} what */
+    const noted = what=>(/** @type {number} */ low, /** @type {number} */ high)=>{
+        seen.push(`${what} ${low.toString(16)}-${high.toString(16)}`);
+        places.set(1, 0x10000);
+        return !refuses;
+    };
+    const memory = await open(await testLog(), {
+        pinRun: noted('pin'), unpinRun: noted('unpin'),
+        placed: (/** @type {number} */ at)=>(places.get(at >>> 16) ?? 0) + at % 0x10000,
+        ramView: ()=>bytes,
+    });
+    try
+    {
+        memory.register({ name: 'rings', base: 0x10000, size: 0x30000, kind: 'thunk-data',
+            access: 'rw' });
+        assert.equal(memory.pinnedRun(0x11000, 0x18000), 0x11000, 'where the pin left it');
+        assert.equal(memory.pinnedRun(0x21000, 0x18000), -1, 'two frames apart');
+        refuses = true;
+        assert.equal(memory.pinnedRun(0x11000, 0x18000), -1, 'no room to hold it');
+        assert.deepEqual(memory.pinnedRuns(), { held: 1, bytes: 0x18000, apart: 1, refused: 1 });
+        memory.unpinRun(0x11000, 0x18000);
+        assert.deepEqual(seen, ['pin 11000-29000', 'pin 21000-39000', 'unpin 21000-39000',
+            'pin 11000-29000', 'unpin 11000-29000']);
+        assert.deepEqual([memory.pinnedRuns().held, memory.pinnedRuns().bytes], [0, 0]);
     }
     finally
     {

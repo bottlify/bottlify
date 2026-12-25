@@ -22,7 +22,7 @@ import { decode } from '../decode/decoder.js';
 import { emitBatch } from './emit-built.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { PageFlag } from './pages.js';
-import { Tables, frameRuns } from './layout.js';
+import { Tables, frameRuns, hashSlotsOf } from './layout.js';
 import { blockCounts, mechanismCounts, reachRows, stopRows, topBlocks, transferTargets }
     from './block-profile.js';
 import { profileForms } from './profile-forms.js';
@@ -649,10 +649,13 @@ export function createDiagnostics(state){
             // past `cacheBytes` those gone longest without running, and those
             // not entered for `coldMs`; their regions are brought back from the
             // store when asked for again.
+            // A module several executors run whole is one compiled code, counted by the one that
+            // pays for it, so a sum over executors has it once: `heldElsewhereBytes` are those
+            // it runs too and another counts.
             heldBytes: rt.heldBytes,
+            heldElsewhereBytes: rt.elsewhereBytes,
             // Of `heldBytes`, the modules read from the store (another executor's, an earlier
-            // run's, or its own let go): a sum over executors counts them again where another
-            // holds them too; the rest it made and holds itself.
+            // run's, or its own let go); the rest it made and holds itself.
             adoptedBytes: rt.takenBytes,
             heldModules: rt.heldModules.size,
             cacheBytes: settings.cacheBytes,
@@ -680,6 +683,8 @@ export function createDiagnostics(state){
             // Every entry, hashed or not: past the hash's room the rest are
             // reached from translated code only through the host.
             entriesAll: entries.count(),
+            // What the hash has room for, three quarters of it live at the most.
+            hashSlots: table ? hashSlotsOf(layout) : 0,
             translateMs: counts.formingMs + counts.lookupMs + counts.emitMs
                 + counts.encodeMs + counts.storeMs + counts.instantiateMs + counts.publishMs,
             formingMs: counts.formingMs,

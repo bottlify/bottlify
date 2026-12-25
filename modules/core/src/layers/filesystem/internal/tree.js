@@ -159,8 +159,8 @@ const IO_REPARSE_TAG_MOUNT_POINT = 0xa0000003;
 const tagOf = (/** @type {Node} */ node)=>node.reparse?.tag
     ?? (node.junction ? IO_REPARSE_TAG_MOUNT_POINT : 0);
 
-/** How many junctions a path may pass through before it is a loop. */
-const MAX_JUNCTIONS = 32;
+/** How many junctions a path may pass through before it is a loop: Windows' own limit. */
+const MAX_JUNCTIONS = 63;
 
 /**
  * The longest name an NTFS volume holds, in UTF-16 units: the maximum
@@ -277,6 +277,8 @@ export function createOverlay({
     const tellChanged = (name, kind)=>changed(name.path, kind);
     const root = makeNode(null, '');
     root.directory = true;
+    /** Grows with every name made, gone or pointed elsewhere (`find`). */
+    let names = 0;
     root.inSource = source !== null;
     root.inWritable = true;
     root.id = ROOT_ID;
@@ -436,11 +438,11 @@ export function createOverlay({
     }
     settleKeys(root);
 
-    /**
-     * @param {string[]} components
-     * @returns {Node | null}
-     */
-    const find = components=>{
+    /** Whether a junction is being followed, and those followed for it so far (`follow`). */
+    let following = false;
+    let followed = 0;
+    /** @param {string[]} components @returns {Node | null} */
+    const lookUp = components=>{
         let node = root;
         for (const part of components)
         {
@@ -460,6 +462,28 @@ export function createOverlay({
     };
 
     /**
+     * Where the paths an open file goes by led, found again only once a name has changed: a
+     * program that logs a byte at a time looked its one file up at every byte.
+     *
+     * @type {WeakMap<string[], { node: Node | null, names: number }>}
+     */
+    const places = new WeakMap();
+    /** @param {string[]} components @returns {Node | null} */
+    const find = components=>{
+        const place = places.get(components);
+        if (place === undefined)
+        {
+            return lookUp(components);
+        }
+        if (place.names !== names)
+        {
+            place.node = lookUp(components);
+            place.names = names;
+        }
+        return place.node;
+    };
+
+    /**
      * The directory a junction stands for, followed to the end of a chain of
      * them; any other node itself. A junction whose directory is gone, or a
      * chain that loops, stands for nothing.
@@ -469,13 +493,18 @@ export function createOverlay({
      */
     const follow = node=>{
         let at = /** @type {Node | null} */ (node);
-        for (let depth = 0; at?.junction; depth++)
+        const outermost = !following;
+        while (at?.junction)
         {
-            if (depth === MAX_JUNCTIONS)
-            {
-                return null;
-            }
-            at = find(at.junction);
+            following = true;
+            // Counted through the paths they stand for too: one may lead into itself, and two
+            // into each other at every step of the way.
+            at = followed++ < MAX_JUNCTIONS ? find(at.junction) : null;
+        }
+        if (outermost)
+        {
+            following = false;
+            followed = 0;
         }
         return at;
     };
@@ -683,6 +712,7 @@ export function createOverlay({
      * @returns {Node}
      */
     const childFor = (parent, name)=>{
+        names++;
         const key = foldName(name);
         const existing = parent.children.get(key);
         if (!existing)
@@ -714,6 +744,7 @@ export function createOverlay({
      * @param {Node} node
      */
     const forget = node=>{
+        names++;
         passFile(node, null);
         if (node.body)
         {
@@ -851,7 +882,20 @@ export function createOverlay({
     const overlay = {
         readOnly,
 
-        /** @param {string[]} components @returns {Entry | null} */
+        /**
+         * `components`, this very array, is an open file's path from here on: where it leads
+         * is kept until a name changes.
+         *
+         * @param {string[]} components
+         */
+        remember(components){
+            places.set(components, { node: null, names: -1 });
+        },
+
+        /**
+         * @param {string[]} components
+         * @returns {Entry | null}
+         */
         stat(components){
             const node = find(components);
             return node
@@ -1306,6 +1350,7 @@ export function createOverlay({
         setReparse(components, point){
             mustBeWritable(components);
             const node = mustFind(components);
+            names++;
             if (point === null)
             {
                 if (!node.reparse && !node.junction)
@@ -1350,8 +1395,9 @@ export function createOverlay({
             return node.reparse ?? { tag: IO_REPARSE_TAG_MOUNT_POINT, data: null };
         },
 
-        /** Room for a write refused as a full disk, where the writable layer can make any. */
-        makeRoom: ()=>writable.makeRoom?.() === true,
+        /** Room for a write refused as a full disk, where the writable layer can make any.
+         * @param {boolean} [urgent]  asked of the programs' frames too */
+        makeRoom: urgent=>writable.makeRoom?.(urgent) === true,
         /** Such a write refused for good. */
         sayFull: ()=>writable.sayFull?.(),
 
@@ -1412,6 +1458,24 @@ export function createOverlay({
             {
                 passFile(leaving, arriving);
             }
+        },
+
+        /**
+         * Whether a name made at `to` would lie under the directory at `from`, by whichever
+         * junctions the way to it leads.
+         *
+         * @param {string[]} from @param {string[]} to
+         */
+        holds(from, to){
+            const holder = find(from);
+            for (let at = /** @type {Node | null} */ (parentOf(to)); at !== null; at = at.parent)
+            {
+                if (at === holder)
+                {
+                    return true;
+                }
+            }
+            return false;
         },
 
         /**
@@ -1545,6 +1609,7 @@ export function createOverlay({
                     if (node)
                     {
                         node.reparse = pointOf(record);
+                        names++;
                         node.junction = record.target
                             ? record.target.split('\\').filter(part=>part.length > 0) : null;
                     }
@@ -1565,6 +1630,7 @@ export function createOverlay({
                         const node = find(components);
                         if (node?.directory && !node.junction)
                         {
+                            names++;
                             node.junction = record.owner.split('\\')
                                 .filter(part=>part.length > 0);
                             node.reparse = pointOf(record);

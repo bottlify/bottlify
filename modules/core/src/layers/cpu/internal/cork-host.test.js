@@ -2277,6 +2277,95 @@ test('a stack put out before it is named is brought back and pinned, in a RAM wi
         assert.deepEqual(losses, []);
     });
 
+test('a run pinned for a reader comes back from the page file first, stays while it is read, and'
+    + ' can go again after', async()=>{
+    const pageFile = testPageFile();
+    /** @type {string[]} */
+    const losses = [];
+    const h = spaceHost({ pageFile, run: await spaceRun(),
+        onLoss: (/** @type {string} */ detail)=>losses.push(detail) });
+    assert.equal(h.back(0x40000000, 0x40020000), true);
+    h.writePhysical(0x40000000, Uint8Array.of(1, 2, 3, 4));
+    const frames = h.frames();
+    assert.equal(frames.evictNow(0x40000000, 0x20000), 2);
+    frames.settle();
+    assert.equal(h.pinRun(0x40001000, 0x40011000), true);
+    const at = h.placed(0x40000000);
+    assert.deepEqual([...h.ramView(at + 4, true).subarray(at, at + 4)], [1, 2, 3, 4],
+        'its bytes are where it is told to lie');
+    frames.trim(1 << 20);
+    assert.equal(frames.evictNow(0x40000000, 0x20000), 0, 'it does not leave');
+    assert.equal(h.placed(0x40000000), at);
+    // Another reader of the same frame, and one of the two ends.
+    assert.equal(h.pinRun(0x40008000, 0x40009000), true);
+    h.unpinRun(0x40001000, 0x40011000);
+    assert.equal(frames.figures().pinsNow, 1);
+    h.unpinRun(0x40008000, 0x40009000);
+    assert.equal(frames.figures().pinsNow, 0);
+    assert.equal(frames.evictNow(0x40000000, 0x20000), 2, 'and goes as any other');
+    assert.deepEqual(losses, []);
+});
+
+test('a run freed while a reader holds it stays where the reader reads it, and that is said',
+    async()=>{
+        /** @type {string[]} */
+        const losses = [];
+        const h = spaceHost({ pageFile: testPageFile(), run: await spaceRun(),
+            onLoss: (/** @type {string} */ detail)=>losses.push(detail) });
+        assert.equal(h.back(0x40000000, 0x40010000), true);
+        h.writePhysical(0x40000000, Uint8Array.of(7));
+        assert.equal(h.pinRun(0x40000000, 0x40010000), true);
+        const at = h.placed(0x40000000);
+        h.unback(0x40000000, 0x40010000);
+        assert.equal(h.ramView(at + 1, true)[at], 7, 'nobody else was given its page');
+        assert.match(losses.join(), /freed while pinned/);
+    });
+
+test('a run lies where its own process has it, and a process that ends with one held gives its'
+    + ' pages back', async()=>{
+    /** The pages free once both are done with theirs. @param {boolean} pins */
+    const freeAfter = async pins=>{
+        const run = await spaceRun();
+        const first = spaceHost({ run });
+        const child = spaceHost({ run });
+        for (const [h, byte] of /** @type {[any, number][]} */ ([[first, 1], [child, 2]]))
+        {
+            assert.equal(h.back(0x40000000, 0x40020000), true);
+            h.writePhysical(0x40000000, Uint8Array.of(byte));
+            assert.equal(!pins || h.pinRun(0x40000000, 0x40020000), true);
+            const at = h.placed(0x40000000);
+            assert.equal(h.ramView(at + 1, true)[at], byte);
+        }
+        assert.equal(child.endSpace(), true);
+        if (pins)
+        {
+            first.unpinRun(0x40000000, 0x40020000);
+        }
+        first.unback(0x40000000, 0x40020000);
+        return first.framesFree();
+    };
+    assert.equal(await freeAfter(true), await freeAfter(false));
+});
+
+test('a run that finds no room is refused, and nothing is lost by it', async()=>{
+    const run = await createMemory({ memory: { hot: SPACE_RAM, limit: 2 * SPACE_RAM } });
+    /** @type {string[]} */
+    const losses = [];
+    const h = spaceHost({ pageFile: testPageFile(), run,
+        onLoss: (/** @type {string} */ detail)=>losses.push(detail) });
+    assert.equal(h.back(0x40000000, 0x40020000), true);
+    const frames = h.frames();
+    assert.equal(frames.evictNow(0x40000000, 0x20000), 2);
+    frames.settle();
+    while (run.pages.take() !== null)
+    {
+        // All the rest is another's, and stays.
+    }
+    assert.equal(h.pinRun(0x40000000, 0x40020000), false);
+    assert.equal(frames.figures().pinsNow, 0);
+    assert.deepEqual(losses, []);
+});
+
 // One RAM for several processes: each its own range past the RAM (`slotAt`), the RAM's
 // frames taken from one account in the run's header (`ramHeader`). A frame is never
 // given twice, whichever process or executor asks, and a process gone gives back every
@@ -2285,7 +2374,7 @@ test('processes in one memory take the RAM\'s frames from one account, never one
     + ' one gone gives all of its own back', async()=>{
     const run = await spaceRun();
     const a = spaceHost({ executors: 2, run });
-    const a1 = spaceHost({ executors: 2, executor: 1, run, slotAt: a.slotAt() });
+    const a1 = spaceHost({ executors: 2, executor: 1, run, ...a.makeRoomFor(1) });
     const beforeB = a.framesFree();
     const b = spaceHost({ run });
     assert.ok(b.slotAt() > a.slotAt(), 'each process its own range of frames');
@@ -2417,7 +2506,7 @@ test('an executor reads frames another one was given past the end its stale buff
     const first = spaceHost({ executors: 2, run });
     const second = spaceHost({ executors: 2, executor: 1,
         run: { ...run, memory: seenAsNow(structuredClone(run.memory)) },
-        slotAt: first.slotAt() });
+        ...first.makeRoomFor(1) });
     for (let k = 0; k < 16; k++)
     {
         assert.equal(first.back(0x40000000 + k * 0x10000, 0x40010000 + k * 0x10000), true);
@@ -2475,7 +2564,7 @@ test('a frame given back is not given again before the other executors leave the
         const run = await spaceRun();
         const first = spaceHost({ executors: 2, run });
         const second = spaceHost({ executors: 2, executor: 1, run,
-            slotAt: first.slotAt() });
+            ...first.makeRoomFor(1) });
         assert.equal(first.back(0x20000, 0x30000), true, 'the code\'s frame');
         assert.equal(first.back(0x40000000, 0x40010000), true);
         const frame = first.placed(0x40000000) >>> 16;
@@ -3181,6 +3270,38 @@ test('rdtsc counts the guest\'s clock once one is given, at CORK_TSC_MHZ, never 
     assert.equal(read(), third + 1n, 'an earlier sample cannot take back a tick past 32 bits');
 });
 
+test('the engine reads the time-stamp counter in the guest\'s milliseconds, past what the program'
+    + ' was last told and before what it is told next', t=>{
+    t.mock.method(performance, 'now', ()=>1000);
+    const h = host();
+    let ms = 5000;
+    h.useGuestClock(()=>ms);
+    const read = ()=>{
+        load(h, 0x11000, [0x0f, 0x31, 0xf4]);
+        h.writeReg32('eip', 0x11000);
+        h.wake?.();
+        h.runSlice(10);
+        return (h.readReg32('edx') >>> 0) * 2 ** 32 + (h.readReg32('eax') >>> 0);
+    };
+    const cell = new Float64Array(2);
+    const counts = ()=>{
+        h.readTimeStamp(cell, 1);
+        return Math.round(cell[1] * CORK_TSC_MHZ * 1000);
+    };
+    let last = read();
+    for (let round = 0; round < 20; round++)
+    {
+        // The clock stands, as within a slice, then moves, then is found behind the counter.
+        ms += [0, 0, 7, -3][round % 4];
+        h.publishGuestClock();
+        for (const next of [counts(), counts(), read(), read()])
+        {
+            assert.ok(next > last, `round ${round}: ${next} after ${last}`);
+            last = next;
+        }
+    }
+});
+
 test('rdtsc goes on with the host from the moment the guest\'s clock was moved, to a credit\'s cap',
     t=>{
         let at = 1000;
@@ -3832,7 +3953,7 @@ test('the first executor reports the same RAM that backs its space', async t=>{
 test('a guest mapping can hand off its frames at its own outer host call only', async()=>{
     const run = await spaceRun();
     const h = spaceHost({ executors: 2, run });
-    const nested = spaceHost({ executors: 2, run, executor: 1, slotAt: h.slotAt() });
+    const nested = spaceHost({ executors: 2, run, executor: 1, ...h.makeRoomFor(1) });
     const at = 0x40000000;
     const length = 65536;
     assert.equal(h.back(0x20000, 0x30000), true);
@@ -3967,23 +4088,84 @@ test('translated accesses after a host handoff use the replacement frame', async
     pages.give(page);
 });
 
-test('reopening a 64-bit executor clears its tables and leaves the image hash alone', async t=>{
-    const run = await spaceRun();
-    t.after(()=>run.close());
-    const owner = spaceHost({ run, bits: 64, codeBase: 2 ** 32, space: 2 ** 33, executors: 2 });
-    const image = owner.stateLayout();
-    const base = owner.executorBase(1);
-    const peer = engine.executorLayout(image, base);
-    const bytes = new Uint8Array(run.memory.buffer);
-    owner.makeRoomFor(1);
-    bytes[image.tables + engine.Tables.HASH] = 1;
-    bytes[peer.tables + engine.Tables.HASH] = 2;
-    bytes[base] = 3;
-    owner.makeRoomFor(1);
-    assert.equal(bytes[peer.tables + engine.Tables.HASH], 0);
-    assert.equal(bytes[base], 0);
-    assert.equal(bytes[image.tables + engine.Tables.HASH], 1);
-});
+for (const bits of [32, 64])
+{
+    const wide = bits === 64 ? { bits, codeBase: 2 ** 32, space: 2 ** 33 } : {};
+    test(`a process holds the pages of the executors it has open, not of all it may (${bits}-bit)`,
+        async t=>{
+            const run = await spaceRun();
+            t.after(()=>run.close());
+            const taken = (/** @type {any} */ config)=>{
+                const before = run.pages.free();
+                const owner = spaceHost({ run, ...wide, ...config });
+                return { owner, pages: before - run.pages.free(),
+                    used: ()=>owner.machineMemory().used };
+            };
+            const two = taken({ executors: 2 });
+            two.owner.giveBackAll();
+            const { owner, pages, used } = taken({ executors: 4 });
+            assert.ok(pages - two.pages <= 8, `${pages} pages for four, ${two.pages} for two`);
+            assert.equal(used(), pages * 65536);
+            const [free, before] = [run.pages.free(), used()];
+            const rooms = [1, 2, 3].map(index=>owner.makeRoomFor(index));
+            const each = owner.executorRoom().bytes / 3;
+            assert.equal(run.pages.free(), free - 3 * each / 65536);
+            assert.equal(used() - before, 3 * each);
+            assert.equal(new Set(rooms.map(room=>room?.executorAt)).size, 3);
+            for (const index of [1, 2, 3])
+            {
+                owner.giveRoomOf(index);
+            }
+            assert.deepEqual([run.pages.free(), used(), owner.executorRoom()],
+                [free, before, { bytes: 0, refused: 0 }]);
+        });
+
+    test(`an executor opened where another was reads nothing of it, the process's hash left alone`
+        + ` (${bits}-bit)`, async t=>{
+        const run = await spaceRun();
+        t.after(()=>run.close());
+        const owner = spaceHost({ run, ...wide, executors: 2 });
+        const image = owner.stateLayout();
+        const ours = image.tables + engine.Tables.HASH;
+        new Uint8Array(run.memory.buffer)[ours] = 1;
+        for (let opened = 0; opened < 3; opened++)
+        {
+            const room = owner.makeRoomFor(1);
+            const theirs = engine.executorLayout(image, owner.executorBase(1)).tables
+                + engine.Tables.HASH;
+            const peer = spaceHost({ run, ...wide, executors: 2, executor: 1, ...room });
+            const bytes = new Uint8Array(run.memory.buffer);
+            assert.equal(peer.stateLayout().regs, room?.executorAt);
+            assert.deepEqual([bytes[theirs], bytes[ours]], [0, 1], `${opened}`);
+            bytes[theirs] = 2;
+            owner.giveRoomOf(1);
+        }
+    });
+
+    test(`with no pages free an executor does not open, moves no frame aside, and opens once`
+        + ` there are some (${bits}-bit)`, async t=>{
+        const run = await spaceRun();
+        t.after(()=>run.close());
+        const owner = spaceHost({ run, ...wide, executors: 2 });
+        const at = 0x10000;
+        let to = at;
+        while (owner.back(to, to + 0x10000))
+        {
+            to += 0x10000;
+        }
+        const before = owner.frames().figures();
+        assert.equal(owner.makeRoomFor(1), null);
+        assert.equal(owner.makeRoomFor(1), null);
+        assert.deepEqual(owner.executorRoom(), { bytes: 0, refused: 2 });
+        const after = owner.frames().figures();
+        for (const name of ['evictions', 'movedAside', 'resident', 'backed'])
+        {
+            assert.equal(after[name], before[name], name);
+        }
+        owner.unback(at, to);
+        assert.ok(owner.makeRoomFor(1)?.executorAt > 0);
+    });
+}
 
 test('a recycled 64-bit process slot starts with empty image and low hashes', async t=>{
     const run = await spaceRun();
@@ -4022,7 +4204,7 @@ test('a high image without a lower runtime still watches the low stack on every 
                 cork: { lowBlock: false, looseStacks: true } };
             const owner = spaceHost(config);
             const peer = executors === 1 ? owner
-                : spaceHost({ ...config, executor: 1, slotAt: owner.slotAt() });
+                : spaceHost({ ...config, executor: 1, ...owner.makeRoomFor(1) });
             assert.equal(owner.back(at, at + 0x10000), true);
             assert.equal(peer.storesTested(at, 4), true);
             owner.noteStack(at, 4096);
@@ -4255,7 +4437,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
 test('a second executor can own a frame before it has opened its source locally', async()=>{
     const run = await spaceRun();
     const owner = spaceHost({ executors: 2, run });
-    const peer = spaceHost({ executors: 2, executor: 1, run, slotAt: owner.slotAt() });
+    const peer = spaceHost({ executors: 2, executor: 1, run, ...owner.makeRoomFor(1) });
     const first = 0x40000000;
     const source = testSource();
     assert.equal(owner.source(first, first + 0x20000, source), true);
@@ -4275,7 +4457,7 @@ test('code in a frame another executor was given in memory it grew is translated
     const owner = spaceHost({ executors: 2, run });
     // The peer's own handle of the memory, as a thread of its own has one.
     const seen = openMemory(structuredClone(run.memory));
-    const peer = spaceHost({ executors: 2, executor: 1, run: seen, slotAt: owner.slotAt() });
+    const peer = spaceHost({ executors: 2, executor: 1, run: seen, ...owner.makeRoomFor(1) });
     seenAsNow(seen.memory);
     const base = 0x40000000;
     const code = base + 15 * 0x10000;
@@ -4298,7 +4480,7 @@ test('a process can reclaim a frame while an executor waits for its trap answer'
     const run = await spaceRun();
     t.after(()=>run.close());
     const first = spaceHost({ executors: 2, run });
-    const peer = spaceHost({ executors: 2, executor: 1, run, slotAt: first.slotAt() });
+    const peer = spaceHost({ executors: 2, executor: 1, run, ...first.makeRoomFor(1) });
     assert.ok(first.back(0x20000, 0x30000));
     assert.ok(first.back(0x40000000, 0x40020000));
     peer.writePhysical(0x20000, Uint8Array.of(0x66, 0xba, 0x34, 0x12, 0xef, 0xf4));
@@ -4601,4 +4783,23 @@ test('aligned and block writes keep their byte count past four gigabytes', async
     assert.equal(cpu.readU32(0x20004), 1234);
     assert.equal(cpu.readU32(0x20008), 0x04030201);
     assert.ok(bytes < 16, `${bytes} bytes a pair of stores`);
+});
+
+test('the translator is told whether the browser keeps one code for a module\'s bytes', t=>{
+    const told = (/** @type {string} */ agent)=>{
+        t.mock.getter(globalThis, 'navigator', ()=>({ userAgent: agent }));
+        /** @type {any} */
+        let config;
+        host({ engine: { ...engine, createEngine(/** @type {any} */ env){
+            config = env.config;
+            return engine.createEngine(env);
+        } } });
+        t.mock.restoreAll();
+        return config.codeByBytes;
+    };
+    assert.equal(told('Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko)'
+        + ' Chrome/140.0.0.0 Safari/537.36'), true);
+    assert.equal(told('Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15'
+        + ' (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1'), false);
+    assert.equal(told('Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0'), false);
 });

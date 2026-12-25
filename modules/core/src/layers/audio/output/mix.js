@@ -155,7 +155,8 @@ export const OUTPUT_RATE = 0;
 const ARENA_HEAD = 1;
 const ARENA_START = 2;
 const MAKER = 3;
-const GLOBAL_ENGINE_WORDS = 4;
+const ARENA_LENGTH = 4;
+const GLOBAL_ENGINE_WORDS = 5;
 /**
  * The unit the arena's places are written in: 512 bytes, the spans' grain, which
  * both their head (at a page) and their first byte are multiples of, so a word
@@ -184,15 +185,12 @@ export const SLOT_STRIDE = ENGINE_BYTES + DEVICE_BYTES + RING_BYTES;
 /** @param {number} slot @returns {number} byte offset of that slot's engine words */
 export const slotOffset = slot=>GLOBAL_BYTES + slot * SLOT_STRIDE;
 
-/**
- * The arena: the DMA voices' mirrors, Cellar spans of sixteen MiB in a run of
- * the run's memory of their own (`run.spans`), which any process's mixer places
- * its voices in and gives back as they close; a thread said gone has its spans
- * given back by the run's repair. It holds a generation's streaming buffers many
- * times over (a sound library's is a few hundred KiB) and a good many whole
- * sounds; a buffer that does not fit plays through the engine's queue as before.
- */
-export const ARENA_BYTES = 16 << 20;
+// The arena, whose place and length the table names: the DMA voices' mirrors, Cellar spans in a
+// run of the run's memory of their own (`run.spans`, `reservedOf`), which any process's mixer
+// places its voices in and gives back as they close; a thread said gone has its spans given back
+// by the run's repair. It holds a generation's streaming buffers many times over (a sound
+// library's is a few hundred KiB) and many whole sounds; a buffer that does not fit plays through
+// the engine's queue.
 
 /**
  * The table's bytes: its words and the slots. Placed in the run's memory for
@@ -303,18 +301,18 @@ function slotParts(table, slot){
 /**
  * Lays a new table out over `table` (`TABLE_BYTES`, at a multiple of 64): its
  * words, and each slot's words and ring, every word 0, and where its arena lies:
- * the place of its spans (`run.spans(ARENA_BYTES)`) and their first byte, which
- * the table's buffer reaches; and `maker`, the identity of the thread making it.
+ * the place of its spans (`run.spans`), their first byte and how many, which the
+ * table's buffer reaches; and `maker`, the identity of the thread making it.
  *
  * @param {Uint8Array} table @param {number} outputRate
- * @param {{ at: number, start: number }} arena @param {number} maker
+ * @param {{ at: number, start: number, bytes: number }} arena @param {number} maker
  */
 export function createTable(table, outputRate, arena, maker){
     const buffer = sharedOf(table);
     const { byteOffset } = table;
-    const { at: head, start } = arena;
+    const { at: head, start, bytes } = arena;
     if (!(head > 0 && head % ARENA_UNIT === 0 && start % ARENA_UNIT === 0 && start > head
-        && start + ARENA_BYTES <= buffer.byteLength))
+        && bytes > 0 && bytes % ARENA_UNIT === 0 && start + bytes <= buffer.byteLength))
     {
         throw new RangeError(`sound: an arena at ${head} the table's memory does not reach`);
     }
@@ -331,7 +329,8 @@ export function createTable(table, outputRate, arena, maker){
         createRingMemory({ capacity: SLOT_BYTES, mode: 'bytes', memory: buffer,
             at: at + ENGINE_BYTES + DEVICE_BYTES });
     }
-    rate.write([outputRate, head / ARENA_UNIT, start / ARENA_UNIT, maker]);
+    rate.write([outputRate, head / ARENA_UNIT, start / ARENA_UNIT, maker,
+        bytes / ARENA_UNIT]);
 }
 
 /**
@@ -355,6 +354,7 @@ export function tableViews(table, memory = null){
     const rate = openSeqlock({ buffer, at: byteOffset });
     const words = copyOf(rate).look();
     const arenaStart = words[ARENA_START] * ARENA_UNIT;
+    const arenaBytes = words[ARENA_LENGTH] * ARENA_UNIT;
     return {
         rate,
         counts: openSeqlock({ buffer, at: byteOffset + GLOBAL_ENGINE_BYTES }),
@@ -364,7 +364,7 @@ export function tableViews(table, memory = null){
         maker: words[MAKER],
         arenaStart,
         arena: new Uint8Array(memory === null ? buffer
-            : bufferReaching(memory, arenaStart + ARENA_BYTES), arenaStart, ARENA_BYTES),
+            : bufferReaching(memory, arenaStart + arenaBytes), arenaStart, arenaBytes),
     };
 }
 
@@ -983,6 +983,14 @@ function playVoiceBlock(slot, engine, block, blockFrames, arena, outputRate, pla
  */
 export function mixBlock(played, block, blockFrames){
     const outputRate = played.rate.look()[OUTPUT_RATE];
+    const counts = played.counts;
+    // The first block is counted before a slot is read: until then the engine frees what it
+    // closes itself (`settle`, `mixer.js`).
+    const first = counts.words[BLOCKS] === 0;
+    if (first)
+    {
+        counts.set(BLOCKS, 1);
+    }
     let maxProduced = 0;
     for (let slot = 0; slot < played.slots.length; slot++)
     {
@@ -993,9 +1001,8 @@ export function mixBlock(played, block, blockFrames){
             maxProduced = produced;
         }
     }
-    const counts = played.counts;
     counts.begin();
-    counts.put(BLOCKS, counts.words[BLOCKS] + 1);
+    counts.put(BLOCKS, counts.words[BLOCKS] + (first ? 0 : 1));
     if (maxProduced < blockFrames)
     {
         counts.put(STARVED_BLOCKS, counts.words[STARVED_BLOCKS] + 1);

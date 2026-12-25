@@ -9,14 +9,18 @@
  * a process exists asks: a run's own thread, which may never load the layer.
  */
 
+import { runsJavaScriptCore } from './internal/gc-nudge.js';
+
 /**
  * Guest RAM when nobody says otherwise. A gigabyte, because a program of this
  * era that loads a level allocates several hundred megabytes and a machine
  * with less turns that into an out-of-memory failure it reports as its own.
- * Reserved rather than committed: the host pays only for what the guest
- * touches.
+ * V8 pays only for what the guest touches; JavaScriptCore for the memory's length, so
+ * half of it there (`roadmap/decisions.md` A341).
+ *
+ * @param {boolean} [byLength]
  */
-export const DEFAULT_MEMORY_SIZE = 1024 * 1024 * 1024;
+export const defaultMemorySize = (byLength = runsJavaScriptCore())=>(byLength ? 512 : 1024) << 20;
 
 /** The most executors a process has: an x86 affinity mask has 32 bits, a processor each. */
 export const MAX_EXECUTORS = 32;

@@ -9,7 +9,7 @@
  * `round`, `expm1`, `log1p`, `exp2`, `log2`, the inverse hyperbolics, `cbrt`,
  * `fmax`, `fmin`, `copysign`, `fma`, `ilogb`) and their float forms, the
  * classifiers `<math.h>`'s macros call (`_dclass`,
- * `_dtest`, `_dsign` and the float ones), `_except1`, which a 32-bit
+ * `_dtest`, `_dsign`, the comparer `_dpcomp`, and each type's own), `_except1`, which a 32-bit
  * compiler's inline maths calls when an x87 operation raised, and the SSE2
  * entries (`__libm_sse2_sin` and the rest) a 32-bit program built for SSE2
  * calls with its argument and its answer in XMM0.
@@ -25,6 +25,7 @@ import * as inGuestMath from './inguest-math.js';
 import { COMPILED as MATH_CODE } from './inguest-math.calls.js';
 import { COMPILED as FLOAT_CODE } from './inguest-float.calls.js';
 import { doubleArg, readSingle, returningDouble, returningSingle } from './float.js';
+import { modffEntry } from './math.js';
 import { scanStandardDecimal } from './convert.js';
 import { EDOM, ERANGE } from './globals.js';
 import { wholeAddress } from '../common/pointers.js';
@@ -223,13 +224,7 @@ export function createUcrtMathFunctions(host){
             compute(readSingle(args, 0), readSingle(args, 1)));
     }
 
-    /** The fraction, the whole part stored. */
-    table.modff = returningSingle(fpu, 'float modff(float x, float *whole)', ([bits, out])=>{
-        const x = readSingle([bits], 0);
-        const whole = Number.isFinite(x) ? Math.trunc(x) : x;
-        host.guest.setF32(wholeAddress(out), whole);
-        return Number.isNaN(x) ? x : Number.isFinite(x) ? x - whole : copySign(0, x);
-    });
+    table.modff = modffEntry({ fpu, guest: host.guest });
 
     /**
      * lround's and lroundf's: rounded half away from zero into a long; a NaN
@@ -318,14 +313,19 @@ export function createUcrtMathFunctions(host){
     }
 
     const memory = { guest: host.guest };
-    table.modff = guestEntry(inGuestMath.modff, MATH_CODE.modff, { fpu, ...memory }, table.modff);
     // The class and the sign from the bits, in the guest (`inguest-float.js`).
     for (const sig of ['short _dclass(double x)', 'short _fdclass(float x)',
         'short _dtest(double *px)', 'short _fdtest(float *px)', 'int _dsign(double x)',
-        'int _fdsign(float x)'])
+        'int _fdsign(float x)', 'int _dpcomp(double x, double y)',
+        'int _fdpcomp(float x, float y)'])
     {
         const name = /** @type {'_dclass'} */ (partsOf(sig).name);
         table[name] = signed(sig, guestEntry(inGuestFloat[name], FLOAT_CODE[name], memory));
+    }
+    // A long double is a double in Visual C++.
+    for (const name of ['class', 'test', 'sign', 'pcomp'])
+    {
+        table[`_ld${name}`] = table[`_d${name}`];
     }
 
     /**

@@ -23,8 +23,8 @@ import { createCorkHost, loadHostEngine } from './cork-host.js';
 import { storeClient } from './store-relay.js';
 import { linkSide } from '../../../system/run-link.js';
 import { portTranslator, translatorInbox } from '../../../system/translator-loans.js';
-import { ANSWER_BOUNDS_US, Bell, FRAME_CALLS, Said, Word, framesPrefix, lookFor, signalStopped }
-    from './executor-channel.js';
+import { ANSWER_BOUNDS_US, Bell, FRAME_CALLS, Said, Word, clockUs, framesPrefix, lookFor,
+    signalStopped } from './executor-channel.js';
 import { joined, openWords } from '@bottlify/cellar';
 import { UNBROKEN_STEP, UNBROKEN_STEPS, unbrokenTable } from './unbroken.js';
 import { errorText } from '../../../system/error-text.js';
@@ -91,20 +91,29 @@ let waits = null;
 let storeRelay = null;
 
 /**
- * Where the executor's time went since it started, in milliseconds: in slices
- * (`slicesMs`, which holds `answerWaitMs`, waiting there for the process to
- * answer a trap or a fault, and `inChainYieldMs`, its event loop's turns while
- * it keeps the thread), and waiting for the next slice (`idleMs`) -- what tells
- * an executor kept running from one kept waiting on the process. `ends` counts
- * why its slices ended. `answerWaits` counts the answers by how long each took,
- * up to each of `ANSWER_BOUNDS_US` and past the last: how long a look before a
- * sleep (`lookFor`) would have caught how many of them.
+ * Where the executor's time went since it started, in milliseconds: in slices (`slicesMs`, with
+ * `answerWaitMs`, its waits there for the process's answers, and `inChainYieldMs`, its event loop's
+ * turns), and waiting for the next one (`idleMs`). `ends` counts why its slices ended. By
+ * `ANSWER_BOUNDS_US` and past the last, `answerWaits` counts the answers by how long each took, so
+ * how many a look before a sleep (`lookFor`) would have caught, and `takenAfter` the slices by how
+ * long after the process gave one (`Word.GIVEN`) it was taken here.
  */
 const spent = { startedAt: 0, slicesMs: 0, answerWaitMs: 0, heldWaitMs: 0, faultWaitMs: 0,
     held: 0, idleMs: 0, slices: 0, traps: 0,
     faults: 0, yieldMs: 0, feedMs: 0, asyncWaits: 0, inChainYieldMs: 0,
     ends: { halted: 0, stopped: 0, faulted: 0, released: 0, turned: 0, chained: 0 },
-    answerWaits: new Array(ANSWER_BOUNDS_US.length + 1).fill(0), answerBoundsUs: ANSWER_BOUNDS_US };
+    answerWaits: new Array(ANSWER_BOUNDS_US.length + 1).fill(0), answerBoundsUs: ANSWER_BOUNDS_US,
+    takenAfter: new Array(ANSWER_BOUNDS_US.length + 1).fill(0), takenAfterMs: 0 };
+
+/** The bucket of `ANSWER_BOUNDS_US` a wait is counted in. @param {number} us */
+const underUs = us=>{
+    let bucket = 0;
+    while (bucket < ANSWER_BOUNDS_US.length && us > ANSWER_BOUNDS_US[bucket])
+    {
+        bucket++;
+    }
+    return bucket;
+};
 
 /** Whether guest code runs here: a slice is on, perhaps waiting in a trap's answer. */
 let inGuest = false;
@@ -331,13 +340,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
     /** A wait for the process's answer, in its own account. */
     const noteWaited = (/** @type {number} */ ms)=>{
         spent.answerWaitMs += ms;
-        const us = Math.round(ms * 1000);
-        let bucket = 0;
-        while (bucket < ANSWER_BOUNDS_US.length && us > ANSWER_BOUNDS_US[bucket])
-        {
-            bucket++;
-        }
-        spent.answerWaits[bucket]++;
+        spent.answerWaits[underUs(Math.round(ms * 1000))]++;
     };
     const waitForAnswer = ()=>link.waitWords();
     host.onTrap((/** @type {number} */ value)=>{
@@ -428,6 +431,10 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         }
         const budget = run[0];
         time.chained = performance.now();
+        // Two threads' clocks may differ by some microseconds: never less than none.
+        const after = Math.max(0, clockUs() - words.load(Word.GIVEN) | 0);
+        spent.takenAfter[underUs(after)]++;
+        spent.takenAfterMs += after / 1000;
         spent.idleMs += time.chained - time.idleFrom;
         spent.slices++;
         // A core of the host's taken from here to the slice's end, waits for the
@@ -496,6 +503,9 @@ function bind(listen){
         // Asked to leave once the loop has ended (`Word.STOPPED`): no slice is run after.
         left: async()=>{
             await served;
+            // Its translator ended first: a browser stops this thread some time after it is asked
+            // to, and by then these pages are the next executor's.
+            running?.release();
             running?.leaveSpace();
             running = null;
         },

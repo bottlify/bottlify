@@ -100,6 +100,9 @@ const putTo = target=>Object.assign(
         adopted: ()=>{},
     });
 
+/** How long room made for a write waits for it. */
+const ASIDE_MS = 1000;
+
 /**
  * A page file over `space`, holding at most `workingBytes` of pieces being
  * written.
@@ -140,6 +143,11 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
     let refused = null;
     /** The bytes the last write refused for a full disk had no room for. */
     let wanted = PIECE_SIZE;
+    /** Room made for the write to come (`makeRoom`), held: free, another would have it by then.
+     * @type {{ bytes: Uint8Array, release: () => void }[]} */
+    const aside = [];
+    /** @type {ReturnType<typeof setTimeout> | undefined} */
+    let asideUntil;
     /** Whether the write under way may take the programs' frames for its pieces. */
     let urgent = false;
     /** The first write refused for a full disk, said once. @type {Error | null} */
@@ -261,6 +269,11 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
      * @returns {{ bytes: Uint8Array, release: () => void }}
      */
     const holdBytes = length=>{
+        const ready = aside.findIndex(one=>one.bytes.length === length);
+        if (ready >= 0)
+        {
+            return aside.splice(ready, 1)[0];
+        }
         for (;;)
         {
             const got = takeHeld(length);
@@ -289,23 +302,42 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
     };
 
     /**
-     * Room for the piece a write was refused as a full disk for, and for one more where there
-     * is any (a guest frame reaches into two at most), for a caller that borrows the bytes it
-     * writes and has let go of them: a frame borrowed would be given away under it. Any other
-     * writes with `urgent`. False where nothing can go. `wanted` may be another write's by
-     * then: too little asked for is a refusal again, never a wrong byte.
+     * Room for the piece a write was refused as a full disk for (`wanted`), and for one more
+     * where there is any: a guest frame reaches into two at most. For a caller that has let go of
+     * the bytes it writes, a frame lent being given away under it. False where nothing can go.
+     * Kept for that write until one is made, or for `ASIDE_MS`: it may never come.
+     *
+     * @param {boolean} [ofFrames]  asked of the programs' frames too, which one that stands in
+     *     this call cannot give
      */
-    const makeRoom = ()=>{
-        const room = [0, 1].flatMap(()=>takeHeld(wanted, URGENT) ?? []);
-        for (const one of room)
+    const makeRoom = (ofFrames = true)=>{
+        letAside();
+        for (let one = 0; one < 2; one++)
         {
-            one.release();
+            const room = takeHeld(wanted, ofFrames ? URGENT : undefined);
+            if (room)
+            {
+                aside.push(room);
+            }
         }
-        return room.length > 0;
+        if (aside.length > 0)
+        {
+            asideUntil = setTimeout(letAside, ASIDE_MS);
+        }
+        return aside.length > 0;
+    };
+    /** What a write left of the room made for it, let go of. */
+    const letAside = ()=>{
+        clearTimeout(asideUntil);
+        while (aside.length > 0)
+        {
+            aside.pop()?.release();
+        }
     };
 
     /** A write refused for good, said once as a loss: the disk is full. */
     const sayFull = ()=>{
+        letAside();
         if (!full)
         {
             full = fsError(ErrorCode.DISK_FULL,
@@ -353,6 +385,17 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
             }
             return;
         }
+        readKept(piece, within, length, put);
+    };
+
+    /**
+     * `read` of a piece that lies in the store. Apart, as the write that is urgent: a function
+     * with a closure in it is given a scope at every call by JavaScriptCore.
+     *
+     * @param {Piece} piece @param {number} within @param {number} length
+     * @param {import('./memory-store.js').Put} put
+     */
+    const readKept = (piece, within, length, put)=>{
         const part = (/** @type {Uint8Array} */ body)=>{
             put(body.subarray(within, within + length), 0);
             return true;
@@ -721,6 +764,7 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
          */
         close(){
             closing = true;
+            letAside();
             if (outstanding === 0)
             {
                 finishClose();
@@ -728,6 +772,7 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
         },
 
         makeRoom,
+        letAside,
         sayFull,
 
         /**
@@ -994,8 +1039,21 @@ export function createPageFileStore(pageFile){
      * @param {boolean} [urgent]  the room it needs is asked of the programs' frames too, by a
      *     caller that borrows none (`makeRoom`), and a refusal is said: it is for good
      */
-    const write = (path, offset, bytes, urgent = false)=>(urgent
-        ? pageFile.urgently(()=>writeNow(path, offset, bytes)) : writeNow(path, offset, bytes));
+    const write = (path, offset, bytes, urgent = false)=>{
+        if (urgent)
+        {
+            writeUrgently(path, offset, bytes);
+        }
+        else
+        {
+            writeNow(path, offset, bytes);
+        }
+        pageFile.letAside();
+    };
+
+    /** @param {string} path @param {number} offset @param {Uint8Array} bytes */
+    const writeUrgently = (path, offset, bytes)=>
+        pageFile.urgently(()=>writeNow(path, offset, bytes));
 
     /** @param {string} path @param {number} offset @param {Uint8Array} bytes */
     const writeNow = (path, offset, bytes)=>{
@@ -1257,7 +1315,7 @@ export function createPageFileStore(pageFile){
             entries.set(path, { directory: true, size: 0, pieces: [] });
         },
 
-        makeRoom: ()=>pageFile.makeRoom(),
+        makeRoom: urgent=>pageFile.makeRoom(urgent),
         sayFull: ()=>pageFile.sayFull(),
 
         /** The page file's pieces held in memory, every store on it together. */
