@@ -28,6 +28,7 @@ import { createDirect3D7 } from '../d3d7/device.js';
 import { D3D_OK, DDERR_NOTFOUND } from '../d3d7/constants.js';
 import { DDCKEY_SRCBLT, DDSCAPS_TEXTURE, DDSCAPS_ZBUFFER } from '../ddraw/constants.js';
 import { createRecording, playedInPlace } from './replay.js';
+import { spentOnceSent } from '../internal/recorded.js';
 
 /** The calls whose answer only the renderer has. */
 const ANSWERED = new Set(['diagnostics', 'idle', 'ReadBack']);
@@ -707,7 +708,7 @@ export function recordedDirect3D7(ddraw, services, transport){
  */
 export function playedDirect3D7(services){
     const surfaces = createStandIns();
-    return playedInPlace(memory=>direct3D7Root({
+    const played = playedInPlace(memory=>direct3D7Root({
         addRef: ()=>1,
         release: ()=>1,
         allocateStorage: memory.allocate,
@@ -723,4 +724,5 @@ export function playedDirect3D7(services){
     }, surfaces), { write: services.writeBack, pointerSize: services.pointerSize,
         borrower: services.borrower, takesIn: true, lose: services.divergence
             && (detail=>services.divergence?.('Direct3D 7', detail, 'loss')) });
+    return { ...played, spent: spentOnceSent(played, ()=>played.root.filled()) };
 }

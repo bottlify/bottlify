@@ -3060,6 +3060,15 @@
    "tests": []
   },
   {
+   "path": "tools/fixtures/graphics-wait-program.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "A Direct3D 9 program that lends the graphics worker more than its stash holds, beside a thread of priority 15 that wakes every 20 ms, for what a stall of the worker holds up",
+   "command": "graphicsWaitProgram({ by: 'stores' | 'updates', rounds }) (imported by modules/core/src/graphics-wait.itest.js)",
+   "tests": []
+  },
+  {
    "path": "tools/fixtures/d3d9-scene-program.mjs",
    "category": "fixtures",
    "kind": "fixture",
