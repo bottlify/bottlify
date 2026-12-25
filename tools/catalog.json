@@ -2439,7 +2439,7 @@
    "category": "lib",
    "kind": "library",
    "browser": true,
-   "question": "Where every thread of a page stands when no frame comes: the word it sleeps on, or the function it runs, told from outside, the engine asked nothing (`game.mjs --stands`)",
+   "question": "Where every thread of a page stands when no frame comes: the word it sleeps on, or the function it runs, told from outside, the engine asked nothing (`game.mjs --stands S`, off unless asked for: a look stops them)",
    "tests": [
     "tools/lib/threads-stand.test.js"
    ]
