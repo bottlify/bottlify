@@ -14,7 +14,8 @@
 //! exceptions (`precise`).
 
 use crate::arena::{Arena, T};
-use crate::body::{op, Access, EMPTY, F32, F64, I32, I64, LOAD, LOAD_16U, STORE, STORE_16};
+use crate::body::{op, Access, EMPTY, F32, F64, I32, I64, LOAD, LOAD_16U, LOAD_I64, STORE, STORE_16,
+    STORE_I64};
 use crate::config::Config;
 use crate::decode::{Ins, Operand, ARITH_FLAGS, CF, IMM, MEM, PF, REG, X87 as ST, ZF};
 use crate::edges::Index;
@@ -81,11 +82,9 @@ const LE_S: u8 = op::LE_S;
 
 const LOAD_F32: Access = Access(0x2a, 2);
 const LOAD_F64: Access = Access(0x2b, 3);
-const LOAD_I64: Access = Access(0x29, 3);
 const LOAD_16S: Access = Access(0x2e, 1);
 const LOAD_I64_16S: Access = Access(0x32, 1);
 const LOAD_I64_32S: Access = Access(0x34, 2);
-const STORE_I64: Access = Access(0x37, 3);
 const STORE_F32: Access = Access(0x38, 2);
 const STORE_F64: Access = Access(0x39, 3);
 

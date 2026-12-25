@@ -420,7 +420,7 @@ pub fn decode<R: FnMut(u32) -> u8>(read: &mut R, eip: u32) -> Decoded {
         ops[0].value = eip.wrapping_add(length).wrapping_add(ops[0].value);
     }
     let lockable = matches!(row.op, ADD | ADC | AND | DEC | INC | NEG | NOT | OR | SBB | SUB | XOR
-        | BTC | BTR | BTS | CMPXCHG | XADD | XCHG);
+        | BTC | BTR | BTS | CMPXCHG | CMPXCHG8B | XADD | XCHG);
     // Of the operations outside the slice some take a lock and some do not: `form` leaves a
     // region that looks through one to the other emitter.
     if lock && row.op < MINE && (!lockable || ops[0].kind != MEM) || lock && !memory

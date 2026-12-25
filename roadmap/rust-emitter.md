@@ -1,7 +1,9 @@
 # The emitter in Rust
 
-**Status: a plan, 2026-12-25; a trial of its first layer is built (`modules/cork/src/emit-rust/`),
-nothing uses it.** Whether to go on is the owner's decision.
+**Status: an experiment, 2026-12-25; built for 32 bits in part (`modules/cork/src/emit-rust/`) and off
+by default.** Under `emitRust` a translation worker asks it first, and the JavaScript takes what it
+leaves. The numbers below are the first trial's, of the integer part alone. Whether it lands is the
+owner's decision.
 
 ## What the trial showed
 
@@ -30,8 +32,8 @@ the code is read where it lies. The same bytes at the same speed. Two things are
 - **One look at a byte.** Another thread may write the code as it is read. `live-bytes.js` gives the
   decoder and the hash the first value seen; the trial reads twice. The bytes are to be copied once
   as they are met, and everything after that reads the copy.
-- **The room.** The largest region of the corpus used 4.5 MB of the tables' room, most of it reserved
-  and not written. The product's worker has 512 KB: the rooms are to grow with the region.
+- **The room.** A worker's is 1 MB: 134 KB of statics and stack, and tables of 115 KB for half the
+  regions of the corpus and 690 KB for the largest. In 512 KB 52 of 593 would be left.
 
 ## The build
 
@@ -86,3 +88,4 @@ carried between blocks, and the most rules a line.
 ## What stays in JavaScript
 
 Messages, the store, compiling and instantiating, publishing, and the choice of what to relink.
+What of these could follow, and at what price, is [runtime-in-wasm.md](runtime-in-wasm.md).

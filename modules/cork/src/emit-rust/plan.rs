@@ -143,7 +143,8 @@ impl Values {
             }
             CLD | STD => return,
             // What the planner has no word for may have done anything.
-            _ if matches!(one.op, SAL | HLT | OUT | LEAVE | XCHG | XADD | CMPXCHG | BTS | BTR | BTC)
+            _ if matches!(one.op, SAL | HLT | OUT | LEAVE | XCHG | XADD | CMPXCHG | CMPXCHG8B
+                | BTS | BTR | BTC)
                 || (SIMD.contains(&one.op) || MMX.contains(&one.op)) && !simd::is_followed(one) => {
                 (0..REGS as i8).for_each(|r| self.bump(r));
                 return;

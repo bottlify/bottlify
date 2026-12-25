@@ -45,7 +45,7 @@ const LAYERS = {
         'pop', 'nop', 'call', 'ret', 'jmp', 'hlt', 'jcc', 'out'],
     rest: ['setcc', 'cmovcc', 'cdq', 'cwde', 'leave', 'mul', 'div', 'idiv', 'rol', 'ror', 'shld',
         'shrd', 'bsf', 'bsr', 'bt', 'bts', 'btr', 'btc', 'bswap', 'xchg', 'cmpxchg', 'xadd', 'cld',
-        'std', 'rdtsc'],
+        'std', 'rdtsc', 'cmpxchg8b'],
     strings: ['movs', 'cmps', 'stos', 'lods', 'scas'],
     x87: ['fld', 'fild', 'fld1', 'fldz', 'fldpi', 'fldl2e', 'fldln2', 'fldlg2', 'fldl2t', 'fst',
         'fstp', 'fist', 'fistp', 'fisttp', 'fbstp', 'fbld', 'fxch', 'ffree', 'ffreep', 'fincstp',

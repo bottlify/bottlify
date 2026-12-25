@@ -39,7 +39,7 @@ test('a worker given the emitter in Rust answers the same module, and what each 
             if (rust !== undefined)
             {
                 // The room may hold what another left there.
-                new Uint8Array(run.memory.buffer, rust.at, 1 << 20).fill(0xa5);
+                new Uint8Array(run.memory.buffer, rust.at, RUST_BYTES).fill(0xa5);
             }
             const workspace = { memory: run.memory, at, bytes: WORKER_WORKSPACE_BYTES };
             const worker = new Worker(new URL(/** @type {string} */ (translatorWorkerUrl())));
