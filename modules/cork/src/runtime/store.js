@@ -908,8 +908,9 @@ export function createStore(state){
     /** The same for the choice between a cut and the whole: one another executor of the process
      * runs whole is had whole for next to nothing, so a cut of it is never worth it, up to the
      * size a thread may walk at a time (`sharedWholeBytes`). @param {string} key */
-    const spentOn = key=>(rt.codeShared?.moduleElsewhere(key) === true
-        ? Math.max(costOn(key), settings.sharedWholeBytes) : costOn(key));
+    const spentOn = key=>(settings.cutStored === false ? Infinity
+        : rt.codeShared?.moduleElsewhere(key) === true
+            ? Math.max(costOn(key), settings.sharedWholeBytes) : costOn(key));
     /** A cut of so many regions was taken, or the batch whole (`cut` null).
      * @param {string} key @param {number} count @param {number | null} cut  its bytes
      * @param {number} bytes  the batch's */

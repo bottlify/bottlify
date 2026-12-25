@@ -208,6 +208,8 @@ export function engineContractProblem(engineModule, url){
  * @property {number} [moduleBytes]  What the process keeps for a wasm module beside its bytes:
  *     regions are cut out of a stored batch until the cuts, each with this, have cost its wasm;
  *     then the batch is taken whole. Default 16384.
+ * @property {boolean} [cutStored]  Regions are cut out of a stored batch while that is less than
+ *     the batch; false takes each batch whole. Default true.
  * @property {number} [sharedWholeBytes]  The largest stored module taken whole for a few of its
  *     regions because another executor runs it so; 0 cuts all. Default 10 MiB.
  * @property {number} [sharedModulePart]  The part of such a module an executor is charged where

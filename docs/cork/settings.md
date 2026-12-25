@@ -109,6 +109,7 @@ default is the product's.
 | `firstCallBytes` | 16384 | The wasm body from which on a new region waits for a translator to compile it, rather than its first call on the engine's thread; the rest of its batch does not wait. |
 | `hotThreshold` | 64 (`createMachine`: 50) | Jumps to a target before it is a candidate, 128 at most: past it no count of a byte reaches it. |
 | `moduleBytes` | 16 KiB | What the process keeps for a wasm module beside its bytes. Regions are cut out of a stored batch until the cuts, each with this, have cost its wasm; then the batch is taken whole. |
+| `cutStored` | `true` | Regions are cut out of a stored batch while that is less than the batch; `false` takes each batch whole. |
 | `sharedWholeBytes` | 10 MiB | The largest stored module taken whole for a few of its regions because another executor of the process runs it so: the code is then one for both, where regions cut out of it are a copy. Its bytes are walked again on the thread that takes it, some 0.5 ms a megabyte; a larger one is cut as if nobody ran it, and 0 cuts all. |
 | `sharedModulePart` | 3 | An executor running a stored module whole that another pays for is charged this part of it (a third): its instance and the records of its regions. |
 | `hotDecay` | 2^27 | Instructions a host retires between two halvings of every hot count, which makes a count a rate (0: counts only grow). |
