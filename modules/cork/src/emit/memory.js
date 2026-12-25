@@ -1541,7 +1541,8 @@ export class WindowPlan extends AccessSlots {
 
     /** @param {number} id */
     looseStack(id){
-        return (this.get(this.get(id, ORIGIN), FORM) & 1023) === 5;
+        return (this.get(id, FORM) & 1023) === 5
+            && (this.get(this.get(id, ORIGIN), FORM) & 1023) === 5;
     }
 
     /** Only the standalone planner returns records. It reads the same
