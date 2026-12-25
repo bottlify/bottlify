@@ -1,0 +1,134 @@
+# The engine's play in Doom 3, objects only (boxed numbers left out), bytes a frame, by function: cloud/zero 55d662f71, Chrome, --heap-only --no-turbolev, sampled at 6,024 bytes, 120 s from second 130, 7,234 frames, one run. With each: samples, what asked, and commits not in that tree which remove lines of that very function; such a commit may be of something else in it.
+
+# fake-graphics.worker.js	objects 1428 B a frame
+682	48%	926	goOn layers/graphics/remote/ring.js:973	load	< (no	nobody
+204	62%	244	lookAsync cellar/src/bell.js:1027		< waitAsync	e285912 An ask, a call told, a pump of some calls and a timed wait m
+120	70%	174	waitAsync cellar/src/bell.js:1327		< waitBellAsync	nobody
+57	74%	68	sourceOf layers/graphics/opengl/gpu.js:7747		< copyToTexture	nobody
+49	78%	81	glPolygonMode layers/graphics/opengl/context.js:1574	next,values	< (anonymous)	nobody
+41	81%	49	createBuffer layers/graphics/webgpu/internal/fake-device.fixture.js:1095		< device.createBuffer	fcf5915ec The stand-in card detaches a mapped range at unmap and at de
+38	83%	46	replay layers/graphics/opengl/gpu.js:8274		< presentFrame	nobody
+31	86%	33	createDynamicBuffer layers/graphics/webgpu/backend.js:1995	set	< scope.createDynamicBuffer	nobody
+28	87%	33	mark cellar/src/stamps.js:675		< eachLend	nobody
+23	89%	35	ownSlots layers/graphics/opengl/gpu.js:5329		< record	nobody
+18	90%	22	submit layers/graphics/opengl/gpu.js:8302		< replay	182f3131f A draw that uses the stencil reference sets it itself: Safar
+18	92%	21	beginFrame layers/graphics/remote/worker.js:406		< submit	82707534a A record's time is stamped and read where it lies, and a ran
+12	92%	14	#allocate layers/graphics/webgpu/internal/buffers.js:428		< DynamicBuffer	nobody
+12	93%	16	sleepOver cellar/src/bell.js:980		< woken	nobody
+9	94%	11	nextTurn cellar/src/bell.js:1387		< turn	d7e72c8 A want that rose again while it was answered waits a turn of
+9	94%	12	releaseDynamicBuffer layers/graphics/webgpu/backend.js:2021	values,push	< scope.releaseDynamicBuffer	nobody
+8	95%	10	typed layers/graphics/remote/wire.js:941	Float64Array,Float32Array	< value	nobody
+8	96%	9	sleptAsync cellar/src/bell.js:928	then	< waitForAsync	nobody
+7	96%	8	DynamicBuffer layers/graphics/webgpu/internal/buffers.js:339		< DynamicBuffer	?
+7	97%	8	buffer.destroy layers/graphics/webgpu/internal/fake-device.fixture.js:1128		< destroyedUnnamed	fcf5915ec The stand-in card detaches a mapped range at unmap and at de
+7	97%	8	release layers/graphics/webgpu/internal/buffers.js:1012	values,next	< letGoOf	nobody
+7	97%	38	woken cellar/src/bell.js:893		< (no	nobody
+
+# worker.js	objects 4379 B a frame
+691	16%	798	presentFrame sandbox/test/page/game/harness.js:1097		< presentTo	nobody
+482	27%	596	waitForAsync cellar/src/bell.js:839		< waitAsync	nobody
+385	36%	458	idleAsync system/run-link.js:97		< wait	57b264156 An idle wait of the run's loop makes one promise over the li
+260	41%	312	onlyOf cellar/src/link.js:3644	values	< pump	e285912 An ask, a call told, a pump of some calls and a timed wait m
+176	46%	236	called layers/graphics/remote/channel.js:936		< make	nobody
+156	49%	187	make layers/graphics/remote/replay.js:2143		< call	d22cc09af A service's answers go into one kept list, and its arguments
+144	52%	172	nextTurn cellar/src/bell.js:1387		< turn	d7e72c8 A want that rose again while it was answered waits a turn of
+138	56%	174	cross layers/bridge/internal/dispatch.js:1487	then,Map	< (anonymous)	df4a28815 bridge: a call that waited gives its arguments and frame bac
+135	59%	162	glBufferDataARB layers/graphics/opengl/exports.js:2484		< (anonymous)	nobody
+132	62%	158	run process/controller.js:221		< (no	d732c7630 A long string instruction is charged to the turn by what it  | 9f5632817 A thread nobody is ready beside runs on in one turn for 2 ms | a0f1348f1 A turn reads the host's clock twice, and hands no time from  | 6a496c47d A turn that follows one that ran credits the clock once, not
+105	64%	126	readFixed cellar/src/link.js:474		< takeRecord	e285912 An ask, a call told, a pump of some calls and a timed wait m
+93	66%	111	sendBlocks cork/src/runtime/store.js:654		< (anonymous)	nobody
+75	68%	90	(anonymous) layers/graphics/opengl/exports.js:3044		< taken	nobody
+57	69%	88	settleLate layers/bridge/internal/dispatch.js:1328		< cross	df4a28815 bridge: a call that waited gives its arguments and frame bac | 933d4b314 bridge: a call that parked its thread gives its arguments an
+55	70%	66	look process/run-waits.js:149		< run	nobody
+53	72%	71	sleepOver cellar/src/bell.js:980		< woken	nobody
+49	73%	59	GetStatus layers/audio/dsound/seam.js:1255		< (anonymous)	f41948b05 DirectSound, winmm: a call reads the clock into a place, and
+46	74%	55	dispatch layers/win32/module.js:6191		< runTheirs	nobody
+45	75%	83	lookAsync cellar/src/bell.js:1027		< waitForAsync	e285912 An ask, a call told, a pump of some calls and a timed wait m
+45	76%	77	glPolygonMode layers/graphics/opengl/context.js:1574	next,values	< (anonymous)	nobody
+41	77%	49	call layers/bridge/internal/callback.js:712	Promise	< callGuest	d58433bf4 bridge: a routine called back builds its frame in the record | 548985083 A call into the guest made as its thread is sent elsewhere w
+38	78%	75	(no JS caller)	(IDLE),__bottlifyAnchor__	< 	nobody
+38	79%	47	enter layers/bridge/internal/callback.js:369		< call	d58433bf4 bridge: a routine called back builds its frame in the record
+37	79%	44	getMessage layers/win32/user32/windows.js:8782		< handler	nobody
+37	80%	44	failure layers/graphics/opengl/doubts.js:112	toString	< drain	nobody
+36	81%	43	defaultFor layers/win32/user32/windows.js:7531		< handler	nobody
+35	82%	42	(anonymous) layers/graphics/figures.js:119		< publish	nobody
+35	83%	43	tick host/pool/pool.js:389	next,push	< (no	nobody
+34	83%	77	bytesThatStay cellar/src/keeper.js:4324		< answerDemand	7a9b37f The bodies needed are kept by record, not looked up by name 
+33	84%	40	handler layers/win32/kernel32/threading.js:1328		< handler	nobody
+32	85%	38	goOn layers/graphics/remote/ring.js:973		< (no	nobody
+27	86%	32	sleptAsync cellar/src/bell.js:928	then	< waitForAsync	nobody
+26	86%	31	lendOne layers/graphics/remote/fence.js:65		< lendHeld	nobody
+23	87%	28	translateStep cork/src/runtime/forming.js:278		< translateNow	1d224753d cork: a batch is formed and a region published with no set,  | 6777d4ee1 cork: a region gone to the frame table is tried flat again,  | 029512caf cork: what waits, is barren, in flight or covered is one row
+23	87%	31	decide host/pool/driver.js:108	next,keys	< tick	nobody
+23	88%	41	placeOf cork/src/runtime/shared-code.js:187	load	< payForModule	nobody
+23	88%	28	present layers/graphics/webgpu/internal/presenter.js:632		< showPrimary	nobody
+23	89%	27	serveLoop cellar/src/link.js:4506		< (no	nobody
+21	89%	41	takeUpCharges cork/src/runtime/modules.js:522		< evictCold	d47f8bfec cork: the charges of modules let go elsewhere are taken up w
+21	90%	25	stillAt layers/graphics/opengl/kept-ranges.js:206		< markRing	nobody
+17	90%	20	openTable cellar/src/table.js:212	next,Uint8Array	< rowOf	nobody
+17	90%	20	readBy layers/memory/internal/page-holds.js:234	values	< lookAt	9495b6549 memory: a hold walks its readers by index, no iterator made
+15	91%	18	batchMayGo cork/src/runtime/forming.js:113		< translateStep	029512caf cork: what waits, is barren, in flight or covered is one row
+14	91%	17	hashOf cork/src/runtime/shared-code.js:84		< placeOf	nobody
+14	91%	17	compact cellar/src/keeper.js:6394		< sweepDisk	nobody
+14	92%	16	post system/translator-loans.js:143		< attachTranslator	nobody
+13	92%	25	takeDue layers/win32/user32/messages.js:909		< takeDue	nobody
+13	92%	15	readMessage layers/win32/user32/structs.js:398		< handler	nobody
+13	93%	15	suspend layers/bridge/module.js:246	then	< settleLate	nobody
+13	93%	22	claim layers/memory/internal/page-holds.js:260	values	< faulted	9495b6549 memory: a hold walks its readers by index, no iterator made
+13	93%	15	look process/run-waits.js:70		< (no	nobody
+12	93%	14	claimRun cellar/src/pages.js:2015		< takeAt	3f80bb0 The cache's floor is taken off with the claim, not before it | cb00434 Nothing made for a place past 1 GiB in Chrome: pages told by | 1e4dd96 A wait for a page makes nothing of its own but a number or t | 3254375 Pages, places, spans, lends and charges make nothing at a ca
+12	94%	14	startOf layers/bridge/internal/callback.js:512		< call	d58433bf4 bridge: a routine called back builds its frame in the record
+11	94%	13	watchDispatch layers/win32/user32/windows.js:518	then	< runTheirs	nobody
+11	94%	13	drain layers/graphics/opengl/exports.js:949	toString	< withOpengl	6d3208a59 kernel: a turn's lengths and walks make no garbage
+10	94%	12	batchesOut cork/src/runtime/translators.js:98		< translateStep	nobody
+10	95%	12	answer layers/win32/user32/windows.js:8800		< getMessage	nobody
+10	95%	12	foldHeat cork/src/runtime/relink.js:611	next	< sweepHeat	nobody
+9	95%	11	takeThrough layers/win32/user32/windows.js:6577		< getMessage	nobody
+9	95%	11	glVertexAttribPointerARB layers/graphics/opengl/exports.js:2567	next,values	< taken	nobody
+8	96%	10	timerWide layers/win32/user32/messages.js:638		< takeDue	nobody
+8	96%	9	callGuest layers/bridge/module.js:980		< dispatch	nobody
+8	96%	9	finish layers/bridge/internal/callback.js:829		< answered	df4a28815 bridge: a call that waited gives its arguments and frame bac
+8	96%	9	put cellar/src/codec.js:540		< encodeInto	ef82441 A call with a time, a handler's promise and bytes lent make 
+7	96%	8	recordOf layers/memory/internal/page-holds.js:132		< lendOne	nobody
+7	96%	8	(anonymous) layers/win32/user32/windows.js:6590		< (anonymous)	nobody
+
+# executor e1	objects 1258 B a frame
+235	19%	286	(no JS caller)	(IDLE),__bottlifyAnchor__	< 	nobody
+231	37%	277	foldHeat cork/src/runtime/relink.js:611	next	< sweepHeat	nobody
+230	55%	550	serve layers/cpu/internal/executor.worker.js:219		< (no	a0969fd46 What the process's executor was at as another waited long fo | b051a669a An executor says what it waited longer than 5 ms for: which  | 9266dd42f The report names the calls an executor waited 5 ms or more f
+141	67%	169	translateStep cork/src/runtime/forming.js:278		< translateNow	1d224753d cork: a batch is formed and a region published with no set,  | 6777d4ee1 cork: a region gone to the frame table is tried flat again,  | 029512caf cork: what waits, is barren, in flight or covered is one row
+62	71%	74	tables cork/src/runtime/first-asked.js:54	map	< asksFirst	2ef862bfe cork: what a batch asked of a translator is told is kept, no
+49	75%	59	nextTurn cellar/src/bell.js:1387		< turn	d7e72c8 A want that rose again while it was answered waits a turn of
+20	77%	219	takeUpCharges cork/src/runtime/modules.js:522	next	< translatePending	d47f8bfec cork: the charges of modules let go elsewhere are taken up w
+19	79%	22	post system/translator-loans.js:143		< attachTranslator	nobody
+18	80%	21	handleTaken cellar/src/link.js:3722	delete	< pump	nobody
+16	81%	19	batchMayGo cork/src/runtime/forming.js:113		< translateStep	029512caf cork: what waits, is barren, in flight or covered is one row
+15	82%	18	batchesOut cork/src/runtime/translators.js:98		< translateStep	nobody
+12	83%	14	instantiate cork/src/runtime/modules.js:693		< publishBatch	d49e05c84 cork: a published region's entries are listed at their lengt | 9c6f1ec29 cork: a runtime's modules are linked with one imports object
+10	84%	12	runMissed cork/src/runtime/variants.js:508	filter	< runMissed	01e5a6227 By the frame table a region takes its frames to have no clos | 6777d4ee1 cork: a region gone to the frame table is tried flat again,  | b0faad883 A region that misses the run once a frame goes to the frame  | b75864b37 cork: madeLog says how much wasm was made and what it died o
+10	85%	21	ask cellar/src/link.js:4952		< (anonymous)	ef82441 A call with a time, a handler's promise and bytes lent make  | e285912 An ask, a call told, a pump of some calls and a timed wait m
+9	86%	11	deliver system/translator-loans.js:131		< (no	nobody
+9	86%	17	placeOf cork/src/runtime/shared-code.js:187	load	< payForModule	nobody
+8	87%	19	(anonymous) layers/cpu/internal/executor.worker.js:370		< waitedOut	b051a669a An executor says what it waited longer than 5 ms for: which  | 9266dd42f The report names the calls an executor waited 5 ms or more f
+7	87%	8	subFlags cork/src/ir.js:241		< (anonymous)	nobody
+
+# translator.worker.js	objects 485 B a frame
+142	29%	171	receive cork/src/runtime/translator.worker.js:321		< (no	nobody
+59	41%	21	dropViews cork/src/emit/workspace.js:346		< giveRangesBack	nobody
+25	47%	15	wordsAt cork/src/emit/workspace.js:359	Int32Array	< reset	6b11598bd Tables of bytes and half words are met again whatever their  | bafff7d09 Tables and bytes of code are taken by one check, the rare wa
+23	51%	27	(anonymous) cork/src/helpers.js:442	filter,Map	< widthOf	nobody
+12	54%	14	compileFunctions cork/src/runtime/compiled-ahead.js:101	next	< aheadHere	nobody
+11	56%	13	createReader cellar/src/reader.js:253	Int32Array,Uint8Array	< storedIn	nobody
+11	58%	13	viewsAt cork/src/runtime/held-reader.js:51	Uint32Array	< createHeldReader	nobody
+8	60%	9	i32Table cork/src/emit/workspace.js:371		< lists	nobody
+7	61%	7	u8Table cork/src/emit/workspace.js:441	Uint8Array	< BlockEdges	6b11598bd Tables of bytes and half words are met again whatever their 
+7	63%	6	doublesAt cork/src/emit/workspace.js:454		< f64Table	6b11598bd Tables of bytes and half words are met again whatever their  | bafff7d09 Tables and bytes of code are taken by one check, the rare wa
+7	64%	8	(anonymous) cork/src/runtime/translator.worker.js:179	slice	< receive	7f3c13603 A batch and its answer say the run's memory by places, and p | 5e5e9b148 cork: what a translator forms first is asked and answered in | c31d903d3 cork: a batch's answer is rows of words, read where they lie | 2b3a7671c A batch and its answer say the run's memory by places; a sta
+
+# translator.worker.js	objects 318 B a frame
+167	52%	178	(no JS caller)	(BYTECODE_COMPILER),(V8 API)	< 	nobody
+22	59%	26	receive cork/src/runtime/translator.worker.js:321		< (no	nobody
+17	65%	20	(anonymous) cork/src/crt-dictionary.js:121	from,values	< entry	nobody
+13	69%	16	I cork/src/decode/table.js:136	split	< (anonymous)	nobody
+12	72%	4	(anonymous) cork/src/decode/table.js:1	entries	< (no	?
+10	76%	12	entry cork/src/crt-dictionary.js:113	flatMap	< (anonymous)	nobody
