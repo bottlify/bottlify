@@ -83,7 +83,7 @@
  ],
  "core/src/layers/graphics/d3d10/render.js": [
   "counts ? counting : NO_VIEWS",
-  "occluding.size > 0 ? occluding : NO_VIEWS"
+  "occluding"
  ],
  "core/src/layers/graphics/d3d10/shader-fixtures.js": [
   "components"
@@ -313,6 +313,7 @@
   "caches"
  ],
  "core/src/layers/graphics/webgpu/internal/device-answers.js": [
+  "counts",
   "owed"
  ],
  "core/src/layers/graphics/webgpu/ledger.js": [
@@ -335,7 +336,7 @@
   "entries(node)"
  ],
  "core/src/layers/loader/internal/synth.js": [
-  "table"
+  "table.names"
  ],
  "core/src/layers/log/internal/journal.js": [
   "counts"
@@ -689,6 +690,7 @@
  ],
  "core/src/process/bundle-mount.js": [
   "asked",
+  "placed",
   "sent"
  ],
  "core/src/process/module-table.js": [
@@ -719,6 +721,9 @@
  ],
  "core/src/system/enumerations.js": [
   "items"
+ ],
+ "core/src/system/names-held.js": [
+  "this.places"
  ],
  "core/src/system/registry.js": [
   "names",
@@ -808,7 +813,6 @@
   "touched"
  ],
  "cork/src/runtime/relink.js": [
-  "callsDue",
   "copiesWanted",
   "from.toward",
   "keys",
@@ -816,8 +820,7 @@
   "pageSets",
   "placedLive",
   "records",
-  "set",
-  "wanted"
+  "set"
  ],
  "cork/src/runtime/runtime.js": [
   "exitTargets"
@@ -829,9 +832,6 @@
   "byModule",
   "regions",
   "takenHere"
- ],
- "cork/src/runtime/stored-blocks.js": [
-  "map"
  ],
  "cork/src/runtime/summary.js": [
   "named ?? []",
