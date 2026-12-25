@@ -20,6 +20,7 @@ import { captureTrace, formatTrace } from '../trace.js';
 import {
     IDLE_LOOK_MS, SOUND_PUMP_MS, answeringWhile, idleWait, lookingForAnswer,
 } from './run-waits.js';
+import { HOST_MS, hostNow, readHost } from '../system/host-clock.js';
 import { ROUND, idleRounds, reasonOf } from './idle-rounds.js';
 
 /** What `run` rejects with once it was stopped: no failure, so no trace and no event. */
@@ -225,11 +226,26 @@ export function processController(deps){
         async run({ maxTurns = Infinity, timeoutMs = null } = {}){
             stopAsked.value = false;
             let worked = 0;
-            const startedAt = performance.now();
+            /** When the run began and the sound was last pumped, and the clock as read: cells, as a
+             * fraction in a variable of this function is an object each time it moves. */
+            const times = new Float64Array([performance.now(), -Infinity, 0]);
+            const [BEGAN, PUMPED, AT] = [0, 1, 2];
+            const readClock = pacing.now === undefined || pacing.now === hostNow ? ()=>{
+                times[AT] = HOST_MS[0];
+            } : ()=>{
+                times[AT] = pacing.now();
+            };
             // Read at the top of a turn, where a bounded wait has just
             // returned: a machine sleeping between looks overruns by one
             // look at most.
-            const expired = ()=>timeoutMs !== null && performance.now() - startedAt >= timeoutMs;
+            const expired = ()=>{
+                if (timeoutMs === null)
+                {
+                    return false;
+                }
+                readHost();
+                return HOST_MS[0] - times[BEGAN] >= timeoutMs;
+            };
             // How many turns in a row have retired nothing. This is what tells
             // a machine waiting on its own next instruction from one waiting on
             // the host, which are the same shape from here and want opposite
@@ -244,8 +260,6 @@ export function processController(deps){
              * @type {number | null}
              */
             let othersRung = null;
-            /** When the sound was last pumped (`SOUND_PUMP_MS`). */
-            let pumpedAt = -Infinity;
             // What a turn hands the pacing, kept for the run and filled in
             // place: a record, an array and closures a turn were garbage at
             // thousands of turns a second.
@@ -313,7 +327,10 @@ export function processController(deps){
                     // pump, the cursors, the polls -- is the program's time as
                     // much as the slice was, and it is credited before the
                     // sound is pumped so that a cursor read there is current.
-                    creditClock();
+                    // The clock is read here, as a slice begins and as it ends, and no more:
+                    // each read is an object, and a turn asked nine times.
+                    readHost();
+                    creditClock(undefined, false);
 
                     // So that a host function suspended on a guest callback goes on
                     // between turns. Only while a call is suspended: an await is some
@@ -347,10 +364,10 @@ export function processController(deps){
                     const sound = soundOutput();
                     if (sound)
                     {
-                        const at = pacing.now?.() ?? performance.now();
-                        if (at - pumpedAt >= SOUND_PUMP_MS)
+                        readClock();
+                        if (times[AT] - times[PUMPED] >= SOUND_PUMP_MS)
                         {
-                            pumpedAt = at;
+                            times[PUMPED] = times[AT];
                             journal.begin('pump', journal.PhaseKind.HOST);
                             sound.pump();
                             journal.end('pump');
@@ -663,7 +680,8 @@ export function processController(deps){
                     // its own work took, and on a machine this slow that really is
                     // the wall time. A slow machine is a slow machine; a machine
                     // where no time passes is a broken one.
-                    creditClock();
+                    // Its mirrors in the guest's memory hear of it as the next turn begins.
+                    creditClock(undefined, !step.ran, false);
 
                     if (step.ran)
                     {

@@ -19,6 +19,7 @@
  */
 
 import { UPTIME_MS, SYSTEM_MS, MACHINE_MS } from '../../../system/guest-time.js';
+import { HOST_MS, readHost } from '../../../system/host-clock.js';
 
 /** @typedef {import('../../../system/guest-time.js').ClockReading} ClockReading */
 
@@ -135,13 +136,30 @@ export function createClock({
          * device. Cap a stall but credit an intentional wait in full. Apply
          * fractions here so no boxed interval crosses a call every turn.
          * @param {() => number} source @param {number} cap  milliseconds
-         * @returns {(limit?: number) => void} Credit the clock up to the given limit.
+         * @returns {(limit?: number, fresh?: boolean, told?: boolean) => void} Credit the clock up
+         *     to the given limit; not `fresh`, at the machine clock's last read on this thread
+         *     (`HOST_MS`); not `told`, the mirrors hear of it with the next credit, which has to
+         *     come before the program runs on.
          */
         creditFrom(source, cap){
             const last = new Float64Array([source()]);
-            return (limit = cap)=>{
+            const read = new Float64Array(1);
+            let owed = false;
+            return (limit = cap, fresh = true, told = true)=>{
                 // Read here where it is the machine's: a fraction handed back is a number made.
-                const at = source === machineNow ? ORIGIN_MS + performance.now() : source();
+                if (source === machineNow)
+                {
+                    if (fresh)
+                    {
+                        readHost();
+                    }
+                    read[0] = ORIGIN_MS + HOST_MS[0];
+                }
+                else
+                {
+                    read[0] = source();
+                }
+                const at = read[0];
                 const passed = at - last[0];
                 last[0] = at;
                 if (passed > 0 && limit > 0)
@@ -156,6 +174,11 @@ export function createClock({
                         ms[UPTIME_MS] += limit;
                     }
                     ms[MACHINE_MS] = source === machineNow ? at : NaN;
+                    owed = true;
+                }
+                if (owed && told)
+                {
+                    owed = false;
                     tell();
                 }
             };

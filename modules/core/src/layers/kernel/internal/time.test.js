@@ -219,3 +219,20 @@ test('a turn credited from the machine\'s clock hands no fraction from call to c
     assert.ok(made / TURNS < 24, `${made / TURNS} bytes a turn`);
     assert.ok(heard[0] > 0);
 });
+
+test('a credit not told is heard of by the mirrors with the next one, moved further or not', ()=>{
+    let at = 1000;
+    const clock = createClock({ now: ()=>at });
+    /** @type {number[]} */
+    const heard = [];
+    clock.whenMoved(times=>void heard.push(times[0]));
+    const credit = clock.creditFrom(()=>at, 250);
+    at += 2;
+    credit(undefined, true, false);
+    assert.equal(clock.virtualTime(), 2, 'the clock itself has moved');
+    assert.deepEqual(heard, []);
+    credit();
+    assert.deepEqual(heard, [2]);
+    credit();
+    assert.deepEqual(heard, [2], 'and nothing is owed any more');
+});
