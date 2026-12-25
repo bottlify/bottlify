@@ -37,7 +37,8 @@ const splitComponents = path=>path.split(/[\\/]/).filter(Boolean);
  *
  * @param {string} drive @param {string} path
  */
-const onDrive = (drive, path)=>(/\/|^\\|\\\\|\\$/.test(path)
+const onDrive = (drive, path)=>(path.includes('/') || path.startsWith('\\')
+    || path.endsWith('\\') || path.includes('\\\\')
     ? formatPath(drive, splitComponents(path)) : `${drive}:\\${path}`);
 
 /**
