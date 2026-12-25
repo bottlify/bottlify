@@ -385,7 +385,7 @@ export function serveGraphics(scope, deps){
      */
     let playing;
     /** When the calls that ended that frame were sent, for one that no cut dates. */
-    let playingAt = 0;
+    const playingAt = new Float64Array(1);
 
     /**
      * The backend as a root of one process draws through: the one backend,
@@ -413,7 +413,7 @@ export function serveGraphics(scope, deps){
                         value: ()=>{
                             const before = playing;
                             playing = source;
-                            playingAt = sentAt();
+                            playingAt[0] = sentAt();
                             try
                             {
                                 return frame.end();
@@ -564,7 +564,7 @@ export function serveGraphics(scope, deps){
      */
     const present = (device, frame)=>{
         // One that replays no recording is presented as it ends.
-        const at = frame.at || playingAt;
+        const at = frame.at || playingAt[0];
         // A run measuring the engine on a device that draws nothing still
         // counts the program's frames: every one, without its picture.
         if (frames === 'count')
@@ -1249,7 +1249,7 @@ export function serveGraphics(scope, deps){
                 {
                     said.writer.value({ type: 'failed', message: String(e?.message ?? e) },
                         ()=>undefined);
-                    said.publish(KIND.VALUE, sharedNow());
+                    said.publish(KIND.VALUE);
                 }
             }
             finally

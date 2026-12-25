@@ -44,8 +44,8 @@ test('a ring served takes one record a task: the thread\'s other tasks run betwe
     });
     /** @type {number[]} */
     const taken = [];
-    const into = openRingIn(memory, (kind, buffer, start, length, number, time)=>{
-        taken.push(time);
+    const into = openRingIn(memory, (kind, buffer, start, length, number, timeAt, words)=>{
+        taken.push(words.getFloat64(timeAt, true));
     });
     for (let record = 1; record <= 3; record++)
     {

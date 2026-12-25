@@ -26,8 +26,9 @@ function pairOver(memory, answer = ()=>true, run = null){
     /** @type {{ kind: number, bytes: Uint8Array, number: number, time: number, shared: boolean,
      *     start: number }[]} */
     const taken = [];
-    const into = openRingIn(memory, (kind, buffer, start, length, number, time)=>{
-        taken.push({ kind, bytes: new Uint8Array(buffer, start, length).slice(), number, time,
+    const into = openRingIn(memory, (kind, buffer, start, length, number, timeAt, words)=>{
+        taken.push({ kind, bytes: new Uint8Array(buffer, start, length).slice(), number,
+            time: words.getFloat64(timeAt, true),
             shared: buffer === memory.data.buffer, start });
         return answer(kind);
     }, run);

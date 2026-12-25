@@ -54,7 +54,7 @@ import { OP, WAIT, createReader, createSite, readWriteBack } from './wire.js';
 import { createLender } from './lending.js';
 import { grantWrites, requestWrites } from './read-back.js';
 import { FRAME, GATHER_LOOK_MS, GATHER_ROOM_MS, KIND, LAST_FRAME_COLUMNS, SAMPLE_WORDS, openRingIn,
-    openRingOut } from './ring.js';
+    openRingOut, sharedNow as shared } from './ring.js';
 import { refusedRoom } from '../internal/lost-rooms.js';
 
 /** @import { createOrder, createPassed } from './order.js' */
@@ -337,8 +337,8 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
      * @param {number} count @param {string} name @param {any} result
      */
     const hold = (count, name, result)=>{
-        const one = passed ?? { count, name: '', said: '', since: 0, result, settle: settling,
-            next: null };
+        const one = passed ?? { count, name: '', said: '', since: /** @type {any} */ (null),
+            result, settle: settling, next: null };
         passed = one.next;
         if (one.name !== name)
         {
@@ -439,7 +439,8 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
     // this thread and a wake of the other. The played side needs the
     // calls before it is asked for an answer or a frame -- those send at once
     // -- and otherwise only soon enough to stay busy.
-    let sentAt = -Infinity;
+    /** Kept in a list of floats, which makes no object of it at every batch. */
+    const sentAt = new Float64Array(1).fill(-Infinity);
     let timed = false;
     /** Calls since the clock was last read. */
     let unchecked = 0;
@@ -509,20 +510,24 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
         {
             return;
         }
-        sentAt = now();
+        const began = now();
+        sentAt[0] = began;
         sent.batches++;
         if (open > 0 && sent.openFlushes++ === 0)
         {
             on.divergence?.('graphics', 'a batch was sent inside a call\'s record: the played'
                 + ' side reads it cut', 'loss');
         }
-        sent.bytes += out.publish(KIND.BATCH, shared());
+        sent.bytes += out.publish(KIND.BATCH);
         lender?.sent();
-        // What publishing the batch cost the program's thread.
-        sent.ms += now() - sentAt;
+        if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
+        {
+            // What publishing the batch cost the program's thread.
+            sent.ms += now() - began;
+        }
     };
     /** @param {number} gap  How long a batch or a pending lend may wait. */
-    const elapsed = gap=>now() - sentAt >= gap;
+    const elapsed = gap=>now() - sentAt[0] >= gap;
     const due = ()=>{
         if (!pending)
         {
@@ -1415,14 +1420,6 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
     return sender;
 }
 
-/**
- * Milliseconds on a clock both threads read alike: each thread's own clock
- * starts when that thread did.
- */
-const shared = ()=>(typeof performance === 'undefined' ? Date.now()
-    : ORIGIN + performance.now());
-/** When this thread's clock started: read once, each reading is a number on the heap. */
-const ORIGIN = typeof performance === 'undefined' ? 0 : performance.timeOrigin;
 export { shared as sharedNow };
 
 /** @typedef {ReturnType<typeof import('./direct3d.js').playedDirect3D>} Played */
@@ -1529,7 +1526,7 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, gre
     const lossOf = detail=>()=>{
         say.writer.value({ type: 'divergence', api: 'graphics', severity: 'loss', detail },
             NO_REF);
-        say.publish(KIND.VALUE, shared());
+        say.publish(KIND.VALUE);
     };
     /**
      * Whether the root fails, `one` having waited for memory too long.
@@ -1604,7 +1601,7 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, gre
             sites.set(kind, site);
         }
         say.writer.value(message, NO_REF, 0, site);
-        say.publish(KIND.VALUE, shared());
+        say.publish(KIND.VALUE);
     };
     /** @param {any} message */
     const post = message=>{
@@ -1688,7 +1685,7 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, gre
                 }
             }
         }
-        say.publish(KIND.PRESENT, shared());
+        say.publish(KIND.PRESENT);
     };
     const shown = ()=>{
         if (failed || say.closed())
@@ -1774,14 +1771,14 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, gre
 
     /**
      * Plays a batch: the `length` bytes at `start` of the buffer - the ring's, or a borrowed
-     * gather range - sent at `sentAt`. Answers whether nothing played from it views its bytes
+     * gather range. Answers whether nothing played from it views its bytes
      * any longer; where something does, the reading goes on (`resume`) once it does not.
      *
      * @param {ArrayBufferLike} buffer @param {number} start @param {number} length
-     * @param {number | undefined} sentAt
+     * @param {DataView} words @param {number} timeAt  when it was sent, there
      * @returns {boolean}
      */
-    const playBatch = (buffer, start, length, sentAt)=>{
+    const playBatch = (buffer, start, length, words, timeAt)=>{
         if (failed)
         {
             return true;
@@ -1789,7 +1786,7 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, gre
         did(stopped ? doing.name : '', stopped ? 'no reading, bytes still read by '
             : 'nothing to read');
         const arrived = shared();
-        batch.sentAt = sentAt ?? arrived;
+        batch.sentAt = words.getFloat64(timeAt, true);
         batch.queued = arrived - batch.sentAt;
         batch.given = false;
         batch.taking = true;
@@ -1827,7 +1824,7 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, gre
     };
 
     /** The root's ring of calls, read as its records come. */
-    const calls = openRingIn(rings.calls, (kind, buffer, start, length, number, sentAt, words)=>{
+    const calls = openRingIn(rings.calls, (kind, buffer, start, length, number, timeAt, words)=>{
         if (kind === KIND.GREW)
         {
             const at = start - words.byteOffset;
@@ -1848,7 +1845,7 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, gre
             return true;
         }
         seen(buffer, start, length);
-        return playBatch(buffer, start, length, sentAt);
+        return playBatch(buffer, start, length, words, timeAt);
     }, run);
     // What stops the reading is said to the sender, not only its ring closed.
     const serving = serve ? calls.serve().catch(e=>{
@@ -1900,7 +1897,7 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, gre
                     throw new NoRoom('a read back', bytes.length, 'not-ready');
                 }
                 say.writer.writeBack(address, bytes);
-                say.publish(KIND.WRITE_BACK, shared());
+                say.publish(KIND.WRITE_BACK);
             }
             catch (e){
                 if (!refusedRoom(e))

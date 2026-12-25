@@ -669,8 +669,20 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
                 return;
             }
             const end = address + length;
-            let from = address;
             const last = frameOf(end - 1);
+            let one = true;
+            for (let frame = frameOf(address) + 1; one && frame <= last; frame++)
+            {
+                one = frameDelta(table, frame) === frameDelta(table, frame - 1);
+            }
+            if (one)
+            {
+                // Nearly every range, and its address goes on as it came: below it is a sum.
+                pieces.push(address);
+                pieces.push(length);
+                return;
+            }
+            let from = address;
             for (let frame = frameOf(address) + 1; frame <= last; frame++)
             {
                 if (frameDelta(table, frame) !== frameDelta(table, frame - 1))

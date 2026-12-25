@@ -35,6 +35,15 @@ import { WRITE_BYTES } from './read-back.js';
 
 export { createRingMemory };
 
+/** When this thread's clock started: read once, each reading is a number on the heap. */
+const ORIGIN = typeof performance === 'undefined' ? 0 : performance.timeOrigin;
+/**
+ * Milliseconds on a clock both threads read alike: each thread's own clock
+ * starts when that thread did.
+ */
+export const sharedNow = ()=>(typeof performance === 'undefined' ? Date.now()
+    : ORIGIN + performance.now());
+
 /** Every record's body, and so a batch's bytes, lies at a multiple of this in the ring. */
 export const RING_ALIGN = 8;
 
@@ -462,14 +471,15 @@ export function openRingOut(memory, { strings = Infinity, whileFull = null, iden
     /**
      * Ends the record the writer began with its tail, published.
      *
-     * @param {number} kind @param {number} number @param {number} time
+     * @param {number} kind @param {number} number
+     * @param {number} [time]  now, read here: a time handed on is an object of V8's at each call
      */
     const end = (kind, number, time)=>{
         const at = sink.room(TAIL);
         const tail = pending ? new DataView(sink.bytes.buffer, sink.bytes.byteOffset) : words;
         tail.setUint32(at, kind, true);
         tail.setUint32(at + 4, number, true);
-        tail.setFloat64(at + 8, time, true);
+        tail.setFloat64(at + 8, time === undefined ? sharedNow() : time, true);
         sink.record.wrote(TAIL);
         if (pending)
         {
@@ -541,10 +551,10 @@ export function openRingOut(memory, { strings = Infinity, whileFull = null, iden
         deferred: ()=>queue.length > 0,
 
         /**
-         * Publishes what the writer holds as one record of `kind`, sent at
+         * Publishes what the writer holds as one record of `kind`, sent now or at
          * `time`. Answers its bytes; nothing written, nothing sent.
          *
-         * @param {number} kind @param {number} time
+         * @param {number} kind @param {number} [time]
          * @returns {number}
          */
         publish(kind, time){
@@ -693,7 +703,8 @@ export const GATHER_LOOK_MS = 10;
  *
  * @param {import('@bottlify/cellar').RingMemory} memory
  * @param {(kind: number, buffer: ArrayBufferLike, start: number, length: number,
- *     number: number, time: number, words: DataView) => boolean | void} take
+ *     number: number, timeAt: number, words: DataView) => boolean | void} take  the record's time
+ *     is the 64-bit float at `timeAt` of `words`, for who asks
  * @param {GatherRun | null} [run]  where a record in parts is gathered; none refuses one
  * @param {import('@bottlify/cellar').Identity} [identity]  also for a loopback without gathering
  */
@@ -843,7 +854,7 @@ export function openRingIn(memory, take, run = null, identity = run?.identity){
             try
             {
                 taken = take(kind, bytes.buffer, bytes.byteOffset + at, length - TAIL,
-                    read.getUint32(tail + 4, true), read.getFloat64(tail + 8, true), read);
+                    read.getUint32(tail + 4, true), tail + 8, read);
             }
             finally
             {
