@@ -131,8 +131,9 @@ export function accountLosses(config, log){
 /** How many openings of executors a report names, the first of the run. */
 const OPENINGS_KEPT = 32;
 
-/** How long an executor may take the program's code before a thread is put on it all the same. */
-const WARM_MOST_MS = 20_000;
+/** How long an executor may take the program's code before a thread is put on it all the same:
+ * the rest comes as that one runs. */
+const WARM_MOST_MS = 2000;
 
 /**
  * The guest instructions slices that ran their whole budget must have retired

@@ -663,15 +663,16 @@ export function createCorkRuntime(env){
         /** Where the program ran lately, for an executor that is to run it next: each region's
          * entry and x87 top, one after the other. @returns {number[]} */
         enteredLately(){
-            const list = [];
-            for (const { entry, entryTop } of rt.regions)
-            {
-                if (rt.entered.lately(entry))
-                {
-                    list.push(entry, entryTop & 7);
-                }
-            }
-            return list;
+            // A module at a time, for one is read whole, those entered most first: there may be
+            // no time for all.
+            const modules = [...rt.heldModules.values()].map(({ records })=>{
+                const lately = [...records].filter(({ entry })=>rt.entered.lately(entry));
+                return { lately, heat: lately.reduce((most, { linked, heat = 0, crossed = 0 })=>
+                    Math.max(most, linked ? Infinity : heat + crossed), 0) };
+            });
+            modules.sort((a, b)=>(a.heat === b.heat ? 0 : b.heat - a.heat));
+            return modules.flatMap(({ lately })=>
+                lately.flatMap(({ entry, entryTop })=>[entry, entryTop & 7]));
         },
         /**
          * Asks for the region at `eip` as for the hottest code, and says how that stands: it is

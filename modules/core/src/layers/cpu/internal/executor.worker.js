@@ -160,7 +160,7 @@ const side = linkSide({ handlers: { translator: loans.handlers, worker: {
     diagnostics: (/** @type {boolean} */ whole)=>(inGuest ? new Promise(resolve=>{
         reportsAsked.push({ resolve, whole });
     }) : report(whole)),
-    warm: (/** @type {number[]} */ list)=>warm(list),
+    warm: (/** @type {number[]} */ list, /** @type {number} */ mostMs)=>warm(list, mostMs),
 } }, lost: detail=>{
     if (opened !== null)
     {
@@ -169,31 +169,53 @@ const side = linkSide({ handlers: { translator: loans.handlers, worker: {
 } });
 /** Puts what its translator made and took ready into its words. @type {(() => void) | null} */
 let tellCode = null;
-/** How often regions asked for ahead are looked for, and how long at a time, in ms. */
-const WARM_LOOK_MS = 1;
-const WARM_WAIT_MS = 100;
+/** How often regions asked for ahead are looked for, in ms: a batch takes some 40. */
+const WARM_LOOK_MS = 10;
+/** How many are out at once: a few batches. By all at once a batch waits for its slowest read. */
+const WARM_AT_ONCE = 512;
 /**
- * Takes the regions `list` names (`enteredLately`) before a thread runs them here, and says of
- * each whether it is here, is not to be had, or is on its way still (null): at the first that is
- * settled, or after `WARM_WAIT_MS`.
+ * Takes the regions `list` names (`enteredLately`) before a thread runs them here, for `mostMs`
+ * at most: how many are here and how many are not to be had. One not asked for by then comes as
+ * it is met.
  *
- * @param {number[]} list @returns {Promise<(boolean | null)[]>}
+ * @param {number[]} list @param {number} mostMs
+ * @returns {Promise<{ taken: number, refused: number }>}
  */
-const warm = async list=>{
+const warm = async(list, mostMs)=>{
     const host = /** @type {ReturnType<typeof createCorkHost>} */ (running);
-    const until = performance.now() + WARM_WAIT_MS;
+    const until = performance.now() + mostMs;
+    const told = { taken: 0, refused: 0 };
     host.followProgram();
-    for (;;)
-    {
-        const said = [];
-        for (let at = 0; at < list.length; at += 2)
+    /** Those out, as `list` has them. @type {number[]} */
+    let out = [];
+    /** @param {number} entry @param {number} top */
+    const look = (entry, top)=>{
+        const here = host.warm(entry, top);
+        if (here === null)
         {
-            said.push(host.warm(list[at], list[at + 1]));
+            out.push(entry, top);
         }
-        if (said.some(one=>one !== null) || performance.now() > until)
+        else
+        {
+            told[here ? 'taken' : 'refused']++;
+        }
+    };
+    for (let next = 0;;)
+    {
+        const asked = out;
+        out = [];
+        for (let at = 0; at < asked.length; at += 2)
+        {
+            look(asked[at], asked[at + 1]);
+        }
+        for (; next < list.length && out.length < WARM_AT_ONCE * 2; next += 2)
+        {
+            look(list[next], list[next + 1]);
+        }
+        if (out.length === 0 || performance.now() >= until)
         {
             tellCode?.();
-            return said;
+            return told;
         }
         host.formPending();
         await new Promise(resolve=>setTimeout(resolve, WARM_LOOK_MS));

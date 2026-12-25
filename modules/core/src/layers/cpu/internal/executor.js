@@ -59,12 +59,6 @@ export const NO_EXECUTOR_ROOM = 'NO_EXECUTOR_ROOM';
 
 /** How long a worker whose loop has ended is given to let go of the run. Chosen, generously. */
 const LEAVE_MS = 2000;
-/** The regions an executor takes at once ahead of its first thread (`warm`): each is some reads of
- * the store that a turn of the process's executor answers. */
-const WARM_AT_ONCE = 16;
-/** How often one of them is asked for before it is left to come when it comes: made anew it may
- * take long. */
-const WARM_ASKS = 5;
 /** A pump of an executor's closed side that reads only why it failed (`failed`). */
 const FAILED_ONLY = Object.freeze({ only: { executor: ['failed'] } });
 /** An executor may be stopped on a memory access inside a guest critical section. */
@@ -858,40 +852,19 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
          */
         diagnostics: (whole = true)=>answerOf(link.call('worker', 'diagnostics', [whole])),
         /**
-         * Has it take the code at `list` (`enteredLately`) before a thread runs there,
-         * `WARM_AT_ONCE` regions at a time and another only for one that is here or not to be
-         * had: the process answers its reads of the store, and no turn of it more than theirs.
-         * One that is long in coming is not waited for, nor is any after `mostMs`.
+         * Has it take the code at `list` (`enteredLately`) before a thread runs there, by whole
+         * batches: the store answers one in some 40 ms however few are in it, and by sixteens a
+         * game's thread waited 20 s for half its code. After `mostMs` the rest comes as it is met.
          *
          * @param {number[]} list @param {number} mostMs
          * @returns {Promise<{ listed: number, taken: number, refused: number }>}
          */
         async warm(list, mostMs){
-            const until = performance.now() + mostMs;
-            const told = { listed: list.length / 2, taken: 0, refused: 0 };
             // Code is made by the state of the processor it is to run on, its stack's bounds and
             // its x87 precision: the thread's that runs now, as if it stood there already.
             theirBlock.set(host.block());
-            /** Those asked for, and how often each was. @type {{ at: number, asks: number }[]} */
-            let out = [];
-            for (let next = 0; performance.now() < until;)
-            {
-                for (; next < list.length && out.length < WARM_AT_ONCE; next += 2)
-                {
-                    out.push({ at: next, asks: 0 });
-                }
-                if (out.length === 0)
-                {
-                    break;
-                }
-                /** By each asked for: here, not to be had, or null. @type {(boolean | null)[]} */
-                const said = await answerOf(link.call('worker', 'warm',
-                    [out.flatMap(({ at })=>[list[at], list[at + 1]])]));
-                told.taken += said.filter(one=>one === true).length;
-                told.refused += said.filter(one=>one === false).length;
-                out = out.filter((one, at)=>said[at] === null && ++one.asks < WARM_ASKS);
-            }
-            return told;
+            return { listed: list.length / 2,
+                ...await answerOf(link.call('worker', 'warm', [list, mostMs])) };
         },
         lendTranslator: loans.lend,
         recallTranslator: loans.recall,
