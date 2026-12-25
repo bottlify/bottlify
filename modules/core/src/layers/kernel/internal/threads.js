@@ -3785,14 +3785,8 @@ export function createScheduler(options){
          * @param {number} teb
          */
         standsOutside(teb){
-            // Asked at each run of a command ring: a function to find by was made every time.
-            let thread = null;
-            for (let k = 0; k < threads.length && thread === null; k++)
-            {
-                const one = threads[k];
-                thread = one.tebAddress === teb && one.state !== ThreadState.TERMINATED ? one
-                    : null;
-            }
+            const thread = threads.find(one=>one.tebAddress === teb
+                && one.state !== ThreadState.TERMINATED);
             // While another executor's call is answered the processor's registers are the
             // asker's, and this executor's own thread's lie there.
             if (!thread || placedElsewhere(thread) || thread === onProcessor?.thread
