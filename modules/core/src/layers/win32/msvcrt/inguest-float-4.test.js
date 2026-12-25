@@ -42,7 +42,7 @@ const FLOATS = [
     [0x7fc00000, NAN], [0x7f800001, NAN], [0xffa00000, NAN],
 ];
 
-test('_dclass, _dtest and _dsign: the class and the sign of every kind of double', ()=>{
+test('a double\'s class and sign (_dclass, _dtest, _dsign): it keeps a NaN\'s bits', ()=>{
     for (const [high, low, kind] of DOUBLES)
     {
         const memory = /** @type {[number, number[]][]} */ ([[DATA, [low, low >>> 8, low >>> 16,
@@ -55,7 +55,7 @@ test('_dclass, _dtest and _dsign: the class and the sign of every kind of double
     }
 });
 
-test('_fdclass, _fdtest and _fdsign: the class and the sign of every kind of float', ()=>{
+test('a float\'s class and sign (_fdclass, _fdtest, _fdsign): it keeps a NaN\'s bits', ()=>{
     for (const [bits, kind] of FLOATS)
     {
         const memory = /** @type {[number, number[]][]} */ ([[DATA, [bits, bits >>> 8,

@@ -309,7 +309,8 @@ export function createUcrtMathFunctions(host){
         'expm1', 'expm1f', 'asinh', 'asinhf', 'acosh', 'acoshf', 'atanh', 'atanhf', 'ilogb',
         'ilogbf']))
     {
-        table[name] = guestEntry(inGuestMath[name], MATH_CODE[name], { fpu }, table[name]);
+        table[name] = guestEntry(inGuestMath[name], MATH_CODE[name],
+            { fpu, signs: name.startsWith('copysign') }, table[name]);
     }
 
     const memory = { guest: host.guest };

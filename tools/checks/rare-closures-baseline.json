@@ -31,7 +31,6 @@
   "(anonymous)"
  ],
  "modules/core/src/layers/bridge/internal/vtable.js": [
-  "dispatch",
   "release",
   "sharedTable"
  ],
@@ -45,7 +44,6 @@
  ],
  "modules/core/src/layers/cpu/internal/cork-host.js": [
   "back",
-  "backRange",
   "checkFrames",
   "codeBlockRuntime",
   "faultIn",
@@ -1147,7 +1145,6 @@
   "copyPath",
   "directoryRecords",
   "endAt",
-  "fullPath",
   "handler",
   "handler",
   "handler",
@@ -1155,15 +1152,12 @@
   "handler",
   "handler",
   "informationError",
-  "libraryAt",
-  "lockRange",
   "moveError",
   "ntCreateFile",
   "read",
   "release",
   "resolve",
   "setInformationByHandle",
-  "unlockRange",
   "withSystemLibraries"
  ],
  "modules/core/src/layers/win32/kernel32/filetime.js": [
@@ -1407,7 +1401,6 @@
  ],
  "modules/core/src/layers/win32/msvcrt/guest-code.js": [
   "code",
-  "handler",
   "joined",
   "long"
  ],
@@ -1855,6 +1848,7 @@
  "modules/cork/src/emit/integer.js": [
   "casesByEntry",
   "predictCall",
+  "profileCall",
   "rotate",
   "shortString",
   "switchCases",
@@ -1862,13 +1856,11 @@
  ],
  "modules/cork/src/emit/memory.js": [
   "armFixed",
-  "leadOf",
-  "noteCodeStore"
+  "leadOf"
  ],
  "modules/cork/src/emit/region.js": [
   "constructor",
   "emitHoistedLoop",
-  "exitFrameEntry",
   "finishModule",
   "planCounts"
  ],
@@ -1885,6 +1877,11 @@
  ],
  "modules/cork/src/runtime/batch-record.js": [
   "readRequest"
+ ],
+ "modules/cork/src/runtime/by-function.js": [
+  "(anonymous)",
+  "stoppedBy",
+  "withStarts"
  ],
  "modules/cork/src/runtime/cache.js": [
   "layRecord",
@@ -1907,6 +1904,9 @@
   "(anonymous)",
   "bytesOf"
  ],
+ "modules/cork/src/runtime/first-batch.js": [
+  "known"
+ ],
  "modules/cork/src/runtime/first-form.js": [
   "formFirst"
  ],
@@ -1917,6 +1917,13 @@
  "modules/cork/src/runtime/gone-regions.js": [
   "cameBack"
  ],
+ "modules/cork/src/runtime/held-rows.js": [
+  "nameIn"
+ ],
+ "modules/cork/src/runtime/image-scans.js": [
+  "known",
+  "step"
+ ],
  "modules/cork/src/runtime/modules.js": [
   "chargeFor"
  ],
@@ -1925,13 +1932,11 @@
  ],
  "modules/cork/src/runtime/publish.js": [
   "compileOn",
+  "heldWhole",
   "relinkOne"
  ],
  "modules/cork/src/runtime/record-frame.js": [
   "framing"
- ],
- "modules/cork/src/runtime/regions.js": [
-  "heldOnEntry"
  ],
  "modules/cork/src/runtime/relink.js": [
   "adopt",
@@ -1970,9 +1975,6 @@
   "(anonymous)",
   "attachTranslator",
   "coverKeys"
- ],
- "modules/cork/src/runtime/variants.js": [
-  "heldWindow"
  ],
  "modules/cork/src/runtime/write-trace.js": [
   "(anonymous)",

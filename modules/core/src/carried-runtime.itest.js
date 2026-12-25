@@ -7,7 +7,8 @@
 /**
  * Whose Visual C++ runtime a process gets: the bottle's where it carries the C runtime's file,
  * the engine's where it does not, and never two C runtimes of one year. The answer is the same
- * for what the program imports and for what a library it loads later does.
+ * for what the program imports and for what a library it loads later does. And a library the
+ * engine answers whose copy lies in the system folder: never that one, whichever road leads there.
  *
  * The files are stand-ins that answer what the engine's never would. The probe is 1 when the C
  * runtime's strlen was the file's, 2 when the C++ library's member was, both added.
@@ -68,7 +69,7 @@ function assembler(bits, { code }, from){
     const relative = (/** @type {number[]} */ op, /** @type {number} */ to)=>
         push(...op, ...u32(to - (code(from + bytes.length) + op.length + 4)));
     return {
-        bytes, push,
+        bytes, push, relative,
         callTo: (/** @type {number} */ offset)=>relative([0xe8], code(offset)),
         callThrough: (/** @type {number} */ slot)=>(bits === 64 ? relative([0xff, 0x15], slot)
             : push(0xff, 0x15, ...u32(slot))),
@@ -242,6 +243,26 @@ const manifestOf = (/** @type {string} */ inside)=>
     '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><assembly '
     + `xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">${inside}</assembly>`;
 
+test('2015\'s C++ library is the bottle\'s wherever it has the file', { timeout: 60000 }, async()=>{
+    /** @type {Runtime} */
+    const vc2015 = { c: 'VCRUNTIME140.dll', cxx: 'MSVCP140.dll', answers: [], member: {
+        32: '?_Syserror_map@std@@YAPBDH@Z', 64: '?_Syserror_map@std@@YAPEBDH@Z' } };
+    for (const bits of /** @type {Bits[]} */ ([32, 64]))
+    {
+        for (const [folder, carries] of /** @type {[string, number[]][]} */ (
+            [['', []], [SYSTEM32, [1]], [BESIDE, [1]], [SYSTEM32, [0, 1]], [BESIDE, [0, 1]]]))
+        {
+            const carried = carries.map(one=>filesOf(bits, vc2015, folder)[one]);
+            for (const program of [importing(bits, vc2015), loading(bits, vc2015)])
+            {
+                // The C runtime under it is asked by other rules, one for each name.
+                assert.equal((await run(program, carried)).code & 2, carries.length ? 2 : 0,
+                    `${bits} bits, ${carried.map(({ path })=>path).join(', ') || 'neither'}`);
+            }
+        }
+    }
+});
+
 test('2008\'s files are found where the program\'s manifest names their assembly',
     { timeout: 60000 }, async()=>{
         const vc2008 = RUNTIMES[2];
@@ -266,7 +287,7 @@ test('2008\'s files are found where the program\'s manifest names their assembly
     });
 
 test('a 32-bit program on a 64-bit Windows finds SysWOW64\'s files', { timeout: 60000 }, async()=>{
-    const [vc2013] = RUNTIMES.slice(-1);
+    const vc2013 = /** @type {Runtime} */ (RUNTIMES.find(({ c })=>c === 'MSVCR120.dll'));
     const theirs = filesOf(32, vc2013, 'C:\\WINDOWS\\SysWOW64\\');
     const other = filesOf(64, vc2013, SYSTEM32);
     const machine = { machine: 'amd64', windows: 'win7' };
@@ -280,61 +301,192 @@ test('a 32-bit program on a 64-bit Windows finds SysWOW64\'s files', { timeout: 
  * A setup: copies the pair from its folder to system32, loads a library that imports it, then
  * runs a program that does. Exits with the library's answer and, times sixteen, the program's.
  *
- * @param {Runtime} runtime @param {string} folder  The program's.
+ * @param {Bits} bits @param {Runtime} runtime @param {string} folder  The program's.
  */
-function installing({ c, cxx }, folder){
+function installing(bits, { c, cxx }, folder){
+    const wide = bits === 64;
     const copies = [c, cxx].flatMap((name, index)=>[
         [`from${index}`, text(`C:\\Setup\\${name}`)], [`to${index}`, text(SYSTEM32 + name)]]);
-    return buildExe({ codeSize: 0x100,
+    return buildExe({ bits, codeSize: 0x180,
         imports: { 'KERNEL32.dll': ['CopyFileA', 'LoadLibraryA', 'GetProcAddress',
             'CreateProcessA', 'WaitForSingleObject', 'GetExitCodeProcess', 'ExitProcess'] },
         data: { ...Object.fromEntries(copies), library: text('user.dll'), routine: text('probe'),
-            child: text(`${folder}child.exe`), startup: [68, ...new Array(67).fill(0)],
-            process: new Array(16).fill(0), exit: new Array(4).fill(0) },
+            child: text(`${folder}child.exe`),
+            startup: [wide ? 104 : 68, ...new Array(103).fill(0)],
+            process: new Array(24).fill(0), exit: new Array(4).fill(0) },
         code: places=>{
             const { iat, at } = places;
-            const a = assembler(32, places, 0);
+            const a = assembler(bits, places, 0);
+            /**
+             * A call whose arguments are numbers, addresses (`at`), what EAX holds (`answer`) or
+             * the process's handle, the last pushed first; at 64 bits past four, on the stack.
+             */
+            const call = (/** @type {string} */ name,
+                /** @type {(number | string)[]} */ ...args)=>
+            {
+                args.map((value, index)=>/** @type {const} */ ([value, index])).reverse()
+                    .forEach(([value, index])=>(wide ? passed(value, index) : pushed(value)));
+                a.callThrough(iat(name));
+            };
+            const pushed = (/** @type {number | string} */ value)=>{
+                if (value === 'answer')
+                {
+                    a.push(0x50);
+                }
+                else if (value === 'handle')
+                {
+                    a.push(0xff, 0x35, ...u32(at('process')));
+                }
+                else if (typeof value === 'string')
+                {
+                    a.address(at(value));
+                }
+                else
+                {
+                    a.push(0x68, ...u32(value));
+                }
+            };
+            /** Into RCX, RDX, R8, R9 or the stack, through RAX. */
+            const passed = (/** @type {number | string} */ value, /** @type {number} */ index)=>{
+                if (value === 'handle')
+                {
+                    a.relative([0x48, 0x8b, 0x05], at('process'));
+                }
+                else if (typeof value === 'number')
+                {
+                    a.push(0xb8, ...u32(value));
+                }
+                else if (value !== 'answer')
+                {
+                    a.relative([0x48, 0x8d, 0x05], at(value));
+                }
+                a.push(...[[0x48, 0x89, 0xc1], [0x48, 0x89, 0xc2], [0x49, 0x89, 0xc0],
+                    [0x49, 0x89, 0xc1]][index] ?? [0x48, 0x89, 0x44, 0x24, index * 8]);
+            };
+            a.push(...wide ? [0x48, 0x83, 0xec, 0x58] : []); // ten arguments' room, aligned
             for (const index of [0, 1])
             {
-                a.push(0x6a, 0); // replace one that is there
-                a.address(at(`to${index}`));
-                a.address(at(`from${index}`));
-                a.callThrough(iat('CopyFileA'));
+                call('CopyFileA', `from${index}`, `to${index}`, 0);
             }
-            a.address(at('library'));
-            a.callThrough(iat('LoadLibraryA'));
-            a.address(at('routine'));
-            a.push(0x50);
+            call('LoadLibraryA', 'library');
+            // The handle first: its register is the one the name goes through.
+            a.push(...wide ? [0x48, 0x89, 0xc3] : [0x89, 0xc3]); // ebx = eax
+            if (wide)
+            {
+                passed('routine', 1);
+                a.push(0x48, 0x89, 0xd9); // mov rcx, rbx
+            }
+            else
+            {
+                pushed('routine');
+                a.push(0x53);
+            }
             a.callThrough(iat('GetProcAddress'));
             a.push(0xff, 0xd0, 0x89, 0xc3); // call eax; mov ebx, eax
-            a.address(at('process'));
-            a.address(at('startup'));
-            a.push(...new Array(7).fill([0x6a, 0]).flat()); // directory to command line
-            a.address(at('child'));
-            a.callThrough(iat('CreateProcessA'));
-            a.push(0x6a, 0xff, 0xff, 0x35, ...u32(at('process'))); // INFINITE, its handle
-            a.callThrough(iat('WaitForSingleObject'));
-            a.address(at('exit'));
-            a.push(0xff, 0x35, ...u32(at('process')));
-            a.callThrough(iat('GetExitCodeProcess'));
-            a.push(0xa1, ...u32(at('exit')), 0xc1, 0xe0, 0x04, 0x01, 0xd8, 0x50); // eax * 16 + ebx
+            call('CreateProcessA', 'child', 0, 0, 0, 0, 0, 0, 0, 'startup', 'process');
+            call('WaitForSingleObject', 'handle', 0xffffffff);
+            call('GetExitCodeProcess', 'handle', 'exit');
+            if (wide)
+            {
+                a.relative([0x8b, 0x05], at('exit'));
+            }
+            else
+            {
+                a.push(0xa1, ...u32(at('exit')));
+            }
+            a.push(0xc1, 0xe0, 0x04, 0x01, 0xd8); // eax * 16 + ebx
+            call('ExitProcess', 'answer');
+            return a.bytes;
+        } });
+}
+
+for (const bits of /** @type {Bits[]} */ ([32, 64]))
+{
+    test(`each process of ${bits} bits asks for itself, as it starts`, { timeout: 60000 },
+        async()=>{
+            const vc2013 = RUNTIMES[3];
+            const child = importing(bits, vc2013).executable;
+            const { files } = loading(bits, vc2013);
+            assert.equal((await run({ executable: installing(bits, vc2013, BESIDE), files: [
+                ...files, ...filesOf(bits, vc2013, 'C:\\Setup\\'),
+                { path: `${BESIDE}child.exe`, bytes: child }] }, [])).code, 3 * 16,
+            'a setup keeps the engine\'s, what it runs has the files it installed');
+            const folder = 'C:\\Child\\';
+            assert.equal((await run({ executable: installing(bits, vc2013, folder), files: [
+                ...files, ...filesOf(bits, vc2013, folder),
+                { path: `${folder}child.exe`, bytes: child }] }, [])).code, 3 * 16,
+            'files beside the child are the child\'s alone');
+        });
+}
+
+/** D3DX9 of the February 2005 SDK, and the one question asked of it: is it that. */
+const D3DX = { library: 'd3dx9_26.dll', name: 'D3DXCheckVersion', sdk: 32, version: 26 };
+const D3DX_ANSWER = 66;
+
+/** A program that asks it, by its import or by LoadLibrary. */
+function asking(/** @type {Bits} */ bits, /** @type {boolean} */ atRunTime){
+    const wide = bits === 64;
+    return buildExe({ bits, codeSize: 0x80,
+        imports: atRunTime ? { 'KERNEL32.dll': ['LoadLibraryA', 'GetProcAddress', 'ExitProcess'] }
+            : { [D3DX.library]: [D3DX.name], 'KERNEL32.dll': ['ExitProcess'] },
+        data: { library: text(D3DX.library), routine: text(D3DX.name) },
+        code: places=>{
+            const { iat, at } = places;
+            const a = assembler(bits, places, 0);
+            a.push(...wide ? [0x48, 0x83, 0xec, 0x28] : []);
+            if (atRunTime)
+            {
+                a.address(at('library'));
+                a.callThrough(iat('LoadLibraryA'));
+                a.push(...wide ? [0x48, 0x89, 0xc3] : [0x89, 0xc3]); // ebx = eax
+                a.address(at('routine'), true);
+                a.push(...wide ? [0x48, 0x89, 0xd9] : [0x53]);
+                a.callThrough(iat('GetProcAddress'));
+            }
+            a.push(...wide ? [0xba, ...u32(D3DX.version), 0xb9, ...u32(D3DX.sdk)]
+                : [0x6a, D3DX.version, 0x6a, D3DX.sdk]);
+            if (atRunTime)
+            {
+                a.push(0xff, 0xd0);
+            }
+            else
+            {
+                a.callThrough(iat(D3DX.name));
+            }
+            a.push(...wide ? [0x89, 0xc1] : [0x50]);
             a.callThrough(iat('ExitProcess'));
             return a.bytes;
         } });
 }
 
-test('each process asks for itself, as it starts', { timeout: 60000 }, async()=>{
-    const vc2013 = RUNTIMES[3];
-    const child = importing(32, vc2013).executable;
-    const { files } = loading(32, vc2013);
-    assert.equal((await run({ executable: installing(vc2013, BESIDE), files: [...files,
-        ...filesOf(32, vc2013, 'C:\\Setup\\'), { path: `${BESIDE}child.exe`, bytes: child }] },
-    [])).code, 3 * 16, 'a setup keeps the engine\'s, what it runs has the files it installed');
-    const folder = 'C:\\Child\\';
-    assert.equal((await run({ executable: installing(vc2013, folder), files: [...files,
-        ...filesOf(32, vc2013, folder), { path: `${folder}child.exe`, bytes: child }] },
-    [])).code, 3 * 16, 'files beside the child are the child\'s alone');
-});
+for (const bits of /** @type {Bits[]} */ ([32, 64]))
+{
+    test(`the system folder's copy of a library the engine answers is not taken, ${bits} bits`,
+        { timeout: 60000 }, async()=>{
+            const copy = buildExe({ bits, dll: true, imageBase: 0x21000000, imports: {},
+                exports: [{ name: D3DX.name, offset: ROUTINE }], codeSize: 0x40, code: ()=>laid(
+                    DLL_MAIN(bits), [0xb8, ...u32(D3DX_ANSWER),
+                        ...bits === 64 ? [0xc3] : [0xc2, 0x08, 0x00]]) });
+            const installed = [{ path: SYSTEM32 + D3DX.library, bytes: copy }];
+            for (const atRunTime of [false, true])
+            {
+                const program = { executable: asking(bits, atRunTime), files: [] };
+                const how = atRunTime ? 'LoadLibrary' : 'an import';
+                for (const path of ['', 'C:\\Tools;c:/windows/System32/'])
+                {
+                    assert.equal((await run(program, installed,
+                        { environment: { PATH: path } })).code, 1, `${how}, PATH '${path}'`);
+                }
+                const environment = { PATH: 'C:\\Tools' };
+                assert.equal((await run(program, [{ path: `${BESIDE}${D3DX.library}`,
+                    bytes: copy }], { environment })).code, D3DX_ANSWER,
+                `${how}: a copy beside the program is its own`);
+                assert.equal((await run(program, [{ path: `C:\\Tools\\${D3DX.library}`,
+                    bytes: copy }], { environment })).code, D3DX_ANSWER,
+                `${how}: and one in a folder PATH names`);
+            }
+        });
+}
 
 test('a bottle keeps the runtimes its setup put in system32', { timeout: 60000 }, async()=>{
     const { own } = await run(importing(64, RUNTIMES[3]), []);

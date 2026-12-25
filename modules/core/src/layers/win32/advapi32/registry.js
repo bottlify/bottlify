@@ -501,6 +501,8 @@ const SETUP_CLASSES = Object.freeze([
         since: 5.1 },
     { clsid: '{9A5EA990-3034-4D6F-9128-01F3C61022BC}',
         progIds: ['gameux.GameExplorer.1', 'gameux.GameExplorer'], since: 6 },
+    { clsid: '{13709620-C279-11CE-A49E-444553540000}',
+        progIds: ['Shell.Application.1', 'Shell.Application'], since: 4 },
 ]);
 
 /**
