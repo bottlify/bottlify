@@ -2407,6 +2407,23 @@ test('a shader that compiled is a journal line only when asked, one that failed 
     assert.doesNotMatch(asked[0][2], /float4/, 'no source for one that compiled');
 });
 
+test('console output that ends no line is journalled in pieces, not joined at each print', ()=>{
+    /** @type {string[]} */
+    const written = [];
+    /** @type {any} */
+    let watcher = null;
+    journalEvents({ onAny: (/** @type {any} */ w)=>{ watcher = w; } },
+        { write: (_level, _category, _template, text)=>written.push(text) });
+    for (let n = 0; n < 1000; n++)
+    {
+        watcher('output', { handle: 3, text: '.'.repeat(24) });
+    }
+    watcher('exit', {});
+    const dots = written.map(one=>one.replace(/^.*text=/, '')).join('');
+    assert.equal(dots.replace(/[^.]/g, '').length, 24_000, 'every one of them');
+    assert.ok(written.length > 2, 'before the line, and the program, has ended');
+});
+
 test('console output written a character at a time is journalled a line at a time', ()=>{
     /** @type {any} */
     let watcher = null;

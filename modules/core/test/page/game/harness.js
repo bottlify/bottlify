@@ -934,6 +934,7 @@ export function schedulePresses(app, request, say = ()=>{}){
  * @property {number} lastPresent     `performance.now()` at the previous present, or 0.
  * @property {number} firstPresent    `performance.now()` at the first present, or 0.
  * @property {number} presents        How many frames this harness has presented, ever.
+ * @property {Int32Array} [counted]     The same count in a shared word, for the page.
  * @property {number} [sinceStall]    Frames presented since the last gap of 1.5 s or more.
  * @property {any} [steady]            The log's frame averages, taken once `sinceStall` first
  *                                    reached the request's `steadyFrames`, and the
@@ -1091,6 +1092,7 @@ function seriesRow(app, count, at){
 export function presentFrame(app, request, state, frame){
     state.presented = frame;
     state.presents++;
+    state.counted && Atomics.add(state.counted, 0, 1);
     const now = performance.now();
     if (request.steadyFrames || request.snapFrame)
     {
@@ -1690,8 +1692,9 @@ export const showsLive = request=>request.live === true && request.fakeGpu !== t
  * @param {any} canvas   Where the last frame is shown: the page's, or an
  *     OffscreenCanvas of it inside a worker.
  * @param {{ drainElsewhere?: (table: Uint8Array, ram: WebAssembly.Memory,
- *     sampleRate: number) => void }} [how]
- *     Where the sound is read, when not on this thread.
+ *     sampleRate: number) => void, presented?: Int32Array }} [how]  `drainElsewhere`: where the
+ *     sound is read, when not on this thread; `presented`: a shared word the presents are
+ *     counted in, for a page that has to know when this thread answers nothing
  * @returns {Harness}
  */
 export function createHarness(canvas, how = {}){
@@ -1769,6 +1772,7 @@ export function createHarness(canvas, how = {}){
     const presentState = {
         presented: null, pointerDown: false, pointerAt: { x: 0, y: 0 },
         gaps: [], times: [], lastPresent: 0, firstPresent: 0, presents: 0,
+        counted: how.presented,
     };
 
     /**
