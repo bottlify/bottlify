@@ -7,6 +7,7 @@
 import { createSeqlockMemory, openSeqlock } from '@bottlify/cellar';
 import { TEB, TEB64, blockLayouts } from './teb.js';
 import { pointerWidth, wholeAddress } from '../common/pointers.js';
+import { setFileTime } from './filetime.js';
 import { setCondition, verifyVersion, windowsVersion } from './versions.js';
 import { UPTIME_MS } from '../../../system/guest-time.js';
 import { imm32 } from '../../../system/x86.js';
@@ -142,9 +143,6 @@ export const CLOCK = {
  * would have every credit throw them away and run them interpreted after.
  */
 const PAGE = 4096;
-
-/** Milliseconds between the FILETIME epoch (1601-01-01) and the Unix one. */
-const FILETIME_EPOCH_MS = 11_644_473_600_000n;
 
 /** Nothing sensible names a module beyond MAX_PATH. */
 /**
@@ -1588,9 +1586,7 @@ export function createProcessFunctions(host){
             sig: 'VOID GetSystemTimeAsFileTime(LPFILETIME lpSystemTimeAsFileTime)',
             /** @param {number[]} args */
             handler: ([pointer])=>{
-                const units = (BigInt(Math.floor(wallNow())) + FILETIME_EPOCH_MS)
-                    * 10_000n;
-                guest.set64(wholeAddress(pointer), units);
+                setFileTime(guest, wholeAddress(pointer), Math.floor(wallNow()));
                 return 0;
             },
         },
@@ -1606,8 +1602,7 @@ export function createProcessFunctions(host){
             sig: 'VOID GetSystemTimePreciseAsFileTime(LPFILETIME lpSystemTimeAsFileTime)',
             /** @param {number[]} args */
             handler: ([pointer])=>{
-                guest.set64(wholeAddress(pointer), BigInt(Math.floor(wallNow() * 10_000))
-                    + FILETIME_EPOCH_MS * 10_000n);
+                setFileTime(guest, wholeAddress(pointer), wallNow());
                 return 0;
             },
         },

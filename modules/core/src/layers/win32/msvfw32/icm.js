@@ -125,7 +125,7 @@ export function createIcm(host){
     const installed = [];
     /**
      * @type {Map<number, { driver: Driver, id: number, send: (message: number, first: number,
-     *     second: number) => number | Promise<number> }>}
+     *     second: number, thread?: any) => number | Promise<number> }>}
      */
     const open = new Map();
     let nextHic = FIRST_HIC;
@@ -180,11 +180,11 @@ export function createIcm(host){
 
     /**
      * @param {Driver} driver @param {number} id @param {number} hic @param {number} message @param
-     *     {number} first @param {number} second
+     *     {number} first @param {number} second @param {any} [thread]  Whose call it is.
      */
-    const callDriver = (driver, id, hic, message, first, second)=>
+    const callDriver = (driver, id, hic, message, first, second, thread = host.callerThread?.())=>
         host.call(/** @type {number} */ (driver.proc),
-            [id, hic, message, wholeAddress(first), wholeAddress(second)], host.callerThread?.());
+            [id, hic, message, wholeAddress(first), wholeAddress(second)], thread);
 
     /**
      * Opens a driver: a system codec at once, a function or a library through
@@ -194,6 +194,7 @@ export function createIcm(host){
      * @returns {Promise<number>}
      */
     const openDriver = async(driver, type, handler, mode)=>{
+        const thread = host.callerThread?.();
         const hic = nextHic;
         if (driver.kind === 'system')
         {
@@ -223,16 +224,17 @@ export function createIcm(host){
         guest.set32(icopen + O.fccHandler, handler);
         guest.set32(icopen + O.dwVersion, ICVERSION);
         guest.set32(icopen + O.dwFlags, mode);
-        await callDriver(driver, 0, hic, DRV_LOAD, 0, 0);
-        await callDriver(driver, 0, hic, DRV_ENABLE, 0, 0);
-        const id = await callDriver(driver, 0, hic, DRV_OPEN, 0, icopen) >>> 0;
+        await callDriver(driver, 0, hic, DRV_LOAD, 0, 0, thread);
+        await callDriver(driver, 0, hic, DRV_ENABLE, 0, 0, thread);
+        const id = await callDriver(driver, 0, hic, DRV_OPEN, 0, icopen, thread) >>> 0;
         host.free(icopen);
         if (id === 0)
         {
             return 0;
         }
         open.set(hic, { driver, id,
-            send: (message, first, second)=>callDriver(driver, id, hic, message, first, second) });
+            send: (message, first, second, caller)=>
+                callDriver(driver, id, hic, message, first, second, caller) });
         return hic;
     };
 
@@ -244,29 +246,32 @@ export function createIcm(host){
         return driver ? openDriver(driver, type >>> 0, handler >>> 0, mode >>> 0) : 0;
     };
 
-    /** @param {number} hic @param {number} message @param {number} first @param {number} second */
-    const send = async(hic, message, first, second)=>{
+    /** @param {number} hic @param {number} message @param {number} first @param {number} second
+     * @param {any} [thread]  Whose call it is, after a wait. */
+    const send = async(hic, message, first, second, thread = host.callerThread?.())=>{
         const instance = open.get(hic >>> 0);
         if (!instance)
         {
             return ICERR_BADHANDLE;
         }
-        return (await instance.send(message >>> 0, wholeAddress(first), wholeAddress(second))) | 0;
+        return (await instance.send(message >>> 0, wholeAddress(first), wholeAddress(second),
+            thread)) | 0;
     };
 
     /** @param {number} hic */
     const close = async hic=>{
+        const thread = host.callerThread?.();
         const instance = open.get(hic >>> 0);
         if (!instance)
         {
             return ICERR_BADHANDLE;
         }
         open.delete(hic >>> 0);
-        await instance.send(DRV_CLOSE, 0, 0);
+        await instance.send(DRV_CLOSE, 0, 0, thread);
         if (instance.driver.kind !== 'system')
         {
-            await callDriver(instance.driver, 0, hic, DRV_DISABLE, 0, 0);
-            await callDriver(instance.driver, 0, hic, DRV_FREE, 0, 0);
+            await callDriver(instance.driver, 0, hic, DRV_DISABLE, 0, 0, thread);
+            await callDriver(instance.driver, 0, hic, DRV_FREE, 0, 0, thread);
         }
         return ICERR_OK;
     };
@@ -362,6 +367,7 @@ export function createIcm(host){
      * @param {number} mode
      */
     const icLocate = async(type, handler, input, output, mode)=>{
+        const thread = host.callerThread?.();
         const message = (mode & 0xff) === ICMODE_COMPRESS || (mode & 0xff) === ICMODE_FASTCOMPRESS
             ? ICM_COMPRESS_QUERY : (mode & 0xff) === ICMODE_DRAW ? ICM_DRAW_QUERY
                 : ICM_DECOMPRESS_QUERY;
@@ -372,7 +378,7 @@ export function createIcm(host){
             {
                 return 0;
             }
-            if (await send(hic, message, input, output) === ICERR_OK)
+            if (await send(hic, message, input, output, thread) === ICERR_OK)
             {
                 return hic;
             }
@@ -425,6 +431,7 @@ export function createIcm(host){
      * @param {number} depth @param {number} width @param {number} height
      */
     const icGetDisplayFormat = async(hic, input, output, depth, width, height)=>{
+        const thread = host.callerThread?.();
         const source = readHeader(memory, input);
         if (!source || !(output >>> 0))
         {
@@ -460,7 +467,7 @@ export function createIcm(host){
             {
                 guest.set32s(wholeAddress(output) + HEADER_SIZE, [0xf800, 0x07e0, 0x001f]);
             }
-            return await send(hic, ICM_DECOMPRESS_QUERY, input, output) === ICERR_OK;
+            return await send(hic, ICM_DECOMPRESS_QUERY, input, output, thread) === ICERR_OK;
         };
         /** @type {[number, number, number, number][]} */
         const tries = [[width, height, depth, BI_RGB]];
@@ -483,12 +490,12 @@ export function createIcm(host){
             {
                 if (bits === 8)
                 {
-                    await send(hic, ICM_DECOMPRESS_GET_PALETTE, input, output);
+                    await send(hic, ICM_DECOMPRESS_GET_PALETTE, input, output, thread);
                 }
                 return hic;
             }
         }
-        await send(hic, ICM_DECOMPRESS_GET_FORMAT, input, output);
+        await send(hic, ICM_DECOMPRESS_GET_FORMAT, input, output, thread);
         return hic;
     };
 
@@ -507,6 +514,7 @@ export function createIcm(host){
      * @param {number} pc @param {number} info
      */
     const seqStart = async(pc, info)=>{
+        const thread = host.callerThread?.();
         const header = readHeader(memory, info);
         const hic = field(pc, 'hic');
         if (!header || !open.has(hic))
@@ -516,25 +524,25 @@ export function createIcm(host){
         const inSize = (header.size || HEADER_SIZE) + coloursOf(header) * 4;
         const biIn = host.allocate(inSize);
         guest.copy(biIn, info, inSize);
-        const outSize = await send(hic, ICM_COMPRESS_GET_FORMAT, biIn, 0);
+        const outSize = await send(hic, ICM_COMPRESS_GET_FORMAT, biIn, 0, thread);
         if (outSize <= 0)
         {
             host.free(biIn);
             return 0;
         }
         const biOut = host.allocate(outSize);
-        if (await send(hic, ICM_COMPRESS_GET_FORMAT, biIn, biOut) !== ICERR_OK)
+        if (await send(hic, ICM_COMPRESS_GET_FORMAT, biIn, biOut, thread) !== ICERR_OK)
         {
             host.free(biIn);
             host.free(biOut);
             return 0;
         }
-        const bitsSize = Math.max(await send(hic, ICM_COMPRESS_GET_SIZE, biIn, biOut),
+        const bitsSize = Math.max(await send(hic, ICM_COMPRESS_GET_SIZE, biIn, biOut, thread),
             readHeader(memory, biOut)?.sizeImage ?? 0);
         const bitsOut = host.allocate(Math.max(bitsSize, 4));
         const bitsPrev = host.allocate(Math.max(strideOf(header.width, header.bitCount)
             * Math.abs(header.height), 4));
-        if (await send(hic, ICM_COMPRESS_BEGIN, biIn, biOut) !== ICERR_OK)
+        if (await send(hic, ICM_COMPRESS_BEGIN, biIn, biOut, thread) !== ICERR_OK)
         {
             [biIn, biOut, bitsOut, bitsPrev].forEach(host.free);
             return 0;
@@ -556,6 +564,7 @@ export function createIcm(host){
      * @param {number} pc @param {number} bits @param {number} keyOut @param {number} sizeOut
      */
     const seqFrame = async(pc, bits, keyOut, sizeOut)=>{
+        const thread = host.callerThread?.();
         const hic = field(pc, 'hic');
         const biIn = field(pc, 'lpbiIn');
         const biOut = field(pc, 'lpbiOut');
@@ -589,7 +598,7 @@ export function createIcm(host){
         // nothing from it on a key frame. External drivers keep their ABI.
         const system = open.get(hic)?.driver.kind === 'system';
         guest.setPtr(call + C.lpPrev, key && !system ? 0 : bitsPrev);
-        const answer = await send(hic, ICM_COMPRESS, call, C.SIZE);
+        const answer = await send(hic, ICM_COMPRESS, call, C.SIZE, thread);
         const flags = guest.u32(ckid + 4);
         host.free(call);
         if (answer !== ICERR_OK)
@@ -615,10 +624,11 @@ export function createIcm(host){
      *     pc
      */
     const seqEnd = async pc=>{
+        const thread = host.callerThread?.();
         const hic = field(pc, 'hic');
         if (open.has(hic))
         {
-            await send(hic, ICM_COMPRESS_END, 0, 0);
+            await send(hic, ICM_COMPRESS_END, 0, 0, thread);
         }
         for (const name of ['lpbiIn', 'lpBitsOut', 'lpBitsPrev'])
         {
