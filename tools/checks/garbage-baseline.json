@@ -751,6 +751,7 @@
      "goOn modules/core/src/layers/graphics/remote/ring.js": 118,
      "lookAsync cellar/src/bell.js": 90.5,
      "make modules/core/src/layers/graphics/d3d10/commands.js": 11.7,
+     "mapNow modules/core/src/layers/graphics/seam/d3d10.js": 75.7,
      "presented modules/core/src/layers/graphics/seam/d3d10.js": 279,
      "run modules/core/src/process/controller.js": 1340,
      "serveLoop cellar/src/link.js": 12.5,
@@ -793,8 +794,7 @@
      "submit modules/core/src/layers/graphics/d3d10/render.js": 887,
      "subresourceBytes modules/core/src/layers/graphics/d3d10/render.js": 193,
      "turn cellar/src/bell.js": 621,
-     "unbindTargetsFromStages modules/core/src/layers/graphics/d3d10/pipeline.js": 384,
-     "updateSubresource modules/core/src/layers/graphics/d3d10/render.js": 5190
+     "unbindTargetsFromStages modules/core/src/layers/graphics/d3d10/pipeline.js": 384
     },
     "numbers": 728
    }
