@@ -15,8 +15,11 @@ const STAY = 4096;
  * cold frames going to that cache's disk as Cellar's frames put them out; the
  * space gives for a taker's demand at its slow path, run here while the
  * thread waits. `close` ends all of it.
+ *
+ * @param {(home: Awaited<ReturnType<typeof openRunCache>>) => void} [first]  what is put in the
+ *     cache while there is room
  */
-export async function fullOfFrames(){
+export async function fullOfFrames(first){
     const { createMemory, framesBytes, mapFrame, openFrames, openQuiet, quietBytes, reserveFlags,
         serveWhileWaiting } = await import('@bottlify/cellar');
     const { fakeOpfs } = await import('../layers/filesystem/internal/opfs.fixture.js');
@@ -35,6 +38,7 @@ export async function fullOfFrames(){
     {
         home.reader.drop(`warm/${n}`);
     }
+    first?.(home);
     const nullFrame = run.place(65536);
     const table = new Uint32Array(run.memory.buffer, run.place(frames * 4), frames);
     for (let frame = 0; frame < frames; frame++)

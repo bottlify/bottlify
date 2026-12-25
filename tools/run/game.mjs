@@ -79,12 +79,13 @@ import { fetchNativeHeap, nameNativeHeap, nativeHeapLines, startNativeHeap } fro
 import { SYMBOLS_DIR } from '../lib/electron-sym/where.mjs';
 import { describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames, describeRun,
     describeHeldTwice, describeLinks, describeModuleLives, describePageFile, describeProcesses,
-    describeRelinked, describeReturns, describeRunCache, describeRunPlaces,
+    describeRelinked, describeReturns, describeRunCache, describeRunPlaces, describeBottle,
+    describeWatchedLeft,
     describeShare, describeStoreModules,
     describeCodeDrops, describeCodeMarks, describeStart,
     describeSpoiled, describeStoresOnCode, describeFootprint, describeMappings,
-    describeMemoryRoad,
-    describeTabMemory, describeWriteWatch,
+    describeMemoryRoad, describeSoundTaken, describeTabMemory,
+    describeWriteWatch, describeTogether, describeOpenings, describeTakenOff, takenOff,
     liveWriteWatch, parseWriteWatches } from '../lib/run-report.mjs';
 import { openBundle } from '../lib/btl.mjs';
 import { placementOf } from '../../modules/installer/src/prefix.js';
@@ -95,6 +96,7 @@ import { disassembleShader } from '../../modules/core/src/layers/win32/d3dx9/sha
 import { modeOf } from './play/modes.js';
 import { threadWindow } from '../lib/thread-window.mjs';
 import { rootsFromArgv } from '../lib/relay-option.mjs';
+import { flatBytesOf } from '../../modules/core/src/app.js';
 import { frameDrops } from '../../modules/core/src/frame-drops.js';
 import { BUNDLES_DIR } from '../lib/common.mjs';
 
@@ -826,7 +828,7 @@ async function poll(cdp, sessionId, expression, timeoutMs, gone = ()=>null){
             }
         }
         catch (e){
-            if (!/timed out/.test(e.message))
+            if (!(e instanceof Error && /timed out/.test(e.message)))
             {
                 throw e;
             }
@@ -1002,7 +1004,7 @@ function describeHeld({ held, heldOver }){
  * @param {(text: string) => void} say
  */
 function describeCork(cork, say){
-    say(`  ${describeMemoryRoad(cork)}`);
+    say(`  ${describeMemoryRoad(cork, flatBytesOf)}`);
     say(`  cork: ${cork.regions} regions, ${cork.entries} entries, ${cork.modules} modules`
         + `, ${describeShare(cork)}`
         + (cork.relinks || cork.merges ? `, ${cork.relinked} regions relinked in ${cork.relinks}`
@@ -1376,7 +1378,15 @@ function describe(result, context, calls, symbols){
     say(`${[context.title, context.version].filter(Boolean).join(' ')} -- ${context.entry}`);
     say(`  entry image: ${context.executableBytes} bytes`);
     say(`  mode: ${context.mode}`);
+    for (const line of describeTogether(result.together))
+    {
+        say(`  ${line}`);
+    }
     const executors = result.executors;
+    for (const line of describeOpenings(executors?.opened ?? [], result.frameRecords ?? []))
+    {
+        say(`  ${line}`);
+    }
     if (executors?.refused)
     {
         say(`  executors: REFUSED -- ${executors.refused}`);
@@ -1405,6 +1415,19 @@ function describe(result, context, calls, symbols){
                 + ` between turns ${seconds(own.betweenMs)}; retired`
                 + ` ${(own.hereRetired / 1e9).toFixed(1)} G, ${rate(own.hereRetired, own.hereMs)}`
                 + ' in its slices');
+        }
+        const series = /** @type {any[]} */ (result.series ?? []);
+        const half = series[Math.floor(series.length / 2)];
+        say(`    ${describeTakenOff('the run', takenOff({ own, remotes: (executors.remotes ?? [])
+            .map((/** @type {any} */ one)=>({ index: one.index,
+                slicesMs: one.spent?.slicesMs ?? null,
+                answerWaitMs: one.spent?.answerWaitMs ?? null })) }))}`);
+        if (series.length > 2)
+        {
+            // Its load and its play are not one figure.
+            say(`    ${describeTakenOff(`its last ${((series[series.length - 1].at - half.at)
+                / 1000).toFixed(0)} s`, takenOff(series[series.length - 1].executors,
+                half.executors))}`);
         }
         for (const one of executors.remotes ?? [])
         {
@@ -1595,7 +1618,9 @@ function describe(result, context, calls, symbols){
         say(`  ${line}`);
     }
     say(`  ${describeRunCache(result.runCache)}`);
+    say(`  ${describeBottle(result.runPlaces, result.runCache)}`);
     say(`  ${describeRunPlaces(result.runPlaces)}`);
+    result.watchedLeft && say(`  ${describeWatchedLeft(result.watchedLeft)}`);
     say(`  ${describeStoreModules(result.storeModules)}`);
     say(`  machine memory: ${result.machineMemory ? JSON.stringify(result.machineMemory)
         : 'not measured'}`);
@@ -2133,6 +2158,8 @@ function describe(result, context, calls, symbols){
     }
     // How the page read the sound: the shared table a worklet reads, or the ring.
     say(`  sound drained through: ${result.drain ?? '?'}`);
+    say(`  ${describeSoundTaken((result.layers ?? [])
+        .find(layer=>layer.name === 'audio')?.metrics)}`);
     if (result.steady)
     {
         const steady = result.steady;

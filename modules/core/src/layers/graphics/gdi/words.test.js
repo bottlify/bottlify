@@ -235,6 +235,6 @@ test('the words of a surface with no table are asked for with nothing made', asy
         {
             wordsOf(surface);
         }
-    }) / DRAWS;
+    }, { windows: 4 }) / DRAWS;
     assert.ok(made < 8, `${made} bytes a draw`);
 });

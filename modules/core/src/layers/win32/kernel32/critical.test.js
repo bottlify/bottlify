@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { guestOver } from '../common/guest.fixture.js';
 import { PASSED_OVER_MS, createCriticalSections } from './critical.js';
-import { COUNTERS, CRITICAL_SECTION } from './lock-code.js';
+import { COUNTERS, CRITICAL_SECTION, LOCK } from './lock-code.js';
 
 const CS = CRITICAL_SECTION.at(4);
 const PARKED = Object.freeze({ parked: true });
@@ -259,7 +259,12 @@ test('a contended entry where LockSemaphore names nothing raises STATUS_INVALID_
             error.code === 'GUEST_EXCEPTION' && error.status === 0xc0000008 && error.flags === 1
             && error.parameters.length === 0);
         assert.deepEqual(m.blocked, []);
+        const count = ()=>new DataView(m.memory.buffer).getInt32(section + CS.LockCount, true);
+        assert.equal(count(), -2 + LOCK.WAITER, 'the one that tried is counted before it waits');
+        m.sections.leave(section);
+        assert.equal(count() & LOCK.FREE, LOCK.FREE, 'and its leaving wakes nobody');
 
+        m.held(section, main);
         new DataView(m.memory.buffer).setUint32(section + CS.LockSemaphore, 0x44, true);
         assert.equal(m.sections.wait(section), PARKED, 'one that names an object is waited on');
     });
