@@ -50,6 +50,14 @@ const RENDER_ATTACHMENT = 0x10;
 /** Buffer usages that only carry bytes: a map, a copy, a query's resolve. */
 const CARRIES = 0x0001 | 0x0002 | 0x0004 | 0x0008 | 0x0200;
 
+/**
+ * On an object followed: its weight, and its own destroy() under ours. There and not in a closure
+ * for each, which every buffer and texture made then paid for; nor in the weight, which the
+ * registry holds: a destroy() may reach its object, which would then never be collected.
+ */
+const HELD = Symbol('held');
+const DESTROY = Symbol('destroy');
+
 /** How many of the last things made are kept, of each kind. */
 const RECENT = 12;
 /** The bytes an allocation is noted from. */
@@ -250,17 +258,21 @@ function openLedger(device){
         liveBytes += bytes;
         peakBytes = Math.max(peakBytes, liveBytes);
         collected.register(resource, held, held);
-        const destroy = resource.destroy;
-        resource.destroy = function(){
-            if (!held.gone)
-            {
-                letGo(held);
-                collected.unregister(held);
-            }
-            return destroy.call(this);
-        };
+        resource[HELD] = held;
+        resource[DESTROY] = resource.destroy;
+        resource.destroy = destroyed;
         return resource;
     };
+    /** An object's destroy(). @this {any} */
+    function destroyed(){
+        const held = this[HELD];
+        if (!held.gone)
+        {
+            letGo(held);
+            collected.unregister(held);
+        }
+        return this[DESTROY]();
+    }
 
     const createBuffer = device.createBuffer.bind(device);
     device.createBuffer = (/** @type {any} */ descriptor)=>{
