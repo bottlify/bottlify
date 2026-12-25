@@ -68,12 +68,8 @@ export const COORD_SET_MASK = 0xffff;
 export const TRANSFORM_PROJECTED = 0x100;
 
 /**
- * Which of an operation's two argument slots it reads.
- *
- * Stage state persists across draws, so a slot the operation does not read
- * holds whatever an unrelated draw left in it, and the API is explicit that
- * such a slot must not matter. Anything driven by the arguments -- which
- * textures a stage needs, above all -- has to ask the operation first.
+ * Which of an operation's argument slots it reads. The others hold what an unrelated draw
+ * left there and must not matter, so whoever goes by the arguments asks this first.
  *
  * @param {number} op  D3DTOP
  * @param {number} arg1 @param {number} arg2
