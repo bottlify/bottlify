@@ -1155,7 +1155,9 @@ const KINDS_NAMED = 8;
  * with how often, how long in all and at most, and how far apart the last of them began.
  *
  * @param {{ rows: { what: string | number, count: number, ms: number, most: number }[],
- *     recent: { at: number, ms: number, what: string | number }[] } | null | undefined} answers
+ *     during: { what: string | number, count: number, ms: number, most: number }[],
+ *     recent: { at: number, ms: number, what: string | number, during: string | number }[] }
+ *     | null | undefined} answers
  * @returns {string[]}
  */
 export function describeLongAnswers(answers){
@@ -1163,19 +1165,23 @@ export function describeLongAnswers(answers){
     {
         return ['waited long for: not measured'];
     }
-    const { rows, recent } = answers;
+    const { rows, during, recent } = answers;
     if (rows.length === 0)
     {
         return ['waited longer than 5 ms for: nothing'];
     }
-    const rest = rows.slice(KINDS_NAMED);
     const sum = (/** @type {'count' | 'ms'} */ of, /** @type {typeof rows} */ from)=>
         from.reduce((all, row)=>all + row[of], 0);
+    const told = (/** @type {typeof rows} */ from)=>{
+        const rest = from.slice(KINDS_NAMED);
+        return `${from.slice(0, KINDS_NAMED).map(row=>`${row.what} x${row.count} ${
+            row.ms.toFixed(0)} ms, ${row.most.toFixed(1)} at most`).join('; ')}${
+            rest.length === 0 ? '' : `; ${rest.length} more kinds x${sum('count', rest)} ${
+                sum('ms', rest).toFixed(0)} ms`}`;
+    };
     const lines = [`waited longer than 5 ms for: ${sum('count', rows)} asks, ${
-        sum('ms', rows).toFixed(0)} ms: ${rows.slice(0, KINDS_NAMED).map(row=>`${row.what} x${
-        row.count} ${row.ms.toFixed(0)} ms, ${row.most.toFixed(1)} at most`).join('; ')}${
-        rest.length === 0 ? '' : `; ${rest.length} more kinds x${sum('count', rest)} ${
-            sum('ms', rest).toFixed(0)} ms`}`];
+        sum('ms', rows).toFixed(0)} ms: ${told(rows)}`,
+    `the process's executor was then at: ${told(during)}`];
     const apart = recent.slice(1).map((one, k)=>one.at - recent[k].at)
         .sort((one, two)=>one - two);
     if (apart.length > 0)
@@ -1184,7 +1190,7 @@ export function describeLongAnswers(answers){
             apart[Math.floor((apart.length - 1) * share)].toFixed(0);
         lines.push(`the last ${recent.length} of them began ${at(0.5)} ms apart, the middle`
             + ` half ${at(0.25)} to ${at(0.75)}: ${recent.slice(-6).map(one=>
-                `${one.what} ${one.ms.toFixed(1)}`).join(', ')}`);
+                `${one.what} ${one.ms.toFixed(1)} (${one.during})`).join(', ')}`);
     }
     return lines;
 }

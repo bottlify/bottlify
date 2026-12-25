@@ -15,6 +15,7 @@ import { NO_EXECUTOR_ROOM, createBell, createRemoteExecutor } from './internal/e
 import { namedAnswers } from './internal/long-answers.js';
 import { STORE_SPACE } from './internal/store-relay.js';
 import { UNBROKEN_WORDS, unbrokenTable } from './internal/unbroken.js';
+import { Doing } from '../../system/doing.js';
 import { wholeAddress } from '../../system/address.js';
 import { placeWords } from '../../system/placed-words.js';
 import { createWriteClock } from './internal/write-clock.js';
@@ -342,10 +343,12 @@ export const CPU_HEAPS = ['translationState', 'translationStore', 'executors'];
 
 /**
  * Where an executor's time went, the host calls it waited long for by name.
- * @param {{ trapNames?: string[] }} instance @param {any} figures
+ * @typedef {{ trapNames?: string[], threadNames?: Map<number, string> }} GivenOut
+ * @param {GivenOut} instance @param {any} figures
  */
-const spentOf = ({ trapNames = [] }, { spent })=>(spent === undefined ? spent
-    : { ...spent, longAnswers: namedAnswers(spent.longAnswers, trapNames) });
+const spentOf = ({ trapNames = [], threadNames = new Map() }, { spent })=>(
+    spent === undefined ? spent : { ...spent, longAnswers: namedAnswers(spent.longAnswers,
+        { traps: trapNames, threads: threadNames }) });
 
 /**
  * Another executor's row of the process's account, as its translator answered last, how long
@@ -354,7 +357,7 @@ const spentOf = ({ trapNames = [] }, { spent })=>(spent === undefined ? spent
  *
  * @param {{ figures: any, remoteFigures: Map<number, any>, remoteAnswered: Map<number, number>,
  *     remoteUnanswered: Map<number, string>, remoteAsked: Map<number, number>,
- *     remoteWhole?: Map<number, number | null>, trapNames?: string[] }} instance
+ *     remoteWhole?: Map<number, number | null> } & GivenOut} instance
  * @param {any} remote @param {boolean} [whole]  with what its worker walks for, else its counts
  */
 export function executorRow(instance, remote, whole = false){
@@ -447,8 +450,7 @@ export function executorRow(instance, remote, whole = false){
  * The row an executor leaves when it is closed for having had no thread, or lost: what it
  * retired and why nothing newer is known of it, with the last figures it answered, if any.
  *
- * @param {{ remoteFigures: Map<number, any>, trapNames?: string[] }} instance
- * @param {any} remote
+ * @param {{ remoteFigures: Map<number, any> } & GivenOut} instance @param {any} remote
  * @param {string} [why]
  */
 export function closedRow(instance, remote, why = 'closed, no thread on it any more'){
@@ -561,6 +563,7 @@ export function createCpuModule(){
              *          remoteAnswered: Map<number, number>,
              *          remoteAsked: Map<number, number>, remoteWhole: Map<number, number | null>,
              *          closedRows: Map<number, any>, trapNames: string[],
+             *          threadNames: Map<number, string>,
              *          executorsRefused: string | null,
              *          executorsLost: string[], executorsUnopened: string[], lostRemotes: any[],
              *          loss: (detail: string) => void,
@@ -633,6 +636,8 @@ export function createCpuModule(){
                 closedRows: new Map(),
                 // Which host call each trap's number is of, for the executors' long waits.
                 trapNames: [],
+                // And which thread each id is of, as each last ran here.
+                threadNames: new Map(),
                 // Why fewer executors run than were asked, if they do.
                 executorsRefused: null,
                 // The executors whose worker went while the process ran, and why,
@@ -1258,6 +1263,8 @@ export function createCpuModule(){
                     state.host = createCorkHost({ ...hostConfig, engine: engineModule,
                         ...(trace ? { writer: ()=>trace.writer() } : {}),
                         startup: settings.startup,
+                        does: (/** @type {number} */ kind)=>state.bell?.does(kind) ?? 0,
+                        goesOn: (/** @type {number} */ was)=>state.bell?.goesOn(was),
                         // Cold bodies of the run's cache let go for a take that
                         // does not fit; one refused even so is a loss. An
                         // executor asks both across its link (`createRemoteExecutor`).
@@ -1415,7 +1422,10 @@ export function createCpuModule(){
                     });
                     state.host.onTrap((/** @type {number} */ id)=>{
                         state.beforeTrap?.(true);
+                        const { bell } = state;
+                        const was = bell === null ? 0 : bell.does(Doing.CALL, id);
                         const answer = dispatch(id);
+                        bell?.goesOn(was);
                         state.afterTrap?.();
                         return answer;
                     });
@@ -2002,6 +2012,28 @@ export function createCpuModule(){
                     ? state.host.lockHeld(work) : work()),
                 /** The word their turns ring: one wait for all of them. */
                 executorBell: ()=>state.bell,
+                /**
+                 * Says to the other executors what this one is at (`Doing`), a thread's own code
+                 * with the thread's id and name: what a report has of one that waited for it.
+                 *
+                 * @param {number} kind @param {number} [of] @param {string} [name]
+                 * @returns {number}  what it was at, for `goesOn`
+                 */
+                does(kind, of = 0, name = undefined){
+                    if (state.bell === null)
+                    {
+                        return 0;
+                    }
+                    if (name !== undefined && state.threadNames.get(of) !== name)
+                    {
+                        state.threadNames.set(of, name);
+                    }
+                    return state.bell.does(kind, of);
+                },
+                /** @param {number} was  a `does`' answer */
+                goesOn(was){
+                    state.bell?.goesOn(was);
+                },
                 /**
                  * Each other executor's count of its runs of guest code
                  * (`Word.EPOCH`), odd while one is on: every change of it is a
