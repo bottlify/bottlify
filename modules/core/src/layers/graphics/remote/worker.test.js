@@ -21,6 +21,7 @@ import { FVF } from '../webgpu/internal/vertexformat.js';
 const roomyHold = roomy.api.space('worker-rooms').hold;
 import { joinGraphicsClient, placeGraphicsClient } from './client-link.js';
 import { lendBackend } from './connect.js';
+import { placeLeaving, sayLeaving } from '../../../system/leaving.js';
 import { serveGraphics as serve } from './worker.js';
 import { createSender, sharedNow } from './channel.js';
 import { connectGraphicsWorker } from './connect.js';
@@ -1315,14 +1316,18 @@ async function runWithLoss(canvas, pageGoes = false){
     // On the second device, which the canvas keeps from here on.
     const place = lent.run.place(16);
     graphics.surface(1, 1, place, 16, 2, 2, 8, 'bgra8unorm', 1, 1);
+    const leavingAt = placeLeaving(lent.run);
+    graphics.leaving(leavingAt);
     if (pageGoes)
     {
-        await graphics.leaving();
+        // Heard on the bell alone: no thread between says it.
+        sayLeaving(lent.run.memory, leavingAt);
         await settle();
     }
     const gone = devices.map(({ destroyed })=>destroyed);
     await served.leave();
     lent.run.give(place);
+    lent.run.give(leavingAt);
     await linking.close();
     delete linking.handlers.graphics;
     return { held: new WeakRef(gpu), gone,

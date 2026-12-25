@@ -28,6 +28,7 @@ import { serveKeeper, MIRROR_CAPACITY } from './keeper.js';
 import { journalPlaces } from './journal-places.js';
 import { NO_TIMED_FRAME, frameDrops } from '../frame-drops.js';
 import { openPageEnd } from './page-link.js';
+import { sayLeaving } from '../system/leaving.js';
 import { receivedVolume } from './exit-volume.js';
 import { tellOpen } from '../system/link-tell.js';
 import { errorText } from '../system/error-text.js';
@@ -144,7 +145,7 @@ export async function createRemoteApp(wiring){
     const multiple = (options.concurrency ?? 1) > 1;
     const collect = Boolean(options.collectOnExit);
     /** What crossed, by kind: the cost of the page's own tooling, counted. */
-    const traffic = { input: 0, request: 0, visibility: 0, leaving: 0, answer: 0, event: 0,
+    const traffic = { input: 0, request: 0, visibility: 0, answer: 0, event: 0,
         'log-memory': 0,
         'page-link': 0 };
     /** @param {import('./messages.js').RequestMessage} message @param {any[]} [handOver] */
@@ -172,6 +173,8 @@ export async function createRemoteApp(wiring){
      * @type {import('@bottlify/cellar').Link | null}
      */
     let pageLink = null;
+    /** Says that the page goes for good, once there is a run to say it in. @type {(() => void) | null} */
+    let leaving = null;
     /** @type {((link: import('@bottlify/cellar').Link) => void)[]} */
     const beforeLink = [];
     /** @param {(link: import('@bottlify/cellar').Link) => void} use */
@@ -188,7 +191,7 @@ export async function createRemoteApp(wiring){
     /**
      * Tells the engine on the link, waiting for nothing.
      *
-     * @param {'input' | 'visibility' | 'leaving'} kind @param {unknown} value
+     * @param {'input' | 'visibility'} kind @param {unknown} value
      */
     const tell = (kind, value)=>{
         traffic[kind]++;
@@ -376,6 +379,8 @@ export async function createRemoteApp(wiring){
         }
         if (message.type === 'page-link')
         {
+            const memory = /** @type {WebAssembly.Memory} */ (message.end.memory);
+            leaving = ()=>sayLeaving(memory, message.leaving);
             // The first journal can already be waiting when the page begins serving.
             keeperLink?.close();
             const keeperSide = linkSide({ handlers: {}, lost: pageLoss('the log keeper\'s link') });
@@ -492,16 +497,16 @@ export async function createRemoteApp(wiring){
             // A browser's graphics process may keep what no one destroyed after the tab is gone.
             // Nothing else of the run is let go of: the browser ends its threads meanwhile.
             const view = page.defaultView;
-            const leaving = (/** @type {any} */ event)=>{
+            const left = (/** @type {any} */ event)=>{
                 if (!event.persisted)
                 {
-                    tell('leaving', true);
+                    leaving?.();
                 }
             };
-            view?.addEventListener('pagehide', leaving);
+            view?.addEventListener('pagehide', left);
             stopWatching = ()=>{
                 page.removeEventListener('visibilitychange', tellSeen);
-                view?.removeEventListener('pagehide', leaving);
+                view?.removeEventListener('pagehide', left);
             };
         }
 
