@@ -262,6 +262,8 @@ for (const { comes, executor } of [{ comes: true, executor: 0 }, { comes: false,
         // mov eax, [base + 0x40]; hlt
         first.writePhysical(0x20000, Uint8Array.of(0x8b, 0x04, 0x25, 0x40, 0, 0, 0x40, 0xf4));
         first.writeReg64('rip', 0x20000n);
+        // Its own tables are had before the pages are taken.
+        const room = executor === 0 ? null : first.makeRoomFor(executor);
         /** @type {number[]} */
         const taken = [];
         for (let bytes = RAM; bytes >= 0x10000;)
@@ -277,7 +279,7 @@ for (const { comes, executor } of [{ comes: true, executor: 0 }, { comes: false,
         const from = performance.now();
         // An executor of its own thread has nothing else to run: it stands and waits.
         const runs = executor === 0 ? first : host({ run, bits: 64, space: 2 ** 34,
-            cacheSpace: blocksOf(file, new Set()).cacheSpace, executor, slotAt: first.slotAt(),
+            cacheSpace: blocksOf(file, new Set()).cacheSpace, executor, ...room,
             onLoss: (/** @type {string} */ detail)=>losses.push(detail) });
         runs.writeReg64('rip', 0x20000n);
         let parked = 0;
@@ -334,15 +336,15 @@ for (const after of [0, 300, 1500])
             const threw = new Promise((_, reject)=>worker.once('error', reject));
             threw.catch(()=>{});
             // Its own tables are had before the pages are taken.
-            assert.notEqual(first.makeRoomFor(1), false);
+            const room = first.makeRoomFor(1);
+            assert.notEqual(room, null);
             /** @type {number[]} */
             const taken = [];
             try
             {
                 await run.attach(worker, { extra: { said: said.buffer, file: file.slice().buffer,
                     engineUrl: new URL('../../cork/src/index.js', import.meta.url).href,
-                    memory: first.wasmMemory(), config: { ...shared, executor: 1,
-                        slotAt: first.slotAt() } } });
+                    memory: first.wasmMemory(), config: { ...shared, executor: 1, ...room } } });
                 const word = (/** @type {number} */ held)=>Promise.race([threw,
                     /** @type {any} */ (Atomics).waitAsync(said, 0, held).value]);
                 for (let bytes = RAM; bytes >= 0x10000;)
