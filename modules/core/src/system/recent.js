@@ -33,8 +33,10 @@ export function createRecent(count){
             return value;
         },
         clear(){
-            keys.fill(undefined);
-            values.fill(undefined);
+            for (let at = 0; at < count; at++)
+            {
+                keys[at] = values[at] = undefined;
+            }
         },
     };
 }

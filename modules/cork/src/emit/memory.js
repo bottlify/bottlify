@@ -35,7 +35,7 @@ import { I32, I64 } from './flags.js';
 import { Exit, Local, STATE_PARAMS, regionMark } from './region.js';
 import { BlockEdges, RESET, WINDOW } from './edges.js';
 import { RegisterValues } from './register-values.js';
-import { KeptList } from '../kept-list.js';
+import { KeptList, emptyPlaces } from '../kept-list.js';
 import { guestOf } from '../region.js';
 import { atWorkspaceEnd, byteTable, closeTables, doublesOver, f64Table, i32Table,
     lastingI32Table, listOf, openTables, optionalTables, u8Table, wordTable }
@@ -1443,7 +1443,7 @@ export class WindowPlan extends AccessSlots {
         this.rows.clear();
         this.offsets.clear();
         this.spans.clear();
-        this.deltas.fill(undefined);
+        emptyPlaces(this.deltas);
         this.coverage = undefined;
         IDLE_PLANS.length < IDLE_MOST && IDLE_PLANS.push(this);
     }
