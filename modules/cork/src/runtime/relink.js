@@ -132,6 +132,11 @@ export function createRelink(state){
     /** A relink's lookups of what other executors relinked (`relinkedElsewhere`), while
      * they are out. @type {Promise<void> | null} */
     let adopting = null;
+    /** What `relinkQueue` is while it holds regions to take from another executor's modules:
+     * those not found there so far, how many moved, and who is told both at its end.
+     * @type {{ left: RegionRecord[], moved: number,
+     *     then?: (left: RegionRecord[], moved: number) => void } | null} */
+    let taking = null;
     /** The stored functions as this thread reads them, for a relink with no worker.
      * @type {ReturnType<typeof storedIn> | undefined} */
     let storedHere;
@@ -189,17 +194,54 @@ export function createRelink(state){
         {
             return false;
         }
-        adopting = rt.relinkedElsewhere(waiting, store).then(({ waiting: moved, left })=>{
-            rt.stretches?.event(`${moved.length} regions to modules another executor relinked`);
+        adopting = rt.modulesElsewhere(waiting, store).then(modules=>{
+            const there = waiting.filter(record=>modules.has(record));
+            taking = { left: waiting.filter(record=>!modules.has(record)), moved: 0, then };
+            relinkQueue = portionsOf(there, record=>modules.get(record));
+        }, ()=>{
+            taking = { left: waiting, moved: 0, then };
+            relinkQueue = [];
+        }).finally(()=>{
+            adopting = null;
+            taken();
+            // The first portion goes at once, where none was let in just before.
+            taking !== null && nextPortion(store);
+        });
+        return true;
+    };
+
+    /** A portion of the regions another executor relinked goes to its modules, fetched now:
+     * all of a wave's held at once were tens of megabytes. @param {RegionRecord[]} chunk
+     * @param {any} store */
+    const takeChunk = (chunk, store)=>{
+        const of = /** @type {NonNullable<typeof taking>} */ (taking);
+        adopting = rt.relinkedElsewhere(chunk, store).then(({ waiting: moved, left })=>{
+            of.left.push(...left);
+            of.moved += moved.length;
             if (moved.length > 0)
             {
                 rt.publishLater(moved);
+                relinkApplied();
             }
-            then?.(left, moved.length);
-        }, ()=>then?.(waiting, 0)).finally(()=>{
+        }, ()=>{
+            of.left.push(...chunk);
+        }).finally(()=>{
             adopting = null;
+            taken();
         });
         return true;
+    };
+    /** All portions taken, what waits for the rest of them goes on. */
+    const taken = ()=>{
+        if (taking === null || relinkQueue !== null && relinkQueue.length > 0)
+        {
+            return;
+        }
+        const { left, moved, then } = taking;
+        rt.stretches?.event(`${moved} regions to modules another executor relinked`);
+        taking = null;
+        relinkQueue = null;
+        then?.(left, moved);
     };
 
     /**
@@ -323,15 +365,17 @@ export function createRelink(state){
     };
     /**
      * Regions by the stored module they are in, the hottest modules first.
-     * @param {RegionRecord[]} records @returns {RegionRecord[][]}
+     * @param {RegionRecord[]} records
+     * @param {(record: RegionRecord) => string | undefined} moduleOf
+     * @returns {RegionRecord[][]}
      */
-    const byModule = records=>{
+    const byModule = (records, moduleOf)=>{
         /** @type {Map<string | undefined, { heat: number, records: RegionRecord[] }>} */
         const modules = new Map();
         for (const record of records)
         {
-            const module = modules.get(record.moduleKey) ?? { heat: 0, records: [] };
-            modules.set(record.moduleKey, module);
+            const module = modules.get(moduleOf(record)) ?? { heat: 0, records: [] };
+            modules.set(moduleOf(record), module);
             module.heat += record.heat ?? 0;
             module.records.push(record);
         }
@@ -376,6 +420,10 @@ export function createRelink(state){
      */
     const takeRelinked = store=>{
         const stored = codeShared?.relinksStored() ?? storedSeen;
+        if (taking !== null && adopting === null)
+        {
+            return nextPortion(store);
+        }
         if (adopting !== null || relinkQueue !== null || stored === storedSeen || store === null)
         {
             return adopting !== null;
@@ -556,7 +604,7 @@ export function createRelink(state){
             return false;
         }
         // Each chunk waits for its functions on the run's disk, else emitted again.
-        if (waitsStored(queue[0], store))
+        if (taking === null && waitsStored(queue[0], store))
         {
             return false;
         }
@@ -568,6 +616,10 @@ export function createRelink(state){
         if (queue.length === 0)
         {
             relinkQueue = null;
+        }
+        if (taking !== null)
+        {
+            return takeChunk(chunk, store);
         }
         // The next chunk's functions come back while this one is relinked.
         bringBack(relinkQueue?.[0], store);
@@ -584,16 +636,18 @@ export function createRelink(state){
      * (`relinkLive`). Old module by old module, the hottest first, so that one whose regions
      * were of all kinds is let go of soon and not with the wave's end.
      *
-     * @param {RegionRecord[]} records @returns {RegionRecord[][]}
+     * @param {RegionRecord[]} records
+     * @param {(record: RegionRecord) => string | undefined} [moduleOf]  which module holds each
+     * @returns {RegionRecord[][]}
      */
-    const portionsOf = records=>{
+    const portionsOf = (records, moduleOf = ({ moduleKey })=>moduleKey)=>{
         const live = Math.min(settings.relinkLive, settings.relinkRegions);
         const most = [live, live, Math.min(settings.relinkCold, settings.relinkRegions)];
         /** @type {RegionRecord[][]} */
         const kinds = [[], [], []];
         /** @type {RegionRecord[][]} */
         const portions = [];
-        for (const module of byModule(records))
+        for (const module of byModule(records, moduleOf))
         {
             for (const record of module)
             {
