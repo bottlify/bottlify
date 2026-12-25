@@ -55,6 +55,8 @@ const BufferUsage = {
     QUERY_RESOLVE: 0x0200,
 };
 
+/** @type {number[]} */
+const NO_COUNTS = [];
 /** The most occlusion queries a frame counts: WebGPU's own limit on one set. */
 const OCCLUSION_CAPACITY = 4096;
 
@@ -1525,6 +1527,13 @@ export function createBackend(options){
      * @type {{ room: import('./internal/occlusion-rooms.js').Room | null,
      *     joined?: number[] } | null} */
     let occlusionAsked = null;
+    /** Who is told what they counted once it is read, and with what (`occlusionCounts`).
+     * @type {import('./internal/occlusion-rooms.js').Told | null} */
+    let countsTo = null;
+    /** @type {import('./internal/occlusion-rooms.js').Failed | null} */
+    let countsFailed = null;
+    /** @type {any} */
+    let countsBy = null;
 
     const closeCurrentPass = ()=>{
         if (!currentPass)
@@ -1742,15 +1751,21 @@ export function createBackend(options){
         occlusionResults(){
             // Asked of a frame while later ones are recorded: the request keeps the room.
             const asked = occlusionAsked ??= { room: null };
-            return async()=>{
-                const counts = asked.room ? await occlusionRooms.read(asked.room) : [];
-                const { joined = [] } = asked;
-                for (let at = 0; at < joined.length; at += 2)
-                {
-                    counts[joined[at]] += counts[joined[at + 1]];
-                }
-                return counts;
-            };
+            return ()=>new Promise((resolve, reject)=>(asked.room
+                ? occlusionRooms.read(asked.room, asked.joined, resolve, reject) : resolve([])));
+        },
+
+        /**
+         * `occlusionResults` for who reads them at every frame: `told` the counts and `by`, or
+         * `failed`, functions its caller keeps, once this frame's have come back.
+         *
+         * @param {import('./internal/occlusion-rooms.js').Told} told
+         * @param {import('./internal/occlusion-rooms.js').Failed} failed @param {any} by
+         */
+        occlusionCounts(told, failed, by){
+            countsTo = told;
+            countsFailed = failed;
+            countsBy = by;
         },
 
         /**
@@ -1979,10 +1994,13 @@ export function createBackend(options){
             frame.ended = true;
             closeCurrentPass();
 
-            if (occlusion && occlusion.used > 0 && occlusionAsked)
+            const room = occlusion && occlusion.used > 0 && (occlusionAsked || countsTo)
+                ? occlusionRooms.resolve(encoder, occlusion.used) : null;
+            const joined = occlusion?.joined;
+            if (occlusionAsked)
             {
-                occlusionAsked.room = occlusionRooms.resolve(encoder, occlusion.used);
-                occlusionAsked.joined = occlusion.joined;
+                occlusionAsked.room = room;
+                occlusionAsked.joined = joined;
             }
 
             timing?.resolve(encoder);
@@ -2015,6 +2033,15 @@ export function createBackend(options){
                 queue.submit(list);
                 list.fill(null);
                 uploads.submitted();
+            }
+            if (countsTo)
+            {
+                const told = countsTo;
+                const failed = /** @type {import('./internal/occlusion-rooms.js').Failed} */ (
+                    countsFailed);
+                const by = countsBy;
+                countsTo = countsFailed = countsBy = null;
+                room ? occlusionRooms.read(room, joined, told, failed, by) : told(NO_COUNTS, by);
             }
             timing?.settle();
             profiler.count('submits');

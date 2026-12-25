@@ -6,6 +6,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { bytesPerCall } from '../../../../../../../tools/fixtures/allocation.mjs';
+import { createDeviceAnswers } from './device-answers.js';
 import { createOcclusionRooms } from './occlusion-rooms.js';
 
 /** A device whose buffers map when told, and how many of them are alive. */
@@ -14,7 +16,12 @@ function rig(){
     /** @type {{ go: () => void, refuse: (why: Error) => void }[]} */
     const maps = [];
     let made = 0;
+    /** @type {(info: { reason: string, message: string }) => void} */
+    let lose = ()=>{};
     const device = {
+        lost: new Promise(resolve=>{
+            lose = resolve;
+        }),
         createQuerySet: ()=>{
             const set = { destroy: ()=>alive.delete(set) };
             alive.add(set);
@@ -57,8 +64,11 @@ function rig(){
         },
     };
     const rooms = createOcclusionRooms({ device, usage: {}, most: 4096,
-        answers: /** @type {any} */ ({ of: (/** @type {any} */ asked)=>asked }) });
-    return { rooms, encoder, maps, alive, made: ()=>made,
+        answers: createDeviceAnswers({ device }) });
+    /** What a room counted, as a promise. @param {any} room @param {number[]} [joined] */
+    const read = (room, joined)=>new Promise((resolve, reject)=>rooms.read(room, joined,
+        resolve, reject));
+    return { rooms, read, encoder, maps, alive, lose, made: ()=>made,
         counts: (/** @type {number} */ first)=>{
             next = first;
         } };
@@ -80,7 +90,7 @@ test('frames count into the set and rooms they share, each reading its own, howe
         const count = 1 + below(frame % 50 === 0 ? 400 : 60);
         r.counts(frame + 1);
         const room = r.rooms.resolve(r.encoder, count);
-        reads.push(r.rooms.read(room).then(values=>{
+        reads.push(r.read(room).then((/** @type {number[]} */ values)=>{
             assert.equal(values.length, count);
             values.forEach((value, slot)=>assert.equal(value, (frame + 1 + slot) * 0x40000001));
         }));
@@ -101,12 +111,58 @@ test('a read a lost device refuses is refused, and what is read after the close 
     + ' go', async()=>{
     const r = rig();
     r.rooms.set();
-    const refused = r.rooms.read(r.rooms.resolve(r.encoder, 2));
-    const late = r.rooms.read(r.rooms.resolve(r.encoder, 3));
+    const refused = r.read(r.rooms.resolve(r.encoder, 2));
+    const late = r.read(r.rooms.resolve(r.encoder, 3));
     r.maps[0].refuse(new Error('lost'));
     await assert.rejects(refused, /lost/);
     r.rooms.close();
     r.maps[1].go();
     assert.equal((await late).length, 3);
     assert.equal(r.alive.size, 0);
+});
+
+test('what is owed when the device is lost is refused once, the slots joined are added, and what'
+    + ' the told throws goes to the failed', async()=>{
+    const r = rig();
+    r.rooms.set();
+    r.counts(5);
+    const joined = r.read(r.rooms.resolve(r.encoder, 3), [0, 2]);
+    r.maps.shift()?.go();
+    assert.deepEqual(await joined, [5 + 7, 6, 7].map(count=>count * 0x40000001));
+    /** @type {string[]} */
+    const heard = [];
+    r.rooms.read(r.rooms.resolve(r.encoder, 1), undefined, ()=>{
+        throw new Error('of the told');
+    }, (why, by)=>heard.push(`${by}: ${/** @type {Error} */ (why).message}`), 'one');
+    r.maps.shift()?.go();
+    await new Promise(done=>setImmediate(done));
+    r.rooms.read(r.rooms.resolve(r.encoder, 1), undefined, ()=>assert.fail('told'),
+        (why, by)=>heard.push(`${by}: ${/** @type {Error} */ (why).message}`), 'two');
+    r.lose({ reason: 'unknown', message: 'a hung GPU' });
+    await new Promise(done=>setImmediate(done));
+    r.maps.shift()?.refuse(new Error('again'));
+    await new Promise(done=>setImmediate(done));
+    assert.deepEqual(heard, ['one: of the told',
+        'two: the GPU was lost before an occlusion count came: a hung GPU']);
+});
+
+test('a frame\'s counts read by functions kept make what mapping a buffer does alone', async()=>{
+    // The platform's own is left out: a map that is there already, one range, nothing to destroy.
+    const there = { then: (/** @type {() => void} */ mapped)=>mapped() };
+    const range = new ArrayBuffer(4096);
+    const rooms = createOcclusionRooms({ usage: {}, most: 64, answers: createDeviceAnswers({
+        device: {} }), device: { createQuerySet: ()=>({}), createBuffer: ()=>({
+        mapAsync: ()=>there, getMappedRange: ()=>range, unmap(){} }) } });
+    const encoder = { resolveQuerySet(){}, copyBufferToBuffer(){} };
+    rooms.set();
+    let told = 0;
+    const tell = (/** @type {number[]} */ values)=>{
+        told += values.length;
+    };
+    const failed = ()=>assert.fail('failed');
+    const made = await bytesPerCall(()=>rooms.read(rooms.resolve(encoder, 9), undefined, tell,
+        failed));
+    assert.ok(told > 0);
+    // The view the range is read by.
+    assert.ok(made < 200, `${made} bytes a frame`);
 });

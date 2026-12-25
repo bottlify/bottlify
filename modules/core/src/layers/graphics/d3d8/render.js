@@ -13029,33 +13029,30 @@ export function createRenderer(options){
     }
 
     /**
-     * Adds what a frame's occlusion passes counted once it comes back. Not waited for: the
-     * next frame replays meanwhile, and a count is settled once every frame it counted in has.
+     * Adds what a frame's occlusion passes counted, come back. Not waited for: the next frame
+     * replays meanwhile, and a count is settled once every frame it counted in has.
      *
-     * @param {() => Promise<number[]>} counted
-     * @param {ReturnType<typeof countedFrame>} occlusion
+     * @param {number[]} samples @param {ReturnType<typeof countedFrame>} occlusion
      */
-    function countLater(counted, occlusion){
-        counted().then(samples=>{
-            for (let slot = 0; slot < samples.length; slot++)
+    function countsCame(samples, occlusion){
+        for (let slot = 0; slot < samples.length; slot++)
+        {
+            if (occlusion.slots[slot])
             {
-                if (occlusion.slots[slot])
-                {
-                    occlusion.slots[slot].total += countedSamples(samples[slot],
-                        occlusion.areas[slot]);
-                }
+                occlusion.slots[slot].total += countedSamples(samples[slot],
+                    occlusion.areas[slot]);
             }
-            for (let index = 0; index < occlusion.touching; index++)
+        }
+        for (let index = 0; index < occlusion.touching; index++)
+        {
+            const count = occlusion.touched[index];
+            count.outstanding--;
+            if (count.ended && count.outstanding === 0)
             {
-                const count = occlusion.touched[index];
-                count.outstanding--;
-                if (count.ended && count.outstanding === 0)
-                {
-                    settleOcclusion(count);
-                }
+                settleOcclusion(count);
             }
-            doneCounting(occlusion);
-        }).catch(failure);
+        }
+        doneCounting(occlusion);
     }
 
     /**
@@ -13220,8 +13217,7 @@ export function createRenderer(options){
             || recorded.occlusion);
         const occlusion = counts ? countedFrames.pop() ?? countedFrame() : null;
         frameOcclusion = occlusion;
-        /** @type {(() => Promise<number[]>) | null} */
-        let counted = null;
+        let counted = false;
         /** @type {any[] | null} */
         let checks = null;
         /** @type {(() => Promise<Uint8Array[]>) | null} */
@@ -13234,7 +13230,8 @@ export function createRenderer(options){
                 again?.cut ?? -1);
             if (occlusion && occlusion.touching > 0)
             {
-                counted = frame.occlusionResults();
+                frame.occlusionCounts(countsCame, failure, occlusion);
+                counted = true;
             }
             if (depthRead)
             {
@@ -13309,11 +13306,7 @@ export function createRenderer(options){
             askBehind();
         }
         lastFrame = recorded.commands;
-        if (counted && occlusion)
-        {
-            countLater(counted, occlusion);
-        }
-        else if (occlusion)
+        if (occlusion && !counted)
         {
             doneCounting(occlusion);
         }
