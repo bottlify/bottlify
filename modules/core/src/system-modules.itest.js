@@ -21,6 +21,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp, spaceAbove } from './app.js';
 import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
+import { at as addressOf, held as heldBy, widthProgram } from '../../../tools/fixtures/width-program.mjs';
 
 
 /** Windows' allocation granularity, at which every image is placed. */
@@ -148,6 +149,32 @@ function writtenModules(app){
     return (/** @type {string[]} */ (memory?.metrics?.layout ?? [])).map(line=>
         /^(.*) 0x[0-9a-f]+\+0x[0-9a-f]+ \S+$/.exec(line)?.[1] ?? '')
         .filter(name=>/\.dll$/i.test(name));
+}
+
+for (const [windows, bits, there] of /** @type {const} */ ([
+    ['winxp', 32, false], ['win7', 32, true], ['win7', 64, true], ['win10', 64, true]]))
+{
+    test(`kernelbase is loaded ${there ? 'with kernel32' : 'in no process'}: ${windows}, ${bits}`
+        + ' bits', { timeout: 60000 }, async t=>{
+        const program = widthProgram(bits, {
+            imports: { 'KERNEL32.dll': ['GetModuleHandleA', 'GetProcAddress', 'ExitProcess'] },
+            data: { module: 8, none: 8, found: 8 },
+            text: { base: 'kernelbase.dll', output: 'OutputDebugStringA' },
+        }, w=>{
+            w.call('GetModuleHandleA', [addressOf('base')]);
+            w.keep('module');
+            w.foldSame('module', 'none');
+            w.call('GetProcAddress', [heldBy('module'), addressOf('output')]);
+            w.keep('found');
+            w.foldSame('found', 'none');
+            w.exit();
+        });
+        const app = await createApp({ executable: program, windows });
+        t.after(()=>app.dispose());
+        // Each word against zero: 31 and 1 where neither is there.
+        assert.equal(await app.run({ timeoutMs: 50000 }), there ? 0 : 32);
+        assert.equal(writtenModules(app).includes('KERNELBASE.dll'), there);
+    });
 }
 
 test('a module whose code holds another\'s addresses places that one with it, and only then',

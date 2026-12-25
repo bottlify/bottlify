@@ -1030,6 +1030,7 @@ export const ALWAYS_LOADED = ['ntdll', 'kernel32'];
  * @type {Readonly<Record<string, string[]>>}
  */
 const SYSTEM_IMPORTS = Object.freeze({
+    kernel32: ['kernelbase'],
     user32: ['gdi32', 'advapi32'],
     gdi32: ['user32'],
     advapi32: ['rpcrt4'],

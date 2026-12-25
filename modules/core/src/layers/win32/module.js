@@ -7301,8 +7301,11 @@ export function createWin32Module(){
             // what is newer than it (VirtualAlloc2): a program that loads it
             // by name and asks it for a function -- an allocator looking for
             // VirtualAlloc2 -- finds kernel32's entries, one implementation
-            // under the two names.
-            lazyLibraries.define('KERNELBASE.dll', ()=>libraries['KERNEL32.dll']);
+            // under the two names. It came with Windows 7.
+            if (windowsNumber(windows) >= 6.1)
+            {
+                lazyLibraries.define('KERNELBASE.dll', ()=>libraries['KERNEL32.dll']);
+            }
 
             // advapi32 exports the walk over the registry's time zones, which
             // Windows keeps beside the zone rules in kernelbase: one entry.
