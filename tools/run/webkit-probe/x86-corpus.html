@@ -99,6 +99,7 @@ try
         + ` workers${whole ? '' : `, NOT ALL CASES: ${asked}`}`);
     window.answer = { rows: [] };
     let bad = 0;
+    let bits = 0;
     for (const corpus of list('corpus', 'x86-corpus,x86-floats'))
     {
         for (const way of list('way', 'interpreter,exact,game'))
@@ -116,6 +117,7 @@ try
             const nans = fresh.length + told.changed.length - real(fresh).length
                 - real(told.changed).length;
             const counted = !whole || told.cases === there.cases && told.judged === there.judged;
+            bits += nans;
             bad += real(fresh).length + real(told.changed).length + mended.length
                 + (counted ? 0 : 1);
             const seconds = ((performance.now() - began) / 1000).toFixed(0);
@@ -146,7 +148,8 @@ try
     }
     window.answer.bad = bad;
     show('now', '');
-    const words = bad === 0 ? 'DONE: every case as the processor has it, and as node'
+    const words = bad === 0 ? `DONE: every case as the processor has it, and as node${
+        bits > 0 ? `, but for a NaN's bits in ${bits}` : ''}`
         : `DONE: ${bad} NOT AS THE PROCESSOR OR NODE, below`;
     show('answer', words);
     say(`\n${words}`);
