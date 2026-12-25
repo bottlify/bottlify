@@ -542,7 +542,7 @@ export function describeSnapshot(shot, rect){
  * without a mipmap reads the base level alone; WebGPU clamps no lod below
  * zero, so a negative GL_TEXTURE_MIN_LOD is zero.
  *
- * @param {import('../internal/number-map.js').NumberMap<number>} parameters  a texture's, or a sampler object's (3.3),
+ * @param {Map<number, number>} parameters  a texture's, or a sampler object's (3.3),
  *     which has no levels of its own
  * @param {boolean} mipmapped
  * @returns {{ lodMinClamp?: number, lodMaxClamp: number }}
@@ -1669,7 +1669,7 @@ export function createGpuRenderer(services){
      */
     const samplerByTexture = new WeakMap();
     /**
-     * @param {{ parameters: import('../internal/number-map.js').NumberMap<number>, parametersVersion: number }} texture  the
+     * @param {{ parameters: Map<number, number>, parametersVersion: number }} texture  the
      *     texture, or the sampler object (3.3) its unit samples it through
      * @param {boolean} [filtered]  false for a texture no sampler may filter,
      *     which is read nearest, the nearest level too
@@ -1732,7 +1732,7 @@ export function createGpuRenderer(services){
      * The sampler of parameters not asked with before: apart, since its closures would make
      * a context at every call of `samplerFor`.
      *
-     * @param {import('../internal/number-map.js').NumberMap<number>} parameters
+     * @param {Map<number, number>} parameters
      * @param {boolean} filtered @param {boolean} compared
      */
     const madeSampler = (parameters, filtered, compared)=>{

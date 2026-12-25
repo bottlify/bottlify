@@ -32,7 +32,6 @@
  * in the group is alive.
  */
 
-import { NumberMap } from '../internal/number-map.js';
 import { GL } from './constants.js';
 import { TEX } from './formats.js';
 import { keptOf, letGoOf, lying, ownedBytes } from '../internal/held-bytes.js';
@@ -412,18 +411,18 @@ export let textureEdits = 0;
 /**
  * A texture's levels or parameters: a map whose every change is counted (`textureEdits`).
  *
- * @template V
- * @extends {NumberMap<V>}
+ * @template K, V
+ * @extends {Map<K, V>}
  */
-export class TextureMap extends NumberMap
+export class TextureMap extends Map
 {
-    /** @param {number} key @param {V} value */
+    /** @param {K} key @param {V} value */
     set(key, value){
         textureEdits++;
         return super.set(key, value);
     }
 
-    /** @param {number} key */
+    /** @param {K} key */
     delete(key){
         textureEdits++;
         return super.delete(key);
@@ -439,7 +438,7 @@ export class TextureMap extends NumberMap
  * A texture's levels: a level that leaves them lets go of its bytes then
  * (`levelLeft`), whichever call made the change.
  *
- * @extends {TextureMap<TextureLevel>}
+ * @extends {TextureMap<number, TextureLevel>}
  */
 export class TextureLevels extends TextureMap
 {
@@ -466,7 +465,7 @@ export class TextureLevels extends TextureMap
     }
 
     clear(){
-        const was = this.values();
+        const was = [...super.values()];
         super.clear();
         for (const level of was)
         {
@@ -486,10 +485,10 @@ export class TextureLevels extends TextureMap
  * @typedef {Object} TextureObject
  * @property {number} name
  * @property {number} target
- * @property {NumberMap<number>} parameters
+ * @property {Map<number, number>} parameters
  * @property {number} parametersVersion  changes when the sampler needs deriving again
  * @property {Float64Array} borderColour
- * @property {NumberMap<TextureLevel>} levels  keyed by `levelKey`
+ * @property {Map<number, TextureLevel>} levels  keyed by `levelKey`
  * @property {TextureImage[]} images  what its image targets name (`imageOf`), by face
  * @property {number} knownAt  the count of texture edits the five below were found at:
  *           read through `knownOf`
@@ -506,7 +505,7 @@ export class TextureLevels extends TextureMap
  *           buffer's version the level was last made from
  * @property {{ samples: number, fixed: boolean }} [multisample]  a multisample texture's
  *           (3.2): the samples asked and whether their locations are fixed
- * @property {NumberMap<DirtyRect[] | null>} dirty   the level keys written
+ * @property {DirtyLevels} dirty   the level keys written
  *           since a copy kept elsewhere last read them, each with the
  *           rectangles written or `null` for the whole level
  * @property {{ root: TextureObject, minLevel: number, numLevels: number, minLayer: number,
@@ -700,7 +699,7 @@ const BUFFER_DEFAULTS = new Map(BUFFER_PARAMETERS);
  * 32 entries a texture (the Doom 3 demo makes about two thousand). Read by `get` and `has`;
  * walking it walks only those set.
  *
- * @extends {TextureMap<number>}
+ * @extends {TextureMap<number, number>}
  */
 export class TextureParameters extends TextureMap
 {
@@ -814,7 +813,7 @@ export function holdsFourthColour(texture){
  * `g`, `b`, `a`, `0` or `1`; empty for the identity, which every reader
  * skips.
  *
- * @param {NumberMap<number>} parameters
+ * @param {Map<number, number>} parameters
  * @param {boolean} [opaque]  its alpha is one, whatever its texels say (`strayAlpha`)
  * @returns {string}
  */
@@ -831,7 +830,7 @@ export function swizzleCode(parameters, opaque = false){
     return r === 'r' && g === 'g' && b === 'b' && a === 'a' ? '' : r + g + b + a;
 }
 
-/** @param {NumberMap<number>} parameters @param {number} k  the component */
+/** @param {Map<number, number>} parameters @param {number} k  the component */
 function swizzleLetter(parameters, k){
     return SWIZZLE_LETTERS.get(parameters.get(SWIZZLES[k]) ?? GL.RED) ?? 'r';
 }
@@ -877,7 +876,7 @@ export function createTextureObject(name, target){
         borderColour: new Float64Array(4),
         levels: new TextureLevels(),
         images: [],
-        dirty: new NumberMap(),
+        dirty: new DirtyLevels(),
         knownAt: -1,
         complete: false,
         baseLevel: 0,
@@ -910,6 +909,94 @@ export function unionRect(a, b){
     }
     const z = Math.min(a.z ?? 0, b.z ?? 0);
     return { ...union, z, depth: Math.max((a.z ?? 0) + a.depth, (b.z ?? 0) + b.depth) - z };
+}
+
+/**
+ * The levels of a texture written since the device had them, by their keys (`levelKey`): each
+ * the rectangles written, or null for the whole. A Map's calls over two lists that keep their
+ * room: a load marks and sends every level once, and a Map made its table anew for each.
+ */
+export class DirtyLevels
+{
+    constructor(){
+        /** @type {number[]} */
+        this.levels = [];
+        /** @type {(DirtyRect[] | null)[]} */
+        this.rects = [];
+        this.size = 0;
+    }
+
+    /** @param {number} key */
+    indexOf(key){
+        for (let k = 0; k < this.size; k++)
+        {
+            if (this.levels[k] === key)
+            {
+                return k;
+            }
+        }
+        return -1;
+    }
+
+    /** @param {number} key */
+    has(key){
+        return this.indexOf(key) >= 0;
+    }
+
+    /** @param {number} key @returns {DirtyRect[] | null | undefined} */
+    get(key){
+        const at = this.indexOf(key);
+        return at < 0 ? undefined : this.rects[at];
+    }
+
+    /** @param {number} key @param {DirtyRect[] | null} rects */
+    set(key, rects){
+        const known = this.indexOf(key);
+        const at = known < 0 ? this.size++ : known;
+        this.levels[at] = key;
+        this.rects[at] = rects;
+        return this;
+    }
+
+    /** @param {number} key */
+    delete(key){
+        const at = this.indexOf(key);
+        if (at < 0)
+        {
+            return false;
+        }
+        this.size--;
+        for (let k = at; k < this.size; k++)
+        {
+            this.levels[k] = this.levels[k + 1];
+            this.rects[k] = this.rects[k + 1];
+        }
+        this.rects[this.size] = null;
+        return true;
+    }
+
+    clear(){
+        this.rects.fill(null);
+        this.size = 0;
+    }
+
+    /**
+     * In the order they were written; `each` may delete the level it is told of, as of a Map.
+     *
+     * @param {(rects: DirtyRect[] | null, key: number) => void} each @param {any} [self]
+     */
+    forEach(each, self){
+        for (let k = 0; k < this.size;)
+        {
+            const key = this.levels[k];
+            each.call(self, this.rects[k], key);
+            k += k < this.size && this.levels[k] === key ? 1 : 0;
+        }
+    }
+
+    keys(){
+        return this.levels.slice(0, this.size);
+    }
 }
 
 /**
@@ -1371,7 +1458,7 @@ export function attachmentLayers(attachment){
  * A sampler object (3.3): its parameters as a texture keeps its own, so
  * whoever reads one reads the other the same way (`gpu.js` samplerFor).
  *
- * @typedef {{ name: number, parameters: NumberMap<number>, parametersVersion: number,
+ * @typedef {{ name: number, parameters: Map<number, number>, parametersVersion: number,
  *     borderColour: Float64Array }} SamplerObject
  */
 

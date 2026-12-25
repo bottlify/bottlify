@@ -19,7 +19,6 @@
  *   maximum levels, the depth texture mode).
  */
 
-import { NumberMap } from '../internal/number-map.js';
 import { GL } from './constants.js';
 import { clampDivergence, samplingRefusal, setSampling } from './context-textures.js';
 import { TEX } from './formats.js';
@@ -101,8 +100,8 @@ export function installSamplerCalls(context, kernel){
             {
                 if (!table.has(name))
                 {
-                    table.set(name, { name, parameters: new NumberMap(DEFAULTS),
-                        parametersVersion: 0, borderColour: new Float64Array(4) });
+                    table.set(name, { name, parameters: new Map(DEFAULTS), parametersVersion: 0,
+                        borderColour: new Float64Array(4) });
                     names.push(name);
                 }
             }
