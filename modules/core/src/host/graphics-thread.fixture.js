@@ -17,10 +17,14 @@ import { MessageChannel, Worker } from 'node:worker_threads';
 import { createApp } from '../app.js';
 import { createFakeDevice } from '../layers/graphics/webgpu/internal/fake-device.fixture.js';
 
+/** @typedef {{ vendor?: string, features?: string[], empty?: boolean,
+ *     stall?: { ms: number, nth: number, bytes: number } }} Card  as `fake-graphics-worker.mjs`
+ *     takes it */
+
 /**
  * @param {Record<string, unknown>} open  the `open` message's options
  * @param {Uint8Array[]} [look]  bytes to look for in what the thread's device is given
- * @param {{ vendor?: string, features?: string[], empty?: boolean }} [card]  its adapter
+ * @param {Card} [card]  its adapter
  */
 export function graphicsThread(open, look, card){
     const { port1, port2 } = new MessageChannel();
@@ -74,14 +78,15 @@ export function graphicsThread(open, look, card){
  * twenty seconds at most.
  *
  * @param {Uint8Array} executable @param {Uint8Array[]} [look] @param {number} [draws]
- * @param {object} [options]  the app's, beside them
+ * @param {{ card?: Card, [option: string]: any }} [options]  the app's, beside them, and the
+ *     thread's `card`
  */
-export async function runInGraphicsThread(executable, look, draws = 0, options = {}){
+export async function runInGraphicsThread(executable, look, draws = 0, { card, ...options } = {}){
     const gpu = createFakeDevice();
     const gpuDevice = /** @type {any} */ (gpu.device);
     gpuDevice.features = new Set();
     gpuDevice.createSampler = (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor });
-    const { thread, saw, openWorker } = graphicsThread({ frames: 'none' }, look);
+    const { thread, saw, openWorker } = graphicsThread({ frames: 'none' }, look, card);
     try
     {
         const app = await createApp({ ...options, executable, device: { device: gpu.device,
@@ -95,8 +100,12 @@ export async function runInGraphicsThread(executable, look, draws = 0, options =
         }
         /** @type {string[]} */
         const output = [];
-        app.attachLog((/** @type {number} */ _handle, /** @type {string} */ text)=>
-            output.push(text));
+        /** When each came, by the machine's clock. @type {number[]} */
+        const saidAt = [];
+        app.attachLog((/** @type {number} */ _handle, /** @type {string} */ text)=>{
+            output.push(text);
+            saidAt.push(performance.now());
+        });
         const code = await app.run({ timeoutMs: 100000 });
         const graphics = app.diagnostics().find((/** @type {any} */ layer)=>
             layer.name === 'graphics')?.metrics;
@@ -108,7 +117,7 @@ export async function runInGraphicsThread(executable, look, draws = 0, options =
             await setTimeout(20);
             given = await saw();
         }
-        return { code, text: output.join(''), divergences, graphics, ...given };
+        return { code, text: output.join(''), saidAt, divergences, graphics, ...given };
     }
     finally
     {

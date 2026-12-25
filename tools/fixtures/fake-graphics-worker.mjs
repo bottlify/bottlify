@@ -13,7 +13,9 @@
  * Given `look`, lists of bytes, and a `port`, it looks for each in what every submit finds
  * in the device's buffers and textures, and answers a message on the port with which it saw
  * and how many draws were submitted. Given `card`, its adapter has that name and those features;
- * an `empty` one keeps no bytes and no calls, for a run whose memory is counted.
+ * an `empty` one keeps no bytes and no calls, for a run whose memory is counted. One with a
+ * `stall` stands `ms` in its `nth` write of `bytes` or more, once, as a browser's queue does
+ * while its GPU process makes pipelines.
  */
 
 import { parentPort, workerData } from 'node:worker_threads';
@@ -88,6 +90,28 @@ if (workerData?.look)
         return submit(commands);
     };
     workerData.port.on('message', ()=>workerData.port.postMessage({ seen, draws }));
+}
+const { stall } = workerData?.card ?? {};
+if (stall)
+{
+    let writes = 0;
+    /** @param {number} bytes */
+    const stand = bytes=>{
+        if (bytes >= stall.bytes && ++writes === stall.nth)
+        {
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, stall.ms);
+        }
+    };
+    const { writeBuffer, writeTexture } = gpu.queue;
+    gpu.queue.writeBuffer = (/** @type {any[]} */ ...args)=>{
+        stand(args[4] ?? args[2].byteLength);
+        return /** @type {any} */ (writeBuffer).apply(gpu.queue, args);
+    };
+    gpu.queue.writeTexture = (/** @type {any[]} */ ...args)=>{
+        const [, , { bytesPerRow = 0, rowsPerImage }, size] = args;
+        stand(bytesPerRow * (rowsPerImage ?? size.height ?? size[1] ?? 1));
+        return /** @type {any} */ (writeTexture).apply(gpu.queue, args);
+    };
 }
 // The fake keeps every call it was given, bytes and all, for a test to look
 // at; a run minutes long would hold gigabytes of it and hide what the code
