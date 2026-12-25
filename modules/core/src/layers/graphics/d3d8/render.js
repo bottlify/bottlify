@@ -11497,7 +11497,8 @@ export function createRenderer(options){
         /**
          * `markDirty` of what the call being made wrote itself, a texture's taken up now: in the
          * graphics worker those bytes are lent for this call alone, and the program may write
-         * there again before the draw that samples them is played.
+         * there again before the draw that samples them is played. In the program's own thread the
+         * same, though the draw could wait: one rule, and both give the GPU one list of calls.
          *
          * @param {any} resource
          * @param {{ left: number, top: number, right: number, bottom: number }} [part]  of it
@@ -11507,9 +11508,13 @@ export function createRenderer(options){
             if (textures.has(resource))
             {
                 sendFilled();
+                const tracked = textures.get(resource);
+                const { usedIn } = tracked;
                 try
                 {
                     uploadIfDirty(resource.container ?? resource);
+                    // No draw has read it for that: the next update need not wait its turn.
+                    tracked.usedIn = usedIn;
                 }
                 catch (e){
                     // Still dirty, and tried again by the draw that samples it.
