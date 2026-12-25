@@ -18,7 +18,7 @@ import { buffersTable } from '../system/buffers.js';
 import { toBase64 } from '../system/base64.js';
 import { captureTrace, formatTrace } from '../trace.js';
 import {
-    IDLE_LOOK_MS, SOUND_PUMP_MS, answeringWhile, idleWait, lookingForAnswer,
+    IDLE_LOOK_MS, SOUND_PUMP_MS, answeringWhile, dueEvery, idleWait, lookingForAnswer,
 } from './run-waits.js';
 import { ROUND, idleRounds, reasonOf } from './idle-rounds.js';
 
@@ -239,8 +239,10 @@ export function processController(deps){
              * @type {number | null}
              */
             let othersRung = null;
-            /** When the sound was last pumped (`SOUND_PUMP_MS`). */
-            let pumpedAt = -Infinity;
+            const pumpDue = dueEvery(SOUND_PUMP_MS, pacing.now ?? (()=>performance.now()));
+            const noteLook = ()=>{
+                idlers.looked[0] = clock.virtualTime();
+            };
             // What a turn hands the pacing, kept for the run and filled in
             // place: a record, an array and closures a turn were garbage at
             // thousands of turns a second.
@@ -340,16 +342,11 @@ export function processController(deps){
                     // for a deadline can turn tens of thousands of times a second.
                     // Pumping a full ring each turn took 8 % of a game's thread.
                     const sound = soundOutput();
-                    if (sound)
+                    if (sound && pumpDue())
                     {
-                        const at = pacing.now?.() ?? performance.now();
-                        if (at - pumpedAt >= SOUND_PUMP_MS)
-                        {
-                            pumpedAt = at;
-                            journal.begin('pump', journal.PhaseKind.HOST);
-                            sound.pump();
-                            journal.end('pump');
-                        }
+                        journal.begin('pump', journal.PhaseKind.HOST);
+                        sound.pump();
+                        journal.end('pump');
                     }
                     if (turnYield)
                     {
@@ -418,7 +415,7 @@ export function processController(deps){
                     if (idlers.value.length > 0)
                     {
                         journal.begin('idlers', journal.PhaseKind.HOST);
-                        idlers.looked[0] = clock.virtualTime();
+                        noteLook();
                         const waiting = idlers.value;
                         idlers.value = [];
                         for (const release of waiting)

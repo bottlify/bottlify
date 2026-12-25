@@ -167,6 +167,26 @@ export const IDLE_LOOK_MS = 4;
 export const SOUND_PUMP_MS = 1;
 
 /**
+ * Whether `everyMs` has passed since the last time it had, asked at each turn. Apart from the
+ * loop, which is suspended at every await: a fraction it holds is a number made each time.
+ *
+ * @param {number} everyMs @param {() => number} now
+ * @returns {() => boolean}
+ */
+export function dueEvery(everyMs, now){
+    const last = Float64Array.of(-Infinity);
+    return ()=>{
+        const at = now();
+        if (at - last[0] < everyMs)
+        {
+            return false;
+        }
+        last[0] = at;
+        return true;
+    };
+}
+
+/**
  * What the run loop is waiting on when it cannot go straight on, and how.
  *
  * A range request, a message queue with nothing in it, and some other host call
