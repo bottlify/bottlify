@@ -75,3 +75,13 @@ test('what is not reached is not counted: past a return, in a condition, after ?
     assert.deepEqual(made, { Object: 2 + 1, Array: 3 + 2 * 9, Function: 4, string: 9,
         JSLexicalEnvironment: 11 });
 });
+
+test('a bigint is counted where the text says it is one', async()=>{
+    const { answer, made } = await madeBy(`export const run = ()=>{
+        const low = BigInt(7);
+        const both = (low & 0xffn) << 32n;
+        return Number(BigInt.asUintN(64, both)) + 1 * 2;
+    };`);
+    assert.equal(answer, 7 * 2 ** 32 + 2);
+    assert.deepEqual(made, { BigInt: 4 });
+});
