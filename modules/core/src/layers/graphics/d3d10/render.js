@@ -8558,8 +8558,9 @@ export function createRenderer(services){
             const values = await readCounts();
             for (const { slot, counters: into, area } of counted)
             {
-                const { samples, assumed } = passedSamples(values[slot] ?? 0, area);
-                if (assumed && !assumedCountReported)
+                const answered = values[slot] ?? 0;
+                const samples = passedSamples(answered, area);
+                if (samples !== answered && !assumedCountReported)
                 {
                     assumedCountReported = true;
                     diverge('an occlusion query counts every pixel its draws could cover:'

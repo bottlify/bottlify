@@ -1044,6 +1044,11 @@ function atiBlocks(format, width, height, out){
     };
 }
 
+/** Where a count goes in guest memory when it goes nowhere: no address. */
+const NO_BLOCK = -1;
+/** Occlusion counts whose times are kept for the report. */
+const OCCLUSIONS_TRACED = 64;
+
 /**
  * The sRGB twin a colour surface of a GPU format is also viewed through, for
  * a stage that reads it as sRGB (D3DSAMP_SRGBTEXTURE): the eight-bit and BC
@@ -3977,8 +3982,13 @@ export function createRenderer(options){
     let frameOcclusion = null;
     /** Which count each slot of a frame goes to and the pixels its draw could reach, `used` of
      *  them; and the counts it holds a part of, once each, `touching` of them. */
-    const countedFrame = ()=>({ slots: /** @type {any[]} */ ([]), areas: /** @type {number[]} */ ([]),
-        used: 0, touched: /** @type {any[]} */ ([]), touching: 0 });
+    const countedFrame = ()=>{
+        const frame = { slots: /** @type {any[]} */ ([]), areas: /** @type {number[]} */ ([]),
+            used: 0, touched: /** @type {any[]} */ ([]), touching: 0,
+            /** Its counts are back, by slot. @param {number[]} samples */
+            tell: samples=>tellCounts(frame, samples) };
+        return frame;
+    };
     /** Those whose counts are back, for the frames to come. @type {ReturnType<typeof countedFrame>[]} */
     const countedFrames = [];
     /** @param {ReturnType<typeof countedFrame>} frame  its counts told, or none in it */
@@ -4007,8 +4017,8 @@ export function createRenderer(options){
      * @param {number} answered @param {number} area
      */
     const countedSamples = (answered, area)=>{
-        const { samples, assumed } = passedSamples(answered, area);
-        if (assumed && divergence && !assumedCountReported)
+        const samples = passedSamples(answered, area);
+        if (samples !== answered && divergence && !assumedCountReported)
         {
             assumedCountReported = true;
             divergence('Direct3D', 'an occlusion query counts every pixel its draws could'
@@ -4021,23 +4031,22 @@ export function createRenderer(options){
         count.value = count.total;
         // Into the guest first: a program polling the count in its own code
         // sees it there without the answer crossing back to its thread.
-        if (count.guest)
+        if (count.block !== NO_BLOCK)
         {
-            options.storeCount?.(count.guest.block, count.guest.measurement, count.total);
+            options.storeCount?.(count.block, count.measurement, count.total);
         }
         count.resolve?.(count.total);
+        count.current || spareCounts.push(count);
         options.occlusionCounted?.();
         if (count.endedAt !== null && count.replayedAt !== null)
         {
             if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
             {
                 const origin = typeof performance === 'undefined' ? 0 : performance.timeOrigin;
-                occlusionTrace.push([origin + count.endedAt, origin + count.replayedAt,
-                    origin + clock()]);
-                if (occlusionTrace.length > 64)
-                {
-                    occlusionTrace.shift();
-                }
+                const at = timing.occlusions % OCCLUSIONS_TRACED * 3;
+                occlusionTimes[at] = origin + count.endedAt;
+                occlusionTimes[at + 1] = origin + count.replayedAt;
+                occlusionTimes[at + 2] = origin + clock();
             }
             const toReplay = count.replayedAt - count.endedAt;
             const gpu = clock() - count.replayedAt;
@@ -4048,10 +4057,25 @@ export function createRenderer(options){
             timing.worstOcclusionGpuMs = Math.max(timing.worstOcclusionGpuMs, gpu);
         }
     };
+    /** Counts told and asked for by no query any more, to be written over. @type {any[]} */
+    const spareCounts = [];
     /** @returns {any} a count a BEGIN, or an END with no BEGIN, starts */
     const occlusionCount = ()=>{
-        return { total: 0, outstanding: 0, ended: false, value: null, recording: null,
-            endedAt: null, replayedAt: null, countedIn: null, settled: null, resolve: null };
+        const count = spareCounts.pop() ?? {
+            /** Its two commands, in whatever frames they are recorded. */
+            begin: { kind: 'occlusion', count: /** @type {any} */ (null), begin: true },
+            end: { kind: 'occlusion', count: /** @type {any} */ (null), begin: false },
+        };
+        count.begin.count = count.end.count = count;
+        count.total = count.outstanding = 0;
+        count.ended = false;
+        count.value = count.recording = count.endedAt = count.replayedAt = null;
+        count.countedIn = count.settled = count.resolve = null;
+        count.block = NO_BLOCK;
+        count.measurement = 0;
+        // The one its query answers with: not to be written over, told or not.
+        count.current = true;
+        return count;
     };
     /** When a count is there, for a program that waits for it: made for one that asks.
      * @param {any} count */
@@ -4130,11 +4154,21 @@ export function createRenderer(options){
     const clock = ()=>(typeof performance === 'undefined' ? Date.now() : performance.now());
     /**
      * The last occlusion counts settled, each as when its END was recorded,
-     * replayed and its count came back, on the clock every thread shares.
-     *
-     * @type {[number, number, number][]}
+     * replayed and its count came back, on the clock every thread shares: three numbers a
+     * count, in a ring by `timing.occlusions`.
      */
-    const occlusionTrace = [];
+    const occlusionTimes = new Float64Array(OCCLUSIONS_TRACED * 3);
+    /** The oldest first. */
+    const occlusionTrace = ()=>{
+        const traced = [];
+        for (let count = Math.max(0, timing.occlusions - OCCLUSIONS_TRACED);
+            count < timing.occlusions; count++)
+        {
+            const at = count % OCCLUSIONS_TRACED * 3;
+            traced.push([occlusionTimes[at], occlusionTimes[at + 1], occlusionTimes[at + 2]]);
+        }
+        return traced;
+    };
 
     /** The counts a present reads directly. @type {import('../figures.js').FrameFigures} */
     const figures = { draws: 0, gpuFrames: 0, gpuMs: 0, last: null };
@@ -11936,10 +11970,10 @@ export function createRenderer(options){
          * An occlusion query, as the device keeps it: the count its last
          * BEGIN opened, and the one its last END closed.
          *
-         * @returns {{ open: any, latest: any }}
+         * @returns {{ open: any, latest: any, block: number, measurement: number }}
          */
         createOcclusionQuery(){
-            return { open: null, latest: null };
+            return { open: null, latest: null, block: NO_BLOCK, measurement: 0 };
         },
 
         /**
@@ -11952,22 +11986,29 @@ export function createRenderer(options){
             query.open = occlusionCount();
             const frame = ensureFrame();
             frame.occlusion = true;
-            frame.commands.push({ kind: 'occlusion', count: query.open, begin: true });
+            frame.commands.push(query.open.begin);
         },
 
-        /** @param {{ open: any, latest: any, guest?: any }} query */
+        /** @param {{ open: any, latest: any, block: number, measurement: number }} query */
         endOcclusion(query){
             const count = query.open ?? occlusionCount();
+            const before = query.latest;
+            if (before)
+            {
+                before.current = false;
+                before.value === null || spareCounts.push(before);
+            }
             query.open = null;
             query.latest = count;
             // The measurement this END closes, where the device was told it goes.
-            count.guest = query.guest ?? null;
-            query.guest = null;
+            count.block = query.block;
+            count.measurement = query.measurement;
+            query.block = NO_BLOCK;
             const frame = ensureFrame();
             count.recording = frame;
             count.endedAt = clock();
             frame.occlusion = true;
-            frame.commands.push({ kind: 'occlusion', count, begin: false });
+            frame.commands.push(count.end);
         },
 
         /**
@@ -12935,7 +12976,7 @@ export function createRenderer(options){
                 // the frame drew with.
                 recentFrames: frameHistory.told(),
                 timing: { ...timing, gpuFrames: figures.gpuFrames, gpuMs: figures.gpuMs },
-                occlusionTrace: occlusionTrace.slice(),
+                occlusionTrace: occlusionTrace(),
                 // Empty unless the build asked for it; see `dumpDraws`.
                 lastDump: joinDump(lastDump),
                 // The bytecode of the shaders the dumped draws ran, each once.
@@ -13029,14 +13070,14 @@ export function createRenderer(options){
     }
 
     /**
-     * Adds what a frame's occlusion passes counted once it comes back. Not waited for: the
+     * Adds what a frame's occlusion passes counted, come back. It was not waited for: the
      * next frame replays meanwhile, and a count is settled once every frame it counted in has.
      *
-     * @param {() => Promise<number[]>} counted
-     * @param {ReturnType<typeof countedFrame>} occlusion
+     * @param {ReturnType<typeof countedFrame>} occlusion @param {number[]} samples
      */
-    function countLater(counted, occlusion){
-        counted().then(samples=>{
+    function tellCounts(occlusion, samples){
+        try
+        {
             for (let slot = 0; slot < samples.length; slot++)
             {
                 if (occlusion.slots[slot])
@@ -13048,14 +13089,41 @@ export function createRenderer(options){
             for (let index = 0; index < occlusion.touching; index++)
             {
                 const count = occlusion.touched[index];
+                // Before it is settled, and may be another's.
+                count.countedIn = null;
+                occlusion.touched[index] = null;
                 count.outstanding--;
                 if (count.ended && count.outstanding === 0)
                 {
                     settleOcclusion(count);
                 }
             }
+            occlusion.touching = 0;
             doneCounting(occlusion);
-        }).catch(failure);
+        }
+        catch (e){
+            failure(e);
+        }
+    }
+
+    /** A query's BEGIN or END, where replay reaches it. @param {any} command */
+    function replayOcclusion({ count, begin }){
+        if (begin)
+        {
+            countingQuery = count;
+            return;
+        }
+        if (countingQuery === count)
+        {
+            countingQuery = null;
+        }
+        count.ended = true;
+        count.recording = null;
+        count.replayedAt = clock();
+        if (count.outstanding === 0)
+        {
+            settleOcclusion(count);
+        }
     }
 
     /**
@@ -13311,7 +13379,7 @@ export function createRenderer(options){
         lastFrame = recorded.commands;
         if (counted && occlusion)
         {
-            countLater(counted, occlusion);
+            counted().then(occlusion.tell, failure);
         }
         else if (occlusion)
         {
@@ -13597,23 +13665,8 @@ export function createRenderer(options){
             const command = commands.items[played];
             if (command.kind === 'occlusion')
             {
-                if (command.begin)
-                {
-                    countingQuery = command.count;
-                }
-                else
-                {
-                    if (countingQuery === command.count)
-                    {
-                        countingQuery = null;
-                    }
-                    command.count.ended = true;
-                    command.count.replayedAt = clock();
-                    if (command.count.outstanding === 0)
-                    {
-                        settleOcclusion(command.count);
-                    }
-                }
+                // A frame shown again counts nothing, and its counts may be others' by now.
+                frameOcclusion && replayOcclusion(command);
                 continue;
             }
             if (command.kind === 'pass')
