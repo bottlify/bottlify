@@ -487,7 +487,7 @@ export class TextureLevels extends TextureMap
  * @property {number} target
  * @property {Map<number, number>} parameters
  * @property {number} parametersVersion  changes when the sampler needs deriving again
- * @property {number[]} borderColour
+ * @property {Float64Array} borderColour
  * @property {Map<number, TextureLevel>} levels  keyed by `levelKey`
  * @property {TextureImage[]} images  what its image targets name (`imageOf`), by face
  * @property {number} knownAt  the count of texture edits the five below were found at:
@@ -849,7 +849,7 @@ export function createTextureObject(name, target){
                 || target === GL.TEXTURE_2D_MULTISAMPLE_ARRAY ? BUFFER_DEFAULTS
                 : TEXTURE_DEFAULTS),
         parametersVersion: 0,
-        borderColour: [0, 0, 0, 0],
+        borderColour: new Float64Array(4),
         levels: new TextureLevels(),
         images: [],
         dirty: new Map(),
@@ -1330,7 +1330,7 @@ export function attachmentLayers(attachment){
  * whoever reads one reads the other the same way (`gpu.js` samplerFor).
  *
  * @typedef {{ name: number, parameters: Map<number, number>, parametersVersion: number,
- *     borderColour: number[] }} SamplerObject
+ *     borderColour: Float64Array }} SamplerObject
  */
 
 /**

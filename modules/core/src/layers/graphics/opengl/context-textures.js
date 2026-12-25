@@ -290,12 +290,18 @@ export function setSampling(target, parameter, values, clamp = false){
     }
 }
 
-/** @param {number[]} into @param {readonly number[]} values @param {boolean} clamp */
+/** A colour as it is given: taken whole out of a list of any kind, which read one by one
+ * makes a number of each. */
+const GIVEN_COLOUR = new Float64Array(4);
+
+/** @param {Float64Array} into @param {ArrayLike<number>} values @param {boolean} clamp */
 function setColour(into, values, clamp){
+    GIVEN_COLOUR.fill(0);
+    GIVEN_COLOUR.set(values);
     let changed = false;
     for (let k = 0; k < 4; k++)
     {
-        const value = clamp ? Math.min(1, Math.max(0, values[k])) : values[k];
+        const value = clamp ? Math.min(1, Math.max(0, GIVEN_COLOUR[k])) : GIVEN_COLOUR[k];
         if (!Object.is(into[k], value))
         {
             into[k] = value;
@@ -2586,6 +2592,16 @@ export function installTextureCalls(context, kernel){
             return;
         }
         const env = units[active].env;
+        if (parameter === GL.TEXTURE_ENV_COLOR)
+        {
+            if (values.length < 4)
+            {
+                setError(GL.INVALID_ENUM);
+                return;
+            }
+            setColour(env.colour, values, true);
+            return;
+        }
         const value = values[0];
         const combine = env.combine;
         switch (parameter)
@@ -2597,14 +2613,6 @@ export function installTextureCalls(context, kernel){
                     return;
                 }
                 env.mode = value;
-                return;
-            case GL.TEXTURE_ENV_COLOR:
-                if (values.length < 4)
-                {
-                    setError(GL.INVALID_ENUM);
-                    return;
-                }
-                setColour(env.colour, values, true);
                 return;
             case GL.COMBINE_RGB:
             case GL.COMBINE_ALPHA:
@@ -4628,7 +4636,7 @@ export function installTextureCalls(context, kernel){
             // The original's state is the view's, but for what makes it a view.
             const parameters = /** @type {TextureParameters} */ (from.parameters);
             texture.parameters = new TextureParameters(parameters.defaults, parameters);
-            texture.borderColour = [...from.borderColour];
+            texture.borderColour = from.borderColour.slice();
             texture.view = range;
             texture.levels = /** @type {any} */ (new ViewLevels(target, range));
             texture.dirty = /** @type {any} */ (new ViewDirty(target, range));

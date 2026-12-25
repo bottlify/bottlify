@@ -432,3 +432,41 @@ test('a sub-image written between frames goes to the device making nothing on it
     walk(profile.head);
     assert.ok(bytes / frames < 16, `${(bytes / frames).toFixed(1)} bytes a rectangle`);
 });
+
+/** What takes the state's fractions into a draw's uniforms, and sets them. */
+const FRACTIONS = /(uniformsOf|readState|alphaReferenceOf|setColour|texEnv|glPolygonMode|keepUnits)$/;
+
+test('state of fractions that changes between draws makes no number on its way into their'
+    + ' uniforms', async t=>{
+    const run = scene();
+    const { gl, between } = run;
+    gl.glDisable(GL.LIGHTING);
+    gl.glTexEnvi(GL.TEXTURE_ENV, GL.TEXTURE_ENV_MODE, GL.BLEND);
+    const colour = new Float32Array(4);
+    const one = new Float32Array(1);
+    between.set = n=>{
+        colour.fill((n % 97) / 97);
+        one[0] = colour[0];
+        gl.glColor4fv(colour);
+        gl.glTexEnvfv(GL.TEXTURE_ENV, GL.TEXTURE_ENV_COLOR, colour);
+        gl.glFogfv(GL.FOG_DENSITY, one);
+        gl.glPolygonMode(GL.FRONT_AND_BACK, n % 9 === 0 ? GL.LINE : GL.FILL);
+        // Off and on, so that a fraction and a whole number are met in turn.
+        (n % 4 === 0 ? gl.glDisable : gl.glEnable)(GL.ALPHA_TEST);
+        gl.glAlphaFuncv(GL.GREATER, one);
+    };
+    /** @type {[string, number][]} */
+    let sites = [];
+    let least = Infinity;
+    for (let window = 0; window < WINDOWS && least > 0; window++)
+    {
+        const made = (await garbagePerDraw(20, 100, run)).sites
+            .filter(([site])=>FRACTIONS.test(site));
+        const sum = made.reduce((all, [, bytes])=>all + bytes, 0);
+        [least, sites] = sum < least ? [sum, made] : [least, sites];
+    }
+    assert.equal(gl.glGetError(), GL.NO_ERROR);
+    t.diagnostic(`${(least / 2000).toFixed(1)} bytes per draw`);
+    // A few samples of 512 bytes at the most, over two thousand draws.
+    assert.ok(least < 4000, JSON.stringify(sites));
+});

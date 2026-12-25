@@ -355,7 +355,7 @@ export function installCoreCalls(context, kernel){
             setValue(GL.CURRENT_RASTER_POSITION_VALID, 1);
             setState(GL.CURRENT_RASTER_COLOR, [...current.color]);
             setState(GL.CURRENT_RASTER_TEXTURE_COORDS, [...current.texCoords[0]]);
-            setValue(GL.CURRENT_RASTER_DISTANCE, current.fogCoord);
+            setValue(GL.CURRENT_RASTER_DISTANCE, current.fogCoord[0]);
         },
 
 

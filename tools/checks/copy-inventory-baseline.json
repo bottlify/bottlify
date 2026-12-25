@@ -337,8 +337,12 @@
   "src/layers/graphics/opengl/context-programs.js": {
    "block copied (.slice)": 2
   },
+  "src/layers/graphics/opengl/context-samplers.js": {
+   "block into a JS array ([...])": 1
+  },
   "src/layers/graphics/opengl/context-textures.js": {
    "block copied (.slice)": 4,
+   "block into a JS array ([...])": 2,
    "block into block (.set)": 7,
    "guest -> host (readMemory)": 1,
    "guest read use": 1
@@ -361,7 +365,7 @@
    "block into a JS array ([...])": 1
   },
   "src/layers/graphics/opengl/gpu.js": {
-   "block into block (.set)": 8,
+   "block into block (.set)": 25,
    "guest -> host (readMemory)": 5,
    "guest read use": 5
   },

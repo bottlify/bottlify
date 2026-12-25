@@ -426,9 +426,24 @@ export function createSceneBuilder(kernel){
         zpass: 0 };
     const backFace = { ...frontFace };
     const blendBox = { src: 0, dst: 0, srcAlpha: 0, dstAlpha: 0, equation: 0, equationAlpha: 0 };
-    const offsetBox = { factor: 0, units: 0, clamp: 0 };
+    const offsets = new Float64Array(3);
+    const offsetBox = {
+        get factor(){
+            return offsets[0];
+        },
+        get units(){
+            return offsets[1];
+        },
+        get clamp(){
+            return offsets[2];
+        },
+    };
     const cullBox = { mode: 0, frontIsCcw: true };
-    const alphaBox = { func: 0, reference: 0 };
+    /** The alpha test's reference, zero while it is off: what a block of uniforms has. */
+    const alphaReference = new Float64Array(1);
+    const alphaBox = { func: 0, get reference(){
+        return alphaReference[0];
+    } };
     /** @type {number} */
     let blendSrc = GL.ONE;
     /** @type {number} */
@@ -522,7 +537,7 @@ export function createSceneBuilder(kernel){
         target: null, readFramebuffer: null, twoSide: false, glslState, stencil: null,
         stencilBack: null, polygonStipple: null, polygonOffset: null, colourSum: false,
         cull: null, frontIsCcw: true, flat: false, lastProvokes: false, polygonMode: null,
-        pointSize: 1, alphaTest: null,
+        pointSize: 1, alphaTest: null, alphaReference,
         operations: { depthTest: undefined, depthFunc: GL.LESS, depthWrite: true,
             depthClamp: false, blend: null, logicOp: null,
             colourMask: [true, true, true, true] },
@@ -539,8 +554,19 @@ export function createSceneBuilder(kernel){
     const lightingBox = /** @type {import('./pipeline.js').SceneLighting} */ (/** @type {any} */ ({
         material: null, model: { ambient: null, localViewer: false, separateSpecular: false },
         lights: null, normalMatrix: null, normalise: false, colourMaterial: null }));
-    const fogBox = { mode: 0, density: 0, start: 0, end: 0,
-        colour: /** @type {readonly number[]} */ (NO_PLANES), fromCoordinate: false };
+    // Fractions lie in lists of doubles, copied whole from the state's own of several kinds: read
+    // one by one and kept in a field, each was a number made on the heap at every draw.
+    const fogBox = { mode: 0, params: new Float64Array(3), colour: new Float64Array(4),
+        fromCoordinate: false,
+        get density(){
+            return this.params[0];
+        },
+        get start(){
+            return this.params[1];
+        },
+        get end(){
+            return this.params[2];
+        } };
     /** @type {(readonly number[])[]} */
     const planesBox = [];
     /** Which of the six each of them is. @type {number[]} */
@@ -563,10 +589,10 @@ export function createSceneBuilder(kernel){
         now.fog = isOn(kept.fog);
         // Read with fog off too, by a program (`fogState`).
         fogBox.mode = kept.fogMode.values[0];
-        fogBox.density = kept.fogDensity.values[0];
-        fogBox.start = kept.fogStart.values[0];
-        fogBox.end = kept.fogEnd.values[0];
-        fogBox.colour = kept.fogColor.values;
+        fogBox.params.set(kept.fogDensity.values, 0);
+        fogBox.params.set(kept.fogStart.values, 1);
+        fogBox.params.set(kept.fogEnd.values, 2);
+        fogBox.colour.set(kept.fogColor.values);
         fogBox.fromCoordinate = kept.fogCoordinateSource.values[0] === GL.FOG_COORDINATE;
         planeNumbers.length = 0;
         for (let i = 0; i < 6; i++)
@@ -604,9 +630,9 @@ export function createSceneBuilder(kernel){
         frontFace.zpass = kept.stencilPassDepthPass.values[0];
         built.stencil = stencilOn ? frontFace : null;
         built.stencilBack = stencilOn ? stencilBack(isOn(kept.stencilTestTwoSide)) : null;
-        offsetBox.factor = kept.polygonOffsetFactor.values[0];
-        offsetBox.units = kept.polygonOffsetUnits.values[0];
-        offsetBox.clamp = kept.polygonOffsetClamp.values[0];
+        offsets.set(kept.polygonOffsetFactor.values, 0);
+        offsets.set(kept.polygonOffsetUnits.values, 1);
+        offsets.set(kept.polygonOffsetClamp.values, 2);
         built.polygonOffset = isOn(kept.polygonOffsetFill) ? offsetBox : null;
         cullBox.mode = kept.cullFaceMode.values[0];
         built.cull = isOn(kept.cullFace) ? cullBox : null;
@@ -616,8 +642,15 @@ export function createSceneBuilder(kernel){
         built.polygonMode = kept.polygonMode.values;
         built.pointSize = kept.pointSize.values[0];
         alphaBox.func = kept.alphaTestFunc.values[0];
-        alphaBox.reference = kept.alphaTestRef.values[0];
         built.alphaTest = isOn(kept.alphaTest) ? alphaBox : null;
+        if (built.alphaTest === null)
+        {
+            alphaReference[0] = 0;
+        }
+        else
+        {
+            alphaReference.set(kept.alphaTestRef.values);
+        }
         const operations = built.operations;
         operations.depthTest = isOn(kept.depthTest) ? compare : undefined;
         operations.depthFunc = kept.depthFunc.values[0];

@@ -828,7 +828,7 @@ export function cubeFaceOf(x, y, z){
 /**
  * @typedef {Object} TextureEnvironment
  * @property {number} mode        GL_TEXTURE_ENV_MODE
- * @property {number[]} colour    GL_TEXTURE_ENV_COLOR, 0..1
+ * @property {Float64Array} colour    GL_TEXTURE_ENV_COLOR, 0..1
  * @property {number} lodBias     GL_TEXTURE_FILTER_CONTROL's GL_TEXTURE_LOD_BIAS (1.4)
  * @property {number} coordReplace  GL_POINT_SPRITE's GL_COORD_REPLACE (2.0)
  * @property {CombineState} combine
@@ -838,7 +838,7 @@ export function cubeFaceOf(x, y, z){
 export function createTextureEnvironment(){
     return {
         mode: GL.MODULATE,
-        colour: [0, 0, 0, 0],
+        colour: new Float64Array(4),
         // GL_TEXTURE_FILTER_CONTROL's GL_TEXTURE_LOD_BIAS (1.4), the unit's.
         lodBias: 0,
         // GL_POINT_SPRITE's GL_COORD_REPLACE (2.0).
@@ -864,7 +864,7 @@ export function createTextureEnvironment(){
  */
 export function copyTextureEnvironment(env){
     const c = env.combine;
-    return { ...env, colour: [...env.colour], combine: { ...c,
+    return { ...env, colour: Float64Array.of(...env.colour), combine: { ...c,
         sourceRgb: [...c.sourceRgb], sourceAlpha: [...c.sourceAlpha],
         operandRgb: [...c.operandRgb], operandAlpha: [...c.operandAlpha] } };
 }
@@ -950,8 +950,8 @@ export function applyTextureEnvironment(env, baseFormat, fragment, texel, primar
  * @param {readonly number[]} fragment
  * @param {readonly number[]} texel
  * @param {readonly number[]} primary
- * @param {readonly number[]} constant
- * @returns {readonly number[]}
+ * @param {ArrayLike<number>} constant
+ * @returns {ArrayLike<number>}
  */
 function combineSource(source, fragment, texel, primary, constant){
     switch (source)
@@ -969,7 +969,7 @@ function combineSource(source, fragment, texel, primary, constant){
 
 /**
  * @param {number} operand
- * @param {readonly number[]} colour
+ * @param {ArrayLike<number>} colour
  * @param {number} channel
  * @returns {number}
  */
