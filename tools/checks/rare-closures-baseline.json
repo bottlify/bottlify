@@ -1225,7 +1225,6 @@
   "moveError",
   "ntCreateFile",
   "read",
-  "release",
   "resolve",
   "setInformationByHandle",
   "withSystemLibraries"
@@ -1445,7 +1444,6 @@
   "changed",
   "fileRange",
   "lengthSet",
-  "moved",
   "read",
   "readNamed",
   "truncateOrFetch",
