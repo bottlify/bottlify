@@ -310,6 +310,38 @@ no losses
 
 From `node tools/run/webkit.mjs doom3 --seconds 180 --every 20 --dist <549f04d74's> --args '+set com_skipIntroVideos 1 +set r_fullscreen 0 +map game/demo_mc_underground' --gc, Doom 3's demo in its first level, a bottle of 512 MB, WebKitGTK 2.52.6, the minified dist of 549f04d74 with Cellar e1c50ba5, a 4-core Linux VM, 2026-12-25; the page answered after the tool had stopped waiting for its wasm, which it now waits longer for`. The rows are the page's process, resident, with the frames the program has shown. The last reading is taken apart by what its mappings are: WebKit's allocator names none, so what is not a file, machine code or the bottle goes by the mapping's size; the JavaScript heaps, wasm's own tables and the engine's notes on our code are all in it. A byte of wasm held costs the tab some 3.9 in a game (webkit-holds.mjs), 2.6 compiled and never run, 7.5 where all of it is hot. The program's memory is told apart: a page of zeros in it costs what any page does, and WebKit writes them itself over all that a memory grows by. With --gc a heap is a thread: the log has a line for a collection that was, none for one that does not come, so what was made since the last is in neither figure: the engine puts a collection off by the length of every buffer alive. The run asks our engine for nothing until its last reading is taken. Switches of the engine go by the environment (JSC_useDFGJIT=0, JSC_useOMGJIT=0; without JSC_useBBQJIT the modules do not compile). Not in it: WebGPU, the GPU's process, a disk's speed (its files are the tool's, hundreds of times slower than Chrome's own), and how macOS compresses pages. Two runs differ by some 150 MB, and by how far the program came: set the frames beside.
 
+### What does each thread of a program's tab in WebKit do, by time: translated code by its tier, the interpreter, a function of ours, and what of the engine runs under that function?
+
+[`run/webkit-samples.mjs`](run/webkit-samples.mjs): `node tools/run/webkit-samples.mjs <program.exe | bundle-id> --symbols DIR [--seconds 60] [--windows 20-30,45-60] [--from r3ee0000-r4300000 --for 11.5] [--under NAME] [--args '...'] [--dist DIR] [--memory MB] [--top 15] [--times 50] [--threads 3]`
+
+```
+Mozilla/5.0 (X11; Ubuntu; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15
+from 15.4 to 26.9 s, a sample each 20 ms
+thread 32764: 474 samples
+    165  34.8 %  translated code, OMG
+    141  29.7 %  our JavaScript
+     71  15.0 %  the interpreter
+     50  10.5 %  translated code, BBQ
+     26   5.5 %  other wasm: .wasm-function[]
+     11   2.3 %  the engine alone
+     10   2.1 %  other wasm: .wasm-function[r*-copies]
+ our functions:
+     11   2.3 %  enterAbove#Byr8nS
+      9   1.9 %  ask#CgKePR
+      9   1.9 %  entryOf#A0BsL2
+      5   1.1 %  halveCounts#ElaGvc
+      4   0.8 %  crc32#AAZ2v7
+      4   0.8 %  run#Cw5xlt
+      4   0.8 %  applyBuilt#BXaboJ
+      3   0.6 %  (no name)#BOHPoc
+ under runSlice:
+      1   0.2 %  InlineCache: get_by_id_slow > operationGetByIdGaveUp (JITOperations.cpp:520) > get (JSCJSValueInlines.h:357) > getPropertySlot (JSCJS
+      1   0.2 %  InlineCache: get_by_id_slow > operationGetByIdGaveUp (JITOperations.cpp:520) > get (JSCJSValueInlines.h:357) > getPropertySlot (JSCJS
+no losses
+```
+
+From `node tools/run/webkit-samples.mjs doom3 --symbols DIR --seconds 35 --from r3ee0000-r4300000 --for 11.5 --under runSlice --top 8 --threads 1 --args '+set com_skipIntroVideos 1 +set r_fullscreen 0 +map game/demo_mc_underground' on a build with names of dev ddb230591, Cellar ea3a2026, WebKitGTK 2.52.6, 4 cores, 2026-12-25; lines cut at 150`. A sample is a thread that ran or was ready to: 575 samples is a full core for these 11.5 s, and what is missing slept. The share of a function is its own time with the engine's under it, not its callees'; one the compiler took into a caller wears the caller's name, as performance.now() did under runSlice. `under` gives the engine's stack from our function down: get_by_id_slow there is a property lookup whose cache gave up, WasmThunk is only the way into wasm. A few samples show that a thing is there, not how long it takes.
+
 ### Whose is the memory of a program's tab in WebKit, by the function that asked for it: our JavaScript, its compilers, wasm's records, machine code?
 
 [`run/webkit-holds.mjs`](run/webkit-holds.mjs): `node tools/run/webkit-holds.mjs <bundle-id> --symbols DIR [--seconds 180] [--args '...'] [--dist DIR] [--memory MB] [--cork JSON] [--places 3] [--stacks FILE]`
@@ -1759,6 +1791,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 
 ### `lib/`
 
+- [`lib/jit-names.mjs`](lib/jit-names.mjs) - The machine code a JavaScript engine made, by name at an address and a time, from its JITDump
 - [`lib/memory-road-arm.mjs`](lib/memory-road-arm.mjs) - One arm of bench/memory-road.mjs: a program at two lengths, their difference timed, and the road its memory was on, the same in node and in a page's worker
 - [`lib/capture-borrower.mjs`](lib/capture-borrower.mjs) - The program's memory a graphics capture kept, as a played device made again in Node reads it: what each call read, laid where it read it
 - [`lib/piece-file.mjs`](lib/piece-file.mjs) - A gzip file written a piece at a time as a run makes it, whole up to its last piece however the run ended

@@ -252,6 +252,23 @@
    "read": "The rows are the page's process, resident, with the frames the program has shown. The last reading is taken apart by what its mappings are: WebKit's allocator names none, so what is not a file, machine code or the bottle goes by the mapping's size; the JavaScript heaps, wasm's own tables and the engine's notes on our code are all in it. A byte of wasm held costs the tab some 3.9 in a game (webkit-holds.mjs), 2.6 compiled and never run, 7.5 where all of it is hot. The program's memory is told apart: a page of zeros in it costs what any page does, and WebKit writes them itself over all that a memory grows by. With --gc a heap is a thread: the log has a line for a collection that was, none for one that does not come, so what was made since the last is in neither figure: the engine puts a collection off by the length of every buffer alive. The run asks our engine for nothing until its last reading is taken. Switches of the engine go by the environment (JSC_useDFGJIT=0, JSC_useOMGJIT=0; without JSC_useBBQJIT the modules do not compile). Not in it: WebGPU, the GPU's process, a disk's speed (its files are the tool's, hundreds of times slower than Chrome's own), and how macOS compresses pages. Two runs differ by some 150 MB, and by how far the program came: set the frames beside."
   },
   {
+   "path": "tools/run/webkit-samples.mjs",
+   "category": "run",
+   "kind": "instrument",
+   "browser": false,
+   "question": "What does each thread of a program's tab in WebKit do, by time: translated code by its tier, the interpreter, a function of ours, and what of the engine runs under that function?",
+   "command": "node tools/run/webkit-samples.mjs <program.exe | bundle-id> --symbols DIR [--seconds 60] [--windows 20-30,45-60] [--from r3ee0000-r4300000 --for 11.5] [--under NAME] [--args '...'] [--dist DIR] [--memory MB] [--top 15] [--times 50] [--threads 3]",
+   "tests": [
+    "tools/run/webkit-samples.test.js"
+   ],
+   "parts": [
+    "tools/run/stack-samples.c"
+   ],
+   "sample": "Mozilla/5.0 (X11; Ubuntu; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15\nfrom 15.4 to 26.9 s, a sample each 20 ms\nthread 32764: 474 samples\n    165  34.8 %  translated code, OMG\n    141  29.7 %  our JavaScript\n     71  15.0 %  the interpreter\n     50  10.5 %  translated code, BBQ\n     26   5.5 %  other wasm: .wasm-function[]\n     11   2.3 %  the engine alone\n     10   2.1 %  other wasm: .wasm-function[r*-copies]\n our functions:\n     11   2.3 %  enterAbove#Byr8nS\n      9   1.9 %  ask#CgKePR\n      9   1.9 %  entryOf#A0BsL2\n      5   1.1 %  halveCounts#ElaGvc\n      4   0.8 %  crc32#AAZ2v7\n      4   0.8 %  run#Cw5xlt\n      4   0.8 %  applyBuilt#BXaboJ\n      3   0.6 %  (no name)#BOHPoc\n under runSlice:\n      1   0.2 %  InlineCache: get_by_id_slow > operationGetByIdGaveUp (JITOperations.cpp:520) > get (JSCJSValueInlines.h:357) > getPropertySlot (JSCJS\n      1   0.2 %  InlineCache: get_by_id_slow > operationGetByIdGaveUp (JITOperations.cpp:520) > get (JSCJSValueInlines.h:357) > getPropertySlot (JSCJS\nno losses",
+   "source": "node tools/run/webkit-samples.mjs doom3 --symbols DIR --seconds 35 --from r3ee0000-r4300000 --for 11.5 --under runSlice --top 8 --threads 1 --args '+set com_skipIntroVideos 1 +set r_fullscreen 0 +map game/demo_mc_underground' on a build with names of dev ddb230591, Cellar ea3a2026, WebKitGTK 2.52.6, 4 cores, 2026-12-25; lines cut at 150",
+   "read": "A sample is a thread that ran or was ready to: 575 samples is a full core for these 11.5 s, and what is missing slept. The share of a function is its own time with the engine's under it, not its callees'; one the compiler took into a caller wears the caller's name, as performance.now() did under runSlice. `under` gives the engine's stack from our function down: get_by_id_slow there is a property lookup whose cache gave up, WasmThunk is only the way into wasm. A few samples show that a thing is there, not how long it takes."
+  },
+  {
    "path": "tools/run/webkit-holds.mjs",
    "category": "run",
    "kind": "instrument",
@@ -1564,6 +1581,17 @@
    "sample": "quantum    20011  100308593 instructions  exit 0, ^wrong (\\d+): 0\nquantum    30011  100308593 instructions  exit 0, ^wrong (\\d+): 0\nquantum    50021  100308593 instructions  exit 0, ^wrong (\\d+): 0\nquantum    70001  100308593 instructions  exit 0, ^wrong (\\d+): 0\nquantum   100003  100308593 instructions  exit 0, ^wrong (\\d+): 2\nquantum   130003  100308575 instructions  exit 0, ^wrong (\\d+): 1\nquantum   170003  100308575 instructions  exit 0, ^wrong (\\d+): 0\nquantum   250007  100308575 instructions  exit 0, ^wrong (\\d+): 1\nquantum   500009  100308575 instructions  exit 0, ^wrong (\\d+): 0\nquantum  1000003  100308575 instructions  exit 0, ^wrong (\\d+): 0\n\n10 runs, outcomes: 3\n  7 x exit 0, ^wrong (\\d+): 0: --quantum 20011 repeats it\n  1 x exit 0, ^wrong (\\d+): 2: --quantum 100003 repeats it\n  2 x exit 0, ^wrong (\\d+): 1: --quantum 130003 repeats it",
    "source": "node tools/run/quantum-sweep.mjs modules/core/test/fixtures/archive.exe --args '|opens 500 20000 1' --file archive.iwd='C:\\Game\\archive.iwd' --count '^wrong (\\d+)' (the archive as repeatable-run.itest.js makes it)",
    "read": "A line a quantum: the instructions run and what the counts came to. Then each outcome once, with a quantum that gives it: that one is run a second time, and `came out OTHERWISE` (exit code 1) says the program does not repeat, so no line above can be relied on. Here two threads share an archive with no lock, and a wrong lookup shows at three quanta of ten. One executor and one process only."
+  },
+  {
+   "path": "tools/lib/jit-names.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "The machine code a JavaScript engine made, by name at an address and a time, from its JITDump",
+   "command": "",
+   "tests": [
+    "tools/lib/jit-names.test.js"
+   ]
   },
   {
    "path": "tools/lib/memory-road-arm.mjs",
