@@ -7894,6 +7894,7 @@ export function createRenderer(services){
         let passSlots = 0;
         /** @type {any} */
         let passDepth = null;
+        let passStencil = 0;
 
         const closePass = ()=>{
             pass = null;
@@ -7980,6 +7981,7 @@ export function createRenderer(services){
             passDepth = depth;
             // What a new pass compares against, and blends by, until a draw
             // says otherwise.
+            passStencil = 0;
             passBlend.fill(0);
             return pass;
         };
@@ -8201,7 +8203,11 @@ export function createRenderer(services){
                     current.setBindings(index, pipeline.groupLayouts[index],
                         command.groups[index], STAGE_LABELS[index]);
                 }
-                current.setStencilReference(command.stencilRef);
+                if (passStencil !== command.stencilRef)
+                {
+                    current.setStencilReference(command.stencilRef);
+                    passStencil = command.stencilRef;
+                }
                 const { blendFactor } = command;
                 if (passBlend[0] !== blendFactor[0] || passBlend[1] !== blendFactor[1]
                     || passBlend[2] !== blendFactor[2] || passBlend[3] !== blendFactor[3])

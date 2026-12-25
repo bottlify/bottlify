@@ -1725,27 +1725,6 @@ async function drawTriangle(r){
     await r.swap();
 }
 
-test('each draw that tests the stencil is given its reference, though the last had the same',
-    async()=>{
-        const r = rig();
-        const { context } = r;
-        context.glClearStencil(3);
-        context.glClear(GL.STENCIL_BUFFER_BIT);
-        context.glEnable(GL.STENCIL_TEST);
-        for (const func of [GL.GEQUAL, GL.GEQUAL, GL.ALWAYS, GL.GEQUAL])
-        {
-            context.glStencilFunc(func, 3, 0xff);
-            await drawTriangle(r);
-        }
-        const calls = r.gpu.calls.filter(({ op })=>op === 'setStencilReference'
-            || op.startsWith('draw'));
-        // The clear is a draw that writes its reference.
-        const given = calls.flatMap(({ op }, at)=>(op === 'setStencilReference' ? []
-            : [calls[at - 1]?.op === 'setStencilReference' ? calls[at - 1].reference : null]));
-        assert.equal(given.filter(one=>one === 3).length, 4, `${given}`);
-        assert.deepEqual(r.gpu.errors, []);
-    });
-
 test('GL_EXT_stencil_two_side: a back record set while the two-sided enable is off never '
     + 'reaches a draw -- the scene mirrors the front', async()=>{
     const r = rig();

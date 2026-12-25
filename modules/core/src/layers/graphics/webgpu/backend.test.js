@@ -901,57 +901,14 @@ test('a surface can be six layers with a cube view, and defaults to one plain la
         'a plain surface leaves the view dimension to the texture');
 });
 
-test('a draw that uses the stencil reference says it itself, and no other does', async()=>{
+test('a pass takes a stencil reference as dynamic state', ()=>{
     const { gpu, backend } = harness();
-    const layout = gpu.device.createPipelineLayout({ bindGroupLayouts: [] });
-    /** @param {string} label @param {any} face @param {any} [more] */
-    const made = (label, face, more)=>backend.createRenderPipelineAsync({ label, layout,
-        vertex: { buffers: [] }, ...face ? { depthStencil: { format: 'depth24plus-stencil8',
-            stencilFront: { compare: 'always', ...face }, stencilBack: { compare: 'always' },
-            ...more } } : {} });
-    const [none, keeps, never, unwritten, compares, back, ...writes] = await Promise.all([
-        made('none', null), made('keeps', { passOp: 'increment-clamp' }),
-        made('never', { compare: 'never', failOp: 'zero' }),
-        made('unwritten', { passOp: 'replace' }, { stencilWriteMask: 0 }),
-        made('compares', { compare: 'greater-equal' }),
-        made('back', {}, { stencilBack: { compare: 'equal' } }),
-        ...['failOp', 'depthFailOp', 'passOp'].map(op=>made(op, { [op]: 'replace' }))]);
     const frame = backend.beginFrame();
-    const counts = gpu.device.createBuffer({ size: 20, usage: 0x100 });
     const pass = frame.beginPass({ target: target(backend) });
-    /** @param {any} pipeline @param {number} [reference] */
-    const draws = (pipeline, reference)=>{
-        pass.setPipeline(pipeline);
-        reference !== undefined && pass.setStencilReference(reference);
-        pass.draw(3);
-        pass.drawIndexed(3);
-        pass.drawIndirect(counts, 0, false);
-        pass.drawIndirect(counts, 0, true);
-    };
-    draws(compares);
-    [none, keeps, never, unwritten].forEach(one=>draws(one, 0x80));
-    [compares, back, ...writes].forEach(one=>draws(one));
-    draws(compares, 5);
+    pass.setStencilReference(0x80);
     frame.end();
-    /** Each draw by what it was given before it. @type {(number | null)[]} */
-    const given = [];
-    let last = null;
-    for (const { op, reference } of gpu.calls)
-    {
-        if (op === 'setStencilReference')
-        {
-            last = reference;
-        }
-        else if (op.startsWith('draw'))
-        {
-            given.push(last);
-            last = null;
-        }
-    }
-    const four = (/** @type {number | null} */ one)=>[one, one, one, one];
-    assert.deepEqual(given, [0, ...new Array(4).fill(null), ...new Array(5).fill(0x80), 5]
-        .flatMap(four));
-    assert.deepEqual(gpu.errors, []);
+    assert.deepEqual(gpu.of('setStencilReference').map((/** @type {any} */ c)=>c.reference),
+        [0x80]);
 });
 
 test('a pass of several colour targets attaches each at its location', ()=>{

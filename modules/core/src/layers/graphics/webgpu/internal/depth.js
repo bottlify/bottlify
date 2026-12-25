@@ -27,19 +27,6 @@ export const DEPTH_READ_GROUP = 64;
 export const MAX_GROUPS = 65535;
 
 /**
- * Whether a pipeline uses the pass's stencil reference: a face compares with it or writes it.
- *
- * @param {any} stencil  its `depthStencil` @returns {boolean}
- */
-export function refersToStencil(stencil){
-    const refers = (/** @type {any} */ face)=>face !== undefined
-        && ((face.compare ?? 'always') !== 'always' && face.compare !== 'never'
-            || stencil.stencilWriteMask !== 0 && (face.failOp === 'replace'
-                || face.depthFailOp === 'replace' || face.passOp === 'replace'));
-    return refers(stencil?.stencilFront) || refers(stencil?.stencilBack);
-}
-
-/**
  * The compute pass that loads every texel of a depth texture (and its
  * stencil) into words.
  *

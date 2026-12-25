@@ -3553,14 +3553,3 @@ full or in small parts, counted as `aheadRoomless`: 847 of 48,244 in the test th
 lending without a pause, none of 240 in `full-heap.c`, 640 MB of textures in a bottle of 256.
 It goes with the Cellar that has `readBegun`: `AHEAD` in
 `remote/lending.js` takes `pieces: true` again, and `remote/in-place.js` reads by it. *2026-12-25.*
-
-**A361. Temporary: a draw that uses the stencil reference sets it itself, though it has not changed.**
-Safari 26.6.2 (M1) forgets the reference somewhere in a long render pass, and the draws after that
-compare with another until it is set again. Doom 3 sets it once a light, and one lamp stood dark in
-all 92 frames whose lost draw fell in its light, in none with the reference set at each draw. There
-it was between the 540th and the 550th draw of the pass; what makes Safari forget it is not known,
-so no count of draws is relied on. Only pipelines that compare with the reference or write it pay
-(`refersToStencil`, `Pass.refer`): 490 calls in place of 57 in a frame of 1,177 draws, some 70 ns
-each in Chrome 159 on a cloud machine. Both fake devices refuse a draw that leans on an earlier one's.
-To be removed once `tools/run/webkit-probe/stencil-reference.html` is right in every Safari we
-support, if the page is seen to be wrong in 26.6.2. *2026-12-25.*

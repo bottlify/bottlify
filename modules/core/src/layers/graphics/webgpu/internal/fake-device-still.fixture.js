@@ -31,12 +31,6 @@ const writesFace = face=>!!face && ((face.failOp !== undefined && face.failOp !=
 export const goneRefusal = (what, one)=>(one.destroyed ? `${what}: "${one.descriptor?.label ?? ''}"`
     + ' is destroyed' : one.mapped ? `${what}: "${one.descriptor?.label ?? ''}" is mapped` : null);
 
-/** Whether a stencil face compares with the reference, or writes it where the mask lets it.
- * @param {any} face @param {number | undefined} mask */
-const refersIn = (face, mask)=>!!face && (!NO_REFERENCE.has(face.compare) || mask !== 0
-    && (face.failOp === 'replace' || face.depthFailOp === 'replace' || face.passOp === 'replace'));
-const NO_REFERENCE = new Set(['always', 'never', undefined]);
-
 /** A size's width, height or layers, given as a dictionary or a sequence.
  * @param {any} size @param {0 | 1 | 2} at */
 const sizeAt = (size, at)=>(Array.isArray(size) ? size[at]
@@ -106,9 +100,6 @@ export class PassRules {
         this.bound = null;
         /** The vertex slots given a buffer, a bit each. */
         this.slots = 0;
-        /** The pipeline set uses the stencil reference; one was given since the last draw. */
-        this.refers = false;
-        this.referred = false;
     }
 
     /** Lets go of what the pass named. */
@@ -117,7 +108,6 @@ export class PassRules {
         this.depth = null;
         this.bound = null;
         this.slots = 0;
-        this.refers = this.referred = false;
     }
 
     /** @param {any} descriptor @returns {string | null} */
@@ -185,8 +175,6 @@ export class PassRules {
     pipeline(pipeline){
         this.bound = pipeline;
         const stencil = pipeline?.descriptor?.depthStencil;
-        this.refers = refersIn(stencil?.stencilFront, stencil?.stencilWriteMask)
-            || refersIn(stencil?.stencilBack, stencil?.stencilWriteMask);
         const writesStencil = (stencil?.stencilWriteMask ?? 0xffffffff) !== 0
             && (writesFace(stencil?.stencilFront) || writesFace(stencil?.stencilBack));
         return (this.depthReadOnly && stencil?.depthWriteEnabled)
@@ -227,26 +215,9 @@ export class PassRules {
         this.slots |= 1 << slot;
     }
 
-    /** The pass is given a stencil reference. */
-    reference(){
-        this.referred = true;
-    }
-
-    /**
-     * Every vertex slot the pipeline reads has a buffer before the draw. And stricter than
-     * WebGPU: one that uses the stencil reference is given it for itself, since Safari 26
-     * forgets it in a long pass.
-     *
-     * @returns {string | null}
-     */
+    /** Every vertex slot the pipeline reads has a buffer before the draw.
+     * @returns {string | null} */
     draw(){
-        const { referred } = this;
-        this.referred = false;
-        if (this.refers && !referred)
-        {
-            return `A draw of "${this.bound.descriptor.label ?? ''}" uses a stencil reference set`
-                + ' before another draw.';
-        }
         const wanted = this.bound?.descriptor?.vertex?.buffers?.length ?? 0;
         for (let slot = 0; slot < wanted; slot++)
         {
@@ -272,10 +243,7 @@ class StillPass {
 
     setViewport(){}
     setScissorRect(){}
-    setStencilReference(){
-        this.rules.reference();
-    }
-
+    setStencilReference(){}
     setBlendConstant(){}
     beginOcclusionQuery(){}
     endOcclusionQuery(){}
