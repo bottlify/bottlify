@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Access, RegionKind, createRegionMap } from './regions.js';
+import { bytesMadeIn } from '../../graphics/opengl/allocation-by-file.fixture.js';
 import { createAccessors } from './accessors.js';
 import { decodeAnsiBytes } from '../../../system/text.js';
 import { DwordReader } from './reader.js';
@@ -167,6 +168,18 @@ test('a fold checks every region before the first borrowed byte', ()=>{
     assert.equal(visits, 0);
     assert.equal(foldBytes(0x1fff, 2, (sum, at, part)=>sum + part[0] + part[1], 0), 7);
     assert.equal(visits, 1);
+    // By place: the same check first, a memory's own where it has one, else its views.
+    const add = (/** @type {number} */ sum, /** @type {number} */ _, /** @type {Uint8Array} */ bytes,
+        from = 0)=>sum + bytes[from] + bytes[from + 1];
+    assert.equal(createAccessors({ raw, regions: mapWithCode() }).foldRuns(0x1fff, 2, add, 0), 7);
+    assert.equal(visits, 2);
+    const whole = machine.readPhysical(0, 0x3000);
+    const placed = createAccessors({ regions: mapWithCode(), raw: { ...raw,
+        foldRuns: (address, length, take, seed)=>take(seed, 0, whole, address, length) } });
+    assert.throws(()=>placed.foldRuns(0x2fff, 2, ()=>assert.fail('partial read'), 0), /Unmapped/);
+    assert.equal(placed.foldRuns(0x1fff, 2, add, 0), 7);
+    assert.equal(placed.foldRuns(0x1fff, 0, ()=>assert.fail('empty read'), 5), 5);
+    assert.equal(visits, 2);
 });
 
 test('bytes read into a buffer check their span first, through the machine\'s copy or a fold',
@@ -725,6 +738,18 @@ test('a fill covers exactly its range, unaligned and across a page boundary', ()
     accessors.fillBytes(from, 0, 0);
     accessors.fillBytes(from, 0, -1);
     assert.equal(raw.bytes[from], 0xa5, 'an empty range writes nothing');
+});
+
+test('a fill the memory does itself makes nothing for one through the stores', async()=>{
+    const FILLS = 10_000;
+    const accessors = createAccessors({ raw: machineMemory(), regions: mapWithPages() });
+    const made = await bytesMadeIn('memory/internal/accessors.js', ()=>{
+        for (let i = 0; i < FILLS; i++)
+        {
+            accessors.fillBytes(0x4000, i & 0xff, 16);
+        }
+    }, { windows: 4 }) / FILLS;
+    assert.ok(made < 8, `${made} bytes a fill`);
 });
 
 test('a range of no bytes touches no memory: where nothing is mapped, or not for this', ()=>{

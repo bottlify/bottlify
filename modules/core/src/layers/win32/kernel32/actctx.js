@@ -619,9 +619,9 @@ export function createActivationContexts(host){
     /** A pointer-sized out (a SIZE_T, a ULONG_PTR, a HANDLE), when there is one.
      * @param {number} address @param {number} value */
     const writeSizeIf = (address, value)=>{
-        if (address !== 0)
+        if ((address >>> 0) !== 0)
         {
-            guest.setPtr(address, value);
+            guest.setPtr(wholeAddress(address), value);
         }
     };
     /** @param {number} code @param {number} [answer] */
@@ -1456,13 +1456,13 @@ export function createActivationContexts(host){
             + 'LPCTSTR lpStringToFind, PACTCTX_SECTION_KEYED_DATA ReturnedData)',
         /** @param {number[]} args */
         handler: ([flags, guid, id, key, data])=>{
-            if (data === 0 || key === 0)
+            if ((data >>> 0) === 0 || (key >>> 0) === 0)
             {
                 return fail(ERROR_INVALID_PARAMETER);
             }
-            const status = findString(flags, guid, id,
-                readKey(key),
-                data);
+            const status = findString(flags >>> 0, wholeAddress(guid), id >>> 0,
+                readKey(wholeAddress(key)),
+                wholeAddress(data));
             if (status !== STATUS_SUCCESS)
             {
                 return fail(errorOf(status));
@@ -1649,26 +1649,26 @@ export function createActivationContexts(host){
     const query = ([flags, handle, subInstance, kind, buffer, size, written])=>{
         const known = QUERY_ACTCTX_FLAG_USE_ACTIVE_ACTCTX | QUERY_ACTCTX_FLAG_ACTCTX_IS_HMODULE
             | QUERY_ACTCTX_FLAG_ACTCTX_IS_ADDRESS | QUERY_ACTCTX_FLAG_NO_ADDREF;
-        const target = (flags & ~known) === 0 ? queried(flags >>> 0, handle) : null;
+        const target = (flags & ~known) === 0 ? queried(flags >>> 0, handle >>> 0) : null;
         if (!target)
         {
             writeSizeIf(written, 0);
             return STATUS_INVALID_PARAMETER;
         }
-        const result = answer(target.context, target.handle, kind, subInstance,
-            buffer);
+        const result = answer(target.context, target.handle, kind >>> 0, subInstance >>> 0,
+            buffer >>> 0);
         if ('status' in result)
         {
             return result.status;
         }
-        if (size < result.bytes.length || (buffer === 0 && result.bytes.length > 0))
+        if ((size >>> 0) < result.bytes.length || ((buffer >>> 0) === 0 && result.bytes.length > 0))
         {
             writeSizeIf(written, result.bytes.length);
             return STATUS_BUFFER_TOO_SMALL;
         }
-        guest.setBytes(buffer, result.bytes);
+        guest.setBytes(wholeAddress(buffer), result.bytes);
         writeSizeIf(written, result.written ?? result.bytes.length);
-        if (kind === BASIC_INFORMATION && (flags & QUERY_ACTCTX_FLAG_NO_ADDREF) === 0)
+        if ((kind >>> 0) === BASIC_INFORMATION && (flags & QUERY_ACTCTX_FLAG_NO_ADDREF) === 0)
         {
             addRef(target.context && target.handle !== 0 ? target.context : null);
         }
@@ -1862,7 +1862,7 @@ export function createActivationContexts(host){
         sig: 'HANDLE CreateActCtx(PCACTCTXA pActCtx)',
         /** @param {number[]} args */
         handler: ([actctx])=>{
-            const request = readRequest(actctx, wide);
+            const request = readRequest(wholeAddress(actctx), wide);
             if ('error' in request)
             {
                 return fail(request.error, INVALID_HANDLE_VALUE);
@@ -1899,10 +1899,9 @@ export function createActivationContexts(host){
      * @param {(args: number[]) => number} handler
      */
     const fastcall = (name, parameters, handler)=>{
-        const sig = `void *${name}(${parameters.join(', ')})`;
         if (width.size === 8)
         {
-            return { sig, handler };
+            return { sig: `void *${name}(${parameters.join(', ')})`, handler };
         }
         const registers = parameters.length;
         let placed = 0;
@@ -1913,7 +1912,7 @@ export function createActivationContexts(host){
                 if (placed === 0)
                 {
                     const trap = builder.register(`<${name}>`,
-                        { sig, handler });
+                        { argBytes: registers * 4, handler });
                     const pushes = registers === 2 ? [0x52, 0x51] : [0x51];
                     const length = 1 + pushes.length + 1 + 5;
                     placed = (host.allocateCode ?? host.allocate)(length);
@@ -1933,7 +1932,7 @@ export function createActivationContexts(host){
             sig: 'NTSTATUS RtlActivateActivationContext(ULONG flags, HANDLE, ULONG_PTR *cookie)',
             /** @param {number[]} args */
             handler: ([, handle, cookie])=>{
-                const made = activate(handle);
+                const made = activate(handle >>> 0);
                 if (made === 0)
                 {
                     return STATUS_INVALID_PARAMETER;
@@ -1946,7 +1945,7 @@ export function createActivationContexts(host){
             sig: 'NTSTATUS RtlActivateActivationContextEx(ULONG, TEB *, HANDLE, ULONG_PTR *)',
             /** @param {number[]} args */
             handler: ([, , handle, cookie])=>{
-                const made = activate(handle);
+                const made = activate(handle >>> 0);
                 if (made === 0)
                 {
                     return STATUS_INVALID_PARAMETER;
@@ -2021,17 +2020,17 @@ export function createActivationContexts(host){
             sig: 'NTSTATUS RtlFindActivationContextSectionString(ULONG flags, const GUID *, '
                 + 'ULONG section, const UNICODE_STRING *, ACTCTX_SECTION_KEYED_DATA *)',
             /** @param {number[]} args */
-            handler: ([flags, guid, id, key, data])=>findString(flags, guid,
-                id,
-                readUnicodeString(key), data),
+            handler: ([flags, guid, id, key, data])=>findString(flags >>> 0, wholeAddress(guid),
+                id >>> 0,
+                readUnicodeString(wholeAddress(key)), wholeAddress(data)),
         },
         RtlFindActivationContextSectionGuid: {
             sig: 'NTSTATUS RtlFindActivationContextSectionGuid(ULONG flags, const GUID *, '
                 + 'ULONG section, const GUID *, ACTCTX_SECTION_KEYED_DATA *)',
             /** @param {number[]} args */
-            handler: ([flags, guid, id, key, data])=>findGuid(flags, guid,
-                id,
-                key, data),
+            handler: ([flags, guid, id, key, data])=>findGuid(flags >>> 0, wholeAddress(guid),
+                id >>> 0,
+                wholeAddress(key), wholeAddress(data)),
         },
         RtlQueryInformationActiveActivationContext: {
             sig: 'NTSTATUS RtlQueryInformationActiveActivationContext(ULONG, PVOID, SIZE_T, '
@@ -2091,11 +2090,11 @@ export function createActivationContexts(host){
             sig: 'BOOL ActivateActCtx(HANDLE hActCtx, ULONG_PTR *lpCookie)',
             /** @param {number[]} args */
             handler: ([handle, cookie])=>{
-                if (cookie === 0)
+                if (wholeAddress(cookie) === 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                const made = activate(handle);
+                const made = activate(handle >>> 0);
                 if (made === 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
@@ -2118,7 +2117,7 @@ export function createActivationContexts(host){
             /** @param {number[]} args */
             handler: ([flags, cookie])=>{
                 const done = deactivate(wholeAddress(cookie), undefined,
-                    (flags & DEACTIVATE_ACTCTX_FLAG_FORCE_EARLY_DEACTIVATION) !== 0);
+                    ((flags >>> 0) & DEACTIVATE_ACTCTX_FLAG_FORCE_EARLY_DEACTIVATION) !== 0);
                 return done === 'done' ? 1 : fail(done === 'early'
                     ? ERROR_SXS_EARLY_DEACTIVATION : ERROR_SXS_INVALID_DEACTIVATION);
             },
@@ -2129,7 +2128,7 @@ export function createActivationContexts(host){
             sig: 'BOOL GetCurrentActCtx(HANDLE *lphActCtx)',
             /** @param {number[]} args */
             handler: ([out])=>{
-                if (out === 0)
+                if (wholeAddress(out) === 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
@@ -2182,12 +2181,12 @@ export function createActivationContexts(host){
                 + 'const GUID *lpGuidToFind, PACTCTX_SECTION_KEYED_DATA ReturnedData)',
             /** @param {number[]} args */
             handler: ([flags, guid, id, key, data])=>{
-                if (data === 0 || key === 0)
+                if (wholeAddress(data) === 0 || wholeAddress(key) === 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                const status = findGuid(flags, guid, id,
-                    key, data);
+                const status = findGuid(flags >>> 0, wholeAddress(guid), id >>> 0,
+                    wholeAddress(key), wholeAddress(data));
                 if (status !== STATUS_SUCCESS)
                 {
                     return fail(errorOf(status));

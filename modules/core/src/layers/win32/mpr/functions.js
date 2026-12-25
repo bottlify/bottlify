@@ -110,7 +110,7 @@ export function createNetworkFunctions(host){
             {
                 return answer(ERROR_INVALID_PARAMETER);
             }
-            switch (scope)
+            switch (scope >>> 0)
             {
                 case RESOURCE_CONNECTED:
                 case RESOURCE_REMEMBERED:
@@ -162,8 +162,8 @@ export function createNetworkFunctions(host){
         noRoom: 8,
         /** @param {number[]} args */
         handler: ([path, level, , size])=>{
-            if (level !== UNIVERSAL_NAME_INFO_LEVEL
-                && level !== REMOTE_NAME_INFO_LEVEL)
+            if ((level >>> 0) !== UNIVERSAL_NAME_INFO_LEVEL
+                && (level >>> 0) !== REMOTE_NAME_INFO_LEVEL)
             {
                 return answer(ERROR_INVALID_LEVEL);
             }
@@ -234,7 +234,7 @@ export function createNetworkFunctions(host){
         WNetConnectionDialog: {
             sig: 'DWORD WNetConnectionDialog(HWND hwnd, DWORD dwType)',
             /** @param {number[]} args */
-            handler: ([, type])=>answer(type === 0 || (type & ~RESOURCE_TYPES) !== 0
+            handler: ([, type])=>answer((type >>> 0) === 0 || ((type >>> 0) & ~RESOURCE_TYPES) !== 0
                 ? ERROR_INVALID_PARAMETER : ERROR_NO_NETWORK),
         },
 

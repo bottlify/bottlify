@@ -594,6 +594,16 @@ const buffer = (size = 32, target = GL.ARRAY_BUFFER)=>(/** @type {Gl} */ gl)=>{
 /** A triangle over the whole picture, three positions of three floats. */
 const COVER = floats([-1, -1, 0, 3, -1, 0, -1, 3, 0]);
 
+/** Where the case of five names has its priorities. */
+const PRIORITIES_AT = DATA + 20;
+/** Textures 1 to 3, the first left bound to be read back. @param {Gl} gl */
+const prioritized = gl=>{
+    for (const name of [3, 2, 1])
+    {
+        gl('glBindTexture', GL.TEXTURE_2D, name);
+    }
+};
+
 /**
  * A draw's state: the triangle's positions in a buffer object (`client`: in
  * the program's memory), the vertex array on, a colour, and with `elements`
@@ -1091,6 +1101,22 @@ const CASES = {
         { label: 'far at near',
             args: [...d(-1), ...d(1), ...d(-1), ...d(1), ...d(2), ...d(2)],
             error: GL.INVALID_VALUE },
+    ],
+    glPrioritizeTextures: [
+        { label: 'textures, one out of range each way, a name of none and 0 among them',
+            args: [5, 'data', PRIORITIES_AT], data: [1, 0, 9, 2, 3, ...floats([0.25, 0.5, 0.75, 7,
+                -1])], before: prioritized, error: GL.NO_ERROR },
+        { label: 'one', args: [1, 'data', DATA + 4], data: [1, f(0.5)], before: prioritized },
+        { label: 'one twice, the last counts', args: [2, 'data', DATA + 8],
+            data: [1, 1, ...floats([0.5, 0.125])], before: prioritized },
+        { label: 'none', args: [0, 'data', DATA], error: GL.NO_ERROR },
+        { label: 'fewer than none', args: [-1, 'data', DATA], error: GL.INVALID_VALUE },
+        { label: 'as many as a record takes', args: [512, 'data', DATA + 2048],
+            data: [...new Array(511).fill(9), 1, ...floats(new Array(512).fill(0.5))],
+            before: prioritized },
+        { label: 'more than it takes', args: [513, 'data', DATA + 2052],
+            data: [...new Array(512).fill(9), 1, ...floats(new Array(513).fill(0.5))],
+            before: prioritized },
     ],
     glProgramEnvParameter4fvARB: [
         { label: 'a vertex parameter', args: [GL.VERTEX_PROGRAM_ARB, 3, 'data'], data: VECTOR,
@@ -2167,6 +2193,94 @@ const HANGS = {
             step('glBufferDataARB', GL.ARRAY_BUFFER, 16, 0, GL.STATIC_DRAW)],
         error: GL.INVALID_OPERATION,
     },
+    'a part past the end of its buffer': {
+        seen: [step('glBindBufferARB', GL.ARRAY_BUFFER, 1),
+            step('glBufferDataARB', GL.ARRAY_BUFFER, 32, 0, GL.STATIC_DRAW),
+            step('glBufferSubDataARB', GL.ARRAY_BUFFER, 0, 16, 'data'),
+            step('glBufferSubDataARB', GL.ARRAY_BUFFER, 16, 16, 'data')],
+        then: [step('glBufferSubDataARB', GL.ARRAY_BUFFER, 24, 16, 'data')],
+        error: GL.INVALID_VALUE,
+    },
+    'a store made smaller than the part': {
+        seen: [step('glBindBufferARB', GL.ARRAY_BUFFER, 1),
+            step('glBufferDataARB', GL.ARRAY_BUFFER, 8, 0, GL.STATIC_DRAW),
+            step('glBufferDataARB', GL.ARRAY_BUFFER, 32, 0, GL.STATIC_DRAW),
+            step('glBufferSubDataARB', GL.ARRAY_BUFFER, 16, 16, 'data')],
+        then: [step('glBufferDataARB', GL.ARRAY_BUFFER, 8, 0, GL.STATIC_DRAW),
+            step('glBufferSubDataARB', GL.ARRAY_BUFFER, 16, 16, 'data')],
+        error: GL.INVALID_VALUE,
+    },
+    'a part of a buffer mapped since': {
+        seen: [step('glBindBufferARB', GL.ARRAY_BUFFER, 1),
+            step('glBufferDataARB', GL.ARRAY_BUFFER, 32, 0, GL.STATIC_DRAW),
+            step('glBufferSubDataARB', GL.ARRAY_BUFFER, 16, 16, 'data')],
+        then: [{ make: gl=>gl('glMapBufferARB', GL.ARRAY_BUFFER, GL.WRITE_ONLY) },
+            step('glBufferSubDataARB', GL.ARRAY_BUFFER, 16, 16, 'data')],
+        error: GL.INVALID_OPERATION,
+    },
+    'a part of a buffer deleted, its name given again': {
+        seen: [step('glBindBufferARB', GL.ARRAY_BUFFER, 1),
+            step('glBufferDataARB', GL.ARRAY_BUFFER, 32, 0, GL.STATIC_DRAW),
+            step('glBufferSubDataARB', GL.ARRAY_BUFFER, 16, 16, 'data')],
+        then: [{ host: 'glDeleteBuffersARB', args: [1, 'data'], data: [1] },
+            { host: 'glGenBuffersARB', args: [1, 'out'], out: 4 },
+            step('glBindBufferARB', GL.ARRAY_BUFFER, 1),
+            step('glBufferDataARB', GL.ARRAY_BUFFER, 8, 0, GL.STATIC_DRAW),
+            step('glBufferSubDataARB', GL.ARRAY_BUFFER, 16, 16, 'data')],
+        error: GL.INVALID_VALUE,
+    },
+    'a part of a buffer deleted and bound again with no store': {
+        seen: [step('glBindBufferARB', GL.ARRAY_BUFFER, 1),
+            step('glBufferDataARB', GL.ARRAY_BUFFER, 32, 0, GL.STATIC_DRAW),
+            step('glBufferSubDataARB', GL.ARRAY_BUFFER, 16, 16, 'data')],
+        then: [{ host: 'glDeleteBuffersARB', args: [1, 'data'], data: [1] },
+            step('glBindBufferARB', GL.ARRAY_BUFFER, 1),
+            step('glBufferSubDataARB', GL.ARRAY_BUFFER, 16, 16, 'data')],
+        error: GL.INVALID_VALUE,
+    },
+    'a store made smaller by a call too large for the ring': {
+        seen: [step('glBindBufferARB', GL.ARRAY_BUFFER, 1),
+            step('glBufferDataARB', GL.ARRAY_BUFFER, 40000, 0, GL.STATIC_DRAW),
+            step('glBufferSubDataARB', GL.ARRAY_BUFFER, 30000, 16, 'data')],
+        then: [atHost('glBufferDataARB', GL.ARRAY_BUFFER, 20000, 0, GL.STATIC_DRAW),
+            step('glBufferSubDataARB', GL.ARRAY_BUFFER, 30000, 16, 'data')],
+        error: GL.INVALID_VALUE,
+    },
+    'a store made for good, and smaller': {
+        seen: [step('glBindBufferARB', GL.ARRAY_BUFFER, 1),
+            step('glBufferDataARB', GL.ARRAY_BUFFER, 32, 0, GL.STATIC_DRAW),
+            step('glBufferSubDataARB', GL.ARRAY_BUFFER, 16, 16, 'data')],
+        then: [atHost('glBufferStorage', GL.ARRAY_BUFFER, 8, 0, GL.DYNAMIC_STORAGE_BIT),
+            step('glBufferSubDataARB', GL.ARRAY_BUFFER, 16, 16, 'data')],
+        error: GL.INVALID_VALUE,
+    },
+    'a buffer deleted, and made smaller, by a list': {
+        seen: [step('glBindBufferARB', GL.ARRAY_BUFFER, 1),
+            step('glBufferDataARB', GL.ARRAY_BUFFER, 32, 0, GL.STATIC_DRAW),
+            step('glBufferSubDataARB', GL.ARRAY_BUFFER, 16, 16, 'data')],
+        then: [atHost('glNewList', 1, GL.COMPILE_AND_EXECUTE),
+            { host: 'glDeleteBuffersARB', args: [1, 'data'], data: [1] },
+            atHost('glEndList'), step('glBindBufferARB', GL.ARRAY_BUFFER, 1),
+            step('glBufferSubDataARB', GL.ARRAY_BUFFER, 16, 16, 'data')],
+        error: GL.INVALID_VALUE,
+    },
+    'a store made smaller while a list is compiled': {
+        seen: [step('glBindBufferARB', GL.ARRAY_BUFFER, 1),
+            step('glBufferDataARB', GL.ARRAY_BUFFER, 32, 0, GL.STATIC_DRAW),
+            step('glBufferSubDataARB', GL.ARRAY_BUFFER, 16, 16, 'data')],
+        then: [atHost('glNewList', 1, GL.COMPILE),
+            step('glBufferDataARB', GL.ARRAY_BUFFER, 8, 0, GL.STATIC_DRAW),
+            atHost('glEndList'), atHost('glCallList', 1),
+            step('glBufferSubDataARB', GL.ARRAY_BUFFER, 16, 16, 'data')],
+        error: GL.INVALID_VALUE,
+    },
+    'a part that begins before its buffer': {
+        seen: [step('glBindBufferARB', GL.ARRAY_BUFFER, 1),
+            step('glBufferDataARB', GL.ARRAY_BUFFER, 32, 0, GL.STATIC_DRAW),
+            step('glBufferSubDataARB', GL.ARRAY_BUFFER, 0, 16, 'data')],
+        then: [step('glBufferSubDataARB', GL.ARRAY_BUFFER, -8, 16, 'data')],
+        error: GL.INVALID_VALUE,
+    },
     'an open primitive': {
         seen: [step('glLoadIdentity'), step('glBegin', GL.LINES), step('glEnd')],
         then: [step('glBegin', GL.LINES), step('glLoadIdentity')],
@@ -2237,8 +2351,99 @@ test('a frame made again raises no doubt, however many calls of a kind it makes'
     ];
     const { wrong, doubts } = sequence([...frame, ...frame, ...frame]);
     assert.deepEqual(wrong, []);
-    assert.deepEqual(doubts.errors, { asked: 3, sure: 2 });
+    assert.deepEqual(doubts.errors, { asked: 3, sure: 2, unread: 2 });
     assert.equal(doubts.runs.doubtful, 1);
+});
+
+test('what a load named and no frame asks for puts nothing of a frame in doubt', ()=>{
+    // A level's names, three times the places there are, then frames of a few hundred of them.
+    const load = Array.from({ length: 3000 }, (_, i)=>step('glBindTexture', GL.TEXTURE_2D, i + 1));
+    const random = seeded(3);
+    const used = Array.from({ length: 300 }, ()=>1 + Math.floor(random() * 3000));
+    const image = atHost('glTexImage2D', GL.TEXTURE_2D, 0, GL.RGBA, 1, 1, 0, GL.RGBA,
+        GL.UNSIGNED_BYTE, 0);
+    /** Ten runs, the first with every clear there is. */
+    const frame = Array.from({ length: 10 }, (_, part)=>[
+        ...(part ? [GL.DEPTH_BUFFER_BIT] : [GL.COLOR_BUFFER_BIT, GL.DEPTH_BUFFER_BIT,
+            GL.STENCIL_BUFFER_BIT, GL.DEPTH_BUFFER_BIT | GL.STENCIL_BUFFER_BIT]).map(mask=>
+            step('glClear', mask)),
+        ...used.slice(part * 30, part * 30 + 30).map(name=>
+            step('glBindTexture', GL.TEXTURE_2D, name)),
+        atHost('glFlush')]).flat();
+    const frames = (/** @type {number} */ count)=>Array.from({ length: count }, ()=>frame).flat();
+    // Images enough to fill the clears' places too, each a key they had not.
+    const before = [...load, ...Array.from({ length: 12 }, ()=>[image,
+        ...frame.slice(0, 4), atHost('glFlush')]).flat(), ...frames(6)];
+    const settled = sequence(before);
+    const after = sequence([...before, ...frames(10), image, ...frames(3)]);
+    assert.deepEqual(after.wrong, []);
+    // Thirteen frames of ten runs: some of the frame after the image, and no other.
+    const doubtful = after.doubts.runs.doubtful - settled.doubts.runs.doubtful;
+    assert.ok(doubtful >= 1 && doubtful <= 3, `${doubtful}: ${JSON.stringify(after.doubts.by)}`);
+});
+
+test('clears are in no doubt a frame after an image, whichever places their keys share', ()=>{
+    const masks = [GL.COLOR_BUFFER_BIT, GL.DEPTH_BUFFER_BIT, GL.STENCIL_BUFFER_BIT,
+        GL.COLOR_BUFFER_BIT | GL.DEPTH_BUFFER_BIT, GL.DEPTH_BUFFER_BIT | GL.STENCIL_BUFFER_BIT];
+    const frame = [...masks.map(mask=>step('glClear', mask)), atHost('glFlush')];
+    const image = atHost('glTexImage2D', GL.TEXTURE_2D, 0, GL.RGBA, 1, 1, 0, GL.RGBA,
+        GL.UNSIGNED_BYTE, 0);
+    const doubtful = (/** @type {number} */ frames)=>sequence(Array.from({ length: 60 }, ()=>
+        [image, ...Array.from({ length: frames }, ()=>frame).flat()]).flat())
+        .doubts.runs.doubtful;
+    assert.equal(doubtful(8), doubtful(4), 'no image leaves two of them in doubt for good');
+});
+
+test('buffers written again, whole and in parts, are in no doubt, whatever else is bound', ()=>{
+    // A vertex cache's frame: more pairs of a vertex and an index buffer than any table holds.
+    const frame = [
+        ...Array.from({ length: 120 }, (_, i)=>[
+            step('glBindBufferARB', GL.ELEMENT_ARRAY_BUFFER, 200 + i % 7),
+            step('glBindBufferARB', GL.ARRAY_BUFFER, 1 + i),
+            step('glBufferDataARB', GL.ARRAY_BUFFER, 64, 0, GL.STREAM_DRAW),
+            step('glBufferSubDataARB', GL.ARRAY_BUFFER, i % 5 * 8, 16 + i % 3 * 8, 'data')]).flat(),
+        atHost('glGetError'),
+    ];
+    const { wrong, doubts } = sequence([...frame, ...frame, ...frame]);
+    assert.deepEqual(wrong, []);
+    assert.equal(doubts.runs.doubtful, 1, JSON.stringify(doubts.by));
+});
+
+test('an error nobody asked for leaves the runs after it in no doubt, and is there when asked',
+    ()=>{
+        const frame = [step('glEnable', GL.BLEND), step('glDepthFunc', GL.LESS),
+            atHost('glFlush')];
+        const { wrong, answers, doubts } = sequence([...frame, step('glEnable', BAD),
+            atHost('glFlush'), ...frame, ...frame, ...frame, ...frame, atHost('glHint', BAD, BAD),
+            ...frame, ...frame, ...frame, atHost('glGetError'), atHost('glGetError')]);
+        assert.deepEqual(wrong, []);
+        assert.deepEqual(answers.slice(-2), [GL.INVALID_ENUM, GL.NO_ERROR]);
+        // The first frame, the error, and a frame after each of the two.
+        assert.ok(doubts.runs.doubtful <= 4, JSON.stringify(doubts));
+        assert.deepEqual(doubts.failed, { 'a run doubted at glEnable 0x500': 1,
+            'glHint 0x500': 1 });
+    });
+
+test('names generated and images given leave in no doubt what they do not decide', ()=>{
+    const frame = [step('glEnable', GL.BLEND), step('glBindTexture', GL.TEXTURE_2D, 1),
+        step('glTexParameteri', GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.LINEAR),
+        atHost('glFlush')];
+    const { wrong, doubts } = sequence([...frame,
+        { host: 'glGenTextures', args: [2, 'out'], out: 8 }, ...frame,
+        { host: 'glGenBuffersARB', args: [2, 'out'], out: 8 }, ...frame,
+        atHost('glTexImage2D', GL.TEXTURE_2D, 0, GL.RGBA, 4, 4, 0, GL.RGBA, GL.UNSIGNED_BYTE, 0),
+        ...frame]);
+    assert.deepEqual(wrong, []);
+    assert.equal(doubts.runs.doubtful, 1, JSON.stringify(doubts));
+});
+
+test('glGetError is answered with the ring unread where nothing in it is in doubt', ()=>{
+    const frame = [step('glEnable', GL.BLEND), step('glDepthFunc', GL.LESS), atHost('glGetError')];
+    const { wrong, doubts } = sequence([...frame, ...frame, ...frame, step('glEnable', BAD),
+        atHost('glGetError'), ...frame]);
+    assert.deepEqual(wrong, []);
+    assert.equal(doubts.errors.asked, 5);
+    assert.equal(doubts.errors.unread, 2, JSON.stringify(doubts));
 });
 
 test('names a routine bound are handed out by no glGen, and are again once deleted', ()=>{
@@ -2331,3 +2536,27 @@ test('a ring played while its thread stands inside a routine settles no doubt', 
     ring.gl('glGetError');
     assert.equal(settled(), before + 1);
 });
+
+test('the priorities a list holds are those given as it was made, and each texture has its own',
+    ()=>{
+        /** @param {string} how @param {number[]} data @returns {Step} */
+        const give = (how, data)=>({ [how]: 'glPrioritizeTextures',
+            args: [data.length / 2, 'data', DATA + data.length * 2], data });
+        /** @param {number} name @returns {Step[]} */
+        const priorityOf = name=>[{ ring: 'glBindTexture', args: [GL.TEXTURE_2D, name] },
+            { host: 'glGetTexParameterfv', args: [GL.TEXTURE_2D, GL.TEXTURE_PRIORITY, 'out'],
+                out: 4 }];
+        const { wrong, answers, trapped } = sequence([
+            ...[1, 2, 3].map(name=>({ ring: 'glBindTexture', args: [GL.TEXTURE_2D, name] })),
+            { host: 'glNewList', args: [1, GL.COMPILE] },
+            give('ring', [1, 2, f(0.25), f(0.5)]),
+            { host: 'glEndList' },
+            give('ring', [1, 2, 3, f(1), f(0), f(0.75)]),
+            ...priorityOf(1), ...priorityOf(2), ...priorityOf(3),
+            { host: 'glCallList', args: [1] },
+            ...priorityOf(1), ...priorityOf(2), ...priorityOf(3), { host: 'glGetError' }]);
+        assert.deepEqual(wrong, []);
+        assert.equal(trapped, 0);
+        assert.deepEqual(answers.filter(Array.isArray).map(([, bytes])=>
+            new Float32Array(new Uint8Array(bytes).buffer)[0]), [1, 0, 0.75, 0.25, 0.5, 0.75]);
+    });

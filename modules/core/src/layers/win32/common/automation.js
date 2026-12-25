@@ -16,7 +16,8 @@
 
 import { createComObject } from '../ole32/objects.js';
 import {
-    VT_BOOL, VT_BSTR, VT_BYREF, VT_DISPATCH, VT_I4, VT_UNKNOWN, VT_VARIANT,
+    VT_BOOL, VT_BSTR, VT_BYREF, VT_DATE, VT_DISPATCH, VT_EMPTY, VT_ERROR, VT_I4, VT_UNKNOWN,
+    VT_VARIANT,
 } from '../oleaut32/vartypes.js';
 import { ExternalError } from '../script/external.js';
 import {
@@ -58,18 +59,29 @@ const MAX_NAME = 256;
 export const refusal = hr=>new ExternalError(hr);
 
 /**
- * @typedef {'text' | 'long' | 'byte' | 'flag' | 'object' | 'unknown' | 'variant'} Type
- *     A BSTR (null for none), a LONG or an enum, a BYTE, a VARIANT_BOOL, an interface's pointer;
- *     `variant` is the address of a VARIANT the method fills (`fill`).
+ * @typedef {'text' | 'long' | 'byte' | 'flag' | 'object' | 'unknown' | 'variant' | 'value'
+ *     | 'date'} Type
+ *     A BSTR (null for none), a LONG or an enum, a BYTE, a VARIANT_BOOL, an interface's pointer,
+ *     which answered as 0 is none (S_FALSE); `variant` is the address of a VARIANT the method
+ *     fills (`fill`), `value` a VARIANT it is given (`Given`); of a `date`, a DATE, only the
+ *     place it takes is known.
+ */
+/**
+ * A VARIANT given by value: its type and what it holds, one that points at another followed.
+ * An argument a script left out is VT_ERROR, as a compiler passes it.
+ *
+ * @typedef {{ vt: number, value: any }} Given
  */
 
 /**
- * `type`, `get` and `put` are a property's, the rest a method's; `id` is the DISPID.
+ * `type`, `get` and `put` are a property's, the rest a method's; `id` is the DISPID, `optional`
+ * how many of the last arguments a script may leave out. A `put` of null is declared and not
+ * implemented. Each is given the object's state first and the object itself last.
  *
  * @template S
- * @typedef {{ id: number, name: string, type?: Type, get?: (state: S) => any,
- *     put?: (state: S, value: any) => any, takes?: Type[], gives?: Type,
- *     call?: (state: S, ...args: any[]) => any }} Member
+ * @typedef {{ id: number, name: string, type?: Type, get?: (state: S, object: any) => any,
+ *     put?: ((state: S, value: any, object: any) => any) | null, takes?: Type[], gives?: Type,
+ *     optional?: number, call?: (state: S, ...args: any[]) => any }} Member
  */
 
 /**
@@ -79,24 +91,30 @@ export const refusal = hr=>new ExternalError(hr);
  * @property {(api: string, detail: string) => void} [divergence]
  */
 
-/** @typedef {{ name: string, takes: Type[], gives: Type | null, run: Function | null }} Slot */
+/** @typedef {{ name: string, takes: Type[], gives: Type | null, run: Function | null,
+ *     optional?: number }} Slot */
 
 /**
  * A member's places in the vtable, a property's get before its put.
  *
  * @param {Member<any>} member @returns {{ get?: Slot, put?: Slot, call?: Slot }}
  */
-const slotsOf = ({ name, type, get, put, takes = [], gives, call })=>(type ? {
+const slotsOf = ({ name, type, get, put, takes = [], gives, optional, call })=>(type ? {
     get: { name: `get_${name}`, takes: [], gives: type, run: get ?? null },
-    ...put ? { put: { name: `put_${name}`, takes: [type], gives: null, run: put } } : {},
-} : { call: { name, takes, gives: gives ?? null, run: call ?? null } });
+    ...put !== undefined ? { put: { name: `put_${name}`, takes: [type], gives: null,
+        run: put } } : {},
+} : { call: { name, takes, gives: gives ?? null, run: call ?? null, optional } });
+
+/** The dwords an argument takes on the stack, and in the words the bridge hands over. */
+const wordsOf = (/** @type {Type} */ type)=>(type === 'value' ? 4 : type === 'date' ? 2 : 1);
 
 /** @type {Record<Type, string>} */
 const C_TYPES = { text: 'BSTR ', long: 'LONG ', byte: 'BYTE ', flag: 'VARIANT_BOOL ',
-    object: 'IDispatch *', unknown: 'IUnknown *', variant: 'VARIANT *' };
+    object: 'IDispatch *', unknown: 'IUnknown *', variant: 'VARIANT *', value: 'VARIANT ',
+    date: 'DATE ' };
 /** @type {Partial<Record<Type, number>>} */
 const VARTYPES = { text: VT_BSTR, long: VT_I4, flag: VT_BOOL, object: VT_DISPATCH,
-    unknown: VT_UNKNOWN };
+    unknown: VT_UNKNOWN, date: VT_DATE };
 
 /** A slot's signature, as its header has it. @param {Slot} slot */
 const signatureOf = ({ name, takes, gives })=>`HRESULT ${name}(${[
@@ -118,6 +136,31 @@ export function createAutomation(host){
     /** @param {number} pointer @param {number} slot @param {number[]} args */
     const callMethod = async(pointer, slot, args)=>
         (await com.call(guest.method(pointer, slot), [pointer, ...args], com.callerThread?.())) | 0;
+
+    /** @param {number} at  A VARIANT. @returns {Promise<Given>} */
+    const givenAt = async at=>{
+        const vt = guest.u16(at);
+        return vt === (VT_BYREF | VT_VARIANT) ? givenAt(guest.ptr(at + 8))
+            : { vt: vt & ~VT_BYREF, value: vt === VT_EMPTY || vt === VT_ERROR ? undefined
+                : await codec.read(at, false) };
+    };
+    /** A VARIANT as the bridge hands one over by value. @param {number[]} words */
+    const givenIn = async words=>{
+        const block = wholeAddress(com.allocate(VARIANT_SIZE));
+        if (block === 0)
+        {
+            throw refusal(E_OUTOFMEMORY);
+        }
+        try
+        {
+            words.forEach((word, index)=>guest.set32(block + index * 4, word));
+            return await givenAt(block);
+        }
+        finally
+        {
+            com.free(block);
+        }
+    };
 
     /** @param {Type} type @param {number} word  An argument as the bridge hands it. */
     const fromWord = (type, word)=>{
@@ -156,6 +199,10 @@ export function createAutomation(host){
      * @param {Type} type @param {number} at  Its VARIANT.
      */
     const fromVariant = async(type, at)=>{
+        if (type === 'value')
+        {
+            return givenAt(at);
+        }
         if (type === 'variant')
         {
             if (guest.u16(at) !== (VT_BYREF | VT_VARIANT))
@@ -236,19 +283,19 @@ export function createAutomation(host){
      * An object handed out: its pointer, which carries the one reference.
      *
      * @param {string} iid @param {import('../ole32/objects.js').ComInterfaceDescriptor} face
-     * @param {any} state
+     * @param {any} state @param {() => void} [destroy]
      */
-    const hand = (iid, face, state)=>
-        host.publish(createComObject(iid, { interfaces: [face], state }), iid);
+    const hand = (iid, face, state, destroy)=>
+        host.publish(createComObject(iid, { interfaces: [face], state, destroy }), iid);
 
-    /** @param {string} label @param {Slot} slot @returns {(state: any, args: any[]) => any} */
-    const running = (label, { name, run })=>(state, args)=>{
+    /** @param {string} label @param {Slot} slot @returns {(object: any, args: any[]) => any} */
+    const running = (label, { name, run })=>(object, args)=>{
         if (!run)
         {
             host.divergence?.(`${label}::${name}`, 'not implemented; refused');
             throw refusal(E_NOTIMPL);
         }
-        return run(state, ...args);
+        return run(object.state, ...args, object);
     };
 
     /** The HRESULT a call failed with. @param {unknown} e */
@@ -266,16 +313,17 @@ export function createAutomation(host){
      *
      * @template S
      * @param {string} label @param {string} iid @param {readonly Member<S>[]} members  in order
+     * @param {string[]} [also]  The interfaces it begins with or ends as, by their own names.
      */
-    const dual = (label, iid, members)=>{
+    const dual = (label, iid, members, also = [])=>{
         const places = members.map(member=>({ ...member, slots: slotsOf(member) }));
         const table = places.flatMap(({ slots })=>
             /** @type {Slot[]} */ ([slots.get, slots.put, slots.call].filter(Boolean)));
         const byName = new Map(places.map(place=>[foldName(place.name), place]));
         const byId = new Map(places.map(place=>[place.id, place]));
 
-        /** @param {any} state @param {number[]} args  Invoke's. @returns {Promise<number>} */
-        const invoke = async(state, [dispid, , , flags, params, result, exception])=>{
+        /** @param {any} object @param {number[]} args  Invoke's. @returns {Promise<number>} */
+        const invoke = async(object, [dispid, , , flags, params, result, exception])=>{
             const place = byId.get(dispid | 0);
             const at = wholeAddress(params);
             if (at === 0)
@@ -298,7 +346,7 @@ export function createAutomation(host){
             {
                 return DISP_E_NONAMEDARGS;
             }
-            if (count !== slot.takes.length)
+            if (count > slot.takes.length || count < slot.takes.length - (slot.optional ?? 0))
             {
                 return DISP_E_BADPARAMCOUNT;
             }
@@ -308,7 +356,8 @@ export function createAutomation(host){
             {
                 for (const [k, type] of slot.takes.entries())
                 {
-                    values.push(await fromVariant(type, variants + (count - 1 - k) * VARIANT_SIZE));
+                    values.push(k >= count ? { vt: VT_ERROR, value: undefined }
+                        : await fromVariant(type, variants + (count - 1 - k) * VARIANT_SIZE));
                 }
             }
             catch (e){
@@ -316,7 +365,7 @@ export function createAutomation(host){
             }
             try
             {
-                const answer = await running(label, slot)(state, values);
+                const answer = await running(label, slot)(object, values);
                 const out = wholeAddress(result);
                 if (slot.gives && out !== 0)
                 {
@@ -325,7 +374,7 @@ export function createAutomation(host){
                     await writeAnswer(slot.gives, out + 8, answer);
                     guest.set16(out, /** @type {number} */ (VARTYPES[slot.gives]));
                 }
-                else if (slot.gives === 'object' || slot.gives === 'unknown')
+                else if ((slot.gives === 'object' || slot.gives === 'unknown') && answer !== 0)
                 {
                     await callMethod(answer, RELEASE, []);
                 }
@@ -372,36 +421,45 @@ export function createAutomation(host){
                 invoke: (_object, [, names, count, , ids])=>{
                     // The names after the first are of arguments, which have none here.
                     const id = byName.get(foldName(guest.wstr(guest.ptr(names),
-                        MAX_NAME * 2)))?.id;
-                    for (let k = 0; k < count; k++)
+                        MAX_NAME)))?.id;
+                    for (let k = 0; k < count >>> 0; k++)
                     {
                         guest.set32(ids + k * 4,
                             k === 0 ? id ?? DISPID_UNKNOWN : DISPID_UNKNOWN);
                     }
-                    return id === undefined || count > 1 ? DISP_E_UNKNOWNNAME : S_OK;
+                    return id === undefined || count >>> 0 > 1 ? DISP_E_UNKNOWNNAME : S_OK;
                 } },
             { name: 'Invoke',
                 sig: 'HRESULT Invoke(DISPID dispIdMember, REFIID riid, LCID lcid, WORD wFlags, '
                     + 'DISPPARAMS *pDispParams, VARIANT *pVarResult, EXCEPINFO *pExcepInfo, '
                     + 'UINT *puArgErr)',
-                invoke: (object, args)=>invoke(object.state, args) },
+                invoke: (object, args)=>invoke(object, args) },
             ...table.map(slot=>({ name: slot.name, sig: signatureOf(slot),
                 invoke: slot.run ? async(/** @type {any[]} */ ...given)=>{
                     const [object, args] = given;
-                    const out = slot.gives ? wholeAddress(args[slot.takes.length]) : 0;
+                    /** Where each argument's words begin, and the answer's address after them. */
+                    const starts = [0];
+                    slot.takes.forEach((type, k)=>starts.push(starts[k] + wordsOf(type)));
+                    const out = slot.gives ? wholeAddress(args[starts[slot.takes.length]]) : 0;
                     if (slot.gives && out === 0)
                     {
                         return E_POINTER;
                     }
                     try
                     {
-                        const answer = await running(label, slot)(object.state,
-                            slot.takes.map((type, k)=>fromWord(type, args[k])));
+                        const values = [];
+                        for (const [k, type] of slot.takes.entries())
+                        {
+                            values.push(type === 'value'
+                                ? await givenIn(args.slice(starts[k], starts[k] + 4))
+                                : fromWord(type, args[starts[k]]));
+                        }
+                        const answer = await running(label, slot)(object, values);
                         if (slot.gives)
                         {
                             await writeAnswer(slot.gives, out, answer);
                         }
-                        return S_OK;
+                        return slot.gives === 'object' && answer === 0 ? S_FALSE : S_OK;
                     }
                     catch (e){
                         if (slot.gives === 'text' || slot.gives === 'object')
@@ -412,13 +470,22 @@ export function createAutomation(host){
                     }
                 } : undefined })),
         ];
-        const descriptor = { id: iid, also: [IID_IDISPATCH], methods };
+        const descriptor = { id: iid, also: [...also, IID_IDISPATCH], methods };
 
         return {
             /** @type {import('../ole32/objects.js').ComInterfaceDescriptor} */
             descriptor,
-            /** An object with this interface, handed out. @param {S} state */
-            hand: state=>hand(iid, descriptor, state),
+            /**
+             * An object with this interface, handed out.
+             *
+             * @param {S} state @param {() => void} [destroy]  As its last reference goes.
+             */
+            hand: (state, destroy)=>hand(iid, descriptor, state, destroy),
+            /** One there is already, handed out again. @param {any} object */
+            refer: object=>{
+                object.addRef();
+                return host.publish(object, iid);
+            },
             /**
              * @param {number} pointer @param {readonly string[]} names
              * @returns {Promise<Record<string, any>>}
@@ -464,7 +531,7 @@ export function createAutomation(host){
     const enumerator = { id: IID_IENUMVARIANT, methods: [
         { name: 'Next', sig: 'HRESULT Next(ULONG celt, VARIANT *rgVar, ULONG *pCeltFetched)',
             invoke: async({ state }, [count, out, fetched])=>{
-                const wanted = count;
+                const wanted = count >>> 0;
                 const at = out;
                 if (at === 0 || fetched === 0 && wanted > 1)
                 {
@@ -485,7 +552,7 @@ export function createAutomation(host){
                 return taken.length === wanted ? S_OK : S_FALSE;
             } },
         { name: 'Skip', sig: 'HRESULT Skip(ULONG celt)', invoke: ({ state }, [count])=>{
-            const to = state.at + count;
+            const to = state.at + (count >>> 0);
             state.at = Math.min(to, state.items.length);
             return to <= state.items.length ? S_OK : S_FALSE;
         } },

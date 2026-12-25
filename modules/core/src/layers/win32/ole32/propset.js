@@ -19,7 +19,7 @@ import { readGuestText } from '../../../system/text.js';
 import { formatGuid, parseGuid } from '../../../system/guid.js';
 import { ANSI_PAGE, decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
 import { publishEnumerator } from './enumerator.js';
-import { pointerWidth } from '../common/pointers.js';
+import { pointerWidth, wholeAddress } from '../common/pointers.js';
 import { statstgLayout } from '../common/statstg.js';
 import { utf16, utf16z } from '../common/utf16.js';
 import { struct, union } from '../../../system/layout.js';
@@ -955,7 +955,7 @@ export function createPropertySetFunctions(env){
         { sig: 'HRESULT ReadMultiple(ULONG cpspec, const PROPSPEC *rgpspec, PROPVARIANT '
                 + '*rgpropvar)',
         name: 'ReadMultiple', invoke: (object, [count, specs, variants])=>{
-            if (count === 0)
+            if ((count >>> 0) === 0)
             {
                 return S_FALSE;
             }
@@ -965,7 +965,7 @@ export function createPropertySetFunctions(env){
             }
             const { section } = stateOf(object);
             let found = false;
-            for (let index = 0; index < count; index++)
+            for (let index = 0; index < (count >>> 0); index++)
             {
                 const at = variants + index * PV.SIZE;
                 const id = resolve(section, specs + index * PS.SIZE);
@@ -991,7 +991,7 @@ export function createPropertySetFunctions(env){
                 + '*rgpropvar, PROPID propidNameFirst)',
         name: 'WriteMultiple', invoke: (object, [count, specs, variants, first])=>{
             const state = stateOf(object);
-            if (count === 0)
+            if ((count >>> 0) === 0)
             {
                 return S_OK;
             }
@@ -1004,7 +1004,7 @@ export function createPropertySetFunctions(env){
                 return STG_E_ACCESSDENIED;
             }
             const { section } = state;
-            for (let index = 0; index < count; index++)
+            for (let index = 0; index < (count >>> 0); index++)
             {
                 const spec = specs + index * PS.SIZE;
                 const property = readVariant(variants + index * PV.SIZE);
@@ -1019,11 +1019,11 @@ export function createPropertySetFunctions(env){
                 {
                     // A new name takes the first free identifier from the
                     // one the caller names, which may not be a special one.
-                    if (first < PID_FIRST_USABLE || first >= PID_MIN_READONLY)
+                    if ((first >>> 0) < PID_FIRST_USABLE || (first >>> 0) >= PID_MIN_READONLY)
                     {
                         return STG_E_INVALIDPARAMETER;
                     }
-                    id = first;
+                    id = first >>> 0;
                     while (section.properties.has(id) || section.names.has(id))
                     {
                         id++;
@@ -1042,7 +1042,7 @@ export function createPropertySetFunctions(env){
         { sig: 'HRESULT DeleteMultiple(ULONG cpspec, const PROPSPEC *rgpspec)',
             name: 'DeleteMultiple', invoke: (object, [count, specs])=>{
                 const state = stateOf(object);
-                if (count === 0)
+                if ((count >>> 0) === 0)
                 {
                     return S_OK;
                 }
@@ -1054,7 +1054,7 @@ export function createPropertySetFunctions(env){
                 {
                     return STG_E_ACCESSDENIED;
                 }
-                for (let index = 0; index < count; index++)
+                for (let index = 0; index < (count >>> 0); index++)
                 {
                     const spec = specs + index * PS.SIZE;
                     const id = resolve(state.section, spec);
@@ -1078,7 +1078,7 @@ export function createPropertySetFunctions(env){
         { sig: 'HRESULT ReadPropertyNames(ULONG cpropid, const PROPID *rgpropid, LPOLESTR '
                 + '*rglpwstrName)',
         name: 'ReadPropertyNames', invoke: (object, [count, ids, names])=>{
-            if (count === 0)
+            if ((count >>> 0) === 0)
             {
                 return S_FALSE;
             }
@@ -1088,7 +1088,7 @@ export function createPropertySetFunctions(env){
             }
             const { section } = stateOf(object);
             let found = false;
-            for (let index = 0; index < count; index++)
+            for (let index = 0; index < (count >>> 0); index++)
             {
                 const name = section.names.get(guest.u32(ids + index * 4));
                 const block = name === undefined ? 0 : taskCopy(utf16z(name));
@@ -1101,7 +1101,7 @@ export function createPropertySetFunctions(env){
                 + '*rglpwstrName)',
         name: 'WritePropertyNames', invoke: (object, [count, ids, names])=>{
             const state = stateOf(object);
-            if (count !== 0 && (ids === 0 || names === 0))
+            if ((count >>> 0) !== 0 && (ids === 0 || names === 0))
             {
                 return E_INVALIDARG;
             }
@@ -1109,7 +1109,7 @@ export function createPropertySetFunctions(env){
             {
                 return STG_E_ACCESSDENIED;
             }
-            for (let index = 0; index < count; index++)
+            for (let index = 0; index < (count >>> 0); index++)
             {
                 const id = guest.u32(ids + index * 4);
                 if (id === PID_DICTIONARY || id === PID_CODEPAGE)
@@ -1125,7 +1125,7 @@ export function createPropertySetFunctions(env){
         { sig: 'HRESULT DeletePropertyNames(ULONG cpropid, const PROPID *rgpropid)',
             name: 'DeletePropertyNames', invoke: (object, [count, ids])=>{
                 const state = stateOf(object);
-                if (count !== 0 && ids === 0)
+                if ((count >>> 0) !== 0 && ids === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -1133,7 +1133,7 @@ export function createPropertySetFunctions(env){
                 {
                     return STG_E_ACCESSDENIED;
                 }
-                for (let index = 0; index < count; index++)
+                for (let index = 0; index < (count >>> 0); index++)
                 {
                     const gone = state.section.names.delete(guest.u32(ids + index * 4));
                     state.dirty ||= gone;
@@ -1436,8 +1436,8 @@ export function createPropertySetFunctions(env){
                 }
                 stream = made.stream;
             }
-            const { set, index } = newSet(format, klass, flags, existing);
-            return publishStorage({ stream, clsid: klass, flags, writable: true,
+            const { set, index } = newSet(format, klass, flags >>> 0, existing);
+            return publishStorage({ stream, clsid: klass, flags: flags >>> 0, writable: true,
                 index, set, section: cloneSection(set.sections[index]), dirty: false,
                 times: 0 }, true, out, thread);
         } },
@@ -1618,17 +1618,17 @@ export function createPropertySetFunctions(env){
                 + 'IPropertySetStorage **ppPropSetStg)',
             /** @param {number[]} args */
             handler: async([storage, , out])=>{
-                if (out === 0)
+                if (wholeAddress(out) === 0)
                 {
                     return E_POINTER;
                 }
                 guest.setPtr(out, 0);
-                if (storage === 0)
+                if (wholeAddress(storage) === 0)
                 {
                     return E_INVALIDARG;
                 }
                 const thread = env.callerThread();
-                const held = await env.queryPointer(storage, IID_ISTORAGE, thread);
+                const held = await env.queryPointer(wholeAddress(storage), IID_ISTORAGE, thread);
                 if (held === 0)
                 {
                     return E_NOINTERFACE;
@@ -1670,12 +1670,12 @@ export function createPropertySetFunctions(env){
                 + 'DWORD grfFlags, DWORD dwReserved, IPropertyStorage **ppPropStg)',
             /** @param {number[]} args */
             handler: async([unknown, fmtid, clsid, flags, , out])=>{
-                if (out === 0)
+                if (wholeAddress(out) === 0)
                 {
                     return E_POINTER;
                 }
                 guest.setPtr(out, 0);
-                if (unknown === 0 || fmtid === 0)
+                if (wholeAddress(unknown) === 0 || (fmtid >>> 0) === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -1686,18 +1686,18 @@ export function createPropertySetFunctions(env){
                     return STG_E_INVALIDFLAG;
                 }
                 const thread = env.callerThread();
-                const stream = await streamOf(unknown, thread);
+                const stream = await streamOf(wholeAddress(unknown), thread);
                 if (stream === 0)
                 {
                     return E_NOINTERFACE;
                 }
                 const format = guest.guid(fmtid);
-                const klass = clsid === 0 ? GUID_NULL
+                const klass = wholeAddress(clsid) === 0 ? GUID_NULL
                     : guest.guid(clsid);
-                const { set, index } = newSet(format, klass, flags, null);
-                return publishStorage({ stream, clsid: klass, flags, writable: true,
+                const { set, index } = newSet(format, klass, flags >>> 0, null);
+                return publishStorage({ stream, clsid: klass, flags: flags >>> 0, writable: true,
                     index, set, section: cloneSection(set.sections[index]), dirty: false,
-                    times: 0 }, true, out, thread);
+                    times: 0 }, true, wholeAddress(out), thread);
             },
         },
 
@@ -1706,12 +1706,12 @@ export function createPropertySetFunctions(env){
                 + 'DWORD dwReserved, IPropertyStorage **ppPropStg)',
             /** @param {number[]} args */
             handler: async([unknown, fmtid, flags, , out])=>{
-                if (out === 0)
+                if (wholeAddress(out) === 0)
                 {
                     return E_POINTER;
                 }
                 guest.setPtr(out, 0);
-                if (unknown === 0 || fmtid === 0)
+                if (wholeAddress(unknown) === 0 || (fmtid >>> 0) === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -1720,13 +1720,13 @@ export function createPropertySetFunctions(env){
                     return STG_E_INVALIDFLAG;
                 }
                 const thread = env.callerThread();
-                const stream = await streamOf(unknown, thread);
+                const stream = await streamOf(wholeAddress(unknown), thread);
                 if (stream === 0)
                 {
                     return E_NOINTERFACE;
                 }
                 return openSet(stream, guest.guid(fmtid), true,
-                    out, thread);
+                    wholeAddress(out), thread);
             },
         },
 
@@ -1740,7 +1740,7 @@ export function createPropertySetFunctions(env){
              * @param {number[]} args
              */
             handler: ([fmtid, out])=>{
-                if (fmtid === 0 || out === 0)
+                if (wholeAddress(fmtid) === 0 || wholeAddress(out) === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -1761,11 +1761,11 @@ export function createPropertySetFunctions(env){
              * @param {number[]} args
              */
             handler: ([name, out])=>{
-                if (out === 0)
+                if (wholeAddress(out) === 0)
                 {
                     return E_INVALIDARG;
                 }
-                const text = name === 0 ? null : guest.wstr(name, MAX_TEXT * 2);
+                const text = wholeAddress(name) === 0 ? null : guest.wstr(name, MAX_TEXT * 2);
                 const fmtid = text === null || text.length > MAX_NAME_LENGTH ? null
                     : formatOfName(text);
                 if (fmtid === null)

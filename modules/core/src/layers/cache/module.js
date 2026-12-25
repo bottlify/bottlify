@@ -55,7 +55,7 @@ import { createScratches, heldLine } from './scratch.js';
  * @property {(key: string) => void} drop
  * @property {(prefix: string) => void} dropPrefix  committed bodies under `prefix`,
  *     whoever put it; one read now goes when its last reader leaves
- * @property {(key: string, length: number, options?: { urgent?: boolean })
+ * @property {(key: string, length: number, options?: { urgent?: boolean, zero?: boolean })
  *     => { bytes: Uint8Array, release: () => void } | null} hold  memory of `length` bytes
  *     this thread writes and reads in place for as long as it holds it, counted in the run's
  *     budget under the space; null where there is no room; `urgent`: room that must be had

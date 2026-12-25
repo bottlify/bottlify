@@ -15,7 +15,7 @@
 import { compareGuestBytes, guestBytesEqual } from '../../../system/port.js';
 import { IID_IUNKNOWN, IUNKNOWN_METHODS } from '../ole32/objects.js';
 import { parseGuid } from '../../../system/guid.js';
-import { wholeAddress } from '../common/pointers.js';
+import { forwarded, wholeAddress } from '../common/pointers.js';
 
 const S_OK = 0;
 const E_FAIL = 0x80004005 | 0;
@@ -118,7 +118,7 @@ export function createUnknownFunctions(host){
      * @param {number} held @param {number} out @param {number} absent
      */
     const handOut = async(held, out, absent)=>{
-        if (out === 0)
+        if (wholeAddress(out) === 0)
         {
             return E_INVALIDARG;
         }
@@ -145,7 +145,7 @@ export function createUnknownFunctions(host){
             /** @param {number[]} args */
             handler: async([slot])=>{
                 const object =
-                    slot === 0 ? 0 : guest.ptr(slot);
+                    wholeAddress(slot) === 0 ? 0 : guest.ptr(slot);
                 if (object !== 0)
                 {
                     guest.setPtr(slot, 0);
@@ -165,15 +165,15 @@ export function createUnknownFunctions(host){
             handler: async([slot, object])=>{
                 const thread = host.callerThread();
                 const old = guest.ptr(slot);
-                if (old === object)
+                if (old === wholeAddress(object))
                 {
                     return 0;
                 }
-                if (object !== 0)
+                if (wholeAddress(object) !== 0)
                 {
-                    await callMethod(object, SLOT_ADD_REF, [], thread);
+                    await callMethod(wholeAddress(object), SLOT_ADD_REF, [], thread);
                 }
-                guest.setPtr(slot, object);
+                guest.setPtr(slot, wholeAddress(object));
                 if (old !== 0)
                 {
                     await callMethod(old, SLOT_RELEASE, [], thread);
@@ -191,9 +191,9 @@ export function createUnknownFunctions(host){
             sig: 'HRESULT SHCreateThreadRef(LONG *pcRef, IUnknown **ppunk)',
             /** @param {number[]} args */
             handler: ([count, out])=>{
-                if (count === 0 || out === 0)
+                if (wholeAddress(count) === 0 || wholeAddress(out) === 0)
                 {
-                    if (out !== 0)
+                    if (wholeAddress(out) !== 0)
                     {
                         guest.setPtr(out, 0);
                     }
@@ -205,26 +205,27 @@ export function createUnknownFunctions(host){
                     return E_OUTOFMEMORY;
                 }
                 guest.set32(count, 1);
+                const at = wholeAddress(count);
                 const object = {
                     state: null,
                     /** @param {string} asked */
                     interfaceFor: asked=>(asked === IID_IUNKNOWN
                         ? { id: asked, methods: IUNKNOWN_METHODS } : null),
                     addRef(){
-                        const next = guest.i32(count) + 1;
-                        guest.set32(count, next);
+                        const next = guest.i32(at) + 1;
+                        guest.set32(at, next);
                         return next;
                     },
                     release(){
-                        const next = guest.i32(count) - 1;
-                        guest.set32(count, next);
+                        const next = guest.i32(at) - 1;
+                        guest.set32(at, next);
                         return Math.max(next, 0);
                     },
                     get refCount(){
-                        return guest.i32(count);
+                        return guest.i32(at);
                     },
                     get destroyed(){
-                        return guest.i32(count) <= 0;
+                        return guest.i32(at) <= 0;
                     },
                 };
                 const pointer = host.publish(object, IID_IUNKNOWN);
@@ -241,7 +242,7 @@ export function createUnknownFunctions(host){
             sig: 'HRESULT SHSetThreadRef(IUnknown *punk)',
             /** @param {number[]} args */
             handler: ([object])=>{
-                threadReferences.set(host.callerThread(), object);
+                threadReferences.set(host.callerThread(), wholeAddress(object));
                 return S_OK;
             },
         },
@@ -284,7 +285,7 @@ export function createUnknownFunctions(host){
             sig: 'void SetProcessReference(IUnknown *punk)',
             /** @param {number[]} args */
             handler: ([object])=>{
-                processReference = object;
+                processReference = wholeAddress(object);
                 return 0;
             },
         },
@@ -312,12 +313,12 @@ export function createUnknownFunctions(host){
                 + 'REFIID riid, void **ppvOut)',
             /** @param {number[]} args */
             handler: async([object, service, interfaceId, out])=>{
-                if (out === 0)
+                if (wholeAddress(out) === 0)
                 {
                     return E_FAIL;
                 }
                 guest.setPtr(out, 0);
-                if (object === 0)
+                if (wholeAddress(object) === 0)
                 {
                     return E_FAIL;
                 }
@@ -332,7 +333,7 @@ export function createUnknownFunctions(host){
                     guest.setBytes(block, IID_ISERVICEPROVIDER);
                     const slot = block + IID_ISERVICEPROVIDER.length;
                     guest.setPtr(slot, 0);
-                    const asked = await callMethod(object, SLOT_QUERY_INTERFACE,
+                    const asked = await callMethod(wholeAddress(object), SLOT_QUERY_INTERFACE,
                         [block, slot], thread);
                     const provider = guest.ptr(slot);
                     if (asked !== S_OK || provider === 0)
@@ -340,7 +341,7 @@ export function createUnknownFunctions(host){
                         return asked;
                     }
                     const answer = await callMethod(provider, SLOT_QUERY_SERVICE,
-                        [service, interfaceId, out],
+                        [wholeAddress(service), wholeAddress(interfaceId), wholeAddress(out)],
                         thread);
                     await callMethod(provider, SLOT_RELEASE, [], thread);
                     return answer;
@@ -368,10 +369,10 @@ export function createUnknownFunctions(host){
             handler: async args=>{
                 const [routine, , flags, callback] = args;
                 // The routine's own parameter: whole to it, on either thread.
-                const data = /** @type {number} */ (args[1]);
+                const data = /** @type {number} */ (forwarded(args, 1));
                 const thread = host.callerThread();
                 if ((flags & (CTF_THREAD_REF | CTF_PROCESS_REF | CTF_COINIT)) !== 0
-                    || callback !== 0)
+                    || (callback >>> 0) !== 0)
                 {
                     if (!threadShortfallSaid)
                     {
@@ -380,7 +381,7 @@ export function createUnknownFunctions(host){
                             + ' thread, and the new thread holds no reference or apartment');
                     }
                 }
-                if (callback !== 0)
+                if ((callback >>> 0) !== 0)
                 {
                     await host.call(callback, [data], thread);
                 }
@@ -465,7 +466,7 @@ export function createUnknownFunctions(host){
         SHLoadFromPropertyBag: {
             ...load,
             /** @param {number[]} args */
-            handler: args=>(args[0] === 0 || args[1] === 0
+            handler: args=>(wholeAddress(args[0]) === 0 || wholeAddress(args[1]) === 0
                 ? E_INVALIDARG : load.handler(args)),
         },
 
@@ -497,8 +498,8 @@ export function createUnknownFunctions(host){
             sig: 'HRESULT IShellFolder_EnumObjects(LPSHELLFOLDER lpFolder, HWND hwnd, '
                 + 'SHCONTF flags, IEnumIDList **ppenum)',
             /** @param {number[]} args */
-            handler: ([folder, ...rest])=>(folder === 0 ? E_INVALIDARG
-                : callMethod(folder, 4, rest.map(wholeAddress),
+            handler: ([folder, ...rest])=>(wholeAddress(folder) === 0 ? E_INVALIDARG
+                : callMethod(wholeAddress(folder), 4, rest.map(wholeAddress),
                     host.callerThread())),
         },
 
@@ -507,13 +508,13 @@ export function createUnknownFunctions(host){
             sig: 'BOOL SHIsSameObject(IUnknown *lpInt1, IUnknown *lpInt2)',
             /** @param {number[]} args */
             handler: async([first, second])=>{
-                if (first === 0 || second === 0)
+                if (wholeAddress(first) === 0 || wholeAddress(second) === 0)
                 {
                     return 0;
                 }
                 const thread = host.callerThread();
-                const a = await identity(first, thread);
-                const b = await identity(second, thread);
+                const a = await identity(wholeAddress(first), thread);
+                const b = await identity(wholeAddress(second), thread);
                 return a !== 0 && a === b ? 1 : 0;
             },
         },
@@ -527,17 +528,17 @@ export function createUnknownFunctions(host){
             sig: 'HRESULT QISearch(void *base, const QITAB *table, REFIID riid, void **ppv)',
             /** @param {number[]} args */
             handler: async([base, entries, iid, out])=>{
-                if (out === 0)
+                if (wholeAddress(out) === 0)
                 {
                     return E_POINTER;
                 }
                 guest.setPtr(out, 0);
-                if (iid === 0 || entries === 0)
+                if ((iid >>> 0) === 0 || wholeAddress(entries) === 0)
                 {
                     return E_NOINTERFACE;
                 }
                 const isUnknown = guestBytesEqual(guest.foldBytes, iid, IID_IUNKNOWN_BYTES);
-                for (let at = entries; ; at += 8)
+                for (let at = wholeAddress(entries); ; at += 8)
                 {
                     const entry = guest.u32(at);
                     if (entry === 0)
@@ -546,7 +547,7 @@ export function createUnknownFunctions(host){
                     }
                     if (isUnknown || compareGuestBytes(guest.foldBytes, entry, iid, 16) === 0)
                     {
-                        const found = (base + guest.u32(at + 4)) >>> 0;
+                        const found = (wholeAddress(base) + guest.u32(at + 4)) >>> 0;
                         guest.setPtr(out, found);
                         await callMethod(found, SLOT_ADD_REF, [], host.callerThread());
                         return S_OK;
@@ -564,16 +565,16 @@ export function createUnknownFunctions(host){
                 + 'LPVOID *ppv)',
             /** @param {number[]} args */
             handler: async([outer, inner, iid, out])=>{
-                if (outer === 0 || inner === 0)
+                if (wholeAddress(outer) === 0 || wholeAddress(inner) === 0)
                 {
                     return E_NOINTERFACE;
                 }
                 const thread = host.callerThread();
-                const answer = await callMethod(inner, SLOT_QUERY_INTERFACE,
-                    [iid, out], thread);
+                const answer = await callMethod(wholeAddress(inner), SLOT_QUERY_INTERFACE,
+                    [wholeAddress(iid), wholeAddress(out)], thread);
                 if (answer >= 0)
                 {
-                    await callMethod(outer, SLOT_RELEASE, [], thread);
+                    await callMethod(wholeAddress(outer), SLOT_RELEASE, [], thread);
                 }
                 return answer;
             },
@@ -587,11 +588,11 @@ export function createUnknownFunctions(host){
             sig: 'VOID SHWeakReleaseInterface(IUnknown *lpDest, IUnknown **lppUnknown)',
             /** @param {number[]} args */
             handler: async([outer, slot])=>{
-                const held = slot === 0 ? 0 : guest.ptr(slot);
-                if (held !== 0 && outer !== 0)
+                const held = wholeAddress(slot) === 0 ? 0 : guest.ptr(slot);
+                if (held !== 0 && wholeAddress(outer) !== 0)
                 {
                     const thread = host.callerThread();
-                    await callMethod(outer, SLOT_ADD_REF, [], thread);
+                    await callMethod(wholeAddress(outer), SLOT_ADD_REF, [], thread);
                     await callMethod(held, SLOT_RELEASE, [], thread);
                     guest.setPtr(slot, 0);
                 }
@@ -607,13 +608,13 @@ export function createUnknownFunctions(host){
             sig: 'BOOL SHSkipJunction(IBindCtx *pbc, const CLSID *pclsid)',
             /** @param {number[]} args */
             handler: async([context, clsid])=>{
-                if (context === 0 || clsid === 0)
+                if (wholeAddress(context) === 0 || wholeAddress(clsid) === 0)
                 {
                     return 0;
                 }
                 const thread = host.callerThread();
                 const name = [...'Skip Binding CLSID\0'].flatMap(unit=>[unit.charCodeAt(0), 0]);
-                const block = host.allocate(name.length + guest.pointerSize + 16 + 16);
+                const block = host.allocate(name.length + 8 + 16 + 16);
                 if (block === 0)
                 {
                     return 0;
@@ -621,21 +622,21 @@ export function createUnknownFunctions(host){
                 try
                 {
                     const out = block + name.length;
-                    const iid = out + guest.pointerSize;
+                    const iid = out + 8;
                     const got = iid + 16;
                     guest.setBytes(block, Uint8Array.from(name));
-                    guest.setPtr(out, 0);
-                    if (await callMethod(context, SLOT_GET_OBJECT_PARAM, [block,
+                    guest.set32(out, 0);
+                    if (await callMethod(wholeAddress(context), SLOT_GET_OBJECT_PARAM, [block,
                         out], thread)
-                        < 0 || guest.ptr(out) === 0)
+                        < 0 || guest.u32(out) === 0)
                     {
                         return 0;
                     }
-                    const object = guest.ptr(out);
+                    const object = guest.u32(out);
                     guest.setBytes(iid, IID_IPERSIST);
-                    guest.setPtr(out, 0);
-                    const persist = await callMethod(object, SLOT_QUERY_INTERFACE, [iid, out],
-                        thread) >= 0 ? guest.ptr(out) : 0;
+                    guest.set32(out + 4, 0);
+                    const persist = await callMethod(object, SLOT_QUERY_INTERFACE, [iid, out + 4],
+                        thread) >= 0 ? guest.u32(out + 4) : 0;
                     let same = false;
                     if (persist !== 0)
                     {
@@ -673,7 +674,7 @@ export function createUnknownFunctions(host){
                 {
                     guest.set32(args[clears], 0);
                 }
-                const object = args[0];
+                const object = wholeAddress(args[0]);
                 if (object === 0)
                 {
                     return E_FAIL;
@@ -701,7 +702,7 @@ export function createUnknownFunctions(host){
      * @param {number} object @param {Uint8Array} iid @param {unknown} thread
      */
     async function queryInterface(object, iid, thread){
-        const block = host.allocate(16 + guest.pointerSize);
+        const block = host.allocate(20);
         if (block === 0)
         {
             return 0;
@@ -709,10 +710,10 @@ export function createUnknownFunctions(host){
         try
         {
             guest.setBytes(block, iid);
-            guest.setPtr(block + 16, 0);
+            guest.set32(block + 16, 0);
             const answer = await callMethod(object, SLOT_QUERY_INTERFACE, [block, block + 16],
                 thread);
-            return answer >= 0 ? guest.ptr(block + 16) : 0;
+            return answer >= 0 ? guest.u32(block + 16) : 0;
         }
         finally
         {

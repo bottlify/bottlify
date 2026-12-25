@@ -20,6 +20,7 @@
 
 import { createRefusals } from '../common/refusal.js';
 import { untagged } from './handle-tags.js';
+import { wholeAddress } from '../common/pointers.js';
 
 const ERROR_FILE_NOT_FOUND = 2;
 const ERROR_PATH_NOT_FOUND = 3;
@@ -113,11 +114,12 @@ export function createChangeNotifications(host){
             + 'DWORD dwNotifyFilter)',
         /** @param {number[]} args */
         handler: ([pointer, subtree, filter])=>{
-            if (pointer === 0)
+            if ((pointer >>> 0) === 0)
             {
                 return fail(ERROR_PATH_NOT_FOUND, INVALID_HANDLE_VALUE);
             }
-            if (filter === 0 || (filter & ~FILE_NOTIFY_CHANGE_ALL) !== 0)
+            const asked = wholeAddress(filter);
+            if (asked === 0 || (asked & ~FILE_NOTIFY_CHANGE_ALL) !== 0)
             {
                 return fail(ERROR_INVALID_PARAMETER, INVALID_HANDLE_VALUE);
             }
@@ -126,7 +128,7 @@ export function createChangeNotifications(host){
             {
                 return noVolume.handler();
             }
-            const path = guest.text(pointer, wide, MAX_PATH_READ * (wide ? 2 : 1))
+            const path = guest.text(wholeAddress(pointer), wide, MAX_PATH_READ * (wide ? 2 : 1))
                 .replace(/\//g, '\\');
             const entry = volume.stat(path);
             if (!entry || !entry.exists)
@@ -143,7 +145,7 @@ export function createChangeNotifications(host){
             const event = kernel.createEvent({ runOwned: true, manualReset: true, signalled: false,
                 name: `change notification for ${path}` });
             const state = { watch: { close: ()=>{} }, set: false, missed: false };
-            state.watch = volume.watch(path, (subtree >>> 0) !== 0, filter, ()=>{
+            state.watch = volume.watch(path, (subtree >>> 0) !== 0, asked, ()=>{
                 if (state.set)
                 {
                     state.missed = true;

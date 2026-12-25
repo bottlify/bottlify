@@ -301,6 +301,25 @@ const EMITTED = {
     259: 'c8a117020b7027e0',
     // At the frame table, a frame whose one bit is SEAM is asked only whether the bytes cross it.
     261: '7c0b93d7eff5d06f',
+    // A guest call and its return are one function a module.
+    262: '5d26601d9c1d294b',
+    // The transfer leaves with the budget spent.
+    263: '6de59ac9ff3a262a',
+    // A block of code has slots of its own in the entry hash, and a search leaves a full one.
+    264: 'dcbcef466f614463',
+    // pextrd and pinsrd with REX.W move the quadword; a string compare's memory lies anywhere.
+    265: 'ed0991df20445a24',
+    // fsin, fcos, fsincos, fptan, fpatan and f2xm1 answer a NaN themselves; 266 was that alone.
+    266: 'dcbcef466f614463',
+    267: 'a669976ef6b0f677',
+    // A signalling NaN and what is invalid raise IE in every x87 function.
+    268: 'bf105dc32355ee89',
+    // A function declares a v128 local only where its code names one.
+    269: 'a5c8b2fe1475b8a6',
+    // A register one block takes off esp is looked at where a later one is entered: none here.
+    273: '7c0b93d7eff5d06f',
+    // The two together: 269's code, with 273's look.
+    274: 'a5c8b2fe1475b8a6',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */
@@ -482,6 +501,20 @@ function digest(){
     {
         hash.update('popf:').update(regionModule({ at: 0x1000, hostFeatures: FEATURES,
             ramSize: 2 << 20, ...width, code: [0x9c, 0x9d, 0xc3] }).wasm);
+    }
+    // At 64 bits, pextrq rax, xmm0, 1; pinsrq xmm1, rax, 0; pcmpistri xmm0, [rbx], 0; hlt.
+    hash.update('sse4 quadwords:').update(regionModule({ at: 0x1000, hostFeatures: FEATURES,
+        ramSize: 2 << 20, bits: 64, space: 2 ** 33,
+        code: [0x66, 0x48, 0x0f, 0x3a, 0x16, 0xc0, 0x01, 0x66, 0x48, 0x0f, 0x3a, 0x22, 0xc8, 0x00,
+            0x66, 0x0f, 0x3a, 0x63, 0x03, 0x00, 0xf4] }).wasm);
+    // The x87's functions, whose NaN and invalid operands are answered beside the host's
+    // result: fld1 three times; fsin; f2xm1; fpatan; fyl2x; fscale; fxtract; fptan; hlt.
+    for (const precise of [false, true])
+    {
+        hash.update(`x87 functions:${precise}`).update(regionModule({ at: 0x1000,
+            hostFeatures: FEATURES, ramSize: 2 << 20, precise,
+            code: [0xd9, 0xe8, 0xd9, 0xe8, 0xd9, 0xe8, 0xd9, 0xfe, 0xd9, 0xf0, 0xd9, 0xf3, 0xd9,
+                0xf1, 0xd9, 0xfd, 0xd9, 0xf4, 0xd9, 0xf2, 0xf4] }).wasm);
     }
     return hash.digest('hex').slice(0, 16);
 }

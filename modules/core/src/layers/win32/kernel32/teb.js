@@ -44,6 +44,8 @@ export const TEB = Object.freeze({
     TLS_POINTER: 0x2c,
     PEB: 0x30,
     LAST_ERROR: 0x34,
+    /** UserReserved: nobody's in Windows; msvcrt/functions.js keeps a word of the thread's here. */
+    USER_RESERVED: 0xac,
     /** ActivationContextStackPointer: the thread's (a fiber's own) stack of contexts. */
     ACTIVATION_STACK: 0x1a8,
     /** RealClientId: the process and thread ids again, as the kernel made them. */
@@ -245,6 +247,7 @@ export const TEB64 = Object.freeze({
     TLS_POINTER: 0x58,
     PEB: 0x60,
     LAST_ERROR: 0x68,
+    USER_RESERVED: 0xe8,
     ACTIVATION_STACK: 0x2c8,
     WIN32_CLIENT_INFO: 0x800,
     DEALLOCATION_STACK: 0x1478,
@@ -610,7 +613,7 @@ export function createProcessBlocks(options){
         insertTail(loadHead, entry + entryFields.IN_LOAD_ORDER_LINKS);
         insertTail(memoryHead, entry + entryFields.IN_MEMORY_ORDER_LINKS);
         insertTail(initHead, entry + entryFields.IN_INITIALIZATION_ORDER_LINKS);
-        entries.set(module.base, entry);
+        entries.set(module.base >>> 0, entry);
         return entry;
     };
 
@@ -621,7 +624,7 @@ export function createProcessBlocks(options){
      * @param {number} base
      */
     const removeModule = base=>{
-        const entry = entries.get(base);
+        const entry = entries.get(base >>> 0);
         if (entry === undefined)
         {
             return;
@@ -629,7 +632,7 @@ export function createProcessBlocks(options){
         remove(loadHead, entry + entryFields.IN_LOAD_ORDER_LINKS);
         remove(memoryHead, entry + entryFields.IN_MEMORY_ORDER_LINKS);
         remove(initHead, entry + entryFields.IN_INITIALIZATION_ORDER_LINKS);
-        entries.delete(base);
+        entries.delete(base >>> 0);
         if (freeable.delete(entry))
         {
             options.threadMemory?.free(entry);
@@ -679,7 +682,7 @@ export function createProcessBlocks(options){
          *
          * @param {number} base
          */
-        entryOf: base=>entries.get(base) ?? 0,
+        entryOf: base=>entries.get(base >>> 0) ?? 0,
         /**
          * A module with thread-local storage the loader set up: its entry's
          * TlsIndex reads -1, as Windows (since Vista, which allocates static
@@ -689,7 +692,7 @@ export function createProcessBlocks(options){
          * @param {number} base
          */
         hasThreadLocals: base=>{
-            const entry = entries.get(base);
+            const entry = entries.get(base >>> 0);
             // The i386 entry's field; the x86-64 entry is laid out without it yet.
             if (entry !== undefined && 'TLS_INDEX' in entryFields)
             {

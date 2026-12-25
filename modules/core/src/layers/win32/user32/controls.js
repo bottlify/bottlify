@@ -39,10 +39,10 @@ import { after } from '../common/after.js';
 import { sendDrawItem, sendMeasureItem } from './owner-draw.js';
 import { toOurs } from './unicode.js';
 import { readRect, writeRect } from './structs.js';
-import { numberOf, wholeLParam } from '../common/message.js';
-import { pointerWidth, wholeAddress, wholeNumber } from '../common/pointers.js';
-import { read, struct, write } from '../../../system/layout.js';
-import { bufferPort } from '../../../system/port.js';
+import {
+    messageAddress, messageWord, paramsOf, pointerWidth, wholeAddress,
+} from '../common/pointers.js';
+import { struct, write } from '../../../system/layout.js';
 import { utf16z } from '../common/utf16.js';
 
 /** Messages the controls answer. */
@@ -493,7 +493,7 @@ const ARROW_LENGTH = 16;
 /** The dialog class: its messages, its extra bytes and what it answers Enter with. */
 export const DLGWINDOWEXTRA = 30;
 /** Where a dialog's longs lie in its extra bytes, DWLP_*: each a pointer wide. */
-export const dialogLongs = struct([['MSGRESULT', 'iptr'], ['DLGPROC', 'ptr'], ['USER', 'iptr']]);
+export const dialogLongs = struct([['MSGRESULT', 'handle'], ['DLGPROC', 'ptr'], ['USER', 'iptr']]);
 const DM_GETDEFID = 0x0400;
 const DM_SETDEFID = 0x0401;
 const DC_HASDEFID = 0x534b;
@@ -540,7 +540,7 @@ const MAX_TEXT = 1 << 16;
  * @property {number} message
  * @property {number} wParam
  * @property {number} lParam
- * @property {import('../common/message.js').Params['whole']} [whole]
+ * @property {import('../common/pointers.js').WideParams} [wide]  what the two dwords cannot say
  * @property {boolean} [unicode]  its text wide; the dialog class's procedure
  *     takes a message in its window's encoding, every other one in ANSI
  */
@@ -593,6 +593,13 @@ const OPAQUE = 2;
 
 /** What LB_GETTEXT gives of an item that keeps no string: its data, a word of the program's. */
 const ITEM_DATA = struct([['data', 'iptr']]);
+
+/**
+ * An LPARAM that is the program's own value, whole: a 32-bit one's is the dword.
+ * @param {number} pointerSize @param {ControlMessage} message
+ */
+const ownWord = (pointerSize, message)=>(pointerSize === 8 ? paramsOf(message)[1]
+    : message.lParam >>> 0);
 
 /**
  * Where a static control's image goes, as its styles say: SS_CENTERIMAGE
@@ -2708,7 +2715,7 @@ export function createControlProcedures(host){
                     state.firstLine));
                 return 0;
             case WM_SETTEXT: {
-                const address = message.lParam;
+                const address = messageAddress(message);
                 record.title = address === 0 ? '' : guest.cstr(address, MAX_TEXT);
                 state.selStart = state.selEnd = 0;
                 state.firstLine = 0;
@@ -2723,13 +2730,13 @@ export function createControlProcedures(host){
             case EM_GETSEL: {
                 const from = Math.min(state.selStart, state.selEnd);
                 const to = Math.max(state.selStart, state.selEnd);
-                if (message.wParam !== 0)
+                if (messageWord(message) !== 0)
                 {
-                    guest.set32(message.wParam, from);
+                    guest.set32(messageWord(message), from);
                 }
-                if (message.lParam !== 0)
+                if (messageAddress(message) !== 0)
                 {
-                    guest.set32(message.lParam, to);
+                    guest.set32(messageAddress(message), to);
                 }
                 return ((to & 0xffff) << 16 | from & 0xffff) >>> 0;
             }
@@ -2737,7 +2744,7 @@ export function createControlProcedures(host){
                 setSelection(record, message.wParam | 0, message.lParam | 0);
                 return 0;
             case EM_REPLACESEL: {
-                const address = message.lParam;
+                const address = messageAddress(message);
                 // wParam is fCanUndo: whether the replacement can be undone.
                 if (message.wParam !== 0)
                 {
@@ -2824,7 +2831,7 @@ export function createControlProcedures(host){
             case EM_GETLINE: {
                 const lines = editLines(record);
                 const line = message.wParam | 0;
-                const out = message.lParam;
+                const out = messageAddress(message);
                 if (line < 0 || line >= lines.length || out === 0)
                 {
                     return 0;
@@ -2903,9 +2910,9 @@ export function createControlProcedures(host){
                 state.handle = 0;
                 return common(record, message, thread);
             case EM_GETRECT:
-                if (message.lParam !== 0)
+                if (messageAddress(message) !== 0)
                 {
-                    writeRect(guest, message.lParam, formatRect(record));
+                    writeRect(guest, messageAddress(message), formatRect(record));
                 }
                 return 0;
             case EM_SETRECT:
@@ -2913,13 +2920,13 @@ export function createControlProcedures(host){
                 // A rectangle no larger than the client area either way is
                 // not taken (Windows 10 keeps the one it has); none at all
                 // puts the default back. wParam 1 offsets the current one.
-                if (message.lParam === 0)
+                if (messageAddress(message) === 0)
                 {
                     state.setRect = null;
                 }
                 else
                 {
-                    const asked = readRect(guest, message.lParam);
+                    const asked = readRect(guest, messageAddress(message));
                     const current = formatRect(record);
                     const margins = state.margins ?? { left: 0, right: 0 };
                     const rect = (message.wParam & 1) !== 0
@@ -3285,12 +3292,12 @@ export function createControlProcedures(host){
         const state = listState(record);
         const items = state.items;
         const strings = keepsStrings(record);
-        const text = ()=>(message.lParam === 0
-            ? '' : guest.cstr(message.lParam, MAX_TEXT));
+        const text = ()=>(messageAddress(message) === 0
+            ? '' : guest.cstr(messageAddress(message), MAX_TEXT));
         switch (message.message){
             case LB_ADDSTRING:
                 return strings ? addItem(record, sorted, text())
-                    : addData(record, wholeLParam(message));
+                    : addData(record, ownWord(guest.pointerSize, message));
             case LB_DIR: {
                 // The entries a directory holds, added as LB_ADDSTRING adds
                 // them; the answer is the last one's index, or LB_ERR when
@@ -3308,7 +3315,7 @@ export function createControlProcedures(host){
             case LB_INSERTSTRING: {
                 const at = (message.wParam | 0) === -1 ? items.length : message.wParam | 0;
                 return strings ? addItem(record, sorted, text(), at)
-                    : addData(record, wholeLParam(message), at);
+                    : addData(record, ownWord(guest.pointerSize, message), at);
             }
             case LB_DELETESTRING: {
                 const at = message.wParam | 0;
@@ -3356,7 +3363,7 @@ export function createControlProcedures(host){
                 // begins with the string, as LB_FINDSTRING finds it, selected.
                 const at = message.message === LB_SETCURSEL ? message.wParam | 0
                     : strings ? findItem(record, message.wParam | 0, false, text())
-                        : findData(record, message.wParam | 0, wholeLParam(message));
+                        : findData(record, message.wParam | 0, ownWord(guest.pointerSize, message));
                 // LB_SETCURSEL is a single-selection list's alone.
                 if (at < -1 || at >= items.length
                     || (at === -1 && message.message === LB_SELECTSTRING)
@@ -3379,17 +3386,17 @@ export function createControlProcedures(host){
             }
             case LB_GETTEXT: {
                 const item = items[message.wParam | 0];
-                if (!item || message.lParam === 0)
+                if (!item || messageAddress(message) === 0)
                 {
                     return LB_ERR;
                 }
                 if (!strings)
                 {
-                    write(guest, message.lParam, ITEM_DATA.at(guest.pointerSize), 'data',
+                    write(guest, messageAddress(message), ITEM_DATA.at(guest.pointerSize), 'data',
                         item.data);
                     return guest.pointerSize;
                 }
-                return guest.writeAnsi(message.lParam, item.text);
+                return guest.writeAnsi(messageAddress(message), item.text);
             }
             case LB_GETTEXTLEN: {
                 const item = items[message.wParam | 0];
@@ -3406,7 +3413,7 @@ export function createControlProcedures(host){
                 {
                     return LB_ERR;
                 }
-                item.data = wholeLParam(message);
+                item.data = ownWord(guest.pointerSize, message);
                 return 1;
             }
             case LB_FINDSTRING:
@@ -3414,7 +3421,7 @@ export function createControlProcedures(host){
                 return strings
                     ? findItem(record, message.wParam | 0, message.message === LB_FINDSTRINGEXACT,
                         text())
-                    : findData(record, message.wParam | 0, wholeLParam(message));
+                    : findData(record, message.wParam | 0, ownWord(guest.pointerSize, message));
             case LB_GETTOPINDEX:
                 return state.top;
             case LB_SETTOPINDEX:
@@ -3875,7 +3882,7 @@ export function createControlProcedures(host){
                 }
                 const chosen = state.items.map((item, index)=>(item.selected ? index : -1))
                     .filter(index=>index >= 0).slice(0, message.wParam | 0);
-                chosen.forEach((index, slot)=>guest.set32(message.lParam + slot * 4,
+                chosen.forEach((index, slot)=>guest.set32(messageAddress(message) + slot * 4,
                     index));
                 return chosen.length;
             }
@@ -3893,7 +3900,7 @@ export function createControlProcedures(host){
                 return 0;
             case LB_GETITEMRECT: {
                 const at = message.wParam | 0;
-                if (at < 0 || at >= state.items.length || message.lParam === 0)
+                if (at < 0 || at >= state.items.length || messageAddress(message) === 0)
                 {
                     return LB_ERR;
                 }
@@ -3901,7 +3908,7 @@ export function createControlProcedures(host){
                 const top = (at - state.top) * height;
                 const size = host.clientSize(record);
                 [0, top, size.width, top + height].forEach((value, slot)=>
-                    guest.set32(message.lParam + slot * 4, value));
+                    guest.set32(messageAddress(message) + slot * 4, value));
                 return 1;
             }
             case LB_SETHORIZONTALEXTENT:
@@ -4728,7 +4735,7 @@ export function createControlProcedures(host){
                 // height it is given; a taller one is how far it drops, and
                 // one no taller than the field, a dialog laid out again,
                 // leaves that as it was (Wine's combo test, test_changesize).
-                const pos = message.lParam;
+                const pos = messageAddress(message);
                 const pointer = guest.pointerSize;
                 if (!simple && pos !== 0
                     && (guest.u32(wholeAddress(pos + 2 * pointer + 16)) & SWP_NOSIZE) === 0)
@@ -4780,7 +4787,7 @@ export function createControlProcedures(host){
             case WM_GETTEXTLENGTH:
                 // An editable combo box's text is its edit's.
                 return edit ? host.send(edit.hwnd, message.message, message.wParam,
-                    message.lParam, thread, message.unicode === true)
+                    messageAddress(message), thread, message.unicode === true)
                     : common(record, message, thread);
             case WM_DESTROY:
                 // A simple combo box's list is its child and goes with it.
@@ -4893,8 +4900,8 @@ export function createControlProcedures(host){
             case CB_GETEXTENDEDUI:
                 return 0;
             case CB_GETEDITSEL:
-                return edit ? host.send(edit.hwnd, EM_GETSEL, message.wParam,
-                    message.lParam, thread) : CB_ERR;
+                return edit ? host.send(edit.hwnd, EM_GETSEL, messageWord(message),
+                    messageAddress(message), thread) : CB_ERR;
             case CB_SETEDITSEL:
                 // The low word is where the selection starts, the high word
                 // where it ends, each -1 as the edit takes it.
@@ -4916,14 +4923,14 @@ export function createControlProcedures(host){
             case CB_GETDROPPEDCONTROLRECT: {
                 // Where the combo box is on the screen as it is dropped: its
                 // field and its list under it.
-                if (message.lParam === 0 || !host.clientOrigin)
+                if (messageAddress(message) === 0 || !host.clientOrigin)
                 {
                     return CB_ERR;
                 }
                 const origin = host.clientOrigin(record);
                 const height = simple ? record.height
                     : Math.max(record.height, state.droppedHeight ?? 0);
-                writeRect(guest, message.lParam, { left: origin.x, top: origin.y,
+                writeRect(guest, messageAddress(message), { left: origin.x, top: origin.y,
                     right: origin.x + Math.max(state.droppedWidth ?? 0, record.width),
                     bottom: origin.y + height });
                 return 1;
@@ -4949,7 +4956,7 @@ export function createControlProcedures(host){
                 return listOf(record) ? host.send(stateOf(record).listWindow, LB_SETITEMHEIGHT,
                     message.wParam, message.lParam, thread) : CB_ERR;
             case CB_GETCOMBOBOXINFO:
-                return host.comboBoxInfo?.(record.hwnd, message.lParam) ?? 0;
+                return host.comboBoxInfo?.(record.hwnd, messageAddress(message)) ?? 0;
             default:
                 return common(record, message, thread);
         }
@@ -5153,19 +5160,19 @@ export function createControlProcedures(host){
                 return previous;
             }
             case SBM_GETRANGE:
-                if (message.wParam !== 0)
+                if (messageWord(message) !== 0)
                 {
-                    guest.set32(message.wParam, held.min);
+                    guest.set32(messageWord(message), held.min);
                 }
-                if (message.lParam !== 0)
+                if (messageAddress(message) !== 0)
                 {
-                    guest.set32(message.lParam, held.max);
+                    guest.set32(messageAddress(message), held.max);
                 }
                 return 0;
             case SBM_ENABLE_ARROWS:
                 return 1;
             case SBM_SETSCROLLINFO: {
-                const info = message.lParam;
+                const info = messageAddress(message);
                 if (info === 0)
                 {
                     return 0;
@@ -5192,7 +5199,7 @@ export function createControlProcedures(host){
                 return held.pos;
             }
             case SBM_GETSCROLLINFO: {
-                const info = message.lParam;
+                const info = messageAddress(message);
                 if (info === 0)
                 {
                     return 0;
@@ -5492,7 +5499,7 @@ export function createControlProcedures(host){
         const reads = message.unicode === true;
         return after(host.callProcedure(dlgProc, message, thread, reads), handled=>{
             state.inDlgProc = previous;
-            if ((numberOf(handled) | 0) === 0)
+            if ((handled | 0) === 0)
             {
                 return byDefault(record, message, thread);
             }
@@ -5512,9 +5519,8 @@ export function createControlProcedures(host){
                 return target ? after(giveFocus(record, target, thread), ()=>1) : 1;
             }
             return ANSWERED_DIRECTLY.has(message.message)
-                ? handled
-                : wholeNumber(read(bufferPort(
-                    new Uint8Array(record.extra.buffer)), 0, DWLP, 'MSGRESULT'));
+                ? handled >>> 0
+                : record.extra.getUint32(DWLP.MSGRESULT, true);
         });
     };
 

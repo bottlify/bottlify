@@ -480,7 +480,7 @@ export function createFonts(host, sprites){
         methods: [
             { sig: 'HRESULT GetDevice(LPDIRECT3DDEVICE9 *ppDevice)',
                 name: 'GetDevice', invoke: (object, [out])=>{
-                    if (out === 0)
+                    if ((out >>> 0) === 0)
                     {
                         return D3DERR_INVALIDCALL;
                     }
@@ -541,7 +541,7 @@ export function createFonts(host, sprites){
             } },
             { sig: 'HRESULT PreloadCharacters(UINT First, UINT Last)',
                 name: 'PreloadCharacters', invoke: (object, [first, last])=>{
-                    for (let code = first; code <= Math.min(last, 0xffff); code++)
+                    for (let code = first >>> 0; code <= Math.min(last >>> 0, 0xffff); code++)
                     {
                         glyphOf(object.state, code);
                     }
@@ -552,13 +552,13 @@ export function createFonts(host, sprites){
                 invoke: ()=>D3D_OK },
             { sig: 'HRESULT PreloadTextA(LPCSTR pString, INT Count)',
                 name: 'PreloadTextA', invoke: (object, [text, count])=>{
-                    units(text, count, false).forEach(code=>glyphOf(object.state, code));
+                    units(text, count | 0, false).forEach(code=>glyphOf(object.state, code));
                     const thread = host.currentThread?.();
                     return Promise.resolve().then(()=>upload(object.state, thread));
                 } },
             { sig: 'HRESULT PreloadTextW(LPCWSTR pString, INT Count)',
                 name: 'PreloadTextW', invoke: (object, [text, count])=>{
-                    units(text, count, true).forEach(code=>glyphOf(object.state, code));
+                    units(text, count | 0, true).forEach(code=>glyphOf(object.state, code));
                     const thread = host.currentThread?.();
                     return Promise.resolve().then(()=>upload(object.state, thread));
                 } },
@@ -581,7 +581,7 @@ export function createFonts(host, sprites){
     const create = (device, desc, out)=>{
         const vtables = /** @type {NonNullable<FontHost['vtables']>} */ (host.vtables);
         const object = createComObject(IID_ID3DXFONT, { interfaces: [font],
-            state: { device, desc, logFont: logFontOf(desc), glyphs: new Map(),
+            state: { device: device >>> 0, desc, logFont: logFontOf(desc), glyphs: new Map(),
                 pages: [] } });
         const pointer = vtables.publish(object, IID_ID3DXFONT);
         if (pointer === 0)

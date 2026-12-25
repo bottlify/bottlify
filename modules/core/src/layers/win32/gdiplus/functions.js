@@ -170,7 +170,7 @@ export function createGdiplusFunctions(host){
         GdipAlloc: {
             sig: 'void *GdipAlloc(size_t size)',
             /** @param {number[]} args */
-            handler: ([size])=>host.allocate(Math.max(1, size)),
+            handler: ([size])=>host.allocate(Math.max(1, size >>> 0)),
         },
 
         GdipFree: {

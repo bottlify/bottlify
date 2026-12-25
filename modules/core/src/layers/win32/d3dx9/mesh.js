@@ -10,6 +10,7 @@ import { DEVICE, INDEX_BUFFER, UNKNOWN_ADDREF, UNKNOWN_RELEASE, createDeviceCall
     from './device.js';
 import { withMeshWork } from './mesh-work.js';
 import { adjacencyErrors } from './mesh-topology.js';
+import { wholeAddress } from '../common/pointers.js';
 
 /**
  * D3DX's geometry over vertex data: the bounds of a run of positions, and
@@ -620,23 +621,23 @@ export function createMeshFunctions(host, buffers){
                 + 'LPD3DXBUFFER *ppErrorsAndWarnings)',
             /** @param {number[]} args */
             handler: ([mesh, adjacency, out])=>{
-                if (out !== 0)
+                if (wholeAddress(out) !== 0)
                 {
                     guest.setPtr(out, 0);
                 }
-                if (mesh === 0 || adjacency === 0 || !host.callGuest
+                if (wholeAddress(mesh) === 0 || wholeAddress(adjacency) === 0 || !host.callGuest
                     || !host.heap)
                 {
                     return D3DERR_INVALIDCALL;
                 }
                 const thread = host.currentThread?.();
-                return Promise.resolve().then(()=>meshErrors(mesh, adjacency, thread))
+                return Promise.resolve().then(()=>meshErrors(wholeAddress(mesh), adjacency, thread))
                     .then(errors=>{
                         if (typeof errors === 'number')
                         {
                             return errors;
                         }
-                        tell(out, errors);
+                        tell(wholeAddress(out), errors);
                         return errors.length > 0 ? D3DXERR_INVALIDMESH : D3D_OK;
                     });
             },
@@ -660,26 +661,26 @@ export function createMeshFunctions(host, buffers){
                         guest.setPtr(at, 0);
                     }
                 }
-                if (mesh === 0 || adjacency === 0
-                    || meshOut === 0
+                if (wholeAddress(mesh) === 0 || wholeAddress(adjacency) === 0
+                    || wholeAddress(meshOut) === 0
                     || !host.callGuest || !host.heap)
                 {
                     return D3DERR_INVALIDCALL;
                 }
                 const thread = host.currentThread?.();
-                return Promise.resolve().then(()=>meshErrors(mesh, adjacency, thread))
+                return Promise.resolve().then(()=>meshErrors(wholeAddress(mesh), adjacency, thread))
                     .then(async errors=>{
                         if (typeof errors === 'number')
                         {
                             return errors;
                         }
-                        tell(out, errors);
+                        tell(wholeAddress(out), errors);
                         if (errors.length > 0)
                         {
                             return D3DXERR_INVALIDMESH;
                         }
                         const faces = await method(thread, mesh, MESH.GetNumFaces, []);
-                        if (adjacencyOut !== 0)
+                        if (wholeAddress(adjacencyOut) !== 0)
                         {
                             guest.copy(adjacencyOut, adjacency, faces * 12);
                         }
@@ -702,18 +703,18 @@ export function createMeshFunctions(host, buffers){
                 + 'DWORD *pNumIndices)',
             /** @param {number[]} args */
             handler: ([mesh, attribute, options, out, countOut])=>{
-                if (out !== 0)
+                if (wholeAddress(out) !== 0)
                 {
                     guest.setPtr(out, 0);
                 }
-                if (mesh === 0 || out === 0 || !host.callGuest
+                if (wholeAddress(mesh) === 0 || wholeAddress(out) === 0 || !host.callGuest
                     || !host.heap)
                 {
                     return D3DERR_INVALIDCALL;
                 }
-                return convertSubset(mesh, attribute, options,
-                    out,
-                    countOut, host.currentThread?.());
+                return convertSubset(wholeAddress(mesh), attribute >>> 0, options >>> 0,
+                    wholeAddress(out),
+                    wholeAddress(countOut), host.currentThread?.());
             },
         },
 
@@ -727,11 +728,11 @@ export function createMeshFunctions(host, buffers){
             sig: 'HRESULT D3DXComputeNormals(LPD3DXBASEMESH pMesh, const DWORD *pAdjacency)',
             /** @param {number[]} args */
             handler: ([mesh, adjacency])=>{
-                if (mesh === 0 || !host.callGuest || !host.heap)
+                if (wholeAddress(mesh) === 0 || !host.callGuest || !host.heap)
                 {
                     return D3DERR_INVALIDCALL;
                 }
-                return computeNormals(mesh, adjacency,
+                return computeNormals(wholeAddress(mesh), wholeAddress(adjacency),
                     host.currentThread?.());
             },
         },
@@ -745,16 +746,16 @@ export function createMeshFunctions(host, buffers){
                 + 'DWORD NumVertices, DWORD dwStride, D3DXVECTOR3 *pMin, D3DXVECTOR3 *pMax)',
             /** @param {number[]} args */
             handler: ([first, count, stride, minOut, maxOut])=>{
-                if (first === 0 || minOut === 0
-                    || maxOut === 0)
+                if (wholeAddress(first) === 0 || wholeAddress(minOut) === 0
+                    || wholeAddress(maxOut) === 0)
                 {
                     return D3DERR_INVALIDCALL;
                 }
                 const low = position(first);
                 const high = low.slice();
-                for (let i = 1; i < count; i++)
+                for (let i = 1; i < (count >>> 0); i++)
                 {
-                    const p = position(first + i * stride);
+                    const p = position(wholeAddress(first) + i * (stride >>> 0));
                     for (let k = 0; k < 3; k++)
                     {
                         low[k] = Math.min(low[k], p[k]);
@@ -776,15 +777,16 @@ export function createMeshFunctions(host, buffers){
                 + 'DWORD NumVertices, DWORD dwStride, D3DXVECTOR3 *pCenter, FLOAT *pRadius)',
             /** @param {number[]} args */
             handler: ([first, count, stride, centerOut, radiusOut])=>{
-                if (first === 0 || centerOut === 0
-                    || radiusOut === 0)
+                if (wholeAddress(first) === 0 || wholeAddress(centerOut) === 0
+                    || wholeAddress(radiusOut) === 0)
                 {
                     return D3DERR_INVALIDCALL;
                 }
+                const n = count >>> 0;
                 /** @param {number} i */
-                const at = i=>first + i * stride;
+                const at = i=>wholeAddress(first) + i * (stride >>> 0);
                 const sum = [0, 0, 0];
-                for (let i = 0; i < count; i++)
+                for (let i = 0; i < n; i++)
                 {
                     const p = position(at(i));
                     for (let k = 0; k < 3; k++)
@@ -792,9 +794,9 @@ export function createMeshFunctions(host, buffers){
                         sum[k] = f(sum[k] + p[k]);
                     }
                 }
-                const center = sum.map(s=>f(s / count));
+                const center = sum.map(s=>f(s / n));
                 let radius = 0;
-                for (let i = 0; i < count; i++)
+                for (let i = 0; i < n; i++)
                 {
                     const [dx, dy, dz] = position(at(i)).map((v, k)=>f(v - center[k]));
                     radius = Math.max(radius, f(Math.sqrt(f(f(f(dx * dx) + f(dy * dy))

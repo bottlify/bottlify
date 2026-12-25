@@ -45,6 +45,7 @@ export function machine(config = {}, { shared = false, placed = false, now = ()=
     return {
         runtime,
         memory,
+        runtimeLayout: layout,
         layout,
         /** @param {number} at @param {number[]} code */
         write(at, code){
@@ -57,6 +58,9 @@ export function machine(config = {}, { shared = false, placed = false, now = ()=
         /** @param {number} index */
         reg(index){
             return view().getUint32(layout.regs + index * 4, true);
+        },
+        eip(){
+            return view().getUint32(layout.eip, true);
         },
     };
 }

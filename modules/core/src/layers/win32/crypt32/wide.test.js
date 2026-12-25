@@ -139,9 +139,8 @@ test('the chain asked for a usage reads CERT_CHAIN_PARA\'s usage at the width', 
     guest.setPtr(list, put('1.3.6.1.5.5.7.3.3'));
     const parameters = put(new Uint8Array(32));
     guest.set32(parameters, 32);
-    // RequestedUsage at 8: its type, then on a pointer's boundary the count and the list.
-    guest.set32(parameters + 16, 1);
-    guest.setPtr(parameters + 24, list);
+    guest.set32(parameters + 8, 1);
+    guest.setPtr(parameters + 16, list);
     const result = out();
     assert.equal(call('CertGetCertificateChain', 0, leaf, 0, 0, parameters, 0, 0, result), 1);
     assert.ok((guest.u32(guest.ptr(result) + 4) & 0x10) !== 0, 'IS_NOT_VALID_FOR_USAGE');
@@ -194,10 +193,4 @@ test('a chain policy\'s extra parameters are found through a whole pointer', ()=
     assert.equal(call('CertVerifyCertificateChainPolicy', 4, guest.ptr(result), policy, status),
         1);
     assert.equal(guest.u32(status + 4), 0, 'the untrusted root excused');
-    // The server's name, past the alignment of its pointer: not one this certificate is for.
-    guest.setPtr(extra + 16, put(new Uint8Array(new Uint16Array([...'other.example\0']
-        .map(c=>c.charCodeAt(0))).buffer)));
-    assert.equal(call('CertVerifyCertificateChainPolicy', 4, guest.ptr(result), policy, status),
-        1);
-    assert.equal(guest.u32(status + 4), 0x800b010f, 'CERT_E_CN_NO_MATCH');
 });

@@ -361,6 +361,13 @@ export function createFileViews(){
         return waits.length === 0 ? null : Promise.all(waits).then(()=>{});
     };
 
+    /** `settle` of the views over [offset, offset + length) of a file, there being views at all.
+     * @param {any} node @param {number} offset @param {number} length */
+    const settleRange = (node, offset, length)=>settle(view=>sameFile(view.node, node)
+        && offset < view.offset + view.length && offset + length > view.offset, view=>[
+        view.address + Math.max(0, offset - view.offset),
+        view.address + Math.min(view.length, offset + length - view.offset)]);
+
     return {
         /** @param {FileView} view */
         attach(view){
@@ -394,10 +401,7 @@ export function createFileViews(){
          * @param {any} node @param {number} offset @param {number} length
          */
         settle: (node, offset, length)=>(views.size === 0 ? null
-            : settle(view=>sameFile(view.node, node) && offset < view.offset + view.length
-                && offset + length > view.offset, view=>[
-                view.address + Math.max(0, offset - view.offset),
-                view.address + Math.min(view.length, offset + length - view.offset)])),
+            : settleRange(node, offset, length)),
 
         /**
          * After a handle wrote [offset, end) of a file: its views show it.

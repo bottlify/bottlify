@@ -83,7 +83,7 @@ export function createEndpointVolume(host){
         return S_OK;
     };
     /** @param {number} channel */
-    const knownChannel = channel=>channel < host.channels;
+    const knownChannel = channel=>(channel >>> 0) < host.channels;
     /** One step, up or down, of the master level. @param {number} direction */
     const step = direction=>{
         const index = Math.round((state.master - LEVEL_FLOOR) / LEVEL_STEP) + direction;
@@ -166,13 +166,13 @@ export function createEndpointVolume(host){
             { sig: 'HRESULT SetChannelVolumeLevel(UINT nChannel, float fLevelDB, LPCGUID)',
                 name: 'SetChannelVolumeLevel', invoke: (_, [channel,
                     bits])=>(knownChannel(channel) ? setLevel(db=>{
-                    state.channels[channel] = db;
+                    state.channels[channel >>> 0] = db;
                 }, floatOf(bits)) : E_INVALIDARG) },
             { sig: 'HRESULT SetChannelVolumeLevelScalar(UINT nChannel, float fLevel, LPCGUID)',
                 name: 'SetChannelVolumeLevelScalar', invoke: (_, [channel, bits])=>{
                     const scalar = floatOf(bits);
                     return knownChannel(channel) && scalar >= 0 && scalar <= 1 ? setLevel(db=>{
-                        state.channels[channel] = db;
+                        state.channels[channel >>> 0] = db;
                     }, levelOf(scalar)) : E_INVALIDARG;
                 } },
             { sig: 'HRESULT GetChannelVolumeLevel(UINT nChannel, float *pfLevelDB)',
@@ -185,7 +185,7 @@ export function createEndpointVolume(host){
                     {
                         return E_INVALIDARG;
                     }
-                    guest.setF32(out, state.channels[channel]);
+                    guest.setF32(out, state.channels[channel >>> 0]);
                     return S_OK;
                 } },
             { sig: 'HRESULT GetChannelVolumeLevelScalar(UINT nChannel, float *pfLevel)',
@@ -198,7 +198,7 @@ export function createEndpointVolume(host){
                     {
                         return E_INVALIDARG;
                     }
-                    guest.setF32(out, scalarOf(state.channels[channel]));
+                    guest.setF32(out, scalarOf(state.channels[channel >>> 0]));
                     return S_OK;
                 } },
             /** S_FALSE when it already was so. */

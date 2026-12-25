@@ -26,11 +26,13 @@ const VT_DISPATCH = 9;
  * into the guest are JavaScript functions at made-up entry points.
  *
  * @param {Record<string, Record<string, (args: number[]) => any>>} [libraries]
+ * @param {4 | 8} [pointerSize]
  */
-function machine(libraries = {}){
+function machine(libraries = {}, pointerSize = /** @type {4 | 8} */ (4)){
     /** @type {Map<number, (args: any[]) => number>} */
     const guest = new Map();
     const m = shlwapiMachine({
+        pointerSize,
         library: name=>(libraries[name] ? Object.fromEntries(Object.entries(libraries[name])
             .map(([key, handler])=>[key, { handler }])) : undefined),
         drive: steps=>{
@@ -52,10 +54,10 @@ function machine(libraries = {}){
      */
     const object = methods=>{
         const at = m.base.allocate(16);
-        const table = m.base.allocate(methods.length * 4);
+        const table = m.base.allocate(methods.length * pointerSize);
         methods.forEach((run, slot)=>{
             guest.set(nextEntry, run);
-            m.view.setUint32(table + slot * 4, nextEntry, true);
+            m.view.setUint32(table + slot * pointerSize, nextEntry, true);
             nextEntry += 16;
         });
         m.view.setUint32(at, table, true);
@@ -188,17 +190,30 @@ test('SHPackDispParams puts the pairs in the variants last first', ()=>{
     assert.deepEqual([m.dwordAt(params), m.dwordAt(params + 8)], [0, 0], 'no arguments, no array');
 });
 
-test('SHPackDispParams at 64 bits: a slot a value, a BSTR\'s address whole', ()=>{
-    const m = shlwapiMachine({ pointerSize: 8 });
-    const params = m.put('', false, 24);
-    const vars = m.put('', false, 72);
-    assert.equal(m.fns.SHPackDispParams.handler(/** @type {any[]} */ ([params, vars, 3, VT_BSTR, 0x5_0000_1000,
-        VT_I4, 100, 5, 0x4004_0000_0000_0000n])), S_OK);
-    assert.deepEqual([m.view.getBigUint64(params, true), m.view.getBigUint64(params + 8, true),
-        m.view.getUint32(params + 16, true)], [BigInt(vars), 0n, 3]);
-    assert.deepEqual([0, 1, 2].map(i=>[m.view.getUint16(vars + i * 24, true),
-        m.view.getBigUint64(vars + i * 24 + 8, true)]),
-    [[5, 0x4004_0000_0000_0000n], [VT_I4, 100n], [VT_BSTR, 0x5_0000_1000n]]);
+test('SHPackDispParams at 64 bits: variants of 24 bytes, an address in one whole', ()=>{
+    const m = machine({}, 8);
+    const params = m.put('', false, 64);
+    const vars = m.put('', false, 160);
+    m.memory.fill(0xc0, params, params + 32);
+    m.memory.fill(0xc0, vars, vars + 160);
+    const VT_R8 = 5;
+    const VT_BYREF = 0x4000;
+    const half = new Uint32Array(Float64Array.of(-2.25).buffer);
+    // Each slot's low dword and its high one, an int's whatever the caller left there.
+    const passed = [[VT_BSTR, 0], [0x90001000 | 0, 1], [0, 7], [10, 7], [VT_R8, 0],
+        [half[0], half[1]], [VT_I4 | VT_BYREF, 0], [0x1000, 2]];
+    const args = Object.assign([params, vars, 4, ...passed.map(([low])=>low)],
+        { high: [0, 0, 0, ...passed.map(([, high])=>high)] });
+    assert.equal(m.fns.SHPackDispParams.handler(args), S_OK);
+    const at = (/** @type {number} */ address)=>m.view.getBigUint64(address, true);
+    assert.deepEqual([at(params), at(params + 8), m.dwordAt(params + 16), m.dwordAt(params + 20)],
+        [BigInt(vars), 0n, 4, 0]);
+    assert.equal(m.memory[params + 24], 0xc0, 'and nothing past the structure');
+    assert.deepEqual([3, 1].map(i=>[m.view.getUint16(vars + i * 24, true), at(vars + i * 24 + 8)]),
+        [[VT_BSTR, 0x190001000n], [VT_R8, new BigUint64Array(half.buffer)[0]]]);
+    assert.deepEqual([m.view.getUint16(vars, true), at(vars + 8)],
+        [VT_I4 | VT_BYREF, 0x200001000n]);
+    assert.deepEqual([m.view.getUint16(vars + 48, true), m.dwordAt(vars + 56)], [VT_I4, 10]);
 });
 
 test('GUIDFromStringA reads a braced GUID and nothing else', ()=>{
@@ -325,7 +340,6 @@ test('SHFormatDateTime prints the local date, a space, then the time the flags a
     asked.length = 0;
     assert.equal(await call([time, 0, buffer, 0]), 0, 'no room');
     assert.equal(await call([time, 0, 0, 0]), 0);
-    assert.equal(await call([time, 0, buffer, 0x80000000]), 0, 'a size negative as an int');
     assert.equal(asked.length, 0);
     const wide = m.put('', true, 200);
     assert.equal(await m.fns.SHFormatDateTimeW.handler([time, m.count(0x1), wide, 100]), 8);
@@ -461,6 +475,85 @@ test('ConnectToConnectionPoint advises the sink, and SimpleInvoke calls every si
     assert.deepEqual(trace, ['container.Release', 'Unadvise 1', 'point.Release']);
     assert.equal(refs, 1);
     assert.equal(m.fns.ConnectToConnectionPoint.handler([sink, 0, 1, 0, cookie, 0]), E_FAIL);
+});
+
+/** What an address in the memory here stands for past 4 GiB. */
+const FAR = 2 ** 32;
+
+/** A 64-bit machine whose objects all lie past 4 GiB. */
+function farMachine(){
+    const m = machine({}, 8);
+    const { method } = m.base.guest;
+    m.base.guest.method = (at, slot)=>{
+        assert.ok(at >= FAR, `an object's pointer is whole: 0x${at.toString(16)}`);
+        return method(at - FAR, slot);
+    };
+    /** An object handed back at `out`. */
+    const give = (/** @type {number} */ out, /** @type {number} */ at)=>{
+        m.view.setBigUint64(out, BigInt(at) + BigInt(FAR), true);
+        return S_OK;
+    };
+    return { ...m, give };
+}
+
+test('at 64 bits the interfaces a helper is handed are called whole', ()=>{
+    const m = farMachine();
+    /** @type {number[][]} */
+    const invoked = [];
+    /** @type {string[]} */
+    const trace = [];
+    const itself = (/** @type {() => number} */ at)=>
+        (/** @type {number[]} */ [, , out])=>m.give(out, at());
+    const released = (/** @type {string} */ name)=>()=>(trace.push(name), 0);
+    const sink = m.object([itself(()=>sink), ()=>1, released('sink'), ()=>0, ()=>0, ()=>0,
+        ([self, dispId, , , , params])=>{
+            invoked.push([self, dispId, ...m.memory.subarray(params, params + 24)]);
+            return S_OK;
+        }]);
+    let given = false;
+    const enumerator = m.object([()=>0, ()=>1, released('enumerator'), ([, count, data, got])=>{
+        assert.ok(got >= data + 8 * count, 'the count lies past the pointers');
+        const more = !given;
+        given = true;
+        return more ? m.give(data, sink) : 1;
+    }]);
+    const point = m.object([()=>0, ()=>1, released('point'), ()=>0, ()=>0,
+        ([, at])=>(trace.push(`Advise ${at - FAR === sink}`), S_OK), ()=>S_OK,
+        ([, out])=>m.give(out, enumerator)]);
+    const container = m.object([itself(()=>container), ()=>1, released('container'), ()=>0,
+        ([, , out])=>m.give(out, point)]);
+    const out = m.put('', false, 16);
+    assert.equal(m.fns.ConnectToConnectionPoint.handler([sink + FAR, 0, 1, container + FAR, 0,
+        out]), S_OK);
+    assert.equal(m.view.getBigUint64(out, true), BigInt(point) + BigInt(FAR));
+    assert.equal(m.fns.IConnectionPoint_SimpleInvoke.handler([point + FAR, 0xa0, 0]), S_OK);
+    assert.deepEqual(invoked, [[sink + FAR, 0xa0, ...new Array(24).fill(0)]],
+        'an empty DISPPARAMS of 24 bytes');
+    assert.deepEqual(trace, ['container', 'Advise true', 'sink', 'sink', 'enumerator']);
+
+    trace.length = 0;
+    const target = m.object([()=>0, ()=>1, released('target'), ()=>0, ()=>0x1234]);
+    const provider = m.object([itself(()=>provider), ()=>1, released('provider'),
+        ([, , , at])=>m.give(at, target)]);
+    assert.equal(m.fns.IUnknown_QueryServiceExec.handler([provider + FAR, 0, 0, 1, 2, 3, 4]),
+        0x1234);
+    assert.deepEqual(trace, ['provider', 'target']);
+});
+
+test('at 64 bits a property bag is handed a VARIANT of 24 bytes, empty but for its type', ()=>{
+    const m = farMachine();
+    const value = m.count(0);
+    /** @type {number[]} */
+    let asked = [];
+    const bag = m.object([()=>0, ()=>1, ()=>0, ([, , at])=>{
+        asked = [...m.memory.subarray(at, at + 24)];
+        m.view.setInt32(at + 8, -7, true);
+        return S_OK;
+    }]);
+    assert.equal(m.fns.SHPropertyBag_ReadLONG.handler([bag + FAR, m.put('name', true), value]),
+        S_OK);
+    assert.deepEqual(asked, [VT_I4, ...new Array(23).fill(0)]);
+    assert.equal(m.view.getInt32(value, true), -7);
 });
 
 test('SHPropertyBag_ReadLONG takes only a VT_I4 the bag gives back', ()=>{

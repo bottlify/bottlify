@@ -268,7 +268,9 @@ test('an empty store\'s first iteration forms and emits what one without a store
         // in two modules, where without a store it forms one. Both on the wasm interpreter
         // from the start: the stretch before it is the process's, so the first host alone would
         // run it, and what has run by the time a region is formed decides what it takes in.
-        const tier = { cork: { wasmInterpreterAfter: 0 } };
+        // A slice is cut by its count alone: by the clock too, a busy machine forms at other
+        // moments.
+        const tier = { cork: { wasmInterpreterAfter: 0, sliceMs: Infinity } };
         for (const name of ['crc-x87', 'fmath-x87', 'game-x87'])
         {
             const image = imageOf(name);
@@ -277,8 +279,10 @@ test('an empty store\'s first iteration forms and emits what one without a store
             const without = host.cork().diagnostics();
             const empty = await firstIteration(image, null, tier);
             assert.equal(empty.eax, eax, name);
+            // One made and gone since to a larger one was looked up as well.
             assert.deepEqual([empty.cork.regions, empty.cork.modules, empty.cork.cacheMisses],
-                [without.regions, without.modules, without.regions], `${name}: regions, modules`);
+                [without.regions, without.modules, without.regions + without.absorbed],
+                `${name}: regions, modules`);
         }
     });
 

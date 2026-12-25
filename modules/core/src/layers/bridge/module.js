@@ -8,7 +8,6 @@ import { Convention, calleeCleanup } from './internal/conventions.js';
 import { createParking } from './internal/parking.js';
 import { createDispatcher, placedBytes, qualified } from './internal/dispatch.js';
 import { unsignedAddress } from './internal/arguments.js';
-import { callExport } from './internal/host-call.js';
 import { createCallbacks } from './internal/callback.js';
 import { driven, isDriven } from './internal/drive.js';
 import { answerOf, isPromise, stepsThroughPromises } from '../../system/steps.js';
@@ -469,6 +468,7 @@ export function createBridgeModule(){
                 traceStrings: config?.traceStrings ?? false,
                 callPhases: config?.callPhases ?? false,
                 onCall: config?.onCall,
+                timed: ms=>kernel.noteHostTime(ms),
                 wantsCall: config?.wantsCall,
                 // Where the time a host call takes is accounted. Nested inside the
                 // guest phase the driver opens, so what is left as the guest's own
@@ -1231,19 +1231,6 @@ export function createBridgeModule(){
                     {
                         answeringFor = before;
                     }
-                },
-
-                /**
-                 * Another library's export called by the host, its arguments and answer
-                 * read by its signature (`internal/host-call.js`): on behalf of `thread`
-                 * where a call that awaited names it.
-                 *
-                 * @param {import('./internal/host-call.js').Callable} spec
-                 * @param {(number | bigint)[]} args @param {any} [thread]
-                 */
-                callExport(spec, args, thread){
-                    return thread ? this.answering(thread, ()=>callExport(spec, args))
-                        : callExport(spec, args);
                 },
 
                 /** Where the guest was last sent by us, newest last. */

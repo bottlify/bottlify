@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-import { wholeAddress } from '../common/pointers.js';
+import { forwarded, wholeAddress } from '../common/pointers.js';
 
 /**
  * Asynchronous procedure calls: routines queued to a thread, run by that thread
@@ -112,6 +112,23 @@ export function createApcs(host){
         return queue;
     };
 
+    /** How many routines are queued and not begun, and the word the guest's waits read it in. */
+    let waiting = 0;
+    let word = 0;
+    /** @param {number} by */
+    const moved = by=>{
+        waiting += by;
+        if (word !== 0)
+        {
+            guest.set32(word, waiting);
+        }
+    };
+    // What a thread that ends had queued never runs.
+    kernel.onThreadEnd((/** @type {any} */ thread)=>{
+        moved(-(queues.get(thread)?.length ?? 0));
+        queues.delete(thread);
+    });
+
     let queued = 0;
     let delivered = 0;
     let interrupted = 0;
@@ -131,6 +148,7 @@ export function createApcs(host){
         while (queue.length > 0)
         {
             const { routine, args, taken } = /** @type {Queued} */ (queue.shift());
+            moved(-1);
             delivered++;
             taken?.();
             // A bigint among them is a 64-bit caller's parameter, whole: the bridge widens it.
@@ -165,6 +183,7 @@ export function createApcs(host){
      */
     const queue = (thread, routine, args, taken)=>{
         queueOf(thread).push({ routine, args, ...taken ? { taken } : {} });
+        moved(1);
         queued++;
         const returnTo = thread.parkedReturn;
         const resting = thread.resumeStack;
@@ -184,14 +203,13 @@ export function createApcs(host){
     };
 
     /**
-     * A wait, made alertable when asked: queued routines run first and end it
-     * at once; otherwise a block it makes can be ended by one queued later.
+     * A wait, made alertable when asked: queued routines end it at once, its object
+     * signalled or not - Windows' order, by Wine's kernel32 file.c 3951-3972, not
+     * Wine's own; otherwise a block it makes can be ended by one queued later.
      *
-     * @param {boolean} alertable
-     * @param {() => any} wait
-     * @param {() => number} [answer]  what the call answers once routines have
-     *     ended its wait, where that is not WAIT_IO_COMPLETION itself (a BOOL
-     *     call answers FALSE with WAIT_IO_COMPLETION as its last error)
+     * @param {boolean} alertable @param {() => any} wait
+     * @param {() => number} [answer]  what the call answers once routines ended its
+     *     wait, where that is not WAIT_IO_COMPLETION (a BOOL call's FALSE)
      */
     const waitWith = (alertable, wait, answer)=>{
         if (!alertable)
@@ -240,7 +258,7 @@ export function createApcs(host){
     const queueUser = args=>{
         const [routine, handle] = args;
         const thread = threadOf(handle);
-        if (!thread || routine === 0)
+        if (!thread || (routine >>> 0) === 0)
         {
             host.setLastError(ERROR_INVALID_HANDLE);
             return 0;
@@ -253,7 +271,7 @@ export function createApcs(host){
             return 0;
         }
         // The parameter is the program's alone: whole to its routine.
-        queue(thread, routine, [args[2]]);
+        queue(thread, routine, [forwarded(args, 2)]);
         return 1;
     };
 
@@ -275,7 +293,7 @@ export function createApcs(host){
         {
             return STATUS_UNSUCCESSFUL;
         }
-        if (routine !== 0)
+        if ((routine >>> 0) !== 0)
         {
             if (reserve)
             {
@@ -335,6 +353,16 @@ export function createApcs(host){
         waitWith,
         /** @param {any} thread */
         pending: thread=>queueOf(thread).length,
+        /**
+         * Keeps the dword at `address` saying how many routines are queued to the process's
+         * threads: an alertable wait is the guest's own while it is zero.
+         *
+         * @param {number} address
+         */
+        mirror(address){
+            word = address;
+            moved(0);
+        },
 
         diagnostics: ()=>({ queued, delivered, interrupted }),
 
@@ -361,7 +389,7 @@ export function createApcs(host){
                             + 'ULONG_PTR, ULONG_PTR)',
                         /** @param {number[]} args */
                         handler: args=>queueNative(args[0], args[1],
-                            [2, 3, 4].map(at=>args[at])),
+                            [2, 3, 4].map(at=>forwarded(args, at))),
                     },
 
                     /**
@@ -383,7 +411,7 @@ export function createApcs(host){
                                 : userApcReserve(reserve);
                             return typeof taken === 'number' ? taken
                                 : queueNative(handle, routine,
-                                    [3, 4, 5].map(at=>args[at]), taken);
+                                    [3, 4, 5].map(at=>forwarded(args, at)), taken);
                         },
                     },
 
@@ -403,11 +431,11 @@ export function createApcs(host){
                             {
                                 return STATUS_INVALID_PARAMETER;
                             }
-                            if (out === 0)
+                            if (wholeAddress(out) === 0)
                             {
                                 return STATUS_ACCESS_VIOLATION;
                             }
-                            guest.setPtr(out, kernel.handles.open('reserve',
+                            guest.setPtr(wholeAddress(out), kernel.handles.open('reserve',
                                 { type: type >>> 0, busy: false }));
                             return STATUS_SUCCESS;
                         },
@@ -454,12 +482,12 @@ export function createApcs(host){
                     }
                     const thread = threadOf(args[1]);
                     if (thread !== null && thread === host.currentThread()
-                        && args[0] !== 0)
+                        && wholeAddress(args[0]) !== 0)
                     {
                         queued++;
                         delivered++;
                         return host.callGuest({ entry: args[0], thread,
-                            args: /** @type {number[]} */ ([args[2]]) }).then(()=>1);
+                            args: /** @type {number[]} */ ([forwarded(args, 2)]) }).then(()=>1);
                     }
                     const before = interrupted;
                     const answer = queueUser(args);
@@ -513,7 +541,7 @@ export function createApcs(host){
                 noRoom: -1,
                 /** @param {number[]} args */
                 handler: ([signal, waitOn, milliseconds, alertable])=>{
-                    const kind = kernel.handles.typeOf(signal);
+                    const kind = kernel.handles.typeOf(signal >>> 0);
                     const signalled = kind === 'event'
                         ? host.call('SetEvent')([signal])
                         : kind === 'mutex'

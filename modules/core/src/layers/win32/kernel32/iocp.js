@@ -34,7 +34,7 @@ import { overlappedLayout, overlappedPosition, overlappedResult } from '../commo
 import { dueInMs } from './due-time.js';
 import { nameToWalk, readObjectAttributes } from './object-attributes.js';
 import { TAKEN } from './named-objects.js';
-import { lowDword, wholeAddress } from '../common/pointers.js';
+import { forwarded, lowDword, wholeAddress } from '../common/pointers.js';
 
 /** Codes this surface reports. */
 const ERROR_SUCCESS = 0;
@@ -83,6 +83,17 @@ const INVALID_HANDLE_VALUE = 0xffffffff;
  * worth naming.
  */
 const HANG_AFTER_MS = 10_000;
+
+/**
+ * A pointer-sized integer argument as the program passed it, which comes back so:
+ * a number, or a bigint where a number would lose some of it.
+ *
+ * @param {number[] & { high?: number[] }} args @param {number} index
+ */
+const whole = (args, index)=>{
+    const value = /** @type {number | bigint} */ (forwarded(args, index));
+    return typeof value === 'bigint' ? value : wholeAddress(value);
+};
 
 /**
  * @typedef {Object} CompletionPacket
@@ -406,7 +417,7 @@ export function createIoCompletionPorts(host){
             handler: args=>{
                 const [file, existing] = args;
                 // The key comes back as it went in, all of a 64-bit caller's.
-                const key = args[2];
+                const key = whole(args, 2);
                 reportHangs();
                 const bindable = (file >>> 0) !== INVALID_HANDLE_VALUE && file !== 0;
                 if ((existing >>> 0) !== 0)
@@ -458,7 +469,7 @@ export function createIoCompletionPorts(host){
                 }
                 post(port, {
                     transferred: transferred >>> 0,
-                    key: args[2],
+                    key: whole(args, 2),
                     overlapped: wholeAddress(overlapped),
                 });
                 host.setLastError(ERROR_SUCCESS);
@@ -485,8 +496,8 @@ export function createIoCompletionPorts(host){
                 }
                 /** @type {CompletionOut} */
                 const out = {
-                    form: 'win32', bytes, key,
-                    overlapped: overlapped,
+                    form: 'win32', bytes: wholeAddress(bytes), key: wholeAddress(key),
+                    overlapped: wholeAddress(overlapped),
                 };
                 const queued = take(port);
                 if (queued)
@@ -498,7 +509,8 @@ export function createIoCompletionPorts(host){
                     return queued.error ? 0 : 1;
                 }
 
-                if (timeout === 0)
+                const wait = wholeAddress(timeout);
+                if (wait === 0)
                 {
                     // Zero is a poll, and the one case where not blocking is the
                     // documented behaviour rather than a shortcut. A caller reads
@@ -512,7 +524,7 @@ export function createIoCompletionPorts(host){
                 // the outs and the error are written as the wait ends in a
                 // timeout, not before it - a packet that arrives meanwhile
                 // writes its own.
-                return parkOn(port, out, false, timeout, 0, thread=>{
+                return parkOn(port, out, false, wait, 0, thread=>{
                     answer(out, null);
                     host.setLastErrorFor(thread, WAIT_TIMEOUT);
                 });
@@ -556,22 +568,22 @@ export function createIoCompletionPorts(host){
         {
             return port;
         }
-        if (entries === 0 || removed === 0)
+        if ((entries >>> 0) === 0 || (removed >>> 0) === 0)
         {
             return STATUS.ACCESS_VIOLATION;
         }
-        if (count === 0)
+        if ((count >>> 0) === 0)
         {
             return STATUS.INVALID_PARAMETER;
         }
-        if (drain(port, entries, count, removed) > 0)
+        if (drain(port, entries >>> 0, count >>> 0, removed >>> 0) > 0)
         {
             return STATUS.SUCCESS;
         }
         const wait = nativeWait(timeout);
         return wait === 0 ? STATUS.TIMEOUT
-            : parkOn(port, { form: 'entries', bytes: 0, key: 0, overlapped: entries,
-                removed: removed }, true, wait, STATUS.TIMEOUT);
+            : parkOn(port, { form: 'entries', bytes: 0, key: 0, overlapped: entries >>> 0,
+                removed: removed >>> 0 }, true, wait, STATUS.TIMEOUT);
     };
 
     /**
@@ -586,21 +598,21 @@ export function createIoCompletionPorts(host){
         {
             return fail(ERROR_INVALID_HANDLE);
         }
-        if (entries === 0 || count === 0 || removed === 0)
+        if ((entries >>> 0) === 0 || (count >>> 0) === 0 || (removed >>> 0) === 0)
         {
             return fail(ERROR_INVALID_PARAMETER);
         }
-        if (drain(port, entries, count, removed) > 0)
+        if (drain(port, entries >>> 0, count >>> 0, removed >>> 0) > 0)
         {
             host.setLastError(ERROR_SUCCESS);
             return 1;
         }
-        if (timeout === 0)
+        if ((timeout >>> 0) === 0)
         {
             return fail(WAIT_TIMEOUT);
         }
         return parkOn(port, { form: 'entries', bytes: 0, key: 0,
-            overlapped: entries, removed }, false, timeout, 0,
+            overlapped: entries >>> 0, removed: removed >>> 0 }, false, timeout >>> 0, 0,
         thread=>host.setLastErrorFor(thread, WAIT_TIMEOUT));
     };
 
@@ -646,13 +658,13 @@ export function createIoCompletionPorts(host){
      *
      * @param {number} pointer
      */
-    const nativeWait = pointer=>(pointer === 0 ? INFINITE
-        : Math.min(INFINITE - 1, Math.ceil(dueInMs(guest.i64(pointer),
+    const nativeWait = pointer=>((pointer >>> 0) === 0 ? INFINITE
+        : Math.min(INFINITE - 1, Math.ceil(dueInMs(guest.i64(wholeAddress(pointer)),
             kernel.clock.wallClock()))));
 
     /** @param {number} handle @returns {any | number} the port, or the status for a handle that names none */
     const nativePort = handle=>portOf(handle)
-        ?? (kernel.handles.typeOf(handle) !== null ? STATUS.OBJECT_TYPE_MISMATCH
+        ?? (kernel.handles.typeOf(handle >>> 0) !== null ? STATUS.OBJECT_TYPE_MISMATCH
             : STATUS.INVALID_HANDLE);
 
     /**
@@ -707,7 +719,7 @@ export function createIoCompletionPorts(host){
                 + 'ULONG NumberOfConcurrentThreads)',
             /** @param {number[]} args */
             handler: ([out, , attributes])=>{
-                if (out === 0)
+                if (wholeAddress(out) === 0)
                 {
                     return STATUS.ACCESS_VIOLATION;
                 }
@@ -727,7 +739,7 @@ export function createIoCompletionPorts(host){
                 }
                 const port = makePort();
                 host.namedObjects?.remember(named, 'iocp', port, false, ()=>{});
-                guest.setPtr(out, port.handle);
+                guest.setPtr(wholeAddress(out), port.handle);
                 return STATUS.SUCCESS;
             },
         },
@@ -735,7 +747,7 @@ export function createIoCompletionPorts(host){
             sig: 'NTSTATUS NtOpenIoCompletion(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES)',
             /** @param {number[]} args */
             handler: ([out, , attributes])=>{
-                if (out === 0)
+                if (wholeAddress(out) === 0)
                 {
                     return STATUS.ACCESS_VIOLATION;
                 }
@@ -758,21 +770,19 @@ export function createIoCompletionPorts(host){
                     return STATUS.OBJECT_NAME_NOT_FOUND;
                 }
                 host.namedObjects?.reference(found);
-                guest.setPtr(out, kernel.handles.open('iocp', found));
+                guest.setPtr(wholeAddress(out), kernel.handles.open('iocp', found));
                 return STATUS.SUCCESS;
             },
         },
         NtSetIoCompletion: {
-            // The two contexts are the caller's own numbers, which nothing here follows: whole,
-            // where an address past what a process has is cut to its dword.
-            sig: 'NTSTATUS NtSetIoCompletion(HANDLE, ULONG_PTR KeyContext, ULONG_PTR ApcContext, '
+            sig: 'NTSTATUS NtSetIoCompletion(HANDLE, PVOID KeyContext, PVOID ApcContext, '
                 + 'NTSTATUS IoStatus, ULONG_PTR IoStatusInformation)',
             /** @param {number[]} args */
             handler: args=>setCompletion(args, 1),
         },
         NtSetIoCompletionEx: {
-            sig: 'NTSTATUS NtSetIoCompletionEx(HANDLE, HANDLE ReserveObject, ULONG_PTR KeyContext, '
-                + 'ULONG_PTR ApcContext, NTSTATUS IoStatus, ULONG_PTR IoStatusInformation)',
+            sig: 'NTSTATUS NtSetIoCompletionEx(HANDLE, HANDLE ReserveObject, PVOID KeyContext, '
+                + 'PVOID ApcContext, NTSTATUS IoStatus, ULONG_PTR IoStatusInformation)',
             /** @param {number[]} args */
             handler: args=>setCompletion(args, 2),
         },
@@ -786,13 +796,13 @@ export function createIoCompletionPorts(host){
                 {
                     return port;
                 }
-                if (key === 0 || apc === 0 || iosb === 0)
+                if (wholeAddress(key) === 0 || wholeAddress(apc) === 0 || wholeAddress(iosb) === 0)
                 {
                     return STATUS.ACCESS_VIOLATION;
                 }
                 /** @type {CompletionOut} */
-                const out = { form: 'native', bytes: iosb, key,
-                    overlapped: apc };
+                const out = { form: 'native', bytes: wholeAddress(iosb), key: wholeAddress(key),
+                    overlapped: wholeAddress(apc) };
                 const queued = take(port);
                 if (queued)
                 {
@@ -832,16 +842,16 @@ export function createIoCompletionPorts(host){
                 {
                     return STATUS.INVALID_INFO_CLASS;
                 }
-                if (length < 4)
+                if ((length >>> 0) < 4)
                 {
                     return STATUS.INFO_LENGTH_MISMATCH;
                 }
-                if (buffer === 0)
+                if (wholeAddress(buffer) === 0)
                 {
                     return STATUS.ACCESS_VIOLATION;
                 }
-                guest.set32(buffer, port.queue.length);
-                writeDwordIf(returned, 4);
+                guest.set32(wholeAddress(buffer), port.queue.length);
+                writeDwordIf(wholeAddress(returned), 4);
                 return STATUS.SUCCESS;
             },
         },
@@ -862,8 +872,8 @@ export function createIoCompletionPorts(host){
             return port;
         }
         const error = status >>> 30 === 3 ? toDosError(status) : 0;
-        post(port, { transferred: args[from + 3], key: args[from],
-            overlapped: args[from + 1], status, ...error !== 0 ? { error } : {} });
+        post(port, { transferred: whole(args, from + 3), key: whole(args, from),
+            overlapped: whole(args, from + 1), status, ...error !== 0 ? { error } : {} });
         return STATUS.SUCCESS;
     };
     /** @type {any} */ (table.CreateIoCompletionPort).natives = natives;
@@ -888,7 +898,7 @@ export function createIoCompletionPorts(host){
          *
          * @param {number} overlapped
          */
-        offsetOf: overlapped=>overlappedPosition(guest.u32, layout, overlapped),
+        offsetOf: overlapped=>overlappedPosition(guest.u32, layout, overlapped >>> 0),
 
         /**
          * Finishes an overlapped operation: the OVERLAPPED's own status fields,

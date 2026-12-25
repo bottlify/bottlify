@@ -24,58 +24,15 @@
 import { STATUS } from './status.js';
 import { createRefusals } from '../common/refusal.js';
 import { blockLayouts } from '../kernel32/teb.js';
+import { wholeAddress } from '../common/pointers.js';
+import { VARIADIC_SLOTS, passOn, variadic } from '../msvcrt/cdecl.js';
+import { varargsSlots } from '../msvcrt/format.js';
 
 /** The processor's breakpoint, as DbgBreakPoint raises it. */
 const STATUS_BREAKPOINT = 0x80000003;
 
 /** `int3; ret`: DbgBreakPoint as the system's own library has it. */
 const BREAK_CODE = Uint8Array.of(0xcc, 0xc3);
-
-/**
- * DbgUiRemoteBreakin in i386: when the process block says the process is
- * debugged, an exception frame is pushed whose handler resumes after the
- * call with the frame's stack, DbgBreakPoint (its address from a trap) is
- * called, the frame comes off, and the routine returns 0 to the thread's
- * start, which ends the thread. The handler declines an unwind and takes
- * every exception: Eip and Esp of the context it is handed set to the
- * resume point and the frame, ExceptionContinueExecution.
- */
-const REMOTE_BREAKIN = Uint8Array.of(
-    0x64, 0xa1, 0x30, 0x00, 0x00, 0x00,         // 0   mov eax, fs:[30h]
-    0x80, 0x78, 0x02, 0x00,                     // 6   cmp byte [eax+2], 0 (BeingDebugged)
-    0x74, 0x2e,                                 // 10  je end
-    0xe8, 0x00, 0x00, 0x00, 0x00,               // 12  call here
-    0x58,                                       // 17  here: pop eax
-    0x8d, 0x80, 0x00, 0x00, 0x00, 0x00,         // 18  lea eax, [eax + handler - here]
-    0x50,                                       // 24  push eax
-    0x64, 0xff, 0x35, 0x00, 0x00, 0x00, 0x00,   // 25  push dword fs:[0]
-    0x64, 0x89, 0x25, 0x00, 0x00, 0x00, 0x00,   // 32  mov fs:[0], esp
-    0xe8, 0x00, 0x00, 0x00, 0x00,               // 39  call <DbgBreakPoint's address>
-    0xff, 0xd0,                                 // 44  call eax
-    0x8b, 0x04, 0x24,                           // 46  resume: mov eax, [esp]
-    0x64, 0xa3, 0x00, 0x00, 0x00, 0x00,         // 49  mov fs:[0], eax
-    0x83, 0xc4, 0x08,                           // 55  add esp, 8
-    0x31, 0xc0,                                 // 58  end: xor eax, eax
-    0xc2, 0x04, 0x00,                           // 60  ret 4
-    0x8b, 0x44, 0x24, 0x04,                     // 63  handler: mov eax, [esp+4] (record)
-    0xf6, 0x40, 0x04, 0x06,                     // 67  test byte [eax+4], 6 (unwinding)
-    0x75, 0x23,                                 // 71  jnz decline
-    0x8b, 0x44, 0x24, 0x0c,                     // 73  mov eax, [esp+12] (context)
-    0x8b, 0x4c, 0x24, 0x08,                     // 77  mov ecx, [esp+8] (frame)
-    0x89, 0x88, 0xc4, 0x00, 0x00, 0x00,         // 81  mov [eax+Esp], ecx
-    0xe8, 0x00, 0x00, 0x00, 0x00,               // 87  call there
-    0x5a,                                       // 92  there: pop edx
-    0x8d, 0x92, 0x00, 0x00, 0x00, 0x00,         // 93  lea edx, [edx + resume - there]
-    0x89, 0x90, 0xb8, 0x00, 0x00, 0x00,         // 99  mov [eax+Eip], edx
-    0x31, 0xc0,                                 // 105 xor eax, eax (ContinueExecution)
-    0xc3,                                       // 107 ret
-    0xb8, 0x01, 0x00, 0x00, 0x00,               // 108 decline: mov eax, 1 (ContinueSearch)
-    0xc3);                                      // 113 ret
-const REMOTE_BREAKIN_HANDLER_AT = 20;
-const REMOTE_BREAKIN_HANDLER_FROM = 63 - 17;
-const REMOTE_BREAKIN_CALL_AT = 40;
-const REMOTE_BREAKIN_RESUME_AT = 95;
-const REMOTE_BREAKIN_RESUME_FROM = 46 - 92;
 
 /** The most DbgPrint formats: the system's own buffer. */
 const DBG_PRINT_LIMIT = 512;
@@ -90,6 +47,9 @@ const DBG_PRINT_LIMIT = 512;
  * @property {(bytes: number) => number} allocate
  * @property {(address: number) => boolean} free
  * @property {(api: string, detail: string) => void} [divergence]
+ * @property {(call: { entry: number, args: number[], thread: any, failed: number }) =>
+ *     Promise<number> | number} [guardedCall]  Calls a routine inside a frame of the
+ *           host's own, `failed` answered for one that raises.
  * @property {() => number} [breakPoint]  DbgBreakPoint's address, which
  *           DbgUiRemoteBreakin calls.
  */
@@ -99,12 +59,47 @@ const DBG_PRINT_LIMIT = 512;
  */
 export function createDebugFunctions(host){
     const { guest } = host;
-    const { teb: TEB } = blockLayouts(guest.pointerSize);
+    const { teb: TEB, peb: PEB } = blockLayouts(guest.pointerSize);
     const refuse = createRefusals({ divergence: host.divergence });
     const why = 'no debugger can attach to this process';
 
     /** The debug object a thread keeps with no thread block to keep it in. */
     let detached = 0;
+
+    /**
+     * Formatted as the C runtime formats, cut at the system's 512 bytes with what leads it, and
+     * handed to OutputDebugStringA; the format as it is where nothing formats.
+     *
+     * @param {number} format @param {import('../msvcrt/cdecl.js').Rest} rest
+     * @param {string} [lead]
+     */
+    const say = (format, rest, lead = '')=>{
+        const show = host.kernel32.OutputDebugStringA;
+        const buffer = wholeAddress(format) === 0 ? 0 : host.allocate(DBG_PRINT_LIMIT + 1);
+        const print = host.crt._snprintf;
+        if (buffer === 0 || !show || !print)
+        {
+            if (wholeAddress(format) !== 0)
+            {
+                show?.handler([format]);
+            }
+            return STATUS.SUCCESS;
+        }
+        const head = Uint8Array.from([...lead].map(ch=>ch.charCodeAt(0) & 0xff))
+            .subarray(0, DBG_PRINT_LIMIT);
+        guest.setBytes(buffer, head);
+        passOn(/** @type {any} */ (print), [buffer + head.length, DBG_PRINT_LIMIT - head.length,
+            format], rest);
+        guest.set8(buffer + DBG_PRINT_LIMIT, 0);
+        show.handler([buffer]);
+        host.free(buffer);
+        return STATUS.SUCCESS;
+    };
+    /** The arguments a va_list points at. @param {number} list @returns {number[]} */
+    const slotsAt = list=>(wholeAddress(list) === 0 ? []
+        : varargsSlots(guest, ()=>null, wholeAddress(list), VARIADIC_SLOTS));
+    /** @param {number[]} slots @returns {import('../msvcrt/cdecl.js').Rest} */
+    const restOf = slots=>({ slots: ()=>slots, pointer: index=>slots[index] ?? 0 });
 
     /** @type {Record<string, any>} */
     const functions = {
@@ -115,7 +110,7 @@ export function createDebugFunctions(host){
          */
         DbgBreakPoint: {
             sig: 'VOID DbgBreakPoint(void)',
-            code: ()=>BREAK_CODE,
+            code: ()=>BREAK_CODE, long: ()=>BREAK_CODE,
             handler: ()=>host.kernel32.RaiseException?.handler([STATUS_BREAKPOINT, 0, 0, 0]) ?? 0,
         },
 
@@ -123,47 +118,22 @@ export function createDebugFunctions(host){
          * Formatted as the C runtime formats, cut at the system's 512 bytes,
          * and handed to OutputDebugStringA -- nothing shows, the log has it.
          */
-        DbgPrint: {
-            sig: 'ULONG DbgPrint(PCSTR Format, ...)',
-            convention: 'cdecl',
-            /** @param {number[]} args */
-            handler: ([format, list])=>{
-                if (format === 0)
-                {
-                    return STATUS.SUCCESS;
-                }
-                const print = host.crt._snprintf;
-                const say = host.kernel32.OutputDebugStringA;
-                const buffer = host.allocate(DBG_PRINT_LIMIT + 1);
-                if (!print || !say || buffer === 0)
-                {
-                    say?.handler([format]);
-                    return STATUS.SUCCESS;
-                }
-                print.handler([buffer, DBG_PRINT_LIMIT, format, list]);
-                guest.set8(buffer + DBG_PRINT_LIMIT, 0);
-                say.handler([buffer]);
-                host.free(buffer);
-                return STATUS.SUCCESS;
-            },
-        },
+        DbgPrint: variadic('ULONG DbgPrint(PCSTR Format, ...)', ([format], rest)=>
+            say(format, rest)),
 
         /**
          * DbgPrint's message, whatever component and level it is filed under:
          * the log keeps them all, as a debugger asking for all would.
          */
-        DbgPrintEx: {
-            sig: 'ULONG DbgPrintEx(ULONG ComponentId, ULONG Level, PCSTR Format, ...)',
-            convention: 'cdecl',
-            /** @param {number[]} args */
-            handler: args=>functions.DbgPrint.handler(args.slice(2)),
-        },
+        DbgPrintEx: variadic(
+            'ULONG DbgPrintEx(ULONG ComponentId, ULONG Level, PCSTR Format, ...)',
+            ([, , format], rest)=>passOn(functions.DbgPrint, [format], rest)),
 
         /** DbgPrintEx with its arguments where the va_list points. */
         vDbgPrintEx: {
             sig: 'ULONG vDbgPrintEx(ULONG ComponentId, ULONG Level, PCCH Format, va_list)',
             /** @param {number[]} args */
-            handler: ([, , format, list])=>functions.DbgPrint.handler([format, list]),
+            handler: ([, , format, list])=>say(format, restOf(slotsAt(list))),
         },
 
         /** The prefix, then the message, as one line. */
@@ -173,24 +143,9 @@ export function createDebugFunctions(host){
             /** @param {number[]} args */
             handler: ([prefix, , , format, list])=>{
                 const lead =
-                    prefix === 0 ? '' : host.guest.cstr(prefix,
+                    wholeAddress(prefix) === 0 ? '' : host.guest.cstr(wholeAddress(prefix),
                         DBG_PRINT_LIMIT);
-                const print = host.crt._snprintf;
-                const say = host.kernel32.OutputDebugStringA;
-                const buffer = host.allocate(DBG_PRINT_LIMIT + 1);
-                if (!print || !say || buffer === 0 || format === 0)
-                {
-                    return STATUS.SUCCESS;
-                }
-                const head = Uint8Array.from([...lead].map(ch=>ch.charCodeAt(0) & 0xff))
-                    .subarray(0, DBG_PRINT_LIMIT);
-                guest.setBytes(buffer, head);
-                print.handler([buffer + head.length, DBG_PRINT_LIMIT - head.length, format,
-                    list]);
-                guest.set8(buffer + DBG_PRINT_LIMIT, 0);
-                say.handler([buffer]);
-                host.free(buffer);
-                return STATUS.SUCCESS;
+                return say(format, restOf(slotsAt(list)), lead);
             },
         },
 
@@ -202,13 +157,13 @@ export function createDebugFunctions(host){
             sig: 'ULONG DbgPrompt(PCCH Prompt, PCH Response, ULONG MaximumResponseLength)',
             /** @param {number[]} args */
             handler: ([prompt, response, most])=>{
-                if (prompt !== 0)
+                if (wholeAddress(prompt) !== 0)
                 {
                     host.kernel32.OutputDebugStringA?.handler([prompt]);
                 }
-                if (response !== 0 && most !== 0)
+                if (wholeAddress(response) !== 0 && (most >>> 0) !== 0)
                 {
-                    guest.set8(response, 0);
+                    guest.set8(wholeAddress(response), 0);
                 }
                 return 0;
             },
@@ -237,7 +192,7 @@ export function createDebugFunctions(host){
                 const teb = host.teb();
                 if (teb === 0)
                 {
-                    detached = handle;
+                    detached = handle >>> 0;
                 }
                 else
                 {
@@ -248,25 +203,20 @@ export function createDebugFunctions(host){
         },
 
         /**
-         * The routine a debugger's break-in thread runs: DbgBreakPoint when
-         * the process is debugged, inside a frame that takes whatever it
-         * raises - so a debugger that declines the breakpoint
-         * (DBG_EXCEPTION_NOT_HANDLED) sees the thread end, not the process
-         * die of it - then the thread's end (`REMOTE_BREAKIN`). A 64-bit
-         * process runs the breakpoint alone.
+         * The routine a debugger's break-in thread runs: DbgBreakPoint when the
+         * process block says it is debugged, inside a frame that takes what it
+         * raises - so a debugger that declines the breakpoint sees the thread
+         * end, not the process die of it.
          */
         DbgUiRemoteBreakin: {
             sig: 'VOID DbgUiRemoteBreakin(PVOID Context)',
-            code: (/** @type {import('../msvcrt/guest-code.js').CodeBuilder} */ builder)=>{
-                const code = REMOTE_BREAKIN.slice();
-                const view = new DataView(code.buffer);
-                view.setInt32(REMOTE_BREAKIN_HANDLER_AT, REMOTE_BREAKIN_HANDLER_FROM, true);
-                view.setInt32(REMOTE_BREAKIN_RESUME_AT, REMOTE_BREAKIN_RESUME_FROM, true);
-                builder?.jump(REMOTE_BREAKIN_CALL_AT, builder.register({ convention: 'stdcall',
-                    argBytes: 0, handler: ()=>host.breakPoint?.() ?? 0 }));
-                return code;
+            handler: ()=>{
+                const teb = host.teb();
+                const peb = teb === 0 ? 0 : guest.ptr(teb + TEB.PEB);
+                const entry = host.breakPoint?.() ?? 0;
+                return peb === 0 || guest.u8(peb + PEB.BEING_DEBUGGED) === 0 || entry === 0 ? 0
+                    : host.guardedCall?.({ entry, args: [], thread: undefined, failed: 0 }) ?? 0;
             },
-            handler: ()=>host.kernel32.RaiseException?.handler([STATUS_BREAKPOINT, 0, 0, 0]) ?? 0,
         },
 
         DbgUiIssueRemoteBreakin: refuse('NTSTATUS DbgUiIssueRemoteBreakin(HANDLE Process)',

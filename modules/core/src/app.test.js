@@ -37,7 +37,7 @@ import {
 import { journalEvents } from './process/system-host.js';
 import { liveDumpOf } from './process/live-dump.js';
 import {
-    groupBlocks, inParallel, withReadAhead, withWindow, refetchedIn, windowFor,
+    groupBlocks, inParallel, withWindow, refetchedIn, windowFor,
     NEAR_ROUND_TRIP_MS, READ_AHEAD_BYTES, retryingFetch,
 } from './process/bundle-mount.js';
 import {
@@ -264,23 +264,6 @@ test('a small gap is downloaded again rather than paid for in a round trip', ()=
     assert.equal(groupBlocks(far).length, 2, 'half a mebibyte is not');
 });
 
-test('a miss reaches ahead through the blocks that follow it', ()=>{
-    // A program reading an archive forward misses one block at a time, and each
-    // miss was one round trip. Reaching past the last wanted block turns the
-    // run into a few requests; what is already here is stepped over, not asked
-    // for again.
-    const layout = run(0, 40, 256 << 10);
-    const bundle = { block: (/** @type {number} */ index)=>layout[index], blockCount: 40 };
-    const resident = (/** @type {number} */ index)=>index === 6;
-
-    const reached = withReadAhead(layout.slice(3, 5), bundle, resident, [9, 3], 1 << 20);
-
-    assert.deepEqual(reached.map(block=>block.index), [3, 4, 5, 7, 8],
-        'four blocks of reach past the last wanted one, minus the resident one');
-    assert.ok(reached.slice(2).every(block=>block.ahead === true));
-    assert.equal(reached[2].offset, 5 * (256 << 10), 'with the container offsets');
-});
-
 test('a lone miss becomes its aligned window, minus what is already here', ()=>{
     // A miss costs a round trip whatever its size, so the request is the
     // two-mebibyte window of the container the miss falls in: blocks 8..15 at
@@ -348,19 +331,6 @@ test('a request is charged for every resident block inside its span', ()=>{
     assert.deepEqual(refetchedIn(group, bundle, resident), { blocks: 2, bytes: 2000 },
         'the bridged block and the named one, not the one outside the span');
     assert.deepEqual(refetchedIn({ blocks: [] }, bundle, resident), { blocks: 0, bytes: 0 });
-});
-
-test('read-ahead stops at the end of the bundle and adds nothing to nothing', ()=>{
-    const layout = run(0, 4, 256 << 10);
-    const bundle = { block: (/** @type {number} */ index)=>layout[index], blockCount: 4 };
-
-    assert.deepEqual(withReadAhead([layout[2]], bundle, ()=>false, [2]).map(block=>block.index),
-        [2, 3]);
-    assert.deepEqual(withReadAhead([], bundle, ()=>false, [0]), []);
-    assert.deepEqual(withReadAhead([layout[3]], bundle, ()=>false, [3]), [layout[3]],
-        'the last block has nothing after it');
-    assert.deepEqual(withReadAhead([layout[2]], bundle, ()=>false, [0, 7]), [layout[2]],
-        'a miss that does not continue the last fetch is left alone');
 });
 
 test('requests overlap, but only so many at a time', async()=>{
@@ -721,6 +691,13 @@ test('a bare name is looked for beside the executable, then where the system kee
     // wins, the system's is the engine's.
     assert.deepEqual(libraryCandidates('d3dx9_24.dll', IMAGE, undefined, { ours: true }),
         ['C:\\App\\d3dx9_24.dll']);
+    assert.deepEqual(libraryCandidates('d3dx9_24.dll', IMAGE, 'C:\\Windows\\System32', { ours: true,
+        path: ['c:/windows/system32/', 'C:\\WINDOWS', 'C:\\windows\\syswow64', 'D:\\Tools'] }),
+    ['C:\\App\\d3dx9_24.dll', 'D:\\Tools\\d3dx9_24.dll'], 'whichever road names its folder');
+    assert.deepEqual(libraryCandidates('d3dx9_24.dll', IMAGE, undefined, { ours: true,
+        only: ['C:\\App', 'C:\\WINDOWS\\system32\\'] }), ['C:\\App\\d3dx9_24.dll'], 'a flag too');
+    assert.deepEqual(libraryCandidates('d3dx9_24.dll', 'C:\\WINDOWS\\system32\\tool.exe', undefined,
+        { ours: true }), ['C:\\WINDOWS\\system32\\d3dx9_24.dll'], 'but beside the program');
 });
 
 test('a LOAD_LIBRARY_SEARCH_* search looks in its places alone, in the documented order', ()=>{
@@ -1540,6 +1517,8 @@ function missingImportsHarness(what = {}){
         written.push(args);
     };
     const journal = { write };
+    /** @type {string[]} */
+    const lost = [];
     /** @type {Map<string, (args: number[], frame: any) => number>} */
     const handlers = new Map();
     let base = 0x1000;
@@ -1551,12 +1530,14 @@ function missingImportsHarness(what = {}){
         },
         events,
         journal,
+        loss: (/** @type {string} */ api, /** @type {string} */ detail)=>
+            lost.push(`${api}: ${detail}`),
         classify: ()=>({ own: what.own ?? false, returns: what.returns ?? true, argBytes: 0 }),
         fault: ()=>{
             throw new Error('the fault branch was taken');
         },
     });
-    return { events, announced, written, handlers, missing };
+    return { events, announced, written, lost, handlers, missing };
 }
 
 test('a missing import called a thousand times is announced once and counted a thousand', ()=>{
@@ -1565,7 +1546,7 @@ test('a missing import called a thousand times is announced once and counted a t
     // each a structured clone and a wake-up through the port to the page, until
     // the page's queue filled and the program froze. The page needs to be told
     // once that the import is missing; every call after that is a number.
-    const { announced, written, handlers, missing } = missingImportsHarness();
+    const { announced, written, lost, handlers, missing } = missingImportsHarness();
     missing.bind('KERNEL32.dll', 'iswspace', null);
     const handler = handlers.get('KERNEL32.dll!iswspace');
     assert.ok(handler, 'the import was bound to a stub');
@@ -1579,6 +1560,8 @@ test('a missing import called a thousand times is announced once and counted a t
     assert.deepEqual(announced, [
         { import: 'KERNEL32.dll!iswspace', origin: 'system', count: 1 },
     ], 'one event, naming the import once');
+    assert.deepEqual(lost, ['KERNEL32.dll!iswspace: not implemented; the call answered 0'],
+        'a hole of this build is a loss, said once');
     assert.equal(missing.calls.get('KERNEL32.dll!iswspace'), 1000,
         'and the count diagnostics reports');
     assert.equal(written.length, 1000,
@@ -1634,6 +1617,13 @@ test('a missing C++ import returns as its name says, and not at all when the nam
         assert.equal(missingImportCall('Thing', system).returns, false);
     });
 
+test('a missing import that cannot return is a loss too, said before the run ends', ()=>{
+    const { lost, handlers, missing } = missingImportsHarness({ returns: false });
+    missing.bind('KERNEL32.dll', 'NoSuchThing', null);
+    assert.throws(()=>handlers.get('KERNEL32.dll!NoSuchThing')?.([], {}), /the fault branch/);
+    assert.deepEqual(lost, ['KERNEL32.dll!NoSuchThing: not implemented; the run ends']);
+});
+
 test('a missing import is bound once, however often it is asked for', ()=>{
     const { handlers, missing } = missingImportsHarness();
     const first = missing.bind('KERNEL32.dll', 'iswspace', null);
@@ -1644,7 +1634,7 @@ test('a missing import is bound once, however often it is asked for', ()=>{
 });
 
 test("a name a library the program brought does not export is the program's own", ()=>{
-    const { announced, handlers, missing } = missingImportsHarness({ own: true });
+    const { announced, lost, handlers, missing } = missingImportsHarness({ own: true });
     missing.bind('Game.dll', 'MissingExport', null);
     const handler = handlers.get('Game.dll!MissingExport');
     assert.ok(handler, 'the import was bound to a stub');
@@ -1653,6 +1643,7 @@ test("a name a library the program brought does not export is the program's own"
     assert.deepEqual(announced, [
         { import: 'Game.dll!MissingExport', origin: 'program', count: 1 },
     ]);
+    assert.deepEqual(lost, [], 'two of its own files that do not agree are no loss of ours');
 });
 
 test('a call area is memoised by name, computed once for every call site', ()=>{
@@ -2416,6 +2407,23 @@ test('a shader that compiled is a journal line only when asked, one that failed 
     assert.doesNotMatch(asked[0][2], /float4/, 'no source for one that compiled');
 });
 
+test('console output that ends no line is journalled in pieces, not joined at each print', ()=>{
+    /** @type {string[]} */
+    const written = [];
+    /** @type {any} */
+    let watcher = null;
+    journalEvents({ onAny: (/** @type {any} */ w)=>{ watcher = w; } },
+        { write: (_level, _category, _template, text)=>written.push(text) });
+    for (let n = 0; n < 1000; n++)
+    {
+        watcher('output', { handle: 3, text: '.'.repeat(24) });
+    }
+    watcher('exit', {});
+    const dots = written.map(one=>one.replace(/^.*text=/, '')).join('');
+    assert.equal(dots.replace(/[^.]/g, '').length, 24_000, 'every one of them');
+    assert.ok(written.length > 2, 'before the line, and the program, has ended');
+});
+
 test('console output written a character at a time is journalled a line at a time', ()=>{
     /** @type {any} */
     let watcher = null;
@@ -2540,9 +2548,13 @@ test('resource handles point at live PE data entries until their module goes awa
             setLastError: code=>errors.push(code) });
         const handle = fns.FindResourceA.handler([instance, 1, 10]);
         assert.equal(handle, base + start + 72);
+        const split = Object.assign([instance >>> 0, handle >>> 0], { high: [1, 1] });
+        assert.equal(fns.SizeofResource.handler(split), 4);
         assert.equal(fns.SizeofResource.handler([0, handle]), 4);
         assert.equal(fns.LoadResource.handler([0, handle]), base + start + 88);
-        assert.equal(fns.FindResourceW.handler([instance, 1, 10]), handle);
+        assert.equal(fns.LoadResource.handler(split), base + start + 88);
+        assert.equal(fns.FindResourceW.handler(Object.assign([instance >>> 0, 1, 10],
+            { high: [1, 0, 0] })), handle);
         assert.equal(fns.FindResourceExW.handler([instance, 10, 1, 0x409]), handle);
         assert.equal(fns.SizeofResource.handler([instance, handle]), 4);
         assert.equal(fns.LoadResource.handler([instance, handle]), base + start + 88);

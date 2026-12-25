@@ -666,12 +666,27 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
             return operation();
         }
         catch (e){
-            const error = /** @type {any} */ (e);
-            if (!error?.code || !(error.code in ErrorCode))
-            {
-                throw error;
-            }
-            return fallback;
+            return refusedAs(e, fallback);
+        }
+    };
+    /** What stands for a refusal of the volume's; any other error is thrown on.
+     * @template T @param {any} error @param {T} fallback */
+    const refusedAs = (error, fallback)=>{
+        if (!error?.code || !(error.code in ErrorCode))
+        {
+            throw error;
+        }
+        return fallback;
+    };
+    /** `fs.stat`, null where it refuses: with no function made for a look at a name.
+     * @param {string} path */
+    const statAt = path=>{
+        try
+        {
+            return fs.stat(path);
+        }
+        catch (e){
+            return refusedAs(e, null);
         }
     };
 
@@ -893,35 +908,44 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
     };
 
     /**
-     * What sets a name apart from an ordinary file: it is on read-only media,
-     * or the media records it as hidden. Said only when it is so.
+     * What the surface is told of a file or a folder, made of the volume's own word of it. Said
+     * only where it is so: that it is on read-only media, that the media records it as hidden,
+     * where a reparse point leads and its tag, how many names it has and what it is known by
+     * where more than its own, and the attributes a program set, which every name of it has.
      *
-     * @param {any} entry
+     * @param {any} entry @param {any} told  the object it is told in
      */
-    const marks = entry=>({
-        ...entry.readOnly ? { readOnly: true } : {},
-        ...entry.hidden ? { hidden: true } : {},
-        ...entry.junction ? { junction: entry.junction } : {},
-        ...entry.reparseTag ? { reparseTag: entry.reparseTag } : {},
-    });
-
-    /**
-     * A file with more than one name says how many and what it is known by;
-     * one with its own alone says nothing of either.
-     *
-     * @param {any} entry
-     * @returns {{ links?: number, identity?: string }}
-     */
-    const linked = entry=>(entry.links > 1 ? { links: entry.links, identity: entry.identity } : {});
-
-    /**
-     * The attributes a program set on the file, which the volume keeps for
-     * every name it has; none recorded leaves it as the volume reports it.
-     *
-     * @param {any} entry
-     */
-    const setBy = entry=>(typeof entry.attributes === 'number'
-        ? { attributes: entry.attributes } : {});
+    const tell = (entry, told)=>{
+        told.isDirectory = Boolean(entry.directory);
+        told.size = entry.size;
+        told.modified = entry.modified ?? 0;
+        if (entry.links > 1)
+        {
+            told.links = entry.links;
+            told.identity = entry.identity;
+        }
+        if (entry.readOnly)
+        {
+            told.readOnly = true;
+        }
+        if (entry.hidden)
+        {
+            told.hidden = true;
+        }
+        if (entry.junction)
+        {
+            told.junction = entry.junction;
+        }
+        if (entry.reparseTag)
+        {
+            told.reparseTag = entry.reparseTag;
+        }
+        if (typeof entry.attributes === 'number')
+        {
+            told.attributes = entry.attributes;
+        }
+        return told;
+    };
 
     /**
      * The watches FindFirstChangeNotification set, each a directory, whether
@@ -1053,12 +1077,8 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
          *             junction?: string, reparseTag?: number } | null}
          */
         stat(path){
-            const entry = attempt(()=>fs.stat(path), null);
-            return entry
-                ? { exists: true, isDirectory: Boolean(entry.directory), size: entry.size,
-                    modified: entry.modified ?? 0, ...linked(entry), ...marks(entry),
-                    ...setBy(entry) }
-                : null;
+            const entry = statAt(path);
+            return entry ? tell(entry, { exists: true }) : null;
         },
 
         /**
@@ -1076,16 +1096,20 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
          * @returns {boolean} whether the name is there to carry them
          */
         setAttributes(path, attributes){
-            if (!attempt(()=>fs.stat(path), null))
+            if (!statAt(path))
             {
                 return false;
             }
             changed(path, CHANGE_ATTRIBUTES, FILE_ACTION_MODIFIED);
             // The attributes are the file's: every name it has shows them.
-            return attempt(()=>{
+            try
+            {
                 fs.setAttributes(path, attributes === null ? null : attributes >>> 0);
                 return true;
-            }, false);
+            }
+            catch (e){
+                return refusedAs(e, false);
+            }
         },
 
         /**
@@ -1240,7 +1264,7 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
          */
         open(path, mode){
             const existed = watches.size > 0 && (mode.create || mode.truncate)
-                ? attempt(()=>fs.stat(path), null) !== null : null;
+                ? statAt(path) !== null : null;
             refused = null;
             const node = attempt(()=>refusing(()=>fs.open(path, {
                 read: mode.read !== false,
@@ -1328,7 +1352,7 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
             const settling = viewsOf(node)?.settle(node, offset, length);
             if (settling)
             {
-                return settling.then(()=>this.readInto(node, offset, length, put));
+                return this.readSettled(settling, node, offset, length, put);
             }
             try
             {
@@ -1343,6 +1367,19 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
                 // blocks are here.
             }
             return readIntoInPieces(node, offset, length, put);
+        },
+
+        /**
+         * `readInto` once the file's views are in it. A function of its own, as every rare road
+         * here that needs a closure: one written in `readInto` has JavaScriptCore make a scope
+         * at each of its calls.
+         *
+         * @param {Promise<any>} settling @param {any} node @param {number} offset
+         * @param {number} length @param {(bytes: Uint8Array, at: number) => void} put
+         * @returns {Promise<number>}
+         */
+        readSettled(settling, node, offset, length, put){
+            return settling.then(()=>this.readInto(node, offset, length, put));
         },
 
         /**
@@ -1370,24 +1407,30 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
                     this.sayFull(node);
                     throw e;
                 }
-                return outside(()=>{
-                    for (let tries = 0; tries < ROOM_TRIES
-                        && node.tree?.roomAhead?.(runs, bytes.length) === true; tries++)
+                return this.writeWithRoom(node, offset, bytes);
+            }
+        },
+
+        /** `write` again after a full disk, room made first. @param {any} node
+         * @param {number} offset @param {Uint8Array} bytes @returns {number} */
+        writeWithRoom(node, offset, bytes){
+            return outside(()=>{
+                for (let tries = 0; tries < ROOM_TRIES
+                    && node.tree?.roomAhead?.(runs, bytes.length) === true; tries++)
+                {
+                    try
                     {
-                        try
+                        return this.writeOnce(node, offset, bytes);
+                    }
+                    catch (e){
+                        if (!diskFull(e))
                         {
-                            return this.writeOnce(node, offset, bytes);
-                        }
-                        catch (_e){
-                            if (!diskFull(_e))
-                            {
-                                throw _e;
-                            }
+                            throw e;
                         }
                     }
-                    return this.writeOnce(node, offset, bytes, true);
-                });
-            }
+                }
+                return this.writeOnce(node, offset, bytes, true);
+            });
         },
 
         /**
@@ -1499,10 +1542,16 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
                 }
                 // The guest's buffer may change while it is parked; what it
                 // asked to write is what it passed at the call.
-                const held = bytes.slice();
-                return fetchedAgain(()=>this.write(node, offset, held), miss,
-                    `${held.length} bytes at ${offset} not written`);
+                return this.writeFetched(node, offset, bytes.slice(), miss);
             }
+        },
+
+        /** `writeOrFetch` with the blocks under it missing: once they came.
+         * @param {any} node @param {number} offset @param {Uint8Array} held @param {any} miss
+         * @returns {Promise<number>} */
+        writeFetched(node, offset, held, miss){
+            return fetchedAgain(()=>this.write(node, offset, held), miss,
+                `${held.length} bytes at ${offset} not written`);
         },
 
         /**
@@ -1572,12 +1621,13 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
          * @returns {boolean}
          */
         remove(path){
-            const entry = attempt(()=>fs.stat(path), null);
+            const entry = statAt(path);
             if (!entry)
             {
                 return false;
             }
-            return attempt(()=>{
+            try
+            {
                 if (entry.directory)
                 {
                     fs.removeDirectory(path);
@@ -1589,7 +1639,10 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
                 changed(path, entry.directory ? CHANGE_DIR_NAME : CHANGE_FILE_NAME,
                     FILE_ACTION_REMOVED);
                 return true;
-            }, false);
+            }
+            catch (e){
+                return refusedAs(e, false);
+            }
         },
 
         /**
@@ -1771,15 +1824,8 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
          * @returns {{ name: string, isDirectory: boolean, size: number }[]}
          */
         list: (path, pattern)=>attempt(
-            ()=>fs.list(path, pattern).map((/** @type {any} */ entry)=>({
-                name: entry.name,
-                isDirectory: Boolean(entry.directory),
-                size: entry.size,
-                modified: entry.modified ?? 0,
-                ...linked(entry),
-                ...marks(entry),
-                ...setBy(entry),
-            })), []),
+            ()=>fs.list(path, pattern).map((/** @type {any} */ entry)=>tell(entry,
+                { name: entry.name })), []),
 
         /**
          * Whether a path is on read-only media. Asked by the surface before a

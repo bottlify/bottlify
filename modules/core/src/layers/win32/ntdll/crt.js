@@ -28,6 +28,7 @@ import { upcaseUnit } from '../../../system/text.js';
 import { WIDE_READINGS } from '../msvcrt/convert.js';
 import { KERNEL_SCAN } from '../msvcrt/scan.js';
 import { WINDOWS_SORT } from '../msvcrt/sort.js';
+import { wholeAddress } from '../common/pointers.js';
 
 /**
  * The CT_CTYPE1 classes ntdll's wide classifiers answer for the first 256
@@ -150,7 +151,7 @@ export function createNtdllCrt(host){
         sig,
         /** @param {number[]} args */
         handler: args=>{
-            const buffer = args[slots];
+            const buffer = args[slots] >>> 0;
             const base = args[slots + 1] | 0;
             if (base < 2)
             {
@@ -183,11 +184,12 @@ export function createNtdllCrt(host){
         sig,
         /** @param {number[]} args */
         handler: ([string])=>{
-            if (string === 0)
+            const at = wholeAddress(string);
+            if (at === 0)
             {
                 return 0;
             }
-            for (let offset = string; ; offset += 2)
+            for (let offset = at; ; offset += 2)
             {
                 const unit = guest.u16(offset);
                 if (unit === 0)
@@ -199,7 +201,7 @@ export function createNtdllCrt(host){
                     guest.set16(offset, unit + by);
                 }
             }
-            return string;
+            return at;
         },
     });
 
@@ -208,7 +210,7 @@ export function createNtdllCrt(host){
         convention: 'cdecl',
         sig,
         /** @param {number[]} args */
-        handler: ([value])=>type(value) & mask,
+        handler: ([value])=>type(value | 0) & mask,
     });
 
     /**
@@ -222,11 +224,11 @@ export function createNtdllCrt(host){
         sig,
         /** @param {number[]} args */
         handler: ([first, second, count])=>{
-            const limit = counted ? count : Infinity;
+            const limit = counted ? count >>> 0 : Infinity;
             for (let at = 0; at < limit; at++)
             {
-                const left = asciiLower(guest.u16(first + at * 2));
-                const right = asciiLower(guest.u16(second + at * 2));
+                const left = asciiLower(guest.u16(wholeAddress(first) + at * 2));
+                const right = asciiLower(guest.u16(wholeAddress(second) + at * 2));
                 if (left !== right || left === 0)
                 {
                     return left - right;
@@ -297,7 +299,7 @@ export function createNtdllCrt(host){
             /** @param {number[]} args */
             handler: ([value])=>{
                 const low = value & 0xff;
-                return low >= 0x41 && low <= 0x5a ? value + 32 : value;
+                return low >= 0x41 && low <= 0x5a ? (value | 0) + 32 : value | 0;
             },
         },
 

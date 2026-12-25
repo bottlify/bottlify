@@ -123,7 +123,8 @@ const WHOLE_NAME = 32767;
  *
  * @param {string} name
  */
-export const isMailslotName = name=>name.toUpperCase().startsWith(LOCAL_PREFIX.toUpperCase());
+export const isMailslotName = name=>name.startsWith('\\\\')
+    && name.toUpperCase().startsWith(LOCAL_PREFIX.toUpperCase());
 
 /** @param {MailslotHost} host */
 export function createMailslots(host){
@@ -220,7 +221,7 @@ export function createMailslots(host){
             return { error: ERROR_ALREADY_EXISTS };
         }
         /** @type {Slot} */
-        const slot = { key, maxSize, timeout: timeout >>> 0, messages: [],
+        const slot = { key, maxSize: maxSize >>> 0, timeout: timeout >>> 0, messages: [],
             readers: [], asynchronous };
         slots.set(key, slot);
         return { handle: host.handles.open('mailslot', slot) };
@@ -426,16 +427,23 @@ export function createMailslots(host){
     const read = (handle, buffer, length, out, native = false, overlapped = 0, io = undefined)=>{
         void overlapped;
         const kind = host.handles.typeOf?.(handle >>> 0) ?? null;
-        /** @type {Caller} */
-        const caller = { native, out };
-        if (kind === 'mailslot-client')
-        {
-            return refuse(caller, ERROR_INVALID_PARAMETER, STATUS_INVALID_PARAMETER);
-        }
-        if (kind !== 'mailslot')
-        {
-            return null;
-        }
+        // Every ReadFile comes by here: what is a mailslot's alone, a closure's scope among it,
+        // is made past this.
+        return kind === 'mailslot-client' ? refuse({ native, out: out >>> 0 },
+            ERROR_INVALID_PARAMETER, STATUS_INVALID_PARAMETER)
+            : kind === 'mailslot' ? readSlot(handle, buffer, length, { native, out: out >>> 0 }, io)
+                : null;
+    };
+
+    /**
+     * A read of a mailslot's own handle.
+     *
+     * @param {number} handle @param {number} buffer @param {number} length
+     * @param {Caller} caller
+     * @param {{ event: number, apc: number, context: number }} [io]  as `read`'s
+     */
+    const readSlot = (handle, buffer, length, caller, io)=>{
+        const { native } = caller;
         const slot = /** @type {Slot} */ (object(handle, 'mailslot'));
         const next = slot.messages[0];
         if (next)
@@ -444,7 +452,7 @@ export function createMailslots(host){
             {
                 return refuse(caller, ERROR_INSUFFICIENT_BUFFER, STATUS_BUFFER_TOO_SMALL);
             }
-            if (buffer === 0 && next.length > 0)
+            if ((buffer >>> 0) === 0 && next.length > 0)
             {
                 return refuse(caller, ERROR_NOACCESS, STATUS_ACCESS_VIOLATION);
             }
@@ -462,7 +470,7 @@ export function createMailslots(host){
         if (native && io && slot.asynchronous)
         {
             /** @type {Reader} */
-            const reader = { thread: host.currentThread(), buffer,
+            const reader = { thread: host.currentThread(), buffer: buffer >>> 0,
                 length: length >>> 0, ...caller, async: io, handle: handle >>> 0 };
             slot.readers.push(reader);
             if (slot.timeout !== MAILSLOT_WAIT_FOREVER)
@@ -488,7 +496,7 @@ export function createMailslots(host){
             host.setLastError(ERROR_SEM_TIMEOUT);
         }
         const thread = host.currentThread();
-        slot.readers.push({ thread, buffer, length: length >>> 0, ...caller });
+        slot.readers.push({ thread, buffer: buffer >>> 0, length: length >>> 0, ...caller });
         kernel.block(thread, `mailslot ${slot.key}`, slot.timeout === MAILSLOT_WAIT_FOREVER
             ? undefined
             : { deadline: kernel.timeNow() + slot.timeout,
@@ -507,7 +515,7 @@ export function createMailslots(host){
     const write = (handle, buffer, length, out, native = false)=>{
         const kind = host.handles.typeOf?.(handle >>> 0) ?? null;
         /** @type {Caller} */
-        const caller = { native, out };
+        const caller = { native, out: out >>> 0 };
         if (kind === 'mailslot')
         {
             return refuse(caller, ERROR_ACCESS_DENIED, STATUS_ACCESS_DENIED);
@@ -522,7 +530,7 @@ export function createMailslots(host){
             return refuse(caller, ERROR_ACCESS_DENIED, STATUS_ACCESS_DENIED);
         }
         const count = length >>> 0;
-        if (buffer === 0 && count !== 0)
+        if ((buffer >>> 0) === 0 && count !== 0)
         {
             return refuse(caller, ERROR_NOACCESS, STATUS_ACCESS_VIOLATION);
         }
@@ -629,14 +637,14 @@ export function createMailslots(host){
                 + 'DWORD lReadTimeout, LPSECURITY_ATTRIBUTES)',
             /** @param {number[]} args */
             handler: ([name, maxSize, timeout])=>create(
-                name === 0 ? null : guest.cstr(name, WHOLE_NAME),
+                wholeAddress(name) === 0 ? null : guest.cstr(wholeAddress(name), WHOLE_NAME),
                 maxSize, timeout),
         },
         CreateMailslotW: {
             sig: 'HANDLE CreateMailslotW(LPCWSTR, DWORD, DWORD, LPSECURITY_ATTRIBUTES)',
             /** @param {number[]} args */
             handler: ([name, maxSize, timeout])=>create(
-                name === 0 ? null : guest.wstr(name,
+                wholeAddress(name) === 0 ? null : guest.wstr(wholeAddress(name),
                     WHOLE_NAME * 2),
                 maxSize, timeout),
         },
@@ -652,11 +660,11 @@ export function createMailslots(host){
                 {
                     return fail(ERROR_INVALID_HANDLE);
                 }
-                writeDwordIf(maxSize, slot.maxSize);
-                writeDwordIf(nextSize,
+                writeDwordIf(wholeAddress(maxSize), slot.maxSize);
+                writeDwordIf(wholeAddress(nextSize),
                     slot.messages[0]?.length ?? MAILSLOT_NO_MESSAGE);
-                writeDwordIf(count, slot.messages.length);
-                writeDwordIf(timeout, slot.timeout);
+                writeDwordIf(wholeAddress(count), slot.messages.length);
+                writeDwordIf(wholeAddress(timeout), slot.timeout);
                 host.setLastError(ERROR_SUCCESS);
                 return 1;
             },
@@ -680,7 +688,7 @@ export function createMailslots(host){
                 {
                     return fail(ERROR_INVALID_HANDLE);
                 }
-                slot.timeout = timeout;
+                slot.timeout = timeout >>> 0;
                 host.setLastError(ERROR_SUCCESS);
                 return 1;
             },

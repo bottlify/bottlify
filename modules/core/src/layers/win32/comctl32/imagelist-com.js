@@ -67,7 +67,7 @@ export function createImageListObjects(host){
         {
             return E_FAIL;
         }
-        if (out !== 0)
+        if ((out >>> 0) !== 0)
         {
             host.guest.set32(out, answer);
         }
@@ -79,7 +79,7 @@ export function createImageListObjects(host){
      * @param {number} made @param {number} riid @param {number} out
      */
     const handOut = (made, riid, out)=>{
-        if (out === 0)
+        if ((out >>> 0) === 0)
         {
             return E_INVALIDARG;
         }
@@ -131,7 +131,7 @@ export function createImageListObjects(host){
             (h, [image, key, out])=>indexed(
                 flat('ImageList_AddMasked', [h, image, key]), out)),
         method('HRESULT Draw(IMAGELISTDRAWPARAMS *pimldp)', (h, [params])=>{
-            if (params === 0)
+            if ((params >>> 0) === 0)
             {
                 return E_INVALIDARG;
             }
@@ -153,12 +153,12 @@ export function createImageListObjects(host){
                 out)),
         method('HRESULT GetImageRect(int i, RECT *prc)', null),
         method('HRESULT GetIconSize(int *cx, int *cy)',
-            (h, [cx, cy])=>(cx === 0 || cy === 0
+            (h, [cx, cy])=>((cx >>> 0) === 0 || (cy >>> 0) === 0
                 ? E_INVALIDARG : ok(flat('ImageList_GetIconSize', [h, cx, cy])))),
         method('HRESULT SetIconSize(int cx, int cy)',
             (h, [cx, cy])=>ok(flat('ImageList_SetIconSize', [h, cx, cy]))),
         method('HRESULT GetImageCount(int *pi)', (h, [out])=>{
-            if (out === 0)
+            if ((out >>> 0) === 0)
             {
                 return E_INVALIDARG;
             }
@@ -170,14 +170,14 @@ export function createImageListObjects(host){
                 [h, count]))),
         method('HRESULT SetBkColor(COLORREF clrBk, COLORREF *pclr)', (h, [color, out])=>{
             const before = flat('ImageList_SetBkColor', [h, color]);
-            if (out !== 0)
+            if ((out >>> 0) !== 0)
             {
                 host.guest.set32(out, before);
             }
             return S_OK;
         }),
         method('HRESULT GetBkColor(COLORREF *pclr)', (h, [out])=>{
-            if (out === 0)
+            if ((out >>> 0) === 0)
             {
                 return E_INVALIDARG;
             }
@@ -204,8 +204,8 @@ export function createImageListObjects(host){
         method('HRESULT GetDragImage(POINT *ppt, POINT *pptHotspot, REFIID riid, void **ppv)',
             null),
         method('HRESULT GetItemFlags(int i, DWORD *dwFlags)', (h, [i, out])=>{
-            const flags = host.itemFlags(h, i);
-            if (flags === null || out === 0)
+            const flags = host.itemFlags(h, i | 0);
+            if (flags === null || (out >>> 0) === 0)
             {
                 return E_INVALIDARG;
             }
@@ -226,8 +226,8 @@ export function createImageListObjects(host){
         method('HRESULT PreloadImages(IMAGELISTDRAWPARAMS *pimldp)', null),
         method('HRESULT GetStatistics(IMAGELISTSTATS *pils)', null),
         method('HRESULT Initialize(int cx, int cy, UINT flags, int cInitial, int cGrow)',
-            (h, [cx, cy, flags, initial, grow])=>(host.initialize(h, cx,
-                cy, flags, Math.max(initial, 0), grow) ? S_OK : E_INVALIDARG)),
+            (h, [cx, cy, flags, initial, grow])=>(host.initialize(h, cx | 0,
+                cy | 0, flags >>> 0, Math.max(initial | 0, 0), grow | 0) ? S_OK : E_INVALIDARG)),
         method('HRESULT Replace2(int i, HBITMAP hbmImage, HBITMAP hbmMask, IUnknown *punk, '
             + 'DWORD dwFlags)', null),
         method('HRESULT ReplaceFromImageList(int i, IImageList *pil, int iSrc, IUnknown *punk, '
@@ -281,7 +281,7 @@ export function createImageListObjects(host){
          */
         queryInterface: (handle, riid, out)=>{
             const object = objects.get(handle >>> 0);
-            if (out === 0)
+            if ((out >>> 0) === 0)
             {
                 return E_INVALIDARG;
             }

@@ -92,7 +92,7 @@
  "win32/common": {
   "pairs": 0,
   "bodies": 0,
-  "flags": 6,
+  "flags": 8,
   "factories": 0
  },
  "win32/crypt32": {
@@ -212,7 +212,7 @@
  "win32/msvcrt": {
   "pairs": 0,
   "bodies": 0,
-  "flags": 19,
+  "flags": 18,
   "factories": 0
  },
  "win32/msvfw32": {
@@ -284,7 +284,7 @@
  "win32/user32": {
   "pairs": 0,
   "bodies": 0,
-  "flags": 47,
+  "flags": 48,
   "factories": 0
  },
  "win32/version": {

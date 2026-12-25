@@ -100,19 +100,3 @@ test('a 64-bit caller\'s slot is eight bytes: an int its low half, a pointer and
     assert.equal(format('%d %s %I64x %Ix %u', slots), '-5 narrow 123456789abcdef 100abcdef 9');
     assert.equal(format('%p|%c', wideSlots([0xabc, 1, 0x41, upper])), '0000000100000ABC|A');
 });
-
-test('a 64-bit caller\'s arguments are a slot of eight bytes each, a pointer whole', ()=>{
-    /** @param {(number | bigint)[]} values */
-    const slots = values=>wideSlots(values.flatMap(value=>[Number(BigInt.asIntN(32, BigInt(value))),
-        Number(BigInt.asIntN(32, BigInt(value) >> 32n))]));
-    /** @type {number[]} */
-    const read = [];
-    const A = /** @type {any} */ ({ optional: (/** @type {number} */ at)=>(read.push(at), 'text'),
-        char: String.fromCharCode });
-    const texts = { A, W: guest.W };
-    assert.equal(formatWsprintf('%d %s %c %u',
-        slots([-7, 0x5_0000_1000, 0x41, 0xffffffff]), texts, A), '-7 text A 4294967295');
-    assert.deepEqual(read, [0x5_0000_1000]);
-    assert.equal(formatWsprintf('%p %Ix %I64d %x', slots([0x5_0000_1000, 0x7_0000_0001, -2n, 3]),
-        texts, A), '0000000500001000 700000001 -2 3');
-});

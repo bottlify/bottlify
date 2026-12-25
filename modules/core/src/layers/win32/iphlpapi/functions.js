@@ -34,6 +34,7 @@
 
 import { overlappedLayout, overlappedResult } from '../common/overlapped.js';
 import { IP_ADDR_STRING, createIphlpapiTables, fromIpAddr } from './tables.js';
+import { wholeAddress } from '../common/pointers.js';
 import { guidBytes } from '../../../system/guid.js';
 import { struct, union } from '../../../system/layout.js';
 import { bufferPort, verifyGuestRange } from '../../../system/port.js';
@@ -485,16 +486,16 @@ export function createIphlpapiFunctions(host){
             noRoom: 8,
             /** @param {number[]} args */
             handler: ([row])=>{
-                if (row === 0)
+                if (wholeAddress(row) === 0)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                const filled = interfaceRow(readU32(row + IFROW.INDEX));
+                const filled = interfaceRow(readU32(wholeAddress(row) + IFROW.INDEX));
                 if (!filled)
                 {
                     return ERROR_INVALID_DATA;
                 }
-                guest.setBytes(row, filled);
+                guest.setBytes(wholeAddress(row), filled);
                 return NO_ERROR;
             },
         },
@@ -509,13 +510,13 @@ export function createIphlpapiFunctions(host){
             noRoom: 8,
             /** @param {number[]} args */
             handler: ([table, size])=>{
-                if (size === 0)
+                if (wholeAddress(size) === 0)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                if (table === 0 || readU32(size) < INTERFACE_INFO.SIZE)
+                if (wholeAddress(table) === 0 || readU32(wholeAddress(size)) < INTERFACE_INFO.SIZE)
                 {
-                    writeU32(size, INTERFACE_INFO.SIZE);
+                    writeU32(wholeAddress(size), INTERFACE_INFO.SIZE);
                     return ERROR_INSUFFICIENT_BUFFER;
                 }
                 const record = new Uint8Array(INTERFACE_INFO.SIZE);
@@ -527,7 +528,7 @@ export function createIphlpapiFunctions(host){
                 {
                     view.setUint16(INTERFACE_INFO.NAME + at * 2, name.charCodeAt(at), true);
                 }
-                guest.setBytes(table, record);
+                guest.setBytes(wholeAddress(table), record);
                 return NO_ERROR;
             },
         },
@@ -541,16 +542,16 @@ export function createIphlpapiFunctions(host){
             noRoom: 8,
             /** @param {number[]} args */
             handler: ([info, size])=>{
-                if (size === 0)
+                if (wholeAddress(size) === 0)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                if (info === 0 || readU32(size) < INFO.SIZE)
+                if (wholeAddress(info) === 0 || readU32(wholeAddress(size)) < INFO.SIZE)
                 {
-                    writeU32(size, INFO.SIZE);
+                    writeU32(wholeAddress(size), INFO.SIZE);
                     return ERROR_BUFFER_OVERFLOW;
                 }
-                guest.setBytes(info, adapter(info));
+                guest.setBytes(wholeAddress(info), adapter(wholeAddress(info)));
                 return NO_ERROR;
             },
         },
@@ -567,7 +568,7 @@ export function createIphlpapiFunctions(host){
             noRoom: 8,
             /** @param {number[]} args */
             handler: ([table, size, order])=>{
-                if (size === 0)
+                if (wholeAddress(size) === 0)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
@@ -578,14 +579,14 @@ export function createIphlpapiFunctions(host){
                     { address: (LOOPBACK_NET << 24 | 1) >>> 0, index: LOOPBACK_INDEX,
                         mask: 0xff000000 },
                 ];
-                if (order !== 0)
+                if ((order | 0) !== 0)
                 {
                     rows.sort((a, b)=>a.address - b.address);
                 }
                 const needed = 4 + rows.length * IP_ADDR_ROW;
-                if (table === 0 || readU32(size) < needed)
+                if (wholeAddress(table) === 0 || readU32(wholeAddress(size)) < needed)
                 {
-                    writeU32(size, needed);
+                    writeU32(wholeAddress(size), needed);
                     return ERROR_INSUFFICIENT_BUFFER;
                 }
                 const bytes = new Uint8Array(needed);
@@ -601,7 +602,7 @@ export function createIphlpapiFunctions(host){
                     view.setUint32(base + 16, 0xffff, true);
                     view.setUint16(base + 22, MIB_IPADDR_PRIMARY, true);
                 });
-                guest.setBytes(table, bytes);
+                guest.setBytes(wholeAddress(table), bytes);
                 return NO_ERROR;
             },
         },
@@ -614,11 +615,11 @@ export function createIphlpapiFunctions(host){
             noRoom: 8,
             /** @param {number[]} args */
             handler: ([count])=>{
-                if (count === 0)
+                if (wholeAddress(count) === 0)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                writeU32(count, INTERFACES);
+                writeU32(wholeAddress(count), INTERFACES);
                 return NO_ERROR;
             },
         },
@@ -636,22 +637,22 @@ export function createIphlpapiFunctions(host){
                 + 'PIP_ADAPTER_ADDRESSES AdapterAddresses, PULONG SizePointer)',
             /** @param {number[]} args */
             handler: ([family, flags, reserved, addresses, size])=>{
-                if (size === 0 || reserved !== 0
-                    || ![AF_UNSPEC, AF_INET, AF_INET6].includes(family))
+                if (wholeAddress(size) === 0 || wholeAddress(reserved) !== 0
+                    || ![AF_UNSPEC, AF_INET, AF_INET6].includes(family >>> 0))
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                if (family === AF_INET6)
+                if ((family >>> 0) === AF_INET6)
                 {
                     return ERROR_NO_DATA;
                 }
-                const block = adapterAddresses(flags);
-                if (addresses === 0 || readU32(size) < block.size)
+                const block = adapterAddresses(flags >>> 0);
+                if (wholeAddress(addresses) === 0 || readU32(wholeAddress(size)) < block.size)
                 {
-                    writeU32(size, block.size);
+                    writeU32(wholeAddress(size), block.size);
                     return ERROR_BUFFER_OVERFLOW;
                 }
-                guest.setBytes(addresses, block.build(addresses));
+                guest.setBytes(wholeAddress(addresses), block.build(wholeAddress(addresses)));
                 return NO_ERROR;
             },
         },
@@ -665,20 +666,21 @@ export function createIphlpapiFunctions(host){
             sig: 'NETIOAPI_API GetIfEntry2(PMIB_IF_ROW2 Row)',
             /** @param {number[]} args */
             handler: ([row])=>{
-                if (row === 0)
+                if (wholeAddress(row) === 0)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                verifyGuestRange(guest, row, 12);
-                const luid = guest.u64(row);
-                const index = readU32(row + 8);
+                const at = wholeAddress(row);
+                verifyGuestRange(guest, at, 12);
+                const luid = guest.u64(at);
+                const index = readU32(at + 8);
                 const one = interfaces().find(each=>(luid !== 0n ? luidOf(each) === luid
                     : each.index === index));
                 if (!one)
                 {
                     return ERROR_FILE_NOT_FOUND;
                 }
-                guest.setBytes(row, ifRow2(one));
+                guest.setBytes(wholeAddress(row), ifRow2(one));
                 return NO_ERROR;
             },
         },
@@ -691,7 +693,7 @@ export function createIphlpapiFunctions(host){
             sig: 'NETIOAPI_API GetIfTable2(PMIB_IF_TABLE2 *Table)',
             /** @param {number[]} args */
             handler: ([out])=>{
-                if (out === 0)
+                if (wholeAddress(out) === 0)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
@@ -714,9 +716,9 @@ export function createIphlpapiFunctions(host){
             sig: 'VOID FreeMibTable(PVOID Memory)',
             /** @param {number[]} args */
             handler: ([memory])=>{
-                if (memory !== 0)
+                if (wholeAddress(memory) !== 0)
                 {
-                    host.free?.(memory);
+                    host.free?.(wholeAddress(memory));
                 }
                 return 0;
             },
@@ -727,17 +729,17 @@ export function createIphlpapiFunctions(host){
                 + 'PNET_LUID InterfaceLuid)',
             /** @param {number[]} args */
             handler: ([guid, luid])=>{
-                if (guid === 0 || luid === 0)
+                if (wholeAddress(guid) === 0 || wholeAddress(luid) === 0)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                const wanted = guest.guid(guid);
+                const wanted = guest.guid(wholeAddress(guid));
                 const one = interfaces().find(each=>each.guid === wanted);
                 if (!one)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                guest.set64(luid, luidOf(one));
+                guest.set64(wholeAddress(luid), luidOf(one));
                 return NO_ERROR;
             },
         },
@@ -752,7 +754,7 @@ export function createIphlpapiFunctions(host){
             noRoom: 8,
             /** @param {number[]} args */
             handler: ([destination, out])=>{
-                if (out === 0)
+                if (wholeAddress(out) === 0)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
@@ -760,14 +762,14 @@ export function createIphlpapiFunctions(host){
                 const own = (host.localAddress?.() ?? 0) >>> 0;
                 if (address >>> 24 === LOOPBACK_NET || (address === own && connected()))
                 {
-                    writeU32(out, LOOPBACK_INDEX);
+                    writeU32(wholeAddress(out), LOOPBACK_INDEX);
                     return NO_ERROR;
                 }
                 if (!connected())
                 {
                     return ERROR_NETWORK_UNREACHABLE;
                 }
-                writeU32(out, INDEX);
+                writeU32(wholeAddress(out), INDEX);
                 return NO_ERROR;
             },
         },
@@ -785,20 +787,20 @@ export function createIphlpapiFunctions(host){
             noRoom: 8,
             /** @param {number[]} args */
             handler: ([handle, overlapped])=>{
-                if (overlapped === 0)
+                if (wholeAddress(overlapped) === 0)
                 {
                     return new Promise(()=>{});
                 }
                 // A change would set it; none ever comes.
                 const opened = host.openEvent?.('ip-change') ?? 0;
-                if (handle !== 0)
+                if (wholeAddress(handle) !== 0)
                 {
                     guest.setIptr(handle, opened);
                 }
-                pendingChanges.set(overlapped, opened);
+                pendingChanges.set(wholeAddress(overlapped), opened);
                 // Pending as an overlapped call is: STATUS_PENDING in Internal,
                 // which GetOverlappedResult reads as ERROR_IO_INCOMPLETE.
-                overlappedResult(writeU32, asynchronous, overlapped, STATUS_PENDING);
+                overlappedResult(writeU32, asynchronous, wholeAddress(overlapped), STATUS_PENDING);
                 host.setLastError?.(ERROR_IO_PENDING);
                 return ERROR_IO_PENDING;
             },
@@ -814,14 +816,15 @@ export function createIphlpapiFunctions(host){
             sig: 'BOOL CancelIPChangeNotify(LPOVERLAPPED notifyOverlapped)',
             /** @param {number[]} args */
             handler: ([overlapped])=>{
-                const handle = pendingChanges.get(overlapped);
+                const at = wholeAddress(overlapped);
+                const handle = pendingChanges.get(at);
                 if (handle === undefined)
                 {
                     return 0;
                 }
-                pendingChanges.delete(overlapped);
-                overlappedResult(writeU32, asynchronous, overlapped, STATUS_CANCELLED, 0);
-                const event = readU32(overlapped + asynchronous.event);
+                pendingChanges.delete(at);
+                overlappedResult(writeU32, asynchronous, at, STATUS_CANCELLED, 0);
+                const event = readU32(at + asynchronous.event);
                 if (event !== 0)
                 {
                     host.signalEvent?.(event);
@@ -845,13 +848,13 @@ export function createIphlpapiFunctions(host){
             sig: 'DWORD IpReleaseAddress(PIP_ADAPTER_INDEX_MAP AdapterInfo)',
             noRoom: 8,
             /** @param {number[]} args */
-            handler: ([map])=>(map === 0 || readU32(map) !== INDEX
+            handler: ([map])=>(wholeAddress(map) === 0 || readU32(wholeAddress(map)) !== INDEX
                 ? ERROR_INVALID_PARAMETER : ERROR_NOT_SUPPORTED),
         },
         IpRenewAddress: {
             sig: 'DWORD IpRenewAddress(PIP_ADAPTER_INDEX_MAP AdapterInfo)',
             /** @param {number[]} args */
-            handler: ([map])=>(map === 0 || readU32(map) !== INDEX
+            handler: ([map])=>(map === 0 || readU32(wholeAddress(map)) !== INDEX
                 ? ERROR_INVALID_PARAMETER : ERROR_NOT_SUPPORTED),
         },
     };

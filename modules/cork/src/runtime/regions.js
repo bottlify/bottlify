@@ -66,7 +66,9 @@ export function createRegions(state){
         heldStarts.add(eip * 16 + entries.topOf(index));
         entries.remove(index);
         recordOf.delete(index);
-        record.slots = record.slots.filter(slot=>slot !== index);
+        // By no closure over `index`: it would cost an object at every leave held above.
+        const slot = record.slots.indexOf(index);
+        slot >= 0 && record.slots.splice(slot, 1);
         entries.noteStart(eip);
         counts.heldEntries++;
     };
@@ -161,9 +163,9 @@ export function createRegions(state){
         for (const p of touched)
         {
             const left = byPage.get(p);
-            codePages.clearCode(p);
             if (!left?.size)
             {
+                codePages.clearCode(p);
                 unwatch(p, WATCH_REGIONS);
                 pageExtents.delete(p);
                 continue;
@@ -172,6 +174,7 @@ export function createRegions(state){
             const tally = pageExtents.get(p);
             if (tally === undefined)
             {
+                codePages.clearCode(p);
                 continue;
             }
             let from = 0;
@@ -184,11 +187,7 @@ export function createRegions(state){
             {
                 to--;
             }
-            if (to > from)
-            {
-                codePages.markCode(p * 4096 + (from << Tables.CODE_GRANULE_SHIFT),
-                    (to - from) << Tables.CODE_GRANULE_SHIFT);
-            }
+            codePages.clearCode(p, from, to);
         }
     };
     return {

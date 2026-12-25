@@ -31,11 +31,11 @@
  * setlocale takes ("German", "English_United States.1252").
  */
 
-import { wholeAddress } from '../common/pointers.js';
 import { LOCALES } from '../kernel32/locales.js';
 import { LCTYPE, localeValues } from '../kernel32/locale-data.js';
 import { WHOLE } from '../common/guest.js';
 import { utf8 } from '../../../system/text.js';
+import { ATE, IN, OUT, fopenModeOf } from './openmode.js';
 
 /** ios_base::iostate. */
 const GOODBIT = 0;
@@ -50,14 +50,6 @@ const F = Object.freeze({
     scientific: 0x1000, fixed: 0x2000, boolalpha: 0x4000,
     adjustfield: 0x1c0, basefield: 0xe00, floatfield: 0x3000,
 });
-
-/** ios_base::openmode. */
-const IN = 0x1;
-const OUT = 0x2;
-const ATE = 0x4;
-const APP = 0x8;
-const TRUNC = 0x10;
-const BINARY = 0x20;
 
 /** ios_base::seekdir, and the offset that says a seek failed. */
 const BEG = 0;
@@ -190,15 +182,6 @@ const STREAMS = [
 ];
 
 /**
- * The C library's fopen modes for each openmode the library takes, as its
- * table has them; binary adds "b", any other combination fails.
- */
-const FOPEN_MODES = new Map([
-    [IN, 'r'], [OUT, 'w'], [OUT | TRUNC, 'w'], [OUT | APP, 'a'], [IN | OUT, 'r+'],
-    [IN | OUT | TRUNC, 'w+'], [IN | OUT | APP, 'a+'],
-]);
-
-/**
  * @typedef {Object} StringMembers
  * @property {(self: number, built?: boolean) => void} tidy
  * @property {(self: number, elements: Uint8Array) => number} assignElements
@@ -241,7 +224,7 @@ export function createStreams(context){
 
     /** A C string, its terminator after it, on the runtime's heap. @param {string} text */
     const heapString = text=>{
-        const at = wholeAddress(crt.malloc.handler([text.length + 1]));
+        const at = crt.malloc.handler([text.length + 1]) >>> 0;
         guest.writeAnsi(at, text);
         return at;
     };
@@ -287,7 +270,7 @@ export function createStreams(context){
      * @param {number} lcid @param {number} decimal @param {number} thousands @param {string} name
      */
     const makeLocimp = (lcid, decimal, thousands, name)=>{
-        const at = wholeAddress(crt.malloc.handler([LOCIMP.SIZE]));
+        const at = crt.malloc.handler([LOCIMP.SIZE]) >>> 0;
         setU32(at + LOCIMP.VTABLE, host.addressOf('??_7facet@locale@std@@6B@'));
         setU32(at + LOCIMP.REFS, 1);
         setU32(at + LOCIMP.LCID, lcid);
@@ -1514,7 +1497,7 @@ export function createStreams(context){
             {
                 return 0;
             }
-            const iob = wholeAddress(crt.__iob_func.handler([]));
+            const iob = crt.__iob_func.handler([]) >>> 0;
             if (iob === 0)
             {
                 loss('basic_filebuf', 'a standard stream with no C runtime placed: its file is not '
@@ -1656,12 +1639,12 @@ export function createStreams(context){
         /** open(name, mode): the C library's file for the mode, at its end for ate. */
         const openFile = (/** @type {number} */ x, /** @type {number} */ name, /** @type {number} */ modeArg)=>{
             const mode = modeArg & 0xff;
-            const fopenMode = FOPEN_MODES.get(mode & ~(ATE | BINARY));
+            const fopenMode = fopenModeOf(mode);
             if (fileOf(x) !== 0 || fopenMode === undefined)
             {
                 return 0;
             }
-            const modeText = heapString(mode & BINARY ? `${fopenMode}b` : fopenMode);
+            const modeText = heapString(fopenMode);
             const fp = file('fopen', [name, modeText]) >>> 0;
             crt.free.handler([modeText]);
             if (fp === 0)
@@ -3007,7 +2990,5 @@ export function createStreams(context){
     }
 }
 
-/** The openmode bits, for tests. */
-export const OPENMODE = Object.freeze({ IN, OUT, ATE, APP, TRUNC, BINARY });
 /** The layouts, for tests. */
 export const LAYOUT = Object.freeze({ IOS, SB, STRBUF, FILEBUF, FPOS, STREAMS });

@@ -102,16 +102,23 @@ a VARIANT (a pointer to the caller's copy there, read where it lies, past 4 GiB 
 `{ name: 'Seek', sig: 'HRESULT Seek(LARGE_INTEGER move, DWORD origin, ULARGE_INTEGER *pos)', ... }`,
 counting `this` as 0: the signature is the declaration, and the bridge reads `argBytes: 20` and
 `quadwords: [1]` from it (`shapeOf`, [arguments and answers](arguments.md)). `npm run
-check:boundaries` runs `tools/checks/check-signatures.mjs`, which lets the exports with no
-signature, and the handlers that make an argument again what its type made it, only grow fewer.
+check:boundaries` runs `tools/checks/check-wide-arguments.mjs`, which holds the fields a spec
+still names beside its `sig`, and the comments that are left, to the signature.
 
-An address reaches a handler whole and unsigned, past 4 GiB too, where its signature types it one
-(a `P`, `LP` or `REF` typedef, a `*`, a `va_list`, an `HMODULE`; a C++ member's `this` among them),
-and memory takes it whole. No table by name stands between: each spec says its own, so one name in
-two libraries is two declarations. An answer typed an address is written into RAX whole as well, past
-4 GiB too. A handler that cuts an address back to a dword fails by its own source in every win32
-library as built, a helper's spec too (`check-wide-addresses.mjs`'s `cutHandlers`). A 64-bit program's call to a function with no signature is a divergence, said
-once: an address past 4 GiB among its arguments arrives as its low dword.
+A dword argument reaches the handler as its slot's low half; an address reaches it whole. The
+dwords that carry one are the function's `addresses` (`CreateThread` names `addresses: [2, 3]`
+beside its `sig`), which the bridge joins to their high half when a 64-bit program keeps the
+address past 4 GiB. A spec that does not name them gets them from its own signature (a `P`, `LP`
+or `REF` typedef, a `*`, a `va_list`: `declarationOf`), read when the function is registered - a
+C++ member's `this` among them. No table by name stands between: each spec says its own, so one
+name in two libraries is two declarations. So a handler keeps an address with `wholeAddress`, never `>>> 0`,
+and memory takes it whole. An answer typed an address is written into RAX whole as well, past
+4 GiB too. The same check holds each declared dword to an address of the signature, and fails a
+handler that cuts one back to a dword: under its signature (`checkTableCuts`), and by its
+own source in every win32 library as built, a helper's spec too (`check-wide-addresses.mjs`'s
+`cutHandlers`). An undeclared argument whose high half names an address past 4 GiB is watched
+while its handler runs: a high half the handler never read (`pointerArg` reads it) is a loss,
+said once a function - its bytes would be read or written 4 GiB below.
 
 When the machine has no memory for a call, the program gets Windows' own answer and the run goes
 on. The bridge takes it from the type its `sig` returns (`noRoomFor` in `system/signature.js`):
@@ -176,9 +183,7 @@ a handler ([`msvcrt/guest-code.js`](../../modules/core/src/layers/win32/msvcrt/g
 they lay out in guest memory, `__pioinfo`'s entries among them, is declared once with
 [`system/layout.js`](../../modules/core/src/system/layout.js)'s `struct` and laid out at the
 process's width, its fields read and written through the port (or `bufferPort`'s, the same calls
-over a host buffer, for a structure put together before it is written whole). A structure read
-at an offset written by hand is right at one width only: `tools/checks/check-struct-tables.mjs`
-counts those left, by file, and lets the count only fall.
+over a host buffer, for a structure put together before it is written whole).
 
 The port is the border of what is called memory access, and no more: how a value is read or
 written where a pointer says, at what width and sign, with what check and fault, and what a write
@@ -267,9 +272,10 @@ sequenceDiagram
   the program runs itself, with no trap, at cork's speed; only what they cannot handle goes to the
   bridge. Some are written as x86: msvcrt's and kernel32's functions a program calls most, among
   them the interlocked calls, critical sections, slim reader/writer locks, one-time
-  initialisation, a 64-bit process's SLists, the heap's small blocks (up to 1 KiB), and events,
+  initialisation, SLists, the heap's small blocks (up to 1 KiB), and events,
   mutexes and semaphores nobody waits on. An event has a word of its own in program memory:
-  SetEvent and ResetEvent change it and WaitForSingleObject takes a signalled one with
+  SetEvent and ResetEvent change it and a wait on it alone (WaitForSingleObject,
+  WaitForMultipleObjects of one handle, and their Ex forms) takes a signalled one with
   `lock cmpxchg`, and a poll of one that is not
   signalled times out there, so a thread on another executor handing work to another, or polling
   for it, does not wait for the process's executor to answer. The host takes the word over (one
@@ -278,7 +284,9 @@ sequenceDiagram
   which the host takes over as soon as anyone waits, the mutex is abandoned or the host otherwise
   touches it. With several executors a wait looks at a mutex another thread holds some thousands
   of times before the host queues it: its owner may be running beside it, and a queued thread is
-  given the mutex while off the processor. A semaphore's count is taken and given back so too. All of these run in 32-bit and
+  given the mutex while off the processor. A semaphore's count is taken and given back so too.
+  An alertable wait asks the host while any thread has a routine queued (QueueUserAPC), as it
+  runs before the object is looked at. All of these run in 32-bit and
   64-bit processes alike. Sleep(0) answers in the guest while no thread waits to run, read from a count the scheduler
   keeps. With `win32.userWords` user32 has words of its own there, off by default as a game
   drew fewer frames with them. GetCursorPos reads the cursor from a word the host writes at each move, into a POINT on the
@@ -302,7 +310,8 @@ sequenceDiagram
 - **When a function is missing.** Each name has a stub of its own. If it is known how many bytes of
   arguments to take off (an `@N` decoration, a C++ name, a cdecl library, or a library the program
   brought), it simply returns 0. Otherwise the program stops with `unimplemented import`, and the
-  error names the function needed and its caller.
+  error names the function needed and its caller. Of the engine's own libraries, the first call is
+  a loss: an error in the journal with the library and the name, kept in the run's report.
 
 ## Which DLL the program gets
 
@@ -323,7 +332,8 @@ flowchart TD
   `Mp3dec.asi` for sound and `ijl15.dll` for media), and the C runtime's API sets
   (`api-ms-win-crt-*`), which are `ucrtbase.dll` under the names they are imported by.
 - **The bottle's Visual C++ runtime before ours:** 2003's `MSVCR71.dll` and `MSVCP71.dll`, 2008's
-  `MSVCR90.dll` and `MSVCP90.dll`, 2013's `MSVCR120.dll` and `MSVCP120.dll`. Asked once as a
+  `MSVCR90.dll` and `MSVCP90.dll`, 2013's `MSVCR120.dll` and `MSVCP120.dll`, and 2015 to 2022's
+  `MSVCP140.dll`. Asked once as a
   process starts (`runtimesOf`, decision A330): where the bottle has the C runtime's file (the
   `.exe` folder, `system32` - `SysWOW64` for a 32-bit program on a 64-bit Windows - the current
   folder, PATH), both names are files, for the program's imports and a library loaded later
@@ -347,9 +357,19 @@ flowchart TD
   64-bit process finds it with no exports, its imports of it missing; MSVCP71, 80 and 90 give
   a 64-bit process their members under its compiler's names, in its layout. The old iostream
   library, `MSVCIRT.dll`, is the same: 32-bit names and layouts, nothing for a 64-bit process.
-- **2013's two are not whole:** `MSVCP120.dll` throws the headers' exceptions, names error codes
-  and makes a locale's id, at both widths; its streams, locales and threads, and the Concurrency
-  classes of `MSVCR120.dll`, are missing exports.
+- **2013's two are not whole:** `MSVCP120.dll` throws the headers' exceptions, names error codes,
+  makes a locale's id and has, at both widths and over kernel32's own, the threads of the headers
+  (`std::thread`, mutexes, condition variables, `call_once` and their clock,
+  `msvcrt/cxx-threads.js`), the files of `<filesystem>` and of a stream's opening
+  (`msvcrt/cxx-files.js`), the exponentials of `<complex>` (`msvcrt/cxx-math.js`) and
+  `std::random_device`; its streams and locales, and the Concurrency classes of both, are missing
+  exports.
+- **Nor is 2015's `MSVCP140.dll`** (`msvcrt/msvcp140.js`): the same exceptions, `system_category`
+  and `regex_error` beside them, threads whose mutexes and condition variables lie in the program's
+  own objects, `call_once` over InitOnceExecuteOnce, the opening of a stream's file and
+  `std::random_device`. Streams, locales, `exception_ptr`, futures and `<experimental/filesystem>`
+  are missing exports, as `MSVCP140_1.dll`, `_2`, `_ATOMIC_WAIT` and `CONCRT140.dll` are missing
+  libraries.
 - **The C runtimes share msvcrt's functions** and differ where Windows' do: an argument a function
   of `MSVCR80.dll` or `ucrtbase.dll` refuses calls that runtime's invalid-parameter handler, or
   with none set ends the process with 0xC0000417 and an error naming the call; msvcrt.dll answers
@@ -418,11 +438,14 @@ flowchart TD
   copies back. A module keeps no copy of its file for its resources or its TLS directory: both are
   read where it lies in guest memory, as Windows reads them, and a DLL's file and mapped image are
   let go once it is bound.
+- **Shell.Application** (`shell32/automation.js`) reads the volume's folders, what is in them and
+  where their shortcuts lead, saves a shortcut changed, and starts a program; Explorer's windows,
+  verbs, services and a file's date and type are declared members that answer E_NOTIMPL, said.
 - **DirectX's redistributables** (`d3dx9_*` and the rest) are not part of the engine: a game brings
   them, through its installer's DirectX setup, which puts them in `C:\WINDOWS\system32\`, or as DLLs
   beside its `.exe`. A copy beside the `.exe` is loaded as the real DLL; for every other the
   engine's table answers `d3dx9_*`, `d3dx10_*` and `d3dx11_42`/`_43`, the copy in `system32`
-  included. D3DX 10 and 11 are one library over two devices: the image loaders make their
+  included, whether the search, PATH, the current folder or a `LoadLibraryEx` flag names it. D3DX 10 and 11 are one library over two devices: the image loaders make their
   textures through the device's own creates, the compiles go to `D3DCompile`.
 - **Where an engine library stands as a file:** in the system folder, as a file a setup or a
   program can find, read and replace (`withSystemLibraries`). The programs the engine runs in

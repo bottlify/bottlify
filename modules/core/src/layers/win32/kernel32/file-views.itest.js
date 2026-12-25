@@ -298,7 +298,7 @@ for (const bits of /** @type {(32 | 64)[]} */ ([32, 64]))
     // at 32 bits is the case where room made in the middle of the write - the shortcut -
     // answered success with two frames of another's bytes in the file.
     for (const [mib, how, options] of /** @type {[number, string, Record<string, any>][]} */ ([
-        ...(bits === 32 ? [36, 80] : [36, 48, 64]).map(size=>[size, 'one executor', {}]),
+        ...(bits === 32 ? [44, 80] : [36, 48, 64]).map(size=>[size, 'one executor', {}]),
         [36, 'a worker of its own', { concurrency: 2 }]]))
     {
         test(`a view of ${mib} MiB written out by the call that lets its frames go is written`

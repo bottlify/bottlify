@@ -13,7 +13,6 @@ import { createDispatcher } from './dispatch.js';
 import { LONG_RSP, longMachine as machine64 } from './long-machine.fixture.js';
 import { WRITER_COLUMNS, WRITER_COUNTS, createWriterAccount } from '../../memory/internal/writers.js';
 import { RoomRefused, createTableMemory, openTable } from '@bottlify/cellar';
-import { shapeOf } from '../../../system/signature.js';
 import { stackByEsp } from '../../cpu/stack-pointer.fixture.js';
 import { heapGrownBy } from '../../../system/heap-grown.fixture.js';
 
@@ -34,10 +33,12 @@ import { heapGrownBy } from '../../../system/heap-grown.fixture.js';
  *     account, where a test is about attribution.
  * @param {any} [options.journal]  Where a hook's crossings are written.
  * @param {() => number} [options.now]  The clock call rates are measured by.
+ * @param {(ms: number) => void} [options.timed]
  */
 function machine(options = {}){
     const {
         esp = 0x3000, args = [], profiler, callPhases = false, lastError, ecx = 0, journal, now,
+        timed,
     } = options;
     /** @type {Map<number, number>} */
     const cells = new Map([[esp, 0x401234]]);
@@ -112,7 +113,7 @@ function machine(options = {}){
 
     const parking = createParking({ kernel });
     const dispatcher = createDispatcher({
-        cpu, memory, parking, profiler, callPhases, lastError, journal, now,
+        cpu, memory, parking, profiler, callPhases, lastError, journal, now, timed,
         suspend: ()=>{},
     });
     return { cpu, memory, registers, parking, dispatcher, parkedThreads, current };
@@ -730,6 +731,29 @@ test('which crossing is timed does not follow the program\'s own sequence of cal
     const heavy = timed.filter(name=>name === 'heavy').length / timed.length;
     assert.ok(heavy > 0.08 && heavy < 0.17,
         `the heavy call is an eighth of the timed ones, as of the calls (${heavy.toFixed(3)})`);
+});
+
+test('the host time of all calls is told from the timed ones alone', ()=>{
+    let now = 0;
+    let reads = 0;
+    let told = 0;
+    const built = machine({ now: ()=>{
+        reads++;
+        return now;
+    }, timed: (/** @type {number} */ ms)=>{
+        told += ms;
+    } });
+    built.dispatcher.register(1, { name: 'TEST.dll!Call', convention: 'stdcall', argBytes: 0,
+        handler: ()=>{
+            now += 0.5;
+            return 0;
+        } });
+    for (let call = 0; call < 40_000; call++)
+    {
+        built.dispatcher.dispatch(1);
+    }
+    assert.ok(Math.abs(told / now - 1) < 0.1, `${told} ms told of ${now}`);
+    assert.ok(reads < 40_000 / 8, `${reads} clock reads for 40000 calls`);
 });
 
 test('the detail ring hands out copies, and its records are written over, not remade', ()=>{
@@ -1485,7 +1509,10 @@ test('with call.hook on, a site hook writes the frame before its handler and the
         'loop.faces fellThrough eip=0x900000 esp=0x3000');
 });
 
-test('a call near the top of the stack with fewer arguments than declared reads zero past it', ()=>{
+test('a variadic call near the top of the stack reads what is there and zero past it', ()=>{
+    // printf reads a fixed number of slots for its variable arguments; a call
+    // from a thread's first frame has fewer words than that above it, and
+    // past the stack is nothing the caller passed.
     const top = 0x3010;
     const m = machine({
         esp: 0x3000,
@@ -1499,7 +1526,7 @@ test('a call near the top of the stack with fewer arguments than declared reads 
     /** @type {number[]} */
     let seen = [];
     m.dispatcher.register(1, {
-        name: 'X.dll!Six',
+        name: 'msvcrt.dll!printf',
         convention: Convention.CDECL,
         argBytes: 6 * 4,
         /** @param {number[]} args */
@@ -1535,25 +1562,6 @@ test('at 64 bits too, a variadic call near the top of the stack reads zero past 
     call(slot + 8);
     assert.deepEqual(seen, [1, 2, 3, 4, 5, 0, 0, 0]);
     assert.throws(()=>call(LONG_RSP), /Unmapped read/, 'a stack that is not there still fails');
-});
-
-test('a variadic function is handed its declared arguments and the address of the rest', ()=>{
-    const m = machine({ esp: 0x3000, args: [0x11, 0x22, 0x33] });
-    /** @type {number[]} */
-    let seen = [];
-    m.dispatcher.register(1, {
-        name: 'msvcrt.dll!printf', convention: Convention.CDECL,
-        ...shapeOf({ sig: 'int printf(const char *format, ...)' }),
-        /** @param {number[]} args */
-        handler: args=>{
-            seen = args.slice();
-            return 0;
-        },
-    });
-
-    m.dispatcher.dispatch(1);
-
-    assert.deepEqual(seen, [0x11, 0x3008]);
 });
 
 test('a read that fails inside no region at all still fails', ()=>{
@@ -2106,11 +2114,11 @@ test('an answer is placed by its result kind, and a kind no dword answer places 
     }
 });
 
-test('a waiting call keeps its 64-bit argument across another call', ()=>{
+test('a waiting call keeps both halves of a 64-bit argument across another call', ()=>{
     const { dispatcher, r } = longMachine({ rcx: 0x1_0000_0010n });
     /** @type {any[]} */
     const calls = [];
-    dispatcher.register(1, { name: 'X!ReadLater', ...STDCALL, argBytes: 4, addresses: [0],
+    dispatcher.register(1, { name: 'X!ReadLater', ...STDCALL, argBytes: 4,
         /** @param {any} args */
         handler: args=>{
             calls.push(args);
@@ -2119,7 +2127,7 @@ test('a waiting call keeps its 64-bit argument across another call', ()=>{
     dispatcher.dispatch(1);
     r.set('rcx', 0x2_0000_0020n);
     dispatcher.dispatch(1);
-    assert.deepEqual(calls.map(args=>args[0]), [0x1_0000_0010, 0x2_0000_0020]);
+    assert.deepEqual(calls.map(args=>[args[0], args.high[0]]), [[16, 1], [32, 2]]);
 });
 
 test('a call that waits says whether its answer is an address, for the resume to widen it', ()=>{
@@ -2385,6 +2393,22 @@ test('a frame chain through a region nothing may read ends there, rather than fa
     assert.equal(dispatcher.chainSecond, 0, 'the second, in the engine\'s range, ends the chain');
     dispatcher.frameChain(0x4000000);
     assert.equal(dispatcher.chainFirst, 0, 'an EBP inside it names no caller');
+});
+
+test('a 64-bit call hands each argument\'s high dword beside it, for a pointer past 4 GiB', ()=>{
+    // A wide window's image at 0x140000000 passes pointers into itself: RCX
+    // one of them, R11 (RDX) a plain dword whose high half is zero.
+    const { dispatcher } = longMachine({ rcx: 0x140001234n, r11: 5n });
+    /** @type {number[][]} */
+    const seen = [];
+    dispatcher.register(1, { name: 'X!Pointer', ...STDCALL, argBytes: 8,
+        /** @param {number[] & { high?: number[] }} args */
+        handler: args=>{
+            seen.push([args[0], args[1], ...(args.high ?? []).slice(0, 2)]);
+            return 0;
+        } });
+    dispatcher.dispatch(1);
+    assert.deepEqual(seen, [[0x40001234, 5, 1, 0]]);
 });
 
 test('a function is checked when it is registered and its record made at its first call', ()=>{

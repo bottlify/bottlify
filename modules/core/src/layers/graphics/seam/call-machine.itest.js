@@ -186,7 +186,8 @@ export function callMachine({ bits = 32, space = null } = {}){
 
     /** The registers as a trap's stub leaves them: RDX kept in R11. */
     const atTrap = {
-        readReg64: (/** @type {string} */ name)=>host.readReg64(name === 'r11' ? 'rdx' : name),
+        readRegHalf: (/** @type {string} */ name, /** @type {boolean} */ high)=>
+            host.readRegHalf(name === 'r11' ? 'rdx' : name, high),
         readXmm: (/** @type {number} */ index)=>host.readXmm(index),
     };
     /** @param {any} fn @param {number} rsp @param {Argument[]} given */
@@ -197,7 +198,8 @@ export function callMachine({ bits = 32, space = null } = {}){
             given.flatMap(({ kind }, i)=>(kind === 'float' ? [i + 1] : [])),
             'a FLOAT is passed where the method declares one');
         const args = /** @type {any} */ (new Array(count).fill(0));
-        readLongArguments(argumentPlan(count, fn), atTrap, memory, rsp, args);
+        args.high = new Array(count).fill(0);
+        readLongArguments(argumentPlan(count, fn), atTrap, memory, rsp, args, args.high);
         return args;
     };
 

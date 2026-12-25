@@ -27,7 +27,8 @@ bytes, a delta of the whole address, and every access of whose code takes an i64
 code's own i32 widened as the access is made, from the process's range where its layout is
 placed: `Body.memory64` in [`wasm/encoder.js`](../../modules/cork/src/wasm/encoder.js)): its space is Cellar's frames
 (`openFrames`) over the memory's pages, their head, its threads' quiet words, its state page,
-cork's tables and the other executors' pages in the process's own range (`slotAt`). Each 64 KiB
+cork's tables and the record its executors share in the process's own range (`slotAt`), every other
+executor's state page and tables in a run of pages of its own while it is open (`makeRoomFor`). Each 64 KiB
 frame the program is given is mapped to a page through the frame table; a frame it holds no longer
 goes back once no executor is inside the slice it was in (an executor enters Cellar's quiet for a
 slice); a frame cold when room is wanted goes to the run's page file and an access brings it back
@@ -188,6 +189,22 @@ for the access keeps testing one window for several (`closedReached`).
   waits till those sent before have formed theirs, and gives way where they have its address. The
   engine's thread forms where there is no translator, no memory shared with one, a block profile
   is taken, or `formsApart` is `false`.
+- **An image is scanned once a process, behind the program's code**, where regions are to be
+  formed by its functions (`functionStarts`, `functionStops`, both off by default). Sixteen regions formed in an
+  image mapped from its file, on any executor, raise a word of the image's in the process's memory
+  (`MAP_WORD`, `cork-host.js`); the process's own executor then has it scanned
+  (`runtime/image-scans.js`) by a translator, begun while no batch is out. The scan
+  (`runtime/scan-job.js`) goes 3 ms or one step at a time, so a batch posted meanwhile goes next;
+  it works in pages lent of the run's free ones, given back at its end, and with none to spare it is
+  tried again later. The map of functions, blocks and loops (`runtime/code-map.js`) is one body in
+  the run's cache, named by the file's place there, and the next start finds it. It tells of the
+  file's code: a bit for each 64 KiB of an image says that the program made it its own or may write
+  it with no word of it, so code unpacked or patched there is not taken for the file's. By it
+  ([`by-function.js`](../../modules/cork/src/runtime/by-function.js)) a function is formed from its
+  start once code inside it runs hot, one known by data alone only once its start has run, and a
+  region stops at a block of its own function that another holds, on no loop of it. Where the map
+  knows nothing, regions are formed as without one; a wrong one costs time, never an answer
+  (`by-function.test.js`).
 - **The store.** A translation is keyed by the cache version, the browser's features, the memory
   layout, the bundle id, the entry address, the x87 stack top (any top for a region with no x87 in
   it) and the run's modes. Its record says what forming made of it: a 64-bit FNV hash of the

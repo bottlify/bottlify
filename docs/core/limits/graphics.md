@@ -31,7 +31,6 @@
   the GPU device's own limits (texels a side, array layers: from 8192 and 256 on WebGPU, 16384
   and 2048 in Direct3D 11) is made and kept in memory but never drawn with or into, and said
   once as a loss.
-- Vulkan serves 32-bit programs: its structures are read as a 32-bit process lays them out.
 - Vulkan draws on the engine thread, on a GPU device made at the program's `vkCreateDevice`, and
   has none in a process in a worker of its own (`concurrency` 2 or 4), where that call fails;
   Direct3D 7, 8, 9, 10, 11 and OpenGL in the graphics worker.

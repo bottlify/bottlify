@@ -6,6 +6,7 @@
 
 import { gpuFacts } from './layers/graphics/webgpu/features.js';
 import { ByteRange, roomDenied } from './system/byte-range.js';
+import { Walked } from './system/walked.js';
 import { createRunCursor, visibleCursor } from './cursor.js';
 import { createJsSampler } from './host/js-samples.js';
 import { filmSurface, isShown, placementOf } from './letterbox.js';
@@ -2686,7 +2687,6 @@ async function buildApp(options){
         modules.add(record, null);
         faces.set(moduleKeyOf(name), record);
     }
-    await options.libraryPlaces?.measure?.([...modules.all()], memory);
     /**
      * The face a load of `name` binds: where a context redirects the name to
      * an assembly of the engine's (no file of its own, `source` null), that
@@ -2712,6 +2712,8 @@ async function buildApp(options){
      */
     const moduleUnderContext = name=>(name && !/[\\/]/.test(name)
         ? faceFor(name, activation?.redirect(name) ?? null) : null) ?? findModule(name);
+    // Here, as a library may ask for another's addresses while it is made.
+    await options.libraryPlaces?.measure?.([...modules.all()], memory);
     for (const name of ALWAYS_LOADED)
     {
         markLoaded(modules.named(name));
@@ -2729,7 +2731,7 @@ async function buildApp(options){
         modules, options, bridge, cpu, memory, kernel, freeLocalIndex, giveBackBlocks,
         threadLocalImages, dllNotifications, processBits, debuggerNow, attachOrder, librarySpace,
         isKnownDll, answersPath, activation, filesystem, faceFor, loader, dataFiles, standsAt,
-        threadBlocks: ()=>threadBlocks,
+        reportDivergence, threadBlocks: ()=>threadBlocks,
         blocks: ()=>blocks,
         bringImports: (/** @type {any} */ mapped)=>Promise.all(loader.importedBy(mapped)
             .map((/** @type {string} */ name)=>modules.bring(moduleUnderContext(name)))),
@@ -3101,7 +3103,7 @@ async function buildApp(options){
     // (`debug-events.js`), as Windows' loader does: the process, every library
     // mapped with it, then the loader's breakpoint - an int3 of its own, not
     // DbgBreakPoint - each waited on until the debugger continues it.
-    const debugStart = debuggerNow() && !long ? bridge.register('<debug start>', {
+    const debugStart = debuggerNow() ? bridge.register('<debug start>', {
         argBytes: 0,
         handler: async()=>{
             const report = /** @type {NonNullable<typeof options.debugger>} */ (
@@ -4106,7 +4108,7 @@ async function startApp(options, onFailure){
      *     processDirectory?: Map<number, any>, processTables?: Map<number, any>,
      *     ids: { thread: number, process: number },
      *     volume: { drives: Map<string, any>, volumes: Map<string, any>,
-     *         writables: Map<string, any>, watchers: Set<Function>, revisions?: Int32Array,
+     *         writables: Map<string, any>, watchers: Walked<any>, revisions?: Int32Array,
      *         sharing?: any, sharingMemory?: Int32Array, pageFile?: any } }}
      */
     // A process in a worker of its own is handed the run's across a link
@@ -4123,7 +4125,7 @@ async function startApp(options, onFailure){
         processTables: new Map(),
         ids: { thread: 1, process: 0x2000 },
         volume: { drives: new Map(), volumes: new Map(), writables: new Map(),
-            watchers: new Set(), ...volumeMemory(run) } };
+            watchers: new Walked(), ...volumeMemory(run) } };
     // A worker keeps its own processes' and tells the run the outcome, as an event of its.
     system.cursors ??= createRunCursor(cursor=>events.emit('cursor', cursor), !options.system);
     /**
@@ -4196,6 +4198,7 @@ async function startApp(options, onFailure){
         // Opened only where the origin's store is not the cache's disk.
         runFolder: ()=>openRunFolderOf(options, events),
         account: options.memoryBudget?.machine,
+        hotMost: options.cache?.hotMost,
         onLoss: detail=>events.emit('loss', { api: 'cache', detail }),
         ...options.watchLeft ? { watchLeft: write=>console.error('cache: a room of'
             + ` ${write.name} was written after it was given back, ${write.ms} ms before at the`

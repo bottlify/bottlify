@@ -17,7 +17,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { wordsBytes } from '@bottlify/cellar';
 import { STATE_BLOCK_SIZE, WRAP_WORD, ownLayout } from './layout.js';
-import { CallStack } from '../emit/region.js';
+import { CallStack } from '../emit/calls.js';
 import { NanRecord } from '../emit/x87.js';
 import { WASM_INTERPRETER_STATICS_AT } from '../interp-wasm.js';
 
@@ -33,7 +33,8 @@ test('the state page\'s occupants lie apart, the wrap word past the deepest call
         ['time-stamp count', layout.tsc - state, 8],
         ['executor controls and waits', /** @type {number} */ (layout.interrupt) - state,
             wordsBytes({ count: 3 })],
-        ['call stack', CallStack.DEPTH, CallStack.STACK + CallStack.LIMIT * 4 - CallStack.DEPTH],
+        ['call stack', CallStack.DEPTH, CallStack.STACK + (CallStack.LIMIT + 1) * 4
+            - CallStack.DEPTH],
         ['wrap word', WRAP_WORD, 4],
     ];
     occupants.sort((a, b)=>a[1] - b[1]);

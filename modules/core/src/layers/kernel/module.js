@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { NEED_RULE } from './internal/executor-need.js';
 import { roomDenied } from '../../system/byte-range.js';
 import { EVENT_TAG, HANDLE_WORD, MUTEX_TAG, SEMAPHORE_TAG, createHandleWords }
     from './internal/handle-words.js';
@@ -21,6 +22,8 @@ import { createStackPool } from './internal/stacks.js';
 import { wholeAddress } from '../../system/address.js';
 import { noteRing } from '../../system/note-ring.js';
 
+/** How often the need of executors is looked at where no turn does (`lookAtNeed`). */
+const NEED_LOOK_MS = 5000;
 /** Host ms a turn among ready threads lasts (`createScheduler`'s `turnMs`). */
 const TURN_MS = 0.25;
 
@@ -29,7 +32,14 @@ const TURN_MS = 0.25;
  * is (`createScheduler`'s `quantumMs`, `roadmap/decisions.md` A311). Windows' is some 30 ms: that
  * long, a renderer beside a thread that computes misses frames.
  */
-const QUANTUM_MS = 5;
+const QUANTUM_MS = 3;
+
+/**
+ * Host ms a thread may have had more than the one that had the least and still go before its
+ * equals when its wait ends (`leadMs`, A311). As short as the quantum, two to four times as many
+ * waits ended late.
+ */
+const LEAD_MS = 5;
 
 /**
  * Host ms of the processor a starved thread is raised for: two quanta of a Windows client, two
@@ -247,7 +257,7 @@ export function createKernelModule(){
              *          hostAnswering: (() => boolean) | undefined, readyWord: number,
              *          words: any, handleWords: any,
              *          readWord: ((address: number) => number) | null,
-             *          unwake: (() => void) | null }}
+             *          unwake: (() => void) | null, needLook: any }}
              */
             const state = {
                 stacks,
@@ -260,6 +270,7 @@ export function createKernelModule(){
                 disposed: false,
                 // Stops this machine hearing the link's wakes (`onWake`).
                 unwake: null,
+                needLook: null,
                 refreshClock: undefined,
                 othersRunning: undefined,
                 hostAnswering: undefined,
@@ -392,10 +403,13 @@ export function createKernelModule(){
                 // A quantum asked for is kept to the instruction: a test's, a profile's.
                 turnMs: config?.quantum === undefined ? TURN_MS : undefined,
                 quantumMs: config?.quantum === undefined ? QUANTUM_MS : undefined,
+                leadMs: config?.quantum === undefined ? LEAD_MS : undefined,
                 boostMs: config?.quantum === undefined ? BOOST_MS : undefined,
                 // Where a process of several executors runs its ready threads:
                 // spread, unless a debugging run concentrates them.
                 placement: config?.placement === 'concentrate' ? 'concentrate' : null,
+                needRule: { ...NEED_RULE, ...config?.needRule },
+                fillerBeside: config?.fillerBeside,
                 // The guest's Sleep reads it (`mirrorReady`).
                 readyChanged: (/** @type {number} */ count)=>{
                     if (state.readyWord !== 0)
@@ -412,6 +426,9 @@ export function createKernelModule(){
                 ...published(cpu, log),
             });
             log.metrics.onFrame(()=>state.scheduler.publish());
+            // The turns look too; a process whose every thread waits has none.
+            state.needLook = setInterval(()=>state.scheduler.lookAtNeed(), NEED_LOOK_MS);
+            state.needLook.unref?.();
             // Where the guest finds each handle's object, once kernel32 places
             // the table (`placeWords`); until then nothing is written.
             const handleWords = createHandleWords(
@@ -803,6 +820,13 @@ export function createKernelModule(){
                     }
                 },
                 /**
+                 * Whether the thread of a TEB runs nowhere and stands inside no `atomicCode`
+                 * routine (the scheduler's `standsOutside`).
+                 *
+                 * @param {number} teb
+                 */
+                standsOutside: teb=>live() && state.scheduler.standsOutside(teb),
+                /**
                  * How the guest's clock is brought up to the host's between turns,
                  * so a wait can come due inside a slice of many crossings.
                  *
@@ -894,6 +918,13 @@ export function createKernelModule(){
                     if (live())
                     {
                         state.scheduler.noteHostAnswer(ticks, answered);
+                    }
+                },
+                /** @param {number} ms */
+                noteHostTime: ms=>{
+                    if (live())
+                    {
+                        state.scheduler.noteHostTime(ms);
                     }
                 },
                 runOnce: ()=>live()
@@ -1653,6 +1684,7 @@ export function createKernelModule(){
                 // Its waiters from other machines stay on it.
                 current.sync?.settleAll(ourThread(current), current.scheduler?.all() ?? []);
                 current.unwake?.();
+                clearInterval(current.needLook);
                 current.handles?.dispose();
                 current.processes?.dispose();
                 current.scheduler?.dispose();

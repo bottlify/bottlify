@@ -70,7 +70,10 @@ export function wideControl(build, answer = ()=>undefined, more = {}, { width = 
     const record = { hwnd: 0x10010, parent: 0x10020, id: 7, style: 0, held: undefined };
     /** @param {number} message @param {number} wParam @param {number} lParam */
     const send = (message, wParam, lParam)=>procedure(record, { hwnd: record.hwnd, message,
-        wParam, lParam });
+        wParam: wParam % 2 ** 32, lParam: lParam % 2 ** 32,
+        // An address past 4 GiB as the window manager hands one on: beside its dword.
+        ...wParam >= 2 ** 32 || lParam >= 2 ** 32
+            ? { wide: { w: BigInt(wParam), l: BigInt(lParam) } } : {} });
     /** A wide string at an address. @param {number} address @param {string} text */
     const putWide = (address, text)=>plant(address,
         [...`${text}\0`].flatMap(unit=>[unit.charCodeAt(0) & 0xff, unit.charCodeAt(0) >>> 8]));

@@ -52,11 +52,11 @@ const E_NOTIMPL = 0x80004001 | 0;
 const E_INVALIDARG = 0x80070057 | 0;
 const E_OUTOFMEMORY = 0x8007000e | 0;
 
-const SHCONTF_FOLDERS = 0x20;
-const SHCONTF_NONFOLDERS = 0x40;
+export const SHCONTF_FOLDERS = 0x20;
+export const SHCONTF_NONFOLDERS = 0x40;
 
 const SFGAO_FILESYSANCESTOR = 0x10000000;
-const SFGAO_FOLDER = 0x20000000;
+export const SFGAO_FOLDER = 0x20000000;
 const SFGAO_FILESYSTEM = 0x40000000;
 const SFGAO_HASSUBFOLDER = 0x80000000;
 
@@ -225,9 +225,11 @@ const MY_DOCUMENTS = '::{450D8FBA-AD25-11D0-98A8-0800361B1103}';
  */
 
 /**
- * @param {NamespaceDeps} deps
+ * What is where in the namespace, by the text an item carries.
+ *
+ * @param {NamespaceVolume} volume @param {() => string | null} [documents]  `NamespaceDeps`'.
  */
-export function createShellNamespace({ publish, allocate, guest, volume, documents }){
+export function createNamespaceItems(volume, documents){
     /** @param {string} path @param {string} name */
     const join = (path, name)=>(path.endsWith('\\') ? path + name : `${path}\\${name}`);
 
@@ -337,6 +339,15 @@ export function createShellNamespace({ publish, allocate, guest, volume, documen
             }));
         return [...folders, ...files];
     };
+
+    return { itemFor, parsingName, childrenOf, join };
+}
+
+/**
+ * @param {NamespaceDeps} deps
+ */
+export function createShellNamespace({ publish, allocate, guest, volume, documents }){
+    const { itemFor, parsingName, childrenOf } = createNamespaceItems(volume, documents);
 
     /** @param {string} text @returns {number} where the list was put, or zero */
     const listFor = text=>{
@@ -448,7 +459,7 @@ export function createShellNamespace({ publish, allocate, guest, volume, documen
         { sig: 'HRESULT EnumObjects(HWND hwnd, SHCONTF grfFlags, IEnumIDList **ppenumIDList)',
             name: 'EnumObjects',
             invoke: (object, [, flags, out])=>handOut(
-                enumeratorObject(childrenOf(object.state.folder, flags), 0),
+                enumeratorObject(childrenOf(object.state.folder, flags >>> 0), 0),
                 IID_IENUMIDLIST, out) },
         /*
                  * HRESULT BindToObject(PCUIDLIST_RELATIVE pidl, LPBC, REFIID, void **ppv)
@@ -510,7 +521,7 @@ export function createShellNamespace({ publish, allocate, guest, volume, documen
         invoke: (object, [count, lists, inOut])=>{
             let mask = guest.u32(inOut);
             let shared = 0xffffffff;
-            for (let n = 0; n < count; n++)
+            for (let n = 0; n < (count >>> 0); n++)
             {
                 const list = guest.ptr(lists + n * guest.pointerSize);
                 const item = itemFor(itemsOf(guest, list).at(-1) ?? '');
@@ -572,7 +583,7 @@ export function createShellNamespace({ publish, allocate, guest, volume, documen
             name: 'Next',
             invoke: (object, [count, out, fetched])=>{
                 let n = 0;
-                while (n < count && object.state.at < object.state.items.length)
+                while (n < (count >>> 0) && object.state.at < object.state.items.length)
                 {
                     const list = listFor(object.state.items[object.state.at].text);
                     if (list === 0)
@@ -587,13 +598,13 @@ export function createShellNamespace({ publish, allocate, guest, volume, documen
                 {
                     guest.set32(fetched, n);
                 }
-                return n === count ? S_OK : S_FALSE;
+                return n === (count >>> 0) ? S_OK : S_FALSE;
             } },
         { sig: 'HRESULT Skip(ULONG celt)',
             name: 'Skip',
             invoke: (object, [count])=>{
                 object.state.at = Math.min(object.state.items.length,
-                    object.state.at + count);
+                    object.state.at + (count >>> 0));
                 return object.state.at < object.state.items.length ? S_OK : S_FALSE;
             } },
         { sig: 'HRESULT Reset(void)',

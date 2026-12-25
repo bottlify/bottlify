@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { soundMemory } from '../../audio/output/sound.fixture.js';
+import { bytesMadeIn } from '../../graphics/opengl/allocation-by-file.fixture.js';
 import { guestOver } from '../common/guest.fixture.js';
 import { createWinmmFunctions } from './functions.js';
 import { createWaveNotifier } from './notify.js';
@@ -529,6 +530,47 @@ test('a tick on a device with nothing queued costs nothing', ()=>{
     m.pulse();
     assert.equal(m.get32(at + 16) & WHDR_DONE, 0,
         'five seconds of ticking through silence bought the buffer nothing');
+});
+
+test('a turn with no device open, or one with nothing queued, makes nothing', async()=>{
+    // Thousands of turns a second pass through it, most with nothing to move.
+    const TURNS = 10_000;
+    for (const devices of [0, 1])
+    {
+        const m = machine();
+        if (devices > 0)
+        {
+            opened(m);
+            m.pulse();
+        }
+        const made = await bytesMadeIn('winmm/functions.js', ()=>{
+            for (let turn = 0; turn < TURNS; turn++)
+            {
+                m.pulse();
+            }
+        }, { windows: 4 });
+        assert.ok(made / TURNS < 2, `${made / TURNS} bytes a turn, ${devices} open`);
+    }
+});
+
+test('a turn of a device that plays and owes nothing makes nothing', async()=>{
+    const TURNS = 10_000;
+    const { createMixer } = await import('../../audio/output/mixer.js');
+    const mixer = createMixer({ made: soundMemory(), sampleRate: 48000 });
+    const m = machine();
+    m.host.output = ()=>mixer;
+    const device = opened(m);
+    const at = header(m, device, 0x300, 40_000);
+    assert.equal(m.winmm.waveOutWrite.handler([device, at, 32]), 0);
+    m.pulse();
+    const made = await bytesMadeIn('winmm/functions.js', ()=>{
+        for (let turn = 0; turn < TURNS; turn++)
+        {
+            m.pulse();
+        }
+    }, { windows: 4 });
+    assert.equal(m.report()[0].queued, 1, 'still playing');
+    assert.ok(made / TURNS < 24, `${made / TURNS} bytes a turn`);
 });
 
 test('the open and close of a device are notices of their own', ()=>{

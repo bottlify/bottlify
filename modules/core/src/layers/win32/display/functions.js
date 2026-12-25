@@ -185,21 +185,22 @@ export function createDwmapiFunctions(host){
                 + 'DWORD cbAttribute)',
             /** @param {number[]} args */
             handler: ([hwnd, attribute, out, size])=>{
-                if (!out || attribute === 0 || attribute > DWMWA_LAST)
+                const which = attribute >>> 0;
+                if (!out || which === 0 || which > DWMWA_LAST)
                 {
                     return E_INVALIDARG;
                 }
-                if (attribute === DWMWA_EXTENDED_FRAME_BOUNDS)
+                if (which === DWMWA_EXTENDED_FRAME_BOUNDS)
                 {
-                    if (size < 16)
+                    if ((size >>> 0) < 16)
                     {
                         return E_INVALIDARG;
                     }
-                    return host.windowRect(hwnd, out) ? S_OK : E_INVALIDARG;
+                    return host.windowRect(hwnd >>> 0, out) ? S_OK : E_INVALIDARG;
                 }
-                const kept = set.get(`${hwnd}:${attribute}`)
-                    ?? (attribute === DWMWA_CLOAKED ? [...dwordBytes(0)] : null);
-                if (!kept || size < kept.length)
+                const kept = set.get(`${hwnd >>> 0}:${which}`)
+                    ?? (which === DWMWA_CLOAKED ? [...dwordBytes(0)] : null);
+                if (!kept || (size >>> 0) < kept.length)
                 {
                     return E_INVALIDARG;
                 }
@@ -213,13 +214,13 @@ export function createDwmapiFunctions(host){
             sig: 'HRESULT DwmSetWindowAttribute(HWND, DWORD, LPCVOID, DWORD)',
             /** @param {number[]} args */
             handler: ([hwnd, attribute, value, size])=>{
-                if (!value || attribute === 0
-                    || attribute > DWMWA_LAST)
+                if (!value || (attribute >>> 0) === 0
+                    || (attribute >>> 0) > DWMWA_LAST)
                 {
                     return E_INVALIDARG;
                 }
-                set.set(`${hwnd}:${attribute}`, Array.from(
-                    { length: Math.min(size, 64) }, (_, at)=>guest.u8(value + at)));
+                set.set(`${hwnd >>> 0}:${attribute >>> 0}`, Array.from(
+                    { length: Math.min(size >>> 0, 64) }, (_, at)=>guest.u8(value + at)));
                 return S_OK;
             },
         },
@@ -250,7 +251,7 @@ export function createDwmapiFunctions(host){
             /** @param {number[]} args */
             handler: ([hwnd, info])=>{
                 const T = DWM_TIMING_INFO.at(guest.pointerSize);
-                if (hwnd !== 0 || !info || guest.u32(info + T.cbSize) !== T.SIZE)
+                if ((hwnd >>> 0) !== 0 || !info || guest.u32(info + T.cbSize) !== T.SIZE)
                 {
                     return E_INVALIDARG;
                 }
@@ -338,14 +339,14 @@ export function createSessionInformationFunctions(host){
         /** @param {number[]} args */
         handler: ([, session, kind, out, returned])=>{
             if (!out || !returned
-                || (session !== WTS_CURRENT_SESSION && session !== 1))
+                || ((session >>> 0) !== WTS_CURRENT_SESSION && (session >>> 0) !== 1))
             {
                 host.setLastError(ERROR_INVALID_PARAMETER);
                 return 0;
             }
             /** @type {Uint8Array} */
             let bytes;
-            switch (kind)
+            switch (kind >>> 0)
             {
                 case WTS_SESSION_ID: bytes = dwordBytes(1); break;
                 case WTS_CONNECT_STATE: bytes = dwordBytes(WTS_ACTIVE); break;
@@ -380,7 +381,7 @@ export function createSessionInformationFunctions(host){
         sig,
         /** @param {number[]} args */
         handler: ([, reserved, version, out, count])=>{
-            if (reserved !== 0 || version !== 1 || !out || !count)
+            if ((reserved >>> 0) !== 0 || (version >>> 0) !== 1 || !out || !count)
             {
                 host.setLastError(ERROR_INVALID_PARAMETER);
                 return 0;
@@ -444,7 +445,7 @@ export function createSessionInformationFunctions(host){
                     host.setLastError(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                if (session !== 1 || !host.userToken)
+                if ((session >>> 0) !== 1 || !host.userToken)
                 {
                     host.setLastError(ERROR_NO_TOKEN);
                     return 0;

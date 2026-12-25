@@ -16,6 +16,7 @@
  * rest crosses, as each is called once or on a failure.
  */
 
+import { createByteSwaps } from './bits.js';
 import { guestEntry } from './guest-code.js';
 import { LATER_PRINTERS } from './functions.js';
 import { LATER_HEAP } from './heap.js';
@@ -37,6 +38,7 @@ const EINVAL = 22;
  * @property {(entry: number, args: number[], thread?: unknown) => any} [callGuest]
  *           What calls the program's invalid-parameter handler.
  * @property {() => unknown} [currentThread]
+ * @property {(values: Record<string, number>) => void} [setRegisters]
  * @property {string} [library]  The DLL's name, MSVCR80.dll unless said: the
  *           2008 runtime, MSVCR90.dll, is the same table under its own name.
  * @property {(crt: Record<string, any>, fail: (code: number) => number) =>
@@ -91,9 +93,9 @@ export function createMsvcr80Functions(crt, host){
         convention: 'cdecl',
         /** @param {number[]} args */
         handler: ([text, delimiters, context])=>{
-            const start = context === 0 ? 0
-                : text || guest.ptr(context);
-            if (delimiters === 0 || start === 0)
+            const start = wholeAddress(context) === 0 ? 0
+                : wholeAddress(text) || guest.ptr(context);
+            if (wholeAddress(delimiters) === 0 || start === 0)
             {
                 fail(EINVAL);
                 return 0;
@@ -101,7 +103,7 @@ export function createMsvcr80Functions(crt, host){
             /** @param {number} address */
             const read = address=>(unit === 1 ? guest.u8(address) : guest.u16(address));
             const set = new Set();
-            for (let at = delimiters; read(at) !== 0; at += unit)
+            for (let at = wholeAddress(delimiters); read(at) !== 0; at += unit)
             {
                 set.add(read(at));
             }
@@ -141,12 +143,12 @@ export function createMsvcr80Functions(crt, host){
         convention: 'cdecl',
         /** @param {number[]} args */
         handler: ([out, path, flags, share, mode])=>{
-            if (out === 0)
+            if (wholeAddress(out) === 0)
             {
                 return fail(EINVAL);
             }
             guest.set32(out, -1);
-            if (path === 0)
+            if (wholeAddress(path) === 0)
             {
                 return fail(EINVAL);
             }
@@ -169,6 +171,10 @@ export function createMsvcr80Functions(crt, host){
         // The heap functions this runtime added: _recalloc, the aligned ones'.
         .../** @type {any} */ (crt)[LATER_HEAP] ?? {},
         .../** @type {any} */ (crt)[LATER_PRINTERS] ?? {},
+        // swprintf with a size, which the C++ headers of these runtimes call by.
+        '?swprintf@@YAHPAGIPBGZZ': crt._snwprintf,
+        '?swprintf@@YAHPA_WIPB_WZZ': crt._snwprintf,
+        '?vswprintf@@YAHPA_WIPB_WPAD@Z': crt._vsnwprintf,
         // `__pioinfo` in this runtime's layout, over msvcrt's descriptors:
         // a program built against it reads `textmode` past the lock.
         ...(/** @type {any} */ (crt)[IOINFO_EXPORT]
@@ -192,15 +198,16 @@ export function createMsvcr80Functions(crt, host){
             /** @param {number[]} args */
             handler: ([type])=>{
                 const before = threadLocale;
-                if (type === 1 || type === 2)
+                const asked = type | 0;
+                if (asked === 1 || asked === 2)
                 {
-                    threadLocale = type;
+                    threadLocale = asked;
                 }
-                else if (type === -1)
+                else if (asked === -1)
                 {
                     threadLocale = 2;
                 }
-                else if (type !== 0)
+                else if (asked !== 0)
                 {
                     return -1;
                 }
@@ -215,19 +222,9 @@ export function createMsvcr80Functions(crt, host){
             /** @param {number[]} args */
             handler: ([handler])=>{
                 const before = purecallHandler;
-                purecallHandler = handler;
+                purecallHandler = wholeAddress(handler);
                 return before;
             },
-        },
-
-        /** `_vsnwprintf` under a locale this runtime has one of. */
-        _vswprintf_c_l: {
-            sig: 'int _vswprintf_c_l(wchar_t *buffer, size_t count, const wchar_t *format, '
-                + '_locale_t locale, va_list args)',
-            convention: 'cdecl',
-            /** @param {number[]} args */
-            handler: ([buffer, count, format, , list])=>
-                crt._vsnwprintf.handler([buffer, count, format, list]),
         },
 
         /**
@@ -239,7 +236,7 @@ export function createMsvcr80Functions(crt, host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([file, name, mode])=>{
-                if (file === 0)
+                if (wholeAddress(file) === 0)
                 {
                     return fail(EINVAL);
                 }
@@ -369,21 +366,6 @@ export function createMsvcr80Functions(crt, host){
             'errno_t _wsopen_s(int *fd, const wchar_t *path, int flags, int share, int mode)',
             '_wsopen'),
 
-        /** No format is EINVAL. */
-        vfprintf_s: {
-            sig: 'int vfprintf_s(FILE *stream, const char *format, va_list args)',
-            convention: 'cdecl',
-            /** @param {number[]} args */
-            handler: ([stream, format, list])=>{
-                if (format === 0)
-                {
-                    fail(EINVAL);
-                    return -1;
-                }
-                return crt.vfprintf.handler([stream, format, list]);
-            },
-        },
-
         // std::exception: msvcrt's exception class, which Visual C++ 2005
         // moved into the namespace without changing it.
         '??0exception@std@@QAE@ABQBD@Z': crt['??0exception@@QAE@ABQBD@Z'],
@@ -402,7 +384,7 @@ export function createMsvcr80Functions(crt, host){
         '??4exception@std@@QEAAAEAV01@AEBV01@@Z': crt['??4exception@@QAEAAV0@ABV0@@Z'],
         '?what@exception@std@@UEBAPEBDXZ': crt['?what@exception@@UBEPBDXZ'],
     };
-    Object.assign(table, host.later?.(table, fail));
+    Object.assign(table, createByteSwaps(host), host.later?.(table, fail));
     // Every export a call of this runtime: what its functions refuse reaches
     // its handler, where msvcrt.dll's same function answers EINVAL alone.
     return seam ? watchedExports(table, seam.watch, invalid) : table;

@@ -75,9 +75,14 @@ const OWN = NULL_FRAME + (1 << 17);
  * The entry hash, last of the tables: its size is the layout's (`hashSlots`). Open
  * addressing over the guest address, slots of the address, the region's index in the
  * function table, the block's label and the x87 top it was compiled for (8 for any); an
- * empty slot holds address 0, a removed one all ones.
+ * empty slot holds address 0, a removed one all ones. It begins on a page, as a block of code
+ * has whole pages of it (`slotOf`).
  */
-const HASH = OWN + 16 + 4096 * 24;
+const HASH = Math.ceil((OWN + 16 + 4096 * 24) / 4096) * 4096;
+/** The hash's formula (`slotOf` in entries.js): the bits of an address within a block of code
+ * that keeps its entries together, the bits of a slot within the block's, the factor, and the
+ * slots looked at one beside another before a search leaves the block. */
+export const HASH_BLOCK = 13, HASH_WITHIN = 1023, HASH_FACTOR = 0x9e3779b1, HASH_NEAR = 16;
 
 export const Tables = Object.freeze({
     PAGE_FLAGS: 0,
@@ -274,7 +279,7 @@ export const LOW_STATE = 4096;
  * Where in the first executor's state page a growing layout keeps the mask a
  * read left untested is wrapped by (`ramFloor`, `wrapIntoRam`): the page's last
  * word, past the state block, the NaN record, the interrupt word and the call
- * stack's return addresses (`CallStack`, to 3600 at its deepest), short of the
+ * stack's return addresses (`CallStack`, to 3612 at its deepest), short of the
  * wasm interpreter's statics (`state-page.test.js` holds them apart). One word,
  * the process's: every executor reads it.
  */
@@ -844,6 +849,9 @@ export function inRun(layout, { at, bytes }){
 export const flatLayout = layout=>(layout.runBase === undefined ? layout
     : { ...layout, ramBase: layout.runBase, ramSize: /** @type {number} */ (layout.runSize) });
 
+/** Every frame found where flat code looks, none with a closed page. */
+const FLAT = Object.freeze({ flat: true, closed: false });
+
 /** Whether every page of frame `frame` is closed to flat code.
  * @param {Uint8Array} flags @param {number} frame */
 function shutWhole(flags, frame){
@@ -857,16 +865,31 @@ function shutWhole(flags, frame){
 }
 
 /**
- * Whether flat addressing finds frames [from, to) where their entries put them: each of the
- * RAM at its own address, each past it at the null frame or where an untested read wraps it, in
- * a space's run each in it or closed to flat code; and whether one has a closed page.
+ * Whether flat code finds frame `frame` of a run at its home, or is told not to look there.
+ * @param {ReturnType<typeof frameTableOf>} table @param {Uint8Array} flags @param {number} frame
+ * @param {number} runFrames @param {number} runBase
+ */
+const foundInRun = (table, flags, frame, runFrames, runBase)=>
+    frame < runFrames && entryDelta(table, frame) === runBase || shutWhole(flags, frame);
+/**
+ * The same with no frame moving (`settled`): one on its way has its entry written before its flags
+ * or after, and for a moment a look finds it neither at home nor shut.
+ * @param {(look: () => boolean) => boolean} settled
+ * @param {[any, Uint8Array, number, number, number]} of
+ */
+const foundSettled = (settled, ...of)=>settled(()=>foundInRun(...of));
+
+/**
+ * Whether flat addressing finds frames [from, to): each of the RAM at its own address, each past
+ * it null or where a read wraps, in a run each in it or shut; and whether one has a closed page.
  * @param {WebAssembly.Memory} memory @param {number} [from] @param {number} [to]  frames
  * @param {{ tables: number, mmu?: number, ramBase: number, ramSize: number, space?: number,
  *     entryBytes?: number, address?: string, pageFlags?: number, runBase?: number,
  *     runSize?: number }} layout
+ * @param {(look: () => boolean) => boolean} [settled]  a look as no frame moves
  * @returns {{ flat: boolean, closed: boolean, at?: number }}  at: the first frame not found
  */
-export function flatAddressing(memory, layout, from = 0, to = Infinity){
+export function flatAddressing(memory, layout, from = 0, to = Infinity, settled = look=>look()){
     if (layout.space !== undefined && layout.runBase === undefined || layout.address === 'i64')
     {
         return { flat: false, closed: false };
@@ -877,19 +900,20 @@ export function flatAddressing(memory, layout, from = 0, to = Infinity){
     let closed = false;
     if (layout.runBase !== undefined)
     {
+        const { runBase } = layout;
         const runFrames = /** @type {number} */ (layout.runSize) / 0x10000;
         const flags = new Uint8Array(memory.buffer, pageFlagsAt(layout), table.length * 16);
         // Past 4 GiB flat code leaves by the address, whatever lies there.
         const flagged = Math.min(last, LOW_SPACE / 0x10000);
         for (let frame = Math.max(0, from); frame < flagged; frame++)
         {
-            const found = frame < runFrames && entryDelta(table, frame) === layout.runBase;
-            if (!found && !shutWhole(flags, frame))
+            if (!foundInRun(table, flags, frame, runFrames, runBase)
+                && !foundSettled(settled, table, flags, frame, runFrames, runBase))
             {
                 return { flat: false, closed, at: frame };
             }
         }
-        return { flat: true, closed };
+        return FLAT;
     }
     const ramFrames = Math.ceil(layout.ramSize / 0x10000);
     for (let frame = Math.max(0, from); frame < last; frame++)
@@ -1082,9 +1106,11 @@ export function blockFields(layout){
  * @returns {import('../../../core/src/layers/cpu/engine.js').StateLayout}
  */
 export function executorLayout(layout, base, index = 1){
-    if (base % PAGE !== 0 || base < layout.tables + tablesSize(layout))
+    // In a run's memory it lies anywhere the first's do not.
+    if (base % PAGE !== 0 || base + PAGE < Tables.OWN || (base < layout.tables + tablesSize(layout)
+        && base + executorBytes(layout) > Math.min(statePageOf(layout), layout.tables)))
     {
-        throw new Error(`layout: an executor's page at ${base} is not one past the first's`);
+        throw new Error(`layout: an executor's page at ${base} is in the first's, or no page`);
     }
     /** @type {Record<string, any>} */
     const fields = { ...layout };

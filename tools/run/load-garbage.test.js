@@ -30,7 +30,7 @@ test('a load is counted on the engine\'s thread and the translator\'s, all of it
         const translator = threads.find(({ name })=>name.startsWith('translator'));
         assert.ok(compiled > 32, `${compiled} regions of the 128 routines and more`);
         assert.ok(read > 1 << 20, `${read} bytes of the bundle`);
-        assert.ok(engine?.sites.some(({ site })=>/^recode .*storage\.js/.test(site)),
+        assert.ok(engine?.sites.some(({ site })=>/^recode .*recode\.js/.test(site)),
             'its blocks unpacked');
         assert.ok(engine?.sites.some(({ site })=>/^handler .*files\.js/.test(site)),
             'its files read');

@@ -22,7 +22,7 @@
 
 import { EINVAL, ENOMEM } from './globals.js';
 import {
-    callocCode, freeCode, mallocCode, msizeCode, reallocCode,
+    callocCode, freeCode, mallocCode, msizeCode, reallocCode, zeroedTo,
 } from '../kernel32/guest-heap.js';
 import {
     bindLong, callocLongCode, freeLongCode, mallocLongCode, msizeLongCode, reallocLongCode,
@@ -206,7 +206,7 @@ export function createHeapFunctions(host){
         /** @returns {Promise<number>} */
         const attempt = ()=>(newHandler === 0
             ? Promise.resolve(0)
-            : callGuest(newHandler, [bytes], thread).then(answer=>{
+            : callGuest(newHandler, [bytes >>> 0], thread).then(answer=>{
                 if ((answer | 0) === 0)
                 {
                     return 0;
@@ -371,7 +371,7 @@ export function createHeapFunctions(host){
         /** @param {number[]} args */
         handler: ([handler])=>{
             const previous = newHandler;
-            newHandler = handler;
+            newHandler = wholeAddress(handler);
             return previous;
         },
     };
@@ -387,7 +387,7 @@ export function createHeapFunctions(host){
             ...routine('calloc'),
             /** @param {number[]} args */
             handler: ([count, size])=>{
-                const bytes = count * size;
+                const bytes = (count >>> 0) * (size >>> 0);
                 if (bytes > 0xffffffff)
                 {
                     return 0;
@@ -395,7 +395,7 @@ export function createHeapFunctions(host){
                 const address = malloc(bytes);
                 if (address !== 0)
                 {
-                    guest.fill(address, 0, bytes);
+                    guest.fill(address, 0, zeroedTo(bytes, guest.pointerSize));
                 }
                 return address;
             },
@@ -407,11 +407,12 @@ export function createHeapFunctions(host){
             ...routine('realloc'),
             /** @param {number[]} args */
             handler: ([address, size])=>{
-                if (address === 0)
+                const bytes = size >>> 0;
+                if (wholeAddress(address) === 0)
                 {
-                    return malloc(size);
+                    return malloc(bytes);
                 }
-                if (size === 0)
+                if (bytes === 0)
                 {
                     host.free(address);
                     return 0;
@@ -421,12 +422,12 @@ export function createHeapFunctions(host){
                 {
                     return 0;
                 }
-                if (host.resize(address, size))
+                if (host.resize(address, bytes))
                 {
                     return address;
                 }
 
-                const moved = malloc(size);
+                const moved = malloc(bytes);
                 if (moved === 0)
                 {
                     // The original stays alive. Returning null and freeing it
@@ -434,7 +435,7 @@ export function createHeapFunctions(host){
                     // condition into a use-after-free somewhere unrelated.
                     return 0;
                 }
-                guest.copy(moved, address, Math.min(existing.size, size));
+                guest.copy(moved, wholeAddress(address), Math.min(existing.size, bytes));
                 host.free(address);
                 return moved;
             },
@@ -469,7 +470,7 @@ export function createHeapFunctions(host){
             sig: 'void *_expand(void *block, size_t size)',
             convention: 'cdecl',
             /** @param {number[]} args */
-            handler: ([address, size])=>host.resize(address, size) ? address : 0,
+            handler: ([address, size])=>host.resize(address, size >>> 0) ? address : 0,
         },
 
         /**
@@ -486,14 +487,14 @@ export function createHeapFunctions(host){
             sig: 'void *_aligned_malloc(size_t size, size_t alignment)',
             convention: 'cdecl',
             /** @param {number[]} args */
-            handler: ([size, alignment])=>alignedAllocate(size, alignment, 0),
+            handler: ([size, alignment])=>alignedAllocate(size >>> 0, alignment >>> 0, 0),
         },
         _aligned_offset_malloc: {
             sig: 'void *_aligned_offset_malloc(size_t size, size_t alignment, size_t offset)',
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([size, alignment, offset])=>
-                alignedAllocate(size, alignment, offset),
+                alignedAllocate(size >>> 0, alignment >>> 0, offset >>> 0),
         },
 
         /**
@@ -508,7 +509,7 @@ export function createHeapFunctions(host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([block, size, alignment])=>
-                alignedResize(block, size, alignment, 0),
+                alignedResize(wholeAddress(block), size >>> 0, alignment >>> 0, 0),
         },
         _aligned_offset_realloc: {
             sig: 'void *_aligned_offset_realloc(void *block, size_t size, size_t alignment, '
@@ -516,7 +517,7 @@ export function createHeapFunctions(host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([block, size, alignment, offset])=>
-                alignedResize(block, size, alignment, offset),
+                alignedResize(wholeAddress(block), size >>> 0, alignment >>> 0, offset >>> 0),
         },
 
         // What the 2005 runtime added to the heap's functions: msvcrt.dll has
@@ -532,7 +533,7 @@ export function createHeapFunctions(host){
                 convention: 'cdecl',
                 /** @param {number[]} args */
                 handler: ([block, count, size, alignment])=>
-                    alignedRecalloc(block, count, size, alignment,
+                    alignedRecalloc(wholeAddress(block), count >>> 0, size >>> 0, alignment >>> 0,
                         0),
             },
             _aligned_offset_recalloc: {
@@ -541,8 +542,8 @@ export function createHeapFunctions(host){
                 convention: 'cdecl',
                 /** @param {number[]} args */
                 handler: ([block, count, size, alignment,
-                    offset])=>alignedRecalloc(block,
-                    count, size, alignment, offset),
+                    offset])=>alignedRecalloc(wholeAddress(block),
+                    count >>> 0, size >>> 0, alignment >>> 0, offset >>> 0),
             },
 
             /**
@@ -554,12 +555,12 @@ export function createHeapFunctions(host){
                 convention: 'cdecl',
                 /** @param {number[]} args */
                 handler: ([block, alignment])=>{
-                    if (block === 0)
+                    if (wholeAddress(block) === 0)
                     {
                         host.errno?.(EINVAL);
                         return 0xffffffff;
                     }
-                    return alignedSize(block, alignment);
+                    return alignedSize(wholeAddress(block), alignment >>> 0);
                 },
             },
 
@@ -572,14 +573,14 @@ export function createHeapFunctions(host){
                 convention: 'cdecl',
                 /** @param {number[]} args */
                 handler: ([block, count, size])=>{
-                    const bytes = count * size;
+                    const bytes = (count >>> 0) * (size >>> 0);
                     if (bytes > 0xffffffff)
                     {
                         host.errno?.(ENOMEM);
                         return 0;
                     }
                     const before =
-                        block === 0 ? 0 : host.block(block)?.size ?? 0;
+                        wholeAddress(block) === 0 ? 0 : host.block(wholeAddress(block))?.size ?? 0;
                     const moved = table.realloc.handler([block, bytes]);
                     if (moved !== 0 && bytes > before)
                     {
@@ -596,9 +597,9 @@ export function createHeapFunctions(host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([block])=>{
-                if (block !== 0)
+                if (wholeAddress(block) !== 0)
                 {
-                    host.free(alignedBase(block));
+                    host.free(alignedBase(wholeAddress(block)));
                 }
                 return 0;
             },
@@ -615,11 +616,11 @@ export function createHeapFunctions(host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([size])=>{
-                if (size > SBH_MAX)
+                if ((size >>> 0) > SBH_MAX)
                 {
                     return 0;
                 }
-                sbhThreshold = Math.ceil(size / SBH_STEP) * SBH_STEP;
+                sbhThreshold = Math.ceil((size >>> 0) / SBH_STEP) * SBH_STEP;
                 return 1;
             },
         },
@@ -697,7 +698,7 @@ export function createHeapFunctions(host){
             /** @param {number[]} args */
             handler: ([size])=>(newHandler === 0 || !host.callGuest
                 ? 0
-                : host.callGuest(newHandler, [size], host.currentThread?.())
+                : host.callGuest(newHandler, [size >>> 0], host.currentThread?.())
                     .then(answer=>((answer | 0) === 0 ? 0 : 1))),
         },
     };

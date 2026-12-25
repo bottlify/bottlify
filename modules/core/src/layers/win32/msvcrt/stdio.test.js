@@ -12,7 +12,6 @@ import { fakeHandles, fakeMemory, fakeVolume } from './harness.test.js';
 import { guestWindow } from './guest-window.fixture.js';
 import { heapGuest } from '../common/guest.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
-import { spreadLists } from './variadic.fixture.js';
 
 // The volume fake lives with the rest of the harness; other layers' tests
 // import it from here.
@@ -38,8 +37,7 @@ function build(options = {}){
         iob: ()=>IOB,
         errno: code=>errno.push(code),
     }));
-    return { memory, files, console, errno,
-        fns: spreadLists(fns, memory.guest, memory.allocate(64)) };
+    return { memory, files, fns, console, errno };
 }
 
 test('a stream reads whole elements, tells its position, seeks and closes', ()=>{
@@ -307,6 +305,8 @@ function runtime(contents, { fmode = 0 } = {}){
     const host = {
         ...memory, free: (/** @type {number} */ at)=>freed.push(at) > 0, files, iob: ()=>IOB,
         errno: record,
+        varargs: (/** @type {number} */ list)=>
+            Array.from({ length: 8 }, (_, slot)=>memory.u32(list + slot * 4)),
     };
     const fns = /** @type {Record<string, any>} */ ({
         ...createIoFunctions(host, descriptors),
@@ -324,8 +324,7 @@ function runtime(contents, { fmode = 0 } = {}){
     const flag = stream=>memory.u32(stream + FLAG);
     /** @param {string} name */
     const text = name=>String.fromCharCode(...files.files[name]);
-    return { memory, files, errno, open, gets,
-        fns: spreadLists(fns, memory.guest, memory.allocate(64)), flag, text, console, freed };
+    return { memory, files, fns, errno, open, gets, flag, text, console, freed };
 }
 
 test('the end of the file and an error reach the record\'s _flag, where the macros read them', ()=>{
@@ -790,9 +789,7 @@ test('a stream on a descriptor on a handle: fclose closes all three', ()=>{
     const O_TEXT = 0x4000;
     const out = fns._fdopen.handler([fns._open_osfhandle.handler([STD_OUTPUT, O_TEXT]),
         memory.put('w')]);
-    const list = memory.allocate(4);
-    memory.guest.set32(list, 42);
-    fns.fprintf.handler([out, memory.put('%d'), list]);
+    fns.fprintf.handler([out, memory.put('%d'), 42]);
     assert.deepEqual(console, [[2, '42']]);
 });
 

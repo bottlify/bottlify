@@ -6,9 +6,7 @@
 
 import { loadGuestCode } from '../../system/guest-code.js';
 import { apiCode, DRAWING_LIBRARIES } from './api-code.js';
-import { WINDOW_PROCEDURE } from '../win32/common/message.js';
 import { reportedBufferTotals } from './buffer-totals.js';
-import { createBackend } from './webgpu/backend.js';
 import { trackDevice } from './webgpu/ledger.js';
 import { deviceLoss } from './webgpu/loss.js';
 import { blockTexturesOn, gpuFacts } from './webgpu/features.js';
@@ -570,6 +568,7 @@ export function createGraphicsModule(){
             if (device?.device)
             {
                 watchDevice();
+                await apiCode.load('webgpu');
             }
             /**
              * Has this thread's own GPU device made: a run whose graphics worker draws and
@@ -582,7 +581,8 @@ export function createGraphicsModule(){
                 {
                     return null;
                 }
-                return Promise.resolve(device?.openDevice?.()).then(made=>{
+                return Promise.all([device?.openDevice?.(),
+                    apiCode.load('webgpu')]).then(([made])=>{
                     if (!made)
                     {
                         throw new Error('no GPU device is to be had on this thread');
@@ -1095,6 +1095,8 @@ export function createGraphicsModule(){
                     // such routines (they are i386 code), and every call traps.
                     ...config?.pointerSize === 8 ? {} : {
                         currentTeb: ()=>bridge.callerThread()?.tebAddress ?? 0,
+                        /** @param {number} teb */
+                        threadStands: teb=>kernel.standsOutside(teb),
                     },
                     // On the configuration rather than the device handle: it
                     // concerns the build that has no device.
@@ -1193,7 +1195,7 @@ export function createGraphicsModule(){
                             throw new Error(
                                 'graphics: no GPU device was supplied to this build');
                         }
-                        state.backend = createBackend({
+                        state.backend = apiCode.get('webgpu').createBackend({
                             device: device.device,
                             queue: device.queue,
                             presentTo: device.presentTo,
@@ -1319,8 +1321,7 @@ export function createGraphicsModule(){
             // attachment answers, so none of it outlives the machine.
             state.shown = state.presenter.attach({
                 backend: ()=>api.backend(),
-                readMemory: services.readMemory,
-                windowMemory: services.windowMemory,
+                foldRuns: services.guest.foldRuns,
                 ...(typeof config?.processId === 'number' ? { source: config.processId } : {}),
             });
 
@@ -1368,10 +1369,10 @@ export function createGraphicsModule(){
                         + rect.left * bytesPerPixel;
                     const span = (rect.bottom - rect.top - 1) * surface.pitch
                         + width * bytesPerPixel;
-                    const rows = services.windowMemory(begins, span);
-                    // Straight into its bytes where both lie in the memory at once, else a row
-                    // at a time by the memory's own calls.
-                    const whole = target.surface.words && target.surface.stands?.()
+                    const rows = pixelMemory.contiguous(begins, span);
+                    // Straight into its bytes where both lie in the memory in one piece, else a
+                    // row at a time by the memory's own calls.
+                    const whole = rows && target.surface.words && target.surface.stands?.()
                         && stillLies(pixelMemory, rows, begins) ? target.surface.bytes : null;
                     const words = whole ? null : new Uint32Array(width);
                     const out = whole ?? new Uint8Array(/** @type {any} */ (words).buffer);
@@ -1380,7 +1381,7 @@ export function createGraphicsModule(){
                     for (let y = rect.top; y < rect.bottom; y++)
                     {
                         const lies = (y - rect.top) * surface.pitch;
-                        const row = line ?? rows;
+                        const row = line ?? /** @type {Uint8Array} */ (rows);
                         if (line)
                         {
                             pixelMemory.readInto(begins + lies, line.length, line);
@@ -1595,7 +1596,7 @@ export function createGraphicsModule(){
                 cover: (/** @type {number} */ hwnd)=>win32.coverWindow(hwnd),
                 procedure: (/** @type {string} */ name,
                     /** @type {(args: number[]) => unknown} */ handler)=>
-                    bridge.register(`<${name}>`, { sig: WINDOW_PROCEDURE, handler }),
+                    bridge.register(`<${name}>`, { argBytes: 16, handler }),
                 answering: (/** @type {unknown} */ thread, /** @type {() => any} */ fn)=>
                     bridge.answering(thread, fn),
                 free: config?.free,

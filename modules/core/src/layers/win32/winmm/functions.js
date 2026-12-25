@@ -41,7 +41,7 @@ import { paired } from '../common/text.js';
 import { createMciCalls } from './mci-calls.js';
 import { createMciVideo } from './mci-video.js';
 import { createMciWave } from './mci-wave.js';
-import { lowDword, wholeAddress } from '../common/pointers.js';
+import { forwarded, lowDword, pointerArg, wholeAddress } from '../common/pointers.js';
 import { bufferPort, guestFields, verifyGuestRange } from '../../../system/port.js';
 import { namesOf, partsOf } from '../../../system/signature.js';
 import { struct } from '../../../system/layout.js';
@@ -429,7 +429,7 @@ export function createWinmmFunctions(host){
      * @property {number} position     Bytes played to the end since the open or the last reset.
      * @property {number} blockAlign   Bytes a sample frame takes, for TIME_SAMPLES.
      * @property {number} openedAs     The device id it was opened by, WAVE_MAPPER's included.
-     * @property {number} sinceMs      When the cursor was last settled.
+     * @property {number} sinceMs      When a cursor the clock moves was last settled.
      * @property {boolean} paused
      * @property {any} track           The mixer's source, or null.
      * @property {number} trackBytes   Guest bytes the device had played last time.
@@ -470,8 +470,9 @@ export function createWinmmFunctions(host){
         {
             return;
         }
-        for (const block of queue)
+        for (let index = 0; index < queue.length; index++)
         {
+            const block = queue[index];
             if (block.fed < block.length && !player.feed(track, block, blockAlign, companded))
             {
                 return;
@@ -514,7 +515,7 @@ export function createWinmmFunctions(host){
         fields.set32(layout.dwFormats, WAVE_FORMATS);
         fields.set8(layout.wChannels, 2);
         fields.set32(layout.dwSupport, WAVE_SUPPORT);
-        guest.setBytes(caps, bytes.subarray(0, Math.min(size, layout.size)));
+        guest.setBytes(caps, bytes.subarray(0, Math.min(size >>> 0, layout.size)));
         return MMSYSERR_NOERROR;
     };
 
@@ -529,25 +530,25 @@ export function createWinmmFunctions(host){
         sig: `MMRESULT ${name}(MMRESULT mmrError, LPTSTR pszText, UINT cchText)`,
         /** @type {import('../common/text.js').PairedHandler} */
         handler: ([error, buffer, room], text)=>{
-            const said = texts.get(error);
+            const said = texts.get(error >>> 0);
             if (said === undefined)
             {
                 return MMSYSERR_BADERRNUM;
             }
-            if (room !== 0 && !buffer)
+            if ((room >>> 0) !== 0 && !buffer)
             {
                 return MMSYSERR_INVALPARAM;
             }
             if (buffer)
             {
-                text.write(buffer, said, room);
+                text.write(buffer, said, room >>> 0);
             }
             return MMSYSERR_NOERROR;
         },
     });
 
     /** @param {number} handle */
-    const deviceOf = handle=>devices.get(handle) ?? null;
+    const deviceOf = handle=>devices.get(handle >>> 0) ?? null;
 
     /** @param {number} header @returns {number} */
     const flagsOf = header=>guest.u32(header + WAVEHDR.dwFlags);
@@ -610,12 +611,19 @@ export function createWinmmFunctions(host){
      * @param {boolean} [canRunGuest]  False from `tick`, which has no thread.
      * @returns {number | Promise<number>}
      */
-    const flush = (device, result, canRunGuest = true)=>{
-        const notify = host.notify;
-        if (!notify || device.delivering)
-        {
-            return result;
-        }
+    const flush = (device, result, canRunGuest = true)=>(host.notify && !device.delivering
+        && device.pending.length > 0
+        ? tell(host.notify, device, result, canRunGuest) : result);
+
+    /**
+     * `flush` where a notice is owed: apart, since what a wait in it keeps is made as it
+     * begins, 142 bytes a turn of a device that played and owed none.
+     *
+     * @param {NonNullable<WinmmHost['notify']>} notify
+     * @param {WaveOut} device @param {number} result @param {boolean} canRunGuest
+     * @returns {number | Promise<number>}
+     */
+    const tell = (notify, device, result, canRunGuest)=>{
         device.delivering = true;
         // Read now, before the first notice suspends anything: every notice in
         // this burst belongs to the call being answered, and after an await the
@@ -667,16 +675,13 @@ export function createWinmmFunctions(host){
      * @param {WaveOut} device
      */
     const settle = device=>{
-        const now = host.now();
         feedQueue(device);
         if (device.paused)
         {
-            device.sinceMs = now;
+            device.sinceMs = host.now();
             return;
         }
 
-        const elapsed = Math.max(0, now - device.sinceMs);
-        device.sinceMs = now;
         if (device.track)
         {
             // What the device actually played, in the guest's own bytes. Asked
@@ -697,7 +702,9 @@ export function createWinmmFunctions(host){
         }
         else
         {
-            device.playedBytes += elapsed * device.bytesPerSecond / 1000;
+            const now = host.now();
+            device.playedBytes += Math.max(0, now - device.sinceMs) * device.bytesPerSecond / 1000;
+            device.sinceMs = now;
         }
 
         while (device.queue.length > 0 && device.playedBytes >= device.queue[0].length)
@@ -721,6 +728,20 @@ export function createWinmmFunctions(host){
             // device that kept its position would hand back the next buffer
             // written to it instantly and the program would spin.
             device.playedBytes = 0;
+        }
+    };
+
+    /**
+     * A device moved on from outside a call. One with nothing queued and no notice owed
+     * has nothing to move: the call that next hands it a buffer settles it first.
+     *
+     * @param {WaveOut} device
+     */
+    const moveOn = device=>{
+        if (device.queue.length > 0 || device.pending.length > 0)
+        {
+            settle(device);
+            flush(device, MMSYSERR_NOERROR, false);
         }
     };
 
@@ -1005,14 +1026,14 @@ export function createWinmmFunctions(host){
             /** @param {number[]} args */
             handler: args=>{
                 const [delay, , proc, , flags] = args;
-                return host.timers?.set(delay >>> 0, wholeAddress(proc), args[3],
+                return host.timers?.set(delay >>> 0, wholeAddress(proc), forwarded(args, 3),
                     flags >>> 0) ?? 0;
             },
         },
         timeKillEvent: {
             sig: 'MMRESULT timeKillEvent(UINT uTimerID)',
             /** @param {number[]} args */
-            handler: ([id])=>(host.timers ? host.timers.kill(id) : MMSYSERR_INVALPARAM),
+            handler: ([id])=>(host.timers ? host.timers.kill(id >>> 0) : MMSYSERR_INVALPARAM),
         },
         timeEndPeriod: { sig: 'MMRESULT timeEndPeriod(UINT uPeriod)', handler: endPeriod },
 
@@ -1020,7 +1041,7 @@ export function createWinmmFunctions(host){
             sig: 'MMRESULT timeGetSystemTime(LPMMTIME pmmt, UINT cbmmt)',
             /** @param {number[]} args */
             handler: ([time, size])=>{
-                if (size < 8)
+                if ((size >>> 0) < 8)
                 {
                     return MMSYSERR_INVALPARAM;
                 }
@@ -1037,7 +1058,7 @@ export function createWinmmFunctions(host){
             sig: 'MMRESULT timeGetDevCaps(LPTIMECAPS ptc, UINT cbtc)',
             /** @param {number[]} args */
             handler: ([caps, size])=>{
-                if (!caps || size < 8)
+                if (!caps || (size >>> 0) < 8)
                 {
                     return TIMERR_NOCANDO;
                 }
@@ -1080,7 +1101,7 @@ export function createWinmmFunctions(host){
                 {
                     return target;
                 }
-                volume = level;
+                volume = level >>> 0;
                 for (const device of devices.values())
                 {
                     if (device.track)
@@ -1114,7 +1135,7 @@ export function createWinmmFunctions(host){
                     {
                         return MMSYSERR_BADDEVICEID;
                     }
-                    if (caps < NEVER_MAPPED)
+                    if (wholeAddress(caps) < NEVER_MAPPED)
                     {
                         return MMSYSERR_INVALPARAM;
                     }
@@ -1142,13 +1163,13 @@ export function createWinmmFunctions(host){
                 text: true,
                 bare: 'A',
                 sig: 'BOOL PlaySound(LPCTSTR pszSound, HMODULE hmod, DWORD fdwSound)',
-                handler: ([sound, module, flags], text)=>playSound(sound, module, flags,
+                handler: ([sound, module, flags], text)=>playSound(sound, module, flags >>> 0,
                     text),
             },
             sndPlaySound: {
                 text: true,
                 sig: 'BOOL sndPlaySound(LPCTSTR pszSound, UINT fuSound)',
-                handler: ([sound, flags], text)=>playSound(sound, 0, flags, text),
+                handler: ([sound, flags], text)=>playSound(sound, 0, flags >>> 0, text),
             },
         }),
 
@@ -1165,7 +1186,7 @@ export function createWinmmFunctions(host){
             handler: ([hwo, message, first, second])=>{
                 const target = volumeTarget(hwo);
                 return target !== MMSYSERR_NOERROR
-                    ? target : driverMessage(message, wholeAddress(Number(first)),
+                    ? target : driverMessage(message >>> 0, wholeAddress(Number(first)),
                         wholeAddress(Number(second)), 0);
             },
         },
@@ -1193,7 +1214,7 @@ export function createWinmmFunctions(host){
          */
         waveOutGetPosition: onDevice('MMRESULT waveOutGetPosition(HWAVEOUT hwo, LPMMTIME pmmt, '
             + 'UINT cbmmt)', (device, [, time, size])=>{
-            if (size < MMTIME_SIZE)
+            if ((size >>> 0) < MMTIME_SIZE)
             {
                 return MMSYSERR_ERROR;
             }
@@ -1278,8 +1299,8 @@ export function createWinmmFunctions(host){
                     openedAs: id,
                     bytesPerSecond,
                     callbackKind: (flags >>> 0) & CALLBACK_TYPEMASK,
-                    callbackTarget: args[3],
-                    callbackInstance: args[4],
+                    callbackTarget: pointerArg(args, 3),
+                    callbackInstance: forwarded(args, 4),
                     queue: [],
                     playedBytes: 0,
                     position: 0,
@@ -1324,7 +1345,7 @@ export function createWinmmFunctions(host){
                 {
                     return MMSYSERR_INVALHANDLE;
                 }
-                if (size < WAVEHDR.SIZE)
+                if ((size >>> 0) < WAVEHDR.SIZE)
                 {
                     return MMSYSERR_INVALPARAM;
                 }
@@ -1468,7 +1489,7 @@ export function createWinmmFunctions(host){
                 return WAVERR_STILLPLAYING;
             }
             device.track?.close();
-            devices.delete(handle);
+            devices.delete(handle >>> 0);
             notice(device, MM_WOM_CLOSE, 0);
             return MMSYSERR_NOERROR;
         }),
@@ -1502,7 +1523,7 @@ export function createWinmmFunctions(host){
             handler: ([hwi, message, first, second])=>((hwi | 0) === -1
                 && (message === DRVM_MAPPER_PREFERRED_GET
                     || message === DRVM_MAPPER_CONSOLEVOICECOM_GET)
-                ? driverMessage(message, wholeAddress(Number(first)),
+                ? driverMessage(message >>> 0, wholeAddress(Number(first)),
                     wholeAddress(Number(second)), -1)
                 : MMSYSERR_BADDEVICEID),
         },
@@ -1625,7 +1646,8 @@ export function createWinmmFunctions(host){
          * else's thread -- calls nothing while it spins, so without this the
          * flag it is waiting for can never be set and the wait is a deadlock by
          * construction. Whoever drives the machine calls this on its own
-         * schedule; the cost is one pass over the open devices.
+         * schedule, thousands of times a second: a turn with nothing playing makes
+         * nothing.
          *
          * The flag is set here, and so is the notification: the window and
          * event forms are host-side, and a callback-form WOM_DONE has a thread
@@ -1634,11 +1656,7 @@ export function createWinmmFunctions(host){
          * next entry point the program calls.
          */
         tick(){
-            for (const device of devices.values())
-            {
-                settle(device);
-                flush(device, MMSYSERR_NOERROR, false);
-            }
+            devices.forEach(moveOn);
             player.tick();
         },
 

@@ -35,7 +35,6 @@ import { kernelLayerAnswers } from './kernel.fixture.js';
 import { argBytesOf } from '../../system/signature.js';
 import { testRun } from '../log/testing.fixture.js';
 import { testDirectory } from './user32/directory.fixture.js';
-import { callExport } from '../bridge/internal/host-call.js';
 
 /** SM_CXSCREEN and SM_CYSCREEN, the two a program sizes itself from. */
 const SM_CXSCREEN = 0;
@@ -109,7 +108,6 @@ function stubHost(){
             register: ()=>0,
             park: ()=>0,
             useHeap: ()=>{},
-            callExport,
             publishInterface: ()=>0,
             onGuestFault: ()=>{},
             callbackCaller: ()=>null,
@@ -367,10 +365,11 @@ test('the D3DX helpers and the VC runtimes are redistributables, Windows\' own a
     // setup installs, whose table is only the fallback.
     const api = await createBrought({}, stubHost());
     const redistributable = api.redistributables();
-    assert.equal(redistributable.length, 40);
+    assert.equal(redistributable.length, 41);
     assert.deepEqual(redistributable.filter((/** @type {string} */ name)=>/^msvc/i.test(name)),
         ['MSVCR71.dll', 'MSVCP71.dll', 'MSVCP80.dll', 'MSVCR90.dll', 'MSVCP90.dll',
-            'MSVCR120.dll', 'MSVCP120.dll'], 'not MSVCR80, which is always the engine\'s');
+            'MSVCR120.dll', 'MSVCP120.dll', 'MSVCP140.dll'],
+        'not MSVCR80, which is always the engine\'s');
     assert.ok(redistributable.includes('d3dx9_24.dll') && redistributable.includes('d3dx9_43.dll'));
     assert.ok(redistributable.includes('d3dx10_33.dll')
         && redistributable.includes('d3dx10_43.dll'));
