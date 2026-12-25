@@ -35,7 +35,9 @@
  * upload, in integer arithmetic that is the same on every machine.
  */
 
-import { ByteWindow, GuestSpan, putBytes, sourceFields, viewOf } from '../internal/guest-span.js';
+import {
+    ByteWindow, GuestSpan, putBytes, putRows, sourceFields, viewOf,
+} from '../internal/guest-span.js';
 import { visitRecords } from '../internal/guest-records.js';
 import { wordsOf } from '../internal/buffer-words.js';
 import { RESERVE_BYTES, SETTLE_FRAMES, Use } from '../../cache/scratch.js';
@@ -6396,20 +6398,16 @@ export function createRenderer(options){
      * @param {Uint8Array} out @param {number} row @param {number} stride @param {number} rows
      */
     const packRows = (address, direct, out, row, stride, rows)=>{
+        if (direct)
+        {
+            putRows(out, 0, row, direct, 0, stride, row, rows);
+            return;
+        }
         const chunk = stride === row ? row * rows : row;
         const runs = stride === row ? 1 : rows;
         for (let run = 0; run < runs; run++)
         {
-            const offset = run * stride;
-            if (direct)
-            {
-                writeRange(out, run * row, runs === 1 ? direct
-                    : direct.subarray(offset, offset + row));
-            }
-            else
-            {
-                guest.snapshot(address + offset, chunk, out.subarray(run * row, run * row + chunk));
-            }
+            guest.snapshot(address + run * stride, chunk, out, run * row);
         }
     };
 
@@ -9746,12 +9744,9 @@ export function createRenderer(options){
      * @param {any[][]} lists @param {number} count
      */
     const bindingListOf = (lists, count)=>{
-        while (lists.length <= count)
-        {
-            lists.push(Array.from({ length: lists.length }, ()=>({ stage: 0, binding: 0,
-                texture: null, record: null, view: null, sampler: null, placeholder: false })));
-        }
-        return lists[count];
+        // Of that length alone: every command has lists of its own.
+        return lists[count] ??= Array.from({ length: count }, ()=>({ stage: 0, binding: 0,
+            texture: null, record: null, view: null, sampler: null, placeholder: false }));
     };
     /** @param {any[][]} lists  a command's @param {readonly any[]} from */
     const keptBindings = (lists, from)=>{
