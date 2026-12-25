@@ -628,6 +628,53 @@ let nextBacking = 1;
 const isShared = desc=>(((desc.MiscFlags ?? 0)
     & (D3D10_RESOURCE_MISC.SHARED | D3D10_RESOURCE_MISC.SHARED_KEYEDMUTEX)) !== 0);
 
+/**
+ * A twin one operation goes through, and what of it.
+ *
+ * @typedef {{ backing: any, twin: any, mip: number, levels: number, first: number, count: number,
+ *     written: boolean, whole: boolean }} TwinUse
+ */
+
+/** The twins of one operation, each part of one once. Its records are filled again. */
+class TwinUses {
+    /** @type {TwinUse[]} */
+    uses = [];
+    count = 0;
+    /** The operation is being recorded: its twins are owed their bytes back. */
+    held = false;
+
+    /**
+     * @param {any} backing @param {any} twin
+     * @param {{ mip: number, levels: number, first: number, count: number }} range
+     * @param {boolean} written
+     * @param {boolean} [whole]  the operation writes every texel of the range,
+     *     so the twin need not be given the texture's bytes first
+     */
+    add(backing, twin, { mip, levels, first, count }, written, whole = false){
+        for (let index = 0; index < this.count; index++)
+        {
+            const known = this.uses[index];
+            if (known.twin === twin && known.mip === mip && known.levels === levels
+                && known.first === first && known.count === count)
+            {
+                known.written ||= written;
+                known.whole &&= whole;
+                return;
+            }
+        }
+        const use = this.uses[this.count++] ??= { backing, twin, mip, levels, first, count, written,
+            whole };
+        use.backing = backing;
+        use.twin = twin;
+        use.mip = mip;
+        use.levels = levels;
+        use.first = first;
+        use.count = count;
+        use.written = written;
+        use.whole = whole;
+    }
+}
+
 /** @param {{ x: number, y: number, z: number }} groups */
 const gridOf = ({ x, y, z })=>[x, y, z];
 
@@ -1724,7 +1771,7 @@ export function createRenderer(services){
                 return null;
             }
             twin = { id: nextBacking++, texture, format, drawable, storable,
-                texelBytes: TEXEL_BYTES[format] };
+                texelBytes: TEXEL_BYTES[format], copies: [] };
             backing.twins.set(format, twin);
         }
         return twin;
@@ -1733,31 +1780,22 @@ export function createRenderer(services){
     /**
      * The twins an operation being recorded goes through: given the
      * texture's bytes before it, and those it writes giving them back after.
-     *
-     * @type {Map<string, { backing: any, twin: any, mip: number, levels: number,
-     *     first: number, count: number, written: boolean, whole: boolean }>}
      */
-    let twinUses = new Map();
+    let twinUses = new TwinUses();
+    /** Lists let go of, for the next: a draw through a twin, or a frame's dozens, needs one. */
+    const spareUses = /** @type {TwinUses[]} */ ([]);
+    /** The uses found from here on are another operation's. */
     const forgetTwins = ()=>{
-        if (twinUses.size > 0)
+        if (twinUses.count === 0)
         {
-            twinUses = new Map();
+            return;
         }
-    };
-
-    /**
-     * @param {any} backing @param {any} twin
-     * @param {{ mip: number, levels: number, first: number, count: number }} range
-     * @param {boolean} written
-     * @param {boolean} [whole]  the operation writes every texel of the range,
-     *     so the twin need not be given the texture's bytes first
-     */
-    const useTwin = (backing, twin, range, written, whole = false)=>{
-        const key = `${twin.id}:${range.mip}:${range.levels}:${range.first}:${range.count}`;
-        const known = twinUses.get(key);
-        twinUses.set(key, { backing, twin, mip: range.mip, levels: range.levels,
-            first: range.first, count: range.count, written: written || !!known?.written,
-            whole: whole && (!known || known.whole) });
+        if (twinUses.held)
+        {
+            // One around it still gives its own back.
+            twinUses = spareUses.pop() ?? new TwinUses();
+        }
+        twinUses.count = 0;
     };
 
     /**
@@ -1767,12 +1805,9 @@ export function createRenderer(services){
      * @param {boolean} back  from the twins into the textures
      */
     const syncTwins = back=>{
-        if (twinUses.size === 0)
+        for (let index = 0; index < twinUses.count; index++)
         {
-            return;
-        }
-        for (const use of twinUses.values())
-        {
+            const use = twinUses.uses[index];
             if (back ? !use.written : use.whole)
             {
                 continue;
@@ -1801,17 +1836,7 @@ export function createRenderer(services){
             }
             for (let mip = use.mip; mip < use.mip + use.levels; mip++)
             {
-                const level = backing.layout.levels[mip];
-                const is3D = backing.made.dimension === '3d';
-                const home = { texture: backing.texture, mipLevel: mip,
-                    origin: { x: 0, y: 0, z: is3D ? 0 : use.first } };
-                const away = { texture: twin.texture, mipLevel: mip,
-                    origin: { x: 0, y: 0, z: is3D ? 0 : use.first } };
-                record({ kind: 'reinterpret', ids: [backing.id, twin.id],
-                    source: back ? away : home, destination: back ? home : away,
-                    size: { width: level.width, height: level.height,
-                        depthOrArrayLayers: is3D ? level.depth : use.count },
-                    texelBytes: twin.texelBytes });
+                record(twinCopyOf(backing, twin, use, mip, back));
             }
             if (back)
             {
@@ -1829,14 +1854,63 @@ export function createRenderer(services){
      * @param {(resolved: T) => void} operation  what records the operation
      */
     const throughTwins = (resolve, operation)=>{
-        twinUses = new Map();
+        forgetTwins();
         const resolved = resolve();
-        const uses = twinUses;
-        syncTwins(false);
+        const uses = heldTwins();
         operation(resolved);
-        twinUses = uses;
+        giveTwins(uses);
+    };
+    /** Gives the twins found their textures' bytes, and keeps them for `giveTwins`. */
+    const heldTwins = ()=>{
+        const uses = twinUses;
+        uses.held = true;
+        syncTwins(false);
+        return uses;
+    };
+    /** @param {TwinUses} uses  what `heldTwins` answered: their bytes go back */
+    const giveTwins = uses=>{
+        if (twinUses !== uses)
+        {
+            twinUses.count = 0;
+            spareUses.push(twinUses);
+            twinUses = uses;
+        }
         syncTwins(true);
-        twinUses = new Map();
+        uses.held = false;
+        uses.count = 0;
+    };
+
+    /**
+     * The command that copies a level between a texture and its twin, the same each time: a
+     * program that draws through a twin does at each frame.
+     *
+     * @param {any} backing @param {any} twin @param {TwinUse} use @param {number} mip
+     * @param {boolean} back
+     */
+    const twinCopyOf = (backing, twin, use, mip, back)=>{
+        const is3D = backing.made.dimension === '3d';
+        const layers = is3D ? backing.layout.levels[mip].depth : use.count;
+        const first = is3D ? 0 : use.first;
+        /** @type {any[]} */
+        const kept = twin.copies;
+        for (let index = 0; index < kept.length; index++)
+        {
+            const one = kept[index];
+            if (one.back === back && one.home.mipLevel === mip && one.home.origin.z === first
+                && one.size.depthOrArrayLayers === layers && one.home.texture === backing.texture)
+            {
+                return one;
+            }
+        }
+        const level = backing.layout.levels[mip];
+        const home = { texture: backing.texture, mipLevel: mip, origin: { x: 0, y: 0, z: first } };
+        const away = { texture: twin.texture, mipLevel: mip, origin: { x: 0, y: 0, z: first } };
+        const made = { kind: 'reinterpret', ids: [backing.id, twin.id], back, home,
+            source: back ? away : home, destination: back ? home : away,
+            size: { width: level.width, height: level.height, depthOrArrayLayers: layers },
+            texelBytes: twin.texelBytes };
+        kept.push(made);
+        return made;
     };
 
     /**
@@ -1915,7 +1989,7 @@ export function createRenderer(services){
         }
         if (gpu.floats)
         {
-            useTwin(backing, gpu.floats.twin, view.range, false);
+            twinUses.add(backing, gpu.floats.twin, view.range, false);
         }
         return gpu.floats;
     };
@@ -2798,7 +2872,7 @@ export function createRenderer(services){
             touch(gpu.backing);
             if (gpu.twin)
             {
-                useTwin(gpu.backing, gpu.twin, view.range, false);
+                twinUses.add(gpu.backing, gpu.twin, view.range, false);
             }
             return gpu;
         }
@@ -2851,7 +2925,7 @@ export function createRenderer(services){
         touch(backing);
         if (twin)
         {
-            useTwin(backing, twin, view.range, false);
+            twinUses.add(backing, twin, view.range, false);
         }
         return gpu;
     };
@@ -3844,7 +3918,7 @@ export function createRenderer(services){
         }
         if (target?.twin)
         {
-            useTwin(target.backing, target.twin, { mip: target.mipLevel, levels: 1,
+            twinUses.add(target.backing, target.twin, { mip: target.mipLevel, levels: 1,
                 first: target.layer, count: 1 }, true);
         }
         return target;
@@ -3885,7 +3959,7 @@ export function createRenderer(services){
         }
         if (target?.twin)
         {
-            useTwin(target.backing, target.twin, { mip: target.mipLevel, levels: 1,
+            twinUses.add(target.backing, target.twin, { mip: target.mipLevel, levels: 1,
                 first: target.layer, count: 1 }, true);
         }
         return target;
@@ -5873,7 +5947,7 @@ export function createRenderer(services){
         }
         if (twin)
         {
-            useTwin(backing, twin, { mip: view.range.mip, levels: 1, first: view.range.first,
+            twinUses.add(backing, twin, { mip: view.range.mip, levels: 1, first: view.range.first,
                 count: view.range.count }, true);
         }
         const key = `${kind.format}:${kind.viewDimension}`;
@@ -5974,7 +6048,7 @@ export function createRenderer(services){
             mirror = { id: nextBacking++, words, uniform, rowWords };
             backing.mirrors.set(key, mirror);
         }
-        useTwin(backing, mirror, { mip, levels: 1, first, count }, true);
+        twinUses.add(backing, mirror, { mip, levels: 1, first, count }, true);
         mirror.words.markRead();
         mirror.uniform.markRead();
         wroteOnGpu(backing);
@@ -6708,7 +6782,7 @@ export function createRenderer(services){
                 const target = CLEARED[layer];
                 if (target?.twin)
                 {
-                    useTwin(target.backing, target.twin, { mip: target.mipLevel,
+                    twinUses.add(target.backing, target.twin, { mip: target.mipLevel,
                         levels: 1, first: target.layer, count: 1 }, true, true);
                 }
             }
@@ -6820,12 +6894,12 @@ export function createRenderer(services){
             const { linked } = computeOf(shader, formats, key);
             writes = new Set();
             reads.clear();
-            twinUses = new Map();
+            forgetTwins();
             const entries = bindingsFor(pipeline.stages.cs, linked.entries, written);
             const indirect = 'buffer' in groups ? backingOf(groups.buffer) : null;
             indirect?.gpu.markRead();
             counters.dispatches++;
-            syncTwins(false);
+            const uses = heldTwins();
             record({
                 kind: 'dispatch',
                 what: 'a dispatch was skipped',
@@ -6837,8 +6911,7 @@ export function createRenderer(services){
                     ? { buffer: indirect.gpu.gpu, offset: /** @type {any} */ (groups).offset }
                     : gridOf(/** @type {any} */ (groups)),
             });
-            syncTwins(true);
-            twinUses = new Map();
+            giveTwins(uses);
         },
 
         /**
@@ -6923,7 +6996,7 @@ export function createRenderer(services){
                         const target = layerTarget(resource, desc, view.range.mip, layer);
                         if (target?.twin)
                         {
-                            useTwin(backing, target.twin, { mip: view.range.mip, levels: 1,
+                            twinUses.add(backing, target.twin, { mip: view.range.mip, levels: 1,
                                 first: layer, count: 1 }, true, true);
                         }
                         return target;
