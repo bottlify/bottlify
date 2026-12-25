@@ -10,7 +10,6 @@
  * in `navigator.gpu` and gives a canvas a plain texture to draw into.
  */
 
-import { build } from 'esbuild';
 import { resolve } from 'node:path';
 import { CANVAS_ON_TEXTURE } from './canvas-texture.mjs';
 import { REPO_ROOT } from './common.mjs';
@@ -34,6 +33,8 @@ ${CANVAS_ON_TEXTURE}`;
 
 /** @returns {Promise<string>} the module's text */
 export async function fakeGpuModule(){
+    // Here and not at the top: who imports this file for a name alone needs no bundler.
+    const { build } = await import('esbuild');
     const { outputFiles } = await build({ bundle: true, write: false, format: 'esm',
         platform: 'browser', target: 'es2022', logLevel: 'error',
         stdin: { contents: PLACED, resolveDir: REPO_ROOT, loader: 'js' } });
