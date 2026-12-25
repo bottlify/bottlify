@@ -26,6 +26,7 @@ use crate::shape::{guest_of, Block, Kind, Region, SITE};
 use crate::simd::SimdState;
 use crate::tables::*;
 use crate::x87::{self, X87State};
+use crate::x87_stack::NO_STATE;
 use crate::{form, sites, told, Why};
 
 /// The function's locals: the parameters first, then what every region has.
@@ -519,6 +520,9 @@ pub struct Emitter<'a> {
     loops: u32,
     folds: u32,
     relaxed: Vek<[u32; 2]>,
+    /// The instructions left to the interpreter by the run's settings: the address, how their
+    /// block is come to, and how many.
+    refused: Vek<[u32; 3]>,
 }
 
 /// Forms and emits the region at `entry`, its summary put in `out` from the third word on.
@@ -603,6 +607,8 @@ pub fn translate_formed(arena: &mut Arena, config: Config, words: T<u32>, code: 
     e.x87_cut_blocks().for_each(|at| { cut.push(e.entry_label(at) as u32); });
     out[32..39].copy_from_slice(&[closed.t.address(), closed.n as u32, cut.t.address(),
         cut.n as u32, e.x87.guards, e.x87.relaxed_reads, e.x87.fused]);
+    out[41] = e.refused.t.address();
+    out[42] = e.refused.n as u32;
     if e.cfg.check != 0 {
         let labels = e.private_labels();
         out[39] = labels.t.address();
@@ -962,7 +968,7 @@ impl<'a> Emitter<'a> {
     {
         let returns = returns_of(arena, &sited, &index);
         let mmx = Mmx::of(arena, &sited);
-        let comes_back = cfg.hash && !mmx.any();
+        let comes_back = cfg.hash && (cfg.leaves[1] || !mmx.any());
         let edges = Edges::over(arena, &sited, index, &returns, comes_back);
         let layout = lay_out(arena, &sited, edges, comes_back);
         let count = sited.blocks.len();
@@ -1095,6 +1101,7 @@ impl<'a> Emitter<'a> {
             loops: 0,
             folds: 0,
             relaxed: Vek::none(),
+            refused: Vek::none(),
             arena,
         }
     }
@@ -1190,6 +1197,10 @@ impl<'a> Emitter<'a> {
         self.loops = 0;
         self.folds = 0;
         self.relaxed = self.arena.list(256);
+        self.leaving.n = 0;
+        if self.cfg.leaves != [false; 3] {
+            self.refused = self.arena.list(256);
+        }
     }
 
     pub fn current(&self) -> &Ins {
@@ -3508,6 +3519,7 @@ impl<'a> Emitter<'a> {
         let at = index as u32;
         let many = self.streams.turns;
         let turns = self.new_local(I32);
+        let depth = self.controls.n;
         self.loops += 1;
         self.open(name::SELF_DONE + at, EMPTY);
         self.open_loop(name::SELF + at);
@@ -3518,7 +3530,24 @@ impl<'a> Emitter<'a> {
         self.block_depth = self.controls.n;
         self.block_retired = 0;
         self.plan_checked(index);
-        self.emit_instructions(block, index, MemPlan::Window(CHECKED_PLAN));
+        if !self.emit_instructions(block, index, MemPlan::Window(CHECKED_PLAN)) {
+            // It ends at an instruction left out: the turns the streams' test cleared run the
+            // block plainly to the same way out.
+            while self.controls.n > depth {
+                self.close();
+            }
+            self.self_loop = false;
+            self.block_retired = 0;
+            self.block_depth = self.controls.n;
+            self.pending = None;
+            self.carry_bit = -1;
+            self.result_owed = None;
+            self.dead = false;
+            let counted = self.instructions;
+            self.emit_instructions(block, index, MemPlan::Window(REGION_PLAN));
+            self.instructions = counted;
+            return;
+        }
         self.charge();
         self.turn_back(block);
         self.branch(name::CHECKED + at);
@@ -3670,7 +3699,10 @@ impl<'a> Emitter<'a> {
                 let was = self.lazy(lazy::STACK_WAS);
                 self.b.get(esp).set(was);
             }
-            self.emit_instruction(after & LIVE != 0);
+            let left = self.cfg.leaves_out(&one);
+            if !left {
+                self.emit_instruction(after & LIVE != 0);
+            }
             if self.owing {
                 let changed = touch(&one).changed;
                 self.owed_bytes &= !changed;
@@ -3687,6 +3719,12 @@ impl<'a> Emitter<'a> {
             self.owes_result = false;
             self.mem_plan = MemPlan::None;
             self.slot = 0;
+            if left {
+                self.note_refusal(&one, index);
+                self.instructions -= 1;
+                self.exit_before(exit::UNTRANSLATED, 0);
+                self.dead = true;
+            }
             if self.dead {
                 self.forget_lows();
                 return false;
@@ -3707,6 +3745,36 @@ impl<'a> Emitter<'a> {
             self.bring_bytes(index);
         }
         true
+    }
+
+    /// Notes an instruction left out, and the ways its block is come to (`KINDS_IN` of
+    /// `emit-rust-regions.js`), the last bit an x87 stack not known at the region's entry.
+    fn note_refusal(&mut self, one: &Ins, index: usize) {
+        let region = self.region;
+        let start = region.blocks[index].start;
+        let mut ways = (start == region.entry as u64) as u32;
+        for (i, block) in region.blocks.items().iter().enumerate() {
+            if i == index {
+                continue;
+            }
+            if block.exit.next == start {
+                ways |= match block.exit.kind {
+                    Kind::Call | Kind::Trap => 2,
+                    Kind::Fallthrough | Kind::Jcc => 4,
+                    _ => 0,
+                };
+            }
+            ways |= (region.targets(block).contains(&start) as u32) << 3;
+        }
+        if self.x87.active {
+            let entry = region.blocks.items().iter()
+                .position(|block| block.start == region.entry as u64);
+            let known = entry.is_some_and(|at| self.x87_plan().states[at] != NO_STATE);
+            ways |= (!known as u32) << 4;
+        }
+        let held = self.refused.items().iter().position(|row| row[0] == one.eip && row[1] == ways);
+        let at = held.unwrap_or_else(|| self.refused.push([one.eip, ways, 0]));
+        self.refused[at][2] += 1;
     }
 
     fn spent_test(&mut self) {

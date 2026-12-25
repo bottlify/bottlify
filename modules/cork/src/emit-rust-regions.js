@@ -31,11 +31,41 @@ const FUNCTIONS = 16, FUNCTION_WORDS = 8;
 const ROOM = WHY[7], ROOMY = 1 << 15;
 const NO_COUNTS = new Map();
 const NO_LABELS = new Set();
+const NONE_LEFT = Object.freeze({ unsupported: NO_COUNTS, refusals: NO_COUNTS });
 
 /** @typedef {import('./emit/region.js').ModuleContext} Context */
 /** @typedef {import('./region.js').Region} Region */
 /** @typedef {NonNullable<Parameters<typeof import('./emit/region.js').emitRegion>[2]>}
  *     EmitOptions */
+
+/** The classes a run may leave out, as bits from the 26th. @param {Set<string>} classes */
+const leftOut = classes=>(classes.size === 0 ? 0 : (classes.has('x87') ? 1 << 26 : 0)
+    | (classes.has('mmx') ? 1 << 27 : 0) | (classes.has('sse') ? 1 << 28 : 0));
+/** The ways a block is come to, by bit, as a refusal names them (`entryKinds`). */
+const KINDS_IN = ['region-entry', 'call-return', 'fall-through', 'branch-target'];
+
+/** What the emitter left out: by opcode, and by opcode, why and the ways its block is come to.
+ * @param {Region} region
+ * @param {Uint32Array} rows  three words each: the instruction's address, the ways and a count
+ * @returns {{ unsupported: Map<string, number>, refusals: Map<string, number> }} */
+function refusalsOf(region, rows){
+    const opcodes = new Map(region.blocks.flatMap(({ instructions })=>
+        instructions.map(({ eip, opcode })=>[eip, opcode])));
+    const unsupported = new Map();
+    const refusals = new Map();
+    /** @param {Map<string, number>} map @param {string} key @param {number} count */
+    const add = (map, key, count)=>map.set(key, (map.get(key) ?? 0) + count);
+    for (let at = 0; at < rows.length; at += 3)
+    {
+        const opcode = opcodes.get(rows[at]) ?? '';
+        const ways = KINDS_IN.filter((_, bit)=>rows[at + 1] >> bit & 1).join('+')
+            || 'indirect-target';
+        add(unsupported, opcode, rows[at + 2]);
+        add(refusals, `${opcode} (no-lowering; ${ways}; entry-${
+            rows[at + 1] & 16 ? 'unknown' : 'known'})`, rows[at + 2]);
+    }
+    return { unsupported, refusals };
+}
 
 /** Why the Rust has no code for a context, or null. @param {any} context */
 function leftFor(context){
@@ -50,10 +80,6 @@ function leftFor(context){
         || given.runBase === undefined && context.flat === true)
     {
         return 'layout';
-    }
-    if (context.leaveOut.size > 0)
-    {
-        return 'leaveOut';
     }
     if (!context.features.simd || context.hash && context.callReturn !== true)
     {
@@ -132,7 +158,7 @@ export function rustEmitter(memory, place, { room, module, counts = false, layer
             | (context.features.armHost === true ? 1 << 19 : 0)
             | (context.features.armHost ?? !context.features.defaultNaNNegative ? 1 << 20 : 0)
             | (frameFallback & FrameFallback.CLOSED ? 1 << 24 : 0)
-            | (options.ownWindows === true ? 1 << 25 : 0),
+            | (options.ownWindows === true ? 1 << 25 : 0) | leftOut(context.leaveOut),
         layout.ramBase, layout.ramSize, pageFlagsAt(layout), mmuAt(layout), usedAt(layout),
         layout.tables + Tables.STALE_LOW, layout.regs, (layout.runTop ?? 0) - layout.regs,
         context.stateBase ?? 0, context.tablesBase ?? 0, context.materialise, context.codeHit,
@@ -309,11 +335,13 @@ export function rustEmitter(memory, place, { room, module, counts = false, layer
                 closed.add(view[pair + 1]);
             }
         }
+        const left = words[Answer.REFUSED_LENGTH];
         const apart = context.check === undefined ? 0 : words[Answer.PRIVATE_LENGTH];
         return { functionIndex: own, copiesIndex, labels,
             ...apart > 0 ? { privateLabels: listed(view, words[Answer.PRIVATE] >>> 2, apart) } : {},
-            unsupported: NO_COUNTS,
-            refusals: NO_COUNTS, relaxedReads: words[13] === 0 ? NO_COUNTS
+            ...left === 0 ? NONE_LEFT : refusalsOf(region, view.subarray(
+                words[Answer.REFUSED] >>> 2, (words[Answer.REFUSED] >>> 2) + 3 * left)),
+            relaxedReads: words[13] === 0 ? NO_COUNTS
                 : new Map(Array.from({ length: words[13] }, (_, k)=>[
                     opcodeText(view[relaxed + 2 * k]), view[relaxed + 2 * k + 1]])),
             instructions: words[Answer.INSTRUCTIONS], cut, closed, entryTop,

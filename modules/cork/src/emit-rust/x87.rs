@@ -368,7 +368,7 @@ impl Emitter<'_> {
         }
     }
 
-    fn x87_plan(&self) -> Analysis {
+    pub fn x87_plan(&self) -> Analysis {
         self.x87.plan.unwrap_or_else(|| unreachable!())
     }
 
@@ -435,7 +435,7 @@ impl Emitter<'_> {
 
     /// Whether the region has both the x87's instructions and MMX's.
     pub fn mixed(&self) -> bool {
-        self.x87.active && self.mmx.any()
+        self.x87.active && self.mmx.any() && !self.cfg.leaves[1]
     }
 
     /// Loads the registers `named` answers for, each of which the function uses.
@@ -2356,7 +2356,12 @@ pub mod math {
 pub fn plan_of(arena: &mut Arena, region: &Region, cfg: &Config, comes_back: bool)
     -> Option<Analysis>
 {
-    let facts = facts_of(region);
+    let mut facts = facts_of(region);
+    facts.active &= !cfg.leaves[0];
+    if cfg.leaves[1] && facts.mixed {
+        facts.mixed = false;
+        facts.exact = moves_quadwords(region);
+    }
     facts.active.then(|| {
         // Of the blocks in the order they are written.
         let index = Index::over(arena, region.blocks);

@@ -36,8 +36,10 @@ const FRAMES = [
 ];
 /** Every transfer between regions told of, as a run under observation has it. */
 const OBSERVED = [RUN_OPTIONS[0], ALONE[0]].map(set=>({ ...set, checkTransfers: true }));
+/** Classes of instructions left to the interpreter, one and all. */
+const LEAVING = [['sse'], ['x87', 'mmx', 'sse']].map(leaveOut=>({ ...ALONE[0], leaveOut }));
 export const RUNS = [...RUN_OPTIONS, ...ALONE, ...READS_CHECKED, ...SEVERAL, ...WATCHED,
-    ...FRAMES, ...OBSERVED];
+    ...FRAMES, ...OBSERVED, ...LEAVING];
 /** The same on a phone's or a Mac's processor, whose page flags lie at a whole megabyte where
  * the memory is a frame short of one: the address is then joined to the index. */
 const ARM = [OPTIONS[1], RUN_OPTIONS[0], RUN_OPTIONS[1], ALONE[0]].map(options=>({ ...options,

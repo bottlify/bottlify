@@ -7,8 +7,10 @@
 //! config - what a module is emitted under (`prepareModule` of `emit/region.js`): how it reaches
 //! the guest's memory and the state, and the functions it calls. JavaScript writes the words.
 
+use crate::decode::{Ins, MM, XMM};
 use crate::module::IMPORTED;
 use crate::x87::math;
+use crate::x87_stack::is_x87;
 
 /// The words, in the order `emit-rust-regions.js` writes them.
 pub const WORDS: usize = 43;
@@ -29,6 +31,8 @@ pub struct Config {
     pub watch_writes: bool,
     /// The region left windows of several accesses too often: each has its own.
     pub own_windows: bool,
+    /// Left to the interpreter by the run's settings: the x87's instructions, MMX's, SSE's.
+    pub leaves: [bool; 3],
     /// A frame may have a closed page: its entry is then asked for (`frame_entry`).
     pub closed: bool,
     /// The state and the tables lie where the instance is told, the pages' flags in a range
@@ -120,7 +124,7 @@ impl Config {
         let mmu = tables + (3 << 20) + (1 << 18);
         Config {
             flat: false, hash: false, loose: false, by_table: false, check_reads: false,
-            watch_writes: false, own_windows: false, closed: false, placed: false, moved: false, shared: false,
+            watch_writes: false, own_windows: false, leaves: [false; 3], closed: false, placed: false, moved: false, shared: false,
             stack_rebased: false, fixed_loose: false, ram_base: TABLES, ram_size,
             page_flags: tables, mmu, used: tables + (3 << 20), stale: mmu + (3 << 17), state: 0,
             run_top: 0, interrupt: 0, lock_word: 0, state_global: 0, tables_global: 0, shut: 1, entered: 0,
@@ -156,10 +160,16 @@ impl Config {
             trap_port: words[35], trap: words[36], rdtsc: words[37], atomic: flag(13),
             tail_calls: flag(14), roomy: flag(15), check_reads: flag(16),
             watch_writes: flag(17), interrupt: words[38],
-            closed: flag(24), own_windows: flag(25), frame_entry: words[39], lock_word: words[40],
+            closed: flag(24), own_windows: flag(25), leaves: [flag(26), flag(27), flag(28)], frame_entry: words[39], lock_word: words[40],
             check: words[41], caller: words[42],
             arm_host: flag(19),
         }
+    }
+
+    /// Whether an instruction is of a class the run leaves out, the first it is of: x87, MMX, SSE.
+    pub fn leaves_out(&self, one: &Ins) -> bool {
+        let class = if is_x87(one) { 0 } else if one.names(MM) { 1 } else { 2 };
+        self.leaves[class] && (class < 2 || one.names(XMM))
     }
 
     /// A guest register's local: a placed function's parameter for ebx carries the range.
