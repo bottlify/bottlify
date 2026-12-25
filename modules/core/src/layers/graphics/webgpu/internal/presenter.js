@@ -102,10 +102,13 @@ const views = {
     /** @type {Uint32Array<ArrayBufferLike>} */ in32: new Uint32Array(0),
     /** @type {ArrayBufferLike | null} */ outOf: null,
     /** @type {Uint32Array<ArrayBufferLike>} */ out: new Uint32Array(0),
+    // A row gathered of two pieces is read out of the target, between rows of the other memory.
+    /** @type {ArrayBufferLike | null} */ gathered16Of: null,
+    /** @type {Uint16Array<ArrayBufferLike>} */ gathered16: new Uint16Array(0),
 };
 atRunsEnd(()=>{
-    views.in16Of = views.in32Of = views.outOf = null;
-    views.in16 = new Uint16Array(0);
+    views.in16Of = views.in32Of = views.outOf = views.gathered16Of = null;
+    views.in16 = views.gathered16 = new Uint16Array(0);
     views.in32 = views.out = new Uint32Array(0);
 });
 
@@ -144,6 +147,34 @@ const paletteWords = palette=>{
     return palettes.words;
 };
 
+/** @param {ArrayBufferLike} buffer */
+const words32Of = buffer=>{
+    if (views.in32Of !== buffer)
+    {
+        views.in32Of = buffer;
+        views.in32 = new Uint32Array(buffer, 0, Math.floor(buffer.byteLength / 4));
+    }
+    return views.in32;
+};
+/** @param {ArrayBufferLike} buffer */
+const words16Of = buffer=>{
+    if (views.in16Of !== buffer)
+    {
+        views.in16Of = buffer;
+        views.in16 = new Uint16Array(buffer, 0, Math.floor(buffer.byteLength / 2));
+    }
+    return views.in16;
+};
+/** @param {ArrayBufferLike} buffer */
+const gathered16Of = buffer=>{
+    if (views.gathered16Of !== buffer)
+    {
+        views.gathered16Of = buffer;
+        views.gathered16 = new Uint16Array(buffer, 0, Math.floor(buffer.byteLength / 2));
+    }
+    return views.gathered16;
+};
+
 /**
  * `expandRow` over words: four bytes of the target at a time, read from the
  * row by its own width. The platforms this runs on are little-endian, which
@@ -163,12 +194,7 @@ function expandWords(row, width, bitCount, palette, out, inAt, toAt){
     const target = views.out;
     if (bitCount === 32)
     {
-        if (views.in32Of !== row.buffer)
-        {
-            views.in32Of = row.buffer;
-            views.in32 = new Uint32Array(row.buffer, 0, Math.floor(row.buffer.byteLength / 4));
-        }
-        const source = views.in32;
+        const source = row.buffer === out.buffer ? target : words32Of(row.buffer);
         const from = inAt >>> 2;
         for (let x = 0; x < width; x++)
         {
@@ -187,12 +213,8 @@ function expandWords(row, width, bitCount, palette, out, inAt, toAt){
                     | (six((word >>> 5) & 0x3f) << 8) | five(word & 0x1f)) >>> 0;
             }
         }
-        if (views.in16Of !== row.buffer)
-        {
-            views.in16Of = row.buffer;
-            views.in16 = new Uint16Array(row.buffer, 0, Math.floor(row.buffer.byteLength / 2));
-        }
-        const source = views.in16;
+        const source = row.buffer === out.buffer ? gathered16Of(out.buffer)
+            : words16Of(row.buffer);
         const from = inAt >>> 1;
         for (let x = 0; x < width; x++)
         {
@@ -201,10 +223,10 @@ function expandWords(row, width, bitCount, palette, out, inAt, toAt){
         return;
     }
     const words = paletteWords(palette);
-    const bytes = new Uint8Array(row.buffer, inAt, width);
+    const from = inAt - row.byteOffset;
     for (let x = 0; x < width; x++)
     {
-        target[toAt + x] = words[bytes[x]];
+        target[toAt + x] = words[row[from + x]];
     }
 }
 

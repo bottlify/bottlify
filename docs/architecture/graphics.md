@@ -157,7 +157,11 @@ flowchart TB
   with its devices held leaves nothing. Frames are counted for each scope alone: what an owner lets
   go of waits for the recording it has open, whatever another process presents. A Direct3D 10 or 11 resource's GPU objects live while the
   resource, a view, another device's object of its share or its swap chain does, and are destroyed
-  once the frames that read them are submitted. The bytes of the worker's
+  once the frames that read them are submitted. What two roots share, of Direct3D 9Ex and of 10 or
+  11, is one texture of the thread's own backend, gone with the last renderer over it
+  (`internal/sharing.js`); each root has rings of its own, so from the first share on a mark is put
+  in them wherever the program goes from one root to another, and the second is read on only once
+  the first was played as far (`remote/order.js`). The bytes of the worker's
   buffers and textures also come with every frame it presents (`worker.deviceBytes`), so the memory
   zones have them in play, when nobody asks the worker.
 - **Pipelines, layouts and bind groups** are kept by what they were made from, in one kind of
@@ -240,7 +244,10 @@ flowchart TB
   there only where its constants hold other bits than the last draw's of the frame
   (`webgpu/internal/kept-block.js`): each forms its block whole, a shader stage's float
   registers up to the last its shader reads and the few the renderer adds, or the fixed
-  function's, and one that holds the same is read again, laid in the uniform ring once.
+  function's, and one that holds the same is read again, laid in the uniform ring once. Direct3D 10 and 11 lay
+  a constant buffer there too, once after each write of it, and bind it at an offset: up to
+  16 KiB, as many a stage as half of what the GPU allows a pipeline, and none the GPU wrote;
+  the others are bound as themselves.
   A stage's integer and boolean registers are blocks of their own, bound only where its
   shader reads one. The glyphs GDI draws
   text with (`gdi/fonts.js`) are pages of the run's cache under `glyphs/`, each a face's request
@@ -326,6 +333,13 @@ flowchart TB
   texture, a level read back after every step, and the run's cache holding nothing of a
   texture once it is gone. Texels written into a level are its own, held in
   the run's cache and let go of with it (`opengl/objects.js` `ownRgba`).
+- **A load's uploads go by the piece** (`webgpu/internal/uploads.js`). A browser keeps an upload's bytes until
+  the GPU has done the submit they go with, and a program that loads shows no frame to submit. So
+  uploads between frames are submitted 8 MB at a time, and the graphics thread plays no further
+  batch while more than 24 MB is submitted and not done; one texture larger than that still goes
+  whole. Block-compressed levels share staging buffers of up to 1 MB and one encoder, submitted ahead
+  of the next frame, of a texture's destruction, and of a direct write that would overtake
+  them. `game.mjs` prints the most that was under way.
 - **The Direct3D 8 and 9 command ring.** A program sets states, transforms and textures hundreds
   of times a frame and locks a buffer around every draw. Those setters and draws, a buffer's
   `Lock` and `Unlock`, and the getters of render states, transforms, texture stage states and

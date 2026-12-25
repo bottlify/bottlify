@@ -2539,6 +2539,11 @@ export function createHarness(canvas, how = {}){
             // what the calls themselves did; and what posting the batches took.
             openglMs: graphics.seam ? { ring: graphics.seam.openglRingMs,
                 calls: graphics.seam.openglCallMs } : null,
+            // Whose time a host call's was, and what it mapped (`seam/d3d10.js`).
+            direct3d10: graphics.seam?.direct3d10 ? {
+                playedFor: graphics.seam.direct3d10.playedFor,
+                hostMaps: graphics.seam.direct3d10.hostMaps,
+                rings: graphics.d3d10Rings ?? null } : null,
             sentToWorker: graphics.worker?.sent ?? null,
             linkToWorker: graphics.worker?.link ?? null,
             // The messages the worker posted back by type, and the calls this

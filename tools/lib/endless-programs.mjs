@@ -10,6 +10,7 @@
  * (`tools/run/jsc-heap.mjs`).
  */
 
+import { d3d7FramesProgram, ddrawFramesProgram } from '../fixtures/ddraw-frames-program.mjs';
 import { d3d11FramesProgram } from '../fixtures/d3d11-frames-program.mjs';
 import { d3d8FramesProgram } from '../fixtures/d3d8-frames-program.mjs';
 import { framesProgram } from '../fixtures/d3d9-frames-program.mjs';
@@ -53,6 +54,10 @@ export const ENDLESS = {
     gdi: { program: gdiFramesProgram, graphics: true },
     // The same drawn in a sixteen-bit bitmap: points, a masked sprite, a 32-bit picture.
     'gdi-depths': { program: gdiDepthsProgram, graphics: true },
+    // A 2D game of DirectDraw's: a fill, sprites through a key, a lock, the whole on its window.
+    ddraw: { program: ddrawFramesProgram, graphics: true },
+    // A Direct3D 7 device drawing on such a surface.
+    d3d7: { program: d3d7FramesProgram, graphics: true },
     gl: { program: ()=>glFramesProgram({ frames, draws, stream: true }), graphics: true },
     // A game's: its state by many small calls, each draw's indices a new list of its own length.
     'gl-lists': {

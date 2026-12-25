@@ -36,6 +36,7 @@
 
 import { D3DERR_INVALIDCALL, D3D_OK } from './constants.js';
 import { functionLength } from '../../win32/common/shader-tokens.js';
+import { copyFloats } from '../../../system/floats.js';
 
 /** The two shader kinds, as the version token's high word spells them. */
 export const SHADER_KIND = Object.freeze({ VERTEX: 'vertex', PIXEL: 'pixel' });
@@ -729,6 +730,11 @@ export function createConstantFile(sizes){
                 return D3DERR_INVALIDCALL;
             }
             file.sets++;
+            if (registers instanceof Float32Array)
+            {
+                copyFloats(registers, start * width, values, 0, count * width);
+                return D3D_OK;
+            }
             for (let index = 0; index < count * width; index++)
             {
                 registers[start * width + index] = values[index];

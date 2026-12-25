@@ -320,8 +320,8 @@
    "path": "tools/run/webkit-probe/tail-calls.html",
    "category": "run",
    "browser": true,
-   "question": "What does a phone's browser keep, which wasm tail call takes its page down, do draws go wrong as the buffers they read are written about their submit, what does a wasm memory's length cost beside what is written in it, and is a function with v128 locals compiled at its first call?",
-   "command": "open tools/run/webkit-probe/tail-calls.html, storage.html, buffer-order.html, index-order.html, memory-length.html or simd-locals.html from the launcher on the phone; the last two open as files too",
+   "question": "What does a phone's browser keep, which wasm tail call takes its page down, do draws go wrong as the buffers they read are written about their submit, what does a wasm memory's length cost beside what is written in it, and what does its graphics process keep of objects let go of?",
+   "command": "open tools/run/webkit-probe/tail-calls.html, storage.html, buffer-order.html, index-order.html, memory-length.html or gpu-held.html from the launcher on the phone; memory-length.html opens as a file too",
    "tests": [],
    "parts": [
     "tools/run/webkit-probe/"
@@ -677,6 +677,20 @@
     "tools/translator/programs/two-threads.c"
    ],
    "kind": "generator"
+  },
+  {
+   "path": "tools/translator/module-owners.mjs",
+   "category": "translator",
+   "browser": true,
+   "question": "What do a program's own translated modules cost a tab, by who holds it: V8's malloc, its machine code, its heaps?",
+   "command": "node tools/translator/module-owners.mjs <seed file from tools/run/game.mjs --export-translations> [--every N]",
+   "tests": [
+    "tools/translator/module-owners.test.js"
+   ],
+   "sample": "126 modules, 14.7 MB of wasm; what they add, in MB and in times their bytes:\n  held, nothing compiled: 22.4 (1.53x); malloc 19.0 (1.29x), malloc's free room 1.2 (0.08x), machine code 0.5 (0.04x), V8 heaps 0.0 (0.00x)\n  every function by the baseline compiler: 83.5 (5.68x); malloc 30.9 (2.10x), malloc's free room 7.3 (0.50x), machine code 43.5 (2.96x), V8 heaps 0.0 (0.00x)\n  every function by the optimising compiler: 194.6 (13.24x); malloc 45.9 (3.12x), malloc's free room 38.6 (2.63x), machine code 67.4 (4.59x), V8 heaps 0.0 (0.00x)",
+   "source": "--every 8 of the seed of 90 s of System Shock's demo (Direct3D 11, fake GPU), Chrome 159 headless, 4-core Linux VM, 2026-12-24",
+   "read": "The first line is the floor: V8 copies a module's bytes and writes down what is in it before anything runs. The others are every function compiled once, by one compiler; a run holds the floor for every module and, for what it entered, the second and for its hot functions the third as well. Times their bytes is what a byte of wasm less would save.",
+   "kind": "instrument"
   },
   {
    "path": "tools/translator/module-memory.mjs",
@@ -2586,6 +2600,17 @@
    ]
   },
   {
+   "path": "tools/lib/submit-bytes.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "How many bytes of uploads does each submit of a capture carry, and so what does a load hold at once (`graphics-replay.mjs --submits`)",
+   "command": "",
+   "tests": [
+    "tools/lib/submit-bytes.test.js"
+   ]
+  },
+  {
    "path": "tools/lib/tab-account.mjs",
    "category": "lib",
    "kind": "library",
@@ -2772,6 +2797,15 @@
    "kind": "fixture",
    "browser": false,
    "question": "A Vulkan program from its instance to the shown frame: a swapchain, a render pass that clears to each colour in turn, the last left standing",
+   "command": "",
+   "tests": []
+  },
+  {
+   "path": "tools/fixtures/ddraw-frames-program.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "A program that draws as a 2D game of DirectDraw's does, a fill, sprites through a colour key, a lock and a copy to its window for ever, and one whose Direct3D 7 device draws there, for the garbage gate",
    "command": "",
    "tests": []
   },

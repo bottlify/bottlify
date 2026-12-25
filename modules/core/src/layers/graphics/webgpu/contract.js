@@ -151,6 +151,8 @@
  *     cache is attached. Without a run or room for the history, the device draws without timing.
  * @property {(name: string) => import('../../cache/scratch.js').Scratch} [scratches]
  *     memory held in the run's cache for staging. The uniform pool requires it.
+ * @property {number} [uploadsAtMost]      bytes of texture uploads under way before
+ *     `uploadRoom` asks to wait (`internal/uploads.js`)
  */
 
 // Intentionally no runtime exports: types are used through JSDoc-import.
