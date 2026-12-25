@@ -1,0 +1,296 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * Builds the trial emitter: the Rust of `src/emit-rust/` compiled by rustc for wasm32 into
+ * `src/emit-rust.bytes.js`, base64 beside the SHA-256 of the sources it came from. The
+ * opcode map and the runtime helpers' fingerprints are not written twice: `tables.rs` is made
+ * here from `decode/table.js` and `helpers.js`. `emit-rust.itest.js` fails when a source or
+ * a table changed and this was not run again.
+ *
+ *   node modules/cork/scripts/build-emit-rust.mjs [--tables]
+ *
+ * `--tables` writes `tables.rs` alone.
+ */
+
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import * as table from '../src/decode/table.js';
+import { QUICK_BYTES, RUNTIME_HELPERS } from '../src/helpers.js';
+
+const SOURCES = new URL('../src/emit-rust/', import.meta.url);
+const LICENSE = ['/*', ' * Copyright © 2026 Bottlify Project',
+    ' * Licensed under the Mozilla Public License, version 2.0',
+    ' * See LICENSE for details', ' */', ''];
+
+/** The operations the Rust emits; any other is answered as not its own. */
+export const MINE = ['add', 'or', 'adc', 'sbb', 'and', 'sub', 'xor', 'cmp', 'test', 'mov', 'movzx',
+    'movsx', 'lea', 'inc', 'dec', 'not', 'neg', 'shl', 'sal', 'shr', 'sar', 'imul', 'push', 'pop',
+    'nop', 'call', 'ret', 'jmp', 'hlt', 'jcc'];
+/** Those the decoder names for the flow of a leaf it only looks through. */
+const FLOW = ['loop'];
+const CONDITIONAL = new Set(table.CONDITIONS.map(cc=>`j${cc}`));
+const FAULTS = ['none', 'halt', 'trap', 'invalid', 'divide'];
+const SIZES = { '': 0, b: 1, w: 2, v: 3, z: 3, d: 4, y: 4, ss: 4, q: 5, sd: 5, ps: 6, pd: 6, dq: 6,
+    x: 6 };
+const FIXED = ['AL', 'CL', 'AX', 'DX', 'eAX', 'EAX', 'ECX', 'EDX'];
+const CLASSES = { E: 1, M: 2, G: 3, Z: 4, O: 7, V: 0xa, P: 0xa, W: 0xb, Q: 0xb, U: 0xc, N: 0xc,
+    S: 0xd, X: 0xf, Y: 0xf };
+
+/** An operand form as a byte: its class above, its size or place below. @param {string} form */
+function formCode(form){
+    if (form === 'STi' || form === 'ST' || form === 'ST0' || form === 'XMM0')
+    {
+        return 0xa0;
+    }
+    if (/^m\d/.test(form) || form === 'Menv' || form === 'Msave')
+    {
+        return 0x20;
+    }
+    if (FIXED.includes(form))
+    {
+        return 0x80 | FIXED.indexOf(form);
+    }
+    if (form === '1' || form === 'Xlat')
+    {
+        return form === '1' ? 0x90 : 0xf0;
+    }
+    if (/^[CDEFGS]S$/.test(form))
+    {
+        return 0xe0;
+    }
+    const size = form.slice(1);
+    if (form[0] === 'I')
+    {
+        return 0x50 | { b: 1, bs: 2, w: 3, z: 4, v: 4, zs: 5 }[/** @type {'b'} */ (size)];
+    }
+    if (form[0] === 'J')
+    {
+        return 0x60 | (size === 'b' ? 1 : 3);
+    }
+    const kind = CLASSES[/** @type {'E'} */ (form[0])];
+    const width = SIZES[/** @type {'b'} */ (size)];
+    if (kind === undefined || width === undefined)
+    {
+        throw new Error(`build-emit-rust: no code for the operand form ${form}`);
+    }
+    return kind << 4 | width;
+}
+
+/** @param {any} entry */
+const needsModrm = entry=>entry.forms.some((/** @type {string} */ form)=>
+    /^(E[a-z]?$|G[a-z]$|M[a-z]*$|Q[a-z]$|W[a-z]+$|U[a-z]+$|N[a-z]$|V[a-z]+$|P[a-z]$|Sw$|STi$)/
+        .test(form) || /^m\d/.test(form));
+
+/** The runtime helpers' heads as `helperAt` looks them up: a length, its masks, its keys. */
+function helperLooks(){
+    /** @typedef {{ length: number, masks: number[], keys: number[] }} Look */
+    /** @type {Map<string, Look>} */
+    const looks = new Map();
+    for (const helper of /** @type {any[]} */ (RUNTIME_HELPERS))
+    {
+        if ((helper.bits ?? 32) !== 32)
+        {
+            continue;
+        }
+        const { spans, masks = [], quick } = helper;
+        if (spans === undefined || quick === undefined)
+        {
+            throw new Error(`build-emit-rust: ${helper.name} has no quick fingerprint`);
+        }
+        const length = Math.min(QUICK_BYTES, spans[0][1]);
+        const within = masks.filter((/** @type {number} */ mask)=>mask < length);
+        const shape = `${length}:${within}`;
+        /** @type {Look} */
+        const look = looks.get(shape) ?? { length, masks: within, keys: [] };
+        looks.set(shape, look);
+        const high = parseInt(quick.slice(0, 8), 16), low = parseInt(quick.slice(8), 16);
+        look.keys.push((high ^ low >>> 16) & 0x3fffffff);
+    }
+    return [...looks.values()];
+}
+
+/** `tables.rs`, and the operations' names by the number the Rust gives each. */
+export function tablesOf(){
+    const names = [...MINE, ...FLOW];
+    /** @type {string[]} */
+    const entries = [];
+    /** @type {Map<any, number>} */
+    const known = new Map();
+    /** @type {{ groups: number[][], prefixed: number[][], byMod: number[][] }} */
+    const { groups, prefixed, byMod } = { groups: [], prefixed: [], byMod: [] };
+    /** @param {string} op @param {number} [cc] */
+    const opOf = (op, cc)=>{
+        const name = CONDITIONAL.has(op) && cc !== undefined ? 'jcc'
+            : /^(loop|loope|loopne|jecxz)$/.test(op) ? 'loop' : op;
+        const at = names.indexOf(name);
+        return at >= 0 ? at : names.push(name) - 1;
+    };
+    /** Where the decoder goes from a place in a map: nothing, a refusal, a row, or a choice.
+     * @param {any} entry @returns {number} */
+    const refer = entry=>{
+        if (entry === null || entry === undefined)
+        {
+            return 0;
+        }
+        if (entry === table.SYS)
+        {
+            return 1;
+        }
+        const held = known.get(entry);
+        if (held !== undefined)
+        {
+            return held;
+        }
+        let at;
+        if (entry instanceof table.Group)
+        {
+            at = 0x4000 | groups.push(entry.entries.map(refer)) - 1;
+        }
+        else if (entry instanceof table.Prefixed)
+        {
+            const { variants } = /** @type {any} */ (entry);
+            at = 0x8000 | prefixed.push(['', '66', 'f3', 'f2'].map(key=>refer(variants[key]))) - 1;
+        }
+        else if (entry instanceof table.ByMod)
+        {
+            at = 0xc000 | byMod.push([refer(entry.memory), refer(entry.register)]) - 1;
+        }
+        else
+        {
+            const { op, forms, flags: { r, w, u }, faults, cc = 255 } = entry;
+            const codes = [0, 1, 2].map(k=>(forms[k] === undefined ? 0 : formCode(forms[k])));
+            at = 2 + entries.push(`    Entry { op: ${opOf(op, entry.cc)}, n: ${forms.length},`
+                + ` forms: [${codes}], modrm: ${needsModrm(entry)}, r: ${r}, w: ${w}, u: ${u},`
+                + ` faults: ${FAULTS.indexOf(faults)}, cc: ${cc} },`) - 1;
+        }
+        known.set(entry, at);
+        return at;
+    };
+    /** @param {string} name @param {number[]} values */
+    const words = (name, values)=>{
+        const lines = [];
+        for (let at = 0; at < values.length; at += 16)
+        {
+            lines.push(`    ${values.slice(at, at + 16).join(', ')},`);
+        }
+        return `pub static ${name}: [u16; ${values.length}] = [\n${lines.join('\n')}\n];\n`;
+    };
+    /** @param {string} name @param {number[][]} listed @param {number} width */
+    const rows = (name, listed, width)=>[
+        `pub static ${name}: [[u16; ${width}]; ${listed.length}] = [`,
+        ...listed.map(row=>`    [${row.join(', ')}],`), '];', ''].join('\n');
+    const maps = [
+        words('ONE', table.ONE_BYTE.map(refer)), words('TWO', table.TWO_BYTE.map(refer)),
+        words('THREE_38', table.THREE_BYTE_38.map(refer)),
+        words('THREE_3A', table.THREE_BYTE_3A.map(refer)),
+        words('X87_MEM', table.X87.flatMap(({ mem })=>mem.map(refer))),
+        words('X87_REG', table.X87.flatMap(({ reg })=>Array.from({ length: 64 },
+            (_, k)=>refer(/** @type {any} */ (reg)[0xc0 + k])))),
+    ];
+    const looks = helperLooks();
+    const text = [
+        ...LICENSE,
+        '// Generated by scripts/build-emit-rust.mjs from decode/table.js and helpers.js: run it',
+        '// again after changing them, never edit this file.',
+        '',
+        '/// An instruction\'s row: its operation, its operand forms, the flags it reads, writes and',
+        '/// leaves undefined, what it may raise and its condition.',
+        'pub struct Entry {',
+        '    pub op: u16, pub n: u8, pub forms: [u8; 3], pub modrm: bool,',
+        '    pub r: u16, pub w: u16, pub u: u16, pub faults: u8, pub cc: u8,',
+        '}',
+        '',
+        ...[...MINE, ...FLOW].map((name, at)=>`pub const ${name.toUpperCase()}: u16 = ${at};`),
+        `/// The operations below this one are emitted here.\npub const MINE: u16 = ${MINE.length};`,
+        '',
+        `pub static ENTRIES: [Entry; ${entries.length}] = [\n${entries.join('\n')}\n];\n`,
+        rows('GROUPS', groups, 8), rows('PREFIXED', prefixed, 4), rows('BY_MOD', byMod, 2),
+        ...maps,
+        '/// The head of a runtime helper, as long as a look takes, the bytes it leaves out and the',
+        '/// keys of the helpers it may be.',
+        'pub struct Look { pub length: u8, pub masks: &\'static [u8], pub keys: &\'static [u32] }',
+        '',
+        `pub static LOOKS: [Look; ${looks.length}] = [`,
+        ...looks.map(({ length, masks, keys })=>
+            `    Look { length: ${length}, masks: &[${masks}], keys: &[${keys}] },`),
+        '];',
+        '',
+    ].join('\n');
+    return { text, names };
+}
+
+/** The sources' digest: every Rust file of the emitter, by name, with LF line ends. */
+export function digestOf(){
+    const hash = createHash('sha256');
+    for (const file of readdirSync(SOURCES).filter(name=>name.endsWith('.rs')).sort())
+    {
+        hash.update(`${file}\n`).update(readFileSync(new URL(file, SOURCES), 'utf8')
+            .replaceAll('\r\n', '\n'));
+    }
+    return hash.digest('hex');
+}
+
+function build(){
+    const { text, names } = tablesOf();
+    writeFileSync(new URL('tables.rs', SOURCES), text);
+    if (process.argv.includes('--tables'))
+    {
+        return;
+    }
+    const dir = mkdtempSync(join(tmpdir(), 'emit-rust-'));
+    try
+    {
+        const out = join(dir, 'emit.wasm');
+        execFileSync('rustc', ['--edition', '2021', '--crate-type', 'cdylib', '--target',
+            'wasm32-unknown-unknown', '-C', 'opt-level=3', '-C', 'panic=abort', '-C', 'lto=fat',
+            '-C', 'codegen-units=1', '-C', 'strip=symbols', '-C', 'overflow-checks=off',
+            '-C', 'target-feature=+bulk-memory', '-D', 'warnings', '-o', out,
+            fileURLToPath(new URL('lib.rs', SOURCES))], { stdio: 'inherit' });
+        const bytes = readFileSync(out);
+        const compiler = execFileSync('rustc', ['--version']).toString().trim();
+        const base64 = bytes.toString('base64');
+        const lines = [];
+        for (let at = 0; at < base64.length; at += 88)
+        {
+            lines.push(`    '${base64.slice(at, at + 88)}',`);
+        }
+        writeFileSync(new URL('../src/emit-rust.bytes.js', import.meta.url), [
+            ...LICENSE,
+            '// Generated by scripts/build-emit-rust.mjs from emit-rust/: run it again after',
+            '// changing the sources, never edit this file.',
+            '',
+            '/** The SHA-256 of the sources this module was built from. */',
+            `export const SOURCE_SHA256 = '${digestOf()}';`,
+            '',
+            '/** The compiler that built it. */',
+            `export const COMPILER = '${compiler}';`,
+            '',
+            '/** The operations by the number a refusal names one with. */',
+            `export const OPERATIONS = '${names.join(' ')}'.split(' ');`,
+            '',
+            '/** The module, base64. */',
+            'export const MODULE_BASE64 = [',
+            ...lines,
+            "].join('');",
+            '',
+        ].join('\n'));
+        console.log(`emit-rust: ${bytes.length} bytes, ${compiler}`);
+    }
+    finally
+    {
+        rmSync(dir, { recursive: true, force: true });
+    }
+}
+
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href)
+{
+    build();
+}

@@ -1,0 +1,149 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * The gate of the trial emitter in Rust: for every region of the emit corpus it takes, and for
+ * seeded integer programs, the module's bytes, the summary and what forming keeps are the
+ * JavaScript's. A region it leaves is one it names a reason for, and it leaves no more than
+ * the counts here say.
+ */
+
+import { before, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { corpus, HOST } from '../../../tools/lib/emit-corpus.mjs';
+import { digestOf, MINE, tablesOf } from '../scripts/build-emit-rust.mjs';
+import { emitRegion, finishModule, prepareModule } from './emit/region.js';
+import { Answer, compileRustEmitter, createRustEmitter } from './emit-rust.js';
+import { SOURCE_SHA256 } from './emit-rust.bytes.js';
+import { formRegion } from './region.js';
+import { ownLayout } from './runtime/layout.js';
+import { integerProgram } from './testing/integer-programs.js';
+import { placeTestWorkspace } from './testing/workspace.fixture.js';
+import { ModuleBuilder } from './wasm/encoder.js';
+
+const RAM = 16 << 20;
+/** The corpus regions of integer instructions alone, at least so many of which it takes. */
+const TAKEN = 316;
+const SEEDS = 4000;
+
+before(placeTestWorkspace);
+
+/** @param {string} text  an opcode as the decoder names one: `0f b6`, `81 /4` */
+function opcodeOf(text){
+    const [head, row] = text.split(' /');
+    const bytes = head.split(' ').map(byte=>parseInt(byte, 16));
+    return (bytes.length > 1 ? 256 | bytes[1] : bytes[0])
+        | (row === undefined ? 0 : Number(row) + 1 << 9);
+}
+
+/** The JavaScript's region: its module and all the emitter says of it.
+ * @param {{ code: ArrayLike<number>, at: number, entry: number }} asked */
+function reference({ code, at, entry }){
+    const region = formRegion(address=>code[address - at] ?? 0xf4, entry);
+    const m = new ModuleBuilder();
+    const context = prepareModule(m, ownLayout({ ramSize: RAM }), HOST, {}, {});
+    const made = emitRegion(context, region, { entryTop: 0, checked: true });
+    finishModule(context, [made.functionIndex]);
+    m.exportFunction('region', made.functionIndex);
+    assert.equal(made.unsupported.size + made.refusals.size + made.cut.size + made.closed.size, 0);
+    assert.equal(made.entryTop + made.x87Guards + made.x87RelaxedReads + made.fusedCompares, 0);
+    const sources = /** @type {{ start: number, bytes: Uint8Array }[]} */ (region.sources);
+    const pages = (/** @type {any} */ set)=>Array.from({ length: set.size }, (_, k)=>set.at(k));
+    return {
+        wasm: Buffer.from(m.toBytes()),
+        summary: {
+            function: made.functionIndex, copies: made.copiesIndex, labels: made.labels,
+            instructions: made.instructions, loops: made.loops, folds: made.folds,
+            stackProofs: made.stackProofs,
+            relaxed: [...made.relaxedReads].map(([text, times])=>[opcodeOf(text), times]).flat(),
+            blocks: region.blocks.flatMap(block=>[block.start, block.instructions.length]),
+            bytes: region.bytes, full: region.full === true, hash: region.hash,
+            pages: pages(region.pages), reads: pages(region.reads),
+            granted: pages(region.formable),
+            sources: sources.flatMap(one=>[one.start, one.bytes.length]),
+            sourceBytes: Buffer.concat(sources.map(one=>one.bytes))
+                .toString('hex'),
+        },
+    };
+}
+
+/** The Rust's last answer in the same form. @param {ReturnType<typeof createRustEmitter>} rust */
+function answered(rust){
+    const { words, bytes } = rust;
+    const list = (/** @type {number} */ at, by = 1)=>Array.from(new Uint32Array(bytes.buffer,
+        words[at], words[at + 1] * by));
+    const hex = (/** @type {number} */ at)=>words[at].toString(16).padStart(8, '0');
+    return {
+        wasm: Buffer.from(rust.wasm()),
+        summary: {
+            function: words[Answer.FUNCTION], copies: words[Answer.COPIES] | 0,
+            labels: list(Answer.LABELS), instructions: words[Answer.INSTRUCTIONS],
+            loops: words[Answer.LOOPS], folds: words[Answer.FOLDS],
+            stackProofs: words[Answer.STACK_PROOFS] | 0, relaxed: list(Answer.RELAXED, 2),
+            blocks: list(Answer.BLOCKS), bytes: words[Answer.BYTES],
+            full: words[Answer.FULL] !== 0, hash: hex(Answer.HASH) + hex(Answer.HASH + 1),
+            pages: list(Answer.PAGES), reads: list(Answer.READS), granted: list(Answer.GRANTED),
+            sources: list(Answer.SOURCES, 2),
+            sourceBytes: Buffer.from(bytes.subarray(words[Answer.SOURCE_BYTES],
+                words[Answer.SOURCE_BYTES] + words[Answer.SOURCE_BYTES_LENGTH])).toString('hex'),
+        },
+    };
+}
+
+/** @param {Iterable<{ name: string, code: Uint8Array, at: number, entry: number }>} regions */
+function compare(regions){
+    const rust = createRustEmitter();
+    let loaded = null;
+    let taken = 0;
+    /** @type {{ name: string, why: string }[]} */
+    const left = [];
+    for (const asked of regions)
+    {
+        if (loaded !== asked.code)
+        {
+            rust.load(asked.code);
+            loaded = asked.code;
+        }
+        if (rust.emit(asked.at, asked.entry, RAM) !== 0)
+        {
+            left.push({ name: asked.name, why: rust.refusal() });
+            continue;
+        }
+        const own = answered(rust);
+        const wanted = reference(asked);
+        assert.deepEqual(own.summary, wanted.summary, `${asked.name}: the summary`);
+        assert.ok(own.wasm.equals(wanted.wasm), `${asked.name}: the module`);
+        taken++;
+    }
+    return { taken, left };
+}
+
+test('the module is built from the sources beside it, its tables from the decoder\'s', ()=>{
+    assert.equal(readFileSync(new URL('./emit-rust/tables.rs', import.meta.url), 'utf8'),
+        tablesOf().text, 'decode/table.js or helpers.js changed: run build-emit-rust.mjs');
+    assert.equal(SOURCE_SHA256, digestOf(), 'emit-rust/ changed: run build-emit-rust.mjs');
+    assert.deepEqual(WebAssembly.Module.imports(compileRustEmitter()), []);
+});
+
+test('the corpus: each region it takes is the JavaScript\'s, byte for byte', ()=>{
+    const { taken, left } = compare(corpus(32));
+    assert.ok(taken >= TAKEN, `${taken} regions taken of the ${TAKEN} it is known to`);
+    const own = left.filter(({ why })=>MINE.some(name=>why === `operation: ${name}`));
+    assert.deepEqual(own, [], 'an operation of its own refused');
+});
+
+test('seeded integer programs: every one taken, byte for byte', ()=>{
+    const { taken, left } = compare((function* (){
+        for (let seed = 1; seed <= SEEDS; seed++)
+        {
+            yield { name: `integer${seed}`, code: integerProgram(seed), at: 0x80000,
+                entry: 0x80000 };
+        }
+    })());
+    assert.deepEqual(left, []);
+    assert.equal(taken, SEEDS);
+});

@@ -1,0 +1,1329 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+//! plan - which accesses one test answers for (the planner of `emit/memory.js`): the registers'
+//! values followed symbolically through a tree of blocks, accesses by the same base grouped
+//! into windows, and a loop's accesses into streams.
+
+use crate::arena::{Arena, Vek, T};
+use crate::decode::{Ins, Operand, IMM, MEM, REG, REL};
+use crate::edges::{Edges, RESET, WINDOW};
+use crate::form::{Kind, Region};
+use crate::tables::*;
+
+const REGS: usize = 8;
+
+/// The registers' values: a symbol and a distance from it.
+#[derive(Clone, Copy)]
+pub struct Values {
+    pub sym: [i32; REGS],
+    pub delta: [i64; REGS],
+    next: i32,
+}
+
+impl Values {
+    pub fn new() -> Self {
+        let mut out = Values { sym: [0; REGS], delta: [0; REGS], next: 0 };
+        out.fresh();
+        out
+    }
+
+    pub fn fresh(&mut self) {
+        for r in 0..REGS {
+            self.bump(r as i8);
+        }
+    }
+
+    fn bump(&mut self, r: i8) {
+        self.sym[r as usize] = self.next;
+        self.next += 1;
+        self.delta[r as usize] = 0;
+    }
+
+    fn copy(&mut self, r: i8, from: i8, by: i64) {
+        self.sym[r as usize] = self.sym[from as usize];
+        self.delta[r as usize] = self.delta[from as usize] + by;
+    }
+
+    /// What an instruction does to them.
+    pub fn effect(&mut self, one: &Ins) {
+        let (dst, src) = (&one.ops[0], &one.ops[1]);
+        let whole = one.n > 0 && dst.is_reg(4);
+        match one.op {
+            PUSH => {
+                self.delta[4] -= one.size as i64;
+                return;
+            }
+            POP if whole => {
+                self.delta[4] += 4;
+                self.bump(dst.reg);
+                return;
+            }
+            CALL => {
+                self.delta[4] -= 4;
+                return;
+            }
+            RET => {
+                self.delta[4] += 4 + if dst.kind == IMM { dst.value as i64 } else { 0 };
+                return;
+            }
+            ADD | SUB if whole && src.kind == IMM => {
+                let by = src.value as i64;
+                self.delta[dst.reg as usize] += if one.op == ADD { by } else { -by };
+                return;
+            }
+            INC | DEC if whole => {
+                self.delta[dst.reg as usize] += if one.op == INC { 1 } else { -1 };
+                return;
+            }
+            MOV if whole && src.is_reg(4) => {
+                self.copy(dst.reg, src.reg, 0);
+                return;
+            }
+            LEA if whole => {
+                if src.base >= 0 && src.index < 0 {
+                    self.copy(dst.reg, src.base, src.disp());
+                } else {
+                    self.bump(dst.reg);
+                }
+                return;
+            }
+            // What the planner has no word for may have done anything.
+            SAL | HLT => {
+                (0..REGS as i8).for_each(|r| self.bump(r));
+                return;
+            }
+            _ => {}
+        }
+        if dst.kind == REG && !matches!(one.op, CMP | TEST | NOP) {
+            self.bump(dst.reg);
+        }
+    }
+}
+
+/// The registers a block leaves otherwise than it found them.
+pub fn registers_changed(code: &[Ins]) -> u32 {
+    let mut values = Values::new();
+    code.iter().for_each(|one| values.effect(one));
+    (0..REGS).filter(|&r| values.sym[r] != r as i32 || values.delta[r] != 0)
+        .fold(0, |mask, r| mask | 1 << r)
+}
+
+// An access's descriptor: where its address is, whether it stores, whether a push follows it.
+const STACK: u8 = 1;
+const OPERAND: u8 = 3;
+const STORE: u8 = 64;
+const PUSH_AFTER: u8 = 128;
+
+fn access_count(descriptor: u8) -> usize {
+    if descriptor == 0 { 0 } else { 1 + (descriptor >> 7) as usize }
+}
+
+fn access_of(one: &Ins) -> u8 {
+    let (op, dst) = (one.op, &one.ops[0]);
+    match op {
+        CALL if dst.kind == REL || dst.kind == REG => return STACK | STORE,
+        RET => return STACK,
+        PUSH if one.size == 4 && (dst.kind == IMM || dst.is_reg(4)) => return STACK | STORE,
+        POP if dst.is_reg(4) => return STACK,
+        _ => {}
+    }
+    let Some(at) = one.ops[..one.n as usize].iter().position(|operand| operand.kind == MEM) else {
+        return 0;
+    };
+    if one.rep {
+        return 0;
+    }
+    let source = OPERAND + at as u8;
+    if at == 0 {
+        return match op {
+            SHL | SHR | SAR if one.shift_count() == 0 => 0,
+            MOV | ADD | SUB | ADC | SBB | AND | OR | XOR | INC | DEC | NOT | NEG | SHL | SHR
+                | SAR => source | STORE,
+            CMP | TEST => source,
+            _ => 0,
+        };
+    }
+    let reads = matches!(op, MOV | MOVZX | MOVSX | ADD | SUB | ADC | SBB | AND | OR | XOR | CMP
+        | TEST | IMUL);
+    if at == 1 && reads { source } else { 0 }
+}
+
+/// Whether an instruction's accesses only read.
+pub fn reads_only(one: &Ins) -> bool {
+    let descriptor = access_of(one);
+    descriptor != 0 && descriptor & STORE == 0
+        || matches!(one.op, JMP | CALL | PUSH) && one.ops[0].kind == MEM
+}
+
+fn group_accesses_of(one: &Ins) -> u8 {
+    if !one.memory && !matches!(one.op, PUSH | POP | CALL | RET) {
+        return 0;
+    }
+    if matches!(one.op, PUSH | CALL | JMP) && one.ops[0].kind == MEM && one.ops[0].size == 4
+        && !one.narrow {
+        return if one.op == JMP { OPERAND } else { OPERAND | PUSH_AFTER };
+    }
+    access_of(one)
+}
+
+/// The operand an access is by, or none for the stack's own.
+fn operand_of(one: &Ins, descriptor: u8, k: usize) -> Option<&Operand> {
+    let source = descriptor & (STORE - 1);
+    if k > 0 || source == STACK { None } else { Some(&one.ops[(source - OPERAND) as usize]) }
+}
+
+struct Where {
+    base: i8,
+    index: i8,
+    scale: i64,
+    store: bool,
+    size: i64,
+    disp: i64,
+}
+
+fn place_of(one: &Ins, descriptor: u8, k: usize) -> Where {
+    let store = k > 0 || descriptor & STORE != 0;
+    match operand_of(one, descriptor, k) {
+        None => Where { base: 4, index: -1, scale: 1, store, size: 4,
+            disp: if store { -4 } else { 0 } },
+        Some(operand) => Where {
+            base: operand.base,
+            index: operand.index,
+            scale: if operand.index < 0 { 1 } else { operand.scale as i64 },
+            store,
+            size: operand.size as i64,
+            disp: operand.disp(),
+        },
+    }
+}
+
+/// Every instruction's access, by the block it is in.
+#[derive(Clone, Copy)]
+pub struct Sources {
+    pub start_of: T<i32>,
+    pub descriptors: T<u8>,
+    pub longest: usize,
+}
+
+impl Sources {
+    pub const fn none() -> Self {
+        Sources { start_of: T::none(), descriptors: T::none(), longest: 0 }
+    }
+
+    /// A block's descriptors.
+    pub fn part(&self, block: usize) -> T<u8> {
+        let from = self.start_of[block] as usize;
+        self.descriptors.part(from, self.start_of[block + 1] as usize - from)
+    }
+}
+
+pub fn describe_accesses(arena: &mut Arena, region: &Region) -> Sources {
+    let count = region.blocks.len();
+    let mut out = Sources { start_of: arena.table(count + 1, 0), ..Sources::none() };
+    for s in 0..count {
+        let length = region.blocks[s].count;
+        out.start_of[s + 1] = out.start_of[s] + length as i32;
+        out.longest = out.longest.max(length as usize);
+    }
+    out.descriptors = arena.room(out.start_of[count] as usize);
+    let mut n = 0;
+    for block in region.blocks.items() {
+        for one in region.code(block) {
+            out.descriptors[n] = group_accesses_of(one);
+            n += 1;
+        }
+    }
+    out
+}
+
+// An instruction's slot: how many tests begin at it, whether it stores, whether its read was
+// left to the frame's own test, whether the window's delta serves it, its size, its window.
+const CHECKS: u32 = 3;
+const WRITE: u32 = 4;
+const LOOSE: u32 = 8;
+const DELTA: u32 = 16;
+const SIZE: u32 = 5;
+const GROUP: u32 = 12;
+const DROPPED: u32 = 1;
+const STORED: u32 = 2;
+const FIRST: u32 = 4;
+const JOIN: u32 = 3;
+const MEMBER: u32 = 0xffff;
+const CHILD: u32 = 16;
+/// A window nothing stores through.
+pub const READS_ONLY: i32 = 1 << 14;
+
+/// A window: its registers and scale, its width, the window it came of, the next of its list,
+/// its stores' span, a local, its low end and how far its registers had moved.
+#[derive(Clone, Copy)]
+pub struct Row {
+    pub form: i32,
+    pub width: i32,
+    pub origin: i32,
+    pub next: i32,
+    pub span: i32,
+    pub local: i32,
+    pub low: i64,
+    pub moved: [i64; 2],
+}
+
+/// Bytes stored to, or (`child`) another window's spans moved by `low`.
+#[derive(Clone, Copy)]
+pub struct Span {
+    pub low: i64,
+    pub high: i64,
+    pub next: i32,
+}
+
+/// Rows taken a chunk at a time, so that a small plan takes little.
+#[derive(Clone, Copy)]
+struct Rows<E> {
+    chunks: Vek<T<E>>,
+}
+
+impl<E: Copy> Rows<E> {
+    fn at(&self, id: i32) -> &E {
+        // The chunk outlives the copy of its table: it lies in the arena.
+        let chunk: &T<E> = &self.chunks.t.items()[id as usize >> 5];
+        &chunk.items()[id as usize & 31]
+    }
+
+    fn at_mut(&mut self, id: i32) -> &mut E {
+        &mut self.chunks.t.items_mut()[id as usize >> 5].items_mut()[id as usize & 31]
+    }
+
+    fn put(&mut self, arena: &mut Arena, id: i32, row: E) {
+        if id as usize >> 5 == self.chunks.n {
+            self.chunks.push(arena.room(32));
+        }
+        *self.at_mut(id) = row;
+    }
+}
+
+/// The windows' ids fit the 13 bits a slot gives one.
+const WINDOWS: usize = 1 << 13;
+
+#[derive(Clone, Copy)]
+pub struct WindowPlan {
+    pub slots: T<u32>,
+    start_of: T<i32>,
+    /// By block: its first entry test's window, and the block its windows are tested in.
+    pub entry: T<i32>,
+    pub inherit: T<i32>,
+    skip: T<i32>,
+    skips: T<i32>,
+    count: i32,
+    rows: Rows<Row>,
+    spans: Rows<Span>,
+    span_count: i32,
+    /// Of the block being emitted.
+    start: usize,
+    pub slot: u32,
+    /// Too many windows for the slots.
+    pub past: bool,
+}
+
+impl WindowPlan {
+    fn new(arena: &mut Arena, start_of: T<i32>) -> Self {
+        let count = start_of.len() - 1;
+        WindowPlan {
+            slots: arena.table(start_of[count] as usize, 0),
+            start_of,
+            entry: arena.table(count, 0),
+            inherit: arena.table(count, -1),
+            skip: arena.table(count, 0),
+            skips: T::none(),
+            count: 0,
+            rows: Rows { chunks: arena.list(WINDOWS / 32 + 1) },
+            spans: Rows { chunks: arena.list(WINDOWS / 8) },
+            span_count: 0,
+            start: 0,
+            slot: 0,
+            past: false,
+        }
+    }
+
+    pub fn begin(&mut self, block: usize) {
+        self.start = if self.start_of.len() == 2 { 0 } else { self.start_of[block] as usize };
+    }
+
+    pub fn has_checks(&self, i: usize) -> bool {
+        self.slots[self.start + i] & CHECKS != 0
+    }
+
+    pub fn select(&mut self, i: usize) {
+        self.slot = self.slots[self.start + i];
+    }
+
+    pub fn reset_locals(&mut self) {
+        for id in 1..=self.count {
+            self.rows.at_mut(id).local = 0;
+        }
+    }
+
+    pub fn row(&self, id: i32) -> &Row {
+        self.rows.at(id)
+    }
+
+    pub fn row_mut(&mut self, id: i32) -> &mut Row {
+        self.rows.at_mut(id)
+    }
+
+    pub fn span(&self, id: i32) -> &Span {
+        self.spans.at(id)
+    }
+
+    /// The first window tested where the selected instruction's block, or that instruction,
+    /// begins.
+    pub fn first_check(&self) -> i32 {
+        if self.slot & CHECKS == 0 { 0 } else { (self.slot >> GROUP) as i32 }
+    }
+
+    fn add(&mut self, arena: &mut Arena, base: i32, index: i32, scale: i32, origin: i32,
+        low: i64, moved: [i64; 2]) -> i32
+    {
+        if self.count as usize + 1 >= WINDOWS {
+            self.past = true;
+            return self.count;
+        }
+        self.count += 1;
+        let id = self.count;
+        let reads = if origin != 0 { self.row(origin).form & READS_ONLY } else { 0 };
+        self.rows.put(arena, id, Row {
+            form: (base + 1) | (index + 1) << 5 | scale << 10 | reads,
+            width: 0, origin: if origin != 0 { origin } else { id }, next: 0, span: 0, local: 0,
+            low, moved,
+        });
+        id
+    }
+
+    fn include(&mut self, arena: &mut Arena, id: i32, off: i64, size: i64, store: bool) {
+        let row = self.rows.at_mut(id);
+        let high = (row.low + row.width as i64).max(off + size);
+        row.low = row.low.min(off);
+        row.width = (high - row.low) as i32;
+        if store {
+            self.add_store(arena, id, off, size, 0);
+        }
+    }
+
+    fn add_store(&mut self, arena: &mut Arena, id: i32, off: i64, size: i64, mut child: i32) {
+        let head = self.row(id).span;
+        let (mut low, mut high) = (off, off + size);
+        if child > 0 {
+            let from = *self.span(child);
+            if from.next == 0 {
+                high = low + from.high;
+                low += from.low;
+                child = 0;
+            }
+        }
+        if child == 0 && head > 0 {
+            let row = self.spans.at_mut(head);
+            if low <= row.high && high >= row.low {
+                row.low = row.low.min(low);
+                row.high = row.high.max(high);
+                return;
+            }
+        }
+        if self.span_count as usize + 2 >= WINDOWS * 4 {
+            self.past = true;
+            return;
+        }
+        self.span_count += 1;
+        let span = self.span_count;
+        self.spans.put(arena, span,
+            Span { low, high: if child != 0 { child as i64 } else { high }, next: head });
+        self.row_mut(id).span = if child != 0 { -span } else { span };
+    }
+
+    /// Marks the bytes a window's stores reach.
+    pub fn cover(&self, bits: &mut [u32; 4096 / 32], mut head: i32, shift: i64) {
+        while head != 0 {
+            let span = *self.span(head.abs());
+            let low = shift + span.low;
+            if head < 0 {
+                self.cover(bits, span.high as i32, low);
+            } else {
+                for i in low..shift + span.high {
+                    bits[i as usize >> 5] |= 1 << (i & 31);
+                }
+            }
+            head = span.next;
+        }
+    }
+
+    /// Whether the way from `p` to `t` comes with `t`'s windows tested.
+    pub fn takes(&self, t: usize, p: i32) -> bool {
+        let mut at = self.skip[t];
+        while at != 0 {
+            if self.skips[at] == p {
+                return true;
+            }
+            at = self.skips[at + 1];
+        }
+        false
+    }
+
+    /// The registers a block's entry tests are by.
+    pub fn registers(&self, t: usize) -> u32 {
+        let mut mask = 0;
+        let mut id = self.entry[t];
+        while id != 0 {
+            let row = self.row(id);
+            let (base, index) = ((row.form & 31) - 1, (row.form >> 5 & 31) - 1);
+            if base >= 0 {
+                mask |= 1 << base;
+            }
+            if index >= 0 {
+                mask |= 1 << index;
+            }
+            id = row.next;
+        }
+        mask
+    }
+}
+
+/// The plan an instruction's access goes by.
+#[derive(Clone, Copy)]
+pub struct Selected(pub u32);
+
+impl Selected {
+    pub fn size(self) -> u32 {
+        self.0 >> SIZE & 127
+    }
+
+    pub fn loose(self) -> bool {
+        self.0 & LOOSE != 0
+    }
+
+    pub fn delta(self) -> bool {
+        self.0 & DELTA != 0
+    }
+
+    pub fn group(self) -> i32 {
+        (self.0 >> GROUP) as i32
+    }
+}
+
+/// What the plan is made with besides the blocks.
+pub struct Asked<'a> {
+    pub sources: Sources,
+    /// None for a block planned alone.
+    pub edges: Option<&'a Edges>,
+    /// The blocks whose windows start anew: the loops' heads.
+    pub heads: T<i32>,
+}
+
+/// A group of accesses open in the walk: the symbols its address is of, the block it began in,
+/// the group its bucket held before, its form, its window once it has one, the slots waiting for
+/// one, its length (below 0 where nothing stores), its start and its registers' distances.
+#[derive(Clone, Copy)]
+struct Open {
+    base: i32,
+    index: i32,
+    block: i32,
+    previous: i32,
+    scale: i32,
+    form: i32,
+    kept: i32,
+    at: i32,
+    length: i64,
+    start: i64,
+    moved: [i64; 2],
+}
+
+const NO_GROUP: Open = Open { base: 0, index: 0, block: 0, previous: 0, scale: 0, form: 0,
+    kept: 0, at: 0, length: 0, start: 0, moved: [0; 2] };
+
+/// Two symbols one value has since a fork: the new, the old, the distance, the depth.
+#[derive(Clone, Copy)]
+struct Alias {
+    own: i32,
+    of: i32,
+    by: i64,
+    depth: i32,
+}
+
+struct Planner<'a> {
+    arena: &'a mut Arena,
+    region: Region,
+    descriptors: T<u8>,
+    /// Reads of the region are left to their frames' tests: only a store has its pages tested. A
+    /// block planned alone tests them all.
+    masked: bool,
+    plan: WindowPlan,
+    values: Values,
+    child: T<i32>,
+    sibling: T<i32>,
+    depth: T<i32>,
+    first: T<i32>,
+    least: T<i32>,
+    save: T<i32>,
+    forks: i32,
+    /// The registers' values as a fork or a block a way comes from left them.
+    kept: T<Values>,
+    /// The ways into each block, below 0 where the block's windows may be tested before.
+    into: Option<(T<i32>, T<i32>)>,
+    /// The slots of the pushes after an access.
+    extra: T<u32>,
+    buckets: T<i32>,
+    groups: Vek<Open>,
+    aliases: Vek<Alias>,
+    tail: i32,
+    initial: i32,
+    /// The block the entry tests are being found for.
+    s: usize,
+}
+
+impl Planner<'_> {
+    fn bucket(&self, base: i32, index: i32, scale: i32) -> usize {
+        base.wrapping_mul(31).wrapping_add(index.wrapping_mul(7)).wrapping_add(scale) as usize
+            & (self.buckets.len() - 1)
+    }
+
+    fn find(&self, base: i32, index: i32, scale: i32) -> i32 {
+        let mut g = self.buckets[self.bucket(base, index, scale)];
+        while g != 0 {
+            let group = &self.groups[g];
+            if group.base == base && group.index == index && group.scale == scale {
+                return g;
+            }
+            g = group.previous;
+        }
+        0
+    }
+
+    /// Two registers of one value go apart at a fork, each under a symbol of its own.
+    fn split(&mut self, t: usize) {
+        for r in 1..REGS {
+            if (0..r).any(|q| self.values.sym[q] == self.values.sym[r]) {
+                let own = self.values.next;
+                self.values.next += 1;
+                self.aliases.push(Alias { own, of: self.values.sym[r], by: self.values.delta[r],
+                    depth: self.depth[t] });
+                self.values.sym[r] = own;
+                self.values.delta[r] = 0;
+            }
+        }
+    }
+
+    /// Gives the slots waiting for a group's window that window, or none.
+    fn bind(&mut self, g: i32, id: i32) {
+        let group = self.groups[g];
+        let mut at = group.at;
+        while at != 0 {
+            let next = if at < 0 { 0 } else { self.plan.slots[at - 1] as i32 };
+            let slot = if id != 0 {
+                (id as u32) << JOIN | if next != 0 { 0 } else { FIRST }
+                    | if group.length > 0 { STORED } else { 0 }
+            } else {
+                0
+            };
+            if at < 0 {
+                self.extra[!at] = slot;
+            } else {
+                self.plan.slots[at - 1] = slot;
+            }
+            at = next;
+        }
+    }
+
+    fn pop(&mut self) {
+        let g = self.groups.n as i32 - 1;
+        let group = self.groups[g];
+        if group.kept == 0 {
+            self.bind(g, 0);
+        }
+        let bucket = self.bucket(group.base, group.index, group.scale);
+        self.buckets[bucket] = group.previous;
+        self.groups.n -= 1;
+    }
+
+    fn walk(&mut self, t: usize, fork: i32) {
+        let mark = self.groups.n;
+        let old = self.aliases.n;
+        if self.plan.inherit[t] >= 0 {
+            self.split(t);
+        }
+        let mut a = self.first[t];
+        let block = self.region.blocks[t];
+        for i in 0..block.count {
+            let one = self.region.ins[block.first + i];
+            let n = self.plan.start_of[t] + i as i32;
+            let descriptor = self.descriptors[n];
+            for k in 0..access_count(descriptor) {
+                let at = if k > 0 { a += 1; !(a - 1) } else { n };
+                self.group(t, &place_of(&one, descriptor, k), at);
+            }
+            self.values.effect(&one);
+            while self.groups.n > mark {
+                let group = &self.groups[self.groups.n - 1];
+                let sym = &self.values.sym;
+                if (group.base < 0 || sym.contains(&group.base))
+                    && (group.index < 0 || sym.contains(&group.index)) {
+                    break;
+                }
+                self.pop();
+            }
+        }
+        if self.save[t] >= 0 {
+            self.kept[self.forks + self.save[t]] = self.values;
+        }
+        self.each_child(t, fork, |planner, c, fork| planner.walk(c, fork), |_, _| true);
+        self.aliases.n = old;
+        while self.groups.n > mark {
+            self.pop();
+        }
+    }
+
+    /// Goes to a block's children, the registers' values as the block left them for each.
+    fn each_child(&mut self, t: usize, fork: i32, go: fn(&mut Self, usize, i32),
+        wanted: fn(&Self, usize) -> bool)
+    {
+        let mut c = self.child[t];
+        while c >= 0 {
+            let branch = self.sibling[c] >= 0;
+            if wanted(self, c as usize) {
+                if branch {
+                    self.kept[fork] = self.values;
+                }
+                go(self, c as usize, fork + branch as i32);
+                if branch {
+                    // Symbols are numbered on: only the values go back.
+                    let next = self.values.next;
+                    self.values = Values { next, ..self.kept[fork] };
+                }
+            }
+            c = self.sibling[c];
+        }
+    }
+
+    /// Puts one access with the group its address is of, or in a new one.
+    fn group(&mut self, t: usize, w: &Where, at: i32) {
+        let values = &self.values;
+        let (base, index) = (w.base as i32, w.index as i32);
+        let b = if base < 0 { -1 } else { values.sym[base as usize] };
+        let j = if index < 0 { -1 } else { values.sym[index as usize] };
+        let db = if base < 0 { 0 } else { values.delta[base as usize] };
+        let di = if index < 0 { 0 } else { values.delta[index as usize] };
+        let own = w.disp + db + di * w.scale;
+        let scale = w.scale as i32;
+        let mut off = own;
+        let mut g = self.find(b, j, scale);
+        let mut by = off;
+        let mut alias = b;
+        for m in (0..self.aliases.n).rev() {
+            if g != 0 {
+                break;
+            }
+            let held = self.aliases[m];
+            if held.own == alias {
+                alias = held.of;
+                by += held.by;
+                let older = self.find(alias, j, scale);
+                if older != 0 && self.depth[self.groups[older].block] < held.depth {
+                    g = older;
+                    off = by;
+                }
+            }
+        }
+        let mut id = if g != 0 { self.groups[g].kept } else { 0 };
+        let mut reuse = 0;
+        if g != 0 {
+            let group = self.groups[g];
+            let low = if id != 0 { self.plan.row(id).low } else { group.start };
+            let width = if id != 0 { self.plan.row(id).width as i64 } else { group.length.abs() };
+            if (low + width).max(off + w.size) - low.min(off) > 4096 {
+                if group.block == t as i32 && group.base == b {
+                    reuse = g;
+                    if id == 0 {
+                        self.bind(g, 0);
+                    }
+                }
+                g = 0;
+                id = 0;
+            }
+        }
+        let fresh = g == 0;
+        if fresh {
+            off = own;
+            let bucket = self.bucket(b, j, scale);
+            let previous = if reuse != 0 { self.groups[reuse].previous } else { self.buckets[bucket] };
+            let group = Open { base: b, index: j, block: t as i32, previous, scale,
+                form: (base + 1) | (index + 1) << 5, kept: 0, at: 0,
+                length: if w.store { w.size } else { -w.size }, start: off, moved: [db, di] };
+            if reuse != 0 {
+                g = reuse;
+                self.groups[g] = group;
+            } else {
+                g = self.groups.push(group) as i32;
+                self.buckets[bucket] = g;
+            }
+        }
+        let fixed = b < 0 && j < 0 && off & 0xffff <= 0x10000 - w.size;
+        let wanted = if self.masked { w.store || !fresh && !fixed } else { !fresh };
+        if id == 0 && wanted {
+            let group = self.groups[g];
+            id = self.plan.add(self.arena, (group.form & 31) - 1, (group.form >> 5 & 31) - 1,
+                scale, 0, group.start, group.moved);
+            self.groups[g].kept = id;
+            let row = self.plan.row_mut(id);
+            row.origin = group.base;
+            row.next = group.block;
+            if !fresh {
+                self.bind(g, id);
+                self.plan.include(self.arena, id, group.start, group.length.abs(),
+                    group.length > 0);
+            }
+        } else if id == 0 {
+            let held = &mut self.groups[g];
+            if !fresh {
+                let low = held.start;
+                held.start = low.min(off);
+                held.length = held.start - (low - held.length).max(off + w.size);
+                if at >= 0 {
+                    self.plan.slots[at] = held.at as u32;
+                }
+            }
+            held.at = if at < 0 { at } else { at + 1 };
+        }
+        if id != 0 {
+            self.plan.include(self.arena, id, off, w.size, w.store);
+            let slot = (id as u32) << JOIN | if fresh { FIRST } else { 0 }
+                | if w.store { STORED } else { 0 };
+            if at < 0 {
+                self.extra[!at] = slot;
+            } else {
+                self.plan.slots[at] = slot;
+            }
+        }
+    }
+
+    /// A way into `s` past the block its windows are tested in keeps them tested only where an
+    /// access before it had them.
+    fn check_ways(&mut self, from: i32, by: i32, off: i64, size: i64, n: i32, second: i32) {
+        let Some((first, mut ways)) = self.into else {
+            return;
+        };
+        for w in first[self.s]..first[self.s + 1] {
+            if ways[w] >= 0 {
+                continue;
+            }
+            let p = !ways[w];
+            let mut inside = false;
+            let accesses = if from >= 0 && by < 0 { access_count(self.descriptors[n]) } else { 0 };
+            for k in 0..accesses {
+                let kept = &self.kept[self.forks + self.save[p]];
+                let g = ((if k > 0 { self.extra[second] } else { self.plan.slots[n] }) & MEMBER)
+                    >> JOIN;
+                if g == 0 || inside {
+                    continue;
+                }
+                let row = self.plan.row(g as i32);
+                let at = kept.delta[from as usize] + off;
+                inside = row.form & 992 == 0 && row.origin == kept.sym[from as usize]
+                    && self.depth[row.next] <= self.depth[p] && at >= row.low
+                    && at + size <= row.low + row.width as i64;
+            }
+            if !inside {
+                ways[w] = 0;
+            }
+        }
+    }
+
+    /// Lists the windows from before `s` that `s` and the blocks under it use, by the registers
+    /// as `s` is entered.
+    fn visit(&mut self, t: usize, fork: i32) {
+        let block = self.region.blocks[t];
+        let mut a = self.first[t];
+        for i in 0..block.count {
+            let one = self.region.ins[block.first + i];
+            let n = self.plan.start_of[t] + i as i32;
+            let descriptor = self.descriptors[n];
+            let begin = a;
+            for k in 0..access_count(descriptor) {
+                let joined = if k > 0 { a += 1; self.extra[a - 1] } else { self.plan.slots[n] };
+                let g = ((joined & MEMBER) >> JOIN) as i32;
+                if g == 0 || self.depth[self.plan.row(g).next] >= self.depth[self.s] {
+                    continue;
+                }
+                let w = place_of(&one, descriptor, k);
+                let from = if w.base < 0 { -1 }
+                    else { self.values.sym[w.base as usize] - self.initial };
+                let by = if w.index < 0 { -1 }
+                    else { self.values.sym[w.index as usize] - self.initial };
+                if from >= REGS as i32 || by >= REGS as i32 {
+                    self.plan.slots[n] |= DROPPED;
+                    continue;
+                }
+                let off = w.disp + if w.base < 0 { 0 } else { self.values.delta[w.base as usize] }
+                    + if w.index < 0 { 0 } else { self.values.delta[w.index as usize] * w.scale };
+                self.check_ways(from, by, off, w.size, n, begin);
+                let id = self.entry_window(g, from, by, w.scale as i32, off);
+                self.plan.include(self.arena, id, off, w.size, false);
+                if w.store {
+                    self.store_through(id, joined, off, w.size);
+                    let link = joined & MEMBER | (id as u32) << CHILD;
+                    if k > 0 {
+                        self.extra[a - 1] = link;
+                    } else {
+                        self.plan.slots[n] = link;
+                    }
+                }
+            }
+            self.values.effect(&one);
+        }
+        self.each_child(t, fork, |planner, c, fork| planner.visit(c, fork),
+            |planner, c| planner.least[c] < planner.depth[planner.s]);
+    }
+
+    /// The entry test of `s` a window is reached by with these registers.
+    fn entry_window(&mut self, g: i32, from: i32, by: i32, scale: i32, off: i64) -> i32 {
+        let pair = (from + 1) | (by + 1) << 5;
+        let mut id = self.plan.row(g).local;
+        let mut last = 0;
+        while id != 0 && self.plan.row(id).origin == g && self.plan.row(id).form & 1023 != pair {
+            last = id;
+            id = self.plan.row(id).next;
+        }
+        if id != 0 && self.plan.row(id).origin == g {
+            return id;
+        }
+        let made = self.plan.add(self.arena, from, by, scale, g, off, [0; 2]);
+        if last == 0 {
+            self.plan.row_mut(g).local = made;
+            last = self.tail;
+        }
+        if last != 0 {
+            self.plan.row_mut(last).next = made;
+        } else {
+            self.plan.entry[self.s] = made;
+        }
+        self.plan.row_mut(made).next = id;
+        if id == 0 {
+            self.tail = made;
+        }
+        made
+    }
+
+    fn store_through(&mut self, id: i32, joined: u32, off: i64, size: i64) {
+        let owner = (joined >> CHILD) as i32;
+        if self.plan.row(id).span == 0 {
+            self.plan.row_mut(id).local = off as i32;
+        }
+        if owner == 0 {
+            self.plan.add_store(self.arena, id, off, size, 0);
+        } else if self.plan.row(owner).local >= 0 {
+            let held = *self.plan.row(owner);
+            self.plan.add_store(self.arena, id, off - (held.low + held.local as i64), 0,
+                held.span);
+            self.plan.row_mut(owner).local = -1;
+        }
+    }
+
+    /// The tree of blocks: each under the block its windows are tested in.
+    fn tree(&mut self) -> i32 {
+        let count = self.region.blocks.len();
+        for t in (0..count).rev() {
+            let p = self.plan.inherit[t];
+            if p >= 0 {
+                self.sibling[t] = self.child[p];
+                self.child[p] = t as i32;
+            }
+        }
+        let mut saves = 0;
+        for t in 0..count {
+            let p = self.plan.inherit[t];
+            self.depth[t] = if p < 0 { 0 } else { self.depth[p] + 1 };
+            self.least[t] = if p < 0 { 0 }
+                else { self.least[p] + (self.sibling[t] >= 0) as i32 };
+            self.forks = self.forks.max(self.least[t]);
+            let from = self.plan.start_of[t]..self.plan.start_of[t + 1];
+            self.first[t + 1] = self.first[t]
+                + from.map(|n| (self.descriptors[n] >> 7) as i32).sum::<i32>();
+            let Some((first, mut ways)) = self.into else {
+                continue;
+            };
+            if p < 0 {
+                continue;
+            }
+            for w in first[t]..first[t + 1] {
+                let from = ways[w] >> 1;
+                if ways[w] & 1 == 0 || from == p || from >= t as i32
+                    || loops_onto(&self.region, from as usize) {
+                    continue;
+                }
+                let mut c = p;
+                while c >= 0 && c != from && !self.region.code(&self.region.blocks[c]).iter()
+                    .any(|one| matches!(one.op, CALL | HLT)) {
+                    c = self.plan.inherit[c];
+                }
+                if c == from {
+                    ways[w] = !from;
+                    if self.save[from] < 0 {
+                        self.save[from] = saves;
+                        saves += 1;
+                    }
+                }
+            }
+        }
+        saves
+    }
+
+    fn run(&mut self) {
+        let count = self.region.blocks.len();
+        let saves = self.tree();
+        for t in 0..count {
+            self.least[t] = self.depth[t];
+        }
+        self.kept = self.arena.room((self.forks + saves) as usize);
+        self.extra = self.arena.table(self.first[count] as usize, 0);
+        for t in 0..count {
+            if self.plan.inherit[t] < 0 {
+                self.values.fresh();
+                self.walk(t, 0);
+            }
+        }
+        let origins = self.plan.count;
+        for g in 1..=origins {
+            let row = self.plan.row_mut(g);
+            if self.masked && row.span == 0 {
+                row.form |= READS_ONLY;
+            }
+        }
+        for t in (0..count).rev() {
+            let mut a = self.first[t];
+            for n in self.plan.start_of[t]..self.plan.start_of[t + 1] {
+                for k in 0..access_count(self.descriptors[n]) {
+                    let slot = if k > 0 { a += 1; self.extra[a - 1] } else { self.plan.slots[n] };
+                    let g = (slot >> JOIN) as i32;
+                    if g != 0 {
+                        self.least[t] = self.least[t].min(self.depth[self.plan.row(g).next]);
+                    }
+                }
+            }
+            let p = self.plan.inherit[t];
+            if p >= 0 {
+                self.least[p] = self.least[p].min(self.least[t]);
+            }
+        }
+        self.entries(count);
+        for g in 1..=origins {
+            let row = self.plan.row_mut(g);
+            row.origin = g;
+            row.next = 0;
+        }
+        self.settle(count);
+    }
+
+    /// Each block's entry tests, and the ways that come with them made.
+    fn entries(&mut self, count: usize) {
+        let mut skips = 0;
+        for s in (0..count).rev() {
+            if self.least[s] >= self.depth[s] {
+                continue;
+            }
+            self.s = s;
+            self.tail = 0;
+            self.initial = self.values.next;
+            self.values.fresh();
+            self.visit(s, 0);
+            let mut id = self.plan.entry[s];
+            while id != 0 {
+                let row = *self.plan.row(id);
+                self.plan.row_mut(row.origin).local = 0;
+                self.plan.row_mut(id).local = (row.local as i64 - row.low) as i32 & 4095;
+                id = row.next;
+            }
+            if let (Some((first, ways)), true) = (self.into, self.tail != 0) {
+                skips += (first[s]..first[s + 1]).filter(|&w| ways[w] < 0).count();
+            }
+        }
+        let Some((first, ways)) = self.into else {
+            return;
+        };
+        if skips == 0 {
+            return;
+        }
+        self.plan.skips = self.arena.table(2 * skips + 1, 0);
+        let mut at = 1;
+        for t in 0..count {
+            if self.plan.entry[t] == 0 {
+                continue;
+            }
+            for w in first[t]..first[t + 1] {
+                if ways[w] < 0 {
+                    self.plan.skips[at] = !ways[w];
+                    self.plan.skips[at + 1] = self.plan.skip[t];
+                    self.plan.skip[t] = at;
+                    at += 2;
+                }
+            }
+        }
+    }
+
+    /// The slots as the emitter reads them.
+    fn settle(&mut self, count: usize) {
+        for t in 0..count {
+            let block = self.region.blocks[t];
+            let mut a = self.first[t];
+            for i in 0..block.count {
+                let one = self.region.ins[block.first + i];
+                let n = self.plan.start_of[t] + i as i32;
+                let descriptor = self.descriptors[n];
+                let made = access_count(descriptor);
+                if made == 0 {
+                    continue;
+                }
+                let group = (self.plan.slots[n] & MEMBER) >> JOIN;
+                let (mut check, mut checks, mut flags) = (0, 0, 0);
+                let (mut all, mut same) = (true, true);
+                for k in 0..made {
+                    let joined = if k > 0 { a += 1; self.extra[a - 1] } else { self.plan.slots[n] };
+                    let g = (joined & MEMBER) >> JOIN;
+                    all &= g != 0 && joined & DROPPED == 0;
+                    same &= g == group;
+                    if g != 0 && joined & FIRST != 0 {
+                        if check != 0 {
+                            self.plan.row_mut(check as i32).next = g as i32;
+                        } else {
+                            check = g;
+                        }
+                        checks += 1;
+                    }
+                    if joined & STORED != 0 {
+                        flags |= WRITE;
+                    }
+                    if g != 0 && self.plan.row(g as i32).form & READS_ONLY != 0 {
+                        flags |= LOOSE;
+                    }
+                }
+                if all {
+                    flags |= operand_of(&one, descriptor, 0)
+                        .map_or(4, |operand| operand.size as u32) << SIZE;
+                    if same && !matches!(one.op, PUSH | POP | CALL | RET) {
+                        flags |= DELTA;
+                        check = group;
+                    }
+                }
+                self.plan.slots[n] = check << GROUP | checks | if all { flags } else { 0 };
+            }
+        }
+    }
+}
+
+/// Plans the accesses of a region's blocks, or of one block alone.
+pub fn plan_windows(arena: &mut Arena, region: &Region, asked: Asked) -> WindowPlan {
+    let count = region.blocks.len();
+    let mut plan = WindowPlan::new(arena, asked.sources.start_of);
+    let into = match asked.edges {
+        Some(edges) if count > 1 =>
+            Some(inheritance(arena, region, edges, asked.heads, &mut plan.inherit)),
+        _ => None,
+    };
+    let accesses = asked.sources.descriptors.len() * 2;
+    let groups = arena.list(accesses + 2);
+    let mut planner = Planner {
+        region: *region,
+        descriptors: asked.sources.descriptors,
+        masked: asked.edges.is_some(),
+        plan,
+        values: Values { sym: [0; REGS], delta: [0; REGS], next: 0 },
+        child: arena.table(count, -1),
+        sibling: arena.table(count, -1),
+        depth: arena.table(count, 0),
+        first: arena.table(count + 1, 0),
+        least: arena.table(count, 0),
+        save: arena.table(count, -1),
+        forks: 0,
+        kept: T::none(),
+        into,
+        extra: T::none(),
+        buckets: arena.table((count * 2).max(8).next_power_of_two(), 0),
+        groups,
+        aliases: arena.list(count * REGS + REGS),
+        tail: 0,
+        initial: 0,
+        s: count,
+        arena,
+    };
+    // Group 0 is none.
+    planner.groups.push(NO_GROUP);
+    planner.run();
+    planner.plan
+}
+
+/// Whether a block's branch goes back to its own start.
+fn loops_onto(region: &Region, block: usize) -> bool {
+    let block = &region.blocks[block];
+    matches!(block.exit.kind, Kind::Jcc | Kind::Jump) && region.targets(block)[0] == block.start
+}
+
+/// The block each one's windows may be tested in, and the ways into each: from a block, by an
+/// edge windows are carried over or not.
+fn inheritance(arena: &mut Arena, region: &Region, edges: &Edges, heads: T<i32>,
+    inherit: &mut T<i32>) -> (T<i32>, T<i32>)
+{
+    let count = region.blocks.len();
+    let mut loops: T<bool> = arena.table(count, false);
+    for s in 0..count {
+        loops[s] = loops_onto(region, s);
+    }
+    let mut first: T<i32> = arena.table(count + 1, 0);
+    for e in 0..edges.first[count] {
+        if edges.uses[e] & (WINDOW | RESET) != 0 {
+            first[edges.placed[edges.to[e]] + 1] += 1;
+        }
+    }
+    for s in 0..count {
+        first[s + 1] += first[s];
+    }
+    let mut ways: T<i32> = arena.table(first[count] as usize, 0);
+    for p in 0..count {
+        let from = edges.order[p];
+        for e in edges.first[from]..edges.first[from + 1] {
+            if edges.uses[e] & (WINDOW | RESET) != 0 {
+                let to = edges.placed[edges.to[e]];
+                ways[first[to]] = 2 * p as i32 + (edges.uses[e] & WINDOW != 0) as i32;
+                first[to] += 1;
+            }
+        }
+    }
+    for s in (1..=count).rev() {
+        first[s] = first[s - 1];
+    }
+    first[0] = 0;
+    for s in 0..count {
+        if first[s] == first[s + 1] || loops[s] || heads.len() > 0 && heads[s] >= 0
+            || region.blocks[s].start == region.entry as u64 {
+            continue;
+        }
+        let at = s as i32;
+        let (mut one, mut later, mut before, mut lowest) = (true, false, -1, -1);
+        for w in first[s]..first[s + 1] {
+            let way = ways[w];
+            let p = way >> 1;
+            one &= p == ways[first[s]] >> 1;
+            later |= p >= at;
+            if way & 1 == 1 && p != at && !loops[p] && p < at {
+                before = if p == at - 1 { p } else { before };
+                lowest = if lowest < 0 || p < lowest { p } else { lowest };
+            }
+        }
+        if lowest < 0 {
+            continue;
+        }
+        if one {
+            inherit[s] = lowest;
+        } else if !later {
+            inherit[s] = if before >= 0 { before } else { lowest };
+        }
+    }
+    (first, ways)
+}
+
+/// A loop's accesses by one address form: how far apart they lie, how far a turn moves them.
+#[derive(Clone, Copy)]
+pub struct Stream {
+    pub base: i32,
+    pub index: i32,
+    pub scale: i64,
+    pub low: i64,
+    pub high: i64,
+    pub stride: i64,
+    pub store: bool,
+    pub tested: bool,
+    id: i32,
+    /// The local that holds its frame's delta, or -1.
+    pub local: i32,
+}
+
+#[derive(Clone, Copy)]
+pub struct LoopPlan {
+    pub slots: T<u32>,
+    pub streams: Vek<Stream>,
+    /// The turns one test answers for.
+    pub turns: i64,
+}
+
+/// A loop's streams, or none where no access has a form of its own over the turns.
+pub fn plan_loop(arena: &mut Arena, code: &[Ins], descriptors: T<u8>) -> Option<LoopPlan> {
+    let mut slots: T<u32> = arena.table(code.len(), 0);
+    let mut met: Vek<Stream> = arena.list(2 * code.len());
+    let mut values = Values::new();
+    for (i, one) in code.iter().enumerate() {
+        let descriptor = descriptors[i];
+        let made = access_count(descriptor);
+        let (mut ids, mut flags, mut found) = (0u32, 0u32, 0);
+        for k in 0..made {
+            let w = place_of(one, descriptor, k);
+            let root = if w.base < 0 { -1 } else { values.sym[w.base as usize] };
+            let by = if w.index < 0 { -1 } else { values.sym[w.index as usize] };
+            if root >= REGS as i32 || by >= REGS as i32 {
+                continue;
+            }
+            let off = w.disp + if w.base < 0 { 0 } else { values.delta[w.base as usize] }
+                + if w.index < 0 { 0 } else { values.delta[w.index as usize] * w.scale };
+            let id = met.items().iter().position(|stream| stream.base == root
+                && stream.index == by && stream.scale == w.scale).unwrap_or_else(|| {
+                    met.push(Stream { base: root, index: by, scale: w.scale, low: off,
+                        high: off + w.size, stride: 0, store: false, tested: false, id: 0,
+                        local: -1 })
+                });
+            let stream = &mut met[id];
+            stream.low = stream.low.min(off);
+            stream.high = stream.high.max(off + w.size);
+            stream.store |= w.store;
+            stream.tested |= !reads_only(one);
+            ids |= (id as u32 + 1) << (k * 11);
+            flags = (w.size as u32) << 1 | if w.store { 1 } else { flags & 1 };
+            found += 1;
+        }
+        if found == made {
+            slots[i] = ids << 8 | flags;
+        }
+        values.effect(one);
+    }
+    let fixed = |r: i32| r < 0 || values.sym[r as usize] == r;
+    let moved = |r: i32| if r < 0 { 0 } else { values.delta[r as usize] };
+    let mut widest = 0;
+    let mut streams: Vek<Stream> = arena.list(met.n);
+    for i in 0..met.n {
+        let stream = &mut met[i];
+        if !fixed(stream.base) || !fixed(stream.index) {
+            continue;
+        }
+        let stride = moved(stream.base) + moved(stream.index) * stream.scale;
+        if stream.high - stream.low <= 4096 && stride.abs() <= 4096 {
+            stream.stride = stride;
+            widest = widest.max(stride.abs());
+            stream.id = streams.n as i32 + 1;
+            streams.push(*stream);
+        }
+    }
+    if streams.n == 0 {
+        return None;
+    }
+    for slot in slots.items_mut() {
+        let pair = *slot >> 8;
+        if pair == 0 {
+            continue;
+        }
+        let one = met[(pair & 2047) - 1].id as u32;
+        let two = if pair >> 11 != 0 { met[(pair >> 11) - 1].id as u32 } else { one };
+        let flags = *slot & 255;
+        *slot = if one != 0 && two != 0 {
+            (if one == two { one << GROUP } else { 0 }) | (flags >> 1) << SIZE
+                | if flags & 1 != 0 { WRITE } else { 0 }
+        } else {
+            0
+        };
+    }
+    let turns = if widest == 0 { 1 << 16 } else { 1 + 4096 / widest };
+    Some(LoopPlan { slots, streams, turns })
+}

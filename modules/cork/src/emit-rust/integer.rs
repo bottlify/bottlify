@@ -1,0 +1,602 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+//! integer - each instruction's code (`emit/integer.js`): its operands read, the operation, its
+//! flags recorded, the result written.
+
+use crate::body::{op, EMPTY, LOAD, LOAD_16U, LOAD_8U, STORE, STORE_16, STORE_8};
+use crate::decode::{Ins, Operand, ARITH_FLAGS, CF, IMM, MEM, OF, REG, REL};
+use crate::flags::{self, width_code, MASKS, SIGN_BITS};
+use crate::memory::{PLAIN, STORE_ONLY, THROUGH};
+use crate::region::{exit, local, name, Emitter, Pushed};
+use crate::tables::*;
+
+fn load_of(size: u8) -> crate::body::Access {
+    match size {
+        1 => LOAD_8U,
+        2 => LOAD_16U,
+        _ => LOAD,
+    }
+}
+
+fn store_of(size: u8) -> crate::body::Access {
+    match size {
+        1 => STORE_8,
+        2 => STORE_16,
+        _ => STORE,
+    }
+}
+
+impl Emitter<'_> {
+    /// Emits the current instruction. What it leaves undone the block's exit does.
+    pub fn emit_instruction(&mut self, live: bool) {
+        let one = *self.current();
+        let (dst, src) = (&one.ops[0], &one.ops[1]);
+        match one.op {
+            NOP | JCC => {}
+            HLT => {
+                self.exit_at(one.next() as u64, exit::HALT, 0);
+                self.dead = true;
+            }
+            ADD | ADC | SUB | SBB | CMP => self.arithmetic(&one, live),
+            AND | OR | XOR | TEST => self.logic(&one, live),
+            SHL | SAL | SHR | SAR => self.shift(&one, live),
+            IMUL => self.imul(&one, live),
+            JMP => self.jump(dst),
+            RET => self.ret(dst),
+            MOV => {
+                if dst.kind == MEM {
+                    self.prepare(dst, STORE_ONLY);
+                } else {
+                    self.prepare(src, THROUGH);
+                }
+                let offset = self.begin_write(dst);
+                self.read_op(src);
+                self.finish_write(dst, offset, src.kind == REG || src.kind == MEM);
+            }
+            PUSH => {
+                self.read_op(dst);
+                self.push(dst.size);
+            }
+            POP => {
+                self.stack_access(dst.size);
+                self.b.get(local::ADDR);
+                self.load_guest(LOAD, self.ram_base);
+                self.b.set(local::T1);
+                self.add_stack(dst.size as i32);
+                self.b.get(local::T1);
+                self.finish_write(dst, 0, false);
+            }
+            CALL => self.call(&one),
+            MOVZX | MOVSX => {
+                self.prepare(src, THROUGH);
+                self.read_op(src);
+                if one.op == MOVSX {
+                    self.b.op(if src.size == 1 { op::EXTEND8_S } else { op::EXTEND16_S });
+                }
+                self.finish_write(dst, 0, one.op == MOVZX);
+            }
+            LEA => {
+                self.emit_address(src);
+                self.finish_write(dst, 0, false);
+            }
+            INC | DEC => {
+                let value = if live { local::OP1 } else { local::T1 };
+                if live && self.flags_after & CF != 0 {
+                    self.carry_into_word();
+                }
+                self.prepare(dst, THROUGH);
+                self.read_op(dst);
+                self.b.set(value);
+                let offset = self.begin_write(dst);
+                let (opcode, kind) = if one.op == INC { (op::ADD, flags::INC) }
+                    else { (op::SUB, flags::DEC) };
+                self.b.get(value).i32(1).op(opcode);
+                self.mask(one.size);
+                if live {
+                    self.record(kind, one.size);
+                }
+                self.finish_write(dst, offset, false);
+            }
+            NEG => {
+                self.prepare(dst, THROUGH);
+                self.read_op(dst);
+                self.b.set(local::OP2);
+                let offset = self.begin_write(dst);
+                self.b.i32(0).get(local::OP2).op(op::SUB);
+                self.mask(one.size);
+                if live {
+                    self.record(flags::NEG, one.size);
+                }
+                self.finish_write(dst, offset, false);
+            }
+            NOT => {
+                self.prepare(dst, THROUGH);
+                let offset = self.begin_write(dst);
+                self.read_op(dst);
+                self.b.i32(-1).op(op::XOR);
+                self.mask(one.size);
+                self.finish_write(dst, offset, false);
+            }
+            _ => self.nope(crate::Why::Operation, one.op as u32),
+        }
+    }
+
+    fn jump(&mut self, dst: &Operand) {
+        if dst.kind == REL {
+            return;
+        }
+        self.cases_by_entry();
+        self.prepare(dst, THROUGH);
+        self.read_op(dst);
+        self.b.set(local::EIP);
+        self.exit_dynamic(exit::UNTRANSLATED);
+        self.dead = true;
+    }
+
+    fn ret(&mut self, dst: &Operand) {
+        self.stack_access(4);
+        self.b.get(local::ADDR);
+        self.load_guest(LOAD, self.ram_base);
+        self.b.set(local::EIP);
+        let more = if dst.kind == IMM { dst.value as i32 } else { 0 };
+        self.add_stack(4 + more);
+        self.charge();
+        let own = self.region.blocks[self.block_index].start;
+        let mut row = self.returns.first(self.layout.edges.original.get(own));
+        while row >= 0 {
+            let (at, next) = self.returns.row(row);
+            self.b.get(local::EIP).i32(at as u32 as i32).op(op::EQ);
+            self.open_if(name::ANY, EMPTY);
+            self.jump_to(at);
+            self.close();
+            row = next;
+        }
+        self.exit_dynamic(exit::UNTRANSLATED);
+        self.dead = true;
+    }
+
+    fn call(&mut self, one: &Ins) {
+        let dst = &one.ops[0];
+        if dst.kind != REL {
+            self.prepare(dst, THROUGH);
+            self.read_op(dst);
+            self.b.set(local::COUNT);
+        }
+        self.b.i32(one.next() as i32);
+        self.push(4);
+        if dst.kind == REL {
+            if dst.value == one.next() {
+                return;
+            }
+            let way = self.way_at(dst.value as u64);
+            if self.layout.edges.get(way) >= 0 {
+                if self.stale_check {
+                    self.stale_check = false;
+                    self.emit_stale_exit(dst.value as u64);
+                }
+                return;
+            }
+            self.exit_at(dst.value as u64, exit::UNTRANSLATED, 0);
+        } else {
+            self.b.get(local::COUNT).set(local::EIP);
+            self.exit_dynamic(exit::UNTRANSLATED);
+        }
+        self.dead = true;
+    }
+
+    fn add_stack(&mut self, delta: i32) {
+        let esp = self.register(4);
+        self.b.get(esp).i32(delta).op(op::ADD).set(esp);
+    }
+
+    /// Pushes an operand's address, no segment's base in the slice.
+    pub fn emit_address(&mut self, operand: &Operand) {
+        let mut pushed = false;
+        if operand.base >= 0 {
+            let base = self.register(operand.base);
+            self.b.get(base);
+            pushed = true;
+        }
+        if operand.index >= 0 {
+            let index = self.register(operand.index);
+            self.b.get(index);
+            if operand.scale > 1 {
+                self.b.i32(operand.scale.trailing_zeros() as i32).op(op::SHL);
+            }
+            if pushed {
+                self.b.op(op::ADD);
+            }
+            pushed = true;
+        }
+        if operand.value != 0 || !pushed {
+            self.b.i32(operand.value as i32);
+            if pushed {
+                self.b.op(op::ADD);
+            }
+        }
+    }
+
+    pub fn read_op(&mut self, operand: &Operand) {
+        match operand.kind {
+            REG => {
+                let r = operand.reg;
+                if operand.size == 1 && !operand.high && self.has_byte(r) {
+                    let byte = self.byte_local(r);
+                    self.b.get(byte);
+                    return;
+                }
+                let whole = self.register(r);
+                self.b.get(whole);
+                if operand.size == 1 {
+                    if operand.high {
+                        self.b.i32(8).op(op::SHR_U);
+                    }
+                    self.b.i32(0xff).op(op::AND);
+                } else if operand.size == 2 {
+                    self.b.i32(0xffff).op(op::AND);
+                }
+            }
+            IMM => {
+                self.b.i32(operand.value as i32);
+            }
+            _ => {
+                let offset = self.access_address(operand);
+                self.load_guest(load_of(operand.size), offset);
+            }
+        }
+    }
+
+    /// Readies a write: a store is looked at for code and its address pushed.
+    fn begin_write(&mut self, operand: &Operand) -> u32 {
+        if operand.kind != MEM {
+            return 0;
+        }
+        self.note_store(operand.size);
+        self.access_address(operand)
+    }
+
+    fn finish_write(&mut self, operand: &Operand, offset: u32, exact: bool) {
+        if operand.kind == REG {
+            self.write_reg(operand, exact);
+        } else {
+            self.store_guest(store_of(operand.size), offset);
+        }
+    }
+
+    /// Stores the value pushed to a register: `exact` where it has no bits past the size.
+    fn write_reg(&mut self, &Operand { reg, size, high, .. }: &Operand, exact: bool) {
+        if size == 1 && !high && self.owing {
+            if !exact {
+                self.b.i32(0xff).op(op::AND);
+            }
+            let byte = self.byte_local(reg);
+            self.b.set(byte);
+            self.owed_bytes |= 1 << reg;
+            self.held_bytes &= !(1 << reg);
+            return;
+        }
+        if size == 4 {
+            self.owed_bytes &= !(1 << reg);
+            self.held_bytes &= !(1 << reg);
+            let whole = self.register(reg);
+            self.b.set(whole);
+            return;
+        }
+        let whole = self.register(reg);
+        if !high && self.widened_next(reg, size) {
+            self.b.set(whole);
+            return;
+        }
+        self.b.set(local::T0).get(whole);
+        let kept = if size == 2 { 0xffff0000u32 } else if high { 0xffff00ff } else { 0xffffff00 };
+        self.b.i32(kept as i32).op(op::AND).get(local::T0);
+        if !exact {
+            self.b.i32(if size == 2 { 0xffff } else { 0xff }).op(op::AND);
+        }
+        if size == 1 && high {
+            self.b.i32(8).op(op::SHL);
+        }
+        self.b.op(op::OR).set(whole);
+    }
+
+    /// Whether the register's upper bits are written over, by a `movzx` or `movsx` of itself,
+    /// before anything reads them.
+    fn widened_next(&self, reg: i8, size: u8) -> bool {
+        let block = &self.region.blocks[self.block_index];
+        for one in self.region.code(block).iter().skip(self.at + 1).take(4) {
+            let (to, from) = (&one.ops[0], &one.ops[1]);
+            if matches!(one.op, MOVZX | MOVSX) && to.is_reg(4) && to.reg == reg
+                && from.is_reg(size) && from.reg == reg && !from.high {
+                return true;
+            }
+            let over = matches!(one.op, MOV | ADD | SUB | AND | OR | XOR | CMP | TEST | INC | DEC
+                | NOT | NEG | SHL | SHR | SAR | LEA | MOVZX | MOVSX | IMUL);
+            if !over || one.rep || names(one, reg) {
+                return false;
+            }
+        }
+        false
+    }
+
+    pub fn mask(&mut self, size: u8) {
+        if size < 4 {
+            self.b.i32(MASKS[width_code(size) as usize]).op(op::AND);
+        }
+    }
+
+    /// Pushes the value on wasm's stack to the guest's.
+    fn push(&mut self, size: u8) {
+        self.b.set(local::T2);
+        let esp = self.register(4);
+        self.b.get(esp).i32(size as i32).op(op::SUB).set(local::ADDR);
+        self.check_access(size, true);
+        self.note_store(size);
+        self.b.get(local::ADDR).get(local::T2);
+        self.store_guest(store_of(size), self.ram_base);
+        self.b.get(local::ADDR).set(esp);
+    }
+
+    fn arithmetic(&mut self, one: &Ins, live: bool) {
+        let (dst, src) = (&one.ops[0], &one.ops[1]);
+        let size = one.size;
+        let from = if dst.kind == MEM { dst } else { src };
+        if !live && matches!(one.op, ADD | SUB) {
+            self.prepare(from, THROUGH);
+            let offset = self.begin_write(dst);
+            self.read_op(dst);
+            self.read_op(src);
+            self.b.op(if one.op == ADD { op::ADD } else { op::SUB });
+            self.mask(size);
+            self.finish_write(dst, offset, false);
+            return;
+        }
+        let with_carry = matches!(one.op, ADC | SBB);
+        if with_carry {
+            self.push_flag(CF);
+            self.b.set(local::CIN);
+        }
+        self.prepare(from, THROUGH);
+        self.read_op(dst);
+        self.b.set(local::OP1);
+        self.read_op(src);
+        self.b.set(local::OP2);
+        if one.op == CMP && self.owes_result && live {
+            self.owe_result(size);
+            return;
+        }
+        let offset = if one.op == CMP { 0 } else { self.begin_write(dst) };
+        let opcode = if matches!(one.op, ADD | ADC) { op::ADD } else { op::SUB };
+        self.b.get(local::OP1).get(local::OP2).op(opcode);
+        if with_carry {
+            self.b.get(local::CIN).op(opcode);
+        }
+        self.mask(size);
+        if live || one.op == CMP {
+            self.record(match one.op {
+                ADD => flags::ADD,
+                ADC => flags::ADC,
+                SBB => flags::SBB,
+                _ => flags::SUB,
+            }, size);
+        }
+        if one.op == CMP {
+            self.b.drop();
+            return;
+        }
+        self.finish_write(dst, offset, false);
+    }
+
+    fn logic(&mut self, one: &Ins, live: bool) {
+        let (dst, src) = (&one.ops[0], &one.ops[1]);
+        self.prepare(if dst.kind == MEM { dst } else { src }, THROUGH);
+        let offset = if one.op == TEST { 0 } else { self.begin_write(dst) };
+        self.read_op(dst);
+        self.read_op(src);
+        self.b.op(match one.op {
+            AND | TEST => op::AND,
+            OR => op::OR,
+            _ => op::XOR,
+        });
+        if live || one.op == TEST {
+            self.record(flags::LOGIC, one.size);
+        }
+        if one.op == TEST {
+            self.b.drop();
+            return;
+        }
+        self.finish_write(dst, offset, false);
+    }
+
+    fn shift(&mut self, one: &Ins, live: bool) {
+        let (dst, count) = (&one.ops[0], &one.ops[1]);
+        let size = one.size;
+        let bits = size as i32 * 8;
+        let fixed = one.shift_count();
+        if fixed == 0 {
+            return;
+        }
+        let left = matches!(one.op, SHL | SAL);
+        let arith = one.op == SAR;
+        self.prepare(dst, PLAIN);
+        if fixed < 0 && live {
+            self.materialise();
+        }
+        let value = if live { local::OP1 } else { local::T1 };
+        self.read_op(dst);
+        if arith && size < 4 {
+            self.b.op(if size == 1 { op::EXTEND8_S } else { op::EXTEND16_S });
+        }
+        self.b.set(value);
+        if fixed < 0 {
+            self.read_op(count);
+            self.b.i32(31).op(op::AND).set(local::COUNT).get(local::COUNT).i32(0).op(op::NE);
+            self.open_if(name::ANY, EMPTY);
+        } else {
+            self.b.i32(fixed).set(local::COUNT);
+        }
+        let offset = self.begin_write(dst);
+        self.b.get(value).get(local::COUNT);
+        if left {
+            self.b.op(op::SHL);
+            if size < 4 {
+                self.b.i32(0).i32(-1).get(local::COUNT).i32(bits).op(op::GE_U).op(op::SELECT)
+                    .op(op::AND);
+            }
+        } else {
+            self.b.op(if arith { op::SHR_S } else { op::SHR_U });
+        }
+        self.mask(size);
+        if live {
+            self.record(flags::SHIFT, size);
+        }
+        self.finish_write(dst, offset, false);
+        if live {
+            self.b.get(local::FLAGS).i32(!(CF | OF) as i32).op(op::AND).set(local::FLAGS);
+            self.b.get(local::OP1);
+            if left {
+                self.b.i32(bits).get(local::COUNT).op(op::SUB).op(op::SHR_U).i32(1).op(op::AND);
+            } else {
+                self.b.get(local::COUNT).i32(1).op(op::SUB)
+                    .op(if arith { op::SHR_S } else { op::SHR_U }).i32(1).op(op::AND);
+            }
+            self.b.set(local::T1).get(local::T1);
+            self.or_flag(CF);
+            if left {
+                self.top_bit(local::RES, size);
+                self.b.get(local::T1).op(op::XOR);
+                self.or_flag(OF);
+            } else if !arith {
+                self.top_bit(local::OP1, size);
+                self.or_flag(OF);
+            }
+        }
+        if fixed < 0 {
+            self.close();
+            if live {
+                // Whether the shift happened is dynamic: the record is unknown here.
+                self.pending = None;
+            }
+        }
+    }
+
+    fn top_bit(&mut self, value: u32, size: u8) {
+        self.b.get(value).i32(SIGN_BITS[width_code(size) as usize]).op(op::AND).i32(0)
+            .op(op::NE);
+    }
+
+    fn read_signed(&mut self, operand: &Operand, size: u8) {
+        self.read_op(operand);
+        if size == 2 {
+            self.b.op(op::EXTEND16_S);
+        }
+    }
+
+    fn imul(&mut self, one: &Ins, live: bool) {
+        let size = one.size;
+        let dst = &one.ops[0];
+        let a = if one.n == 3 { &one.ops[1] } else { dst };
+        let c = &one.ops[one.n as usize - 1];
+        self.prepare(if a.kind == MEM { a } else { c }, PLAIN);
+        if !live {
+            self.read_op(a);
+            self.read_op(c);
+            self.b.op(op::MUL).set(local::T1).get(local::T1);
+            self.mask(size);
+            self.finish_write(dst, 0, false);
+            return;
+        }
+        self.read_signed(a, size);
+        self.b.op(op::EXTEND_S);
+        self.read_signed(c, size);
+        self.b.op(op::EXTEND_S).op(op::MUL_64).set(local::T64);
+        self.b.get(local::T64).op(op::WRAP);
+        self.mask(size);
+        self.finish_write(dst, 0, false);
+        self.eager_write(CF | OF);
+        let rest = 64 - size as i32 * 8;
+        self.b.get(local::T64).i64(rest).op(op::SHL_64).i64(rest).op(op::SHR_S_64)
+            .get(local::T64).op(op::NE_64);
+        self.b.set(local::T1).get(local::T1);
+        self.or_flag(CF);
+        self.b.get(local::T1);
+        self.or_flag(OF);
+    }
+
+    /// Ends the record for flags written to the word, those in `mask` cleared there.
+    fn eager_write(&mut self, mask: u32) {
+        let left = ARITH_FLAGS & !mask & !(self.current().u as u32);
+        if left & self.flags_after == 0 {
+            self.b.i32(0).set(local::KIND);
+            self.pending = Some(flags::Record::EAGER);
+        } else {
+            self.materialise();
+        }
+        self.b.get(local::FLAGS).i32(!mask as i32).op(op::AND).set(local::FLAGS);
+    }
+
+    /// A switch's cases the region holds, each tested by the table's own entry.
+    fn cases_by_entry(&mut self) {
+        let table = self.region.blocks[self.block_index].exit.table;
+        if table == 0 {
+            return;
+        }
+        let held = self.region.tables[table - 1];
+        let region = self.region;
+        let entries = region.entries(table);
+        let edges = self.layout.edges;
+        let here = |entry: u32| edges.get(entry as u64) >= 0;
+        let arms = entries.iter().filter(|&&entry| here(entry)).count();
+        if arms == 0 || held.address as u64 + 4 * held.count as u64 > 1 << 32 {
+            self.nope(crate::Why::Shape, held.address);
+            return;
+        }
+        self.charge();
+        self.open(name::SWITCH_OUT, EMPTY);
+        for k in (0..arms).rev() {
+            self.open(name::ENTRY + k as u32, EMPTY);
+        }
+        let mut depths = self.arena.room(entries.len());
+        let mut arm = 0;
+        for (i, &entry) in entries.iter().enumerate() {
+            depths[i] = self.depth_of(if here(entry) { arm += 1; name::ENTRY + arm - 1 }
+                else { name::SWITCH_OUT }) as i32;
+        }
+        let index = self.register(held.index as i8);
+        let out = self.depth_of(name::SWITCH_OUT);
+        self.b.get(index).br_table(depths.items(), out as i32);
+        for (i, &entry) in entries.iter().enumerate() {
+            if !here(entry) {
+                continue;
+            }
+            self.close();
+            self.b.i32(held.address.wrapping_add(4 * i as u32) as i32);
+            self.load_guest(LOAD, self.ram_base);
+            self.b.i32(entry as i32).op(op::EQ);
+            self.open_if(name::ANY, EMPTY);
+            self.jump_to(entry as u64);
+            self.close();
+            let out = self.depth_of(name::SWITCH_OUT);
+            self.b.br(out);
+        }
+        self.close();
+    }
+
+    pub fn exit_dynamic(&mut self, kind: u32) {
+        self.charge();
+        self.exit_with_kind(kind, 0, ARITH_FLAGS, Pushed::Nothing);
+    }
+}
+
+/// Whether an instruction names a register, in an operand or an address.
+fn names(one: &Ins, reg: i8) -> bool {
+    one.ops[..one.n as usize].iter().any(|operand| match operand.kind {
+        REG => operand.reg == reg,
+        MEM => one.op != LEA || operand.base == reg || operand.index == reg,
+        IMM => false,
+        _ => true,
+    })
+}

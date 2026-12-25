@@ -1,0 +1,191 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+//! arena - the one room a region's tables are taken from, and the tables.
+
+use core::mem::{align_of, size_of};
+use core::ops::{Index, IndexMut};
+use core::ptr::addr_of_mut;
+
+/// What a region may take. Pages nothing touched cost nothing.
+pub const ROOM: usize = 32 << 20;
+#[repr(align(16))]
+struct Room(#[allow(dead_code)] [u8; ROOM]);
+static mut BYTES: Room = Room([0; ROOM]);
+
+pub struct Arena {
+    used: usize,
+    pub most: usize,
+}
+
+impl Arena {
+    pub const fn new() -> Self {
+        Arena { used: 0, most: 0 }
+    }
+
+    pub fn clear(&mut self) {
+        self.used = 0;
+    }
+
+    /// A table whose items hold whatever lay there.
+    pub fn room<E: Copy>(&mut self, count: usize) -> T<E> {
+        let align = align_of::<E>();
+        let at = (self.used + align - 1) & !(align - 1);
+        let end = at + count * size_of::<E>();
+        assert!(end <= ROOM);
+        self.used = end;
+        self.most = self.most.max(end);
+        T { p: unsafe { (addr_of_mut!(BYTES) as *mut u8).add(at) as *mut E }, n: count as u32 }
+    }
+
+    pub fn table<E: Copy>(&mut self, count: usize, value: E) -> T<E> {
+        let mut table = self.room(count);
+        table.fill(value);
+        table
+    }
+
+    pub fn list<E: Copy>(&mut self, most: usize) -> Vek<E> {
+        Vek { t: self.room(most), n: 0 }
+    }
+}
+
+/// What a table is indexed by: any of the integers its places are counted in.
+pub trait Place: Copy {
+    fn at(self) -> usize;
+}
+impl Place for u8 {
+    #[inline(always)]
+    fn at(self) -> usize {
+        self as usize
+    }
+}
+impl Place for i32 {
+    #[inline(always)]
+    fn at(self) -> usize {
+        self as u32 as usize
+    }
+}
+impl Place for u32 {
+    #[inline(always)]
+    fn at(self) -> usize {
+        self as usize
+    }
+}
+impl Place for usize {
+    #[inline(always)]
+    fn at(self) -> usize {
+        self
+    }
+}
+
+/// A table of the arena: a place and a length, copied as a number is. Two copies are the same
+/// table; the region that took it is the only one that reads it, on one thread.
+pub struct T<E> {
+    p: *mut E,
+    n: u32,
+}
+impl<E> Clone for T<E> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<E> Copy for T<E> {}
+
+impl<E: Copy> T<E> {
+    pub const fn none() -> Self {
+        T { p: core::ptr::dangling_mut(), n: 0 }
+    }
+
+    pub fn over(p: *mut E, n: usize) -> Self {
+        T { p, n: n as u32 }
+    }
+
+    #[inline(always)]
+    pub fn len(&self) -> usize {
+        self.n as usize
+    }
+
+    pub fn fill(&mut self, value: E) {
+        self.items_mut().fill(value);
+    }
+
+    #[inline(always)]
+    pub fn items(&self) -> &[E] {
+        unsafe { core::slice::from_raw_parts(self.p, self.n as usize) }
+    }
+
+    #[inline(always)]
+    pub fn items_mut(&mut self) -> &mut [E] {
+        unsafe { core::slice::from_raw_parts_mut(self.p, self.n as usize) }
+    }
+
+    /// The `count` items from `from`, as a table of their own.
+    pub fn part(&self, from: usize, count: usize) -> Self {
+        assert!(from + count <= self.len());
+        T { p: unsafe { self.p.add(from) }, n: count as u32 }
+    }
+
+    pub fn address(&self) -> u32 {
+        self.p as usize as u32
+    }
+}
+
+impl<E: Copy, I: Place> Index<I> for T<E> {
+    type Output = E;
+    #[inline(always)]
+    fn index(&self, at: I) -> &E {
+        &self.items()[at.at()]
+    }
+}
+impl<E: Copy, I: Place> IndexMut<I> for T<E> {
+    #[inline(always)]
+    fn index_mut(&mut self, at: I) -> &mut E {
+        &mut self.items_mut()[at.at()]
+    }
+}
+
+/// A list of at most so many items, in a table of the arena.
+pub struct Vek<E> {
+    pub t: T<E>,
+    pub n: usize,
+}
+impl<E> Clone for Vek<E> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<E> Copy for Vek<E> {}
+
+impl<E: Copy> Vek<E> {
+    pub const fn none() -> Self {
+        Vek { t: T::none(), n: 0 }
+    }
+
+    #[inline(always)]
+    pub fn push(&mut self, item: E) -> usize {
+        self.t[self.n] = item;
+        self.n += 1;
+        self.n - 1
+    }
+
+    pub fn items(&self) -> &[E] {
+        &self.t.items()[..self.n]
+    }
+}
+
+impl<E: Copy, I: Place> Index<I> for Vek<E> {
+    type Output = E;
+    #[inline(always)]
+    fn index(&self, at: I) -> &E {
+        &self.t[at]
+    }
+}
+impl<E: Copy, I: Place> IndexMut<I> for Vek<E> {
+    #[inline(always)]
+    fn index_mut(&mut self, at: I) -> &mut E {
+        &mut self.t[at]
+    }
+}
