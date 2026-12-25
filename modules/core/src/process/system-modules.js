@@ -24,6 +24,8 @@ import { libraryPlaces } from './library-layout.js';
  * @property {(address: number, length: number) => void} atomicCode
  *     the kernel's: code that runs unbroken
  * @property {boolean} long        a 64-bit process
+ * @property {(library: string, name: string) => boolean} [offers]  whether this Windows has the
+ *           export; absent, every one is there
  * @property {Record<string, Record<number, string>>} ordinalsOf
  *     the numbers each library's exports are imported by
  * @property {number} start        where the first module goes
@@ -140,6 +142,10 @@ export function createSystemModules(host){
             .map(([ordinal, exported])=>[exported, Number(ordinal)]));
         return Object.entries(table).filter(([exported, fn])=>{
             // Guest code that places its x86-64 itself (`guestLong`) runs there too.
+            if (host.offers?.(name, exported) === false)
+            {
+                return false;
+            }
             const runs = !long || fn.long || fn.handler || fn.data || (fn.guest && fn.guestLong);
             if (!runs)
             {

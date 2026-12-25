@@ -617,8 +617,9 @@ test('CreateFileMappingA argBytes accounts for the name', ()=>{
 });
 
 test('unmapping an address nobody was given fails', ()=>{
-    const { fns } = setup();
+    const { fns, errors } = setup();
     assert.equal(fns.UnmapViewOfFile.handler([0x1234]), 0);
+    assert.equal(errors.at(-1), 487, 'ERROR_INVALID_ADDRESS (Wine\'s virtual.c)');
 });
 
 test('a view of a file whose bytes are not here yet is answered when they are', async()=>{

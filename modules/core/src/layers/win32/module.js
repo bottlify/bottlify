@@ -16,8 +16,8 @@ import { createRunRegistry, directxOf } from './run-registry.js';
 import { createDebugFunctions } from './kernel32/debug.js';
 import { DEBUG_EVENT, attachEvents, createDebuggerFunctions } from './kernel32/debug-events.js';
 import {
-    ALIGNMENT_64, GLOBAL_MEMORY, GUARD_PAGES, IMAGE_MAPPED, PAGE_STATE, PROCESS_ALLOCATE, STACKS,
-    TABLES, createHeapAllocator, createHeapFunctions,
+    ALIGNMENT_64, GLOBAL_MEMORY, GUARD_PAGES, IMAGE_MAPPED, PAGE_STATE, PLACEHOLDERS,
+    PROCESS_ALLOCATE, STACKS, TABLES, createHeapAllocator, createHeapFunctions,
 } from './kernel32/heap.js';
 import { createProcessFunctions, createThreadState, PERFORMANCE_FREQUENCY }
     from './kernel32/process.js';
@@ -4317,6 +4317,8 @@ export function createWin32Module(){
                         // A child's views, unmapped where the child runs.
                         processTarget,
                         askChild,
+                        placeholders: ()=>/** @type {any} */ (
+                            libraries['KERNEL32.dll'])[PLACEHOLDERS],
                         pointerSize,
                         machine64,
                         divergence: config?.divergence,

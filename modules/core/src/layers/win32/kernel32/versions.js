@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { exportSince } from '../common/exports-since.js';
 import { wholeAddress } from '../common/pointers.js';
 
 /**
@@ -309,11 +310,12 @@ const NEWER_LIBRARIES = /^(api-ms-win-core-winrt-[a-z0-9-]+|combase|d3d12)(\.dll
  * the one it was made for. The newest its manifest's supportedOS elements name
  * (8 and 8.1, which are not choices here, as 10), else the operating system
  * version its PE header names (4.x and 5.x XP, 6.0 and 6.1 7, newer 10); a
- * library it imports that only 8 and later have makes it 10 whatever the rest
- * says, and a 64-bit program is given no less than 7, none of the older
+ * library or a function it imports that came later raises it to one that has
+ * it, as it starts on none before, and a 64-bit program is given no less than 7, none of the older
  * choices being 64-bit. Said with the reason, for the run to say it.
  *
- * @param {{ compatibility: ProgramCompatibility, imports: string[], bits: 32 | 64 | null }} program
+ * @param {{ compatibility: ProgramCompatibility, bits: 32 | 64 | null,
+ *     imports: { dll: string, names: (string | null)[] }[] }} program
  * @returns {{ windows: WindowsName, because: string }}
  */
 export function windowsFor({ compatibility, imports, bits }){
@@ -335,10 +337,22 @@ export function windowsFor({ compatibility, imports, bits }){
             ? { windows: byVersion([image.major, image.minor]),
                 because: `its header names Windows ${image.major}.${image.minor}` }
             : { windows: DEFAULT_WINDOWS, because: 'it names no Windows' };
-    const newer = imports.find(name=>NEWER_LIBRARIES.test(name));
+    const newer = imports.find(({ dll })=>NEWER_LIBRARIES.test(dll));
     if (newer && chosen.windows !== 'win10')
     {
-        chosen = { windows: 'win10', because: `it imports ${newer}` };
+        chosen = { windows: 'win10', because: `it imports ${newer.dll}` };
+    }
+    for (const { dll, names } of imports)
+    {
+        for (const name of names)
+        {
+            const since = name === null ? 0 : exportSince(dll, name);
+            if (since > windowsNumber(windowsVersion(chosen.windows)))
+            {
+                chosen = { windows: since > 6.1 ? 'win10' : 'win7',
+                    because: `it imports ${dll}!${name}` };
+            }
+        }
     }
     if (bits === 64 && (chosen.windows === 'winxp' || chosen.windows === 'win2000'))
     {

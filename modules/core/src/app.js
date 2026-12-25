@@ -45,7 +45,8 @@ import { listedFrom, markGuest, noteBuffer, runBuffers, watchBuffers, watchingBu
     from './system/buffers.js';
 import { KUSER, SHARED_USER_DATA, createSharedUserData, sharedPageAt }
     from './layers/win32/kernel32/shared-data.js';
-import { windowsFor, windowsVersion } from './layers/win32/kernel32/versions.js';
+import { exportSince } from './layers/win32/common/exports-since.js';
+import { windowsFor, windowsNumber, windowsVersion } from './layers/win32/kernel32/versions.js';
 import { graphicsChoice } from './layers/graphics/choice.js';
 
 import { announceSteamClient } from './layers/win32/steamclient/client.js';
@@ -2648,6 +2649,8 @@ async function buildApp(options){
     /** @type {any} */ (win32).runtimeHeap?.();
     const systemModules = createSystemModules({
         loader, bridge, cpu, long, ordinalsOf, librarySpace, placeLibrary,
+        offers: (library, name)=>exportSince(library, name)
+            <= windowsNumber(windowsVersion(options.windows)),
         atomicCode: (address, length)=>core.api('kernel').atomicCode(address, length),
         start: MODULE_BASE + ENGINE_CODE_BYTES,
         clientFiles: options.win32?.steam?.clientFiles,
@@ -3850,7 +3853,8 @@ function autoWindows(executable){
     }
     const image = parsePe(executable, { wide: true });
     return windowsFor({ compatibility: compatibilityOf(executable),
-        imports: readImports(executable, image).map(table=>table.dll), bits: image.bits });
+        imports: readImports(executable, image).map(({ dll, entries })=>({ dll,
+            names: entries.map(entry=>entry.name) })), bits: image.bits });
 }
 
 /**
