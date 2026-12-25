@@ -74,8 +74,8 @@ import { Mechanism, NULL_RANGE, STACK_SLACK, Tables, WIDEST, blockProfileAt, blo
     ENTERED_NOW, mmuAt as mmuFrom, tablesSize, transferTargetAt, usedSlot }
     from '../runtime/layout.js';
 import { shutTo } from '../runtime/pages.js';
-import { closeTables, f64Table, i32Table, lastingI32Table, LastingWords, openTables,
-    optionalTables, u8Table, u16Table, workspaceBound } from './workspace.js';
+import { atWorkspaceEnd, closeTables, f64Table, i32Table, lastingI32Table, LastingWords,
+    openTables, optionalTables, u8Table, u16Table, workspaceBound } from './workspace.js';
 import { FRAME_ENTRY_BITS } from '@bottlify/cellar';
 import { ANY_TOP, TransferPath } from '../runtime/entries.js';
 
@@ -1821,6 +1821,10 @@ function pushFarOf({ b }, local){
  * @type {RegionEmitter[]} */
 const EMITTERS = [];
 const SPARE_EMITTERS = 2;
+// Their tables lie in the run's memory, which is not to be kept past the run.
+atWorkspaceEnd(()=>{
+    EMITTERS.length = 0;
+});
 
 /**
  * Gives the constructor below an emitter done with as its `this`, every field of which it then
