@@ -5,37 +5,41 @@
  */
 
 /**
- * Lists taken apart by their numbers. `([handle, , bytes])=>` and `const [low, high] = pair` go
- * by an iterator and an answer a word, and V8 makes them all until it has compiled the function,
- * which over a program's load is most of them: ReadFile 56 bytes a call, 87 000 calls. The
- * sources keep the form that reads well; a bundle has `const low = list[0]` in its place.
+ * Lists read by their numbers. `([handle, , bytes])=>`, `const [low, high] = pair`,
+ * `[a, b] = [b, a]` and `for (const one of list)` go through an iterator and an answer an element, which V8 makes until
+ * it has compiled the function, and over a program's load that is most of its calls: 168 bytes
+ * for three arguments taken apart, 288 for a loop over five. The sources keep the forms that read
+ * well; a bundle has `list[0]` and a count in their place, and makes nothing for either.
  *
- * What is no array - a Set, a Map's walk - is made one first. A handler's list is always one
- * (`argumentArray`), so nothing is asked of it.
+ * What is no array - a Map, a Set, a generator - is told as it runs (`$list`, `$steps`) and gone
+ * through as it was, one thing apart: a loop left early does not close its iterator. A generator
+ * that ends something in a `finally` is no loop's here (the test says so of the whole tree).
  */
 
 import { readFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
+import { $list, $steps } from '../src/system/lists.js';
 
-/** What a list is called in the code written anew, numbered through a file. */
-const LIST = '$list';
+/** What rewritten code calls, by its name, on one line. */
+const HELPERS = Object.fromEntries([$list, $steps].map(one=>
+    [one.name, String(one).replace(/\s+/g, ' ')]));
 
-/** @param {ts.Node} node @returns {node is ts.FunctionLikeDeclaration} */
-const isFunction = node=>ts.isArrowFunction(node) || ts.isFunctionExpression(node)
-    || ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node)
-    || ts.isConstructorDeclaration(node) || ts.isSetAccessorDeclaration(node);
+const CONSTANTS = new Set([ts.SyntaxKind.TrueKeyword, ts.SyntaxKind.FalseKeyword,
+    ts.SyntaxKind.NullKeyword]);
 
-/** Whether a default is the same whenever it is worked out. @param {ts.Expression} value */
-const isConstant = value=>ts.isLiteralExpression(value) || value.kind === ts.SyntaxKind.TrueKeyword
-    || value.kind === ts.SyntaxKind.FalseKeyword || value.kind === ts.SyntaxKind.NullKeyword
-    || ts.isArrayLiteralExpression(value) && value.elements.length === 0
-    || ts.isObjectLiteralExpression(value) && value.properties.length === 0
-    || ts.isIdentifier(value) && value.text === 'undefined';
+/** The functions themselves, for a file that stands alone. @param {string[]} names */
+const inFull = names=>names.map(name=>HELPERS[name]).join(' ');
+
+/** Whether a function is a generator, whose list is taken apart as it is called, not as it runs.
+ * @param {ts.Node} node */
+const generates = node=>ts.isFunctionLike(node)
+    && /** @type {ts.FunctionLikeDeclaration} */ (node).asteriskToken !== undefined;
 
 /** The names `handler:` is given in a file. @param {ts.SourceFile} source */
 function namedHandlers(source){
     /** @type {Set<string>} */
-    const names = new Set();
+    const names = new Set(['handler']);
     /** @param {ts.Node} node */
     const visit = node=>{
         if (ts.isPropertyAssignment(node) && node.name.getText(source) === 'handler'
@@ -43,261 +47,267 @@ function namedHandlers(source){
         {
             names.add(node.initializer.text);
         }
-        else if (ts.isShorthandPropertyAssignment(node) && node.name.text === 'handler')
-        {
-            names.add('handler');
-        }
         ts.forEachChild(node, visit);
     };
     visit(source);
     return names;
 }
 
-/**
- * Whether a function is a handler: a table's `handler`, or a constant or a function of a name
- * some `handler` in the file is given.
- *
- * @param {ts.FunctionLikeDeclaration} node @param {Set<string>} named
- */
-function isHandler(node, named){
-    const owner = ts.isMethodDeclaration(node) || ts.isFunctionDeclaration(node) ? node
-        : node.parent;
-    if (ts.isMethodDeclaration(owner) || ts.isPropertyAssignment(owner))
-    {
-        return owner.name.getText() === 'handler';
-    }
-    return (ts.isFunctionDeclaration(owner) || ts.isVariableDeclaration(owner))
-        && owner.name !== undefined && named.has(owner.name.getText());
-}
+/** What a function is made under. @param {ts.Node} fn @param {ts.SourceFile} source */
+const nameOf = (fn, source)=>(ts.isFunctionLike(fn) && fn.name ? fn.name
+    : ts.isPropertyAssignment(fn.parent) || ts.isVariableDeclaration(fn.parent)
+        ? fn.parent.name : undefined)?.getText(source) ?? '';
 
 /**
- * `code` with its lists taken apart by number; the lines stay where they were.
+ * `code` with every list it takes apart or goes through read by number; its lines stay where
+ * they were, and what it calls stands on its last.
  *
- * @param {string} code @param {string} [name]  the file's
+ * @param {string} code @param {string} [file]
+ * @param {(names: string[]) => string} [helpers]  how that is said: the functions themselves
  */
-export function listsByNumber(code, name = 'a.js'){
-    if (!/\[[^[\]]*\]\s*(?:=|,|\)|of\b)/.test(code))
+export function listsByNumber(code, file = 'a.js', helpers = inFull){
+    if (!/[[]|\bof\b/.test(code))
     {
         return code;
     }
-    const source = ts.createSourceFile(name, code, ts.ScriptTarget.Latest, true);
+    const source = ts.createSourceFile(file, code, ts.ScriptTarget.Latest, true);
+    /** @type {Set<string>} */
+    const used = new Set();
     const handlers = namedHandlers(source);
-    let lists = 0;
+    let made = 0;
+    const fresh = (/** @type {string} */ stem)=>`$${stem}${++made}`;
+    /** What needs a helper, by its call. @param {string} name @param {string} of */
+    const helped = (name, of)=>{
+        used.add(name);
+        return `${name}(${of})`;
+    };
 
     /**
-     * What a pattern declares, as `name = value` each: its list's name, read by number.
+     * A node's own text, what is in it written anew.
      *
-     * @param {ts.ArrayBindingPattern} pattern @param {string} list
+     * @param {ts.Node} node @returns {string}
+     */
+    const text = node=>{
+        /** @type {{ from: number, to: number, put: string }[]} */
+        const edits = [];
+        ts.forEachChild(node, child=>{
+            const put = written(child);
+            if (put !== null)
+            {
+                edits.push({ from: child.getStart(source), to: child.end, put });
+            }
+        });
+        const start = node.getStart(source);
+        let out = '';
+        let at = start;
+        for (const { from, to, put } of edits)
+        {
+            out += code.slice(at, from) + put;
+            at = to;
+        }
+        return out + code.slice(at, node.end);
+    };
+    /** @param {ts.Node} node */
+    const anew = node=>written(node) ?? text(node);
+
+    /**
+     * The declarators that give a pattern's names what a list has, each by its number.
+     *
+     * @param {ts.ArrayBindingPattern} pattern @param {string} list  a name that holds it
      * @returns {string[]}
      */
-    const declared = (pattern, list)=>pattern.elements.flatMap((one, index)=>{
+    const takenApart = (pattern, list)=>pattern.elements.flatMap((one, index)=>{
         if (ts.isOmittedExpression(one))
         {
             return [];
         }
+        if (one.dotDotDotToken)
+        {
+            // Copied first, which makes a hole undefined as an iterator does.
+            return [`${one.name.getText(source)} = [...${list}].slice(${index})`];
+        }
         const read = `${list}[${index}]`;
-        // A hole is undefined in what is left, as an iterator answers it.
-        const value = one.dotDotDotToken ? `[...${list}.slice(${index})]`
-            : one.initializer ? `${read} === undefined ? ${written(one.initializer)} : ${read}`
-                : read;
-        return ts.isArrayBindingPattern(one.name) ? takenApart(one.name, value, false)
-            : [`${written(one.name)} = ${value}`];
+        const value = one.initializer
+            ? `${read} === undefined ? ${anew(one.initializer)} : ${read}` : read;
+        if (!ts.isArrayBindingPattern(one.name))
+        {
+            return [`${anew(one.name)} = ${value}`];
+        }
+        const inner = fresh('l');
+        return [`${inner} = ${helped('$list', value)}`, ...takenApart(one.name, inner)];
     });
 
-    /**
-     * The declarations a pattern is, of the list `value` answers.
-     *
-     * @param {ts.ArrayBindingPattern} pattern @param {string} value @param {boolean} known
-     */
-    const takenApart = (pattern, value, known)=>{
-        const list = `${LIST}${++lists}`;
-        if (known)
-        {
-            return [`${list} = ${value}`, ...declared(pattern, list)];
-        }
-        const given = `${LIST}${++lists}`;
-        return [`${given} = ${value}`, `${list} = ${asArray(given)}`, ...declared(pattern, list)];
-    };
-    /** @param {string} given */
-    const asArray = given=>`Array.isArray(${given}) ? ${given} : [...${given}]`;
+    /** The line breaks a pattern had, put where it is taken apart. @param {ts.Node} node */
+    const breaks = node=>'\n'.repeat(node.getText(source).split('\n').length - 1);
+    /** As many line breaks after `now` as `was` had more. @param {string} was @param {string} now */
+    const keepLines = (was, now)=>now + '\n'.repeat(
+        Math.max(0, was.split('\n').length - now.split('\n').length));
 
-    /**
-     * The items of a list written out, each for one name of the pattern beside it: null where
-     * they do not stand so.
-     *
-     * @param {ts.Expression} value @param {number} count
-     */
-    const itemsOf = (value, count)=>(ts.isArrayLiteralExpression(value)
-        && count > 0 && value.elements.length === count && !value.elements.some(item=>
-        ts.isSpreadElement(item) || ts.isOmittedExpression(item)) ? value.elements : null);
-
-    /** @param {ts.VariableDeclaration} node */
-    const declaration = node=>{
-        const pattern = /** @type {ts.ArrayBindingPattern} */ (node.name);
-        const value = /** @type {ts.Expression} */ (node.initializer);
-        const items = pattern.elements.every(one=>ts.isBindingElement(one) && !one.initializer
-            && !one.dotDotDotToken && ts.isIdentifier(one.name))
-            ? itemsOf(value, pattern.elements.length) : null;
-        const names = items ? pattern.elements.map((one, index)=>
-            `${written(/** @type {ts.BindingElement} */ (one).name)} = ${written(items[index])}`)
-            : takenApart(pattern, written(value), false);
-        return names.join(', ');
-    };
-
-    /** `[a, b] = [b, a];` as a statement. @param {ts.BinaryExpression} node @returns {string | null} */
-    const assignment = node=>{
-        const targets = /** @type {ts.ArrayLiteralExpression} */ (node.left).elements;
-        if (targets.some(one=>!(ts.isIdentifier(one) || ts.isPropertyAccessExpression(one)
-            || ts.isElementAccessExpression(one) || ts.isOmittedExpression(one))))
+    /** @param {ts.FunctionLikeDeclaration} fn @returns {string | null} */
+    const functionOf = fn=>{
+        const lists = fn.parameters.filter(one=>ts.isArrayBindingPattern(one.name));
+        if (lists.length === 0 || !fn.body || generates(fn)
+            // A later parameter's own value that reads the names of one before it.
+            || fn.parameters.some((one, at)=>one.initializer && at > fn.parameters.indexOf(lists[0])
+                && !ts.isLiteralExpression(one.initializer)
+                && !CONSTANTS.has(one.initializer.kind)))
         {
             return null;
         }
-        const items = itemsOf(node.right, targets.length);
+        const whole = handlers.has(nameOf(fn, source));
         /** @type {string[]} */
-        const values = [];
-        /** @type {string[]} */
-        const reads = [];
-        if (items)
+        const names = [];
+        let head = '';
+        let at = fn.getStart(source);
+        for (const one of fn.parameters)
         {
-            for (const item of items)
+            const pattern = one.name;
+            if (ts.isArrayBindingPattern(pattern))
             {
-                const kept = `${LIST}${++lists}`;
-                values.push(`${kept} = ${written(item)}`);
-                reads.push(kept);
+                const list = fresh('l');
+                head += code.slice(at, pattern.getStart(source)) + list + breaks(pattern);
+                // The bridge hands a handler its own array, and a list with no name needs none.
+                const from = whole && one === fn.parameters[0] ? list : fresh('l');
+                const taken = takenApart(pattern, from);
+                names.push(...from !== list && taken.length > 0
+                    ? [`${from} = ${helped('$list', list)}`] : [], ...taken);
+                at = pattern.end;
             }
         }
-        else
+        const parameters = fn.parameters.filter(one=>one.initializer || !lists.includes(one));
+        // What stands between the patterns and the body: other parameters' own values.
+        for (const one of parameters.filter(each=>each.initializer
+            && each.initializer.getStart(source) >= at))
         {
-            const [given, list] = [`${LIST}${++lists}`, `${LIST}${++lists}`];
-            values.push(`${given} = ${written(node.right)}`, `${list} = ${asArray(given)}`);
-            reads.push(...targets.map((_, index)=>`${list}[${index}]`));
+            const { initializer } = /** @type {{ initializer: ts.Expression }} */ (one);
+            head += code.slice(at, initializer.getStart(source)) + anew(initializer);
+            at = initializer.end;
         }
-        return `{ const ${values.join(', ')}; ${targets.map((one, index)=>(
-            ts.isOmittedExpression(one) ? '' : `${written(one)} = ${reads[index]}; `)).join('')}}`;
+        const { body } = fn;
+        const start = body.getStart(source);
+        head += code.slice(at, start);
+        const declared = names.length > 0 ? ` let ${names.join(', ')};` : '';
+        return ts.isBlock(body) ? `${head}{${declared}${text(body).slice(1)}`
+            : `${head}{${declared} return (${anew(body)}); }`;
     };
 
     /**
-     * A statement or an expression with `names` declared ahead of it.
+     * `const [a, b] = list`, and of a pair written out no list at all.
      *
-     * @param {ts.Node} body @param {string} names
+     * @param {ts.VariableDeclaration} node @returns {string | null}
      */
-    const after = (body, names)=>{
-        const text = written(body);
-        return ts.isBlock(body) ? `{ ${names}${text.slice(1)}`
-            : ts.isStatement(body) ? `{ ${names}${text} }` : `{ ${names}return (${text}); }`;
-    };
-
-    /**
-     * A function's lists among its parameters; null for one that has none, for a generator,
-     * whose body begins once its caller has moved on, and where a default after the list is
-     * worked out, which may be of it.
-     *
-     * @param {ts.FunctionLikeDeclaration} node
-     */
-    const parameters = node=>{
-        const { parameters: all } = node;
-        const taken = all.filter(one=>ts.isArrayBindingPattern(one.name));
-        if (taken.length === 0 || !node.body || node.asteriskToken
-            || all.slice(all.indexOf(taken[0]) + 1).some(({ initializer })=>
-                initializer && !isConstant(initializer)))
+    const declarationOf = node=>{
+        const { name, initializer } = node;
+        if (!ts.isArrayBindingPattern(name) || !initializer)
         {
             return null;
         }
-        /** @type {Map<ts.Node, string>} */
-        const instead = new Map();
-        const names = taken.map((one, index)=>{
-            const pattern = /** @type {ts.ArrayBindingPattern} */ (one.name);
-            const list = `${LIST}${++lists}`;
-            instead.set(pattern, list);
-            const known = index === 0 && one === node.parameters[0] && isHandler(node, handlers);
-            const whole = declared(pattern, list);
-            const asked = `if (!Array.isArray(${list})) ${list} = [...${list}]; `;
-            return whole.length === 0 ? '' : `${known ? '' : asked}let ${whole.join(', ')}; `;
-        }).join('');
-        instead.set(node.body, after(node.body, names));
-        return pieces(node, instead);
+        /** @type {ts.Expression} */
+        let from = initializer;
+        while (ts.isParenthesizedExpression(from))
+        {
+            from = from.expression;
+        }
+        const was = node.getText(source);
+        if (ts.isArrayLiteralExpression(from) && from.elements.length > 0 && !from.elements.some(one=>ts.isSpreadElement(one)
+            || ts.isOmittedExpression(one)) && from.elements.length >= name.elements.length
+            && name.elements.every(one=>!ts.isOmittedExpression(one) && !one.dotDotDotToken
+                && !one.initializer && ts.isIdentifier(one.name)))
+        {
+            return keepLines(was, from.elements.map((value, index)=>{
+                const one = /** @type {ts.BindingElement | undefined} */ (name.elements[index]);
+                return `${one ? one.name.getText(source) : fresh('l')} = ${anew(value)}`;
+            }).join(', '));
+        }
+        const list = fresh('l');
+        return keepLines(was, [`${list} = ${helped('$list', anew(initializer))}`,
+            ...takenApart(name, list)].join(', '));
     };
 
     /**
-     * A node as it is written, with other text for some of what it is made of. No line is lost.
+     * `[a, b] = [b, a];` as a statement: every value first, then each to its place, whose own
+     * object and key are read as it is come to.
      *
-     * @param {ts.Node} node @param {Map<ts.Node, string>} [instead]
-     * @returns {string}
+     * @param {ts.ExpressionStatement} node @returns {string | null}
      */
-    const pieces = (node, instead)=>{
-        let text = '';
-        let at = node.getStart(source);
-        /** @param {ts.Node} child @returns {void} */
-        const visit = child=>{
-            const from = child.getStart(source);
-            const own = instead?.get(child);
-            if (own === undefined && instead && [...instead.keys()].some(one=>
-                one !== child && one.pos >= child.pos && one.end <= child.end))
-            {
-                ts.forEachChild(child, visit);
-                return;
-            }
-            text += code.slice(at, from) + (own === undefined ? written(child)
-                : onItsLines(own, code.slice(from, child.end)));
-            at = child.end;
-        };
-        ts.forEachChild(node, visit);
-        return text + code.slice(at, node.end);
+    const assignmentOf = node=>{
+        const { expression } = node;
+        if (!ts.isBinaryExpression(expression)
+            || expression.operatorToken.kind !== ts.SyntaxKind.EqualsToken
+            || !ts.isArrayLiteralExpression(expression.left)
+            || !expression.left.elements.every(one=>ts.isIdentifier(one)
+                || ts.isPropertyAccessExpression(one) || ts.isElementAccessExpression(one)
+                || ts.isOmittedExpression(one)))
+        {
+            return null;
+        }
+        const { left: { elements: places }, right } = expression;
+        const items = ts.isArrayLiteralExpression(right) && right.elements.length > 0
+            && right.elements.length >= places.length
+            && !right.elements.some(one=>ts.isSpreadElement(one) || ts.isOmittedExpression(one))
+            ? right.elements : null;
+        const list = fresh('l');
+        const held = items?.map(()=>fresh('l')) ?? places.map((_, index)=>`${list}[${index}]`);
+        const values = items ? items.map((one, index)=>`${held[index]} = ${anew(one)}`).join(', ')
+            : `${list} = ${helped('$list', anew(right))}`;
+        return keepLines(node.getText(source), `{ const ${values}; ${places.map((one, index)=>(
+            ts.isOmittedExpression(one) ? '' : `${anew(one)} = ${held[index]}; `)).join('')}}`);
     };
 
-    /** @param {string} text */
-    const linesIn = text=>text.split('\n').length - 1;
-    /** `text` with the lines `was` had and it has not. @param {string} text @param {string} was */
-    const onItsLines = (text, was)=>text + '\n'.repeat(Math.max(0, linesIn(was) - linesIn(text)));
+    /** @param {ts.ForOfStatement} node @returns {string | null} */
+    const loopOf = node=>{
+        const { initializer, statement } = node;
+        if (node.awaitModifier || !ts.isVariableDeclarationList(initializer))
+        {
+            return null;
+        }
+        const [list, steps, at, step] = ['l', 's', 'i', 'r'].map(fresh);
+        const kind = (initializer.flags & ts.NodeFlags.Const) !== 0 ? 'const' : 'let';
+        const { name } = initializer.declarations[0];
+        const value = `${steps} === null ? ${list}[${at}] : ${step}.value`;
+        const one = fresh('l');
+        const bound = ts.isArrayBindingPattern(name)
+            ? [`${one} = ${helped('$list', value)}`, ...takenApart(name, one)].join(', ')
+            : `${anew(name)} = ${value}`;
+        // In its parentheses: `in` is not read as an operator in a loop's head.
+        const head = `for (let ${list} = (${anew(node.expression)}), ${steps} = ${
+            helped('$steps', list)}, ${at} = 0, ${step}; ${steps} === null ? ${at} < ${
+            list}.length : !(${step} = ${steps}.next()).done; ${at}++)`;
+        const was = code.slice(node.getStart(source), statement.getStart(source));
+        const body = ts.isBlock(statement) ? text(statement).slice(1) : `${anew(statement)} }`;
+        return `${keepLines(was, head)}{ ${kind} ${bound};${body}`;
+    };
 
-    /** @param {ts.Node} node @returns {string} */
+    /** A node written anew, or null where it stays as `text` has it. @param {ts.Node} node */
     const written = node=>{
-        const was = code.slice(node.getStart(source), node.end);
-        if (!was.includes('['))
-        {
-            return was;
-        }
-        let text = null;
-        if (isFunction(node))
-        {
-            text = parameters(node);
-        }
-        else if (ts.isVariableDeclaration(node) && ts.isArrayBindingPattern(node.name)
-            && node.initializer)
-        {
-            text = declaration(node);
-        }
-        else if (ts.isForOfStatement(node) && ts.isVariableDeclarationList(node.initializer)
-            && ts.isArrayBindingPattern(node.initializer.declarations[0].name))
-        {
-            const pattern = node.initializer.declarations[0].name;
-            const kind = node.initializer.getText(source).startsWith('let') ? 'let' : 'const';
-            const list = `${LIST}${++lists}`;
-            const names = takenApart(pattern, list, false);
-            text = pieces(node, new Map(/** @type {[ts.Node, string][]} */ ([[pattern, list],
-                [node.statement, after(node.statement, `${kind} ${names.join(', ')}; `)]])));
-        }
-        else if (ts.isExpressionStatement(node) && ts.isBinaryExpression(node.expression)
-            && node.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken
-            && ts.isArrayLiteralExpression(node.expression.left))
-        {
-            text = assignment(node.expression);
-        }
-        return text === null ? pieces(node) : onItsLines(text, was);
+        const own = ts.isFunctionLike(node)
+            ? functionOf(/** @type {ts.FunctionLikeDeclaration} */ (node))
+            : ts.isVariableDeclaration(node) ? declarationOf(node)
+                : ts.isForOfStatement(node) ? loopOf(node)
+                    : ts.isExpressionStatement(node) ? assignmentOf(node) : null;
+        return own ?? (ts.forEachChild(node, ()=>true) ? text(node) : null);
     };
-    const start = source.getStart(source);
-    return code.slice(0, start) + written(source) + code.slice(source.end);
+
+    const before = code.slice(0, source.getStart(source));
+    const out = text(source);
+    return out === code.slice(source.getStart(source), source.end) ? code
+        : `${before}${out}${code.slice(source.end)}${
+            used.size > 0 ? helpers([...used]) : ''}`;
 }
 
+/** The module a bundle has them from, once. */
+const SHARED = JSON.stringify(fileURLToPath(new URL('../src/system/lists.js', import.meta.url)));
+
 /**
- * What writes every list of a bundle anew.
+ * What reads every list of a bundle by number.
  *
  * @returns {import('esbuild').Plugin}
  */
 export const listsOfBundle = ()=>({ name: 'lists-by-number', setup(build){
     build.onLoad({ filter: /\.js$/, namespace: 'file' }, async({ path })=>{
         const code = await readFile(path, 'utf8');
-        const contents = listsByNumber(code, path);
+        const contents = listsByNumber(code, path,
+            names=>`import { ${names.join(', ')} } from ${SHARED};`);
         return contents === code ? undefined : { contents };
     });
 } });

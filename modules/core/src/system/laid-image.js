@@ -36,6 +36,9 @@ const PAGE = 0x1000;
  *     imageBaseAt: number, width: 4 | 8, writable: [number, number][] }} LaidLayout
  */
 
+/** The numbers of a relocation block (`relocationBlocks`). */
+const BLOCK = 3;
+
 /**
  * Any range of a laid-out image, read from its file by offset, its fixups applied as
  * Windows applies them when a page is read in (one cut by the range's edge completed
@@ -52,8 +55,14 @@ export function laidRanges(file, layout){
     const unrelocated = (rva, out)=>{
         out.fill(0);
         let here = true;
-        for (const [at, offset, length] of runs)
+        // By index, here and over the blocks: asked at every page brought in, where an iterator
+        // and a block unpacked for each were 170 KB a page by code V8 has not compiled.
+        for (let k = 0; k < runs.length; k++)
         {
+            const run = runs[k];
+            const at = run[0];
+            const offset = run[1];
+            const length = run[2];
             const from = Math.max(rva, at);
             const to = Math.min(rva + out.length, at + length, size);
             if (from < to)
@@ -134,16 +143,19 @@ export function laidRanges(file, layout){
         };
         if (table)
         {
-            for (const [pageRva, entries] of blocks)
+            for (let block = 0; block < blocks.length; block += BLOCK)
             {
+                const pageRva = blocks[block];
                 if (pageRva >= end || pageRva + PAGE + 8 <= rva)
                 {
                     continue;
                 }
-                for (let start = 0; start < entries[1]; start += table.length)
+                const entries = blocks[block + 1];
+                const length = blocks[block + 2];
+                for (let start = 0; start < length; start += table.length)
                 {
-                    const read = table.subarray(0, Math.min(table.length, entries[1] - start));
-                    if (!unrelocated(entries[0] + start, read))
+                    const read = table.subarray(0, Math.min(table.length, length - start));
+                    if (!unrelocated(entries + start, read))
                     {
                         return false;
                     }
@@ -165,16 +177,16 @@ export function laidRanges(file, layout){
 }
 
 /**
- * The relocation blocks of an image to be moved, each [page RVA, [entries' RVA,
- * their length]], checked whole as `applyRelocations` checks them.
+ * The relocation blocks of an image to be moved, `BLOCK` numbers each: its page's RVA, its
+ * entries' RVA and their length, checked whole as `applyRelocations` checks them.
  *
  * @param {{ address: number, size: number }} directory
  * @param {(rva: number, out: Uint8Array) => boolean} read  the image unrelocated
  * @param {Uint8Array} table
- * @returns {[number, [number, number]][] | null}
+ * @returns {number[] | null}
  */
 function relocationBlocks(directory, read, table){
-    /** @type {[number, [number, number]][]} */
+    /** @type {number[]} */
     const blocks = [];
     const head = table.subarray(0, 8);
     const view = new DataView(head.buffer, head.byteOffset, head.byteLength);
@@ -211,7 +223,7 @@ function relocationBlocks(directory, read, table){
                 }
             }
         }
-        blocks.push([pageRva, [block + 8, blockSize - 8]]);
+        blocks.push(pageRva, block + 8, blockSize - 8);
         block += blockSize;
     }
     return blocks;

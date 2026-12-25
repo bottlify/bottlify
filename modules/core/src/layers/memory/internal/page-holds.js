@@ -36,6 +36,8 @@
  *     its range where it lies (not stashed, not done): one load, the look a closed range
  *     makes before asking `reads`
  * @property {() => boolean} closed  whether it closed: it reads nothing then
+ * @property {() => void} [send]  has the other thread told of the lends it has not heard of, or
+ *     copies them where that cannot be now: they read their ranges in place no more
  * @property {(() => void) | null} [look]  set by the first hold: opens the ranges whose reads
  *     have ended, a few loads, to be called where the reader hears of its lends' progress
  */
@@ -79,8 +81,8 @@ const WALKED_PAGES = 16;
 
 /**
  * @param {Object} options
- * @param {(address: number, length: number) => boolean} options.close  Hold whole pages.
- *     Preserve existing holds. On failure return false without closing new pages.
+ * @param {(address: number, length: number) => true | string} options.close  Hold whole pages.
+ *     Preserve existing holds. On failure answer why, without closing new pages.
  * @param {(address: number, length: number) => void} options.open  Open held pages.
  * @param {(detail: string) => void} options.lost  Report a reader that timed out
  *     before the write proceeds over unread bytes.
@@ -159,6 +161,8 @@ export function createPageHolds({ close, open: release, lost, held = ()=>true,
      */
     const figures = { held: 0, waited: 0, waitedMs: 0, maxWaitMs: 0, timedOut: 0, refused: 0,
         untested: 0, faulted: 0, raced: 0, rewritten: 0 };
+    /** The holds refused, by why. @type {Record<string, number>} */
+    const refusedFor = {};
     /** The stores that waited and their milliseconds, by what the lend was. @type {Record<string, { waited: number, ms: number }>} */
     const waitedBy = {};
 
@@ -431,9 +435,11 @@ export function createPageHolds({ close, open: release, lost, held = ()=>true,
                 figures.rewritten++;
                 return REWRITTEN;
             }
-            if (!close(address, length))
+            const answer = close(address, length);
+            if (answer !== true)
             {
                 figures.refused++;
+                refusedFor[answer] = (refusedFor[answer] ?? 0) + 1;
                 return null;
             }
             const hold = recordOf(address, length, reader, false);
@@ -466,6 +472,23 @@ export function createPageHolds({ close, open: release, lost, held = ()=>true,
             {
                 open(first, end - first);
             }
+        },
+        /**
+         * What a thread that waits for pages does at each look: the readers told of every lend,
+         * and the ranges read by now opened, which lets their pages go - nobody else opens them.
+         * Whether some are still read.
+         */
+        readsOut(){
+            for (const reader of readers)
+            {
+                reader.closed() || reader.send?.();
+            }
+            // All of them, not the few a store looks at: any page serves the wait.
+            if (making === null || making.lend >= 0)
+            {
+                lookAt(left());
+            }
+            return left() > 0;
         },
         /**
          * The program's access to a page it held: the page claimed of its readers and
@@ -512,6 +535,8 @@ export function createPageHolds({ close, open: release, lost, held = ()=>true,
          * stay flat: a report keeps only a flat table of a layer's).
          */
         figures: ()=>({ ...figures, holds: left(),
+            refusedFor: Object.entries(refusedFor).sort((a, b)=>b[1] - a[1])
+                .map(([why, count])=>`${why} ${count}`).join(', '),
             waitedBy: Object.entries(waitedBy)
                 .sort((a, b)=>b[1].ms - a[1].ms)
                 .map(([kind, by])=>`${kind} ${by.waited} (${by.ms.toFixed(0)} ms)`).join(', ') }),

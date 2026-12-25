@@ -151,6 +151,9 @@ export const KIND = Object.freeze({
     WRITE_BACK: 5,
     /** A played frame's number, clock words and optional device figures. */
     PRESENT: 6,
+    /** What another root's calls after this follow, and what this one's do (`order.js`). */
+    PASSED: 7,
+    FOLLOWS: 8,
 });
 
 /**
@@ -164,8 +167,18 @@ export const CALLS_BYTES = 2 << 20;
 /** The bytes of a root's ring back: answers, presents and diagnostics, a few a frame. */
 export const REPLIES_BYTES = 256 << 10;
 
+const NO_BYTES = new Uint8Array(0);
+
+/** A wait for room in a ring this long is counted apart: the other side stood. */
+const LONG_WAIT_MS = 1000;
+
 /** A record's tail: its kind, its number, its time. */
 const TAIL = 16;
+
+/** The bytes a side that defers its replies holds from the start for why it failed, and how much
+ * of that text goes: a character is three bytes at most. */
+const LAST_WORDS_BYTES = 8192;
+const LAST_WORDS = 2500;
 
 /** @param {import('@bottlify/cellar').Ring} ring */
 const checkAlign = ring=>{
@@ -176,15 +189,41 @@ const checkAlign = ring=>{
     }
 };
 
+/** @param {GatherRun | null} run @returns {ByteRange | null}  none where it is short already */
+const lastWordsOf = run=>{
+    const range = run && new ByteRange(run);
+    try
+    {
+        range?.reserve(LAST_WORDS_BYTES);
+        return range;
+    }
+    catch (e){
+        if (!roomDenied(e))
+        {
+            throw e;
+        }
+        return null;
+    }
+};
+
+/**
+ * What closes a ring once its queued writes are done.
+ * @param {{ close(after?: () => void): void }} side @param {(() => void) | undefined} after
+ */
+const closingOf = (side, after)=>()=>side.close(after);
+
 /**
  * Only worker replies can defer an unfinished record in the run.
  * @param {import('@bottlify/cellar').RingMemory} memory
  * @param {{ strings?: number, whileFull?: (() => void) | null, now?: () => number,
- *     identity?: import('@bottlify/cellar').Identity, replies?: GatherRun | null }} [options]
- *     `whileFull` services calls during a wait and requires a room bell.
+ *     identity?: import('@bottlify/cellar').Identity, replies?: GatherRun | null,
+ *     outside?: import('./read-back.js').Outside }} [options]
+ *     `whileFull` services calls during a wait and requires a room bell. `outside`: how a wait
+ *     for room is made. What is written then is never a view of the program's memory: that goes
+ *     by its address (`GuestSpan`), read once there is room.
  */
 export function openRingOut(memory, { strings = Infinity, whileFull = null, identity,
-    now = ()=>performance.now(), replies = null } = {})
+    now = ()=>performance.now(), replies = null, outside = wait=>wait() } = {})
 {
     const ring = openRing(memory, identity && { side: 'writer', identity });
     checkAlign(ring);
@@ -193,11 +232,18 @@ export function openRingOut(memory, { strings = Infinity, whileFull = null, iden
     /** What a wait for room serves, made once. */
     const serving = whileFull ? { serve: whileFull } : undefined;
     let closed = false;
+    /** What a wait for room is of, which makes no closure of a write. */
+    let wanted = 0;
+    /** @type {Uint8Array} */
+    let left = NO_BYTES;
+    const reserving = ()=>record.reserveWaiting(wanted, Infinity, record.maxField, serving);
+    const writing = ()=>record.writeWaiting(left, Infinity, serving);
     /**
-     * Records published and those that went in more than one part, the waits for room and
-     * their milliseconds.
+     * Records published and those that went in more than one part, the waits for room, their
+     * milliseconds in all and of the longest, and those past `LONG_WAIT_MS`.
      */
-    const figures = { records: 0, parts: 0, waited: 0, waitedMs: 0 };
+    const figures = { records: 0, parts: 0, waited: 0, waitedMs: 0, waitedMost: 0,
+        waitedLong: 0 };
 
     /**
      * The ring found closed - by the played side, or by the run for a played side that
@@ -209,13 +255,12 @@ export function openRingOut(memory, { strings = Infinity, whileFull = null, iden
     const ended = e=>{
         if (!(e instanceof RingClosed) && !closed)
         {
+            // The ring stays open: a reply refused room may go later, and why this side fails
+            // has to be read.
             if (replies)
             {
-                closed = true;
                 writer.drop();
-                pending?.dispose();
-                pending = null;
-                ring.close();
+                abandon();
             }
             throw e;
         }
@@ -229,28 +274,39 @@ export function openRingOut(memory, { strings = Infinity, whileFull = null, iden
     };
     /** @param {number} started */
     const waited = started=>{
+        const ms = now() - started;
         figures.waited++;
-        figures.waitedMs += now() - started;
+        figures.waitedMs += ms;
+        figures.waitedMost = Math.max(figures.waitedMost, ms);
+        figures.waitedLong += ms > LONG_WAIT_MS ? 1 : 0;
     };
     // A reply may have already published several parts. Continue that very
     // record before starting the next one, preserving the writer's dictionary.
     /** @type {ByteRange | null} */
     let pending = null;
     let prefix = 0;
+    /** The bytes the reply that last asked the run for memory had come to. */
+    let refused = 0;
     /** @type {ByteRange[]} */
     const queue = [];
     /** @type {Promise<void> | null} */
     let flushing = null;
+    /** Held for the last message, which has to go where the run has no memory left. */
+    let spare = lastWordsOf(replies);
+    /** Whether the last message is being written, or was. */
+    let last = false;
     /** @param {number} length */
     const defer = length=>{
         if (!pending)
         {
             prefix = queue.length ? 0 : record.length();
-            pending = new ByteRange(/** @type {GatherRun} */ (replies));
+            pending = last && spare ? spare : new ByteRange(/** @type {GatherRun} */ (replies));
+            spare = pending === spare ? null : spare;
         }
         const needed = pending.used + length;
         if (needed > pending.bytes.length)
         {
+            refused = prefix + needed + TAIL;
             pending.reserve(Math.max(128, needed + TAIL, pending.used * 2));
         }
         sink.bytes = pending.bytes;
@@ -311,7 +367,8 @@ export function openRingOut(memory, { strings = Infinity, whileFull = null, iden
                         return defer(length);
                     }
                     const started = now();
-                    at = record.reserveWaiting(length, Infinity, record.maxField, serving);
+                    wanted = length;
+                    at = outside(reserving);
                     waited(started);
                     if (at < 0)
                     {
@@ -343,7 +400,9 @@ export function openRingOut(memory, { strings = Infinity, whileFull = null, iden
                         return;
                     }
                     const started = now();
-                    const sent = record.writeWaiting(rest, Infinity, serving);
+                    left = rest;
+                    const sent = outside(writing);
+                    left = NO_BYTES;
                     waited(started);
                     if (!sent)
                     {
@@ -415,6 +474,7 @@ export function openRingOut(memory, { strings = Infinity, whileFull = null, iden
         if (pending)
         {
             queue.push(pending);
+            writer.sent();
             pending = null;
             sink.bytes = ring.bytes;
             flushing ??= flush();
@@ -427,6 +487,7 @@ export function openRingOut(memory, { strings = Infinity, whileFull = null, iden
         catch (e){
             ended(e);
         }
+        writer.sent();
         figures.records++;
         if (record.parts() > 1)
         {
@@ -446,6 +507,36 @@ export function openRingOut(memory, { strings = Infinity, whileFull = null, iden
     return {
         /** The writer a batch or a value is written with, in place in the ring. */
         writer,
+        /**
+         * Whether a reply refused room may be written again: one the ring holds whole once the
+         * reader made room, a longer one only where the run has memory for it, asked for here,
+         * as each try leaves a cut record behind.
+         */
+        roomAgain(){
+            if (refused <= ring.maxRecord || !replies)
+            {
+                return true;
+            }
+            const probe = new ByteRange(replies);
+            try
+            {
+                probe.reserve(refused);
+                return true;
+            }
+            catch (e){
+                if (!roomDenied(e))
+                {
+                    throw e;
+                }
+                return false;
+            }
+            finally
+            {
+                probe.dispose();
+            }
+        },
+        /** Whether the reply refused last is longer than the ring holds whole. */
+        refusedLong: ()=>refused > ring.maxRecord,
         /** Whether the last reply is still awaiting publication. */
         deferred: ()=>queue.length > 0,
 
@@ -470,13 +561,15 @@ export function openRingOut(memory, { strings = Infinity, whileFull = null, iden
         /**
          * The last message after a failure must stand alone. The discarded record
          * may have numbered strings and shapes the reader will never see.
-         * @param {object} message @param {number} time
+         * @param {{ type: string, message: string }} message @param {number} time
          */
         fail(message, time){
             writer.drop();
-            const last = createWriter(sink, { strings: 0 });
-            last.value(message, ()=>undefined);
-            last.finish();
+            last = true;
+            const alone = createWriter(sink, { strings: 0 });
+            alone.value({ ...message, message: message.message.slice(0, LAST_WORDS) },
+                ()=>undefined);
+            alone.finish();
             end(KIND.VALUE, 0, time);
         },
 
@@ -502,6 +595,22 @@ export function openRingOut(memory, { strings = Infinity, whileFull = null, iden
                 sink.run(bytes);
             }
             end(kind, 0, time);
+        },
+
+        /**
+         * A mark among the records, after every one published so far: what
+         * the reader is told in order with them. The writer must hold
+         * nothing unpublished.
+         *
+         * @param {number} number @param {number} kind
+         */
+        mark(number, kind){
+            if (closed)
+            {
+                return;
+            }
+            begin('a mark');
+            end(kind, number, 0);
         },
 
         /**
@@ -531,8 +640,18 @@ export function openRingOut(memory, { strings = Infinity, whileFull = null, iden
         /** Whether either side closed the ring. */
         closed: ()=>closed || ring.closed() || ring.otherGone(),
 
-        /** @param {() => void} [after]  once no queued write can touch the ring */
+        /**
+         * Closed at once, but for why this side failed where it still waits for room.
+         * @param {() => void} [after]  once no queued write can touch the ring
+         */
         close(after){
+            if (last && flushing && !closed)
+            {
+                flushing.then(closingOf(this, after));
+                return;
+            }
+            spare?.dispose();
+            spare = null;
             if (!closed)
             {
                 closed = true;
@@ -562,14 +681,15 @@ export function openRingOut(memory, { strings = Infinity, whileFull = null, iden
  */
 
 /** How long a record waits for a place to be gathered in, and how often it is asked for. */
-const GATHER_ROOM_MS = 10_000;
-const GATHER_LOOK_MS = 10;
+export const GATHER_ROOM_MS = 10_000;
+export const GATHER_LOOK_MS = 10;
 
 /**
  * The reading side of a ring. `take` is handed each record's kind, buffer, place,
  * length, number and time; a record in parts whole, gathered in a place of `run`'s
  * memory placed at the first, anew when one outgrows it, given back at `close`. `take`
- * answers false to keep the record past its call, until `resume`.
+ * answers false to keep the record past its call, until `resume`. One whose handling may wait for
+ * what comes after it lets the record go first (`letGo`).
  *
  * @param {import('@bottlify/cellar').RingMemory} memory
  * @param {(kind: number, buffer: ArrayBufferLike, start: number, length: number,
@@ -591,6 +711,8 @@ export function openRingIn(memory, take, run = null, identity = run?.identity){
     let refusedAt = -1;
     /** Whether a record taken is kept past its call. */
     let held = false;
+    /** Whether `take` has a record: a drain made from inside it would be given the same one. */
+    let taking = false;
     /** What the serving loop waits on while a record is held. @type {(() => void) | null} */
     let resumed = null;
     /** @type {Promise<void> | null} */
@@ -687,14 +809,14 @@ export function openRingIn(memory, take, run = null, identity = run?.identity){
 
     /**
      * Takes the records there are, `most` at the most, until one is held:
-     * how many.
+     * how many. None from inside `take`, whose record is the ring's next still.
      *
      * @param {number} [most]
      * @returns {number}
      */
     const drain = (most = Infinity)=>{
         let count = 0;
-        while (!held && count < most)
+        while (!held && !taking && count < most)
         {
             if (gone)
             {
@@ -715,8 +837,19 @@ export function openRingIn(memory, take, run = null, identity = run?.identity){
             const tail = at + length - TAIL;
             const read = bytes === ring.bytes ? words : gatheredWords;
             const kind = read.getUint32(tail, true);
-            const taken = take(kind, bytes.buffer, bytes.byteOffset + at, length - TAIL,
-                read.getUint32(tail + 4, true), read.getFloat64(tail + 8, true), read);
+            let taken;
+            let mine;
+            taking = true;
+            try
+            {
+                taken = take(kind, bytes.buffer, bytes.byteOffset + at, length - TAIL,
+                    read.getUint32(tail + 4, true), read.getFloat64(tail + 8, true), read);
+            }
+            finally
+            {
+                mine = taking;
+                taking = false;
+            }
             if (gone)
             {
                 break;
@@ -727,9 +860,20 @@ export function openRingIn(memory, take, run = null, identity = run?.identity){
                 heldBatch = kind === KIND.BATCH;
                 break;
             }
-            ring.release();
+            if (mine)
+            {
+                ring.release();
+            }
         }
         return count;
+    };
+    /** `take` has all it needs of its record: it leaves the ring now, and those after it may come. */
+    const letGo = ()=>{
+        if (taking && !gone)
+        {
+            taking = false;
+            ring.release();
+        }
     };
 
     /**
@@ -785,7 +929,10 @@ export function openRingIn(memory, take, run = null, identity = run?.identity){
 
     return {
         drain,
+        letGo,
         released,
+        /** Whether a record is being taken now: no other can be until it was. */
+        taking: ()=>taking,
 
         /** Gives back the record `take` kept, and goes on reading. */
         resume(){
@@ -857,6 +1004,9 @@ export function openRingIn(memory, take, run = null, identity = run?.identity){
          */
         wait: (seen, timeoutMs)=>ring.waitBell(seen,
             refusedAt < 0 ? timeoutMs : Math.min(timeoutMs, GATHER_LOOK_MS)),
+
+        /** Whether the other side's thread was said gone, not only its end closed. */
+        otherGone: ()=>ring.otherGone(),
 
         /** Whether a record is kept past its taking, or written and not taken yet. */
         unread: ()=>held || ring.held() > 0,

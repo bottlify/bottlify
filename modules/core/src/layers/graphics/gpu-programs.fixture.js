@@ -100,6 +100,7 @@ async function guestInRun(){
     // Past the frame table, which lies in the RAM's second 64 KiB.
     let heap = lent.ram.byteOffset + 0x60000;
     const memory = withPointers({
+        outsideFrames: (/** @type {() => any} */ wait)=>wait(),
         readBytes: (/** @type {number} */ at, /** @type {number} */ length)=>
             whole.slice(at, at + length),
         window: (/** @type {number} */ at, /** @type {number} */ length)=>

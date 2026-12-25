@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-import { wholeViews } from '../../../../system/whole-views.js';
+import { halvesOf, wordsOf } from '../../internal/buffer-words.js';
 import { createPacer } from './pacer.js';
 import { createFrameLatency } from './latency.js';
 import { FORMAT, createRunScreen, rectBytes } from './run-screen.js';
@@ -90,10 +90,6 @@ const six = value=>(value << 2) | (value >>> 4);
  *     composed once a frame, not at every draw of the burst.
  */
 
-/** A surface is expanded a row at a time, and a view made for every row would cost what it saves. */
-const halvesOf = wholeViews(Uint16Array);
-const wordsOf = wholeViews(Uint32Array);
-
 /** A 5-6-5 pixel as its B, G, R, A word, for every pixel there is; made when first needed. */
 let wide565 = new Uint32Array(0);
 
@@ -170,11 +166,11 @@ function expandWords(row, width, bitCount, palette, out, inAt, toAt){
         }
         return;
     }
-    const colours = paletteWords(palette);
-    const bytes = new Uint8Array(row.buffer, inAt, width);
+    const words = paletteWords(palette);
+    const from = inAt - row.byteOffset;
     for (let x = 0; x < width; x++)
     {
-        target[toAt + x] = colours[bytes[x]];
+        target[toAt + x] = words[row[from + x]];
     }
 }
 

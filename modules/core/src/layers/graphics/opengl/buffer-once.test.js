@@ -51,7 +51,7 @@ function shadowed(backend){
             const unlock = buffer.unlock;
             buffer.unlock = (/** @type {any} */ lock, /** @type {any[]} */ ...more)=>{
                 lock.data.set(source().subarray(lock.offset, lock.offset + lock.length));
-                return unlock(lock, ...more);
+                return unlock.call(buffer, lock, ...more);
             };
         }
         return buffer;

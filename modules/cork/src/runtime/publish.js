@@ -203,6 +203,12 @@ export function createPublish(state, onPublished){
             // Every block leaves at once (an instruction the other executor's
             // first): nothing to enter, nothing to keep.
             counts.publishMs += clock() - publishAt;
+            if (region.bytes === 0)
+            {
+                // Formed while its page was shut, open by now.
+                askAgain(one);
+                return 0;
+            }
             barrenAdd(eip, top, 'every block cut');
             return 0;
         }
@@ -350,7 +356,7 @@ export function createPublish(state, onPublished){
         }
         markCode(summary);
         // Only a low code page can coincide with an unchecked stack store.
-        if (codeBase === 0 && rt.loose && (stackPages.size > 0 || codeShared !== null))
+        if (codeBase === 0 && rt.loose && (stackPages.bounds.length > 0 || codeShared !== null))
         {
             for (const page of region.pages)
             {
