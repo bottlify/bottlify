@@ -3508,14 +3508,14 @@ export function createRenderer(services){
                 Math.ceil(buffer.desc.ByteWidth / 16) - first[declared.slot]) : 0;
             if (registers > declared.size)
             {
-                varies(VARIES.SIZE, declared.slot, registers);
+                varies(VARIES.REACH, declared.slot, registers);
             }
         }
         return variantLength === 0 ? '' : variantNamed(variantWords, variantLength);
     };
 
     /** What a variant's word says of a slot, in the order its key lists them. */
-    const VARIES = { MULTISAMPLED: 0, DEPTH: 1, BIAS: 2, STORED: 3, STENCIL: 4, SIZE: 5 };
+    const VARIES = { MULTISAMPLED: 0, DEPTH: 1, BIAS: 2, STORED: 3, STENCIL: 4, REACH: 5 };
     /** Two words for each thing a stage may say: its textures, samplers, views and buffers. */
     const variantWords = new Int32Array(2 * (128 + 16 + 64 + 14));
     let variantLength = 0;
@@ -3539,7 +3539,7 @@ export function createRenderer(services){
             variantFloatWord[0] = words[at + 1];
             lists[what].push(what === VARIES.BIAS ? `${slot}:${variantFloat[0]}`
                 : what === VARIES.STORED ? `${slot}:${storedFormats[words[at + 1]]}`
-                    : what === VARIES.SIZE ? `${slot}:${words[at + 1]}` : slot);
+                    : what === VARIES.REACH ? `${slot}:${words[at + 1]}` : slot);
         }
         return lists.map(list=>list.join(',')).join('|');
     });
