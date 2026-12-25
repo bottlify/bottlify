@@ -1511,10 +1511,6 @@ function stageConstantsOf(model){
 }
 
 /**
- * A frame's commands, in a list kept with its arena: an array emptied by its length gives
- * its storage back, and grew a new one every frame.
- */
-/**
  * A pass a frame records, the frame's arena's and written over by a later one: its colour to
  * clear to and its depth attachment with it.
  */
@@ -1541,6 +1537,10 @@ const emptyPass = pass=>{
 /** What a clear of a whole target clears it to, until the pass has it. */
 const CLEARED = { r: 0.5, g: 0.5, b: 0.5, a: 0.5 };
 
+/**
+ * A frame's commands, in a list kept with its arena: an array emptied by its length gives
+ * its storage back, and grew a new one every frame.
+ */
 class CommandList {
     constructor(){
         /** @type {any[]} The first `length` are the frame's. */
