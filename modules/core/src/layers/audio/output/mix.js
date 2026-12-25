@@ -39,7 +39,7 @@ export const SLOTS = 64;
 export const DEVICE_LEAD_MS = 80;
 
 /**
- * PCM ring per slot, in bytes. A power of two, so a byte offset wraps with a
+ * A queue's PCM ring, in bytes. A power of two, so a byte offset wraps with a
  * mask rather than a modulo. 1.5 s of 22 kHz mono, 0.37 s of 44.1 kHz stereo --
  * comfortably past the 200 ms of backlog the policy below allows to build up.
  */
@@ -83,7 +83,10 @@ export const RIGHT_CUT = 10;
 export const KIND = 11;
 export const KIND_QUEUE = 0;
 export const KIND_DMA = 1;
-/** Bytes: where the voice's mirror starts in the arena, and how long it is. */
+/**
+ * Where a voice's mirror, or a queue's ring, starts in the run's memory, in units of
+ * `ARENA_UNIT`; and how many bytes a mirror has.
+ */
 export const BASE = 12;
 export const LENGTH = 13;
 /** 1 to go round at the end, 0 to stop there. */
@@ -147,22 +150,19 @@ export const STATE_OPEN = 1;
 export const GAIN_SCALE = 65536;
 
 /**
- * The table's own words: the engine's (its output rate, where its arena's spans
- * lie and where their first byte is, and the identity of the thread that made
- * it) and the device's (its counts).
+ * The table's own words: the engine's (its output rate, where its two arenas
+ * lie, and the identity of the thread that made it) and the device's (its counts).
  */
 export const OUTPUT_RATE = 0;
 const ARENA_HEAD = 1;
-const ARENA_START = 2;
-const MAKER = 3;
-const ARENA_LENGTH = 4;
-const GLOBAL_ENGINE_WORDS = 5;
+const MAKER = 2;
+const RINGS_HEAD = 3;
+const GLOBAL_ENGINE_WORDS = 4;
 /**
- * The unit the arena's places are written in: 512 bytes, the spans' grain, which
- * both their head (at a page) and their first byte are multiples of, so a word
- * names a place in a memory of up to a TiB.
+ * The unit places in the run's memory are written in: 512 bytes, the spans' grain, so a word
+ * names one in a memory of up to a TiB.
  */
-const ARENA_UNIT = 512;
+export const ARENA_UNIT = 512;
 export const BLOCKS = 0;
 export const STARVED_BLOCKS = 1;
 export const STARVED_FRAMES = 2;
@@ -179,18 +179,25 @@ const GLOBAL_BYTES = CLAIMS_AT + Math.ceil(tableBytes(CLAIMS_SHAPE) / 64) * 64;
 
 const ENGINE_BYTES = seqlockBytes({ words: ENGINE_WORDS });
 const DEVICE_BYTES = seqlockBytes({ words: DEVICE_WORDS });
-const RING_BYTES = ringBytes({ capacity: SLOT_BYTES });
-export const SLOT_STRIDE = ENGINE_BYTES + DEVICE_BYTES + RING_BYTES;
+/** A queue's ring, a span while the queue is open. */
+export const RING_BYTES = ringBytes({ capacity: SLOT_BYTES });
+export const SLOT_STRIDE = ENGINE_BYTES + DEVICE_BYTES;
 
 /** @param {number} slot @returns {number} byte offset of that slot's engine words */
 export const slotOffset = slot=>GLOBAL_BYTES + slot * SLOT_STRIDE;
 
-// The arena, whose place and length the table names: the DMA voices' mirrors, Cellar spans in a
-// run of the run's memory of their own (`run.spans`, `reservedOf`), which any process's mixer
-// places its voices in and gives back as they close; a thread said gone has its spans given back
-// by the run's repair. It holds a generation's streaming buffers many times over (a sound
-// library's is a few hundred KiB) and many whole sounds; a buffer that does not fit plays through
-// the engine's queue.
+/**
+ * The arenas: the voices' mirrors in one, the queues' rings in the other, Cellar spans of the
+ * run's memory that grow a step at a time (`run.spans`), so an output holds what its sounds take.
+ * Any process's mixer places its own there and gives them back as they close; a thread said gone
+ * has its spans given back by the run's repair. The mirrors have the bottle's share
+ * (`reservedOf`), and one that does not fit plays through a queue; the rings have room for every
+ * slot's, a span taking a block of a power of two, so no mirror leaves a queue without one.
+ */
+export const ARENA_STEP = 1 << 20;
+const RING_BLOCK = 2 ** Math.ceil(Math.log2(RING_BYTES));
+export const RINGS_STEP = 4 * RING_BLOCK;
+export const RINGS_BYTES = SLOTS * RING_BLOCK;
 
 /**
  * The table's bytes: its words and the slots. Placed in the run's memory for
@@ -281,40 +288,53 @@ export function tableWords(table){
 }
 
 /**
- * A slot's three parts where they lie in a table: its engine words, its
- * device words and its PCM ring.
+ * A slot's two parts where they lie in a table: its engine words and its device words.
  *
  * @param {Uint8Array} table @param {number} slot
  */
 function slotParts(table, slot){
     const buffer = sharedOf(table);
     const at = table.byteOffset + slotOffset(slot);
-    const ring = openByteRing(ringMemoryAt(buffer, at + ENGINE_BYTES + DEVICE_BYTES));
-    return {
-        engine: openSeqlock({ buffer, at }),
-        device: openSeqlock({ buffer, at: at + ENGINE_BYTES }),
-        ring,
-        pcm: /** @type {Uint8Array} */ (ring.viewOf(Uint8Array)),
-    };
+    return { engine: openSeqlock({ buffer, at }),
+        device: openSeqlock({ buffer, at: at + ENGINE_BYTES }) };
+}
+
+/**
+ * The memory a table's arena lies in, as a thread reads it: the run's, whose buffer is another
+ * once it has grown; a table's own buffer where a reader has no more.
+ *
+ * @typedef {{ buffer: ArrayBufferLike }} SoundRam
+ */
+
+/** A new ring over `RING_BYTES` of `ram` at byte `at`, empty. @param {SoundRam} ram @param {number} at */
+export const layRing = (ram, at)=>void createRingMemory({ capacity: SLOT_BYTES, mode: 'bytes',
+    memory: /** @type {SharedArrayBuffer} */ (bufferReaching(ram, at + RING_BYTES)), at });
+
+/**
+ * A queue's ring where it lies, and its bytes.
+ *
+ * @param {SoundRam} ram @param {number} at
+ */
+export function ringIn(ram, at){
+    const buffer = /** @type {SharedArrayBuffer} */ (bufferReaching(ram, at + RING_BYTES));
+    const ring = openByteRing(ringMemoryAt(buffer, at));
+    return { ring, pcm: /** @type {Uint8Array} */ (ring.viewOf(Uint8Array)) };
 }
 
 /**
  * Lays a new table out over `table` (`TABLE_BYTES`, at a multiple of 64): its
- * words, and each slot's words and ring, every word 0, and where its arena lies:
- * the place of its spans (`run.spans`), their first byte and how many, which the
- * table's buffer reaches; and `maker`, the identity of the thread making it.
+ * words, and each slot's words, every word 0, and the places of its arenas'
+ * spans (`run.spans`); and `maker`, the identity of the thread making it.
  *
  * @param {Uint8Array} table @param {number} outputRate
- * @param {{ at: number, start: number, bytes: number }} arena @param {number} maker
+ * @param {{ arenaAt: number, ringsAt: number }} arenas @param {number} maker
  */
-export function createTable(table, outputRate, arena, maker){
+export function createTable(table, outputRate, { arenaAt, ringsAt }, maker){
     const buffer = sharedOf(table);
     const { byteOffset } = table;
-    const { at: head, start, bytes } = arena;
-    if (!(head > 0 && head % ARENA_UNIT === 0 && start % ARENA_UNIT === 0 && start > head
-        && bytes > 0 && bytes % ARENA_UNIT === 0 && start + bytes <= buffer.byteLength))
+    if (![arenaAt, ringsAt].every(at=>at > 0 && at % ARENA_UNIT === 0))
     {
-        throw new RangeError(`sound: an arena at ${head} the table's memory does not reach`);
+        throw new RangeError(`sound: arenas at ${arenaAt} and ${ringsAt}`);
     }
     const rate = openSeqlock(createSeqlockMemory({ words: GLOBAL_ENGINE_WORDS, memory: buffer,
         at: byteOffset }));
@@ -326,24 +346,18 @@ export function createTable(table, outputRate, arena, maker){
         const at = byteOffset + slotOffset(slot);
         createSeqlockMemory({ words: ENGINE_WORDS, memory: buffer, at });
         createSeqlockMemory({ words: DEVICE_WORDS, memory: buffer, at: at + ENGINE_BYTES });
-        createRingMemory({ capacity: SLOT_BYTES, mode: 'bytes', memory: buffer,
-            at: at + ENGINE_BYTES + DEVICE_BYTES });
     }
-    rate.write([outputRate, head / ARENA_UNIT, start / ARENA_UNIT, maker,
-        bytes / ARENA_UNIT]);
+    rate.write([outputRate, arenaAt / ARENA_UNIT, maker, ringsAt / ARENA_UNIT]);
 }
 
 /**
  * A table's parts as the engine opens them: its output rate, the device's
- * counts, and each slot's words and ring; where its arena's spans lie
- * (`arenaAt`), their first byte (`arenaStart`), and the arena's bytes from
- * there, which a voice's `BASE` counts from.
+ * counts, and each slot's words; and where the spans of its mirrors lie
+ * (`arenaAt`) and of its rings (`ringsAt`).
  *
  * @param {Uint8Array} table
- * @param {{ buffer: ArrayBufferLike } | null} [memory]  the table's, for a thread
- *     whose view of it may end before the arena: the memory grew since the thread last looked
  */
-export function tableViews(table, memory = null){
+export function tableViews(table){
     const buffer = sharedOf(table);
     const { byteOffset } = table;
     const slots = [];
@@ -353,18 +367,14 @@ export function tableViews(table, memory = null){
     }
     const rate = openSeqlock({ buffer, at: byteOffset });
     const words = copyOf(rate).look();
-    const arenaStart = words[ARENA_START] * ARENA_UNIT;
-    const arenaBytes = words[ARENA_LENGTH] * ARENA_UNIT;
     return {
         rate,
         counts: openSeqlock({ buffer, at: byteOffset + GLOBAL_ENGINE_BYTES }),
         claims: openTable({ buffer, at: byteOffset + CLAIMS_AT, ...CLAIMS_SHAPE }),
         slots,
         arenaAt: words[ARENA_HEAD] * ARENA_UNIT,
+        ringsAt: words[RINGS_HEAD] * ARENA_UNIT,
         maker: words[MAKER],
-        arenaStart,
-        arena: new Uint8Array(memory === null ? buffer
-            : bufferReaching(memory, arenaStart + arenaBytes), arenaStart, arenaBytes),
     };
 }
 
@@ -384,12 +394,14 @@ const createSource = ()=>({ bytes: new Uint8Array(0), mask: -1, origin: 0, start
 
 /**
  * A slot as the device plays it: the engine's words as last seen whole, its own words, the
- * ring, the seam, its row of doubles and the source. `frames`, the stereo frames a block
+ * seam, its row of doubles and the source; and of the `opening` it plays the bytes, a voice's
+ * mirror or a queue's `ring`'s, opened once for each. `frames`, the stereo frames a block
  * decodes, is one room for every slot; `led`: a queue plays with its lead behind it; `waited`:
  * the output frames what came to an empty one has waited.
  *
  * @typedef {{ engine: ReturnType<typeof copyOf>, device: ReturnType<typeof writerOf>,
- *     ring: ReturnType<typeof openByteRing>, pcm: Uint8Array, seam: Seam, row: Float64Array,
+ *     opening: number, ring: ReturnType<typeof openByteRing> | null, pcm: Uint8Array,
+ *     seam: Seam, row: Float64Array,
  *     frames: Float64Array, source: Source, led: boolean, waited: number }} PlayedSlot
  */
 
@@ -397,38 +409,38 @@ const createSource = ()=>({ bytes: new Uint8Array(0), mask: -1, origin: 0, start
  * @typedef {Object} PlayedTable
  * @property {ReturnType<typeof copyOf>} rate
  * @property {ReturnType<typeof writerOf>} counts
- * @property {ReturnType<typeof openTable>} claims
  * @property {PlayedSlot[]} slots
- * @property {Uint8Array} arena
+ * @property {SoundRam} ram
  */
+
+/** The bytes of a slot that plays nothing. */
+const NOTHING = new Uint8Array(0);
 
 /**
  * @param {ReturnType<typeof copyOf>} engine @param {ReturnType<typeof writerOf>} device
- * @param {ReturnType<typeof openByteRing>} ring @param {Uint8Array} pcm
  * @param {Float64Array} frames
  * @returns {PlayedSlot}
  */
-const createSlot = (engine, device, ring, pcm, frames)=>({ engine, device, ring, pcm,
-    seam: createSeam(), row: new Float64Array(ROW), frames, source: createSource(),
+const createSlot = (engine, device, frames)=>({ engine, device, opening: 0, ring: null,
+    pcm: NOTHING, seam: createSeam(), row: new Float64Array(ROW), frames, source: createSource(),
     led: false, waited: 0 });
 
 /**
  * A track table as the device opens it, once: everything a block reads,
- * made here so that a block makes nothing.
+ * made here so that a block makes nothing but where a slot was opened since the last.
  *
- * @param {Uint8Array} table @param {Parameters<typeof tableViews>[1]} [memory]
+ * @param {Uint8Array} table @param {SoundRam} ram  the memory its arena lies in
  * @returns {PlayedTable}
  */
-export function playedTable(table, memory = null){
-    const views = tableViews(table, memory);
+export function playedTable(table, ram){
+    const views = tableViews(table);
     const frames = new Float64Array(ROOM * 2);
     return {
         rate: copyOf(views.rate),
         counts: writerOf(views.counts),
-        claims: views.claims,
-        slots: views.slots.map(({ engine, device, ring, pcm })=>createSlot(copyOf(engine),
-            writerOf(device), ring, pcm, frames)),
-        arena: views.arena,
+        slots: views.slots.map(({ engine, device })=>createSlot(copyOf(engine),
+            writerOf(device), frames)),
+        ram,
     };
 }
 
@@ -643,7 +655,7 @@ const WARM_BLOCKS = 300;
  */
 export function warmMixer(bytes){
     const none = /** @type {any} */ (null);
-    const slot = createSlot(none, none, none, bytes, new Float64Array(ROOM * 2));
+    const slot = createSlot(none, none, new Float64Array(ROOM * 2));
     const { row, source } = slot;
     const block = new Float32Array(256);
     source.bytes = bytes;
@@ -694,49 +706,70 @@ function hasLead(slot, frames, rate, blockFrames, outputRate, whole){
 }
 
 /**
+ * The span a slot was opened with, seen on this thread: the memory may have grown to it since.
+ *
+ * @param {PlayedSlot} slot @param {Int32Array} engine @param {SoundRam} ram
+ */
+function openSpan(slot, engine, ram){
+    const at = engine[BASE] * ARENA_UNIT;
+    slot.opening = engine[OPENING];
+    slot.ring = null;
+    slot.pcm = NOTHING;
+    if (engine[KIND] === KIND_QUEUE)
+    {
+        const { ring, pcm } = ringIn(ram, at);
+        slot.ring = ring;
+        slot.pcm = pcm;
+    }
+    else if (engine[KIND] === KIND_DMA)
+    {
+        slot.pcm = new Uint8Array(bufferReaching(ram, at + engine[LENGTH]), at, engine[LENGTH]);
+    }
+}
+
+/**
  * One slot into an output block of interleaved stereo float, added into what
  * is there: a queue's PCM resampled off its ring and consumed by what it read,
- * or a voice played from its mirror. A slot closed is emptied and said freed
- * once (`FREED`), so no mixer claims one the device still reads. A queue's
- * claim is released here; a voice's is the engine's to release, with its
- * mirror, once it sees it freed: a mirror given back while its slot was still
- * read would be played as another voice's bytes.
+ * or a voice played from its mirror. A slot closed is said freed once (`FREED`):
+ * its claim and its span are the engine's to give back once it sees that, as one
+ * given back while its slot was still read would be played as another's bytes.
  *
  * A queue with less than the block needs contributes what it has and leaves
  * the rest of the block untouched. A slot paused contributes nothing.
  *
  * @param {PlayedSlot} slot
- * @param {ReturnType<typeof openTable>} claims
+ * @param {SoundRam} ram  The memory the slots' spans lie in.
  * @param {Float32Array} block  Interleaved stereo, added into.
  * @param {number} blockFrames  Frames of `block` to fill, from 0.
- * @param {Uint8Array} arena  The DMA voices' mirrors.
  * @param {number} outputRate
  * @returns {number} output frames this slot produced
  */
-export function resampleInto(slot, claims, block, blockFrames, arena, outputRate){
+export function resampleInto(slot, ram, block, blockFrames, outputRate){
     const engine = slot.engine.look();
-    const { device, ring, seam, row, source } = slot;
+    const { device, seam, row, source } = slot;
     const state = engine[STATE];
     if (state !== STATE_OPEN)
     {
         if (device.words[FREED] !== engine[OPENING])
         {
-            ring.consume(ring.available());
+            slot.ring = null;
+            slot.pcm = NOTHING;
+            slot.opening = 0;
             seam.generation = -1;
-            if (engine[KIND] !== KIND_DMA)
-            {
-                claims.release(engine[OPENING]);
-            }
             device.set(FREED, engine[OPENING]);
         }
         return 0;
     }
-    const kind = engine[KIND];
-    if (kind !== KIND_QUEUE)
+    if (slot.opening !== engine[OPENING])
+    {
+        openSpan(slot, engine, ram);
+    }
+    const { ring } = slot;
+    if (ring === null)
     {
         // A voice, or a kind this reader does not know, which it leaves silent.
-        return kind === KIND_DMA
-            ? playVoice(slot, engine, block, blockFrames, arena, outputRate) : 0;
+        return engine[KIND] === KIND_DMA
+            ? playVoice(slot, engine, block, blockFrames, outputRate) : 0;
     }
     if (engine[PAUSED] !== 0)
     {
@@ -847,11 +880,10 @@ export function resampleInto(slot, claims, block, blockFrames, arena, outputRate
  * the next block answers.
  *
  * @param {PlayedSlot} slot @param {Int32Array} engine
- * @param {Float32Array} block @param {number} blockFrames
- * @param {Uint8Array} arena @param {number} outputRate
+ * @param {Float32Array} block @param {number} blockFrames @param {number} outputRate
  * @returns {number} output frames this voice produced
  */
-function playVoice(slot, engine, block, blockFrames, arena, outputRate){
+function playVoice(slot, engine, block, blockFrames, outputRate){
     const { device, seam, row } = slot;
     const own = device.words;
     const playing = engine[PLAY];
@@ -872,7 +904,7 @@ function playVoice(slot, engine, block, blockFrames, arena, outputRate){
         seam.carried = false;
         row[AT] = 0;
     }
-    const produced = playVoiceBlock(slot, engine, block, blockFrames, arena, outputRate, playing);
+    const produced = playVoiceBlock(slot, engine, block, blockFrames, outputRate, playing);
     device.end();
     return produced;
 }
@@ -882,9 +914,9 @@ function playVoice(slot, engine, block, blockFrames, arena, outputRate){
  *
  * @param {PlayedSlot} slot @param {Int32Array} engine
  * @param {Float32Array} block @param {number} blockFrames
- * @param {Uint8Array} arena @param {number} outputRate @param {number} playing
+ * @param {number} outputRate @param {number} playing
  */
-function playVoiceBlock(slot, engine, block, blockFrames, arena, outputRate, playing){
+function playVoiceBlock(slot, engine, block, blockFrames, outputRate, playing){
     const { device, seam, row, source } = slot;
     const own = device.words;
     const rate = engine[RATE];
@@ -896,9 +928,9 @@ function playVoiceBlock(slot, engine, block, blockFrames, arena, outputRate, pla
         return 0;
     }
     const start = Math.floor(own[POSITION] / stride) % frames;
-    source.bytes = arena;
+    source.bytes = slot.pcm;
     source.mask = -1;
-    source.origin = engine[BASE];
+    source.origin = 0;
     source.start = start;
     source.wrap = frames;
     source.stride = stride;
@@ -994,8 +1026,8 @@ export function mixBlock(played, block, blockFrames){
     let maxProduced = 0;
     for (let slot = 0; slot < played.slots.length; slot++)
     {
-        const produced = resampleInto(played.slots[slot], played.claims, block, blockFrames,
-            played.arena, outputRate);
+        const produced = resampleInto(played.slots[slot], played.ram, block, blockFrames,
+            outputRate);
         if (produced > maxProduced)
         {
             maxProduced = produced;
