@@ -7,7 +7,8 @@
 /**
  * Seeded programs of memory accesses in every mode translated code runs in: over the space's one
  * run and by the frame table, its reads tested and not, and passing from one to the other as the
- * program runs - at its first fault on a closed page, and as a frame of it is laid elsewhere.
+ * program runs - at its first fault on a closed page, as a frame of it is laid elsewhere, and a
+ * region at a time, to the table and back.
  * Each leaves what the interpreter leaves. At 64 bits the data lies below 4 GiB and past it, the
  * low halves of its addresses the same, and the code on either side.
  */
@@ -46,6 +47,9 @@ const MODES = {
     'by the table, reads tested': { cork: { flatSpace: false, checkReads: true } },
     'reads tested from a fault on': { cork: {}, passes: ['faulted'] },
     'by the table from a frame laid elsewhere on': { cork: {}, passes: ['moved'] },
+    'to the table and back': { cork: { tableAfter: 1, tableWait: 500 } },
+    'to the table and back, both on the way': { cork: { tableAfter: 1, tableWait: 300 },
+        passes: ['faulted', 'moved'] },
     'both, one after the other': { cork: {}, passes: ['faulted', 'moved'] },
 };
 
@@ -184,7 +188,7 @@ async function run({ body, table }, { bits, code, far }, { cork, passes = [] }){
     }
     assert.ok(h.halted() && h.fault() === null, 'ended');
     assert.deepEqual(passed, passes);
-    const { translatedShare, framesMapped } = h.corkDiagnostics();
+    const { translatedShare, framesMapped, flatAgain } = h.corkDiagnostics();
     const left = { traps,
         registers: ['ax', 'cx', 'dx', 'bx', 'sp', 'bp', 'si', 'di'].map(name=>(bits === 64
             ? h.readReg64(/** @type {'rax'} */ (`r${name}`)).toString(16)
@@ -192,7 +196,7 @@ async function run({ body, table }, { bits, code, far }, { cork, passes = [] }){
         xmm: [1, 2].map(k=>[...h.readXmm(k)]),
         memory: [NEAR, far].map(at=>Buffer.from(h.readPhysical(at, AREA)).toString('base64')) };
     memory.close();
-    return { left, translatedShare, framesMapped };
+    return { left, translatedShare, framesMapped, flatAgain };
 }
 
 for (const [where, layout] of Object.entries(LAYOUTS))
@@ -201,6 +205,8 @@ for (const [where, layout] of Object.entries(LAYOUTS))
         where}`, { timeout: 600_000 }, async()=>{
         /** @type {Record<string, number>} */
         const shares = {};
+        /** How often a region was tried flat again. @type {Record<string, number>} */
+        const back = {};
         /** @type {string[]} */
         const wrong = [];
         const SEEDS = 24;
@@ -211,7 +217,9 @@ for (const [where, layout] of Object.entries(LAYOUTS))
                 { cork: { translate: false, wasmInterpreter: false } });
             for (const [name, mode] of Object.entries(MODES))
             {
-                const { left, translatedShare, framesMapped } = await run(program, layout, mode);
+                const { left, translatedShare, framesMapped, flatAgain } = await run(program,
+                    layout, mode);
+                back[name] = (back[name] ?? 0) + flatAgain;
                 shares[name] = (shares[name] ?? 0) + translatedShare / SEEDS;
                 assert.equal(framesMapped, mode.cork.flatSpace === false
                     || mode.passes?.includes('moved') === true, `${name}: the mode it is of`);
@@ -228,5 +236,7 @@ for (const [where, layout] of Object.entries(LAYOUTS))
         assert.deepEqual(wrong, []);
         Object.entries(shares).forEach(([name, share])=>
             assert.ok(share > 0.2, `${name}: ${share} translated`));
+        assert.deepEqual(Object.keys(back).filter(name=>back[name] > 4),
+            Object.keys(MODES).filter(name=>MODES[name].cork.tableWait), JSON.stringify(back));
     });
 }
