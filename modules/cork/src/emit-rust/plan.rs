@@ -9,7 +9,7 @@
 //! into windows, and a loop's accesses into streams.
 
 use crate::arena::{Arena, Vek, T};
-use crate::decode::{Ins, Operand, DF, IMM, MEM, REG, REL, NONE};
+use crate::decode::{Ins, Operand, DF, IMM, MEM, REG, REL, NONE, SEG};
 use crate::edges::{Edges, RESET, WINDOW};
 use crate::shape::{Kind, Region};
 use crate::simd;
@@ -59,7 +59,7 @@ impl Values {
 
     /// The same; `forward` where the direction flag is known clear.
     fn effect_of(&mut self, one: &Ins, forward: bool) {
-        if STRINGS.contains(&one.op) {
+        if STRINGS.contains(&one.op) && !one.near {
             for &(pointer, _) in pointers(one.op) {
                 if forward && !one.repeats() {
                     self.delta[pointer as usize] += one.size as i64;
@@ -78,7 +78,7 @@ impl Values {
         let (dst, src) = (&one.ops[0], &one.ops[1]);
         let whole = one.n > 0 && dst.is_reg(4);
         match one.op {
-            PUSH => {
+            PUSH if dst.kind != SEG => {
                 self.delta[4] -= one.size as i64;
                 return;
             }
@@ -87,11 +87,19 @@ impl Values {
                 self.bump(dst.reg);
                 return;
             }
-            CALL => {
+            PUSHF if !one.narrow => {
                 self.delta[4] -= 4;
                 return;
             }
-            RET => {
+            POPF if !one.narrow => {
+                self.delta[4] += 4;
+                return;
+            }
+            CALL if !one.narrow => {
+                self.delta[4] -= 4;
+                return;
+            }
+            RET if !one.narrow => {
                 self.delta[4] += 4 + if dst.kind == IMM { dst.value as i64 } else { 0 };
                 return;
             }
@@ -109,14 +117,14 @@ impl Values {
                 return;
             }
             LEA if whole => {
-                if src.base >= 0 && src.index < 0 {
+                if src.base >= 0 && src.index < 0 && !src.short {
                     self.copy(dst.reg, src.base, src.disp());
                 } else {
                     self.bump(dst.reg);
                 }
                 return;
             }
-            POP if dst.kind == REG && dst.size != 4 || dst.kind == MEM => {
+            POP if dst.kind == REG && dst.size != 4 || matches!(dst.kind, MEM | SEG) => {
                 (0..REGS as i8).for_each(|r| self.bump(r));
                 return;
             }
@@ -141,10 +149,21 @@ impl Values {
                 self.bump(2);
                 return;
             }
-            CLD | STD => return,
+            CLD | STD | CLC | STC | CMC | SAHF | JECXZ => return,
+            LOOP | LOOPE | LOOPNE if one.near => {
+                self.bump(1);
+                return;
+            }
+            LOOP | LOOPE | LOOPNE => {
+                self.delta[1] -= 1;
+                return;
+            }
+            RCL | RCR => {}
             // What the planner has no word for may have done anything.
-            _ if matches!(one.op, SAL | HLT | OUT | LEAVE | XCHG | XADD | CMPXCHG | CMPXCHG8B
-                | BTS | BTR | BTC)
+            _ if matches!(one.op, LEA | SAL | HLT | OUT | LEAVE | XCHG | XADD | CMPXCHG | CMPXCHG8B
+                | BTS | BTR | BTC
+                | CALL | RET | PUSH) || one.op >= MINE || RARE.contains(&one.op)
+                || STRINGS.contains(&one.op)
                 || (SIMD.contains(&one.op) || MMX.contains(&one.op)) && !simd::is_followed(one) => {
                 (0..REGS as i8).for_each(|r| self.bump(r));
                 return;
@@ -180,6 +199,7 @@ fn access_count(descriptor: u8) -> usize {
 fn access_of(one: &Ins) -> u8 {
     let (op, dst) = (one.op, &one.ops[0]);
     match op {
+        CALL | RET if one.narrow => return 0,
         CALL if dst.kind == REL || dst.kind == REG => return STACK | STORE,
         RET => return STACK,
         LEAVE => return if one.narrow { 0 } else { SAVED },
@@ -190,7 +210,8 @@ fn access_of(one: &Ins) -> u8 {
     let Some(at) = one.ops[..one.n as usize].iter().position(|operand| operand.kind == MEM) else {
         return 0;
     };
-    if one.repeats() || one.lock || one.ops[at].fs {
+    if one.repeats() || one.lock || one.ops[at].segmented() || one.ops[at].short
+        || one.ops[..one.n as usize].iter().any(|operand| operand.kind == SEG) {
         return 0;
     }
     let source = OPERAND + at as u8;
@@ -204,7 +225,7 @@ fn access_of(one: &Ins) -> u8 {
         return match op {
             SHL | SHR | SAR if one.shift_count() == 0 => 0,
             MOV | SETCC | ADD | SUB | ADC | SBB | AND | OR | XOR | INC | DEC | NOT | NEG | SHL
-                | SHR | SAR | ROL | ROR | SHLD | SHRD => source | STORE,
+                | SHR | SAR | ROL | ROR | RCL | RCR | SHLD | SHRD => source | STORE,
             CMP | TEST => source,
             _ => 0,
         };
@@ -226,7 +247,7 @@ fn group_accesses_of(one: &Ins) -> u8 {
         return 0;
     }
     if matches!(one.op, PUSH | CALL | JMP) && one.ops[0].kind == MEM && one.ops[0].size == 4
-        && !one.narrow && !one.ops[0].fs {
+        && !one.narrow && !one.ops[0].segmented() && !one.ops[0].short {
         return if one.op == JMP { OPERAND } else { OPERAND | PUSH_AFTER };
     }
     access_of(one)
@@ -1040,7 +1061,7 @@ impl Planner<'_> {
                 }
                 let mut c = p;
                 while c >= 0 && c != from && !self.region.code(&self.region.blocks[c]).iter()
-                    .any(|one| matches!(one.op, CALL | HLT | OUT) || is_x87(one)) {
+                    .any(|one| reaches_host(one) || is_x87(one)) {
                     c = self.plan.inherit[c];
                 }
                 if c == from {
@@ -1186,7 +1207,7 @@ impl Planner<'_> {
                 if all {
                     flags |= operand_of(&one, descriptor, 0)
                         .map_or(4, |operand| operand.size as u32) << SIZE;
-                    if same && !matches!(one.op, PUSH | POP | CALL | RET | LEAVE) {
+                    if same && !moves_stack(&one) {
                         flags |= DELTA;
                         check = group;
                     }
@@ -1244,10 +1265,27 @@ pub fn plan_windows(arena: &mut Arena, region: &Region, asked: Asked) -> WindowP
     plan
 }
 
+/// The instructions that push or pop, beside what their operands name.
+pub fn moves_stack(one: &Ins) -> bool {
+    matches!(one.op, PUSH | POP | CALL | RET | ENTER | LEAVE | PUSHF | POPF | PUSHAD | POPAD
+        | IRET)
+}
+
+/// The instructions that may reach the host and come back into the function: the pages may be
+/// others then than a test found.
+pub fn reaches_host(one: &Ins) -> bool {
+    one.op == CALL || looks_at_budget(one)
+}
+
+/// Those that look at the budget before they charge it.
+pub fn looks_at_budget(one: &Ins) -> bool {
+    matches!(one.op, HLT | OUT | INT | INT3 | INTO) || one.op == IN
+}
+
 /// Whether a block's branch goes back to its own start.
 fn loops_onto(region: &Region, block: usize) -> bool {
     let block = &region.blocks[block];
-    matches!(block.exit.kind, Kind::Jcc | Kind::Jump) && region.targets(block)[0] == block.start
+    matches!(block.exit.kind, Kind::Jcc | Kind::Jump | Kind::Loop) && region.targets(block)[0] == block.start
 }
 
 /// The block each one's windows may be tested in, and the ways into each: from a block, by an
@@ -1348,8 +1386,8 @@ pub fn plan_loop(arena: &mut Arena, code: &[Ins], descriptors: T<u8>) -> Option<
     for (i, one) in code.iter().enumerate() {
         let descriptor = descriptors[i];
         let string = pointers(one.op);
-        let streams = forward && !one.repeats() && !one.lock
-            && !one.operands().iter().any(|operand| operand.fs);
+        let streams = forward && !one.repeats() && !one.lock && !one.near
+            && !one.operands().iter().any(|operand| operand.segmented());
         let made = if string.is_empty() { access_count(descriptor) }
             else if streams { string.len() } else { 0 };
         let (mut ids, mut flags, mut found) = (0u32, 0u32, 0);

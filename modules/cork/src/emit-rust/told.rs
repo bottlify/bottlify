@@ -10,7 +10,6 @@
 
 use crate::arena::{Arena, Vek, T};
 use crate::decode::{decode, Decoded, Ins};
-use crate::form::outside;
 use crate::shape::{Block, Exit, Kind, Region, Table};
 use crate::sites::SITE_BLOCKS;
 use crate::tables::*;
@@ -48,12 +47,6 @@ pub fn read_formed(arena: &mut Arena, words: T<u32>, code: T<u8>) -> Result<Regi
             let Decoded::One(one) = decode(read, eip) else {
                 return Err((Why::Undecodable, eip));
             };
-            if one.op >= MINE || one.odd {
-                return Err((Why::Operation, one.op as u32));
-            }
-            if outside(&one) {
-                return Err((Why::Form, one.op as u32));
-            }
             eip = one.next();
             if eip.wrapping_sub(start) > end.wrapping_sub(start) {
                 return Err((Why::Forming, one.eip));
@@ -72,6 +65,8 @@ pub fn read_formed(arena: &mut Arena, words: T<u32>, code: T<u8>) -> Result<Regi
             7 => Kind::Hlt,
             8 => Kind::Cut,
             9 => Kind::Trap,
+            10 => Kind::Loop,
+            11 => Kind::Fault,
             _ => return Err((Why::Forming, start)),
         };
         let after = next();
@@ -114,9 +109,6 @@ pub fn read_formed(arena: &mut Arena, words: T<u32>, code: T<u8>) -> Result<Regi
                 cold: (told >> 16) as u8, table, count: held as u16, first: place,
                 next: after as u64 },
         };
-        if blocks[k].count == 0 {
-            return Err((Why::Forming, start));
-        }
     }
     arena.trim(&mut ins);
     Ok(Region { entry, blocks, ins, targets, tables, table_entries, bytes: code.len(), full: false,

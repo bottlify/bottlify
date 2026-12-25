@@ -11,8 +11,8 @@
  * mix the two.
  */
 
+import { topologyOf } from './cpuid.js';
 import { Answer, WHY, createRustEmitter } from './emit-rust.js';
-import { OPERATIONS, OWN } from './emit-rust.bytes.js';
 import { FrameFallback } from './emit/region.js';
 import { NONE_WRITTEN } from './wasm/encoder.js';
 import { Tables, mmuAt, pageFlagsAt, usedAt } from './runtime/layout.js';
@@ -21,14 +21,14 @@ import { shutTo } from './runtime/pages.js';
 /** The exits' kinds by the number the Rust reads (`read_formed` of `form.rs`). */
 const KINDS = new Map([['fallthrough', 1], ['jcc', 2], ['jump', 3], ['call', 4], ['indirect', 5],
     ['ret', 6], ['hlt', 7], ['cut', 8], ['refused', 8],
-    ['trap', 9]]);
+    ['trap', 9], ['loop', 10], ['fault', 11]]);
 /** Contexts the Rust has no code for: each asks something of every access or call. */
 const LEFT = Object.freeze(['undo', 'check',
     'blockProfile', 'countTransfers', 'markBlocks', 'expansion']);
 /** What a function's words are, from the answer's sixteenth. */
 const FUNCTIONS = 16, FUNCTION_WORDS = 8;
 /** The last reason, for which a region is tried once more with tables three times over. */
-const ROOM = WHY[7], ROOMY = 1 << 15;
+const ROOM = 'room', ROOMY = 1 << 15;
 const NO_COUNTS = new Map();
 const NO_LABELS = new Set();
 
@@ -77,17 +77,15 @@ function listed(from, at, length){
     return out;
 }
 
-/** What a layer of the emitter is for, by an instruction: what the Rust lacks, in a word.
+/** What an instruction is of, in a word: a region left has a routine, or a form beside it.
  * @param {any} instruction */
 function layerOf({ op, operands, prefixes, helper, thunk }){
     return helper !== undefined && thunk === undefined ? 'routine'
         : operands.some((/** @type {any} */ { kind })=>kind === 'xmm' || kind === 'mm') ? 'simd'
             : /^f(?!s$)/.test(op) || op === 'wait' ? 'x87'
                 : /^(movs|stos|lods|scas|cmps|rep)/.test(op) && !/^movs[sdx]/.test(op) ? 'string'
-                    : prefixes.lock || /^(xchg|xadd|cmpxchg)/.test(op) ? 'locked'
-                        : MINE.has(op) || op.startsWith('j') ? '' : 'integer';
+                    : prefixes.lock || /^(xchg|xadd|cmpxchg)/.test(op) ? 'locked' : '';
 }
-const MINE = new Set(OPERATIONS.slice(0, OWN));
 
 /**
  * The Rust as the emitter a thread asks first (`emitFirstBy`), and what came of it.
@@ -118,6 +116,7 @@ export function rustEmitter(memory, place, { room, module, counts = false, layer
         const layout = tabled ? context.given : context.layout;
         const placed = layout.placed === true;
         const { math } = context;
+        const topology = topologyOf(layout);
         view.set([(flat ? 1 : 0) | (context.hash ? 2 : 0) | (context.looseStacks ? 4 : 0)
             | (!flat && context.given.runBase !== undefined ? 8 : 0) | (placed ? 16 : 0)
             | (frameFallback & FrameFallback.STACK ? 32 : 0)
@@ -145,7 +144,10 @@ export function rustEmitter(memory, place, { room, module, counts = false, layer
         math.log1p, context.trapPort ?? 0,
         context.trap ?? 0, context.rdtsc,
         layout.interrupt === undefined ? 0 : layout.interrupt - layout.regs,
-        context.frameEntry, layout.lockWord ?? 0, context.x87Invalid],
+        context.frameEntry, layout.lockWord ?? 0, context.x87Invalid,
+        topology.processors | topology.processor << 8,
+        layout.apic !== undefined ? layout.apic - layout.regs
+            : context.stateBase !== undefined ? 0xffffffff : 0],
         config);
     };
 
@@ -171,10 +173,6 @@ export function rustEmitter(memory, place, { room, module, counts = false, layer
                 {
                     return 'a routine';
                 }
-            }
-            if (exit.kind === 'trap' && context.trap === undefined)
-            {
-                return 'exit: trap';
             }
             count += 7 + exit.targets.length + (exit.table ? 2 + exit.table.entries.length : 0);
             length += end - start;
@@ -269,8 +267,7 @@ export function rustEmitter(memory, place, { room, module, counts = false, layer
                 : `${String.fromCharCode(...bytes.subarray(words[2], words[2] + words[3]))}:${
                     words[1]}`}`;
         }
-        return words[0] === 0 ? null : words[0] === 1 || words[0] === 5
-            ? `${WHY[words[0]]}: ${OPERATIONS[words[1]]}` : WHY[words[0]];
+        return words[0] === 0 ? null : WHY[words[0]];
     };
 
     /** Emits a region into the module, the one the Rust formed last where none is given, or says
@@ -374,7 +371,7 @@ const hex = byte=>byte.toString(16).padStart(2, '0');
 
 /** Why an instruction was left out (`Refused` of `region.rs`), and the ways its block is come to
  * (`entryKinds` of `region.js`), by their bits. */
-const REFUSED = ['step-null', 'no-known-state'];
+const REFUSED = ['step-null', 'no-known-state', 'no-lowering'];
 const WAYS = ['region-entry', 'call-return', 'fall-through', 'branch-target'];
 const NONE_REFUSED = { unsupported: NO_COUNTS, refusals: NO_COUNTS };
 
@@ -401,8 +398,10 @@ function opcodeText(opcode){
     {
         return `${hex(0xd8 | opcode >> 8 & 7)} ${hex(opcode & 255)}`;
     }
-    return `${opcode & 256 ? '0f ' : ''}${hex(opcode & 255)}${
-        opcode >> 9 ? ` /${(opcode >> 9) - 1}` : ''}`;
+    const row = opcode >> 9 & 15;
+    const map = row > 8 ? row === 9 ? '38 ' : '3a ' : '';
+    return `${['', '66 ', 'f3 ', 'f2 '][opcode >> 13]}${opcode & 256 ? '0f ' : ''}${map}${
+        hex(opcode & 255)}${row > 0 && map === '' ? ` /${row - 1}` : ''}`;
 }
 
 /** By its targets' places, those an exit left as cold. @param {any} exit */

@@ -11,7 +11,7 @@ use crate::module::IMPORTED;
 use crate::x87::math;
 
 /// The words, in the order `emit-rust-regions.js` writes them.
-pub const WORDS: usize = 42;
+pub const WORDS: usize = 44;
 
 #[derive(Clone, Copy)]
 pub struct Config {
@@ -107,6 +107,11 @@ pub struct Config {
     pub f64_to_bcd: u32,
     pub x87_round: u32,
     pub remainder: u32,
+    /// The processors `cpuid` tells of and which the code runs on, and where the state has that
+    /// one's word for code all of them run: 0 for nowhere, all ones where `cpuid` is another's.
+    pub processors: u32,
+    pub processor: u32,
+    pub apic: u32,
     /// Raises the invalid operation of a NaN's operands, and notes it for a NaN hunt.
     pub x87_invalid: u32,
     pub math: [u32; math::COUNT],
@@ -131,7 +136,7 @@ impl Config {
             first: IMPORTED, entry_top: 0, checked: true, wide: false,
             narrow: false, floats: false, signs_nan: false, owes_loads: false,
             f80_to_f64: 0, f64_to_f80: 0, f64_to_bcd: 0,
-            x87_round: 0, remainder: 0, x87_invalid: 0, math: [0; math::COUNT],
+            x87_round: 0, remainder: 0, x87_invalid: 0, processors: 1, processor: 0, apic: 0, math: [0; math::COUNT],
         }
     }
 
@@ -156,6 +161,7 @@ impl Config {
             trap_port: words[35], trap: words[36], rdtsc: words[37], atomic: flag(13),
             tail_calls: flag(14), roomy: flag(15), check_reads: flag(16) || flag(26),
             precise: flag(26), x87_invalid: words[41],
+            processors: words[42] & 0xff, processor: words[42] >> 8, apic: words[43],
             watch_writes: flag(17), interrupt: words[38],
             closed: flag(24) || flag(26), own_windows: flag(25), frame_entry: words[39], lock_word: words[40],
             arm_host: flag(19),

@@ -11,7 +11,7 @@
  * pool of `sequences.js` seldom reaches.
  */
 
-import { ByMod, Group, Prefixed, THREE_BYTE_38, THREE_BYTE_3A, TWO_BYTE, X87 }
+import { ByMod, Group, ONE_BYTE, Prefixed, THREE_BYTE_38, THREE_BYTE_3A, TWO_BYTE, X87 }
     from '../decode/table.js';
 import { HALT, random } from './sequences.js';
 
@@ -31,55 +31,61 @@ const COMMON = ['fld', 'fld', 'fld', 'fild', 'fldz', 'fld1', 'fstp', 'fstp', 'fs
     'fmul', 'fadd', 'fsub', 'faddp', 'fmulp', 'fsubrp', 'fdivp', 'fcomp', 'fcomi', 'fnstsw',
     'fldcw', 'fchs'];
 
-/** Every form of an SSE instruction: the bytes before its ModRM, the row it takes there or -1, and
- * whether it is of memory, of registers or of either.
- * @typedef {{ op: string, bytes: number[], row: number, memory: boolean, register: boolean,
- *     immediate: boolean }} VectorForm */
-/** @type {VectorForm[]} */
-const VECTOR_FORMS = [];
-/** The same of those on an MMX register, and of `emms`. @type {VectorForm[]} */
-const MMX_FORMS = [];
+/** Every form of an instruction of the decoder's maps: its prefix, the bytes before its ModRM, the
+ * row it takes there or -1, and whether it is of memory, of registers or of either.
+ * @typedef {{ op: string, forms: readonly string[], prefix: number[], bytes: number[], row: number,
+ *     memory: boolean, register: boolean, immediate: boolean }} TableForm */
 const PREFIXES = /** @type {const} */ ({ '': [], '66': [0x66], 'f3': [0xf3], 'f2': [0xf2] });
 
 /** The forms under a place in the decoder's maps.
- * @param {any} entry @param {number[]} prefix @param {number[]} bytes @param {number} row
- * @param {boolean} memory @param {boolean} register */
-function vectorForms(entry, prefix, bytes, row, memory, register){
+ * @param {any} entry @param {number[]} bytes @returns {Generator<TableForm>} */
+function* formsOf(entry, bytes, { prefix = /** @type {number[]} */ ([]), row = -1, memory = true,
+    register = true } = {})
+{
+    const under = { prefix, row, memory, register };
     if (entry instanceof Prefixed)
     {
-        Object.entries(PREFIXES).forEach(([key, own])=>vectorForms(
-            /** @type {any} */ (entry).variants[key], [...own], bytes, row, memory, register));
-        return;
+        for (const [key, own] of Object.entries(PREFIXES))
+        {
+            yield* formsOf(/** @type {any} */ (entry).variants[key], bytes,
+                { ...under, prefix: [...own] });
+        }
     }
-    if (entry instanceof Group)
+    else if (entry instanceof Group)
     {
-        entry.entries.forEach((one, k)=>vectorForms(one, prefix, bytes, k, memory, register));
-        return;
+        for (const [k, one] of entry.entries.entries())
+        {
+            yield* formsOf(one, bytes, { ...under, row: k });
+        }
     }
-    if (entry instanceof ByMod)
+    else if (entry instanceof ByMod)
     {
-        vectorForms(entry.memory, prefix, bytes, row, true, false);
-        vectorForms(entry.register, prefix, bytes, row, false, true);
-        return;
+        yield* formsOf(entry.memory, bytes, { ...under, register: false });
+        yield* formsOf(entry.register, bytes, { ...under, memory: false });
     }
-    const forms = /** @type {string[]} */ (entry?.forms ?? []);
-    const mmx = entry?.op === 'emms' || forms.some(form=>/^[PQN]/.test(form));
-    if (!mmx && !/mxcsr$/.test(entry?.op) && !forms.some(form=>/^[VWU]/.test(form))
-        || /^pcmp.str/.test(entry.op))
+    else if (entry?.op !== undefined)
     {
-        // The string compares are the JavaScript's.
-        return;
+        const forms = /** @type {readonly string[]} */ (entry.forms ?? []);
+        yield { op: entry.op, forms, prefix, bytes, row,
+            memory: memory && forms.some(form=>/^[EMWQ]/.test(form)),
+            register: register && !forms.some(form=>form[0] === 'M'),
+            immediate: forms.includes('Ib') };
     }
-    (mmx ? MMX_FORMS : VECTOR_FORMS).push({ op: entry.op, bytes: [...prefix, ...bytes], row,
-        memory: memory && forms.some(form=>/^[EMWQ]/.test(form)),
-        register: register && !forms.some(form=>form[0] === 'M'),
-        immediate: forms.includes('Ib') });
 }
-for (const [map, escape] of /** @type {[any[], number[]][]} */ (
-    [[TWO_BYTE, [0x0f]], [THREE_BYTE_38, [0x0f, 0x38]], [THREE_BYTE_3A, [0x0f, 0x3a]]]))
-{
-    map.forEach((entry, k)=>vectorForms(entry, [], [...escape, k], -1, true, true));
-}
+/** Every form of the maps but the x87's, which `FORMS` has. */
+export const TABLE_FORMS = /** @type {[any[], number[]][]} */ ([[ONE_BYTE, []], [TWO_BYTE, [0x0f]],
+    [THREE_BYTE_38, [0x0f, 0x38]], [THREE_BYTE_3A, [0x0f, 0x3a]]])
+    .flatMap(([map, escape])=>[...map].flatMap((entry, k)=>[...formsOf(entry, [...escape, k])]));
+
+/** @param {TableForm} form */
+const isMmx = ({ op, forms })=>op === 'emms' || forms.some(form=>/^[PQN]/.test(form));
+/** @param {TableForm} form */
+const isVector = ({ op, forms })=>/mxcsr$/.test(op) || forms.some(form=>/^[VWU]/.test(form));
+const MMX_FORMS = TABLE_FORMS.filter(isMmx);
+const VECTOR_FORMS = TABLE_FORMS.filter(form=>!isMmx(form) && isVector(form));
+/** Of the rest any but the branches, which the programs write themselves. */
+export const PLAIN_FORMS = TABLE_FORMS.filter(form=>!isMmx(form) && !isVector(form)
+    && !/^(j.*|call|ret|loop.*)$/.test(form.op));
 export const VECTOR_OPS = [...new Set(VECTOR_FORMS.map(({ op })=>op))];
 export const MMX_OPS = [...new Set(MMX_FORMS.map(({ op })=>op))];
 /** What compiled code is mostly made of, the low lanes' forms above all. */
@@ -95,14 +101,15 @@ const dword = value=>[value & 0xff, value >>> 8 & 0xff, value >>> 16 & 0xff, val
 
 /**
  * One program's bytes, ending in `hlt`: `length` instructions, or as many as the seed says, the
- * shares of them that are the x87's, that compilers write less often, SSE's, MMX's and strings.
+ * shares of them that are the x87's, that compilers write less often, SSE's, MMX's, strings, and
+ * any others of the decoder's tables under any prefix.
  *
  * @param {number} seed @param {number} [length] @param {number} [x87] @param {number} [rest]
- * @param {number} [vectors] @param {number} [mmx] @param {number} [strings]
+ * @param {number} [vectors] @param {number} [mmx] @param {number} [strings] @param {number} [any]
  * @returns {Uint8Array}
  */
 export function integerProgram(seed, length, x87 = 0, rest = 0, vectors = 0, mmx = 0,
-    strings = 0)
+    strings = 0, any = 0)
 {
     const next = random(seed);
     /** @param {number} n */
@@ -215,20 +222,48 @@ export function integerProgram(seed, length, x87 = 0, rest = 0, vectors = 0, mmx
     const vectorItem = (among = next() < 0.5 ? VECTOR_COMMON : VECTOR_OPS)=>{
         const op = among[below(among.length)];
         const forms = VECTOR_FORMS.filter(form=>form.op === op);
-        const { bytes, row, memory: held, register, immediate } = forms[below(forms.length)];
+        const { prefix, bytes, row, memory: held, register, immediate }
+            = forms[below(forms.length)];
         const reg = row >= 0 ? row : written();
-        return [...bytes, ...held && (!register || next() < 0.4) ? memory(reg)
+        return [...prefix, ...bytes, ...held && (!register || next() < 0.4) ? memory(reg)
             : [0xc0 | reg << 3 | written()], ...immediate ? [below(256)] : []];
     };
     /** An MMX instruction, a twelfth of them `emms`: any of the eight registers. */
     const mmxItem = ()=>{
         const op = next() < 0.08 ? 'emms' : MMX_OPS[below(MMX_OPS.length)];
         const forms = MMX_FORMS.filter(form=>form.op === op);
-        const { bytes, row, memory: held, register, immediate } = forms[below(forms.length)];
+        const { prefix, bytes, row, memory: held, register, immediate }
+            = forms[below(forms.length)];
         const reg = row >= 0 ? row : below(8);
-        return op === 'emms' ? bytes : [...bytes, ...held && (!register || next() < 0.4)
+        return op === 'emms' ? bytes : [...prefix, ...bytes, ...held && (!register || next() < 0.4)
             ? memory(reg) : [0xc0 | reg << 3 | below(8)],
         ...immediate ? [next() < 0.8 ? below(20) : below(256)] : []];
+    };
+    /** Any other instruction, or a `loop` or `jecxz` back to one near it or past a `mov`.
+     * @param {number} back  the bytes back to the instruction it may go to */
+    const anyItem = back=>{
+        if (next() < 0.15)
+        {
+            const near = [...next() < 0.2 ? [0x67] : [], 0xe0 | below(4)];
+            return back < 100 && next() < 0.7 ? [...near, -(back + near.length + 1) & 0xff]
+                : [...near, 5, 0xb8 | written(), ...dword(below(2 ** 32))];
+        }
+        const form = PLAIN_FORMS[below(PLAIN_FORMS.length)];
+        const { prefix, bytes, row, memory: held, register, forms } = form;
+        const word = next() < 0.1;
+        const short = next() < 0.04;
+        const own = [...word ? [0x66] : [], ...short ? [0x67] : [],
+            ...next() < 0.08 ? [[0x26], [0x36], [0x3e], [0x64], [0x65], [0xf2], [0xf3]][below(7)]
+                : []];
+        const reg = row >= 0 ? row : written();
+        const modrm = row < 0 && !forms.some(one=>/^[EGMSR]/.test(one)) ? []
+            : held && (!register || next() < 0.5) ? short ? [0x40 | reg << 3 | below(8), below(64)]
+                : memory(reg) : [0xc0 | reg << 3 | written()];
+        const wide = word || prefix[0] === 0x66 ? 2 : 4;
+        const most = forms.reduce((sum, one)=>sum + (/^Ibs?$/.test(one) ? 1 : one === 'Iw' ? 2
+            : one[0] === 'I' ? wide : one[0] === 'O' ? short ? 2 : 4 : 0), 0);
+        return [...own, ...prefix, ...bytes, ...modrm,
+            ...Array.from({ length: most }, ()=>below(next() < 0.5 ? 4 : 256))];
     };
     /** x87 code that leaves the stack as deep as it was, past `HELD` values under it, as an
      * expression's is: floats loaded, moved, computed and stored. */
@@ -264,6 +299,8 @@ export function integerProgram(seed, length, x87 = 0, rest = 0, vectors = 0, mmx
     /** @type {(number[] | { cc: number, to: number, near: boolean })[]} */
     const items = x87 > 0 && next() < 0.6
         ? [Array.from({ length: HELD }, ()=>[0xd9, ...memory(0)]).flat()] : [];
+    const size = (/** @type {typeof items[0]} */ item)=>(Array.isArray(item) ? item.length
+        : item.cc === 17 ? 5 : 6);
     const expressions = items.length > 0 ? 0.8 : 0.2;
     const count = length ?? 3 + below(next() < 0.2 ? 60 : 18);
     for (let i = 0; i < count; i++)
@@ -271,6 +308,12 @@ export function integerProgram(seed, length, x87 = 0, rest = 0, vectors = 0, mmx
         if (x87 > 0 && next() < x87)
         {
             items.push(next() < expressions ? expression() : x87Item());
+            continue;
+        }
+        if (any > 0 && next() < any)
+        {
+            const from = Math.max(0, items.length - below(6));
+            items.push(anyItem(items.slice(from).reduce((sum, item)=>sum + size(item), 0)));
             continue;
         }
         if (strings > 0 && next() < strings)
@@ -329,8 +372,6 @@ export function integerProgram(seed, length, x87 = 0, rest = 0, vectors = 0, mmx
                 to: below(count + 1), near: next() < 0.2 });
         }
     }
-    const size = (/** @type {typeof items[0]} */ item)=>(Array.isArray(item) ? item.length
-        : item.cc === 17 ? 5 : 6);
     const at = [0];
     for (const item of items)
     {

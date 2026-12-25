@@ -8,11 +8,11 @@
 //! flags recorded, the result written.
 
 use crate::body::{op, EMPTY, LOAD, LOAD_16U, LOAD_8U, STORE, STORE_16, STORE_8};
-use crate::decode::{Ins, Operand, ARITH_FLAGS, CF, IMM, MEM, OF, REG, REL};
+use crate::decode::{Ins, Operand, ARITH_FLAGS, CF, DS, IMM, MEM, NONE, OF, REG, REL, SEG};
 use crate::flags::{self, width_code, MASKS, SIGN_BITS};
 use crate::shape::Block;
 use crate::memory::{PLAIN, STORE_ONLY, THROUGH};
-use crate::region::{call_stack, exit, local, name, Emitter, MemPlan, Pushed, FS_BASE};
+use crate::region::{call_stack, exit, local, name, Emitter, MemPlan, Pushed, FS_BASE, Refused};
 use crate::tables::*;
 
 /// Pushes or pops in a row: where the first is among the block's, how many, and the local their
@@ -54,12 +54,20 @@ impl Emitter<'_> {
     pub fn emit_instruction(&mut self, live: bool) {
         let one = *self.current();
         let (dst, src) = (&one.ops[0], &one.ops[1]);
+        if one.near && one.memory && !matches!(one.op, LEA | LEAVE) {
+            // Sixteen bits of address are met in `lea` alone.
+            self.refuse(Refused::NoLowering);
+            return;
+        }
         if self.cfg.atomic && one.memory && (one.lock || one.op == XCHG) {
             self.locked(&one, live);
             return;
         }
         match one.op {
             NOP | JCC => {}
+            OUT if one.opcode != 0xef || one.ops[1].size != 4 || self.cfg.trap_port == 0 => {
+                self.refuse(Refused::NoLowering);
+            }
             OUT => {
                 let edx = self.register(2);
                 self.b.get(edx).i32(0xffff).op(op::AND).i32(self.cfg.trap_port as i32).op(op::NE);
@@ -79,6 +87,19 @@ impl Emitter<'_> {
             XADD => self.arithmetic(&one, live),
             JMP => self.jump(dst),
             RET => self.ret(dst),
+            // Every segment lies at zero: a register of one takes nothing and answers a constant.
+            MOV if dst.kind == SEG => {}
+            MOV if src.kind == SEG => {
+                let size = if dst.kind == REG && !one.narrow { 4 } else { dst.size };
+                self.prepare(dst, THROUGH);
+                let selector = Operand { kind: IMM, value: SELECTORS[src.value as usize], ..NONE };
+                self.write_op(&Operand { size, ..*dst }, &selector, false);
+            }
+            PUSH if dst.kind == SEG => {
+                self.b.i32(SELECTORS[dst.value as usize] as i32);
+                self.push(one.size);
+            }
+            POP if dst.kind == SEG => self.add_stack(one.size as i32),
             MOV => {
                 if dst.kind == MEM {
                     self.prepare(dst, STORE_ONLY);
@@ -137,7 +158,7 @@ impl Emitter<'_> {
                 self.finish_write(dst, 0, one.op == MOVZX);
             }
             LEA => {
-                self.emit_address(src);
+                self.emit_address(&Operand { segment: DS, ..*src });
                 self.finish_write(dst, 0, false);
             }
             INC | DEC => {
@@ -182,7 +203,12 @@ impl Emitter<'_> {
             op if SIMD.contains(&op) || MMX.contains(&op) => self.emit_simd(live),
             op if STRINGS.contains(&op) => self.string(&one),
             other if other == IMUL || REST.contains(&other) => self.rest(&one, live),
-            other => self.nope(crate::Why::Operation, other as u32),
+            other if RARE.contains(&other) => self.rare(&one, live),
+            _ => {
+                // Looked for among the vectors' last, whose scratch is named by then.
+                (0..3).for_each(|which| _ = self.scratch(which));
+                self.refuse(Refused::NoLowering);
+            }
         }
     }
 
@@ -251,7 +277,7 @@ impl Emitter<'_> {
             self.block_retired += 1;
         }
         if dst.kind == REL {
-            if dst.value == one.next() {
+            if dst.value == one.next() && !one.narrow {
                 return;
             }
             let way = self.way_at(dst.value as u64);
@@ -282,7 +308,7 @@ impl Emitter<'_> {
         self.dead = true;
     }
 
-    fn add_stack(&mut self, delta: i32) {
+    pub fn add_stack(&mut self, delta: i32) {
         let esp = self.register(4);
         self.b.get(esp).i32(delta).op(op::ADD).set(esp);
     }
@@ -312,7 +338,10 @@ impl Emitter<'_> {
                 self.b.op(op::ADD);
             }
         }
-        if operand.fs {
+        if operand.short {
+            self.b.i32(0xffff).op(op::AND);
+        }
+        if operand.fs() {
             self.at_state(FS_BASE).op(op::ADD);
         }
     }
@@ -429,7 +458,7 @@ impl Emitter<'_> {
     }
 
     /// Pushes the value on wasm's stack to the guest's.
-    fn push(&mut self, size: u8) {
+    pub fn push(&mut self, size: u8) {
         self.b.set(local::T2);
         if let Some(run) = self.stack_run(true) {
             self.loose_access(true);

@@ -160,20 +160,20 @@ test('the corpus: each region it forms is the JavaScript\'s', t=>{
     const { taken, left } = compare(corpus(32));
     t.diagnostic(`${taken} taken, left ${JSON.stringify(left)}`);
     assert.ok(taken >= TAKEN, `${taken} regions taken of the ${TAKEN} it is known to`);
-    assert.deepEqual(Object.keys(left).filter(why=>/^(operation|form):/.test(why)), [],
-        'one refused for what it cannot emit');
 });
 
-test('seeded integer programs: every one formed alike', ()=>{
+test('seeded programs, of integer instructions and of any: every one formed alike', ()=>{
     const { taken, left } = compare((function* (){
         for (let seed = 1; seed <= SEEDS; seed++)
         {
             yield { name: `integer${seed}`, code: integerProgram(seed), at: 0x80000,
                 entry: 0x80000 };
+            yield { name: `any${seed}`, at: 0x80000, entry: 0x80000,
+                code: integerProgram(seed, undefined, seed % 3 * 0.1, 0.1, 0, 0, 0, 0.4) };
         }
     })());
     assert.deepEqual(left, {});
-    assert.equal(taken, SEEDS);
+    assert.equal(taken, 2 * SEEDS);
 });
 
 const FUNCTIONS = 48, APART = 0x180, FLOW_AT = 0x401000, SLOTS_AT = FUNCTIONS * APART;

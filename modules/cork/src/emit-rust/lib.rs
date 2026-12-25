@@ -4,13 +4,14 @@
  * See LICENSE for details
  */
 
-//! emit-rust - the integer part of the 32-bit translator, from a region's bytes to its wasm
+//! emit-rust - the 32-bit translator, from a region's bytes to its wasm
 //! module, with nothing done in JavaScript in between.
 //!
 //! A trial of the emitter written in Rust: it forms, lays out, plans and emits a region as
 //! `region.js` and `emit/` do, byte for byte: whole (`emit`), under the plainest options, or one
-//! JavaScript formed (`emit_formed`), under those a run uses (`config.rs`). A region with an
-//! instruction or a shape outside the slice is answered as not its own, with the reason.
+//! JavaScript formed (`emit_formed`), under those a run uses (`config.rs`). A region with a
+//! runtime helper's body or a shape it has no code for is answered as not its own, with the
+//! reason; an instruction neither emitter has code for is left before it, as JavaScript does.
 //!
 //! It runs in the guest's own memory, its statics, its stack and its tables' room where it is
 //! told, and reads the code where it lies. A region's tables are taken from one arena by moving
@@ -20,6 +21,7 @@
 
 mod arena;
 mod body;
+mod compares;
 mod config;
 mod decode;
 mod edges;
@@ -33,6 +35,7 @@ mod mmx;
 mod module;
 mod packed;
 mod plan;
+mod rare;
 mod region;
 mod rest;
 mod shape;
@@ -80,23 +83,19 @@ pub(crate) fn out_of_room() -> ! {
 #[repr(u32)]
 pub enum Why {
     Emitted = 0,
-    /// An operation outside the slice; the second word names it.
-    Operation = 1,
     /// Bytes that decode to nothing, or run past an instruction's length.
-    Undecodable = 2,
-    /// Forming met what it leaves to the other: a far branch, a cut, an overlap, an import's slot.
-    Forming = 3,
+    Undecodable = 1,
+    /// Forming met what it leaves to the other: a far branch, a cut, an overlap.
+    Forming = 2,
     /// The call's target may be a runtime helper.
-    Helper = 4,
-    /// A form of an operation of the slice that is outside it.
-    Form = 5,
-    /// A shape of the region or its flow outside the slice.
-    Shape = 6,
+    Helper = 3,
+    /// A shape of the region or its flow it has no code for.
+    Shape = 4,
     /// A table past its room.
-    Room = 7,
+    Room = 5,
 }
 
-/// The answer's words, which JavaScript reads: why, the operation or the place it was refused
+/// The answer's words, which JavaScript reads: why, the place it was refused
 /// at, the module's place and length, then the summary.
 const ANSWER: usize = 41;
 static mut OUT: [u32; ANSWER] = [0; ANSWER];

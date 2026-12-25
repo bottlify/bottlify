@@ -139,8 +139,8 @@ impl SimdState {
         let mut out = Self::NONE;
         for block in region.blocks.items() {
             for one in region.code(block) {
-                for operand in one.operands().iter().filter(|operand| operand.kind == XMM) {
-                    out.locals.set(operand.reg as u8, 0);
+                for r in one.vectors() {
+                    out.locals.set(r, 0);
                 }
             }
         }
@@ -427,8 +427,8 @@ impl Emitter<'_> {
     pub fn emit_simd(&mut self, live: bool) {
         let one = *self.current();
         if !owes(&one) {
-            for operand in one.operands().iter().filter(|operand| operand.kind == XMM) {
-                self.settle_low(operand.reg as u8, true);
+            for r in one.vectors() {
+                self.settle_low(r, true);
             }
         }
         if one.mmx || MMX.contains(&one.op) {

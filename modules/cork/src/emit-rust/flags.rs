@@ -8,7 +8,7 @@
 //! is computed from it.
 
 use crate::body::{op, Body};
-use crate::decode::{ARITH_FLAGS, CF, OF, PF, SF, ZF};
+use crate::decode::{AF, ARITH_FLAGS, CF, OF, PF, SF, ZF};
 use crate::region::local;
 
 pub const EAGER: u8 = 0;
@@ -166,6 +166,18 @@ pub fn emit_flag(b: &mut Body, Record { kind, width }: Record, flag: u32) {
         }
         PF => {
             b.get(RES).i32(0xff).op(op::AND).op(op::POPCNT).i32(1).op(op::AND).op(op::EQZ);
+        }
+        AF if matches!(kind, LOGIC | SHIFT) => {
+            b.i32(0);
+        }
+        AF => {
+            // The carry into bit 4: of `inc` and `dec` the second operand is one, `neg`'s first zero.
+            match kind {
+                INC | DEC => b.get(OP1).i32(1).op(op::XOR),
+                NEG => b.get(OP2),
+                _ => b.get(OP1).get(OP2).op(op::XOR),
+            };
+            b.get(RES).op(op::XOR).i32(0x10).op(op::AND).i32(0).op(op::NE);
         }
         CF => match kind {
             ADD => {

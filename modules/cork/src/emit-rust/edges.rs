@@ -149,7 +149,8 @@ pub fn returns_of(arena: &mut Arena, region: &Region, index: &Index) -> Returns 
             left -= 1;
             let at = work[left] as usize;
             let on = &blocks[at];
-            let goes = matches!(on.exit.kind, Kind::Fallthrough | Kind::Jump | Kind::Jcc);
+            let goes = matches!(on.exit.kind, Kind::Fallthrough | Kind::Jump | Kind::Jcc
+                | Kind::Loop);
             if on.exit.kind == Kind::Ret {
                 out.add(at, next);
                 continue;
@@ -216,7 +217,7 @@ impl Edges {
             let kind = block.exit.kind;
             out.order[i] = i as i32;
             out.placed[i] = i as i32;
-            let branch = kind == Kind::Jcc;
+            let branch = matches!(kind, Kind::Jcc | Kind::Loop);
             let falls = branch || kind == Kind::Fallthrough;
             let direct = falls || kind == Kind::Jump;
             let table = block.exit.table;
@@ -463,7 +464,7 @@ fn order(arena: &mut Arena, region: &Region, out: &mut Layout, successors: Paths
         let inner = if depth > 0 { heads[depth - 1] } else { -1 };
         let fits = |at: i32| ready[at] && (inner < 0 || found.contains(inner, at));
         let fall = if last >= 0 && last != virtual_
-            && matches!(region.blocks[last].exit.kind, Kind::Fallthrough | Kind::Jcc) {
+            && matches!(region.blocks[last].exit.kind, Kind::Fallthrough | Kind::Jcc | Kind::Loop) {
             out.edges.original.get(region.blocks[last].exit.next)
         } else {
             -1

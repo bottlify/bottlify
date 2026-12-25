@@ -537,7 +537,7 @@ impl Former {
         match one.op {
             _ if one.faults == TRAPS => self.set_exit(exit, Kind::Trap, next, &[]),
             _ if one.faults == INVALID => self.set_exit(exit, Kind::Fault, next, &[]),
-            LOOP => self.set_exit(exit, Kind::Loop, next, &[target, next]),
+            LOOP | LOOPE | LOOPNE | JECXZ => self.set_exit(exit, Kind::Loop, next, &[target, next]),
             HLT => self.set_exit(exit, Kind::Hlt, next, &[]),
             JMP if rel => self.set_exit(exit, Kind::Jump, next, &[target]),
             JMP => self.set_exit(exit, Kind::Indirect, next, &[]),
@@ -643,9 +643,6 @@ impl Former {
                         return false;
                     }
                 };
-                if one.lock && one.op >= MINE {
-                    self.nope(Why::Operation, one.op as u32);
-                }
                 bytes += one.length as usize;
                 if bytes > LEAF_BYTES {
                     return false;
@@ -690,7 +687,7 @@ impl Former {
     /// there, at its own place and of its length.
     fn look_at_callee(&mut self, call: Ins) -> Ins {
         let operand = &call.ops[0];
-        if operand.kind == MEM && operand.base < 0 && operand.index < 0 {
+        if is_slot(operand) && !call.narrow {
             self.look_at_slot(operand.value, call.eip);
         }
         if operand.kind != REL {
@@ -703,13 +700,7 @@ impl Former {
         self.look_at_helper(target, call.eip);
         let Decoded::One(jump) = self.decode(target) else { return call };
         let slot = &jump.ops[0];
-        if jump.op != JMP || jump.narrow || slot.kind != MEM || slot.size != 4 || slot.base >= 0
-            || slot.index >= 0 {
-            return call;
-        }
-        if jump.odd || slot.fs {
-            // Through a segment, or an address cut short: not told apart here.
-            self.nope(Why::Forming, call.eip);
+        if jump.op != JMP || jump.narrow || !is_slot(slot) {
             return call;
         }
         self.look_at_slot(slot.value, call.eip);
@@ -907,12 +898,6 @@ impl Former {
             if compare.op != CMP || compare.ops[1].kind != IMM {
                 continue;
             }
-            // An operand's segment is not told apart here.
-            if compare.odd && tested.kind == MEM && compare.ops[0].kind == MEM
-                || loads && load.odd {
-                self.nope(Why::Forming, jump.eip);
-                return false;
-            }
             if compare.ops[0] != tested
                 || !self.preserves(&guard, at + 1..last, held, tested.index) {
                 continue;
@@ -994,14 +979,6 @@ impl Former {
             let end = eip as u64 + one.length as u64;
             if end > u32::MAX as u64 {
                 self.nope(Why::Forming, eip);
-                return false;
-            }
-            if !self.alone && (one.op >= MINE || one.odd) {
-                self.nope(Why::Operation, one.op as u32);
-                return false;
-            }
-            if !self.alone && outside(&one) {
-                self.nope(Why::Form, one.op as u32);
                 return false;
             }
             if one.op == CALL {
@@ -1190,13 +1167,10 @@ impl Former {
     }
 }
 
-/// The forms of the slice's operations it leaves out.
-pub fn outside(one: &Ins) -> bool {
-    match one.op {
-        OUT => one.opcode != 0xef || one.ops[1].size != 4,
-        CALL | JMP | RET | JCC => one.narrow || one.rep && one.op != RET,
-        _ => false,
-    }
+/// A dword at an address of its own, as an import's slot is.
+fn is_slot(operand: &Operand) -> bool {
+    operand.kind == MEM && operand.size == 4 && operand.base < 0 && operand.index < 0
+        && !operand.segmented() && !operand.short
 }
 
 /// The conditions a switch's bound is tested by, as a `jcc`'s last four bits.
@@ -1298,7 +1272,7 @@ pub fn form_first(arena: &mut Arena, text: Text, entry: u32, top: u32, asked: As
     Ok((region, left, [unmet, found]))
 }
 
-/// The region from `entry`, or why it is not the slice's. `alone`: for another to emit.
+/// The region from `entry`, or why it is not this emitter's. `alone`: for another to emit.
 pub fn form(arena: &mut Arena, text: Text, entry: u32, asked: Asked, alone: bool)
     -> Result<(Region, Left), (Why, u32)>
 {
