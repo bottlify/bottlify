@@ -395,8 +395,6 @@ export function virtualPacing({ macrotask, clock }){
     const paced = pacedYield({ macrotask, now: clock.now, intervalMs: PAGE_YIELD_MS });
     /** In the order asked, and so due. @type {{ due: number, land: () => Promise<void> }[]} */
     const coming = [];
-    /** The time the last wait began at. */
-    let stood = -1;
     const landed = async()=>{
         while (coming.length > 0 && coming[0].due <= clock.now())
         {
@@ -417,12 +415,7 @@ export function virtualPacing({ macrotask, clock }){
         async wait({ deadlineMs }){
             const at = clock.now();
             const fetch = coming.length > 0 ? Math.max(0, coming[0].due - at) : Infinity;
-            // A deadline due that no thread took since the wait before is no reason to stand:
-            // a window's timer, its thread parked on a fetch, which then never came due.
-            const passed = deadlineMs !== null && deadlineMs <= 0 && at === stood;
-            stood = at;
-            clock.leap(Math.min(passed ? IDLE_LOOK_MS : deadlineMs ?? IDLE_LOOK_MS,
-                IDLE_LOOK_MS, fetch));
+            clock.leap(Math.min(deadlineMs ?? IDLE_LOOK_MS, IDLE_LOOK_MS, fetch));
             await landed();
         },
     };
@@ -3545,12 +3538,16 @@ async function buildApp(options){
      * Wall milliseconds until the guest's own next deadline: the soonest of a
      * thread's timed wait, a queue timer, and -- while a film or a track is
      * open -- the next look a device needs. Null when it has none.
+     *
+     * @param {boolean} [untaken]  a window's timer due by now is no reason to come back: its
+     *     thread had its turn and did not take it
      */
-    const nextDeadlineMs = ()=>{
+    const nextDeadlineMs = (untaken = false)=>{
         // Asked every turn: compared in place, and the open tracks counted
         // rather than read off the output's report.
         const thread = kernel.nextDeadline();
-        const timer = win32.queue?.()?.nextTimerDue?.() ?? null;
+        const timer = win32.queue?.()?.nextTimerDue?.(untaken ? clock.virtualTime() : undefined)
+            ?? null;
         const soonest = thread === null ? timer
             : timer === null || thread <= timer ? thread : timer;
         let wall = soonest === null ? null : Math.max(0, soonest - clock.virtualTime());

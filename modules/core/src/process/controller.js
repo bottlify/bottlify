@@ -280,6 +280,19 @@ export function processController(deps){
                 }
                 return names[others ? 1 : 0];
             };
+            /** The wait before found a deadline due, and no turn since has taken it. */
+            let foundDue = false;
+            /**
+             * How long a wait may stand. A window's timer may come due while its thread is
+             * parked on a file or asleep: nobody takes it until then, and a wait that stood for
+             * it was no wait - Doom 3's load came round 50 000 times so.
+             */
+            const standsFor = ()=>{
+                const ms = nextDeadlineMs();
+                const untaken = ms === 0 && foundDue;
+                foundDue = ms === 0;
+                return untaken ? nextDeadlineMs(true) : ms;
+            };
             while (worked < maxTurns && !expired() && !wasDisposed() && !stopAsked.value)
             {
                 if (paused())
@@ -501,7 +514,7 @@ export function processController(deps){
                         }
                         until.timer = wait.timer;
                         until.sleep = wait.timer;
-                        until.deadlineMs = nextDeadlineMs();
+                        until.deadlineMs = standsFor();
                         await pacing.wait(until);
                         // This time passed for the guest too, and it is the only
                         // time nothing credits. A thread suspended on a host call
@@ -604,6 +617,7 @@ export function processController(deps){
                         throw fail('guest', e);
                     }
                     guest.instructions = step.instructions ?? 0;
+                    foundDue &&= guest.instructions === 0;
                     journal.end('guest', guest);
 
                     // A slice that ended on a host call: an answer due in a few
@@ -688,7 +702,7 @@ export function processController(deps){
                             wakes.length = 0;
                             until.timer = false;
                             until.sleep = true;
-                            until.deadlineMs = nextDeadlineMs();
+                            until.deadlineMs = standsFor();
                             await pacing.wait(until);
                             journal.end('idle-deadline');
                             if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
