@@ -7,11 +7,11 @@
 import { guestOver } from '../common/guest.fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { soundMemory } from '../../audio/output/sound.fixture.js';
+import { playedIn, ringOf, soundMemory } from '../../audio/output/sound.fixture.js';
 import { createAudioClients, readStreamFormat, validateFormat } from './audio-client.js';
 import { LONG_RSP, callLong } from '../../bridge/internal/long-machine.fixture.js';
 import { createMixer } from '../../audio/output/mixer.js';
-import { SLOTS, mixBlock, playedTable, tableViews } from '../../audio/output/mix.js';
+import { SLOTS, mixBlock } from '../../audio/output/mix.js';
 
 const S_OK = 0;
 const S_FALSE = 1;
@@ -486,7 +486,7 @@ function fed(halves, deviceRate, burstMs, lateMs){
     assert.equal(s.call(client, 'Start'), S_OK);
     const [track] = s.tracks;
     // The audio thread's end of the slot: what it read, against what was written.
-    const { ring } = tableViews(/** @type {any} */ (s.table).table).slots[track.slot];
+    const { ring } = ringOf(/** @type {any} */ (s.table).table, track.slot);
     const pull = /** @type {()=>boolean} */ (s.whens[0]);
     const every = s.timers[0].delay;
     const period = RATE / 100;
@@ -663,7 +663,7 @@ for (const [why, held] of /** @type {const} */ ([['every slot of the output held
     test(`a stream is asked for a second of sound in a second, ${why}`, ()=>{
         const s = setup({ output: 'table' });
         const mixer = /** @type {any} */ (s.table);
-        const played = playedTable(mixer.table);
+        const played = playedIn(mixer.table);
         const wanted = { sampleRate: RATE, channels: 2, bitsPerSample: 16 };
         Array.from({ length: held ? SLOTS : 0 }, ()=>mixer.open(wanted));
         const client = s.activate();
