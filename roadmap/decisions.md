@@ -3635,3 +3635,12 @@ against BC: 41 to 46 dB, the worst 32x32 part 30 to 36, side by side alike by ey
 they were 48 to 53. What a texture holds is not guessed at: all go one way. DXT1's
 fourth colour has no place in ASTC, and a texture with it is RGBA8. Direct3D 10 and 11 decode still.
 Not seen on a phone. *2026-12-25.*
+
+**A349. The run's first program runs on the engine's thread at any concurrency.** With room for more
+than one process (`concurrency` 2 or 4) every process had a worker, the first too, and the engine's
+thread ran no program and was the system alone. A game that starts nothing then paid for a second
+engine: loaded, compiled and kept beside the first for a child that never came. Now a worker comes
+with the second process, and a run of one is the same threads and modules at 1, 2 and 4. Doom 3's
+peak in Chrome, by turns, three runs and two: 784, 792 and 816 MiB at 1, 772 and 784 at 2. What it
+gives up: beside a child the first program shares its thread with what the child asks of the run's
+system, as with 1. A process is not moved once it runs. *2026-12-25.*

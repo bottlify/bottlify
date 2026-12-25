@@ -17,6 +17,7 @@ import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { createApp } from './app.js';
 import { LISTED_BYTES } from './system/buffers.js';
+import { waitingParent } from '../../../tools/fixtures/spawn-program.mjs';
 import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
 
 /** Small enough that the worker lists tables of its own, so its answer is seen to come. */
@@ -42,8 +43,9 @@ test('the buffers of a run whose program stands in a worker of its own list that
             return program;
         };
         const app = await createApp({
-            executable: made(),
-            imagePath: 'C:\\alone.exe',
+            executable: waitingParent('C:\\child.exe'),
+            imagePath: 'C:\\parent.exe',
+            files: [{ path: 'C:\\child.exe', bytes: made() }],
             concurrency: 2,
             watchBuffers: WATCHED_BYTES,
         });

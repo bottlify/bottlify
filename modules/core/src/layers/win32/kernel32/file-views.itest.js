@@ -13,6 +13,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { launched, tablesOfLaunched } from '../../../launched.fixture.js';
 import { createApp } from '../../../app.js';
 import {
     JOURNAL, countedBundle, patterned, programOf, sweptOf, wordAt, wordsOf,
@@ -23,6 +24,11 @@ import {
 } from '../../../../../../tools/fixtures/file-views.mjs';
 
 /** @typedef {import('../../../../../../tools/fixtures/file-programs.mjs').Step} Step */
+
+/** A program's options run as `how` says: on so many executors, or in a worker of its own.
+ * @param {Record<string, any>} how */
+const placed = how=>(/** @type {any} */ own)=>(how.across ? launched(own)
+    : { ...own, ...how.cpu ? { cpu: how.cpu } : {} });
 
 for (const bits of /** @type {(32 | 64)[]} */ ([32, 64]))
 {
@@ -220,7 +226,7 @@ for (const bits of /** @type {(32 | 64)[]} */ ([32, 64]))
     for (const [how, options, whats] of /** @type {[string, Record<string, any>, string[]][]} */ ([
         ['one executor', {}, ['read', 'read by a host call', 'written']],
         ['two executors', { cpu: { cores: 2, eager: true } }, ['read', 'written']],
-        ['a worker of its own', { concurrency: 2 }, ['read', 'read by a host call']]]))
+        ['a worker of its own', { across: true }, ['read', 'read by a host call']]]))
     {
         for (const what of whats)
         {
@@ -233,10 +239,11 @@ for (const bits of /** @type {(32 | 64)[]} */ ([32, 64]))
                     : what === 'written' ? poke('v', 0x20000)
                         : { call: 'MultiByteToWideChar', with: [0, 0, { of: 'v', plus: 0x20000 },
                             4, { to: 'v:wide' }, 8] };
-                const app = await createApp({ ...machine(bits), ...options, bundle: source.bundle,
+                const app = await createApp(placed(options)({ ...machine(bits),
+                    bundle: source.bundle,
                     executable: programOf(bits, [open('f', 'data.bin', READ | WRITE),
                         section('s', 'f', PAGE_READWRITE), map('v', 's', MAP_WRITE), { note: 'v' },
-                        { catches: 'filter' }, step]) });
+                        { catches: 'filter' }, step]) }));
                 t.after(()=>app.dispose());
                 source.read.broken = true;
                 assert.equal(await app.run({ timeoutMs: 30000 }), 0);
@@ -250,21 +257,22 @@ for (const bits of /** @type {(32 | 64)[]} */ ([32, 64]))
     // Whoever writes is given the room of a view's clean frames: a copy of a file, whose bytes
     // are the cache's, and the page, writing beside the program between two of its turns.
     for (const [how, options] of /** @type {[string, Record<string, any>][]} */ ([
-        ['one executor', {}], ['a worker of its own', { concurrency: 2 }]]))
+        ['one executor', {}], ['a worker of its own', { across: true }]]))
     {
-        const who = options.concurrency ? 'CopyFile is'
+        const who = options.across ? 'CopyFile is'
             : 'CopyFile and a write of the page\'s own are';
         test(`${who} given the room of a view's clean frames:`
             + ` ${how} (${bits}-bit)`, { timeout: 60000 }, async t=>{
             // A process in a worker has some 27 MiB of the 128 less for its frames and files.
-            const copied = patterned((options.concurrency ? 32 : 40) * MIB);
+            const copied = patterned((options.across ? 32 : 40) * MIB);
             const source = await countedBundle({ 'data.bin': patterned(64 * MIB),
                 'other.bin': copied });
             t.after(()=>source.cleanup());
-            const run = (/** @type {Step[]} */ steps)=>createApp({ ...machine(bits), ...options,
-                memorySize: 128 * MIB, bundle: source.bundle, executable: programOf(bits, [
+            const run = (/** @type {Step[]} */ steps)=>createApp(placed(options)({
+                ...machine(bits), memorySize: 128 * MIB, bundle: source.bundle,
+                executable: programOf(bits, [
                     open('f', 'data.bin'), section('s', 'f'), map('v', 's'),
-                    { sweep: 'v', at: 0, stride: 0x10000, count: 1024 }, ...steps]) });
+                    { sweep: 'v', at: 0, stride: 0x10000, count: 1024 }, ...steps]) }));
             const copying = await run([{ call: 'CopyFileA', into: 'ok',
                 with: [{ text: 'C:\\other.bin' }, { text: 'C:\\out.bin' }, 0] }, { note: 'ok' }]);
             t.after(()=>copying.dispose());
@@ -274,7 +282,7 @@ for (const bits of /** @type {(32 | 64)[]} */ ([32, 64]))
             const out = await copying.files.read('C:\\out.bin');
             assert.ok(out && Buffer.compare(out, copied) === 0, 'the copy, byte for byte');
 
-            if (options.concurrency)
+            if (options.across)
             {
                 // The page writes no file of a process in a worker.
                 return;
@@ -299,7 +307,7 @@ for (const bits of /** @type {(32 | 64)[]} */ ([32, 64]))
     // answered success with two frames of another's bytes in the file.
     for (const [mib, how, options] of /** @type {[number, string, Record<string, any>][]} */ ([
         ...(bits === 32 ? [44, 80] : [36, 48, 64]).map(size=>[size, 'one executor', {}]),
-        [36, 'a worker of its own', { concurrency: 2 }]]))
+        [36, 'a worker of its own', { across: true }]]))
     {
         test(`a view of ${mib} MiB written out by the call that lets its frames go is written`
             + ` whole: ${how} (${bits}-bit)`, { timeout: 60000 }, async t=>{
@@ -307,19 +315,20 @@ for (const bits of /** @type {(32 | 64)[]} */ ([32, 64]))
             const data = patterned(size);
             const source = await countedBundle({ 'data.bin': data });
             t.after(()=>source.cleanup());
-            const app = await createApp({ ...machine(bits), ...options, memorySize: 128 * MIB,
+            const app = await createApp(placed(options)({ ...machine(bits), memorySize: 128 * MIB,
                 bundle: source.bundle, executable: programOf(bits, [open('f', 'data.bin'),
                     section('s', 'f'), map('v', 's'),
                     { call: 'CreateFileA', into: 'o',
                         with: [{ text: 'C:\\out.bin' }, WRITE, 0, 0, 2, 0, 0] },
                     { call: 'WriteFile', into: 'ok',
                         with: [{ of: 'o' }, { of: 'v' }, size, { to: 'done' }, 0] },
-                    { note: 'ok' }]) });
+                    { note: 'ok' }]) }));
             t.after(()=>app.dispose());
+            const tables = options.across ? tablesOfLaunched(app) : null;
             assert.equal(await app.run({ timeoutMs: 50000 }), 0);
             assert.deepEqual(wordsOf(await app.files.read(JOURNAL)), [1]);
-            const { trimmed } = (await app.debug.tables()).find((/** @type {any} */ layer)=>
-                layer.name === 'cpu').metrics.frames;
+            const { trimmed } = (tables?.('cpu') ?? (await app.debug.tables()).find(
+                (/** @type {any} */ layer)=>layer.name === 'cpu').metrics).frames;
             assert.ok(trimmed > 64, `${trimmed} frames let go of: the call met no pressure`);
             const out = await app.files.read('C:\\out.bin');
             assert.ok(out && Buffer.compare(out, data) === 0, 'the file is the view');

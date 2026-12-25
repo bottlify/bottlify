@@ -2222,10 +2222,7 @@
   "resolveKernel"
  ],
  "modules/core/src/process/system-host.js": [
-  "an empty default of ask",
-  "an empty default of journalEvents",
-  "diagnostics",
-  "send"
+  "an empty default of journalEvents"
  ],
  "modules/core/src/process/unpacker.js": [
   "an empty default of bring",
