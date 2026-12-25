@@ -71,7 +71,7 @@ export const SETTINGS = {
             + ' executor this runtime is, when other executors share its page flags.' },
     engine: { kind: 'host', value: undefined, shown: 'none',
         doc: 'The browser\'s wasm engine by name, where a default is its own:'
-            + ' `\'JavaScriptCore\'` has regions of 32 blocks at most.' },
+            + ' `\'JavaScriptCore\'` has shorter regions.' },
     codeByBytes: { kind: 'host', value: false,
         doc: 'Whether the engine keeps one compiled code for a module\'s bytes in every worker of'
             + ' the process, as V8 does: a stored module another executor runs is then taken whole'
