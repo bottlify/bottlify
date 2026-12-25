@@ -367,8 +367,8 @@ export function createAnalysis(a){
      * @param {number} emSize @param {number} pixelsPerDip @param {number} transform
      */
     const pixelsPerEm = (emSize, pixelsPerDip, transform)=>{
-        const m21 = (transform >>> 0) === 0 ? 0 : guest.f32(transform + 8);
-        const m22 = (transform >>> 0) === 0 ? 1 : guest.f32(transform + 12);
+        const m21 = transform === 0 ? 0 : guest.f32(transform + 8);
+        const m22 = transform === 0 ? 1 : guest.f32(transform + 12);
         return emSize * pixelsPerDip * Math.hypot(m21, m22);
     };
 
@@ -466,29 +466,27 @@ export function createAnalysis(a){
     const placements = (count, glyphsAt, propertiesAt, facePointer, emSize, featureRanges,
         advancesOut, offsetsOut, ppem)=>
     {
-        const n = count >>> 0;
         const face = faceAt(facePointer);
         if (!face || (glyphsAt >>> 0) === 0 || (propertiesAt >>> 0) === 0
-            || (advancesOut >>> 0) === 0 || (offsetsOut >>> 0) === 0 || ppem !== null
+            || advancesOut === 0 || offsetsOut === 0 || ppem !== null
             && !(ppem > 0))
         {
             return E_INVALIDARG;
         }
         noFeatures(featureRanges);
-        if (!n)
+        if (!count)
         {
             return S_OK;
         }
         const indices = wholeAddress(glyphsAt);
         const properties = wholeAddress(propertiesAt);
-        const target = wholeAddress(advancesOut);
         const units = face.metrics.designUnitsPerEm;
-        const overlaps = (/** @type {number} */ at)=>at < target + 4 * n && target < at + 2 * n;
+        const overlaps = (/** @type {number} */ at)=>at < advancesOut + 4 * count && advancesOut < at + 2 * count;
         const primary = overlaps(indices) ? indices : properties;
-        verifyGuestRange(guest, indices, 2 * n);
-        verifyGuestRange(guest, properties, 2 * n);
-        verifyGuestRange(guest, target, 4 * n, 'write');
-        verifyGuestRange(guest, offsetsOut, 8 * n, 'write');
+        verifyGuestRange(guest, indices, 2 * count);
+        verifyGuestRange(guest, properties, 2 * count);
+        verifyGuestRange(guest, advancesOut, 4 * count, 'write');
+        verifyGuestRange(guest, offsetsOut, 8 * count, 'write');
         // If both inputs overlap the expansion, one ordering
         // cannot protect both. Keep just the one property bit per glyph.
         let flags;
@@ -497,9 +495,9 @@ export function createAnalysis(a){
             if (primary !== properties && overlaps(properties))
             {
                 flags = new ByteRange(guest.run);
-                flags.reserve(Math.ceil(n / 8));
+                flags.reserve(Math.ceil(count / 8));
                 flags.bytes.fill(0);
-                for (let i = 0; i < n; i++)
+                for (let i = 0; i < count; i++)
                 {
                     if (guest.u8(properties + i * 2) & 0x40)
                     {
@@ -520,17 +518,17 @@ export function createAnalysis(a){
                     advance = ppem === null ? design * emSize / units
                         : Math.round(design * ppem / units) * emSize / ppem;
                 }
-                guest.setF32(target + i * 4, advance);
+                guest.setF32(advancesOut + i * 4, advance);
             };
             // Expanded records ending before the next unread input go
             // forward. Above the crossing, consume the input backwards.
             const split = overlaps(primary)
-                ? Math.min(n, Math.max(0, Math.floor((primary - target) / 2))) : n;
+                ? Math.min(count, Math.max(0, Math.floor((primary - advancesOut) / 2))) : count;
             for (let i = 0; i < split; i++)
             {
                 write(i);
             }
-            for (let i = n - 1; i >= split; i--)
+            for (let i = count - 1; i >= split; i--)
             {
                 write(i);
             }
@@ -546,7 +544,7 @@ export function createAnalysis(a){
         {
             flags?.dispose();
         }
-        guest.fill(offsetsOut, 0, n * 8);
+        guest.fill(offsetsOut, 0, count * 8);
         return S_OK;
     };
 
@@ -795,7 +793,7 @@ export function createAnalysis(a){
     const analysisDescriptor = { id: IID_GLYPH_RUN_ANALYSIS, methods: [
         { sig: 'HRESULT GetAlphaTextureBounds(DWRITE_TEXTURE_TYPE, RECT*)',
             name: 'GetAlphaTextureBounds', invoke: (o, [type, out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -811,8 +809,8 @@ export function createAnalysis(a){
             } },
         { sig: 'HRESULT CreateAlphaTexture(DWRITE_TEXTURE_TYPE, RECT const*, BYTE*, UINT32 size)',
             name: 'CreateAlphaTexture', invoke: (o, [type, rectAt, buffer, size])=>{
-                if ((type >>> 0) > TEXTURE.CLEARTYPE_3x1 || (rectAt >>> 0) === 0
-                || (buffer >>> 0) === 0)
+                if ((type >>> 0) > TEXTURE.CLEARTYPE_3x1 || rectAt === 0
+                || buffer === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -820,7 +818,7 @@ export function createAnalysis(a){
                 const width = Math.max(0, rect.right - rect.left);
                 const height = Math.max(0, rect.bottom - rect.top);
                 const bytesPerPixel = (type >>> 0) === TEXTURE.CLEARTYPE_3x1 ? 3 : 1;
-                if ((size >>> 0) < width * height * bytesPerPixel)
+                if (size < width * height * bytesPerPixel)
                 {
                     return E_NOT_SUFFICIENT_BUFFER;
                 }

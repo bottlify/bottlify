@@ -170,7 +170,7 @@ export function createRenderTargets(t){
             } },
         { sig: 'HRESULT GetCurrentTransform(DWRITE_MATRIX*)',
             name: 'GetCurrentTransform', invoke: (o, [out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -180,13 +180,13 @@ export function createRenderTargets(t){
         /** Null for identity */
         { sig: 'HRESULT SetCurrentTransform(DWRITE_MATRIX const*)',
             name: 'SetCurrentTransform', invoke: (o, [at])=>{
-                o.state.transform = (at >>> 0) === 0 ? [1, 0, 0, 1, 0, 0]
+                o.state.transform = at === 0 ? [1, 0, 0, 1, 0, 0]
                     : Array.from({ length: 6 }, (_, i)=>guest.f32(at + i * 4));
                 return S_OK;
             } },
         { sig: 'HRESULT GetSize(SIZE*)',
             name: 'GetSize', invoke: (o, [out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -195,11 +195,11 @@ export function createRenderTargets(t){
             } },
         { sig: 'HRESULT Resize(UINT32 width, UINT32 height)',
             name: 'Resize', invoke: (o, [width, height])=>{
-                if ((width >>> 0) === o.state.width && (height >>> 0) === o.state.height)
+                if (width === o.state.width && height === o.state.height)
                 {
                     return S_OK;
                 }
-                return resize(o.state, width >>> 0, height >>> 0);
+                return resize(o.state, width, height);
             } },
     ] };
 

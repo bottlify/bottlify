@@ -25,7 +25,6 @@
  */
 
 import { COMMENT_OPCODE, END_TOKEN, MOST_TOKENS, tokensAfter } from '../common/shader-tokens.js';
-import { wholeAddress } from '../common/pointers.js';
 
 const OP_DCL = 31;
 const OP_DEFB = 47;
@@ -163,16 +162,16 @@ export function createShaderSemantics(host){
     const entry = (sig, output)=>({
         sig,
         handler: ([code, semantics, count])=>{
-            if ((code >>> 0) === 0)
+            if (code === 0)
             {
                 return D3DERR_INVALIDCALL;
             }
-            const found = shaderSemantics(index=>guest.u32(wholeAddress(code) + index * 4), output);
+            const found = shaderSemantics(index=>guest.u32(code + index * 4), output);
             if (found === null)
             {
                 return D3DXERR_INVALIDDATA;
             }
-            if ((semantics >>> 0) !== 0)
+            if (semantics !== 0)
             {
                 const bytes = new Uint8Array(found.length * 8);
                 const view = new DataView(bytes.buffer);
@@ -182,7 +181,7 @@ export function createShaderSemantics(host){
                 });
                 guest.setBytes(semantics, bytes);
             }
-            if ((count >>> 0) !== 0)
+            if (count !== 0)
             {
                 guest.setBytes(count, Uint8Array.of(found.length, 0, 0, 0));
             }
@@ -201,7 +200,7 @@ export function createShaderSemantics(host){
         D3DXGetShaderVersion: {
             sig: 'DWORD D3DXGetShaderVersion(const DWORD *pFunction)',
             /** @param {number[]} args */
-            handler: ([code])=>(wholeAddress(code) === 0 ? 0 : guest.u32(wholeAddress(code))),
+            handler: ([code])=>(code === 0 ? 0 : guest.u32(code)),
         },
     };
 }

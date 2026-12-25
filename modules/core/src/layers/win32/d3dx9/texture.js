@@ -381,7 +381,7 @@ export function createTextureLoader(host){
         {
             return image;
         }
-        if (wholeAddress(info) !== 0)
+        if (info !== 0)
         {
             writeInfo(info, image);
         }
@@ -1467,7 +1467,7 @@ export function createTextureLoader(host){
                         wide, use) })) },
             [named('D3DXGetImageInfoFromFile')]: {
                 sig: 'HRESULT D3DXGetImageInfoFromFile(LPCTSTR pSrcFile, D3DXIMAGE_INFO *pSrcInfo)',
-                handler: (/** @type {number[]} */ [file, info])=>(wholeAddress(file) === 0
+                handler: (/** @type {number[]} */ [file, info])=>(file === 0
                     ? D3DERR_INVALIDCALL : sources.file(named('D3DXGetImageInfoFromFile'), file,
                         wide, async bytes=>describe(named('D3DXGetImageInfoFromFile'), bytes,
                             info))) },
