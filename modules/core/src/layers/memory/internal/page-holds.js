@@ -36,6 +36,8 @@
  *     its range where it lies (not stashed, not done): one load, the look a closed range
  *     makes before asking `reads`
  * @property {() => boolean} closed  whether it closed: it reads nothing then
+ * @property {() => void} [send]  has the other thread told of the lends it has not heard of, where
+ *     that can be now
  * @property {(() => void) | null} [look]  set by the first hold: opens the ranges whose reads
  *     have ended, a few loads, to be called where the reader hears of its lends' progress
  */
@@ -466,6 +468,19 @@ export function createPageHolds({ close, open: release, lost, held = ()=>true,
             {
                 open(first, end - first);
             }
+        },
+        /**
+         * What a thread that waits for pages does at each look: the readers told of every lend,
+         * and the ranges read by now opened, which lets their pages go - nobody else opens them.
+         * Whether some are still read.
+         */
+        readsOut(){
+            for (const reader of readers)
+            {
+                reader.closed() || reader.send?.();
+            }
+            lookEnded();
+            return left() > 0;
         },
         /**
          * The program's access to a page it held: the page claimed of its readers and
