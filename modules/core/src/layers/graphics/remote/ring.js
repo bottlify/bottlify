@@ -151,6 +151,9 @@ export const KIND = Object.freeze({
     WRITE_BACK: 5,
     /** A played frame's number, clock words and optional device figures. */
     PRESENT: 6,
+    /** What another root's calls after this follow, and what this one's do (`order.js`). */
+    PASSED: 7,
+    FOLLOWS: 8,
 });
 
 /**
@@ -509,15 +512,15 @@ export function openRingOut(memory, { strings = Infinity, whileFull = null, iden
          * the reader is told in order with them (`KIND.MARK`). The writer
          * must hold nothing unpublished.
          *
-         * @param {number} number
+         * @param {number} number @param {number} [kind]
          */
-        mark(number){
+        mark(number, kind = KIND.MARK){
             if (closed)
             {
                 return;
             }
             begin('a mark');
-            end(KIND.MARK, number, 0);
+            end(kind, number, 0);
         },
 
         /** What `figures` above counts, as it stands. */

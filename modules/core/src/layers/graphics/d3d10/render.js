@@ -78,7 +78,7 @@ import { passedSamples, reachableArea } from '../webgpu/internal/occlusion.js';
 import { createShaderTexts } from '../webgpu/internal/shader-text.js';
 import {
     BINDING, BUFFER_VIEW_FORMATS, NO_PIXEL_SHADER, PACKED_TEXELS, STAGE, STORAGE_TEXTURE_FORMAT,
-    layoutKey, linkCompute,
+    constantsAtOffsets, layoutKey, linkCompute,
     RETURN, linkDomain, linkGeometryDraw, linkProgram, normalized, ownEntries, translateShader,
 } from './wgsl.js';
 import { DOMAIN_ENTRIES, FIRST_PATCH_LIST, createTessellation } from './tessellation.js';
@@ -104,6 +104,8 @@ const DEPTH_DIMENSIONS = new Set([RESOURCE_DIMENSION.TEXTURE2D, RESOURCE_DIMENSI
  * @typedef {Object} RenderServices
  * @property {any} backend  The WebGPU backend (`webgpu/backend.js`), or null to keep
  *                          every resource's bytes without a GPU behind them.
+ * @property {import('../internal/sharing.js').Sharing} [sharing]  What the root shares with
+ *     the process's others.
  * @property {(descriptor: object) => any} createSampler
  * @property {(api: string, detail: string, severity?: 'loss') => void} [divergence]
  * @property {() => void} [occlusionCounted]  told whenever an occlusion count is known
@@ -411,21 +413,28 @@ const DEFAULT_BLEND = Object.freeze({
 
 /**
  * A triangle over the whole target, sampling the level above at the middle of
- * each target texel.
+ * each target texel; of a volume, for the slice its instance names.
  */
-const MIP_SHADER = [
-    '@group(0) @binding(0) var source: texture_2d<f32>;',
+const mipShader = (/** @type {boolean} */ volume)=>[
+    `@group(0) @binding(0) var source: texture_${volume ? '3d' : '2d'}<f32>;`,
     '@group(0) @binding(1) var linear: sampler;',
-    'struct Out { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32> };',
-    '@vertex fn vertexMain(@builtin(vertex_index) index: u32) -> Out {',
+    'struct Out { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32>,',
+    '    @location(1) @interpolate(flat) slice: u32 };',
+    '@vertex fn vertexMain(@builtin(vertex_index) index: u32,',
+    '    @builtin(instance_index) slice: u32) -> Out {',
     '    let uv = vec2<f32>(f32((index << 1u) & 2u), f32(index & 2u));',
     '    var out: Out;',
+    '    out.slice = slice;',
     '    out.position = vec4<f32>(uv * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0), 0.0, 1.0);',
     '    out.uv = uv;',
     '    return out;',
     '}',
     '@fragment fn fragmentMain(in: Out) -> @location(0) vec4<f32> {',
-    '    return textureSampleLevel(source, linear, in.uv, 0.0);',
+    ...(volume ? [
+        '    let slices = f32(max(1u, textureDimensions(source).z / 2u));',
+        '    let at = vec3<f32>(in.uv, (f32(in.slice) + 0.5) / slices);',
+    ] : ['    let at = in.uv;']),
+    '    return textureSampleLevel(source, linear, at, 0.0);',
     '}',
 ].join('\n');
 
@@ -725,7 +734,7 @@ export function createRenderer(services){
         for (const { texture } of [backing, backing.presented ?? {}, backing.depthFloats ?? {},
             ...twins?.values() ?? [], ...standIns?.values() ?? []])
         {
-            if (texture)
+            if (texture && !services.sharing?.leave(texture))
             {
                 maker.destroyTexture(texture);
             }
@@ -1510,7 +1519,7 @@ export function createRenderer(services){
             // since the guest's were, so a map writes them there first.
             hostNewer: false,
             // A shared texture outlives the device it was made on.
-            maker: isShared(desc) ? services.backend : backend,
+            maker: isShared(desc) ? services.sharing?.backend ?? services.backend : backend,
             holders: 0,
         };
         const buffer = resource.dimension === D3D10_RESOURCE_DIMENSION.BUFFER;
@@ -1572,6 +1581,12 @@ export function createRenderer(services){
             {
                 usage |= TextureUsage.STORAGE_BINDING;
             }
+            // Another API may draw into one shared, and sample it (`internal/sharing.js`).
+            if (isShared(desc) && backing.sampleCount === 1 && !layout.storage?.depth)
+            {
+                usage |= TextureUsage.TEXTURE_BINDING
+                    | (backing.drawable ? TextureUsage.RENDER_ATTACHMENT : 0);
+            }
             const size = {
                 width: desc.Width,
                 height: resource.dimension === D3D10_RESOURCE_DIMENSION.TEXTURE1D
@@ -1586,7 +1601,8 @@ export function createRenderer(services){
                 dimension: resource.dimension === D3D10_RESOURCE_DIMENSION.TEXTURE3D ? '3d' : '2d',
                 layers: resource.dimension === D3D10_RESOURCE_DIMENSION.TEXTURE3D
                     ? 1 : desc.ArraySize };
-            backing.texture = madeTexture({
+            const shared = resource.share && services.sharing?.use(resource.share);
+            backing.texture = shared || madeTexture({
                 label: resource.backBufferIndex === undefined
                     ? `d3d10:texture${resource.dimension - 1}d:${layout.format}`
                     : 'd3d10:back-buffer',
@@ -3145,7 +3161,7 @@ export function createRenderer(services){
         let entries = stageEntries.get(translation);
         if (!entries)
         {
-            entries = ownEntries(translation, visibility);
+            entries = constantsAtOffsets(ownEntries(translation, visibility), offsetsAStage);
             stageEntries.set(translation, entries);
         }
         return entries;
@@ -3225,8 +3241,9 @@ export function createRenderer(services){
         for (const declared of translationOf(stage.shader).constantBuffers)
         {
             const buffer = declared.indexed ? stage.constantBuffers[declared.slot] : null;
-            const registers = buffer ? Math.min(MAX_CONSTANTS,
-                Math.ceil(buffer.desc.ByteWidth / 16)) : 0;
+            const { first, count } = stage.constantWindows;
+            const registers = buffer ? Math.min(MAX_CONSTANTS, count[declared.slot],
+                Math.ceil(buffer.desc.ByteWidth / 16) - first[declared.slot]) : 0;
             if (registers > declared.size)
             {
                 (sizes ??= []).push(`${declared.slot}:${registers}`);
@@ -3641,9 +3658,11 @@ export function createRenderer(services){
                     + ` ${textures} textures, past the ${most} this GPU binds to one stage`);
             }
         });
-        const groupLayouts = [...program.groups,
-            ...(state.hullShader ? [/** @type {any[]} */(DOMAIN_ENTRIES)]
-                : state.geometry ? [/** @type {any[]} */(GEOMETRY_DRAW_ENTRIES)] : [])]
+        // As `entriesOf` binds them: the constants of both stages at offsets.
+        const groupLayouts = [...program.groups.map((/** @type {any[]} */ entries)=>
+            constantsAtOffsets(entries, offsetsAStage)),
+        ...(state.hullShader ? [/** @type {any[]} */(DOMAIN_ENTRIES)]
+            : state.geometry ? [/** @type {any[]} */(GEOMETRY_DRAW_ENTRIES)] : [])]
             .map((entries, index)=>layoutFor(entries, `d3d10:${['vs', 'ps', 'ds'][index]}`));
         const pipelineLayout = backend.createPipelineLayout({
             label: 'd3d10', bindGroupLayouts: groupLayouts,
@@ -4136,6 +4155,87 @@ export function createRenderer(services){
     };
 
     /**
+     * How many constant buffers of a stage are bound at an offset: a pipeline's two share what
+     * the GPU allows it.
+     */
+    const offsetsAStage = Math.floor(
+        (backend?.limit?.('maxDynamicUniformBuffersPerPipelineLayout') ?? 8) / 2);
+    /** Those laid in the frame being recorded, held until it is replayed. @type {any} */
+    let laidUniforms = null;
+    /** Which recording they are of: the object is another's once it is given back. */
+    let laidIn = 0;
+    /**
+     * A constant buffer's bytes among the frame's uniforms, laid again where they changed since:
+     * bound as themselves, a buffer a DISCARD moves was a new group at every draw. Zeros past the
+     * buffer's end, as Direct3D reads there.
+     *
+     * @param {any} backing @param {number} declared  the bytes the shader's declaration reads
+     * @param {number} [from] @param {number} [seen]  the window it is bound through, in bytes
+     */
+    const laidConstants = (backing, declared, from = 0, seen = backing.size)=>{
+        laidUniforms ??= backend.recordUniforms();
+        const { gpu } = backing;
+        const laid = backing.laid ??= { slot: null, laidIn: -1, changes: 0, size: 0, from: 0,
+            seen: 0 };
+        if (laid.laidIn === laidIn && laid.changes === gpu.changes && laid.size >= declared
+            && laid.from === from && laid.seen === seen)
+        {
+            return laid.slot;
+        }
+        laid.slot = laidUniforms.reserve(declared >>> 2, laid.slot);
+        gpu.copyInto(Math.max(0, Math.min(backing.size - from, seen, declared)),
+            laid.slot.page.bytes, laid.slot.at, from);
+        laid.laidIn = laidIn;
+        laid.changes = gpu.changes;
+        laid.size = declared;
+        laid.from = from;
+        laid.seen = seen;
+        return laid.slot;
+    };
+
+    /**
+     * A stage's constant buffer: laid among the frame's uniforms, or itself where its layout
+     * takes no offset, a shader reads a window that lies whole in it, or the GPU wrote it.
+     *
+     * @param {any} stage @param {import('./wgsl.js').BindGroupLayoutEntry} entry
+     * @param {any} fallback @param {BindingRun} run
+     */
+    const bindConstants = (stage, entry, fallback, run)=>{
+        const { hasDynamicOffset, minBindingSize: declared = 16 } =
+            /** @type {NonNullable<typeof entry.buffer>} */ (entry.buffer);
+        const buffer = stage.constantBuffers[entry.binding] ?? null;
+        const backing = buffer ? backingOf(buffer) : null;
+        if (!backing?.gpu)
+        {
+            run.putConstants(entry, fallback.buffer.gpu, 0);
+            return;
+        }
+        const from = stage.constantWindows.first[entry.binding] * 16;
+        const seen = stage.constantWindows.count[entry.binding] * 16;
+        const windowed = from > 0 || seen < MAX_CONSTANTS * 16;
+        const whole = declared <= seen && from + declared <= backing.gpu.size;
+        if (!gpuWritten(buffer) && (windowed ? !whole : hasDynamicOffset))
+        {
+            const slot = laidConstants(backing, declared, from, seen);
+            run.putConstants(entry, slot.buffer, slot.dynamicOffset);
+            return;
+        }
+        if (backing.gpu.size < from + declared)
+        {
+            roomFor(buffer, backing, from + declared);
+        }
+        if (declared > seen)
+        {
+            diverge('a window of a constant buffer the GPU wrote, smaller than the shader'
+                + ' declares, is read past its end');
+        }
+        // A write before the frame is submitted renames what this draw reads (UpdateSubresource
+        // between draws), as a vertex buffer's does.
+        backing.gpu.markRead(from, from + declared);
+        run.putConstants(entry, backing.gpu.gpu, from);
+    };
+
+    /**
      * The bind group entries of one stage, from what the device has bound.
      *
      * @param {any} stage  The device's per-stage bindings.
@@ -4162,19 +4262,7 @@ export function createRenderer(services){
             }
             if (entry.buffer)
             {
-                const buffer = stage.constantBuffers[entry.binding] ?? null;
-                const backing = buffer ? backingOf(buffer) : null;
-                const declared = entry.buffer.minBindingSize ?? 16;
-                if (backing?.gpu && backing.gpu.size < declared)
-                {
-                    roomFor(buffer, backing, declared);
-                }
-                // A write before the frame is submitted renames what this draw
-                // reads (UpdateSubresource between draws), as a vertex
-                // buffer's does.
-                backing?.gpu?.markRead();
-                run.putBuffer(entry.binding, (backing?.gpu ?? fallback.buffer).gpu, 0,
-                    backing?.gpu ? Math.max(buffer.desc.ByteWidth, declared) : declared);
+                bindConstants(stage, entry, fallback, run);
                 continue;
             }
             if (entry.texture)
@@ -4252,6 +4340,12 @@ export function createRenderer(services){
         const lock = backing.gpu.lock(0, backing.size, LockFlags.NONE);
         putBytes(lock.data, 0, bytes);
         backing.gpu.unlock(lock);
+        if (gpuWritten(buffer))
+        {
+            // The bytes here are older than those the GPU put in the copy outgrown.
+            record({ kind: 'copyBuffer', ids: [backing.id], source: was.gpu, sourceOffset: 0,
+                destination: backing.gpu.gpu, destinationOffset: 0, size: backing.size });
+        }
         leave({ buffer: was, maker: backing.maker });
     };
 
@@ -4626,6 +4720,29 @@ export function createRenderer(services){
     };
 
     /**
+     * One level of one slice of a texture, as a pass draws into it or a shader reads it: one view
+     * for the texture's life, so that what is done each frame - levels made, a target resolved -
+     * makes no view and no bind group, which only the browser's collector gives back.
+     *
+     * @param {any} backing @param {number} level @param {number | null} slice  null of a volume
+     * @param {string} [format]  the texture's own by default
+     * @param {string} [aspect]
+     */
+    const levelView = (backing, level, slice, format, aspect = 'all')=>{
+        const kept = backing.levelViews ??= new Map();
+        const key = `${level}:${slice}:${format}:${aspect}`;
+        let view = kept.get(key);
+        if (!view)
+        {
+            view = backing.texture.createView({ label: `d3d10:level:${level}`, format, aspect,
+                baseMipLevel: level, mipLevelCount: 1, ...slice === null ? { dimension: '3d' }
+                    : { dimension: '2d', baseArrayLayer: slice, arrayLayerCount: 1 } });
+            kept.set(key, view);
+        }
+        return view;
+    };
+
+    /**
      * A depth texture's level and slice read back into a staging resource:
      * WebGPU copies no depth with stencil, and no 24-bit depth, out of a
      * texture, so a compute pass loads every texel and writes the words
@@ -4669,9 +4786,7 @@ export function createRenderer(services){
             usage: BufferUsage.STORAGE | BufferUsage.COPY_SRC, keep: false, gpuOnly: true });
         out.markRead();
         /** @param {string} aspect */
-        const view = aspect=>from.texture.createView({ label: `d3d10:depth-readback:${aspect}`,
-            dimension: '2d', aspect, baseMipLevel: src.level, mipLevelCount: 1,
-            baseArrayLayer: src.slice, arrayLayerCount: 1 });
+        const view = aspect=>levelView(from, src.level, src.slice, undefined, aspect);
         const entries = [{ binding: 0, resource: view('depth-only') },
             ...(shape.stencil ? [{ binding: 1, resource: view('stencil-only') }] : []),
             { binding: 2, resource: { buffer: out.gpu, offset: 0, size: Math.max(16, bytes) } }];
@@ -4751,9 +4866,7 @@ export function createRenderer(services){
             ids: [backing.id],
             pipeline: depthWritePipelines(format),
             stencil,
-            view: backing.texture.createView({ label: 'd3d10:depth-upload', dimension: '2d',
-                baseMipLevel: level, mipLevelCount: 1, baseArrayLayer: slice,
-                arrayLayerCount: 1 }),
+            view: levelView(backing, level, slice),
             surface: { width: geometry.width, height: geometry.height, format,
                 label: 'd3d10:depth-upload' },
             entries: [{ binding: 0, resource: { buffer: buffer.gpu, offset: 0,
@@ -4867,21 +4980,25 @@ export function createRenderer(services){
         return true;
     };
 
-    /** The pipeline that draws a level from the one above. @param {string} format */
-    const mipPipelineFor = format=>{
-        const key = `mips:${format}`;
+    /**
+     * The pipeline that draws a level from the one above.
+     *
+     * @param {string} format @param {'2d' | '3d'} dimension
+     */
+    const mipPipelineFor = (format, dimension)=>{
+        const key = `mips:${dimension}:${format}`;
         let built = pipelines.get(key);
         if (!built)
         {
             built = (async()=>{
                 const module = await backend.createShaderModule({
-                    code: MIP_SHADER, label: 'd3d10:mips',
+                    code: mipShader(dimension === '3d'), label: 'd3d10:mips',
                 });
                 const layout = layoutFor([
                     { binding: 0, visibility: STAGE.FRAGMENT,
-                        texture: { sampleType: 'float', viewDimension: '2d' } },
+                        texture: { sampleType: 'float', viewDimension: dimension } },
                     { binding: 1, visibility: STAGE.FRAGMENT, sampler: { type: 'filtering' } },
-                ], 'd3d10:mips');
+                ], `d3d10:mips:${dimension}`);
                 const gpu = await backend.createRenderPipelineAsync({
                     label: `d3d10:mips:${format}`,
                     layout: backend.createPipelineLayout({
@@ -4904,7 +5021,7 @@ export function createRenderer(services){
     /**
      * Every level below the top drawn from the one above by the GPU, one
      * slice at a time: a linear sample at the middle of each two-by-two
-     * block is its average.
+     * block, or a volume's of two slices, is its average.
      *
      * @param {any} resource
      * @param {any} backing
@@ -4916,35 +5033,39 @@ export function createRenderer(services){
             label: 'd3d10:mips', magFilter: 'linear', minFilter: 'linear',
         });
         const format = backing.layout.format;
+        const volume = resource.dimension === D3D10_RESOURCE_DIMENSION.TEXTURE3D;
+        const dimension = volume ? '3d' : '2d';
         const steps = [];
-        for (let slice = range.first; slice < range.first + range.count; slice++)
+        for (let slice = range.first; slice < range.first + (volume ? 1 : range.count); slice++)
         {
             for (let level = range.mip + 1; level < range.mip + range.levels; level++)
             {
-                /** @param {number} mip @param {string} label */
-                const view = (mip, label)=>backing.texture.createView({
-                    label, format, dimension: '2d', baseMipLevel: mip, mipLevelCount: 1,
-                    baseArrayLayer: slice, arrayLayerCount: 1,
-                });
                 const geometry = backing.layout.levels[level];
-                steps.push({
-                    surface: {
-                        texture: backing.texture,
-                        view: view(level, 'd3d10:mips:target'),
-                        width: geometry.width,
-                        height: geometry.height,
-                        format,
-                        label: `d3d10:mips:${level}`,
-                    },
-                    entries: [
-                        { binding: 0, resource: view(level - 1, 'd3d10:mips:source') },
-                        { binding: 1, resource: mipSampler },
-                    ],
-                });
+                const layer = volume ? null : slice;
+                const target = levelView(backing, level, layer, format);
+                const entries = [
+                    { binding: 0, resource: levelView(backing, level - 1, layer, format) },
+                    { binding: 1, resource: mipSampler },
+                ];
+                for (let depthSlice = 0; depthSlice < (volume ? geometry.depth : 1); depthSlice++)
+                {
+                    steps.push({
+                        surface: {
+                            texture: backing.texture,
+                            view: target,
+                            ...volume ? { depthSlice } : {},
+                            width: geometry.width,
+                            height: geometry.height,
+                            format,
+                            label: `d3d10:mips:${level}`,
+                        },
+                        entries,
+                    });
+                }
             }
         }
         record({ kind: 'blit', ids: [backing.id], what: 'mips were not generated',
-            pipeline: mipPipelineFor(format), steps });
+            pipeline: mipPipelineFor(format, dimension), steps });
         wroteOnGpu(backing);
     };
 
@@ -5012,20 +5133,13 @@ export function createRenderer(services){
             steps: [{
                 surface: {
                     texture: to.texture,
-                    view: to.texture.createView({
-                        label: `d3d10:${kind}:target`, format: written, dimension: '2d',
-                        baseMipLevel: level, mipLevelCount: 1, baseArrayLayer: slice,
-                        arrayLayerCount: 1,
-                    }),
+                    view: levelView(to, level, slice, written),
                     width: geometry.width,
                     height: geometry.height,
                     format: written,
                     label: `d3d10:${kind}`,
                 },
-                entries: [{ binding: 0, resource: from.texture.createView({
-                    label: `d3d10:${kind}:source`, format, dimension: '2d', baseMipLevel: 0,
-                    mipLevelCount: 1, baseArrayLayer: 0, arrayLayerCount: 1,
-                }) }],
+                entries: [{ binding: 0, resource: levelView(from, 0, 0, format) }],
             }],
         });
         wroteOnGpu(to);
@@ -5966,7 +6080,7 @@ export function createRenderer(services){
     return {
         /**
          * The storage a resource made shared keeps, for another device's
-         * renderer to take as its object's own (`sharing.js`).
+         * renderer to take as its object's own (`internal/sharing.js`).
          *
          * @param {any} resource
          */
@@ -6422,8 +6536,6 @@ export function createRenderer(services){
                 count: backing.layout.slices };
             const format = backing.layout.format ?? '';
             if (backend && backing.texture && gpuWritten(resource)
-                && resource.dimension !== D3D10_RESOURCE_DIMENSION.TEXTURE1D
-                && resource.dimension !== D3D10_RESOURCE_DIMENSION.TEXTURE3D
                 && MIPS_GENERATED.test(format) && backing.sampleCount === 1)
             {
                 recordMips(resource, backing, span);
@@ -7274,6 +7386,9 @@ export function createRenderer(services){
         const recorded = recording;
         const upTo = recordedCount;
         recording = [];
+        const uniforms = laidUniforms;
+        laidUniforms = null;
+        laidIn++;
         const list = leaving;
         leaving = [];
         handedOver = recordedCount;
@@ -7324,6 +7439,7 @@ export function createRenderer(services){
             finally
             {
                 replaying--;
+                uniforms?.release();
                 settleLeft(list);
             }
         });
@@ -7635,7 +7751,7 @@ export function createRenderer(services){
                         blitPass.setPipeline(built.value.gpu);
                         blitPass.setBindings(0, built.value.layout, step.entries,
                             step.surface.label);
-                        blitPass.draw(3, 1, 0, 0);
+                        blitPass.draw(3, 1, 0, step.surface.depthSlice ?? 0);
                     }
                     closePass();
                     continue;

@@ -58,8 +58,8 @@
  */
 
 import { EXCEPTION_NONCONTINUABLE } from '../kernel32/seh.js';
-import { Disposition } from '../kernel32/seh64.js';
 import { frameHandlerSig } from './eh.js';
+import { Disposition, addressIn } from '../kernel32/seh64.js';
 import { wholeAddress } from '../common/pointers.js';
 
 /** The exception code every C++ throw raises: 0xE0 followed by "msc". */
@@ -458,7 +458,7 @@ export function readFuncInfo4(read, imageBase, info, begin){
  * @property {(address: number) => boolean} isMapped
  * @property {(address: number) => number} imageBaseOf  The base of the image an
  *     address lies in; zero outside every image.
- * @property {(what: { code: number, flags: number, parameters: number[] }) => Promise<any>} raise
+ * @property {(what: { code: number, flags: number, parameters: number[] }) => any} raise
  *     Raises from the host call being answered (`seh64.raise`).
  * @property {(address: number) => { visit: import('../kernel32/seh64.js').FrameVisit,
  *     pass: import('../kernel32/seh64.js').Pass,
@@ -467,9 +467,10 @@ export function readFuncInfo4(read, imageBase, info, begin){
  * @property {() => any} currentThread
  * @property {(thread: any) => number} translatorOf  The translator the thread's
  *     `_set_se_translator` installed (`eh.js`), zero for none.
- * @property {(entry: number, args: number[], thread: any) => Promise<number>} callGuest
- *     Calls a routine from a host call outside any exception -- the program's
- *     terminate handler.
+ * @property {(steps: import('../../../system/steps.js').Steps) => any} run
+ *     Runs steps that call the program (`seh64.run`).
+ * @property {(interpreter: import('../kernel32/seh64.js').Interpreter, found: any) => any}
+ *     handedOn  A frame the program's own handler handed on, interpreted.
  * @property {(message: string) => void} abort  How `terminate` ends the process.
  * @property {() => any} park
  * @property {(api: string, detail: string) => void} [divergence]
@@ -585,6 +586,21 @@ export function createCxxExceptions64(host){
             : readFuncInfo4(read, visit.fn.imageBase, info, visit.fn.begin);
     };
 
+    /** The memo's name for the state a frame was left in. @param {number} frame */
+    const stateLeft = frame=>`cxx:${wholeAddress(frame)}`;
+
+    /**
+     * A C++ exception may not leave a destructor an unwind runs, as the
+     * runtime's filter around one has it; a structured one may.
+     */
+    /** @type {import('../kernel32/seh64.js').NestedHow} */
+    const DESTRUCTOR = { searched: ({ record, thread })=>(thrownBy(record)
+        ? terminating('an exception left a destructor an unwind was running', thread) : null) };
+    /** Nor may any leave what the runtime runs on the thrown object itself.
+     * @type {import('../kernel32/seh64.js').NestedHow} */
+    const OBJECTS_OWN = { searched: ({ thread })=>
+        terminating('an exception left the thrown object\'s own copy or destructor', thread) };
+
     /**
      * Where a frame stands: the parent's frame its funclets address, its
      * state, and -- for a catch funclet -- the try block it belongs to, whose
@@ -594,14 +610,18 @@ export function createCxxExceptions64(host){
      * @param {import('../kernel32/seh64.js').FrameVisit} visit @param {CxxFunction} fn
      */
     const locate = (visit, fn)=>{
-        const state = fn.stateAt(visit.context.rip);
+        // By the address; a state left for this frame is where it stands instead.
+        const at = fn.stateAt(visit.context.rip);
+        const key = stateLeft(visit.establisher);
+        const state = visit.memo.get(key) ?? at;
+        visit.memo.delete(key);
         /** @type {CxxTryBlock | null} */
         let inCatch = null;
         let parent = -1;
         for (let index = fn.tries.length - 1; index >= 0 && parent < 0; index--)
         {
             const block = fn.tries[index];
-            if (fn.format === 3 && (state <= block.high || state > block.catchHigh))
+            if (fn.format === 3 && (at <= block.high || at > block.catchHigh))
             {
                 continue;
             }
@@ -620,18 +640,10 @@ export function createCxxExceptions64(host){
         }
         if (parent >= 0)
         {
-            visit.memo.set(`cxx:${parent}`, state);
+            visit.memo.set(stateLeft(parent), state);
             return { frame: parent, state, inCatch, funclet: true };
         }
-        const establisher = wholeAddress(visit.establisher);
-        const key = `cxx:${establisher}`;
-        const left = visit.memo.get(key);
-        if (left !== undefined)
-        {
-            visit.memo.delete(key);
-            return { frame: establisher, state: left, inCatch, funclet: false };
-        }
-        return { frame: establisher, state, inCatch, funclet: false };
+        return { frame: wholeAddress(visit.establisher), state, inCatch, funclet: false };
     };
 
     /**
@@ -639,15 +651,16 @@ export function createCxxExceptions64(host){
      * state has moved past it.
      *
      * @param {CxxFunction} fn @param {number} frame @param {number} from @param {number} to
-     * @param {import('../kernel32/seh64.js').Pass} pass
+     * @param {import('../kernel32/seh64.js').Pass} pass @param {string} left  the frame's note
      */
-    const unwindState = async(fn, frame, from, to, pass)=>{
+    const unwindState = function*(fn, frame, from, to, pass, left){
         let state = from;
         for (let guard = 0; state > to && state >= 0 && state < fn.unwind.length
             && guard < WALK_LIMIT; guard++)
         {
             const entry = fn.unwind[state];
             state = entry.to;
+            pass.progress.done = [left, state];
             if (entry.action === 0 || !host.isMapped(entry.action))
             {
                 continue;
@@ -663,7 +676,7 @@ export function createCxxExceptions64(host){
             {
                 object = guest.ptr(frame + entry.object);
             }
-            await pass.call(entry.action, { rcx: object, rdx: frame });
+            yield* pass.call(entry.action, { rcx: object, rdx: frame }, DESTRUCTOR);
         }
     };
 
@@ -696,7 +709,7 @@ export function createCxxExceptions64(host){
      *
      * @param {Caught} what @param {import('../kernel32/seh64.js').Pass} pass
      */
-    const destroy = async(what, pass)=>{
+    const destroy = function*(what, pass){
         if (what.object === 0 || what.throwInfo === 0)
         {
             return;
@@ -705,7 +718,7 @@ export function createCxxExceptions64(host){
         const destructor = imageAddress(what.throwBase, rva);
         if (rva !== 0 && host.isMapped(destructor))
         {
-            await pass.call(destructor, { rcx: what.object });
+            yield* pass.call(destructor, { rcx: what.object }, OBJECTS_OWN);
         }
     };
 
@@ -717,7 +730,7 @@ export function createCxxExceptions64(host){
      * @param {number} frame @param {CxxHandler} handler @param {number} catchable
      * @param {Caught} thrown @param {import('../kernel32/seh64.js').Pass} pass
      */
-    const buildCatchObject = async(frame, handler, catchable, thrown, pass)=>{
+    const buildCatchObject = function*(frame, handler, catchable, thrown, pass){
         if (catchable === 0 || handler.catchObject === 0 || isEllipsis(handler))
         {
             return;
@@ -748,8 +761,8 @@ export function createCxxExceptions64(host){
             guest.copy(into, source, size);
             return;
         }
-        await pass.call(copy, { rcx: into, rdx: source,
-            ...(properties & CT.VIRTUAL_BASE) !== 0 ? { r8: 1 } : {} });
+        yield* pass.call(copy, { rcx: into, rdx: source,
+            ...(properties & CT.VIRTUAL_BASE) !== 0 ? { r8: 1 } : {} }, OBJECTS_OWN);
     };
 
     /**
@@ -765,19 +778,19 @@ export function createCxxExceptions64(host){
      * @param {number} found.catchable  Zero for a catch (...) of a foreign exception.
      * @param {Caught} found.thrown
      */
-    const catchIt = async({ visit, pass, frame, block, handler, catchable, thrown })=>{
+    const catchIt = function*({ visit, pass, frame, block, handler, catchable, thrown }){
         const { thread } = pass;
         inFlight.set(thread, Math.max(0, (inFlight.get(thread) ?? 1) - 1));
         // Every frame below, and this one's objects inside the try block.
-        await pass.unwindTo({ frame: visit.establisher, ip: visit.context.rip, state: block.low });
-        await buildCatchObject(frame, handler, catchable, thrown, pass);
+        yield* pass.unwindTo({ frame: visit.establisher, ip: visit.context.rip, state: block.low });
+        yield* buildCatchObject(frame, handler, catchable, thrown, pass);
 
         const list = caught(thread);
         /** @type {Caught} */
         const mine = { ...thrown };
         list.push(mine);
         /** Destroys the object unless another catch still holds it. */
-        const release = async(/** @type {import('../kernel32/seh64.js').Pass} */ by)=>{
+        const release = function*(/** @type {import('../kernel32/seh64.js').Pass} */ by){
             const at = list.indexOf(mine);
             if (at >= 0)
             {
@@ -785,11 +798,13 @@ export function createCxxExceptions64(host){
             }
             if (!list.some(other=>other.object === mine.object))
             {
-                await destroy(mine, by);
+                yield* destroy(mine, by);
             }
         };
-        const answer = await pass.callNested(handler.handler, { rcx: 0, rdx: frame },
-            visit.context, async by=>{
+        // In the block the function stands past the try: what leaves it is not offered it again.
+        pass.progress.done = [stateLeft(visit.establisher), block.high + 1];
+        const answer = addressIn(yield* pass.call(handler.handler, { rcx: 0, rdx: frame },
+            { abandoned: function*(by){
                 // Left by an exception: the object goes on with it when it is
                 // the one thrown again.
                 if (thrownBy(by.record)?.object === mine.object)
@@ -801,9 +816,9 @@ export function createCxxExceptions64(host){
                     }
                     return;
                 }
-                await release(by);
-            });
-        await release(pass);
+                yield* release(by);
+            } }));
+        yield* release(pass);
         // FH4 may name the continuation in its tables; the funclet then
         // answers its index.
         const continuation = answer < handler.continuations.length
@@ -818,14 +833,13 @@ export function createCxxExceptions64(host){
      *
      * @param {import('../kernel32/seh64.js').Pass} pass
      */
-    const translate = async pass=>{
+    const translate = function*(pass){
         const translator = host.translatorOf(pass.thread);
         if (translator === 0)
         {
             return;
         }
-        await pass.callNested(translator, { rcx: pass.record.code, rdx: pass.pointers },
-            pass.faultContext);
+        yield* pass.call(translator, { rcx: pass.record.code, rdx: pass.pointers });
     };
 
     /**
@@ -834,7 +848,7 @@ export function createCxxExceptions64(host){
      * @param {3 | 4} format
      * @returns {import('../kernel32/seh64.js').Interpreter['search']}
      */
-    const search = format=>async(visit, pass)=>{
+    const search = format=>function*(visit, pass){
         const fn = tablesOf(visit, format);
         if (!fn)
         {
@@ -846,7 +860,7 @@ export function createCxxExceptions64(host){
         const thrown = thrownBy(pass.record);
         if (!thrown && fn.tries.length > 0)
         {
-            await translate(pass);
+            yield* translate(pass);
         }
         const catchables = thrown
             ? imageAddress(thrown.throwBase,
@@ -870,7 +884,7 @@ export function createCxxExceptions64(host){
                     // not at all by code built to leave them alone.
                     if (isEllipsis(handler) && !fn.ehs)
                     {
-                        return catchIt({ visit, pass, frame, block, handler, catchable: 0,
+                        return yield* catchIt({ visit, pass, frame, block, handler, catchable: 0,
                             thrown: { object: 0, throwInfo: 0, throwBase: 0 } });
                     }
                     continue;
@@ -881,7 +895,8 @@ export function createCxxExceptions64(host){
                         read.u32(catchables + 4 + type * 4));
                     if (matches(handler, catchable, thrown.throwInfo, thrown.throwBase))
                     {
-                        return catchIt({ visit, pass, frame, block, handler, catchable, thrown });
+                        return yield* catchIt({ visit, pass, frame, block, handler, catchable,
+                            thrown });
                     }
                 }
             }
@@ -897,7 +912,7 @@ export function createCxxExceptions64(host){
      * @param {3 | 4} format
      * @returns {import('../kernel32/seh64.js').Interpreter['unwind']}
      */
-    const unwind = format=>async(visit, pass, target)=>{
+    const unwind = format=>function*(visit, pass, target){
         const fn = tablesOf(visit, format);
         if (!fn)
         {
@@ -909,7 +924,7 @@ export function createCxxExceptions64(host){
             return;
         }
         const to = target.at ? target.state ?? fn.stateAt(target.ip) : -1;
-        await unwindState(fn, frame, state, to, pass);
+        yield* unwindState(fn, frame, state, to, pass, stateLeft(visit.establisher));
     };
 
     /** @type {Record<3 | 4, import('../kernel32/seh64.js').Interpreter>} */
@@ -936,14 +951,7 @@ export function createCxxExceptions64(host){
                     + ' runtime made; the frame is passed over');
                 return Disposition.CONTINUE_SEARCH;
             }
-            const interpreter = interpreters[format];
-            if (found.unwinding)
-            {
-                return interpreter.unwind(found.visit, found.pass, found.unwinding)
-                    .then(()=>Disposition.CONTINUE_SEARCH);
-            }
-            return interpreter.search(found.visit, found.pass)
-                .then(continuation=>continuation ?? Disposition.CONTINUE_SEARCH);
+            return host.handedOn(interpreters[format], found);
         },
     });
 
@@ -951,16 +959,20 @@ export function createCxxExceptions64(host){
      * Ends the process the way `terminate` does: the program's own handler
      * first, then abort.
      *
-     * @param {string} why
+     * @param {string} why @param {any} thread
+     * @returns {import('../../../system/steps.js').Steps}
      */
-    const terminate = async why=>{
+    const terminating = function*(why, thread){
         if (terminateHandler !== 0)
         {
-            await host.callGuest(terminateHandler, [], host.currentThread());
+            yield { entry: terminateHandler, args: [], thread };
         }
         host.abort(why);
-        return new Promise(()=>{});
+        // No answer comes: whoever the steps run for goes no further.
+        yield new Promise(()=>{});
     };
+    /** @param {string} why */
+    const terminate = why=>host.run(terminating(why, host.currentThread()));
 
     return {
         /** The interpreted handlers, for the dispatcher. */

@@ -209,6 +209,26 @@ test('a slice that runs out inside an unbroken routine runs on to its end, on th
     assert.equal(asked.length, 5, 'whose slice ended outside any routine');
 });
 
+test('a thread that waits inside an unbroken routine is told from one between two calls', ()=>{
+    // One that met a page of the program's not there stops inside, past the steps it is run on.
+    let at = 0x5010;
+    const cpu = { ...fakeCpu(), eip: ()=>at, captureContext: ()=>({ eip: at }) };
+    const run = { ...cpu, runSlice: ()=>{
+        at = sched.current()?.name === 'a' ? 0x5010 : 0x7000;
+        return 1000;
+    } };
+    const sched = scheduled({ cpu: run, switcher: createSwitcher({ cpu: run }), quantum: 5000 });
+    sched.atomicCode(0x5000, 0x40);
+    sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'a' });
+    sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'b' });
+    const outside = ()=>[0xa000, 0xb000].map(teb=>sched.standsOutside(teb));
+
+    assert.equal(sched.runOnce().ran?.name, 'a');
+    assert.equal(outside()[0], false, 'on the processor, inside');
+    assert.equal(sched.runOnce().ran?.name, 'b');
+    assert.deepEqual(outside(), [false, true], 'a put away inside, b on the processor outside');
+});
+
 test('every turn restores the incoming thread onto its own TEB', ()=>{
     const { cpu, sched } = scheduler();
     sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'a' });
@@ -419,6 +439,35 @@ function quarters(how){
         return ran;
     } };
 }
+
+test('the time two threads could compute at once is counted, over the run and at its most', ()=>{
+    const { sched, a, b, c, d, turns } = quarters();
+    const said = ()=>sched.diagnostics().parallel;
+    const ready = (/** @type {string} */ name)=>JSON.parse(sched.diagnostics().threadTimes)[name][2];
+    sched.suspend(b);
+    sched.block(c, 'an event');
+    sched.block(d, 'an event');
+    turns(4000);
+    assert.deepEqual(said().ms, [1000, 0, 0, 0], 'a suspended thread asks for nothing');
+    assert.equal(said().most, 0);
+    // Two of them for two seconds, then alone again.
+    sched.resume(b);
+    turns(8000);
+    assert.deepEqual(said().ms, [1000, 2000, 0, 0]);
+    assert.equal(said().most, 2 / 5, 'two of five seconds');
+    assert.equal(said().mostAt, 2, 'from the first slice');
+    assert.ok(Math.abs(ready('a') - 1000) <= 1 && Math.abs(ready('b') - 1000) <= 1,
+        `each stood half of it: ${ready('a')}, ${ready('b')}`);
+    sched.suspend(b);
+    turns(40_000);
+    assert.equal(said().most, 2 / 5, 'the most stays');
+    // One that gives its turn away stands ready and asks for nothing.
+    sched.wake(c);
+    const before = said().ms[1];
+    turns(400, name=>name === 'c' && sched.block(c, 'Sleep', { deadline: 0, yields: true }));
+    assert.ok(said().ms[1] - before <= 1, `${said().ms[1] - before} ms beside a Sleep(0) loop`);
+    assert.equal(a.state === ThreadState.TERMINATED, false);
+});
 
 test('a thread keeps its place among its equals until its quantum is used, however many turns'
     + ' that is', ()=>{
@@ -1093,6 +1142,21 @@ test('a starved thread keeps its boost for boostMs of the processor, or until it
     critical.add('sound', 15);
     assert.equal(critical.turns(3), 'low sound low');
 
+    // Its call into the host answered later is no wait: the rest is its own once it answers.
+    const calls = pair(3);
+    assert.equal(calls.turns(1), 'low');
+    calls.low.awaitingHost = true;
+    assert.equal(calls.turns(2), 'busy busy', 'the processor is not kept for it');
+    calls.low.awaitingHost = false;
+    assert.equal(calls.turns(4), 'low low busy busy');
+    assert.equal(calls.low.boosts, 1);
+    // One that never answers keeps no other from its raise.
+    const silent = pair(3);
+    assert.equal(silent.turns(1), 'low');
+    silent.low.awaitingHost = true;
+    silent.add('lower', -2);
+    assert.equal(silent.turns(13), `${starved} lower lower lower`);
+
     // Two starved together are raised one after the other.
     const two = machine(3);
     two.add('busy', 0);
@@ -1452,6 +1516,8 @@ test('another executor\'s thread asking for the registers of the thread on this 
     };
     assert.equal(sched.runOnce().ran, main);
     assert.equal(sched.processorOf(worker), 1, 'the worker runs on the other executor');
+    assert.deepEqual([0xa000, 0xb000, 0].map(teb=>sched.standsOutside(teb)),
+        [true, false, false], 'main stands between turns, the worker runs, and no thread is 0');
     /** @type {boolean[]} */
     const answers = [];
     const saved = main.context;
@@ -1710,14 +1776,318 @@ test('a shared turn is counted in the same interval it contributes to the total'
     assert.equal(hereUnder[bound], 1, `${hereMs} ms belongs under ${bound}`);
 });
 
-test('a thread at home on the process\'s executor waits for a short visitor there, and goes to'
-    + ' another executor for a long one', ()=>{
+/**
+ * A long thread and others on two executors, a virtual second of it: a ms is 800 000
+ * instructions, and the long one calls the host once in 160 000 - rarely enough to be let go
+ * elsewhere (`HOST_BOUND`). A call it makes on the second executor stands until this one looks.
+ *
+ * @typedef {{ work: number | ((visit: number) => number), wait: number }} Other  What it does
+ *     in ms, a `wait` of 0 for one that never waits; its work may be another at each visit.
+ * @param {{ others: Other[], home: number, first?: 'long' | 'others' | 'none', ms?: number }} how
+ *     The long thread's home; the others' is this executor. `first`: who runs before the rest
+ *     begin, the long one for a ms, the others for a tenth of the time, so their visits are known.
+ */
+function besideLong({ others, home, first = 'long', ms: length = 1000 }){
+    const PER_MS = 800_000;
+    let wall = 0;
+    let slept = false;
+    let goOn = false;
+    let placements = 0;
+    let fromSleep = 0;
+    /** What each thread did, in ms. @type {Map<any, number>} */
+    const did = new Map();
+    const workOf = (/** @type {Other} */ { work }, /** @type {number} */ visit)=>(
+        typeof work === 'number' ? work : work(visit));
+    /** A thread has run `ms` up to now. @param {any} thread @param {number} ms */
+    const ran = (thread, ms)=>{
+        did.set(thread, (did.get(thread) ?? 0) + ms);
+        const its = visits.get(thread);
+        if (its === undefined)
+        {
+            return false;
+        }
+        its.left -= ms;
+        if (its.left <= 1e-9)
+        {
+            its.left = workOf(its.other, ++its.visit);
+            if (its.other.wait > 0)
+            {
+                sched.block(thread, 'its timer', { deadline: wall + its.other.wait });
+                return true;
+            }
+        }
+        return false;
+    };
+    // The second executor's slice: a stretch of a call's length at a time, or a turn's.
+    const STRETCH = 0.2;
+    const slice = { thread: /** @type {any} */ (null), until: Infinity };
+    const remote = { index: 1, busy: ()=>slice.thread !== null, ending: ()=>false,
+        start: ()=>{
+            slice.thread = [long, ...visits.keys()].find(thread=>
+                thread.state === ThreadState.RUNNING);
+            slice.until = wall + STRETCH;
+            placements += slice.thread === long ? 1 : 0;
+        },
+        step: (/** @type {(reply: () => void) => void} */ answering)=>{
+            if (wall < slice.until)
+            {
+                return null;
+            }
+            const { thread } = slice;
+            const waits = ran(thread, STRETCH);
+            if (thread === long)
+            {
+                fromSleep += slept ? 1 : 0;
+                answering(()=>{});
+            }
+            if (!waits && goOn)
+            {
+                slice.until = wall + STRETCH;
+                return null;
+            }
+            slice.thread = null;
+            slice.until = Infinity;
+            return { instructions: STRETCH * PER_MS, fault: null };
+        } };
+    const bell = { rung: ()=>0, hold(){
+        goOn = false;
+    }, goOn(/** @type {boolean} */ on){
+        goOn = on;
+    }, wait: (/** @type {number} */ seen, /** @type {number} */ ms)=>{
+        slept = true;
+        wall = Math.min(wall + ms, slice.until);
+    } };
+    /** @type {any} */
+    const cpu = { ...fakeCpu(Infinity), executors: ()=>[remote], executorBell: ()=>bell,
+        onExecutor: (/** @type {number} */ index, /** @type {() => void} */ run)=>run() };
+    /** @type {any} */
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 100_000,
+        soloQuantum: 1_000_000, turnMs: 0.25, quantumMs: 5, boostMs: 62.5,
+        wall: ()=>wall, now: ()=>wall,
+        // Nothing to run anywhere: the clock goes to the next deadline.
+        skipTo: (/** @type {number} */ deadline)=>{
+            const skipped = Math.max(0, deadline - wall);
+            wall += skipped;
+            return skipped;
+        } });
+    const long = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'long' });
+    long.home = home;
+    if (first === 'others')
+    {
+        sched.block(long, 'its start', { deadline: length / 10 });
+    }
+    /** What is left of each other thread's visit. @type {Map<any, any>} */
+    const visits = new Map();
+    for (const [at, other] of others.entries())
+    {
+        const thread = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000 + at * 0x1000,
+            name: `other-${at}` });
+        thread.home = 0;
+        visits.set(thread, { other, visit: 0, left: workOf(other, 0) });
+        if (first === 'long')
+        {
+            sched.block(thread, 'its start', { deadline: 1 + at });
+        }
+    }
+    cpu.runSlice = (/** @type {number} */ max)=>{
+        slept = false;
+        const thread = sched.current();
+        const ms = Math.min(max / PER_MS, visits.get(thread)?.left ?? Infinity);
+        wall += ms;
+        ran(thread, ms);
+        return Math.round(ms * PER_MS);
+    };
+    const goesOn = ()=>wall < length;
+    while (goesOn())
+    {
+        sched.runOnce();
+    }
+    return { placements, fromSleep, long: did.get(long) ?? 0,
+        other: [...visits.keys()].reduce((sum, thread)=>sum + (did.get(thread) ?? 0), 0) };
+}
+
+test('a long thread that runs here is not sent to its home for a visitor known to be short', ()=>{
+    for (const home of [0, 1])
+    {
+        for (const [work, wait] of [[0.05, 5], [0.3, 10], [0.3, 40]])
+        {
+            const { placements, fromSleep, long, other } = besideLong({ home, first: 'others',
+                others: [{ work, wait }] });
+            const which = `home ${home}, ${work} ms of work, ${wait} of wait`;
+            assert.ok(other > 5, `${which}: the visitor ran ${other} ms`);
+            assert.ok(long > 850, `${which}: the long one ran ${long} ms of 900`);
+            // It makes 4500: a tenth of a second elsewhere at most.
+            assert.ok(fromSleep <= 500, `${which}: ${fromSleep} calls answered from sleep in ${
+                placements} runs elsewhere`);
+        }
+    }
+});
+
+test('it is the visitor that goes when a long thread that runs here waits for it no longer', ()=>{
+    for (const home of [0, 1])
+    {
+        // At home elsewhere, it is to have run here before the visitor comes.
+        for (const first of /** @type {('long' | 'others')[]} */ (home === 0 ? ['long', 'others']
+            : ['long']))
+        {
+            // Short visits, ones that fill the executor, long ones, and ones of every length.
+            for (const work of [0.05, 0.3, 0.5, 3, 8,
+                (/** @type {number} */ visit)=>[0.3, 0.3, 2.5, 0.3, 12][visit % 5]])
+            {
+                for (const wait of [0.25, 5, 10])
+                {
+                    const { placements, fromSleep, long, other } = besideLong({ home, first,
+                        others: [{ work, wait }] });
+                    const which = `home ${home}, ${first} first, ${work} ms of work, ${
+                        wait} of wait`;
+                    assert.ok(other > 4, `${which}: the visitor ran ${other} ms`);
+                    assert.ok(long > (first === 'long' ? 780 : 700),
+                        `${which}: the long one ran ${long} ms`);
+                    assert.ok(placements <= 2 && fromSleep <= 50, `${which}: ${
+                        placements} runs of the long one elsewhere, ${
+                        fromSleep} of its calls answered from sleep`);
+                }
+            }
+        }
+    }
+});
+
+test('a visitor above the long thread that goes for it runs on the other executor at once', ()=>{
+    let wall = 0;
+    const { cpu } = twoExecutors();
+    /** @type {any} */
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000, quantumMs: 3,
+        wall: ()=>wall, now: ()=>wall });
+    const long = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'long' });
+    const visitor = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'visitor' });
+    visitor.priority = 15;
+    long.home = 0;
+    visitor.home = 0;
+    let visits = 0;
+    cpu.runSlice = max=>{
+        wall += sched.current() === visitor ? 5 : 1;
+        if (sched.current() === visitor)
+        {
+            visits++;
+            sched.block(visitor, 'a wait', { deadline: wall + 10 });
+        }
+        return max;
+    };
+    // A visit alone, so it is known to be long.
+    long.suspendCount = 1;
+    sched.runOnce();
+    assert.equal(visits, 1);
+    long.suspendCount = 0;
+    sched.runOnce();
+    sched.wake(visitor);
+    assert.equal(sched.runOnce().ran, long, 'the long one goes on here');
+    assert.equal(sched.processorOf(visitor), 1, 'and the visitor runs in that same turn');
+    assert.equal(visitor.state, ThreadState.RUNNING);
+});
+
+test('a visitor of short visits that fill the executor is not waited for', ()=>{
+    for (const home of [0, 1])
+    {
+        for (const [work, wait] of [[0.5, 0.25], [1, 0.5], [0.5, 0.5]])
+        {
+            const { long } = besideLong({ home, first: 'others', others: [{ work, wait }] });
+            assert.ok(long > 650, `home ${home}, ${work} ms of work, ${wait} of wait: the long one`
+                + ` ran ${long} ms of 900`);
+        }
+    }
+});
+
+test('a thread that runs here and is first in line does not lose its place to a visitor', ()=>{
+    let wall = 0;
+    let visits = 0;
+    const { cpu } = twoExecutors();
+    /** @type {any} */
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000,
+        quantumMs: 5, wall: ()=>wall, now: ()=>wall });
+    const long = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'long' });
+    const visitor = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'visitor' });
+    long.home = 1;
+    visitor.home = 0;
+    cpu.runSlice = max=>{
+        wall += 0.1;
+        if (sched.current() === visitor)
+        {
+            // The last gives its turn away, which puts it behind the others.
+            sched.block(visitor, 'a wait', { deadline: wall + 1000, yields: ++visits === 3 });
+        }
+        return max;
+    };
+    // Its visits are known to be short before the long one begins.
+    long.suspendCount = 1;
+    for (let visit = 0; visit < 3; visit++)
+    {
+        sched.runOnce();
+        assert.equal(visits, visit + 1);
+        if (visit < 2)
+        {
+            sched.wake(visitor);
+        }
+    }
+    long.suspendCount = 0;
+    assert.equal(sched.runOnce().ran, long, 'alone it runs here, its home elsewhere');
+    sched.wake(visitor);
+    assert.equal(sched.runOnce().ran, long, 'the visitor is behind it');
+});
+
+test('two threads that both have long work have an executor each', ()=>{
+    for (const home of [0, 1])
+    {
+        for (const [work, wait] of [[5, 0], [8, 4], [20, 1]])
+        {
+            const { long, other } = besideLong({ home, others: [{ work, wait }] });
+            assert.ok(long + other > 1500, `home ${home}, ${work} ms of work, ${wait} of wait: ${
+                long} and ${other} ms of 1000 each`);
+        }
+    }
+});
+
+test('a visitor whose first visit proves long has this executor, the long thread the other', ()=>{
+    for (const home of [0, 1])
+    {
+        const { long, other } = besideLong({ home, ms: 100,
+            others: [{ work: visit=>(visit === 0 ? 80 : 0.3), wait: 10 }] });
+        assert.ok(long + other > 160, `home ${home}: ${long} and ${other} ms of 100 each`);
+    }
+});
+
+test('a visitor whose visits grow long is waited for no more', ()=>{
+    for (const home of [0, 1])
+    {
+        // Forty short visits take some 400 ms.
+        const { long, other } = besideLong({ home,
+            others: [{ work: visit=>(visit < 40 ? 0.3 : 20), wait: 10 }] });
+        assert.ok(long + other > 1300, `home ${home}: ${long} and ${other} ms of 1000 each`);
+    }
+});
+
+test('visitors that take a real share of this executor leave the long thread the other', ()=>{
+    for (const home of [0, 1])
+    {
+        // By turns they fill it, or take a half, two thirds, a quarter of it.
+        for (const [count, work, wait] of [[2, 1, 1], [3, 0.5, 1], [1, 1, 1], [2, 0.5, 1],
+            [1, 1, 3]])
+        {
+            const { long } = besideLong({ home,
+                others: Array.from({ length: count }, ()=>({ work, wait })) });
+            assert.ok(long > 750, `home ${home}, ${count} of ${work} ms, ${wait} of wait: the long`
+                + ` one ran ${long} ms of 1000`);
+        }
+    }
+});
+
+test('a thread at home on the process\'s executor waits for a short visitor there, and has'
+    + ' an executor apart from a long one', ()=>{
     /**
      * Main computes, a thread above it runs `ms` every ten and waits, or only gives its turn
-     * away (`yields`): where main is after.
+     * away (`yields`): whether one of the two went to the other executor.
      * @param {number} ms @param {boolean} [yields]
      */
-    const mainAfter = (ms, yields = false)=>{
+    const theTwo = (ms, yields = false)=>{
         let wall = 0;
         const { cpu } = twoExecutors();
         /** @type {any} */
@@ -1728,7 +2098,7 @@ test('a thread at home on the process\'s executor waits for a short visitor ther
         visitor.priority = 2;
         // Made before the other executor opened, so this one is its home too.
         visitor.home = 0;
-        /** Where main ran, a turn. */
+        /** Where the two were, a turn. */
         const at = [];
         cpu.runSlice = max=>{
             wall += sched.current() === visitor ? ms : 1;
@@ -1745,15 +2115,15 @@ test('a thread at home on the process\'s executor waits for a short visitor ther
         for (let turn = 0; turn < 40; turn++)
         {
             sched.runOnce();
-            at.push(sched.processorOf(main));
+            at.push(sched.processorOf(main), sched.processorOf(visitor));
         }
-        return at.includes(1) ? 'away' : 'home';
+        return at.includes(1) ? 'apart' : 'together';
     };
-    assert.equal(mainAfter(0.005), 'home', 'nothing but a look');
-    assert.equal(mainAfter(0.05), 'home', 'a tenth of a million instructions');
-    assert.equal(mainAfter(0.5), 'home', 'a million');
-    assert.equal(mainAfter(5), 'away', 'one that computes');
-    assert.equal(mainAfter(0.05, true), 'away', 'one that spins on Sleep(0) never waits');
+    assert.equal(theTwo(0.005), 'together', 'nothing but a look');
+    assert.equal(theTwo(0.05), 'together', 'a tenth of a million instructions');
+    assert.equal(theTwo(0.5), 'together', 'a million');
+    assert.equal(theTwo(5), 'apart', 'one that computes');
+    assert.equal(theTwo(0.05, true), 'apart', 'one that spins on Sleep(0) never waits');
 });
 
 test('a memory request runs as its thread and restores the interrupted crossing', ()=>{
@@ -2783,7 +3153,7 @@ test('thread identity, wait and exit state occupy a private Cellar row until tea
     const slots = openTable({ buffer, at: place.mock.calls[0].result,
         slots: true, local: true, rows: 32, columns: ['state', 'entry', 'tebAddress', 'stackTop',
             'stackBase', 'stackLimit', 'priority', 'suspendCount', 'frozen', 'exitCode', 'waitId',
-            'awaitingHost', 'answeredElsewhere'] });
+            'awaitingHost', 'answeredElsewhere', 'affinityMask'] });
     const row = slots.slot(slots.owned(first.id)[0]);
     assert.equal(first.stackLimit, undefined);
     assert.equal(first.exitCode, null);

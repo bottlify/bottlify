@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { D3D8_COMMANDS, commandSet, commandWord, recordWords, wordBase } from './commands.js';
+import { GuestSpan } from '../internal/guest-span.js';
 
 test('records at the end of a memory of 4 GiB are read as those of any other', ()=>{
     const { buffer } = new WebAssembly.Memory({ initial: 0x10000, maximum: 0x10000, shared: true });
@@ -73,3 +74,31 @@ test('a run leaves out what is known elsewhere, but where an argument has it mad
     assert.throws(()=>commandSet([['Known', 1]], { Known: { ...entry('k', { knownFrom: 'twin' }),
         objects: [0] } }), /names objects/);
 });
+
+// A run's memory may be 16 GiB: a word of it past 8 has a place no signed word holds.
+for (const base of [64, 2 ** 31 - 8, 2 ** 31 + 64, 2 ** 32 - 64])
+{
+    test(`a run whose words lie from place ${base} of the memory is read there`, ()=>{
+        const { commandSlot, runCommands } = D3D8_COMMANDS;
+        const slot = commandSlot('SetRenderState');
+        const records = [7, 9].flatMap(state=>[slot, 16, state, state * 3]);
+        const words = /** @type {any} */ (new Proxy({}, {
+            get: (_, place)=>records[Number(place) - base] }));
+        const guest = /** @type {any} */ ({
+            /** @param {number} _address @param {number} _count @param {any} into */
+            placedWords(_address, _count, into){
+                into.words = words;
+                into.at = base;
+                return true;
+            },
+        });
+        /** @type {number[][]} */
+        const set = [];
+        const made = runCommands({ SetRenderState: (/** @type {number[]} */ ...given)=>{
+            set.push(given);
+            return 0;
+        } }, new GuestSpan(guest, 0x1000, records.length * 4), [],
+        name=>assert.fail(`${name} refused`));
+        assert.deepEqual([made, set], [2, [[7, 21], [9, 27]]]);
+    });
+}

@@ -22,7 +22,8 @@
  *                      the time it was sent on the clock both threads read;
  *                      a mark (`KIND.MARK`, `grew`): the guest's memory grew,
  *                      its longer view sent by message, which the receiver
- *                      waits for before it reads on
+ *                      waits for before it reads on; and the two marks that
+ *                      keep the roots of a process in order (`order.js`)
  * Receiver to sender: a guest address and read-back bytes (`KIND.WRITE_BACK`),
  *                     a played frame (`KIND.PRESENT`), its clocks and optional device figures,
  *                     or a value (`KIND.VALUE`):
@@ -53,6 +54,8 @@ import { OP, WAIT, createReader, createSite, readWriteBack } from './wire.js';
 import { createLender } from './lending.js';
 import { grantWrites, requestWrites } from './read-back.js';
 import { FRAME, KIND, LAST_FRAME_COLUMNS, SAMPLE_WORDS, openRingIn, openRingOut } from './ring.js';
+
+/** @import { createOrder, createPassed } from './order.js' */
 
 /** What a value said back is written with: nothing in it is a device's object. */
 const NO_REF = ()=>undefined;
@@ -221,10 +224,11 @@ function ownViews(value){
  * @param {import('./ring.js').GatherRun | null} [options.run]  the run's memory, where what
  *     comes back in parts is gathered
  * @param {number} [options.leaveMs]  how long `finish` waits for the played side
+ * @param {ReturnType<typeof createOrder> | null} [options.order]  of the process's roots
  */
 export function createSender({ rings, serve = true, framesAhead = 2, later = queueMicrotask,
     on = {}, now = ()=>performance.now(), gapMs = 0, timer = (send, ms)=>setTimeout(send, ms),
-    lending = null, whileFull = undefined, run = null, leaveMs = LEAVE_MS })
+    lending = null, whileFull = undefined, run = null, leaveMs = LEAVE_MS, order = null })
 {
     const grants = rings.write && on.openWrite
         ? grantWrites(rings.write, on.openWrite, n=>on.shared?.(n), run?.identity) : null;
@@ -820,7 +824,7 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
         }));
     };
 
-    return {
+    const sender = {
         writer,
         lender,
         get sample(){
@@ -1014,6 +1018,10 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
 
         /** A call's record is begun: a growth said before it ends is marked after it. */
         writing(){
+            if (open === 0)
+            {
+                order?.next(sender);
+            }
             if (open === 0 && lender && lender.leaving() > 0)
             {
                 if (lender.unsent())
@@ -1023,6 +1031,29 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
                 lender.giveHeard();
             }
             open++;
+        },
+
+        /**
+         * The program goes to another root of its (`order.js`): what that one is told is played
+         * after all this one was.
+         *
+         * @param {number} number
+         * @returns {boolean} false where nothing can wait for this one
+         */
+        passes(number){
+            if (open > 0 || ended || failure || out.closed())
+            {
+                return false;
+            }
+            flush();
+            out.mark(number, KIND.PASSED);
+            return true;
+        },
+
+        /** What this root is told from now on is played after `number`. @param {number} number */
+        follows(number){
+            flush();
+            out.mark(number, KIND.FOLLOWS);
         },
 
         /** Takes what the played side has said and not been read yet. */
@@ -1082,6 +1113,7 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
             // Before the rings: the played side gives its places back once they close.
             grants?.finish();
             ended = true;
+            order?.left(sender);
             letPass(Infinity);
             if (sampleAt >= 0)
             {
@@ -1260,6 +1292,7 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
             backMs: Math.round(sum.backMs),
         }])),
     };
+    return sender;
 }
 
 /**
@@ -1302,10 +1335,11 @@ export { shared as sharedNow };
  * @param {(name: string, kind?: string) => void} [options.did]  told of each call ended and of
  *     each batch come (`worker-watch.js`)
  * @param {{ name: string }} [options.doing]  where the call being played is named
+ * @param {ReturnType<typeof createPassed> | null} [options.order]  of the process's roots
  */
 export function createReceiver({ played, rings, serve = true, seen = ()=>{}, marked = ()=>true,
     latency, gpuMemory, holding = ()=>null, times, whileFull = null, run = null,
-    did = ()=>{}, doing = { name: '' } })
+    did = ()=>{}, doing = { name: '' }, order = null })
 {
     let presented = 0;
     /** Whether the reading stopped for what the call played last still reads. */
@@ -1564,6 +1598,15 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
         if (kind === KIND.MARK)
         {
             return marked(number);
+        }
+        if (kind === KIND.PASSED)
+        {
+            order?.passed(number);
+            return true;
+        }
+        if (kind === KIND.FOLLOWS)
+        {
+            return order?.follows(number, ()=>calls.resume()) ?? true;
         }
         if (kind !== KIND.BATCH)
         {

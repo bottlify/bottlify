@@ -55,7 +55,9 @@ import { visitRecords } from '../internal/guest-records.js';
 import { GuestSpan, putBytes } from '../internal/guest-span.js';
 import { TEXTURES_BY_POOL, bufferKind } from '../internal/held-by.js';
 import { E_OUTOFMEMORY, createRoom, makeWhole } from '../internal/room.js';
+import { createShares } from '../internal/sharing.js';
 import { TargetPictures } from '../internal/target-pictures.js';
+import { describedShare } from '../d3d10/sharing.js';
 import {
     D3DERR_DEVICELOST, D3DERR_DEVICENOTRESET, D3DERR_DEVICEREMOVED, D3DERR_INVALIDCALL,
     S_PRESENT_OCCLUDED,
@@ -568,7 +570,8 @@ const CONVERTED = new Set(/** @type {number[]} */ ([D3DFMT.A8R8G8B8, D3DFMT.X8R8
 const isDepthFormat = format=>FORMAT_INFO[format] !== undefined && FORMAT_INFO[format].depth;
 
 /**
- * @typedef {DeviceServices & { storage: ReturnType<typeof createRoom> }} HeldServices
+ * @typedef {DeviceServices & { storage: ReturnType<typeof createRoom>,
+ *     sharing: import('../internal/sharing.js').Sharing }} HeldServices
  *     `storage`: where what a root's devices make keeps its bytes.
  */
 
@@ -616,6 +619,8 @@ const isDepthFormat = format=>FORMAT_INFO[format] !== undefined && FORMAT_INFO[f
  *     renderer's (`createRenderer`).
  * @property {(name: string, length: number) => import('../../cache/scratch.js').Held} [holds]
  *     The renderer's (`createRenderer`).
+ * @property {import('../internal/sharing.js').Sharing} [sharing]  What the root shares with
+ *     the process's others; with none given, what its own devices share.
  * @property {(name: string) => import('../../cache/scratch.js').Scratch} [scratches]  The
  *     renderer's (`createRenderer`).
  * @property {'legacy' | 'current'} [driverRules]  The renderer's (`createRenderer`).
@@ -691,7 +696,7 @@ export function createDirect3D9(options = {}){
         drawsFrom, drawReads, playedFirst, leftStorage, rectangleBump, drawsNothing,
         watchWrites, lastWrite, indexReads, tookIn,
         keepConstantBlocks, keepSampled, verifyDynamic, texelCache, scratches, holds,
-        gone, ...caps
+        sharing = createShares().of(0, options.backend), gone, ...caps
     } = options;
     /** @type {DeviceCaps} */
     const resolved = { ...DEFAULT_CAPS, ...caps, fullscreenGamma: gamma?.applies() === true };
@@ -704,7 +709,7 @@ export function createDirect3D9(options = {}){
         occlusionCounted, countsInGuest, storeCount,
         drawsFrom, drawReads, playedFirst, leftStorage, rectangleBump, drawsNothing,
         watchWrites, lastWrite, indexReads, tookIn,
-        keepConstantBlocks, keepSampled, verifyDynamic, texelCache, scratches, holds,
+        keepConstantBlocks, keepSampled, verifyDynamic, texelCache, scratches, holds, sharing,
         storage: createRoom({ allocate: guestMemory, free: giveBack,
             lost: detail=>divergence?.('Direct3D 9', detail, 'loss') }),
     };
@@ -1240,6 +1245,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             tookIn: services.tookIn,
             textureStorage: ()=>videoMemory.textures(),
             createSampler: services.createSampler ?? null,
+            sharing: services.sharing,
             dumpDraws: services.dumpDraws,
             dumpEvery: services.dumpEvery,
             liveDump: services.liveDump,
@@ -2578,6 +2584,25 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
     };
 
     /**
+     * A share is held as long as the program holds an object over it.
+     *
+     * @param {import('../internal/sharing.js').Share} share @param {any} resource
+     */
+    const heldTo = (share, resource)=>{
+        const { release } = resource;
+        let held = true;
+        resource.release = ()=>{
+            const left = release.call(resource);
+            if (left === 0 && held)
+            {
+                held = false;
+                services.sharing.letGo(share, device);
+            }
+            return left;
+        };
+    };
+
+    /**
      * What a setter does once it has set a state outside a recording. A setter writes its state
      * inline, into the recording block where one is open: handed the two ways as functions,
      * this made two closures a call.
@@ -2976,6 +3001,60 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 ? D3DERR_INVALIDCALL
                 : device.CreateOffscreenPlainSurface(width, height, format, pool, out, usage,
                     userMemory);
+        },
+
+        /**
+         * What Direct3D 9Ex shares: the handle of a resource just made, which every device of
+         * the process that opens it has an object of its own over (`internal/sharing.js`).
+         *
+         * @param {any} resource
+         * @param {number} [width] @param {number} [height] @param {number} [format]  of one that
+         *     another device may open here: a texture of two dimensions, or a render target
+         * @returns {number}
+         */
+        ShareResource(resource, width = 0, height = 0, format = 0){
+            const { sharing } = services;
+            const levels = resource.levels ?? 1;
+            const share = sharing.share(resource, { format, size: { width, height, levels },
+                desc: describedShare(width, height, levels, format) });
+            if (format !== 0)
+            {
+                renderer?.share(resource, share);
+            }
+            heldTo(share, resource);
+            return share.key;
+        },
+
+        /**
+         * A texture over what another device made shared, or a render target: of its size and
+         * format, or refused.
+         *
+         * @param {number} key @param {number} width @param {number} height
+         * @param {number} levels @param {number} usage @param {number} format
+         * @param {{ texture?: any, surface?: any }} out @param {boolean} [target]
+         * @returns {number}
+         */
+        OpenSharedResource(key, width, height, levels, usage, format, out, target = false){
+            const { sharing } = services;
+            const share = sharing.find(key);
+            if (!share || share.nt || share.format !== format
+                || share.size.width !== width || share.size.height !== height
+                || share.size.levels !== (levels || fullMipCount(width, height)))
+            {
+                services.divergence?.('Direct3D 9', 'a shared handle is opened as a resource it is'
+                    + ' not of, or of a kind only its own device has: refused');
+                return D3DERR_INVALIDCALL;
+            }
+            const hr = target ? device.CreateRenderTarget(width, height, format, false, out)
+                : device.CreateTexture(width, height, levels, usage, format, D3DPOOL.DEFAULT, out);
+            if (hr === D3D_OK)
+            {
+                const made = target ? out.surface : out.texture;
+                sharing.hold(share);
+                renderer?.share(made, share);
+                heldTo(share, made);
+            }
+            return hr;
         },
 
         /**

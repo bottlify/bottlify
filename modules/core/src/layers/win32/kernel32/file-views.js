@@ -45,6 +45,13 @@ const PIECE = 65536;
 export function createFileViews(){
     /** @type {Map<FileView, Set<number>>} The pages of each written and not in its file yet. */
     const views = new Map();
+    /**
+     * Those whose writes reach a file another view shows too: the only ones a turn looks at.
+     * Kept as views come and go, never changed in place where one goes.
+     *
+     * @type {FileView[]}
+     */
+    let shared = [];
     /** Whether the volume is being given a view's bytes: `store` shows them itself. */
     let storing = false;
 
@@ -64,6 +71,20 @@ export function createFileViews(){
         return false;
     };
 
+    /** @param {FileView} view  one another shows the file of */
+    const share = view=>{
+        if (view.writes !== undefined && !shared.includes(view))
+        {
+            shared.push(view);
+        }
+    };
+
+    /** @param {FileView} view */
+    const drop = view=>{
+        views.delete(view);
+        shared = shared.filter(one=>one !== view && crowded(one));
+    };
+
     /**
      * Marks the pages of a view written since the last look as the process's own copies
      * where they were copy-on-write, so nothing of the file's goes over them.
@@ -72,11 +93,15 @@ export function createFileViews(){
      */
     const settleCopies = (view, from, to)=>{
         const { copies, pages, protect = 0 } = view.region;
-        for (const number of copies?.watch?.take(from, to - from) ?? [])
+        if (!copies?.watch)
+        {
+            return;
+        }
+        for (const number of copies.watch.take(from, to - from))
         {
             const at = number * PAGE;
             const now = pages?.get(at) ?? protect;
-            if (copies && copyOnWrite(now))
+            if (copyOnWrite(now))
             {
                 (copies.copied ??= new Set()).add(at);
                 pages?.set(at, writtenCopy(now));
@@ -220,10 +245,24 @@ export function createFileViews(){
                 dirty.add(page);
             }
         }
-        for (const page of view.writes?.take(from, end - from) ?? [])
+        else
         {
-            dirty.add(page);
+            const written = view.writes.take(from, end - from);
+            for (let k = 0; k < written.length; k++)
+            {
+                dirty.add(written[k]);
+            }
         }
+        return dirty.size === 0 || put(view, dirty, from, end);
+    };
+
+    /**
+     * The pages `dirty` of a view, written since its file had them, to it (`flush`).
+     *
+     * @param {FileView} view @param {Set<number>} dirty @param {number} from @param {number} end
+     * @returns {boolean | Promise<boolean>}
+     */
+    const put = (view, dirty, from, end)=>{
         const pages = [...dirty].filter(page=>(page + 1) * PAGE > from && page * PAGE < end)
             .sort((a, b)=>a - b);
         const copied = view.region.copies?.copied;
@@ -269,28 +308,33 @@ export function createFileViews(){
         });
     };
 
+    /** @param {FileView} view @param {any} e */
+    const failed = (view, e)=>{
+        view.lost(`${view.length} bytes at ${view.offset} not written back: `
+            + `${e?.message ?? e}`);
+    };
+
+    /** @param {FileView} view @param {boolean} done */
+    const told = (view, done)=>{
+        if (!done)
+        {
+            failed(view, 'no room on the volume');
+        }
+    };
+
+    /** The end of a flush that waits. @param {FileView} view @param {Promise<boolean>} answer */
+    const later = (view, answer)=>answer.then(done=>told(view, done), e=>failed(view, e));
+
     /** A flush nobody can be told of: a failure is a loss. @param {FileView} view
      * @param {number} [from] @param {number} [to] */
     const flushed = (view, from, to)=>{
-        /** @param {any} e */
-        const failed = e=>{
-            view.lost(`${view.length} bytes at ${view.offset} not written back: `
-                + `${e?.message ?? e}`);
-        };
-        /** @param {boolean} done */
-        const told = done=>{
-            if (!done)
-            {
-                failed('no room on the volume');
-            }
-        };
         try
         {
             const answer = flush(view, from, to);
-            return typeof answer === 'boolean' ? told(answer) : answer.then(told, failed);
+            return typeof answer === 'boolean' ? told(view, answer) : later(view, answer);
         }
         catch (e){
-            return failed(e);
+            return failed(view, e);
         }
     };
 
@@ -299,10 +343,10 @@ export function createFileViews(){
      * where one waits for blocks, null where none does.
      *
      * @param {(view: FileView) => boolean} among
-     * @param {(view: FileView) => [number, number]} [range]
+     * @param {(view: FileView) => [number, number]} range
      * @returns {Promise<void> | null}
      */
-    const settle = (among, range = view=>[view.address, view.address + view.length])=>{
+    const settle = (among, range)=>{
         /** @type {Promise<any>[]} */
         const waits = [];
         for (const view of views.keys())
@@ -317,14 +361,17 @@ export function createFileViews(){
         return waits.length === 0 ? null : Promise.all(waits).then(()=>{});
     };
 
-    /** `settle` of the crowded views that are the process's own, or of those that are not.
-     * @param {number} process @param {boolean} own */
-    const settleOf = (process, own)=>settle(
-        view=>(view.process === process) === own && crowded(view));
-
     return {
         /** @param {FileView} view */
         attach(view){
+            for (const other of views.keys())
+            {
+                if (sameFile(other.node, view.node))
+                {
+                    share(other);
+                    share(view);
+                }
+            }
             views.set(view, new Set());
             if (view.node.tree)
             {
@@ -334,7 +381,7 @@ export function createFileViews(){
 
         /** A view gone, its writes flushed before. @param {FileView} view */
         detach(view){
-            views.delete(view);
+            drop(view);
             view.release();
         },
 
@@ -371,10 +418,13 @@ export function createFileViews(){
          * @param {number} process @param {boolean} own
          */
         agree(process, own){
-            // Apart: a closure here would make its context at every turn, with no view too.
-            if (views.size > 1)
+            const among = shared;
+            for (let k = 0; k < among.length; k++)
             {
-                settleOf(process, own);
+                if ((among[k].process === process) === own)
+                {
+                    void flushed(among[k]);
+                }
             }
         },
 
@@ -384,7 +434,7 @@ export function createFileViews(){
             for (const view of [...views.keys()].filter(one=>one.process === process))
             {
                 const writing = view.writes === undefined ? undefined : flushed(view);
-                views.delete(view);
+                drop(view);
                 const gone = ()=>{
                     view.release();
                     view.letGo?.();

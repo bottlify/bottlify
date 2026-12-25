@@ -8,6 +8,7 @@ import { loadGuestCode } from '../../system/guest-code.js';
 import { apiCode, DRAWING_LIBRARIES } from './api-code.js';
 import { reportedBufferTotals } from './buffer-totals.js';
 import { createBackend } from './webgpu/backend.js';
+import { createShares } from './internal/sharing.js';
 import { trackDevice } from './webgpu/ledger.js';
 import { deviceLoss } from './webgpu/loss.js';
 import { blockTexturesOn, gpuFacts } from './webgpu/features.js';
@@ -744,6 +745,9 @@ export function createGraphicsModule(){
                 }
                 return owned;
             };
+            // Drawn elsewhere, each root is given what it shares there (`remote/connect.js`).
+            const shares = createShares();
+            let sharers = 0;
             /**
              * A Direct3D 8 or 9 root, drawn here or in the graphics worker.
              *
@@ -758,7 +762,8 @@ export function createGraphicsModule(){
                     // A root drawn on the processor has no renderer: it keeps no
                     // texels, so it holds no names for them.
                     : factory({ ...services, texelCache: device ? ownTexels() : null, scratches,
-                        holds });
+                        holds, ...name === 'd3d9'
+                            ? { sharing: shares.of(++sharers, services.backend) } : {} });
             };
             /**
              * Direct3D 10's root, drawn here or in the graphics worker.
@@ -768,7 +773,8 @@ export function createGraphicsModule(){
             const direct3d10 = options=>{
                 const { createDirect3D10 } = apiCode.get('direct3d10');
                 return remote ? remote.root('d3d10', createDirect3D10, options, cache)
-                    : createDirect3D10(options);
+                    : createDirect3D10({ ...options,
+                        sharing: shares.of(++sharers, options.backend) });
             };
 
             /**
@@ -1094,6 +1100,8 @@ export function createGraphicsModule(){
                     // such routines (they are i386 code), and every call traps.
                     ...config?.pointerSize === 8 ? {} : {
                         currentTeb: ()=>bridge.callerThread()?.tebAddress ?? 0,
+                        /** @param {number} teb */
+                        threadStands: teb=>kernel.standsOutside(teb),
                     },
                     // On the configuration rather than the device handle: it
                     // concerns the build that has no device.

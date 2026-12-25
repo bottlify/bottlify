@@ -3479,6 +3479,8 @@ const CLEAR_STRIDE = 20;
  * @property {boolean} [keepConstantBlocks]  Whether a draw whose uniform block holds the
  *     bits of the last draw's reads that one (the default) or every draw takes blocks of
  *     its own: the gate's second path.
+ * @property {import('../internal/sharing.js').Sharing | null} [sharing]  What a Direct3D 9Ex
+ *     root shares with the process's others.
  * @property {boolean} [keepSampled]  Whether a shader draw that samples what the last did takes
  *     its answers (`LastSampled`, the default) or works them out: the gate's second path.
  * @property {import('../internal/texel-store.js').TexelCache | null} [texelCache]
@@ -11461,6 +11463,40 @@ export function createRenderer(options){
         },
 
         /**
+         * A texture or a render target drawn with as a share's from now on: with the texture
+         * the share has, or its own, which the share is given.
+         *
+         * @param {any} resource @param {import('../internal/sharing.js').Share} share
+         */
+        share(resource, share){
+            const sharing = /** @type {import('../internal/sharing.js').Sharing} */ (
+                options.sharing);
+            const entry = textures.get(resource);
+            const { format } = entry ?? { format: describe(resource).Format };
+            const { width, height, levels } = share.size;
+            const stored = gpuFormatOf(format, width, height, compressedTextures, float32);
+            const descriptor = { width, height, format: stored,
+                viewFormats: srgbViewFormats(stored),
+                ...narrowed(format), mipLevelCount: levels, label: 'shared',
+                usage: TextureUsage.RENDER_ATTACHMENT | TextureUsage.TEXTURE_BINDING
+                    | TextureUsage.COPY_SRC | TextureUsage.COPY_DST };
+            // Made of the backend all the process's devices have: it outlives this one.
+            const made = share.texture ?? sharing.backend.createSurface(descriptor).texture;
+            const gpu = backend.surfaceOver(sharing.use(share, made), descriptor);
+            if (!entry)
+            {
+                surfaces.set(resource, gpu);
+                return;
+            }
+            // What it holds is the share's, whoever writes it: not what lies in this device's
+            // memory, which nothing has written.
+            entry.gpu = gpu;
+            entry.ordered = true;
+            entry.dirty = false;
+            entry.dirtyLevels.clear();
+        },
+
+        /**
          * Says that something other than a lock has written a texture's top
          * level, which is how a copy between surfaces reaches a texture that is
          * not lockable at all.
@@ -12489,7 +12525,10 @@ export function createRenderer(options){
                 chain = chain.then(()=>{
                     for (const made of gone)
                     {
-                        backend.destroySurface?.(made);
+                        if (!options.sharing?.leave(made.texture))
+                        {
+                            backend.destroySurface?.(made);
+                        }
                     }
                 }).catch(failure);
             }

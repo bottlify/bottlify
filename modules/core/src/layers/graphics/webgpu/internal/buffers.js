@@ -218,7 +218,7 @@ export function createCarries(device){
     };
 }
 
-/** The most bytes a lease is written one by one. */
+/** The most bytes a lease is written, or a buffer read, one by one. */
 const MOVED_BY_ONE = 256;
 
 /**
@@ -354,6 +354,8 @@ export function createDynamicBuffer(options){
     const copied = options.room ? options.copied : undefined;
     let generation = 0;
     let renames = 0;
+    /** Its writes, counted round 32 bits (`changes`). */
+    let changes = 0;
     // The submits counted at the last rename, and the spares given back.
     let renamedAt = 0;
     let sparesFreed = 0;
@@ -484,6 +486,7 @@ export function createDynamicBuffer(options){
 
     /** The live backing was written there: the next flush sends it. */
     const rewritten = (/** @type {number} */ offset, /** @type {number} */ length)=>{
+        changes = (changes + 1) | 0;
         marked += length;
         if (copied)
         {
@@ -655,6 +658,10 @@ export function createDynamicBuffer(options){
         get retiring(){
             return retired.length > 0;
         },
+        /** Another number after every write: whether what was read of its bytes still stands. */
+        get changes(){
+            return changes;
+        },
         get renames(){
             return renames;
         },
@@ -817,13 +824,7 @@ export function createDynamicBuffer(options){
             lockedBytes += lock.length;
             if (end > start)
             {
-                marked += end - start;
-                if (copied)
-                {
-                    copied.frame += end - start;
-                }
-                dirtyStart = dirtyStart < 0 ? start : Math.min(dirtyStart, start);
-                dirtyEnd = Math.max(dirtyEnd, end);
+                rewritten(start, end - start);
             }
             held = null;
             touch();
@@ -890,6 +891,26 @@ export function createDynamicBuffer(options){
          */
         bytes(offset, length){
             return content().subarray(offset, offset + length);
+        },
+
+        /**
+         * The same into `into` at `at`, bit for bit: byte by byte for the few of a constant
+         * buffer, as a view of each side is more made than moved.
+         *
+         * @param {number} length @param {Uint8Array} into @param {number} at
+         * @param {number} [from]  the first of its bytes
+         */
+        copyInto(length, into, at, from = 0){
+            const bytes = content();
+            if (length > MOVED_BY_ONE)
+            {
+                into.set(bytes.subarray(from, from + length), at);
+                return;
+            }
+            for (let index = 0; index < length; index++)
+            {
+                into[at + index] = bytes[from + index];
+            }
         },
 
         /**

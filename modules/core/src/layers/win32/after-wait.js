@@ -26,8 +26,19 @@ export function afterWait(host){
         {
             return then(value);
         }
-        const thread = host.callerThread?.() ?? null;
-        return value.then((/** @type {any} */ answer)=>(thread !== null && host.answering
-            ? host.answering(thread, ()=>then(answer)) : then(answer)));
+        return stepAfter(host, value, then);
     };
+}
+
+/**
+ * `afterWait` where there is a wait: apart, since what its step keeps is made on entry,
+ * and most answers are here already.
+ *
+ * @param {Parameters<typeof afterWait>[0]} host
+ * @param {Promise<any>} value @param {(answer: any) => any} then
+ */
+function stepAfter(host, value, then){
+    const thread = host.callerThread?.() ?? null;
+    return value.then(answer=>(thread !== null && host.answering
+        ? host.answering(thread, ()=>then(answer)) : then(answer)));
 }

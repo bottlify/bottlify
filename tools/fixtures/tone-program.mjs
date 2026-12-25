@@ -199,17 +199,22 @@ export function wasapiTone({ busy = false, work = 0, endless = false } = {}){
 /** waveOut's buffers: how many, and the frames of each. */
 const WAVE_BUFFERS = 3;
 const WAVE_FRAMES = 960;
+const PAGE_READWRITE = 4;
+const FILE_MAP_WRITE = 2;
+const SECTION_PAGE = 0x1000;
 
 /**
  * A program playing the tone as a game of the waveOut years does: three
  * buffers of 20 ms, written once and then each written again with the next
  * stretch of the tone as its WHDR_DONE comes back, woken by an event
  * (CALLBACK_EVENT), until the tone is out; then it waits for it to be heard
- * and exits. `endless`: it starts the tone again instead.
+ * and exits. `endless`: it starts the tone again instead. `game`: as a game in play, with two
+ * views of one section and a thread beside that computes and never waits, so that every turn
+ * of the scheduler has a thread to run.
  *
- * @param {{ endless?: boolean }} [options]
+ * @param {{ endless?: boolean, game?: boolean }} [options]
  */
-export function waveOutTone({ endless = false } = {}){
+export function waveOutTone({ endless = false, game = false } = {}){
     /** @type {Record<string, number[]>} */
     const buffers = {};
     for (let n = 0; n < WAVE_BUFFERS; n++)
@@ -222,17 +227,20 @@ export function waveOutTone({ endless = false } = {}){
     return buildExe({
         imports: {
             'WINMM.dll': ['waveOutOpen', 'waveOutPrepareHeader', 'waveOutWrite'],
-            'KERNEL32.dll': ['CreateEventA', 'WaitForSingleObject', 'Sleep', 'ExitProcess'],
+            'KERNEL32.dll': ['CreateEventA', 'WaitForSingleObject', 'Sleep', 'ExitProcess',
+                ...game ? ['CreateFileMappingA', 'MapViewOfFile', 'CreateThread'] : []],
         },
-        codeSize: 0x800,
+        // The data on pages of its own: a store beside code is checked against it.
+        codeSize: 0x1000,
         data: {
             // WAVEFORMATEX: PCM, mono, 48 kHz, 16 bits.
             format: [1, 0, 1, 0, ...u32(RATE), ...u32(RATE * 2), 2, 0, 16, 0, 0, 0],
-            out: u32(0), event: u32(0), cursor: u32(0), left: u32(0),
+            out: u32(0), event: u32(0), section: u32(0), rounds: u32(0),
+            cursor: u32(0), left: u32(0),
             ...buffers,
             tone: [...tone(TONE_FRAMES), ...new Array(RATE).fill(0)],
         },
-        code: ({ iat, at })=>{
+        code: ({ iat, at, code })=>{
             /** @type {number[]} */
             const bytes = [];
             let step = 0;
@@ -244,14 +252,14 @@ export function waveOutTone({ endless = false } = {}){
             };
             /** Copies the next stretch of the tone into buffer n and writes its header. */
             const refill = (/** @type {number} */ n)=>{
-                const code = [];
-                code.push(0x8b, 0x35, ...u32(at('cursor')), 0xbf, ...u32(at(`buffer${n}`)),
+                const refilled = [];
+                refilled.push(0x8b, 0x35, ...u32(at('cursor')), 0xbf, ...u32(at(`buffer${n}`)),
                     0xb9, ...u32(WAVE_FRAMES * 2), 0xf3, 0xa4, 0x89, 0x35, ...u32(at('cursor')));
                 // sub dword [left], WAVE_FRAMES
-                code.push(0x81, 0x2d, ...u32(at('left')), ...u32(WAVE_FRAMES));
-                code.push(...push(32), ...push(at(`header${n}`)), 0xff, 0x35, ...u32(at('out')),
+                refilled.push(0x81, 0x2d, ...u32(at('left')), ...u32(WAVE_FRAMES));
+                refilled.push(...push(32), ...push(at(`header${n}`)), 0xff, 0x35, ...u32(at('out')),
                     0xff, 0x15, ...u32(iat('waveOutWrite')));
-                return code;
+                return refilled;
             };
             bytes.push(...call(iat, 'CreateEventA', [0, 0, 0, 0]), 0xa3, ...u32(at('event')));
             check(true);
@@ -272,6 +280,25 @@ export function waveOutTone({ endless = false } = {}){
                 check();
                 bytes.push(...refill(n));
                 check();
+            }
+            /** Where the address of the computing thread goes, once its place is known. */
+            let entryAt = 0;
+            if (game)
+            {
+                bytes.push(...call(iat, 'CreateFileMappingA', [0xffffffff, 0, PAGE_READWRITE, 0,
+                    2 * SECTION_PAGE, 0]), 0xa3, ...u32(at('section')));
+                check(true);
+                for (let view = 0; view < 2; view++)
+                {
+                    bytes.push(...push(0), ...push(0), ...push(0), ...push(FILE_MAP_WRITE), 0xff,
+                        0x35, ...u32(at('section')), 0xff, 0x15, ...u32(iat('MapViewOfFile')));
+                    check(true);
+                }
+                // CreateThread(NULL, 0, the computing thread, 0, 0, NULL)
+                bytes.push(...push(0), ...push(0), ...push(0));
+                entryAt = bytes.push(0x68, ...u32(0)) - 4;
+                bytes.push(...push(0), ...push(0), 0xff, 0x15, ...u32(iat('CreateThread')));
+                check(true);
             }
             const loop = bytes.length;
             bytes.push(...push(1000), 0xff, 0x35, ...u32(at('event')),
@@ -294,6 +321,12 @@ export function waveOutTone({ endless = false } = {}){
                 bytes.push(...fromStart(at, loop, bytes.length, TONE_FRAMES));
             }
             bytes.push(...call(iat, 'Sleep', [400]), ...call(iat, 'ExitProcess', [0]));
+            if (game)
+            {
+                // inc dword [rounds]; jmp back to it, eight bytes on.
+                bytes.splice(entryAt, 4, ...u32(code(bytes.length)));
+                bytes.push(0xff, 0x05, ...u32(at('rounds')), 0xeb, 0xf8);
+            }
             return bytes;
         },
     });

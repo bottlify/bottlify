@@ -110,7 +110,7 @@ async function evaluate(cdp, sessionId, expression){
 /**
  * @param {string} folder @param {string} name @param {Uint8Array} program
  */
-async function packBottle(folder, name, program){
+export async function packBottle(folder, name, program){
     const files = join(folder, 'files', name);
     mkdirSync(files, { recursive: true });
     writeFileSync(join(files, 'still.exe'), program);

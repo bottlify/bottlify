@@ -2409,6 +2409,10 @@ export function createHarness(canvas, how = {}){
         // What the run's memory holds beside the cache and the frames, its longest ranges.
         const places = app.runPlaces?.() ?? null;
         result.runPlaces = places && { ...places, ranges: places.ranges.slice(0, 16) };
+        // What the watch of memory given back looked at (`watchLeft`): nothing said of a run is
+        // an answer only beside it.
+        result.watchedLeft = request.watchLeft
+            ? { rooms: result.runCache.watched ?? null, pages: places?.watched ?? null } : null;
         result.storeModules = app.storeModules?.()
             ?? 'not measured: this engine reports no modules kept for its processes';
         // Every thread's buffers by owner, where the run listed them (`watchBuffers`).
@@ -2437,10 +2441,15 @@ export function createHarness(canvas, how = {}){
         // The address space as the run left it: a fault's address read against it.
         result.layout = metrics('memory').layout ?? [];
         result.instructions = metrics('cpu').instructions ?? null;
+        // Whether its threads would have had work for one executor more, or have it now.
+        result.together = metrics('kernel').parallel ? { ...metrics('kernel').parallel,
+            threads: typeof metrics('kernel').threadTimes === 'string'
+                ? JSON.parse(metrics('kernel').threadTimes) : {} } : null;
         // Whether the run had the executors it was given: how many slices ran
         // on the others, the most threads at once, and why none ran if they did not.
         result.executors = {
             refused: metrics('cpu').executorsRefused ?? null,
+            opened: metrics('cpu').executorsOpened ?? [],
             others: (metrics('cpu').executors ?? []).length,
             slices: metrics('kernel').executorSlices ?? null,
             mostAtOnce: metrics('kernel').mostAtOnce ?? null,
@@ -2527,6 +2536,11 @@ export function createHarness(canvas, how = {}){
             // what the calls themselves did; and what posting the batches took.
             openglMs: graphics.seam ? { ring: graphics.seam.openglRingMs,
                 calls: graphics.seam.openglCallMs } : null,
+            // Whose time a host call's was, and what it mapped (`seam/d3d10.js`).
+            direct3d10: graphics.seam?.direct3d10 ? {
+                playedFor: graphics.seam.direct3d10.playedFor,
+                hostMaps: graphics.seam.direct3d10.hostMaps,
+                rings: graphics.d3d10Rings ?? null } : null,
             sentToWorker: graphics.worker?.sent ?? null,
             linkToWorker: graphics.worker?.link ?? null,
             // The messages the worker posted back by type, and the calls this

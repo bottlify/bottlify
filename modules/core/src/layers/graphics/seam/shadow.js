@@ -448,6 +448,8 @@ export function createCommandReader(deps){
         },
         /** Whether something was raised that `raised` has not been asked of. */
         doubted: ()=>raised !== 0,
+        /** The same with what the records not taken yet have raised. */
+        pending: ()=>raised !== 0 || readWord(block + SHADOW.DRAWS_PENDING) !== 0,
         /** What the routines raised before the takes since this was last asked, 0 for nothing. */
         raised(){
             const was = raised;

@@ -628,6 +628,34 @@ export function createBackend(options){
     };
 
     /**
+     * A surface over a texture there is already, as `createSurface` describes one.
+     *
+     * @param {any} texture @param {any} descriptor
+     * @returns {import('./contract.js').Surface}
+     */
+    const surfaceOver = (texture, descriptor)=>{
+        const { label = 'surface', mipLevelCount = 1 } = descriptor;
+        const dimension = descriptor.dimension === undefined ? {}
+            : { dimension: descriptor.dimension };
+        // The same texels read through their sRGB twin, decoded to linear
+        // before filtering: what a sampler asked to read sRGB is given.
+        const srgb = /** @type {string[] | undefined} */ (descriptor.viewFormats)
+            ?.find(format=>format.endsWith('-srgb'));
+        return {
+            texture,
+            view: texture.createView({ label, ...dimension }),
+            ...(srgb ? { srgbView: texture.createView({ label: `${label}-srgb`, format: srgb,
+                ...dimension }) } : {}),
+            width: descriptor.width,
+            height: descriptor.height,
+            format: descriptor.format,
+            mipLevelCount,
+            layers: descriptor.dimension === '3d' ? descriptor.depth ?? 1 : descriptor.layers ?? 1,
+            label,
+        };
+    };
+
+    /**
      * @param {any} descriptor
      * @returns {import('./contract.js').Surface}
      */
@@ -662,24 +690,7 @@ export function createBackend(options){
                 : descriptor.usage,
             ...(descriptor.viewFormats?.length ? { viewFormats: descriptor.viewFormats } : {}),
         });
-        const dimension = descriptor.dimension === undefined ? {}
-            : { dimension: descriptor.dimension };
-        // The same texels read through their sRGB twin, decoded to linear
-        // before filtering: what a sampler asked to read sRGB is given.
-        const srgb = /** @type {string[] | undefined} */ (descriptor.viewFormats)
-            ?.find(format=>format.endsWith('-srgb'));
-        return {
-            texture,
-            view: texture.createView({ label, ...dimension }),
-            ...(srgb ? { srgbView: texture.createView({ label: `${label}-srgb`, format: srgb,
-                ...dimension }) } : {}),
-            width: descriptor.width,
-            height: descriptor.height,
-            format: descriptor.format,
-            mipLevelCount,
-            layers,
-            label,
-        };
+        return surfaceOver(texture, descriptor);
     };
 
     /**
@@ -1811,6 +1822,7 @@ export function createBackend(options){
         createTexture,
         destroyTexture,
         createSurface,
+        surfaceOver,
 
         /**
          * Whether the device was made with an optional feature: what a

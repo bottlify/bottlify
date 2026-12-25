@@ -553,7 +553,7 @@ export function commandSet(slots, table){
         // Where the records lie together they are read there; else a record at a time, copied.
         const whole = placedRecords(records, end, run.lie);
         const placed = run.lie.words;
-        const base = whole ? run.lie.at : 0;
+        const base = whole ? run.lie.at >>> 0 : 0;
         const near = whole ? null : run.near.lay(/** @type {GuestSpan} */ (records).guest,
             /** @type {GuestSpan} */ (records).address, end);
         run.records = records;
@@ -561,12 +561,15 @@ export function commandSet(slots, table){
         run.next = 0;
         const call = run.call;
         // A batch can end at or beyond byte 2^32 in the run's memory.
-        const last = Math.floor(end / 4);
+        // Places in words are held whole (`| 0`): V8 else took them for fractions in some runs,
+        // by what it had compiled first, and boxed a number or more for every record. In the
+        // run's memory, which may be 16 GiB, a place has 32 bits (`>>> 0`).
+        const last = Math.floor(end / 4) | 0;
         let made = 0;
         /** The last call marked 2 and not made, and where the walk goes on once it is. */
         let waiting = -1;
         let resume = -1;
-        for (let at = Math.floor(from / 4); at < last;)
+        for (let at = Math.floor(from / 4) | 0; at < last;)
         {
             const slot = near === null ? placed[base + at] : near.at(at);
             const entry = bySlot[slot];
@@ -599,7 +602,7 @@ export function commandSet(slots, table){
                 }
             }
             let own = placed;
-            let args = base + at + ARGS;
+            let args = base + at + ARGS >>> 0;
             if (near !== null)
             {
                 own = run.record;
@@ -653,7 +656,7 @@ export function commandSet(slots, table){
             {
                 refused(/** @type {string} */ (names.get(entry)), /** @type {number} */ (hr) >>> 0);
             }
-            at = resume < 0 ? at + length : resume;
+            at = (resume < 0 ? at + length : resume) | 0;
             resume = -1;
         }
         return made;
