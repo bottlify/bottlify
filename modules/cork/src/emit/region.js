@@ -328,9 +328,8 @@ const EXIT_KINDS = 8;
 // run down from i32 to v128.
 const LOCAL_USES = { scratch: 0, second: 5, whole: 10, address: 11, to: 12, from: 13,
     runAt: 14, runEnd: 15, runDelta: 16, stackLimit: 17, stackMissed: 18, frameEntry: 19,
-    fixedBits: 20, frameMiss: 21, frameWhy: 22, pageLow: 23, pageHigh: 24, openPage: 25,
-    pagesShut: 26, runAway: 27, crtSize: 28, stackFrom: 29, stackRoom: 30, runTop: 31,
-    switchIndex: 32, stackWas: 33 };
+    fixedBits: 20, frameMiss: 21, runAway: 22, crtSize: 23, stackFrom: 24, stackRoom: 25,
+    runTop: 26, switchIndex: 27, stackWas: 28 };
 
 /** The mark of the region's end, before its epilogue (`markBlock`). */
 export const BLOCK_MARK_END = 0xfff;
@@ -621,6 +620,7 @@ const NO_BLOCKS = [];
  * @property {number} codeHit         the helper telling whether a byte lies in translated code
  * @property {number} spanHit         whether a store to a span of bytes reaches translated code
  * @property {number} windowHit       an access group's window test (`emitGroupChecks`)
+ * @property {number} frameEntry      the delta of a frame whose entry has CHECK (`settleEntry`)
  * @property {number} rdtsc            the host's time-stamp counter, imported by every region
  * @property {number} f80ToF64         the extended-precision readers
  * @property {number} f64ToF80
@@ -1450,10 +1450,10 @@ function addResume(m, layout, bases, materialise, transfer, width = WIDTH_32, in
 
 /**
  * What a region may no longer take for granted of the frames, one bit each: the stack in one
- * run of them, the frames its code addresses fixed, or its memory in the space's one run
- * (`inRun`), whose region reads the frame table.
+ * run of them, the frames its code addresses fixed, its memory in the space's one run
+ * (`inRun`), whose region reads the frame table, or no closed page in a frame it reads there.
  */
-export const FrameFallback = Object.freeze({ STACK: 1, FIXED: 2, TABLE: 4 });
+export const FrameFallback = Object.freeze({ STACK: 1, FIXED: 2, TABLE: 4, CLOSED: 8 });
 
 /** Each flat module's context for the regions of it that read the frame table.
  * @type {WeakMap<ModuleContext, ModuleContext>} */
@@ -2118,6 +2118,8 @@ export class RegionEmitter extends Reused {
         // An arbitrary stack switch breaks every offset relative to the entry stack pointer.
         this.frameFallback = frameFallback;
         this.stackRebased = (frameFallback & FrameFallback.STACK) !== 0;
+        this.framesClosed = (frameFallback & FrameFallback.CLOSED) !== 0
+            || context.precise === true;
         if (context.flat === true && frameFallback & FrameFallback.TABLE)
         {
             // Its accesses kept missing the run: this one reads the table, in the same module.
@@ -4123,12 +4125,6 @@ export class RegionEmitter extends Reused {
      * gathered for the check of them (`FIX_FIXED`). */
     fillFrames(){
         const { b } = this;
-        // A page known open holds no longer than to here (`closedUnder`).
-        const open = this.lazyLocals[LOCAL_USES.openPage];
-        if (open >= 0)
-        {
-            b.i32const(0).localSet(open);
-        }
         const bits = this.lazyLocal(ValType.i32, 'fixedBits');
         b.i32const(0).localSet(bits);
         const wide = this.layout.entryBytes === 8;

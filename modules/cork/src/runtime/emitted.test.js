@@ -330,6 +330,8 @@ const EMITTED = {
     // A `ret` past the code's 4 GiB is the instruction's rare case, not one that leaves first.
     278: '1435940af8cae515',
     293: '1435940af8cae515',
+    // By the frame table a region takes its frames to have no closed page, and leaves at one.
+    294: '0c888749317b2062',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

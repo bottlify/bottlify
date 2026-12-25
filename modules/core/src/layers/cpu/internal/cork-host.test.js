@@ -2199,6 +2199,79 @@ test('a region gone to the frame table is taken so from the store, never flat fi
     assert.deepEqual(await runs(), { runMisses: 0, tabled: 0 }, 'warm');
 });
 
+/**
+ * A loop that begins with its read, L: add eax, [ebx]; dec ecx; jnz L; hlt, run by the table.
+ *
+ * @param {object} [cork]
+ */
+async function readsAtEntry(cork = {}){
+    const h = spaceHost({ run: await spaceRun(), cork: { clock: 'virtual', ...cork } });
+    assert.ok(h.back(0x20000, 0x30000) && h.back(0x400000, 0x420000)
+        && h.back(0x600000, 0x610000));
+    // The frame after the data's is another's, so it lies elsewhere.
+    const own = h.shareFrames(0x600000, 0x10000);
+    assert.ok(own !== null && h.shareFrames(0x410000, 0x10000, own) !== null);
+    h.writePhysical(0x20000, Uint8Array.of(0x03, 0x03, 0x49, 0x75, 0xfb, 0xf4));
+    return { h,
+        /** @param {number} ebx @param {number} ecx */
+        async turns(ebx, ecx){
+            for (const [name, value] of Object.entries({ ebx, ecx, eip: 0x20000 }))
+            {
+                h.writeReg32(/** @type {'eax'} */ (name), value);
+            }
+            while (h.readReg32('ecx') !== 0)
+            {
+                h.runSlice(1_000);
+                h.cork().noteHot(0x20000, 0);
+                await h.cork().translatePending();
+            }
+            h.wake();
+        },
+        told(){
+            const { framesClosed, untranslatedBy, cacheHits } = h.corkDiagnostics();
+            return { formed: framesClosed, held: untranslatedBy.held, hits: cacheHits };
+        } };
+}
+
+test('a region that asks which pages are closed is taken so from the store, one made before the'
+    + ' asking is not', async()=>{
+    /** @type {Map<string, any>} */
+    const records = new Map();
+    const store = { get: async(/** @type {string} */ key)=>records.get(key) ?? null,
+        getNow: (/** @type {string} */ key)=>records.get(key) ?? null,
+        put: async(/** @type {string} */ key, /** @type {any} */ value)=>{
+            records.set(key, value);
+        } };
+    const seen = [];
+    for (const closed of [false, true, true])
+    {
+        const { h, turns, told } = await readsAtEntry({ store });
+        h.writeU32Data(0x400000, 1);
+        closed && h.pageAccess(0x408000, 0x1000, false);
+        await turns(0x400000, 100_000);
+        assert.equal(h.readReg32('eax'), 100_000);
+        seen.push(told());
+    }
+    const [open, first, warm] = seen;
+    assert.deepEqual(open, { formed: 0, held: 0, hits: 0 });
+    assert.ok(first.formed === 1 && first.held > 0 && first.held < 500 && first.hits > 0,
+        JSON.stringify(first));
+    assert.ok(warm.formed === 0 && warm.held === 0 && warm.hits > 0, JSON.stringify(warm));
+});
+
+test('a region that has left at its entry for a seam asks for a page closed later', async()=>{
+    const { h, turns, told } = await readsAtEntry();
+    await turns(0x400000, 1000);
+    // Two bytes in each frame: left for the interpreter each turn, whatever it is formed as.
+    await turns(0x40fffe, 300);
+    assert.equal(told().formed, 0);
+    const before = told().held;
+    assert.ok(before >= 290, `${before} at the seam`);
+    h.pageAccess(0x408000, 0x1000, false);
+    await turns(0x400000, 50_000);
+    assert.ok(told().formed === 1 && told().held - before < 500, JSON.stringify(told()));
+});
+
 test('a loop over a frame another keeps from its home reads the table, and finds it there',
     async()=>{
         // L: add eax, [ebx]; dec ecx; jnz L; hlt - by a clock of instructions: within a second.
