@@ -34,6 +34,7 @@ import { growthOf, liesIn } from '../../../system/buffer-now.js';
 import { HOST_MS, readHost } from '../../../system/host-clock.js';
 import { bindTextMemory } from '../../../system/text-kernel.js';
 import { countForward, MACHINE_MS, UPTIME_MS } from '../../../system/guest-time.js';
+import { standing } from '../../../system/sections.js';
 import { writeMade } from '../../../system/port.js';
 import { ACCOUNT_UNIT, FRAME_CHECK, FRAME_ENTRY_BITS, FRAME_OUT, FRAME_SEAM, FRAME_TRIMMED,
     TOLD_BYTES, framesBytes, isUnmapped, mapFrame,
@@ -389,12 +390,14 @@ function sectionOf(memory, at, open){
         enter: ()=>{
             if (depth++ === 0)
             {
+                standing.sections++;
                 quiet.enter(slot);
             }
         },
         leave: ()=>{
             if (--depth === 0)
             {
+                standing.sections--;
                 quiet.leave(slot);
             }
         },
@@ -403,6 +406,7 @@ function sectionOf(memory, at, open){
             if (depth > 0)
             {
                 depth = 0;
+                standing.sections--;
                 quiet.leave(slot);
             }
         },
@@ -410,6 +414,7 @@ function sectionOf(memory, at, open){
             const held = asideOnes > 0 ? asides[--asideOnes] : 0;
             if (held > 0)
             {
+                standing.sections++;
                 quiet.enter(slot);
                 depth = held;
             }

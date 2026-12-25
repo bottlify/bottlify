@@ -654,6 +654,28 @@
    "kind": "instrument"
   },
   {
+   "path": "tools/run/data-once/round-doom3/README.md",
+   "category": "run",
+   "kind": "docs",
+   "browser": false,
+   "question": "Where are 22 places of Doom 3's first level reached on foot, and what page code takes the player round them?",
+   "tests": [],
+   "parts": [
+    "tools/run/data-once/round-doom3/"
+   ]
+  },
+  {
+   "path": "tools/run/data-once/walk-doom3/README.md",
+   "category": "run",
+   "kind": "docs",
+   "browser": false,
+   "question": "By which way, and which page code, does the player walk Doom 3's first level by keys?",
+   "tests": [],
+   "parts": [
+    "tools/run/data-once/walk-doom3/"
+   ]
+  },
+  {
    "path": "tools/run/webkit-probe/tail-calls.html",
    "category": "run",
    "browser": true,
@@ -3276,6 +3298,20 @@
    "sample": "load, engine, objects: 2803.0 of 5841.7 bytes a step\n       560.9  open modules/core/src/layers/filesystem/internal/handles.js:325\n       457.5  stat modules/core/src/layers/filesystem/internal/tree.js:903\n       315.1  formatPath modules/core/src/layers/filesystem/internal/paths.js:248",
    "source": "garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25",
    "read": "A step is a round of the scene's program: a frame, a host call, a file round. Beside the part's sum stands all the thread makes. A line is a function's first, with what is made in it and not in what it calls. `not in every window`: chance or rare; run it again before hunting it. A site moves by a third from run to run."
+  },
+  {
+   "path": "tools/checks/section-waits.preload.mjs",
+   "category": "checks",
+   "kind": "instrument",
+   "browser": false,
+   "question": "Does a thread wait for another while it keeps a space's frames from going?",
+   "command": "node --import ../cork/src/testing/workspace.preload.js --import ../../tools/checks/section-waits.preload.mjs --test <files>",
+   "tests": [
+    "tools/checks/section-waits.preload.test.js"
+   ],
+   "sample": "Error: a wait for another thread inside a section of a space's frames: outside it, or its pages pinned first (tools/checks/section-waits.preload.mjs)\n    at Atomics.wait (tools/checks/section-waits.preload.mjs)\n    at heldPageHandler (modules/core/src/layers/cpu/internal/held-for-room.itest.js)\n    at waitedOut (modules/core/src/layers/cpu/internal/cork-host.js)\n    at reopened (modules/core/src/layers/cpu/internal/cork-host.js)",
+   "source": "held-for-room.itest.js with the cure of 147c385a2 taken out, Node 24.24.0, 2026-12-25; paths shortened",
+   "read": "The stack is the wait. A frame goes only once every thread has left its section, so the thread waited for may be waiting for this one. Pin what it reads, then wait by `outsideFrames`. The runner loads it for every test of core; a wait that is safe there is listed in the tool by the function that makes it, with why."
   },
   {
    "path": "tools/checks/check-garbage.mjs",

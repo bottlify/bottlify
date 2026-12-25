@@ -2244,12 +2244,28 @@ load, engine, objects: 2803.0 of 5841.7 bytes a step
 
 From `garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25`. A step is a round of the scene's program: a frame, a host call, a file round. Beside the part's sum stands all the thread makes. A line is a function's first, with what is made in it and not in what it calls. `not in every window`: chance or rare; run it again before hunting it. A site moves by a third from run to run.
 
+### Does a thread wait for another while it keeps a space's frames from going?
+
+[`checks/section-waits.preload.mjs`](checks/section-waits.preload.mjs): `node --import ../cork/src/testing/workspace.preload.js --import ../../tools/checks/section-waits.preload.mjs --test <files>`
+
+```
+Error: a wait for another thread inside a section of a space's frames: outside it, or its pages pinned first (tools/checks/section-waits.preload.mjs)
+    at Atomics.wait (tools/checks/section-waits.preload.mjs)
+    at heldPageHandler (modules/core/src/layers/cpu/internal/held-for-room.itest.js)
+    at waitedOut (modules/core/src/layers/cpu/internal/cork-host.js)
+    at reopened (modules/core/src/layers/cpu/internal/cork-host.js)
+```
+
+From `held-for-room.itest.js with the cure of 147c385a2 taken out, Node 24.24.0, 2026-12-25; paths shortened`. The stack is the wait. A frame goes only once every thread has left its section, so the thread waited for may be waiting for this one. Pin what it reads, then wait by `outsideFrames`. The runner loads it for every test of core; a wait that is safe there is listed in the tool by the function that makes it, with why.
+
 ## Everything else
 
 ### `run/`
 
 - [`run/test-stages.mjs`](run/test-stages.mjs) - Do the tests pass - each package's, by stage, as `npm test` and CI run them - how far is the run, which file is running now, and which tests are longer than 30 s? One silent past the limit is ended and said as failed. (`node tools/run/test-stages.mjs [lint] [unit] [integration] [core] [cork] [networking] [installer] [tools] [<folder or test file> ...] [--limit 180]  (state: tools/run/reports/test-progress.txt)`)
 - [`run/test-jsc.mjs`](run/test-jsc.mjs) - Does what is only copied keep a NaN's bits on JavaScriptCore, Safari's engine, run cold, and does what a test's name says holds there too: every test named so, under Bun? (`npm run test:jsc [-- <test file> ...]  (Bun on the PATH, or BUN=<path>)`)
+- [`run/data-once/round-doom3/README.md`](run/data-once/round-doom3/README.md) - Where are 22 places of Doom 3's first level reached on foot, and what page code takes the player round them?
+- [`run/data-once/walk-doom3/README.md`](run/data-once/walk-doom3/README.md) - By which way, and which page code, does the player walk Doom 3's first level by keys?
 - [`run/copy-guard.mjs`](run/copy-guard.mjs) - Where, while core's tests run, does core copy the program's bytes out of guest memory or pour bytes it made into it - by the function that does it, with count and bytes? A view run by hand, not a check: nothing runs it by default. Figures for sites of few large copies from before 2a74fe980 are not to be cited: one copy could be counted as 256. (`node tools/run/copy-guard.mjs [--out FILE] [test files or globs ...]  (list: tools/run/reports/copy-guard.txt)`)
 
 ### `read/`
