@@ -38,26 +38,51 @@ import { stopsOf } from './translated-once.js';
  *     code that never ran, of code others hold
  */
 export function formFirst({ form, seen, running, known = null, note }, entryTop, seam){
-    const asked = form({ stops: seam === undefined ? undefined : [seam], ran: seen ?? undefined },
-        true);
+    TOLD.stops = seam === undefined ? undefined : [seam];
+    TOLD.ran = seen ?? undefined;
+    TOLD.bases = undefined;
+    const asked = form(TOLD, true);
     const { bases, stops } = asked;
+    TOLD.ran = undefined;
+    TOLD.bases = bases;
     // Not what its record would form again: formed as that says.
     asked.moved === true && releaseBlocks(asked);
-    const reachable = asked.moved === true ? form({ stops, bases }, false) : asked;
-    const unrun = seen === null || stops === undefined ? []
+    TOLD.stops = stops;
+    const reachable = asked.moved === true ? form(TOLD, false) : asked;
+    const unrun = seen === null || stops === undefined ? NONE
         : seam === undefined ? stops : stops.filter(address=>address !== seam);
     note?.(reachable, unrun);
-    const held = running === null ? []
+    const held = running === null ? NONE
         : stopsOf(reachable, entryTop, running.holderAt, running.holds, running.switchOnce,
             known);
     if (held.length === 0)
     {
-        return { region: reachable, unrun, held };
+        return answer(reachable, unrun, held);
     }
     // A stop can break a loop or leave room under the caps for another path: judged on the
     // blocks forming took, and the region formed again without them.
     releaseBlocks(reachable);
-    return { region: form({ stops: [...held, ...stops ?? []], bases }, false), unrun, held };
+    TOLD.stops = [...held, ...stops ?? []];
+    TOLD.bases = bases;
+    return answer(form(TOLD, false), unrun, held);
+}
+
+/** What `formFirst` tells the forming it is given, which takes it at once.
+ * @type {{ stops?: number[], bases?: [number, number][], ran?: (address: number) => boolean }} */
+const TOLD = { stops: undefined, bases: undefined, ran: undefined };
+/** @type {number[]} */
+const NONE = [];
+/** What it answers, good until the next is asked.
+ * @type {{ region: Region, unrun: number[], held: number[] }} */
+const FIRST = { region: /** @type {any} */ (null), unrun: NONE, held: NONE };
+
+/** @param {Region} region @param {number[]} unrun @param {number[]} held */
+function answer(region, unrun, held){
+    FIRST.region = region;
+    FIRST.unrun = unrun;
+    FIRST.held = held;
+    TOLD.stops = TOLD.bases = undefined;
+    return FIRST;
 }
 
 /**

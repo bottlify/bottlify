@@ -10,7 +10,8 @@ import assert from 'node:assert/strict';
 import { createTestMachine } from '../testing/machine.js';
 import { PageFlag } from '../runtime/pages.js';
 import { random } from '../testing/sequences.js';
-import { closeTables, openTables, placeWorkerWorkspace, releaseWorkspace } from './workspace.js';
+import { closeTables, listOf, openTables, placeWorkerWorkspace, releaseWorkspace }
+    from './workspace.js';
 import { placeTestWorkspace } from '../testing/workspace.fixture.js';
 import {
     describeAccesses, planLoop, planRegion, readUndoLog, resetUndoLog, seamStop, spansOf,
@@ -1411,6 +1412,10 @@ test('a loop and its checked body can reuse the region descriptors at either wid
                 long ? { mode: MODE_64 } : {});
             const loop = blocks[1];
             assert.equal(loop.exit.targets[0], loop.start);
+            /** With the slots it has: their table's view may run on past them.
+             * @param {ReturnType<typeof planLoop>} made */
+            const told = made=>made && { ...made, plan: { ...made.plan,
+                slots: listOf(made.plan.slots, loop.instructions.length) } };
             openTables();
             try
             {
@@ -1421,7 +1426,7 @@ test('a loop and its checked body can reuse the region descriptors at either wid
                 const sources = describeAccesses([loop], long, slice);
                 assert.deepEqual(planRegion([loop], { long, reach: false, sources }),
                     planRegion([loop], { long, reach: false }));
-                assert.deepEqual(planLoop(loop.instructions, long, 0, slice), fresh);
+                assert.deepEqual(told(planLoop(loop.instructions, long, 0, slice)), told(fresh));
             }
             finally
             {

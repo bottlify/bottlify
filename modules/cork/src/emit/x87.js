@@ -102,6 +102,8 @@ const TRUNC_SAT_I64 = [0xfc, 0x06];
 /** 1.5 * 2^52, whose sum with an integer below 2^51 is exact, the integer in its low bits. */
 const MAGIC = 6755399441055744;
 const MAGIC_BITS = 0x4338000000000000n;
+/** Less the range of a word and of a dword. */
+const MAGIC_LESS_16 = MAGIC_BITS - 0x8000n, MAGIC_LESS_32 = MAGIC_BITS - 0x80000000n;
 
 /** Status word bits. */
 const Status = Object.freeze({
@@ -436,8 +438,9 @@ function trackTables(region, entryTop, callReturn, guess, paths){
     seeds[0] = entry;
     /** @type {Map<number, number>} */
     const guarded = new Map();
+    // Where tops are guessed no block is ever cut.
     /** @type {Set<number>} */
-    const cut = new Set();
+    const cut = guess ? UNCUT : new Set();
     const tables = { blocks, first, to, returnOf, seed, seeds, seedCount: 1, cut, guarded,
         pending: wordTable(count), ends: wordTable(count), seen: u8Table(count),
         work: wordTable(2 * count) };
@@ -495,6 +498,9 @@ function trackTables(region, entryTop, callReturn, guess, paths){
     }
     return { states, cut, ends, guarded };
 }
+
+/** No block, for every region whose tops are guessed: nothing writes it. @type {Set<number>} */
+const UNCUT = new Set();
 
 /**
  * @typedef {{ blocks: import('../region.js').Region['blocks'], first: Words,
@@ -1102,24 +1108,23 @@ function planPrecision(region, states, cut, paths, callReturn = false){
  * @param {(StackState | null)[]} states @param {Set<number>} cut
  * @param {Map<number, number>} guarded @param {Shape[]} shapes
  * @param {ReturnType<typeof successorTable>} paths
- * @returns {{ takes: number[], keeps: { mask: number, top: boolean }[] }}  takes: by block,
+ * @param {Carried} into  the emitter's own, written over: longer than the region's blocks,
+ *     it holds an earlier region's past them
+ * @returns {Carried}  takes: by block,
  *     the empty-mask bits it takes on stale, or -1 where it takes nothing, not the top
  *     either; keeps: by block, what its end may leave stale for every block it goes on to
  */
-function planCarried(region, states, cut, guarded, shapes, paths){
+function planCarried(region, states, cut, guarded, shapes, paths, into){
     const blocks = region.blocks;
     const count = blocks.length;
     const { first, to } = paths;
-    /** @type {number[]} */
-    const takes = new Array(count);
+    const { takes, keeps } = into;
     for (let i = 0; i < count; i++)
     {
         takes[i] = states[i] === null || cut.has(i) || guarded.has(i)
             ? -1 : (shapes[i].held | shapes[i].empty) & 0xff;
     }
     // A way out of the region writes everything itself: only the edges into it count.
-    /** @type {{ mask: number, top: boolean }[]} */
-    const keeps = new Array(count);
     for (let i = 0; i < count; i++)
     {
         let mask = 0xff;
@@ -1131,8 +1136,10 @@ function planCarried(region, states, cut, guarded, shapes, paths){
         }
         keeps[i] = interned(KEEPS, mask | top << 8, keepOf);
     }
-    return { takes, keeps };
+    return into;
 }
+
+/** @typedef {{ takes: number[], keeps: { mask: number, top: boolean }[] }} Carried */
 
 /** @type {Map<number, { mask: number, top: boolean }>} */
 const KEEPS = new Map();
@@ -1594,7 +1601,7 @@ function planFloats(region, analysis, returns){
     for (let index = 0; index < count; index++)
     {
         start[index] = interned(FLOATS, held[index] | numeric[index] << 8,
-            at=>({ held: at & 0xff, numeric: at >> 8 }));
+            floatsOf);
     }
     return start;
 }
@@ -1619,6 +1626,8 @@ function movedLocals(mask, end, to){
 
 /** @type {Map<number, { held: number, numeric: number }>} */
 const FLOATS = new Map();
+/** @param {number} at */
+const floatsOf = at=>({ held: at & 0xff, numeric: at >> 8 });
 
 /** What `floatsAcross` found, written over by each: `end` -1 where the block stops. */
 const ACROSSED = { held: 0, numeric: 0, end: -1 };
@@ -1704,10 +1713,9 @@ function floatsAcross(instructions, state, held, numeric, stack){
 }
 
 /** What a region with no x87 code holds of the plan: one for them all, which nothing writes.
- * @type {{ list: any[], cut: Set<number>, guarded: Map<number, number>,
- *     known: ReturnType<typeof unknown>, singles: ReturnType<typeof noSingles> }} */
+ * @type {{ list: any[], cut: Set<number>, guarded: Map<number, number> }} */
 const UNUSED = { list: /** @type {any} */ (Object.freeze([])), cut: new Set(),
-    guarded: new Map(), known: Object.freeze(unknown()), singles: Object.freeze(noSingles()) };
+    guarded: new Map() };
 
 /**
  * Sets up the region's x87 emission: decides whether the region uses x87,
@@ -1728,68 +1736,98 @@ const UNUSED = { list: /** @type {any} */ (Object.freeze([])), cut: new Set(),
 export function prepareX87(e, entryTop, checked = false,
     analysis = analyseX87(e.region, e.context.leaveOut, entryTop, checked))
 {
+    const x = X87_OWN[e.copyFunction ? 1 : 0] ??= ownX87();
+    x.active = analysis !== null;
+    x.current = x.landed = null;
+    x.checkedPrecision = -1;
+    x.stack = NOTHING;
+    x.guards = x.relaxedReads = x.exact = x.exactNaN = 0;
+    x.form = x.dyn = -1;
+    x.precisionIn = x.carried = x.floatsIn = null;
     if (analysis === null)
     {
-        return {
-            active: false, hasMmx: false, base: 0, form: -1, temp: 0, temp2: 0, temp3: 0,
-            states: UNUSED.list, ends: UNUSED.list, cut: UNUSED.cut, guarded: UNUSED.guarded,
-            current: null, landed: null,
-            controlWritten: false, checkedPrecision: -1, precisionIn: null,
-            known: UNUSED.known, shapes: UNUSED.list, needs: UNUSED.list,
-            stack: NOTHING,
-            guards: 0, relaxedReads: 0, tracksExact: false, exact: 0, exactNaN: 0,
-            shadow: UNUSED.list, compared: false, carried: null,
-            dyn: -1, singles: UNUSED.singles, single: UNUSED.list, floatTemps: UNUSED.list,
-            floatsIn: null,
-        };
+        x.hasMmx = x.controlWritten = x.tracksExact = x.compared = false;
+        x.base = x.temp = x.temp2 = x.temp3 = 0;
+        x.states = x.ends = x.shapes = x.needs = UNUSED.list;
+        x.cut = UNUSED.cut;
+        x.guarded = UNUSED.guarded;
+        return x;
     }
-    const { hasMmx, tracksExact, states, ends, cut, guarded, shapes, needs } = analysis;
+    const { hasMmx, tracksExact, states, ends, cut, guarded, shapes, needs, paths } = analysis;
     const base = e.localTypes.length + STATE_PARAMS;
     // The eight registers, three scratch locals, and a fused compare's operands.
     for (let k = 0; k < 13; k++)
     {
         e.localTypes.push(ValType.f64);
     }
-    let form = -1;
     if (hasMmx)
     {
         e.localTypes.push(ValType.i32);
-        form = base + 13;
+        x.form = base + 13;
     }
     // A quadword held across a block boundary -- a copy that keeps its first and
     // last eight bytes on the stack around a loop -- or loaded before the region
     // was entered is exact only at run time.
-    let dyn = -1;
-    const shadow = new Array(8).fill(-1);
     if (tracksExact)
     {
-        dyn = e.localTypes.length + STATE_PARAMS;
+        x.dyn = e.localTypes.length + STATE_PARAMS;
         e.localTypes.push(ValType.i32);
         for (let k = 0; k < 8; k++)
         {
-            shadow[k] = e.localTypes.length + STATE_PARAMS;
+            x.shadow[k] = e.localTypes.length + STATE_PARAMS;
             e.localTypes.push(ValType.i64);
         }
     }
-    const { controlWritten, paths } = analysis;
-    return {
-        active: true, hasMmx, base, form, temp: base + 8, temp2: base + 9, temp3: base + 10,
-        states, ends, cut, guarded, current: null, landed: null, controlWritten,
-        checkedPrecision: -1,
-        // The function of a region's copies tests in each block, as it is entered
-        // otherwise than the region's own blocks are.
-        precisionIn: (e.wide || e.narrow) && !e.copyFunction
-            ? planPrecision(e.region, states, cut, paths, e.callReturn) : null,
-        known: unknown(), shapes, needs, stack: NOTHING, guards: 0, relaxedReads: 0,
-        tracksExact, exact: 0, exactNaN: 0, shadow, dyn,
-        compared: !hasMmx,
-        carried: hasMmx || e.copyFunction ? null
-            : planCarried(e.region, states, cut, guarded, shapes, paths),
-        singles: noSingles(), single: new Array(8).fill(-1), floatTemps: [],
-        floatsIn: e.floats === true && !hasMmx && e.context.precise !== true
-            ? planFloats(e.region, analysis, e.returns) : null,
-    };
+    x.hasMmx = hasMmx;
+    x.tracksExact = tracksExact;
+    x.controlWritten = analysis.controlWritten;
+    x.compared = !hasMmx;
+    x.base = base;
+    x.temp = base + 8;
+    x.temp2 = base + 9;
+    x.temp3 = base + 10;
+    x.states = states;
+    x.ends = ends;
+    x.cut = cut;
+    x.guarded = guarded;
+    x.shapes = shapes;
+    x.needs = needs;
+    knowNothing(x.known, -1, 0);
+    holdSingles(x.singles, -1, 0, 0);
+    x.single.fill(-1);
+    x.floatTemps.length = 0;
+    // The function of a region's copies tests in each block, as it is entered
+    // otherwise than the region's own blocks are.
+    if ((e.wide || e.narrow) && !e.copyFunction)
+    {
+        x.precisionIn = planPrecision(e.region, states, cut, paths, e.callReturn);
+    }
+    if (!hasMmx && !e.copyFunction)
+    {
+        x.carried = planCarried(e.region, states, cut, guarded, shapes, paths, x.carriedOwn);
+    }
+    if (e.floats === true && !hasMmx && e.context.precise !== true)
+    {
+        x.floatsIn = planFloats(e.region, analysis, e.returns);
+    }
+    return x;
 }
+
+/** @returns {X87Emit & { carriedOwn: Carried }} */
+const ownX87 = ()=>({
+    active: false, hasMmx: false, base: 0, form: -1, temp: 0, temp2: 0, temp3: 0,
+    states: UNUSED.list, ends: UNUSED.list, cut: UNUSED.cut, guarded: UNUSED.guarded,
+    current: null, landed: null, controlWritten: false, checkedPrecision: -1,
+    precisionIn: null, known: unknown(), shapes: UNUSED.list, needs: UNUSED.list,
+    stack: NOTHING, guards: 0, relaxedReads: 0, tracksExact: false, exact: 0, exactNaN: 0,
+    shadow: new Array(8).fill(-1), dyn: -1, compared: false, carried: null,
+    singles: noSingles(), single: new Array(8).fill(-1), floatTemps: [], floatsIn: null,
+    carriedOwn: { takes: [], keeps: [] },
+});
+/** The records `prepareX87` sets anew for each region: its own function's and its copies',
+ * which is emitted while the first is not done (`emitCopies`). No two regions are emitted at
+ * once on a thread. @type {ReturnType<typeof ownX87>[]} */
+const X87_OWN = [];
 
 /**
  * At the head of the function, before its dispatch: an entry into a block
@@ -2470,6 +2508,16 @@ export function x87Forget(e){
     e.x87.exactNaN = 0;
 }
 
+/** The stack as an MMX instruction or `emms` leaves it, the registers where they are: its top
+ * at zero. @param {E} e */
+export function x87TopZero(e){
+    const { current } = e.x87;
+    if (current !== null)
+    {
+        e.x87.current = unpackState(withTop(packState(current), 0));
+    }
+}
+
 /**
  * Moves the registers from the current state's locals to the target's: with
  * `floats`, for a block that takes floats in (`planFloats`), their f32 locals
@@ -2735,12 +2783,60 @@ export function emitX87(e, instruction, flagsLive){
     }
 }
 
+/** What the constant loads push. @type {Record<string, number>} */
+const CONSTANTS = { fld1: 1, fldz: 0, fldpi: Math.PI, fldl2e: Math.LOG2E, fldln2: Math.LN2,
+    fldlg2: Math.log10(2), fldl2t: Math.log2(10) };
+
+/**
+ * The arithmetic forms: the operation, as wasm has it for a float and a double, and whether
+ * its operands are the other way round.
+ *
+ * @type {Record<string, { f32: number, f64: number, multiplies: boolean, divides: boolean,
+ *     reversed: boolean }>}
+ */
+const ARITHMETIC = {};
+for (const [name, f32, f64] of /** @type {[string, number, number][]} */ ([
+    ['add', F32.add, F64.add], ['sub', F32.sub, F64.sub], ['mul', F32.mul, F64.mul],
+    ['div', F32.div, F64.div]]))
+{
+    for (const reversed of name === 'sub' || name === 'div' ? [false, true] : [false])
+    {
+        const form = Object.freeze({ f32, f64, multiplies: name === 'mul',
+            divides: name === 'div', reversed });
+        const op = `${name}${reversed ? 'r' : ''}`;
+        ARITHMETIC[`f${op}`] = ARITHMETIC[`f${op}p`] = ARITHMETIC[`fi${op}`] = form;
+    }
+}
+
 /** The top stored, or the indefinite the guard found. @param {X87Context} cx @param {Operand} dst */
 function storeTop(cx, dst){
-    storeFloat(cx.e, dst, ()=>{
-        cx.b.localGet(st(cx, 0));
-        orIndefinite(cx);
-    });
+    const { e } = cx;
+    prepare(e, dst, throughOf(e, dst));
+    noteStore(e, dst.size);
+    if (e.context.precise === true)
+    {
+        storeTopPrecise(cx, dst);
+        return;
+    }
+    if (dst.size === 10)
+    {
+        pushTop(cx);
+        storeExtended(e);
+        return;
+    }
+    // Off esp, the displacement the store's own offset, as an integer store's.
+    const offset = accessAddress(e, dst);
+    pushTop(cx);
+    storeValue(e, dst, offset);
+}
+
+/** Of a precise module alone, its closure with it. @param {X87Context} cx @param {Operand} dst */
+const storeTopPrecise = (cx, dst)=>storePrecise(cx.e, dst, ()=>pushTop(cx));
+
+/** @param {X87Context} cx */
+function pushTop(cx){
+    cx.b.localGet(st(cx, 0));
+    orIndefinite(cx);
 }
 
 /** Whether a quadword `fild` loaded is what is stored: no fault, and the top no NaN.
@@ -2870,10 +2966,7 @@ function emitForm(cx){
             {
                 writeFloats(cx);
             }
-            b.f64const({
-                fld1: 1, fldz: 0, fldpi: Math.PI, fldl2e: Math.LOG2E, fldln2: Math.LN2,
-                fldlg2: Math.log10(2), fldl2t: Math.log2(10),
-            }[op] ?? 0);
+            b.f64const(CONSTANTS[op] ?? 0);
             orIndefinite(cx);
             push(cx);
             return finish(cx);
@@ -3116,7 +3209,7 @@ function emitForm(cx){
             }
             // A negative other than -0 is invalid.
             b.localGet(st(cx, 0)).localTee(x.temp).op(F64.sqrt);
-            hostNaN(cx, [x.temp], true);
+            hostNaN(cx, x.temp, -1, true);
             byPrecision(cx);
             orIndefinite(cx);
             b.localSet(st(cx, 0));
@@ -3132,7 +3225,7 @@ function emitForm(cx){
         case 'frndint':
             guard(cx);
             roundLocal(e, st(cx, 0));
-            hostNaN(cx, [st(cx, 0)], true);
+            hostNaN(cx, st(cx, 0), -1, true);
             orIndefinite(cx);
             b.localSet(st(cx, 0));
             dirty(cx, 0);
@@ -3145,7 +3238,7 @@ function emitForm(cx){
             // The guard's flag is t1: the scratch here is t0 and count.
             // n = trunc(ST1) clamped to ±2100.
             b.localGet(st(cx, 1)).op(F64.trunc).f64const(2100).op(0xa4).f64const(-2100).op(0xa5)
-                .op(TRUNC_SAT_I32[0], [TRUNC_SAT_I32[1]]).localSet(Local.count);
+                .op(TRUNC_SAT_I32[0]).byte(TRUNC_SAT_I32[1]).localSet(Local.count);
             b.localGet(st(cx, 0));
             for (let pass = 0; pass < 2; pass++)
             {
@@ -3205,7 +3298,7 @@ function emitForm(cx){
             b.else();
             // The exponent: +inf of an infinity, the NaN itself, quieted, of a NaN.
             b.localGet(x.temp).localGet(x.temp).op(F64.add);
-            hostNaN(cx, [st(cx, 0)], true);
+            hostNaN(cx, st(cx, 0), -1, true);
             b.localSet(x.temp);
             b.localGet(x.temp).f64const(Infinity).localGet(x.temp).localGet(x.temp).op(F64.ne)
                 .select().localSet(x.temp2);
@@ -3261,7 +3354,7 @@ function emitForm(cx){
             pushFault(cx).op(I32.or);
             e.openGuard('invalid', EMPTY);
             b.localGet(x.temp).localGet(x.temp).op(F64.sub);
-            hostNaN(cx, [st(cx, 0)], true);
+            hostNaN(cx, st(cx, 0), -1, true);
             orIndefinite(cx);
             b.localTee(x.temp).localSet(st(cx, 0));
             dirty(cx, 0);
@@ -3398,9 +3491,8 @@ function emitForm(cx){
         case 'faddp': case 'fsubp': case 'fsubrp': case 'fmulp': case 'fdivp': case 'fdivrp':
         case 'fiadd': case 'fisub': case 'fisubr': case 'fimul': case 'fidiv': case 'fidivr':
         {
-            const base = op.replace(/^fi/, 'f').replace(/p$/, '');
-            const reversed = base.endsWith('r');
-            const kind = reversed ? base.slice(0, -1) : base;
+            const form = ARITHMETIC[op];
+            const { reversed } = form;
             const target = dst.kind === 'x87' ? /** @type {number} */ (dst.reg) : 0;
             guard(cx);
             if (viaFloats && cx.clear)
@@ -3427,10 +3519,8 @@ function emitForm(cx){
                 b.localSet(theirs);
                 const a = reversed ? theirs : mine;
                 const c = reversed ? mine : theirs;
-                b.localGet(a).localGet(c).op(/** @type {number} */ ({
-                    fadd: F32.add, fsub: F32.sub, fmul: F32.mul, fdiv: F32.div,
-                }[kind])).localTee(result);
-                if (kind === 'fmul' || kind === 'fdiv')
+                b.localGet(a).localGet(c).op(form.f32).localTee(result);
+                if (form.multiplies || form.divides)
                 {
                     // Above the smallest normal and at most the largest, by the magnitude's
                     // bits: one unsigned compare on the way that goes on. The smallest
@@ -3485,17 +3575,15 @@ function emitForm(cx){
             b.localSet(x.temp2);
             const a = reversed ? x.temp2 : x.temp;
             const c = reversed ? x.temp : x.temp2;
-            b.localGet(a).localGet(c).op(/** @type {number} */ ({
-                fadd: F64.add, fsub: F64.sub, fmul: F64.mul, fdiv: F64.div,
-            }[kind]));
+            b.localGet(a).localGet(c).op(form.f64);
             byPrecision(cx);
             // An invalid NaN out of inputs that were not NaN raises IE; a stack
             // fault has raised it already, so the check needs no guard of its own.
-            hostNaN(cx, [x.temp, x.temp2], true,
+            hostNaN(cx, x.temp, x.temp2, true,
                 src.kind === 'mem' && !op.startsWith('fi') && src.size !== 10 ? src : null);
             orIndefinite(cx);
             b.localSet(st(cx, target));
-            if (kind === 'fdiv' && precise)
+            if (form.divides && precise)
             {
                 // A zero-divide of a finite nonzero, by a sound operation.
                 b.localGet(c).f64const(0).op(F64.eq);
@@ -3717,7 +3805,7 @@ function emitForm(cx){
             {
                 x.relaxedReads++;
             }
-            prepare(e, { ...dst, size: save ? 108 : 28 });
+            prepare(e, environmentAt(dst, save ? 108 : 28));
             noteStore(e, save ? 108 : 28);
             b.localGet(Local.addr).localGet(Local.x87Control).i32const(0xffff0000 | 0)
                 .op(I32.or).store('i32', ram(e));
@@ -3773,7 +3861,7 @@ function emitForm(cx){
             // one: the instruction leaves for the next block, which the
             // entry hash enters compiled for whatever the top now is.
             const restore = op === 'frstor';
-            prepare(e, { ...(src ?? dst), size: restore ? 108 : 28 });
+            prepare(e, environmentAt(src ?? dst, restore ? 108 : 28));
             b.localGet(Local.addr).load('i32_16u', ram(e)).localSet(Local.x87Control);
             x.controlWritten = true;
             x.checkedPrecision = -1;
@@ -3820,6 +3908,25 @@ function emitForm(cx){
 }
 
 // --- emitX87's helpers: each takes the instruction's context (`X87Context`) ---
+
+/** The operand of an environment or a whole state, written over by the next. @type {any} */
+const ENVIRONMENT = { kind: 'mem', rip: undefined, size: 0, base: -1, index: -1, scale: 1,
+    disp: 0, segment: -1, addressSize: undefined };
+/** An operand as one of `size` bytes.
+ * @param {any} operand @param {number} size @returns {Operand} */
+function environmentAt(operand, size){
+    // Field by field: `rip` is of some operands alone, and one left standing would be another's.
+    ENVIRONMENT.kind = operand.kind;
+    ENVIRONMENT.rip = operand.rip;
+    ENVIRONMENT.size = size;
+    ENVIRONMENT.base = operand.base;
+    ENVIRONMENT.index = operand.index;
+    ENVIRONMENT.scale = operand.scale;
+    ENVIRONMENT.disp = operand.disp;
+    ENVIRONMENT.segment = operand.segment;
+    ENVIRONMENT.addressSize = operand.addressSize;
+    return ENVIRONMENT;
+}
 
 /**
  * @param {X87Context} cx
@@ -4221,6 +4328,8 @@ function noteMade(cx, a, c){
     }
 }
 
+/** Its bits: worked out where it is pushed, a negative one is a number made anew. */
+const INDEFINITE = -0x0008000000000000n;
 /**
  * Pushes the QNaN indefinite.
  *
@@ -4228,7 +4337,7 @@ function noteMade(cx, a, c){
  */
 function indefinite(cx){
     const { b } = cx;
-    return b.i64const(-0x0008000000000000n).op(F64.reinterpretI64);
+    return b.i64const(INDEFINITE).op(F64.reinterpretI64);
 }
 
 /**
@@ -4463,7 +4572,7 @@ function ownNaN(cx, a, c = a){
         b.localGet(c).localGet(c).op(F64.eq).op(I32.and);
     }
     b.select();
-    hostNaN(cx, c === a ? [a] : [a, c], true);
+    hostNaN(cx, a, c === a ? -1 : c, true);
 }
 
 /**
@@ -4526,11 +4635,11 @@ function twoNaN(cx, a, c){
  * Unless `precise`, only the sign: no IE (see the file's header).
  *
  * @param {X87Context} cx
- * @param {number[]} inputs  the locals holding the operands
+ * @param {number} a @param {number} c  the locals holding the operands, `c` -1 where it has one
  * @param {boolean} [invalid]
  * @param {Operand | null} [memory]
  */
-function hostNaN(cx, inputs, invalid = false, memory = null){
+function hostNaN(cx, a, c, invalid = false, memory = null){
     const { e, x, b, precise, nanAt } = cx;
     const fix = !e.context.features.defaultNaNNegative;
     if (!precise)
@@ -4538,7 +4647,7 @@ function hostNaN(cx, inputs, invalid = false, memory = null){
         invalid = false;
         memory = null;
     }
-    const choose = precise && inputs.length > 1;
+    const choose = precise && c >= 0;
     if (!fix && !invalid && memory === null && !choose && nanAt < 0)
     {
         return;
@@ -4550,17 +4659,17 @@ function hostNaN(cx, inputs, invalid = false, memory = null){
     noteFirst(cx, NanRecord.RESULT);
     if (choose)
     {
-        twoNaN(cx, inputs[0], inputs[1]);
+        twoNaN(cx, a, c);
     }
     if (!fix && invalid)
     {
         // The rare branch as one call, so the hot path around it stays
         // the compare: its body inline cost half again what the compare did.
         noteAsker(cx);
-        b.localGet(inputs[0]);
-        if (inputs.length > 1)
+        b.localGet(a);
+        if (c >= 0)
         {
-            b.localGet(inputs[1]);
+            b.localGet(c);
         }
         else
         {
@@ -4595,9 +4704,11 @@ function hostNaN(cx, inputs, invalid = false, memory = null){
         // A register that held a signalling NaN: the arithmetic quieted it
         // into the result, and the processor raises IE for it.
         b.i32const(0);
-        for (const input of inputs)
+        signallingLocal(b, a);
+        b.op(I32.or);
+        if (c >= 0)
         {
-            signallingLocal(b, input);
+            signallingLocal(b, c);
             b.op(I32.or);
         }
         e.openGuard('signalling', EMPTY);
@@ -4605,9 +4716,10 @@ function hostNaN(cx, inputs, invalid = false, memory = null){
         e.close();
     }
     b.i32const(1);
-    for (const input of inputs)
+    b.localGet(a).localGet(a).op(F64.eq).op(I32.and);
+    if (c >= 0)
     {
-        b.localGet(input).localGet(input).op(F64.eq).op(I32.and);
+        b.localGet(c).localGet(c).op(F64.eq).op(I32.and);
     }
     e.openGuard('made', EMPTY);
     if (fix)
@@ -4617,7 +4729,7 @@ function hostNaN(cx, inputs, invalid = false, memory = null){
     if (invalid)
     {
         setStatus(cx, Status.IE);
-        noteMade(cx, inputs[0], inputs.length > 1 ? inputs[1] : null);
+        noteMade(cx, a, c >= 0 ? c : null);
     }
     e.close();
     e.close();
@@ -4952,30 +5064,6 @@ function loadFloatValue(e, operand, mode = 'checked'){
     b.localGet(Local.t64).op(F64.reinterpretI64);
 }
 
-/**
- * Stores the f64 `pushValue` pushes at a float memory operand.
- *
- * @param {E} e @param {Operand} operand @param {() => void} pushValue
- */
-function storeFloat(e, operand, pushValue){
-    prepare(e, operand, throughOf(e, operand));
-    noteStore(e, operand.size);
-    if (e.context.precise === true)
-    {
-        storePrecise(e, operand, pushValue);
-        return;
-    }
-    if (operand.size === 10)
-    {
-        storeExtended(e, pushValue);
-        return;
-    }
-    // Off esp, the displacement the store's own offset, as an integer store's.
-    const offset = accessAddress(e, operand);
-    pushValue();
-    storeValue(e, operand, offset);
-}
-
 /** @param {E} e @param {Operand} operand @param {number} offset */
 function storeValue(e, operand, offset){
     if (operand.size === 4)
@@ -4986,9 +5074,8 @@ function storeValue(e, operand, offset){
     e.b.store('f64', ramAt(offset));
 }
 
-/** @param {E} e @param {() => void} pushValue */
-function storeExtended(e, pushValue){
-    pushValue();
+/** The f64 on the stack at the address in `addr`, extended. @param {E} e */
+function storeExtended(e){
     e.b.localGet(Local.addr);
     placedAddress(e);
     e.b.call(/** @type {number} */ (e.context.f64ToF80));
@@ -5009,7 +5096,7 @@ function noteStored(e, at, pushValue){
     return ()=>b.localGet(value);
 }
 
-/** `storeFloat` where nothing is relaxed: the exceptions a store raises, a NaN hunt's record.
+/** `storeTop` where nothing is relaxed: the exceptions a store raises, a NaN hunt's record.
  * @param {E} e @param {Operand} operand @param {() => void} pushValue */
 function storePrecise(e, operand, pushValue){
     const { b } = e;
@@ -5020,7 +5107,8 @@ function storePrecise(e, operand, pushValue){
     }
     if (operand.size === 10)
     {
-        storeExtended(e, pushValue);
+        pushValue();
+        storeExtended(e);
         return;
     }
     // A signalling NaN stored to a single or a double raises IE and goes
@@ -5091,6 +5179,9 @@ function roundSingle(e){
     b.localGet(Local.d0).localGet(Local.d1).localGet(Local.d1).op(F64.eq).select();
 }
 
+/** Pushes the control word's rounding control. @param {Body} b */
+const roundingOf = b=>b.localGet(Local.x87Control).i32const(0xc00).op(I32.and);
+
 /**
  * Pushes a local rounded to an integer by the control word's rounding
  * control, every mode inline: to nearest (even) first -- the control word
@@ -5105,8 +5196,7 @@ function roundSingle(e){
  */
 function roundLocal(e, local, nearest = true){
     const { b } = e;
-    const rc = ()=>b.localGet(Local.x87Control).i32const(0xc00).op(I32.and);
-    rc().op(I32.eqz);
+    roundingOf(b).op(I32.eqz);
     e.openIf('nearest', ValType.f64);
     b.localGet(local);
     if (nearest)
@@ -5114,11 +5204,11 @@ function roundLocal(e, local, nearest = true){
         b.op(F64.nearest);
     }
     b.else();
-    rc().i32const(0xc00).op(I32.eq);
+    roundingOf(b).i32const(0xc00).op(I32.eq);
     e.openIf('chop', ValType.f64);
     b.localGet(local).op(F64.trunc);
     b.else();
-    rc().i32const(0x400).op(I32.eq);
+    roundingOf(b).i32const(0x400).op(I32.eq);
     e.openIf('down', ValType.f64);
     b.localGet(local).op(F64.floor);
     b.else();
@@ -5126,6 +5216,14 @@ function roundLocal(e, local, nearest = true){
     e.close();
     e.close();
     e.close();
+}
+
+/** Pushes whether -limit <= the local < limit; a NaN fails both compares. @param {Body} b
+ * @param {number} local @param {number} limit */
+function within(b, local, limit){
+    b.localGet(local).f64const(-limit).op(F64.ge);
+    b.localGet(local).f64const(limit).op(F64.lt);
+    b.op(I32.and);
 }
 
 /**
@@ -5152,12 +5250,6 @@ function storeInt(e, operand, local, truncate){
     const limit = operand.size === 2 ? 32768
         : operand.size === 4 ? 2147483648 : 9223372036854775808;
     const wide = operand.size === 8;
-    const inRange = ()=>{
-        // -limit <= v < limit; a NaN fails both compares.
-        b.localGet(rounded).f64const(-limit).op(F64.ge);
-        b.localGet(rounded).f64const(limit).op(F64.lt);
-        b.op(I32.and);
-    };
     if (e.context.precise !== true && !wide)
     {
         // No IE: the integer indefinite chosen by a select, with no branch.
@@ -5174,7 +5266,8 @@ function storeInt(e, operand, local, truncate){
         b.localGet(Local.addr);
         b.localGet(rounded).f64const(MAGIC).op(F64.add).op(I64.reinterpretF64)
             .localTee(Local.t64).op(I64.wrap).i32const(operand.size === 2 ? 0x8000 : -0x80000000);
-        b.localGet(Local.t64).i64const(MAGIC_BITS - BigInt(limit)).op(I64.sub)
+        b.localGet(Local.t64)
+            .i64const(operand.size === 2 ? MAGIC_LESS_16 : MAGIC_LESS_32).op(I64.sub)
             .i64const(2 * limit).op(I64.ltU);
         b.select();
         b.store(operand.size === 2 ? 'i32_16' : 'i32', ram(e));
@@ -5186,20 +5279,20 @@ function storeInt(e, operand, local, truncate){
         b.localGet(Local.addr).localGet(rounded);
         if (wide)
         {
-            b.op(TRUNC_SAT_I64[0], [TRUNC_SAT_I64[1]]).i64const(-0x8000000000000000n);
+            b.op(TRUNC_SAT_I64[0]).byte(TRUNC_SAT_I64[1]).i64const(-0x8000000000000000n);
         }
         else
         {
-            b.op(TRUNC_SAT_I32[0], [TRUNC_SAT_I32[1]])
+            b.op(TRUNC_SAT_I32[0]).byte(TRUNC_SAT_I32[1])
                 .i32const(operand.size === 2 ? 0x8000 : -0x80000000);
         }
-        inRange();
+        within(b, rounded, limit);
         b.select();
         b.store(wide ? 'i64' : operand.size === 2 ? 'i32_16' : 'i32',
             ram(e));
         return;
     }
-    inRange();
+    within(b, rounded, limit);
     b.op(I32.eqz);
     e.openGuard('indefinite', EMPTY);
     b.localGet(Local.x87Status).i32const(Status.IE).op(I32.or).localSet(Local.x87Status);
@@ -5217,11 +5310,11 @@ function storeInt(e, operand, local, truncate){
     b.localGet(Local.addr).localGet(rounded);
     if (operand.size === 8)
     {
-        b.op(TRUNC_SAT_I64[0], [TRUNC_SAT_I64[1]]).store('i64', ram(e));
+        b.op(TRUNC_SAT_I64[0]).byte(TRUNC_SAT_I64[1]).store('i64', ram(e));
     }
     else
     {
-        b.op(TRUNC_SAT_I32[0], [TRUNC_SAT_I32[1]])
+        b.op(TRUNC_SAT_I32[0]).byte(TRUNC_SAT_I32[1])
             .store(operand.size === 2 ? 'i32_16' : 'i32', ram(e));
     }
     e.close();
@@ -5279,6 +5372,14 @@ function conditionBits(cx, a, c, ordered){
     e.close();
 }
 
+/** @param {Body} b @param {number} local */
+function unquietNaN(b, local){
+    b.localGet(local).localGet(local).op(F64.ne);
+    b.localGet(local).op(I64.reinterpretF64).i64const(0x0008000000000000n).op(I64.and)
+        .op(I64.eqz);
+    b.op(I32.and);
+}
+
 /**
  * Pushes 1 when either local is a signalling NaN (a NaN with bit 51 clear).
  *
@@ -5286,12 +5387,8 @@ function conditionBits(cx, a, c, ordered){
  */
 function signalling(e, a, c){
     const { b } = e;
-    for (const local of [a, c])
-    {
-        b.localGet(local).localGet(local).op(F64.ne);
-        b.localGet(local).op(I64.reinterpretF64).i64const(1n << 51n).op(I64.and).op(I64.eqz);
-        b.op(I32.and);
-    }
+    unquietNaN(b, a);
+    unquietNaN(b, c);
     b.op(I32.or);
 }
 
