@@ -22,7 +22,7 @@
 
 import { ChannelClosed, createReader, openClient, openKeeperClient, reserveFlags }
     from '@bottlify/cellar';
-import { cacheWrites, dropCommitted, largeRooms } from './writes.js';
+import { cacheWrites, dropCommitted } from './writes.js';
 import { createScratches, heldLine } from './scratch.js';
 
 /** @typedef {import('./scratch.js').Scratch} Scratch */
@@ -630,9 +630,8 @@ export function createCacheModule(){
                 owner,
                 /** @param {string} name */
                 scratch: name=>rooms.scratch(name),
-                /** @param {string} name @param {number} length @param {boolean} [whole]
-                 * @param {number} [least] */
-                hold: (name, length, whole, least)=>rooms.hold(name, length, whole, least),
+                /** @param {string} name @param {number} length @param {boolean} [whole] */
+                hold: (name, length, whole)=>rooms.hold(name, length, whole),
                 room: config?.room ?? null,
                 pageFile: config?.pageFile ?? null,
                 bring: (space, name)=>config?.bring?.(space, name) ?? null,
@@ -657,8 +656,6 @@ export function createCacheModule(){
                     // The same by name on one line, which a report keeps where it drops
                     // a deeper structure.
                     heldByName: heldLine([scratches?.figures().byName ?? {}]),
-                    // Rooms over 1 MiB asked in one piece on this thread, all its processes'.
-                    largeRooms: largeRooms(),
                 },
                 issues: [],
             };

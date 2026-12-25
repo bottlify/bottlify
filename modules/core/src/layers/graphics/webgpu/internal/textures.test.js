@@ -15,29 +15,19 @@ import {
 } from './textures.js';
 import { createFakeDevice } from './checked-device.fixture.js';
 import { bytesMadeIn } from '../../opengl/allocation-by-file.fixture.js';
-import { createUploads } from './uploads.js';
 
 /** @param {any} [options] */
 function uploader(options = {}){
     const gpu = createFakeDevice();
     /** @type {any[]} */
     const copies = [];
-    const { staging, seal } = createUploads({ device: gpu.device, queue: gpu.queue });
     const upload = createTextureUploader({
+        device: gpu.device,
         queue: gpu.queue,
-        staging,
-        // Read at the call, as an encoder reads them: the next upload fills them again.
-        encodeCopy: (source, destination, size)=>copies.push({ source: { ...source },
-            destination: { ...destination, origin: { ...destination.origin } },
-            size: { ...size } }),
+        encodeCopy: (source, destination, size)=>copies.push({ source, destination, size }),
         ...options,
     });
-    /** The bytes staged so far, as the GPU is given them. */
-    const staged = ()=>{
-        seal();
-        return gpu.of('unmap').at(-1).bytes;
-    };
-    return { gpu, copies, upload, staged };
+    return { gpu, copies, upload };
 }
 
 test('a block-compressed format reports its block geometry, not four bytes a pixel', ()=>{
@@ -60,7 +50,7 @@ test('rows are repacked to the copy alignment with the padding left zeroed', ()=
     });
 
     const packed = new Uint8Array(rows * 256);
-    repackRows(packed, 0, source, 0, rows, bytesPerRow, 256);
+    repackRows(packed, source, { rows, bytesPerRow, alignedBytesPerRow: 256 });
 
     assert.equal(packed.length, rows * 256);
     for (let row = 0; row < rows; row++){
@@ -76,12 +66,12 @@ test('rows are repacked to the copy alignment with the padding left zeroed', ()=
 test('an already-aligned pitch writes just the specified rows into the mapping', ()=>{
     const source = new Uint8Array(520).fill(7, 4, 516);
     const packed = new Uint8Array(512);
-    repackRows(packed, 0, source, 4, 2, 256, 256);
+    repackRows(packed, source, { rows: 2, bytesPerRow: 256, alignedBytesPerRow: 256, offset: 4 });
     assert.deepEqual(packed, source.subarray(4, 516));
 });
 
 test('a compressed upload goes through a staging buffer, never a direct write', ()=>{
-    const { gpu, copies, upload, staged } = uploader();
+    const { gpu, copies, upload } = uploader();
     const texture = gpu.device.createTexture({ label: 'atlas' });
     // 16x16 BC1 is 4x4 blocks of 8 bytes: 32 bytes a row, four rows.
     const data = new Uint8Array(4 * 32).fill(0x5a);
@@ -93,36 +83,29 @@ test('a compressed upload goes through a staging buffer, never a direct write', 
     assert.equal(copies.length, 1, 'the copy was encoded, buffer to texture');
 
     assert.equal(gpu.count('writeBuffer'), 0, 'no packed image is passed through a queue write');
-    const bytes = staged();
-    const { buffer } = gpu.of('unmap')[0];
-    assert.equal(buffer, copies[0].source.buffer);
-    assert.equal(buffer.descriptor.mappedAtCreation, true);
+    const staged = gpu.of('unmap');
+    assert.equal(staged.length, 1);
+    assert.equal(staged[0].buffer, copies[0].source.buffer);
+    assert.equal(staged[0].buffer.descriptor.mappedAtCreation, true);
     assert.equal(copies[0].source.bytesPerRow % COPY_BYTES_PER_ROW_ALIGNMENT, 0,
         'the row pitch the copy declares satisfies the alignment the API demands');
     assert.equal(copies[0].source.bytesPerRow, 256);
     assert.equal(copies[0].source.rowsPerImage, 4, 'rows of blocks, not rows of pixels');
-    assert.equal(bytes[0], 0x5a);
-    assert.equal(bytes[32], 0, 'the tail of the first row is padding');
-    assert.equal(bytes[256], 0x5a, 'the second row starts at the aligned offset');
+    assert.equal(staged[0].size, 4 * 256);
+    assert.equal(staged[0].bytes[0], 0x5a);
+    assert.equal(staged[0].bytes[32], 0, 'the tail of the first row is padding');
+    assert.equal(staged[0].bytes[256], 0x5a, 'the second row starts at the aligned offset');
 });
 
-test('a refused copy leaves nothing: the next upload has a place of its own', ()=>{
-    let refuse = true;
-    /** @type {any[]} */
-    const copies = [];
-    const { upload, staged } = uploader({ encodeCopy(/** @type {any} */ source){
-        if (refuse)
-        {
-            throw new Error('refused');
-        }
-        copies.push({ ...source });
+test('a refused copy releases its staging buffer before it can reach a frame', ()=>{
+    const { gpu, upload } = uploader({ encodeCopy(){
+        throw new Error('refused');
     } });
-    const request = { texture: {}, format: 'bc1-rgba-unorm', width: 4, height: 4 };
-    assert.throws(()=>upload({ ...request, data: new Uint8Array(8).fill(1) }), /refused/);
-    refuse = false;
-    upload({ ...request, data: new Uint8Array(8).fill(2) });
-    const { offset } = copies[0];
-    assert.deepEqual([...staged().subarray(offset, offset + 8)], new Array(8).fill(2));
+    assert.throws(()=>upload({ texture: {}, format: 'bc1-rgba-unorm',
+        width: 4, height: 4, data: new Uint8Array(8) }), /refused/);
+    const staging = gpu.of('createBuffer')[0].createBuffer;
+    assert.equal(staging.destroyed, true);
+    assert.equal(gpu.of('unmap')[0].buffer, staging);
 });
 
 test('an uncompressed upload takes the direct path unless staging is asked for', ()=>{
@@ -215,7 +198,7 @@ test('a size that does not match the data is refused before it reaches the drive
 });
 
 test('a volume\'s slices go up as one copy, the rows of every slice repacked', ()=>{
-    const { gpu, copies, upload, staged } = uploader();
+    const { gpu, copies, upload } = uploader();
     const texture = /** @type {any} */ ({ kind: 'texture' });
     // Three slices of 3x2 texels, twelve bytes a row: each slice's rows
     // padded to the alignment, one image after another.
@@ -227,7 +210,9 @@ test('a volume\'s slices go up as one copy, the rows of every slice repacked', (
         staging: true });
     assert.deepEqual(copies[0].size, { width: 3, height: 2, depthOrArrayLayers: 3 });
     assert.equal(copies[0].source.rowsPerImage, 2);
-    assert.deepEqual([...staged().subarray(5 * COPY_BYTES_PER_ROW_ALIGNMENT,
+    const staged = gpu.of('unmap')[0].bytes;
+    assert.equal(staged.length, 6 * COPY_BYTES_PER_ROW_ALIGNMENT);
+    assert.deepEqual([...staged.subarray(5 * COPY_BYTES_PER_ROW_ALIGNMENT,
         5 * COPY_BYTES_PER_ROW_ALIGNMENT + 12)], [...data.subarray(60, 72)], 'the last row');
 
     upload({ texture, format: 'rgba8unorm', width: 3, height: 2, depthOrArrayLayers: 3, data });
@@ -287,20 +272,14 @@ test('a texture upload makes nothing: its descriptors filled again, its texels f
     + ' the caller\'s view', async()=>{
     const gpu = createFakeDevice({ quiet: true });
     let told = 0;
-    let copied = 0;
-    const rows = new Uint8Array(1 << 16);
-    const room = { buffer: {}, offset: 0, bytes: rows, words: new Uint32Array(rows.buffer) };
-    const upload = createTextureUploader({ queue: gpu.queue, staging: ()=>room,
-        encodeBlocks: ()=>null,
-        encodeCopy: ()=>{
-            copied++;
-        }, onUpload: ()=>{
+    const upload = createTextureUploader({ device: gpu.device, queue: gpu.queue,
+        encodeCopy: ()=>{}, onUpload: ()=>{
             told++;
         } });
     const texture = gpu.device.createTexture({ size: [16, 16], format: 'rgba8unorm', usage: 0 });
     const memory = new Uint8Array(1 << 16);
     const request = { texture, format: 'rgba8unorm', mipLevel: 0, width: 8, height: 8,
-        origin: { x: 4, y: 4, z: 0 }, data: memory, offset: 0, staging: false };
+        origin: { x: 4, y: 4, z: 0 }, data: memory, offset: 0 };
     const calls = 2000;
     let runs = 0;
     const run = ()=>{
@@ -308,7 +287,6 @@ test('a texture upload makes nothing: its descriptors filled again, its texels f
         for (let n = 0; n < calls; n++)
         {
             request.offset = (n & 15) * 256;
-            request.staging = (n & 1) === 0;
             upload(request);
         }
     };
@@ -316,22 +294,31 @@ test('a texture upload makes nothing: its descriptors filled again, its texels f
     const bytes = await bytesMadeIn('/internal/textures.js', run, { interval: 64, windows: 12 });
     assert.ok(bytes < calls, `${(bytes / calls).toFixed(1)} bytes an upload`);
     assert.equal(told, runs * calls, 'each told');
-    assert.equal(copied, runs * calls / 2, 'every second through a staging buffer');
 });
 
 test('texels from a place in the caller\'s view: direct and staged alike, and short past it'
     + ' refused', ()=>{
-    const { gpu, copies, upload, staged } = uploader();
+    const { gpu, copies, upload } = uploader();
     const texture = gpu.device.createTexture({ label: 'surface' });
     const data = Uint8Array.from({ length: 4 * 4 * 4 + 10 }, (_, i)=>i);
     upload({ texture, format: 'rgba8unorm', width: 4, height: 4, data, offset: 10 });
     const direct = gpu.of('writeTexture')[0];
     assert.equal(direct.layout.offset, 10);
     assert.deepEqual([...direct.bytes.subarray(10, 14)], [10, 11, 12, 13]);
+    /** @type {any[]} */
+    const staged = [];
+    const buffer = /** @type {any} */ (gpu.device).createBuffer;
+    /** @type {any} */ (gpu.device).createBuffer = (/** @type {any} */ descriptor)=>{
+        const made = buffer(descriptor);
+        staged.push(made);
+        return made;
+    };
     upload({ texture, format: 'rgba8unorm', width: 4, height: 4, data, offset: 10,
         staging: true });
     assert.equal(copies.length, 1);
-    assert.deepEqual([...staged().subarray(0, 4)], [10, 11, 12, 13], 'the staged rows from it too');
+    const rows = new Uint8Array(/** @type {any} */ (staged[0]).getMappedRange?.()
+        ?? /** @type {any} */ (staged[0]).bytes);
+    assert.deepEqual([...rows.subarray(0, 4)], [10, 11, 12, 13], 'the staged rows from it too');
     assert.throws(()=>upload({ texture, format: 'rgba8unorm', width: 4, height: 4, data,
         offset: 11 }), /needs 64 bytes, got 63/);
 });

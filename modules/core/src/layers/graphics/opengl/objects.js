@@ -60,13 +60,6 @@ const MIPMAP_FILTERS = new Set([
 ]);
 
 /**
- * The device copy a level lies in (`gpu.js` `settle`), and its place there.
- *
- * @typedef {{ copy: any, texture: any, format: string, kind: string, level: number,
- *     face: number, asData: boolean }} LevelHome
- */
-
-/**
  * @typedef {Object} TextureLevel
  * @property {number} width
  * @property {number} height
@@ -92,11 +85,7 @@ const MIPMAP_FILTERS = new Set([
  *           or null where this context keeps none
  * @property {boolean} [fourthColour]  whether a DXT1 level was given a block with a texel of its
  *           fourth colour (`noteBlocks`)
- * @property {boolean} [asked]  whether it was given whole as texels in a format of blocks, for
- *           the driver to compress, and not written in part since
- * @property {LevelHome} [home]  where the device has it, until a carry moves it or it leaves
- *           its texture
- * @property {(level: TextureLevel) => void} [releaseHome]  gives that up
+ * @property {(level: TextureLevel) => void} [releaseHome]  gives up this level's device copy
  * @property {TextureLevel} [source]  the level a texture view's level reads its bytes
  *           from (`texture-views.js`)
  */
@@ -147,8 +136,8 @@ export class Level
      * @param {{ width: number, height: number, depth?: number, internalFormat: number,
      *     border?: number, baseFormat: number, sized?: import('./formats.js').SizedFormat | null,
      *     compressedFormat?: number, compressedBytes?: number, source?: TextureLevel,
-     *     asked?: boolean, texels?: any, data?: any, compressed?: any }} fields  a byte kind a
-     *     plain value or a `LevelBytes`; absent, null
+     *     texels?: any, data?: any, compressed?: any }} fields  a byte kind a plain
+     *     value or a `LevelBytes`; absent, null
      */
     constructor(fields){
         this.width = fields.width;
@@ -162,9 +151,6 @@ export class Level
         this.compressedBytes = fields.compressedBytes;
         this.source = fields.source;
         this.fourthColour = false;
-        this.asked = fields.asked ?? false;
-        /** @type {TextureLevel['home']} */
-        this.home = undefined;
         /** @type {TextureLevel['releaseHome']} */
         this.releaseHome = undefined;
         /** @type {TextureLevel['blockWrites']} */
@@ -465,13 +451,6 @@ export class TextureLevels extends TextureMap
 }
 
 /**
- * An image of a texture as a target names it, a cube's by its face.
- *
- * @typedef {{ readonly texture: TextureObject, readonly face: number,
- *     readonly cube: boolean }} TextureImage
- */
-
-/**
  * @typedef {Object} TextureObject
  * @property {number} name
  * @property {number} target
@@ -479,7 +458,6 @@ export class TextureLevels extends TextureMap
  * @property {number} parametersVersion  changes when the sampler needs deriving again
  * @property {number[]} borderColour
  * @property {Map<number, TextureLevel>} levels  keyed by `levelKey`
- * @property {TextureImage[]} images  what its image targets name (`imageOf`), by face
  * @property {number} knownAt  the count of texture edits the five below were found at:
  *           read through `knownOf`
  * @property {boolean} complete  whether it can be sampled at all
@@ -487,8 +465,6 @@ export class TextureLevels extends TextureMap
  * @property {import('./formats.js').SizedFormat | null | undefined} baseSized  its base level's
  * @property {string} swizzle  as `swizzleCode`, with what its format's alpha asks
  * @property {boolean} compares  whether its comparison is on (GL_TEXTURE_COMPARE_MODE)
- * @property {boolean} plain  whether its device copy went back from blocks to texels, where it
- *           stays (`gpu.js` `madeFormatOf`)
  * @property {{ buffer: number, internal: number, offset: number, size: number | null,
  *     version: number }} [store]  a buffer texture's (3.1): the buffer object its texels
  *           are, in which format, over which range (null: to its end), and the
@@ -723,24 +699,21 @@ export function noteBlocks(level, blocks){
     {
         return;
     }
-    if (blocks instanceof GuestSpan)
-    {
-        noteSpan(level, blocks);
-    }
-    else if (hasFourthColour(blocks))
-    {
-        noteFourthColour(level);
-    }
-}
-
-/** Apart, so the closure is made only for blocks still the guest's. @param {TextureLevel} level @param {GuestSpan} blocks */
-const noteSpan = (level, blocks)=>visitRecords(blocks.guest.foldBytes, blocks.address,
-    blocks.length >>> 3, 8, part=>{
+    const look = (/** @type {Uint8Array} */ part)=>{
         if (hasFourthColour(part))
         {
             noteFourthColour(level);
         }
-    });
+    };
+    if (blocks instanceof GuestSpan)
+    {
+        visitRecords(blocks.guest.foldBytes, blocks.address, blocks.length >>> 3, 8, look);
+    }
+    else
+    {
+        look(blocks);
+    }
+}
 
 /** @param {TextureLevel} level  given a block with a texel of its fourth colour */
 export function noteFourthColour(level){
@@ -841,7 +814,6 @@ export function createTextureObject(name, target){
         parametersVersion: 0,
         borderColour: [0, 0, 0, 0],
         levels: new TextureLevels(),
-        images: [],
         dirty: new Map(),
         knownAt: -1,
         complete: false,
@@ -849,7 +821,6 @@ export function createTextureObject(name, target){
         baseSized: null,
         swizzle: '',
         compares: false,
-        plain: false,
     };
 }
 
@@ -906,20 +877,11 @@ export function markDirty(texture, key, rect){
         texture.dirty.set(key, [rect]);
         return;
     }
-    addRect(texture, key, existing, rect);
-}
-
-/**
- * Apart from `markDirty`: its closures would make a scope for each level a load defines.
- *
- * @param {TextureObject} texture @param {number} key
- * @param {DirtyRect[]} existing @param {DirtyRect} rect
- */
-function addRect(texture, key, existing, rect){
-    if (!existing.some(held=>contains(held, rect)))
+    if (existing.some(held=>contains(held, rect)))
     {
-        texture.dirty.set(key, [...existing.filter(held=>!contains(rect, held)), rect]);
+        return;
     }
+    texture.dirty.set(key, [...existing.filter(held=>!contains(rect, held)), rect]);
 }
 
 /**
@@ -1299,33 +1261,22 @@ export const RENDERBUFFER_FORMATS = new Map([
     [GL.DEPTH_STENCIL, 'depthStencil'], [GL.DEPTH24_STENCIL8, 'depthStencil'],
 ]);
 
-/** @typedef {{ holds: 'colour' | 'depth' | 'stencil' | 'depthStencil', width: number,
- *     height: number, internalFormat: number }} AttachedImage */
-
 /**
  * What an attachment holds, by its image's format: colour, depth, stencil
  * or both, or null when it has no image.
  *
  * @param {Attachment} attachment
- * @param {AttachedImage} [into]  the record filled: a draw's own, kept
- * @returns {AttachedImage | null}
+ * @returns {{ holds: 'colour' | 'depth' | 'stencil' | 'depthStencil', width: number,
+ *     height: number, internalFormat: number } | null}
  */
-export function attachmentImage(attachment,
-    into = { holds: 'colour', width: 0, height: 0, internalFormat: 0 })
-{
+export function attachmentImage(attachment){
     if (attachment.kind === 'renderbuffer')
     {
         const rb = attachment.renderbuffer;
         const holds = RENDERBUFFER_FORMATS.get(rb.internalFormat);
-        if (!holds || rb.width <= 0 || rb.height <= 0)
-        {
-            return null;
-        }
-        into.holds = holds;
-        into.width = rb.width;
-        into.height = rb.height;
-        into.internalFormat = rb.internalFormat;
-        return into;
+        return holds && rb.width > 0 && rb.height > 0
+            ? { holds, width: rb.width, height: rb.height, internalFormat: rb.internalFormat }
+            : null;
     }
     const level = attachment.texture.levels.get(attachedLevelKey(attachment));
     if (!level || level.width === 0 || level.height === 0)
@@ -1337,12 +1288,10 @@ export function attachmentImage(attachment,
         return null;
     }
     const base = level.baseFormat;
-    into.holds = base === GL.DEPTH_COMPONENT ? 'depth' : base === GL.DEPTH_STENCIL
+    const holds = base === GL.DEPTH_COMPONENT ? 'depth' : base === GL.DEPTH_STENCIL
         ? 'depthStencil' : base === GL.STENCIL_INDEX ? 'stencil' : 'colour';
-    into.width = level.width;
-    into.height = level.height;
-    into.internalFormat = level.internalFormat;
-    return into;
+    return { holds, width: level.width, height: level.height,
+        internalFormat: level.internalFormat };
 }
 
 /**

@@ -93,52 +93,24 @@ test('a draw\'s record used again holds nothing of the frame before, and says th
         assert.notEqual(records.take(), record, 'and is one draw\'s at a time');
     });
 
-/** Frames over records of its own: each answers how many of its draws' were used before. */
-const framesOf = ()=>{
+test('no more records are kept than the larger of the last two frames had draws', ()=>{
     const records = new DrawRecords();
+    /** A frame of so many draws; how many of its records were used before. @param {number} draws */
+    const frame = draws=>{
+        const taken = Array.from({ length: draws }, ()=>records.take());
+        const known = taken.filter(record=>seen.has(record)).length;
+        taken.forEach(record=>seen.add(record));
+        records.give(taken);
+        return known;
+    };
     /** @type {Set<DrawRecord>} */
     const seen = new Set();
-    /** @param {number} draws */
-    const taken = draws=>Array.from({ length: draws }, ()=>records.take());
-    const known = (/** @type {DrawRecord[]} */ list)=>{
-        const before = list.filter(record=>seen.has(record)).length;
-        list.forEach(record=>seen.add(record));
-        return before;
-    };
-    return { records, taken, known, frame: (/** @type {number} */ draws)=>{
-        const list = taken(draws);
-        records.give(list);
-        return known(list);
-    } };
-};
-
-test('records nobody took for some frames are let go of', ()=>{
-    const { frame } = framesOf();
     assert.equal(frame(5000), 0);
     assert.equal(frame(300), 300);
+    assert.equal(frame(300), 300, 'the frame before had more, and they are let go of now');
+    assert.equal(frame(5000), 300);
+    assert.equal(frame(300), 300);
     assert.equal(frame(5000), 5000, 'two sizes in turn keep the larger');
-    for (let after = 0; after < 40; after++)
-    {
-        assert.equal(frame(300), 300);
-    }
-    assert.equal(frame(5000), 300, 'a load\'s are not held for the scene after it');
-});
-
-test('a frame finds its draws made, however many frames are under way and however many submits'
-    + ' each has', ()=>{
-    const { records, taken, known, frame } = framesOf();
-    for (let turn = 0; turn < 40; turn++)
-    {
-        const frames = [50, 50, 50, 50].map(taken);
-        assert.equal(known(frames.flat()), turn === 0 ? 0 : 200, `turn ${turn}`);
-        for (const list of frames)
-        {
-            records.give([], false);
-            records.give(list, false);
-            records.give([]);
-        }
-    }
-    assert.equal(frame(200), 200);
 });
 
 test('a frame\'s clears are recorded in those of the frame before, which hold none of its targets',

@@ -10,7 +10,6 @@
  * (`tools/run/jsc-heap.mjs`).
  */
 
-import { d3d7FramesProgram, ddrawFramesProgram } from '../fixtures/ddraw-frames-program.mjs';
 import { d3d11FramesProgram } from '../fixtures/d3d11-frames-program.mjs';
 import { d3d8FramesProgram } from '../fixtures/d3d8-frames-program.mjs';
 import { framesProgram } from '../fixtures/d3d9-frames-program.mjs';
@@ -68,12 +67,6 @@ export const ENDLESS = {
     // The same drawn in a sixteen-bit bitmap: points, a masked sprite, a 32-bit picture.
     'gdi-depths': { program: gdiDepthsProgram, graphics: true,
         step: { of: 'pictures' } },
-    // A 2D game of DirectDraw's: a fill, sprites through a key, a lock, the whole on its window.
-    ddraw: { program: ddrawFramesProgram, graphics: true,
-        step: { of: 'pictures' } },
-    // A Direct3D 7 device drawing on such a surface.
-    d3d7: { program: d3d7FramesProgram, graphics: true,
-        step: { of: 'pictures' } },
     gl: { program: ()=>glFramesProgram({ frames, draws, stream: true }), graphics: true },
     // A game's: its state by many small calls, each draw's indices a new list of its own length.
     'gl-lists': {
@@ -86,9 +79,6 @@ export const ENDLESS = {
         graphics: true },
     d3d11: { program: ()=>d3d11FramesProgram({ frames, draws, queries: 0, saves: 0 }),
         graphics: true },
-    // Its draws through a geometry shader: compute passes before each.
-    'd3d11-geometry': { program: ()=>d3d11FramesProgram({ frames, draws, queries: 0, saves: 0,
-        geometry: true }), graphics: true },
     // The same with their memory where a game's lies, each address a number V8 boxes.
     'gl-high': { program: ()=>glFramesProgram({ frames, draws, stream: true, high: true }),
         graphics: true },

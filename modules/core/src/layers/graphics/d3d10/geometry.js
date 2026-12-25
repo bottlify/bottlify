@@ -41,10 +41,11 @@ import {
 } from './geometry-wgsl.js';
 import {
     DOMAIN_POSITION_BINDING, GEOMETRY_BINDING, GEOMETRY_DRAW_BINDING, STAGE,
-    VERTEX_PATCH_BINDING, geometryStage, linkDomainPositions, linkGeometry, passThroughGeometry,
+    VERTEX_PATCH_BINDING, geometryStage, linkDomainPositions, linkGeometry, linkVertexPatches,
+    passThroughGeometry,
 } from './wgsl.js';
 import { LockFlags } from '../webgpu/internal/buffers.js';
-import { LinkedOf, createVertexPasses } from './linked-passes.js';
+import { SYSTEM_VALUE } from './dxbc.js';
 import { DXGI_FORMAT } from './constants.js';
 import { SO_NO_RASTERIZED_STREAM } from './streamout.js';
 
@@ -59,8 +60,6 @@ const ARGS_SLOT = 256;
 const MOST_COUNTERS = 16384;
 /** The most bytes one buffer between the passes may take. */
 const MOST_BYTES = 1 << 27;
-/** After the tessellator nothing is read from the program's streams. */
-const NO_STREAMS = Object.freeze({ buffers: [], slots: [] });
 
 /** The vertices of each primitive of a topology, as Direct3D numbers them. */
 const TOPOLOGY_VERTICES = Object.freeze(/** @type {Record<number, number>} */ ({
@@ -78,6 +77,11 @@ const COMPUTE = STAGE.COMPUTE;
 /** @param {number} binding @param {number} visibility @param {string} type */
 const entry = (binding, visibility, type)=>({ binding, visibility, buffer: { type } });
 
+const VERTEX_PATCH_ENTRIES = [
+    entry(VERTEX_PATCH_BINDING.indices, COMPUTE, 'read-only-storage'),
+    entry(VERTEX_PATCH_BINDING.out, COMPUTE, 'storage'),
+    entry(VERTEX_PATCH_BINDING.params, COMPUTE, 'uniform'),
+];
 const GEOMETRY_ENTRIES = [
     entry(GEOMETRY_BINDING.inputs, COMPUTE, 'read-only-storage'),
     entry(GEOMETRY_BINDING.indices, COMPUTE, 'read-only-storage'),
@@ -129,6 +133,24 @@ export const GEOMETRY_DRAW_ENTRIES = Object.freeze([
 ]);
 
 /**
+ * @typedef {Object} GeometryServices
+ * @property {any} backend
+ * @property {any} BufferUsage
+ * @property {(detail: string) => void} lose
+ * @property {(detail: string) => void} [diverge]  says, once, what is drawn otherwise than asked
+ * @property {(object: any) => number} idOf
+ * @property {(shader: any, variant?: string) => any} translationOf
+ * @property {(stage: any, entries: any[], uavs?: readonly any[]) => object[]} bindingsFor
+ * @property {(inputLayout: any, program: any, strides: number[]) =>
+ *     ({ buffers: any[], slots: number[] } | string)} vertexLayouts
+ * @property {(resource: any) => any} backingOf
+ * @property {(key: string, code: string, entryPoint: string, groups: any[][], label: string,
+ *     unsupported?: string[]) => Promise<{ gpu: any, layouts: any[] }>} computeFor  a compute
+ *     pipeline over several groups, built once for its key
+ * @property {() => any} placeholder  A storage buffer of zeros, for a buffer not bound.
+ */
+
+/**
  * The words of each stream-output slot a declaration writes, and its stride.
  *
  * @param {any} gs  the translated shader, for its outputs
@@ -175,29 +197,11 @@ export function streamOutWrites(gs, entries, strides){
     };
 }
 
-/**
- * @typedef {{ key: string, entries: any[] }} LinkedPass  its pipeline's key (`computed`), and
- *     what its shader binds
- * @typedef {{ writes: import('./geometry-wgsl.js').StreamOutWrite[], strides: number[] }} StreamOut
- */
-
-/**
- * A geometry shader's stage and all that is made of it alone: `passes`, its own program by how
- * it is limited (`linkedStage`); `list`, its index lists' pipeline; `so`, what it streams out.
- *
- * @typedef {{ gs: any, stage: import('./wgsl.js').GeometryStage, passes: LinkedPass[],
- *     list: string, so: StreamOut | null, out: string, outDone: string }} StageMade
- */
-
-/** @param {import('./linked-passes.js').PassServices} services */
+/** @param {GeometryServices} services */
 export function createGeometry(services){
-    const { backend, BufferUsage, lose, computeFor, computed, idOf } = services;
+    const { backend, BufferUsage, lose, computeFor, idOf } = services;
     const diverge = services.diverge ?? (()=>{});
-    const vertexPass = createVertexPasses(services, { key: 'gs-vs', label: 'd3d11:vs-geometry' });
-    /** The domain shader as such a pass, by it, its hull shader and the geometry shader.
-     * @type {LinkedOf<LinkedPass & { vertices: number }>} */
-    const domainPasses = new LinkedOf();
-    /** @type {WeakMap<object, StageMade[]>} shader -> its translation and stage */
+    /** @type {WeakMap<object, any>} shader -> its translation and stage */
     const stages = new WeakMap();
     /** @type {Record<string, any>} */
     const scratch = {};
@@ -323,83 +327,19 @@ export function createGeometry(services){
      * bytecode is a stage that passes on primitives of the draw's vertices.
      *
      * @param {any} shader @param {number} vertices  the draw's primitive, for a pass-through
-     * @returns {StageMade}
+     * @returns {{ gs: any, stage: import('./wgsl.js').GeometryStage }}
      */
     const stageOf = (shader, vertices)=>{
-        let byVertices = stages.get(shader);
-        if (byVertices === undefined)
-        {
-            byVertices = [];
-            stages.set(shader, byVertices);
-        }
-        const at = shader.passThrough ? vertices : 0;
-        let made = byVertices[at];
-        if (made === undefined)
+        let made = stages.get(shader);
+        if (!made || (shader.passThrough && made.stage.inputVertices !== vertices))
         {
             const translated = services.translationOf(shader);
-            const { shader: gs, stage } = shader.passThrough
-                ? passThroughGeometry(translated, vertices)
+            made = shader.passThrough ? passThroughGeometry(translated, vertices)
                 : { shader: translated, stage: geometryStage(shader.container, translated) };
-            const declared = shader.streamOutput ?? null;
-            const out = `so:${idOf(shader)}|${stage.inputVertices}`;
-            made = { gs, stage, passes: [], out: `${out}|out`, outDone: `${out}|done`,
-                list: `gs-list:${stage.streams.length}|${stage.maxOut}|${stage.outputVertices}`,
-                so: declared ? streamOutWrites(gs, declared.entries, declared.strides) : null };
-            byVertices[at] = made;
+            made = { gs: made.shader, stage: made.stage };
+            stages.set(shader, made);
         }
         return made;
-    };
-
-    /**
-     * The geometry shader's own pass: a draw whose count is on the GPU stops at it (`limited`),
-     * and an indirect one at its instances too (`instanced`).
-     *
-     * @param {any} shader @param {StageMade} made @param {boolean} limited
-     * @param {boolean} instanced
-     * @returns {LinkedPass}
-     */
-    const linkedStage = (shader, made, limited, instanced)=>{
-        const at = limited ? instanced ? 2 : 1 : 0;
-        const known = made.passes[at];
-        if (known !== undefined && computed(known.key) !== undefined)
-        {
-            return known;
-        }
-        const linked = linkGeometry(made.gs, made.stage, limited ? { limited, instanced } : {});
-        const key = `gs:${idOf(shader)}|${made.stage.inputVertices}${limited ? '|limited' : ''}`
-            + `${instanced ? '|instanced' : ''}`;
-        computeFor(key, linked.code, 'geometryMain',
-            [linked.entries, limited ? LIMITED_GEOMETRY_ENTRIES : GEOMETRY_ENTRIES],
-            `d3d11:gs#${idOf(shader)}`, linked.unsupported);
-        return made.passes[at] = { key, entries: linked.entries };
-    };
-
-    /**
-     * The domain shader over every index the tessellator wrote, for the geometry shader.
-     *
-     * @param {any} domainShader @param {any} hullShader @param {any} hull  its linked stage
-     * @param {any} shader @param {StageMade} made  the geometry shader's
-     * @returns {LinkedPass & { vertices: number }}
-     */
-    const linkedDomain = (domainShader, hullShader, hull, shader, made)=>{
-        const { inputVertices, inputRegisters } = made.stage;
-        const passes = domainPasses.of(domainShader, hullShader, shader);
-        let at = 0;
-        while (at < passes.length && passes[at].vertices !== inputVertices)
-        {
-            at++;
-        }
-        if (at < passes.length && computed(passes[at].key) !== undefined)
-        {
-            return passes[at];
-        }
-        const linked = linkDomainPositions(services.translationOf(domainShader),
-            domainShader.container, hullShader.container, hull, made.gs.inputs, inputRegisters);
-        const key = `gs-ds:${idOf(domainShader)}|${idOf(hullShader)}|${idOf(shader)}|`
-            + `${inputVertices}`;
-        computeFor(key, linked.code, 'domainPositions', [linked.entries, DOMAIN_POSITION_ENTRIES],
-            `d3d11:ds-geometry#${idOf(domainShader)}`, linked.unsupported);
-        return passes[at] = { key, entries: linked.entries, vertices: inputVertices };
     };
 
     /** @param {any} resource @returns {object} a buffer bound as words, or zeros */
@@ -635,8 +575,7 @@ export function createGeometry(services){
         {
             draw = draw.cut ? applyCut(indirect.draw, draw.cut, vertices) : indirect.draw;
         }
-        const made = stageOf(shader, Math.min(3, vertices));
-        const { gs, stage } = made;
+        const { gs, stage } = stageOf(shader, Math.min(3, vertices));
         if (vertices !== stage.inputVertices)
         {
             lose(`a draw of primitives of ${vertices} vertices through a geometry shader that`
@@ -676,20 +615,40 @@ export function createGeometry(services){
 
         // 1. the vertex shader over every position of the draw, or the domain
         // shader over every index the tessellator wrote
-        const domainShader = tessellated ? pipeline.stages.ds.shader : null;
-        const domain = tessellated ? linkedDomain(domainShader, pipeline.stages.hs.shader,
-            tessellated.hull.stage, shader, made) : null;
-        const vertex = domain ? null : vertexPass(vertexShader, pipeline.inputLayout,
-            pipeline.vertexStrides, { shader, inputs: gs.inputs, registers: stage.inputRegisters,
-                vertices: stage.inputVertices });
-        if (typeof vertex === 'string')
+        const vs = services.translationOf(vertexShader);
+        const inputLayout = tessellated ? null : pipeline.inputLayout;
+        const attributes = vs.inputs.filter((/** @type {any} */ element)=>
+            element.systemValue === SYSTEM_VALUE.UNDEFINED
+            && element.register < vs.inputRegisters)
+            .map((/** @type {any} */ element)=>({ location: element.register,
+                semantic: element.name, index: element.index }));
+        const layout = tessellated ? { buffers: [], slots: [] } : inputLayout
+            ? services.vertexLayouts(inputLayout, { attributes }, pipeline.vertexStrides)
+            : attributes.length > 0 ? 'no input layout is bound' : { buffers: [], slots: [] };
+        if (typeof layout === 'string')
         {
-            lose(`a draw through a geometry shader is not drawn: ${vertex}`);
+            lose(`a draw through a geometry shader is not drawn: ${layout}`);
             return null;
         }
-        const layout = vertex?.layout ?? NO_STREAMS;
-        const first = /** @type {LinkedPass} */ (domain ?? vertex);
-        const vertexPipeline = computed(first.key);
+        const domainShader = tessellated ? pipeline.stages.ds.shader : null;
+        const hullShader = tessellated ? pipeline.stages.hs.shader : null;
+        const linkedVertex = domainShader
+            ? linkDomainPositions(services.translationOf(domainShader), domainShader.container,
+                hullShader.container, tessellated.hull.stage, gs.inputs, stage.inputRegisters)
+            : linkVertexPatches(vs, gs.inputs, stage.inputRegisters, layout.buffers);
+        const vertexEntries = [...VERTEX_PATCH_ENTRIES, ...layout.buffers.map((_, k)=>
+            entry(VERTEX_PATCH_BINDING.streams + k, COMPUTE, 'read-only-storage'))];
+        const vertexPipeline = domainShader
+            ? computeFor(`gs-ds:${idOf(domainShader)}|${idOf(hullShader)}|${idOf(shader)}|`
+                + `${stage.inputVertices}`, linkedVertex.code, 'domainPositions',
+            [linkedVertex.entries, DOMAIN_POSITION_ENTRIES],
+            `d3d11:ds-geometry#${idOf(domainShader)}`, linkedVertex.unsupported)
+            : computeFor(
+                `gs-vs:${idOf(vertexShader)}|${idOf(shader)}|${stage.inputVertices}|`
+                    + `${idOf(inputLayout)}|`
+                    + `${layout.buffers.map(buffer=>`${buffer.stepMode}:${buffer.arrayStride}`)}`,
+                linkedVertex.code, 'vertexPatches', [linkedVertex.entries, vertexEntries],
+                `d3d11:vs-geometry#${idOf(vertexShader)}`, linkedVertex.unsupported);
         const indexBytes = indexed ? pipeline.indexFormat === DXGI_FORMAT.R16_UINT ? 2 : 4 : 0;
         const vertexParams = new Uint32Array(8 + 4 * Math.max(1, layout.buffers.length));
         vertexParams.set([instances * points, points, indexBytes, pipeline.indexOffset ?? 0,
@@ -704,7 +663,8 @@ export function createGeometry(services){
             draw.primitiveBase ?? 0, draw.instanceBase ?? 0, 0, 0, 0]);
 
         // Stream output, where the shader declares one.
-        const { so } = made;
+        const declared = shader.streamOutput ?? null;
+        const so = declared ? streamOutWrites(gs, declared.entries, declared.strides) : null;
         const soParams = new Uint32Array(20);
         /** @type {object[]} */
         const soBuffers = [];
@@ -773,7 +733,7 @@ export function createGeometry(services){
                 kind: 'dispatch', what: 'a domain shader run before a geometry shader was skipped',
                 ids: [], pipeline: vertexPipeline, label: 'd3d11:ds-geometry',
                 groups: [
-                    services.bindingsFor(pipeline.stages.ds, first.entries),
+                    services.bindingsFor(pipeline.stages.ds, linkedVertex.entries),
                     [
                         ...tessellated.group,
                         { binding: DOMAIN_POSITION_BINDING.out, resource: whole(vsOut, vsBytes) },
@@ -789,7 +749,7 @@ export function createGeometry(services){
                 kind: 'dispatch', what: 'a vertex shader run before a geometry shader was skipped',
                 ids: [], pipeline: vertexPipeline, label: 'd3d11:vs-geometry',
                 groups: [
-                    services.bindingsFor(pipeline.stages.vs, first.entries),
+                    services.bindingsFor(pipeline.stages.vs, linkedVertex.entries),
                     [
                         { binding: VERTEX_PATCH_BINDING.indices,
                             resource: asWords(indexed ? pipeline.indexBuffer : null) },
@@ -805,8 +765,14 @@ export function createGeometry(services){
         }
 
         // 2. the geometry shader
-        const linked = linkedStage(shader, made, limit !== null, indirect !== null);
-        const geometryPipeline = computed(linked.key);
+        const linked = linkGeometry(gs, stage, limit ? { limited: true, instanced: !!indirect }
+            : {});
+        const geometryPipeline = computeFor(
+            `gs:${idOf(shader)}|${stage.inputVertices}${limit ? '|limited' : ''}`
+                + `${indirect ? '|instanced' : ''}`,
+            linked.code, 'geometryMain',
+            [linked.entries, limit ? LIMITED_GEOMETRY_ENTRIES : GEOMETRY_ENTRIES],
+            `d3d11:gs#${idOf(shader)}`, linked.unsupported);
         commands.push({
             kind: 'dispatch', what: 'a geometry shader was skipped', ids: [],
             pipeline: geometryPipeline, label: 'd3d11:gs',
@@ -832,8 +798,8 @@ export function createGeometry(services){
         const argsResource = { buffer: argSlot.gpu, offset: argSlot.at,
             size: 4 * STREAM_ARGS_WORDS * 4 };
         commands.push({ kind: 'dispatch', what: 'a geometry shader\'s sums were skipped', ids: [],
-            pipeline: computed('gs-scan') ?? computeFor('gs-scan', GEOMETRY_SCAN_WGSL,
-                'scanGeometry', [SCAN_ENTRIES], 'd3d11:geometry-scan'),
+            pipeline: computeFor('gs-scan', GEOMETRY_SCAN_WGSL, 'scanGeometry', [SCAN_ENTRIES],
+                'd3d11:geometry-scan'),
             label: 'd3d11:geometry-scan',
             groups: [[
                 { binding: GEOMETRY_SCAN_BINDING.counts, resource: whole(counts,
@@ -844,9 +810,10 @@ export function createGeometry(services){
                 { binding: GEOMETRY_SCAN_BINDING.params, resource: uniform(SLOT.scan, 16) },
             ]],
             grid: [1, 1, 1] });
+        const listKey = `${streams}|${stage.maxOut}|${vpp}`;
         commands.push({ kind: 'dispatch', what: 'a geometry shader\'s lists were skipped',
             ids: [],
-            pipeline: computed(made.list) ?? computeFor(made.list, geometryIndexWgsl({ streams,
+            pipeline: computeFor(`gs-list:${listKey}`, geometryIndexWgsl({ streams,
                 maxOut: stage.maxOut, outputVertices: vpp }), 'listGeometry', [INDEX_ENTRIES],
             'd3d11:geometry-list'),
             label: 'd3d11:geometry-list',
@@ -867,11 +834,11 @@ export function createGeometry(services){
         const waits = [vertexPipeline, geometryPipeline, ...tessellated?.waits ?? []];
         if (so && so.writes.length > 0)
         {
-            const writer = computed(made.out) ?? computeFor(made.out,
-                streamOutWgsl(stage, so.writes), 'streamOut', [STREAM_OUT_ENTRIES],
+            const code = streamOutWgsl(stage, so.writes);
+            const key = `so:${idOf(shader)}|${stage.inputVertices}`;
+            const writer = computeFor(`${key}|out`, code, 'streamOut', [STREAM_OUT_ENTRIES],
                 `d3d11:stream-out#${idOf(shader)}`);
-            const done = computed(made.outDone) ?? computeFor(made.outDone,
-                streamOutWgsl(stage, so.writes), 'streamOutDone', [STREAM_OUT_ENTRIES],
+            const done = computeFor(`${key}|done`, code, 'streamOutDone', [STREAM_OUT_ENTRIES],
                 `d3d11:stream-out-done#${idOf(shader)}`);
             const group = [[
                 { binding: STREAM_OUT_BINDING.vertices, resource: whole(places, placesBytes) },

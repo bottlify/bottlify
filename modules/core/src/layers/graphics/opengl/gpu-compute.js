@@ -21,7 +21,6 @@
  * read of it on this side waits for the device's copy (`readBuffer`).
  */
 
-import { heard } from '../webgpu/internal/object-cache.js';
 import {
     GLSL_BLOCK_BINDING, GLSL_COMPUTE_BINDING, GLSL_COUNTER_BINDING, GLSL_IMAGE_BINDING,
     GLSL_STORAGE_BINDING, samplerTypeOf, textureLayoutOf,
@@ -322,7 +321,7 @@ export function createGlCompute(services){
                 });
                 return { gpu, layouts };
             })();
-            pipelines.set(key, heard(promise));
+            pipelines.set(key, promise);
         }
         return promise;
     };

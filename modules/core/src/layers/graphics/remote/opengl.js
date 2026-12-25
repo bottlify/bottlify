@@ -64,6 +64,11 @@ export function recordedOpengl(factory, services, transport, holdPages){
     /** @type {ReturnType<typeof createRecording> | null} */
     let recording = null;
     const { guest, allocate } = services;
+    // The client ranges a draw reads, lent once until written.
+    const keep = guest && recordedKeep(guest, services.watchWrites,
+        (address, length)=>recording?.read(address, length));
+    // The played side found one it was named and does not have.
+    transport.onUnkept?.(()=>keep?.doubt());
     const root = factory({
         ...services,
         model: true,
@@ -82,9 +87,7 @@ export function recordedOpengl(factory, services, transport, holdPages){
         }), guest.pointerSize),
         // Both contexts know the buffer's contents. Only the guest needs the initial bytes.
         fillMap: guest?.setBytes,
-        // The client ranges a draw reads, lent once until written.
-        keep: guest && recordedKeep(guest, services.watchWrites,
-            (address, length)=>recording?.read(address, length)),
+        keep,
         allocate: allocate && ((/** @type {number} */ bytes)=>{
             // GL lends the exact mapped range on flush or unmap. No lock needs its block.
             const address = allocate(bytes);

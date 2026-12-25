@@ -52,7 +52,7 @@ import { GL_MIRRORS } from '../seam/routines/command.js';
 import { GL } from './constants.js';
 import { indicesAsTheyLie } from './gpu-layout.js';
 import { indexKind } from './kept-ranges.js';
-import { OTHER_NAMES, PROOFS, REPEATS } from './proofs.js';
+import { PROOFS } from './proofs.js';
 
 /** @param {number} word */
 const asBoolean = word=>((word & 0xff) !== 0 ? 1 : 0);
@@ -295,7 +295,7 @@ const HEADER = COMMAND.ARGS >>> 2;
  * @type {import('../d3d8/commands.js').CommandArgs & {
  *     records: import('../internal/guest-span.js').ByteSource, from: number,
  *     all: import('../d3d8/commands.js').CommandWords, at: number, arguments: number,
- *     handed: boolean }}
+ *     handed: boolean, taken: import('./kept-ranges.js').KeptRange | null }}
  */
 const AT_ADDRESS = /** @type {any} */ ({
     records: NO_RECORDS,
@@ -305,6 +305,7 @@ const AT_ADDRESS = /** @type {any} */ ({
     arguments: 0,
     bytes: 0,
     handed: false,
+    taken: null,
     /** @param {number} index */
     arg: index=>commandWord(AT_ADDRESS.all, AT_ADDRESS.at + HEADER + index),
     /** @param {number} bytes */
@@ -345,6 +346,7 @@ const ringed = (context, c, name, count, type, indices)=>{
     AT_INDICES.at = c.arg(indices) >>> 0;
     AT_INDICES.copy = AT_ADDRESS.handed ? AT_ADDRESS.records : undefined;
     AT_INDICES.from = dataOf();
+    AT_INDICES.taken = AT_ADDRESS.taken;
     return AT_INDICES;
 };
 
@@ -360,7 +362,7 @@ const elementsPassedOn = (context, c, count, type)=>c !== AT_ADDRESS
 
 /** What `ringed` hands a draw by address, filled again by the next. */
 const AT_INDICES = /** @type {import('./kept-ranges.js').RingIndices} */ ({ at: 0,
-    copy: undefined, from: 0 });
+    copy: undefined, from: 0, taken: null });
 
 const VERTEX = [0, 0, 0, 1];
 const COLOUR = [0, 0, 0, 1];
@@ -547,6 +549,14 @@ TABLE.glTexGenfv = {
 
 // --- OpenGL 1.3 to 2.0 under their core names, and the GLSL program's ---
 Object.assign(TABLE, {
+    glActiveTexture: TABLE.glActiveTextureARB,
+    glClientActiveTexture: TABLE.glClientActiveTextureARB,
+    glBindBuffer: TABLE.glBindBufferARB,
+    glBufferData: TABLE.glBufferDataARB,
+    glBufferSubData: TABLE.glBufferSubDataARB,
+    glVertexAttribPointer: TABLE.glVertexAttribPointerARB,
+    glEnableVertexAttribArray: TABLE.glEnableVertexAttribArrayARB,
+    glDisableVertexAttribArray: TABLE.glDisableVertexAttribArrayARB,
     glBlendFuncSeparate: direct(4, (gl, w, at)=>gl.glBlendFuncSeparate(w[at] >>> 0, w[at + 1] >>> 0,
         w[at + 2] >>> 0, w[at + 3] >>> 0)),
     glBlendEquation: direct(1, (gl, w, at)=>gl.glBlendEquation(w[at] >>> 0)),
@@ -575,12 +585,6 @@ const UNIFORM_ELEMENTS = 256;
 /** And of a matrix form. */
 const UNIFORM_MATRICES = 64;
 
-/** The second argument counts elements of so many words. @param {number} words @param {number} most */
-const countOf = (words, most)=>{
-    const times = words % 9 === 0 ? 9 : words % 3 === 0 ? 3 : 1;
-    return { arg: 1, times, shift: Math.log2(words / times * 4), most };
-};
-
 /** The calls that set a program's uniforms. */
 function addUniforms(){
     for (const n of [1, 2, 3, 4])
@@ -589,42 +593,53 @@ function addUniforms(){
         {
             // The values as the vector form's are given: a view of that many, filled again.
             const values = kind === 'f' ? new Float32Array(n) : new Int32Array(n);
-            // Filled by its words, of either kind: a NaN's bits do not outlive a number.
-            const words = new Int32Array(values.buffer);
             TABLE[`glUniform${n}${kind}`] = {
                 args: 1 + n,
                 make: (context, c)=>{
+                    const given = kind === 'f' ? c.argFloats : c.argInts;
                     for (let k = 0; k < n; k++)
                     {
-                        words[k] = c.argInts[1 + k];
+                        values[k] = given[1 + k];
                     }
                     return context.uniform(c.arg(0) | 0, 1, values, kind, n);
                 },
             };
+            if (n === 3)
+            {
+                continue;
+            }
             TABLE[`glUniform${n}${kind}v`] = {
                 args: 3, pointer: 2,
-                count: countOf(n, UNIFORM_ELEMENTS),
+                count: { arg: 1, shift: Math.log2(n * 4), most: UNIFORM_ELEMENTS },
                 make: (context, c)=>context.uniform(c.arg(0) | 0, c.arg(1) | 0,
                     kind === 'f' ? c.first('floats', (c.arg(1) | 0) * n)
                         : c.first('ints', (c.arg(1) | 0) * n), kind, n),
             };
         }
     }
-    for (const columns of [2, 3, 4])
+    for (const size of [2, 4])
     {
-        for (const rows of [2, 3, 4])
-        {
-            const size = columns === rows ? columns : `${columns}x${rows}`;
-            TABLE[`glUniformMatrix${size}fv`] = {
-                args: 4, pointer: 3, count: countOf(columns * rows, UNIFORM_MATRICES),
-                make: (context, c)=>context.uniformMatrix(c.arg(0) | 0, c.arg(1) | 0,
-                    c.arg(2) & 0xff, c.first('floats', (c.arg(1) | 0) * columns * rows), columns,
-                    rows),
-            };
-        }
+        TABLE[`glUniformMatrix${size}fv`] = {
+            args: 4, pointer: 3,
+            count: { arg: 1, shift: Math.log2(size * size * 4), most: UNIFORM_MATRICES },
+            make: (context, c)=>context.uniformMatrix(c.arg(0) | 0, c.arg(1) | 0, c.arg(2) & 0xff,
+                c.first('floats', (c.arg(1) | 0) * size * size), size, size),
+        };
     }
 }
 addUniforms();
+TABLE.glUniformMatrix2x4fv = {
+    args: 4, pointer: 3,
+    count: { arg: 1, shift: 5, most: UNIFORM_MATRICES },
+    make: (context, c)=>context.uniformMatrix(c.arg(0) | 0, c.arg(1) | 0, c.arg(2) & 0xff,
+        c.first('floats', (c.arg(1) | 0) * 8), 2, 4),
+};
+TABLE.glUniformMatrix4x2fv = {
+    args: 4, pointer: 3,
+    count: { arg: 1, shift: 5, most: UNIFORM_MATRICES },
+    make: (context, c)=>context.uniformMatrix(c.arg(0) | 0, c.arg(1) | 0, c.arg(2) & 0xff,
+        c.first('floats', (c.arg(1) | 0) * 8), 4, 2),
+};
 
 // A unit's texture coordinates in immediate mode, under the extension's names
 // and the core's: a multitextured program makes one a vertex for each unit (a
@@ -673,16 +688,11 @@ const KNOWN = [
 
 /** What an error of each hangs on, for its routine (`proofs.js`), and what is known of it. */
 function addProofs(){
-    for (const [name, call] of Object.entries(OTHER_NAMES))
-    {
-        TABLE[name] = TABLE[call];
-    }
     for (const [name, entry] of Object.entries(TABLE))
     {
-        const call = OTHER_NAMES[name] ?? name;
         // A name of its own though the entry is another's: the proofs are by name.
-        TABLE[name] = Object.assign({ ...entry, proof: PROOFS[name], repeats: REPEATS[name] },
-            ...KNOWN.filter(([names])=>names.test(call)).map(([, known])=>known));
+        TABLE[name] = Object.assign({ ...entry, proof: PROOFS[name] },
+            ...KNOWN.filter(([names])=>names.test(name)).map(([, known])=>known));
     }
 }
 addProofs();
@@ -1017,16 +1027,6 @@ export function playPieces(context, pieces, copies, refused, passed = null){
                     refused);
             continue;
         }
-        if (passed !== null)
-        {
-            // Not drawn here; the list of kept ranges is both sides'.
-            context.keepRing(commandWord(all, at + HEADER + elements.count) | 0,
-                commandWord(all, at + HEADER + elements.type) >>> 0,
-                commandWord(all, at + HEADER + elements.indices) >>> 0,
-                how === RING_HANDED ? records : undefined, from + (HEADER + entry.args) * 4);
-            made++;
-            continue;
-        }
         AT_ADDRESS.records = records;
         AT_ADDRESS.from = from;
         AT_ADDRESS.all = all;
@@ -1036,11 +1036,22 @@ export function playPieces(context, pieces, copies, refused, passed = null){
         AT_ADDRESS.handed = how === RING_HANDED;
         try
         {
-            /** @type {Function} */ (entry.make)(context, AT_ADDRESS);
+            // The list of kept ranges is both sides': what is handed is taken here, whatever
+            // becomes of the draw, which the engine leaves to its twin.
+            AT_ADDRESS.taken = context.keepRing(
+                commandWord(all, at + HEADER + elements.count) | 0,
+                commandWord(all, at + HEADER + elements.type) >>> 0,
+                commandWord(all, at + HEADER + elements.indices) >>> 0,
+                AT_ADDRESS.handed ? records : undefined, dataOf());
+            if (passed === null)
+            {
+                /** @type {Function} */ (entry.make)(context, AT_ADDRESS);
+            }
         }
         catch (e){
             loseToRoom(e);
         }
+        AT_ADDRESS.taken = AT_INDICES.taken = null;
         AT_ADDRESS.records = NO_RECORDS;
         AT_ADDRESS.all = NO_WORDS;
         AT_INDICES.copy = undefined;

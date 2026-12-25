@@ -15,7 +15,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { d3d11FramesProgram } from '../../../tools/fixtures/d3d11-frames-program.mjs';
-import { d3d7FramesProgram } from '../../../tools/fixtures/ddraw-frames-program.mjs';
 import { d3d8FramesProgram } from '../../../tools/fixtures/d3d8-frames-program.mjs';
 import { framesProgram } from '../../../tools/fixtures/d3d9-frames-program.mjs';
 import { glFramesProgram } from '../../../tools/fixtures/gl-frames-program.mjs';
@@ -33,13 +32,10 @@ const SHAPE = { frames: 4, draws: 12 };
 
 /** @type {Record<string, () => Uint8Array>} */
 const PROGRAMS = {
-    'Direct3D 7': ()=>d3d7FramesProgram({ frames: 12 }),
     'Direct3D 8': ()=>d3d8FramesProgram(SHAPE),
     'Direct3D 9': ()=>framesProgram({ ...SHAPE, queries: 0, immediate: true }),
     'Direct3D 11, 32 bits': ()=>d3d11FramesProgram({ ...SHAPE, queries: 0 }),
     'Direct3D 11, 64 bits': ()=>d3d11FramesProgram({ ...SHAPE, queries: 0, bits: 64 }),
-    'Direct3D 11, a geometry shader': ()=>d3d11FramesProgram({ ...SHAPE, queries: 0,
-        geometry: true }),
     OpenGL: ()=>glFramesProgram({ ...SHAPE, stream: true }),
     'OpenGL\'s lists': ()=>glFramesProgram({ ...SHAPE, buffered: true, lists: true }),
 };

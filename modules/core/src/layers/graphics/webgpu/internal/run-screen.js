@@ -22,12 +22,10 @@ const sharedNow = ()=>performance.timeOrigin + performance.now();
 /** The format every presented texture has; the same one the drawing APIs render to. */
 export const FORMAT = 'bgra8unorm';
 const LAYER = { label: 'layer' };
-/** Frames of a process shown from its own surface before the texture of a copy is let go of. */
-export const SETTLE_SHOWN = 120;
 
 /** `GPUTextureUsage` bits, as numbers: this file reads no global. */
 const TEXTURE_USAGE = { COPY_SRC: 0x01, COPY_DST: 0x02, TEXTURE_BINDING: 0x04,
-    STORAGE_BINDING: 0x08, RENDER_ATTACHMENT: 0x10 };
+    RENDER_ATTACHMENT: 0x10 };
 
 /** `GPUBufferUsage` and `GPUShaderStage` bits the gamma pass needs. */
 const BUFFER_USAGE = { COPY_DST: 0x08, UNIFORM: 0x40 };
@@ -132,9 +130,7 @@ export function createRunScreen(options){
     // here instead. Without it a presenter made for a displayless build would
     // swallow every frame.
     const fallbackPresentTo = options.presentTo ?? null;
-    /** `kept`: copies of a picture made, of the `layered` frames there were. */
-    const counters = { shown: 0, gammaShown: 0, layered: 0, kept: 0, composed: 0,
-        unshown: 0, veiled: 0 };
+    const counters = { shown: 0, gammaShown: 0, layered: 0, composed: 0, unshown: 0, veiled: 0 };
     /**
      * Canvas copies by the label of the surface shown: a Direct3D target, a
      * GL swapchain, or the guest bytes of a primary or the desktop. A picture
@@ -354,14 +350,11 @@ export function createRunScreen(options){
      * @type {Map<number, number>} */
     const shownFrom = new Map();
     /**
-     * Each process's newest picture, by process (`keep`).
+     * Each process's newest picture, by process, kept in a texture of its own:
+     * what it drew into is drawn over again by its next frame.
      *
-     * @typedef {{ texture: any, width: number, height: number, format: string, label?: string,
-     *     own: { texture: any, width: number, height: number, format: string } | null,
-     *     wrote: boolean, unspoiled: number, source: number }} Layer
-     *     `own`: the texture of its copies; `wrote`: a frame not submitted yet writes into the
-     *     surface lent; `unspoiled`: frames since a copy was wanted
-     * @type {Map<number, any>}  a `Layer`, or an upload's surface (`uploadLayer`)
+     * @type {Map<number, { texture: any, width: number, height: number, format: string,
+     *     label?: string }>}
      */
     const layers = new Map();
     let disposed = false;
@@ -441,99 +434,38 @@ export function createRunScreen(options){
         return { texture: over.texture, width: over.width, height: over.height, format: FORMAT };
     };
 
-    /** The layers that are a surface of someone else's now. @type {Layer[]} */
-    const lent = [];
-    /** @param {Layer} layer */
-    const giveBack = layer=>{
-        const at = lent.indexOf(layer);
-        at >= 0 && lent.splice(at, 1);
-        layer.wrote = false;
-    };
-    /** A layer goes, with what is its own. @param {any} layer */
-    const letGo = layer=>{
-        if (layer.own === undefined)
-        {
-            // An upload's (`uploadLayer`), all of it the layer's.
-            layer.texture.destroy?.();
-            return;
-        }
-        giveBack(layer);
-        layer.own?.texture.destroy?.();
-    };
     /**
-     * A layer's picture into a texture of its own, from the surface it is on.
+     * The worker can upload straight into the layer. The backend draws
+     * over its own surface again, so that one needs a copy.
      *
-     * @param {number} source @param {Layer} layer
+     * @param {number} source @param {any} surface
      */
-    const copyOwn = (source, layer)=>{
-        if (!layer.own || layer.own.width !== layer.width || layer.own.height !== layer.height
-            || layer.own.format !== layer.format)
-        {
-            layer.own?.texture.destroy?.();
-            layer.own = {
-                texture: /** @type {any} */ (gpu).createTexture({
-                    label: `layer of process ${source}`,
-                    size: { width: layer.width, height: layer.height },
-                    format: layer.format,
-                    usage: TEXTURE_USAGE.COPY_SRC | TEXTURE_USAGE.COPY_DST
-                        | TEXTURE_USAGE.TEXTURE_BINDING,
-                }),
-                width: layer.width, height: layer.height, format: layer.format,
-            };
-        }
-        const encoder = /** @type {any} */ (gpu).createCommandEncoder(LAYER);
-        // The layer's own names both the destination texture and the extent of the copy.
-        encoder.copyTextureToTexture({ texture: layer.texture }, layer.own, layer.own);
-        /** @type {any} */ (queue).submit([encoder.finish(LAYER)]);
-        giveBack(layer);
-        layer.texture = layer.own.texture;
-        layer.unspoiled = 0;
-        counters.kept++;
-    };
-
-    /**
-     * A process's newest picture: the surface it was drawn into, while the frame says its drawer
-     * tells before it changes (`lent`; `wrote`, `submitting`, `overwriting`); else a copy, since
-     * a drawer draws over its surface again. One a shader may write into is never lent.
-     *
-     * @param {number} source @param {any} surface @param {boolean} [byDrawer]
-     */
-    const keep = (source, surface, byDrawer = false)=>{
-        let layer = /** @type {any} */ (layers.get(source));
+    const keep = (source, surface)=>{
+        let layer = layers.get(source);
         if (layer === surface)
         {
             return;
         }
-        if (layer && layer.own === undefined)
+        if (!layer || layer.width !== surface.width || layer.height !== surface.height
+            || layer.format !== surface.format)
         {
-            letGo(layer);
-            layer = undefined;
-        }
-        if (!layer)
-        {
-            layer = { texture: null, width: 0, height: 0, format: '', label: undefined, own: null,
-                wrote: false, unspoiled: 0, source };
+            layer?.texture.destroy?.();
+            layer = {
+                texture: /** @type {any} */ (gpu).createTexture({
+                    label: `layer of process ${source}`,
+                    size: { width: surface.width, height: surface.height },
+                    format: surface.format,
+                    usage: TEXTURE_USAGE.COPY_SRC | TEXTURE_USAGE.COPY_DST
+                        | TEXTURE_USAGE.TEXTURE_BINDING,
+                }),
+                width: surface.width, height: surface.height, format: surface.format,
+            };
             layers.set(source, layer);
         }
-        giveBack(layer);
-        layer.texture = surface.texture;
-        layer.width = surface.width;
-        layer.height = surface.height;
-        layer.format = surface.format;
-        const usage = surface.texture.usage ?? 0;
-        if (!byDrawer || (usage & TEXTURE_USAGE.COPY_SRC) === 0
-            || (usage & TEXTURE_USAGE.STORAGE_BINDING) !== 0
-            || gammaInEffect !== null && !readable(surface.texture))
-        {
-            copyOwn(source, layer);
-            return;
-        }
-        lent.push(layer);
-        if (layer.own && ++layer.unspoiled > SETTLE_SHOWN)
-        {
-            layer.own.texture.destroy?.();
-            layer.own = null;
-        }
+        const encoder = /** @type {any} */ (gpu).createCommandEncoder(LAYER);
+        // The layer names both the destination texture and the extent of the copy.
+        encoder.copyTextureToTexture({ texture: surface.texture }, layer, layer);
+        /** @type {any} */ (queue).submit([encoder.finish(LAYER)]);
     };
 
     /**
@@ -645,7 +577,7 @@ export function createRunScreen(options){
         {
             shownFrom.set(source, sharedNow());
         }
-        keep(source, frame.surface, frame.lent);
+        keep(source, frame.surface);
         counters.layered++;
         const windows = options.windows();
         const showing = visibleProcess(windows);
@@ -671,10 +603,10 @@ export function createRunScreen(options){
         keeps: Boolean(gpu && queue),
 
         /**
-         * A finished frame that `show` puts on the canvas later: its process's picture from now
-         * on (`keep`).
+         * A finished frame that `show` puts on the canvas later: copied now, since what it was
+         * drawn into is its program's to draw over from here on.
          *
-         * @param {any} frame  its surface that picture from here on
+         * @param {any} frame  its surface the copy from here on
          */
         take(frame){
             if (frame.source === undefined || !frame.surface || !options.windows || !gpu || !queue)
@@ -687,50 +619,13 @@ export function createRunScreen(options){
                 return;
             }
             shownFrom.set(source, sharedNow());
-            keep(source, frame.surface, frame.lent);
+            keep(source, frame.surface);
             const layer = /** @type {any} */ (layers.get(source));
             layer.label = labelOf(frame.surface);
             frame.surface = layer;
         },
 
         show,
-
-        /** A frame being recorded writes into a texture. @param {any} [texture]  one not named */
-        wrote(texture){
-            for (let at = 0; at < lent.length; at++)
-            {
-                lent[at].wrote ||= texture === undefined || lent[at].texture === texture;
-            }
-        },
-
-        /**
-         * That frame is about to be submitted: a picture it draws over is copied first, but where
-         * it presents the next one of the same process.
-         *
-         * @param {number | null} presents  the process it presents a picture of
-         */
-        submitting(presents){
-            for (let at = lent.length - 1; at >= 0; at--)
-            {
-                const layer = lent[at];
-                if (layer.wrote && layer.source !== presents)
-                {
-                    copyOwn(layer.source, layer);
-                }
-                layer.wrote = false;
-            }
-        },
-
-        /** A texture is about to be written or destroyed at once. @param {any} [texture]  any */
-        overwriting(texture){
-            for (let at = lent.length - 1; at >= 0; at--)
-            {
-                if (texture === undefined || lent[at].texture === texture)
-                {
-                    copyOwn(lent[at].source, lent[at]);
-                }
-            }
-        },
 
         standing,
 
@@ -818,7 +713,7 @@ export function createRunScreen(options){
             const surface = write(previous && 'destination' in previous ? previous : null, frame);
             if (surface && surface !== previous)
             {
-                previous && letGo(previous);
+                previous?.texture.destroy?.();
                 layers.set(id, surface);
             }
             return surface;
@@ -838,7 +733,7 @@ export function createRunScreen(options){
             {
                 return;
             }
-            letGo(layer);
+            layer.texture.destroy?.();
             layers.delete(source >>> 0);
             shownFrom.delete(source >>> 0);
             reshow();
@@ -852,9 +747,6 @@ export function createRunScreen(options){
         ramp(ramp){
             gammaInEffect = ramp && !isIdentityRamp(ramp) ? gammaTable(ramp) : null;
             gammaVersion++;
-            // Shown again, a picture goes through the ramp's pass, which reads it as a texture.
-            gammaInEffect && lent.filter(({ texture })=>!readable(texture))
-                .forEach(layer=>copyOwn(layer.source, layer));
         },
 
         /** Whether a ramp reaches the picture: it is applied on the way to the canvas. */
@@ -887,7 +779,10 @@ export function createRunScreen(options){
 
         dispose(){
             disposed = true;
-            layers.forEach(letGo);
+            for (const layer of layers.values())
+            {
+                layer.texture.destroy?.();
+            }
             layers.clear();
             for (const held of [veils, veiled])
             {

@@ -19,10 +19,9 @@
 
 import { ByteWindow, checkedSpan, putBytes, sourceAt } from '../../../system/byte-source.js';
 import { verifyGuestRange } from '../../../system/port.js';
-import { Mark } from '../internal/mark.js';
 import { GL } from './constants.js';
 import {
-    ArrayRecord, INTERLEAVED_LAYOUTS, componentBytes, isPacked, readElement, readIndex,
+    INTERLEAVED_LAYOUTS, componentBytes, isPacked, readElement, readIndex,
 } from './arrays.js';
 import { EMPTY_STORE, createBufferObject, widenWritten } from './objects.js';
 import { SIZED_FORMATS, TEX } from './formats.js';
@@ -242,9 +241,6 @@ const fillZeros = (write, address, length)=>{
     }
 };
 
-/** The last shape numbered, of any context's draws (`drawnShape`): 0 is none. */
-let shapesDrawn = 0;
-
 /** @type {Instancing} */
 const ONE_INSTANCE = Object.freeze({ instances: 1, baseInstance: 0 });
 
@@ -400,6 +396,15 @@ const ARRAY_OF_CAP = new Map(Object.entries(ARRAYS).reverse()
     .map(([name, spec])=>[spec.enable, name]));
 
 /**
+ * @param {number} size
+ * @param {number} type
+ * @returns {import('./arrays.js').ArrayPointer}
+ */
+function createPointer(size, type){
+    return { size, type, stride: 0, pointer: 0, buffer: 0, normalised: 0, divisor: 0 };
+}
+
+/**
  * @param {any} context
  * @param {import('./kernel.js').ContextKernel} kernel
  */
@@ -407,27 +412,18 @@ const ARRAY_OF_CAP = new Map(Object.entries(ARRAYS).reverse()
 export function installArrayCalls(context, kernel){
     const { enter, setError, record, setState, setValue, lose } = kernel;
 
-    /** Raised by every change of an array but of where it lies (`ArrayRecord`). */
-    const shapes = kernel.side.arrayShapes ??= new Mark();
-    /** @type {Record<string, ArrayRecord>} */
+    /** @type {Record<string, import('./arrays.js').ArrayPointer>} */
     const pointers = {
-        vertex: new ArrayRecord(shapes, 4, GL.FLOAT),
-        normal: new ArrayRecord(shapes, 3, GL.FLOAT),
-        color: new ArrayRecord(shapes, 4, GL.FLOAT),
-        index: new ArrayRecord(shapes, 1, GL.FLOAT),
-        edgeFlag: new ArrayRecord(shapes, 1, GL.UNSIGNED_BYTE),
-        secondary: new ArrayRecord(shapes, 3, GL.FLOAT),
-        fogCoord: new ArrayRecord(shapes, 1, GL.FLOAT),
+        vertex: createPointer(4, GL.FLOAT),
+        normal: createPointer(3, GL.FLOAT),
+        color: createPointer(4, GL.FLOAT),
+        index: createPointer(1, GL.FLOAT),
+        edgeFlag: createPointer(1, GL.UNSIGNED_BYTE),
+        secondary: createPointer(3, GL.FLOAT),
+        fogCoord: createPointer(1, GL.FLOAT),
     };
-    /** The coordinate arrays, each with its unit's enable. */
-    const texCoordPointers = Array.from({ length: TEXTURE_COORDS },
-        ()=>new ArrayRecord(shapes, 4, GL.FLOAT));
-    // The other named arrays' enables are the context's state, and count the same.
-    for (const name of ['vertex', ...SOURCE_ARRAYS, 'edgeFlag', 'index'])
-    {
-        kernel.states.counted(record(ARRAYS[name].enable), shapes);
-    }
-    const arrayBuffer = record(GL.ARRAY_BUFFER_BINDING);
+    const texCoordPointers = Array.from({ length: TEXTURE_COORDS }, ()=>createPointer(4, GL.FLOAT));
+    const texCoordEnabled = new Array(TEXTURE_COORDS).fill(0);
     // The kinds whose conventional pointer normalises what it reads; a generic
     // write through the aliasing table overwrites the flag either way.
     pointers.normal.normalised = 1;
@@ -441,7 +437,7 @@ export function installArrayCalls(context, kernel){
     /** How many locks the arrays have had: the epoch the next one is. */
     let lockEpoch = 0;
 
-    /** @param {string} name @returns {ArrayRecord} */
+    /** @param {string} name @returns {import('./arrays.js').ArrayPointer} */
     const pointerOf = name=>(name === 'texCoord' ? texCoordPointers[clientActive] : pointers[name]);
 
     /**
@@ -479,9 +475,8 @@ export function installArrayCalls(context, kernel){
         }
         if (name === 'texCoord')
         {
-            mirrorOne(GL.TEXTURE_COORD_ARRAY, pointer.enabled);
+            mirrorOne(GL.TEXTURE_COORD_ARRAY, texCoordEnabled[clientActive]);
         }
-        pointer.mirrored = true;
     };
 
     /**
@@ -580,7 +575,7 @@ export function installArrayCalls(context, kernel){
             return;
         }
         keepPointer(name, clientActive, size, type, stride, address,
-            arrayBuffer.values[0]);
+            record(GL.ARRAY_BUFFER_BINDING).values[0]);
     }
 
     /**
@@ -599,8 +594,7 @@ export function installArrayCalls(context, kernel){
         pointer.pointer = address;
         pointer.buffer = buffer;
         pointer.normalised = spec.normalised ? 1 : 0;
-        // Most calls move an array alone, which the flat queries do not say.
-        if (!pointer.mirrored && (name !== 'texCoord' || unit === clientActive))
+        if (name !== 'texCoord' || unit === clientActive)
         {
             mirror(name);
         }
@@ -638,7 +632,7 @@ export function installArrayCalls(context, kernel){
         }
         if (array === 'texCoord')
         {
-            texCoordPointers[clientActive].enabled = value;
+            texCoordEnabled[clientActive] = value;
         }
         setValue(cap, value);
     }
@@ -706,7 +700,7 @@ export function installArrayCalls(context, kernel){
         }
         for (let unit = 0; unit < TEXTURE_COORDS; unit++)
         {
-            if (texCoordPointers[unit].enabled === 0)
+            if (texCoordEnabled[unit] === 0)
             {
                 continue;
             }
@@ -728,12 +722,6 @@ export function installArrayCalls(context, kernel){
      * @type {import('./gpu-layout.js').ArrayRequest[]}
      */
     const drawn = DRAW_ARRAYS.map(({ name })=>({ name, pointer: null, normalised: false }));
-    /** The arrays' version `drawn` was filled at, and whether under a program. */
-    let drawnAt = -1;
-    let drawnProgrammed = false;
-    /** The number of what it holds, no other list's (`DrawRequest`'s `shape`). */
-    let drawnShape = 0;
-    const vertexProgram = record(GL.VERTEX_PROGRAM_ARB);
 
     /**
      * The enabled arrays as a renderer takes them, the vertex array first.
@@ -746,15 +734,8 @@ export function installArrayCalls(context, kernel){
      * @returns {import('./gpu-layout.js').ArrayRequest[]}  `drawn`, the vertex array's on
      */
     function enabledArrays(){
-        const programs = vertexProgram.values[0] !== 0 || kernel.side.glslExecutable?.()
-            ? kernel.side.programs ?? null : null;
-        if (drawnAt === shapes.version && drawnProgrammed === (programs !== null))
-        {
-            return drawn;
-        }
-        drawnAt = shapes.version;
-        drawnProgrammed = programs !== null;
-        drawnShape = shapesDrawn = shapesDrawn + 1 | 0 || 1;
+        const programs = record(GL.VERTEX_PROGRAM_ARB).values[0] !== 0
+            || kernel.side.glslExecutable?.() ? kernel.side.programs ?? null : null;
         for (let k = 0; k < DRAW_ARRAYS.length; k++)
         {
             const { conventional, unit, generic } = DRAW_ARRAYS[k];
@@ -763,7 +744,7 @@ export function installArrayCalls(context, kernel){
                 : unit >= 0 ? texCoordPointers[unit] : null;
             const enabled = conventional !== null
                 ? record(ARRAYS[conventional].enable).values[0] !== 0
-                : unit >= 0 && texCoordPointers[unit].enabled !== 0;
+                : unit >= 0 && texCoordEnabled[unit] !== 0;
             const named = programs && generic >= 0 ? programs.genericArray(generic) : null;
             // The vertex array is read when it is on or no generic one takes its place.
             if (pointer && (enabled || (k === 0 && !named)))
@@ -873,7 +854,6 @@ export function installArrayCalls(context, kernel){
         request.count = count;
         request.indices = indices;
         request.arrays = arrays;
-        request.shape = drawnShape;
         request.baseVertex = indexed?.baseVertex ?? 0;
         request.instances = instancing.instances;
         request.baseInstance = instancing.baseInstance;
@@ -922,7 +902,7 @@ export function installArrayCalls(context, kernel){
      *
      * @type {import('./gpu.js').DrawRequest & { indices: any }}
      */
-    const drawRequest = { mode: 0, first: 0, count: 0, indices: null, arrays: drawn, shape: 0,
+    const drawRequest = { mode: 0, first: 0, count: 0, indices: null, arrays: drawn,
         baseVertex: 0, instances: 1, baseInstance: 0, drawID: 0, captured: undefined,
         lock: null, read: readGuest, keep: null, bufferObject };
     /**
@@ -1071,7 +1051,7 @@ export function installArrayCalls(context, kernel){
      * a conventional write lands where the generic queries read.
      *
      * @param {number} index
-     * @returns {ArrayRecord | null}
+     * @returns {import('./arrays.js').ArrayPointer | null}
      */
     const aliasRecord = index=>{
         if (index >= 8 && index < 8 + TEXTURE_COORDS)
@@ -1087,7 +1067,7 @@ export function installArrayCalls(context, kernel){
         if (index >= 8 && index < 8 + TEXTURE_COORDS)
         {
             const unit = index - 8;
-            texCoordPointers[unit].enabled = value;
+            texCoordEnabled[unit] = value;
             if (unit === clientActive)
             {
                 setValue(GL.TEXTURE_COORD_ARRAY, value);
@@ -1099,7 +1079,7 @@ export function installArrayCalls(context, kernel){
 
     /** @param {number} index @returns {number} */
     const aliasEnabled = index=>index >= 8 && index < 8 + TEXTURE_COORDS
-        ? texCoordPointers[index - 8].enabled
+        ? texCoordEnabled[index - 8]
         : record(ARRAYS[/** @type {string} */ (conventionalName(index))].enable).values[0];
 
     /**
@@ -1217,12 +1197,13 @@ export function installArrayCalls(context, kernel){
 
     /**
      * The array pointers as they are now, for a vertex array object or the
-     * client attribute stack to keep.
+     * client attribute stack to keep: each a record of numbers, copied
+     * field by field.
      *
-     * @param {Record<string, ArrayRecord>} from
+     * @param {Record<string, import('./arrays.js').ArrayPointer>} from
      */
     const pointersNow = from=>Object.fromEntries(
-        Object.entries(from).map(([name, pointer])=>[name, pointer.saved()]));
+        Object.entries(from).map(([name, pointer])=>[name, { ...pointer }]));
 
     /**
      * Whether a map of `bits` is refused for the store's flags (4.4): what
@@ -1447,7 +1428,8 @@ export function installArrayCalls(context, kernel){
                 values: new Map(VERTEX_ARRAY_OBJECT_QUERIES.map(query=>
                     [query, [...record(query).values]])),
                 pointers: pointersNow(pointers),
-                texCoordPointers: texCoordPointers.map(pointer=>pointer.saved()),
+                texCoordPointers: texCoordPointers.map(pointer=>({ ...pointer })),
+                texCoordEnabled: [...texCoordEnabled],
                 programs: kernel.side.saveClientPrograms(GL.CLIENT_VERTEX_ARRAY_BIT),
             };
         },
@@ -1470,6 +1452,9 @@ export function installArrayCalls(context, kernel){
             texCoordPointers.forEach((pointer, i)=>{
                 Object.assign(pointer, state.texCoordPointers[i]);
             });
+            state.texCoordEnabled.forEach((/** @type {number} */ v, /** @type {number} */ i)=>{
+                texCoordEnabled[i] = v;
+            });
             for (const name of Object.keys(ARRAYS))
             {
                 mirror(name);
@@ -1485,7 +1470,8 @@ export function installArrayCalls(context, kernel){
             }
             return {
                 pointers: pointersNow(pointers),
-                texCoordPointers: texCoordPointers.map(pointer=>pointer.saved()),
+                texCoordPointers: texCoordPointers.map(pointer=>({ ...pointer })),
+                texCoordEnabled: [...texCoordEnabled],
                 clientActive,
                 locked,
             };
@@ -1503,6 +1489,9 @@ export function installArrayCalls(context, kernel){
             }
             texCoordPointers.forEach((pointer, i)=>{
                 Object.assign(pointer, saved.texCoordPointers[i]);
+            });
+            saved.texCoordEnabled.forEach((/** @type {number} */ v, /** @type {number} */ i)=>{
+                texCoordEnabled[i] = v;
             });
             clientActive = saved.clientActive;
             locked = saved.locked;
@@ -1995,31 +1984,6 @@ export function installArrayCalls(context, kernel){
      * @returns {Uint32Array}
      */
     function drawSources(){
-        readSources();
-        sources[0] = arrayBuffer.values[0];
-        sources[1] = elementBuffer.values[0];
-        sources[2] = clientActive;
-        sources[5] = currentProgram.values[0];
-        sources[6] = drawFramebuffer.values[0];
-        sources[7] = readFramebuffer.values[0];
-        sources[8] = kernel.inPrimitive() ? 1 : 0;
-        return sources;
-    }
-    Object.defineProperty(context, 'drawSources', { get: drawSources });
-    const elementBuffer = record(GL.ELEMENT_ARRAY_BUFFER_BINDING);
-    const currentProgram = record(GL.CURRENT_PROGRAM);
-    const drawFramebuffer = record(GL.FRAMEBUFFER_BINDING);
-    const readFramebuffer = record(GL.READ_FRAMEBUFFER_BINDING);
-    /** The arrays' version its words of them were read at. */
-    let sourcesAt = -1;
-
-    /** Its words of the arrays, enabled and client, read again only once one changed. */
-    function readSources(){
-        if (sourcesAt === shapes.version)
-        {
-            return;
-        }
-        sourcesAt = shapes.version;
         let enabled = enabledBit(GENERIC_OF.vertex, record(GL.VERTEX_ARRAY).values[0]);
         let client = clientBit(GENERIC_OF.vertex, pointers.vertex);
         for (let k = 0; k < SOURCE_ARRAYS.length; k++)
@@ -2030,7 +1994,7 @@ export function installArrayCalls(context, kernel){
         }
         for (let unit = 0; unit < TEXTURE_COORDS; unit++)
         {
-            enabled |= enabledBit(GL_ARRAY_BIT.TEXTURE + unit, texCoordPointers[unit].enabled);
+            enabled |= enabledBit(GL_ARRAY_BIT.TEXTURE + unit, texCoordEnabled[unit]);
             client |= clientBit(GL_ARRAY_BIT.TEXTURE + unit, texCoordPointers[unit]);
         }
         const generic = kernel.side.programs?.attribArrays ?? NO_GENERIC;
@@ -2046,9 +2010,18 @@ export function installArrayCalls(context, kernel){
         client |= clientBit(GL_ARRAY_BIT.EDGE_FLAG, pointers.edgeFlag);
         enabled |= enabledBit(GL_ARRAY_BIT.INDEX, record(GL.INDEX_ARRAY).values[0]);
         client |= clientBit(GL_ARRAY_BIT.INDEX, pointers.index);
+        sources[0] = record(GL.ARRAY_BUFFER_BINDING).values[0];
+        sources[1] = record(GL.ELEMENT_ARRAY_BUFFER_BINDING).values[0];
+        sources[2] = clientActive;
         sources[3] = enabled;
         sources[4] = client;
+        sources[5] = record(GL.CURRENT_PROGRAM).values[0];
+        sources[6] = record(GL.FRAMEBUFFER_BINDING).values[0];
+        sources[7] = record(GL.READ_FRAMEBUFFER_BINDING).values[0];
+        sources[8] = kernel.inPrimitive() ? 1 : 0;
+        return sources;
     }
+    Object.defineProperty(context, 'drawSources', { get: drawSources });
 
     /** The conventional array of a pointer call's kind. */
     const POINTER_NAMES = /** @type {Record<number, string>} */ ({
@@ -2328,7 +2301,7 @@ export function installArrayCalls(context, kernel){
             const set = (/** @type {number} */ cap, /** @type {boolean} */ on)=>{
                 if (cap === GL.TEXTURE_COORD_ARRAY)
                 {
-                    texCoordPointers[clientActive].enabled = on ? 1 : 0;
+                    texCoordEnabled[clientActive] = on ? 1 : 0;
                 }
                 setValue(cap, on ? 1 : 0);
             };
@@ -2389,8 +2362,8 @@ export function installArrayCalls(context, kernel){
             {
                 context.glFogCoordfEXT(vertex.fogCoord);
             }
-            texCoordPointers.forEach(({ enabled }, unit)=>{
-                if (enabled)
+            texCoordEnabled.forEach((on, unit)=>{
+                if (on)
                 {
                     context.glMultiTexCoord4fARB(GL.TEXTURE0 + unit, ...vertex.texCoords[unit]);
                 }
@@ -2440,8 +2413,8 @@ export function installArrayCalls(context, kernel){
          * @param {string} name
          */
         ringArrays(name){
-            readSources();
-            if ((sources[3] & sources[4]) !== 0)
+            const words = drawSources();
+            if ((words[3] & words[4]) !== 0)
             {
                 kernel.diverge(lateArrays.get(name) ?? lateArraysOf(name));
             }
@@ -2484,21 +2457,27 @@ export function installArrayCalls(context, kernel){
         },
 
         /**
-         * Keeps the indices of a ring's draw made by the twin alone, as the twin does.
+         * Takes the indices of a ring's draw into the kept ranges, on both sides at the record's
+         * turn: a draw may be left before it reaches its renderer, or be the twin's alone.
          *
          * @param {number} count @param {number} type @param {number} address
          * @param {ByteSource | undefined} copy  the run, where the draw hands its copy, and
          *     where in it @param {number} from
+         * @returns {import('./kept-ranges.js').KeptRange | null}
          */
         keepRing(count, type, address, copy, from){
-            if (kernel.keep && kernel.twinDraws())
+            if (!kernel.keep || !kernel.gpuBacked())
             {
-                RING_KEPT.at = address;
-                RING_KEPT.copy = copy;
-                RING_KEPT.from = from;
-                kernel.keep(indexKind(type), address, count * componentBytes(type), RING_KEPT);
-                RING_KEPT.copy = undefined;
+                return null;
             }
+            RING_KEPT.at = address;
+            RING_KEPT.copy = copy;
+            RING_KEPT.from = from;
+            const range = kernel.keep(indexKind(type), address, count * componentBytes(type),
+                RING_KEPT);
+            RING_KEPT.copy = undefined;
+            kernel.takeKept?.(range, type, count);
+            return range;
         },
 
         /**

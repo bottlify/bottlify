@@ -275,7 +275,6 @@ export function expandRow(row, width, bitCount, palette, out, rowAt = 0, outAt =
  *        The frames the device may still be working on when a presenting call
  *        answers; three by default, zero for no bound (see `latency.js`). One
  *        count for the run, as there is one queue.
- * @param {() => import('./device-answers.js').Asks | null} [options.frameEnds]  counts them owed
  * @param {() => import('./compose.js').WindowOrder} [options.windows]
  *        The run's top-level windows, the topmost first, each with its process
  *        (`user32/manager.js`): with them, the newest frame of each process is
@@ -325,8 +324,7 @@ export function createPresenter(options = {}){
     // Every presenting call of every machine counts against one bound: the
     // frames are all on the one queue.
     const latency = createFrameLatency({
-        queue, limit: options.maxFrameLatency, device: gpu, now,
-        ends: options.frameEnds,
+        queue, limit: options.maxFrameLatency, lost: gpu?.lost ?? null, now,
     });
     // The presenter still coalesces a burst of blits onto one flush; the pacer
     // only decides when that flush happens.

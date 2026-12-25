@@ -273,204 +273,14 @@ export function createS3tcDecoder(kind, width, height, into, order = 'rgba'){
 /** @param {number} byte @param {number} bits @returns {number} the nearest field of `bits` */
 const fieldOfByte = (byte, bits)=>Math.round(byte * ((1 << bits) - 1) / 255);
 
-/** A block's sixteen texels, a channel apart, and what the last `matched` made of it. */
-const REDS = new Int32Array(16);
-const GREENS = new Int32Array(16);
-const BLUES = new Int32Array(16);
-const ALPHAS = new Int32Array(16);
-const ENTRIES = new Int32Array(12);
-const MATCH = { indices: 0, error: 0 };
-/** A colour of three bytes as RGB565, each channel to the nearest of its steps.
- * @param {number} r @param {number} g @param {number} b */
-const packed = (r, g, b)=>((r * 62 + 255) / 510 | 0) << 11 | ((g * 126 + 255) / 510 | 0) << 5
-    | ((b * 62 + 255) / 510 | 0);
-/** @param {number} value */
-const toByte = value=>Math.max(0, Math.min(255, value));
-
 /**
- * The texels of the block each given the nearest of the colours two ends stand for, as
- * `colours` has them: the indices and the sum of the squared distances into `MATCH`.
- *
- * @param {number} c0 @param {number} c1 @param {boolean} four
- * @param {boolean} punch  a texel under half alpha takes the transparent entry
- */
-function matched(c0, c1, four, punch){
-    for (let channel = 0; channel < 3; channel++)
-    {
-        const shift = channel === 0 ? 11 : channel === 1 ? 5 : 0;
-        const max = channel === 1 ? 63 : 31;
-        const v0 = c0 >> shift & max;
-        const v1 = c1 >> shift & max;
-        ENTRIES[channel] = (v0 * 510 + max) / (2 * max) | 0;
-        ENTRIES[3 + channel] = (v1 * 510 + max) / (2 * max) | 0;
-        ENTRIES[6 + channel] = four ? ((2 * v0 + v1) * 510 + 3 * max) / (6 * max) | 0
-            : ((v0 + v1) * 255 + max) / (2 * max) | 0;
-        ENTRIES[9 + channel] = ((v0 + 2 * v1) * 510 + 3 * max) / (6 * max) | 0;
-    }
-    const entries = four ? 4 : 3;
-    let indices = 0;
-    let error = 0;
-    for (let k = 0; k < 16; k++)
-    {
-        if (punch && ALPHAS[k] < 128)
-        {
-            indices |= 3 << k * 2;
-            continue;
-        }
-        let best = 0;
-        let least = 1 << 30;
-        for (let entry = 0; entry < entries; entry++)
-        {
-            const r = ENTRIES[entry * 3] - REDS[k];
-            const g = ENTRIES[entry * 3 + 1] - GREENS[k];
-            const b = ENTRIES[entry * 3 + 2] - BLUES[k];
-            const distance = r * r + g * g + b * b;
-            if (distance < least)
-            {
-                least = distance;
-                best = entry;
-            }
-        }
-        indices |= best << k * 2;
-        error += least;
-    }
-    MATCH.indices = indices;
-    MATCH.error = error;
-}
-
-/**
- * The ends of the block's colours, as two RGB565 in one number: its outermost texels along the
- * axis its colours lie on, found by three steps of the power method on their covariance.
- *
- * @param {boolean} punch  a texel under half alpha has no colour
- */
-function endsOf(punch){
-    let [n, r, g, b] = [0, 0, 0, 0];
-    for (let k = 0; k < 16; k++)
-    {
-        if (!punch || ALPHAS[k] >= 128)
-        {
-            n++;
-            r += REDS[k];
-            g += GREENS[k];
-            b += BLUES[k];
-        }
-    }
-    if (n === 0)
-    {
-        return 0;
-    }
-    r = r / n | 0;
-    g = g / n | 0;
-    b = b / n | 0;
-    let [rr, gg, bb, rg, rb, gb] = [0, 0, 0, 0, 0, 0];
-    for (let k = 0; k < 16; k++)
-    {
-        if (!punch || ALPHAS[k] >= 128)
-        {
-            const dr = REDS[k] - r;
-            const dg = GREENS[k] - g;
-            const db = BLUES[k] - b;
-            rr += dr * dr;
-            gg += dg * dg;
-            bb += db * db;
-            rg += dr * dg;
-            rb += dr * db;
-            gb += dg * db;
-        }
-    }
-    // The covariance's row of the channel that moves most: never across the axis.
-    let [vr, vg, vb] = rr >= gg && rr >= bb ? [rr, rg, rb] : gg >= bb ? [rg, gg, gb]
-        : [rb, gb, bb];
-    for (let step = 0; step < 4; step++)
-    {
-        // No channel past 255, so the products below stay within 32 bits.
-        const scale = (Math.max(Math.abs(vr), Math.abs(vg), Math.abs(vb)) / 256 | 0) + 1;
-        vr = vr / scale | 0;
-        vg = vg / scale | 0;
-        vb = vb / scale | 0;
-        if (step === 3)
-        {
-            break;
-        }
-        const x = vr * rr + vg * rg + vb * rb;
-        const y = vr * rg + vg * gg + vb * gb;
-        vb = vr * rb + vg * gb + vb * bb;
-        vr = x;
-        vg = y;
-    }
-    let least = 1 << 30;
-    let most = -(1 << 30);
-    let low = 0;
-    let high = 0;
-    for (let k = 0; k < 16; k++)
-    {
-        if (!punch || ALPHAS[k] >= 128)
-        {
-            const along = REDS[k] * vr + GREENS[k] * vg + BLUES[k] * vb;
-            if (along < least)
-            {
-                least = along;
-                low = k;
-            }
-            if (along > most)
-            {
-                most = along;
-                high = k;
-            }
-        }
-    }
-    return packed(REDS[high], GREENS[high], BLUES[high]) << 16
-        | packed(REDS[low], GREENS[low], BLUES[low]);
-}
-
-/**
- * The ends that fit the block best for the indices it has, by least squares, as two RGB565 in
- * one number; `ends` itself where every texel has one index.
- *
- * @param {number} ends @param {number} indices
- */
-function refined(ends, indices){
-    let [aa, ab, bb] = [0, 0, 0];
-    let [r0, g0, b0, r1, g1, b1] = [0, 0, 0, 0, 0, 0];
-    for (let k = 0; k < 16; k++)
-    {
-        const index = indices >>> k * 2 & 3;
-        // How many thirds of the first end the entry is; the rest is of the second.
-        const a = index === 0 ? 3 : index === 1 ? 0 : 4 - index;
-        const b = 3 - a;
-        aa += a * a;
-        ab += a * b;
-        bb += b * b;
-        r0 += a * REDS[k];
-        g0 += a * GREENS[k];
-        b0 += a * BLUES[k];
-        r1 += b * REDS[k];
-        g1 += b * GREENS[k];
-        b1 += b * BLUES[k];
-    }
-    const whole = aa * bb - ab * ab;
-    if (whole === 0)
-    {
-        return ends;
-    }
-    return packed(toByte((r0 * bb - r1 * ab) * 3 / whole | 0),
-        toByte((g0 * bb - g1 * ab) * 3 / whole | 0),
-        toByte((b0 * bb - b1 * ab) * 3 / whole | 0)) << 16
-        | packed(toByte((r1 * aa - r0 * ab) * 3 / whole | 0),
-            toByte((g1 * aa - g0 * ab) * 3 / whole | 0),
-            toByte((b1 * aa - b0 * ab) * 3 / whole | 0));
-}
-
-/** @param {number} ends  two RGB565 @returns {number} the same, the second first */
-const swapped = ends=>ends << 16 | ends >>> 16;
-
-/**
- * Encodes RGBA texels into S3TC blocks: a block's colours placed between two ends on the axis
- * they lie on, moved once to fit better, each texel the nearest of the colours the block decodes
- * to. A block that is one colour decodes back to that colour as far as RGB565 holds it; DXT1
- * keeps a texel under half alpha transparent. Whole numbers of 32 bits throughout, as the GPU's
- * encoder has them (`graphics/webgpu/internal/block-encoder.js`), which gives the same blocks.
+ * Encodes RGBA texels into S3TC blocks with a range fit: a block's colours
+ * placed between its two most distant ones, each texel the nearest of the
+ * colours the block decodes to. A block that is one colour decodes back to
+ * that colour as far as RGB565 holds it; DXT1 keeps a texel under half alpha
+ * transparent. `blocks`, when given, are the only ones written into `into`
+ * (the rest keep their bytes): a copy into part of a surface leaves the
+ * blocks it does not touch as they were rather than re-encoded.
  *
  * @param {Uint8Array} texels  width x height RGBA
  * @param {S3tcKind} kind
@@ -478,7 +288,7 @@ const swapped = ends=>ends << 16 | ends >>> 16;
  * @param {number} height
  * @param {Uint8Array} into  compressedBytes(kind, width, height) bytes
  * @param {{ left: number, top: number, right: number, bottom: number }} [blocks]
- *        in blocks, right and bottom exclusive: the only ones written, the rest left as they were
+ *        in blocks, right and bottom exclusive
  * @param {'rgba' | 'bgra'} [order]  Colour channels as held by the source.
  */
 export function encodeS3tc(texels, kind, width, height, into, blocks, order = 'rgba'){
@@ -489,65 +299,94 @@ export function encodeS3tc(texels, kind, width, height, into, blocks, order = 'r
     const across = Math.ceil(width / 4);
     const view = new DataView(into.buffer, into.byteOffset, into.byteLength);
     const area = blocks ?? { left: 0, top: 0, right: across, bottom: Math.ceil(height / 4) };
+    /** @type {number[][]} */
+    const block = Array.from({ length: 16 }, ()=>[0, 0, 0, 0]);
+    const palette = new Uint8Array(16);
+    const alphas = new Uint8Array(16);
+    /** @param {number[]} p @returns {number} */
+    const to565 = p=>fieldOfByte(p[0], 5) << 11 | fieldOfByte(p[1], 6) << 5 | fieldOfByte(p[2], 5);
     for (let by = area.top; by < area.bottom; by++)
     {
         for (let bx = area.left; bx < area.right; bx++)
         {
-            let punch = false;
             for (let k = 0; k < 16; k++)
             {
                 const x = Math.min(width - 1, bx * 4 + (k & 3));
                 const y = Math.min(height - 1, by * 4 + (k >> 2));
                 const at = (y * width + x) * 4;
-                REDS[k] = texels[at + red];
-                GREENS[k] = texels[at + 1];
-                BLUES[k] = texels[at + blue];
-                ALPHAS[k] = texels[at + 3];
-                punch ||= dxt1 && ALPHAS[k] < 128;
+                const texel = block[k];
+                texel[0] = texels[at + red];
+                texel[1] = texels[at + 1];
+                texel[2] = texels[at + blue];
+                texel[3] = alphas[k] = texels[at + 3];
             }
-            let ends = endsOf(punch);
-            // Four colours want the first end above the second; three and transparent the other.
-            if (punch ? ends >>> 16 > (ends & 0xffff) : ends >>> 16 < (ends & 0xffff))
+            const start = (by * across + bx) * blockBytes;
+            into.fill(0, start, start + blockBytes);
+            const punch = dxt1 && block.some(t=>t[3] < 128);
+            const lit = block.filter(t=>!punch || t[3] >= 128);
+            // The two farthest apart: a bounding box's corners miss colours
+            // whose channels run against each other.
+            const none = [0, 0, 0];
+            let ends = [lit[0] ?? none, lit[0] ?? none];
+            let spread = -1;
+            for (const p of lit)
             {
-                ends = swapped(ends);
-            }
-            const four = !punch && (!dxt1 || ends >>> 16 > (ends & 0xffff));
-            matched(ends >>> 16, ends & 0xffff, four, punch);
-            let { indices } = MATCH;
-            const { error } = MATCH;
-            if (four && error > 0)
-            {
-                let better = refined(ends, indices);
-                if (better >>> 16 < (better & 0xffff))
+                for (const q of lit)
                 {
-                    better = swapped(better);
-                }
-                if (better >>> 16 !== (better & 0xffff))
-                {
-                    matched(better >>> 16, better & 0xffff, true, false);
-                    if (MATCH.error < error)
+                    const d = (p[0] - q[0]) ** 2 + (p[1] - q[1]) ** 2 + (p[2] - q[2]) ** 2;
+                    if (d > spread)
                     {
-                        ends = better;
-                        ({ indices } = MATCH);
+                        spread = d;
+                        ends = [p, q];
                     }
                 }
             }
-            const start = (by * across + bx) * blockBytes;
+            let c0 = to565(ends[0]);
+            let c1 = to565(ends[1]);
+            // Four colours want c0 > c1; three and transparent want c0 <= c1.
+            if (punch ? c0 > c1 : c0 < c1)
+            {
+                [c0, c1] = [c1, c0];
+            }
+            const four = !dxt1 || c0 > c1;
+            colours(c0, c1, four, palette);
+            // Three-colour mode's fourth entry is transparent: only a hole takes it.
+            const choices = four ? 4 : 3;
+            let indices = 0;
+            for (let k = 0; k < 16; k++)
+            {
+                const t = block[k];
+                let best = 3;
+                if (!punch || t[3] >= 128)
+                {
+                    let error = Infinity;
+                    for (let i = 0; i < choices; i++)
+                    {
+                        const e = (palette[i * 4] - t[0]) ** 2 + (palette[i * 4 + 1] - t[1]) ** 2
+                            + (palette[i * 4 + 2] - t[2]) ** 2;
+                        if (e < error)
+                        {
+                            error = e;
+                            best = i;
+                        }
+                    }
+                }
+                indices |= best << (k * 2);
+            }
             const colourAt = dxt1 ? start : start + 8;
-            view.setUint16(colourAt, ends >>> 16, true);
-            view.setUint16(colourAt + 2, ends & 0xffff, true);
+            view.setUint16(colourAt, c0, true);
+            view.setUint16(colourAt + 2, c1, true);
             view.setUint32(colourAt + 4, indices >>> 0, true);
             if (kind === 'dxt3')
             {
-                into.fill(0, start, start + 8);
                 for (let k = 0; k < 16; k++)
                 {
-                    into[start + (k >> 1)] |= fieldOfByte(ALPHAS[k], 4) << ((k & 1) * 4);
+                    into[start + (k >> 1)] |= fieldOfByte(alphas[k], 4) << ((k & 1) * 4);
                 }
             }
             else if (kind === 'dxt5')
             {
-                encodeAlphaBlock(ALPHAS, into, start);
+                encodeAlphaBlock(alphas, into, start);
             }
         }
     }

@@ -70,24 +70,3 @@ test('a thread that was busy is not a GPU that owes', async()=>{
     await passes(200);
     assert.deepEqual(said, []);
 });
-
-test('what is asked at every frame is said when one is owed for long, and not while they come',
-    async()=>{
-        /** @type {string[]} */
-        const said = [];
-        const answers = createDeviceAnswers({ device: {}, say: detail=>said.push(detail),
-            after: 60 });
-        const ends = answers.counted('the end of a frame');
-        // Always one or two owed, and none for long.
-        ends.asked();
-        for (let frame = 0; frame < 12; frame++)
-        {
-            ends.asked();
-            await passes(15);
-            ends.answered();
-        }
-        assert.deepEqual(said, []);
-        await passes(200);
-        assert.equal(said.length, 1);
-        assert.match(said[0], /owed the end of a frame for .* 0 answers more/);
-    });

@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+
 /**
  * Texture upload, by the path that survives a paravirtualised driver chain.
  *
@@ -26,9 +27,6 @@
 
 /** `copyBufferToTexture` requires the source pitch to be a multiple of this. */
 export const COPY_BYTES_PER_ROW_ALIGNMENT = 256;
-/** The bytes before texels to be made blocks, which say what they are: a uniform binding's
- * alignment. */
-export const ENCODE_HEAD = 256;
 
 /**
  * Block size by BC family (the part of the name before the first dash) or, for
@@ -178,71 +176,38 @@ function blockInfoOf(format){
 }
 
 /**
- * Rows from `offset` in `data` into a mapped (zeroed) staging buffer at `at`, each at the pitch
- * a copy asks for.
+ * Write rows into the freshly mapped (zeroed) staging buffer. Nothing
+ * else owns the packed image, even while the upload is being prepared.
  *
- * @param {Uint8Array} packed @param {number} at
- * @param {Uint8Array} data @param {number} offset
- * @param {number} rows @param {number} bytesPerRow @param {number} alignedBytesPerRow
+ * @param {Uint8Array} packed
+ * @param {Uint8Array} data
+ * @param {{ rows: number, bytesPerRow: number, alignedBytesPerRow: number,
+ *           offset?: number }} layout
  */
-export function repackRows(packed, at, data, offset, rows, bytesPerRow, alignedBytesPerRow){
-    if (bytesPerRow === alignedBytesPerRow || rows === 1)
+export function repackRows(packed, data, layout){
+    const offset = layout.offset === undefined ? 0 : layout.offset;
+    if (layout.bytesPerRow === layout.alignedBytesPerRow)
     {
-        putPart(packed, at, data, offset, rows * bytesPerRow);
+        const length = layout.rows * layout.bytesPerRow;
+        packed.set(offset === 0 && length === data.byteLength ? data
+            : data.subarray(offset, offset + length));
         return;
     }
-    for (let row = 0; row < rows; row++)
+    for (let row = 0; row < layout.rows; row++)
     {
-        putPart(packed, at + row * alignedBytesPerRow, data, offset + row * bytesPerRow,
-            bytesPerRow);
+        const from = offset + row * layout.bytesPerRow;
+        packed.set(data.subarray(from, from + layout.bytesPerRow), row * layout.alignedBytesPerRow);
     }
 }
-
-/** The most bytes copied one by one: a view of a row that short is more made than moved. */
-const MOVED_BY_ONE = 256;
-
-/**
- * @param {Uint8Array} into @param {number} at @param {Uint8Array} from @param {number} start
- * @param {number} length
- */
-function putPart(into, at, from, start, length){
-    if (start === 0 && length === from.length)
-    {
-        into.set(from, at);
-        return;
-    }
-    if (length > MOVED_BY_ONE)
-    {
-        into.set(from.subarray(start, start + length), at);
-        return;
-    }
-    for (let k = 0; k < length; k++)
-    {
-        into[at + k] = from[start + k];
-    }
-}
-
-/** @param {number} bytes  of a row @returns {number} as a copy's rows lie */
-const aligned = bytes=>Math.ceil(bytes / COPY_BYTES_PER_ROW_ALIGNMENT)
-    * COPY_BYTES_PER_ROW_ALIGNMENT;
-
-/** @typedef {{ buffer: any, offset: number, bytes: Uint8Array, words: Uint32Array }} Place */
-/**
- * The texels staged there made blocks before the copy, `outPitch` bytes a row of them: answers
- * the buffer they are in.
- *
- * @typedef {(staging: Place, request: any, columns: number, rows: number, pitch: number,
- *     outPitch: number) => any} EncodeBlocks
- */
 
 /**
  * @param {Object} options
- * @param {Pick<import('../contract.js').GpuQueueLike, 'writeTexture'>} options.queue
- * @param {(bytes: number)=>Place} options.staging  mapped, written before the next is asked for
- * @param {(source: any, destination: any, size: any, direct: boolean)=>void} options.encodeCopy
- *     reads what it is handed at once; `direct`: such texels may also be written to the queue
- * @param {EncodeBlocks} options.encodeBlocks
- * @param {(record: any)=>void} [options.onUpload]  told each upload, by a record filled again
+ * @param {import('../contract.js').GpuDeviceLike} options.device
+ * @param {import('../contract.js').GpuQueueLike} options.queue
+ * @param {(source: any, destination: any, size: any)=>void} options.encodeCopy
+ * @param {number} [options.stagingUsage]
+ * @param {(record: any)=>void} [options.onUpload]  told each upload, its record filled again by
+ *     the next
  * @returns {(request: any)=>void}
  */
 export function createTextureUploader(options){
@@ -253,8 +218,6 @@ export function createTextureUploader(options){
         aspect: /** @type {const} */ ('all') };
     const size = { width: 0, height: 0, depthOrArrayLayers: 1 };
     const layout = { offset: 0, bytesPerRow: 0, rowsPerImage: 0 };
-    const source = { buffer: /** @type {any} */ (null), offset: 0, bytesPerRow: 0,
-        rowsPerImage: 0 };
     /** What `onUpload` is told, filled again by each upload. */
     const record = { staged: false, bytes: 0, format: '' };
     /** @param {boolean} staged @param {number} bytes @param {string} format */
@@ -268,47 +231,10 @@ export function createTextureUploader(options){
         }
     };
 
-    /**
-     * Plain texels sent as the blocks the GPU makes of them (`block-encoder.js`): one image, its
-     * rows after room for a head that tells the pass what they are.
-     *
-     * @param {any} request @param {number} columns @param {number} rows  of blocks
-     * @param {number} bytesPerBlock
-     */
-    const encoded = (request, columns, rows, bytesPerBlock)=>{
-        const { height, data } = request;
-        const bytesPerRow = request.bytesPerRow ?? request.width * 4;
-        const pitch = aligned(bytesPerRow);
-        const outPitch = aligned(columns * bytesPerBlock);
-        const bytes = ENCODE_HEAD + height * pitch;
-        const staging = options.staging(bytes);
-        repackRows(staging.bytes, staging.offset + ENCODE_HEAD, data, request.offset ?? 0, height,
-            bytesPerRow, pitch);
-        origin.x = request.origin?.x ?? 0;
-        origin.y = request.origin?.y ?? 0;
-        origin.z = request.origin?.z ?? 0;
-        destination.texture = request.texture;
-        destination.mipLevel = request.mipLevel ?? 0;
-        size.width = columns * 4;
-        size.height = rows * 4;
-        size.depthOrArrayLayers = 1;
-        source.buffer = options.encodeBlocks(staging, request, columns, rows, pitch, outPitch);
-        source.offset = 0;
-        source.bytesPerRow = outPitch;
-        source.rowsPerImage = rows;
-        options.encodeCopy(source, destination, size, false);
-        said(true, bytes, request.format);
-    };
-
     return function upload(request){
         const info = blockInfo(request.format);
         const columns = Math.ceil(request.width / info.blockWidth);
         const rows = Math.ceil(request.height / info.blockHeight);
-        if (request.encode !== undefined)
-        {
-            encoded(request, columns, rows, info.bytesPerBlock);
-            return;
-        }
         const bytesPerRow = request.bytesPerRow === undefined
             ? columns * info.bytesPerBlock
             : request.bytesPerRow;
@@ -356,16 +282,32 @@ export function createTextureUploader(options){
             return;
         }
 
-        const alignedBytesPerRow = aligned(bytesPerRow);
+        const alignedBytesPerRow = Math.ceil(bytesPerRow / COPY_BYTES_PER_ROW_ALIGNMENT)
+            * COPY_BYTES_PER_ROW_ALIGNMENT;
         const bytes = rows * layers * alignedBytesPerRow;
-        const staging = options.staging(bytes);
-        repackRows(staging.bytes, staging.offset, data, offset, rows * layers, bytesPerRow,
-            alignedBytesPerRow);
-        source.buffer = staging.buffer;
-        source.offset = staging.offset;
-        source.bytesPerRow = alignedBytesPerRow;
-        source.rowsPerImage = rows;
-        options.encodeCopy(source, destination, size, !info.compressed);
+        const staging = options.device.createBuffer({
+            label: `staging:${request.format}`,
+            size: bytes,
+            usage: options.stagingUsage,
+            mappedAtCreation: true,
+        });
+        try
+        {
+            const mapped = new Uint8Array(staging.getMappedRange());
+            repackRows(mapped, data, { rows: rows * layers, bytesPerRow, alignedBytesPerRow,
+                offset });
+            staging.unmap();
+            // An encoder keeps its copy's descriptors until it is submitted: its own.
+            options.encodeCopy(
+                { buffer: staging, offset: 0, bytesPerRow: alignedBytesPerRow, rowsPerImage: rows },
+                { ...destination, origin: { ...origin } },
+                { ...size });
+        }
+        catch (e){
+            // A frame only owns the staging buffer once the copy is queued.
+            staging.destroy();
+            throw e;
+        }
         said(true, bytes, request.format);
     };
 }

@@ -166,8 +166,7 @@ test('a lost device, or a presenter that closes, lets every waiting call go', as
     const lost = new Promise(resolve=>{
         lose = resolve;
     });
-    const latency = createFrameLatency({ queue: gpu.queue, limit: 1, device: { lost },
-        now: ()=>0 });
+    const latency = createFrameLatency({ queue: gpu.queue, limit: 1, lost, now: ()=>0 });
     gpu.queue.submit([]);
     latency.queued();
     const waiting = watch(latency.queued());

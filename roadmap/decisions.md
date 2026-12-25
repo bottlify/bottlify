@@ -3434,14 +3434,6 @@ Duty 4's 879 against 605 and 621, Crysis 665 against 505; frames level or better
 the picture the same by eye. Eleven minutes of Call of Duty 4, 23 908 frames, met no device error.
 Other hardware is not tried: `graphics.compressedTextures: false` is the way back. *2026-12-24.*
 
-**A348. Texels a program asks its driver to compress are compressed, and lose what blocks lose.**
-`glTexImage2D` with an S3TC format and plain texels lay on the GPU as RGBA, four to eight times the
-memory the program asked for. The GPU makes the blocks now, by the encoder D3DX uses here; another
-driver's would be other blocks of the same picture. The generic formats are ours to choose: DXT1
-for RGB, DXT5 for RGBA. A texture written in part or drawn into after that goes back to texels and
-stays there: compressing it again at each write would lose more of the picture every time.
-*2026-12-25.*
-
 **A328. An executor is opened by need and let go by the lack of it, not by a thread's first wish.**
 One was asked for as soon as two threads were ready at once, or as the last run had them, and went
 only after ten seconds without one slice: a thread of a millisecond a second held a worker, its

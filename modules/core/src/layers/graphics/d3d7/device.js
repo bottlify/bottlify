@@ -83,8 +83,8 @@ import {
  */
 const FILTER_NUMBERING = Object.freeze({
     [D3DTSS.MAGFILTER]: {
-        stored: value=>(value === 5 ? 3 : value === 3 || value === 4 ? value + 1 : value),
-        read: value=>(value === 3 ? 5 : value === 4 || value === 5 ? value - 1 : value),
+        stored: value=>[value, value, value, 4, 5, 3][value] ?? value,
+        read: value=>[value, value, value, 5, 3, 4][value] ?? value,
     },
     [D3DTSS.MIPFILTER]: {
         stored: value=>(value - 1) >>> 0,
@@ -435,9 +435,12 @@ export function createDirect3D7(ddraw, services = {}){
      * @param {any} surface
      * @returns {any | null} the texture adapter, or null for a format the renderer cannot take
      */
-    const textureAdapterFor = surface=>textureAdapters.get(surface) ?? makeTextureAdapter(surface);
-    /** Apart from the look each draw makes. @param {any} surface */
-    const makeTextureAdapter = surface=>{
+    const textureAdapterFor = surface=>{
+        const existing = textureAdapters.get(surface);
+        if (existing)
+        {
+            return existing;
+        }
         const format = d3dFormatOf(surface.pixelFormat);
         if (format === null && renderer)
         {
@@ -524,15 +527,14 @@ export function createDirect3D7(ddraw, services = {}){
         {
             return null;
         }
-        for (let index = 0; index < adapter.levels.length; index++)
-        {
-            const now = adapter.levels[index].uniquenessValue();
+        adapter.levels.forEach((/** @type {any} */ level, /** @type {number} */ index)=>{
+            const now = level.uniquenessValue();
             if (now !== adapter.seen[index])
             {
                 adapter.seen[index] = now;
                 adapter.written(index, 0, null);
             }
-        }
+        });
         return adapter;
     };
 
@@ -945,11 +947,13 @@ export function createDirect3D7(ddraw, services = {}){
             }
         };
         /** @param {any} surface */
-        const targetAdapterFor = surface=>targetAdapters.get(surface.buffer)
-            ?? madeTargetAdapter(surface);
-        /** Apart from the look each draw makes. @param {any} surface */
-        const madeTargetAdapter = surface=>{
+        const targetAdapterFor = surface=>{
             const buffer = surface.buffer;
+            const existing = targetAdapters.get(buffer);
+            if (existing)
+            {
+                return existing;
+            }
             const show = ()=>device.present(buffer);
             const shared = sharedTargets.get(buffer);
             if (shared)
@@ -1150,11 +1154,7 @@ export function createDirect3D7(ddraw, services = {}){
             {
                 return;
             }
-            let at = strides.length - 1;
-            while (at >= 0 && strides[at][0] !== fvf)
-            {
-                at--;
-            }
+            const at = strides.findIndex(([seen])=>seen === fvf);
             if (at >= 0)
             {
                 strides.splice(at, 1);
@@ -1556,10 +1556,9 @@ export function createDirect3D7(ddraw, services = {}){
                 {
                     return DDERR_INVALIDPARAMS;
                 }
-                const held = Float32Array.from(matrix);
-                if (!recorded('transforms', key, held))
+                if (!recorded('transforms', key, Float32Array.from(matrix)))
                 {
-                    transforms.set(key, held);
+                    transforms.set(key, Float32Array.from(matrix));
                 }
                 return D3D_OK;
             },
@@ -1817,13 +1816,12 @@ export function createDirect3D7(ddraw, services = {}){
                 }
                 const states = stageStatesFor(stage);
                 // D3DTSS_ADDRESS sets both directions at once (d3dtypes.h).
-                const both = type === D3DTSS_ADDRESS;
-                const last = both ? D3DTSS.ADDRESSV : type;
-                if (!states.has(last) || (both && !states.has(D3DTSS.ADDRESSU)))
+                const types = type === D3DTSS_ADDRESS ? [D3DTSS.ADDRESSU, D3DTSS.ADDRESSV] : [type];
+                if (!types.every(each=>states.has(each)))
                 {
                     return DDERR_INVALIDPARAMS;
                 }
-                for (let each = both ? D3DTSS.ADDRESSU : last; each <= last; each++)
+                for (const each of types)
                 {
                     const stored = FILTER_NUMBERING[each]?.stored(value >>> 0) ?? value >>> 0;
                     if (!recorded('stageStates', (stage << 8) | each, stored))

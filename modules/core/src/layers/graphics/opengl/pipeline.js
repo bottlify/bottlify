@@ -136,8 +136,6 @@ import { stippleKeeps } from './legacy-state.js';
 
 /**
  * @typedef {Object} Scene
- * @property {number} [version]  of the context's state it reads, the same while that is; absent:
- *     the scene was made for this draw alone
  * @property {ArrayLike<number>} modelview
  * @property {ArrayLike<number>} projection
  * @property {import('./matrix.js').Matrices} matrices  the context's matrices, whose version

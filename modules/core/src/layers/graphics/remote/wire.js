@@ -42,7 +42,7 @@ const INLINE_STRING = 0xfffffffe;
 const TAG = {
     UNDEFINED: 0, NULL: 1, FALSE: 2, TRUE: 3, INT: 4, DOUBLE: 5, STRING: 6, ARRAY: 7,
     OBJECT: 8, BYTES: 9, REF: 10, SERVICE: 11, NEW_SHAPE: 12, SHAPE: 13, FLAT: 14,
-    MAP: 15, SET: 16, PIECES: 17, LIST: 18, REFS: 19, PLACE: 20,
+    MAP: 15, SET: 16, PIECES: 17, LIST: 18, REFS: 19,
 };
 
 /**
@@ -137,11 +137,6 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
     /** @type {Map<string, number>} */
     const strings = new Map();
     let shapes = 0;
-    /** What the record being written teaches its reader, unlearnt where it is given up: the
-     * strings and shapes numbered before it, and the places it gave a shape. @type {Site[]} */
-    const taught = [];
-    let stringsBefore = 0;
-    let shapesBefore = 0;
 
     /** Where the batch's end is, counted from its start. */
     const length = ()=>done + at - from;
@@ -216,11 +211,6 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
         carry(encoded, 0, encoded.length);
         return numbered ? strings.size - 1 : -1;
     };
-    /** The least bytes of the program's a call hands over that go as their place, and who is told
-     * of each to lend it (`placing`). */
-    let placedFrom = Infinity;
-    /** @type {(address: number, length: number) => void} */
-    let placed = ()=>{};
     /** @param {ArrayBufferView | GuestSpan} array */
     const typed = array=>{
         const kind = array instanceof GuestSpan ? BYTE_KIND : KINDS.get(array.constructor) ?? -1;
@@ -232,16 +222,6 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
         if (!Number.isInteger(byteLength) || byteLength < 0 || byteLength > 0xffffffff)
         {
             throw new RangeError('remote: typed argument length does not fit the wire');
-        }
-        if (array instanceof GuestSpan && byteLength >= placedFrom)
-        {
-            room(13);
-            bytes[at++] = TAG.PLACE;
-            view.setFloat64(at, array.address, true);
-            view.setUint32(at + 8, byteLength, true);
-            at += 12;
-            placed(array.address, byteLength);
-            return;
         }
         room(16);
         bytes[at++] = TAG.BYTES;
@@ -545,7 +525,6 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
             site.leaves = leaves;
             site.keys = keys;
             site.id = shapes++;
-            taught.push(site);
         }
         return false;
     };
@@ -672,25 +651,13 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
             bytes[at + 9] = count;
             at += 10;
         },
-        /**
-         * Bytes of the program's, `least` of them or more, go as where they lie, `told` of each:
-         * the call lends them. By value they go through the ring, and the reader has to find room
-         * for the whole record in one piece.
-         *
-         * @param {number} least @param {(address: number, length: number) => void} told
-         */
-        placing(least, told){
-            placedFrom = least;
-            placed = told;
-        },
         /** Whether anything has been written since the last `finish`. */
         empty: ()=>!begun || length() === 0,
         /** How many bytes are written. */
         size: length,
         /**
          * The batch written told whole to the record, which is left begun for its sender to
-         * end (`ring.js`): its length. The next write begins another, once this one is `sent`
-         * or given up (`drop`).
+         * end (`ring.js`): its length. The next write begins another.
          *
          * @returns {number}
          */
@@ -700,12 +667,6 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
             begun = false;
             done = 0;
             return written;
-        },
-        /** The record is out, its reader will know what it taught. */
-        sent(){
-            taught.length = 0;
-            stringsBefore = strings.size;
-            shapesBefore = shapes;
         },
         /**
          * The batch given up: where its sender abandoned the record, or found the ring closed.
@@ -718,17 +679,6 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
             }
             begun = false;
             from = at = end = done = 0;
-            // The reader never saw it, so it knows no string or shape numbered in it.
-            if (strings.size > stringsBefore)
-            {
-                [...strings.keys()].slice(stringsBefore).forEach(text=>strings.delete(text));
-            }
-            for (let k = 0; k < taught.length; k++)
-            {
-                taught[k].keys = null;
-            }
-            taught.length = 0;
-            shapes = shapesBefore;
         },
     };
     return writer;
@@ -836,10 +786,8 @@ const NO_CUTS = new Uint32Array(0);
  *     For byte records it accepts the batch bytes and two trailing bounds.
  * @param {boolean} [options.owned]  bytes are copied out of the batch rather than
  *     viewed where they lie: for values kept past the reading, as answers are
- * @param {import('../../../system/port.js').Port} [options.guest]  the program's memory, where
- *     bytes sent as their place are read (`Writer.placing`)
  */
-export function createReader({ ref, service, owned = false, run, guest }){
+export function createReader({ ref, service, owned = false, run }){
     /** @type {string[]} */
     const strings = [];
     /**
@@ -1060,15 +1008,6 @@ export function createReader({ ref, service, owned = false, run, guest }){
             }
             case TAG.BYTES: return typed();
             case TAG.PIECES: return pieces();
-            case TAG.PLACE:
-            {
-                need(12);
-                const address = view.getFloat64(at, true);
-                const length = view.getUint32(at + 8, true);
-                at += 12;
-                return new GuestSpan(/** @type {import('../../../system/port.js').Port} */ (guest),
-                    address, length);
-            }
             case TAG.REF: return ref(emit32());
             case TAG.SERVICE: return service();
             case TAG.FLAT: return flat(shapes[emit32()]);
@@ -1167,10 +1106,8 @@ export function createReader({ ref, service, owned = false, run, guest }){
     /**
      * The call each depth of reading reads into, and its argument lists by count: a reading
      * within a played call (a nested `read`) has its own, so the outer call's stay as read.
-     * `answers`: the lists of what a call's services answered, likewise.
      * `runs`: the lists of what a ring run's records name (`sizedList`).
-     * @type {{ call: ReadCall, lists: any[][], answers: any[][], runs: any[][],
-     *     pieces: BytePieces }[]}
+     * @type {{ call: ReadCall, lists: any[][], runs: any[][], pieces: BytePieces }[]}
      */
     const depths = [];
     let depth = 0;
@@ -1278,10 +1215,8 @@ export function createReader({ ref, service, owned = false, run, guest }){
         }
         if (sections & SECTION.REPLIES)
         {
-            const answers = emit32();
-            const kept = depths[depth - 1].answers;
-            const replies = call.replies = kept[answers] ??= new Array(answers);
-            for (let index = 0; index < answers; index++)
+            const replies = call.replies = new Array(emit32());
+            for (let index = 0; index < replies.length; index++)
             {
                 replies[index] = value();
             }
@@ -1323,7 +1258,7 @@ export function createReader({ ref, service, owned = false, run, guest }){
             const outerAt = at;
             const outerBase = base;
             const outerEnd = end;
-            const reading = depths[depth] ??= { call: freshCall(), lists: [], answers: [], runs: [],
+            const reading = depths[depth] ??= { call: freshCall(), lists: [], runs: [],
                 pieces: new BytePieces(NO_BYTES, NO_CUTS, NO_BYTES, 0) };
             const call = reading.call;
             depth++;

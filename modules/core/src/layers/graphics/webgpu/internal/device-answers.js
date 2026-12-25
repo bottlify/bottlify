@@ -21,8 +21,6 @@ const HELD_UP_MS = 1000;
 const unheard = ()=>{};
 
 /** @typedef {{ what: string, since: number, refuse: (why: Error) => void }} Owed */
-/** @typedef {{ what: string, since: number, owed: number }} Counted */
-/** @typedef {{ asked: () => void, answered: () => void }} Asks */
 
 /**
  * @param {Object} options
@@ -36,8 +34,6 @@ export function createDeviceAnswers({ device, say, after = SAID_AFTER_MS }){
     /** Why nothing is waited for any more. */
     let gone = '';
     let timing = !say;
-    /** What is asked at every frame and owed now (`counted`). @type {Set<Counted>} */
-    const counts = new Set();
     /** @param {string} what */
     const whyRefused = what=>new Error(`the GPU was lost before ${what} came${gone}`);
 
@@ -53,13 +49,7 @@ export function createDeviceAnswers({ device, say, after = SAID_AFTER_MS }){
     /** @param {number} due */
     const look = due=>{
         timing = false;
-        let oldest = /** @type {Owed | Counted | undefined} */ (owed.values().next().value);
-        let more = owed.size;
-        for (const one of counts)
-        {
-            oldest = !oldest || one.since < oldest.since ? one : oldest;
-            more += one.owed;
-        }
+        const [oldest] = owed;
         if (!oldest)
         {
             return;
@@ -73,7 +63,7 @@ export function createDeviceAnswers({ device, say, after = SAID_AFTER_MS }){
         }
         timing = true;
         say?.(`the GPU has owed ${oldest.what} for ${Math.round(waited / 1000)} s, and`
-            + ` ${more - 1} answers more: what waits for them stands`);
+            + ` ${owed.size - 1} answers more: what waits for them stands`);
     };
     /** @param {number} ms */
     const timed = ms=>{
@@ -113,34 +103,6 @@ export function createDeviceAnswers({ device, say, after = SAID_AFTER_MS }){
             // It may refuse too, and nobody hears it.
             asked.catch(unheard);
             return Promise.reject(whyRefused(what));
-        },
-        /**
-         * What is asked at every frame, by number alone: nothing is made for one, and it is
-         * said when owed for long. Whoever counts lets go of its own at the loss.
-         *
-         * @param {string} what @returns {Asks}
-         */
-        counted(what){
-            /** @type {Counted} */
-            const one = { what, since: 0, owed: 0 };
-            return {
-                asked(){
-                    if (one.owed++ === 0)
-                    {
-                        one.since = performance.now();
-                        counts.add(one);
-                        timing || timed(after);
-                    }
-                },
-                // They come in the order they were asked: the next is owed since now at most.
-                answered(){
-                    one.since = performance.now();
-                    if (one.owed > 0 && --one.owed === 0)
-                    {
-                        counts.delete(one);
-                    }
-                },
-            };
         },
         /** How many it owes. */
         owed: ()=>owed.size,

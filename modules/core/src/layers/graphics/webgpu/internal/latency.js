@@ -21,8 +21,6 @@
  * thread parks on it, and the scheduler runs the others meanwhile.
  */
 
-import { lossOf } from '../loss.js';
-
 /** The frames the device may still be working on when a presenting call answers. */
 export const DEFAULT_MAX_FRAME_LATENCY = 3;
 
@@ -35,15 +33,17 @@ export const DEFAULT_MAX_FRAME_LATENCY = 3;
  */
 
 /**
- * @param {{ queue?: any, limit?: number, device?: any,
- *     now?: () => number, ends?: () => import('./device-answers.js').Asks | null }} [options]
- *     A `queue` without `onSubmittedWorkDone` (no GPU, a recording double) counts and bounds
- *     nothing; a `limit` of zero bounds nothing and still counts. Once `device` is lost nothing
- *     is counted or held: it may never say it finished. `ends`, asked for once a frame is
- *     queued, counts each end the device owes.
+ * @param {{ queue?: any, limit?: number, lost?: PromiseLike<unknown> | null,
+ *     now?: () => number }} [options]
+ *     `queue` is the device's; one without `onSubmittedWorkDone` -- no GPU,
+ *     a recording double -- counts and bounds nothing. A `limit` of zero
+ *     bounds nothing and still counts, so how far behind the device falls is
+ *     there to read. Once `lost` settles nothing is counted or held any more:
+ *     a lost device may never say it finished, and a program waiting on it
+ *     would wait for ever.
  */
 export function createFrameLatency(options = {}){
-    const { queue = null, device = null, now = ()=>performance.now() } = options;
+    const { queue = null, lost = null, now = ()=>performance.now() } = options;
     const wanted = options.limit ?? DEFAULT_MAX_FRAME_LATENCY;
     const limit = Number.isFinite(wanted) && wanted > 0 ? Math.floor(wanted) : 0;
     let open = typeof queue?.onSubmittedWorkDone === 'function';
@@ -82,26 +82,18 @@ export function createFrameLatency(options = {}){
             due.release();
         }
     };
-    /** @type {import('./device-answers.js').Asks | null} */
-    let ends = null;
-    const ended = ()=>{
-        ends?.answered();
-        done();
-    };
     const done = ()=>{
         finished++;
         releaseDue();
     };
-    const shut = ()=>{
+    const close = ()=>{
         open = false;
         releaseDue();
     };
-    const leave = device && lossOf(device).watch(shut);
-    /** The device outlives whoever draws on it, and is left. */
-    const close = ()=>{
-        leave?.();
-        shut();
-    };
+    if (lost)
+    {
+        Promise.resolve(lost).then(close, close);
+    }
 
     // The device fence covers only work already submitted when it is asked.
     // The two times belong to this fence until it finishes. Its failure or
@@ -111,17 +103,14 @@ export function createFrameLatency(options = {}){
         const onQueueAt = now();
         try
         {
-            const asked = queue.onSubmittedWorkDone();
-            ends ??= options.ends?.() ?? null;
-            ends?.asked();
-            asked.then(()=>{
+            queue.onSubmittedWorkDone().then(()=>{
                 const doneAt = now();
                 timedFrames++;
                 toQueueMs += onQueueAt - queuedAt;
                 gpuMs += Math.max(0, doneAt - Math.max(onQueueAt, lastDoneAt));
                 lastDoneAt = Math.max(lastDoneAt, doneAt);
-                ended();
-            }, ended);
+                done();
+            }, done);
         }
         catch {
             done();

@@ -383,10 +383,6 @@ export function createFakeDevice(options = {}){
     /** @param {string} kind @param {any} extra @returns {any} */
     const object = (kind, extra = {})=>({ kind, id: `${kind}-${nextId++}`, ...extra });
 
-    /** The bytes a layout says its shader reads at a binding, 0 for none said. @param {any} layout @param {number} binding */
-    const leastSize = (layout, binding)=>layout?.descriptor?.entries?.find(
-        (/** @type {any} */ one)=>one.binding === binding)?.buffer?.minBindingSize ?? 0;
-
     /** A GPUExtent3D's layers (or depth). @param {any} size @returns {{ layers: number }} */
     const extentOf3 = size=>({ layers: (Array.isArray(size) ? size[2]
         : size?.depthOrArrayLayers) ?? 1 });
@@ -752,21 +748,9 @@ export function createFakeDevice(options = {}){
             const dynamic =/** @type {any[]} */ (group?.entries ?? [])
                 .filter(entry=>entry.resource && entry.resource.buffer)
                 .sort((left, right)=>left.binding - right.binding);
-            /** Those the layout takes an offset for; every one where a test's layout says nothing. */
-            const moved = group?.descriptor?.layout?.descriptor?.entries
-                ?.filter((/** @type {any} */ one)=>one.buffer?.hasDynamicOffset)
-                .map((/** @type {any} */ one)=>one.binding);
-            if (moved && moved.length !== (offsets?.length ?? 0))
-            {
-                refuse(`setBindGroup: ${offsets?.length ?? 0} offsets for a layout of`
-                    + ` ${moved.length}`);
-            }
-            let offsetAt = 0;
-            const resolved = dynamic.map(entry=>{
+            const resolved = dynamic.map((entry, k)=>{
                 const resource = entry.resource;
-                const offset = offsets === undefined || moved?.includes(entry.binding) === false ? 0
-                    : offsets[offsetAt++];
-                const at = offset + (resource.offset ?? 0);
+                const at = (offsets === undefined ? 0 : offsets[k]) + (resource.offset ?? 0);
                 const size = resource.size === undefined
                     ? resource.buffer.descriptor.size : resource.size;
                 // Read when asked, not now: the bytes reach the buffer at the
@@ -894,51 +878,15 @@ export function createFakeDevice(options = {}){
         // which is the ordering a read-back at the end of a frame relies on.
         /** @type {(() => void)[]} */
         const deferred = [];
-        /** The render pass not ended yet: only its own commands may be encoded. @type {any} */
-        let open = null;
-        const closed = (/** @type {string} */ what)=>{
-            if (open)
-            {
-                refuse(`${what}: the encoder's render pass is not ended`);
-            }
-        };
-        encoder.beginRenderPass = (/** @type {any} */ passDescriptor)=>{
-            closed('beginRenderPass');
-            const pass = beginRenderPass(passDescriptor, deferred, encoder);
-            const { end } = pass;
-            pass.end = ()=>{
-                open = null;
-                end();
-            };
-            open = pass;
-            return pass;
-        };
-        /** @param {any} from @param {any} to @param {any} extent */
-        encoder.copyBufferToTexture = (from, to, extent)=>{
-            closed('copyBufferToTexture');
-            // The dictionaries are read at the call, as a browser reads them: the caller may
-            // fill them again for its next copy.
-            const source = { ...from };
-            const destination = { ...to, ...to.origin ? { origin: { ...to.origin } } : {} };
-            const size = Array.isArray(extent) ? [...extent] : { ...extent };
-            deferred.push(()=>{
-                if (source.buffer.mapped)
-                {
-                    refuse('copyBufferToTexture: a buffer still mapped at its submit');
-                    return;
-                }
-                moveTexels(source, destination, size);
-            });
+        encoder.beginRenderPass = (/** @type {any} */ passDescriptor)=>
+            beginRenderPass(passDescriptor, deferred, encoder);
+        /** @param {any} source @param {any} destination @param {any} size */
+        encoder.copyBufferToTexture = (source, destination, size)=>{
+            deferred.push(()=>moveTexels(source, destination, size));
             calls.push({ op: 'copyBufferToTexture', encoder, source, destination, size });
         };
-        if (quiet && empty)
-        {
-            // Nothing to move and nothing logged: a load's every level is one of these.
-            encoder.copyBufferToTexture = ()=>{};
-        }
         /** A compute pass: its pipeline, its group, and its grid, recorded. @param {any} label */
         encoder.beginComputePass = label=>{
-            closed('beginComputePass');
             const pass = object('computePass', { descriptor: label });
             /** @type {any} */
             let pipeline = null;
@@ -946,25 +894,14 @@ export function createFakeDevice(options = {}){
             let group = null;
             /** @type {any[]} every group, by its number */
             const groups = [];
-            /** @type {number[]} the first group's dynamic offsets, as they were bound */
-            let offsets = [];
             pass.setPipeline = (/** @type {any} */ next)=>{
                 pipeline = next;
             };
-            pass.setBindGroup = (/** @type {number} */ index, /** @type {any} */ next,
-                /** @type {number[]} */ at = [])=>
-            {
+            pass.setBindGroup = (/** @type {number} */ index, /** @type {any} */ next)=>{
                 groups[index] = next;
-                offsets = index === 0 ? [...at] : offsets;
                 group = groups[0] ?? next;
             };
             pass.dispatchWorkgroups = (/** @type {number[]} */ ...grid)=>{
-                const program = options.programs?.[pipeline?.descriptor?.label];
-                if (program && !empty)
-                {
-                    const bound = { group: groups[0], offsets };
-                    deferred.push(()=>program(bound));
-                }
                 calls.push({ op: 'dispatchWorkgroups', encoder, pipeline, group,
                     groups: [...groups], grid });
             };
@@ -998,12 +935,8 @@ export function createFakeDevice(options = {}){
             calls.push({ op: 'copyBufferToBuffer', encoder, source, sourceOffset,
                 destination, destinationOffset, size });
         };
-        /** @param {any} from @param {any} to @param {any} extent */
-        encoder.copyTextureToBuffer = (from, to, extent)=>{
-            // Read at the call, as WebGPU does: the caller may write them over for its next.
-            const source = { ...from, origin: from.origin && { ...from.origin } };
-            const destination = { ...to };
-            const size = Array.isArray(extent) ? [...extent] : { ...extent };
+        /** @param {any} source @param {any} destination @param {any} size */
+        encoder.copyTextureToBuffer = (source, destination, size)=>{
             deferred.push(()=>moveTexels(source, destination, size));
             calls.push({ op: 'copyTextureToBuffer', encoder, source, destination, size });
         };
@@ -1073,7 +1006,7 @@ export function createFakeDevice(options = {}){
      */
     const createBuffer = descriptor=>{
         const mappable = (descriptor.usage & (MAP_READ | MAP_WRITE)) !== 0;
-        const buffer = object('createBuffer', { descriptor, size: descriptor.size,
+        const buffer = object('createBuffer', { descriptor,
             bytes: !empty || mappable || descriptor.mappedAtCreation
                 ? new Uint8Array(ownedBuffer(FAKE_BUFFER, descriptor.size)) : null });
         // In a task of its own, as a browser's: what is chained to one map is over before a map
@@ -1084,9 +1017,7 @@ export function createFakeDevice(options = {}){
         };
         buffer.getMappedRange = ()=>buffer.bytes.buffer;
         let initial = descriptor.mappedAtCreation;
-        buffer.mapped = Boolean(initial);
         buffer.unmap = ()=>{
-            buffer.mapped = false;
             if (initial)
             {
                 initial = false;
@@ -1147,8 +1078,10 @@ export function createFakeDevice(options = {}){
             // call, so a test cannot pass over it.
             for (const entry of descriptor.entries ?? [])
             {
+                const declared = descriptor.layout?.descriptor?.entries?.find(
+                    (/** @type {any} */ one)=>one.binding === entry.binding)?.buffer
+                    ?.minBindingSize ?? 0;
                 const buffer = entry.resource?.buffer;
-                const declared = buffer ? leastSize(descriptor.layout, entry.binding) : 0;
                 const size = entry.resource?.size
                     ?? (buffer ? (buffer.descriptor?.size ?? 0) - (entry.resource.offset ?? 0) : 0);
                 if (buffer && size < declared)
@@ -1173,13 +1106,11 @@ export function createFakeDevice(options = {}){
             return recorder('createRenderPipeline')(descriptor);
         },
         /** @param {any} descriptor */
-        createComputePipeline: descriptor=>{
+        createComputePipelineAsync: async descriptor=>{
             const made = object('createComputePipeline', { descriptor });
             calls.push({ op: 'createComputePipeline', createComputePipeline: made, descriptor });
             return made;
         },
-        /** @param {any} descriptor */
-        createComputePipelineAsync: async descriptor=>device.createComputePipeline(descriptor),
         // Recorded under the same name, so a test counts pipelines one way.
         // `options.refusePipeline` names the validation message a descriptor
         // is refused with, for a test of a build that fails;

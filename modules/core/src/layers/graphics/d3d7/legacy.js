@@ -1830,13 +1830,10 @@ function createLegacyDevice(inner, version, legacy, storage){
                 return D3DERR_MATRIX_SETDATA_FAILED;
             }
             matrices.set(handle, Float32Array.from(matrix));
-            // Over a copy: a binding is taken out and put back as it is made again.
-            for (const [type, bound] of [...boundMatrices])
+            const following = [...boundMatrices].filter(([, bound])=>bound === handle);
+            for (const [type] of following)
             {
-                if (bound === handle)
-                {
-                    device.bindMatrix(type, handle);
-                }
+                device.bindMatrix(type, handle);
             }
             return D3D_OK;
         },

@@ -355,8 +355,8 @@
    "path": "tools/run/webkit-probe/tail-calls.html",
    "category": "run",
    "browser": true,
-   "question": "What does a phone's browser keep, which wasm tail call takes its page down, do draws go wrong as the buffers they read are written about their submit, what does a wasm memory's length cost beside what is written in it, is a function with v128 locals compiled at its first call, what does a draw's second setBindGroup cost the thread, what does its graphics process keep of objects let go of, which order of a staging buffer's life does it refuse, and what does it hold beyond the bytes we count, by kind of texture and buffer?",
-   "command": "open tools/run/webkit-probe/tail-calls.html, storage.html, buffer-order.html, index-order.html, memory-length.html, simd-locals.html, bind-groups.html, gpu-held.html, staging-rules.html or gpu-set.html from the launcher on the phone; memory-length.html, simd-locals.html, bind-groups.html, staging-rules.html and gpu-set.html open as files too",
+   "question": "What does a phone's browser keep, which wasm tail call takes its page down, do draws go wrong as the buffers they read are written about their submit, what does a wasm memory's length cost beside what is written in it, and is a function with v128 locals compiled at its first call?",
+   "command": "open tools/run/webkit-probe/tail-calls.html, storage.html, buffer-order.html, index-order.html, memory-length.html or simd-locals.html from the launcher on the phone; the last two open as files too",
    "tests": [],
    "parts": [
     "tools/run/webkit-probe/"
@@ -742,20 +742,6 @@
    "kind": "generator"
   },
   {
-   "path": "tools/translator/module-owners.mjs",
-   "category": "translator",
-   "browser": true,
-   "question": "What do a program's own translated modules cost a tab, by who holds it: V8's malloc, its machine code, its heaps?",
-   "command": "node tools/translator/module-owners.mjs <seed file from tools/run/game.mjs --export-translations> [--every N]",
-   "tests": [
-    "tools/translator/module-owners.test.js"
-   ],
-   "sample": "126 modules, 14.7 MB of wasm; what they add, in MB and in times their bytes:\n  held, nothing compiled: 22.4 (1.53x); malloc 19.0 (1.29x), malloc's free room 1.2 (0.08x), machine code 0.5 (0.04x), V8 heaps 0.0 (0.00x)\n  every function by the baseline compiler: 83.5 (5.68x); malloc 30.9 (2.10x), malloc's free room 7.3 (0.50x), machine code 43.5 (2.96x), V8 heaps 0.0 (0.00x)\n  every function by the optimising compiler: 194.6 (13.24x); malloc 45.9 (3.12x), malloc's free room 38.6 (2.63x), machine code 67.4 (4.59x), V8 heaps 0.0 (0.00x)",
-   "source": "--every 8 of the seed of 90 s of System Shock's demo (Direct3D 11, fake GPU), Chrome 159 headless, 4-core Linux VM, 2026-12-24",
-   "read": "The first line is the floor: V8 copies a module's bytes and writes down what is in it before anything runs. The others are every function compiled once, by one compiler; a run holds the floor for every module and, for what it entered, the second and for its hot functions the third as well. Times their bytes is what a byte of wasm less would save.",
-   "kind": "instrument"
-  },
-  {
    "path": "tools/translator/module-memory.mjs",
    "category": "translator",
    "browser": false,
@@ -1039,21 +1025,6 @@
    "kind": "gate"
   },
   {
-   "path": "tools/bench/writes-behind-pipelines.mjs",
-   "category": "bench",
-   "browser": true,
-   "question": "How long does one write to the GPU stand while hundreds of pipelines are made, and which way of asking for them, or of writing, ends it?",
-   "command": "node tools/bench/writes-behind-pipelines.mjs [pipelines=300] [writes=300] [kb=1024] [pause=10] [rounds=3] [arms=engine,dose4]; on a real card open tools/bench/writes-behind-pipelines.html, which needs nothing beside it",
-   "tests": [],
-   "parts": [
-    "tools/bench/writes-behind-pipelines.html"
-   ],
-   "kind": "instrument",
-   "sample": "engine: longest write 1.6 (1.5 to 2.3), over 16 ms 0, all pipelines there 7847.3\ntogether: longest write 540.4 (437.3 to 578), over 16 ms 1, all pipelines there 8504.3\ndose2: longest write 1.9 (1.3 to 2.4), over 16 ms 0, all pipelines there 8464.8\ndose4: longest write 2.5 (1.4 to 3.8), over 16 ms 0, all pipelines there 8345.6\ndose16: longest write 1.6 (1.5 to 3.4), over 16 ms 0, all pipelines there 7933.7\npipelinesOnly: longest write 1.8 (1.6 to 2.2), over 16 ms 0, all pipelines there 7981.5\nmapped: longest write 2.9 (2.1 to 3.8), over 16 ms 0, all pipelines there 7870.8\nnone: longest write 1.4 (1.3 to 1.7), over 16 ms 0, all pipelines there 0.6",
-   "source": "node tools/bench/writes-behind-pipelines.mjs pipelines=100 writes=300 pause=10 rounds=3 arms=engine,together,dose2,dose4,dose16,pipelinesOnly,mapped,none, headless Chromium 159 on SwiftShader, a 4-core VM in the cloud, 2026-12-25",
-   "read": "Milliseconds, the median of the rounds with the least and the most. Every arm makes the same pipelines, no two shaders alike, and writes the same bytes; `engine` is how the engine asks, `together` everything at once, `none` the writes alone. A longest write far over `none`'s is a stall a frame would show; `all pipelines there` is its price, for a dose that makes a load longer cures nothing. Here a write stands behind shader modules asked for at once and behind nothing else. SwiftShader builds on the processor: it says nothing of a card's driver."
-  },
-  {
    "path": "tools/bundles/import-audit.mjs",
    "category": "bundles",
    "browser": false,
@@ -1203,15 +1174,6 @@
    "browser": true,
    "question": "Do the two paths of user clip planes agree?",
    "command": "npm run cdp:clip",
-   "tests": []
-  },
-  {
-   "path": "tools/gates/block-encoder-gate.mjs",
-   "category": "gates",
-   "kind": "gate",
-   "browser": true,
-   "question": "Does the GPU's S3TC encoder make the blocks the reference one makes?",
-   "command": "npm run cdp:blocks",
    "tests": []
   },
   {
@@ -2823,28 +2785,6 @@
    ]
   },
   {
-   "path": "tools/lib/draw-differences.mjs",
-   "category": "lib",
-   "kind": "library",
-   "browser": false,
-   "question": "In what does each draw of a capture differ from the draw before it: pipeline, buffers, textures, uniforms, what the pass sets (`graphics-replay.mjs --differences`)",
-   "command": "",
-   "tests": [
-    "tools/lib/draw-differences.test.js"
-   ]
-  },
-  {
-   "path": "tools/lib/submit-bytes.mjs",
-   "category": "lib",
-   "kind": "library",
-   "browser": false,
-   "question": "How many bytes of uploads does each submit of a capture carry, and so what does a load hold at once (`graphics-replay.mjs --submits`)",
-   "command": "",
-   "tests": [
-    "tools/lib/submit-bytes.test.js"
-   ]
-  },
-  {
    "path": "tools/lib/tab-account.mjs",
    "category": "lib",
    "kind": "library",
@@ -3053,15 +2993,6 @@
    "kind": "fixture",
    "browser": false,
    "question": "A Vulkan program from its instance to the shown frame: a swapchain, a render pass that clears to each colour in turn, the last left standing",
-   "command": "",
-   "tests": []
-  },
-  {
-   "path": "tools/fixtures/ddraw-frames-program.mjs",
-   "category": "fixtures",
-   "kind": "fixture",
-   "browser": false,
-   "question": "A program that draws as a 2D game of DirectDraw's does, a fill, sprites through a colour key, a lock and a copy to its window for ever, and one whose Direct3D 7 device draws there, for the garbage gate",
    "command": "",
    "tests": []
   },

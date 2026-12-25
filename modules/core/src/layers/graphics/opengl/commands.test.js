@@ -154,8 +154,7 @@ function compared({ bytes, log, table, context }, named, wordAt){
                             : wordAt(i)));
             const copied = choose
                 ? choose.cases.find(([value])=>value === choice)?.[1] ?? choose.otherwise
-                : count ? (args[entry.pointer ?? 0] === 0 ? 0 : args[count.arg] * (count.times ?? 1)
-                    << count.shift)
+                : count ? (args[entry.pointer ?? 0] === 0 ? 0 : args[count.arg] << count.shift)
                     : entry.bytes ?? 0;
             log.length = 0;
             table[name].handler(args);
@@ -467,8 +466,7 @@ test('no call the ring carries leaves anything for the collector on its way to t
         const heads = new Map(names.map(name=>{
             const { count, elements } = GL_COMMANDS.COMMANDS[name];
             // As many elements as the copy above holds.
-            return [name, count ? Array.from({ length: count.arg + 1 },
-                ()=>64 / (count.times ?? 1) >> count.shift)
+            return [name, count ? Array.from({ length: count.arg + 1 }, ()=>64 >> count.shift)
                 : elements ? Array.from({ length: elements.count + 1 }, ()=>8) : []];
         }));
         // Every call first, so its sites have met every method, as a game's have.

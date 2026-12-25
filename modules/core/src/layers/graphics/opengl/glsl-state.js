@@ -21,7 +21,6 @@
 
 import { IDENTITY, invert, transpose } from './matrix.js';
 import { normalMatrix } from './lighting.js';
-import { copyFloats } from '../../../system/floats.js';
 
 
 /**
@@ -30,14 +29,19 @@ import { copyFloats } from '../../../system/floats.js';
  * @returns {number} the next slot's word
  */
 const slot = (out, at, values)=>{
-    out.fill(0, at, at + 4);
-    out.set(values, at);
+    for (let k = 0; k < 4; k++)
+    {
+        out[at + k] = values[k] ?? 0;
+    }
     return at + 4;
 };
 
 /** @param {Float32Array} out @param {number} at @param {ArrayLike<number>} m */
 const mat4 = (out, at, m)=>{
-    copyFloats(out, at, m, 0, 16);
+    for (let k = 0; k < 16; k++)
+    {
+        out[at + k] = m[k];
+    }
     return at + 16;
 };
 

@@ -24,9 +24,9 @@ const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 /** Two buffers of views compared, on one line. */
 const COMPARED = /[\w)\]]\??\.buffer\s*[!=]==\s*[\w.()[\]$]*[\w)\]]\.buffer\b/;
 
-/** How many places a file may have, one where not said, and why each is right.
+/** How many places a file may have, and why each is right.
  * @type {Record<string, { places: number, why: string }>} */
-const ALLOWED = Object.fromEntries(/** @type {[string, string, number?][]} */ ([
+const ALLOWED = Object.fromEntries([
     ['modules/core/src/system/port.js',
         'a false no copies the same bytes over themselves'],
     ['modules/core/src/layers/cpu/internal/cork-host.js',
@@ -40,7 +40,7 @@ const ALLOWED = Object.fromEntries(/** @type {[string, string, number?][]} */ ([
     ['modules/core/src/layers/graphics/opengl/context-attrib-binding.js',
         'buffer objects of OpenGL, no views'],
     ['modules/core/src/layers/graphics/opengl/gpu-layout.js',
-        'buffer objects of OpenGL, no views', 2],
+        'buffer objects of OpenGL, no views'],
     ['modules/core/src/layers/graphics/opengl/gpu.js',
         'buffers of the GPU, no views'],
     ['modules/core/src/layers/graphics/seam/structs.js',
@@ -61,7 +61,7 @@ const ALLOWED = Object.fromEntries(/** @type {[string, string, number?][]} */ ([
         'a view kept for one buffer, made again for another'],
     ['modules/cork/src/wasm/encoder.js',
         'two views cut from one'],
-]).map(([file, why, places = 1])=>[file, { places, why }]));
+].map(([file, why])=>[file, { places: 1, why }]));
 
 /** The lines of `code` that compare two buffers, from 1. @param {string} code */
 export const comparedIn = code=>code.split('\n')

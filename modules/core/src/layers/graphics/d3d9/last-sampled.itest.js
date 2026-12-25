@@ -17,22 +17,33 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { deviceRooms, testScratch } from '../../cache/testing.fixture.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 import { D3DRS, D3DSBT, D3DPT, D3DTSS } from '../d3d8/constants.js';
 import { srgbHonoured } from '../d3d8/render.js';
 import { createDirect3D8 } from '../d3d8/device.js';
+import { createBackend } from '../webgpu/backend.js';
+import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
 import { D3DDECLTYPE, D3DDECLUSAGE } from './declaration.js';
-import { D3DFMT, D3DPOOL, D3DUSAGE, D3D_OK } from './constants.js';
+import { D3DFMT, D3DPOOL, D3DSWAPEFFECT, D3DUSAGE, D3D_OK } from './constants.js';
 import { createDirect3D9 } from './device.js';
-import {
-    PARAMETERS, RAM_BASE, dst, linesOf, machine, op, random, sameLines, src,
-} from './kept-draws.fixture.js';
 import { D3DSAMP } from './samplerstates.js';
 import { END_TOKEN, OPCODE, REGISTER, SHADER_KIND, versionToken } from './shader.js';
 
+const RAM_BASE = 0x40000000;
+const RAM_SIZE = 4 << 20;
 const SEEDS = 40;
 /** D3DVERTEXTEXTURESAMPLER0. */
 const VERTEX_SAMPLER = 257;
 
+/** @param {number} type @param {number} index */
+const dst = (type, index)=>(0x80000000 | ((type & 7) << 28) | ((type & 0x18) << 8)
+    | (0xf << 16) | index) >>> 0;
+/** @param {number} type @param {number} index */
+const src = (type, index)=>(0x80000000 | ((type & 7) << 28) | ((type & 0x18) << 8)
+    | (0xe4 << 16) | index) >>> 0;
+/** @param {number} opcode @param {number} length */
+const op = (opcode, length)=>((length << 24) | opcode) >>> 0;
 const { COLOROUT, INPUT, OUTPUT, RASTOUT, SAMPLER, TEMP, TEXTURE } = REGISTER;
 /** Dimensions as a dcl names them: 2 is 2d, 3 cube. @param {number} dimension @param {number} index */
 const dclSampler = (dimension, index)=>[op(OPCODE.DCL, 2), (0x80000000 | dimension << 27) >>> 0,
@@ -76,9 +87,63 @@ const TEXTURES = [
 ];
 const TARGET = 3;
 
+/** @param {number} seed */
+const random = seed=>{
+    let state = seed;
+    return (/** @type {number} */ below)=>{
+        state = Math.imul(state, 1664525) + 1013904223 | 0;
+        return (state >>> 16) % below;
+    };
+};
+
 /** @param {number} value */
 const floatBits = value=>new Uint32Array(Float32Array.of(value).buffer)[0];
 
+/**
+ * A line for each thing the GPU was asked: an object by its number, bytes by their values.
+ *
+ * @param {any[]} calls
+ */
+const linesOf = calls=>calls.map(call=>JSON.stringify(call, (key, value)=>{
+    if (key === 'label')
+    {
+        // It names a shader by a number counted over every device there was.
+        return undefined;
+    }
+    if (typeof value?.id === 'string')
+    {
+        return value.id;
+    }
+    if (ArrayBuffer.isView(value))
+    {
+        const bytes = new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+        return `${bytes.length}:${Buffer.from(bytes).toString('base64')}`;
+    }
+    return value instanceof ArrayBuffer || value instanceof SharedArrayBuffer
+        ? `${value.byteLength}:${Buffer.from(value).toString('base64')}` : value;
+}));
+
+/** What both APIs' devices are made over. @param {boolean} keepSampled */
+const machine = keepSampled=>{
+    const gpu = createFakeDevice();
+    const backend = createBackend({ scratches: testScratch, device: gpu.device, queue: gpu.queue,
+        presentTo: ()=>{}, now: ()=>0 });
+    const ram = new Uint8Array(RAM_SIZE);
+    let next = RAM_BASE;
+    const services = { ...deviceRooms(), backend, guest: portOver(ram, {}, 4, RAM_BASE),
+        vertexShaderVersion: { major: 3, minor: 0 }, pixelShaderVersion: { major: 3, minor: 0 },
+        createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler',
+            id: `sampler ${JSON.stringify(descriptor)}`, descriptor }),
+        allocate: (/** @type {number} */ bytes)=>{
+            const address = next;
+            next += bytes + 0x100;
+            return address;
+        },
+        keepSampled };
+    return { gpu, services, ram };
+};
+const PARAMETERS = { swapEffect: D3DSWAPEFFECT.DISCARD, backBufferCount: 1, backBufferWidth: 8,
+    backBufferHeight: 8, backBufferFormat: D3DFMT.X8R8G8B8, enableAutoDepthStencil: false };
 /** @param {number} hr @param {string} [what] */
 const ok = (hr, what)=>assert.equal(hr, D3D_OK, what);
 
@@ -302,7 +367,7 @@ const OFTEN = [['draw', 43], ['bind', 14], ['state', 10], ['projected', 2], ['sh
 async function play(seed, keep, make){
     const next = random(seed);
     srgbHonoured.value = true;
-    const on = machine({ keepSampled: keep });
+    const on = machine(keep);
     const players = [make(on, next), make(on, next)];
     for (let frame = 0; frame < 4; frame++)
     {
@@ -328,6 +393,14 @@ async function play(seed, keep, make){
         samplings: sampled.reduce((sum, one)=>sum + one.samplings, 0),
         lists: sampled.reduce((sum, one)=>sum + one.lists, 0) };
 }
+
+/** @param {string[]} kept @param {string[]} own @param {string} label */
+const sameLines = (kept, own, label)=>{
+    const at = own.findIndex((line, k)=>line !== kept[k]);
+    assert.ok(at < 0, `${label}, call ${at}:\n${kept[at]?.slice(0, 400)}\nfor\n${
+        own[at]?.slice(0, 400)}`);
+    assert.equal(kept.length, own.length, label);
+};
 
 for (const [api, make] of Object.entries({ 'Direct3D 9': player, 'Direct3D 8': player8 }))
 {

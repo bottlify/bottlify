@@ -1751,54 +1751,6 @@ test('a shader pair reads a member of another stream from that stream\'s buffer'
     assert.equal(h.device.release(), 0);
 });
 
-test('a further stream is read at the stride it has at the draw: bound, let go of, bound again,'
-    + ' at another', async()=>{
-    // With nothing bound every vertex reads the start of a buffer of zeros, a stride of zero
-    // (Wine's d3d9 test_color_vertex): a stream let go of and bound again at the stride it had
-    // changes how the draw reads it, twice.
-    const h = harness();
-    /** @type {{ shader?: any }} */
-    const vs = {};
-    /** @type {{ shader?: any }} */
-    const ps = {};
-    h.device.CreateVertexShader(VERTEX_SHADER, vs);
-    h.device.CreatePixelShader(PIXEL_SHADER, ps);
-    h.device.SetVertexShader(vs.shader);
-    h.device.SetPixelShader(ps.shader);
-    /** @type {{ declaration?: any }} */
-    const split = {};
-    assert.equal(h.device.CreateVertexDeclaration([
-        { Stream: 0, Offset: 0, Type: D3DDECLTYPE.FLOAT3, Method: 0,
-            Usage: D3DDECLUSAGE.POSITION, UsageIndex: 0 },
-        { Stream: 1, Offset: 0, Type: D3DDECLTYPE.D3DCOLOR, Method: 0,
-            Usage: D3DDECLUSAGE.COLOR, UsageIndex: 0 },
-    ], split), D3D_OK);
-    h.device.SetVertexDeclaration(split.declaration);
-    /** @type {{ buffer?: any }} */
-    const colours = {};
-    assert.equal(h.device.CreateVertexBuffer(64, 0, 0, D3DPOOL.MANAGED, colours), D3D_OK);
-    const strides = [];
-    for (const [buffer, stride] of [[colours.buffer, 4], [null, 0], [colours.buffer, 4],
-        [colours.buffer, 8], [null, 0], [colours.buffer, 8]])
-    {
-        assert.equal(h.device.SetStreamSource(1, buffer, 0, stride), D3D_OK);
-        await h.draw();
-        strides.push(h.gpu.of('setPipeline').at(-1).pipeline.descriptor.vertex.buffers[1]
-            .arrayStride);
-    }
-    assert.deepEqual(strides, [4, 0, 4, 8, 0, 8]);
-    /** @type {{ stateBlock?: any }} */
-    const block = {};
-    assert.equal(h.device.BeginStateBlock(), D3D_OK);
-    assert.equal(h.device.SetStreamSource(1, colours.buffer, 0, 4), D3D_OK);
-    assert.equal(h.device.EndStateBlock(block), D3D_OK);
-    const made = Object.values(block)[0];
-    assert.equal(made.Apply(), D3D_OK);
-    await h.draw();
-    assert.equal(h.gpu.of('setPipeline').at(-1).pipeline.descriptor.vertex.buffers[1].arrayStride,
-        4, 'and as a state block binds it');
-});
-
 test('an indexed draw is instanced by stream zero\'s count, a stream stepping by instance',
     async()=>{
         // D3D9 instancing: stream zero carries D3DSTREAMSOURCE_INDEXEDDATA and

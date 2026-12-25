@@ -303,17 +303,15 @@ function fromSmallFloat(bits, mantissaBits){
 }
 
 /**
- * RGB9_E5's encoding of the three values from `at` (section 8.5.2).
+ * RGB9_E5's encoding of three values (section 8.5.2).
  *
- * @param {Float64Array} values @param {number} at
- * @returns {number} its bits as a signed word, which V8 keeps without an object
+ * @param {number} r @param {number} g @param {number} b
+ * @returns {number}
  */
-function toSharedExponent(values, at){
+function toSharedExponent(r, g, b){
     const max = (511 / 512) * 2 ** 16;
     const clamp = (/** @type {number} */ c)=>(c > 0 ? Math.min(c, max) : 0);
-    const cr = clamp(values[at]);
-    const cg = clamp(values[at + 1]);
-    const cb = clamp(values[at + 2]);
+    const [cr, cg, cb] = [clamp(r), clamp(g), clamp(b)];
     const largest = Math.max(cr, cg, cb);
     const floor = largest === 0 ? -16 : Math.floor(Math.log2(largest));
     let exponent = Math.max(-16, floor) + 1 + 15;
@@ -323,13 +321,15 @@ function toSharedExponent(values, at){
         exponent++;
         scale *= 2;
     }
-    return Math.floor(cr / scale + 0.5) | (Math.floor(cg / scale + 0.5) << 9)
-        | (Math.floor(cb / scale + 0.5) << 18) | (exponent << 27);
+    const [mr, mg, mb] = [cr, cg, cb].map(c=>Math.floor(c / scale + 0.5));
+    return (mr | (mg << 9) | (mb << 18) | (exponent << 27)) >>> 0;
 }
 
-/** RGB9_E5's value `k` of three. @param {number} word @param {number} k @returns {number} */
-const fromSharedExponent = (word, k)=>
-    ((word >>> 9 * k) & 0x1ff) * 2 ** ((word >>> 27) - 15 - 9);
+/** @param {number} word @returns {number[]} RGB9_E5's three values */
+function fromSharedExponent(word){
+    const scale = 2 ** ((word >>> 27) - 15 - 9);
+    return [word & 0x1ff, (word >>> 9) & 0x1ff, (word >>> 18) & 0x1ff].map(m=>m * scale);
+}
 
 // --- client pixels in and out ---
 
@@ -396,59 +396,45 @@ function readValue(view, at, type, little, integer){
 }
 
 /**
- * `values[from]` as a component of an unsigned type: an integer, or a fraction of `max`; what is
- * no number is 0. Read here: V8 makes an object of a fraction handed to a function.
- *
- * @param {Float64Array} values @param {number} from @param {number} max @param {boolean} integer
- */
-function unsignedOf(values, from, max, integer){
-    const v = values[from];
-    return Number.isNaN(v) ? 0 : integer ? Math.min(max, Math.max(0, Math.trunc(v)))
-        : Math.round(Math.min(1, Math.max(0, v)) * max);
-}
-
-/** The same of a signed type.
- * @param {Float64Array} values @param {number} from @param {number} max @param {boolean} integer */
-function signedOf(values, from, max, integer){
-    const v = values[from];
-    return Number.isNaN(v) ? 0 : integer ? Math.min(max, Math.max(-max - 1, Math.trunc(v)))
-        : Math.round(Math.min(1, Math.max(-1, v)) * max);
-}
-
-/**
  * A value written as a component of an unpacked type: a normalised one
  * clamped and rounded (18.2.8), an integer one clamped to the type.
  *
- * @param {DataView} view @param {number} at @param {number} type
- * @param {Float64Array} values @param {number} from
+ * @param {DataView} view @param {number} at @param {number} type @param {number} value
  * @param {boolean} little @param {boolean} integer
  */
-function writeValue(view, at, type, values, from, little, integer){
+function writeValue(view, at, type, value, little, integer){
+    const v = Number.isNaN(value) ? 0 : value;
+    /** @param {number} max */
+    const unsigned = max=>(integer ? Math.min(max, Math.max(0, Math.trunc(v)))
+        : Math.round(Math.min(1, Math.max(0, v)) * max));
+    /** @param {number} max */
+    const signed = max=>(integer ? Math.min(max, Math.max(-max - 1, Math.trunc(v)))
+        : Math.round(Math.min(1, Math.max(-1, v)) * max));
     switch (type)
     {
         case GL.UNSIGNED_BYTE:
-            view.setUint8(at, unsignedOf(values, from, 255, integer));
+            view.setUint8(at, unsigned(255));
             return;
         case GL.BYTE:
-            view.setInt8(at, signedOf(values, from, 127, integer));
+            view.setInt8(at, signed(127));
             return;
         case GL.UNSIGNED_SHORT:
-            view.setUint16(at, unsignedOf(values, from, 65535, integer), little);
+            view.setUint16(at, unsigned(65535), little);
             return;
         case GL.SHORT:
-            view.setInt16(at, signedOf(values, from, 32767, integer), little);
+            view.setInt16(at, signed(32767), little);
             return;
         case GL.UNSIGNED_INT:
-            view.setUint32(at, unsignedOf(values, from, 4294967295, integer), little);
+            view.setUint32(at, unsigned(4294967295), little);
             return;
         case GL.INT:
-            view.setInt32(at, signedOf(values, from, 2147483647, integer), little);
+            view.setInt32(at, signed(2147483647), little);
             return;
         case TEX.HALF_FLOAT:
-            view.setUint16(at, toHalf(values[from]), little);
+            view.setUint16(at, toHalf(value), little);
             return;
         default:
-            view.setFloat32(at, values[from], little);
+            view.setFloat32(at, value, little);
     }
 }
 
@@ -538,23 +524,19 @@ function readPacked(view, at, packed, little, integer, slots, out, texel){
         : packed.bytes === 2 ? wordOf(view, at, little) : dwordOf(view, at, little);
     if (packed.encoding === 'shared')
     {
-        for (let k = 0; k < packed.fields.length; k++)
-        {
-            out[texel + slots[k]] = fromSharedExponent(word, k);
-        }
+        const rgb = fromSharedExponent(word);
+        slots.forEach((slot, k)=>{
+            out[texel + slot] = rgb[k];
+        });
         return;
     }
-    // By index: a closure and a pair taken apart would be made at every texel.
-    for (let k = 0; k < packed.fields.length; k++)
-    {
-        const low = packed.fields[k][0];
-        const bits = packed.fields[k][1];
+    packed.fields.forEach(([low, bits], k)=>{
         const field = Math.floor(word / 2 ** low) % 2 ** bits;
         out[texel + slots[k]] = packed.encoding === 'float'
             ? fromSmallFloat(field, bits - 5)
             : integer || (slots[k] === 1 && packed.formats[0] === GL.DEPTH_STENCIL)
                 ? field : field / (2 ** bits - 1);
-    }
+    });
 }
 
 /**
@@ -562,12 +544,12 @@ function readPacked(view, at, packed, little, integer, slots, out, texel){
  * `decodeClient`: luminance is red, a component the format has no place for
  * is dropped.
  *
- * @param {Float64Array} values @param {number} width @param {number} height @param {number} depth
- * @param {number} format @param {number} type @param {TransferState} state
- * @param {() => void} [refill]  puts the next texels in `values`, which holds a batch of them
+ * @param {Float64Array} values @param {number} width @param {number} height
+ * @param {number} depth @param {number} format @param {number} type
+ * @param {TransferState} state
  * @returns {Uint8Array | null}
  */
-export function encodeClient(values, width, height, depth, format, type, state, refill){
+export function encodeClient(values, width, height, depth, format, type, state){
     const layout = clientLayout(width, height, format, type, state);
     const slots = SLOTS.get(colourOf(format));
     if (!layout || !slots)
@@ -589,11 +571,6 @@ export function encodeClient(values, width, height, depth, format, type, state, 
             let at = layout.first + z * layout.imageStride + y * layout.rowStride;
             for (let x = 0; x < width; x++, texel += 4, at += layout.pixelBytes)
             {
-                if (refill && texel === values.length)
-                {
-                    refill();
-                    texel = 0;
-                }
                 if (packed)
                 {
                     writePacked(view, at, packed, little, integer, slots, values, texel);
@@ -601,7 +578,7 @@ export function encodeClient(values, width, height, depth, format, type, state, 
                 }
                 for (let k = 0; k < slots.length; k++)
                 {
-                    writeValue(view, at + k * size, type, values, texel + slots[k], little,
+                    writeValue(view, at + k * size, type, values[texel + slots[k]], little,
                         integer || (slots[k] === 1 && depthFormat));
                 }
             }
@@ -626,15 +603,12 @@ function writePacked(view, at, packed, little, integer, slots, values, texel){
     let word = 0;
     if (packed.encoding === 'shared')
     {
-        // Of RGB alone (`PACKED`), whose places are the first three.
-        word = toSharedExponent(values, texel);
+        word = toSharedExponent(values[texel + slots[0]], values[texel + slots[1]],
+            values[texel + slots[2]]);
     }
     else
     {
-        for (let k = 0; k < packed.fields.length; k++)
-        {
-            const low = packed.fields[k][0];
-            const bits = packed.fields[k][1];
+        packed.fields.forEach(([low, bits], k)=>{
             const max = 2 ** bits - 1;
             const value = values[texel + slots[k]];
             const field = packed.encoding === 'float' ? toSmallFloat(value, bits - 5)
@@ -642,7 +616,7 @@ function writePacked(view, at, packed, little, integer, slots, values, texel){
                     ? Math.min(max, Math.max(0, Math.trunc(value)))
                     : Math.round(Math.min(1, Math.max(0, value)) * max);
             word += field * 2 ** low;
-        }
+        });
     }
     if (packed.bytes === 1)
     {
@@ -663,12 +637,6 @@ function writePacked(view, at, packed, little, integer, slots, values, texel){
 /** @param {import('./formats.js').SizedFormat} sized */
 const componentsOf = sized=>(sized.base === GL.RED ? 1 : sized.base === TEX.RG ? 2 : 4);
 
-/** The alpha a format of three components keeps, where `writeValue` reads it. */
-const ONE = Float64Array.of(1);
-
-/** @param {number} v */
-const unit = v=>(Number.isNaN(v) ? 0 : Math.min(1, Math.max(0, v)));
-
 /**
  * The internal format's bytes for four values a texel (8.5): a normalised
  * format clamps and rounds, an integer one clamps to its range, a float one
@@ -684,6 +652,7 @@ export function encodeStorage(values, sized, into){
     const bytes = modelTexelBytes(sized);
     const out = into ?? new Uint8Array(count * bytes);
     const view = new DataView(out.buffer, out.byteOffset, count * bytes);
+    const unit = (/** @type {number} */ v)=>(Number.isNaN(v) ? 0 : Math.min(1, Math.max(0, v)));
     const width = sized.bits[0];
     const components = componentsOf(sized);
     for (let i = 0; i < count; i++)
@@ -693,11 +662,12 @@ export function encodeStorage(values, sized, into){
         switch (sized.packing ?? sized.kind)
         {
             case 'rgb10a2': {
-                const integer = sized.kind === 'uint';
-                view.setUint32(at, (unsignedOf(values, t, 1023, integer)
-                    | (unsignedOf(values, t + 1, 1023, integer) << 10)
-                    | (unsignedOf(values, t + 2, 1023, integer) << 20)
-                    | (unsignedOf(values, t + 3, 3, integer) << 30)) >>> 0, true);
+                const field = (/** @type {number} */ k, /** @type {number} */ max)=>(
+                    sized.kind === 'uint'
+                        ? Math.min(max, Math.max(0, Math.trunc(values[t + k])))
+                        : Math.round(unit(values[t + k]) * max));
+                view.setUint32(at, (field(0, 1023) | (field(1, 1023) << 10)
+                    | (field(2, 1023) << 20) | (field(3, 3) << 30)) >>> 0, true);
                 break;
             }
             case 'r11g11b10':
@@ -706,7 +676,8 @@ export function encodeStorage(values, sized, into){
                     | (toSmallFloat(values[t + 2], 5) << 22)) >>> 0, true);
                 break;
             case 'rgb9e5':
-                view.setUint32(at, toSharedExponent(values, t), true);
+                view.setUint32(at, toSharedExponent(values[t], values[t + 1], values[t + 2]),
+                    true);
                 break;
             case 'd24s8':
                 view.setUint32(at, (Math.round(unit(values[t]) * 0xffffff)
@@ -740,9 +711,9 @@ export function encodeStorage(values, sized, into){
             default:
                 for (let k = 0; k < components; k++)
                 {
-                    const opaque = sized.base === GL.RGB && k === 3;
                     writeValue(view, at + k * width / 8, storageType(sized),
-                        opaque ? ONE : values, opaque ? 0 : t + k, true, isIntegerFormat(sized));
+                        sized.base === GL.RGB && k === 3 ? 1 : values[t + k], true,
+                        isIntegerFormat(sized));
                 }
         }
     }
@@ -795,13 +766,12 @@ export function storedStencil(view, at, sized){
  *
  * @param {Uint8Array} bytes
  * @param {import('./formats.js').SizedFormat} sized
- * @param {Float64Array} [into]  new, or what this answered for the same format before
  * @returns {Float64Array}
  */
-export function decodeStorage(bytes, sized, into){
+export function decodeStorage(bytes, sized){
     const texel = modelTexelBytes(sized);
     const count = Math.floor(bytes.byteLength / texel);
-    const out = into ?? new Float64Array(count * 4);
+    const out = new Float64Array(count * 4);
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const width = sized.bits[0];
     const components = componentsOf(sized);
@@ -818,11 +788,11 @@ export function decodeStorage(bytes, sized, into){
         {
             case 'rgb10a2': {
                 const word = view.getUint32(at, true);
-                const integer = sized.kind === 'uint';
-                out[t] = (word & 1023) / (integer ? 1 : 1023);
-                out[t + 1] = ((word >>> 10) & 1023) / (integer ? 1 : 1023);
-                out[t + 2] = ((word >>> 20) & 1023) / (integer ? 1 : 1023);
-                out[t + 3] = (word >>> 30) / (integer ? 1 : 3);
+                const fields = [word & 1023, (word >>> 10) & 1023, (word >>> 20) & 1023,
+                    word >>> 30];
+                fields.forEach((field, k)=>{
+                    out[t + k] = sized.kind === 'uint' ? field : field / (k === 3 ? 3 : 1023);
+                });
                 break;
             }
             case 'r11g11b10': {
@@ -832,13 +802,11 @@ export function decodeStorage(bytes, sized, into){
                 out[t + 2] = fromSmallFloat(word >>> 22, 5);
                 break;
             }
-            case 'rgb9e5': {
-                const word = view.getUint32(at, true);
-                out[t] = fromSharedExponent(word, 0);
-                out[t + 1] = fromSharedExponent(word, 1);
-                out[t + 2] = fromSharedExponent(word, 2);
+            case 'rgb9e5':
+                fromSharedExponent(view.getUint32(at, true)).forEach((value, k)=>{
+                    out[t + k] = value;
+                });
                 break;
-            }
             case 'd24s8':
             case 'd32fs8':
             case 'depth':
@@ -858,44 +826,6 @@ export function decodeStorage(bytes, sized, into){
                 }
         }
     }
-    return out;
-}
-
-/** The texels decoded at a time: four doubles each, thirty-two times a byte's level whole. */
-const BATCH = 1024;
-
-/**
- * A level's texels decoded a batch at a time, in their order, into one room.
- *
- * @param {Uint8Array} bytes @param {import('./formats.js').SizedFormat} sized
- * @param {(values: Float64Array, texels: number, first: number) => void} work  the first
- *     `texels` of `values`, from the level's texel `first`
- */
-export function eachDecoded(bytes, sized, work){
-    const texel = modelTexelBytes(sized);
-    const count = Math.floor(bytes.byteLength / texel);
-    const values = new Float64Array(Math.min(BATCH, count) * 4);
-    for (let first = 0; first < count; first += BATCH)
-    {
-        const texels = Math.min(BATCH, count - first);
-        decodeStorage(bytes.subarray(first * texel, (first + texels) * texel), sized, values);
-        work(values, texels, first);
-    }
-}
-
-/**
- * One format's bytes as another's.
- *
- * @param {Uint8Array} bytes @param {import('./formats.js').SizedFormat} from
- * @param {import('./formats.js').SizedFormat} to
- * @returns {Uint8Array}
- */
-export function convertStorage(bytes, from, to){
-    const texel = modelTexelBytes(to);
-    const out = new Uint8Array(Math.floor(bytes.byteLength / modelTexelBytes(from)) * texel);
-    eachDecoded(bytes, from, (values, texels, first)=>encodeStorage(
-        texels * 4 === values.length ? values : values.subarray(0, texels * 4), to,
-        out.subarray(first * texel, (first + texels) * texel)));
     return out;
 }
 
@@ -1126,13 +1056,5 @@ function unpackByRows(bytes, width, height, depth, format, type, state, sized){
  * @returns {Uint8Array | null}
  */
 export function packFromStorage(stored, width, height, depth, format, type, state, sized){
-    const texel = modelTexelBytes(sized);
-    const values = new Float64Array(Math.min(BATCH, width * height * depth) * 4);
-    let first = 0;
-    const next = ()=>{
-        decodeStorage(stored.subarray(first * texel, (first + BATCH) * texel), sized, values);
-        first += BATCH;
-    };
-    next();
-    return encodeClient(values, width, height, depth, format, type, state, next);
+    return encodeClient(decodeStorage(stored, sized), width, height, depth, format, type, state);
 }

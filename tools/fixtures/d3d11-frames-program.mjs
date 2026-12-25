@@ -22,7 +22,7 @@
 import { writeFileSync } from 'node:fs';
 import { IID } from '../../modules/core/src/layers/graphics/d3d10/constants.js';
 import {
-    colouredPixelShader, colouredVertexShader, solidPixelShader, triangleGeometryShader,
+    colouredPixelShader, colouredVertexShader,
 } from '../../modules/core/src/layers/graphics/d3d10/shader-fixtures.js';
 import { IDXGISWAPCHAIN_SLOTS } from '../../modules/core/src/layers/graphics/seam/d3d10.js';
 import {
@@ -90,17 +90,14 @@ const SAVES = [
 
 /**
  * @param {{ frames?: number, draws?: number, queries?: number, saves?: number,
- *     bits?: 32 | 64, clipsDepth?: boolean, geometry?: boolean }} [shape]  `clipsDepth`, its
- *     DepthClipEnable; `geometry`, every draw through a geometry shader that passes it on
+ *     bits?: 32 | 64, clipsDepth?: boolean }} [shape]  `clipsDepth`, its DepthClipEnable
  * @returns {Uint8Array}
  */
 export function d3d11FramesProgram({ frames = 600, draws = 300, queries = 1, saves = 1,
-    bits = 32, clipsDepth = true, geometry = false } = {})
+    bits = 32, clipsDepth = true } = {})
 {
     const width = bits / 8;
-    const vertexCode = colouredVertexShader();
-    const pixelCode = geometry ? solidPixelShader([1, 0, 0, 1]) : colouredPixelShader();
-    const geometryCode = triangleGeometryShader();
+    const [vertexCode, pixelCode] = [colouredVertexShader(), colouredPixelShader()];
     /** Structures with a pointer in them, filled as the program starts: their dwords at 32 bits. */
     const element = bits === 64 ? 32 : 28;
     const swapWindow = bits === 64 ? 48 : 44;
@@ -108,8 +105,7 @@ export function d3d11FramesProgram({ frames = 600, draws = 300, queries = 1, sav
         'D3D11.dll': ['D3D11CreateDeviceAndSwapChain'] };
     const pointers = ['window', 'chain', 'device', 'context', 'back', 'target', 'depthTexture',
         'depthView', 'vertices', 'indices', 'mappedConstants', 'constants', 'texture', 'view',
-        'sampler', 'raster', 'blend', 'depthState', 'vs', 'gs', 'ps', 'layout', 'query', 'got',
-        'got2'];
+        'sampler', 'raster', 'blend', 'depthState', 'vs', 'ps', 'layout', 'query', 'got', 'got2'];
     return widthProgram(bits, {
         imports,
         text: { staticClass: 'STATIC', position: 'POSITION', color: 'COLOR' },
@@ -136,7 +132,6 @@ export function d3d11FramesProgram({ frames = 600, draws = 300, queries = 1, sav
             indexData: [0, 1, 2, 2, 1, 3].flatMap(index=>[index, 0]),
             vertexCode: [...vertexCode],
             pixelCode: [...pixelCode],
-            ...geometry ? { geometryCode: [...geometryCode] } : {},
             viewport: dwords(0, 0, floatBits(WIDTH), floatBits(HEIGHT), 0, floatBits(1)),
             colour: dwords(...[0, 0, 0.5, 1].map(floatBits)),
             matrix: dwords(...new Array(16).fill(floatBits(1))),
@@ -207,10 +202,6 @@ export function d3d11FramesProgram({ frames = 600, draws = 300, queries = 1, sav
         device('CreateDepthStencilState', at('depthStateDesc'), at('depthState'));
         device('CreateVertexShader', at('vertexCode'), vertexCode.length, 0, at('vs'));
         device('CreatePixelShader', at('pixelCode'), pixelCode.length, 0, at('ps'));
-        if (geometry)
-        {
-            device('CreateGeometryShader', at('geometryCode'), geometryCode.length, 0, at('gs'));
-        }
         [['position', 0], ['color', 16]].forEach(([name, offset], i)=>{
             w.address(/** @type {string} */ (name));
             w.keep('elements', i * element);
@@ -233,10 +224,6 @@ export function d3d11FramesProgram({ frames = 600, draws = 300, queries = 1, sav
         context('IASetPrimitiveTopology', TRIANGLES);
         context('VSSetShader', held('vs'), 0, 0);
         context('PSSetShader', held('ps'), 0, 0);
-        if (geometry)
-        {
-            context('GSSetShader', held('gs'), 0, 0);
-        }
         times('draws', draws, ()=>{
             context('Map', held('mappedConstants'), 0, WRITE_DISCARD, 0, at('mapped'));
             for (let word = 0; word < 16; word++)

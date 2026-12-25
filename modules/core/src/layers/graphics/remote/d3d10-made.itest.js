@@ -90,8 +90,7 @@ const MAKES = {
         CPUAccessFlags: D3D10_CPU_ACCESS.WRITE, MiscFlags: 0 }, null, out),
     CreateTexture1D: (device, out)=>device.CreateTexture1D({ Width: 16, MipLevels: 1,
         ArraySize: 1, Format: DXGI_FORMAT.R8G8B8A8_UNORM, Usage: D3D10_USAGE.STAGING,
-        // One the program only writes holds none on either side.
-        BindFlags: 0, CPUAccessFlags: D3D10_CPU_ACCESS.READ, MiscFlags: 0 }, null, out),
+        BindFlags: 0, CPUAccessFlags: D3D10_CPU_ACCESS.WRITE, MiscFlags: 0 }, null, out),
     CreateTexture3D: (device, out)=>device.CreateTexture3D({ Width: 4, Height: 4, Depth: 4,
         MipLevels: 1, Format: DXGI_FORMAT.R8G8B8A8_UNORM, Usage: D3D10_USAGE.DEFAULT,
         BindFlags: D3D10_BIND.SHADER_RESOURCE, CPUAccessFlags: 0, MiscFlags: 0 },

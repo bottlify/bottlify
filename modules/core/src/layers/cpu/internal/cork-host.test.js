@@ -1076,7 +1076,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
         h.frames().settle();
         const held = h.holdPages(data, 0x20000, true);
         h.holdPages(data, 0x20000, false);
-        assert.equal(held, 'away from home', 'no hold is had there: the range is copied');
+        assert.equal(held, false, 'no hold is had there: the range is lent another way');
         h.writeReg32('eip', code);
         h.runSlice(1000);
         assert.equal(h.fault(), null);
@@ -3855,8 +3855,7 @@ for (const loose of [true, false])
         const machine = host({ cork: { looseStacks: loose } });
         const stack = 0x200000;
         machine.noteStack(stack, 0x4000);
-        assert.equal(machine.holdPages(stack + 0x3000, 0x2000, true),
-            loose ? 'stores untested' : true,
+        assert.equal(machine.holdPages(stack + 0x3000, 0x2000, true), !loose,
             'a range reaching the stack\'s top page');
         assert.equal(machine.holdPages(stack + 0x4000, 0x1000, true), true, 'a page past it');
         if (!loose)
@@ -4170,7 +4169,7 @@ test('a late pin refusal rolls back new spans without releasing old readers', as
     const pin = frames.pin;
     frames.pin = (/** @type {number} */ address, /** @type {number} */ count)=>
         address === at + 20 * P ? 'later' : pin(address, count);
-    assert.equal(h.holdPages(at, 22 * P, true), 'not pinned');
+    assert.equal(h.holdPages(at, 22 * P, true), false);
     frames.pin = pin;
     for (let i = 0; i < 22; i++)
     {
@@ -4346,7 +4345,7 @@ test('a high image without a lower runtime still watches the low stack on every 
             assert.equal(peer.storesTested(at, 4), false, 'low stack with ' + executors);
             assert.equal(peer.storesTested(at + 4096, 4), true);
             assert.equal(peer.storesTested(at + 2 ** 32, 4), true);
-            assert.equal(peer.holdPages(at, 4096, true), 'stores untested');
+            assert.equal(peer.holdPages(at, 4096, true), false);
             /** @type {number[]} */
             const written = [];
             assert.deepEqual(written.slice(0, peer.takeWrites(at, 4, written)), [at / 4096]);

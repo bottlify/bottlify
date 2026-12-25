@@ -44,13 +44,6 @@ export const STASH_BYTES = RESERVED_MOST;
  */
 const LEAVING_BYTES = 16 << 20;
 
-/**
- * What of the stash lies in the run at first, and what it grows by as copies fill it, a step
- * empty a while given back (Cellar's `step`): the whole of it, for a run's life, lay where the
- * program's own pages belong.
- */
-export const STASH_STEP = 256 << 10;
-
 /** The frames of 4 GiB, which a space has unless it reaches past them. */
 export const LOW_FRAMES = 0x10000;
 const FRAME_BYTES = 0x10000;
@@ -171,23 +164,21 @@ function placeIn(table, base, address, length){
 }
 
 /**
- * A lending placed in the run's memory; the played side gives it back at its close. `watch`: the
- * place after it where the played side says what it does in a wait (`worker-watch.js`).
+ * A lending placed in the run's memory; the played side gives it back at its close. `watch`:
+ * the place after it where the played side says what it does while a wait is on
+ * (`worker-watch.js`).
  *
- * @typedef {import('@bottlify/cellar').LendingMemory & { step?: number, watch?: number }} Lending
- * @param {{ memory: WebAssembly.Memory, hot: number,
- *     place: (bytes: number, options?: { name?: string }) => number }} run
- * @param {number} [stash]  the most bytes it may hold, a power of two
- * @param {number} [step]  those there at first @returns {Lending}
+ * @typedef {import('@bottlify/cellar').LendingMemory & { watch?: number }} Lending
+ * @param {{ memory: WebAssembly.Memory, hot: number, place: (bytes: number) => number }} run
+ * @param {number} [stash]  its bytes, a power of two @returns {Lending}
  */
-export function placeLending(run, stash = reservedOf(run), step = STASH_STEP){
-    const shape = { slots: LEND_SLOTS, stash, step };
+export function placeLending(run, stash = reservedOf(run)){
+    const shape = { slots: LEND_SLOTS, stash };
     const bytes = lendingBytes(shape);
-    const at = run.place(bytes + WATCH_BYTES, { name: 'lend' });
+    const at = run.place(bytes + WATCH_BYTES);
     new Uint8Array(bufferReaching(run.memory, at + bytes + WATCH_BYTES), at + bytes, WATCH_BYTES)
         .fill(0);
-    return { ...createLendingMemory({ memory: run.memory, at, ...shape }), step,
-        watch: at + bytes };
+    return { ...createLendingMemory({ memory: run.memory, at, ...shape }), watch: at + bytes };
 }
 
 /**
@@ -256,9 +247,7 @@ export function placeLending(run, stash = reservedOf(run), step = STASH_STEP){
  *
  * @param {Object} options
  * @param {Lending} options.lending
- * @param {Pick<Awaited<ReturnType<typeof import('@bottlify/cellar').createMemory>>,
- *     'identity' | 'step' | 'giveStep'>} options.run  this thread's part of the run, which the
- *     stash grows in
+ * @param {import('@bottlify/cellar').Identity} options.identity  this thread's in the run
  * @param {number} [options.ramAt]   where in the lending's memory guest address `base` lies
  * @param {number} [options.ramBytes]  the RAM's length, which bounds a lend where there is
  *     no frame table; with one, the table says where a range lies
@@ -278,7 +267,7 @@ export function placeLending(run, stash = reservedOf(run), step = STASH_STEP){
  *     (`lending.watch`), the longest waits for room are kept with what the played side did
  * @returns {Lender}
  */
-export function createLender({ lending, run, ramAt = 0, ramBytes = 0, base = 0, frames = -1,
+export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base = 0, frames = -1,
     entryBytes = 4, frameCount = LOW_FRAMES, lost, beforeWait, recordOpen = ()=>false,
     clock, outside = wait=>wait() })
 {
@@ -287,34 +276,7 @@ export function createLender({ lending, run, ramAt = 0, ramBytes = 0, base = 0, 
     /** The wait for room under way: the watch's, when it began, and what the stash held. */
     const roomWait = { on: false, number: 0, since: 0,
         stash: /** @type {Record<string, number>} */ ({}) };
-    /** The steps the stash holds now past its first, by their place, and the most it came to. */
-    const stepped = new Map();
-    const first = lending.step ?? lending.stash;
-    /** The longest copy: its steps lie in one run, beside the first, which others share. */
-    const longest = first < lending.stash ? lending.stash - first : first;
-    const stash = { bytes: first, most: first, longest: 0, taken: 0, refused: 0 };
-    const steps = {
-        take: (/** @type {number} */ bytes)=>{
-            const at = run.step(lending.at, bytes);
-            if (at < 0)
-            {
-                stash.refused++;
-                return -1;
-            }
-            stepped.set(at, bytes);
-            stash.taken++;
-            stash.bytes += bytes;
-            stash.most = Math.max(stash.most, stash.bytes);
-            stash.longest = Math.max(stash.longest, bytes);
-            return at;
-        },
-        give: (/** @type {number} */ at)=>{
-            stash.bytes -= stepped.get(at) ?? 0;
-            stepped.delete(at);
-            run.giveStep(lending.at, at);
-        },
-    };
-    const waiting = ()=>{
+    const lender = openLender(lending, { base: 0 }, { identity, beforeWait: ()=>{
         beforeWait?.();
         if (watch && clock)
         {
@@ -323,9 +285,7 @@ export function createLender({ lending, run, ramAt = 0, ramBytes = 0, base = 0, 
             roomWait.since = clock();
             roomWait.number = watch.began();
         }
-    };
-    const lender = openLender(lending, { base: 0 }, { identity: run.identity, steps,
-        beforeWait: waiting });
+    } });
     // The table lies below anything the memory grows by: a view made once reaches it.
     const table = frames < 0 ? null
         : tableAt(bufferReaching(/** @type {WebAssembly.Memory} */ (lending.memory),
@@ -340,10 +300,6 @@ export function createLender({ lending, run, ramAt = 0, ramBytes = 0, base = 0, 
     /** The figures as they stood at the end. @type {Record<string, any> | null} */
     let atEnd = null;
     const figures = ()=>({ ...lender.figures(), ...refusals,
-        // What the stash takes of the run now, the most it did, the longest piece asked in one,
-        // how often a step was taken, and how often there was none.
-        stashBytes: stash.bytes, stashMost: stash.most, stashLongest: stash.longest,
-        stashSteps: stash.taken, stashStepless: stash.refused,
         // Blocks let go of that wait for their reads: the program's heap counts them full.
         blocksLeaving: leaving.length, blocksLeavingBytes: leavingBytes,
         longWaits: watch?.figures() ?? 'not measured' });
@@ -595,18 +551,16 @@ export function createLender({ lending, run, ramAt = 0, ramBytes = 0, base = 0, 
                 refusals.tooLong++;
                 return -1;
             }
-            // By the table a page may lie before the RAM's own first: away from its home, where the
-            // run had one.
-            const at = table === null ? (address - base + length <= ramBytes ? address : -1)
-                : placeIn(table, 0, address, length);
+            const at = table === null ? (address - base + length <= ramBytes ? address - base : -1)
+                : placeIn(table, base, address, length);
             if (at < 0)
             {
                 refusals.unplaced++;
                 return -1;
             }
-            // One no stash would hold is never copied: it is read where it lies.
-            const copied = length <= longest;
-            const lend = lender.lend(ramAt - base + at, length, ahead && copied ? AHEAD
+            // One the whole stash would not hold is never copied: it is read where it lies.
+            const copied = length <= lending.stash;
+            const lend = lender.lend(ramAt + at, length, ahead && copied ? AHEAD
                 : stashed ? STASHED : WHOLE);
             if (lend < 0 && (stashed || ahead) && lender.figures().outstanding < LEND_SLOTS)
             {

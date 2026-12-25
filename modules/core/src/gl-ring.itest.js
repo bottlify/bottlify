@@ -148,10 +148,8 @@ test('the calls the ring carries reach the context in order, before anything rea
             assert.equal(view.getUint32(OUT.bufferSize, true), 6, 'a store with no data');
             const graphics = app.debug.tables().find((/** @type {any} */ layer)=>
                 layer.name === 'graphics');
-            const { openglCommandCalls: carried, openglRepeats: repeats } = graphics.metrics.seam;
-            // The parameter is given the same each time: one record or few, the rest none.
-            assert.ok(repeats.left >= ITERATIONS * 0.9, `${repeats.left} writes left out`);
-            assert.ok(carried + repeats.left >= ITERATIONS * 4 * 0.9,
+            const carried = graphics?.metrics?.seam?.openglCommandCalls ?? 0;
+            assert.ok(carried >= ITERATIONS * 4 * 0.9,
                 `${carried} calls carried by the ring, of ${ITERATIONS * 4}`);
             const bridge = app.debug.tables().find((/** @type {any} */ layer)=>
                 layer.name === 'bridge');

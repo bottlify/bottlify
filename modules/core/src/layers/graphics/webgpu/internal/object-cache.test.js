@@ -142,22 +142,3 @@ test('a program that never presents turns by its submits, and one that does by i
         assert.equal(cache.turns > 5, !presents);
     }
 });
-
-test('a pipeline kept and refused before a frame asks for it is no error of nobody\'s', async()=>{
-    /** @type {unknown[]} */
-    const unheard = [];
-    const hear = (/** @type {unknown} */ why)=>unheard.push(why);
-    process.on('unhandledRejection', hear);
-    try
-    {
-        const cache = new ObjectCache('pipeline');
-        cache.set('key', Promise.reject(new Error('lost')));
-        await new Promise(resolve=>setTimeout(resolve, 10));
-        assert.deepEqual(unheard, []);
-        await assert.rejects(cache.get('key'), /lost/);
-    }
-    finally
-    {
-        process.off('unhandledRejection', hear);
-    }
-});

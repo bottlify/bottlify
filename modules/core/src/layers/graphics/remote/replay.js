@@ -489,6 +489,8 @@ function visit(value, bind){
  * @property {() => any} [reported]  what the played side's diagnostics said last
  * @property {() => string | null} [stopped]  why it stopped before its end, or null
  * @property {() => void} recorded  a record that is not a call was written
+ * @property {(heard: () => void) => void} [onUnkept]  whom to tell that the played side lacks
+ *     a client range it was named (`opengl/kept-ranges.js` doubt)
  * @property {(detail: string) => void} [lost]  a range read outside any call that could not
  *     be lent even after a fence: not copied, a loss said
  * @property {() => void} fence  returns once the played side has played every record so
@@ -571,9 +573,6 @@ const ORIGIN = performance.timeOrigin;
  *     compares what it reads in guest memory with what the played side was sent of it
  *     (`draw-check.js`); a function is a switch, read at every send and draw: how many
  *     times it was turned on, 0 while it is off
- * @param {number} [options.placesFrom]  bytes of the program's a call hands over go as their
- *     place, lent for the call, from this many on: for a device whose played one reads them
- *     within the call
  * @param {import('./fence.js').PageHold['hold']} [options.holdPages]  where the transport
  *     lends (`Transport.lender`): the memory layer's hold of pages from the program's
  *     stores. Everything a call hands the played side is then lent where it lies and held
@@ -584,7 +583,7 @@ const ORIGIN = performance.timeOrigin;
  *     wrote: (address: number, length: number) => void,
  *     read: (address: number, length: number) => void, outward: (value: any) => any,
  *     drawsFrom: (buffer: any, from: number, to: number) => void,
- *     playedFirst: () => void, unplaced: (address: number) => void,
+ *     playedFirst: () => void,
  *     moved: (buffer: any) => void,
  *     claim: (address: number, length: number) => void,
  *     adopt: (object: object) => void, tell: (object: object, name: string) => void }}
@@ -641,9 +640,7 @@ export function createRecording(options){
         let bytes = 0;
         for (let at = 0; at < ranges.length; at += 2)
         {
-            // Of nothing: taken back since (`unplaced`).
-            bytes += ranges.at(at + 1) === 0 ? 0
-                : lendRange(ranges.at(at), ranges.at(at + 1), into, kind);
+            bytes += lendRange(ranges.at(at), ranges.at(at + 1), into, kind);
         }
         if (bytes > 0)
         {
@@ -840,15 +837,6 @@ export function createRecording(options){
     const allocs = new NumberList();
     const writes = new NumberList();
     const reads = new NumberList();
-    /** What the call hands over of the program's as its place (`placesFrom`). */
-    const placed = new NumberList();
-    if (options.placesFrom !== undefined)
-    {
-        transport.writer.placing(options.placesFrom, (address, length)=>{
-            placed.push(address);
-            placed.push(length);
-        });
-    }
     const drawn = new NumberList();
     const handed = new NumberList();
     /** How deep in calls the program is: a call the device makes back through the caller is part of its own. */
@@ -2269,7 +2257,6 @@ export function createRecording(options){
             /** @type {any[] | null} */
             let replies = null;
             transport.writing?.();
-            placed.clear();
             const start = writer.size();
             if (nameId < 0)
             {
@@ -2369,10 +2356,6 @@ export function createRecording(options){
                 if (reads.length)
                 {
                     lendHeld(reads, lent, reading);
-                }
-                if (placed.length)
-                {
-                    lendHeld(placed, lent, 'arguments');
                 }
                 if (!failed)
                 {
@@ -3128,16 +3111,6 @@ export function createRecording(options){
         playedFirst(){
             fenceDue = true;
         },
-        // What the call hands over there the played side does not read.
-        unplaced(address){
-            for (let at = placed.length - 2; at >= 0; at -= 2)
-            {
-                if (placed.at(at) === address)
-                {
-                    placed.set(at + 1, 0);
-                }
-            }
-        },
         read(address, length){
             // Written into the record when the call is finished, before the
             // program runs again: the memory still holds the bytes it read,
@@ -3213,8 +3186,6 @@ const viewsInto = (value, buffer)=>{
  * @param {(detail: string) => void} [options.lose]  told of an object one side made and the other
  *     did not, and of calls lost to a full memory; with nobody to tell, the played side ends there
  * @param {number} [options.lostAnswer]  what a call lost so answers
- * @param {import('../../../system/port.js').Port} [options.guest]  the program's memory as it is
- *     lent, where the bytes a call hands over as their place are read
  * @returns {{ play: (call: import('./wire.js').ReadCall) => any, allocate: () => number,
  *     object: (number: number) => any, counts: () => OcclusionCount[],
  *     read: (buffer: ArrayBufferLike, each: (call: import('./wire.js').ReadCall) => boolean | void,
@@ -3231,7 +3202,7 @@ const viewsInto = (value, buffer)=>{
  *     `spent` gives a read batch's buffer back once nothing played from it needs it
  */
 export function createPlayer({ root, lend, counting = D3D_COUNTS, lose = neverLost,
-    lostAnswer = E_OUTOFMEMORY, guest })
+    lostAnswer = E_OUTOFMEMORY })
 {
     /** @param {number} slot @param {number} address @param {number} length */
     const ahead = (slot, address, length)=>lend.ahead(slot, address, length);
@@ -3381,7 +3352,7 @@ export function createPlayer({ root, lend, counting = D3D_COUNTS, lose = neverLo
         const object = objectAt(number);
         return object instanceof Lost ? null : object;
     };
-    const reader = createReader({ ref: argumentAt, service: ()=>standIn, run: RUN, guest });
+    const reader = createReader({ ref: argumentAt, service: ()=>standIn, run: RUN });
 
     /** What the last call that may make objects answered here. @type {any} */
     let lastMade;
@@ -3828,9 +3799,8 @@ export function playedInPlace(make, { write, borrower, pointerSize = 4, takesIn 
     let player = null;
     /** Of the played side's objects' blocks. */
     const sizes = createBlockSizes();
-    const guest = createPort(memory, pointerSize);
     const root = make({
-        guest,
+        guest: createPort(memory, pointerSize),
         watch: memory.watch,
         tookIn: memory.tookIn,
         lent: memory.lentWhole,
@@ -3845,7 +3815,7 @@ export function playedInPlace(make, { write, borrower, pointerSize = 4, takesIn 
             memory.renewed(address, sizes.take(address));
         },
     });
-    const live = createPlayer({ root, lend: memory, counting, lose, lostAnswer, guest });
+    const live = createPlayer({ root, lend: memory, counting, lose, lostAnswer });
     player = live;
     return {
         root,

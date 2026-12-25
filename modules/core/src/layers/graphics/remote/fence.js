@@ -27,12 +27,6 @@ import { NumberList } from '../internal/number-list.js';
  */
 
 /**
- * The longest range copied as it is lent where its pages cannot be held: the copies of a longer one
- * would take the room the program's own pages want, and its call waits for the reader.
- */
-const COPIED_MOST = 1 << 20;
-
-/**
  * The lending side.
  *
  * @param {Object} options
@@ -57,9 +51,9 @@ export function createLocker({ lender, pages }){
      * The lend's slot, or -1 where it cannot be lent or held.
      *
      * @param {number} address @param {number} length @param {string | undefined} kind
-     * @param {boolean} ahead @param {boolean} copied  where it cannot be held
+     * @param {boolean} ahead
      */
-    const lendOne = (address, length, kind, ahead, copied)=>{
+    const lendOne = (address, length, kind, ahead)=>{
         const first = Math.floor(address / 4096) * 4096;
         const end = Math.ceil((address + length) / 4096) * 4096;
         // Held first: a store between the lend and the hold would change what is lent.
@@ -74,15 +68,14 @@ export function createLocker({ lender, pages }){
             // No room for its copy now: held, as any other.
             hold = pages.hold(first, end - first, lender.reader, true);
         }
-        if (hold === null && !copied)
+        if (hold === null)
         {
             return -1;
         }
-        if (hold === null || hold.untested)
+        if (hold.untested)
         {
-            // No hold stops the program's next store there: the lend is stashed at once, the copy
-            // a store's claim would have made. Fenced instead, the program waited for the other
-            // thread at every draw from a page away from its home.
+            // No hold would stop the program's next store there: the lend is stashed at
+            // once, the copy a store's claim would have made.
             return lender.lend(address, length, kind, ahead, true);
         }
         const slot = lender.lend(address, length, kind, ahead);
@@ -104,7 +97,7 @@ export function createLocker({ lender, pages }){
             for (let at = 0; at < runs.length; at += 2)
             {
                 const run = runs.at(at + 1);
-                const slot = lendOne(runs.at(at), run, kind, ahead, length <= COPIED_MOST);
+                const slot = lendOne(runs.at(at), run, kind, ahead);
                 if (slot >= 0)
                 {
                     into.push(runs.at(at));

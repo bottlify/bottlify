@@ -26,7 +26,6 @@ const OVER = 0x3399cc;
 const WS_POPUP_VISIBLE = 0x90000000;
 const WS_EX_TOPMOST = 8;
 const FOREVER = 0x7fffffff;
-const RELEASE = 2;
 
 /** @param {number} value */
 const floatBits = value=>new Uint32Array(new Float32Array([value]).buffer)[0];
@@ -58,8 +57,7 @@ const window = {
 /**
  * Direct3D 8 with the screen to itself: cleared, a patch cleared in it, a shaded triangle.
  *
- * @param {{ after: (p: import('./call-program.mjs').Writer,
- *     device: (name: string, ...args: import('./call-program.mjs').Arg[]) => void) => void,
+ * @param {{ after: (p: import('./call-program.mjs').Writer) => void,
  *     imports?: Record<string, string[]>, data?: Record<string, number[]>,
  *     variables?: string[] }} shape
  */
@@ -85,7 +83,7 @@ const direct3d8 = ({ after, imports = {}, data = {}, variables = [] })=>callProg
     },
     routines: {},
     main: p=>{
-        /** @param {string} name @param {import('./call-program.mjs').Arg[]} args */
+        /** @param {string} name @param {number[]} args */
         const device = (name, ...args)=>
             p.method('device', slotIn(IDIRECT3DDEVICE8_SLOTS, name), ...args);
         window.make(p);
@@ -103,7 +101,7 @@ const direct3d8 = ({ after, imports = {}, data = {}, variables = [] })=>callProg
             device('EndScene');
             device('Present', 0, 0, 0, 0);
         }
-        after(p, device);
+        after(p);
     },
 });
 
@@ -197,102 +195,29 @@ const gdiWindow = ()=>callProgram({
     },
 });
 
-/** A window GDI draws, for a program of `direct3d8`: what it needs, and the calls. */
-const OVER_NEEDS = {
-    imports: { 'USER32.dll': ['FillRect'], 'GDI32.dll': ['CreateSolidBrush', 'GdiFlush'] },
-    variables: ['over', 'dc', 'brush'],
-    data: { all: [0, 0, 200, 120].flatMap(word=>le(word, 4)) },
-};
-/** @param {import('./call-program.mjs').Writer} p */
-const putOver = p=>{
-    p.call('CreateWindowExA', WS_EX_TOPMOST, p.at('className'), p.at('title'),
-        WS_POPUP_VISIBLE, 100, 80, 200, 120, { of: 'window' }, 0, 0, 0);
-    p.keep('over');
-    p.call('UpdateWindow', { of: 'over' });
-    p.call('GetDC', { of: 'over' });
-    p.keep('dc');
-    p.call('CreateSolidBrush', colorref(OVER));
-    p.keep('brush');
-    p.call('FillRect', { of: 'dc' }, p.at('all'), { of: 'brush' });
-    p.call('GdiFlush');
-};
-/** Its corners, and the pixels just outside them over a picture. @param {number} rgb */
-const overIn = rgb=>[{ x: 100, y: 80, rgb: OVER }, { x: 299, y: 199, rgb: OVER },
-    { x: 99, y: 79, rgb }, { x: 300, y: 200, rgb }];
-
 /** A window GDI draws, over the picture a device has the screen with. */
 const WINDOW_OVER = {
-    program: ()=>direct3d8({ ...OVER_NEEDS, after: p=>{
-        putOver(p);
-        stay(p);
-    } }),
-    samples: [...DRAWN, ...overIn(LAST)],
-};
-
-/** The colour of the frame a program shows while its page is hidden, and of the half after it. */
-const [LATER, HALF] = [0x804020, 0x00ffff];
-/** How long it waits for that: the page is hidden, shown and hidden again before. */
-const WAKES = 15000;
-/** The program ends where the last call was refused. @param {import('./call-program.mjs').Writer} p */
-const orEnd = p=>{
-    p.bytes.push(0x85, 0xc0, 0x74, 0); // test eax, eax; jz past the call
-    const from = p.bytes.length;
-    p.call('ExitProcess', 1);
-    p.bytes[from - 1] = p.bytes.length - from;
-};
-/** The half of a frame drawn after the last present and sent to the GPU, by reading it back.
- * @param {import('./call-program.mjs').Writer} p
- * @param {(name: string, ...args: import('./call-program.mjs').Arg[]) => void} device
- * @param {number} [width] @param {number} [height] */
-const halfFrame = (p, device, width = WIDTH, height = HEIGHT)=>{
-    device('Clear', 0, 0, 1, 0xff000000 + HALF, floatBits(1), 0);
-    device('GetBackBuffer', 0, 0, p.at('back'));
-    device('CreateImageSurface', width, height, 22, p.at('read'));
-    device('CopyRects', { of: 'back' }, 0, 0, { of: 'read' }, 0);
-};
-
-/**
- * Shows its next frame long after the first ones, begins another, and has a window over the one
- * shown: the picture under it is made from what the screen keeps, not from what is drawn since.
- */
-const HIDDEN = {
     program: ()=>direct3d8({
-        ...OVER_NEEDS,
-        variables: [...OVER_NEEDS.variables, 'back', 'read'],
-        after: (p, device)=>{
-            halfFrame(p, device);
-            p.call('Sleep', WAKES);
-            device('Clear', 0, 0, 1, 0xff000000 + LATER, floatBits(1), 0);
-            device('Present', 0, 0, 0, 0);
-            halfFrame(p, device);
-            putOver(p);
+        imports: { 'USER32.dll': ['FillRect'], 'GDI32.dll': ['CreateSolidBrush', 'GdiFlush'] },
+        variables: ['over', 'dc', 'brush'],
+        data: { all: [0, 0, 200, 120].flatMap(word=>le(word, 4)) },
+        after: p=>{
+            p.call('CreateWindowExA', WS_EX_TOPMOST, p.at('className'), p.at('title'),
+                WS_POPUP_VISIBLE, 100, 80, 200, 120, { of: 'window' }, 0, 0, 0);
+            p.keep('over');
+            p.call('UpdateWindow', { of: 'over' });
+            p.call('GetDC', { of: 'over' });
+            p.keep('dc');
+            p.call('CreateSolidBrush', colorref(OVER));
+            p.keep('brush');
+            p.call('FillRect', { of: 'dc' }, p.at('all'), { of: 'brush' });
+            p.call('GdiFlush');
             stay(p);
         },
     }),
-    samples: DRAWN,
-    later: [{ x: 5, y: 5, rgb: LATER }, { x: 500, y: 90, rgb: LATER }, ...overIn(LATER)],
-};
-
-/** Half a frame drawn, then its size changed and nothing shown after it; and a window over. */
-const RESET = {
-    program: ()=>direct3d8({
-        ...OVER_NEEDS,
-        variables: [...OVER_NEEDS.variables, 'back', 'read'],
-        data: { ...OVER_NEEDS.data, smaller: [320, 240, 22, 1, 0, 1, 0, 1, 0, 0, 0, 0, 0]
-            .flatMap(word=>le(word, 4)) },
-        after: (p, device)=>{
-            p.call('Sleep', 500);
-            halfFrame(p, device);
-            p.method('back', RELEASE);
-            p.method('read', RELEASE);
-            device('Reset', p.at('smaller'));
-            orEnd(p);
-            halfFrame(p, device, 320, 240);
-            putOver(p);
-            stay(p);
-        },
-    }),
-    samples: [...DRAWN, ...overIn(LAST)],
+    // Its corners, and the pixels just outside them.
+    samples: [...DRAWN, { x: 100, y: 80, rgb: OVER }, { x: 299, y: 199, rgb: OVER },
+        { x: 99, y: 79, rgb: LAST }, { x: 300, y: 200, rgb: LAST }],
 };
 
 /**
@@ -312,17 +237,13 @@ const once = (api, { small = false, letsGo = false, concurrency = 1,
 /**
  * `ends`: the program is over with its last frame, which stays on the screen; `ownDevice`: it
  * draws on the engine's thread, which has a GPU device then; `concurrency`, the run's, and
- * `executors`, its process's; one each where not named; `later`: what it shows by a frame drawn
- * while the page is hidden.
+ * `executors`, its process's; one each where not named.
  *
  * @type {Record<string, { program: () => Uint8Array, samples: Sample[], ends?: boolean,
- *     ownDevice?: boolean, concurrency?: number, executors?: number, later?: Sample[] }>}
+ *     ownDevice?: boolean, concurrency?: number, executors?: number }>}
  */
 export const STILL = {
     d3d8: { program: ()=>direct3d8({ after: stay }), samples: DRAWN },
-    hidden: HIDDEN,
-    'hidden-apart': { ...HIDDEN, concurrency: 2, executors: 2 },
-    reset: RESET,
     gl: { program: ()=>openGl(FOREVER), samples: DRAWN },
     vulkan: { program: ()=>vulkanProgram({ width: WIDTH, height: HEIGHT,
         colours: [...EARLIER, LAST] }), samples: DRAWN.filter(({ rgb })=>rgb === LAST),

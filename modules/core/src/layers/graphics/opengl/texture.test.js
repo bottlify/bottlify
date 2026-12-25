@@ -413,21 +413,3 @@ test('packed guest ranges and separately lent rows unpack the same texels', ()=>
         }
     }
 });
-
-test('pixels past 1 GiB of the memory they lie in are read as those at its start', ()=>{
-    // Never written but here, so the system gives it few pages.
-    const memory = new Uint8Array(2 ** 30 + 4096);
-    const pixels = Uint8Array.from({ length: 7 * 5 * 3 }, (_, k)=>k * 37 + 11);
-    const high = 2 ** 30 + 64;
-    memory.set(pixels, high);
-    const guest = /** @type {any} */ ({ contiguous: ()=>null, foldRuns: (
-        /** @type {number} */ address, /** @type {number} */ length,
-        /** @type {Function} */ part, /** @type {any} */ state)=>
-        part(state, 0, memory, address, length) });
-    for (const format of [GL.RGB, GL.BGR])
-    {
-        const read = (/** @type {any} */ source)=>unpackImage(source, 7, 5, format,
-            GL.UNSIGNED_BYTE, TIGHT);
-        assert.deepEqual(read(new GuestSpan(guest, high, pixels.length)), read(pixels));
-    }
-});

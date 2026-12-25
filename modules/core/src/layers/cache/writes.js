@@ -11,42 +11,6 @@
  * @type {WeakMap<Reader, Set<string>>} */
 const reservations = new WeakMap();
 
-/** A room longer than this has to be found in one piece, which a cache nearly full may not have
- * though several times as much is free. */
-const LARGE = 1 << 20;
-/** Names told apart; those met after them are one. */
-const LARGE_NAMES = 64;
-
-/**
- * The rooms longer than `LARGE` this thread asked of the cache, by name, whichever space or
- * reader asked: each time, and each time there was none. One asked again after its holder gave
- * something up for it is counted again.
- *
- * @type {Map<string, { asked: number, largest: number, refused: number }>}
- */
-const large = new Map();
-
-/** @param {string} body @param {number} length @param {boolean} got */
-function countLarge(body, length, got){
-    // Without what tells one body of a kind from another: a number, or a digest.
-    let name = body.replace(/\b[0-9a-f]{8,}\b|\d+/g, '#');
-    if (!large.has(name) && large.size >= LARGE_NAMES)
-    {
-        name = 'others';
-    }
-    const one = large.get(name) ?? { asked: 0, largest: 0, refused: 0 };
-    large.set(name, one);
-    one.asked++;
-    one.largest = Math.max(one.largest, length);
-    one.refused += got ? 0 : 1;
-}
-
-/** Those rooms on one line, the largest first: a report drops a deeper structure. */
-export const largeRooms = ()=>[...large].sort(([, one], [, two])=>two.largest - one.largest)
-    .map(([name, { asked, largest, refused }])=>
-        `${name} ${asked}: largest ${(largest / (1 << 20)).toFixed(2)} MiB`
-            + `${refused > 0 ? `, refused ${refused}` : ''}`).join('; ') || 'none';
-
 /**
  * A second reserve on one reader frees the first writer's bytes. Claim the name before
  * calling the reader, which can service another request while waiting for the keeper.
@@ -86,10 +50,6 @@ export function cacheWrites(reader, flags){
             if (!view)
             {
                 out.delete(body);
-            }
-            if (length > LARGE)
-            {
-                countLarge(body, length, Boolean(view));
             }
         }
     };
@@ -163,19 +123,13 @@ export function cacheWrites(reader, flags){
             {
                 return false;
             }
-            let kept = false;
             try
             {
-                kept = reader.put(body, bytes, flags, options);
-                return kept;
+                return reader.put(body, bytes, flags, options);
             }
             finally
             {
                 out.delete(body);
-                if (bytes.byteLength > LARGE)
-                {
-                    countLarge(body, bytes.byteLength, kept);
-                }
             }
         },
         /** @param {string} body @param {number} length @returns {CacheRoom | null | false} */

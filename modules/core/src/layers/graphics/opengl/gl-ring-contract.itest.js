@@ -24,8 +24,6 @@
  *
  * The table names every call the ring carries, so a call added to it without
  * its cases here fails too.
- * A new road to a program's parameters needs a case of its own in `BETWEEN`: seeded programs
- * alone let four broken rules of `routines/repeat.js` pass.
  */
 
 import { test } from 'node:test';
@@ -37,9 +35,8 @@ import * as cork from '../../../../../cork/src/index.js';
 import { TEB_GL_CONTEXT } from '../seam/routines/assemble.js';
 import { GL_BLOCK, GL_DOUBT } from '../seam/block.js';
 import { commandCode } from '../seam/routines/command.js';
-import { isDraw, whyLeft } from './draws-left.js';
 import { GL_COMMANDS } from './commands.js';
-import { OTHER_NAMES, PROOFS } from './proofs.js';
+import { PROOFS } from './proofs.js';
 import { createOpengl } from './exports.js';
 import { GL } from './constants.js';
 import { roomy } from '../../cache/testing.fixture.js';
@@ -469,14 +466,7 @@ function once(processor, name, one){
 
     direct.table[name].handler(values);
     poison();
-    const guest = wordsAt(processor);
-    const reason = isDraw(name) ? whyLeft(name, values, guest,
-        guest.u32(TEBS[0] + TEB_GL_CONTEXT)) : null;
     const trapped = processor.run(name, values, 0);
-    if (reason !== null && (reason === 'not known') !== (trapped === null))
-    {
-        wrong.push(`${where}: ${trapped ? 'left' : 'taken'}, and the reason is ${reason}`);
-    }
     if (trapped)
     {
         ring.table[name].handler(trapped);
@@ -546,10 +536,6 @@ function once(processor, name, one){
     }
     return { wrong, taken: trapped === null };
 }
-
-/** The program's memory by its words. @param {ReturnType<typeof machine>} processor */
-const wordsAt = processor=>({ u32: (/** @type {number} */ at)=>new DataView(
-    processor.host.readPhysical(at, 4).slice().buffer).getUint32(0, true) });
 
 /**
  * What a draw's routine checks in the first thread's block (`GL_BLOCK`), or
@@ -1341,8 +1327,7 @@ for (const count of [2, 3, 4])
  * A fragment shader with a uniform of every kind the ring's uniform calls
  * write, at the locations its declarations give them: f1 0, f2 1, f3 2, f4 3,
  * i1 4, i2 5, i3 6, i4 7, fa 8-11, f2a 12-13, f4a 14-15, ia 16-18, i2a 19-20,
- * i4a 21-22, m2 23-24, m4 25, m24 26, m42 27, s 28, b 29, f3a 30-31, i3a 32-33, m3 34-35,
- * m23 36, m32 37, m34 38, m43 39.
+ * i4a 21-22, m2 23-24, m4 25, m24 26, m42 27, s 28, b 29.
  */
 const UNIFORMS = `uniform float f1; uniform vec2 f2; uniform vec3 f3; uniform vec4 f4;
 uniform int i1; uniform ivec2 i2; uniform ivec3 i3; uniform ivec4 i4;
@@ -1350,16 +1335,13 @@ uniform float fa[4]; uniform vec2 f2a[2]; uniform vec4 f4a[2];
 uniform int ia[3]; uniform ivec2 i2a[2]; uniform ivec4 i4a[2];
 uniform mat2 m2[2]; uniform mat4 m4; uniform mat2x4 m24; uniform mat4x2 m42;
 uniform sampler2D s; uniform bool b;
-uniform vec3 f3a[2]; uniform ivec3 i3a[2]; uniform mat3 m3[2];
-uniform mat2x3 m23; uniform mat3x2 m32; uniform mat3x4 m34; uniform mat4x3 m43;
 void main()
 {
     vec4 v = vec4(f1) + vec4(f2, f3.xy) + f4 + vec4(float(i1)) + vec4(vec2(i2), vec2(i3.xy))
         + vec4(i4) + vec4(fa[0] + fa[3]) + vec4(f2a[1], f2a[0]) + f4a[1]
         + vec4(float(ia[2])) + vec4(vec2(i2a[1]), vec2(i2a[0])) + vec4(i4a[1])
         + vec4(m2[1][0], m2[0][1]) + m4[2] + m24[1] + vec4(m42[3], m42[0])
-        + texture2D(s, vec2(0.5)) + vec4(f3a[1] + f3a[0] + vec3(i3a[1] + i3a[0]), 1.0)
-        + vec4(m3[1][2] + m3[0][0] + m23[1] + m43[3], 1.0) + m34[2] + vec4(m32[2], m32[0]);
+        + texture2D(s, vec2(0.5));
     gl_FragColor = b ? v : -v;
 }
 `;
@@ -1401,6 +1383,14 @@ const GENERATED_FRAMEBUFFER = (/** @type {Gl} */ gl)=>{
 };
 
 Object.assign(CASES, {
+    glActiveTexture: CASES.glActiveTextureARB,
+    glClientActiveTexture: CASES.glClientActiveTextureARB,
+    glBindBuffer: CASES.glBindBufferARB,
+    glBufferData: CASES.glBufferDataARB,
+    glBufferSubData: CASES.glBufferSubDataARB,
+    glVertexAttribPointer: CASES.glVertexAttribPointerARB,
+    glEnableVertexAttribArray: CASES.glEnableVertexAttribArrayARB,
+    glDisableVertexAttribArray: CASES.glDisableVertexAttribArrayARB,
     glBlendFuncSeparate: [
         { label: 'separate factors', args: [GL.SRC_ALPHA, GL.ONE_MINUS_SRC_ALPHA, GL.ONE,
             GL.CONSTANT_ALPHA], error: GL.NO_ERROR },
@@ -1487,8 +1477,6 @@ Object.assign(CASES, {
         { label: 'a negative count', args: [8, -1, 'data'], before: uniforms, data: [0],
             error: GL.INVALID_VALUE }],
     glUniform2fv: uniformCases(12, [2, 'data'], 19, { data: floats([1, 2, 3, 4]) }),
-    glUniform3fv: uniformCases(30, [2, 'data'], 21, { data: floats([1, 2, 3, 4, 5, 6]) }),
-    glUniform3iv: uniformCases(32, [2, 'data'], 14, { data: [1, -2, 3, -4, 5, -6] }),
     glUniform4fv: uniformCases(14, [2, 'data'], 21,
         { data: floats([1, 2, 3, 4, 5, 6, 7, 8]) }),
     glUniform1iv: [...uniformCases(16, [3, 'data'], 8, { data: [1, -2, 3] }),
@@ -1508,17 +1496,7 @@ Object.assign(CASES, {
         { data: floats([1, 2, 3, 4, 5, 6, 7, 8]) }),
     glUniformMatrix4x2fv: uniformCases(27, [1, 1, 'data'], 26,
         { data: floats([1, 2, 3, 4, 5, 6, 7, 8]) }),
-    glUniformMatrix3fv: uniformCases(34, [2, 0, 'data'], 25,
-        { data: floats(Array.from({ length: 18 }, (unused, k)=>k + 0.5)) }),
-    ...Object.fromEntries(/** @type {const} */ ([['2x3', 36, 37], ['3x2', 37, 36], ['3x4', 38, 39],
-        ['4x3', 39, 38]]).map(([size, at, wrong])=>[`glUniformMatrix${size}fv`,
-        uniformCases(at, [1, 1, 'data'], wrong,
-            { data: floats(Array.from({ length: 12 }, (unused, k)=>k - 0.5)) })])),
 });
-for (const [name, call] of Object.entries(OTHER_NAMES))
-{
-    CASES[name] = CASES[call];
-}
 
 test('every call the ring carries has its cases, and only those', ()=>{
     assert.deepEqual(Object.keys(CASES).sort(), Object.keys(GL_COMMANDS.COMMANDS).sort());
@@ -1562,7 +1540,7 @@ for (let part = 0; part < PARTS; part++)
  *
  * @param {Step[]} steps
  * @returns {{ wrong: string[], answers: unknown[], trapped: number, taken: Set<string>,
- *     doubts: any, repeats: { left: number, forgotten: number }, drawsLeft: any }}
+ *     doubts: any }}
  */
 function sequence(steps){
     const processor = machine();
@@ -1656,9 +1634,7 @@ function sequence(steps){
             + `${JSON.stringify(ring.divergences)} through the ring`);
     }
     return { wrong, answers: answers[1], trapped, taken,
-        doubts: ring.opengl.diagnostics().doubts,
-        repeats: ring.opengl.diagnostics().repeats,
-        drawsLeft: ring.opengl.diagnostics().drawsLeft };
+        doubts: ring.opengl.diagnostics().doubts };
 }
 
 /** A float's bytes, as a getter writes it. @param {number[]} values */
@@ -2056,151 +2032,6 @@ test('a run whose calls its routines have all seen raises no error, whatever bec
     assert.ok(raised > 500, `${raised} errors`);
 });
 
-/** Words that are four numbers' and four others: zeros of both signs, NaNs of two kinds. */
-const WORDS = [0, 0x80000000, 0x3f800000, 0x7fc00000, 0x7fc00123, 0xffc00000];
-
-/**
- * A program that writes its programs' parameters by every road there is, most of them with what
- * they hold, and reads them back: `length` steps, on two contexts that come to share their
- * programs, current on two threads at once and one after the other on one.
- *
- * @param {() => number} random @param {number} length
- * @param {boolean} calm  few errors, and most values the same, so that most calls may be left out
- * @returns {Step[]}
- */
-function parametersProgram(random, length, calm){
-    const pick = (/** @type {readonly any[]} */ list)=>list[Math.floor(random() * list.length)];
-    const target = ()=>(random() < (calm ? 0.002 : 0.03) ? BAD
-        : pick([GL.VERTEX_PROGRAM_ARB, GL.VERTEX_PROGRAM_ARB, GL.FRAGMENT_PROGRAM_ARB]));
-    const index = ()=>(random() < (calm ? 0.004 : 0.05) ? pick([95, 96, 255, 256, 0xffffffff])
-        : pick([0, 1, 61]));
-    // Few values, or a parameter would seldom be given what it holds.
-    const values = ()=>(calm && random() < 0.9 ? [0x3f800000, 0, 0x7fc00123, 0x80000000]
-        : pick([[0, 0, 0, 0], [0x80000000, 0, 0, 0],
-            [0, 0, 0, 0x3f800000], [0x3f800000, 0x7fc00000, 0, 0],
-            [0x3f800000, 0x7fc00123, 0, 0],
-            [pick(WORDS), pick(WORDS), pick(WORDS), pick(WORDS)]]));
-    const kind = ()=>pick(['Env', 'Local']);
-    let on = 0;
-    let [begun, second, beside] = [false, false, false];
-    /** @type {Step[]} */
-    const steps = [{ host: 'wglGetCurrentContext', keep: 'first' },
-        { host: 'wglCreateContext', args: [HDC], keep: 'second' }];
-    /** @param {Step} step */
-    const add = step=>steps.push({ ...step, on });
-    /** Each parameter there may be, read on both. @param {number} thread */
-    const readAll = thread=>{
-        for (const at of [GL.VERTEX_PROGRAM_ARB, GL.FRAGMENT_PROGRAM_ARB])
-        {
-            for (const which of [0, 1, 61, 95])
-            {
-                for (const of of ['Env', 'Local'])
-                {
-                    steps.push({ host: `glGetProgram${of}ParameterfvARB`, args: [at, which, 'out'],
-                        out: 16, on: thread });
-                }
-            }
-        }
-    };
-    for (let i = 0; i < length; i++)
-    {
-        // Calm, the calls that make all unknown come seldom.
-        const chance = calm && random() < 0.85 ? random() * 0.7 : random();
-        if (chance < 0.7)
-        {
-            const words = values();
-            const [at, which] = [target(), index()];
-            add(random() < 0.7 ? { ring: `glProgram${kind()}Parameter4fvARB`,
-                args: [at, which, 'data'], data: words }
-                : { ring: `glProgram${kind()}Parameter4fARB`, args: [at, which, ...words] });
-        }
-        else if (chance < 0.82)
-        {
-            // A name bound to both targets is refused at one of them.
-            add({ ring: 'glBindProgramARB', args: [target(), pick([0, 1, 2, 3])] });
-        }
-        else if (chance < 0.86)
-        {
-            add({ host: `glProgram${kind()}Parameter4dvARB`, args: [target(), index(), 'data'],
-                data: pick([0, 1, -0]) === 1 ? [0, 0x3ff00000, 0, 0, 0, 0, 0, 0]
-                    : [0, 0x80000000, 0, 0, 0, 0, 0, 0] });
-        }
-        else if (chance < 0.88)
-        {
-            add({ host: 'glDeleteProgramsARB', args: [1, 'data'], data: [pick([1, 2, 3])] });
-        }
-        else if (chance < 0.91)
-        {
-            // Never into itself, as an end refused inside glBegin would leave it.
-            steps.push({ host: 'glEnd', on }, { host: 'glEndList', on },
-                { host: 'glCallList', args: [1], on });
-            begun = false;
-        }
-        else if (chance < 0.93)
-        {
-            add({ host: 'glNewList', args: [1, pick([GL.COMPILE, GL.COMPILE_AND_EXECUTE])] });
-        }
-        else if (chance < 0.955)
-        {
-            begun = !begun;
-            add(begun ? { ring: 'glBegin', args: [GL.TRIANGLES] } : { ring: 'glEnd' });
-        }
-        else if (chance < 0.97)
-        {
-            // The other context: on a thread of its own beside this one, or in its place.
-            steps.push({ host: 'glEnd', on }, { host: 'glEndList', on });
-            begun = false;
-            if (!second)
-            {
-                steps.push({ host: 'wglShareLists', args: ['first', 'second'], on: 0 });
-            }
-            second = true;
-            beside = random() < 0.5;
-            steps.push({ host: 'wglMakeCurrent', args: [HDC, 0], on: 0 },
-                { host: 'wglMakeCurrent', args: [HDC, 0], on: 1 },
-                { host: 'wglMakeCurrent', args: [HDC, beside || random() < 0.5 ? 'first'
-                    : 'second'], on: 0 });
-            if (beside)
-            {
-                steps.push({ host: 'wglMakeCurrent', args: [HDC, 'second'], on: 1 });
-            }
-            on = 0;
-        }
-        else if (chance < 0.985)
-        {
-            // Whichever's turn it is, no list and no primitive left open.
-            steps.push({ host: 'glEnd', on }, { host: 'glEndList', on });
-            begun = false;
-            on = beside ? 1 - on : 0;
-        }
-        else
-        {
-            add({ host: `glGetProgram${kind()}ParameterfvARB`, args: [target(), index(), 'out'],
-                out: 16 });
-            add({ host: 'glGetError' });
-        }
-    }
-    steps.push({ host: 'glEnd', on }, { host: 'glEndList', on });
-    readAll(on);
-    return steps;
-}
-
-test('parameters written with what they hold make no record, and each holds what it would',
-    { timeout: 300000 }, ()=>{
-        let left = 0;
-        let forgotten = 0;
-        for (let seed = 1; seed <= 60; seed++)
-        {
-            const { wrong, repeats } = sequence(parametersProgram(seeded(seed), 500,
-                seed % 2 === 0));
-            assert.deepEqual(wrong, [], `seed ${seed}`);
-            left += repeats.left;
-            forgotten += repeats.forgotten;
-        }
-        assert.ok(left > 1500, `${left} left out`);
-        assert.ok(forgotten > 500, `${forgotten} times unknown`);
-    });
-
 /** A program, 4, whose geometry shader takes points and no other primitive. @param {Gl} gl */
 const pointsOnly = gl=>{
     const program = [[GL.VERTEX_SHADER, `#version 150 compatibility
@@ -2551,17 +2382,6 @@ test('what a load named and no frame asks for puts nothing of a frame in doubt',
     assert.ok(doubtful >= 1 && doubtful <= 3, `${doubtful}: ${JSON.stringify(after.doubts.by)}`);
 });
 
-test('eight hundred textures a frame, of names far apart, are bound in no doubt once known', ()=>{
-    // Names as a level leaves them: some of three thousand, after as many of another's.
-    const gone = Array.from({ length: 3000 }, (_, k)=>step('glBindTexture', GL.TEXTURE_2D, k + 1));
-    const frame = Array.from({ length: 800 }, (_, k)=>
-        step('glBindTexture', GL.TEXTURE_2D, 3001 + k * 1597 % 3000));
-    const doubtful = (/** @type {number} */ frames)=>sequence([...gone, atHost('glFlush'),
-        ...Array.from({ length: frames }, ()=>[...frame, atHost('glFlush')]).flat()])
-        .doubts.runs.doubtful;
-    assert.equal(doubtful(8), doubtful(3), 'the frames after are all known');
-});
-
 test('clears are in no doubt a frame after an image, whichever places their keys share', ()=>{
     const masks = [GL.COLOR_BUFFER_BIT, GL.DEPTH_BUFFER_BIT, GL.STENCIL_BUFFER_BIT,
         GL.COLOR_BUFFER_BIT | GL.DEPTH_BUFFER_BIT, GL.DEPTH_BUFFER_BIT | GL.STENCIL_BUFFER_BIT];
@@ -2739,134 +2559,4 @@ test('the priorities a list holds are those given as it was made, and each textu
         assert.equal(trapped, 0);
         assert.deepEqual(answers.filter(Array.isArray).map(([, bytes])=>
             new Float32Array(new Uint8Array(bytes).buffer)[0]), [1, 0, 0.75, 0.25, 0.5, 0.75]);
-    });
-
-const [ONE, TWO] = [[0x3f800000, 0, 0x80000000, 0x7fc00123], [0x40000000, 0, 0, 0]];
-/** @param {'Env' | 'Local'} of @param {number[]} data @param {number} [on] @param {number} [at] */
-const write = (of, data, on = 0, at = 1)=>({ ring: `glProgram${of}Parameter4fvARB`,
-    args: [GL.VERTEX_PROGRAM_ARB, at, 'data'], data, on });
-/** A program bound, known to be one from before: in no doubt. @param {number} name
- * @param {number} [target] */
-const boundAs = (name, target = GL.VERTEX_PROGRAM_ARB)=>
-    ({ ring: 'glBindProgramARB', args: [target, name] });
-/** @param {'Env' | 'Local'} of @param {number} [on] @param {number} [at] @returns {Step} */
-const read = (of, on = 0, at = 1)=>({ host: `glGetProgram${of}ParameterfvARB`,
-    args: [GL.VERTEX_PROGRAM_ARB, at, 'out'], out: 16, on });
-const SETTLED = { host: 'glFlush' };
-
-/**
- * What stands between a parameter kept and the next write of the same, each time the reason the
- * write may not be left out. `known`: the calls made before, so that none is in doubt.
- *
- * @type {Record<string, Step[]>}
- */
-const BETWEEN = {
-    'the host writes the environment': [{ host: 'glProgramEnvParameter4dvARB', data: [0, 0, 0, 0,
-        0, 0, 0, 0], args: [GL.VERTEX_PROGRAM_ARB, 1, 'data'] }],
-    'the host writes the program\'s own': [{ host: 'glProgramLocalParameter4dvARB', data: [0, 0, 0,
-        0, 0, 0, 0, 0], args: [GL.VERTEX_PROGRAM_ARB, 1, 'data'] }],
-    'a list writes both': [{ host: 'glCallList', args: [1] }],
-    'another program is bound': [boundAs(2), write('Local', TWO), boundAs(1)],
-    'a program whose places are the same is bound': [boundAs(1025), write('Local', TWO),
-        boundAs(1)],
-    'the program is let go of and its name used again': [
-        { host: 'glDeleteProgramsARB', args: [1, 'data'], data: [1] }, boundAs(1)],
-    'a bind is refused, and the write is the bound one\'s': [boundAs(3), write('Local', TWO),
-        boundAs(1)],
-    'the write is refused inside glBegin': [step('glBegin', GL.TRIANGLES), write('Env', TWO),
-        write('Local', TWO), step('glEnd'), write('Env', TWO), write('Local', TWO), read('Env'),
-        read('Local'), { host: 'glGetError' }],
-    'one it holds is refused inside glBegin': [step('glBegin', GL.TRIANGLES), write('Env', ONE),
-        step('glEnd'), { host: 'glGetError' }, step('glBegin', GL.TRIANGLES), write('Local', ONE),
-        step('glEnd'), { host: 'glGetError' }],
-    'a list is being made': [{ host: 'glNewList', args: [2, GL.COMPILE] }, write('Env', TWO),
-        write('Local', TWO), { host: 'glEndList' }, write('Env', TWO), write('Local', TWO),
-        read('Env'), read('Local')],
-    'another context writes the program, in this one\'s place': [
-        { host: 'wglMakeCurrent', args: [HDC, 'second'] }, boundAs(1), write('Local', TWO), SETTLED,
-        { host: 'wglMakeCurrent', args: [HDC, 'first'] }],
-    'another context writes it, beside this one': [
-        { host: 'wglMakeCurrent', args: [HDC, 'second'], on: 1 }, { ...boundAs(1), on: 1 },
-        write('Local', TWO, 1), { ...SETTLED, on: 1 }, write('Local', ONE), SETTLED,
-        write('Local', ONE), SETTLED,
-        write('Local', TWO, 1), { ...SETTLED, on: 1 }],
-    'another context wrote it beside this one, and is gone': [
-        { host: 'wglMakeCurrent', args: [HDC, 'second'], on: 1 }, { ...boundAs(1), on: 1 },
-        write('Local', TWO, 1), { host: 'wglMakeCurrent', args: [HDC, 0], on: 1 }],
-};
-
-for (const [what, between] of Object.entries(BETWEEN))
-{
-    test(`a parameter is written again where ${what}`, ()=>{
-        const again = [write('Env', ONE), write('Local', ONE), write('Env', ONE),
-            write('Local', ONE)];
-        /** @type {Step[]} */
-        const known = [{ host: 'wglGetCurrentContext', keep: 'first' },
-            { host: 'wglCreateContext', args: [HDC], keep: 'second' },
-            { host: 'wglShareLists', args: ['first', 'second'] },
-            { host: 'glNewList', args: [1, GL.COMPILE] }, write('Env', TWO), write('Local', TWO),
-            { host: 'glEndList' }, boundAs(3, GL.FRAGMENT_PROGRAM_ARB),
-            boundAs(0, GL.FRAGMENT_PROGRAM_ARB), boundAs(2), boundAs(1025), boundAs(1), SETTLED,
-            write('Env', TWO), write('Local', TWO), SETTLED];
-        // With the ring played after it, and the block's words written, and without.
-        for (const settled of [[], [SETTLED]])
-        {
-            const { wrong, repeats } = sequence([...known, ...again, ...between, ...settled,
-                ...again, read('Env'), read('Local'), { host: 'glGetError' }]);
-            assert.deepEqual(wrong, []);
-            assert.ok(repeats.left >= 2, `${repeats.left} left out before it`);
-        }
-    });
-}
-
-test('a parameter of which one word differs is written, by either call', ()=>{
-    for (const kind of /** @type {const} */ (['Env', 'Local']))
-    {
-        const steps = [boundAs(1), SETTLED, ...[0, 1, 2, 3].flatMap(word=>[false, true].flatMap(
-            pointer=>[0, 1].flatMap(value=>{
-                const words = ONE.map((held, k)=>(k === word ? held ^ value : held));
-                const args = [GL.VERTEX_PROGRAM_ARB, 1];
-                return [pointer ? { ring: `glProgram${kind}Parameter4fvARB`,
-                    args: [...args, 'data'], data: words }
-                    : { ring: `glProgram${kind}Parameter4fARB`, args: [...args, ...words] },
-                read(kind)];
-            })))];
-        assert.deepEqual(sequence(steps).wrong, []);
-    }
-});
-
-test('a context that comes to share programs has its own of no name, and what it holds', ()=>{
-    // Program 0 is all it may have written: with a program of a name it could not share.
-    const { wrong, answers } = sequence([{ host: 'wglGetCurrentContext', keep: 'first' },
-        { host: 'wglCreateContext', args: [HDC], keep: 'second' },
-        { host: 'wglMakeCurrent', args: [HDC, 'second'] }, write('Local', TWO),
-        { host: 'wglMakeCurrent', args: [HDC, 'first'] }, write('Local', ONE), SETTLED,
-        write('Local', ONE), SETTLED,
-        { host: 'wglShareLists', args: ['second', 'first'] }, read('Local'),
-        write('Local', ONE), read('Local')]);
-    assert.deepEqual(wrong, []);
-    assert.equal(answers.at(-3), 1, 'they share');
-});
-
-test('the report says why each draw was left to the host, a ring full too',
-    ()=>{
-        const draw = { ring: 'glDrawElements', args: [GL.TRIANGLES, 8190, GL.UNSIGNED_SHORT,
-            'data'], data: new Uint8Array(16380) };
-        // As long as fits a record, with nothing for the drawing side to do.
-        const filler = { ring: 'glBufferSubDataARB', args: [GL.ARRAY_BUFFER, 0, 16384, 'data'],
-            data: new Uint8Array(16384) };
-        const { wrong, trapped, drawsLeft } = sequence([{ make: drawable() },
-            { ring: 'glBufferDataARB',
-                args: [GL.ARRAY_BUFFER, 16384, 0, GL.STATIC_DRAW] }, { host: 'glFlush' },
-            ...new Array(63).fill(filler), draw,
-            { ...draw, args: [GL.TRIANGLES, 8196, GL.UNSIGNED_SHORT, 'data'],
-                data: new Uint8Array(16392) },
-            { ring: 'glBindBufferARB', args: [GL.ARRAY_BUFFER, 0] },
-            { make: drawable({ client: true }) }, { host: 'glFlush' }, draw]);
-        assert.deepEqual(wrong, []);
-        assert.equal(trapped, 3);
-        assert.deepEqual(drawsLeft, {
-            'glDrawElements: the ring full': { calls: 1, elements: 8190 },
-            'glDrawElements: more indices than a record takes': { calls: 1, elements: 8196 },
-            'glDrawElements: an array in the program\'s memory': { calls: 1, elements: 8190 } });
     });

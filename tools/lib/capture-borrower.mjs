@@ -24,14 +24,13 @@ import { wholeAddress } from '../../modules/core/src/system/address.js';
 const FRAME = 0x10000;
 
 /** The program's addresses are given room by windows, a window's own place where it is free,
- * so ranges that follow one another do here too. With the lends below, 4 GiB in all, the longest
- * buffer JavaScriptCore makes: a capture is played on Safari's engine as well. */
+ * so ranges that follow one another do here too. */
 const WINDOW = 64 << 20;
-const WINDOWS = 48;
+const WINDOWS = 64;
 
 /** Where the lends of a batch lie, past the windows, and the room they have. */
 const LENDS_AT = WINDOW * WINDOWS;
-const LENDS_ROOM = 2 ** 30;
+const LENDS_ROOM = 2 ** 31;
 
 /** A lend lies as it lay to this, as its copy in the stash does. */
 const ALIGNED = 16;

@@ -70,14 +70,6 @@ const CUBE_FACES = [0x8515, 0x8516, 0x8517, 0x8518, 0x8519, 0x851a];
 const isColour = point=>point >= GL.COLOR_ATTACHMENT0
     && point < GL.COLOR_ATTACHMENT0 + COLOR_ATTACHMENTS;
 
-/** Every attachment point: a draw goes through them by index, where a map makes an iterator. */
-const POINTS = Object.freeze([...Array.from({ length: COLOR_ATTACHMENTS }, (_, k)=>
-    GL.COLOR_ATTACHMENT0 + k), GL.DEPTH_ATTACHMENT, GL.STENCIL_ATTACHMENT]);
-
-/** An attachment's image as a draw asks for it, filled again by each. */
-const ASKED = /** @type {import('./objects.js').AttachedImage} */ (
-    { holds: 'colour', width: 0, height: 0, internalFormat: 0 });
-
 /**
  * Whether a framebuffer can be drawn, and why not.
  *
@@ -97,15 +89,9 @@ function framebufferStatus(fbo){
     let differ = false;
     let coloured = false;
     let layered = 0;
-    for (let k = 0; k < POINTS.length; k++)
+    for (const [point, attachment] of fbo.attachments)
     {
-        const point = POINTS[k];
-        const attachment = fbo.attachments.get(point);
-        if (!attachment)
-        {
-            continue;
-        }
-        const image = attachmentImage(attachment, ASKED);
+        const image = attachmentImage(attachment);
         if (!image)
         {
             return GL.FRAMEBUFFER_INCOMPLETE_ATTACHMENT;
@@ -118,14 +104,13 @@ function framebufferStatus(fbo){
         {
             return GL.FRAMEBUFFER_INCOMPLETE_ATTACHMENT;
         }
-        const level = attachment.kind === 'texture'
-            ? attachment.texture.levels.get(attachedLevelKey(attachment)) : null;
-        const sized = level?.sized;
-        if (level?.compressedFormat !== undefined
-            || sized && (sized.compressed || sized.packing === 'rgb9e5'
+        const sized = attachment.kind === 'texture'
+            ? attachment.texture.levels.get(attachedLevelKey(attachment))?.sized
+            : null;
+        if (sized && (sized.compressed || sized.packing === 'rgb9e5'
             || (attachment.kind === 'texture' && attachment.texture.target === GL.TEXTURE_3D)))
         {
-            // What this renderer cannot draw into: blocks, a shared exponent (WebGPU
+            // What this renderer cannot draw into: a shared exponent (WebGPU
             // renders none), a slice of a 3D texture.
             return GL.FRAMEBUFFER_UNSUPPORTED;
         }
@@ -138,9 +123,8 @@ function framebufferStatus(fbo){
         coloured ||= isColour(point);
         layered += attachment.kind === 'texture' && attachment.layered ? 1 : 0;
     }
-    for (let k = 0; k < fbo.drawBuffers.length; k++)
+    for (const buffer of fbo.drawBuffers)
     {
-        const buffer = fbo.drawBuffers[k];
         if (buffer !== GL.NONE && !fbo.attachments.has(buffer))
         {
             return GL.FRAMEBUFFER_INCOMPLETE_DRAW_BUFFER;
@@ -466,36 +450,27 @@ export function installFramebufferCalls(context, kernel){
     }
     kernel.side.generateLevels = generateLevels;
 
-    /** What `drawTarget` answers with. */
-    const drawnInto = { fbo: /** @type {any} */ (null), width: 0, height: 0 };
-
     Object.assign(kernel.side, {
         /**
          * What draws land in: the bound draw framebuffer, complete, with its
-         * size, in a record the next call fills again; null for the window.
+         * size; null for the window.
          *
          * @returns {{ fbo: FramebufferObject, width: number, height: number } | null}
          */
         drawTarget(){
-            drawnInto.fbo = drawFbo;
             if (!drawFbo)
             {
                 return null;
             }
-            drawnInto.width = drawFbo.defaults.width;
-            drawnInto.height = drawFbo.defaults.height;
-            for (let k = 0; k < POINTS.length; k++)
+            for (const attachment of drawFbo.attachments.values())
             {
-                const attachment = drawFbo.attachments.get(POINTS[k]);
-                const image = attachment ? attachmentImage(attachment, ASKED) : null;
+                const image = attachmentImage(attachment);
                 if (image)
                 {
-                    drawnInto.width = image.width;
-                    drawnInto.height = image.height;
-                    break;
+                    return { fbo: drawFbo, width: image.width, height: image.height };
                 }
             }
-            return drawnInto;
+            return { fbo: drawFbo, width: drawFbo.defaults.width, height: drawFbo.defaults.height };
         },
         /** @returns {FramebufferObject | null} */
         readFramebuffer: ()=>readFbo,

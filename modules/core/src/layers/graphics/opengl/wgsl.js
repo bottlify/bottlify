@@ -287,28 +287,25 @@ const COLOUR_MATERIAL_BIT = Object.freeze({ ambient: 1, diffuse: 2, specular: 4,
  * lighting that change its text. Null when the draw is unlit.
  *
  * @param {import('./pipeline.js').SceneLighting | null} lighting
- * @param {LightingState} [into]  the record filled: a draw's own, kept
  * @returns {LightingState | null}
  */
-export function lightingStateOf(lighting, into = { lights: 0, localViewer: false,
-    normalise: false, separateSpecular: false, colourMaterial: 0 })
-{
+export function lightingStateOf(lighting){
     if (!lighting)
     {
         return null;
     }
     let colourMaterial = 0;
-    for (let k = 0; k < (lighting.colourMaterial?.length ?? 0); k++)
+    for (const property of lighting.colourMaterial ?? [])
     {
-        colourMaterial |= COLOUR_MATERIAL_BIT[
-            /** @type {NonNullable<typeof lighting.colourMaterial>} */ (lighting.colourMaterial)[k]];
+        colourMaterial |= COLOUR_MATERIAL_BIT[property];
     }
-    into.lights = Math.min(lighting.lights.length, LIGHTS);
-    into.localViewer = lighting.model.localViewer;
-    into.normalise = lighting.normalise;
-    into.separateSpecular = lighting.model.separateSpecular;
-    into.colourMaterial = colourMaterial;
-    return into;
+    return {
+        lights: Math.min(lighting.lights.length, LIGHTS),
+        localViewer: lighting.model.localViewer,
+        normalise: lighting.normalise,
+        separateSpecular: lighting.model.separateSpecular,
+        colourMaterial,
+    };
 }
 
 /**
@@ -675,6 +672,162 @@ const lightingKey = lighting=>(lighting
     ? `L${lighting.lights}${lighting.localViewer ? 'v' : ''}${lighting.normalise ? 'n' : ''}`
         + `${lighting.separateSpecular ? 's' : ''}${lighting.colourMaterial}`
     : '-');
+
+/** @param {ArrayLike<any>} a @param {ArrayLike<any>} b */
+const sameItems = (a, b)=>{
+    if (a.length !== b.length)
+    {
+        return false;
+    }
+    for (let i = 0; i < a.length; i++)
+    {
+        if (a[i] !== b[i])
+        {
+            return false;
+        }
+    }
+    return true;
+};
+
+/**
+ * @param {DrawState['stencil']} a @param {DrawState['stencil']} b
+ * @param {boolean} masks
+ */
+const sameStencil = (a, b, masks)=>a === b || (!!a && !!b && a.func === b.func
+    && a.fail === b.fail && a.zfail === b.zfail && a.zpass === b.zpass
+    && (!masks || (a.readMask === b.readMask && a.writeMask === b.writeMask)));
+
+/**
+ * Whether two combiners print the same in `drawKey`.
+ *
+ * @param {import('./texture.js').CombineState} a @param {import('./texture.js').CombineState} b
+ */
+function sameCombine(a, b){
+    return a.rgb === b.rgb && a.alpha === b.alpha && a.rgbScale === b.rgbScale
+        && a.alphaScale === b.alphaScale && sameItems(a.sourceRgb, b.sourceRgb)
+        && sameItems(a.sourceAlpha, b.sourceAlpha) && sameItems(a.operandRgb, b.operandRgb)
+        && sameItems(a.operandAlpha, b.operandAlpha);
+}
+
+/**
+ * Whether two states have the same `drawKey`, without building either: every
+ * value the key prints, compared as it is printed or more strictly, so a true
+ * answer always means equal keys and a false one at worst builds a key that
+ * turns out the same. Most draws keep the state of the draw before them, and
+ * the key is a string of a hundred-odd characters made on every one. Every
+ * object a state holds is made for that state and not changed after, but a
+ * unit's combiner, which a state kept to compare with holds a copy of.
+ *
+ * @param {DrawState} a @param {DrawState} b
+ * @returns {boolean}
+ */
+export function sameKeyInputs(a, b){
+    if (a.topology !== b.topology || a.targetFormat !== b.targetFormat
+        || a.depthFormat !== b.depthFormat || !a.colourSum !== !b.colourSum
+        || a.alphaFunc !== b.alphaFunc || !a.flat !== !b.flat || a.cull !== b.cull
+        || !a.frontIsCcw !== !b.frontIsCcw || a.colourMask !== b.colourMask
+        || !a.depthClamp !== !b.depthClamp
+        || (a.samplerSwizzles ?? '') !== (b.samplerSwizzles ?? '')
+        || (a.stipple ?? '') !== (b.stipple ?? '')
+        || !sameItems(a.strides, b.strides) || (a.steps ?? '') !== (b.steps ?? '')
+        || a.attributes.length !== b.attributes.length || a.units.length !== b.units.length)
+    {
+        return false;
+    }
+    for (let i = 0; i < a.attributes.length; i++)
+    {
+        const x = a.attributes[i];
+        const y = b.attributes[i];
+        if (x !== y && (x.name !== y.name || x.slot !== y.slot || x.offset !== y.offset
+            || x.format !== y.format))
+        {
+            return false;
+        }
+    }
+    for (let i = 0; i < a.units.length; i++)
+    {
+        const x = a.units[i];
+        const y = b.units[i];
+        if (x.index !== y.index || !x.cube !== !y.cube || x.mode !== y.mode
+            || !x.hasColour !== !y.hasColour || !x.hasAlpha !== !y.hasAlpha
+            || !x.intensity !== !y.intensity || !x.rgbOnly !== !y.rgbOnly
+            || (x.swizzle ?? '') !== (y.swizzle ?? '') || !x.rectangle !== !y.rectangle
+            || !sameItems(x.generation, y.generation))
+        {
+            return false;
+        }
+        // A unit's combiner is the context's own record, changed in place by glTexEnv:
+        // compared by value, against the copy a kept state holds (`keyOf` in gpu.js).
+        if (x.mode === GL.COMBINE && !sameCombine(x.combine, y.combine))
+        {
+            return false;
+        }
+    }
+    const fa = a.fog;
+    const fb = b.fog;
+    if (fa !== fb
+        && (!fa || !fb || fa.mode !== fb.mode || !fa.fromCoordinate !== !fb.fromCoordinate))
+    {
+        return false;
+    }
+    const ba = a.blend;
+    const bb = b.blend;
+    if (ba !== bb && (!ba || !bb || ba.src !== bb.src || ba.dst !== bb.dst
+        || ba.srcAlpha !== bb.srcAlpha || ba.dstAlpha !== bb.dstAlpha
+        || ba.equation !== bb.equation || ba.equationAlpha !== bb.equationAlpha))
+    {
+        return false;
+    }
+    if (targetsKey(a.targets) !== targetsKey(b.targets) || (a.glsl?.id ?? 0) !== (b.glsl?.id ?? 0)
+        || (a.glsl?.subroutines?.key ?? '') !== (b.glsl?.subroutines?.key ?? '')
+        || !a.twoSide !== !b.twoSide || !a.fogCoordinate !== !b.fogCoordinate)
+    {
+        return false;
+    }
+    if (!a.depth.test !== !b.depth.test || !a.depth.write !== !b.depth.write
+        || a.depth.func !== b.depth.func)
+    {
+        return false;
+    }
+    if (!sameStencil(a.stencil, b.stencil, true)
+        || !sameStencil(a.stencilBack ?? a.stencil, b.stencilBack ?? b.stencil, false))
+    {
+        return false;
+    }
+    const pa = a.polygonOffset;
+    const pb = b.polygonOffset;
+    if (pa !== pb && (!pa || !pb || pa.factor !== pb.factor || pa.units !== pb.units
+        || pa.clamp !== pb.clamp))
+    {
+        return false;
+    }
+    const ca = a.clip ?? null;
+    const cb = b.clip ?? null;
+    if (ca !== cb && (!ca || !cb || ca.count !== cb.count || ca.distances !== cb.distances
+        || String(ca.written ?? '') !== String(cb.written ?? '')))
+    {
+        return false;
+    }
+    const la = a.lighting ?? null;
+    const lb = b.lighting ?? null;
+    if (la !== lb && (!la || !lb || la.lights !== lb.lights || la.localViewer !== lb.localViewer
+        || la.normalise !== lb.normalise || la.separateSpecular !== lb.separateSpecular
+        || la.colourMaterial !== lb.colourMaterial))
+    {
+        return false;
+    }
+    const va = a.vertexProgram;
+    const vb = b.vertexProgram;
+    if (va !== vb && (!va || !vb || va.name !== vb.name || va.version !== vb.version))
+    {
+        return false;
+    }
+    const ga = a.fragmentProgram;
+    const gb = b.fragmentProgram;
+    return ga === gb ? !ga || (a.viewportHeight ?? 0) === (b.viewportHeight ?? 0)
+        : !!ga && !!gb && ga.name === gb.name && ga.version === gb.version
+            && (a.viewportHeight ?? 0) === (b.viewportHeight ?? 0);
+}
 
 /**
  * The WGSL type an attribute arrives as.
