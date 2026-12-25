@@ -22,7 +22,7 @@ import { digestOfText } from '../hash.js';
 import { emitRegion, finishModule, prepareModule } from '../emit/region.js';
 import { DecodeWorkspace } from '../decode/decoder.js';
 import { formRegion, formShared, formationOf, formedWith } from '../region.js';
-import { ModuleBuilder } from '../wasm/encoder.js';
+import { moduleBuilder } from '../wasm/encoder.js';
 import { RowWriter } from './batch-rows.js';
 import { FIRST_CALL_BYTES, copiesOf } from './compiled-ahead.js';
 import { createLiveBytes } from './live-bytes.js';
@@ -57,33 +57,85 @@ import { RECORD_ROOM, TRANSFER_CHECKS_VARIANT } from './cache.js';
  * @param {Set<string>} leaveOut
  */
 function contextKey(layout, features, options, leaveOut){
-    return JSON.stringify([layout.id ?? layout, features.simd, features.tailCalls,
-        features.defaultNaNNegative === true, features.armHost === true,
-        options.hash === true, options.memory?.shared === true, options.memory?.maxPages,
-        options.trapPort ?? null, options.countTransfers === true, options.blockProfile === true,
-        options.wide === true, options.narrow === true,
-        options.precise === true, options.place === true, options.profileCalls === true,
-        options.atomic === true,
-        options.resume === true, options.callReturn === true,
-        options.looseStacks === true,
-        options.checkReads === true, options.flat === true, options.expansion != null,
-        options.crossTailCalls !== false, [...leaveOut].sort(),
-        ...options.watchWrites ? ['watchWrites'] : []])
+    return JSON.stringify([layout.id ?? layout, ...toldOf([], features, options),
+        [...leaveOut].sort(), ...options.watchWrites ? ['watchWrites'] : []])
         + (options.checkTransfers ? '/' + TRANSFER_CHECKS_VARIANT : '');
 }
 
-/** The last text hashed by `optionsOf`: a run's batches differ in it a few times. */
-let lastOptions = '';
-let lastHash = '';
+/** What of the features and the options the key says, one by one, into `told`.
+ * @param {unknown[]} told @param {Parameters<typeof contextKey>[1]} features
+ * @param {Parameters<typeof contextKey>[2]} options */
+function toldOf(told, features, options){
+    let at = 0;
+    told[at++] = features.simd;
+    told[at++] = features.tailCalls;
+    told[at++] = features.defaultNaNNegative === true;
+    told[at++] = features.armHost === true;
+    told[at++] = options.hash === true;
+    told[at++] = options.memory?.shared === true;
+    told[at++] = options.memory?.maxPages;
+    told[at++] = options.trapPort ?? null;
+    told[at++] = options.countTransfers === true;
+    told[at++] = options.blockProfile === true;
+    told[at++] = options.wide === true;
+    told[at++] = options.narrow === true;
+    told[at++] = options.precise === true;
+    told[at++] = options.place === true;
+    told[at++] = options.profileCalls === true;
+    told[at++] = options.atomic === true;
+    told[at++] = options.resume === true;
+    told[at++] = options.callReturn === true;
+    told[at++] = options.looseStacks === true;
+    told[at++] = options.checkReads === true;
+    told[at++] = options.flat === true;
+    told[at++] = options.expansion != null;
+    told[at] = options.crossTailCalls !== false;
+    return told;
+}
 
-/** `contextKey` as a record says it. @param {string} text */
-function optionsOf(text){
-    if (text !== lastOptions)
+/** What the last key was made of, and the hash of it: a run's batches differ in it a few times. */
+const LAST = {
+    /** @type {unknown[]} */
+    told: [],
+    /** @type {string | undefined} */
+    layout: undefined,
+    /** @type {string[]} */
+    leftOut: [],
+    watched: false,
+    checked: false,
+    hash: '',
+};
+/** @type {unknown[]} */
+const NOW = [];
+
+/** The hash of `contextKey`, made where it differs from the last.
+ * @param {Parameters<typeof contextKey>[0]} layout
+ * @param {Parameters<typeof contextKey>[1]} features
+ * @param {Parameters<typeof contextKey>[2]} options @param {Set<string>} leaveOut */
+function optionsOf(layout, features, options, leaveOut){
+    toldOf(NOW, features, options);
+    const watched = Boolean(options.watchWrites);
+    const checked = Boolean(options.checkTransfers);
+    let same = layout.id !== undefined && layout.id === LAST.layout && watched === LAST.watched
+        && checked === LAST.checked && leaveOut.size === LAST.leftOut.length;
+    for (let k = 0; same && k < NOW.length; k++)
     {
-        lastOptions = text;
-        lastHash = digestOfText(text);
+        same = NOW[k] === LAST.told[k];
     }
-    return lastHash;
+    for (let k = 0; same && k < LAST.leftOut.length; k++)
+    {
+        same = leaveOut.has(LAST.leftOut[k]);
+    }
+    if (!same)
+    {
+        LAST.hash = digestOfText(contextKey(layout, features, options, leaveOut));
+        LAST.told = NOW.slice();
+        LAST.layout = layout.id;
+        LAST.leftOut = [...leaveOut];
+        LAST.watched = watched;
+        LAST.checked = checked;
+    }
+    return LAST.hash;
 }
 
 /**
@@ -128,7 +180,7 @@ function optionsOf(text){
  * @returns {BuiltBatch}
  */
 export function emitBatch(jobs, layout, features, options = {}){
-    return emitJobs(jobs.length, index=>jobs[index], layout, features, options);
+    return emitJobs(jobs, layout, features, options);
 }
 
 /** @typedef {NonNullable<Parameters<typeof emitBatch>[0][number]>} EmitJob */
@@ -154,150 +206,208 @@ function sameNumbers(one, other){
     return true;
 }
 
-/** Those not writing a batch's rows now: a relink nested in another writes its own.
- * @type {RowWriter[]} */
+/** A module that says nothing of its memory. */
+const NO_MEMORY = Object.freeze({});
+/** Nothing left out of a module. @type {Set<string>} */
+const NOTHING = new Set();
+
+/**
+ * One batch being emitted: what it is told of a module and of each region in records of its own,
+ * written over by the next batch.
+ */
+class BatchWriter {
+    rows = new RowWriter();
+    /** What `prepareModule` is told. @type {NonNullable<Parameters<typeof prepareModule>[4]>} */
+    module = {};
+    /** What `emitRegion` is told. @type {NonNullable<Parameters<typeof emitRegion>[2]>} */
+    region = {};
+    /** Each job's function, for the dispatcher, a list by how many jobs there are.
+     * @type {((number | null)[] | undefined)[]} */
+    lists = [];
+
+    /** @param {number} count @returns {(number | null)[]} */
+    functionsOf(count){
+        return (this.lists[count] ??= new Array(count)).fill(null);
+    }
+
+    /** @param {NonNullable<Parameters<typeof emitBatch>[3]>} options @param {number} count
+     * @param {Set<string>} leaveOut */
+    moduleOf(options, count, leaveOut){
+        const { module } = this;
+        module.hash = options.hash === true;
+        module.checkTransfers = options.checkTransfers === true;
+        module.countTransfers = options.countTransfers === true;
+        module.blockProfile = options.blockProfile === true;
+        module.wide = options.wide === true;
+        module.narrow = options.narrow === true;
+        module.precise = options.precise === true;
+        module.atomic = options.atomic === true;
+        module.place = options.place === true ? count : 0;
+        module.profileCalls = options.profileCalls === true;
+        module.resume = options.resume === true;
+        module.callReturn = options.callReturn === true;
+        module.looseStacks = options.looseStacks === true;
+        module.checkReads = options.checkReads === true;
+        module.watchWrites = options.watchWrites === true;
+        module.flat = options.flat === true;
+        module.crossTailCalls = options.crossTailCalls !== false;
+        module.leaveOut = leaveOut;
+        module.expansion = options.expansion ?? null;
+        module.trapPort = options.trapPort;
+        return module;
+    }
+
+    /** @param {EmitJob | RelinkJob} job */
+    regionOf(job){
+        const { region } = this;
+        region.entryTop = job.entryTop;
+        region.checked = job.checked === true;
+        region.copies = job.copies === true;
+        region.precision = job.precision;
+        region.floats = job.floats === true;
+        region.frameFallback = job.frameFallback || 0;
+        region.ownWindows = job.ownWindows === true;
+        return region;
+    }
+}
+
+/** Those not writing a batch now: a relink nested in another has its own.
+ * @type {BatchWriter[]} */
 const idleWriters = [];
+
+/** @param {string[] | undefined} how @param {number} index @param {string} what */
+function say(how, index, what){
+    if (how !== undefined)
+    {
+        how[index] = what;
+    }
+}
+
+/**
+ * Emits one job's function into the module, or says in the rows why not.
+ * @param {number} index @param {EmitJob | RelinkJob | null} job @param {BatchWriter} writer
+ * @param {ReturnType<typeof prepareModule>} context @param {string} under
+ * @param {NonNullable<Parameters<typeof emitBatch>[3]>} options
+ * @param {(number | null)[]} functions @param {import('./compiled-ahead.js').Body[]} bodies
+ * @param {string[] | undefined} how @param {Replay | undefined} replay
+ */
+function emitJob(index, job, writer, context, under, options, functions, bodies, how, replay){
+    const { rows } = writer;
+    const { m } = context;
+    if (job === null)
+    {
+        say(how, index, 'emitted: changed');
+        rows.failed(index, 'changed');
+        return;
+    }
+    const { entry, hash } = 'region' in job ? job.region : job;
+    try
+    {
+        const found = replay?.take?.(index, under, m);
+        let functionIndex;
+        let copiesIndex = -1;
+        if (typeof found === 'object')
+        {
+            functionIndex = found.index;
+            copiesIndex = found.copies;
+            rows.taken(index, found.words);
+            say(how, index, 'taken');
+        }
+        else
+        {
+            const region = 'region' in job ? job.region : replay?.form(index);
+            if (!region || region.hash !== hash)
+            {
+                say(how, index, 'emitted: changed');
+                rows.failed(index, 'changed');
+                return;
+            }
+            if (how !== undefined)
+            {
+                how[index] = `emitted: ${found}`;
+            }
+            // The emitter adds the function only once the region is written,
+            // so a region it fails on leaves the module as it was.
+            const translation = emitRegion(context, region, writer.regionOf(job));
+            functionIndex = translation.functionIndex;
+            copiesIndex = translation.copiesIndex;
+            rows.emitted(index, translation);
+        }
+        const exportName = exportNameOf(index);
+        m.exportFunction(exportName, functionIndex);
+        functions[index] = functionIndex;
+        // Named by its address, so a browser's CPU profile of the engine
+        // says which regions the time went to; the names in the order of
+        // the functions, the copies' first (`emitCopies`).
+        bodies.push({ name: exportName, bytes: m.lengthOf(functionIndex) });
+        if (copiesIndex >= 0)
+        {
+            m.nameRegion(copiesIndex, entry, true);
+            // Its region calls it alone: exported to be compiled ahead of that, where that
+            // is worth it (`compileFunctions`).
+            const length = m.lengthOf(copiesIndex);
+            const name = copiesOf(exportName);
+            if (length >= (options.firstCallBytes ?? FIRST_CALL_BYTES))
+            {
+                m.exportFunction(name, copiesIndex);
+            }
+            bodies.push({ name, bytes: length });
+        }
+        m.nameRegion(functionIndex, entry, false);
+    }
+    catch (e){
+        rows.failed(index, (e instanceof Error ? e.message : String(e)).slice(0, 160));
+    }
+}
+
+/** How a relink forms its regions one at a time, and takes those stored.
+ * @typedef {{ form: (index: number) => import('../region.js').Region,
+ *     take?: (index: number, options: string, m: import('../wasm/encoder.js').ModuleBuilder)
+ *         => import('./stored-functions.js').TakenFunction | string,
+ *     again?: () => void }} Replay  `again`: another job begins */
 
 /**
  * A relink forms one miss at a time so only one region needs to fit.
- * @param {number} count @param {(index: number) => EmitJob | RelinkJob | null} jobAt
- * @param {{ form: (index: number) => import('../region.js').Region,
- *     take?: (index: number, options: string, m: ModuleBuilder)
- *         => import('./stored-functions.js').TakenFunction | string }} [replay]
+ * @param {readonly (EmitJob | RelinkJob | null)[]} jobs
  * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
  * @param {Parameters<typeof emitBatch>[2]} features
  * @param {NonNullable<Parameters<typeof emitBatch>[3]>} options
+ * @param {Replay} [replay]
  * @returns {BuiltBatch} */
-function emitJobs(count, jobAt, layout, features, options, replay = undefined){
-    const clock = import.meta.BOTTLIFY_DIAGNOSTICS !== false && options.timings === true
-        ? ()=>performance.now() : ()=>0;
-    const leaveOut = options.leaveOut instanceof Set
-        ? options.leaveOut
-        : new Set(options.leaveOut ?? []);
-    const m = new ModuleBuilder(options.room);
-    const context = prepareModule(m, layout, features, options.memory ?? {}, {
-        hash: options.hash === true,
-        checkTransfers: options.checkTransfers === true,
-        countTransfers: options.countTransfers === true,
-        blockProfile: options.blockProfile === true,
-        wide: options.wide === true,
-        narrow: options.narrow === true,
-        precise: options.precise === true,
-        atomic: options.atomic === true,
-        place: options.place === true ? count : 0,
-        profileCalls: options.profileCalls === true,
-        resume: options.resume === true,
-        callReturn: options.callReturn === true,
-        looseStacks: options.looseStacks === true,
-        checkReads: options.checkReads === true,
-        watchWrites: options.watchWrites === true,
-        flat: options.flat === true,
-        crossTailCalls: options.crossTailCalls !== false,
-        leaveOut,
-        expansion: options.expansion ?? null,
-        ...(options.trapPort === undefined ? {} : { trapPort: options.trapPort }),
-    });
-    const emitAt = clock();
-    const under = optionsOf(contextKey(layout, features, options, leaveOut));
+function emitJobs(jobs, layout, features, options, replay = undefined){
+    const timed = import.meta.BOTTLIFY_DIAGNOSTICS !== false && options.timings === true;
+    const count = jobs.length;
+    const leaveOut = options.leaveOut === undefined ? NOTHING
+        : options.leaveOut instanceof Set ? options.leaveOut : new Set(options.leaveOut);
+    const writer = idleWriters.pop() ?? new BatchWriter();
+    const m = moduleBuilder(options.room);
+    const context = prepareModule(m, layout, features, options.memory ?? NO_MEMORY,
+        writer.moduleOf(options, count, leaveOut));
+    const emitAt = timed ? performance.now() : 0;
+    const under = optionsOf(layout, features, options, leaveOut);
     /** @type {string[] | undefined} */
     const how = replay?.take && new Array(count).fill('emitted: failed');
-    /** Each job's function, for the dispatcher. @type {(number | null)[]} */
-    const functions = new Array(count).fill(null);
-    /** @param {number} index @param {string} what */
-    const say = (index, what)=>{
-        if (how !== undefined)
-        {
-            how[index] = what;
-        }
-    };
-    const rows = idleWriters.pop() ?? new RowWriter();
-    rows.begin(count);
-    /** @param {number} index */
-    const changed = index=>{
-        say(index, 'emitted: changed');
-        rows.failed(index, 'changed');
-    };
+    const functions = writer.functionsOf(count);
+    writer.rows.begin(count);
     /** @type {import('./compiled-ahead.js').Body[]} */
     const bodies = [];
-    /** @param {number} index */
-    const emit = index=>{
-        options.progress?.(index);
-        const job = jobAt(index);
-        if (job === null)
-        {
-            changed(index);
-            return;
-        }
-        const { entryTop, checked, copies, precision, floats, ownWindows, frameFallback } = job;
-        const { entry, hash } = 'region' in job ? job.region : job;
-        try
-        {
-            const found = replay?.take?.(index, under, m);
-            let functionIndex;
-            let copiesIndex = -1;
-            if (typeof found === 'object')
-            {
-                functionIndex = found.index;
-                copiesIndex = found.copies;
-                rows.taken(index, found.words);
-                say(index, 'taken');
-            }
-            else
-            {
-                const region = 'region' in job ? job.region : replay?.form(index);
-                if (!region || region.hash !== hash)
-                {
-                    changed(index);
-                    return;
-                }
-                say(index, `emitted: ${found}`);
-                // The emitter adds the function only once the region is written,
-                // so a region it fails on leaves the module as it was.
-                const translation = emitRegion(context, region,
-                    { entryTop, checked: checked === true, copies: copies === true, precision,
-                        floats: floats === true, frameFallback: frameFallback || 0,
-                        ownWindows: ownWindows === true });
-                functionIndex = translation.functionIndex;
-                copiesIndex = translation.copiesIndex;
-                rows.emitted(index, translation);
-            }
-            const exportName = exportNameOf(index);
-            m.exportFunction(exportName, functionIndex);
-            functions[index] = functionIndex;
-            // Named by its address, so a browser's CPU profile of the engine
-            // says which regions the time went to; the names in the order of
-            // the functions, the copies' first (`emitCopies`).
-            bodies.push({ name: exportName, bytes: m.lengthOf(functionIndex) });
-            if (copiesIndex >= 0)
-            {
-                m.nameRegion(copiesIndex, entry, true);
-                // Its region calls it alone: exported to be compiled ahead of that, where that
-                // is worth it (`compileFunctions`).
-                const length = m.lengthOf(copiesIndex);
-                if (length >= (options.firstCallBytes ?? FIRST_CALL_BYTES))
-                {
-                    m.exportFunction(copiesOf(exportName), copiesIndex);
-                }
-                bodies.push({ name: copiesOf(exportName), bytes: length });
-            }
-            m.nameRegion(functionIndex, entry, false);
-        }
-        catch (e){
-            rows.failed(index, (e instanceof Error ? e.message : String(e)).slice(0, 160));
-        }
-    };
     for (let index = 0; index < count; index++)
     {
-        emit(index);
+        options.progress?.(index);
+        replay?.again?.();
+        emitJob(index, jobs[index], writer, context, under, options, functions, bodies, how,
+            replay);
     }
     finishModule(context, functions);
-    const encodedAt = clock();
+    const encodedAt = timed ? performance.now() : 0;
     // Room before the bytes for the record the store keeps them as (`packRegion`).
     const module = m.toBytes(RECORD_ROOM);
-    const made = rows.end();
-    idleWriters.push(rows);
-    return { module, rows: made, bodies, emitMs: encodedAt - emitAt, encodeMs: clock() - encodedAt,
-        options: under, ...how ? { how } : {} };
+    m.done();
+    const rows = writer.rows.end();
+    idleWriters.push(writer);
+    const encodeMs = timed ? performance.now() - encodedAt : 0;
+    const built = { module, rows, bodies, emitMs: encodedAt - emitAt, encodeMs, options: under };
+    return how === undefined ? built : { ...built, how };
 }
 
 /**
@@ -460,10 +570,7 @@ export function relinkBatch({ jobs, pages, ram, form, formable, from }, layout, 
     };
     try
     {
-        return emitJobs(jobs.length, index=>{
-            live?.again();
-            return jobs[index];
-        }, layout, features, options, { form: formAt,
+        return emitJobs(jobs, layout, features, options, { form: formAt, again: live?.again,
             ...from ? { take: (index, under, m)=>(stored === undefined ? 'no store to read'
                 : stored.take(from[index], jobs[index], under, m)) } : {} });
     }
