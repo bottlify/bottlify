@@ -80,6 +80,8 @@ const REGISTERS = ['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi'];
  * @property {boolean} halted
  * @property {number} retired
  * @property {number[]} trapped    the values written to the trap port, in order
+ * @property {number} [until]  the count of retired at which the run's budget is spent
+ * @property {number} [work]  charged to the budget past what retired (`chargeWork`), all told
  * @property {boolean} [stepping]  TF is set: a repeated string instruction does one round
  * @property {boolean} [shadow]    the last segment register loaded was SS, after which no
  *     debug exception comes until one instruction more
@@ -1443,6 +1445,28 @@ function bitTest(instruction, state){
     setFlags(state, instruction, bit ? CF : 0);
 }
 
+/** A repeated string instruction's work, as `emit/integer.js` charges it: a unit of the budget
+ * for these bytes copied or filled, and for each element taken one by one, so many at a time. */
+export const WORK_SHIFT = 4;
+export const WORK_ELEMENTS = 1024;
+
+/**
+ * Charges the run `units` for what an instruction with more to do did, and answers whether its
+ * budget is spent: the instruction is left where it stands then, begun again by the next run.
+ *
+ * @param {{ retired: number, until?: number, work?: number }} state @param {number} units
+ */
+export function chargeWork(state, units){
+    if (state.until === undefined)
+    {
+        return false;
+    }
+    state.work = (state.work ?? 0) + units;
+    state.until -= units;
+    // The instruction is counted already, and is not to be if it is left.
+    return state.retired - 1 >= state.until;
+}
+
 /** @param {import('./decode/decoder.js').Instruction} instruction @param {EvalState} state */
 function stringInstruction(instruction, state){
     const { op, operands, size, prefixes } = instruction;
@@ -1462,6 +1486,16 @@ function stringInstruction(instruction, state){
         && !operands.some(operand=>operand.kind === 'mem' && operand.segment === 4);
     const bulk = plain && (op === 'movs' || op === 'stos') && state.memory.repeat !== undefined;
     const passing = plain && (op === 'cmps' || op === 'scas') && state.memory.pass !== undefined;
+    /** Whether the instruction, going on, is left here for the next run. @param {number} units */
+    const left = units=>{
+        if (state.reg[1] === 0 || !chargeWork(state, units))
+        {
+            return false;
+        }
+        state.eip = instruction.eip;
+        state.retired--;
+        return true;
+    };
     for (;;)
     {
         if (repeat && (state.reg[1] & countMask) === 0)
@@ -1480,6 +1514,10 @@ function stringInstruction(instruction, state){
                     advance(6, moved * step);
                 }
                 advance(1, -moved);
+                if (left(moved * size >> WORK_SHIFT))
+                {
+                    return;
+                }
                 continue;
             }
         }
@@ -1494,6 +1532,10 @@ function stringInstruction(instruction, state){
                 advance(6, passed * step);
             }
             advance(1, -passed);
+            if (passed > 0 && left(passed))
+            {
+                return;
+            }
         }
         let done = false;
         switch (op)
@@ -1542,6 +1584,10 @@ function stringInstruction(instruction, state){
         if (state.stepping && (state.reg[1] & countMask) !== 0)
         {
             state.eip = instruction.eip;
+            return;
+        }
+        if ((state.reg[1] & (WORK_ELEMENTS - 1)) === 0 && left(WORK_ELEMENTS))
+        {
             return;
         }
     }

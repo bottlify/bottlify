@@ -957,6 +957,9 @@ export function engineContractProblem(engineModule, url){
  *     forcedStep  Records one turn
  *     the host forced an interpreted instruction through, for the progress guarantee's
  *     `forcedSteps`, where, at what x87 top and why (`forcedAt`).
+ * @property {() => number} work  The work charged to turns past the instructions they
+ *     retired - a repeated string instruction is one, whatever it moves - wrapping at 32 bits.
+ * @property {(units: number) => void} addWork  As much more of it, the JavaScript interpreter's.
  * @property {(at: number, instructions: number) => void} [interpretedAt]  Instructions the
  *     host interpreted from an address on, for the diagnostics' `interpretedFrom`.
  * @property {() => Promise<number>} translatePending

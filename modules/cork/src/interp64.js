@@ -366,6 +366,9 @@ class BlockState64 {
         this.memory = new WindowMemory(this.blockMemory, memory, layout, onCodeWrite, this);
         this.halted = false;
         this.retired = 0;
+        // As the 32-bit state's (`interp.js`).
+        this.until = Infinity;
+        this.work = 0;
         /** @type {number[]} */
         this.trapped = [];
         this.stepping = false;
@@ -514,6 +517,7 @@ export function blockState64(what){
  */
 export function interpret64(state, budget, options = {}){
     const before = state.retired;
+    state.until = before + budget;
     const memory = state.blockMemory;
     // A growing memory may have grown since the last run (`fit`): a page the
     // host opened past where the memory ended is read through the views of now,
@@ -536,7 +540,7 @@ export function interpret64(state, budget, options = {}){
     let runStart = true;
     try
     {
-        while (state.retired - before < budget && !state.halted)
+        while (state.retired < state.until && !state.halted)
         {
             const at = Number(state.rip);
             if (runStart)

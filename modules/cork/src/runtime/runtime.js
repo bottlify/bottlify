@@ -777,6 +777,11 @@ export function createCorkRuntime(env){
             tierEntered = entered;
             return true;
         },
+        /** The work charged to turns past what retired (`CallStack.WORK`), wrapping. */
+        work: ()=>view().getInt32(layout.regs + CallStack.WORK, true),
+        /** As much more of it, an interpreter's. @param {number} units */
+        addWork: units=>view().setInt32(layout.regs + CallStack.WORK,
+            view().getInt32(layout.regs + CallStack.WORK, true) + units | 0, true),
         noteStall,
         noteSlice: stretches?.slice,
         seenWith,

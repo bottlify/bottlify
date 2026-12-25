@@ -32,6 +32,7 @@
  * by its offset in the code block, as the translator knows it.
  */
 
+import { CallStack } from './emit/calls.js';
 import { eflagsOf } from './emit/flags.js';
 import { Tables, codeRangesAt, mmuAt, pageFlagsAt } from './runtime/layout.js';
 import { withSharedMemoryImport } from './wasm/shared-import.js';
@@ -280,7 +281,7 @@ export function createWasmInterpreter({ memory, layout, area, statics, hotThresh
         exports.configureFloat(place(layout.x87), place(layout.x87Top), place(layout.x87Empty),
             place(layout.x87Control), place(layout.x87Status), precise ? 1 : 0, place(layout.xmm),
             place(layout.mxcsr));
-        exports.configureEntry(place(layout.counter));
+        exports.configureEntry(place(layout.counter), place(layout.regs + CallStack.WORK));
         // Zero is no place: the block's first word is a register, never the marks.
         exports.configureExact(place(layout.x87Exact ?? 0));
         exports.configureAtomic(atomic ? 1 : 0);

@@ -2066,6 +2066,9 @@ export function createCpuModule(){
                     state.lastFault ??= fault;
                 },
 
+                /** The work the last slice did past the instructions it retired. */
+                sliceWork: ()=>state.host?.sliceWork() ?? 0,
+
                 /**
                  * Runs at most `maxInstructions` and reports how many were retired.
                  *

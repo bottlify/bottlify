@@ -3175,14 +3175,18 @@ on one executor, a program that spins on Sleep(0) for a worker below it ran its 
 while the worker stood ready: Call of Duty 4's main thread 5.8 million times in 170 s. Which thread
 runs next is nothing a program can count on, so the later rule breaks none of XP's. *2026-12-22.*
 
-**A315. A `rep` counts as one instruction and runs whole, at both widths and on every tier; a
-known routine counts as one where it runs as one.** A processor's counter of retired instructions
-says the same of a `rep`; long mode and both interpreters did it already, and 32-bit translated
-code counted N + 1 and could end a slice inside. The budget and the virtual clock follow: every
-`rep` of a turn costs it 1, whatever its size, so a first turn may run long until the kernel has
-measured the rate, and a figure of instructions a second taken before is not comparable where a
-program copies much. A fault in the middle leaves ecx, esi and edi as far as the elements went,
-the instruction uncounted. One of 64 MB holds its thread 9 to 17 ms as a fill or a copy, 23 as a
+**A315. A `rep` counts as one instruction, at both widths and on every tier, and is charged to the
+turn by what it moves; a known routine counts as one where it runs as one.** A processor's counter
+of retired instructions says the same of a `rep`; long mode and both interpreters did it already,
+and 32-bit translated code counted N + 1. The virtual clock follows the count, and a figure of
+instructions a second taken before is not comparable where a program copies much. The turn's
+budget does not (*2026-12-25*): a `rep` that goes on past a page takes a unit off it for every 16
+bytes copied or filled, or for each element compared, and ends the turn inside itself once it is
+spent, as a processor's interrupt does. Charged 1 whatever its size, a loop of 16 MB copies held
+its thread for one turn of 206 s and a loop of 64 KB ones for 0.4 s, a thread of priority 15 ready
+beside (node 24.24, x64, one run each); no turn is over 40 ms now. A fault or a turn's end in the
+middle leaves ecx, esi and edi as far as the elements went, the instruction uncounted; every entry
+moves a page or an element at least, so one begun again always ends. Before that, one of 64 MB holds its thread 9 to 17 ms as a fill or a copy, 23 as a
 `scasb`, 58 as a `lodsb` and 340 as a `movsb` onto its own next byte, which goes by the element
 (node 24.24, x64, the worst of three runs). A routine told by its code is one instruction
 translated (`helpers.js`), or a unit for every 16 bytes where it copies, fills or reads

@@ -3580,6 +3580,26 @@ export class RegionEmitter extends Reused {
         b.i32const(0).localSet(Local.budget);
     }
 
+    /**
+     * Charges the turn for work one instruction does by the length of its operand: `units` of
+     * the budget, each about the time an instruction takes. They are not instructions, so the
+     * origin goes down with the budget and the count of what retired stays.
+     *
+     * @param {number} units  the local that holds them
+     */
+    chargeWork(units){
+        const { b, context, layout } = this;
+        const origin = /** @type {number} */ (layout.origin);
+        const work = layout.regs + CallStack.WORK;
+        b.localGet(Local.budget).localGet(units).op(I32.sub).localSet(Local.budget);
+        atState(context, b);
+        this.pushOrigin();
+        b.localGet(units).op(I32.sub).storeAt('i32', origin);
+        atState(context, b);
+        atState(context, b).loadAt('i32', work).localGet(units).op(I32.add)
+            .storeAt('i32', work);
+    }
+
     /** The budget the run started with, which the state block keeps. */
     pushOrigin(){
         atState(this.context, this.b)
