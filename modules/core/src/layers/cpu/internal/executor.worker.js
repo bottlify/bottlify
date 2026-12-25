@@ -173,6 +173,9 @@ let tellCode = null;
 const WARM_LOOK_MS = 10;
 /** How many are out at once: a few batches. By all at once a batch waits for its slowest read. */
 const WARM_AT_ONCE = 512;
+/** After how many ms with none come the rest is not waited for: one of 1,500 may never come, and the
+ * thread it was for stood by an empty executor for ten seconds. */
+const WARM_STILL_MS = 400;
 /**
  * Takes the regions `list` names (`enteredLately`) before a thread runs them here, for `mostMs`
  * at most: how many are here and how many are not to be had. One not asked for by then comes as
@@ -185,6 +188,8 @@ const warm = async(list, mostMs)=>{
     const host = /** @type {ReturnType<typeof createCorkHost>} */ (running);
     const until = performance.now() + mostMs;
     const told = { taken: 0, refused: 0 };
+    // The first may take its time: a batch is read off the disk.
+    let cameAt = Infinity;
     host.followProgram();
     /** Those out, as `list` has them. @type {number[]} */
     let out = [];
@@ -198,6 +203,7 @@ const warm = async(list, mostMs)=>{
         else
         {
             told[here ? 'taken' : 'refused']++;
+            cameAt = performance.now();
         }
     };
     for (let next = 0;;)
@@ -212,7 +218,8 @@ const warm = async(list, mostMs)=>{
         {
             look(list[next], list[next + 1]);
         }
-        if (out.length === 0 || performance.now() >= until)
+        if (out.length === 0 || performance.now() >= until
+            || performance.now() - cameAt >= WARM_STILL_MS)
         {
             tellCode?.();
             return told;

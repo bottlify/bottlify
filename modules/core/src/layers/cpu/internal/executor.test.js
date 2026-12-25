@@ -852,9 +852,13 @@ test('an executor that took the code its thread ran lately interprets next to no
     /** @type {Map<string, Uint8Array>} */
     const records = new Map();
     /** Those out now, all, and how often one was asked for with none out. */
-    const reads = { now: 0, all: 0, rounds: 0 };
+    const reads = { now: 0, all: 0, rounds: 0, stuck: false };
     const store = {
         get: async(/** @type {string} */ key)=>{
+            if (reads.stuck)
+            {
+                await new Promise(()=>{});
+            }
             reads.all++;
             reads.rounds += reads.now++ === 0 ? 1 : 0;
             await settle();
@@ -935,6 +939,22 @@ test('an executor that took the code its thread ran lately interprets next to no
             await remote.close();
         }
     };
+    // What never comes is not waited for to the end of the time.
+    reads.stuck = true;
+    const remote = await createRemoteExecutor({ storeFailed: failOnStore, run: testRun,
+        account: testAccountCalls, host: process, index: 1, engineUrl: ENGINE_URL, config, store });
+    try
+    {
+        const from = performance.now();
+        const told = await remote.warm(list, 60_000);
+        assert.ok(told.taken < told.listed && performance.now() - from < 10_000,
+            `${JSON.stringify(told)} in ${performance.now() - from} ms`);
+    }
+    finally
+    {
+        await remote.close();
+        reads.stuck = false;
+    }
     const cold = await firstMillion(false);
     const warm = await firstMillion(true);
     assert.ok(cold > usual + 0.3, `a cold one interprets: ${cold}, one that ran it ${usual}`);

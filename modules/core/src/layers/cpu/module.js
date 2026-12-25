@@ -135,8 +135,9 @@ const OPENINGS_KEPT = 32;
  * the rest comes as that one runs. */
 const WARM_MOST_MS = 2000;
 /** And before the thread that fills the process's own moves there (`codeOn`): it runs well where it
- * is, and each region it had to take as it met it stood in its frames. How long that holds. */
-const WARM_MOVE_MS = 10_000, CODE_HOLDS_MS = 3000;
+ * is, and each region it had to take as it met it stood in its frames. What part of it is enough,
+ * and how long that holds. */
+const WARM_MOVE_MS = 10_000, CODE_ENOUGH = 0.98, CODE_HOLDS_MS = 3000;
 
 /**
  * The guest instructions slices that ran their whole budget must have retired
@@ -553,7 +554,7 @@ export function createCpuModule(){
              *          baseBlock: Uint8Array | null, baseView: DataView | null,
              *          stacks: [number, number][], backs: [boolean, number, number, string?][],
              *          lent: import('./engine.js').TranslatorPort[], remotes: any[], ready: any[],
-             *          coded: WeakMap<any, { asked: boolean, at: number }>,
+             *          coded: WeakMap<any, { asked: boolean, at: number, from: number }>,
              *          sinceFeed: number,
              *          openExecutor: ((index: number) => Promise<any>) | null,
              *          opening: Map<number, Promise<void>>, unopened: Set<number>,
@@ -953,18 +954,26 @@ export function createCpuModule(){
                     ready({ listed: list.length / 2, taken: 0, refused: 0,
                         failed: String(error?.message ?? error) }));
             };
-            /** @param {any} remote @param {{ asked: boolean, at: number }} known */
+            /** @param {any} remote @param {{ asked: boolean, at: number, from: number }} known */
             const takeCode = async(remote, known)=>{
+                const now = performance.now();
+                // A first ask, or one long after: the time to take it begins anew.
+                known.from = now - known.from > 2 * WARM_MOVE_MS ? now : known.from;
                 known.asked = true;
                 try
                 {
-                    await remote.warm(state.host.enteredLately(), WARM_MOVE_MS);
+                    const { listed, taken, refused } = await remote.warm(
+                        state.host.enteredLately(), WARM_MOVE_MS);
+                    if (taken + refused >= listed * CODE_ENOUGH
+                        || performance.now() - known.from >= WARM_MOVE_MS)
+                    {
+                        known.at = performance.now();
+                    }
                 }
                 catch {
                     // Its executor went: no thread goes there.
                 }
                 known.asked = false;
-                known.at = performance.now();
             };
             /**
              * Whether executor `index` has the code the program runs lately, for a thread about to
@@ -977,7 +986,8 @@ export function createCpuModule(){
                 {
                     return true;
                 }
-                const known = state.coded.get(remote) ?? { asked: false, at: -Infinity };
+                const known = state.coded.get(remote)
+                    ?? { asked: false, at: -Infinity, from: -Infinity };
                 state.coded.set(remote, known);
                 if (performance.now() - known.at < CODE_HOLDS_MS)
                 {
