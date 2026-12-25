@@ -2243,10 +2243,11 @@ test('a page past 4 GiB of a process in one run is held for a reader, and a stor
         assert.equal(h.pagesHeld(FAR, 0x1000), false);
     });
 
-for (const bits of /** @type {const} */ ([32, 64]))
+for (const [bits, away] of /** @type {const} */ ([[32, false], [64, false], [32, true],
+    [64, true]]))
 {
     test(`cold code run between two hot turns leads esp off the run, and no plain access follows:`
-        + ` ${bits} bits`, async()=>{
+        + ` ${bits} bits${away ? ', a page of it away' : ''}`, async()=>{
         const [LOOP, COLD, WORDS] = [0x20000, 0x28000, 0x600000];
         const [STACK, OFF] = [0x110000, 0x60010000];
         const u32 = (/** @type {number} */ value)=>[...new Uint8Array(
@@ -2279,6 +2280,15 @@ for (const bits of /** @type {const} */ ([32, 64]))
         {
             h.writeReg32(/** @type {'eax'} */ (name), value);
         }
+        h.holdStack(STACK - 0x10000, STACK + 0x10000);
+        if (away)
+        {
+            // Most of a file mapped is not read yet: accesses test their pages, the stack's not.
+            assert.ok(h.source(0x1000000, 0x2100000, testSource()));
+            h.runSlice(1);
+            assert.equal(h.cork().readsChecked(), true);
+        }
+        assert.equal(h.cork().stacksLoose(), true);
         h.cork().noteHot(LOOP, 0, 256);
         await h.cork().translatePending();
         while (!h.halted() && h.fault() === null)
@@ -2291,6 +2301,43 @@ for (const bits of /** @type {const} */ ([32, 64]))
         assert.deepEqual([stackLeft, exits.interpreted], [1, 1]);
     });
 }
+
+test('a stack named and not held has its stores tested once a page of the run is away', async()=>{
+    for (const held of [true, false])
+    {
+        const h = spaceHost({ run: await createMemory({ memory: { hot: SPACE_RAM,
+            window: 2 ** 31 } }), stack: [0x100000, 0x120000],
+        cork: { flatSpace: true, looseStacks: true, clock: 'virtual' } });
+        assert.ok(h.back(0x20000, 0x30000) && h.back(0x100000, 0x120000));
+        held && h.holdStack(0x100000, 0x120000);
+        // push eax; pop eax; hlt
+        h.writePhysical(0x20000, Uint8Array.of(0x50, 0x58, 0xf4));
+        const turn = (esp = 0x110000)=>{
+            h.writeReg32('esp', esp);
+            h.writeReg32('eip', 0x20000);
+            h.runSlice(100);
+        };
+        turn();
+        assert.equal(h.cork().stacksLoose(), true, 'with all there');
+        assert.ok(h.source(0x1000000, 0x2100000, testSource()));
+        turn();
+        turn();
+        assert.equal(h.cork().readsChecked(), true);
+        assert.equal(h.cork().stacksLoose(), held);
+        if (held)
+        {
+            // A fiber's, named as the thread moves to it: held at its place, then one not held.
+            assert.ok(h.back(0x140000, 0x180000));
+            h.nameStack(0x140000, 0x150000);
+            h.holdStack(0x140000, 0x150000);
+            turn(0x148000);
+            assert.equal(h.cork().stacksLoose(), true, 'a fiber\'s held');
+            h.nameStack(0x160000, 0x170000);
+            turn(0x168000);
+            assert.equal(h.cork().stacksLoose(), false, 'a fiber\'s not held');
+        }
+    }
+});
 
 test('a region gone to the frame table is taken so from the store, never flat first', async()=>{
     const records = new Map();

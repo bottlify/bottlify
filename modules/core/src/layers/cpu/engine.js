@@ -952,6 +952,9 @@ export function engineContractProblem(engineModule, url){
  * @property {() => boolean} [stacksLoose]  Whether accesses through esp go untested.
  * @property {(said: string) => void} [stackOff]  esp points into memory that is not its
  *     thread's stack: accesses through it are tested from now on, as any other.
+ * @property {(said: string) => void} [stackAstray]  A thread's stack does not lie at its place in
+ *     the space's run, or is not pinned there: accesses through esp are tested from now on
+ *     whenever a page of the run may be away.
  * @property {() => void} [closedReached]  The host's interpreter met a closed page, held for
  *     another thread or the program's own: what a region last left to it was no false alarm.
  * @property {() => boolean} [readsChecked]  Whether translated reads test their pages now.

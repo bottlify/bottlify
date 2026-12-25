@@ -1878,7 +1878,13 @@ thread touches - tens of threads by 2 MiB, against the gigabytes the MMU exists 
 run is pinned (never compacted or paged out). The thread's state holds the run's committed bounds;
 a region's prologue uses the delta only where the stack's window of accesses lies inside them, and
 a larger stack, a fiber's or a program's own runs a variant of the region without it. Revisit if a
-title's threads make the pinned reserves a measurable share of the bottle. *2026-12-01.*
+title's threads make the pinned reserves a measurable share of the bottle. *2026-12-01.* Over a
+space's one run a store through esp goes untested while pages of the run are away too, as none of
+those is a stack's: a page pinned stays where it lies, and each stack is looked at as it is named
+(`holdStack`). One that lies elsewhere than at its place in the run, as where another space had the
+place first, or could not be pinned, has every store through esp tested for the process whenever a
+page is away (`stackAstray`); the plain store would go to whoever has the place. What is left is an
+access off esp past its own stack's ends, a fault of the program's (A285). *2026-12-25.*
 
 **B14. Withdrawn 2026-12-23** (the first thread begun a frame, 64 KiB, below its stack's top, for a
 day): the stack's last frame has SEAM in the frame table and is dear to reach through it, but a

@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { describeFault, exceptionName, hostFault, HOST_VECTOR } from './faults.js';
+import { describeFault, exceptionName, hostFault, HOST_VECTOR, toldWhere } from './faults.js';
 
 /**
  * A processor exception's record, as the engine builds one from a fault exit.
@@ -63,4 +63,11 @@ test('a processor exception reads as its name and where', ()=>{
         'page fault at 0x00401000: writing, not present');
     assert.equal(describeFault(exception(13, 0x401000, 0x10)),
         'general protection at 0x00401000, error code 0x10');
+});
+
+test('a trap of translated code is told where once, by the slice it came out of', ()=>{
+    const error = new WebAssembly.RuntimeError('unreachable');
+    const { message } = toldWhere(error, 0x401000);
+    assert.match(message, /^unreachable, .* 0x401000$/);
+    assert.equal(toldWhere(error, 0x402000).message, message, 'the outer slice adds nothing');
 });

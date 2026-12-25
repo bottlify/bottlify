@@ -618,6 +618,8 @@ export function createCodeWrites(state){
         invalidatePage(page);
         codeShared?.mark(page, page);
     };
+    /** The switches as last taken (`takeCodeWrites`). */
+    let switchesTaken = 0;
     /**
      * The stores into code the process's other executors met since this
      * one last looked: its translations of those pages go. Asked before
@@ -626,9 +628,14 @@ export function createCodeWrites(state){
     const takeCodeWrites = ()=>{
         // A switch another executor flipped is this one's too.
         const raised = codeShared?.switches() ?? 0;
+        switchesTaken = raised;
         if ((raised & SharedSwitch.STACKS_TESTED) !== 0)
         {
             stackCodeSeen('stackCode', 'told by another executor');
+        }
+        if ((raised & SharedSwitch.STACK_ASTRAY) !== 0)
+        {
+            rt.stackAstray('told by another executor');
         }
         if ((raised & SharedSwitch.READS_CHECKED) !== 0)
         {
@@ -705,7 +712,9 @@ export function createCodeWrites(state){
         markWritten,
         takeCodeWrites,
         pageClosed,
-        codeWaits: ()=>codeShared?.waits() === true,
+        // A switch too: a thread moved to another stack in a call goes on there at once.
+        codeWaits: ()=>codeShared !== null && (codeShared.waits()
+            || codeShared.switches() !== switchesTaken),
         noteStack,
     };
 }

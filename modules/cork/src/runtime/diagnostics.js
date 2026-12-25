@@ -249,6 +249,8 @@ export function createDiagnostics(state){
         // Stacks tested from a stack found past 4 GiB in far chunks (`stackCodeSeen`).
         stackFar: 0,
         stackLeft: 0,
+        // Whether a stack lay elsewhere than at its place in the run (`stackAstray`).
+        stackAstray: 0,
         // Inner entries that left held at their start, nothing run (`heldOnEntry`).
         heldEntries: 0,
         // Batches the store answered in the call that formed them, and a turn later.
@@ -837,6 +839,7 @@ export function createDiagnostics(state){
             stackCode: counts.stackCode,
             stackFar: counts.stackFar,
             stackLeft: counts.stackLeft,
+            stackAstrayFor: rt.stackAstrayFor,
             heldEntries: counts.heldEntries,
             // The x87 entries by the precision control they are compiled for.
             precision: rt.precisionCounts(),
