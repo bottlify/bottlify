@@ -163,8 +163,11 @@ export function createCxxThreadFunctions(crt, host,
         free(block);
     };
 
+    /** Each answers 0 where there is no memory for the call: nothing done, no time left. */
+    const noRoomIsZero = (/** @type {Record<string, any>} */ calls)=>Object.fromEntries(
+        Object.entries(calls).map(([name, call])=>[name, { ...call, noRoom: 0 }]));
     /** What the guest's code calls here, one trap each. */
-    const traps = {
+    const traps = noRoomIsZero({
         TIME_LEFT: cdecl('int TimeLeft(const xtime *until)',
             ([until])=>between(now(), timeAt(wholeAddress(until)))),
         LET_GO: cdecl('void LetGo(void *block)', ([block])=>{
@@ -174,7 +177,7 @@ export function createCxxThreadFunctions(crt, host,
         AT_EXIT: cdecl('void AtExit(void)', doAtExit),
         START_PAD: cdecl('void StartPad(_Thrd_t *thread, void *pad)', ([thread, pad])=>
             (start(thread, placed?.padStart ?? 0, pad) === SUCCESS ? 0 : cannotStart())),
-    };
+    });
     /**
      * The addresses the guest's tables hold, and the routines threads start in,
      * placed as the library's first export is bound.

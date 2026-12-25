@@ -73,14 +73,14 @@ export function createSystemModules(host){
      * An export that is code of its own, with the traps it jumps to registered
      * and the jumps to them for the loader to fill in.
      *
-     * @param {any} fn @param {string} qualified  `DLL!Name`.
+     * @param {any} fn @param {string} library @param {string} exported
      */
-    const codeExport = (fn, qualified)=>{
+    const codeExport = (fn, library, exported)=>{
         /** @type {{ at: number, target: number }[]} */
         const jumps = [];
         const code = fn.code({
-            /** @param {any} trap */
-            register: (trap, label = qualified)=>bridge.register(label, trap),
+            /** @param {any} trap @param {string} [label]  Its name in the journal. */
+            register: (trap, label = exported)=>bridge.register(label, trap, library),
             /** @param {number} at @param {number} target */
             jump: (at, target)=>void jumps.push({ at, target }),
         });
@@ -109,7 +109,7 @@ export function createSystemModules(host){
                 /** @param {string} label @param {any} trap */
                 register: (label, trap)=>bridge.register(label, trap),
             }) : 0)
-            || bridge.register(`${library}!${exported}`, fn);
+            || bridge.register(exported, fn, library);
         const own = systemCall ? cpu.stubAt(target) : null;
         return own ? { code: own } : { target };
     };
@@ -162,7 +162,7 @@ export function createSystemModules(host){
             // is a trap into its host handler where it did not.
             // A long export's pointers are its own: its code lays them out apart.
             ...long && fn.long || fn.code && !(long && fn.handler)
-                ? codeExport(long && fn.long ? longOf(fn) : fn, `${name}!${exported}`)
+                ? codeExport(long && fn.long ? longOf(fn) : fn, name, exported)
                 : fn.data ? {
                     data: fn.data(), pointers: fn.pointers, entry: fn.entry,
                 } : trapExport(name, exported, fn),

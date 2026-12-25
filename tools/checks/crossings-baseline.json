@@ -97,13 +97,6 @@
     "reason": "vtable shape key once per table registration"
    }
   },
-  "core/src/layers/cpu/internal/executor.js": {
-   "postMessage": {
-    "count": 2,
-    "repeating": 0,
-    "reason": "the worker's post (a browser's or node's, one per run), once each: start, cache segments, a translator lent and recalled, diagnostics; the store goes over the executor's link"
-   }
-  },
   "core/src/layers/cpu/internal/stretch.js": {
    "JSON.stringify": {
     "count": 1,
@@ -480,6 +473,13 @@
     "count": 3,
     "repeating": 0,
     "reason": "registry and links parsed when a saved session or bottle loads"
+   }
+  },
+  "core/src/system/open-worker.js": {
+   "postMessage": {
+    "count": 2,
+    "repeating": 0,
+    "reason": "the worker's post (a browser's or node's, one per run), once each: an executor's start, cache segments, a translator lent and recalled, diagnostics; an unpacker's start; the store goes over the executor's link, blocks to unpack over words in the run's memory"
    }
   },
   "core/src/system/text.js": {

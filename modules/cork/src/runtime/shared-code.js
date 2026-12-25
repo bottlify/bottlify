@@ -39,11 +39,17 @@ const PAGES = Tables.PAGE_FLAGS_SIZE;
 /** Unchecked stack pages, one bit per absolute page below 4 GiB. */
 const STACK_WORDS = PAGES / 32;
 /** The head, past the holders, by word: which executors opened the record (READERS), the
- * switches flipped, who relinks, the relinks stored, the 4 GiB block of code whose pages
- * the record is of, plus one, and when the window of the entered bytes began. */
-const READERS = 0, SWITCHES = 1, RELINKER = 2, RELINKS = 3, BLOCK = 4, WINDOW = 5;
+ * switches flipped, who relinks, the relinks stored, the 4 GiB block of code whose pages the
+ * record is of, plus one, when the window of the entered bytes began, and the page being let
+ * go, plus one, with the executor that does past `LEAVER`'s bits. */
+const READERS = 0, SWITCHES = 1, RELINKER = 2, RELINKS = 3, BLOCK = 4, WINDOW = 5, LEAVING = 6;
 const HEAD_AT = PAGES * 4;
 const STACKS_AT = HEAD_AT + 64;
+/** Looks at the page being let go before one that would let go too, or that holds the page,
+ * goes on: it takes a few instructions, of a thread the host may have put off or ended. */
+const LEAVING_TRIES = 1 << 16, HOLD_TRIES = 1 << 26;
+/** The bits a page's number plus one takes there. */
+const LEAVER = 21, LEFT_PAGE = (1 << LEAVER) - 1;
 /** The marks of the regions executors are forming (`markForming`), four words each: the
  * candidate's key, low and high, its executor and when, in milliseconds of the wall clock. */
 const FORMING_SLOTS = 2048;
@@ -121,6 +127,8 @@ export function createSharedCode(memory, at, index, codeBase = 0){
     const marksOf = reader=>(written[reader] ??= new Int32Array(memory.buffer,
         at + MARKS_AT + reader * MARKS_BYTES, TOP + 1));
     const own = marksOf(index);
+    /** Whether another executor holds code on the page. @param {number} page */
+    const heldElsewhere = page=>(Atomics.load(holders, page) & ~bit) !== 0;
     const block = codeBase / 2 ** 32 + 1;
     const opened = Atomics.compareExchange(head, BLOCK, 0, block);
     if (opened !== 0 && opened !== block)
@@ -174,8 +182,14 @@ export function createSharedCode(memory, at, index, codeBase = 0){
         }
         return free ? empty : -1;
     };
-    /** An executor runs none of its modules any more, and pays for none. @param {number} gone */
-    const forgetModules = gone=>{
+    /** An executor's worker ended: it lets no page go and writes no module's place, runs none
+     * of its modules any more, and pays for none. @param {number} gone */
+    const executorGone = gone=>{
+        const leaving = Atomics.load(head, LEAVING);
+        if (leaving !== 0 && leaving >>> LEAVER === gone)
+        {
+            Atomics.compareExchange(head, LEAVING, leaving, 0);
+        }
         Atomics.compareExchange(writer, 0, gone + 1, 0);
         for (let place = 0; place < modules.length; place += 4)
         {
@@ -184,7 +198,7 @@ export function createSharedCode(memory, at, index, codeBase = 0){
         }
     };
     // One opened in the place of an executor that ended.
-    forgetModules(index);
+    executorGone(index);
     // What was written before this executor existed reaches no code of its own.
     Atomics.or(head, READERS, bit);
     /** Of a diagnostics build: the stores told the others, the marks that were new to a reader,
@@ -209,10 +223,39 @@ export function createSharedCode(memory, at, index, codeBase = 0){
         index,
         /** What went through the marks (`counts`). */
         counts: ()=>({ ...counts }),
-        /** This executor holds code on the page. @param {number} page */
+        /**
+         * This executor holds code on the page. One letting it go that did not see so still
+         * clears its flag: waited for, before the page is marked.
+         * @param {number} page
+         */
         hold(page){
             Atomics.or(holders, page, bit);
+            let tries = 0;
+            while ((Atomics.load(head, LEAVING) & LEFT_PAGE) === page + 1 && tries < HOLD_TRIES)
+            {
+                tries++;
+            }
         },
+        /**
+         * Begins letting code on the page go, one executor at a time, till `left`: who else
+         * holds the page is asked and its flag cleared with no `hold` in between. False where
+         * another does not end: the flag then stays, which costs a look and loses nothing.
+         * @param {number} page
+         */
+        leaving(page){
+            for (let tries = 0; tries < LEAVING_TRIES; tries++)
+            {
+                if (Atomics.compareExchange(head, LEAVING, 0, page + 1 | index << LEAVER) === 0)
+                {
+                    return true;
+                }
+            }
+            return false;
+        },
+        left(){
+            Atomics.store(head, LEAVING, 0);
+        },
+        heldElsewhere,
         /**
          * Pages `first` to `last` hold a thread's stack.
          * @param {number} first @param {number} last
@@ -333,7 +376,7 @@ export function createSharedCode(memory, at, index, codeBase = 0){
             }
         },
         /** What an executor whose worker ended held (`dropModule`). */
-        forgetModules,
+        executorGone,
         /** Whether another executor runs the stored module of this key whole.
          * @param {string} key */
         moduleElsewhere(key){
@@ -347,7 +390,8 @@ export function createSharedCode(memory, at, index, codeBase = 0){
          * @param {number} page
          */
         release(page){
-            return (Atomics.and(holders, page, ~bit) & ~bit) !== 0;
+            Atomics.and(holders, page, ~bit);
+            return heldElsewhere(page);
         },
         /**
          * A store into code this executor met, for the others: the pages it reached, `first` to

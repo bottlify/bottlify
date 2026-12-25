@@ -132,6 +132,9 @@ export function processController(deps){
                         decoded: blocks()?.decoded?.().blocks ?? 0,
                         decodedBytes: blocks()?.decoded?.().bytes ?? 0,
                         decodeMs: Math.round(blocks()?.decoded?.().ms ?? 0),
+                        // Compressed blocks a thread of their own unpacked, how often
+                        // it was opened, and lost (`unpacker.js`).
+                        unpacked: blocks()?.unpacked?.() ?? null,
                         // What was read of the session laid under C:, where
                         // there is one (`session-source.js`); the pieces it
                         // keeps are the run's cache's (`spaces.session`).

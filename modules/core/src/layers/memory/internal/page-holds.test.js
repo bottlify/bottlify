@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { createPageHolds } from './page-holds.js';
 
 /**
@@ -485,4 +486,35 @@ test('a trapped store opens the whole range its claim left read in place by noth
     model.holds.faulted(0x30010);
     assert.equal(wide.claimed, 1);
     assert.deepEqual([...model.closed].filter(page=>page >= 0x30), [0x32]);
+});
+
+test('a lend held and opened once read makes no record of its own', async()=>{
+    // A program lends hundreds of ranges a frame, each held and let go within it.
+    let read = true;
+    /** @type {import('./page-holds.js').PageReader} */
+    const reader = { closed: ()=>false, reads: ()=>(read ? -1 : 0), readsInPlace: ()=>!read,
+        kindOf: ()=>'draw', claim: ()=>true };
+    let open = 0;
+    const holds = createPageHolds({ close: ()=>{
+        open--;
+        return true;
+    }, open: ()=>{
+        open++;
+    }, lost: assert.fail });
+    let page = 0;
+    const lendOne = ()=>{
+        page = (page + 1) % 512;
+        const hold = /** @type {import('./page-holds.js').Hold} */ (
+            holds.hold(page * 4096, 4096, reader));
+        hold.lend = 0;
+    };
+    const bytes = await bytesPerCall(lendOne);
+    assert.ok(bytes < 24, `${bytes} bytes a lend`);
+    assert.equal(open, -1, 'each opened but the last');
+    // A record gone round again is the new range's alone.
+    read = false;
+    const [first, second] = [0x100000, 0x200000].map(at=>
+        /** @type {import('./page-holds.js').Hold} */ (holds.hold(at, 4096, reader)));
+    assert.notEqual(first, second);
+    assert.deepEqual([first.address, second.address, second.lend], [0x100000, 0x200000, -1]);
 });
