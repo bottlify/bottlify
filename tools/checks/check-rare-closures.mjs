@@ -27,7 +27,7 @@ import { REPO_ROOT, isMain } from '../lib/common.mjs';
 
 const BASELINE = new URL('./rare-closures-baseline.json', import.meta.url);
 /** Where a function may be called for every call, draw, block or turn of the program's. */
-const HOT = ['modules/core/src/layers/{memory,cpu,bridge,kernel,filesystem,graphics,audio}',
+export const HOT = ['modules/core/src/layers/{memory,cpu,bridge,kernel,filesystem,graphics,audio}',
     'modules/core/src/layers/win32/{common,kernel32,ntdll,msvcrt,gdi32,user32}',
     // The engine's own loop, its waits and what it is fed by.
     'modules/core/src/app.js', 'modules/core/src/{process,host}',
@@ -35,7 +35,7 @@ const HOT = ['modules/core/src/layers/{memory,cpu,bridge,kernel,filesystem,graph
     'modules/cork/src/wasm'];
 const ADVICE = 'a scope made at every call for a closure made only sometimes, or a list to change'
     + ' two variables over; put the rare road into a function of its own, or use a third variable';
-const NOT_SHIPPED = /\.(?:i?test|fixture|setup|preload)\.js$|\/testing\/|\.x(?:86|64)\.js$/;
+export const NOT_SHIPPED = /\.(?:i?test|fixture|setup|preload)\.js$|\/testing\/|\.x(?:86|64)\.js$/;
 /** A function called to make the functions it holds, by its name. */
 const FACTORY = /^(?:create|open|make|build|install|register|place|define|start)/;
 const FUNCTION = /Function/;

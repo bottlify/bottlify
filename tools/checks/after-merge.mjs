@@ -45,6 +45,7 @@ export const BASELINES = {
     'tools/checks/crossings-baseline.json': 'tools/checks/check-crossings.mjs',
     'tools/checks/float-copies-baseline.json': 'tools/checks/check-float-copies.mjs',
     'tools/checks/rare-closures-baseline.json': 'tools/checks/check-rare-closures.mjs',
+    'tools/checks/garbage-forms-baseline.json': 'tools/checks/check-garbage-forms.mjs',
     'tools/checks/caller-after-wait-baseline.json': 'tools/checks/check-caller-after-wait.mjs',
     'tools/checks/thread-loads-baseline.json': 'tools/checks/check-thread-loads.mjs',
     'tools/checks/guest-access-baseline.json': 'tools/checks/check-guest-access.mjs',

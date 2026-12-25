@@ -1384,6 +1384,20 @@
    ]
   },
   {
+   "path": "tools/checks/check-garbage-forms.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "Is new code of the engine's running paths written in a form that makes garbage each time: a spread, a new list or object answered, a closure handed over, a Map whose keys come and go, an await? Says what to write instead",
+   "command": "node tools/checks/check-garbage-forms.mjs [--write | --anew] [--list [PATH-PIECE]]",
+   "tests": [
+    "tools/checks/check-garbage-forms.test.js"
+   ],
+   "parts": [
+    "tools/checks/garbage-forms-baseline.json"
+   ]
+  },
+  {
    "path": "tools/checks/check-rare-closures.mjs",
    "category": "checks",
    "kind": "check",
