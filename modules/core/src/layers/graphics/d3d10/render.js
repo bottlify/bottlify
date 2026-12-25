@@ -628,6 +628,19 @@ let nextBacking = 1;
 const isShared = desc=>(((desc.MiscFlags ?? 0)
     & (D3D10_RESOURCE_MISC.SHARED | D3D10_RESOURCE_MISC.SHARED_KEYEDMUTEX)) !== 0);
 
+/** @param {{ x: number, y: number, z: number }} groups */
+const gridOf = ({ x, y, z })=>[x, y, z];
+
+/**
+ * How many units, blocks or texels, a copy moves along one side: those from `start` to `end`,
+ * as far as the destination has room past `into`, each side counted in its own.
+ *
+ * @param {number} edge @param {number} toEdge  a unit's edge, the source's and the destination's
+ * @param {number} start @param {number} end @param {number} room @param {number} into
+ */
+const unitsCopied = (edge, toEdge, start, end, room, into)=>Math.min(Math.ceil(end / edge)
+    - Math.floor(start / edge), Math.ceil(room / toEdge) - Math.floor(into / toEdge));
+
 /**
  * @param {RenderServices} services
  */
@@ -2848,13 +2861,11 @@ export function createRenderer(services){
         & D3D10_FILTER_COMPARISON_BIT) !== 0;
 
     /** @param {any} state a sampler state object */
-    const samplerOf = (state, nearest = false)=>{
+    const samplerOf = (state, nearest = false)=>(nearest ? pointSamplers : samplers).get(state)
+        ?? madeSampler(state, nearest);
+    /** Apart from the look each draw makes. @param {any} state @param {boolean} nearest */
+    const madeSampler = (state, nearest)=>{
         const kept = nearest ? pointSamplers : samplers;
-        let gpu = kept.get(state);
-        if (gpu)
-        {
-            return gpu;
-        }
         /** @type {{ desc?: any }} */
         const held = {};
         state.GetDesc(held);
@@ -2871,7 +2882,7 @@ export function createRenderer(services){
             diverge('a depth texture read through a filtering sampler is read at its nearest'
                 + ' texel: WebGPU filters depth only when it compares it');
         }
-        gpu = createSampler({
+        const gpu = createSampler({
             label: `d3d10:sampler:${filter.toString(16)}`,
             addressModeU: ADDRESS[desc.AddressU] ?? 'repeat',
             addressModeV: ADDRESS[desc.AddressV] ?? 'repeat',
@@ -4597,13 +4608,10 @@ export function createRenderer(services){
         // copied whole, the last of a level past its edge.
         const edge = from.layout.blockEdge;
         const toEdge = to.layout.blockEdge;
-        /** @param {number} start @param {number} end @param {number} room @param {number} into */
-        const units = (start, end, room, into)=>Math.min(Math.ceil(end / edge)
-            - Math.floor(start / edge), Math.ceil(room / toEdge) - Math.floor(into / toEdge));
-        const columns = units(region.left, Math.min(region.right, fromLevel.width),
-            toLevel.width, at.x);
-        const rows = units(region.top, Math.min(region.bottom, fromLevel.height),
-            toLevel.height, at.y);
+        const columns = unitsCopied(edge, toEdge, region.left,
+            Math.min(region.right, fromLevel.width), toLevel.width, at.x);
+        const rows = unitsCopied(edge, toEdge, region.top,
+            Math.min(region.bottom, fromLevel.height), toLevel.height, at.y);
         const whole = blocksKept(from.layout);
         const size = {
             width: whole ? columns * edge
@@ -5790,16 +5798,21 @@ export function createRenderer(services){
             translation = textOnDemand(shader, { uavFormats: formats });
             variants.set(key, translation);
         }
-        let linked = linkedComputes.get(translation);
-        if (!linked)
-        {
-            const { code, ...rest } = linkCompute(translation);
-            linked = { ...rest, text: shaderTexts.of(code, shader, one=>
-                linkCompute(translateShader(one.container, { uavFormats: formats })).code) };
-            linkedComputes.set(translation, linked);
-            translation.text.letGo();
-        }
-        return { translation, linked };
+        return { translation, linked: linkedComputes.get(translation)
+            ?? computeLinked(shader, formats, translation) };
+    };
+    /**
+     * Apart from the look each dispatch makes.
+     *
+     * @param {any} shader @param {Record<number, string>} formats @param {any} translation
+     */
+    const computeLinked = (shader, formats, translation)=>{
+        const { code, ...rest } = linkCompute(translation);
+        const linked = { ...rest, text: shaderTexts.of(code, shader, one=>
+            linkCompute(translateShader(one.container, { uavFormats: formats })).code) };
+        linkedComputes.set(translation, linked);
+        translation.text.letGo();
+        return linked;
     };
 
     /**
@@ -5810,13 +5823,11 @@ export function createRenderer(services){
      * @param {any[][]} groups @param {string} label @param {string[]} [unsupported]
      * @returns {Promise<{ gpu: any, layouts: any[], layout: any }>}  `layout`: the first
      */
-    const computeFor = (key, code, entryPoint, groups, label, unsupported = [])=>{
-        const existing = pipelines.get(key);
-        if (existing)
-        {
-            return existing;
-        }
-        return pipelines.set(key, (async()=>{
+    const computeFor = (key, code, entryPoint, groups, label, unsupported = [])=>
+        pipelines.get(key) ?? builtCompute(key, code, entryPoint, groups, label, unsupported);
+    /** Apart from the look each dispatch makes. @type {typeof computeFor} */
+    const builtCompute = (key, code, entryPoint, groups, label, unsupported = [])=>
+        pipelines.set(key, (async()=>{
             if (unsupported.length > 0)
             {
                 throw Object.assign(new Error(`the ${label} program cannot be translated:`
@@ -5832,7 +5843,6 @@ export function createRenderer(services){
             });
             return { gpu, layouts: made, layout: made[0] };
         })());
-    };
 
     /**
      * The same over one group, a compute shader's or the renderer's own.
@@ -6148,6 +6158,10 @@ export function createRenderer(services){
                 room.release);
         });
     };
+
+    /** @param {any} resource @param {number} start @param {number} end @param {Uint8Array} element */
+    const clearedUnkept = (resource, start, end, element)=>asLoss(
+        'a clear of an unordered access view', ()=>fillBytes(resource, start, end, element));
 
     /** @param {any} backing */
     const guestMappedSoon = backing=>Promise.resolve().then(()=>void guestMapped(backing, 0));
@@ -6821,7 +6835,7 @@ export function createRenderer(services){
                 entries,
                 grid: indirect
                     ? { buffer: indirect.gpu.gpu, offset: /** @type {any} */ (groups).offset }
-                    : ['x', 'y', 'z'].map(axis=>/** @type {any} */ (groups)[axis]),
+                    : gridOf(/** @type {any} */ (groups)),
             });
             syncTwins(true);
             twinUses = new Map();
@@ -6882,8 +6896,7 @@ export function createRenderer(services){
                 const end = start + desc.NumElements * desc.elementBytes;
                 if (backing.unkept)
                 {
-                    asLoss('a clear of an unordered access view', ()=>
-                        fillBytes(resource, start, end, element));
+                    clearedUnkept(resource, start, end, element);
                     return;
                 }
                 for (let at = start; at < end; at += element.length)

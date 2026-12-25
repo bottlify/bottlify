@@ -242,6 +242,20 @@ function emptyPipeline(){
 /** @typedef {ReturnType<typeof emptyPipeline>} Pipeline */
 
 /**
+ * The hidden counts views are bound with; none named, each keeps its own.
+ *
+ * @param {readonly any[] | null | undefined} views
+ * @param {ArrayLike<number> | null | undefined} counts
+ */
+const countsSet = (views, counts)=>{
+    const count = views?.length ?? 0;
+    for (let index = 0; index < count; index++)
+    {
+        views?.[index]?.setInitialCount?.(counts?.[index] ?? 0xffffffff);
+    }
+};
+
+/**
  * The bindings as they stand, apart from the ones a context goes on to
  * change: what a command list starts from (`d3d11/context.js`). The objects
  * are shared, not held.
@@ -764,9 +778,7 @@ export function createPipelineState(services){
             if (!keepViews)
             {
                 pipeline.pixelViews = replaced(pipeline.pixelViews, views ?? [], start);
-                (views ?? []).forEach((view, index)=>{
-                    view?.setInitialCount?.(initialCounts?.[index] ?? 0xffffffff);
-                });
+                countsSet(views, initialCounts);
             }
         },
         /**
@@ -825,9 +837,7 @@ export function createPipelineState(services){
                 return;
             }
             writeSlots(pipeline.computeViews, start, views ?? []);
-            (views ?? []).forEach((view, index)=>{
-                view?.setInitialCount?.(initialCounts?.[index] ?? 0xffffffff);
-            });
+            countsSet(views, initialCounts);
         },
         /** @param {number} start @param {number} count @param {{ views?: any[] }} out */
         CSGetUnorderedAccessViews(start, count, out){
