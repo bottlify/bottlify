@@ -140,7 +140,8 @@ export function createBridgeModule(){
                 ? answeringFor : null);
             /** @template T @param {any} thread @param {() => T} fn @returns {T} */
             const answering = (thread, fn)=>{
-                const [before, at] = [answeringFor, answeringAt];
+                const before = answeringFor;
+                const at = answeringAt;
                 answeringFor = thread;
                 answeringAt = state.parking?.depth ?? 0;
                 try
