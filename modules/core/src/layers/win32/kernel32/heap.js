@@ -3691,8 +3691,9 @@ export function createHeapFunctions(host){
             /** @param {number[]} args */
             handler: args=>{
                 // By number: taken apart, the list makes an iterator until this is compiled.
+                const handle = args[0];
                 const flags = args[1];
-                const heap = wholeAddress(args[0]);
+                const heap = wholeAddress(handle);
                 if (!heaps.has(heap))
                 {
                     return 0;

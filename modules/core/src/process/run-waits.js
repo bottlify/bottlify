@@ -224,17 +224,17 @@ const IDLE_WAITS = Object.freeze(['fetch', 'message', 'host'].flatMap(on=>[false
 const DEVICE_LOOK_MS = 10;
 
 /**
- * What the machine's waits are bounded by.
- *
- * @param {Object} deps
- * @param {{ asking: number, looked: Readonly<Float64Array> }} deps.idlers  the callers parked
- *     on an empty queue: how many the turn let look, and when, in guest time
- * @param {() => number | null} deps.threadDue  the soonest of the kernel's deadlines
- * @param {() => { nextTimerDue?: (looked: Readonly<Float64Array>) => number | null } | null}
- *     deps.queue  the window half's messages, where there are any
- * @param {() => number} deps.now  guest time
- * @param {() => boolean} deps.feeding  whether a film or a track is open
+ * @typedef {Object} DeadlineSources
+ * @property {{ asking: number, looked: Readonly<Float64Array> }} idlers  The callers parked on
+ *     an empty queue: how many the turn let look, and when, in guest time.
+ * @property {() => number | null} threadDue  The soonest of the kernel's deadlines.
+ * @property {() => { nextTimerDue?: (looked: Readonly<Float64Array>) => number | null } | null}
+ *     queue  The window half's messages, where there are any.
+ * @property {() => number} now  Guest time.
+ * @property {() => boolean} feeding  Whether a film or a track is open.
  */
+
+/** What the machine's waits are bounded by. @param {DeadlineSources} sources */
 export function runDeadlines({ idlers, threadDue, queue, now, feeding }){
     /** When a window timer comes due that a caller parked on its queue waits for, or null. */
     const nextTimerDue = ()=>(idlers.asking === 0 ? null
