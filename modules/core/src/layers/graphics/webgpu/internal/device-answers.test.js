@@ -12,7 +12,7 @@ const NEVER = new Promise(()=>{});
 const passes = (/** @type {number} */ ms)=>new Promise(resolve=>setTimeout(resolve, ms));
 
 test('an answer and a refusal come through, and nothing is owed after', async()=>{
-    const answers = createDeviceAnswers({});
+    const answers = createDeviceAnswers({ device: {} });
     assert.equal(await answers.of(Promise.resolve(7), 'a number'), 7);
     await assert.rejects(answers.of(Promise.reject(new Error('no')), 'a number'), /^Error: no$/);
     assert.equal(answers.owed(), 0);
@@ -20,7 +20,7 @@ test('an answer and a refusal come through, and nothing is owed after', async()=
 
 test('a lost device refuses all it owes and all it is asked for after', async()=>{
     const answers = createDeviceAnswers({
-        lost: Promise.resolve({ reason: 'unknown', message: 'a hung GPU' }) });
+        device: { lost: Promise.resolve({ reason: 'unknown', message: 'a hung GPU' }) } });
     await assert.rejects(answers.of(NEVER, 'a pipeline'),
         /the GPU was lost before a pipeline came: a hung GPU/);
     await assert.rejects(answers.of(Promise.resolve(1), 'a count'), /lost before a count came/);
@@ -28,7 +28,8 @@ test('a lost device refuses all it owes and all it is asked for after', async()=
 });
 
 test('a device the host destroyed refuses nothing: the run ends', async()=>{
-    const answers = createDeviceAnswers({ lost: Promise.resolve({ reason: 'destroyed' }) });
+    const answers = createDeviceAnswers({
+        device: { lost: Promise.resolve({ reason: 'destroyed' }) } });
     let settled = false;
     answers.of(NEVER, 'a pipeline').then(()=>settled = true, ()=>settled = true);
     await passes(10);
@@ -38,7 +39,7 @@ test('a device the host destroyed refuses nothing: the run ends', async()=>{
 test('an answer owed for long is said once, with what it is; one that came is not', async()=>{
     /** @type {string[]} */
     const said = [];
-    const answers = createDeviceAnswers({ say: detail=>said.push(detail), after: 60 });
+    const answers = createDeviceAnswers({ device: {}, say: detail=>said.push(detail), after: 60 });
     await answers.of(passes(20), 'a quick one');
     await passes(80);
     assert.deepEqual(said, []);
@@ -55,7 +56,7 @@ test('an answer owed for long is said once, with what it is; one that came is no
 test('a thread that was busy is not a GPU that owes', async()=>{
     /** @type {string[]} */
     const said = [];
-    const answers = createDeviceAnswers({ say: detail=>said.push(detail), after: 50 });
+    const answers = createDeviceAnswers({ device: {}, say: detail=>said.push(detail), after: 50 });
     /** @type {(value: number) => void} */
     let answer = ()=>{};
     const asked = answers.of(new Promise(resolve=>{
@@ -69,3 +70,24 @@ test('a thread that was busy is not a GPU that owes', async()=>{
     await passes(200);
     assert.deepEqual(said, []);
 });
+
+test('what is asked at every frame is said when one is owed for long, and not while they come',
+    async()=>{
+        /** @type {string[]} */
+        const said = [];
+        const answers = createDeviceAnswers({ device: {}, say: detail=>said.push(detail),
+            after: 60 });
+        const ends = answers.counted('the end of a frame');
+        // Always one or two owed, and none for long.
+        ends.asked();
+        for (let frame = 0; frame < 12; frame++)
+        {
+            ends.asked();
+            await passes(15);
+            ends.answered();
+        }
+        assert.deepEqual(said, []);
+        await passes(200);
+        assert.equal(said.length, 1);
+        assert.match(said[0], /owed the end of a frame for .* 0 answers more/);
+    });

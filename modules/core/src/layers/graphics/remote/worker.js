@@ -890,7 +890,8 @@ export function serveGraphics(scope, deps){
         // how many, as it does for a device drawn on the run's own thread.
         // DirectDraw's flips are held by nothing (none ever were), so a
         // Direct3D 7 root's frames are counted and timed under no bound.
-        const latency = createFrameLatency({ queue: device.queue, lost: device.lost,
+        const latency = createFrameLatency({ queue: device.queue, device,
+            ends: ()=>shared.counted('the end of a frame'),
             limit: api === 'd3d7' ? 0 : frameLatency });
         // A process may end with its devices held: what they made goes with the root.
         const backend = (source === undefined ? shared : drawingFor(shared, source,
@@ -1173,6 +1174,7 @@ export function serveGraphics(scope, deps){
             }
             // The engine's lender closed before the rings did: the lending goes back to the run.
             borrower.close();
+            latency.close();
             const left = (rootsOf.get(/** @type {number} */ (source)) ?? 1) - 1;
             if (source !== undefined && left === 0)
             {

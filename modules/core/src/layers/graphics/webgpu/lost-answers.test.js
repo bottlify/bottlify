@@ -139,3 +139,35 @@ test('uploads whose end never comes are said, and let go of once the device is l
     lose({ reason: 'unknown', message: 'gone' });
     assert.equal(await settles(room), true);
 });
+
+test('a pipeline kept for a frame that is not shown yet is refused with nobody unheard', async()=>{
+    /** @type {unknown[]} */
+    const unheard = [];
+    const hear = (/** @type {unknown} */ why)=>unheard.push(why);
+    process.on('unhandledRejection', hear);
+    try
+    {
+        const r = rig();
+        r.gpu.device.createComputePipelineAsync = ()=>NEVER;
+        const name = r.context.glCreateProgram();
+        const shader = r.context.glCreateShader(GL.COMPUTE_SHADER);
+        r.context.glShaderSource(shader, [`#version 430
+layout(local_size_x = 1) in; layout(std430, binding = 0) buffer Out { uint word; };
+void main() { word = 1u; }`]);
+        r.context.glCompileShader(shader);
+        r.context.glAttachShader(name, shader);
+        r.context.glLinkProgram(name);
+        assert.deepEqual(r.context.glGetProgramiv(name, GL.LINK_STATUS), [1],
+            r.context.glGetProgramInfoLog(name));
+        r.context.glUseProgram(name);
+        r.context.glDispatchCompute(1, 1, 1);
+        await settles(NEVER);
+        r.lose({ reason: 'unknown', message: 'gone' });
+        await settles(NEVER);
+        assert.deepEqual(unheard, []);
+    }
+    finally
+    {
+        process.off('unhandledRejection', hear);
+    }
+});
