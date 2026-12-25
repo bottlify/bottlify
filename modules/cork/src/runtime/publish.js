@@ -1202,9 +1202,9 @@ export function createPublish(state, onPublished){
                 const region = one.region;
                 const summary = summaryOf(region, one.entryTop);
                 const { entry, hash, entries: starts, pages, reads, formable, sources, stops,
-                    bases, bytes, read } = region;
+                    bases, bytes, read, looked } = region;
                 one.region = { entry, hash, entries: starts, pages, reads, formable, sources,
-                    stops, bases, bytes, summary, read };
+                    stops, bases, bytes, summary, read, looked };
                 one.formedRegion = undefined;
                 releaseBlocks(region);
                 // By its block starts: a region a record stands for answers them unformed.
