@@ -825,6 +825,30 @@ test('a directory is not moved into itself: refused, and left where it was', asy
         'a name that only begins with the directory\'s is not inside it');
 });
 
+test('a folder is moved by itself: not into itself by a junction, and a junction without what it'
+    + ' stands for', async()=>{
+    const fs = await createFilesystemModule().create({ pageFile: await testPageFile() },
+        await logHost());
+    const names = (/** @type {string} */ path)=>fs.list(path).map(
+        (/** @type {any} */ entry)=>entry.name).sort();
+    fs.createDirectory('C:\\Data');
+    fs.createDirectory('C:\\Data\\Inner');
+    fs.apply([{ path: 'C:\\Data\\save.dat', bytes: bytes('save') }]);
+    fs.createDirectory('C:\\Way');
+    fs.setReparse('C:\\Way', { tag: 0xa0000003, data: null, target: 'C:\\Data\\Inner' });
+    assert.throws(()=>fs.rename('C:\\Data', 'C:\\Way\\Data'), { code: 'SHARING_VIOLATION' });
+    assert.deepEqual([names('C:\\Data'), names('C:\\Way')], [['Inner', 'save.dat'], []]);
+
+    fs.setReparse('C:\\Way', { tag: 0xa0000003, data: null, target: 'C:\\Data' });
+    fs.rename('C:\\Way', 'C:\\Road');
+    assert.equal(fs.stat('C:\\Way'), null);
+    assert.equal(fs.stat('C:\\Road').reparseTag, 0xa0000003);
+    assert.equal(fs.stat('C:\\Road\\save.dat')?.size, 4);
+    assert.deepEqual(names('C:\\Data'), ['Inner', 'save.dat'], 'what it stands for has not moved');
+    fs.rename('C:\\Data', 'C:\\Database');
+    assert.equal(fs.stat('C:\\Road\\save.dat'), null, 'it stands for the place, not the folder');
+});
+
 test('a frame counts a shared page file once without building its report', async t=>{
     const metrics = createMetrics(testRun);
     const pageFile = await testPageFile();

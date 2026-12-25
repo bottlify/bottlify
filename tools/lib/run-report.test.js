@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { flatBytesOf } from '../../modules/core/src/app.js';
 import { describeBatchRooms, describeBuffers, describeFrames, describeRun, describeRelinked,
-    describeShare,
+    describeNeed, describeShare, describeWakes,
     describeLinks,
     describeCodeDrops, describeCodeMarks, describeFootprint, describeHeldTwice, describeMappings,
     describeMemoryRoad, describeSoundTaken,
@@ -44,6 +44,32 @@ test('what the other executors took off the first is told against one doing it a
     assert.match(describeTakenOff('the run', null), /by time not measured, by instructions not/);
 });
 
+test('when executors came by need and went is said with the share, and who spun', ()=>{
+    assert.deepEqual(describeNeed({ soonAgain: 0, spun: { render: 3, main: 40 }, changes: [
+        { atMs: 12_340, index: 1, opened: true, share: 0.41 },
+        { atMs: 95_000, index: 1, opened: false, share: 0.02 }] }), [
+        'executors by need: 1 asked for at 12.3 s (41 % waited), 1 let go at 95.0 s (2 % waited);'
+            + ' 0 back within a minute',
+        '  seconds a thread ran through with no call into the host: main 40, render 3']);
+    assert.deepEqual(describeNeed({ soonAgain: 0, spun: {}, changes: [] }),
+        ['executors by need: none asked for or let go; 0 back within a minute']);
+    assert.match(describeNeed({ soonAgain: 0, spun: {}, changes: [] },
+        { bytes: 12 * MIB, refused: 3 })[0], /; their pages 12 MiB, none free for one 3 times$/);
+    assert.match(describeNeed(null)[0], /not measured/);
+});
+
+test('how long woken threads stood is told by where they ran, what is not measured said', ()=>{
+    const none = { count: 0, ms: 0, under: [0, 0, 0] };
+    const wakes = { boundsUs: [10, 100], here: none,
+        elsewhere: { count: 4, ms: 0.6, under: [1, 2, 1] } };
+    assert.deepEqual(describeWakes(wakes, [{ slices: 10, takenAfterMs: 0.2 }, null]), [
+        'woken threads run here: 0, none',
+        '  given to another executor: 4, 150 us each (<10 us 1, <100 us 2, longer 1);'
+            + ' a slice given is taken there after 20 us each']);
+    assert.match(describeWakes(wakes)[1], /taken there after not measured$/);
+    assert.match(describeWakes(null)[0], /not measured/);
+});
+
 test('what opening an executor cost a frame is read beside the frames before it', ()=>{
     const frames = [[1000, 90], [16_000, 12], [19_990, 30], [20_100, 41], [25_000, 20],
         [25_400, 70]].map(([startedAt, ms])=>({ startedAt, ms }));
@@ -57,12 +83,13 @@ test('what opening an executor cost a frame is read beside the frames before it'
 
 test('the share of time two threads could compute at once, by thread, or not measured', ()=>{
     const lines = describeTogether({ ms: [9000, 800, 200, 0], most: 0.301, mostOver: 5,
-        mostAt: 12, threads: {
+        mostAt: 12, shares: '0 30 7', threads: {
             main: [32e9, 9000, 700, 0, 0, 0, 8, 0], sound: [5e9, 1000, 300, 0, 0, 0, 8, 0],
             idle: [0, 0, 0, 0, 0, 0, 8, 0] } });
     assert.deepEqual(lines, [
         'two threads ready to compute at once: 1.0 s of 10.0 s of slices (10.0 %), at most 30.1 %'
             + ' of 5 seconds together, 12 s into the run',
+        '  each second\'s share, per cent, from the first slice to the last such second: 0 30 7',
         '  main: stood ready 0.7 s, ran 9.0 s, retired 32000 M',
         '  sound: stood ready 0.3 s, ran 1.0 s, retired 5000 M']);
     for (const nothing of [null, undefined,
