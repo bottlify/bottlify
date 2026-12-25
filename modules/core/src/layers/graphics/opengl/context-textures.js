@@ -29,7 +29,7 @@ import { digestBlocks, digestImage, digestRows } from './texel-digests.js';
 import {
     BUFFER_ROW, Level, LevelBytes, TextureParameters, createTextureObject, dropRgba, forgetRgba,
     isTextureComplete, keepRgba, levelKey, markDirty as markLevelDirty, noteBlocks,
-    noteFourthColour, ownRgba, replaceBytes, rgbaCache,
+    holdsFourthColour, noteFourthColour, ownRgba, replaceBytes, rgbaCache,
 } from './objects.js';
 import { GL_TEXTURE_SLOTS } from '../seam/block.js';
 import { collectDeleted, giveBackTexture } from './deleted-objects.js';
@@ -3522,12 +3522,15 @@ export function installTextureCalls(context, kernel){
             return;
         }
         // The device copies between textures it holds in one form, and DXT1 has two there where
-        // it packs those with no fourth colour (`gpu.js` bcFormatOf): both go by the one's.
+        // it packs those with no fourth colour at any level (`gpu.js` bcFormatOf): both go by the
+        // one's.
+        const fourth = [source.texture, destination.texture].some(texture=>
+            texture && holdsFourthColour(texture));
         for (let k = 0; k < depth; k++)
         {
             const read = sliceOf(source, srcZ + k)?.level;
             const written = sliceOf(destination, dstZ + k)?.level;
-            if (read && written && (read.fourthColour || written.fourthColour))
+            if (fourth && read && written)
             {
                 noteFourthColour(read);
                 noteFourthColour(written);

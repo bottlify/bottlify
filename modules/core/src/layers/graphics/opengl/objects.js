@@ -744,10 +744,11 @@ export function noteFourthColour(level){
  */
 function strayAlpha(texture){
     const base = baseLevelOf(texture);
-    if (!base || DXT1_ALPHA.get(base.internalFormat) !== false)
-    {
-        return false;
-    }
+    return !!base && DXT1_ALPHA.get(base.internalFormat) === false && holdsFourthColour(texture);
+}
+
+/** Whether any level of a texture was given a fourth colour. @param {TextureObject} texture */
+export function holdsFourthColour(texture){
     for (const level of texture.levels.values())
     {
         if ((level.source ?? level).fourthColour)

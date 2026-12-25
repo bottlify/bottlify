@@ -431,7 +431,7 @@ export function createFakeDevice(options = {}){
         const texture = object('texture', { descriptor, usage: descriptor.usage ?? 0,
             format: descriptor.format, sampleCount: descriptor.sampleCount ?? 1 });
         const kept = KEPT_FORMATS[descriptor.format];
-        const block = /^bc\d/.test(descriptor.format) ? blockInfo(descriptor.format) : null;
+        const block = /^(bc\d|astc-)/.test(descriptor.format) ? blockInfo(descriptor.format) : null;
         if (block)
         {
             // A compressed texture keeps its blocks for every level and layer,

@@ -56,7 +56,7 @@ import {
     createTextureObject, isTextureComplete, knownOf, levelKey, ownBytes, textureEdits, unionRect,
     widenWritten,
 } from './objects.js';
-import { dxt1ToAstc } from '../webgpu/internal/astc.js';
+import { ASTC_BLOCKS, BLOCK_BYTES } from '../webgpu/internal/astc.js';
 import { depthWriteBuffer } from '../webgpu/internal/depth.js';
 import { UniformSlot } from '../webgpu/internal/bindings.js';
 import { createPipelineWaits } from '../webgpu/internal/pipeline-waits.js';
@@ -308,20 +308,20 @@ const BC_FORMATS = Object.freeze({
     [GL.COMPRESSED_RGBA_S3TC_DXT5_EXT]: 'bc3-rgba-unorm',
 });
 
-/** The format a DXT1 texture travels as where it is transcoded. */
-const ASTC_FROM_DXT1 = 'astc-4x4-unorm';
+/** Whether a device's format is of blocks, which no texels go into. @param {string} format */
+const ofBlocksOnly = format=>/^(bc|astc)/.test(format);
 
 /**
- * What a device with ASTC and no BC takes an S3TC format as: DXT1 only.
- * DXT3's and DXT5's alpha (sixteen explicit values, or eight steps between
- * two) would need a second plane of weights ASTC 4x4 has no room for at
- * their precision, and stays decoded.
+ * The kind of block each S3TC format is of, for a device with ASTC and no BC, whose textures are of
+ * ASTC's blocks made of them as they go up (`webgpu/internal/astc.js`).
  *
- * @type {Readonly<Record<number, string>>}
+ * @type {Readonly<Record<number, import('../webgpu/internal/astc.js').BlockKind>>}
  */
-const ASTC_FORMATS = Object.freeze({
-    [GL.COMPRESSED_RGB_S3TC_DXT1_EXT]: ASTC_FROM_DXT1,
-    [GL.COMPRESSED_RGBA_S3TC_DXT1_EXT]: ASTC_FROM_DXT1,
+const S3TC_KINDS = Object.freeze({
+    [GL.COMPRESSED_RGB_S3TC_DXT1_EXT]: 'dxt1',
+    [GL.COMPRESSED_RGBA_S3TC_DXT1_EXT]: 'dxt1',
+    [GL.COMPRESSED_RGBA_S3TC_DXT3_EXT]: 'dxt3',
+    [GL.COMPRESSED_RGBA_S3TC_DXT5_EXT]: 'dxt5',
 });
 
 /**
@@ -354,8 +354,8 @@ const ASTC_FORMATS = Object.freeze({
  *           root's names in the run's cache (`channelSpace`), where texels no draw has
  *           needed wait (`spill`)
  * @property {boolean} [astcTextures]  the device has `texture-compression-astc` and
- *           no BC: a DXT1 texture whose every level kept its blocks, none of
- *           them with a texel of the fourth colour, travels as ASTC 4x4 blocks
+ *           no BC: an S3TC texture whose every level kept its blocks, none of
+ *           them with a texel of DXT1's fourth colour, is of ASTC 4x4 blocks
  *           (`webgpu/internal/astc.js`), a byte a texel where decoded it is four
  */
 
@@ -1118,7 +1118,7 @@ export function createGpuRenderer(services){
         // Compressed levels a device without their blocks took decoded: the
         // blocks' bytes and the texels' they were uploaded as.
         decoded: { levels: 0, blockBytes: 0, texelBytes: 0 },
-        // DXT1 levels a device with ASTC and no BC took as ASTC blocks.
+        // S3TC levels a device with ASTC and no BC took as ASTC blocks.
         transcoded: { levels: 0, blockBytes: 0, astcBytes: 0 },
         // Draws a context assembled vertex by vertex rather than handed over
         // as arrays, and their vertices, by why (`noteAssembled`): each one
@@ -1856,16 +1856,16 @@ export function createGpuRenderer(services){
         {
             return null;
         }
-        const formats = services.compressedTextures ? BC_FORMATS : ASTC_FORMATS;
         let format = null;
         for (let level = 0; level < levels; level++)
         {
             for (let face = 0; face < (cube ? 6 : 1); face++)
             {
                 const image = texture.levels.get(levelKey(level, face));
-                const mapped = image?.compressed ? formats[image.compressed.format] : undefined;
+                const given = image?.compressed ? BC_FORMATS[image.compressed.format] : undefined;
+                const mapped = given && !services.compressedTextures ? ASTC_BLOCKS : given;
                 if (!mapped || (format !== null && format !== mapped)
-                    || (mapped === ASTC_FROM_DXT1 && image?.fourthColour))
+                    || (mapped === ASTC_BLOCKS && image?.fourthColour))
                 {
                     return null;
                 }
@@ -1981,7 +1981,7 @@ export function createGpuRenderer(services){
      * @param {TextureRecord} copy
      */
     const drawsInto = copy=>(copy.kind ?? 'f') === 'f' && copy.dimension !== '3d'
-        && !copy.format.startsWith('bc') && !copy.format.startsWith('astc')
+        && !ofBlocksOnly(copy.format)
         && (!copy.storage || copy.storage.renderable);
     /**
      * One level of a device texture as a pass draws into it or samples it.
@@ -2152,7 +2152,7 @@ export function createGpuRenderer(services){
         {
             return;
         }
-        const ofBlocks = home.format.startsWith('bc');
+        const ofBlocks = ofBlocksOnly(home.format);
         if (ofBlocks && !image.compressed)
         {
             const own = ownSurfaceOf(texture, image, key, recording);
@@ -2261,10 +2261,13 @@ export function createGpuRenderer(services){
         rectangle.origin.y = y;
         rectangle.origin.z = z;
         rectangle.depthOrArrayLayers = layers;
+        rectangle.blocks = undefined;
         return rectangle;
     };
     const rectangle = { texture: /** @type {any} */ (null), format: '', mipLevel: 0, width: 0,
-        height: 0, origin: { x: 0, y: 0, z: 0 }, depthOrArrayLayers: 1 };
+        height: 0, origin: { x: 0, y: 0, z: 0 }, depthOrArrayLayers: 1,
+        blocks: /** @type {import('../webgpu/internal/astc.js').BlockKind | undefined} */ (
+            undefined) };
     /**
      * What the device is handed for a part of `request`, one record filled again: the backend
      * copies what it reads before it returns.
@@ -2272,7 +2275,8 @@ export function createGpuRenderer(services){
     const sending = { texture: /** @type {any} */ (null), format: '', mipLevel: 0, width: 0,
         height: 0, origin: { x: 0, y: 0, z: 0 }, depthOrArrayLayers: 1,
         data: /** @type {Uint8Array | null} */ (null), offset: 0,
-        bytesPerRow: /** @type {number | undefined} */ (undefined) };
+        bytesPerRow: /** @type {number | undefined} */ (undefined),
+        blocks: rectangle.blocks };
     /**
      * `height` rows of `request` from its row `row`, from `offset` in `data`.
      * @param {any} request @param {number} row @param {number} height @param {Uint8Array} data
@@ -2291,6 +2295,7 @@ export function createGpuRenderer(services){
         sending.data = data;
         sending.offset = offset;
         sending.bytesPerRow = bytesPerRow;
+        sending.blocks = request.blocks;
         backend.uploadTexture(sending);
     };
 
@@ -3021,18 +3026,16 @@ export function createGpuRenderer(services){
      * @param {number} level @param {number} face @param {string} bcFormat
      */
     const sendBlocks = (blocks, record, recording, ordered, image, level, face, bcFormat)=>{
-        // Transcoded, the blocks are bytes of their own already.
-        const astc = bcFormat === ASTC_FROM_DXT1
-            ? /** @type {Uint8Array} */ (dxt1ToAstc(blocks, image.width, image.height))
-            : null;
-        if (astc)
+        const request = areaRequest(record.gpu.texture, bcFormat, level, image.width,
+            image.height, 0, 0, face);
+        if (bcFormat === ASTC_BLOCKS)
         {
+            request.blocks = S3TC_KINDS[/** @type {any} */ (image.compressed).format];
             stats.transcoded.levels++;
             stats.transcoded.blockBytes += blocks.byteLength;
-            stats.transcoded.astcBytes += astc.byteLength;
+            stats.transcoded.astcBytes += blocks.byteLength / BLOCK_BYTES[request.blocks] * 16;
         }
-        uploadRows(recording, ordered, areaRequest(record.gpu.texture, bcFormat,
-            level, image.width, image.height, 0, 0, face), astc ?? blocks);
+        uploadRows(recording, ordered, request, blocks);
     };
 
     /**
@@ -3111,9 +3114,9 @@ export function createGpuRenderer(services){
         const cube = target === GL.TEXTURE_CUBE_MAP;
         const bcFormat = bcFormatOf(texture, levels, cube);
         // BC blocks go once uploaded: the device keeps them exactly, and the
-        // rare reader reads them back (`readBlocks`). ASTC transcoded from DXT1
-        // does not give the program's blocks back, so those stay.
-        const blocksGo = bcFormat !== null && bcFormat !== ASTC_FROM_DXT1
+        // rare reader reads them back (`readBlocks`). ASTC's made of them
+        // do not give the program's blocks back, so those stay.
+        const blocksGo = bcFormat !== null && bcFormat !== ASTC_BLOCKS
             && services.keepBlocks !== true;
         // Whether the levels' texels and blocks are let go of once uploaded (below).
         const letsGo = (!bcFormat || blocksGo) && !fixedDump && probeSpec === null;

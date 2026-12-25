@@ -282,8 +282,10 @@ flowchart TB
   is `GL_OUT_OF_MEMORY` and a loss. Once a device that takes S3TC as BC holds a level's blocks,
   they are let go here too (`gpu.js` `blocksGo`): `glGetCompressedTexImage` and `glGetTexImage`
   read them back from the device (`readBlocks`, the caller waiting as for `glReadPixels`), and a
-  `glCompressedTexSubImage2D` rectangle goes up as blocks of its own (`blockWrites`). ASTC
-  transcoded from DXT1 keeps them: it would not read back as the program's blocks.
+  `glCompressedTexSubImage2D` rectangle goes up as blocks of its own (`blockWrites`). On a
+  device with ASTC and no BC the blocks go up as ASTC's, made a row at a time in the staging
+  buffer (`webgpu/internal/astc.js`, Direct3D 7 to 9's too), and are kept here: they would not
+  read back as the program's.
   An S3TC level a device takes decoded (a base level of no whole blocks, levels a draw makes,
   texels written into it) or a read decodes goes into one room the context holds there and
   reuses (`decodeInRoom`), not into memory made for each level; a level made with no data

@@ -3578,3 +3578,14 @@ session reads it whole, over the network it may be, and stopped half way parts a
 two; and a run on XP still finds them. A folder inside another linked one has no link of its own,
 so a walk of either tree meets a file once; one of the whole disk that does not skip reparse
 points meets it twice. `GetFinalPathNameByHandle` answers the old name. *2026-12-25.*
+
+**A362. DXT1, DXT3 and DXT5 are kept as ASTC 4x4 on a card with no BC, though alpha loses by it.**
+Such a card, an iPhone's, had DXT3 and DXT5 as RGBA8, and Direct3D DXT1 as well: 293 MB of textures
+in Doom 3's level against 98 on a Mac, reckoned from the texels by format, and a tab there is ended
+at 1.7 GB; as ASTC 132. A DXT5 block has no bit to spare for ASTC's header, so nothing keeps it all:
+colour stays within two steps of 255 where a block has one alpha and six elsewhere, alpha has four
+steps in place of eight. Made pictures against BC3's own decode: colour 44 to 54 dB, a smooth alpha
+45, one cut out exact, a normal kept in green and alpha 0.9 degrees further off on the mean (BC3
+itself is 0.4 off its source). What a texture holds is not guessed at: all go one way. DXT1's
+fourth colour has no place in ASTC, and a texture with it is RGBA8. Direct3D 10 and 11 decode still.
+Not seen on a phone. *2026-12-25.*

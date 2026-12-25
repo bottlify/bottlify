@@ -105,6 +105,7 @@ export { DEVICE_STATE, LIGHT_ENABLED };
  * @property {number} maxPointSize     Decides the POINTSIZE_MAX default.
  * @property {number} [videoMemory]  Bytes GetAvailableTextureMem reports: the card's
  *           memory as the graphics layer gives every API.
+ * @property {boolean} [astcTextures]  Whether it keeps them as ASTC's, having no BC
  * @property {boolean} [compressedTextures]  Whether an upload keeps DXT blocks as BC
  *           on the GPU (true) or decodes them to `bgra8unorm` (false); every DXT
  *           format is creatable either way.
@@ -131,6 +132,7 @@ const DEFAULT_CAPS = Object.freeze({
     // with what it holds, in D16, D24X8 or D24S8. Not a cube map.
     depthTexture2d: true,
     compressedTextures: false,
+    astcTextures: false,
     depthCube: false,
     depthPlain: false,
     maxVolumeExtent: 256,
@@ -956,6 +958,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             occlusionCounted: services.occlusionCounted,
             filled: identity?.filled,
             compressedTextures: caps.compressedTextures,
+            astcTextures: caps.astcTextures,
         })
         : null;
     // Made before the device's surfaces, which may find no room.

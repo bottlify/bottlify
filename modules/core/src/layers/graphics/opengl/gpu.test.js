@@ -17,7 +17,7 @@ import { COPY_UNIFORM_FLOATS, UNIFORM } from './wgsl.js';
 import { createBackend } from '../webgpu/backend.js';
 import { holdReads } from '../webgpu/internal/held-reads.fixture.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
-import { dxt1ToAstc } from '../webgpu/internal/astc.js';
+import { BLOCK_BYTES, blocksToAstc } from '../webgpu/internal/astc.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { glRun } from './run.fixture.js';
@@ -1343,31 +1343,46 @@ const drawCompressed = async(r, format, block)=>{
 /** A four-stop DXT1 block: its first endpoint the greater. */
 const FOUR_STOP_DXT1 = Uint8Array.of(0x00, 0xf8, 0x1f, 0x00, 0x1b, 0x6c, 0xb1, 0xe4);
 
-test('on a device with ASTC and no BC a DXT1 texture travels as ASTC blocks', async()=>{
-    const r = rig({ astcTextures: true });
-    const surface = await drawCompressed(r, GL.COMPRESSED_RGB_S3TC_DXT1_EXT, FOUR_STOP_DXT1);
-    assert.equal(surface.descriptor.format, 'astc-4x4-unorm');
-    assert.equal(surface.descriptor.usage & r.backend.TextureUsage.RENDER_ATTACHMENT, 0,
-        'a compressed surface never asks for a render attachment');
-    assert.equal(r.gpu.of('writeTexture').length, 0, 'nothing went up decoded');
-    const expected = /** @type {Uint8Array} */ (dxt1ToAstc(FOUR_STOP_DXT1, 4, 4));
-    const staged = r.gpu.of('unmap').find(w=>w.bytes.length >= 16
-        && w.bytes.subarray(0, 16).every((/** @type {number} */ byte, /** @type {number} */ at)=>
-            byte === expected[at]));
-    assert.ok(staged, 'the transcoded block travelled through staging');
-    assert.ok(r.gpu.of('copyBufferToTexture').find(c=>c.destination.texture === surface.texture),
-        'and was copied into the ASTC surface');
-    assert.deepEqual(r.renderer.diagnostics().transcoded,
-        { levels: 1, blockBytes: 8, astcBytes: 16 });
-    assert.equal(r.renderer.diagnostics().decoded.levels, 0);
+test('on a device with ASTC and no BC a texture of any S3TC format is of ASTC blocks', async()=>{
+    const alpha = Uint8Array.of(0x10, 0xf0, 0x88, 0xc6, 0xfa, 0x88, 0xc6, 0xfa);
+    const both = new Uint8Array(16);
+    both.set(alpha);
+    both.set(FOUR_STOP_DXT1, 8);
+    for (const [format, kind, block] of
+        /** @type {[number, import('../webgpu/internal/astc.js').BlockKind, Uint8Array][]} */ ([
+            [GL.COMPRESSED_RGB_S3TC_DXT1_EXT, 'dxt1', FOUR_STOP_DXT1],
+            [GL.COMPRESSED_RGBA_S3TC_DXT1_EXT, 'dxt1', FOUR_STOP_DXT1],
+            [GL.COMPRESSED_RGBA_S3TC_DXT3_EXT, 'dxt3', both],
+            [GL.COMPRESSED_RGBA_S3TC_DXT5_EXT, 'dxt5', both],
+        ]))
+    {
+        const r = rig({ astcTextures: true });
+        const surface = await drawCompressed(r, format, block);
+        assert.equal(surface.descriptor.format, 'astc-4x4-unorm');
+        assert.equal(surface.descriptor.usage & r.backend.TextureUsage.RENDER_ATTACHMENT, 0,
+            'a compressed surface never asks for a render attachment');
+        assert.equal(r.gpu.of('writeTexture').length, 0, 'nothing went up decoded');
+        const words = new Uint32Array(4);
+        blocksToAstc(kind, block, 0, words, 0, 1);
+        const expected = new Uint8Array(words.buffer);
+        const staged = r.gpu.of('unmap').find(w=>w.bytes.length >= 16
+            && w.bytes.subarray(0, 16).every((/** @type {number} */ byte,
+                /** @type {number} */ at)=>byte === expected[at]));
+        assert.ok(staged, `${kind}: the transcoded block travelled through staging`);
+        assert.ok(r.gpu.of('copyBufferToTexture').find(c=>
+            c.destination.texture === surface.texture), 'and was copied into the ASTC surface');
+        assert.deepEqual(r.renderer.diagnostics().transcoded,
+            { levels: 1, blockBytes: BLOCK_BYTES[kind], astcBytes: 16 });
+        assert.equal(r.renderer.diagnostics().decoded.levels, 0);
+    }
 });
 
-test('a DXT1 texture with a texel of a block\'s fourth colour, or DXT5, goes up decoded',
+test('a DXT1 texture with a texel of a block\'s fourth colour goes up decoded',
     async()=>{
         const fourth = Uint8Array.of(0x1f, 0x00, 0x00, 0xf8, 0x03, 0x00, 0x00, 0x00);
         for (const [format, block] of /** @type {[number, Uint8Array][]} */ ([
             [GL.COMPRESSED_RGBA_S3TC_DXT1_EXT, fourth],
-            [GL.COMPRESSED_RGBA_S3TC_DXT5_EXT, new Uint8Array(16).fill(7)],
+            [GL.COMPRESSED_RGB_S3TC_DXT1_EXT, fourth],
         ]))
         {
             const r = rig({ astcTextures: true });
