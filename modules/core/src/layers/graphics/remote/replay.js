@@ -180,13 +180,14 @@ function partOf(args){
  */
 
 /** @typedef {import('../webgpu/internal/changed.js').PageMarks} Pages */
+/** @typedef {import('../webgpu/internal/changed.js').SentParts} Parts */
 /**
  * What was last lent of a dynamic buffer a draw read, or of a buffer an unlock lent whole:
  * its address then and its length, the engine's watch over its writes since, the pages not
  * lent whole since they were written (`dirty`, what was lent of them in `parts`), those a move
  * left the played side without (`stale`), those asked about in run `askedRun` (`askedIn`).
  *
- * @typedef {{ base: number, length: number, dirty: Pages, parts?: Map<number, number[]>,
+ * @typedef {{ base: number, length: number, dirty: Pages, parts?: Parts,
  *     stale?: Pages, watch: { take: (address: number, length: number) => number[] },
  *     asked?: Pages, askedRun?: number }} Sent
  */
