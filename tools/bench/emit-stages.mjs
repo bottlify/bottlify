@@ -13,7 +13,8 @@ import { decode, decodeScratch, MODE_64 } from '../../modules/cork/src/decode/de
 import { formRegion, REGION_BLOCKS } from '../../modules/cork/src/region.js';
 import { ModuleBuilder } from '../../modules/cork/src/wasm/encoder.js';
 import { buildHelpersModule } from '../../modules/cork/src/emit/helpers.js';
-import { emitRegion, finishModule, mathImports, prepareModule } from '../../modules/cork/src/emit/region.js';
+import { emitRegion } from '../../modules/cork/src/emit/region.js';
+import { finishModule, mathImports, prepareModule } from '../../modules/cork/src/emit/module.js';
 import { ownLayout, PAGE } from '../../modules/cork/src/runtime/layout.js';
 import { workspaceRun, WORKER_WORKSPACE_BYTES } from '../../modules/cork/src/emit/workspace.js';
 import { batchWords, readAnswer, readRequest, transferOf, writeAnswer, writeRequest }

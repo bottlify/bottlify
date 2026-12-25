@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { MODE_64 } from '../decode/decoder.js';
 import { buildHelpersModule } from '../emit/helpers.js';
-import { enterRegion, mathImports } from '../emit/region.js';
+import { enterRegion, mathImports } from '../emit/module.js';
 import { random } from '../testing/seeded-pieces.js';
 import { formRegion } from '../region.js';
 import { readAnswer, readRequest, writeAnswer, writeRequest } from './batch-record.js';

@@ -14,7 +14,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { CORPUS, compare } from '../testing/long-machine.js';
 import { createTestMachine } from '../testing/machine.js';
-import { Exit } from './region.js';
+import { Exit } from './module.js';
 import { CallStack } from './calls.js';
 
 const CODE = 0x1000;

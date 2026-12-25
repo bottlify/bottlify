@@ -26,7 +26,7 @@ import { fileURLToPath } from 'node:url';
 import { isMain } from '../../../tools/lib/common.mjs';
 import * as table from '../src/decode/table.js';
 import { CRT_EFFECTS, QUICK_BYTES, RUNTIME_HELPERS, routineKinds } from '../src/helpers.js';
-import { LIBM } from '../src/emit/region.js';
+import { LIBM } from '../src/emit/module.js';
 import { SIMD } from '../src/wasm/simd.js';
 
 const SOURCES = new URL('../src/emit-rust/', import.meta.url);

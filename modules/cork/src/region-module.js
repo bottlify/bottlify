@@ -19,7 +19,8 @@
 import { formRegion } from './region.js';
 import { ModuleBuilder } from './wasm/encoder.js';
 import { features } from './wasm/features.js';
-import { emitRegion, finishModule, prepareModule } from './emit/region.js';
+import { emitRegion } from './emit/region.js';
+import { finishModule, prepareModule } from './emit/module.js';
 import { flatLayout, inRun, ownLayout, PAGE, placedLayout, sharedLayout }
     from './runtime/layout.js';
 import { MODE_64 } from './decode/decoder.js';

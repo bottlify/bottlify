@@ -19,7 +19,8 @@
  */
 
 import { digestOfText } from '../hash.js';
-import { emitRegion, finishModule, prepareModule } from '../emit/region.js';
+import { emitRegion } from '../emit/region.js';
+import { finishModule, prepareModule } from '../emit/module.js';
 import { DecodeWorkspace } from '../decode/decoder.js';
 import { formRegion, formShared, formationOf, formedWith } from '../region.js';
 import { ModuleBuilder } from '../wasm/encoder.js';

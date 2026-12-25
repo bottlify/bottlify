@@ -14,7 +14,7 @@
 import { RUNTIME_HELPERS, kindOfRoutine, routineKinds } from './helpers.js';
 import { Answer, WHY, createRustEmitter } from './emit-rust.js';
 import { OPERATIONS, OWN } from './emit-rust.bytes.js';
-import { FrameFallback } from './emit/region.js';
+import { FrameFallback } from './emit/module.js';
 import { NONE_WRITTEN } from './wasm/encoder.js';
 import { Tables, mmuAt, pageFlagsAt, usedAt } from './runtime/layout.js';
 import { shutTo } from './runtime/pages.js';

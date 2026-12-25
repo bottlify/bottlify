@@ -21,7 +21,7 @@ import { firstSlot } from './hash-slot.js';
 import { CALL_HASH, CALL_STRIDE, Mechanism, Tables, mechanismAt } from '../runtime/layout.js';
 import { ANY_TOP, TransferPath } from '../runtime/entries.js';
 import { atState, atTables, helperMemory, intoState, intoTables } from './bases.js';
-import { Exit, Local, STATE_PARAMS, checkSlot, writeCarried } from './region.js';
+import { Exit, Local, STATE_PARAMS, checkSlot, writeCarried } from './module.js';
 
 /** @typedef {import('./region.js').ModuleContext} ModuleContext */
 

@@ -18,10 +18,9 @@ import { Body, EMPTY, ModuleBuilder, ValType, leb128s64 } from '../wasm/encoder.
 import { LocalSet } from '../wasm/local-set.js';
 import { ownLayout, placedLayout, sharedLayout } from '../runtime/layout.js';
 import { blockState, interpret } from '../interp.js';
-import {
-    Controls, Exit, Local, RegionEmitter, emitRegion, entrySwitch, planFlags, planStructure,
-    prepareModule,
-} from './region.js';
+import { Controls, RegionEmitter, emitRegion, entrySwitch, planFlags, planStructure }
+    from './region.js';
+import { Exit, Local, prepareModule } from './module.js';
 import { BlockEdges, FLAGS, JUMP, RESET, WINDOW } from './edges.js';
 import { describeAccesses } from './memory.js';
 import { closeTables, listOf, openTables } from './workspace.js';

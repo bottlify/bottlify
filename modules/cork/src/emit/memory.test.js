@@ -17,9 +17,8 @@ import {
     describeAccesses, planLoop, planRegion, readUndoLog, resetUndoLog, seamStop, spansOf,
     wrappedAddress,
 } from './memory.js';
-import {
-    Exit, emitRegion, enterRegion, mathImports, planStructure, prepareModule,
-} from './region.js';
+import { emitRegion, planStructure } from './region.js';
+import { Exit, enterRegion, mathImports, prepareModule } from './module.js';
 import { buildHelpersModule } from './helpers.js';
 import { formRegion, inlineReturns } from '../region.js';
 import { ModuleBuilder } from '../wasm/encoder.js';

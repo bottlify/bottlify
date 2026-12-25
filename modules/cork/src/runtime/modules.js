@@ -10,7 +10,7 @@
  * compiled code, even when the engine has not collected anything yet.
  */
 
-import { TIER_SLOT, mathImports } from '../emit/region.js';
+import { TIER_SLOT, mathImports } from '../emit/module.js';
 import { buildHelpersModule } from '../emit/helpers.js';
 import { trimBodyBuffers } from '../wasm/encoder.js';
 import { tellsCollected, whenCollected } from './collected.js';

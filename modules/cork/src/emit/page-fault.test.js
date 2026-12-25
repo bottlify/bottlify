@@ -28,7 +28,7 @@ import { WASM_INTERPRETER_AREA, WASM_INTERPRETER_STATICS_AT, WasmExit, createWas
     from '../interp-wasm.js';
 import { PageFlag, createPageTable } from '../runtime/pages.js';
 import { ownLayout, pagesFor, tablesSize } from '../runtime/layout.js';
-import { Exit } from './region.js';
+import { Exit } from './module.js';
 
 const CODE = 0x1000;
 const STACK = 0x80000;

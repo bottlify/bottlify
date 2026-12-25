@@ -12,7 +12,7 @@
  */
 
 import { MODE_64 } from '../../modules/cork/src/decode/decoder.js';
-import { FrameFallback } from '../../modules/cork/src/emit/region.js';
+import { FrameFallback } from '../../modules/cork/src/emit/module.js';
 import { formRegion } from '../../modules/cork/src/region.js';
 import { PAGE, inRun, ownLayout, placedLayout, sharedLayout }
     from '../../modules/cork/src/runtime/layout.js';

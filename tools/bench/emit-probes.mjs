@@ -6,6 +6,7 @@
 
 import { registerHooks } from 'node:module';
 import * as emitter from '../../modules/cork/src/emit/region.js';
+import * as parts from '../../modules/cork/src/emit/module.js';
 import * as decoder from '../../modules/cork/src/decode/decoder.js';
 import * as region from '../../modules/cork/src/region.js';
 
@@ -36,10 +37,10 @@ export function markFormation(record){
 export let formMs = 0;
 export const clocks = { get form(){ return formMs; }, prepare: 0, emit: 0 };
 
-/** @type {typeof emitter.prepareModule} */
+/** @type {typeof parts.prepareModule} */
 export function prepareModule(m, layout, features, memory, options){
     const start = performance.now();
-    const context = emitter.prepareModule(m, layout, features, memory, options);
+    const context = parts.prepareModule(m, layout, features, memory, options);
     clocks.prepare += performance.now() - start;
     return context;
 }
@@ -52,10 +53,10 @@ export function emitRegion(context, formed, options){
     return result;
 }
 
-/** @type {typeof emitter.finishModule} */
+/** @type {typeof parts.finishModule} */
 export function finishModule(context, functions){
     const start = performance.now();
-    emitter.finishModule(context, functions);
+    parts.finishModule(context, functions);
     clocks.emit += performance.now() - start;
 }
 
@@ -77,7 +78,8 @@ export async function probes(){
     const hook = registerHooks({
         resolve(specifier, context, next){
             if ((context.parentURL === traced && specifier === './decode/decoder.js')
-                || (context.parentURL === timed && ['../region.js', '../emit/region.js'].includes(specifier)))
+                || (context.parentURL === timed && ['../region.js', '../emit/region.js',
+                    '../emit/module.js'].includes(specifier)))
             {
                 return { url: import.meta.url, shortCircuit: true };
             }
