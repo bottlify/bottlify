@@ -270,7 +270,13 @@ export function createRunScreen(options){
         to: { texture: /** @type {any} */ (null) },
         size: { width: 0, height: 0, depthOrArrayLayers: 1 } };
     /** @type {any[]} */
-    const submitted = [null];
+    const commands = [null];
+    /** An encoder's commands on the queue. @param {any} encoder @param {object} [label] */
+    const submitted = (encoder, label)=>{
+        commands[0] = encoder.finish(label);
+        /** @type {any} */ (queue).submit(commands);
+        commands[0] = null;
+    };
     /** The finished frame, onto the canvas. @param {any} frame */
     const showNow = frame=>{
         const surface = frame.surface;
@@ -310,9 +316,7 @@ export function createRunScreen(options){
                 encoder.copyTextureToTexture(copied.from, copied.to, copied.size);
                 copied.from.texture = copied.to.texture = null;
             }
-            submitted[0] = encoder.finish();
-            queue.submit(submitted);
-            submitted[0] = null;
+            submitted(encoder);
             counters.shown++;
             frameClock?.tick(now());
             const label = labelOf(surface);
@@ -457,8 +461,13 @@ export function createRunScreen(options){
     const lent = [];
     /** @param {Layer} layer */
     const giveBack = layer=>{
+        // The last in its place: a splice answers what it took out, in a list of its own.
         const at = lent.indexOf(layer);
-        at >= 0 && lent.splice(at, 1);
+        if (at >= 0)
+        {
+            lent[at] = lent[lent.length - 1];
+            lent.length--;
+        }
         layer.wrote = false;
     };
     /** A layer goes, with what is its own. @param {any} layer */
@@ -495,8 +504,10 @@ export function createRunScreen(options){
         }
         const encoder = /** @type {any} */ (gpu).createCommandEncoder(LAYER);
         // The layer's own names both the destination texture and the extent of the copy.
-        encoder.copyTextureToTexture({ texture: layer.texture }, layer.own, layer.own);
-        /** @type {any} */ (queue).submit([encoder.finish(LAYER)]);
+        copied.from.texture = layer.texture;
+        encoder.copyTextureToTexture(copied.from, layer.own, layer.own);
+        copied.from.texture = null;
+        submitted(encoder, LAYER);
         giveBack(layer);
         layer.texture = layer.own.texture;
         layer.unspoiled = 0;

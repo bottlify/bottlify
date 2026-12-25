@@ -314,9 +314,7 @@ function openLedger(device, named){
      * @param {any} resource @param {Map<string, Weight>} labels @param {any} descriptor
      * @param {string} label @param {number} bytes
      */
-    const follow = named ? (/** @type {any} */ resource, /** @type {Map<string, Weight>} */ labels,
-        /** @type {any} */ descriptor, /** @type {string} */ label, /** @type {number} */ bytes)=>
-    {
+    const follow = (resource, labels, descriptor, label, bytes)=>{
         /** @type {Held} */
         const held = { labels, holder: holderOf(descriptor), label, bytes, gone: false,
             shape: labels === textures ? shapeOf(descriptor) : '' };
@@ -334,15 +332,16 @@ function openLedger(device, named){
         resource[DESTROY] = resource.destroy;
         resource.destroy = destroyed;
         return resource;
-    } : (/** @type {any} */ resource, /** @type {Map<string, Weight>} */ labels,
-        /** @type {any} */ _descriptor, /** @type {string} */ _label, /** @type {number} */ bytes)=>
-    {
+    };
+    /** The same where nothing is named. @type {typeof follow} */
+    const followBare = (resource, labels, _descriptor, _label, bytes)=>{
         weighed(labels === buffers ? 0 : 1, bytes);
         resource[BYTES] = labels === buffers ? bytes : -bytes;
         resource[DESTROY] = resource.destroy;
         resource.destroy = destroyedUnnamed;
         return resource;
     };
+    const counted = named ? follow : followBare;
     /** @param {0 | 1} kind @param {number} bytes */
     const weighed = (kind, bytes)=>{
         heldCount[kind] += Math.sign(bytes);
@@ -382,7 +381,7 @@ function openLedger(device, named){
         {
             note('allocated', 'buffer', descriptor, `${bytes} bytes`);
         }
-        return follow(buffer, buffers, descriptor,
+        return counted(buffer, buffers, descriptor,
             descriptor.label || `usage 0x${(descriptor.usage ?? 0).toString(16)}`, bytes);
     };
     const createTexture = device.createTexture.bind(device);
@@ -400,7 +399,7 @@ function openLedger(device, named){
             texture[CREATE_VIEW] = texture.createView;
             texture.createView = viewed;
         }
-        return follow(texture, textures, descriptor, descriptor.label || descriptor.format, bytes);
+        return counted(texture, textures, descriptor, descriptor.label || descriptor.format, bytes);
     };
     for (const [name, kind] of named ? Object.entries(COLLECTED) : [])
     {
