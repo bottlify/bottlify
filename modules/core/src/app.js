@@ -97,7 +97,7 @@ import { compatibilityOf } from './process/image-resources.js';
 import { processSound } from './process/sound.js';
 import { classServers } from './process/servers.js';
 import { CLOCK_CREDIT_CAP_MS } from './system/guest-time.js';
-import { IDLE_LOOK_MS } from './process/run-waits.js';
+import { IDLE_LOOK_MS, runDeadlines } from './process/run-waits.js';
 import {
     ENGINE_CODE_BYTES, FIRST_PROCESS_ID, LONG_SPACE, STOPPED_CODE, isVirtual,
 } from './process/process-layout.js';
@@ -277,14 +277,23 @@ export function pacedYield({ macrotask, now, intervalMs, signalled = ()=>false, 
  * @returns {import('./app-options.js').Nap}
  */
 export function napOn(bell){
+    /**
+     * One that `watch.clear` ends. Apart, as its closure is an object made at every call of the
+     * function it is in.
+     *
+     * @param {number} ms @param {{ clear?: () => void }} watch
+     */
+    const watchedNap = (ms, watch)=>{
+        const quit = { asleep: false, ended: false };
+        watch.clear = ()=>bell.quit(quit);
+        return bell.waitAsync(bell.seen(), ms, quit);
+    };
     return (ms, watch)=>{
         if (!watch)
         {
             return bell.waitAsync(bell.seen(), ms);
         }
-        const quit = { asleep: false, ended: false };
-        watch.clear = ()=>bell.quit(quit);
-        return bell.waitAsync(bell.seen(), ms, quit);
+        return watchedNap(ms, watch);
     };
 }
 
@@ -317,6 +326,27 @@ export function pagePacing({ macrotask, hidden, lookMs = IDLE_LOOK_MS, yieldMs =
     // second, whose garbage held 356 MB of a worker's heap in Chromium and more
     // where JavaScriptCore lets it grow.
     const paced = pacedYield({ macrotask, now, intervalMs: yieldMs, signalled, counts });
+    /**
+     * A wait of its own timer, the gap between guest device updates bounded even without input.
+     *
+     * @param {number} limit @param {Promise<unknown>[]} wakes
+     */
+    const look = (limit, wakes)=>{
+        /** @type {{ clear?: () => void } | undefined} */
+        const watch = wakes.length ? {} : undefined;
+        const waited = timedWait({
+            hidden,
+            macrotask,
+            timer: ()=>nap ? nap(limit, watch) : /** @type {Promise<void>} */(new Promise(resolve=>{
+                const deadline = timerAt(deadlineOf(limit), resolve);
+                if (watch)
+                {
+                    watch.clear = deadline.clear;
+                }
+            })),
+        });
+        return watch ? waitForWake(waited, wakes).finally(()=>watch.clear?.()) : waited;
+    };
     return {
         counts: ()=>({ ...counts }),
         now,
@@ -344,22 +374,7 @@ export function pagePacing({ macrotask, hidden, lookMs = IDLE_LOOK_MS, yieldMs =
                 }
                 return macrotask();
             }
-            // Bound the gap between guest device updates even without input.
-            /** @type {{ clear?: () => void } | undefined} */
-            const watch = wakes.length ? {} : undefined;
-            const look = timedWait({
-                hidden,
-                macrotask,
-                timer: ()=>nap ? nap(limit, watch) : /** @type {Promise<void>} */(new Promise(resolve=>{
-                    const deadline = timerAt(deadlineOf(limit), resolve);
-                    if (watch)
-                    {
-                        watch.clear = deadline.clear;
-                    }
-                })),
-            });
-            return watch ? waitForWake(look, wakes).finally(()=>watch.clear?.())
-                : look;
+            return look(limit, wakes);
         },
     };
 }
@@ -380,8 +395,6 @@ export function virtualPacing({ macrotask, clock }){
     const paced = pacedYield({ macrotask, now: clock.now, intervalMs: PAGE_YIELD_MS });
     /** In the order asked, and so due. @type {{ due: number, land: () => Promise<void> }[]} */
     const coming = [];
-    /** The time the last wait began at. */
-    let stood = -1;
     const landed = async()=>{
         while (coming.length > 0 && coming[0].due <= clock.now())
         {
@@ -402,27 +415,11 @@ export function virtualPacing({ macrotask, clock }){
         async wait({ deadlineMs }){
             const at = clock.now();
             const fetch = coming.length > 0 ? Math.max(0, coming[0].due - at) : Infinity;
-            // A deadline due that no thread took since the wait before is no reason to stand:
-            // a window's timer, its thread parked on a fetch, which then never came due.
-            const passed = deadlineMs !== null && deadlineMs <= 0 && at === stood;
-            stood = at;
-            clock.leap(Math.min(passed ? IDLE_LOOK_MS : deadlineMs ?? IDLE_LOOK_MS,
-                IDLE_LOOK_MS, fetch));
+            clock.leap(Math.min(deadlineMs ?? IDLE_LOOK_MS, IDLE_LOOK_MS, fetch));
             await landed();
         },
     };
 }
-
-/**
- * How long a machine with a device to feed may wait between looks.
- *
- * A film's next frame and a wave buffer's completion are deadlines the guest
- * owns without writing them down anywhere the loop can read, so while a
- * device is open the loop looks this often at most. Long enough to be tens of
- * looks a second rather than thousands, short against a ring that holds two
- * hundred milliseconds.
- */
-const DEVICE_LOOK_MS = 10;
 
 /**
  * Whether a library is answered from this engine's table even when the program
@@ -2038,8 +2035,9 @@ async function buildApp(options){
 
     // A call that is waiting -- a message loop with an empty queue -- is let go
     // once per scheduler turn to look again.
-    /** @type {{ value: (() => void)[] }} */
-    const idlers = { value: [] };
+    // `asking`: how many there were as this turn let them look, at `looked` in guest time.
+    /** @type {{ value: (() => void)[], asking: number, looked: Float64Array }} */
+    const idlers = { value: [], asking: 0, looked: new Float64Array([-Infinity]) };
 
     /**
      * What the program is told its display is. Mutable: a program that creates
@@ -3526,27 +3524,11 @@ async function buildApp(options){
         }
     }
 
-    /**
-     * Wall milliseconds until the guest's own next deadline: the soonest of a
-     * thread's timed wait, a queue timer, and -- while a film or a track is
-     * open -- the next look a device needs. Null when it has none.
-     */
-    const nextDeadlineMs = ()=>{
-        // Asked every turn: compared in place, and the open tracks counted
-        // rather than read off the output's report.
-        const thread = kernel.nextDeadline();
-        const timer = win32.queue?.()?.nextTimerDue?.() ?? null;
-        const soonest = thread === null ? timer
-            : timer === null || thread <= timer ? thread : timer;
-        let wall = soonest === null ? null : Math.max(0, soonest - clock.virtualTime());
-        const feeding = clockSource() - filmTickedAt < FILM_ACTIVE_MS
-            || (soundOutput()?.tracks() ?? 0) > 0;
-        if (feeding && (wall === null || wall > DEVICE_LOOK_MS))
-        {
-            wall = DEVICE_LOOK_MS;
-        }
-        return wall;
-    };
+    const { nextTimerDue, nextDeadlineMs } = runDeadlines({ idlers, now: clock.virtualTime,
+        threadDue: ()=>kernel.nextDeadline(), queue: ()=>win32.queue?.() ?? null,
+        // The open tracks counted rather than read off the output's report.
+        feeding: ()=>clockSource() - filmTickedAt < FILM_ACTIVE_MS
+            || (soundOutput()?.tracks() ?? 0) > 0 });
 
     /**
      * Pausing is a gate rather than a flag polled in a loop: a paused caller
@@ -3636,7 +3618,8 @@ async function buildApp(options){
         clock, clockSource, core, cpu, creditClock, disposed, events, fail, filesystem, film,
         filmAudio, filmSoundOwedMs, findModule, foreground, glCounters, gone, guestHeld, idlers,
         image, input, installWatch, journal, jsSampler, kernel, layerTraces, leftOutAt64,
-        lentTranslators, logSinks, mainThread, memory, missingCalls, modules, nextDeadlineMs,
+        lentTranslators, logSinks, mainThread, memory, missingCalls, modules,
+        nextDeadlineMs, nextTimerDue,
         options, ownsTranslationStore, pacing, pauseRun, reportDivergence, resumeRun,
         showVideoFrame, soundOutput, stopSaving, systemLibraries, translationStore,
         wasDisposed, watches, win32, windowsLibraries,

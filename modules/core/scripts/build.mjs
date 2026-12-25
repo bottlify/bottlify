@@ -13,6 +13,7 @@ import { binaryGuestCode, buildGuestCode, compileGuestCode } from './build-guest
 import { buildCompilerVersion } from './build-compiler-version.mjs';
 import { buildLibrarySizes } from './build-library-sizes.mjs';
 import { buildFamily } from './families.mjs';
+import { handlersOfBundle } from './handler-arguments.mjs';
 import { importsAhead } from './import-ahead.mjs';
 import { cellarStanding, refuseWrongCellar } from '../../../tools/lib/cellar-commit.mjs';
 
@@ -201,7 +202,8 @@ if (keepDiagnostics)
 /** What every bundle of the engine is built with. */
 const ENGINE_BUILD = {
     bundle: true,
-    plugins: [importsAhead(), binaryGuestCode(compiled)],
+    // The one form a bundle has otherwise than the sources: a handler's arguments.
+    plugins: [importsAhead(), binaryGuestCode(compiled), handlersOfBundle()],
     format: /** @type {const} */ ('esm'),
     platform: /** @type {const} */ ('browser'),
     target: ['es2022'],
