@@ -133,6 +133,8 @@ const USAGE_QUERY_FILTER = 0x00020000;
 const USAGE_QUERY_POSTPIXELSHADER_BLENDING = 0x00080000;
 /** What a draw through a vertex format reads: stream zero alone. */
 const STREAM_ZERO = Object.freeze([0]);
+/** No declaration bound: neither one nor a format it was made from. */
+const NO_DECLARATION = Object.freeze({ declaration: null, fvf: 0 });
 /** No elements, and no streams past the first, without a list made for each draw. */
 const NO_ELEMENTS = Object.freeze(/** @type {any[]} */ ([]));
 const NO_STREAMS = Object.freeze(/** @type {number[]} */ ([]));
@@ -1210,7 +1212,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
      *
      * @type {{ declaration: any, fvf: number }}
      */
-    let vertexDeclaration = { declaration: null, fvf: 0 };
+    let vertexDeclaration = NO_DECLARATION;
     /**
      * What `stageProcessing` last answered, and the bindings it answered for:
      * the shader objects and the declaration record, each replaced, never
@@ -2730,7 +2732,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         materialVersion++;
         clipPlanes = new Map();
         nPatchMode = 0;
-        vertexDeclaration = { declaration: null, fvf: 0 };
+        vertexDeclaration = NO_DECLARATION;
         vertexShader = null;
         pixelShader = null;
         vertexConstants.clear();
@@ -3880,7 +3882,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             {
                 return D3D_OK;
             }
-            const next = { declaration, fvf };
+            const next = declaration.asBound;
             if (recording)
             {
                 recording.vertexDeclaration = next;
@@ -3929,7 +3931,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             {
                 return D3D_OK;
             }
-            const next = { declaration: declaration ?? null, fvf: declaration?.fvf ?? 0 };
+            const next = declaration?.asBound ?? NO_DECLARATION;
             if (recording)
             {
                 recording.vertexDeclaration = next;
@@ -4498,7 +4500,10 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             // A new target resets the viewport and the scissor to all of it,
             // so that one left over from a smaller target cannot stay latched.
             viewport = fullTarget({ width: target.Width, height: target.Height });
-            scissor = wholeOf(target);
+            // The device's own rectangle, written over as SetScissorRect does.
+            scissor.left = scissor.top = 0;
+            scissor.right = target.Width;
+            scissor.bottom = target.Height;
             drawStateVersion++;
             return D3D_OK;
         },

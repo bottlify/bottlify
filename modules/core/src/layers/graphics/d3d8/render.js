@@ -35,7 +35,9 @@
  * upload, in integer arithmetic that is the same on every machine.
  */
 
-import { ByteWindow, GuestSpan, putBytes, sourceFields, viewOf } from '../internal/guest-span.js';
+import {
+    ByteWindow, GuestSpan, putBytes, putRows, sourceFields, viewOf,
+} from '../internal/guest-span.js';
 import { visitRecords } from '../internal/guest-records.js';
 import { wordsOf } from '../internal/buffer-words.js';
 import { RESERVE_BYTES, SETTLE_FRAMES, Use } from '../../cache/scratch.js';
@@ -3685,6 +3687,9 @@ export function createRenderer(options){
             return before;
         }
         const tracked = { page, offset, gpu, watch,
+            // For the calls that take it whole: set after none, the field keeps the number as
+            // the object it is, and hands on that one.
+            address: /** @type {number | null} */ (null),
             dirty: pageMarksOf(base, buffer.length, !moved),
             // A device told what its calls bring is brought these too (`replay.js` `sentTo`).
             stale: pageMarksOf(base, buffer.length, moved && !watch.brought),
@@ -3692,6 +3697,7 @@ export function createRenderer(options){
             parts: undefined,
             /** What was made of each storage of the buffer, the newest last. @type {any[]} */
             storages: moved ? known.storages : [] };
+        tracked.address = base;
         tracked.storages.push(tracked);
         if (tracked.storages.length > STORAGES_WATCHED)
         {
@@ -5550,12 +5556,12 @@ export function createRenderer(options){
      * @returns {number}  how many numbers it wrote into `UNSENT_SPANS`, two a span
      */
     const unsentSpans = (tracked, source, from, to, low = from, high = to)=>{
-        let count = tracked.watch.brought?.(source.base, source.length, UNSENT_SPANS) ?? 0;
+        let count = tracked.watch.brought?.(tracked.address, source.length, UNSENT_SPANS) ?? 0;
         let found = 0;
         for (let index = 0; index < count; index += 2)
         {
-            const start = Math.max(UNSENT_SPANS[index], low);
-            const end = Math.min(UNSENT_SPANS[index + 1], high);
+            const start = Math.max(UNSENT_SPANS[index], low) | 0;
+            const end = Math.min(UNSENT_SPANS[index + 1], high) | 0;
             if (end > start)
             {
                 UNSENT_SPANS[found++] = start;
@@ -5563,11 +5569,11 @@ export function createRenderer(options){
                 if (tracked.dirty.size > 0)
                 {
                     // Sent with this: not again as a page written.
-                    writtenSpans(tracked, source.base, source.length, start, end);
+                    writtenSpans(tracked, source.length, start, end);
                 }
             }
         }
-        count = writtenSpans(tracked, source.base, source.length, from, to);
+        count = writtenSpans(tracked, source.length, from, to);
         for (let index = 0; index < count; index++)
         {
             UNSENT_SPANS[found++] = WRITTEN_SPANS[index];
@@ -5619,8 +5625,8 @@ export function createRenderer(options){
     const takeWritten = (source, gpu, tracked, from, to)=>{
         if (tracked.stale.size > 0)
         {
-            tracked.stale.take(Math.floor((source.base + from) / 4096),
-                Math.floor((source.base + to - 1) / 4096), tracked.dirty);
+            tracked.stale.take(tracked.page + Math.floor((tracked.offset + from) / 4096),
+                tracked.page + Math.floor((tracked.offset + to - 1) / 4096), tracked.dirty);
         }
         const count = unsentSpans(tracked, source, from, to, 0, source.length);
         if (count > 0)
@@ -5643,7 +5649,7 @@ export function createRenderer(options){
         // One in guest memory alone has no copy here: a later draw of the run may read it again.
         if (count > 0 && !system)
         {
-            tookIn?.(source.base, source.length);
+            tookIn?.(tracked.address, source.length);
         }
     };
 
@@ -6392,20 +6398,16 @@ export function createRenderer(options){
      * @param {Uint8Array} out @param {number} row @param {number} stride @param {number} rows
      */
     const packRows = (address, direct, out, row, stride, rows)=>{
+        if (direct)
+        {
+            putRows(out, 0, row, direct, 0, stride, row, rows);
+            return;
+        }
         const chunk = stride === row ? row * rows : row;
         const runs = stride === row ? 1 : rows;
         for (let run = 0; run < runs; run++)
         {
-            const offset = run * stride;
-            if (direct)
-            {
-                writeRange(out, run * row, runs === 1 ? direct
-                    : direct.subarray(offset, offset + row));
-            }
-            else
-            {
-                guest.snapshot(address + offset, chunk, out.subarray(run * row, run * row + chunk));
-            }
+            guest.snapshot(address + run * stride, chunk, out, run * row);
         }
     };
 
@@ -9742,12 +9744,9 @@ export function createRenderer(options){
      * @param {any[][]} lists @param {number} count
      */
     const bindingListOf = (lists, count)=>{
-        while (lists.length <= count)
-        {
-            lists.push(Array.from({ length: lists.length }, ()=>({ stage: 0, binding: 0,
-                texture: null, record: null, view: null, sampler: null, placeholder: false })));
-        }
-        return lists[count];
+        // Of that length alone: every command has lists of its own.
+        return lists[count] ??= Array.from({ length: count }, ()=>({ stage: 0, binding: 0,
+            texture: null, record: null, view: null, sampler: null, placeholder: false }));
     };
     /** @param {any[][]} lists  a command's @param {readonly any[]} from */
     const keptBindings = (lists, from)=>{
