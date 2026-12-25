@@ -76,11 +76,13 @@ const LISTS = 0x400000;
 
 /**
  * @param {{ frames?: number, draws?: number, vsync?: boolean, buffered?: boolean,
- *     stream?: boolean, lists?: boolean, reserve?: number, high?: boolean }} [shape]
+ *     stream?: boolean, lists?: boolean, priorities?: number, reserve?: number,
+ *     high?: boolean }} [shape]  `priorities`: textures given one before each draw, a call each
  * @returns {Uint8Array}
  */
 export function glFramesProgram({ frames = 600, draws = 100, vsync = false,
-    buffered = false, stream = false, lists = false, reserve = 0, high = false } = {})
+    buffered = false, stream = false, lists = false, priorities = 0, reserve = 0,
+    high = false } = {})
 {
     const f = floatBits;
     return buildExe({
@@ -91,7 +93,8 @@ export function glFramesProgram({ frames = 600, draws = 100, vsync = false,
                 'glBegin', 'glEnd', 'glTexCoord2f', 'glVertex3f', 'glEnable',
                 'glEnableClientState', 'glVertexPointer', 'glDrawArrays', 'glGenTextures',
                 'wglGetProcAddress', 'glDrawElements', 'glBlendFunc', 'glDepthMask',
-                'glScissor', ...(stream ? ['glDisable', 'glDrawBuffer', 'glPolygonMode',
+                'glScissor', ...(priorities > 0 ? ['glPrioritizeTextures'] : []),
+                ...(stream ? ['glDisable', 'glDrawBuffer', 'glPolygonMode',
                     'glShadeModel', 'glTexImage2D', 'glGetError',
                     'glFrontFace', 'glTexEnvfv', 'glTexParameteri'] : [])],
         }),
@@ -144,6 +147,8 @@ export function glFramesProgram({ frames = 600, draws = 100, vsync = false,
                 ...call(iat, 'glBindTexture', [GL.TEXTURE_2D]),
                 ...Array.from({ length: PARAMETERS }, (_, k)=>extension(
                     'glProgramEnvParameter4fvARB', [GL.VERTEX_PROGRAM, k, at('matrix')])).flat(),
+                ...Array.from({ length: priorities }, ()=>call(iat, 'glPrioritizeTextures',
+                    [1, at('texture'), at('matrix')])).flat(),
                 ...call(iat, 'glVertexPointer', [3, GL.FLOAT, 0, 0]),
                 ...nextList,
                 0x4b, //                                                dec ebx
