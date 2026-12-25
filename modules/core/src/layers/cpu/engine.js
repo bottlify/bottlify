@@ -929,8 +929,8 @@ export function engineContractProblem(engineModule, url){
  *     left before at `at`, which the space's run does not have: a region that keeps missing reads
  *     the frame table from then on, no other.
  * @property {() => boolean} [stacksLoose]  Whether accesses through esp go untested.
- * @property {() => void} [stackOff]  esp points into memory that is not its thread's stack:
- *     accesses through it are tested from now on, as any other.
+ * @property {(said: string) => void} [stackOff]  esp points into memory that is not its
+ *     thread's stack: accesses through it are tested from now on, as any other.
  * @property {() => void} [closedReached]  The host's interpreter met a closed page, held for
  *     another thread or the program's own: what a region last left to it was no false alarm.
  * @property {() => boolean} [readsChecked]  Whether translated reads test their pages now.

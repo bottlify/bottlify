@@ -623,8 +623,9 @@ export function createCorkRuntime(env){
          * they must not (`stackOff`). */
         stacksLoose: ()=>rt.loose,
         /** esp points into memory that is not its thread's stack: accesses through it are tested
-         * from now on, and a region that works there misses as any other does. */
-        stackOff: ()=>stackCodeSeen('stackLeft', 'a stack pointer off its thread\'s stack'),
+         * from now on, and a region that works there misses as any other does.
+         * @param {string} said  where, for the report */
+        stackOff: said=>stackCodeSeen('stackLeft', said),
         /** The host's space left its run (`inRun`): regions read the frame table from now on. */
         runLeft: ()=>rt.framesMapped(),
         /** The host's interpreter made the access a region left before at `at`, which its run

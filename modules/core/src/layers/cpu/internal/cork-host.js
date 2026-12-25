@@ -515,6 +515,8 @@ export const reaching = (memory, end)=>bufferReaching(memory, end);
  *     process made: where its head lies, and its own range, `pages` pages from `page`
  * @property {(detail: string) => void} [onStands]  Told where an access of the program's has
  *     waited a second for a page of the run (`roomLater`)
+ * @property {(detail: string) => void} [onStacksTested]  Told once why stores through esp are
+ *     tested from then on (`looseStacks`), which costs translated code some speed
  * @property {(detail: string) => void} [onRunLeft]  Told once why a flat process's code reads
  *     the frame table from then on, all of it (`flatSpace`): one region that misses the run
  *     goes to the table alone and is not told
@@ -3147,7 +3149,10 @@ export function createCorkHost(config){
         {
             return 1;
         }
-        runtime.stackOff();
+        const named = [inBlock.stackLo, inBlock.stackHi].map(field=>
+            `0x${(field === undefined ? 0 : blockView.getUint32(field, true)).toString(16)}`);
+        runtime.stackOff(`esp 0x${esp.toString(16)} off its thread's stack, ${named.join('..')},`
+            + ` at 0x${eip().toString(16)}`);
         return 2;
     };
 
@@ -3371,6 +3376,9 @@ export function createCorkHost(config){
      * one below 4 GiB of a space (`lowLayout`) with its own layout. */
     const engineEnv = {
         writeWatch: trace?.report,
+        // Slower code from here on, by one word in the process's life: a slow title says why.
+        onStackChecks: (/** @type {string} */ _why, /** @type {string} */ said)=>
+            config.onStacksTested?.(`every store through esp is tested from now on: ${said}`),
         memory,
         layout: spaceRun === null ? layout : engine.inRun(layout, spaceRun),
         ...(features === undefined ? {} : { features }),
@@ -6342,9 +6350,10 @@ function twoBlockRuntime(image, low){
         missAt: byRip('missAt'),
         runMissed: byRip('runMissed'),
         stacksLoose: ()=>image.stacksLoose() || low.stacksLoose(),
-        stackOff: ()=>{
-            image.stackOff();
-            low.stackOff();
+        /** @param {string} said */
+        stackOff: said=>{
+            image.stackOff(said);
+            low.stackOff(said);
         },
         storesTested,
         untestedFrom,
