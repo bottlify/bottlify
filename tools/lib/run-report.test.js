@@ -16,7 +16,7 @@ import { describeBatchRooms, describeBuffers, describeCauses, describeFrames, de
     describeModuleLives, describeNoRoom, describePageFile, describeProcesses, describeReturns,
     describeRunCache, describeRunPlaces, describeBottle, describeEntryHash,
     describeWatchedLeft, describeSpoiled, describeStart, describeStoreModules, describeStoresOnCode,
-    describeTabMemory, describeTogether, describeWriteWatch, liveWriteWatch,
+    describeStretches, describeTabMemory, describeTogether, describeWriteWatch, liveWriteWatch,
     describeOpenings, describeTakenOff, takenOff,
     parseWriteWatches } from './run-report.mjs';
 
@@ -612,4 +612,12 @@ test('the entry hash is said full, aloud, once entries are left to the host', ()
         'entry hash: 65536 of 262144 slots live (25 %)');
     assert.match(describeEntryHash({ entries: 196608, entriesAll: 200000, hashSlots: 1 << 18 }),
         /^!!! THE ENTRY HASH IS FULL: 196608 of 262144 .*3392 entries reached through the host/);
+});
+
+test('a stretch not translated is told with what came before it, and none is said so', ()=>{
+    assert.deepEqual(describeStretches({ stretches: [{ at: 1000, ms: 300, interpreted: 9, eip: 0x40,
+        events: ['-10 relink begins, 3 regions'] }] }), ['not translated for 300 ms at 1000: 9'
+        + ' instructions, at 0x40; ms from its start: -10 relink begins, 3 regions']);
+    assert.match(describeStretches({ stretches: [] })[0], /none of 100 ms/);
+    assert.match(describeStretches({})[0], /not measured/);
 });

@@ -236,6 +236,33 @@ const programParameterVector = set=>({
     },
 });
 
+/** The most textures a record names with their priorities, as many words as a run's scratch has:
+ * more are the host's to read. */
+const PRIORITIES = 512;
+/** @typedef {{ names: Uint32Array, priorities: Float32Array, words: Uint32Array }} Prioritized */
+/** What a record of so many is read into, by how many: most name one. @type {Prioritized[]} */
+const PRIORITIZED = [];
+/** @param {number} count @returns {Prioritized} */
+const prioritized = count=>{
+    const priorities = new Float32Array(count);
+    return { names: new Uint32Array(count), priorities, words: new Uint32Array(priorities.buffer) };
+};
+
+/** glPrioritizeTextures: the names, then as many priorities. */
+const PRIORITIZE = /** @type {import('../d3d8/commands.js').CommandEntry} */ ({
+    args: 3, pointer: 1, second: 2, count: { arg: 0, shift: 3, most: PRIORITIES },
+    play: (gl, w, at)=>{
+        const count = w[at];
+        const into = count <= 64 ? PRIORITIZED[count] ??= prioritized(count) : prioritized(count);
+        for (let k = 0; k < count; k++)
+        {
+            into.names[k] = w[at + 3 + k];
+            into.words[k] = w[at + 3 + count + k];
+        }
+        gl.glPrioritizeTextures(into.names, into.priorities);
+    },
+});
+
 /** @param {string} method @returns {import('../d3d8/commands.js').CommandEntry} */
 const matrix = method=>({
     args: 1, pointer: 0, bytes: 64,
@@ -459,6 +486,7 @@ const TABLE = {
     glOrtho: listedDoubles(6, 'glOrthov'),
     glFrustum: listedDoubles(6, 'glFrustumv'),
     // --- program parameters ---
+    glPrioritizeTextures: PRIORITIZE,
     glProgramEnvParameter4fvARB: programParameterVector((gl, target, index, values)=>
         gl.glProgramEnvParameter4fARB(target, index, values)),
     glProgramLocalParameter4fvARB: programParameterVector((gl, target, index, values)=>

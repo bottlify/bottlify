@@ -389,6 +389,8 @@ export function createTranslators(state){
                 rt.holding(), covers, data.large);
         }
         noteHeld(pending.relink ? 'a relink\'s answer' : 'a batch\'s answer', publishedAt);
+        rt.stretches?.event(`${pending.relink ? 'chunk' : 'batch'} back, out ${
+            Math.round(publishedAt - pending.at)} ms`);
         if (coveredOut.size === 0 && !batchesOut())
         {
             rt.unclaimAll();

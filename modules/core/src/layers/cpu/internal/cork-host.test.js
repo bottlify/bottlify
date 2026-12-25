@@ -4742,3 +4742,24 @@ test('the translator is told whether the browser keeps one code for a module\'s 
     assert.deepEqual(told('Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0'),
         [false, undefined]);
 });
+
+test('a program that runs untranslated for a while is told of, one translated is not', async()=>{
+    // L: inc eax; jmp L
+    const LOOP = Uint8Array.of(0x40, 0xeb, 0xfd);
+    for (const translate of [false, true])
+    {
+        const h = host({ cork: { timings: true, translate } });
+        h.writePhysical(0x20000, LOOP);
+        h.writeReg32('eip', 0x20000);
+        h.runSlice(1);
+        h.cork().noteHot(0x20000, 0);
+        await h.cork().translatePending();
+        for (const began = performance.now(); performance.now() - began < 200;)
+        {
+            h.runSlice(100_000);
+        }
+        const { stretches } = /** @type {any} */ (h.corkDiagnostics());
+        assert.equal(stretches.length, translate ? 0 : 1);
+        assert.ok(translate || stretches[0].ms >= 100 && stretches[0].interpreted > 1000);
+    }
+});

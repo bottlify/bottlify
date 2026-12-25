@@ -4418,6 +4418,8 @@ export function createCorkHost(config){
         // itself: the instructions it took and the time they cost.
         let interpreted = 0;
         let interpretMs = 0;
+        // Instructions a run's misses had the tier take in place.
+        let tiered = 0;
         // And on forming regions, which the call below does before it hands
         // the batch to the worker.
         let formMs = 0;
@@ -4505,6 +4507,7 @@ export function createCorkHost(config){
                 if (tierWatched)
                 {
                     const inTier = ((wasmTier?.entered() ?? 0) - tierBefore) >>> 0;
+                    tiered += inTier;
                     const noted = Math.min(256,
                         ((wasmTier?.startIndex() ?? 0) - startsBefore) >>> 0);
                     const share = noted > 0 ? Math.round(inTier / noted) : 0;
@@ -4658,6 +4661,10 @@ export function createCorkHost(config){
             runtime.noteStall?.(`slice i${interpreted}/${Math.round(interpretMs)}ms`
                 + ` f${Math.round(formMs)}ms t${ran - interpreted} h${trapCrossings - trapsBefore}`,
             sliceAt, STALL_MS);
+        }
+        if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && timings)
+        {
+            runtime.noteSlice?.(sliceAt, clock(), interpreted + tiered, ran, startedAt);
         }
         totals[HOT] += ran;
         return ran;
