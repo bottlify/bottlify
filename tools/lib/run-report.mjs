@@ -567,7 +567,8 @@ export function describeRunPlaces(places){
     const mb = (/** @type {number} */ bytes)=>`${(bytes / 2 ** 20).toFixed(1)} MB`;
     return `placed in the run's memory: ${mb(places.placed)}, ${mb(places.touched)} of it touched,`
         + ` in ${places.runs} places of whole pages; the longest ${places.ranges.slice(0, 8)
-            .map((/** @type {any} */ one)=>`${mb(one.bytes)} (${mb(one.touched)})`).join(', ')}`;
+            .map((/** @type {any} */ one)=>`${one.name ? `${one.name} ` : ''}${mb(one.bytes)} (${
+                mb(one.touched)})`).join(', ')}`;
 }
 
 /** The longest call of the disk within a hold. @param {any} call @returns {string} */
