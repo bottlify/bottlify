@@ -11,8 +11,8 @@ each is to work by rows, bands or pieces, unless it needs one piece.
 |---|---|---|
 | levels on their way to the GPU (`gpu.js` `uploadRows`, `uploadDecoded`) | a level's texels, or its decoded blocks | done: 256 KB pieces |
 | S3TC level read back, or a rectangle of blocks written into it (`decodeInRoom`, `writeSubImage`) | the level's texels whole | open: the rectangle alone |
-| `decodeStorage`, `blankStorage`, `decodeClient` | numbers of 8 bytes, 32 a texel: 134 MB for 2048 x 2048 | open, first: by rows |
-| `blankTexels` | a level of zeros | open, with it |
+| a sized level converted, read as RGBA or into a client's layout, made blank (`eachDecoded`) | numbers of 8 bytes, 32 a texel: 134 MB for 2048 x 2048 | done: 1,024 texels at a time |
+| `blankTexels` | a level of zeros | open |
 | `glReadPixels`; `glTexImage2D` that unpacks | the rectangle, plain memory outside the guest's | open |
 | a level's blocks (`gl/blocks`) | the level | open: the pieces of a chain |
 | the command ring with its proofs | 1.21 MB of the guest's heap | open: two rooms, the ring by the bottle's size |
