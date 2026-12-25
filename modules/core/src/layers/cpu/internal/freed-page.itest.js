@@ -14,8 +14,9 @@ import assert from 'node:assert/strict';
 import { createMemory } from '@bottlify/cellar';
 import * as engine from '../../../../../cork/src/index.js';
 import { le } from '../../../../../cork/src/testing/frame-programs.js';
-import { testAccount } from '../testing.fixture.js';
+import { testAccount, testAccountCalls } from '../testing.fixture.js';
 import { createCorkHost } from './cork-host.js';
+import { createBell, createRemoteExecutor } from './executor.js';
 
 const FRAME = 0x10000;
 const PORT = 0x1234;
@@ -94,4 +95,85 @@ async function returnsInto(goes, cork, translated, bits, base){
     const fault = h.fault();
     assert.deepEqual([fault?.vector, fault?.eip], [14, base + FREED + before.length]);
     memory.close();
+}
+
+/**
+ * The same on another executor of the process, whose translations are its own: the page goes by
+ * the host, asked by that thread's call or by another's while it runs elsewhere.
+ */
+for (const [way, goes] of Object.entries(WAYS))
+{
+    for (const [when, asks] of /** @type {const} */ ([['by the call it returns from', true],
+        ['before it is called again', false]]))
+    {
+        test(`a page ${way} runs no more on another executor: ${when}`, async()=>{
+            const memory = await createMemory({ memory: { hot: 2 ** 30, window: 2 ** 31 },
+                threads: 8 });
+            const config = { memoryBudget: testAccount(), memorySize: 2 ** 30, space: 2 ** 31,
+                run: memory, trapPort: PORT, entryVector: 0x7000, initialStack: STACK[1],
+                stack: STACK, closedBelow: FRAME, executors: 2, cork: { sliceMs: Infinity,
+                    hashSlots: 1 << 16, hotThreshold: 1, worker: false } };
+            const h = createCorkHost({ ...config, engine });
+            const remote = await createRemoteExecutor({ host: h, config, run: memory, index: 1,
+                bell: createBell(memory), engineUrl: new URL('../../../../../cork/src/index.js',
+                    import.meta.url).href, account: testAccountCalls, storeFailed: assert.fail });
+            try
+            {
+                for (const at of [MAIN, AWAY, FREED, STACK[0]])
+                {
+                    assert.ok(h.back(at, at + FRAME));
+                }
+                // L: mov eax, FREED; call eax; dec ecx; jnz L; hlt
+                h.writePhysical(MAIN, Uint8Array.from([0xb8, ...le(FREED), 0xff, 0xd0, 0x49, 0x75,
+                    0xf6, 0xf4]));
+                // mov eax, AWAY; call eax; mov eax, 0x1234; ret
+                h.writePhysical(FREED, Uint8Array.from([0xb8, ...le(AWAY), 0xff, 0xd0, 0xb8,
+                    ...le(0x1234), 0xc3]));
+                // cmp ecx, 1; jne past; mov edx, PORT; out dx, al; past: ret
+                h.writePhysical(AWAY, Uint8Array.from([0x83, 0xf9, 1, 0x75, 6, 0xba, ...le(PORT),
+                    0xee, 0xc3]));
+                let laps = 0;
+                h.onTrap(()=>{
+                    laps++;
+                    if (asks && laps === 2)
+                    {
+                        goes(h, FREED);
+                    }
+                });
+                /** The loop from its start, `times` round. @param {number} times */
+                const run = async times=>{
+                    h.wake();
+                    remote.onBlock(()=>{
+                        for (const [register, value] of Object.entries({ eip: MAIN,
+                            esp: STACK[1] - 0x100, ecx: times }))
+                        {
+                            h.writeReg32(/** @type {'eax'} */ (register), value);
+                        }
+                    });
+                    remote.start(1000);
+                    for (let turns = 0; turns < 100_000; turns++)
+                    {
+                        const ended = remote.step();
+                        if (ended !== null && (ended.halted || ended.fault))
+                        {
+                            return ended.fault;
+                        }
+                        ended !== null && remote.start(1000);
+                        await new Promise(resolve=>setTimeout(resolve, 0));
+                    }
+                    throw new Error('no end');
+                };
+                assert.equal(await run(100_000), null);
+                assert.ok((await remote.diagnostics())?.translatedShare > 0.9);
+                !asks && goes(h, FREED);
+                const fault = await run(3);
+                assert.deepEqual([fault?.vector, fault?.eip], [14, FREED + (asks ? 7 : 0)]);
+            }
+            finally
+            {
+                await remote.close();
+                memory.close();
+            }
+        });
+    }
 }
