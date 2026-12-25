@@ -29,7 +29,6 @@ import {
     D3DFMT as D3DFMT9, D3DRS as D3DRS9, D3DSWAPEFFECT as D3DSWAPEFFECT9,
 } from '../d3d9/constants.js';
 import { D3DTSS9 } from '../d3d9/samplerstates.js';
-import { liesIn } from '../../../system/buffer-now.js';
 
 /** @param {import('../internal/guest-span.js').ByteSource} records */
 function captureRecords(records){
