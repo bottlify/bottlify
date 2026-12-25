@@ -79,20 +79,20 @@ export function addCounted({ words, text }, row, kind, counted){
     }
 }
 
-/**
- * What an emitter gave of a region (`emitRegion`), as far as its row goes.
- * @typedef {{ labels: ArrayLike<number>, privateLabels?: ArrayLike<number>,
- *     cut: Iterable<number>, closed: Iterable<number>, entryTop: number, instructions: number,
- *     unsupported: Iterable<[string, number]>, refusals: Iterable<[string, number]>,
- *     relaxedReads: Iterable<[string, number]>, x87RelaxedReads: number }} Translated
- */
-
-/** Rows being written: one batch at a time, its buffer the next one's. */
+/** Rows being written: one batch at a time, its buffer the next one's. An emitter tells it of a
+ * region itself (`Told`, emit/region.js), once `at` says which row that is. */
 export class RowWriter {
     page = new WordPage();
     /** @type {string[]} */
     text = [];
     count = 0;
+    functionIndex = -1;
+    copiesIndex = -1;
+    /** The row being told, and where its region's words begin. */
+    row = 0;
+    region = 0;
+    /** The pairs of the kind being counted. */
+    pairs = 0;
 
     /** @param {number} count  its rows */
     begin(count){
@@ -113,55 +113,79 @@ export class RowWriter {
         return at;
     }
 
-    /** @param {number} list @param {number} at @param {Iterable<number>} numbers */
-    #list(list, at, numbers){
-        const { page } = this;
-        const from = page.next;
-        for (const number of numbers)
-        {
-            page.put(number);
-        }
-        page.words[at + list] = page.next - from;
+    /** The row an emitter is to tell of. @param {number} row */
+    at(row){
+        this.row = row;
+        return this;
     }
 
-    /** @param {number} row @param {Translated} region  as emitted */
-    emitted(row, region){
-        const { page } = this;
-        const at = this.#head(row, region.entryTop, region.instructions);
-        page.putAll(region.labels);
-        page.words[at + LABELS] = region.labels.length / 2;
-        this.#list(CUT, at, region.cut);
-        this.#list(CLOSED, at, region.closed);
-        if (region.privateLabels)
-        {
-            page.putAll(region.privateLabels);
-            page.words[at + PRIVATE] = region.privateLabels.length / 2 + 1;
-        }
-        const counted = page.next;
-        page.put(region.x87RelaxedReads);
-        const any = this.#pairs(region.unsupported) + this.#pairs(region.refusals)
-            + this.#pairs(region.relaxedReads);
-        if (any > 0 || region.x87RelaxedReads !== 0)
-        {
-            page.words[2 * row + 1] = counted;
-        }
-        else
-        {
-            page.next = counted;
-        }
-        page.words[2 * row] = at;
+    /** @param {number} functionIndex
+     * @param {{ copiesIndex: number, entryTop: number, instructions: number }} by */
+    emitted(functionIndex, { copiesIndex, entryTop, instructions }){
+        this.functionIndex = functionIndex;
+        this.copiesIndex = copiesIndex;
+        this.region = this.#head(this.row, entryTop, instructions);
     }
 
-    /** @param {Iterable<[string, number]>} pairs @returns {number} how many */
-    #pairs(pairs){
+    /** @param {number} start @param {number} label */
+    entry(start, label){
+        const { page } = this;
+        page.words[this.region + LABELS]++;
+        page.put(start);
+        page.put(label);
+    }
+
+    /** @param {number} label */
+    cutAt(label){
+        this.page.words[this.region + CUT]++;
+        this.page.put(label);
+    }
+
+    /** @param {number} start */
+    closedAt(start){
+        this.page.words[this.region + CLOSED]++;
+        this.page.put(start);
+    }
+
+    /** @param {number} label @param {number} start */
+    copied(label, start){
+        const { page } = this;
+        const at = this.region + PRIVATE;
+        page.words[at] = Math.max(page.words[at], 1) + 1;
+        page.put(label);
+        page.put(start);
+    }
+
+    /** @param {number} x87RelaxedReads @param {Map<string, number>} unsupported
+     * @param {Map<string, number>} refusals @param {Map<string, number>} relaxedReads */
+    counted(x87RelaxedReads, unsupported, refusals, relaxedReads){
+        const { page, row } = this;
+        page.words[2 * row] = this.region;
+        if (x87RelaxedReads === 0
+            && unsupported.size + refusals.size + relaxedReads.size === 0)
+        {
+            return;
+        }
+        page.words[2 * row + 1] = page.next;
+        page.put(x87RelaxedReads);
+        this.#pairs(unsupported);
+        this.#pairs(refusals);
+        this.#pairs(relaxedReads);
+    }
+
+    /** @param {Map<string, number>} counted */
+    #pairs(counted){
+        this.pairs = this.page.blank(1);
+        // Not by `for`-`of`, which makes an iterator and a list a pair.
+        counted.size > 0 && counted.forEach(this.#pair, this);
+    }
+
+    /** @this {RowWriter} @param {number} count @param {string} key */
+    #pair(count, key){
         const { page, text } = this;
-        const at = page.blank(1);
-        for (const pair of pairs)
-        {
-            page.put(text.push(pair[0]) - 1);
-            page.put(pair[1]);
-        }
-        return page.words[at] = (page.next - at - 1) / 2;
+        page.words[this.pairs]++;
+        page.put(text.push(key) - 1);
+        page.put(count);
     }
 
     /** A region taken as its record says it, which was counted as it was emitted.

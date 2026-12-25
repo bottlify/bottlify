@@ -96,15 +96,40 @@ test('job offsets preserve optional formation lists, high addresses and an overf
     }
 });
 
+/**
+ * Tells a writer of a region as an emitter does (`Told`, emit/region.js).
+ * @param {RowWriter} writer @param {number} row
+ * @param {{ entryTop: number, instructions: number, labels: number[], cut: number[],
+ *     closed: number[], x87RelaxedReads: number, privateLabels?: number[],
+ *     unsupported: [string, number][], refusals: [string, number][],
+ *     relaxedReads: [string, number][] }} region
+ */
+function tell(writer, row, region){
+    writer.at(row).emitted(7, { copiesIndex: -1, ...region });
+    const { labels, privateLabels = [] } = region;
+    for (let i = 0; i < labels.length; i += 2)
+    {
+        writer.entry(labels[i], labels[i + 1]);
+    }
+    region.cut.forEach(label=>writer.cutAt(label));
+    region.closed.forEach(start=>writer.closedAt(start));
+    for (let i = 0; i < privateLabels.length; i += 2)
+    {
+        writer.copied(privateLabels[i], privateLabels[i + 1]);
+    }
+    writer.counted(region.x87RelaxedReads, new Map(region.unsupported),
+        new Map(region.refusals), new Map(region.relaxedReads));
+}
+
 /** A batch of one region with every list, and one that failed. */
 function answerOf(){
     const writer = new RowWriter();
     writer.begin(3);
-    writer.emitted(0, { entryTop: 6, instructions: 4, labels: [0xffffffff, 2, 3, 5], closed: [3],
+    tell(writer, 0, { entryTop: 6, instructions: 4, labels: [0xffffffff, 2, 3, 5], closed: [3],
         cut: [5], x87RelaxedReads: 9, privateLabels: [7, 3, 8, 3],
         unsupported: [['a', 1], ['z', 4]], refusals: [['b', 2]], relaxedReads: [['c', 3]] });
     writer.failed(1, 'changed');
-    writer.emitted(2, { entryTop: 0, instructions: 1, labels: [16, 0], closed: [], cut: [],
+    tell(writer, 2, { entryTop: 0, instructions: 1, labels: [16, 0], closed: [], cut: [],
         x87RelaxedReads: 0, unsupported: [], refusals: [], relaxedReads: [] });
     return writer.end();
 }
@@ -154,7 +179,7 @@ test('a row is stored as the same bytes as its region written out, and taken bac
         for (let row = 0; row < count; row++)
         {
             const blocks = pick(round % 20 === 0 ? 600 : 12);
-            writer.emitted(row, { entryTop: pick(8), instructions: pick(500),
+            tell(writer, row, { entryTop: pick(8), instructions: pick(500),
                 labels: Array.from({ length: 2 * blocks }, word), cut: some(3, word),
                 closed: some(3, word), x87RelaxedReads: pick(2),
                 ...pick(2) === 0 ? {} : { privateLabels: some(4, word).flatMap(at=>[at, word()]) },
@@ -195,7 +220,7 @@ test('an answer read and its regions stored make the words they are kept as, and
     const labels = Array.from({ length: 40 }, (_, i)=>0x401000 + i);
     for (let row = 0; row < count; row++)
     {
-        writer.emitted(row, { entryTop: 0, instructions: 90, labels, closed: [0x401002], cut: [3],
+        tell(writer, row, { entryTop: 0, instructions: 90, labels, closed: [0x401002], cut: [3],
             x87RelaxedReads: 0, unsupported: [], refusals: [], relaxedReads: [] });
     }
     const words = new Float64Array(4096);

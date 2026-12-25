@@ -19,7 +19,7 @@
  */
 
 import { digestOfText } from '../hash.js';
-import { emitRegion, finishModule, prepareModule } from '../emit/region.js';
+import { emitRegionTo, finishModule, prepareModule } from '../emit/region.js';
 import { DecodeWorkspace } from '../decode/decoder.js';
 import { formRegion, formShared, formationOf, formedWith } from '../region.js';
 import { ModuleBuilder } from '../wasm/encoder.js';
@@ -253,13 +253,11 @@ function emitJobs(count, jobAt, layout, features, options, replay = undefined){
                 say(index, `emitted: ${found}`);
                 // The emitter adds the function only once the region is written,
                 // so a region it fails on leaves the module as it was.
-                const translation = emitRegion(context, region,
+                emitRegionTo(rows.at(index), context, region,
                     { entryTop, checked: checked === true, copies: copies === true, precision,
                         floats: floats === true, frameFallback: frameFallback || 0,
                         ownWindows: ownWindows === true });
-                functionIndex = translation.functionIndex;
-                copiesIndex = translation.copiesIndex;
-                rows.emitted(index, translation);
+                ({ functionIndex, copiesIndex } = rows);
             }
             const exportName = exportNameOf(index);
             m.exportFunction(exportName, functionIndex);
