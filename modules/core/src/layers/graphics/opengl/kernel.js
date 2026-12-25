@@ -33,6 +33,8 @@
  *     what the compatibility profile adds is refused
  * @property {(name: string, ...args: any[]) => boolean} enter  the call's arguments one by one
  * @property {(name: string, args: any[]) => boolean} enterList  the same, given as a list
+ * @property {() => boolean} listing  a display list is open: `enterList` reads its arguments
+ *     then alone, so a caller makes the list of them only where it is
  * @property {(work: () => void) => void} executed  runs `work` as made outside any
  *     list being compiled: for a call a list does not hold, whose draws are made now
  * @property {(code: number) => void} setError
@@ -103,7 +105,8 @@
  *             => Promise<Uint8Array | null> | null) | null} [readData]
  *           A sized level's own bytes read back from the device that holds them
  *           alone (`gpu.js` readData): null where it holds them converted.
- * @property {((texture: import('./objects.js').TextureObject, alive: () => boolean) => void)
+ * @property {((texture: import('./objects.js').TextureObject,
+ *             alive: (texture: import('./objects.js').TextureObject) => boolean) => void)
  *             | null} [levelsGiven]
  *           A texture's levels given or changed by the call: the device takes
  *           them once the program goes on to another texture, swaps or draws

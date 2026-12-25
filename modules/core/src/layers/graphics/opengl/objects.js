@@ -699,21 +699,24 @@ export function noteBlocks(level, blocks){
     {
         return;
     }
-    const look = (/** @type {Uint8Array} */ part)=>{
+    if (blocks instanceof GuestSpan)
+    {
+        noteSpan(level, blocks);
+    }
+    else if (hasFourthColour(blocks))
+    {
+        noteFourthColour(level);
+    }
+}
+
+/** Apart, so the closure is made only for blocks still the guest's. @param {TextureLevel} level @param {GuestSpan} blocks */
+const noteSpan = (level, blocks)=>visitRecords(blocks.guest.foldBytes, blocks.address,
+    blocks.length >>> 3, 8, part=>{
         if (hasFourthColour(part))
         {
             noteFourthColour(level);
         }
-    };
-    if (blocks instanceof GuestSpan)
-    {
-        visitRecords(blocks.guest.foldBytes, blocks.address, blocks.length >>> 3, 8, look);
-    }
-    else
-    {
-        look(blocks);
-    }
-}
+    });
 
 /** @param {TextureLevel} level  given a block with a texel of its fourth colour */
 export function noteFourthColour(level){
@@ -877,11 +880,20 @@ export function markDirty(texture, key, rect){
         texture.dirty.set(key, [rect]);
         return;
     }
-    if (existing.some(held=>contains(held, rect)))
+    addRect(texture, key, existing, rect);
+}
+
+/**
+ * Apart from `markDirty`: its closures would make a scope for each level a load defines.
+ *
+ * @param {TextureObject} texture @param {number} key
+ * @param {DirtyRect[]} existing @param {DirtyRect} rect
+ */
+function addRect(texture, key, existing, rect){
+    if (!existing.some(held=>contains(held, rect)))
     {
-        return;
+        texture.dirty.set(key, [...existing.filter(held=>!contains(rect, held)), rect]);
     }
-    texture.dirty.set(key, [...existing.filter(held=>!contains(rect, held)), rect]);
 }
 
 /**

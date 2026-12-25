@@ -393,7 +393,7 @@
    "block into block (.set)": 1
   },
   "src/layers/graphics/opengl/texture.js": {
-   "block into block (.set)": 3
+   "block into block (.set)": 1
   },
   "src/layers/graphics/opengl/wgl-bitmap.js": {
    "block copied (.slice)": 2,
