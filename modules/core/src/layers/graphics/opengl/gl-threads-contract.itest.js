@@ -495,7 +495,7 @@ for (const [what, round] of Object.entries(LEFT))
     test(`the engine knows ${what}, whichever calls of a run it leaves to its twin`, async()=>{
         /** @param {boolean} first @returns {Step[]} */
         const made = first=>[...round(first).map(([name, ...args])=>({ on: 0, ring: name, args })),
-            { on: 0, host: 'glGetError' }];
+            { on: 0, host: 'glFlush' }];
         /** @type {Step[]} */
         const read = LEFT_READ.map(([host, args, out])=>({ on: 0, host,
             args: out ? [...args, 'out'] : args, out }));
@@ -504,7 +504,7 @@ for (const [what, round] of Object.entries(LEFT))
         const between = [{ on: 0, host: 'glInterleavedArrays', args: [GL.V2F, 0, 0] }];
         /** @type {Step[]} */
         const other = [{ on: 0, ring: 'glLineWidth', args: [f(2)] },
-            { on: 0, host: 'glGetError' }];
+            { on: 0, host: 'glFlush' }];
         // A round is played whole when first made and after what the host was asked: each
         // read follows one that is not, turned the other way from the last that was.
         const rounds = [...made(true), ...made(false), ...made(true)];
@@ -546,7 +546,7 @@ test('a copy into the texture bound is one into it on the engine too', async()=>
 
 test('a run played between turns leaves its binds to no later one', async()=>{
     const seen = [2, 1, 2].flatMap(name=>[inRing('glBindTexture', GL.TEXTURE_2D, name),
-        atHost('glGetError')]);
+        atHost('glFlush')]);
     /** @type {Step[]} */
     const steps = [...seen, inRing('glBindTexture', GL.TEXTURE_2D, 1),
         // Played before this one, which its routine has not seen.
@@ -557,10 +557,72 @@ test('a run played between turns leaves its binds to no later one', async()=>{
     assert.equal(outcome.turned, 1, 'the bind played between turns');
 });
 
+for (const stands of [true, false])
+{
+    test(`a run played between turns leaves its binds out where its thread ${stands ? 'stands'
+        : 'runs, and makes them'}`, async()=>{
+        const bind = (/** @type {number} */ name)=>inRing('glBindTexture', GL.TEXTURE_2D, name);
+        const seen = [1, 2, 1, 2].flatMap(name=>[bind(name), atHost('glFlush')]);
+        const steps = [...seen, bind(1), bind(2), bind(1),
+            // Played here, then a run that writes into what the one before bound.
+            inRing('glTexParameteri', GL.TEXTURE_2D, GL.TEXTURE_WRAP_S, GL.CLAMP),
+            atHost('glGetError'), ...wrapOf(1), ...wrapOf(2)];
+        const outcome = await play(steps, false, 'worker',
+            at=>(at === seen.length + 3 ? 1 : 0), { stands });
+        assert.deepEqual(outcome.wrong, []);
+        assert.equal(outcome.turned, 1);
+        // The second time two names are seen, and the three between turns.
+        assert.equal(outcome.unbound, stands ? 5 : 2);
+    });
+}
+
+test('a store made smaller through another context of the group, one after the other on a thread',
+    async()=>{
+        const part = [inRing('glBufferSubDataARB', GL.ARRAY_BUFFER, 16, 16, DATA[0]),
+            atHost('glFlush'), atHost('glGetError')];
+        /** @param {number} size */
+        const given = size=>[inRing('glBindBufferARB', GL.ARRAY_BUFFER, 1),
+            inRing('glBufferDataARB', GL.ARRAY_BUFFER, size, 0, GL.STATIC_DRAW)];
+        const outcome = await play([
+            { on: 1, host: 'wglMakeCurrent', args: [0, 0] },
+            ...given(32), ...part, ...part,
+            atHost('wglMakeCurrent', HDCS[1], 'B'), ...given(8),
+            atHost('wglMakeCurrent', HDCS[0], 'A'), ...part, ...given(32), ...part,
+        ], true, 'worker');
+        assert.deepEqual(outcome.wrong, []);
+    });
+
+test('a store made smaller through a context that came to share it while both are current',
+    async()=>{
+        /** @param {number} on @param {string} ring @param {number[]} args @returns {Step} */
+        const by = (on, ring, ...args)=>({ on, ring, args });
+        const part = [by(1, 'glBufferSubDataARB', GL.ARRAY_BUFFER, 32, 16, DATA[1])];
+        const outcome = await play([
+            atHost('wglShareLists', 'A', 'B'),
+            by(0, 'glBindBufferARB', GL.ARRAY_BUFFER, 1),
+            by(0, 'glBufferDataARB', GL.ARRAY_BUFFER, 64, 0, GL.STATIC_DRAW), atHost('glFlush'),
+            by(1, 'glBindBufferARB', GL.ARRAY_BUFFER, 1), ...part, { on: 1, host: 'glFlush' },
+            ...part, { on: 1, host: 'glGetError' },
+            by(0, 'glBufferDataARB', GL.ARRAY_BUFFER, 16, 0, GL.STATIC_DRAW),
+            ...part, { on: 1, host: 'glGetError' },
+        ], false, 'worker');
+        assert.deepEqual(outcome.wrong, []);
+    });
+
+test('a call that was an error between turns is not proved by it', async()=>{
+    // No glGen* gave the name: an error every time.
+    const refused = inRing('glBindFramebuffer', GL.FRAMEBUFFER, 7);
+    const steps = [refused, atHost('glFlush'), refused, atHost('glGetError'), refused,
+        atHost('glFlush'), atHost('glGetError')];
+    const outcome = await play(steps, false, 'worker', at=>(at === 1 ? 1 : 0));
+    assert.deepEqual(outcome.wrong, []);
+    assert.equal(outcome.turned, 1);
+});
+
 test('a list being compiled takes every call, and leaves what is bound', async()=>{
     const bound = [1, 2].flatMap(name=>[inRing('glBindTexture', GL.TEXTURE_2D, name),
-        atHost('glGetError'), inRing('glBindTexture', GL.TEXTURE_2D, name),
-        atHost('glGetError')]);
+        atHost('glFlush'), inRing('glBindTexture', GL.TEXTURE_2D, name),
+        atHost('glFlush')]);
     /** @type {Step} */
     const binding = { on: 0, host: 'glGetIntegerv', args: [GL.TEXTURE_BINDING_2D, 'out'],
         out: 4 };
@@ -575,7 +637,7 @@ for (const [what, name] of /** @type {const} */ ([['', 5], [' far past the first
 {
     test(`a name a run bound${what} is there for the contexts that share it, whoever is current`,
         async()=>{
-            const bound = [inRing('glBindTexture', GL.TEXTURE_2D, name), atHost('glGetError'),
+            const bound = [inRing('glBindTexture', GL.TEXTURE_2D, name), atHost('glFlush'),
                 inRing('glBindTexture', GL.TEXTURE_2D, 1)];
             const outcome = await play([
                 ...bound, ...bound, ...bound,
@@ -601,7 +663,7 @@ test('indices first drawn by a run of which the engine draws nothing are kept by
         const drawn = first=>[
             { on: 0, ring: 'glDrawElements', args: [GL.TRIANGLES, KEPT_COUNT - 6,
                 GL.UNSIGNED_SHORT, KEPT_INDICES[0] + first * 2] },
-            { on: 0, host: 'glGetError' }];
+            { on: 0, host: 'glFlush' }];
         const outcome = await play([
             { on: 0, ring: 'glBindBufferARB', args: [GL.ARRAY_BUFFER, 1] },
             { on: 0, ring: 'glBufferDataARB', args: [GL.ARRAY_BUFFER, VERTICES * VERTEX_BYTES,

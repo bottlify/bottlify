@@ -308,6 +308,12 @@ const UNIFORM_ALIGNMENT = 256;
  * larger than the reserve a refused one falls back on (`cache/scratch.js` `RESERVE_BYTES`).
  */
 const PAGE_BYTES = 1 << 20;
+/**
+ * The pages of one GPU buffer. A bind group names the buffer: a buffer a page made every group
+ * a draw needs anew for each page, thousands in a game, and a group is given back by the
+ * browser's collector alone.
+ */
+const PAGES_A_BUFFER = 4;
 /** @param {number} size */
 const alignTo = size=>Math.ceil(size / UNIFORM_ALIGNMENT) * UNIFORM_ALIGNMENT;
 
@@ -316,10 +322,13 @@ const alignTo = size=>Math.ceil(size / UNIFORM_ALIGNMENT) * UNIFORM_ALIGNMENT;
  */
 
 /**
- * @typedef {{ buffer: any, floats: Float32Array, bytes: Uint8Array, holders: number,
+ * @typedef {{ gpu: any, taken: boolean[] }} SharedBuffer  `taken`: its places, a page each
+ * @typedef {{ buffer: any, base: number, shared: SharedBuffer | null, floats: Float32Array,
+ *     bytes: Uint8Array, holders: number,
  *     generation: number,
  *     room: import('../../../cache/scratch.js').Scratch, busy: boolean,
- *     use: Use }} UniformPage  `use`: of the frames of late, the most of it one took
+ *     use: Use }} UniformPage  `base`: where in the buffer it begins, whose `shared` place that
+ *     is; `use`: of the frames of late, the most of it one took
  */
 
 /** A queued command keeps the GPU address even when another recording fills the ring. */
@@ -330,8 +339,13 @@ export class UniformSlot {
         this.generation = page.generation;
         this.buffer = page.buffer;
         this.offset = 0;
-        this.dynamicOffset = at;
+        this.dynamicOffset = page.base + at;
         this.size = size;
+    }
+
+    /** Where in its page it lies, in bytes. */
+    get at(){
+        return this.dynamicOffset - this.page.base;
     }
 
     /**
@@ -354,7 +368,7 @@ export class UniformSlot {
     }
 
     floats(){
-        const start = this.dynamicOffset >>> 2;
+        const start = this.at >>> 2;
         return this.page.floats.subarray(start, start + (this.size >>> 2));
     }
 }
@@ -389,14 +403,57 @@ export function createUniformPool(options){
     }
     /** @type {UniformPage[]} */
     const pages = [];
-    /** Rings the open frame outgrew and may still read, destroyed once it is submitted. @type {any[]} */
+    /** Rings the open frame outgrew and may still read, let go of once it is submitted.
+     * @type {UniformPage[]} */
     const outgrown = [];
     const releaseOutgrown = ()=>{
         for (let at = 0; at < outgrown.length; at++)
         {
-            outgrown[at].destroy();
+            dropPage(outgrown[at]);
         }
         outgrown.length = 0;
+    };
+    /** @type {SharedBuffer[]} */
+    const buffers = [];
+    /** @param {number} size */
+    const newBuffer = size=>options.device.createBuffer({
+        label: `uniforms#${counts.created++}`, size, usage: options.usage });
+    /**
+     * Where a page's bytes lie on the GPU: a free place of a buffer several share, or, of
+     * another size, a buffer of its own.
+     *
+     * @param {number} size
+     */
+    const placeOf = size=>{
+        if (size !== PAGE_BYTES)
+        {
+            return { buffer: newBuffer(size), base: 0, shared: null };
+        }
+        let shared = buffers.find(one=>one.taken.includes(false));
+        if (!shared)
+        {
+            shared = { gpu: newBuffer(PAGE_BYTES * PAGES_A_BUFFER),
+                taken: new Array(PAGES_A_BUFFER).fill(false) };
+            buffers.push(shared);
+        }
+        const place = shared.taken.indexOf(false);
+        shared.taken[place] = true;
+        return { buffer: shared.gpu, base: place * PAGE_BYTES, shared };
+    };
+    /** The first shared buffer stays: another in its place is every group made again. @param {UniformPage} one */
+    const dropPage = one=>{
+        const { shared } = one;
+        if (shared === null)
+        {
+            one.buffer.destroy();
+            return;
+        }
+        shared.taken[one.base / PAGE_BYTES] = false;
+        if (shared !== buffers[0] && !shared.taken.includes(true))
+        {
+            buffers.splice(buffers.indexOf(shared), 1);
+            shared.gpu.destroy();
+        }
     };
     /** @type {UniformPage} */
     let page;
@@ -416,7 +473,7 @@ export function createUniformPool(options){
     const flush = ()=>{
         if (ring && pendingTo > pendingFrom)
         {
-            options.queue.writeBuffer(ring, pendingFrom, staging, pendingFrom,
+            options.queue.writeBuffer(ring, page.base + pendingFrom, staging, pendingFrom,
                 pendingTo - pendingFrom);
             counts.writes++;
             counts.written += pendingTo - pendingFrom;
@@ -455,14 +512,11 @@ export function createUniformPool(options){
             {
                 page.generation++;
                 pages.splice(pages.indexOf(page), 1);
-                outgrown.push(ring);
+                outgrown.push(page);
                 ring = null;
             }
             staging = room.bytes(size).fill(0);
-            const buffer = options.device.createBuffer({
-                label: `uniforms#${counts.created++}`, size, usage: options.usage,
-            });
-            page = { buffer, room, holders: 0, busy: false, generation: 1, use: new Use(),
+            page = { ...placeOf(size), room, holders: 0, busy: false, generation: 1, use: new Use(),
                 floats: new Float32Array(staging.buffer, staging.byteOffset, size >>> 2),
                 bytes: staging };
             pages.push(page);
@@ -520,10 +574,10 @@ export function createUniformPool(options){
             into.buffer = ring;
             into.offset = 0;
             into.size = block.byteLength;
-            into.dynamicOffset = at;
+            into.dynamicOffset = page.base + at;
             return into;
         }
-        return { buffer: ring, offset: 0, size: block.byteLength, dynamicOffset: at };
+        return { buffer: ring, offset: 0, size: block.byteLength, dynamicOffset: page.base + at };
     };
 
     /** Those given back, for the recordings to come: one a frame, and its list, were garbage.
@@ -570,7 +624,7 @@ export function createUniformPool(options){
             into.page = page;
             into.generation = page.generation;
             into.buffer = page.buffer;
-            into.dynamicOffset = at;
+            into.dynamicOffset = page.base + at;
             into.size = count * 4;
             return into;
         }
@@ -621,7 +675,7 @@ export function createUniformPool(options){
                     && offset + view.byteLength <= target.floats.byteLength)
                 {
                     addressNow.gpu = target.buffer;
-                    addressNow.offset = offset;
+                    addressNow.offset = target.base + offset;
                     return addressNow;
                 }
             }
@@ -695,7 +749,7 @@ export function createUniformPool(options){
             {
                 const one = pages[at];
                 const most = one.use.settled(one.bytes.byteLength);
-                const isRing = one.buffer === ring;
+                const isRing = ring !== null && one === page;
                 // A page beside the ring's is all in use or not at all.
                 if (most < 0 || one.holders || one.busy || (!isRing && most > 0
                     && one.bytes.byteLength <= least)
@@ -706,7 +760,7 @@ export function createUniformPool(options){
                 pages.splice(at, 1);
                 one.generation++;
                 one.room.release();
-                one.buffer.destroy();
+                dropPage(one);
                 if (isRing)
                 {
                     ring = null;
@@ -738,10 +792,12 @@ export function createUniformPool(options){
             {
                 target.generation++;
                 target.room.release();
-                target.buffer.destroy();
+                dropPage(target);
             }
             pages.length = 0;
             releaseOutgrown();
+            buffers.forEach(({ gpu })=>gpu.destroy());
+            buffers.length = 0;
             laying++;
             frameUsed = cursor = pendingFrom = pendingTo = 0;
             ring = null;
