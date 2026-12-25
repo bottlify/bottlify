@@ -1293,6 +1293,7 @@ export function createGraphicsModule(){
                 schedule: config?.schedule,
                 maxFps: config?.maxFps,
                 maxFrameLatency: config?.maxFrameLatency,
+                frameEnds: ()=>state.backend?.counted('the end of a frame') ?? null,
                 scratches,
             });
             // The backend is asked for on the first present rather than now, so a

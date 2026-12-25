@@ -30,6 +30,7 @@
  * room grown to it; patches that did not fit are a loss, said.
  */
 
+import { heard } from '../webgpu/internal/object-cache.js';
 import {
     PATCH_BYTES, TESSELLATOR_BINDINGS, TESSELLATOR_WGSL, TESS_ARGS_WORDS, TESS_SCAN_BINDINGS,
     TESS_SCAN_WGSL,
@@ -243,7 +244,7 @@ export function createGlTessellation(services){
                 });
                 return { gpu, layouts };
             })();
-            pipelines.set(key, promise);
+            pipelines.set(key, heard(promise));
         }
         return promise;
     };

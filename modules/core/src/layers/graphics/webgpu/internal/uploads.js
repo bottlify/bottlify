@@ -34,13 +34,13 @@ const LABEL = Object.freeze({ label: 'uploads' });
 /**
  * @param {Object} options
  * @param {any} options.device
- * @param {{ of: <T>(asked: Promise<T>, what: string) => Promise<T> }} [options.answers]
+ * @param {import('./device-answers.js').Asks} [options.ends]  each end asked for, counted
  * @param {any} options.queue  one without `onSubmittedWorkDone` cannot say what it has done:
  *     its uploads go by the piece, and nothing waits
  * @param {number} [options.atMost]
  * @param {number} [options.usage]  the staging buffers'
  */
-export function createUploads({ device, queue, answers, atMost = UPLOADS_AT_MOST, usage = 0 }){
+export function createUploads({ device, queue, ends, atMost = UPLOADS_AT_MOST, usage = 0 }){
     const piece = Math.max(1, Math.floor(atMost / PIECES));
     /** What the copies made between frames are encoded into, null with none. @type {any} */
     let encoder = null;
@@ -89,11 +89,12 @@ export function createUploads({ device, queue, answers, atMost = UPLOADS_AT_MOST
         flying += bytes;
         figures.mostFlying = Math.max(figures.mostFlying, flying);
         const done = landing(bytes);
-        const asked = queue.onSubmittedWorkDone();
-        (answers?.of(asked, 'the end of the uploads') ?? asked).then(done, done);
+        ends?.asked();
+        queue.onSubmittedWorkDone().then(done, done);
     };
     /** Apart from `counted`, which made a scope for every frame. @param {number} bytes */
     const landing = bytes=>()=>{
+        ends?.answered();
         flying = Math.max(0, flying - bytes);
         roomy();
     };

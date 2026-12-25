@@ -1061,6 +1061,59 @@ test('a client link takes roots as the worker does, and is told when the GPU goe
         }
     });
 
+test('processes drawing one after another over the worker\'s device leave nothing on it', async()=>{
+    const gpu = createFakeDevice({ quiet: true });
+    let heard = 0;
+    Object.assign(gpu.device, { queue: gpu.queue, lost: { then: ()=>{
+        heard++;
+        return new Promise(()=>{});
+    } } });
+    const linking = linked();
+    /** @type {any} */
+    const scope = { postMessage: ()=>{}, onmessage: null };
+    const served = serveGraphics(scope, { hold: roomyHold, run: linking.run,
+        handlers: linking.handlers,
+        gpu: { requestAdapter: async()=>({ features: new Set(), info: {},
+            requestDevice: async()=>gpu.device }) } });
+    scope.onmessage({ data: { type: 'open', frames: 'count' } });
+    await settle();
+    const drawn = async()=>{
+        const client = await clientOf(linking, 0x3000);
+        const sender = client.sender();
+        const d3d = recordedDirect3D(createDirect3D9, recording(), sender);
+        /** @type {{ device?: any }} */
+        const out = {};
+        assert.equal(d3d.CreateDevice({ swapEffect: D3DSWAPEFFECT.DISCARD, backBufferCount: 1,
+            backBufferWidth: 8, backBufferHeight: 8, backBufferFormat: D3DFMT.X8R8G8B8 }, out),
+        D3D_OK);
+        out.device.BeginScene();
+        out.device.Clear(0, null, D3DCLEAR.TARGET, 0xff000000, 1, 0);
+        out.device.EndScene();
+        await out.device.Present();
+        await out.device.idle();
+        await settle();
+        sender.close();
+        await client.close();
+        await settle();
+    };
+    try
+    {
+        await drawn();
+        await drawn();
+        const before = heard;
+        for (let n = 0; n < 8; n++)
+        {
+            await drawn();
+        }
+        assert.equal(heard, before, 'as many listen for its loss as before them');
+    }
+    finally
+    {
+        served.close();
+        await linking.close();
+    }
+});
+
 test('a worker that leaves a run lets all of it go and keeps the canvas for the next', async()=>{
     const { canvas, screen } = createFakeDevice();
     /** @type {Set<(event: any) => void>} */

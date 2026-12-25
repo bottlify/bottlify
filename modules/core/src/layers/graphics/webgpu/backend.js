@@ -554,7 +554,8 @@ export function createBackend(options){
         return carries.finish();
     };
     /** The texture uploads made between frames, and how many bytes of them are under way. */
-    const uploads = createUploads({ device, queue, answers, atMost: options.uploadsAtMost,
+    const uploads = createUploads({ device, queue, atMost: options.uploadsAtMost,
+        ends: answers.counted('the end of the uploads'),
         usage: BufferUsage.COPY_SRC | BufferUsage.COPY_DST });
     /**
      * When each surface was last written, and when each frame was presented.
@@ -2216,6 +2217,8 @@ export function createBackend(options){
 
         /** Null, or what settles once the uploads under way are few enough to go on (`uploads.js`). */
         uploadRoom: uploads.room,
+        /** Asks made of the device at every frame, said when owed for long. */
+        counted: answers.counted,
         uploadFigures: uploads.figures,
 
         lastPresented(){
