@@ -66,6 +66,17 @@ test('each time a heap is told is kept with who told it, and the heap is told al
         assert.ok(rows.every(({ ns }, index)=>index === 0 || ns >= rows[index - 1].ns));
     });
 
+test('the ledger takes no memory of the tab it watches',
+    { skip: missing ? `not run: ${missing}` : false }, async t=>{
+        const { child, file } = built(t, PROGRAM.replace('i < 1000', 'i < 200000')
+            .replace('64000', '12800000'));
+        assert.equal(String((await once(child.stdout, 'data'))[0]), 'right');
+        assert.equal(readMade(readFileSync(file)).length, 200001);
+        const maps = readFileSync(`/proc/${child.pid}/smaps`, 'utf8');
+        const resident = Number(/^Rss: +(\d+)/m.exec(maps.slice(maps.indexOf(file)))?.[1]);
+        assert.ok(resident < 1024, `${resident} KB of 4800`);
+    });
+
 test('an engine whose didAllocate begins otherwise is left alone, and said not to be measured',
     { skip: missing ? `not run: ${missing}` : false }, async t=>{
         const { child, file } = built(t, PROGRAM.replaceAll('0x28', '0x38'));
@@ -83,6 +94,10 @@ test('a place is the three nearest functions of ours, a kind what the engine was
         'walk modules/one.js:3']])).place, 'walk modules/one.js:3 < t', 'a letter by its source');
     assert.deepEqual(placeOf(['JSC::JSFinalObject::create', 'operationNewObject (x.cpp:1)']),
         { kind: 'object', place: '(not compiled yet: operationNewObject)' });
+    assert.equal(placeOf(['JSC::Heap::reportExtraMemoryAllocated', 'setJITCode',
+        'JSC::CodeBlock::setupWithUnlinkedBaselineCode', 'JSC::JIT::finalizeOnMainThread',
+        'JSC::ScriptExecutable::prepareForExecutionImpl(JSC::VM&, JSC::JSFunction*)',
+        'js> DFG: f#A']).kind, 'compiled code', 'not a function made');
     assert.equal(placeOf(['JSC::Heap::addReference',
         'JSC::JSArrayBufferView::slowDownAndWasteMemory', 'js> DFG: f#A']).kind,
     'a count alone', 'a view asked for its buffer');
