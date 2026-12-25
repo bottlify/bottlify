@@ -842,6 +842,97 @@ test('another executor\'s translator keeps its regions in the run\'s store throu
     assert.deepEqual(warm.outcome, cold.outcome, 'and it ran the same');
 });
 
+test('an executor that took the code its thread ran lately interprets next to none of it, its reads'
+    + ' of the store a few at a time', { timeout: 120_000 }, async()=>{
+    const FUNCTIONS = 2000;
+    const TABLE = 0x40000;
+    const FIRST = 0x50000;
+    /** @type {Map<string, Uint8Array>} */
+    const records = new Map();
+    const reads = { now: 0, most: 0, all: 0 };
+    const store = {
+        get: async(/** @type {string} */ key)=>{
+            reads.all++;
+            reads.most = Math.max(reads.most, ++reads.now);
+            await settle();
+            reads.now--;
+            return records.get(key) ?? null;
+        },
+        put: async(/** @type {string} */ key, /** @type {Uint8Array} */ bytes)=>{
+            records.set(key, bytes);
+        },
+    };
+    const config = { ...CONFIG, executors: 2, cork: { ...CONFIG.cork, bundleId: 'test' } };
+    const process = createCorkHost({ ...config, cork: { ...config.cork, store }, engine });
+    handle(process);
+    // Each function: mov ecx, 20; L: add eax, ecx; dec ecx; jnz L; ret. Called by a table, over
+    // and over: A: xor esi, esi; B: call [TABLE + esi*4]; inc esi; cmp esi, n; jb B; dec edi;
+    // jnz A; hlt.
+    const one = [0xb9, ...u32(20), 0x01, 0xc8, 0x49, 0x75, 0xfb, 0xc3];
+    const table = new Uint32Array(FUNCTIONS);
+    for (let at = 0; at < FUNCTIONS; at++)
+    {
+        table[at] = FIRST + at * 32;
+        process.writePhysical(table[at], Uint8Array.from(one));
+    }
+    process.writePhysical(TABLE, new Uint8Array(table.buffer));
+    process.writePhysical(CODE, Uint8Array.from([0x31, 0xf6, 0xff, 0x14, 0xb5, ...u32(TABLE), 0x46,
+        0x81, 0xfe, ...u32(FUNCTIONS), 0x72, 0xf0, 0x4f, 0x75, 0xeb, 0xf4]));
+    process.writeReg32('esp', 0x300000);
+    process.writeReg32('edi', 0x7fffffff);
+    process.writeReg32('eip', CODE);
+    const regionsOf = (/** @type {any} */ host)=>host.cork().diagnostics().regions;
+    for (let turn = 0; turn < 4000 && regionsOf(process) < FUNCTIONS; turn++)
+    {
+        process.runSlice(200_000);
+        await process.cork().translatePending();
+        await settle();
+    }
+    // Once more through all of them, translated now: that is what marks them. Even so some of
+    // it is interpreted, on any executor.
+    const before = process.interpretedSteps();
+    const own = process.runSlice(1_000_000);
+    const usual = (process.interpretedSteps() - before) / own;
+    const list = process.enteredLately();
+    assert.ok(list.length / 2 >= FUNCTIONS * 0.98, `${list.length / 2} regions warm`);
+    /** The part of the first million instructions interpreted there. @param {boolean} warmed */
+    const firstMillion = async warmed=>{
+        const remote = await createRemoteExecutor({ storeFailed: failOnStore, run: testRun,
+            account: testAccountCalls, host: process, index: 1, engineUrl: ENGINE_URL, config,
+            store });
+        try
+        {
+            if (warmed)
+            {
+                Object.assign(reads, { most: 0, all: 0 });
+                const told = await remote.warm(list, 60_000);
+                assert.equal(told.listed, list.length / 2);
+                assert.ok(told.taken >= told.listed * 0.9, JSON.stringify(told));
+                assert.ok(reads.all > 0 && reads.most <= 48, `${reads.most} reads at once, ${
+                    reads.all} in all`);
+            }
+            remote.block().set(process.block());
+            let ran = 0;
+            while (ran < 1_000_000)
+            {
+                ran += remote.runSlice(50_000).instructions;
+                await settle();
+            }
+            const figures = /** @type {any} */ (await remote.diagnostics());
+            return figures.interpreted / ran;
+        }
+        finally
+        {
+            await remote.close();
+        }
+    };
+    const cold = await firstMillion(false);
+    const warm = await firstMillion(true);
+    assert.ok(cold > usual + 0.3, `a cold one interprets: ${cold}, one that ran it ${usual}`);
+    assert.ok(warm < usual + 0.05, `a warm one: ${warm}, a cold one ${cold}, one that ran it ${
+        usual}`);
+});
+
 test('a process whose executor\'s store answers fill the link while it sleeps between slices goes'
     + ' on: the executor reads what came before its sleep', { timeout: 60000 }, async()=>{
     // The process in a worker: blocked for good, it would hold this thread too.
