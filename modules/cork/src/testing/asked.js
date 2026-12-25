@@ -18,11 +18,12 @@ export function knownOnly(fixture, left){
     }
 }
 
-/** The runners are precise unless told, and a precise region tests its stack whatever is asked.
- * @param {{ precise?: unknown, looseStacks?: unknown }} asked */
-export function looseAsked({ precise = true, looseStacks = false }){
-    if (looseStacks === true && precise !== false)
+/** The runners are precise unless told, and a region that is precise, or has no stack named,
+ * tests its stack whatever is asked.
+ * @param {{ precise?: unknown, looseStacks?: unknown, stackRun?: boolean }} asked */
+export function looseAsked({ precise = true, looseStacks = false, stackRun = true }){
+    if (looseStacks === true && (precise !== false || !stackRun))
     {
-        throw new Error('a loose stack asked for with precise code, which tests every access');
+        throw new Error('a loose stack asked for where every access is tested');
     }
 }
