@@ -121,12 +121,20 @@ export function createSharedCode(memory, at, index, codeBase = 0){
     /** A key's slot, its first word. @param {number} key */
     const markAt = key=>(Math.imul((key | 0) ^ Math.floor(key / 2 ** 32), 0x9e3779b1) >>> 21) * 4;
     const bit = 1 << index;
-    /** By executor that opened the record, its marks. @type {Int32Array[]} */
+    /**
+     * By executor that opened the record, its marks. The pages' own are changed and taken 16 at
+     * a time (`pages`), the levels above by the word: V8 makes a number of an atomic's answer
+     * past 2^30, read or not, and a store into code marks its page always.
+     *
+     * @type {{ levels: Int32Array, pages: Uint16Array }[]}
+     */
     const written = [];
     /** @param {number} reader */
-    const marksOf = reader=>(written[reader] ??= new Int32Array(memory.buffer,
-        at + MARKS_AT + reader * OWN_BYTES, TOP + 1));
-    const own = marksOf(index);
+    const marksOf = reader=>(written[reader] ??= {
+        levels: new Int32Array(memory.buffer, at + MARKS_AT + reader * OWN_BYTES, TOP + 1),
+        pages: new Uint16Array(memory.buffer, at + MARKS_AT + reader * OWN_BYTES + WRITTEN * 4,
+            PAGES / 16) });
+    const { levels: own, pages: ownPages } = marksOf(index);
     /** By executor, the pages it holds code on, a bit each. @type {Int32Array[]} */
     const holders = [];
     /** @param {number} reader */
@@ -222,18 +230,20 @@ export function createSharedCode(memory, at, index, codeBase = 0){
      * the looks that found some and the pages they found. */
     const counts = { stores: 0, marked: 0, looks: 0, pages: 0 };
     /**
-     * Marks pages, `bits` of the word `word` of them, among a reader's marks. That word is
+     * Marks pages, `bits` of the sixteen `half` of them, among a reader's marks. Those are
      * changed always, never first looked at for the bits: the change is what puts this thread's
      * store before it, which else could still wait to land while the reader takes the bits and
      * reads the bytes before it. The levels above are set only where not set yet: the reader
-     * takes them before the word.
-     * @param {Int32Array} reader @param {number} word @param {number} bits
+     * takes them before the sixteen.
+     * @param {{ levels: Int32Array, pages: Uint16Array }} reader
+     * @param {number} half @param {number} bits
      */
-    const markWord = (reader, word, bits)=>{
-        const before = Atomics.or(reader, WRITTEN + word, bits);
-        raise(reader, WORDS + (word >>> 5), 1 << (word & 31));
-        raise(reader, GROUPS + (word >>> 10), 1 << (word >>> 5 & 31));
-        raise(reader, TOP, 1 << (word >>> 10));
+    const markHalf = ({ levels, pages }, half, bits)=>{
+        const before = Atomics.or(pages, half, bits);
+        const word = half >>> 1;
+        raise(levels, WORDS + (word >>> 5), 1 << (word & 31));
+        raise(levels, GROUPS + (word >>> 10), 1 << (word >>> 5 & 31));
+        raise(levels, TOP, 1 << (word >>> 10));
         return before;
     };
     return {
@@ -422,12 +432,12 @@ export function createSharedCode(memory, at, index, codeBase = 0){
                 others &= others - 1)
             {
                 const reader = marksOf(lowest(others));
-                for (let word = first >>> 5; word <= last >>> 5; word++)
+                for (let half = first >>> 4; half <= last >>> 4; half++)
                 {
-                    const from = word === first >>> 5 ? first & 31 : 0;
-                    const to = word === last >>> 5 ? last & 31 : 31;
-                    const bits = -1 >>> 31 - (to - from) << from;
-                    const before = markWord(reader, word, bits);
+                    const from = half === first >>> 4 ? first & 15 : 0;
+                    const to = half === last >>> 4 ? last & 15 : 15;
+                    const bits = (1 << to - from + 1) - 1 << from;
+                    const before = markHalf(reader, half, bits);
                     counts.marked += (before & bits) === bits ? 0 : 1;
                 }
             }
@@ -456,12 +466,15 @@ export function createSharedCode(memory, at, index, codeBase = 0){
                     for (let words = Atomics.exchange(own, WORDS + place, 0); words !== 0;
                         words &= words - 1)
                     {
-                        const word = place * 32 + lowest(words);
-                        for (let bits = Atomics.exchange(own, WRITTEN + word, 0); bits !== 0;
-                            bits &= bits - 1)
+                        const half = (place * 32 + lowest(words)) * 2;
+                        for (let next = half; next < half + 2; next++)
                         {
-                            apply(word * 32 + lowest(bits));
-                            read++;
+                            for (let bits = Atomics.exchange(ownPages, next, 0); bits !== 0;
+                                bits &= bits - 1)
+                            {
+                                apply(next * 16 + lowest(bits));
+                                read++;
+                            }
                         }
                     }
                 }
