@@ -1,0 +1,223 @@
+<!doctype html>
+<!--
+  This Source Code Form is subject to the terms of the Mozilla Public License, version 2.0.
+  See https://mozilla.org/MPL/2.0/
+
+  Whether a render pass keeps its stencil reference to its end. The stencil is cleared to 128, the
+  reference is set to 128 once, and each of 2,048 draws lights a cell of its own where they are
+  equal: a dark cell is a draw that compared with another reference. By WebGPU all are lit.
+  Each row draws with one thing more that a long pass does, and says which draws were lost.
+  One file: open it, or add ?frames=N (30 by default). The answer is in window.answer too.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stencil reference probe</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 14px/1.4 system-ui, sans-serif; margin: 16px; }
+  pre { white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<h1>Stencil reference probe</h1>
+<pre id="out">Measuring…</pre>
+<script type="module">
+const COLUMNS = 64;
+const ROWS = 32;
+const DRAWS = COLUMNS * ROWS;
+const FRAMES = Number(new URLSearchParams(location.search).get('frames') ?? 30);
+const REFERENCE = 128;
+const BUFFERS = 40;
+
+/** What a row's draws do besides drawing. */
+const ARMS = [
+    { name: 'CHECK the reference never set (every draw must be lost)', never: true, lost: DRAWS },
+    { name: 'CHECK the reference set before each draw (none may be lost)', each: true,
+        indexed: true, written: true, pipelines: true, offsets: true, scissors: true,
+        buffers: true, untested: true },
+    { name: 'draws without indices' },
+    { name: 'draws by index', indexed: true },
+    { name: '... whose indices are written before each frame', indexed: true, written: true },
+    { name: '... and two pipelines by turns', indexed: true, written: true, pipelines: true },
+    { name: '... and a dynamic offset a draw', indexed: true, written: true, offsets: true },
+    { name: '... and a scissor a draw', indexed: true, written: true, scissors: true },
+    { name: `... and ${BUFFERS} index buffers by turns`, indexed: true, written: true,
+        buffers: true },
+    { name: '... and draws between that write the stencil and use no reference', indexed: true,
+        written: true, untested: true },
+    { name: 'all of these', indexed: true, written: true, pipelines: true, offsets: true,
+        scissors: true, buffers: true, untested: true },
+];
+
+async function measure(say){
+    const adapter = await navigator.gpu?.requestAdapter();
+    if (!adapter)
+    {
+        throw new Error('no WebGPU adapter here');
+    }
+    const device = await adapter.requestDevice();
+    const { queue } = device;
+    const refused = [];
+    device.addEventListener('uncapturederror', ({ error })=>refused.push(error.message));
+    const module = device.createShaderModule({ code: `
+        @group(0) @binding(0) var<uniform> shade: vec4f;
+        @vertex fn vs(@location(0) at: vec2f) -> @builtin(position) vec4f {
+            return vec4f(at, 0.0, 1.0); }
+        @fragment fn fs() -> @location(0) vec4f { return shade; }` });
+    const groupLayout = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: 2,
+        buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: 16 } }] });
+    const layout = device.createPipelineLayout({ bindGroupLayouts: [groupLayout] });
+    /** @param {string} depthCompare @param {any} face @param {number} writeMask */
+    const pipeline = (depthCompare, face, writeMask)=>device.createRenderPipelineAsync({ layout,
+        vertex: { module, entryPoint: 'vs', buffers: [{ arrayStride: 8,
+            attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x2' }] }] },
+        fragment: { module, entryPoint: 'fs', targets: [{ format: 'rgba8unorm', writeMask }] },
+        depthStencil: { format: 'depth24plus-stencil8', depthWriteEnabled: false, depthCompare,
+            stencilFront: face, stencilBack: face } });
+    const equal = { compare: 'equal' };
+    const tested = await Promise.all([pipeline('always', equal, 15),
+        pipeline('less-equal', equal, 15)]);
+    // Adds one and takes it back, by two draws: the stencil is as it was.
+    const untested = await Promise.all(['increment-clamp', 'decrement-clamp'].map(passOp=>
+        pipeline('always', { compare: 'always', passOp }, 0)));
+
+    const corners = new Float32Array(DRAWS * 8);
+    const indices = new Uint32Array(DRAWS * 6);
+    for (let k = 0; k < DRAWS; k++)
+    {
+        const [left, top] = [k % COLUMNS / COLUMNS * 2 - 1,
+            1 - Math.floor(k / COLUMNS) / ROWS * 2];
+        const [right, bottom] = [left + 2 / COLUMNS, top - 2 / ROWS];
+        corners.set([left, top, right, top, left, bottom, right, bottom], k * 8);
+        indices.set([0, 1, 2, 2, 1, 3].map(one=>one + k * 4), k * 6);
+    }
+    const flat = new Float32Array(DRAWS * 12);
+    indices.forEach((one, k)=>flat.set(corners.subarray(one * 2, one * 2 + 2), k * 2));
+    const filled = (data, usage)=>{
+        const buffer = device.createBuffer({ size: data.byteLength, usage: usage | 8 });
+        queue.writeBuffer(buffer, 0, data);
+        return buffer;
+    };
+    const vertices = filled(corners, 0x20);
+    const plain = filled(flat, 0x20);
+    const indexBuffers = Array.from({ length: BUFFERS }, ()=>filled(indices, 0x10));
+    const shades = filled(new Float32Array(DRAWS * 64).fill(1), 0x40);
+    const group = device.createBindGroup({ layout: groupLayout, entries: [{ binding: 0,
+        resource: { buffer: shades, offset: 0, size: 16 } }] });
+
+    const CELL = 4;
+    const size = [COLUMNS * CELL, ROWS * CELL];
+    const picture = device.createTexture({ size, format: 'rgba8unorm', usage: 0x11 });
+    const depth = device.createTexture({ size, format: 'depth24plus-stencil8', usage: 0x10 })
+        .createView();
+    const row = Math.ceil(size[0] * 4 / 256) * 256;
+    const read = device.createBuffer({ size: row * size[1], usage: 9 });
+
+    const frame = async arm=>{
+        if (arm.written)
+        {
+            indexBuffers.slice(0, arm.buffers ? BUFFERS : 1).forEach(one=>
+                queue.writeBuffer(one, 0, indices));
+        }
+        const encoder = device.createCommandEncoder();
+        const pass = encoder.beginRenderPass({ colorAttachments: [{ view: picture.createView(),
+            loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }],
+        depthStencilAttachment: { view: depth, depthLoadOp: 'clear', depthClearValue: 1,
+            depthStoreOp: 'store', stencilLoadOp: 'clear', stencilClearValue: REFERENCE,
+            stencilStoreOp: 'store' } });
+        pass.setPipeline(tested[0]);
+        pass.setBindGroup(0, group, [0]);
+        pass.setVertexBuffer(0, arm.indexed ? vertices : plain);
+        arm.indexed && pass.setIndexBuffer(indexBuffers[0], 'uint32');
+        if (!arm.never && !arm.each)
+        {
+            pass.setStencilReference(REFERENCE);
+        }
+        const draw = k=>(arm.indexed ? pass.drawIndexed(6, 1, k * 6) : pass.draw(6, 1, k * 6));
+        for (let k = 0; k < DRAWS; k++)
+        {
+            if (arm.untested && k % 8 === 0)
+            {
+                for (const one of untested)
+                {
+                    pass.setPipeline(one);
+                    draw(k);
+                }
+                pass.setPipeline(tested[0]);
+            }
+            arm.pipelines && pass.setPipeline(tested[k & 1]);
+            arm.offsets && pass.setBindGroup(0, group, [k * 256]);
+            arm.scissors && pass.setScissorRect(k % COLUMNS * CELL,
+                Math.floor(k / COLUMNS) * CELL, CELL, CELL);
+            arm.buffers && pass.setIndexBuffer(indexBuffers[k % BUFFERS], 'uint32');
+            arm.each && pass.setStencilReference(REFERENCE);
+            draw(k);
+        }
+        pass.end();
+        encoder.copyTextureToBuffer({ texture: picture }, { buffer: read, bytesPerRow: row }, size);
+        queue.submit([encoder.finish()]);
+        await read.mapAsync(1);
+        const pixels = new Uint8Array(read.getMappedRange());
+        const lost = [];
+        for (let k = 0; k < DRAWS; k++)
+        {
+            const at = (Math.floor(k / COLUMNS) * CELL + CELL / 2) * row
+                + (k % COLUMNS * CELL + CELL / 2) * 4;
+            pixels[at] < 128 && lost.push(k);
+        }
+        read.unmap();
+        return lost;
+    };
+
+    const rows = [];
+    for (const arm of ARMS)
+    {
+        const losses = [];
+        for (let k = 0; k < FRAMES; k++)
+        {
+            losses.push(await frame(arm));
+        }
+        const wanted = arm.lost ?? 0;
+        const bad = losses.filter(lost=>lost.length !== wanted);
+        const lossy = losses.filter(lost=>lost.length > 0);
+        const last = lossy.at(-1) ?? [];
+        /** The last frame's lost draws, as ranges. */
+        const ranges = [];
+        for (const k of last)
+        {
+            const open = ranges.at(-1);
+            open && open[1] === k - 1 ? open[1] = k : ranges.push([k, k]);
+        }
+        rows.push({ arm: arm.name, right: bad.length === 0, badFrames: bad.length, frames: FRAMES,
+            firstLost: [...new Set(lossy.map(lost=>lost[0]))].slice(0, 6), lost: last.length,
+            ranges: ranges.slice(0, 6) });
+        const { right, badFrames, firstLost, lost } = rows.at(-1);
+        say(`${right ? 'right' : 'WRONG'}  ${arm.name}: ${badFrames} of ${FRAMES} frames wrong${
+            lost > 0 ? `, ${lost} of ${DRAWS} draws lost, the first lost ${firstLost.join(', ')
+            }; lost ${ranges.slice(0, 6).map(([a, b])=>`${a}-${b}`).join(', ')}` : ''}`);
+    }
+    return { draws: DRAWS, rows, refused: [...new Set(refused)].slice(0, 5) };
+}
+
+const out = document.getElementById('out');
+const lines = [navigator.userAgent];
+const say = line=>{
+    lines.push(line);
+    out.textContent = lines.join('\n');
+};
+try
+{
+    const answer = await measure(say);
+    answer.refused.forEach(one=>say(`the device refused: ${one}`));
+    say(answer.rows.every(({ right })=>right) ? 'ALL RIGHT' : 'THE REFERENCE WAS LOST');
+    window.answer = { userAgent: navigator.userAgent, ...answer };
+}
+catch (e){
+    say(`not measured: ${e?.message ?? e}`);
+    window.answer = { userAgent: navigator.userAgent, error: String(e?.message ?? e) };
+}
+</script>
+</body>
+</html>

@@ -608,6 +608,15 @@ mesh written over a smaller one's indices after it is encoded, and right in e2, 
 before; Chrome 159 is right in all. The engine writes before it encodes for that (A331), and may
 stop once Safari is right in e.
 
+## `../webkit-probe/stencil-reference.html`: does a long pass keep its stencil reference
+
+One file, opened as it is or served (`?frames=N`, 30 by default). The reference is set once and each
+of 2,048 draws lights a cell of its own where the stencil equals it, so a dark cell is the number of
+a draw that compared with another. Each row does one thing more between its draws: indices, writes
+before the frame, pipelines, offsets, scissors, index buffers. The two rows named CHECK say whether
+it can answer. Chrome 159 is right in all. Safari has not been asked yet. The engine sets the
+reference at each draw that uses it (A361), and may stop once Safari is right in every row.
+
 ## `../webkit-probe/gpu-held.html`: what does a browser's graphics process keep of objects let go of
 
 One file, opened as it is or served. A button makes many WebGPU objects of one kind and lets go of
