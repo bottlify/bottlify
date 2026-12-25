@@ -42,7 +42,7 @@ import { createMciCalls } from './mci-calls.js';
 import { createMciVideo } from './mci-video.js';
 import { createMciWave } from './mci-wave.js';
 import { forwarded, lowDword, pointerArg, wholeAddress } from '../common/pointers.js';
-import { Line } from '../../../system/line.js';
+import { KeptList } from '../../../system/kept-list.js';
 import { bufferPort, guestFields, verifyGuestRange } from '../../../system/port.js';
 import { namesOf, partsOf } from '../../../system/signature.js';
 import { struct } from '../../../system/layout.js';
@@ -431,7 +431,7 @@ export function createWinmmFunctions(host){
      * @property {number} callbackKind
      * @property {number} callbackTarget
      * @property {number | bigint} callbackInstance
-     * @property {Line<import('./player.js').Piece & { header: number }>} queue
+     * @property {KeptList<import('./player.js').Piece & { header: number }>} queue
      * @property {number} playedBytes  Into the buffer at the head of the queue.
      * @property {number} position     Bytes played to the end since the open or the last reset.
      * @property {number} blockAlign   Bytes a sample frame takes, for TIME_SAMPLES.
@@ -442,7 +442,7 @@ export function createWinmmFunctions(host){
      * @property {number} trackBytes   Guest bytes the device had played last time.
      * @property {number} companded    WAVE_FORMAT_ALAW or _MULAW where the track is given the
      *                                 16-bit samples a byte expands to; 0 otherwise.
-     * @property {Line<import('./notify.js').WaveNotice>} pending  Owed, not yet told.
+     * @property {KeptList<import('./notify.js').WaveNotice>} pending  Owed, not yet told.
      * @property {boolean} delivering  A flush() is walking `pending` right now.
      * @property {number} written      Buffers handed over, ever.
      * @property {number} retired      Of those, the ones handed back.
@@ -477,7 +477,7 @@ export function createWinmmFunctions(host){
         {
             return;
         }
-        for (let index = 0; index < queue.length; index++)
+        for (let index = 0; index < queue.count; index++)
         {
             const block = queue.at(index);
             if (block.fed < block.length && !player.feed(track, block, blockAlign, companded))
@@ -558,11 +558,11 @@ export function createWinmmFunctions(host){
      * Notices told and buffers played, for the next: a device kept fed has some hundred of each
      * a second, and whoever is told of one reads it at once.
      *
-     * @type {Line<import('./notify.js').WaveNotice>}
+     * @type {KeptList<import('./notify.js').WaveNotice>}
      */
-    const spareNotices = new Line();
+    const spareNotices = new KeptList();
     /** @type {WaveOut['queue']} */
-    const sparePieces = new Line();
+    const sparePieces = new KeptList();
 
     /** @param {number} handle */
     const deviceOf = handle=>devices.get(handle >>> 0) ?? null;
@@ -630,7 +630,7 @@ export function createWinmmFunctions(host){
      * @returns {number | Promise<number>}
      */
     const flush = (device, result, canRunGuest = true)=>(host.notify && !device.delivering
-        && device.pending.length > 0
+        && device.pending.count > 0
         ? tell(host.notify, device, result, canRunGuest) : result);
 
     /**
@@ -736,7 +736,7 @@ export function createWinmmFunctions(host){
             device.sinceMs = clock[0];
         }
 
-        while (device.queue.length > 0 && device.playedBytes >= device.queue.at(0).length)
+        while (device.queue.count > 0 && device.playedBytes >= device.queue.at(0).length)
         {
             const done = device.queue.at(0);
             device.queue.shift();
@@ -752,7 +752,7 @@ export function createWinmmFunctions(host){
             notice(device, MM_WOM_DONE, done.header);
             sparePieces.push(done);
         }
-        if (device.queue.length === 0)
+        if (device.queue.count === 0)
         {
             // The cursor is reset rather than left where it reached, and this
             // is what keeps a drained device from counting through silence: a
@@ -769,7 +769,7 @@ export function createWinmmFunctions(host){
      * @param {WaveOut} device
      */
     const moveOn = device=>{
-        if (device.queue.length > 0 || device.pending.length > 0)
+        if (device.queue.count > 0 || device.pending.count > 0)
         {
             settle(device);
             flush(device, MMSYSERR_NOERROR, false);
@@ -1333,7 +1333,7 @@ export function createWinmmFunctions(host){
                     callbackKind: (flags >>> 0) & CALLBACK_TYPEMASK,
                     callbackTarget: pointerArg(args, 3),
                     callbackInstance: forwarded(args, 4),
-                    queue: new Line(),
+                    queue: new KeptList(),
                     playedBytes: 0,
                     position: 0,
                     blockAlign: header.getUint16(WAVEFORMATEX.nBlockAlign, true) || 1,
@@ -1347,7 +1347,7 @@ export function createWinmmFunctions(host){
                     }) ?? null,
                     companded,
                     trackBytes: 0,
-                    pending: new Line(),
+                    pending: new KeptList(),
                     delivering: false,
                     written: 0,
                     retired: 0,
@@ -1436,7 +1436,7 @@ export function createWinmmFunctions(host){
                     verifyGuestRange(guest, data, length);
                 }
                 setFlags(at, flags & ~WHDR_DONE | WHDR_INQUEUE);
-                if (device.queue.length === 0)
+                if (device.queue.count === 0)
                 {
                 // The cursor starts now, not whenever the device was opened.
                     readNow(clock, 0);
@@ -1506,7 +1506,7 @@ export function createWinmmFunctions(host){
                     device.bytesRetired += queued.length;
                     notice(device, MM_WOM_DONE, queued.header);
                 }
-                device.queue = new Line();
+                device.queue = new KeptList();
                 device.playedBytes = 0;
                 device.position = 0;
                 device.trackBytes = 0;
@@ -1520,7 +1520,7 @@ export function createWinmmFunctions(host){
         },
 
         waveOutClose: onDevice('MMRESULT waveOutClose(HWAVEOUT hwo)', (device, [handle])=>{
-            if (device.queue.length > 0)
+            if (device.queue.count > 0)
             {
             // Documented, and a program depends on it: it closes, sees
             // this, resets, and closes again.
@@ -1725,12 +1725,12 @@ export function createWinmmFunctions(host){
             cursor: device.track ? 'device' : 'clock',
             bytesPerSecond: device.bytesPerSecond,
             paused: device.paused,
-            queued: device.queue.length,
+            queued: device.queue.count,
             written: device.written,
             retired: device.retired,
             bytesWritten: device.bytesWritten,
             bytesRetired: device.bytesRetired,
-            owed: device.pending.length,
+            owed: device.pending.count,
             deferred: device.pending.at(0)?.kind === CALLBACK_FUNCTION,
         })),
     };
