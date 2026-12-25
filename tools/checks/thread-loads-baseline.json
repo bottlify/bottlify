@@ -323,6 +323,7 @@
   "core/src/layers/cache/writes.js",
   "core/src/layers/cpu/internal/context.js",
   "core/src/layers/cpu/internal/cork-host.js",
+  "core/src/layers/cpu/internal/entry-slots.js",
   "core/src/layers/cpu/internal/executor-channel.js",
   "core/src/layers/cpu/internal/executor.worker.js",
   "core/src/layers/cpu/internal/faults.js",

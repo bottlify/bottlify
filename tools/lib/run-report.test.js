@@ -13,7 +13,7 @@ import { describeBatchRooms, describeBuffers, describeFrames, describeRun, descr
     describeCodeDrops, describeCodeMarks, describeFootprint, describeHeldTwice, describeMappings,
     describeMemoryRoad, describeSoundTaken,
     describeModuleLives, describeNoRoom, describePageFile, describeProcesses, describeReturns,
-    describeRunCache, describeRunPlaces, describeBottle,
+    describeRunCache, describeRunPlaces, describeBottle, describeEntryHash,
     describeWatchedLeft, describeSpoiled, describeStart, describeStoreModules, describeStoresOnCode,
     describeTabMemory,
     describeWriteWatch, liveWriteWatch,
@@ -469,4 +469,12 @@ test('who holds the bottle, by kind, the most first', ()=>{
         + ' processes\' tables and the cache\'s own words 25.0 MB, the cache\'s bodies 15.0 MB,'
         + ' free 1.0 MB; the memory is 256.0 MB long, 9.0 MB of what is no program\'s past its low'
         + ' part');
+});
+
+test('the entry hash is said full, aloud, once entries are left to the host', ()=>{
+    assert.equal(describeEntryHash(null), 'entry hash: not measured');
+    assert.equal(describeEntryHash({ entries: 65536, entriesAll: 65540, hashSlots: 1 << 18 }),
+        'entry hash: 65536 of 262144 slots live (25 %)');
+    assert.match(describeEntryHash({ entries: 196608, entriesAll: 200000, hashSlots: 1 << 18 }),
+        /^!!! THE ENTRY HASH IS FULL: 196608 of 262144 .*3392 entries reached through the host/);
 });

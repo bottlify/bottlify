@@ -378,6 +378,26 @@ export function describeMemoryRoad(cork, flatBytesOf){
 }
 
 /**
+ * How full the hash of entries into translated code is, which a small bottle has a small one of
+ * (core's `entrySlotsOf`). Loud where it is full: what it has no room for is reached through the
+ * host each time, and Gothic 3 left translated code 42.7 million times in four minutes so.
+ *
+ * @param {any} cork  the translator's figures, or null
+ */
+export function describeEntryHash(cork){
+    if (!(cork?.hashSlots > 0))
+    {
+        return 'entry hash: not measured';
+    }
+    const { entries, entriesAll, hashSlots } = cork;
+    const said = `${entries} of ${hashSlots} slots live (${
+        (entries / hashSlots * 100).toFixed(0)} %)`;
+    return entries < hashSlots * 0.75 ? `entry hash: ${said}`
+        : `!!! THE ENTRY HASH IS FULL: ${said}, ${entriesAll - entries} entries reached through the`
+            + ' host each time; a larger one is cork\'s `hashSlots` !!!';
+}
+
+/**
  * The tab's account in one line. It is no measurement: the browser's own part is one
  * constant (app.js) and a translated module its wasm bytes by a factor, so the line says so
  * and names what measures the tab.
