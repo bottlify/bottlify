@@ -196,11 +196,11 @@ const FILE_MONIKER_WIDE_TAG = 3;
  *           CoGetClassObject.
  * @property {(out: number, thread: unknown) => Promise<number>} runningObjectTable
  * @property {{ sizeMax: (out: number, iid: string, unknown: number, context: number,
- *         destination: number, flags: number) => Promise<number>,
+ *         destination: number, flags: number, thread: unknown) => Promise<number>,
  *     marshal: (stream: number, iid: string, unknown: number, context: number,
- *         destination: number, flags: number) => Promise<number>,
- *     unmarshal: (stream: number, iid: string, out: number) => Promise<number>,
- *     releaseData: (stream: number) => Promise<number> }} [marshaling]
+ *         destination: number, flags: number, thread: unknown) => Promise<number>,
+ *     unmarshal: (stream: number, iid: string, out: number, thread: unknown) => Promise<number>,
+ *     releaseData: (stream: number, thread: unknown) => Promise<number> }} [marshaling]
  *     CoGetMarshalSizeMax, CoMarshalInterface, CoUnmarshalInterface and
  *     CoReleaseMarshalData, the interface named by its IID. Absent, an
  *     objref moniker cannot be marshaled.
@@ -3198,7 +3198,7 @@ export function createMonikerFunctions(env){
             {
                 hr = await lend(4, async slot=>{
                     const answer = (await marshaling.sizeMax(slot, IID_IMONIKER, half, context,
-                        destination, flags)) | 0;
+                        destination, flags, thread)) | 0;
                     total += guest.u32(slot) + OBJREF_CUSTOM_HEADER;
                     return answer;
                 }, E_OUTOFMEMORY);
@@ -3227,11 +3227,11 @@ export function createMonikerFunctions(env){
             }
             const { left, right, made } = await halves(state, thread);
             let hr = (await env.marshaling.marshal(stream, IID_IMONIKER, left, context,
-                destination, flags)) | 0;
+                destination, flags, thread)) | 0;
             if (hr >= 0)
             {
                 hr = (await env.marshaling.marshal(stream, IID_IMONIKER, right, context,
-                    destination, flags)) | 0;
+                    destination, flags, thread)) | 0;
             }
             if (made)
             {
@@ -3247,10 +3247,11 @@ export function createMonikerFunctions(env){
                     {
                         return E_UNEXPECTED;
                     }
-                    let hr = (await marshaling.unmarshal(stream, IID_IMONIKER, slot)) | 0;
+                    let hr = (await marshaling.unmarshal(stream, IID_IMONIKER, slot, thread)) | 0;
                     if (hr >= 0)
                     {
-                        hr = (await marshaling.unmarshal(stream, IID_IMONIKER, slot + P)) | 0;
+                        hr = (await marshaling.unmarshal(stream, IID_IMONIKER, slot + P,
+                            thread)) | 0;
                         if (hr < 0)
                         {
                             await release(guest.ptr(slot), thread);
@@ -3272,9 +3273,11 @@ export function createMonikerFunctions(env){
                     state.parts = parts;
                     return env.callMethod(state.self, SLOT.QUERY_INTERFACE, [iid, out], thread);
                 }, E_OUTOFMEMORY)),
-        monikerMethod('HRESULT ReleaseMarshalData(IStream *pStm)', async(_state, [stream])=>{
-            const first = (await env.marshaling?.releaseData(stream)) ?? E_UNEXPECTED;
-            return first < 0 ? first : (await env.marshaling?.releaseData(stream)) ?? E_UNEXPECTED;
+        monikerMethod('HRESULT ReleaseMarshalData(IStream *pStm)', async(_state, args, thread)=>{
+            const [stream] = args;
+            const first = (await env.marshaling?.releaseData(stream, thread)) ?? E_UNEXPECTED;
+            return first < 0 ? first
+                : (await env.marshaling?.releaseData(stream, thread)) ?? E_UNEXPECTED;
         }),
         monikerMethod('HRESULT DisconnectObject(DWORD dwReserved)', ()=>S_OK),
     ];
@@ -3343,21 +3346,22 @@ export function createMonikerFunctions(env){
         }),
         monikerMethod('HRESULT GetMarshalSizeMax(REFIID riid, void *pv, DWORD dwDestContext, '
             + 'void *pvDestContext, DWORD mshlflags, DWORD *pSize)',
-        (state, [, , context, destination, flags, out])=>
+        (state, [, , context, destination, flags, out], thread)=>
             (state.target === 0 || !env.marshaling ? E_UNEXPECTED
                 : env.marshaling.sizeMax(out, IID_IUNKNOWN, state.target, context, destination,
-                    flags))),
+                    flags, thread))),
         monikerMethod('HRESULT MarshalInterface(IStream *pStm, REFIID riid, void *pv, DWORD '
             + 'dwDestContext, void *pvDestContext, DWORD mshlflags)',
-        (state, [stream, , , context, destination, flags])=>
+        (state, [stream, , , context, destination, flags], thread)=>
             (state.target === 0 || !env.marshaling ? E_UNEXPECTED
                 : env.marshaling.marshal(stream, IID_IUNKNOWN, state.target, context, destination,
-                    flags))),
+                    flags, thread))),
         monikerMethod('HRESULT UnmarshalInterface(IStream *pStm, REFIID riid, void **ppv)',
-            (state, [stream, iid, out])=>lend(P,
+            (state, [stream, iid, out], thread)=>lend(P,
                 async slot=>{
                     const hr = env.marshaling
-                        ? (await env.marshaling.unmarshal(stream, IID_IUNKNOWN, slot)) | 0
+                        ? (await env.marshaling.unmarshal(stream, IID_IUNKNOWN, slot,
+                            thread)) | 0
                         : E_UNEXPECTED;
                     if (hr < 0)
                     {
@@ -3367,13 +3371,12 @@ export function createMonikerFunctions(env){
                     state.target = guest.ptr(slot);
                     if (previous !== 0)
                     {
-                        await release(previous, env.callerThread());
+                        await release(previous, thread);
                     }
-                    return env.callMethod(state.self, SLOT.QUERY_INTERFACE, [iid, out],
-                        env.callerThread());
+                    return env.callMethod(state.self, SLOT.QUERY_INTERFACE, [iid, out], thread);
                 }, E_OUTOFMEMORY)),
-        monikerMethod('HRESULT ReleaseMarshalData(IStream *pStm)', (_state, [stream])=>
-            env.marshaling?.releaseData(stream) ?? E_UNEXPECTED),
+        monikerMethod('HRESULT ReleaseMarshalData(IStream *pStm)', (_state, [stream], thread)=>
+            env.marshaling?.releaseData(stream, thread) ?? E_UNEXPECTED),
         monikerMethod('HRESULT DisconnectObject(DWORD dwReserved)', ()=>S_OK),
     ];
 

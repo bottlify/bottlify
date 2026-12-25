@@ -106,8 +106,10 @@
   "a list to set variables from",
   "an empty default of callGuest",
   "diagnostics",
+  "drive",
   "enter",
-  "holdForFault"
+  "holdForFault",
+  "useHeap"
  ],
  "modules/core/src/layers/bridge/replay.js": [
   "trapFor"
@@ -294,6 +296,7 @@
   "prepare"
  ],
  "modules/core/src/layers/graphics/d3d10/tessellator.js": [
+  "minimumPrimitives",
   "quadFactors",
   "triFactors"
  ],
@@ -1253,9 +1256,7 @@
   "a list to set variables from",
   "a list to set variables from",
   "a list to set variables from",
-  "apiAreaOf",
   "describeBitmap",
-  "drawnAreaOf",
   "extTextOut",
   "handler",
   "handler",
@@ -1484,7 +1485,6 @@
   "handler",
   "handler",
   "handler",
-  "handler",
   "mapString",
   "numberPicture",
   "pageInfo",
@@ -1680,8 +1680,7 @@
   "lengthSet",
   "read",
   "readNamed",
-  "truncateOrFetch",
-  "whenHere"
+  "truncateOrFetch"
  ],
  "modules/core/src/layers/win32/kernel32/wow64-files.js": [
   "(anonymous)"
@@ -1944,9 +1943,6 @@
   "fill",
   "withString"
  ],
- "modules/core/src/layers/win32/user32/frame.js": [
-  "shapeRects"
- ],
  "modules/core/src/layers/win32/user32/hooks.js": [
   "notify"
  ],
@@ -1980,7 +1976,6 @@
   "under"
  ],
  "modules/core/src/layers/win32/user32/messages.js": [
-  "postLocal",
   "takeInput"
  ],
  "modules/core/src/layers/win32/user32/msgbox.js": [
@@ -2008,7 +2003,6 @@
  ],
  "modules/core/src/layers/win32/user32/paint.js": [
   "(anonymous)",
-  "beginPaint",
   "cellOf",
   "drawState",
   "drawText",
@@ -2016,11 +2010,9 @@
   "handler",
   "handler",
   "handler",
-  "handler",
   "next",
   "paintNow",
-  "tabbedExtent",
-  "visibleArea"
+  "tabbedExtent"
  ],
  "modules/core/src/layers/win32/user32/rawinput.js": [
   "handler",
@@ -2029,8 +2021,6 @@
  "modules/core/src/layers/win32/user32/system.js": [
   "(anonymous)",
   "(anonymous)",
-  "a list to set variables from",
-  "a list to set variables from",
   "a list to set variables from",
   "an empty default of resourcePicture",
   "arrangeIconic",
@@ -2098,7 +2088,6 @@
   "adoptOrder",
   "an empty default of activate",
   "an empty default of afterChange",
-  "an empty default of sendAcross",
   "askActivate",
   "askMinMax",
   "askMouseHooks",
@@ -2311,6 +2300,7 @@
   "an empty default of prepareModule",
   "an empty default of prepareModule",
   "emitHoistedLoop",
+  "entryBlockKnown",
   "finishModule"
  ],
  "modules/cork/src/emit/width.js": [
