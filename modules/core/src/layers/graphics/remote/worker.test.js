@@ -128,7 +128,7 @@ function rootOn(send, data){
     const memory = data.memory ?? runBytes;
     send({ ...data, type: 'root', id: ++rootsMade, rings, memory, lending });
     const sender = createSender({ rings, framesAhead: 100,
-        lending: { lending: lending.lending, run: lent.run,
+        lending: { lending: lending.lending, identity: lent.run.identity,
             ramAt: data.lending ? memory.byteOffset : 0, ramBytes: memory.length,
             frames: lending.frames } });
     open.add(sender);
@@ -234,7 +234,7 @@ function linkedSender(link, source){
         options: {}, places, source,
         memory: { at: 0, length: run.memory.buffer.byteLength },
         lending: { at, slots, stash, frames: -1 } }]);
-    const sender = createSender({ rings, lending: { lending, run,
+    const sender = createSender({ rings, lending: { lending, identity: run.identity,
         ramAt: 0, ramBytes: run.memory.buffer.byteLength, frames: -1 } });
     open.add(sender);
     return sender;

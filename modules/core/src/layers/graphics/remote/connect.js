@@ -30,9 +30,8 @@ import { createShares } from '../internal/sharing.js';
  * The run's memory as this thread opened it (Cellar's `createMemory` or `openMemory`).
  *
  * @typedef {{ memory: WebAssembly.Memory, identity: import('@bottlify/cellar').Identity,
- *     place: (bytes: number, options?: { wait?: boolean, name?: string }) => number,
- *     give: (at: number) => void, step: (at: number, bytes: number) => number,
- *     giveStep: (at: number, step: number) => void, entryBytes?: number,
+ *     place: (bytes: number) => number, give: (at: number) => void,
+ *     entryBytes?: number,
  *     hot: number }} RunMemory  `entryBytes`: a frame table's entries over it, 4 or 8
  */
 
@@ -179,6 +178,27 @@ export const lentOf = senders=>{
         }
     }
     return sum;
+};
+
+/**
+ * Every root's fences by why, the longest time first, as one line: a report drops a deeper
+ * structure.
+ *
+ * @param {{ fencedFor?: () => Record<string, import('./channel.js').FencedFor> }[]} senders
+ */
+export const fencedLine = senders=>{
+    /** @type {Map<string, import('./channel.js').FencedFor>} */
+    const sum = new Map();
+    for (const [why, one] of senders.flatMap(sender=>Object.entries(sender.fencedFor?.() ?? {})))
+    {
+        const all = sum.get(why) ?? { fences: 0, ms: 0, mostMs: -1, bytes: 0, kind: '' };
+        const longer = one.mostMs > all.mostMs ? one : all;
+        sum.set(why, { fences: all.fences + one.fences, ms: all.ms + one.ms,
+            mostMs: longer.mostMs, bytes: longer.bytes, kind: longer.kind });
+    }
+    return [...sum].sort(([, a], [, b])=>b.ms - a.ms).map(([why, one])=>
+        `${why} ${one.fences} (${one.ms.toFixed(1)} ms, at most ${one.mostMs.toFixed(1)}`
+            + ` for ${one.bytes} bytes${one.kind && ` of ${one.kind}`})`).join('; ') || 'none';
 };
 
 /**
@@ -662,7 +682,7 @@ export function connectGraphicsWorker(options){
     const readBack = { sent: 0, shared: 0 };
     /**
      * The roots the program let go of whose played side is still catching up, each with its
-     * end. One the program has makes some 3 MB of the run's memory its own and more (`placeRings`,
+     * end. One the program has makes 19 MB of the run's memory its own (`placeRings`,
      * `placeLending`), so it ends as it is let go of, not with the process.
      *
      * @type {Map<ReturnType<typeof createSender>, Promise<void>>}
@@ -847,7 +867,7 @@ export function connectGraphicsWorker(options){
                 outside: outsideFrames,
                 keepFrames,
                 lending: lending
-                    ? { lending, run, ...tableShape,
+                    ? { lending, identity: run.identity, ...tableShape,
                         ramAt: /** @type {Uint8Array} */ (memory).byteOffset }
                     : null,
             });
@@ -963,6 +983,8 @@ export function connectGraphicsWorker(options){
                     }
                     return sum;
                 }, /** @type {Record<string, number>} */ ({})),
+                /** Why calls waited for the played side to read what was not lent. */
+                fencedFor: fencedLine(senders),
                 sent: senders.reduce((sum, sender)=>{
                     /** @type {Record<string, number>} */
                     const one = sender.sent();

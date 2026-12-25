@@ -90,6 +90,8 @@ import {
 import { FOG_SOURCE, fogSourceOf, pipelineKey } from '../webgpu/internal/pipeline.js';
 import { createWordTable } from '../webgpu/internal/word-table.js';
 import { createPipelineWaits } from '../webgpu/internal/pipeline-waits.js';
+import { COMMAND_BYTES, RECORDING_BYTES } from '../internal/recorded.js';
+import { onNow } from '../../cache/scratch.js';
 import { createShaderTexts } from '../webgpu/internal/shader-text.js';
 import { bitsFloat, fromHalf, toHalf } from '../../../system/floats.js';
 import { toBase64 } from '../../../system/base64.js';
@@ -1558,7 +1560,24 @@ export function createUniformArena(floats, hold){
     const generation = count=>{
         const held = hold('d3d/uniforms', count * 4);
         // A hold starts on a block of the cache: aligned for floats.
-        return { held, floats: new Float32Array(held.bytes.buffer, held.bytes.byteOffset, count) };
+        const made = { held, floats: new Float32Array(held.bytes.buffer, held.bytes.byteOffset,
+            count) };
+        held.renewed = buffer=>{
+            made.floats = onNow(made.floats, buffer);
+            made === current && renewBlocks(buffer);
+        };
+        return made;
+    };
+    /** The blocks laid in the current one; those of one outgrown go with their frame.
+     * @param {ArrayBufferLike} buffer */
+    const renewBlocks = buffer=>{
+        for (const { blocks: laidOut } of blocks.values())
+        {
+            for (const block of laidOut)
+            {
+                block.floats = onNow(block.floats, buffer);
+            }
+        }
     };
     // A clear or a present needs a frame even when no draw can get uniforms.
     /** @type {ReturnType<typeof generation> | null} */
@@ -1615,6 +1634,8 @@ export function createUniformArena(floats, hold){
             }
             outgrown.length = 0;
         },
+        /** What its frame has taken. */
+        bytes: ()=>taken * 4,
         /** Every generation let go of: the device went. */
         release(){
             this.reset();
@@ -3443,6 +3464,8 @@ const CLEAR_STRIDE = 20;
  *     did, because the region is either there or not at each cut.
  * @property {(block: number, measurement: number, count: number) => void} [storeCount]
  *     writes a count into its query's block in guest memory, as soon as the GPU has it
+ * @property {(sent: Promise<void>) => void} [filled]  given the sending of a recording that
+ *     held its fill
  * @property {() => void} [occlusionCounted]  told whenever an occlusion count has come back
  * @property {((api: string, detail: string, severity?: 'loss')=>void) | null} [divergence]
  *     Where "this call succeeded and did not do all of what it promises" goes;
@@ -3564,7 +3587,7 @@ export function createRenderer(options){
      *     watch: { take: (address: number, length: number) => number[] },
      *     dirty: import('../webgpu/internal/changed.js').PageMarks,
      *     stale: import('../webgpu/internal/changed.js').PageMarks,
-     *     parts: Map<number, number[]> | undefined, storages: any[] }>}
+     *     parts: import('../webgpu/internal/changed.js').SentParts | undefined, storages: any[] }>}
      */
     const writtenPages = new WeakMap();
     /** @type {number[]} */
@@ -3660,7 +3683,7 @@ export function createRenderer(options){
             dirty: pageMarksOf(base, buffer.length, !moved),
             // A device told what its calls bring is brought these too (`replay.js` `sentTo`).
             stale: pageMarksOf(base, buffer.length, moved && !watch.brought),
-            /** @type {Map<number, number[]> | undefined} */
+            /** @type {import('../webgpu/internal/changed.js').SentParts | undefined} */
             parts: undefined,
             /** What was made of each storage of the buffer, the newest last. @type {any[]} */
             storages: moved ? known.storages : [] };
@@ -4044,6 +4067,8 @@ export function createRenderer(options){
     const figures = { draws: 0, gpuFrames: 0, gpuMs: 0, last: null };
     const pipelineWaits = createPipelineWaits();
     const counters = {
+        // The frames sent in their middle, their recording full (`sendFilled`).
+        filled: 0,
         frames: 0,
         clears: 0,
         /**
@@ -6255,6 +6280,7 @@ export function createRenderer(options){
                 texelStore.fill(key, length, read);
             }
             (frame.texels ??= []).push(key);
+            frame.bytes += length;
             frame.commands.push({ kind: 'upload', surface, ...upload, key });
             return;
         }
@@ -7179,12 +7205,26 @@ export function createRenderer(options){
                 scissor: /** @type {{ x: number, y: number, width: number, height: number } | null} */ (null),
                 arena,
                 texels: null,
+                // The bytes of its texels, and the backend's count of what was let go of so far.
+                bytes: 0, aside: backend.frames?.aside ?? 0,
                 drawsTaken: 0, occlusion: false, cut: /** @type {number | undefined} */ (undefined), parked: false,
                 // Replays of it still to come, and whether it goes once they are over.
                 replays: 0, leaving: false,
             };
         }
         return recording;
+    };
+    /**
+     * Asked before a draw, a clear or a copy records anything: a recording that holds its fill,
+     * as of a program that never presents, is sent in a frame of its own that shows nothing.
+     */
+    const sendFilled = ()=>{
+        if (recording && recording.commands.length * COMMAND_BYTES + recording.arena.bytes()
+            + recording.bytes + (backend.frames?.aside ?? 0) - recording.aside > RECORDING_BYTES)
+        {
+            counters.filled++;
+            options.filled?.(renderer.submit());
+        }
     };
 
     /**
@@ -7845,7 +7885,7 @@ export function createRenderer(options){
         }
         else
         {
-            samplerBindings = samplerBindingsOf(model, pieces, samplerPlan);
+            samplerBindings = samplerBindingsOf(model, samplerPlan);
             drawSampled.keepList(samplerBindings, samplerPlan, srgbHonoured.value, lodOf);
         }
         const arena = ensureFrame().arena;
@@ -7925,15 +7965,13 @@ export function createRenderer(options){
     };
 
     /**
-     * The textures, views and samplers a shader draw binds, as the list its
-     * pieces handed out last when every one of them is the same -- a draw's
-     * command keeps the list, and the list is never written into -- or a new
-     * one.
+     * The textures, views and samplers a shader draw binds, in the list every such draw of as
+     * many fills again: `record` copies them into its command.
      *
-     * @param {RenderModel} model @param {any} pieces @param {any[]} samplerPlan
+     * @param {RenderModel} model @param {any[]} samplerPlan
      * @returns {any[]}
      */
-    const samplerBindingsOf = (model, pieces, samplerPlan)=>{
+    const samplerBindingsOf = (model, samplerPlan)=>{
         for (let index = 0; index < samplerPlan.length; index++)
         {
             const planned = samplerPlan[index];
@@ -7961,89 +7999,41 @@ export function createRenderer(options){
             boundViews[index] = view;
             boundSamplers[index] = sampler;
         }
-        return boundBindings(pieces, samplerPlan);
+        return boundBindings(programBindings, samplerPlan);
     };
 
     /**
-     * `boundTextures`, `boundViews` and `boundSamplers` as the bindings of a plan: the list its
-     * pieces handed out last where it is the same, one of the plan's last, or a new one.
+     * `boundTextures`, `boundViews` and `boundSamplers` as the bindings of a plan.
      *
-     * @param {any} pieces @param {any[]} samplerPlan
+     * @param {any[][]} lists  the lists written over, one of each length
+     * @param {any[]} samplerPlan
      * @returns {any[]}
      */
-    const boundBindings = (pieces, samplerPlan)=>{
-        const last = pieces.samplerBindings;
-        let same = last !== null && last.length === samplerPlan.length;
-        for (let index = 0; same && index < samplerPlan.length; index++)
+    const boundBindings = (lists, samplerPlan)=>{
+        const bindings = bindingListOf(lists, samplerPlan.length);
+        for (let index = 0; index < bindings.length; index++)
         {
-            same = last[index].texture === boundTextures[index]
-                && last[index].view === boundViews[index]
-                && last[index].sampler === boundSamplers[index];
+            const planned = samplerPlan[index];
+            const texture = boundTextures[index];
+            const bound = bindings[index];
+            bound.stage = planned.stage;
+            bound.binding = planned.binding;
+            bound.texture = texture;
+            bound.record = texture ? textures.get(texture) : null;
+            bound.view = boundViews[index];
+            bound.sampler = boundSamplers[index];
+            bound.placeholder = !texture;
         }
-        if (same)
-        {
-            return last;
-        }
-        // A list these bindings were given lately, under this plan: a scene's draws move
-        // among a few textures, and a list made at each change was a draw's garbage.
-        let recent = madeBindings.get(samplerPlan);
-        if (recent === undefined)
-        {
-            recent = { lists: [], next: 0 };
-            madeBindings.set(samplerPlan, recent);
-        }
-        let made = keptBindingsOf(recent.lists, samplerPlan.length);
-        if (made === undefined)
-        {
-            made = samplerPlan.map((/** @type {any} */ planned, /** @type {number} */ index)=>({
-                stage: planned.stage,
-                binding: planned.binding,
-                texture: boundTextures[index],
-                record: boundTextures[index] ? textures.get(boundTextures[index]) : null,
-                view: boundViews[index],
-                sampler: boundSamplers[index],
-                placeholder: !boundTextures[index],
-            }));
-            recent.lists[recent.next] = made;
-            recent.next = (recent.next + 1) % BINDING_LISTS_KEPT;
-        }
-        pieces.samplerBindings = made;
-        return made;
+        return bindings;
     };
     /**
-     * The last lists `samplerBindingsOf` made under each plan, at most
-     * `BINDING_LISTS_KEPT`, the oldest replaced first: a list for every set of
-     * textures met would grow with the scene's textures to the power of its
-     * samplers.
-     *
-     * @type {WeakMap<object, { lists: any[][], next: number }>}
+     * The last shader draw's bindings, and those of the last through one shader and the fixed
+     * function: apart, as `drawSampled` answers with the first's while nothing changed.
+     * @type {any[][]}
      */
-    const madeBindings = new WeakMap();
-    const BINDING_LISTS_KEPT = 16;
-    /**
-     * The kept list whose first `count` bindings are `boundTextures`,
-     * `boundViews` and `boundSamplers`, if one is.
-     *
-     * @param {any[][]} lists @param {number} count @returns {any[] | undefined}
-     */
-    const keptBindingsOf = (lists, count)=>{
-        for (let at = 0; at < lists.length; at++)
-        {
-            const list = lists[at];
-            let index = 0;
-            while (index < count && list[index].texture === boundTextures[index]
-                && list[index].view === boundViews[index]
-                && list[index].sampler === boundSamplers[index])
-            {
-                index++;
-            }
-            if (index === count)
-            {
-                return list;
-            }
-        }
-        return undefined;
-    };
+    const programBindings = [];
+    /** @type {any[][]} */
+    const mixedBindings = [];
     /**
      * The constants the last draw laid, each stage's and the fixed function's block, which a
      * draw of the same bits reads again; off, every draw takes blocks of its own.
@@ -8227,9 +8217,10 @@ export function createRenderer(options){
      * @type {any[]}
      */
     const NO_TEXTURES = /** @type {any[]} */ (/** @type {unknown} */ (Object.freeze([])));
-    /** @returns {{ source: any, vertexBlocks: UniformBlock[], pixelBlocks: UniformBlock[], samplerBindings: any[], held: any }} */
+    /** @returns {{ source: any, vertexBlocks: UniformBlock[], pixelBlocks: UniformBlock[],
+     *     samplerBindings: any[], held: any, bindingLists: any[][] }} */
     const blankProgram = ()=>({ source: null, vertexBlocks: [], pixelBlocks: [],
-        samplerBindings: [], held: null });
+        samplerBindings: [], held: null, bindingLists: [] });
     /** @type {PreparedDraw} */
     const throughShaders = { version: undefined, contentVersion: 0, stride: 0, topology: '',
         state: /** @type {any} */ (null), uniforms: EMPTY_BLOCK, template: null,
@@ -8515,10 +8506,8 @@ export function createRenderer(options){
             // The bytecode itself, for a frame dump to name what a draw ran.
             tokens: { vertex: /** @type {any} */ (program.vertexShader)?.tokens ?? null,
                 pixel: /** @type {any} */ (pixelShader)?.tokens ?? null },
-            // The bindings handed out last, and the recording and index of the
-            // pipeline in it: kept with the pieces, where a draw's own
-            // preparation is made for it alone.
-            samplerBindings: null,
+            // The recording the pipeline was asked for in, and its index there: kept with the
+            // pieces, where a draw's own preparation is made for it alone.
             pipelineKey: null,
             usedAt: 0,
             recordedIn: 0,
@@ -8609,7 +8598,7 @@ export function createRenderer(options){
             boundViews[index] = texture ? stageViewOf(texture, model, index) : placeholderView();
             boundSamplers[index] = plan[index].sampler;
         }
-        const samplerBindings = boundBindings(pieces, plan);
+        const samplerBindings = boundBindings(mixedBindings, plan);
         const arena = ensureFrame().arena;
         formVertexConstants(model, program, pieces.vertex);
         const vertexBlocks = layConstants(program.vertexConstants, pieces.vertex, keptVertex,
@@ -8727,8 +8716,7 @@ export function createRenderer(options){
             sampling: cascade.textures.map(texture=>texture !== null),
             // The textures the draw being prepared samples, by stage.
             sampled: [],
-            samplerBindings: null,
-            plan: cascade.stages.map((stage, index)=>({ stage: index, binding: undefined,
+            plan: cascade.stages.map((stage, index)=>({ stage: index, binding: index * 2,
                 sampler: stage.dimension === 'shadow'
                     ? comparisonSamplerFor(model.stageStates(index))
                     : samplerFor(model.stageStates(index)) })),
@@ -9590,8 +9578,9 @@ export function createRenderer(options){
             program.source = from.source;
             copyList(program.vertexBlocks, from.vertexBlocks);
             copyList(program.pixelBlocks, from.pixelBlocks);
-            // The same list its stages bind.
-            program.samplerBindings = bindings;
+            // The command's own, the list prepared being the next draw's too.
+            program.samplerBindings = command.stageBindings
+                = keptBindings(program.bindingLists, bindings);
             program.held = from.held;
         }
         // Copied into the command's own bindings: the geometry's are the
@@ -9741,6 +9730,37 @@ export function createRenderer(options){
         ownIndices: { gpu: /** @type {any} */ (null), offset: 0, format: '' },
         ownProgram: blankProgram(),
     });
+    /**
+     * The list of `count` bindings among `lists`, made the first time and written over from
+     * then on.
+     *
+     * @param {any[][]} lists @param {number} count
+     */
+    const bindingListOf = (lists, count)=>{
+        while (lists.length <= count)
+        {
+            lists.push(Array.from({ length: lists.length }, ()=>({ stage: 0, binding: 0,
+                texture: null, record: null, view: null, sampler: null, placeholder: false })));
+        }
+        return lists[count];
+    };
+    /** @param {any[][]} lists  a command's @param {readonly any[]} from */
+    const keptBindings = (lists, from)=>{
+        const into = bindingListOf(lists, from.length);
+        for (let index = 0; index < from.length; index++)
+        {
+            const own = into[index];
+            const bound = from[index];
+            own.stage = bound.stage;
+            own.binding = bound.binding;
+            own.texture = bound.texture;
+            own.record = bound.record;
+            own.view = bound.view;
+            own.sampler = bound.sampler;
+            own.placeholder = bound.placeholder;
+        }
+        return into;
+    };
     /** @template T @param {T[]} into @param {readonly T[]} from */
     const copyList = (into, from)=>{
         if (into.length !== from.length)
@@ -10001,33 +10021,32 @@ export function createRenderer(options){
     const fixedUniformSlot = { buffer: null, offset: 0, size: 0, dynamicOffset: 0 };
 
     /**
-     * A shader draw's samplers as the entries of its group, made once for each
-     * list of bindings, which a draw that binds what the one before bound
-     * shares with it. They are kept on the list itself (`groupEntries`), as a
-     * fixed-function draw's are: a WeakMap beside the lists cost a lookup a
-     * draw and an entry for each new list, which the collector then had to
-     * clear.
+     * A shader draw's samplers as the entries of its group: one list per length, written for
+     * each draw, as the group is looked up and made from them at once.
      *
-     * @param {{ view: any, sampler: any, binding?: number }[]} samplerBindings
+     * @param {{ view: any, sampler: any, binding: number }[]} samplerBindings
      */
     const samplerEntriesOf = samplerBindings=>{
-        const held = /** @type {{ groupEntries?: { binding: number, resource: any }[] }} */ (
-            /** @type {unknown} */ (samplerBindings));
-        let entries = held.groupEntries;
-        if (entries === undefined)
+        while (samplerEntryLists.length <= samplerBindings.length)
         {
-            entries = [];
-            for (let index = 0; index < samplerBindings.length; index++)
-            {
-                const bound = samplerBindings[index];
-                const binding = bound.binding ?? index * 2;
-                entries.push({ binding, resource: bound.view },
-                    { binding: binding + 1, resource: bound.sampler });
-            }
-            held.groupEntries = entries;
+            samplerEntryLists.push(Array.from({ length: samplerEntryLists.length * 2 },
+                ()=>({ binding: 0, resource: null })));
+        }
+        const entries = samplerEntryLists[samplerBindings.length];
+        for (let index = 0; index < samplerBindings.length; index++)
+        {
+            const bound = samplerBindings[index];
+            const view = entries[index * 2];
+            const sampler = entries[index * 2 + 1];
+            view.binding = bound.binding;
+            view.resource = bound.view;
+            sampler.binding = bound.binding + 1;
+            sampler.resource = bound.sampler;
         }
         return entries;
     };
+    /** @type {{ binding: number, resource: any }[][]} */
+    const samplerEntryLists = [];
 
     /** @type {WeakMap<object, number>} */
     const surfaceIds = new WeakMap();
@@ -11411,27 +11430,8 @@ export function createRenderer(options){
             /**
              * @param {number} level
              * @param {{ left: number, top: number, right: number, bottom: number }} [part]
-             *     of the level alone; absent, all of it
              */
-            const soiled = (level, part)=>{
-                const before = entry.dirtyRects.get(level);
-                if (part && (!entry.dirtyLevels.has(level) || before))
-                {
-                    entry.dirtyRects.set(level, before ? {
-                        left: Math.min(before.left, part.left),
-                        top: Math.min(before.top, part.top),
-                        right: Math.max(before.right, part.right),
-                        bottom: Math.max(before.bottom, part.bottom),
-                    } : part);
-                }
-                else
-                {
-                    entry.dirtyRects.delete(level);
-                }
-                entry.dirtyLevels.add(level);
-                entry.dirty = true;
-                contentVersion++;
-            };
+            const soiled = (level, part)=>soil(entry, level, part);
             /**
              * Whether an unlock leaves the GPU's copy as it is: a managed
              * texture's does after a read-only lock or one that asked for no
@@ -11578,15 +11578,14 @@ export function createRenderer(options){
          * else has nothing to invalidate.
          *
          * @param {any} resource  A texture, or the surface of its top level.
+         * @param {{ left: number, top: number, right: number, bottom: number }} [part]  of it
          */
-        markDirty(resource){
+        markDirty(resource, part){
             const tracked = textures.get(resource);
             if (tracked)
             {
-                tracked.dirtyLevels.add((surfaceFaces.get(resource) ?? 0) * tracked.levels
-                    + (surfaceLevels.get(resource) ?? 0));
-                tracked.dirty = true;
-                contentVersion++;
+                soil(tracked, (surfaceFaces.get(resource) ?? 0) * tracked.levels
+                    + (surfaceLevels.get(resource) ?? 0), part);
                 return;
             }
             // A render target that is not a texture level: its bytes go up
@@ -11596,6 +11595,35 @@ export function createRenderer(options){
             if ((desc.Usage & D3DUSAGE.RENDERTARGET) !== 0 && !FORMAT_INFO[desc.Format].depth)
             {
                 dirtyTargets.add(resource);
+            }
+        },
+
+        /**
+         * `markDirty` of what the call being made wrote itself, a texture's taken up now: in the
+         * graphics worker those bytes are lent for this call alone, and the program may write
+         * there again before the draw that samples them is played. In the program's own thread the
+         * same, though the draw could wait: one rule, and both give the GPU one list of calls.
+         *
+         * @param {any} resource
+         * @param {{ left: number, top: number, right: number, bottom: number }} [part]  of it
+         */
+        takeUp(resource, part){
+            this.markDirty(resource, part);
+            if (textures.has(resource))
+            {
+                sendFilled();
+                const tracked = textures.get(resource);
+                const { usedIn } = tracked;
+                try
+                {
+                    uploadIfDirty(resource.container ?? resource);
+                    // No draw has read it for that: the next update need not wait its turn.
+                    tracked.usedIn = usedIn;
+                }
+                catch (e){
+                    // Still dirty, and tried again by the draw that samples it.
+                    failure(e);
+                }
             }
         },
 
@@ -11613,6 +11641,7 @@ export function createRenderer(options){
          * @returns {boolean}
          */
         copySurface(source, rect, destination, point){
+            sendFilled();
             if (!onGpu(source) || !onGpu(destination))
             {
                 return false;
@@ -11677,6 +11706,7 @@ export function createRenderer(options){
          * @returns {boolean}
          */
         copyDepth(source, destination){
+            sendFilled();
             const from = surfaceFor(source);
             const into = surfaceFor(destination);
             if (from === into || from.width !== into.width || from.height !== into.height
@@ -11718,6 +11748,7 @@ export function createRenderer(options){
          * @returns {boolean}
          */
         stretchSurface(source, rect, destination, destRect, linear){
+            sendFilled();
             if (!onGpu(destination))
             {
                 return false;
@@ -11949,6 +11980,7 @@ export function createRenderer(options){
          * @param {RenderModel['scissor']} [scissor]  Only a D3D9 Clear under the scissor test.
          */
         clear(model, rects, flags, color, z, stencil, count = rects?.length ?? 0, scissor){
+            sendFilled();
             const target = describe(model.renderTarget);
             const rect = model.viewport.rect;
             if ((!rects?.length && !(rect.width > 0 && rect.height > 0)) || drawsNowhere(model))
@@ -12129,6 +12161,7 @@ export function createRenderer(options){
          * @param {number} primitiveCount
          */
         drawPrimitive(model, type, startVertex, primitiveCount){
+            sendFilled();
             const stream = model.stream;
             countShape(model, 'primitive', 0);
             const count = vertexCountOf(type, primitiveCount);
@@ -12193,6 +12226,7 @@ export function createRenderer(options){
          * @param {number} [numVertices]
          */
         drawIndexedPrimitive(model, type, startIndex, primitiveCount, minIndex, numVertices){
+            sendFilled();
             const stream = model.stream;
             countShape(model, 'indexed', minIndex ?? 0);
             const format = indexFormatOf(model.indices.format);
@@ -12348,6 +12382,7 @@ export function createRenderer(options){
          * @param {number} stride
          */
         drawPrimitiveUp(model, type, primitiveCount, vertexData, stride){
+            sendFilled();
             counters.shapes.up++;
             const count = vertexCountOf(type, primitiveCount);
             const fill = fillOf(model, type);
@@ -12388,6 +12423,7 @@ export function createRenderer(options){
             model, type, numVertices, primitiveCount, indexData, indexFormat, vertexData, stride,
         )
         {
+            sendFilled();
             counters.shapes.indexedUp++;
             const format = indexFormatOf(indexFormat);
             if (!format)
@@ -12736,6 +12772,7 @@ export function createRenderer(options){
                         uploads: uploadsOf(own) } : {};
                 })(),
                 skipped: { ...counters.skipped },
+                filled: counters.filled,
                 cascade: {
                     ...counters.cascade,
                     truncations: [...counters.cascade.truncations],
@@ -13204,6 +13241,33 @@ export function createRenderer(options){
         endCounting(pass, slot);
         figures.draws++;
         counters.programmable++;
+    }
+
+    /**
+     * A level of a texture written, to go up at its next use.
+     *
+     * @param {any} entry @param {number} level
+     * @param {{ left: number, top: number, right: number, bottom: number }} [part]
+     *     of the level alone; absent, all of it
+     */
+    function soil(entry, level, part){
+        const before = entry.dirtyRects.get(level);
+        if (part && (!entry.dirtyLevels.has(level) || before))
+        {
+            entry.dirtyRects.set(level, before ? {
+                left: Math.min(before.left, part.left),
+                top: Math.min(before.top, part.top),
+                right: Math.max(before.right, part.right),
+                bottom: Math.max(before.bottom, part.bottom),
+            } : part);
+        }
+        else
+        {
+            entry.dirtyRects.delete(level);
+        }
+        entry.dirtyLevels.add(level);
+        entry.dirty = true;
+        contentVersion++;
     }
 
     /** An upload's texels out of the store, onto the queue. @param {any} command */

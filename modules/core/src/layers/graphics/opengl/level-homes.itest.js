@@ -5,7 +5,7 @@
  */
 
 /**
- * The gate of the levels the device holds alone (`gpu.js` `homes`): a draw samples only its
+ * The gate of the levels the device holds alone (`TextureLevel` `home`): a draw samples only its
  * texture's current copy, so every level of the chain it samples is in that copy, and a read
  * answers each level as the program left it, whatever was written into it, given again,
  * drawn into on the device or moved in and out of the chain on the way. Seeded programs of

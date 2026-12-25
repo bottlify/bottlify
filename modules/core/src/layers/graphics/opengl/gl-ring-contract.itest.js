@@ -548,8 +548,12 @@ function once(processor, name, one){
 }
 
 /** The program's memory by its words. @param {ReturnType<typeof machine>} processor */
-const wordsAt = processor=>({ u32: (/** @type {number} */ at)=>new DataView(
-    processor.host.readPhysical(at, 4).slice().buffer).getUint32(0, true) });
+const wordsAt = processor=>{
+    const word = (/** @type {number} */ at)=>new DataView(
+        processor.host.readPhysical(at, 4).slice().buffer);
+    return { u32: (/** @type {number} */ at)=>word(at).getUint32(0, true),
+        i32: (/** @type {number} */ at)=>word(at).getInt32(0, true) };
+};
 
 /**
  * What a draw's routine checks in the first thread's block (`GL_BLOCK`), or

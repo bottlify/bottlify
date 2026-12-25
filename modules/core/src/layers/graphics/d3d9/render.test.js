@@ -1582,6 +1582,36 @@ test('a render-target texture starts out as the GPU makes it, and goes up only o
         texture.release();
     });
 
+test('five updates before a draw go up each as it is made, straight to the queue, and the last is'
+    + ' what is drawn', async()=>{
+    const h = harness();
+    const { device, gpu } = h;
+    /** @type {{ texture?: any }} */
+    const out = {};
+    assert.equal(device.CreateTexture(8, 8, 1, 0, D3DFMT.A8R8G8B8, D3DPOOL.SYSTEMMEM, out),
+        D3D_OK);
+    const source = out.texture;
+    assert.equal(device.CreateTexture(8, 8, 1, 0, D3DFMT.A8R8G8B8, D3DPOOL.DEFAULT, out),
+        D3D_OK);
+    const { texture } = out;
+    assert.equal(device.SetTexture(0, texture), D3D_OK);
+    for (let turn = 1; turn <= 5; turn++)
+    {
+        /** @type {any} */
+        const locked = {};
+        assert.equal(source.LockRect(0, locked, null, 0), D3D_OK);
+        h.write(locked.pBits, new Uint8Array(256).fill(turn));
+        assert.equal(source.UnlockRect(0), D3D_OK);
+        assert.equal(device.UpdateTexture(source, texture), D3D_OK);
+        // None kept aside for the frame's end: no draw between them has read the texture.
+        const writes = gpu.of('writeTexture').filter((/** @type {any} */ call)=>
+            call.bytes.length === 256);
+        assert.deepEqual([writes.length, writes.at(-1).bytes[0]], [turn, turn]);
+    }
+    await drawTextured(h);
+    assert.deepEqual(device.diagnostics().failures, []);
+});
+
 test('recorded: an additional swap chain shown presents its own back buffer, and hidden keeps it',
     async()=>{
         const h = harness();

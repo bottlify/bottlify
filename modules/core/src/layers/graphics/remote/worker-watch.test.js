@@ -10,6 +10,7 @@ import { Worker } from 'node:worker_threads';
 import { sharedNow } from './channel.js';
 import { STASH_BYTES, createLender } from './lending.js';
 import { lendingOver } from './lending.fixture.js';
+import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { WATCH_BYTES, watchDevice, watchPlayed, watchWaits } from './worker-watch.js';
 
 /** Both sides over one place and one clock, which reads are counted of. */
@@ -33,6 +34,16 @@ test('nobody waiting, a call reads no clock and writes nothing down', ()=>{
     clock.at += 50;
     waits.ended(wait, 1000, 'room in the stash', 8, {});
     assert.deepEqual(waits.figures().longest[0].worker, []);
+});
+
+test('a call told while somebody waits makes nothing', async()=>{
+    const memory = new SharedArrayBuffer(WATCH_BYTES);
+    // A clock of its own, whose time no variable keeps either.
+    const at = Float64Array.of(1000.25);
+    const played = watchPlayed(memory, 0, ()=>at[0] += 0.125);
+    watchWaits(memory, 0, ()=>at[0]).began();
+    const made = await bytesPerCall(()=>played.did('commands'));
+    assert.ok(made < 2, `${made} bytes a call`);
 });
 
 test('a long wait keeps what the played side did in it, its short calls counted', ()=>{
@@ -115,7 +126,7 @@ test('a device\'s calls that may hold the thread are told, made as they were ask
 
 test('a claim that waits for room in the stash says which call the other thread was in', async()=>{
     const { run, ram, lending } = await lendingOver(40 << 20);
-    const lender = createLender({ lending, run, ramAt: ram.byteOffset,
+    const lender = createLender({ lending, identity: run.identity, ramAt: ram.byteOffset,
         ramBytes: ram.length, clock: sharedNow, lost: detail=>assert.fail(detail),
         beforeWait: ()=>thread.postMessage(big) });
     const thread = new Worker(`

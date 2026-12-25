@@ -145,7 +145,7 @@ async function play(bits, { what, call, reads }){
             on: { divergence: (_, detail)=>lost.push(detail) },
             outside: host.outsideFrames,
             keepFrames: (address, length)=>host.keepFrames(address, address + length),
-            lending: { lending, run, ...table } });
+            lending: { lending, identity: run.identity, ...table } });
         let lend = -1;
         if (what === 'lent')
         {

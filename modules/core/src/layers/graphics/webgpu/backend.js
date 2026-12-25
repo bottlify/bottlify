@@ -510,6 +510,7 @@ export function createBackend(options){
             if (dying[i].at < dying[i].owner.frames.submits)
             {
                 forgetCarries(dying[i].gpu);
+                uploads.wrote(dying[i].gpu);
                 onScreen?.overwriting(dying[i].gpu);
                 dying[i].gpu.destroy();
                 dying.splice(i, 1);
@@ -577,7 +578,13 @@ export function createBackend(options){
         usage: BufferUsage.COPY_SRC | BufferUsage.COPY_DST | BufferUsage.STORAGE
             | BufferUsage.UNIFORM,
         blocksUsage: BufferUsage.COPY_SRC | BufferUsage.STORAGE,
-        onLetGo: blockEncoder.forget, encodeBlocks: blockEncoder.encode });
+        onLetGo: blockEncoder.forget, encodeBlocks: blockEncoder.encode,
+        onOver: texture=>onScreen?.overwriting(texture) });
+    /** A texture is written in a frame, by other means than an upload. @param {any} texture */
+    const wrote = texture=>{
+        uploads.wrote(texture);
+        onScreen?.wrote(texture);
+    };
     /**
      * When each surface was last written, and when each frame was presented.
      *
@@ -646,6 +653,7 @@ export function createBackend(options){
         queue: {
             writeTexture(destination, data, layout, size){
                 uploads.ahead();
+                uploads.wrote(destination.texture);
                 onScreen?.overwriting(destination.texture);
                 queue.writeTexture(destination, data, layout, size);
             },
@@ -663,7 +671,6 @@ export function createBackend(options){
                 uploads.seal();
                 blockEncoder.encode(openFrame.betweenPasses(), staging.buffer, staging.offset,
                     blocks, columns, rows);
-                return blocks;
             }
             uploads.pass(staging.buffer, staging.offset, blocks, columns, rows);
             return blocks;
@@ -675,6 +682,7 @@ export function createBackend(options){
             {
                 uploads.seal();
                 openFrame.encodeCopy(source, destination, size);
+                uploads.copy(source, destination, size, direct, true);
                 return;
             }
             // It goes in a submit of its own, which no frame tells of.
@@ -809,7 +817,7 @@ export function createBackend(options){
                 view: null, depthSlice: undefined, loadOp: '', storeOp: 'store',
                 clearValue: OPAQUE_BLACK };
             attachment.view = target.view;
-            onScreen?.wrote(target.texture);
+            wrote(target.texture);
             // A slice of a volume is drawn into through a view of it whole.
             attachment.depthSlice = target.depthSlice;
             attachment.loadOp = clearValue ? 'clear' : 'load';
@@ -1422,6 +1430,7 @@ export function createBackend(options){
      */
     const destroyTexture = texture=>{
         uploads.flush();
+        uploads.wrote(texture);
         onScreen?.overwriting(texture);
         texture.destroy();
         profiler.count('surfacesDestroyed');
@@ -1548,7 +1557,7 @@ export function createBackend(options){
          */
         copyTexture(source, destination, size){
             closeCurrentPass();
-            onScreen?.wrote(destination.texture);
+            wrote(destination.texture);
             encoder.copyTextureToTexture(source, destination, size);
         },
 
@@ -1580,7 +1589,7 @@ export function createBackend(options){
             BETWEEN.bytesPerRow = bytesPerRow;
             BETWEEN.rowsPerImage = size.height;
             encoder.copyTextureToBuffer(source, BETWEEN, size);
-            onScreen?.wrote(destination.texture);
+            wrote(destination.texture);
             encoder.copyBufferToTexture(BETWEEN, destination, size);
             BETWEEN.buffer = null;
         },
@@ -1600,6 +1609,7 @@ export function createBackend(options){
          */
         dispatch(work){
             closeCurrentPass();
+            uploads.ran();
             const pass = /** @type {any} */ (encoder)
                 .beginComputePass({ label: work.label ?? 'dispatch' });
             pass.setPipeline(work.pipeline);
@@ -1977,6 +1987,7 @@ export function createBackend(options){
             if (!disposed)
             {
                 uploads.seal();
+                uploads.ask();
                 const commands = encoder.finish(FRAME_LABELS[frame.index % RING]);
                 const list = carried && carriedFirst ? twiceCarriedList
                     : carried || carriedFirst ? carriedList : oneList;

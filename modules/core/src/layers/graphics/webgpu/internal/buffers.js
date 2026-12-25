@@ -22,6 +22,7 @@
 
 import { verifyGuestRange } from '../../../../system/port.js';
 import { GuestSpan, byteOf } from '../../../../system/byte-source.js';
+import { onNow } from '../../../cache/scratch.js';
 import { refusedRoom } from '../../internal/lost-rooms.js';
 import { visitRecordRanges } from '../../internal/guest-records.js';
 
@@ -445,8 +446,17 @@ class DynamicBuffer {
                     + ' bytes');
             }
             this.#shadow = this.#options.room.bytes(this.#capacity, true);
+            this.#renews(this.#options.room);
         }
         return this.#shadow;
+    }
+
+    /** Apart, or every look at the copy made what the closure closes over.
+     * @param {import('../../../cache/scratch.js').Scratch} room */
+    #renews(room){
+        room.renewed = buffer=>{
+            this.#shadow = onNow(this.#shadow, buffer);
+        };
     }
 
     /**

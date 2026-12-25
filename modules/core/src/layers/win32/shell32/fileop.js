@@ -67,8 +67,8 @@ const MAX_PATH = 260;
  * throwing, answering a read with bytes or with a promise of them.
  *
  * @typedef {Object} FileOpVolume
- * @property {(path: string) => { exists: boolean, isDirectory: boolean, size: number }
- *            | null} stat
+ * @property {(path: string) => { exists: boolean, isDirectory: boolean, size: number,
+ *            reparseTag?: number } | null} stat
  * @property {(path: string, pattern?: string) =>
  *            { name: string, isDirectory: boolean }[]} list
  * @property {(path: string, mode: any) => any} open
@@ -280,14 +280,20 @@ function createRunner({ volume, resolve, divergence }){
             return volume.remove(to) && volume.rename(from, to)
                 ? ERROR_SUCCESS : ERROR_ACCESS_DENIED;
         }
+        if (volume.stat(from)?.reparseTag)
+        {
+            // Merged out through a link, the files would be gone from where they lie.
+            return ERROR_ACCESS_DENIED;
+        }
         const code = /** @type {number} */ (sequence(volume.list(from), entry=>
             moveTree(join(from, entry.name), join(to, entry.name))));
         return code !== 0 || volume.remove(from) ? code : ERROR_ACCESS_DENIED;
     };
 
-    /** @param {string} path @returns {number} */
+    /** A link goes, what it stands for stays. @param {string} path @returns {number} */
     const removeTree = path=>{
-        if (volume.stat(path)?.isDirectory)
+        const found = volume.stat(path);
+        if (found?.isDirectory && !found.reparseTag)
         {
             const code = /** @type {number} */ (sequence(volume.list(path), entry=>
                 removeTree(join(path, entry.name))));

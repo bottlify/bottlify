@@ -86,13 +86,11 @@ flowchart TB
   waits so (`LEAVING_BYTES`): a call past that waits for the worker, as the blocks' pages are pinned; and a
   heap about to refuse the program asks for them first (`takeBack`). A call's lend takes a slot
   and no room of the stash; a claim of one not begun
-  copies it into one room (never in pieces: Cellar's borrower reads a lend in pieces by its
-  number only whole), and a copy that finds no room sends the batch first (`beforeWait`) and
+  copies it into one room, read where it lies, and a copy that finds no room sends the batch first (`beforeWait`) and
   waits for the read. A lend made ahead may never be read, so it takes its copy's room at the
-  lend (Cellar's `room`) and its claim never waits for that read; where the stash has no one
-  room it is refused (`aheadRoomless`), but for one longer than the stash,
-  which nothing copies. The stash takes 256 KiB of the run at first and more by steps as copies fill
-  it (`STASH_STEP`), up to its share of the bottle; a step empty for some seconds goes back. A claim inside a record still open cannot send the batch: it
+  lend (Cellar's `room`), in pieces where there is no one room (read by `readBegun`), and its
+  claim never waits for that read; where the stash has less free it is refused
+  (`aheadRoomless`), but for one longer than the stash, which nothing copies. A claim inside a record still open cannot send the batch: it
   waits for nothing (`wait: false`), and a lend not sent left reading the range, its copy with no
   room, is a loss said at once rather than after the wait's limit. A range that still cannot be
   lent (no slot, pages or frames that cannot be held) is copied nowhere: the call that
@@ -112,7 +110,12 @@ flowchart TB
   indices and vertex ranges are kept by the renderer in buffers of its own, by their range
   (`opengl/kept-ranges.js`): the recording lends one again only where the engine's write watch
   finds it written since its last lend, and the worker binds its copy otherwise; both sides keep
-  the same ranges, walking one list in the order the draws read them. A range that could not be
+  the same ranges, walking one list in the order the draws read them, and let go of what no draw
+  read for 60 frames at the same swap (`KEPT_FRAMES`), or past 32 MB. What the engine counts
+  as kept the worker has taken before anything may leave the draw: a ring's record at its turn,
+  any other draw before what its programs are is asked. Should one be missing all the same (a room
+  refused), the worker says so (`unkept`, `rangesLacked` in the report) and every range is handed
+  again. A range that could not be
   lent goes in the record as read in place (`READ_IN_PLACE`), the call fenced. Held pages
   (`holdPages`, `memory/internal/page-holds.js`) keep no lend: which lends read a page in place
   is the lender's own index to answer (`outOver`, through `Lender.reader`), so a lend the worker
@@ -354,7 +357,12 @@ flowchart TB
   batch while more than 24 MB is submitted and not done; one texture larger than that still goes
   whole. Block-compressed levels share staging buffers of up to 1 MB and one encoder, submitted ahead
   of the next frame, of a texture's destruction, and of a direct write that would overtake
-  them. `game.mjs` prints the most that was under way.
+  them. `game.mjs` prints the most that was under way. A submit with uploads in it goes under an
+  error scope, and its buffers and copies are kept until the device answers
+  (`webgpu/internal/upload-batch.js`): refused, it would leave all its textures empty for the run,
+  so each copy is made again in a submit of its own. A bad one is lost alone, said with its
+  texture, place and rows; none goes over what was written since. `uploadFigures` counts the
+  submits refused, the copies made again and those lost.
 - **The Direct3D 8 and 9 command ring.** A program sets states, transforms and textures hundreds
   of times a frame and locks a buffer around every draw. Those setters and draws, a buffer's
   `Lock` and `Unlock`, and the getters of render states, transforms, texture stage states and

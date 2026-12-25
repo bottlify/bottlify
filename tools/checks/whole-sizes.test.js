@@ -88,6 +88,9 @@ const CASES = {
         page: nonZero, past: zero },
     MapViewOfFileEx: { args: size=>[section, FILE_MAP_WRITE, 0, 0, size, 0],
         page: nonZero, past: zero },
+    // Its ULONG64 offset, two dwords as the handler has it.
+    MapViewOfFile3: { args: size=>[section, SELF, 0, 0, 0, size, 0, PAGE_READWRITE, 0, 0],
+        page: nonZero, past: zero },
     FlushViewOfFile: { args: size=>[view, size], page: nonZero,
         same: 'as much of it as the view holds (mapping.test.js says which bytes)' },
     ReadProcessMemory: { args: copy, page: nonZero, past: zero },

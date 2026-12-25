@@ -18,7 +18,7 @@ for (const name of ['affinity', 'affinity64'])
 {
     test(`one mask is the process's and its threads', read and set by every call: ${name}`,
         { timeout: 60_000 }, async t=>{
-            const app = await createApp({ cpu: { cores: 2 }, exitNotice: false,
+            const app = await createApp({ windows: 'auto', cpu: { cores: 2 }, exitNotice: false,
                 executable: new Uint8Array(await readFile(
                     new URL(`../test/fixtures/${name}.exe`, import.meta.url))) });
             t.after(()=>app.dispose());

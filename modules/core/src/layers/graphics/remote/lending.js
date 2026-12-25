@@ -44,13 +44,6 @@ export const STASH_BYTES = RESERVED_MOST;
  */
 const LEAVING_BYTES = 16 << 20;
 
-/**
- * What of the stash lies in the run at first, and what it grows by as copies fill it, a step
- * empty a while given back (Cellar's `step`): the whole of it, for a run's life, lay where the
- * program's own pages belong.
- */
-export const STASH_STEP = 256 << 10;
-
 /** The frames of 4 GiB, which a space has unless it reaches past them. */
 export const LOW_FRAMES = 0x10000;
 const FRAME_BYTES = 0x10000;
@@ -61,25 +54,29 @@ const frameOf = address=>(address < 2 ** 32 ? address >>> 16 : Math.floor(addres
 const LEND_MOST = 0x7fffffff;
 
 /**
- * A call's lend's options: a claim's copy in one room, never in pieces, as the played side
- * reads a call's lends by number (`in-place.js`) and Cellar reads one in pieces by number
- * only whole. A copy that finds no room waits for the call's read.
+ * A call's lend's options: a claim's copy in one room, read where it lies with no copy more
+ * (`in-place.js`). A copy that finds no such room waits for the call's read.
  */
 const WHOLE = Object.freeze({});
 
 /**
  * A lend made ahead of the call that reads it may never be read, so its claim must not
- * wait for a read: the room for its copy is taken at the lend (Cellar's `room`). Temporary, till
- * the Cellar core takes has `readBegun`: in one room and never in pieces, so one no single room
- * holds is refused and fenced (`roadmap/decisions.md` A347).
+ * wait for a read: the room for its copy is taken at the lend (Cellar's `room`), in pieces
+ * where the stash has no one room for it.
  */
-const AHEAD = Object.freeze({ room: true });
+const AHEAD = Object.freeze({ room: true, pieces: true });
 
 /**
  * A call's lend over pages whose stores no hold would stop (`untested`): whole, as a call's,
  * its copy's room taken at the lend, and stashed at once.
  */
 const STASHED = Object.freeze({ room: true });
+
+/** Why a lend was refused, in a report's words, by its count's name (`Lender.whyRefused`). */
+const REFUSED = Object.freeze({ unplaced: 'not whole in the memory',
+    tooLong: 'past the longest lend', noSlot: 'no slot free',
+    unpinned: 'a frame that would not pin', aheadRoomless: 'no room in the stash, ahead',
+    stashRoomless: 'no room in the stash' });
 
 /** A claim that may not wait: inside an open record a lend not sent is never read. */
 const NO_WAIT = Object.freeze({ wait: false });
@@ -171,23 +168,21 @@ function placeIn(table, base, address, length){
 }
 
 /**
- * A lending placed in the run's memory; the played side gives it back at its close. `watch`: the
- * place after it where the played side says what it does in a wait (`worker-watch.js`).
+ * A lending placed in the run's memory; the played side gives it back at its close. `watch`:
+ * the place after it where the played side says what it does while a wait is on
+ * (`worker-watch.js`).
  *
- * @typedef {import('@bottlify/cellar').LendingMemory & { step?: number, watch?: number }} Lending
- * @param {{ memory: WebAssembly.Memory, hot: number,
- *     place: (bytes: number, options?: { name?: string }) => number }} run
- * @param {number} [stash]  the most bytes it may hold, a power of two
- * @param {number} [step]  those there at first @returns {Lending}
+ * @typedef {import('@bottlify/cellar').LendingMemory & { watch?: number }} Lending
+ * @param {{ memory: WebAssembly.Memory, hot: number, place: (bytes: number) => number }} run
+ * @param {number} [stash]  its bytes, a power of two @returns {Lending}
  */
-export function placeLending(run, stash = reservedOf(run), step = STASH_STEP){
-    const shape = { slots: LEND_SLOTS, stash, step };
+export function placeLending(run, stash = reservedOf(run)){
+    const shape = { slots: LEND_SLOTS, stash };
     const bytes = lendingBytes(shape);
-    const at = run.place(bytes + WATCH_BYTES, { name: 'lend' });
+    const at = run.place(bytes + WATCH_BYTES);
     new Uint8Array(bufferReaching(run.memory, at + bytes + WATCH_BYTES), at + bytes, WATCH_BYTES)
         .fill(0);
-    return { ...createLendingMemory({ memory: run.memory, at, ...shape }), step,
-        watch: at + bytes };
+    return { ...createLendingMemory({ memory: run.memory, at, ...shape }), watch: at + bytes };
 }
 
 /**
@@ -205,10 +200,11 @@ export function placeLending(run, stash = reservedOf(run), step = STASH_STEP){
  *     a lend of the range, or -1 where it is not whole in the memory or Cellar refused it
  *     (no slot free, a frame that would not pin): then the call is fenced. One made `ahead`
  *     of the call that reads it may never be read: it takes its copy's room at the lend, so
- *     its claim never waits for that read; where the stash has no one room
- *     it is refused (`aheadRoomless`), but one longer than the stash. One `stashed`
+ *     its claim never waits for that read; where the stash has not so
+ *     much free it is refused (`aheadRoomless`), but one longer than the stash. One `stashed`
  *     lies on pages no hold guards: claimed at once, its copy's room taken at the lend, and
  *     refused where the stash has none (`stashRoomless`)
+ * @property {() => string} whyRefused  why `lend` answered -1 last
  * @property {(address: number, length: number, into: import('../internal/number-list.js').NumberList) => void} pieces  the
  *     range as runs of frames that lie together in the memory, an address and a length
  *     each, the caller's list filled: what `lend` takes whole
@@ -256,9 +252,7 @@ export function placeLending(run, stash = reservedOf(run), step = STASH_STEP){
  *
  * @param {Object} options
  * @param {Lending} options.lending
- * @param {Pick<Awaited<ReturnType<typeof import('@bottlify/cellar').createMemory>>,
- *     'identity' | 'step' | 'giveStep'>} options.run  this thread's part of the run, which the
- *     stash grows in
+ * @param {import('@bottlify/cellar').Identity} options.identity  this thread's in the run
  * @param {number} [options.ramAt]   where in the lending's memory guest address `base` lies
  * @param {number} [options.ramBytes]  the RAM's length, which bounds a lend where there is
  *     no frame table; with one, the table says where a range lies
@@ -269,7 +263,8 @@ export function placeLending(run, stash = reservedOf(run), step = STASH_STEP){
  * @param {(detail: string) => void} options.lost  a read that did not end in time:
  *     the program writes over bytes the played side has not read
  * @param {() => void} [options.beforeWait]  sends what was lent and not sent, before a
- *     claim waits for a read: its copy found no room in the stash (Cellar's `beforeWait`)
+ *     claim waits for a read: its copy found no room in the stash (Cellar's `beforeWait`);
+ *     and before this thread waits for pages of the run, which the lends pin
  * @param {() => boolean} [options.recordOpen]  whether a record is open, so nothing can be
  *     sent: a claim then waits for no lend not sent, which would never be read
  * @param {import('./read-back.js').Outside} [options.outside]  how a wait for the played side is
@@ -278,7 +273,7 @@ export function placeLending(run, stash = reservedOf(run), step = STASH_STEP){
  *     (`lending.watch`), the longest waits for room are kept with what the played side did
  * @returns {Lender}
  */
-export function createLender({ lending, run, ramAt = 0, ramBytes = 0, base = 0, frames = -1,
+export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base = 0, frames = -1,
     entryBytes = 4, frameCount = LOW_FRAMES, lost, beforeWait, recordOpen = ()=>false,
     clock, outside = wait=>wait() })
 {
@@ -287,34 +282,7 @@ export function createLender({ lending, run, ramAt = 0, ramBytes = 0, base = 0, 
     /** The wait for room under way: the watch's, when it began, and what the stash held. */
     const roomWait = { on: false, number: 0, since: 0,
         stash: /** @type {Record<string, number>} */ ({}) };
-    /** The steps the stash holds now past its first, by their place, and the most it came to. */
-    const stepped = new Map();
-    const first = lending.step ?? lending.stash;
-    /** The longest copy: its steps lie in one run, beside the first, which others share. */
-    const longest = first < lending.stash ? lending.stash - first : first;
-    const stash = { bytes: first, most: first, longest: 0, taken: 0, refused: 0 };
-    const steps = {
-        take: (/** @type {number} */ bytes)=>{
-            const at = run.step(lending.at, bytes);
-            if (at < 0)
-            {
-                stash.refused++;
-                return -1;
-            }
-            stepped.set(at, bytes);
-            stash.taken++;
-            stash.bytes += bytes;
-            stash.most = Math.max(stash.most, stash.bytes);
-            stash.longest = Math.max(stash.longest, bytes);
-            return at;
-        },
-        give: (/** @type {number} */ at)=>{
-            stash.bytes -= stepped.get(at) ?? 0;
-            stepped.delete(at);
-            run.giveStep(lending.at, at);
-        },
-    };
-    const waiting = ()=>{
+    const lender = openLender(lending, { base: 0 }, { identity, beforeWait: ()=>{
         beforeWait?.();
         if (watch && clock)
         {
@@ -323,9 +291,7 @@ export function createLender({ lending, run, ramAt = 0, ramBytes = 0, base = 0, 
             roomWait.since = clock();
             roomWait.number = watch.began();
         }
-    };
-    const lender = openLender(lending, { base: 0 }, { identity: run.identity, steps,
-        beforeWait: waiting });
+    } });
     // The table lies below anything the memory grows by: a view made once reaches it.
     const table = frames < 0 ? null
         : tableAt(bufferReaching(/** @type {WebAssembly.Memory} */ (lending.memory),
@@ -339,11 +305,7 @@ export function createLender({ lending, run, ramAt = 0, ramBytes = 0, base = 0, 
     let closed = false;
     /** The figures as they stood at the end. @type {Record<string, any> | null} */
     let atEnd = null;
-    const figures = ()=>({ ...lender.figures(), ...refusals,
-        // What the stash takes of the run now, the most it did, the longest piece asked in one,
-        // how often a step was taken, and how often there was none.
-        stashBytes: stash.bytes, stashMost: stash.most, stashLongest: stash.longest,
-        stashSteps: stash.taken, stashStepless: stash.refused,
+    const figures = ()=>({ ...lender.figures(), ...refusals, ...forRoom,
         // Blocks let go of that wait for their reads: the program's heap counts them full.
         blocksLeaving: leaving.length, blocksLeavingBytes: leavingBytes,
         longWaits: watch?.figures() ?? 'not measured' });
@@ -378,6 +340,19 @@ export function createLender({ lending, run, ramAt = 0, ramBytes = 0, base = 0, 
      */
     const refusals = { unplaced: 0, tooLong: 0, noSlot: 0, unpinned: 0, aheadRoomless: 0,
         stashRoomless: 0, stashedAtOnce: 0 };
+    let whyRefused = '';
+    /** @param {keyof typeof REFUSED} why */
+    const refuse = why=>{
+        refusals[why]++;
+        whyRefused = REFUSED[why];
+        return -1;
+    };
+    /**
+     * What a wait for a page inside a call had copied, on the program's thread: how many times,
+     * the lends and their bytes, and the milliseconds in all and at the most.
+     */
+    const forRoom = { roomCopies: 0, roomCopiedLends: 0, roomCopiedBytes: 0, roomCopiesMs: 0,
+        roomCopyMsPeak: 0 };
     /**
      * A claim that could not wait - past its limit, or on a thread that may not block -
      * said as a loss; anything else thrown on.
@@ -499,6 +474,11 @@ export function createLender({ lending, run, ramAt = 0, ramBytes = 0, base = 0, 
         }
         return true;
     };
+    /** The lends over a run copied, those the stash has room for. @param {number} place @param {number} length */
+    const stashRun = (place, length)=>{
+        lender.claim(place, length, NO_WAIT);
+        return true;
+    };
     /** @param {number} address @param {number} length */
     const claim = (address, length)=>{
         if (closed)
@@ -586,14 +566,50 @@ export function createLender({ lending, run, ramAt = 0, ramBytes = 0, base = 0, 
         claim: (address, length)=>closed || claim(address, length),
         readsInPlace: lend=>!closed && lender.readsInPlace(lend),
         closed: ()=>closed,
+        send(){
+            if (closed || unsent.length === 0)
+            {
+                return;
+            }
+            if (!recordOpen())
+            {
+                beforeWait?.();
+                return;
+            }
+            // Half a call is never played: its lends, and those of the calls before it in the
+            // batch, are copied as far as the stash has room.
+            const before = forRoom.roomCopiedLends;
+            const began = performance.now();
+            for (let k = 0; k < unsent.length; k++)
+            {
+                const lend = unsent.at(k);
+                const slot = lend % LEND_SLOTS;
+                // One copied at an earlier look is passed by.
+                if (lender.readsInPlace(lend))
+                {
+                    eachRun(starts[slot], lengths[slot], stashRun);
+                    if (!lender.readsInPlace(lend))
+                    {
+                        forRoom.roomCopiedLends++;
+                        forRoom.roomCopiedBytes += lengths[slot];
+                    }
+                }
+            }
+            if (forRoom.roomCopiedLends > before)
+            {
+                const ms = performance.now() - began;
+                forRoom.roomCopies++;
+                forRoom.roomCopiesMs += ms;
+                forRoom.roomCopyMsPeak = Math.max(forRoom.roomCopyMsPeak, ms);
+            }
+        },
         look: null,
     };
     return {
         lend(address, length, kind = 'other', ahead = false, stashed = false){
             if (length <= 0 || length > LEND_MOST)
             {
-                refusals.tooLong++;
-                return -1;
+                return refuse('tooLong');
             }
             // By the table a page may lie before the RAM's own first: away from its home, where the
             // run had one.
@@ -601,23 +617,20 @@ export function createLender({ lending, run, ramAt = 0, ramBytes = 0, base = 0, 
                 : placeIn(table, 0, address, length);
             if (at < 0)
             {
-                refusals.unplaced++;
-                return -1;
+                return refuse('unplaced');
             }
-            // One no stash would hold is never copied: it is read where it lies.
-            const copied = length <= longest;
+            // One the whole stash would not hold is never copied: it is read where it lies.
+            const copied = length <= lending.stash;
             const lend = lender.lend(ramAt - base + at, length, ahead && copied ? AHEAD
                 : stashed ? STASHED : WHOLE);
             if (lend < 0 && (stashed || ahead) && lender.figures().outstanding < LEND_SLOTS)
             {
-                refusals[stashed ? 'stashRoomless' : 'aheadRoomless']++;
-                return -1;
+                return refuse(stashed ? 'stashRoomless' : 'aheadRoomless');
             }
             if (lend < 0)
             {
                 // Cellar refuses for a slot or a pin only.
-                refusals[lender.figures().outstanding >= LEND_SLOTS ? 'noSlot' : 'unpinned']++;
-                return -1;
+                return refuse(lender.figures().outstanding >= LEND_SLOTS ? 'noSlot' : 'unpinned');
             }
             kinds[lend % LEND_SLOTS] = kind;
             lastLent[lend % LEND_SLOTS] = lend;
@@ -633,6 +646,7 @@ export function createLender({ lending, run, ramAt = 0, ramBytes = 0, base = 0, 
             }
             return lend;
         },
+        whyRefused: ()=>whyRefused,
         pieces(address, length, pieces){
             pieces.clear();
             // One past the space is one piece, which `lend` refuses.
@@ -752,6 +766,23 @@ export function createLender({ lending, run, ramAt = 0, ramBytes = 0, base = 0, 
  */
 
 /**
+ * This thread's views of a memory, from its first byte (0) and from others, one each for all who
+ * read it: a view of its own for each root kept the buffer that root had last needed, and each
+ * buffer is counted at the memory's whole length.
+ *
+ * @type {WeakMap<object, Map<number, { view: Uint8Array }>>}
+ */
+const wholeOf = new WeakMap();
+/** @param {{ buffer: ArrayBufferLike } | ArrayBufferLike} memory @param {number} from */
+const wholeFrom = (memory, from)=>{
+    const views = wholeOf.get(memory) ?? new Map();
+    wholeOf.set(memory, views);
+    const one = views.get(from) ?? { view: new Uint8Array(0) };
+    views.set(from, one);
+    return one;
+};
+
+/**
  * The reading side, on the played side's thread.
  *
  * @param {import('@bottlify/cellar').LendingMemory} lending
@@ -764,27 +795,22 @@ export function createLender({ lending, run, ramAt = 0, ramBytes = 0, base = 0, 
 export function createBorrower(lending, placed, run, lost = ()=>{}, from = 0){
     const stamps = createWriteStamps(run);
     const lends = openBorrower(lending, { base: 0 }, { identity: run.identity });
-    /**
-     * Views of the memory as long as this thread last saw it, made again where a place lies
-     * past them: the lender's thread may have grown it for that place, and a view that ends
-     * before it would give fewer bytes and say nothing. At every read of a draw, so one that
-     * reaches costs a compare.
-     *
-     * @type {Uint8Array}
-     */
-    let whole = new Uint8Array(0);
-    let past = whole;
+    // As long as this thread last saw the memory, made again where a place lies past them: the
+    // lender's thread may have grown it for that place, and a view that ends before it would give
+    // fewer bytes and say nothing. At every read of a draw, so one that reaches costs a compare.
+    const whole = wholeFrom(lending.memory, 0);
+    const past = wholeFrom(lending.memory, from);
     const held = lending.memory instanceof WebAssembly.Memory ? lending.memory
         : { buffer: lending.memory };
     return {
         lends,
         from,
-        past: end=>(past.byteLength >= end ? past
-            : (past = new Uint8Array(bufferReaching(held, from + end), from))),
+        past: end=>(past.view.byteLength >= end ? past.view
+            : (past.view = new Uint8Array(bufferReaching(held, from + end), from))),
         lost,
         stamps,
         placed,
-        memory: end=>(whole = viewReaching(whole, held, end)),
+        memory: end=>(whole.view = viewReaching(whole.view, held, end)),
         close(){
             lends.close();
             stamps.close();
