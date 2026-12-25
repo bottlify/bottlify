@@ -3744,36 +3744,28 @@ export function createGpuRenderer(services){
     const rectangles = (scene, target)=>{
         // The last answer while nothing it is made from moved: the draws of a
         // frame keep their rectangles and never change them, so they share it.
-        const v = scene.viewport;
         const box = scene.scissor;
-        const range = scene.depthRange;
-        const was = rectanglesFrom;
-        if (lastRectangles !== null && was[0] === v[0] && was[1] === v[1] && was[2] === v[2]
-            && was[3] === v[3] && was[4] === box.x0 && was[5] === box.y0 && was[6] === box.x1
-            && was[7] === box.y1 && was[8] === range[0] && was[9] === range[1]
-            && was[10] === target.width && was[11] === target.height
-            && was[12] === (target.flipped ? 1 : 0))
+        const asked = rectanglesAsked;
+        asked.set(scene.viewport);
+        asked.set(scene.depthRange, 4);
+        asked[6] = box.x0;
+        asked[7] = box.y0;
+        asked[8] = box.x1;
+        asked[9] = box.y1;
+        asked[10] = target.width;
+        asked[11] = target.height;
+        asked[12] = target.flipped ? 1 : 0;
+        if (lastRectangles !== null && sameDoubles(asked, rectanglesFrom))
         {
             return lastRectangles;
         }
-        was[0] = v[0];
-        was[1] = v[1];
-        was[2] = v[2];
-        was[3] = v[3];
-        was[4] = box.x0;
-        was[5] = box.y0;
-        was[6] = box.x1;
-        was[7] = box.y1;
-        was[8] = range[0];
-        was[9] = range[1];
-        was[10] = target.width;
-        was[11] = target.height;
-        was[12] = target.flipped ? 1 : 0;
+        rectanglesFrom.set(asked);
         lastRectangles = rectanglesOf(scene, target);
         return lastRectangles;
     };
     /** What `rectangles` last answered, and the numbers it answered from. */
     const rectanglesFrom = new Float64Array(13);
+    const rectanglesAsked = new Float64Array(13);
     /** @type {ReturnType<typeof rectanglesOf> | null} */
     let lastRectangles = null;
 
