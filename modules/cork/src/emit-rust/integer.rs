@@ -403,6 +403,9 @@ impl Emitter<'_> {
     /// Whether the register's upper bits are written over, by a `movzx` or `movsx` of itself,
     /// before anything reads them.
     fn widened_next(&self, reg: i8, size: u8) -> bool {
+        if self.cfg.precise {
+            return false;
+        }
         let block = &self.region.blocks[self.block_index];
         for one in self.region.code(block).iter().skip(self.at + 1).take(4) {
             let (to, from) = (&one.ops[0], &one.ops[1]);
@@ -708,7 +711,8 @@ impl Emitter<'_> {
 
     /// Ends the record for flags written to the word, those in `mask` cleared there.
     pub fn eager_write(&mut self, mask: u32) {
-        let left = ARITH_FLAGS & !mask & !(self.current().u as u32);
+        let undefined = if self.cfg.precise { 0 } else { self.current().u as u32 };
+        let left = ARITH_FLAGS & !mask & !undefined;
         if left & self.flags_after == 0 {
             self.b.i32(0).set(local::KIND);
             self.pending = Some(flags::Record::EAGER);

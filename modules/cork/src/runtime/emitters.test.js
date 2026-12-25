@@ -18,8 +18,8 @@ import { placeTestWorkspace } from '../testing/workspace.fixture.js';
 
 before(placeTestWorkspace);
 
-/** Regions the Rust takes, `inc eax; ret` and a loop, and one it leaves, `fbld [eax]; ret`. */
-const CODE = [[0x40, 0xc3], [0x49, 0x75, 0xfd, 0xc3], [0xdf, 0x20, 0xc3]];
+/** Regions the Rust takes, `inc eax; ret` and a loop, and one it leaves, a string compare. */
+const CODE = [[0x40, 0xc3], [0x49, 0x75, 0xfd, 0xc3], [0x66, 0x0f, 0x3a, 0x63, 0xc0, 0, 0xc3]];
 
 test('a worker given the emitter in Rust answers the same module, and what each emitted',
     { timeout: 20000 }, async()=>{
@@ -75,11 +75,11 @@ test('a worker given the emitter in Rust answers the same module, and what each 
         assert.ok(plain.module.equals(counted.module) && plain.module.equals(asked.module));
         assert.deepEqual([counted.emitters.taken.regions, counted.emitters.left.regions], [0, 3]);
         assert.deepEqual([asked.emitters.taken.regions, asked.emitters.left.regions], [2, 1]);
-        assert.deepEqual(asked.emitters.why, [['operation: fbld', 1]]);
-        assert.deepEqual(asked.emitters.layers, [['x87', 1]]);
+        assert.deepEqual(asked.emitters.why, [['operation: pcmpistri', 1]]);
+        assert.deepEqual(asked.emitters.layers, [['simd', 1]]);
         const sum = noEmitters();
         addEmitters(sum, counted.emitters);
         addEmitters(sum, asked.emitters);
-        assert.deepEqual([sum.taken.regions, sum.left.regions, sum.left.bytes, sum.layers.x87],
+        assert.deepEqual([sum.taken.regions, sum.left.regions, sum.left.bytes, sum.layers.simd],
             [2, 4, counted.emitters.left.bytes + asked.emitters.left.bytes, 1]);
     });

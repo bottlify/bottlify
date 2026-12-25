@@ -40,7 +40,10 @@ export const RUNS = [...RUN_OPTIONS, ...ALONE, ...READS_CHECKED, ...SEVERAL, ...
  * the memory is a frame short of one: the address is then joined to the index. */
 const ARM = [OPTIONS[1], RUN_OPTIONS[0], RUN_OPTIONS[1], ALONE[0]].map(options=>({ ...options,
     ramSize: RAM - PAGE, hostFeatures: { ...HOST, armHost: true, defaultNaNNegative: false } }));
-export const SETS = /** @type {any[]} */ ([...OPTIONS, ...RUNS, ...ARM]);
+/** Nothing relaxed, on hosts whose own NaN is the processor's and is not. */
+const PRECISE = [OPTIONS[1], RUN_OPTIONS[0], RUN_OPTIONS[1], ALONE[0], SEVERAL[0]].map((set, k)=>
+    ({ ...set, precise: true, hostFeatures: { ...HOST, defaultNaNNegative: k % 2 === 0 } }));
+export const SETS = /** @type {any[]} */ ([...OPTIONS, ...RUNS, ...ARM, ...PRECISE]);
 
 /** What a set of the corpus's options is to a batch: its layout and its translator's options.
  * @param {any} set */

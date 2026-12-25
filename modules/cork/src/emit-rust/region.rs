@@ -530,6 +530,10 @@ pub struct Emitter<'a> {
     loops: u32,
     folds: u32,
     relaxed: Vek<[u32; 2]>,
+    /// The instructions left out, each where its region leaves before it: its opcode, why, how its
+    /// block is come to, and whether the region's entry has a known x87 state.
+    refusals: Vek<[u32; 4]>,
+    refused: Option<Refused>,
 }
 
 /// Forms and emits the region at `entry`, its summary put in `out` from the third word on.
@@ -645,6 +649,8 @@ fn emit_region(arena: &mut Arena, config: Config, formed: &Region, copies: bool,
     let head = [function, copies.unwrap_or(u32::MAX), labels.t.address(), labels.n as u32,
         e.instructions, e.loops, e.folds, e.proofs(), e.relaxed.t.address(), e.relaxed.n as u32];
     out[4..14].copy_from_slice(&head);
+    out[39] = e.refusals.t.address();
+    out[40] = e.refusals.n as u32;
     out[14] = e.module.functions.n as u32;
     for (k, one) in e.module.functions.items().iter().enumerate() {
         out[16 + 8 * k..24 + 8 * k].copy_from_slice(&[one.declared.address(),
@@ -795,19 +801,26 @@ fn writes_low(one: &Ins) -> bool {
     one.n > 0 && to.kind == REG && to.size == 1 && !to.high && to.reg < 4
 }
 
-fn live_before(one: &Ins, after: u32) -> u32 {
+fn live_before(one: &Ins, after: u32, precise: bool) -> u32 {
     match one.shift_count() {
         0 => after,
-        count => after & !killed_by(one, count) | one.reads(),
+        count => after & !killed_by(one, count, precise) | one.reads(),
     }
 }
 
-fn killed_by(one: &Ins, count: i32) -> u32 {
-    if count == -1 || repeats_compare(one) { 0 } else { one.changed() }
+/// With nothing relaxed a flag left undefined is still what came before made it.
+fn killed_by(one: &Ins, count: i32, precise: bool) -> u32 {
+    if count == -1 || repeats_compare(one) {
+        0
+    } else if precise {
+        (one.w & !one.u) as u32
+    } else {
+        one.changed()
+    }
 }
 
 /// The flags live into each block and after each instruction (`planFlags`).
-fn plan_flags(arena: &mut Arena, region: &Region, edges: &Edges, sources: &Sources)
+fn plan_flags(arena: &mut Arena, region: &Region, edges: &Edges, sources: &Sources, precise: bool)
     -> (T<i32>, T<u16>)
 {
     let count = region.blocks.len();
@@ -818,7 +831,7 @@ fn plan_flags(arena: &mut Arena, region: &Region, edges: &Edges, sources: &Sourc
         for one in region.code(&region.blocks[i]).iter().rev() {
             let shift = one.shift_count();
             if shift != 0 {
-                let kill = killed_by(one, shift);
+                let kill = killed_by(one, shift, precise);
                 killed[i] |= kill;
                 read[i] = read[i] & !kill | one.reads();
             }
@@ -854,7 +867,7 @@ fn plan_flags(arena: &mut Arena, region: &Region, edges: &Edges, sources: &Sourc
         for (k, one) in region.code(&region.blocks[i]).iter().enumerate().rev() {
             let writes = one.changed() & live != 0 && one.shift_count() != 0;
             after[sources.start_of[i] as usize + k] = live as u16 | if writes { LIVE } else { 0 };
-            live = live_before(one, live);
+            live = live_before(one, live, precise);
         }
     }
     (live_in, after)
@@ -1015,7 +1028,7 @@ impl<'a> Emitter<'a> {
             Asked { sources, edges: Some(&layout.edges), heads,
                 check_reads: cfg.check_reads, alone: cfg.watch_writes || cfg.own_windows });
         let owed_in = owed_into(arena, &region, &layout.edges);
-        let (live_in, live_after) = plan_flags(arena, &region, &layout.edges, &sources);
+        let (live_in, live_after) = plan_flags(arena, &region, &layout.edges, &sources, cfg.precise);
         // Flat over a run, addresses of the code's own are looked at at once where it reads many.
         let fixed = |from: usize| region.blocks.items().iter().flat_map(|block| region.code(block))
             .flat_map(|one| &one.ops[from..one.n.max(from as u8) as usize])
@@ -1130,6 +1143,8 @@ impl<'a> Emitter<'a> {
             loops: 0,
             folds: 0,
             relaxed: Vek::none(),
+            refusals: Vek::none(),
+            refused: None,
             arena,
         }
     }
@@ -1226,6 +1241,8 @@ impl<'a> Emitter<'a> {
         self.loops = 0;
         self.folds = 0;
         self.relaxed = self.arena.list(256);
+        self.refusals = self.arena.list(count);
+        self.refused = None;
     }
 
     pub fn current(&self) -> &Ins {
@@ -3372,7 +3389,9 @@ impl<'a> Emitter<'a> {
         }
         self.x87_block_code(index, self.copying);
         self.self_loop = self.loops_onto_itself(index);
-        self.relaxed_flag_reads(&block);
+        if !self.cfg.precise {
+            self.relaxed_flag_reads(&block);
+        }
         if self.self_loop {
             let region = self.region;
             let code = region.code(&block);
@@ -3538,7 +3557,7 @@ impl<'a> Emitter<'a> {
         self.close();
         self.close();
         // With other executors the turns are counted by themselves, one at a time.
-        let paired = self.cfg.interrupt == 0 && many >= 2 && block.count as usize <= PAIRED_MAX;
+        let paired = self.cfg.interrupt == 0 && !self.cfg.precise && many >= 2 && block.count as usize <= PAIRED_MAX;
         if self.cfg.interrupt != 0 {
             self.b.i32(many as i32).set(turns);
         } else {
@@ -3699,6 +3718,12 @@ impl<'a> Emitter<'a> {
             self.owes_result = false;
             self.mem_plan = MemPlan::None;
             self.slot = 0;
+            if let Some(why) = self.refused.take() {
+                self.note_refusal(&one, why, index);
+                self.instructions -= 1;
+                self.exit_before(exit::UNTRANSLATED, 0);
+                self.dead = true;
+            }
             if self.dead {
                 self.forget_lows();
                 return false;
@@ -4006,6 +4031,34 @@ impl<'a> Emitter<'a> {
 
     // --- The ways out.
 
+    /// The current instruction is another's to run, nothing of it written.
+    pub fn refuse(&mut self, why: Refused) {
+        self.refused = Some(why);
+    }
+
+    fn note_refusal(&mut self, one: &Ins, why: Refused, index: usize) {
+        const ENTRY: u32 = 1;
+        const RETURNS: u32 = 2;
+        const FALLS: u32 = 4;
+        const BRANCH: u32 = 8;
+        let start = self.region.blocks[index].start;
+        let mut ways = if start == self.region.entry as u64 { ENTRY } else { 0 };
+        let blocks = self.region.blocks.items();
+        for block in blocks[..index].iter().chain(&blocks[index + 1..]) {
+            let next = block.exit.next == start;
+            ways |= match block.exit.kind {
+                Kind::Call | Kind::Trap if next => RETURNS,
+                Kind::Fallthrough | Kind::Jcc | Kind::Loop if next => FALLS,
+                _ => 0,
+            };
+            if self.region.targets(block).contains(&start) {
+                ways |= BRANCH;
+            }
+        }
+        let known = self.x87_entry_known();
+        self.refusals.push([one.opcode as u32, why as u32, ways, known as u32]);
+    }
+
     /// Leaves for the instruction at `eip`.
     pub fn exit_at(&mut self, eip: u64, kind: u32, vector: u32) {
         self.charge();
@@ -4164,7 +4217,7 @@ impl<'a> Emitter<'a> {
         if self.flags_after_of == self.current as i32 {
             let of = self.current();
             if eip == of.eip as u64 {
-                return live_before(of, self.flags_after);
+                return live_before(of, self.flags_after, self.cfg.precise);
             }
             if eip == of.eip as u64 + of.length as u64 {
                 return self.flags_after;
@@ -4271,6 +4324,15 @@ impl<'a> Emitter<'a> {
             undefined = undefined & !(one.w as u32) | one.u as u32;
         }
     }
+}
+
+/// Why an instruction is left out, by its place in `REFUSED` of `emit-rust-regions.js`.
+#[derive(Clone, Copy)]
+pub enum Refused {
+    /// What it does to the x87 stack is not followed.
+    NoStep = 0,
+    /// Where the stack is is not known.
+    NoState = 1,
 }
 
 enum Reach {

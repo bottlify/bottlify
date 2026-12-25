@@ -48,6 +48,7 @@ mod tables;
 mod told;
 mod x87;
 mod x87_plan;
+mod x87_precise;
 mod x87_stack;
 
 use arena::{Arena, T};
@@ -97,7 +98,7 @@ pub enum Why {
 
 /// The answer's words, which JavaScript reads: why, the operation or the place it was refused
 /// at, the module's place and length, then the summary.
-const ANSWER: usize = 39;
+const ANSWER: usize = 41;
 static mut OUT: [u32; ANSWER] = [0; ANSWER];
 static mut ARENA: Arena = Arena::new();
 /// The same of the region formed last, that region, and where the room past it begins.
