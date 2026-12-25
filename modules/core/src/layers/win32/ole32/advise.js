@@ -17,7 +17,6 @@
 
 import { publishEnumerator } from './enumerator.js';
 import { FORMATETC, STATDATA, STGMEDIUM, SLOT, createOleUtil } from './oleutil.js';
-import { wholeAddress } from '../common/pointers.js';
 
 const S_OK = 0;
 const E_OUTOFMEMORY = 0x8007000e | 0;
@@ -183,7 +182,7 @@ export function createAdviseFunctions(env){
             sig: 'HRESULT CreateDataAdviseHolder(LPDATAADVISEHOLDER *ppDAHolder)',
             /** @param {number[]} args */
             handler: ([out])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -229,7 +228,7 @@ export function createAdviseFunctions(env){
                                     // The target device is the caller's; the copy keeps none.
                                     copy.fill(0, F.ptd, F.ptd + guest.pointerSize);
                                     const connection = await sinks.add(sink,
-                                        advf >>> 0, copy);
+                                        advf, copy);
                                     if (out_ !== 0)
                                     {
                                         guest.set32(out_, connection.id);
@@ -266,13 +265,13 @@ export function createAdviseFunctions(env){
                                     + 'dwReserved, DWORD advf)',
                                 name: 'SendOnDataChange',
                                 invoke: (_self, [data, , advf])=>
-                                    send(data, advf >>> 0, env.callerThread()),
+                                    send(data, advf, env.callerThread()),
                             },
                         ],
                     }],
                     lastRelease: ()=>sinks.clear(),
                     destroy: ()=>void sinks.clear(),
-                }, wholeAddress(out));
+                }, out);
             },
         },
 
@@ -284,7 +283,7 @@ export function createAdviseFunctions(env){
             sig: 'HRESULT CreateOleAdviseHolder(LPOLEADVISEHOLDER *ppOAHolder)',
             /** @param {number[]} args */
             handler: ([out])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -355,7 +354,7 @@ export function createAdviseFunctions(env){
                     }],
                     lastRelease: ()=>sinks.clear(),
                     destroy: ()=>void sinks.clear(),
-                }, wholeAddress(out));
+                }, out);
             },
         },
     };

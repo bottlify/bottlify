@@ -620,12 +620,12 @@ export function createSpawnFunctions(host){
                 host.setLastError(ERROR_NOT_SUPPORTED);
                 return 0;
             }
-            if ((size >>> 0) < path.length + 1)
+            if (size < path.length + 1)
             {
                 host.setLastError(ERROR_INSUFFICIENT_BUFFER);
                 return 0;
             }
-            guest.setText(wholeAddress(buffer), path, wide);
+            guest.setText(buffer, path, wide);
             return path.length;
         },
     });
@@ -650,12 +650,12 @@ export function createSpawnFunctions(host){
             {
                 return 0;
             }
-            if ((flags >>> 0) & ~PROCESS_NAME_NATIVE)
+            if (flags & ~PROCESS_NAME_NATIVE)
             {
                 host.setLastError(ERROR_INVALID_PARAMETER);
                 return 0;
             }
-            const native = (flags >>> 0) === PROCESS_NAME_NATIVE;
+            const native = flags === PROCESS_NAME_NATIVE;
             const path = native ? host.nativePath?.(named) ?? null : named;
             if (path === null)
             {
@@ -663,19 +663,19 @@ export function createSpawnFunctions(host){
                 host.setLastError(ERROR_NOT_SUPPORTED);
                 return 0;
             }
-            const room = guest.u32(wholeAddress(size));
+            const room = guest.u32(size);
             if (room < path.length + 1)
             {
                 host.setLastError(ERROR_INSUFFICIENT_BUFFER);
                 return 0;
             }
-            if ((buffer >>> 0) === 0)
+            if (buffer === 0)
             {
                 host.setLastError(ERROR_INVALID_PARAMETER);
                 return 0;
             }
-            guest.setText(wholeAddress(buffer), path, wide);
-            guest.set32(wholeAddress(size), path.length);
+            guest.setText(buffer, path, wide);
+            guest.set32(size, path.length);
             return 1;
         },
     });
@@ -856,9 +856,9 @@ export function createSpawnFunctions(host){
         environment = 0, inherit = false)=>
     {
         // Cleared first: a call that fails leaves no handle or id in it.
-        if ((information >>> 0) !== 0)
+        if (information !== 0)
         {
-            guest.fill(wholeAddress(information), 0, INFORMATION.SIZE);
+            guest.fill(information, 0, INFORMATION.SIZE);
         }
         const refused = createRefusal(named, line);
         if (refused !== 0)
@@ -880,7 +880,7 @@ export function createSpawnFunctions(host){
             return 0;
         }
         // The jobs it is to be made in: each must be a job (ERROR_INVALID_HANDLE).
-        const listedHandles = attributeHandles(wholeAddress(startup), flags,
+        const listedHandles = attributeHandles(startup, flags,
             PROC_THREAD_ATTRIBUTE_JOB_LIST);
         const jobList = listedHandles ? host.jobsListed?.(listedHandles) ?? null : [];
         if (jobList === null)
@@ -914,16 +914,16 @@ export function createSpawnFunctions(host){
             ...standard.consoleHandles ? { consoleHandles: standard.consoleHandles } : {},
             // What the child's GetStartupInfo answers: values, since the child
             // may be built on another thread from what crosses to it.
-            startup: wholeAddress(startup) === 0 ? null : readStartupInfo(
-                guest, wholeAddress(startup),
+            startup: startup === 0 ? null : readStartupInfo(
+                guest, startup,
                 address=>(wide ? guest.wstr(address, WHOLE_NAME * 2)
                     : guest.cstr(address, WHOLE_NAME)),
                 host.startup?.()?.desktop ?? null),
             // Its parent, which its own snapshot names.
             parentId: (otherParent ? otherParent.id : host.processId ?? 0) >>> 0,
             // The block asked for, or this process's variables as they are now.
-            environment: (environment >>> 0) === 0 ? host.environment?.() ?? null
-                : environmentBlock(environment >>> 0, (flags & CREATE_UNICODE_ENVIRONMENT) !== 0),
+            environment: environment === 0 ? host.environment?.() ?? null
+                : environmentBlock(environment, (flags & CREATE_UNICODE_ENVIRONMENT) !== 0),
             // The handles it inherits, under the numbers this process has
             // them by, and the duplicates of its standard handles a console
             // child takes; a child in a worker of its own takes its open
@@ -950,12 +950,12 @@ export function createSpawnFunctions(host){
             host.setLastError(made.refused);
             return 0;
         }
-        if ((information >>> 0) !== 0)
+        if (information !== 0)
         {
-            guest.setPtr(wholeAddress(information) + INFORMATION.PROCESS, made.handle);
-            guest.setPtr(wholeAddress(information) + INFORMATION.THREAD, made.threadHandle);
-            guest.set32(wholeAddress(information) + INFORMATION.PROCESS_ID, made.id);
-            guest.set32(wholeAddress(information) + INFORMATION.THREAD_ID, made.threadId);
+            guest.setPtr(information + INFORMATION.PROCESS, made.handle);
+            guest.setPtr(information + INFORMATION.THREAD, made.threadHandle);
+            guest.set32(information + INFORMATION.PROCESS_ID, made.id);
+            guest.set32(information + INFORMATION.THREAD_ID, made.threadId);
         }
         host.setLastError(ERROR_SUCCESS);
         return 1;
@@ -979,13 +979,13 @@ export function createSpawnFunctions(host){
             /** @param {number[]} args */
             handler: ([application, commandLine, , , inherit, flags, environment, directory,
                 startup, information])=>create(
-                wholeAddress(application) === 0 ? null : guest.cstr(wholeAddress(application),
+                application === 0 ? null : guest.cstr(application,
                     WHOLE_NAME),
-                wholeAddress(commandLine) === 0
+                commandLine === 0
                     ? ''
-                    : guest.cstr(wholeAddress(commandLine), MAX_COMMAND_LINE),
-                flags >>> 0, information, startup,
-                wholeAddress(directory) === 0 ? '' : guest.cstr(wholeAddress(directory),
+                    : guest.cstr(commandLine, MAX_COMMAND_LINE),
+                flags, information, startup,
+                directory === 0 ? '' : guest.cstr(directory,
                     WHOLE_NAME),
                 false, environment, inherit !== 0),
         },
@@ -999,13 +999,13 @@ export function createSpawnFunctions(host){
             /** @param {number[]} args */
             handler: ([application, commandLine, , , inherit, flags, environment, directory,
                 startup, information])=>create(
-                (application >>> 0) === 0 ? null
-                    : guest.wstr(wholeAddress(application), WHOLE_NAME * 2),
-                (commandLine >>> 0) === 0
+                application === 0 ? null
+                    : guest.wstr(application, WHOLE_NAME * 2),
+                commandLine === 0
                     ? ''
-                    : guest.wstr(wholeAddress(commandLine), MAX_COMMAND_LINE * 2),
-                flags >>> 0, information, startup,
-                (directory >>> 0) === 0 ? '' : guest.wstr(wholeAddress(directory),
+                    : guest.wstr(commandLine, MAX_COMMAND_LINE * 2),
+                flags, information, startup,
+                directory === 0 ? '' : guest.wstr(directory,
                     WHOLE_NAME * 2),
                 true, environment, inherit !== 0),
         },
@@ -1023,7 +1023,6 @@ export function createSpawnFunctions(host){
                 + 'DWORD dwProcessId)',
             /** @param {number[]} args */
             handler: ([desired, inherit, id])=>{
-                const wanted = id >>> 0;
                 // The handle carries the rights asked for, which the memory and
                 // thread calls through it check (`process-target.js`).
                 const access = grantedAccess('process', desired);
@@ -1036,7 +1035,7 @@ export function createSpawnFunctions(host){
                 const kept = process=>kernel.handles.open('process', process, access.granted,
                     inherit !== 0 ? HANDLE_FLAG_INHERIT : 0);
                 // The same default GetCurrentProcessId falls back to.
-                if (wanted === ((host.processId ?? 0x1000) >>> 0))
+                if (id === ((host.processId ?? 0x1000) >>> 0))
                 {
                     // A real handle, never the pseudo-handle: a browser opens
                     // itself to hand the handle to a child it starts, and in
@@ -1044,13 +1043,13 @@ export function createSpawnFunctions(host){
                     // parent holds is the one every process waits on; a
                     // process nobody started has none, and its own handle is
                     // the pseudo-handle's object.
-                    const self = kernel.processes.find(wanted)
+                    const self = kernel.processes.find(id)
                         ?? { kind: 'process', current: true, imagePath: host.imagePath?.() ?? '' };
                     return kept(self);
                 }
                 // A child, or any process of the run on this thread: a crash
                 // reporter opens the client that asked it for a dump.
-                const child = kernel.processes.find(wanted);
+                const child = kernel.processes.find(id);
                 if (!child)
                 {
                     host.setLastError(ERROR_INVALID_PARAMETER);
@@ -1071,23 +1070,23 @@ export function createSpawnFunctions(host){
                 + 'DWORD dwAttributeCount, DWORD dwFlags, PSIZE_T lpSize)',
             /** @param {number[]} args */
             handler: ([list, count, flags, size])=>{
-                if ((flags >>> 0) !== 0 || wholeAddress(size) === 0)
+                if (flags !== 0 || size === 0)
                 {
                     host.setLastError(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                const needed = LIST.SIZE + (count >>> 0) * ENTRY.SIZE;
-                const room = guest.ptr(wholeAddress(size));
-                guest.setPtr(wholeAddress(size), needed);
-                if (wholeAddress(list) === 0 || room < needed)
+                const needed = LIST.SIZE + count * ENTRY.SIZE;
+                const room = guest.ptr(size);
+                guest.setPtr(size, needed);
+                if (list === 0 || room < needed)
                 {
                     host.setLastError(ERROR_INSUFFICIENT_BUFFER);
                     return 0;
                 }
-                guest.set32(wholeAddress(list) + LIST.MASK, 0);
-                guest.set32(wholeAddress(list) + LIST.ROOM, count >>> 0);
-                guest.set32(wholeAddress(list) + LIST.COUNT, 0);
-                guest.setPtr(wholeAddress(list) + LIST.UNKNOWN, 0);
+                guest.set32(list + LIST.MASK, 0);
+                guest.set32(list + LIST.ROOM, count);
+                guest.set32(list + LIST.COUNT, 0);
+                guest.setPtr(list + LIST.UNKNOWN, 0);
                 return 1;
             },
         },
@@ -1103,38 +1102,36 @@ export function createSpawnFunctions(host){
             /** @param {number[]} args */
             handler: ([list, , attribute, value, size])=>{
                 const wanted = wholeAddress(attribute);
-                const length = size >>> 0;
                 const fits = ATTRIBUTE_SIZES.get(wanted);
                 if (!fits)
                 {
                     host.setLastError(ERROR_NOT_SUPPORTED);
                     return 0;
                 }
-                if (!fits(length, width))
+                if (!fits(size, width))
                 {
                     host.setLastError(ERROR_BAD_LENGTH);
                     return 0;
                 }
-                const at = wholeAddress(list);
-                const mask = guest.u32(at + LIST.MASK);
+                const mask = guest.u32(list + LIST.MASK);
                 const bit = (1 << (wanted & 0xffff)) >>> 0;
                 if ((mask & bit) !== 0)
                 {
                     host.setLastError(ERROR_OBJECT_NAME_EXISTS);
                     return 0;
                 }
-                const count = guest.u32(at + LIST.COUNT);
-                if (count >= guest.u32(at + LIST.ROOM))
+                const count = guest.u32(list + LIST.COUNT);
+                if (count >= guest.u32(list + LIST.ROOM))
                 {
                     host.setLastError(ERROR_GEN_FAILURE);
                     return 0;
                 }
-                const entry = at + LIST.SIZE + count * ENTRY.SIZE;
+                const entry = list + LIST.SIZE + count * ENTRY.SIZE;
                 guest.setPtr(entry + ENTRY.ATTRIBUTE, wanted);
-                guest.setPtr(entry + ENTRY.LENGTH, length);
-                guest.setPtr(entry + ENTRY.VALUE, wholeAddress(value));
-                guest.set32(at + LIST.COUNT, count + 1);
-                guest.set32(at + LIST.MASK, (mask | bit) >>> 0);
+                guest.setPtr(entry + ENTRY.LENGTH, size);
+                guest.setPtr(entry + ENTRY.VALUE, value);
+                guest.set32(list + LIST.COUNT, count + 1);
+                guest.set32(list + LIST.MASK, (mask | bit) >>> 0);
                 return 1;
             },
         },
@@ -1154,15 +1151,14 @@ export function createSpawnFunctions(host){
             sig: 'BOOL ProcessIdToSessionId(DWORD dwProcessId, DWORD *pSessionId)',
             /** @param {number[]} args */
             handler: ([id, out])=>{
-                const wanted = id >>> 0;
-                const known = wanted === ((host.processId ?? 0x1000) >>> 0)
-                    || hasChildProcess(kernel, wanted);
-                if (!known || wholeAddress(out) === 0)
+                const known = id === ((host.processId ?? 0x1000) >>> 0)
+                    || hasChildProcess(kernel, id);
+                if (!known || out === 0)
                 {
                     host.setLastError(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                guest.set32(wholeAddress(out), INTERACTIVE_SESSION);
+                guest.set32(out, INTERACTIVE_SESSION);
                 return 1;
             },
         },
@@ -1186,9 +1182,9 @@ export function createSpawnFunctions(host){
             sig: 'UINT WinExec(LPCSTR lpCmdLine, UINT uCmdShow)',
             /** @param {number[]} args */
             handler: ([commandLine])=>{
-                const line = wholeAddress(commandLine) === 0
+                const line = commandLine === 0
                     ? ''
-                    : guest.cstr(wholeAddress(commandLine), MAX_COMMAND_LINE);
+                    : guest.cstr(commandLine, MAX_COMMAND_LINE);
                 if (!record('', line, 0))
                 {
                     host.setLastError(ERROR_FILE_NOT_FOUND);

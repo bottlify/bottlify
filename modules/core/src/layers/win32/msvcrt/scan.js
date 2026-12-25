@@ -23,9 +23,8 @@
 
 import { scanInteger, scanFloat, scanStandardDecimal } from './convert.js';
 import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
-import { wholeAddress } from '../common/pointers.js';
 import { utf16, utf16z } from '../common/utf16.js';
-import { VARIADIC_SLOTS, variadic } from './cdecl.js';
+import { cdecl } from './cdecl.js';
 
 const MAX_STRING = 1 << 20;
 
@@ -633,28 +632,18 @@ export const STANDARD_SCAN = Symbol('standard scans');
  */
 export const KERNEL_SCAN = Symbol('kernel scan');
 
+/** How many of a scan's pointers are read, since a `va_list` carries no count. */
+const MOST_POINTERS = 32;
+
 /**
- * sscanf's handler over a `va_list`: what the code in the guest
- * (`inguest-scan.js`) hands over, the places read from the list's slots as
- * the conversions come to them and no more of them than sscanf's own handler
- * reads.
+ * The pointers a scan stores through, one at each call, from its `va_list`: each slot whole.
  *
- * @param {ScanHost} host
- * @returns {(args: number[]) => number}
+ * @param {import('../common/guest.js').Guest} guest @param {number} list
  */
-export function listScanHandler(host){
-    const { guest } = host;
-    const store = createScanStore(host);
-    const slotBytes = guest.pointerSize;
-    return ([input, format, list])=>{
-        let taken = 0;
-        return runScan(guest.cstr(input, MAX_STRING), guest.cstr(format, MAX_STRING),
-            // Each slot a pointer of the process's width, whole: a place past
-            // 4 GiB is stored through there.
-            ()=>(taken >= VARIADIC_SLOTS ? 0
-                : guest.ptr(wholeAddress(list) + slotBytes * taken++)),
-            store, { pointerBytes: slotBytes });
-    };
+export function pointersOf(guest, list){
+    let taken = 0;
+    return ()=>(taken >= MOST_POINTERS ? 0
+        : guest.ptr(list + guest.pointerSize * taken++));
 }
 
 /**
@@ -670,7 +659,7 @@ export function createScanFunctions(host){
     const store = createScanStore(host);
 
     /**
-     * @param {string} sig @param {number} fixed  Slots before the variadic tail begins.
+     * @param {string} sig  Its format the last before the `...`.
      * @param {(args: number[]) => string} inputOf
      * @param {(pointer: number) => string} [formatOf]
      * @param {boolean} [wide]
@@ -678,11 +667,11 @@ export function createScanFunctions(host){
      * @param {boolean} [standard]
      * @param {boolean} [floats]
      */
-    const scanf = (sig, fixed, inputOf, formatOf = narrowAt, wide = false, secure = false,
-        standard = false, floats = true)=>variadic(sig, args=>{
-        let taken = fixed;
-        const assigned = runScan(inputOf(args), formatOf(args[fixed - 1]),
-            ()=>args[taken++] ?? 0, store,
+    const scanf = (sig, inputOf, formatOf = narrowAt, wide = false, secure = false,
+        standard = false, floats = true)=>cdecl(sig, args=>{
+        const [format, list] = args.slice(-2);
+        const assigned = runScan(inputOf(args), formatOf(format),
+            pointersOf(guest, list), store,
             { wide, secure, standard, floats, pointerBytes: guest.pointerSize });
         // msvcrt's wide scan answers no input with nothing assigned, not
         // with EOF, as the later runtimes do.
@@ -693,7 +682,7 @@ export function createScanFunctions(host){
     return {
         sscanf: scanf(
             'int sscanf(const char *buffer, const char *format, ...)',
-            2, args=>narrowAt(args[0])),
+            args=>narrowAt(args[0])),
 
         /**
          * The count bounds the input rather than the output, so a buffer that
@@ -701,41 +690,41 @@ export function createScanFunctions(host){
          */
         _snscanf: scanf(
             'int _snscanf(const char *buffer, size_t count, const char *format, ...)',
-            3, args=>narrowAt(args[0]).slice(0, args[1] >>> 0)),
+            args=>narrowAt(args[0]).slice(0, args[1] >>> 0)),
 
         sscanf_s: scanf(
             'int sscanf_s(const char *buffer, const char *format, ...)',
-            2, args=>narrowAt(args[0]), narrowAt, false, true),
+            args=>narrowAt(args[0]), narrowAt, false, true),
 
         [KERNEL_SCAN]: scanf(
             'int sscanf(const char *buffer, const char *format, ...)',
-            2, args=>narrowAt(args[0]), narrowAt, false, false, false, false),
+            args=>narrowAt(args[0]), narrowAt, false, false, false, false),
 
         // The universal runtime's string scans (`runScan`'s `standard`), the
         // count bounding the input or not, secure or not.
         [STANDARD_SCAN]: {
             sscanf: scanf(
                 'int sscanf(const char *buffer, const char *format, ...)',
-                2, args=>narrowAt(args[0]), narrowAt, false, false, true),
+                args=>narrowAt(args[0]), narrowAt, false, false, true),
             sscanf_s: scanf(
                 'int sscanf_s(const char *buffer, const char *format, ...)',
-                2, args=>narrowAt(args[0]), narrowAt, false, true, true),
+                args=>narrowAt(args[0]), narrowAt, false, true, true),
             _snscanf: scanf(
                 'int _snscanf(const char *buffer, size_t count, const char *format, ...)',
-                3, args=>narrowAt(args[0]).slice(0, args[1] >>> 0), narrowAt,
+                args=>narrowAt(args[0]).slice(0, args[1] >>> 0), narrowAt,
                 false, false, true),
             _snscanf_s: scanf(
                 'int _snscanf_s(const char *input, size_t length, const char *format, ...)',
-                3, args=>narrowAt(args[0]).slice(0, args[1] >>> 0), narrowAt, false, true, true),
+                args=>narrowAt(args[0]).slice(0, args[1] >>> 0), narrowAt, false, true, true),
         },
 
         /** %s and %c store wide text here, %S, %C and an h narrow. */
         swscanf: scanf(
             'int swscanf(const wchar_t *buffer, const wchar_t *format, ...)',
-            2, args=>unitsAt(args[0]), unitsAt, true),
+            args=>unitsAt(args[0]), unitsAt, true),
 
         swscanf_s: scanf(
             'int swscanf_s(const wchar_t *buffer, const wchar_t *format, ...)',
-            2, args=>unitsAt(args[0]), unitsAt, true, true),
+            args=>unitsAt(args[0]), unitsAt, true, true),
     };
 }

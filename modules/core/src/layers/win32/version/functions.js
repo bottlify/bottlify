@@ -418,13 +418,13 @@ export function createVersionFunctions(host){
             {
                 return 0;
             }
-            if ((length >>> 0) < resource.length)
+            if (length < resource.length)
             {
                 fail(ERROR_RESOURCE_TYPE_NOT_FOUND);
                 return 0;
             }
             guest.setBytes(data, resource);
-            if (ansi && (length >>> 0) >= resource.length + scratchFor(resource.length))
+            if (ansi && length >= resource.length + scratchFor(resource.length))
             {
                 guest.setBytes(data + resource.length, ROOM_MARK);
             }
@@ -555,7 +555,7 @@ export function createVersionFunctions(host){
             /** @param {number[]} args */
             handler: ([flags, fileName, , appDir, curDir, curDirLen, destDir, destDirLen])=>{
                 const leaf = narrow(fileName);
-                const shared = ((flags >>> 0) & VFFF_ISSHAREDFILE) !== 0;
+                const shared = (flags & VFFF_ISSHAREDFILE) !== 0;
                 const application = narrow(appDir);
                 const destination = shared ? SYSTEM_DIRECTORY : application;
                 // Where OpenFile would find a copy: the program's directory, the
@@ -711,7 +711,7 @@ export function createVersionFunctions(host){
                         : installed(poured);
                 }) ?? VIF_CANNOTREADSRC;
                 if (!files.stat(destination)?.exists
-                    || ((flags >>> 0) & VIFF_FORCEINSTALL) !== 0)
+                    || (flags & VIFF_FORCEINSTALL) !== 0)
                 {
                     return install();
                 }

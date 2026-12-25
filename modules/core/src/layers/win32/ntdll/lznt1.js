@@ -6,7 +6,6 @@
 
 import { ByteRange, roomDenied } from '../../../system/byte-range.js';
 import { byteAt, guestInput } from '../kernel32/byte-input.js';
-import { wholeAddress } from '../common/pointers.js';
 
 /**
  * LZNT1, the compression NTFS and the Rtl compression calls use, as
@@ -332,8 +331,8 @@ function refused(format){
 export function createCompressionFunctions(host){
     const { guest } = host;
     /** @param {number} address @param {number} length */
-    const read = (address, length)=>((length >>> 0) === 0 ? new Uint8Array(0)
-        : guestInput(guest, wholeAddress(address), length >>> 0));
+    const read = (address, length)=>(length === 0 ? new Uint8Array(0)
+        : guestInput(guest, address, length));
 
     /**
      * Decompresses into the caller's buffer: RtlDecompressBuffer's body, and
@@ -351,7 +350,7 @@ export function createCompressionFunctions(host){
         const output = new ByteRange(guest.run);
         try
         {
-            const result = decompress(read(input, length), room >>> 0, output, offset, fragment);
+            const result = decompress(read(input, length), room, output, offset, fragment);
             if ('bad' in result)
             {
                 return STATUS_BAD_COMPRESSION_BUFFER;
@@ -359,9 +358,9 @@ export function createCompressionFunctions(host){
             const { bytes } = result;
             if (bytes.length > 0)
             {
-                guest.setBytes(wholeAddress(out), bytes);
+                guest.setBytes(out, bytes);
             }
-            guest.set32(wholeAddress(final), bytes.length);
+            guest.set32(final, bytes.length);
             return STATUS_SUCCESS;
         }
         catch (e){
@@ -388,8 +387,8 @@ export function createCompressionFunctions(host){
                 {
                     return refusal;
                 }
-                guest.set32(wholeAddress(buffer), WORKSPACE);
-                guest.set32(wholeAddress(fragment), FRAGMENT_WORKSPACE);
+                guest.set32(buffer, WORKSPACE);
+                guest.set32(fragment, FRAGMENT_WORKSPACE);
                 return STATUS_SUCCESS;
             },
         },
@@ -410,16 +409,16 @@ export function createCompressionFunctions(host){
                 const output = new ByteRange(guest.run);
                 try
                 {
-                    const packed = compress(read(input, length), output, room >>> 0);
-                    if (packed.length > (room >>> 0))
+                    const packed = compress(read(input, length), output, room);
+                    if (packed.length > room)
                     {
                         return STATUS_BUFFER_TOO_SMALL;
                     }
                     if (packed.length > 0)
                     {
-                        guest.setBytes(wholeAddress(out), packed);
+                        guest.setBytes(out, packed);
                     }
-                    guest.set32(wholeAddress(final), packed.length);
+                    guest.set32(final, packed.length);
                     return STATUS_SUCCESS;
                 }
                 catch (e){
@@ -466,7 +465,7 @@ export function createCompressionFunctions(host){
                 + 'PUCHAR CompressedBuffer, ULONG CompressedBufferSize, ULONG FragmentOffset, '
                 + 'PULONG FinalUncompressedSize, PVOID WorkSpace)',
             /** @param {number[]} args */
-            handler: args=>decompressInto(args, args[5] >>> 0, true, args[6]),
+            handler: args=>decompressInto(args, args[5], true, args[6]),
         },
     };
 }

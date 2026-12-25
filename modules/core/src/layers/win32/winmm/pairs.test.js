@@ -194,5 +194,4 @@ gatePairs(side, {
         s.call('mciGetDeviceIDFromElementID', 1, s.put(text)),
 }, 23, {
     mmioOpen: 'mmio lays MMIOINFO out for a 32-bit process and cuts a block it allocates',
-    mmioRename: 'the same',
 });

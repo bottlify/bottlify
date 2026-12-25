@@ -37,6 +37,40 @@ import { grainsOf, zero } from '@bottlify/cellar';
  */
 export const roomFor = length=>grainsOf(Math.max(1, length));
 
+/** How many frames shown a room is judged by: two seconds at 60 a second. */
+export const SETTLE_FRAMES = 120;
+
+/**
+ * Whether what is kept from frame to frame is still of a size with its use: a room made for a
+ * level's load stayed at that size as the game was played. Judged once in `SETTLE_FRAMES`, so
+ * one used every frame, or grown by doubling, is never given back to be asked for again.
+ */
+export class Use {
+    /** The most used in one go since it was last judged, and the frames since. */
+    most = 0;
+    frames = 0;
+
+    /** @param {number} amount */
+    took(amount){
+        this.most = Math.max(this.most, amount);
+    }
+
+    /**
+     * A frame shown: the most used of late where `kept` is over twice that, or -1 to keep it.
+     *
+     * @param {number} kept
+     */
+    settled(kept){
+        if (++this.frames < SETTLE_FRAMES)
+        {
+            return -1;
+        }
+        const { most } = this;
+        this.frames = this.most = 0;
+        return kept > 2 * most ? most : -1;
+    }
+}
+
 /**
  * Memory of `length` bytes held under `key`, or null (or the cache's `NoRoom`
  * thrown, where it was `urgent`) where there is none to hold: a `CacheSpace`'s `hold`.
@@ -57,6 +91,8 @@ const URGENT = Object.freeze({ urgent: true });
  * @property {(length: number) => Uint8Array} bytes  a view of `length` bytes, valid until the
  *     next `bytes` of this scratch or its `release`; `NoRoom` thrown where the cache has none
  * @property {() => void} release  its room let go; a later `bytes` holds one anew
+ * @property {() => void} shown  a frame was shown, said by a holder that reads no view past the
+ *     call that asked for it: a room far larger than its use of late is let go of (`Use`)
  */
 
 /**
@@ -85,7 +121,7 @@ const URGENT = Object.freeze({ urgent: true });
  * @property {number} heldBytes  their bytes
  * @property {number} grows  rooms made larger
  * @property {number} refused  rooms the cache had no room for (`NoRoom`)
- * @property {Record<string, { held: number, bytes: number }>} byName  held now, by name
+ * @property {ByName} byName  held now, by name, and the most bytes each name came to
  */
 
 /**
@@ -183,17 +219,113 @@ export class NoRoom extends RangeError {
     }
 }
 
+/** @typedef {Record<string, { held: number, bytes: number, most: number }>} ByName */
+
+/**
+ * What several holders hold by name, the most bytes first: one line, which a report keeps where
+ * it drops a deeper structure.
+ *
+ * @param {ByName[]} holders
+ */
+export const heldLine = holders=>{
+    /** @type {ByName} */
+    const all = {};
+    for (const [name, { held, bytes, most }] of holders.flatMap(Object.entries))
+    {
+        const one = all[name] ??= { held: 0, bytes: 0, most: 0 };
+        one.held += held;
+        one.bytes += bytes;
+        one.most += most;
+    }
+    const mib = (/** @type {number} */ bytes)=>(bytes / (1 << 20)).toFixed(2);
+    return Object.entries(all).sort(([, one], [, two])=>two.bytes - one.bytes)
+        .map(([name, { held, bytes, most }])=>
+            `${name} ${held}: ${mib(bytes)} MiB (most ${mib(most)})`).join('; ') || 'nothing';
+};
+
+/** The bytes of a reserve: as much as the largest room a frame asks for in one piece. */
+export const RESERVE_BYTES = 1 << 20;
+/** How long after a wait for room that brought none another may be made with no frame shown. */
+const WAIT_AGAIN_MS = 1000;
+
+/**
+ * Room held for the moment the cache refuses some, which in the middle of a frame costs a draw,
+ * or an upload nobody sends again. The one refused has its place at once, and it is held anew
+ * when there is room. One a thread, for every holder: it says too who may wait for others' room,
+ * so that a frame makes one wait of up to a second that brings none, not one a room.
+ *
+ * @param {Hold} hold  under names of its holder's
+ * @param {number} [bytes] @param {() => number} [now]
+ */
+export function createReserve(hold, bytes = RESERVE_BYTES, now = ()=>performance.now()){
+    /** @type {ReturnType<Hold>} */
+    let held = null;
+    const counts = { given: 0, waits: 0 };
+    /** When a wait last brought no room, in the frame not shown yet. */
+    let waitedAt = -Infinity;
+    return {
+        bytes,
+        /** Whether a room refused may be waited for. */
+        mayWait: ()=>now() - waitedAt >= WAIT_AGAIN_MS,
+        /** A wait brought no room. */
+        waited(){
+            counts.waits++;
+            waitedAt = now();
+        },
+        /** A frame was shown: the next may wait, and has a reserve if there is room for one. */
+        shown(){
+            waitedAt = -Infinity;
+            this.keep();
+        },
+        /** Holds it where it is not, if there is room without waiting. */
+        keep(){
+            try
+            {
+                held ??= hold('reserve', bytes) ?? null;
+            }
+            catch (e){
+                if (/** @type {any} */ (e)?.name !== 'NoRoom')
+                {
+                    throw e;
+                }
+            }
+        },
+        /** Gives its place up for a room of `size`: whether that may help. @param {number} size */
+        give(size){
+            if (held === null || size > bytes)
+            {
+                return false;
+            }
+            held.release();
+            held = null;
+            counts.given++;
+            return true;
+        },
+        release(){
+            held?.release();
+            held = null;
+        },
+        figures: ()=>({ ...counts, held: held !== null }),
+        /** As a report's line has it, beside the rooms (`heldLine`). */
+        line: ()=>`reserve ${held === null ? 'none' : `${(bytes / (1 << 20)).toFixed(2)} MiB`}`
+            + ` (given up ${counts.given} times, ${counts.waits} waits for nothing)`,
+    };
+}
+
+/** @typedef {ReturnType<typeof createReserve>} Reserve */
+
 /**
  * The scratches of one holder of the run's cache, held through `hold`; with
  * none (no cache under the holder), every room refused.
  *
  * @param {Hold | null} hold
+ * @param {Reserve | null} [reserve]  the thread's, given up for a room refused
  */
-export function createScratches(hold){
+export function createScratches(hold, reserve = null){
     const counts = { scratches: 0, holds: 0, held: 0, heldBytes: 0, grows: 0, refused: 0 };
     /** @type {SpareFigures} */
     const spare = { rooms: 0, bytes: 0, asked: {}, taken: {} };
-    /** Rooms held now by the name asked. @type {Map<string, { held: number, bytes: number }>} */
+    /** Rooms held now by the name asked. @type {Map<string, ByName[string]>} */
     const byName = new Map();
     /**
      * A room of `name` held (`sign` 1) or let go of (-1).
@@ -206,11 +338,12 @@ export function createScratches(hold){
         let one = byName.get(name);
         if (one === undefined)
         {
-            one = { held: 0, bytes: 0 };
+            one = { held: 0, bytes: 0, most: 0 };
             byName.set(name, one);
         }
         one.held += sign;
         one.bytes += sign * size;
+        one.most = Math.max(one.most, one.bytes);
     };
     /**
      * The scratches and holds holding a room now, for `releaseAll`.
@@ -329,29 +462,49 @@ export function createScratches(hold){
         }
         return best < 0 ? null : unspare(best);
     };
+    /** Why the cache refused a room last, in its own words. @type {string | undefined} */
+    let why;
+    /**
+     * @param {string} key @param {number} size @param {{ urgent: boolean }} [asked]
+     * @returns {ReturnType<Hold>}  null where it is refused
+     */
+    const ask = (key, size, asked)=>{
+        try
+        {
+            return hold?.(key, size, asked) ?? null;
+        }
+        catch (e){
+            // The cache's own refusal, which says why (Cellar's `NoRoom`).
+            if (/** @type {any} */ (e)?.name !== 'NoRoom')
+            {
+                throw e;
+            }
+            why = /** @type {Error} */ (e).message;
+            return null;
+        }
+    };
     /** @param {string} name @param {string} key @param {number} size */
     const take = (name, key, size)=>{
         spare.taken[name] = (spare.taken[name] ?? 0) + 1;
-        /** @type {ReturnType<Hold>} */
-        let got = null;
-        /** @type {string | undefined} */
-        let why;
-        // Refused, once more with what is spare here given back.
-        for (let tries = spares.length > 0 ? 2 : 1; got === null && tries > 0; tries--)
+        why = undefined;
+        let got = ask(key, size);
+        if (got !== null)
         {
-            try
+            reserve?.keep();
+        }
+        else
+        {
+            // What this thread can give is given before others are waited for: the wait is up to
+            // a second, and what it itself holds never comes of waiting.
+            const kept = spares.length > 0;
+            trimSpares(Infinity);
+            got = kept ? ask(key, size) : null;
+            got ??= reserve?.give(size) ? ask(key, size) : null;
+            if (got === null && (reserve === null || reserve.mayWait()))
             {
-                got = hold?.(key, size, URGENT) ?? null;
+                got = ask(key, size, URGENT);
+                got === null && reserve?.waited();
             }
-            catch (e){
-                // The cache's own refusal, which says why (Cellar's `NoRoom`).
-                if (/** @type {any} */ (e)?.name !== 'NoRoom')
-                {
-                    throw e;
-                }
-                why = /** @type {Error} */ (e).message;
-            }
-            got === null && trimSpares(Infinity);
         }
         if (got === null)
         {
@@ -377,6 +530,7 @@ export function createScratches(hold){
             /** @type {(() => void) | null} */
             let letGo = null;
             let grows = 0;
+            const use = new Use();
             const release = ()=>{
                 if (letGo !== null)
                 {
@@ -391,6 +545,7 @@ export function createScratches(hold){
             /** @type {Scratch} */
             const scratch = {
                 bytes(length){
+                    use.took(roomFor(length));
                     if (length > room.length)
                     {
                         const size = roomFor(length);
@@ -409,6 +564,12 @@ export function createScratches(hold){
                     return view;
                 },
                 release,
+                shown(){
+                    if (use.settled(room.length) >= 0)
+                    {
+                        release();
+                    }
+                },
             };
             return scratch;
         },

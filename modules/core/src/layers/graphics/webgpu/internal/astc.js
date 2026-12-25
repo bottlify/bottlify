@@ -117,36 +117,27 @@ const reversed = word=>{
 };
 
 /**
- * Whether a DXT1 image transcodes: whether none of its three-stop blocks
- * has a texel of the fourth colour. Read without transcoding, for a caller
- * that settles a texture's format before it uploads anything.
+ * Whether any of these DXT1 blocks has a texel of its fourth colour, which only a block of
+ * three stops has: black, transparent or opaque by the format, and with no place in ASTC's.
  *
- * @param {Uint8Array} bytes
- * @param {number} width
- * @param {number} height
- * @returns {boolean}
+ * @param {Uint8Array} bytes  whole blocks
  */
-export function dxt1Transcodes(bytes, width, height){
-    const blocks = Math.ceil(width / 4) * Math.ceil(height / 4);
-    if (bytes.byteLength < blocks * 8)
-    {
-        return false;
-    }
+export function hasFourthColour(bytes){
     const source = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    for (let block = 0; block < blocks; block++)
+    for (let at = 0; at + 8 <= bytes.byteLength; at += 8)
     {
-        if (source.getUint16(block * 8, true) > source.getUint16(block * 8 + 2, true))
+        if (source.getUint16(at, true) > source.getUint16(at + 2, true))
         {
             continue;
         }
-        const indices = source.getUint32(block * 8 + 4, true);
+        const indices = source.getUint32(at + 4, true);
         // A texel's two bits both set: index 3.
         if ((indices & (indices >>> 1) & 0x55555555) !== 0)
         {
-            return false;
+            return true;
         }
     }
-    return true;
+    return false;
 }
 
 /**

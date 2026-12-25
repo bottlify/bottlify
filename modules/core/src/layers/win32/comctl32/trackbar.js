@@ -36,7 +36,6 @@ import {
 } from '../user32/controls.js';
 import { notifyWindow } from './notify.js';
 import { fieldsIn } from './structs.js';
-import { messageAddress } from '../common/pointers.js';
 
 /** The class name a program creates the control by. */
 export const TRACKBAR_CLASS = 'msctls_trackbar32';
@@ -559,7 +558,7 @@ export function createTrackbarProcedure(host, tk){
                 return 0;
             case TBM_GETTHUMBRECT:
             case TBM_GETCHANNELRECT: {
-                const out = messageAddress(message);
+                const out = message.lParam;
                 if (out !== 0)
                 {
                     const { channel, thumb } = layout(record);

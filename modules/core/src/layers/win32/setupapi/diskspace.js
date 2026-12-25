@@ -104,11 +104,11 @@ export function createDiskSpaceFunctions(host){
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [reserved1, reserved2, flags])=>{
             void wide;
-            if (reserved1 !== 0 || reserved2 !== 0 || !validFlags(flags >>> 0))
+            if (reserved1 !== 0 || reserved2 !== 0 || !validFlags(flags))
             {
                 return fail(ERROR_INVALID_PARAMETER);
             }
-            return make(flags >>> 0);
+            return make(flags);
         },
     });
 
@@ -146,7 +146,7 @@ export function createDiskSpaceFunctions(host){
             {
                 return fail(ERROR_INVALID_HANDLE);
             }
-            if ((operation >>> 0) !== FILEOP_COPY && (operation >>> 0) !== FILEOP_DELETE)
+            if (operation !== FILEOP_COPY && operation !== FILEOP_DELETE)
             {
                 return fail(ERROR_INVALID_PARAMETER);
             }
@@ -166,14 +166,14 @@ export function createDiskSpaceFunctions(host){
             }
             const path = full.replace(/\//g, '\\').toUpperCase();
             const had = list.files.get(path);
-            if ((operation >>> 0) === FILEOP_DELETE && had?.operation === FILEOP_COPY)
+            if (operation === FILEOP_DELETE && had?.operation === FILEOP_COPY)
             {
                 return fail(0, 1);
             }
             const size = Number(BigInt.asIntN(64, BigInt(sizeHigh >>> 0) << 32n
                 | BigInt(sizeLow >>> 0)));
             const there = (list.flags & SPDSL_IGNORE_DISK) !== 0 ? null : host.sizeOf(full);
-            list.files.set(path, { operation: operation >>> 0, size,
+            list.files.set(path, { operation, size,
                 existing: there === null ? 0 : clusters(there) });
             return fail(0, 1);
         },
@@ -234,7 +234,7 @@ export function createDiskSpaceFunctions(host){
             for (const letter of letters)
             {
                 const needed = used + letter.length + 1;
-                if (buffer !== 0 && needed > (size >>> 0) && fits)
+                if (buffer !== 0 && needed > size && fits)
                 {
                     fits = false;
                     used = needed;
@@ -255,7 +255,7 @@ export function createDiskSpaceFunctions(host){
             {
                 return fail(0, 1);
             }
-            if (!fits || (size >>> 0) < total)
+            if (!fits || size < total)
             {
                 return fail(ERROR_INSUFFICIENT_BUFFER);
             }
@@ -280,7 +280,7 @@ export function createDiskSpaceFunctions(host){
                 {
                     return fail(ERROR_INVALID_HANDLE);
                 }
-                host.close(handle >>> 0);
+                host.close(handle);
                 return 1;
             },
         },

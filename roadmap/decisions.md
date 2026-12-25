@@ -629,16 +629,14 @@ from memory -- no time, no size, an empty path -- and GetFontFileData has no byt
 names the face's file and reads it. GetFontRealizationInfo and GdiRealizationInfo answer the DC's
 font by its handle as the instance id. *2026-10-27, `90ecc574`.*
 
-**A63. A 64-bit process's window messages carry 32-bit WPARAM and LPARAM values.** The
-message queue and every handler that sends, posts or answers a message keep its parameters as
-the dwords a 32-bit process has; at 64 bits a value is widened as its type widens a 32-bit one,
-a WPARAM (UINT_PTR) zero-extended and an LPARAM (LONG_PTR) sign-extended, when it reaches a
-window procedure, a hook procedure (and the next one through CallNextHookEx) or a MSG, and an
-LRESULT is sign-extended into RAX, a late one included. Every
-pointer and handle the engine hands out lies below 2 GiB, so a pointer in either parameter
-reaches the procedure whole and -1 is -1; a value that needs the high half of a quadword loses
-it. Carrying quadwords through the queue would change every handler that reads a message;
-revisit when a program is found that passes one. *2026-10-29.*
+**A63. A message's WPARAM and LPARAM are kept whole, and a value no number holds is its dword to
+the host's own controls.** The queue, a send, a post, a hook and a MSG hold the two as numbers: a
+WPARAM (UINT_PTR) unsigned, an LPARAM (LONG_PTR) by its sign, the dwords unsigned in a 32-bit
+process. A program's procedure is handed what was sent, and the sender what the procedure
+answered, all 64 bits of either. A quadword past 2^53 - a program's own value, no pointer or
+handle of ours - is kept as a bigint beside its low dword, and a control on this side (a list box,
+DefWindowProc) reckons with the dword: Windows' own would read such a wParam as an index it
+refuses. *2026-10-29, where the two were dwords; revisited 2026-12-23.*
 
 *Reconsidered:* the condition came with the space past 4 GiB, where a program's own image and
 data lie. The dwords are kept, and what a 64-bit caller passed that they do not say rides beside
@@ -1235,9 +1233,6 @@ draws. *2026-11-07.*
 **A151. Temporary: a buffer texture is a 2D texture 8192 texels a row,** rebuilt from the
 buffer's bytes when they change: textureSize is exact up to 8192 texels and counts whole rows
 past them, and what transform feedback wrote on the device is not seen (A129). *2026-11-07.*
-
-**A152. Temporary: an assembly program reads a swizzled texture unswizzled,** and says so each
-time. *2026-11-07.*
 
 **A153. GL_MAX_RECTANGLE_TEXTURE_SIZE is GL_MAX_TEXTURE_SIZE (2048), and
 GL_TEXTURE_BUFFER_OFFSET_ALIGNMENT is 4:** nothing here needs a coarser boundary. *2026-11-07.*
@@ -2733,8 +2728,7 @@ movs and runs on one executor only on such a host.
 **A278. A 64-bit handler's `size_t` / `SIZE_T` result is sign-extended into RAX.** Handlers answer
 in dwords, and the C runtime's sizes carry their errors as `(size_t)-1` and `(size_t)-2` (mbrtowc's
 INCOMPLETE, wcstombs' failure): only a sign-extension makes those the quadword a 64-bit caller
-compares against. So a size is no address to the bridge (`check-wide-arguments.mjs` refuses
-`returns: 'pointer'` over one). The cost: a host size of 2 GiB or more comes back wrong unless its
+compares against. So a size is no address to the bridge. The cost: a host size of 2 GiB or more comes back wrong unless its
 handler answers a quadword. Pointer-sized integers (`ULONG_PTR`, `UINT_PTR`, `DWORD_PTR`,
 `uintptr_t`, `WPARAM`) are decided by meaning: GetClassLongPtr's value may be an address and is
 declared one. A function that has guest code is the exception, because its code answers too: its
@@ -2954,14 +2948,16 @@ read. The answer follows the same table: RAX takes a dword answer zero-extended 
 a kind no dword answer places (a float, a quadword, a misspelling) is refused when the function is
 registered, where a misspelt `'ptr'` used to be sign-extended. What did not change: every value
 is the one it was (the gate, `arguments.test.js`, holds the new decode to the old on seeded
-registers and stacks), the size's cost of A278 stands, and A63's queue still carries a message's
-parameters as dwords. A handler still takes dwords; handing it one value per parameter is the
+registers and stacks), and the size's cost of A278 stands. A handler still takes dwords; handing it one value per parameter is the
 next step of the same card, and changes every handler that reads a wide argument.
 *2026-11-30.* *Revisited 2026-12-23:* the
 kinds are read at 32 bits too, and say all there is: an address, a DWORD and a handle reach a
 handler unsigned, a WORD as its sixteen bits, where each handler made them so at every use. A
 function with no public prototype keeps a count of bytes, and a 64-bit program's call to it is a
 divergence. No signature is guessed: a prototype is the documented one or the decorated name's.
+What a caller passes for `...` is one more argument, the address of the first, so a variadic
+function is its `va_list` form's handler; on x86-64 the bridge puts the registers in the home
+space the callee owns, as compiled code does.
 
 **A294. Withdrawn: the translator's modules held half the machine's memory at most.** A ceiling on
 the account's `translation` kind (`translationShare`, half of `machineMemory`) kept Doom 3's
@@ -3096,8 +3092,9 @@ the old bytes instead. A frame that cannot be zeroed is mapped again; a reservat
 takes none. `HEAP_ZERO_MEMORY` zeroes as before. Commit, `GetProcessMemoryInfo` and
 `VirtualQuery` answer by blocks and do not change. *2026-12-18.*
 
-**A302. A managed buffer's bytes are guest memory's alone, and a lock waits where a draw not played
-yet has still to read them.** Direct3D keeps a managed resource's system copy and one on the GPU.
+**A302. A Direct3D 8 or 9 buffer's bytes are guest memory's alone unless it is dynamic, and a lock
+waits where a draw not played yet has still to read them.** Direct3D keeps a managed resource's
+system copy and one on the GPU, and a default one's on the GPU, whose memory a lock lends out.
 Here the lock hands out the system copy, guest memory, and the renderer kept a third in the run's
 cache to upload from; now it sends the unlock's bytes straight from guest memory. Reading them back
 from the GPU instead would make a lock wait for a frame. What the processor reads of such a buffer to
@@ -3107,7 +3104,9 @@ bits) among its indices is rewritten too, and looking for one at every strip wou
 indices: they are looked through when the program next locks any of them to write, and if one is there
 the lock returns once the draws before it are played. A lock that finds none costs 5 us at 3000
 indices drawn, 39 at 30000 and 140 to 280 at 100000 (16-bit, median of 200 locks, node 24 over a
-test's shared memory; in a browser not measured). *2026-12-21, indices 2026-12-22.*
+test's shared memory; in a browser not measured). A dynamic buffer keeps the third copy: its many
+small writes gather there for one upload a frame. *2026-12-21, indices 2026-12-22, the default and
+system pools 2026-12-24.*
 
 **A303. Views of one file agree at the edges of a turn, through the file.**
 Windows keeps one copy of a file's pages, which every view and handle reads and writes. Here the
@@ -3391,3 +3390,41 @@ The exceptions, each with its reason. `MSVCR80.dll` stays ours, its calls being 
 where Microsoft's `msvcp80` and `msvcp90` miss 10 and 9 and stand over ours. D3DX stays as it is,
 the engine's before a copy in `system32`: two of it in a process share no format. A file put in
 place while a process runs counts from the next one. *2026-12-24.*
+
+**A331. In Safari, draws by indices the GPU itself wrote earlier in the same frame may be missing.**
+Safari 26.6.2 holds indices written between a draw's encoding and its submit to what an earlier
+frame's draw of the same range was proven against, and drops the draws of that buffer without a word
+(`tools/run/webkit-probe/index-order.html`). What a program writes goes to the GPU before a frame's
+first draw is encoded; what a Direct3D 11 view writes into an index buffer keeps its place among the
+frame's calls, and is not covered. No program that does so has been looked for. *2026-12-24.*
+
+**A332. With a graphics worker an OpenGL buffer's store that finds no room is a loss in the report
+and not `GL_OUT_OF_MEMORY`.** The worker alone keeps a buffer object's bytes and takes their room
+when it plays `glBufferData`, after the program has gone on; `glGetError` would have to wait for
+it at each call. The program is not told, the report is. Without a worker, and for a buffer the
+program has asked the bytes of, the error is raised as the specification has it. *2026-12-24.*
+
+**A333. A 64-bit process has Direct3D 1 to 7, which Windows' own 64-bit ddraw.dll has not.** There
+IDirectDraw7 hands out no IDirect3D7 and refuses a texture with E_NOINTERFACE (Wine's ddraw7.c,
+`is_ddraw64`); here both work as at 32 bits, one form for both widths. A program that asks and is
+answered draws, where on Windows it would have taken another way or stopped. Of Wine's checks at
+64 bits these stay failed: ddraw7.c 6354, 7792, 8456, 9614, 10530, 11134 and 13424. *2026-12-24.*
+
+**A340. In JavaScriptCore a bottle under 640 MiB reads memory by the frame table.** One run, faster
+in V8, is slower there where memory is short. Doom 3 in 512 MiB (Safari 26.6.2, M1, one executor,
+two runs each by turns): 28.8 and 30.9 frames a second in one run, 50.4 and 40.6 by the table; the
+tab 2,799 and 2,787 MB against 2,415 and 2,462, its peaks 3,248 and 3,954 against 2,939 and 2,762;
+the level 14 to 23 s later. In 1 GiB one run gave 54 frames, so it is not the way of reading. Why
+its malloc is 350 MB larger is not known: a memory in one run is longer (200 MiB with the same given
+out), but that its length puts the engine's collections off is refuted (WebKitGTK 2.52.6, Doom 3 in
+512 MiB, one run of 200 s: 60 collections on the program's thread, 52 MB alive at the last). The
+frame rates are in doubt: the Mac has 8 GB, and that evening Safari's graphics process held 3,192 MB
+with no program open, 12.3 of 13.3 GB of swap were in use and 1.5 to 2.0 GB of the tab were swapped
+out. The 350 MB stand. To be measured again after a restart of Safari, before this is kept for
+speed. *2026-12-24.*
+
+**A341. In JavaScriptCore a bottle is 512 MiB unless the page asks for more; elsewhere 1 GiB.** Safari
+pays for a memory's length and not for what of it is written: with 1 GiB Doom 3's tab held 2,791 MB in
+the second minute and 3,019 at most, with 512 MiB 2,253 and 2,525, at 54 and 51 frames a second (Safari
+26.6.2, M1, one run each); 410 MB of the larger were pages we never gave out. A program that commits
+more than 512 MiB has the page file there, or a page that sets `memorySize`. *2026-12-24.*

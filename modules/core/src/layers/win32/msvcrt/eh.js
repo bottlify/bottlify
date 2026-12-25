@@ -113,9 +113,8 @@ const WALK_LIMIT = 4096;
  * @property {import('../common/guest.js').Guest} guest
  * @property {(address: number) => boolean} isMapped
  * @property {() => Record<string, number>} registers
- * @property {(options: { entry: number, args: number[], thread?: any,
- *              stackAtRest?: number, registers?: Record<string, number> })
- *              => Promise<number>} callGuest
+ * @property {(steps: import('../../../system/steps.js').Steps) => any} run
+ *           Runs steps that call the program: `seh.run`.
  * @property {(registers: Record<string, number>, options?: { below?: number }) => any} continueAt
  * @property {() => any} currentThread
  * @property {(what: { code: number, flags?: number, address: number, parameters?: number[] })
@@ -124,7 +123,8 @@ const WALK_LIMIT = 4096;
  *           continued; a catch continues elsewhere and nothing handling it
  *           ends the process.
  * @property {(targetFrame: number, address: number, options?: { record?: number,
- *              registers?: Record<string, number>, thread?: any }) => Promise<any>} unwind
+ *              registers?: Record<string, number>, thread?: any })
+ *              => import('../../../system/steps.js').Steps} unwindSteps
  * @property {(message: string) => void} abort  How `terminate` ends the process.
  * @property {() => any} park  The answer of a call that does not return, for
  *           the ones that end the process from where they stand.
@@ -247,6 +247,29 @@ export function createCxxExceptions(host){
     let terminateHandler = 0;
     let unexpectedHandler = 0;
 
+    /**
+     * What each thread is running for an exception that another may not leave:
+     * a destructor of an unwind (no C++ one), and the thrown object's own copy
+     * and destructor (none at all). `stack` is what the call was given.
+     *
+     * @type {WeakMap<object, { stack: number, any: boolean }[]>}
+     */
+    const closed = new WeakMap();
+    /**
+     * @param {import('../../../system/steps.js').GuestCall} call @param {boolean} any
+     * @returns {import('../../../system/steps.js').Steps}
+     */
+    const enclosed = function*(call, any){
+        const stack = call.stackAtRest ?? 0;
+        const inside = { stack, any };
+        // One given a stack below this one's was left by a jump.
+        closed.set(call.thread, [...(closed.get(call.thread) ?? [])
+            .filter(one=>one.stack > stack), inside]);
+        const answer = yield call;
+        closed.set(call.thread, (closed.get(call.thread) ?? []).filter(one=>one !== inside));
+        return answer;
+    };
+
     /** @param {number} at */
     const funcInfo = at=>{
         const magic = guest.u32(at + FUNC_INFO.MAGIC) & 0x1fffffff;
@@ -346,7 +369,7 @@ export function createCxxExceptions(host){
      * @param {number} target
      * @param {{ thread: any, stackAtRest: number }} how
      */
-    const unwindTo = async(frame, info, target, how)=>{
+    const unwindTo = function*(frame, info, target, how){
         let state = stateOf(frame);
         for (let guard = 0; state !== target && state >= 0 && state < info.maxState
             && guard < WALK_LIMIT; guard++)
@@ -357,13 +380,13 @@ export function createCxxExceptions(host){
             guest.set32(frame + EH_FRAME.STATE, next);
             if (action !== 0 && host.isMapped(action))
             {
-                await host.callGuest({
+                yield* enclosed({
                     entry: action,
                     args: [],
                     thread: how.thread,
                     stackAtRest: how.stackAtRest,
                     registers: { ebp: frame + EH_FRAME.EBP },
-                });
+                }, false);
             }
             state = next;
         }
@@ -376,7 +399,7 @@ export function createCxxExceptions(host){
      * @param {number} throwInfo
      * @param {{ thread: any, stackAtRest?: number }} how
      */
-    const destroy = async(object, throwInfo, how)=>{
+    const destroy = function*(object, throwInfo, how){
         if (object === 0 || throwInfo === 0)
         {
             return;
@@ -384,10 +407,10 @@ export function createCxxExceptions(host){
         const destructor = guest.u32(throwInfo + THROW_INFO.UNWIND);
         if (destructor !== 0 && host.isMapped(destructor))
         {
-            await host.callGuest({
+            yield* enclosed({
                 entry: destructor, args: [], thread: how.thread,
                 stackAtRest: how.stackAtRest, registers: { ecx: object },
-            });
+            }, true);
         }
     };
 
@@ -402,7 +425,7 @@ export function createCxxExceptions(host){
      * @param {number} object
      * @param {{ thread: any, stackAtRest: number }} how
      */
-    const buildCatchObject = async(frame, handler, catchable, object, how)=>{
+    const buildCatchObject = function*(frame, handler, catchable, object, how){
         const displacement = guest.i32(handler + HANDLER.CATCH_OBJECT);
         if (catchable === 0 || displacement === 0 || isEllipsis(handler))
         {
@@ -434,13 +457,13 @@ export function createCxxExceptions(host){
             guest.copy(into, source, size);
             return;
         }
-        await host.callGuest({
+        yield* enclosed({
             entry: copy,
             args: (properties & CT.VIRTUAL_BASE) !== 0 ? [source, 1] : [source],
             thread: how.thread,
             stackAtRest: how.stackAtRest,
             registers: { ecx: into },
-        });
+        }, true);
     };
 
     /**
@@ -456,7 +479,7 @@ export function createCxxExceptions(host){
      * @param {number} object
      * @param {{ thread: any, stackAtRest: number }} how
      */
-    const abandon = async(thread, frame, tryLow, catchHigh, object, how)=>{
+    const abandon = function*(thread, frame, tryLow, catchHigh, object, how){
         const list = caught(thread);
         while (list.length > 0)
         {
@@ -477,7 +500,7 @@ export function createCxxExceptions(host){
             }
             if (!last.rethrown && last.object !== object)
             {
-                await destroy(last.object, last.throwInfo, how);
+                yield* destroy(last.object, last.throwInfo, how);
             }
         }
     };
@@ -498,16 +521,17 @@ export function createCxxExceptions(host){
      * @param {number} found.throwInfo
      * @param {Record<string, number>} found.entry  Registers when the handler was called.
      * @param {{ thread: any, stackAtRest: number }} found.how
+     * @returns {import('../../../system/steps.js').Steps}
      */
-    const catchIt = async({ record, context, frame, info, tryEntry, handler, catchable, object,
-        throwInfo,
-        entry, how })=>{
+    const catchIt = function*(found){
+        const { record, context, frame, info, tryEntry, handler, catchable, object, throwInfo,
+            entry, how } = found;
         const { thread } = how;
         const tryLow = guest.i32(tryEntry + TRY_ENTRY.LOW);
         const tryHigh = guest.i32(tryEntry + TRY_ENTRY.HIGH);
         const catchHigh = guest.i32(tryEntry + TRY_ENTRY.CATCH_HIGH);
 
-        await host.unwind(frame, guest.u32(handler + HANDLER.ADDRESS), {
+        yield* host.unwindSteps(frame, guest.u32(handler + HANDLER.ADDRESS), {
             record, registers: { ...entry, esp: how.stackAtRest }, thread,
         });
         // The record is the exception's, and it is still being handled: a
@@ -515,11 +539,11 @@ export function createCxxExceptions(host){
         guest.set32(record + RECORD.FLAGS,
             guest.u32(record + RECORD.FLAGS) & ~(EH_UNWINDING | EXCEPTION_EXIT_UNWIND));
 
-        await buildCatchObject(frame, handler, catchable, object, how);
-        await unwindTo(frame, info, tryLow, how);
+        yield* buildCatchObject(frame, handler, catchable, object, how);
+        yield* unwindTo(frame, info, tryLow, how);
         guest.set32(frame + EH_FRAME.STATE, tryHigh + 1);
 
-        await abandon(thread, frame, tryLow, catchHigh, object, how);
+        yield* abandon(thread, frame, tryLow, catchHigh, object, how);
         const list = caught(thread);
         // The stack the function goes on at once the block is done, and the
         // line under which everything the thread was doing is over: the
@@ -542,7 +566,7 @@ export function createCxxExceptions(host){
         setPtr(block + THREAD.CURRENT_EXCEPTION, record);
         setPtr(block + THREAD.CURRENT_CONTEXT, context);
 
-        const continuation = await host.callGuest({
+        const continuation = (yield {
             entry: guest.u32(handler + HANDLER.ADDRESS),
             args: [],
             thread,
@@ -560,7 +584,7 @@ export function createCxxExceptions(host){
         }
         if (!mine.rethrown)
         {
-            await destroy(object, throwInfo, how);
+            yield* destroy(object, throwInfo, how);
         }
         guest.set32(frame + EH_FRAME.SAVED_ESP, saved);
         return host.continueAt({
@@ -574,7 +598,7 @@ export function createCxxExceptions(host){
      *
      * @param {number[]} args  record, frame, context, dispatcher
      */
-    const frameHandler = async([record, frame, context])=>{
+    const frameSteps = function*([record, frame, context]){
         const entry = host.registers();
         const thread = host.currentThread();
         const info = funcInfo(entry.ecx >>> 0);
@@ -590,23 +614,31 @@ export function createCxxExceptions(host){
             return Disposition.CONTINUE_SEARCH;
         }
 
+        const left = (closed.get(thread) ?? []).filter(one=>one.stack < at);
         if ((flags & EH_UNWINDING) !== 0)
         {
+            // Unwound past: a structured exception's way out of a destructor, or a jump's.
+            closed.set(thread, (closed.get(thread) ?? []).filter(one=>!left.includes(one)));
             if (info.maxState > 0)
             {
-                await unwindTo(at, info, EMPTY_STATE, how);
+                yield* unwindTo(at, info, EMPTY_STATE, how);
             }
             return Disposition.CONTINUE_SEARCH;
+        }
+        const code = guest.u32(wholeAddress(record) + RECORD.CODE);
+        const parameters = guest.u32(wholeAddress(record) + RECORD.PARAMETER_COUNT);
+        const isCxx = code === EH_EXCEPTION_NUMBER && parameters >= 3
+            && knownMagic(guest.u32(wholeAddress(record) + RECORD.INFORMATION));
+        if (left.some(one=>one.any || isCxx))
+        {
+            return yield* terminating('an exception left what the runtime ran to handle another',
+                thread);
         }
         if (info.tryBlocks === 0)
         {
             return Disposition.CONTINUE_SEARCH;
         }
 
-        const code = guest.u32(wholeAddress(record) + RECORD.CODE);
-        const parameters = guest.u32(wholeAddress(record) + RECORD.PARAMETER_COUNT);
-        const isCxx = code === EH_EXCEPTION_NUMBER && parameters >= 3
-            && knownMagic(guest.u32(wholeAddress(record) + RECORD.INFORMATION));
         const state = stateOf(at);
 
         const translator = translatorOf(thread);
@@ -618,10 +650,10 @@ export function createCxxExceptions(host){
             const pointers = (how.stackAtRest - 8) >>> 0;
             guest.set32(pointers, record >>> 0);
             guest.set32(pointers + 4, context >>> 0);
-            await host.callGuest({
+            yield {
                 entry: translator, args: [code, pointers], thread,
                 stackAtRest: pointers,
-            });
+            };
         }
 
         const object = isCxx ? guest.u32(wholeAddress(record) + RECORD.INFORMATION + 4) : 0;
@@ -648,7 +680,7 @@ export function createCxxExceptions(host){
                     // not at all by code built to leave them alone.
                     if (isEllipsis(handler) && (info.ehFlags & FI_EHS) === 0)
                     {
-                        return catchIt({ record: record >>> 0, context: context >>> 0,
+                        return yield* catchIt({ record: record >>> 0, context: context >>> 0,
                             frame: at, info, tryEntry, handler,
                             catchable: 0, object: 0, throwInfo: 0, entry, how });
                     }
@@ -659,7 +691,7 @@ export function createCxxExceptions(host){
                     const catchable = guest.u32(catchables + 4 + type * 4);
                     if (matches(handler, catchable, throwInfo))
                     {
-                        return catchIt({ record: record >>> 0, context: context >>> 0,
+                        return yield* catchIt({ record: record >>> 0, context: context >>> 0,
                             frame: at, info, tryEntry, handler,
                             catchable, object, throwInfo, entry, how });
                     }
@@ -669,21 +701,26 @@ export function createCxxExceptions(host){
         return Disposition.CONTINUE_SEARCH;
     };
 
+    /** @param {number[]} args  as `frameSteps` takes them */
+    const frameHandler = args=>host.run(frameSteps(args));
+
     /**
      * Ends the process the way `terminate` does: the program's own handler
      * first, then abort.
      *
-     * @param {string} why
+     * @param {string} why @param {any} thread
+     * @returns {import('../../../system/steps.js').Steps}
      */
-    const terminate = async why=>{
-        const thread = host.currentThread();
+    const terminating = function*(why, thread){
         if (terminateHandler !== 0)
         {
-            await host.callGuest({ entry: terminateHandler, args: [], thread });
+            yield { entry: terminateHandler, args: [], thread };
         }
         host.abort(why);
         return new Promise(()=>{});
     };
+    /** @param {string} why */
+    const terminate = why=>host.run(terminating(why, host.currentThread()));
 
     // The stub reaches here by a jump with the tables in EAX, and the trap
     // needs EAX for itself: `preserveResult` has the stub move it to ECX first.
@@ -706,14 +743,16 @@ export function createCxxExceptions(host){
         sig: 'void __CxxLongjmpUnwind(jmp_buf *env)',
         /** @param {number[]} args */
         handler: ([buffer])=>{
-            const at = wholeAddress(buffer);
             const entry = host.registers();
-            const frame = guest.u32(at + 24);
-            const info = funcInfo(guest.u32(at + 40));
-            return unwindTo(frame, info, guest.i32(at + 28), {
-                thread: host.currentThread(),
-                stackAtRest: (entry.esp - 0x10 & ~0xf) >>> 0,
-            }).then(()=>0);
+            const frame = guest.u32(buffer + 24);
+            const info = funcInfo(guest.u32(buffer + 40));
+            return host.run((function*(){
+                yield* unwindTo(frame, info, guest.i32(buffer + 28), {
+                    thread: host.currentThread(),
+                    stackAtRest: (entry.esp - 0x10 & ~0xf) >>> 0,
+                });
+                return 0;
+            })());
         },
     };
 
@@ -725,7 +764,7 @@ export function createCxxExceptions(host){
         handler: ([handler])=>{
             const slot = threadData(host.currentThread()) + THREAD.TRANSLATOR;
             const previous = ptr(slot);
-            setPtr(slot, wholeAddress(handler));
+            setPtr(slot, handler);
             return previous;
         },
     };
@@ -775,8 +814,8 @@ export function createCxxExceptions(host){
                 /** @param {number[]} args */
                 handler: ([object, throwInfo])=>{
                     const thread = host.currentThread();
-                    let thrown = wholeAddress(object);
-                    let info = wholeAddress(throwInfo);
+                    let thrown = object;
+                    let info = throwInfo;
                     if (info === 0)
                     {
                         const list = caught(thread);
@@ -795,7 +834,7 @@ export function createCxxExceptions(host){
                         flags: EXCEPTION_NONCONTINUABLE,
                         address: host.registers().eip,
                         parameters: [EH_MAGIC.V1, thrown, info],
-                    }).then(()=>0);
+                    });
                 },
             },
 
@@ -812,16 +851,18 @@ export function createCxxExceptions(host){
                 convention: 'cdecl',
                 /** @param {number[]} args */
                 handler: ([record])=>{
-                    const at = wholeAddress(record);
-                    if (at === 0 || guest.u32(at + RECORD.CODE) !== EH_EXCEPTION_NUMBER
-                        || guest.u32(at + RECORD.PARAMETER_COUNT) !== 3
-                        || !knownMagic(guest.u32(at + RECORD.INFORMATION)))
+                    if (record === 0 || guest.u32(record + RECORD.CODE) !== EH_EXCEPTION_NUMBER
+                        || guest.u32(record + RECORD.PARAMETER_COUNT) !== 3
+                        || !knownMagic(guest.u32(record + RECORD.INFORMATION)))
                     {
                         return 0;
                     }
-                    return destroy(guest.u32(at + RECORD.INFORMATION + 4),
-                        guest.u32(at + RECORD.INFORMATION + 8), { thread: host.currentThread() })
-                        .then(()=>0);
+                    return host.run((function*(){
+                        yield* destroy(guest.u32(record + RECORD.INFORMATION + 4),
+                            guest.u32(record + RECORD.INFORMATION + 8),
+                            { thread: host.currentThread() });
+                        return 0;
+                    })());
                 },
             },
 
@@ -838,7 +879,7 @@ export function createCxxExceptions(host){
                 /** @param {number[]} args */
                 handler: ([handler])=>{
                     const previous = terminateHandler;
-                    terminateHandler = handler >>> 0;
+                    terminateHandler = handler;
                     return previous;
                 },
             },
@@ -849,7 +890,7 @@ export function createCxxExceptions(host){
                 /** @param {number[]} args */
                 handler: ([handler])=>{
                     const previous = unexpectedHandler;
-                    unexpectedHandler = handler >>> 0;
+                    unexpectedHandler = handler;
                     return previous;
                 },
             },
@@ -888,7 +929,7 @@ export function createCxxExceptions(host){
                 handler: ([message, file, line])=>{
                     const text = guest.cstr(message, 1024);
                     host.abort(`Assertion failed: ${text}, file ${
-                        guest.cstr(file, 260)}, line ${line >>> 0}`);
+                        guest.cstr(file, 260)}, line ${line}`);
                     return host.park();
                 },
             },

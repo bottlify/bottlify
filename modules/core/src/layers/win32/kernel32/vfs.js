@@ -1062,6 +1062,13 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
         },
 
         /**
+         * An open file's size now, by its node: no name is looked up.
+         *
+         * @param {any} node @returns {number | undefined}
+         */
+        sizeOf: node=>attempt(()=>fs.size(node), undefined),
+
+        /**
          * Records the attributes a program set on a name, or forgets them
          * with `null`, which leaves the name as the volume reports it.
          *

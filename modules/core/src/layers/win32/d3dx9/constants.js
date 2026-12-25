@@ -33,7 +33,6 @@ import { BLOCK_BYTES, BLOCK_DEFAULTS, BLOCK_PIXEL, DEFAULT_BYTES,
     HANDLE_TWIN } from './constants-setters.js';
 import { placeCompiled } from '../../../system/guest-code.js';
 import { COMPILED } from './constants-setters.calls.js';
-import { wholeAddress } from '../common/pointers.js';
 
 /** @typedef {import('../../../system/guest-code.js').GuestFunction} GuestFunction */
 
@@ -792,7 +791,7 @@ export function createConstantTableObjects(host){
                 invoke: object=>tableOf(object).size },
             { sig: 'HRESULT GetDesc(D3DXCONSTANTTABLE_DESC *pDesc)',
                 name: 'GetDesc', invoke: (object, [out])=>{
-                    if ((out >>> 0) === 0)
+                    if (out === 0)
                     {
                         return D3DERR_INVALIDCALL;
                     }
@@ -829,7 +828,7 @@ export function createConstantTableObjects(host){
                     const table = tableOf(object);
                     const scope = parent === 0 ? table.constants
                         : resolve(table, parent)?.members ?? [];
-                    const constant = scope[index >>> 0];
+                    const constant = scope[index];
                     return constant ? handleFor(table, constant) : 0;
                 } },
             { sig: 'D3DXHANDLE GetConstantByName(D3DXHANDLE hConstant, LPCSTR pName)',
@@ -850,7 +849,7 @@ export function createConstantTableObjects(host){
                 name: 'GetConstantElement', invoke: (object, [parent, index])=>{
                     const table = tableOf(object);
                     const constant = resolve(table, parent);
-                    return constant ? elementHandle(table, constant, index >>> 0) : 0;
+                    return constant ? elementHandle(table, constant, index) : 0;
                 } },
             { sig: 'HRESULT SetDefaults(LPDIRECT3DDEVICE9)',
                 name: 'SetDefaults', invoke: (object, [device])=>{
@@ -1009,7 +1008,7 @@ export function createConstantTableObjects(host){
                 + 'LPD3DXCONSTANTTABLE *ppConstantTable)',
             /** @param {number[]} args */
             handler: ([code, out])=>{
-                if (wholeAddress(code) === 0 || wholeAddress(out) === 0)
+                if (code === 0 || out === 0)
                 {
                     return D3DERR_INVALIDCALL;
                 }

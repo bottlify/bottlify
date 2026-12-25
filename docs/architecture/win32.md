@@ -102,23 +102,16 @@ a VARIANT (a pointer to the caller's copy there, read where it lies, past 4 GiB 
 `{ name: 'Seek', sig: 'HRESULT Seek(LARGE_INTEGER move, DWORD origin, ULARGE_INTEGER *pos)', ... }`,
 counting `this` as 0: the signature is the declaration, and the bridge reads `argBytes: 20` and
 `quadwords: [1]` from it (`shapeOf`, [arguments and answers](arguments.md)). `npm run
-check:boundaries` runs `tools/checks/check-wide-arguments.mjs`, which holds the fields a spec
-still names beside its `sig`, and the comments that are left, to the signature.
+check:boundaries` runs `tools/checks/check-signatures.mjs`, which lets the exports with no
+signature, and the handlers that make an argument again what its type made it, only grow fewer.
 
-A dword argument reaches the handler as its slot's low half; an address reaches it whole. The
-dwords that carry one are the function's `addresses` (`CreateThread` names `addresses: [2, 3]`
-beside its `sig`), which the bridge joins to their high half when a 64-bit program keeps the
-address past 4 GiB. A spec that does not name them gets them from its own signature (a `P`, `LP`
-or `REF` typedef, a `*`, a `va_list`: `declarationOf`), read when the function is registered - a
-C++ member's `this` among them. No table by name stands between: each spec says its own, so one
-name in two libraries is two declarations. So a handler keeps an address with `wholeAddress`, never `>>> 0`,
-and memory takes it whole. An answer typed an address is written into RAX whole as well, past
-4 GiB too. The same check holds each declared dword to an address of the signature, and fails a
-handler that cuts one back to a dword: under its signature (`checkTableCuts`), and by its
-own source in every win32 library as built, a helper's spec too (`check-wide-addresses.mjs`'s
-`cutHandlers`). An undeclared argument whose high half names an address past 4 GiB is watched
-while its handler runs: a high half the handler never read (`pointerArg` reads it) is a loss,
-said once a function - its bytes would be read or written 4 GiB below.
+An address reaches a handler whole and unsigned, past 4 GiB too, where its signature types it one
+(a `P`, `LP` or `REF` typedef, a `*`, a `va_list`, an `HMODULE`; a C++ member's `this` among them),
+and memory takes it whole. No table by name stands between: each spec says its own, so one name in
+two libraries is two declarations. An answer typed an address is written into RAX whole as well, past
+4 GiB too. A handler that cuts an address back to a dword fails by its own source in every win32
+library as built, a helper's spec too (`check-wide-addresses.mjs`'s `cutHandlers`). A 64-bit program's call to a function with no signature is a divergence, said
+once: an address past 4 GiB among its arguments arrives as its low dword.
 
 When the machine has no memory for a call, the program gets Windows' own answer and the run goes
 on. The bridge takes it from the type its `sig` returns (`noRoomFor` in `system/signature.js`):
@@ -183,7 +176,9 @@ a handler ([`msvcrt/guest-code.js`](../../modules/core/src/layers/win32/msvcrt/g
 they lay out in guest memory, `__pioinfo`'s entries among them, is declared once with
 [`system/layout.js`](../../modules/core/src/system/layout.js)'s `struct` and laid out at the
 process's width, its fields read and written through the port (or `bufferPort`'s, the same calls
-over a host buffer, for a structure put together before it is written whole).
+over a host buffer, for a structure put together before it is written whole). A structure read
+at an offset written by hand is right at one width only: `tools/checks/check-struct-tables.mjs`
+counts those left, by file, and lets the count only fall.
 
 The port is the border of what is called memory access, and no more: how a value is read or
 written where a pointer says, at what width and sign, with what check and fault, and what a write
@@ -471,6 +466,11 @@ flowchart TD
   link, both beside the installation and in a separate worker. A fetched record names its
   database streams. An input record serves ranges on demand during a call. The installation
   releases the link after the server exits.
+- **An interface between processes** crosses by what describes it: its type library
+  (`oleaut32/marshal.js`), or the proxy and stub MIDL made, whose generated code and format
+  strings run over the engine's NDR runtime ([`core/src/layers/win32/rpcrt4/`](../../modules/core/src/layers/win32/rpcrt4/)).
+  Memory is each process's width and what is sent has none, so a client and a server of
+  different widths reach each other.
 - **The Windows Imaging Component** (`windowscodecs.dll`) is the engine's too, its factory a COM
   class as on Windows: its decoders reuse the D3DX and media layers' readers, and a bitmap's
   pixels live in guest memory, since its lock hands the program a pointer into them. The

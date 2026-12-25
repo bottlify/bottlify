@@ -174,9 +174,8 @@ export const SETJMP_CODE = Object.freeze({
  * @property {(address: number) => boolean} isMapped
  * @property {() => Record<string, number>} registers
  * @property {(values: Record<string, number>) => void} setRegisters
- * @property {(options: { entry: number, args: number[], thread?: any,
- *              stackAtRest?: number, registers?: Record<string, number> })
- *              => Promise<number>} callGuest
+ * @property {(steps: import('../../../system/steps.js').Steps) => any} run
+ *           Runs steps that call the program: `seh.run`.
  * @property {(registers: Record<string, number>, options?: { below?: number }) => any} continueAt
  *           The answer of a handler whose call does not return: the thread
  *           continues at these registers instead.
@@ -184,7 +183,8 @@ export const SETJMP_CODE = Object.freeze({
  * @property {() => number} [teb]  The running thread's block, whose first word
  *           is the head of the handler chain.
  * @property {(targetFrame: number, address: number, options?: { record?: number,
- *              registers?: Record<string, number>, thread?: any }) => Promise<any>} unwind
+ *              registers?: Record<string, number>, thread?: any })
+ *              => import('../../../system/steps.js').Steps} unwindSteps
  * @property {(api: string, detail: string) => void} [divergence]
  *           Where a handler that answers differently from the runtime says so.
  */
@@ -264,7 +264,7 @@ export function createCrtSeh(host){
      * @param {{ thread?: any, stackAtRest?: number }} how
      * @param {ScopeScheme} [scheme]
      */
-    const localUnwind = async(frame, stop, how, scheme = EH3)=>{
+    const localUnwind = function*(frame, stop, how, scheme = EH3){
         const table = scheme.table(frame);
         if (!host.isMapped(table))
         {
@@ -288,13 +288,13 @@ export function createCrtSeh(host){
                 }
                 try
                 {
-                    await host.callGuest({
+                    yield {
                         entry: scope.target,
                         args: [],
                         thread,
                         stackAtRest: how.stackAtRest,
                         registers: { ebp: frame + SCOPE_FRAME.EBP },
-                    });
+                    };
                 }
                 finally
                 {
@@ -321,9 +321,9 @@ export function createCrtSeh(host){
      *
      * @param {number[]} args  record, frame, context, dispatcher
      * @param {ScopeScheme} [scheme]
-     * @returns {Promise<any>}
+     * @returns {import('../../../system/steps.js').Steps}
      */
-    const exceptHandler3 = async([record, frame, context], scheme = EH3)=>{
+    const exceptSteps = function*([record, frame, context], scheme = EH3){
         // Whose exception this is and where its stack stands, read before
         // anything is awaited. A __finally block and a filter are both guest
         // code, the walk runs several of them, and the loop turns in between
@@ -351,7 +351,7 @@ export function createCrtSeh(host){
 
         if ((flags & EH_UNWINDING) !== 0)
         {
-            await localUnwind(at, scheme.none, how, scheme);
+            yield* localUnwind(at, scheme.none, how, scheme);
             return Disposition.CONTINUE_SEARCH;
         }
 
@@ -364,7 +364,7 @@ export function createCrtSeh(host){
             const scope = entryAt(table, level);
             if (scope.filter !== 0 && host.isMapped(scope.filter))
             {
-                const answer = await host.callGuest({
+                const answer = (yield {
                     entry: scope.filter,
                     args: [],
                     thread: asked,
@@ -378,13 +378,13 @@ export function createCrtSeh(host){
                     // called on the way -- that is what unwinding is. Then the
                     // __finally blocks inside the one accepting, innermost
                     // first, and only then is its own level left.
-                    await host.unwind(at, scope.target, {
+                    yield* host.unwindSteps(at, scope.target, {
                         record: record >>> 0,
                         registers: { ...entry, esp: pointers },
                         thread: asked,
                     });
                     clearUnwinding(record >>> 0);
-                    await localUnwind(at, level, how, scheme);
+                    yield* localUnwind(at, level, how, scheme);
                     guest.set32(at + SCOPE_FRAME.TRY_LEVEL, scope.enclosing);
                     const esp = guest.u32(at + SCOPE_FRAME.SAVED_ESP);
                     return host.continueAt({
@@ -402,6 +402,14 @@ export function createCrtSeh(host){
         }
         return Disposition.CONTINUE_SEARCH;
     };
+
+    /** The two as a host call answers with them. @param {Parameters<typeof exceptSteps>} args */
+    const exceptHandler3 = (...args)=>host.run(exceptSteps(...args));
+    /** @param {Parameters<typeof localUnwind>} args */
+    const runLocalUnwind = (...args)=>host.run((function*(){
+        yield* localUnwind(...args);
+        return 0;
+    })());
 
     /**
      * Where each mark's caller stands once its call to setjmp is over, which
@@ -430,25 +438,24 @@ export function createCrtSeh(host){
      */
     const setjmp = (buffer, frame, argumentWords, unwind)=>{
         const registers = host.registers();
-        const at = wholeAddress(buffer);
         const esp = frame ? frame.callerStack + 4 >>> 0 : registers.esp ?? 0;
-        guest.set32(at + JMP_BUF.EBP, registers.ebp ?? 0);
-        guest.set32(at + JMP_BUF.EBX, registers.ebx ?? 0);
-        guest.set32(at + JMP_BUF.EDI, registers.edi ?? 0);
-        guest.set32(at + JMP_BUF.ESI, registers.esi ?? 0);
-        guest.set32(at + JMP_BUF.ESP, esp);
-        guest.set32(at + JMP_BUF.EIP, frame ? frame.hostReturn : registers.eip ?? 0);
-        standing.set(at, esp + argumentWords * 4 >>> 0);
+        guest.set32(buffer + JMP_BUF.EBP, registers.ebp ?? 0);
+        guest.set32(buffer + JMP_BUF.EBX, registers.ebx ?? 0);
+        guest.set32(buffer + JMP_BUF.EDI, registers.edi ?? 0);
+        guest.set32(buffer + JMP_BUF.ESI, registers.esi ?? 0);
+        guest.set32(buffer + JMP_BUF.ESP, esp);
+        guest.set32(buffer + JMP_BUF.EIP, frame ? frame.hostReturn : registers.eip ?? 0);
+        standing.set(buffer, esp + argumentWords * 4 >>> 0);
         const teb = host.teb?.() ?? 0;
-        guest.set32(at + JMP_BUF.REGISTRATION, teb === 0 ? 0 : guest.u32(teb));
+        guest.set32(buffer + JMP_BUF.REGISTRATION, teb === 0 ? 0 : guest.u32(teb));
         if (unwind)
         {
-            guest.set32(at + JMP_BUF.COOKIE, JMP_COOKIE);
-            guest.set32(at + JMP_BUF.UNWIND_FUNC, unwind[0] ?? 0);
-            guest.set32(at + JMP_BUF.TRY_LEVEL, unwind.length > 1 ? unwind[1] : NO_TRY_LEVEL);
+            guest.set32(buffer + JMP_BUF.COOKIE, JMP_COOKIE);
+            guest.set32(buffer + JMP_BUF.UNWIND_FUNC, unwind[0] ?? 0);
+            guest.set32(buffer + JMP_BUF.TRY_LEVEL, unwind.length > 1 ? unwind[1] : NO_TRY_LEVEL);
             for (let index = 0; index < UNWIND_DATA_WORDS; index++)
             {
-                guest.set32(at + JMP_BUF.UNWIND_DATA + index * 4, unwind[index + 2] ?? 0);
+                guest.set32(buffer + JMP_BUF.UNWIND_DATA + index * 4, unwind[index + 2] ?? 0);
             }
         }
         // Zero says "this is the call that set the mark", and it is how the
@@ -469,19 +476,18 @@ export function createCrtSeh(host){
         sig: 'void _seh_longjmp_unwind(jmp_buf *env)',
         /** @param {number[]} args */
         handler: ([buffer])=>{
-            const at = wholeAddress(buffer);
             const asked = host.currentThread?.();
-            return localUnwind(guest.u32(at + JMP_BUF.REGISTRATION),
-                guest.u32(at + JMP_BUF.TRY_LEVEL), {
+            return runLocalUnwind(guest.u32(buffer + JMP_BUF.REGISTRATION),
+                guest.u32(buffer + JMP_BUF.TRY_LEVEL), {
                     thread: asked,
                     stackAtRest: (host.registers().esp - 0x10 & ~0xf) >>> 0,
-                }).then(()=>0);
+                });
         },
     };
 
     return {
         exceptHandler3,
-        localUnwind,
+        localUnwind: runLocalUnwind,
 
         table: {
             _except_handler3: {
@@ -506,7 +512,7 @@ export function createCrtSeh(host){
                 convention: 'cdecl',
                 /** @param {number[]} args */
                 handler: ([cookie, , record, frame, context, dispatcher])=>exceptHandler3(
-                    [record, frame, context, dispatcher], eh4(guest.u32(wholeAddress(cookie)))),
+                    [record, frame, context, dispatcher], eh4(guest.u32(cookie))),
             },
 
             /**
@@ -520,10 +526,10 @@ export function createCrtSeh(host){
                 /** @param {number[]} args */
                 handler: ([frame, stop])=>{
                     const asked = host.currentThread?.();
-                    return localUnwind(wholeAddress(frame), stop >>> 0, {
+                    return runLocalUnwind(frame, stop >>> 0, {
                         thread: asked,
                         stackAtRest: (host.registers().esp - 0x10 & ~0xf) >>> 0,
-                    }).then(()=>0);
+                    });
                 },
             },
 
@@ -606,25 +612,24 @@ export function createCrtSeh(host){
                 convention: 'cdecl',
                 /** @param {number[]} args */
                 handler: ([buffer, value])=>{
-                    const at = wholeAddress(buffer);
                     const target = {
-                        ebp: guest.u32(at + JMP_BUF.EBP),
-                        ebx: guest.u32(at + JMP_BUF.EBX),
-                        edi: guest.u32(at + JMP_BUF.EDI),
-                        esi: guest.u32(at + JMP_BUF.ESI),
-                        esp: guest.u32(at + JMP_BUF.ESP),
-                        eip: guest.u32(at + JMP_BUF.EIP),
+                        ebp: guest.u32(buffer + JMP_BUF.EBP),
+                        ebx: guest.u32(buffer + JMP_BUF.EBX),
+                        edi: guest.u32(buffer + JMP_BUF.EDI),
+                        esi: guest.u32(buffer + JMP_BUF.ESI),
+                        esp: guest.u32(buffer + JMP_BUF.ESP),
+                        eip: guest.u32(buffer + JMP_BUF.EIP),
                         // What setjmp appears to return the second time. Never
                         // zero, or the program cannot tell the arrivals apart
                         // and takes the first branch for ever.
-                        eax: ((value | 0) === 0 ? 1 : value | 0) >>> 0,
+                        eax: (value === 0 ? 1 : value) >>> 0,
                     };
-                    const registration = guest.u32(at + JMP_BUF.REGISTRATION);
+                    const registration = guest.u32(buffer + JMP_BUF.REGISTRATION);
                     const teb = host.teb?.() ?? 0;
                     const across = teb !== 0 && registration !== 0
                         && guest.u32(teb) !== registration;
-                    const own = guest.u32(at + JMP_BUF.COOKIE) === JMP_COOKIE
-                        ? guest.u32(at + JMP_BUF.UNWIND_FUNC) : 0;
+                    const own = guest.u32(buffer + JMP_BUF.COOKIE) === JMP_COOKIE
+                        ? guest.u32(buffer + JMP_BUF.UNWIND_FUNC) : 0;
                     if (!across && own === 0)
                     {
                         host.setRegisters(target);
@@ -632,20 +637,22 @@ export function createCrtSeh(host){
                     }
                     const asked = host.currentThread?.();
                     const stack = (host.registers().esp - 0x10 & ~0xf) >>> 0;
-                    return (across
-                        ? host.unwind(registration, target.eip, { thread: asked })
-                        : Promise.resolve())
-                        .then(()=>(own !== 0 && host.isMapped(own)
-                            ? host.callGuest({
-                                entry: own, args: [at], thread: asked, stackAtRest: stack,
-                            })
-                            : 0))
+                    return host.run((function*(){
+                        if (across)
+                        {
+                            yield* host.unwindSteps(registration, target.eip, { thread: asked });
+                        }
+                        if (own !== 0 && host.isMapped(own))
+                        {
+                            yield { entry: own, args: [buffer], thread: asked, stackAtRest: stack };
+                        }
                         // The function that set the mark stands above the
                         // arguments it gave setjmp, and everything it has
                         // called since is below that.
-                        .then(()=>host.continueAt(target, {
-                            below: standing.get(at) ?? target.esp + 4,
-                        }));
+                        return host.continueAt(target, {
+                            below: standing.get(buffer) ?? target.esp + 4,
+                        });
+                    })());
                 },
             },
         },

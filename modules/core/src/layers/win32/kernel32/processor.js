@@ -131,6 +131,9 @@ export const PROCESSOR_CACHES = Object.freeze(CPUID.caches.map(({ eax, ebx, ecx 
  */
 export const MAXIMUM_PROCESSORS = 32;
 
+/** The same as a program of this width has it: the bits of a KAFFINITY. @param {number} pointerSize */
+export const maximumProcessors = pointerSize=>pointerSize * 8;
+
 /**
  * A count of processors as a machine can have it: at least one, and no more
  * than a mask has bits.

@@ -12,7 +12,6 @@ import { FMT, encodeTexels, halve, isCompressed, isSupported, layoutOf, resample
     from './pixels.js';
 import { D3DXFloat32To16Array } from './inguest-vector.js';
 import { wholeAddress } from '../common/pointers.js';
-import { floatBits } from '../../../system/floats.js';
 
 /**
  * D3DX's textures made empty: D3DXCheckTextureRequirements's corrections of a
@@ -161,6 +160,8 @@ const FLOATS = new Map([[111, [2, 1]], [112, [2, 2]], [113, [2, 4]], [114, [4, 1
  */
 function fillPlane(guest, color, format, width, height, work){
     const rgba = new Float32Array(4);
+    /** The same, as the callback's words: a float is given to a texel as it is. */
+    const words = new Int32Array(rgba.buffer);
     const floats = FLOATS.get(format);
     if (floats)
     {
@@ -168,13 +169,13 @@ function fillPlane(guest, color, format, width, height, work){
         const out = work.allocate(width * height * bytes * channels);
         const view = new DataView(out.buffer, out.byteOffset, out.byteLength);
         const pixels = {
-            u32: (/** @type {number} */ at)=>floatBits(rgba[at / 4]),
+            u32: (/** @type {number} */ at)=>words[at / 4] >>> 0,
             setU16: (/** @type {number} */ at, /** @type {number} */ value)=>
                 view.setUint16(at, value, true),
         };
         /** @param {number} index */
         const put = index=>{
-            guest.f32s(color, 4, rgba);
+            guest.i32s(color, 4, words);
             const at = index * channels * bytes;
             if (bytes === 2)
             {
@@ -183,7 +184,7 @@ function fillPlane(guest, color, format, width, height, work){
             }
             for (let c = 0; c < channels; c++)
             {
-                view.setFloat32(at + c * bytes, rgba[c], true);
+                view.setInt32(at + c * bytes, words[c], true);
             }
         };
         return { put, packed: ()=>out };
@@ -195,7 +196,7 @@ function fillPlane(guest, color, format, width, height, work){
     const unorm = v=>Math.round(Math.min(1, Math.max(0, v)) * 255);
     /** @param {number} index */
     const put = index=>{
-        guest.f32s(color, 4, rgba);
+        guest.i32s(color, 4, words);
         const at = index * 4;
         bgra[at] = unorm(rgba[2]);
         bgra[at + 1] = unorm(rgba[1]);
@@ -599,7 +600,7 @@ export function createTextureTools(host){
     };
 
     /** @param {number} at  A UINT in-out pointer: D3DX_DEFAULT when null. */
-    const given = at=>(wholeAddress(at) === 0 ? D3DX_DEFAULT : guest.u32(at));
+    const given = at=>(at === 0 ? D3DX_DEFAULT : guest.u32(at));
 
     /**
      * A check's answer: the corrections written through the pointers that
@@ -853,7 +854,7 @@ export function createTextureTools(host){
         sig,
         /** @param {number[]} args */
         handler: ([device])=>{
-            if (wholeAddress(device) === 0 || !host.callGuest || !host.heap)
+            if (device === 0 || !host.callGuest || !host.heap)
             {
                 return 0;
             }
@@ -861,7 +862,7 @@ export function createTextureTools(host){
             return (async()=>{
                 // Into the guest only once the handler has returned.
                 await null;
-                const caps = await capsOf(wholeAddress(device), thread);
+                const caps = await capsOf(device, thread);
                 if (typeof caps === 'number')
                 {
                     return 0;
@@ -885,13 +886,13 @@ export function createTextureTools(host){
                 + 'D3DPOOL Pool)',
             /** @param {number[]} args */
             handler: ([device, widthAt, heightAt, levelsAt, usage, formatAt])=>{
-                if (wholeAddress(device) === 0 || !host.callGuest || !host.heap)
+                if (device === 0 || !host.callGuest || !host.heap)
                 {
                     return D3DERR_INVALIDCALL;
                 }
                 const asked = { width: given(widthAt), height: given(heightAt),
-                    levels: given(levelsAt), usage: usage >>> 0, format: given(formatAt) };
-                return requirements(wholeAddress(device), asked,
+                    levels: given(levelsAt), usage, format: given(formatAt) };
+                return requirements(device, asked,
                     host.currentThread?.()).then(found=>
                     answered(found, [[widthAt, 'width'], [heightAt, 'height'],
                         [levelsAt, 'levels'], [formatAt, 'format']]));
@@ -904,12 +905,12 @@ export function createTextureTools(host){
                 + 'D3DPOOL Pool)',
             /** @param {number[]} args */
             handler: ([device, sizeAt, levelsAt, usage, formatAt])=>{
-                if (wholeAddress(device) === 0 || !host.callGuest || !host.heap)
+                if (device === 0 || !host.callGuest || !host.heap)
                 {
                     return D3DERR_INVALIDCALL;
                 }
-                return cubeRequirements(wholeAddress(device), given(sizeAt), given(levelsAt),
-                    usage >>> 0, given(formatAt), host.currentThread?.()).then(found=>
+                return cubeRequirements(device, given(sizeAt), given(levelsAt),
+                    usage, given(formatAt), host.currentThread?.()).then(found=>
                     answered(found, [[sizeAt, 'width'], [levelsAt, 'levels'],
                         [formatAt, 'format']]));
             },
@@ -921,13 +922,13 @@ export function createTextureTools(host){
                 + 'D3DFORMAT *pFormat, D3DPOOL Pool)',
             /** @param {number[]} args */
             handler: ([device, widthAt, heightAt, depthAt, levelsAt, usage, formatAt])=>{
-                if (wholeAddress(device) === 0 || !host.callGuest || !host.heap)
+                if (device === 0 || !host.callGuest || !host.heap)
                 {
                     return D3DERR_INVALIDCALL;
                 }
-                return volumeRequirements(wholeAddress(device), { width: given(widthAt),
+                return volumeRequirements(device, { width: given(widthAt),
                     height: given(heightAt), depth: given(depthAt), levels: given(levelsAt),
-                    usage: usage >>> 0, format: given(formatAt) }, host.currentThread?.())
+                    usage: usage, format: given(formatAt) }, host.currentThread?.())
                     .then(found=>answered(found, [[widthAt, 'width'], [heightAt, 'height'],
                         [depthAt, 'depth'], [levelsAt, 'levels'], [formatAt, 'format']]));
             },
@@ -943,23 +944,23 @@ export function createTextureTools(host){
                 + 'LPDIRECT3DTEXTURE9 *ppTexture)',
             /** @param {number[]} args */
             handler: ([device, width, height, levels, usage, format, pool, out])=>{
-                if (wholeAddress(out) !== 0)
+                if (out !== 0)
                 {
                     guest.setPtr(out, 0);
                 }
-                if (wholeAddress(device) === 0 || wholeAddress(out) === 0 || !host.callGuest
+                if (device === 0 || out === 0 || !host.callGuest
                     || !host.heap)
                 {
                     return D3DERR_INVALIDCALL;
                 }
                 const thread = host.currentThread?.();
-                return requirements(wholeAddress(device), { width: width >>> 0,
-                    height: height >>> 0,
-                    levels: levels >>> 0, usage: usage >>> 0, format: format >>> 0 }, thread)
+                return requirements(device, { width,
+                    height: height,
+                    levels: levels, usage, format: format >>> 0 }, thread)
                     .then(found=>(typeof found === 'number' ? found
                         : method(thread, device, DEVICE.CreateTexture, [found.width,
                             found.height, found.levels, found.usage, found.format, pool >>> 0,
-                            wholeAddress(out), 0])));
+                            out, 0])));
             },
         },
 
@@ -970,20 +971,20 @@ export function createTextureTools(host){
                 + 'LPDIRECT3DCUBETEXTURE9 *ppCubeTexture)',
             /** @param {number[]} args */
             handler: ([device, size, levels, usage, format, pool, out])=>{
-                if (wholeAddress(out) !== 0)
+                if (out !== 0)
                 {
                     guest.setPtr(out, 0);
                 }
-                if (wholeAddress(device) === 0 || wholeAddress(out) === 0 || !host.callGuest
+                if (device === 0 || out === 0 || !host.callGuest
                     || !host.heap)
                 {
                     return D3DERR_INVALIDCALL;
                 }
                 const thread = host.currentThread?.();
-                return cubeRequirements(wholeAddress(device), size >>> 0, levels >>> 0, usage >>> 0,
+                return cubeRequirements(device, size, levels, usage,
                     format >>> 0, thread).then(found=>(typeof found === 'number' ? found
                     : method(thread, device, DEVICE.CreateCubeTexture, [found.width,
-                        found.levels, found.usage, found.format, pool >>> 0, wholeAddress(out),
+                        found.levels, found.usage, found.format, pool >>> 0, out,
                         0])));
             },
         },
@@ -995,23 +996,23 @@ export function createTextureTools(host){
                 + 'D3DPOOL Pool, LPDIRECT3DVOLUMETEXTURE9 *ppVolumeTexture)',
             /** @param {number[]} args */
             handler: ([device, width, height, depth, levels, usage, format, pool, out])=>{
-                if (wholeAddress(out) !== 0)
+                if (out !== 0)
                 {
                     guest.setPtr(out, 0);
                 }
-                if (wholeAddress(device) === 0 || wholeAddress(out) === 0 || !host.callGuest
+                if (device === 0 || out === 0 || !host.callGuest
                     || !host.heap)
                 {
                     return D3DERR_INVALIDCALL;
                 }
                 const thread = host.currentThread?.();
-                return volumeRequirements(wholeAddress(device), { width: width >>> 0,
-                    height: height >>> 0, depth: depth >>> 0, levels: levels >>> 0,
-                    usage: usage >>> 0, format: format >>> 0 }, thread)
+                return volumeRequirements(device, { width,
+                    height: height, depth, levels,
+                    usage: usage, format: format >>> 0 }, thread)
                     .then(found=>(typeof found === 'number' ? found
                         : method(thread, device, DEVICE.CreateVolumeTexture, [found.width,
                             found.height, found.depth, found.levels, found.usage, found.format,
-                            pool >>> 0, wholeAddress(out), 0])));
+                            pool >>> 0, out, 0])));
             },
         },
 
@@ -1025,13 +1026,13 @@ export function createTextureTools(host){
                 + 'LPD3DXFILL3D pFunction, LPVOID pData)',
             /** @param {number[]} args */
             handler: ([texture, fill, data])=>{
-                if (wholeAddress(texture) === 0 || wholeAddress(fill) === 0 || !host.callGuest
+                if (texture === 0 || fill === 0 || !host.callGuest
                     || !host.heap)
                 {
                     return D3DERR_INVALIDCALL;
                 }
-                return textureWork(guest, work=>fillVolume(wholeAddress(texture),
-                    wholeAddress(fill), wholeAddress(data), host.currentThread?.(), work));
+                return textureWork(guest, work=>fillVolume(texture,
+                    fill, data, host.currentThread?.(), work));
             },
         },
 
@@ -1045,13 +1046,13 @@ export function createTextureTools(host){
                 + 'LPVOID pData)',
             /** @param {number[]} args */
             handler: ([texture, fill, data])=>{
-                if (wholeAddress(texture) === 0 || wholeAddress(fill) === 0 || !host.callGuest
+                if (texture === 0 || fill === 0 || !host.callGuest
                     || !host.heap)
                 {
                     return D3DERR_INVALIDCALL;
                 }
-                return textureWork(guest, work=>fillTexture(wholeAddress(texture),
-                    wholeAddress(fill), wholeAddress(data), host.currentThread?.(), work));
+                return textureWork(guest, work=>fillTexture(texture,
+                    fill, data, host.currentThread?.(), work));
             },
         },
 
@@ -1066,14 +1067,14 @@ export function createTextureTools(host){
             /** @param {number[]} args */
             handler: ([texture, , source, filter])=>{
                 const kind = filter & 0xff;
-                if (wholeAddress(texture) === 0 || !host.callGuest || !host.heap
-                    || ((filter >>> 0) !== D3DX_DEFAULT
+                if (texture === 0 || !host.callGuest || !host.heap
+                    || (filter !== D3DX_DEFAULT
                         && (kind < D3DX_FILTER_NONE || kind > D3DX_FILTER_BOX)))
                 {
                     return D3DERR_INVALIDCALL;
                 }
-                return textureWork(guest, work=>filterTexture(wholeAddress(texture),
-                    source >>> 0, filter >>> 0, host.currentThread?.(), work));
+                return textureWork(guest, work=>filterTexture(texture,
+                    source, filter, host.currentThread?.(), work));
             },
         },
     };

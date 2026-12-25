@@ -741,7 +741,7 @@ export function createNamedPipes(host){
      * @param {number} overlapped
      */
     const begin = overlapped=>{
-        if ((overlapped >>> 0) === 0)
+        if (overlapped === 0)
         {
             return;
         }
@@ -819,9 +819,9 @@ export function createNamedPipes(host){
         return standIn ? /** @type {PipesAcross} */ (host.across).state(standIn.id) : null;
     };
     /** @param {number} pointer @param {boolean} wide */
-    const nameAt = (pointer, wide)=>((pointer >>> 0) === 0 ? null
-        : wide ? guest.wstr(wholeAddress(pointer), NAME_BYTES)
-            : guest.cstr(wholeAddress(pointer), NAME_BYTES / 2));
+    const nameAt = (pointer, wide)=>(pointer === 0 ? null
+        : wide ? guest.wstr(pointer, NAME_BYTES)
+            : guest.cstr(pointer, NAME_BYTES / 2));
     /** The run's key for a pipe's name. @param {string} name */
     const keyOf = name=>{
         const prefix = PREFIXES.find(one=>name.toLowerCase().startsWith(one)) ?? PREFIXES[0];
@@ -1100,10 +1100,10 @@ export function createNamedPipes(host){
      */
     const doneAtOnce = (end, handle, overlapped, io)=>{
         const event = io ? io.event
-            : (overlapped >>> 0) === 0 ? 0 : guest.u32(wholeAddress(overlapped) + layout.event)
+            : overlapped === 0 ? 0 : guest.u32(overlapped + layout.event)
                 & ~1;
         if (end.signal && event === 0
-            && ((ctx.modes.get(handle >>> 0) ?? 0) & FILE_SKIP_SET_EVENT_ON_HANDLE) === 0)
+            && ((ctx.modes.get(handle) ?? 0) & FILE_SKIP_SET_EVENT_ON_HANDLE) === 0)
         {
             kernel.setEvent(end.signal);
         }
@@ -2105,7 +2105,7 @@ export function createNamedPipes(host){
         {
             return native ? STATUS.ACCESS_DENIED : fail(ERROR_ACCESS_DENIED);
         }
-        if ((buffer >>> 0) === 0 && (length >>> 0) !== 0)
+        if (buffer === 0 && (length >>> 0) !== 0)
         {
             return native ? STATUS.ACCESS_VIOLATION : fail(ERROR_NOACCESS);
         }
@@ -2139,9 +2139,9 @@ export function createNamedPipes(host){
         /** @type {Op} */
         const op = { kind: 'read', ctx: tell ? settling(tell) : ctx,
             thread: host.currentThread(), handle,
-            overlapped: waits ? 0 : overlapped >>> 0, buffer: buffer >>> 0,
-            length: length >>> 0, out: out >>> 0, native, end,
-            ...waits ? { statusAt: overlapped >>> 0 } : {}, ...async ? { async } : {},
+            overlapped: waits ? 0 : overlapped, buffer,
+            length: length >>> 0, out, native, end,
+            ...waits ? { statusAt: overlapped } : {}, ...async ? { async } : {},
             ...native && io && !async ? { io } : {},
             ...routine !== 0 ? { routine } : {} };
         end.readers.push(op);
@@ -2312,7 +2312,7 @@ export function createNamedPipes(host){
             return native ? STATUS.ACCESS_DENIED : fail(ERROR_ACCESS_DENIED);
         }
         const count = length >>> 0;
-        if ((buffer >>> 0) === 0 && count !== 0)
+        if (buffer === 0 && count !== 0)
         {
             return native ? STATUS.ACCESS_VIOLATION : fail(ERROR_NOACCESS);
         }
@@ -2341,9 +2341,9 @@ export function createNamedPipes(host){
                 && /** @type {any} */ (end).overlapped !== true;
             /** @type {Op} */
             const op = { kind: 'write', ctx, thread: host.currentThread(), handle,
-                overlapped: parks ? 0 : overlapped >>> 0, buffer: buffer >>> 0, length: count,
-                out: out >>> 0, native, end,
-                ...parks ? { statusAt: overlapped >>> 0 } : {}, ...async ? { async } : {},
+                overlapped: parks ? 0 : overlapped, buffer, length: count,
+                out: out, native, end,
+                ...parks ? { statusAt: overlapped } : {}, ...async ? { async } : {},
                 ...native && io && !async ? { io } : {},
                 ...routine !== 0 ? { routine } : {} };
             entryOf.op = op;
@@ -2492,7 +2492,7 @@ export function createNamedPipes(host){
         {
             return native ? STATUS.ACCESS_DENIED : fail(ERROR_ACCESS_DENIED);
         }
-        if ((buffer >>> 0) === 0 && (length >>> 0) !== 0)
+        if (buffer === 0 && (length >>> 0) !== 0)
         {
             return native ? STATUS.ACCESS_VIOLATION : fail(ERROR_NOACCESS);
         }
@@ -2522,7 +2522,7 @@ export function createNamedPipes(host){
             return native ? STATUS.ACCESS_DENIED : fail(ERROR_ACCESS_DENIED);
         }
         const count = length >>> 0;
-        if ((buffer >>> 0) === 0 && count !== 0)
+        if (buffer === 0 && count !== 0)
         {
             return native ? STATUS.ACCESS_VIOLATION : fail(ERROR_NOACCESS);
         }
@@ -2568,9 +2568,9 @@ export function createNamedPipes(host){
         }
         if (overlapped !== 0)
         {
-            overlappedResult(guest.set32, layout, wholeAddress(overlapped), STATUS.PENDING, 0);
+            overlappedResult(guest.set32, layout, overlapped, STATUS.PENDING, 0);
             void /** @type {Promise<AcrossAnswer>} */ (got).then(answer=>
-                host.completed?.(handle, 0, wholeAddress(overlapped), answer.status));
+                host.completed?.(handle, 0, overlapped, answer.status));
             return fail(ERROR_IO_PENDING);
         }
         return /** @type {Promise<AcrossAnswer>} */ (got).then(answered);
@@ -2604,11 +2604,11 @@ export function createNamedPipes(host){
         {
             // An answer or a park, never WAITING: that answers a read made with `tell`.
             return /** @type {number | ReturnType<PipeHost['park']>} */ (startRead(end,
-                handle >>> 0, buffer, length, out >>> 0, overlapped >>> 0, native, io,
+                handle >>> 0, buffer, length, out, overlapped, native, io,
                 routine >>> 0));
         }
         return readAcross(/** @type {StandIn} */ (standIn), handle >>> 0, buffer, length,
-            out >>> 0, overlapped >>> 0, native, routine >>> 0);
+            out >>> 0, overlapped, native, routine);
     };
 
     /**
@@ -2636,11 +2636,11 @@ export function createNamedPipes(host){
         }
         if (end)
         {
-            return startWrite(end, handle >>> 0, buffer, length, out >>> 0, overlapped >>> 0,
-                native, routine >>> 0, { io });
+            return startWrite(end, handle >>> 0, buffer, length, out, overlapped,
+                native, routine, { io });
         }
         return writeAcross(/** @type {StandIn} */ (standIn), handle >>> 0, buffer, length,
-            out >>> 0, overlapped >>> 0, native, routine >>> 0);
+            out >>> 0, overlapped, native, routine);
     };
 
     /**
@@ -2795,7 +2795,7 @@ export function createNamedPipes(host){
         }
         /** @type {Op} */
         const op = { kind: 'flush', ctx, thread: host.currentThread(), handle: handle >>> 0,
-            overlapped: 0, buffer: 0, length: 0, out: block >>> 0, end, native: true };
+            overlapped: 0, buffer: 0, length: 0, out: block, end, native: true };
         peer.drains.push(op);
         // Pending, it holds the end's handle down as any request does.
         if (end.signal)
@@ -2931,7 +2931,7 @@ export function createNamedPipes(host){
         }
         if (host.across)
         {
-            return waitAcross(name, timeout >>> 0, tell);
+            return waitAcross(name, timeout, tell);
         }
         const pipe = pipeAt(keyOf(name));
         if (!pipe)
@@ -2942,8 +2942,8 @@ export function createNamedPipes(host){
         {
             return 1;
         }
-        const wait = (timeout >>> 0) === NMPWAIT_USE_DEFAULT_WAIT ? pipe.timeout
-            : timeout >>> 0;
+        const wait = timeout === NMPWAIT_USE_DEFAULT_WAIT ? pipe.timeout
+            : timeout;
         if (wait !== NMPWAIT_WAIT_FOREVER && wait === 0)
         {
             return fail(ERROR_SEM_TIMEOUT);
@@ -3065,8 +3065,8 @@ export function createNamedPipes(host){
         {
             return 0;
         }
-        return startRead(end, handle >>> 0, output, outputSize, count >>> 0,
-            overlapped >>> 0, false, undefined, 0, tell);
+        return startRead(end, handle >>> 0, output, outputSize, count,
+            overlapped, false, undefined, 0, tell);
     };
 
     /**
@@ -3084,24 +3084,23 @@ export function createNamedPipes(host){
     const transactAcross = (standIn, handle, input, inputSize, output, outputSize, count,
         overlapped, tell)=>
     {
-        const size = inputSize >>> 0;
         // A copy: the bytes go to the process at the pipe's other end.
         const got = /** @type {PipesAcross} */ (host.across).transact(standIn.id,
-            size === 0 ? new Uint8Array(0) : guest.snapshot(wholeAddress(input), size),
-            outputSize >>> 0);
+            inputSize === 0 ? new Uint8Array(0) : guest.snapshot(input, inputSize),
+            outputSize);
         if (!waits(got) && /** @type {AcrossAnswer} */ (got).refused)
         {
             const { status } = /** @type {AcrossAnswer} */ (got);
             return fail(status === STATUS_PIPE_CLOSING ? ERROR_NO_DATA : toDosError(status));
         }
         begin(overlapped);
-        const answer = transferAcross(standIn, handle, got, { out: count >>> 0,
-            overlapped: tell ? 0 : overlapped >>> 0, native: false, routine: 0,
+        const answer = transferAcross(standIn, handle, got, { out: count,
+            overlapped: tell ? 0 : overlapped, native: false, routine: 0,
             into: answered=>{
                 const bytes = answered.bytes ?? new Uint8Array(0);
                 if (bytes.length > 0)
                 {
-                    guest.setBytes(wholeAddress(output), bytes);
+                    guest.setBytes(output, bytes);
                 }
                 return bytes.length;
             } });
@@ -3151,7 +3150,7 @@ export function createNamedPipes(host){
             writeDwordIf(state, (pipe.readMessages ? PIPE_READMODE_MESSAGE : 0)
                 | (pipe.nowait ? PIPE_NOWAIT : 0));
             writeDwordIf(instances, pipe.instances);
-            if ((user >>> 0) !== 0 && (room >>> 0) > 0)
+            if (user !== 0 && room > 0)
             {
                 // The user the client runs as, asked of the server end: the one user.
                 const text = 'User';
@@ -3160,8 +3159,8 @@ export function createNamedPipes(host){
                 [...text].forEach((ch, at)=>{
                     bytes[wide ? at * 2 : at] = ch.charCodeAt(0);
                 });
-                guest.setBytes(wholeAddress(user), bytes.subarray(0,
-                    Math.min(bytes.length, (room >>> 0) * (wide ? 2 : 1))));
+                guest.setBytes(user, bytes.subarray(0,
+                    Math.min(bytes.length, room * (wide ? 2 : 1))));
             }
             return 1;
         },
@@ -3176,7 +3175,7 @@ export function createNamedPipes(host){
             {
                 return fail(ERROR_INVALID_HANDLE);
             }
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return fail(ERROR_INVALID_PARAMETER);
             }
@@ -3195,7 +3194,7 @@ export function createNamedPipes(host){
             {
                 return fail(ERROR_INVALID_HANDLE);
             }
-            return fail((length >>> 0) === 0 ? ERROR_INSUFFICIENT_BUFFER : ERROR_PIPE_LOCAL);
+            return fail(length === 0 ? ERROR_INSUFFICIENT_BUFFER : ERROR_PIPE_LOCAL);
         },
     });
 
@@ -3313,15 +3312,15 @@ export function createNamedPipes(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                const made = anonymous(wholeAddress(attributes), (size >>> 0) || 4096);
+                const made = anonymous(attributes, size || 4096);
                 if (!made)
                 {
                     return 0;
                 }
                 try
                 {
-                    guest.setPtr(wholeAddress(readHandle), made.read);
-                    guest.setPtr(wholeAddress(writeHandle), made.write);
+                    guest.setPtr(readHandle, made.read);
+                    guest.setPtr(writeHandle, made.write);
                     return 1;
                 }
                 catch (e){
@@ -3384,17 +3383,17 @@ export function createNamedPipes(host){
                 const standIn = end ? null : standInOf(handle);
                 if (standIn)
                 {
-                    return connectAcross(standIn, handle >>> 0, overlapped);
+                    return connectAcross(standIn, handle, overlapped);
                 }
                 if (!end || end.side !== 'server')
                 {
                     return fail(end ? ERROR_INVALID_PARAMETER : ERROR_INVALID_HANDLE);
                 }
                 begin(overlapped);
-                const answer = listen(end, handle >>> 0, { overlapped: wholeAddress(overlapped) });
+                const answer = listen(end, handle, { overlapped });
                 if (answer === STATUS.PENDING)
                 {
-                    overlappedResult(guest.set32, layout, wholeAddress(overlapped), STATUS.PENDING,
+                    overlappedResult(guest.set32, layout, overlapped, STATUS.PENDING,
                         0);
                     return fail(ERROR_IO_PENDING);
                 }
@@ -3489,11 +3488,11 @@ export function createNamedPipes(host){
                 {
                     return fail(ERROR_INVALID_HANDLE);
                 }
-                if (wholeAddress(modePointer) === 0)
+                if (modePointer === 0)
                 {
                     return 1;
                 }
-                if (!allows(host.handles.access(handle >>> 0) ?? null, FILE_WRITE_ATTRIBUTES))
+                if (!allows(host.handles.access(handle) ?? null, FILE_WRITE_ATTRIBUTES))
                 {
                     return fail(ERROR_ACCESS_DENIED);
                 }
@@ -3749,14 +3748,14 @@ export function createNamedPipes(host){
             return answer(STATUS.IO_TIMEOUT);
         }
         const wait = !timed ? pipe.timeout : Number(-given / 10000n);
-        if (wait === 0 || (block >>> 0) === 0)
+        if (wait === 0 || block === 0)
         {
             return answer(STATUS.IO_TIMEOUT);
         }
         // The thread waits until an instance listens or the time runs out,
         // and the wait's status is written to its block either way.
         const thread = host.currentThread();
-        pipe.waiters.push({ ctx, thread, block: block >>> 0 });
+        pipe.waiters.push({ ctx, thread, block });
         waitedOn.add(pipe);
         kernel.block(thread, `pipe ${pipe.name}`,
             { deadline: kernel.timeNow() + wait, result: STATUS.IO_TIMEOUT });
@@ -3838,22 +3837,20 @@ export function createNamedPipes(host){
                 // Which way bytes go is what clients may share the pipe for:
                 // reading makes it outbound, writing inbound. The server
                 // handle's access is its rights only.
-                const sharing = wholeAddress(share);
-                if (sharing === 0 || (sharing & ~(FILE_SHARE_READ | FILE_SHARE_WRITE)) !== 0)
+                if (share === 0 || (share & ~(FILE_SHARE_READ | FILE_SHARE_WRITE)) !== 0)
                 {
                     return STATUS.INVALID_PARAMETER;
                 }
                 /** @type {Record<number, 'open' | 'create' | 'either'>} */
                 const dispositions = { [FILE_OPEN]: 'open', [FILE_CREATE]: 'create',
                     [FILE_OPEN_IF]: 'either' };
-                const asked = dispositions[disposition >>> 0];
+                const asked = dispositions[disposition];
                 if (asked === undefined)
                 {
                     return STATUS.INVALID_PARAMETER;
                 }
-                const count = wholeAddress(maxInstances);
-                const due = wholeAddress(timeout) === 0 ? 0n
-                    : guest.i64(wholeAddress(timeout));
+                const due = timeout === 0 ? 0n
+                    : guest.i64(timeout);
                 // A pipe made with no name is one of its own: nothing opens
                 // it by a name, so asking to open one finds none.
                 if (pipeName === null && asked === 'open')
@@ -3865,30 +3862,31 @@ export function createNamedPipes(host){
                     // The process's id in it too: every process counts its own.
                     ...pipeName === null
                         ? { key: `unnamed:${host.processId ?? 0}:${++unnamedCount}` } : {},
-                    direction: ((sharing & FILE_SHARE_WRITE) !== 0 ? PIPE_ACCESS_INBOUND : 0)
-                        | ((sharing & FILE_SHARE_READ) !== 0 ? PIPE_ACCESS_OUTBOUND : 0),
-                    messages: (type >>> 0) !== 0,
-                    readMessages: (readMode >>> 0) !== 0,
-                    nowait: (completion >>> 0) !== 0,
-                    overlapped: ((options >>> 0) & FILE_SYNCHRONOUS_IO) === 0,
-                    alerts: ((options >>> 0) & FILE_SYNCHRONOUS_IO_ALERT) !== 0,
+                    direction: ((share & FILE_SHARE_WRITE) !== 0 ? PIPE_ACCESS_INBOUND : 0)
+                        | ((share & FILE_SHARE_READ) !== 0 ? PIPE_ACCESS_OUTBOUND : 0),
+                    messages: type !== 0,
+                    readMessages: readMode !== 0,
+                    nowait: completion !== 0,
+                    overlapped: (options & FILE_SYNCHRONOUS_IO) === 0,
+                    alerts: (options & FILE_SYNCHRONOUS_IO_ALERT) !== 0,
                     // Unlimited is -1 here and PIPE_UNLIMITED_INSTANCES to
                     // Win32, the count GetNamedPipeInfo answers.
-                    maxInstances: count === 0xffffffff ? PIPE_UNLIMITED_INSTANCES : count,
-                    outSize: outbound >>> 0, inSize: inbound >>> 0,
+                    maxInstances: maxInstances === 0xffffffff
+                        ? PIPE_UNLIMITED_INSTANCES : maxInstances,
+                    outSize: outbound, inSize: inbound,
                     timeoutMs: due < 0n ? Math.round(Number(-due) / 10000) : 0,
                     disposition: asked,
                     inherit: (given.attributes & OBJ_INHERIT) !== 0,
-                    access: access >>> 0,
+                    access: access,
                 });
                 if ('error' in made)
                 {
                     return NATIVE_REFUSALS.get(made.error) ?? STATUS.UNSUCCESSFUL;
                 }
                 guest.setPtr(out, made.handle);
-                if (wholeAddress(status) !== 0)
+                if (status !== 0)
                 {
-                    overlappedResult(guest.set32, layout, wholeAddress(status), STATUS.SUCCESS,
+                    overlappedResult(guest.set32, layout, status, STATUS.SUCCESS,
                         FILE_CREATED);
                 }
                 return STATUS.SUCCESS;
@@ -4158,7 +4156,7 @@ export function createNamedPipes(host){
             const device = deviceOf(handle);
             if (device)
             {
-                return deviceControl(device, code >>> 0, input >>> 0, inLength >>> 0, block >>> 0);
+                return deviceControl(device, code >>> 0, input, inLength >>> 0, block);
             }
             const end = endOf(handle);
             if (!end)
@@ -4171,21 +4169,21 @@ export function createNamedPipes(host){
                 {
                     return { status: STATUS.ILLEGAL_FUNCTION, information: 0 };
                 }
-                if ((block >>> 0) === 0)
+                if (block === 0)
                 {
                     return { status: STATUS.ACCESS_VIOLATION, information: 0 };
                 }
                 const thread = host.currentThread();
                 const answer = (code >>> 0) === FSCTL_PIPE_DISCONNECT ? disconnect(end)
-                    : alertableWait(end, ()=>listen(end, handle >>> 0, { block: block >>> 0, io }),
+                    : alertableWait(end, ()=>listen(end, handle >>> 0, { block, io }),
                         op=>op.thread === thread && op.kind === 'connect');
                 return typeof answer === 'number' ? { status: answer, information: 0 }
                     : { parked: answer };
             }
             if ((code >>> 0) === FSCTL_PIPE_TRANSCEIVE)
             {
-                return transceive(end, handle >>> 0, input >>> 0, inLength >>> 0, output >>> 0,
-                    room >>> 0, block >>> 0, io);
+                return transceive(end, handle >>> 0, input, inLength >>> 0, output,
+                    room >>> 0, block, io);
             }
             if ((code >>> 0) !== FSCTL_PIPE_PEEK)
             {

@@ -3135,3 +3135,14 @@ test('D3D11 retains private interfaces through replay and swaps until the last b
     assert.equal(owner.refCount, 1, 'device release unbinds the current state');
     owner.release();
 });
+
+test('a shader read after its last reference says so, its bytecode\'s room being another\'s', ()=>{
+    const device = createDevice();
+    /** @type {{ shader?: any }} */
+    const out = {};
+    assert.equal(device.CreateVertexShader(passThroughVertexShader(), out), S_OK);
+    assert.ok(out.shader.container.shader.tokens.length > 0);
+    assert.equal(out.shader.release(), 0);
+    assert.throws(()=>out.shader.container, /after the program released it/);
+    assertFullyReleased(device);
+});

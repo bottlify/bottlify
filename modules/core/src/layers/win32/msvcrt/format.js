@@ -803,6 +803,9 @@ export function byteText(bytes){
     return text;
 }
 
+/** How many argument slots a `va_list` is read for, since it carries no count. */
+const VA_LIST_SLOTS = 64;
+
 /**
  * The argument slots behind a `va_list`, read as one block.
  *
@@ -820,12 +823,16 @@ export function byteText(bytes){
  * @param {(address: number) => { base: number, size: number } | null} locate
  *         The region containing an address; null when nothing does, and then
  *         the whole window is read and a genuinely unmapped list faults there.
- * @param {number} list @param {number} slots
- * @returns {number[]}  In a 64-bit process of eight-byte slots (`wideSlots`).
+ * @param {number} list
+ * @returns {number[]}  In a 64-bit process of eight-byte slots (`wideSlots`); none of a null list.
  */
-export function varargsSlots(guest, locate, list, slots){
-    const slotWords = guest.pointerSize === 8 ? 2 : 1;
-    const words = slots * slotWords;
+export function varargsSlots(guest, locate, list){
+    if (list === 0)
+    {
+        return [];
+    }
+    const wide = guest.pointerSize === 8;
+    const words = VA_LIST_SLOTS * (wide ? 2 : 1);
     const width = words * 4;
     const at = wholeAddress(list);
     const region = locate(at);
@@ -842,7 +849,7 @@ export function varargsSlots(guest, locate, list, slots){
         values.fill(0, whole);
         values[whole] = paddedUnsigned(view, whole * 4, 4);
     }
-    return slotWords === 1 ? values : wideSlots(values);
+    return wide ? wideSlots(values) : values;
 }
 
 /**
@@ -858,19 +865,6 @@ export function varargsSlots(guest, locate, list, slots){
 export function wideSlots(values){
     return Object.assign(values, { slotWords: /** @type {2} */ (2) });
 }
-
-/**
- * The variadic arguments of a call the bridge made, past its `fixed` ones: a 64-bit caller's
- * with the upper half of each slot, which lies beside them (`args.high`).
- *
- * @param {number[] & { high?: number[] }} args @param {number} fixed
- * @returns {number[]}
- */
-export const variadicSlots = (args, fixed)=>{
-    const { high } = args;
-    const passed = args.slice(fixed);
-    return high ? wideSlots(passed.flatMap((low, at)=>[low, high[fixed + at]])) : passed;
-};
 
 /** @param {number[]} values @returns {number} the dwords one argument takes, at least */
 export const slotWordsOf = values=>(/** @type {{ slotWords?: number }} */ (values).slotWords ?? 1);

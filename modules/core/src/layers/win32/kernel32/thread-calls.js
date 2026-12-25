@@ -323,9 +323,9 @@ export function createThreadCalls(host){
         }
         placing = false;
         const trap = host.register('<thread-calls>', {
-            argBytes: 4,
+            sig: 'DWORD ThreadCalls(DWORD reason)',
             /** @param {number[]} args */
-            handler: ([reason])=>calls(reason >>> 0),
+            handler: ([reason])=>calls(reason),
         });
         const lock = host.loaderLock?.() ?? null;
         const size = code({ at: 0, trap: 0, lock }).length;

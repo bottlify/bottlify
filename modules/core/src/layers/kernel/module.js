@@ -443,12 +443,12 @@ export function createKernelModule(){
             let observed;
             /** @param {number} id */
             const acrossProcess = id=>{
-                const remote = config?.remoteObjects;
-                if (typeof remote?.process !== 'function')
+                const listed = config?.remoteObjects?.listed;
+                if (!listed)
                 {
                     return null;
                 }
-                observed ??= observedProcesses(remote, state.sync);
+                observed ??= observedProcesses(listed, state.sync);
                 return observed(id);
             };
 
@@ -459,6 +459,14 @@ export function createKernelModule(){
              * rather than dereferencing what disposal took away.
              */
             const live = ()=>!state.disposed;
+            /**
+             * Whether a call of `thread`'s may begin a wait or take what it asks for: not one of a
+             * thread that has ended, whose last call another executor may still be answering. None
+             * is a poll of the host's own, of handles that answer any thread alike.
+             *
+             * @param {any} thread
+             */
+            const waits = thread=>live() && thread?.state !== ThreadState.TERMINATED;
             // Per-consumer notifications, not a new waiter for each thread.
             /** @type {((thread: any) => void)[]} */
             const endListeners = [];
@@ -1153,7 +1161,7 @@ export function createKernelModule(){
                  *   to expire in guest time like any other.
                  */
                 block: (thread, reason, timed)=>{
-                    if (live())
+                    if (waits(thread))
                     {
                         state.scheduler.block(thread, reason, timed);
                     }
@@ -1283,9 +1291,9 @@ export function createKernelModule(){
                  * @param {{ deadline?: number, result?: number }} [timed]
                  */
                 wait: (object, thread, timed)=>
-                    live() ? state.sync.wait(object, thread, timed) : WaitResult.FAILED,
+                    waits(thread) ? state.sync.wait(object, thread, timed) : WaitResult.FAILED,
                 /** @param {any} object @param {any} thread */
-                poll: (object, thread)=>(live()
+                poll: (object, thread)=>(waits(thread)
                     ? state.sync.poll(object, thread) : WaitResult.FAILED),
 
                 /**
@@ -1298,7 +1306,7 @@ export function createKernelModule(){
                  * @param {any} thread @param {number} milliseconds
                  */
                 sleep(thread, milliseconds){
-                    if (!live())
+                    if (!waits(thread))
                     {
                         return;
                     }
@@ -1315,16 +1323,16 @@ export function createKernelModule(){
                  * @param {{ deadline?: number, result?: number }} [timed]
                  */
                 waitAll: (objects, thread, timed)=>
-                    live() ? state.sync.waitAll(objects, thread, timed) : WaitResult.FAILED,
+                    waits(thread) ? state.sync.waitAll(objects, thread, timed) : WaitResult.FAILED,
                 /**
                  * @param {any[]} objects @param {any} thread
                  * @param {{ deadline?: number, result?: number }} [timed]
                  */
-                waitAny: (objects, thread, timed)=>live()
+                waitAny: (objects, thread, timed)=>waits(thread)
                     ? state.sync.waitAny(objects, thread, timed)
                     : { index: -1, result: WaitResult.FAILED },
                 /** @param {any[]} objects @param {any} thread */
-                pollAny: (objects, thread)=>(live()
+                pollAny: (objects, thread)=>(waits(thread)
                     ? state.sync.pollAny(objects, thread)
                     : { index: -1, result: WaitResult.FAILED }),
                 setEvent: (/** @type {any} */ object)=>{
@@ -1540,14 +1548,18 @@ export function createKernelModule(){
                      * Every process of the run this thread's directory holds,
                      * whoever started it: a grandchild a child made is listed
                      * where a snapshot of the run is taken, as on Windows,
-                     * where every process sees every other. Empty without a
-                     * directory.
+                     * where every process sees every other. A process in a worker of
+                     * its own reads them of the run's table, as they stand now
+                     * (`find` makes one a record). Empty without either.
                      *
                      * @param {'walk'} [mode]  synchronous read without a snapshot
                      */
-                    run: mode=>live() && config?.processDirectory
-                        ? mode === 'walk' ? config.processDirectory.values()
-                            : [...config.processDirectory.values()] : [],
+                    run: mode=>{
+                        const listed = !live() ? []
+                            : config?.processDirectory?.values()
+                                ?? config?.remoteObjects?.listed?.walk() ?? [];
+                        return mode === 'walk' ? listed : [...listed];
+                    },
                     pending: ()=>live() ? state.processes.pending() : null,
                     count: ()=>live() ? state.processes.count() : 0,
                     /** @param {'walk'} [mode]  synchronous read without a snapshot */

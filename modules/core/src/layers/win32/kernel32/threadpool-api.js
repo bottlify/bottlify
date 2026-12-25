@@ -24,6 +24,9 @@ import { struct } from '../../../system/layout.js';
  * handed, on that thread's stack, so it names the running callback and no
  * other: what is asked of it -- a semaphore to release, an event to set once
  * the callback returns, its owner let go -- is the running callback's.
+ *
+ * A callback's context is the program's own value, an address or not, so it is declared
+ * ULONG_PTR where the SDK has PVOID: an address past 2^53 is none, and would be rounded.
  */
 
 /** TP_CALLBACK_ENVIRON: version 1's fields, then version 3's priority and size. */
@@ -81,7 +84,7 @@ const COMPLETION_ORDER = Object.freeze(['LeaveCriticalSection', 'ReleaseMutex',
  * @property {(owner: Owner, event: number, own: number) => any} complete
  * @property {() => Job | null} running  the calling pool thread's callback
  * @property {(instance: number) => Worker | null} instanceOf
- * @property {(object: number, callback: number, context: number, timeout: number,
+ * @property {(object: number, callback: number, context: number | bigint, timeout: number,
  *     flags: number) => Wait | number} registerWait
  * @property {(wait: Wait) => void} cancelWait
  * @property {(pointer: number) => number} dueIn  a FILETIME's due time, in ms from now
@@ -108,7 +111,7 @@ const COMPLETION_ORDER = Object.freeze(['LeaveCriticalSection', 'ReleaseMutex',
  *
  * @typedef {Owner & {
  *     kind: 'work' | 'simple' | 'timer' | 'wait' | 'io',
- *     handle: number, callback: number, context: number,
+ *     handle: number, callback: number, context: number | bigint,
  *     pool: Pool, group: Group | null, cancel: number,
  *     closed: boolean, armed: boolean, clock: any, registered: Wait | null,
  *     io?: { file: number, native: boolean, expected: number, started: number },
@@ -227,12 +230,12 @@ export function createThreadpoolApi(core){
     };
 
     /**
-     * @param {Item['kind']} kind @param {number} callback @param {number} context
+     * @param {Item['kind']} kind @param {number} callback @param {number | bigint} context
      * @param {number} environment
      * @returns {Item | number}  the object, or the Win32 error that refused it
      */
     const make = (kind, callback, context, environment)=>{
-        if ((callback >>> 0) === 0)
+        if (callback === 0)
         {
             return ERROR_INVALID_PARAMETER;
         }
@@ -267,7 +270,7 @@ export function createThreadpoolApi(core){
         return item && item.kind === kind ? item : null;
     };
 
-    /** @param {Item} item @param {number[]} args */
+    /** @param {Item} item @param {(number | bigint)[]} args */
     const run = (item, args)=>core.dispatch({ entry: item.callback, args, instanced: true,
         owner: item }, item.pool.lane);
 
@@ -546,7 +549,7 @@ export function createThreadpoolApi(core){
          * more. One of the members' own callbacks asking does not wait for
          * itself.
          *
-         * @param {number} handle @param {number} cancel @param {number} userdata
+         * @param {number} handle @param {number} cancel @param {number | bigint} userdata
          * @returns {0 | Promise<number>}
          */
         releaseMembers: (handle, cancel, userdata)=>{
@@ -599,7 +602,7 @@ export function createThreadpoolApi(core){
                     if (host.callGuest)
                     {
                         await host.callGuest({ entry: item.cancel,
-                            args: [item.context, userdata >>> 0], thread });
+                            args: [item.context, userdata], thread });
                     }
                     else
                     {
@@ -613,7 +616,7 @@ export function createThreadpoolApi(core){
         },
 
         /**
-         * @param {Item['kind']} kind @param {number} callback @param {number} context
+         * @param {Item['kind']} kind @param {number} callback @param {number | bigint} context
          * @param {number} environment
          * @returns {number | { error: number }}  the object's handle
          */
@@ -625,7 +628,7 @@ export function createThreadpoolApi(core){
         /**
          * One callback on the pool, handed its instance and context.
          *
-         * @param {number} callback @param {number} context @param {number} environment
+         * @param {number} callback @param {number | bigint} context @param {number} environment
          * @returns {number}  0, or the Win32 error that refused it
          */
         simple: (callback, context, environment)=>{
@@ -751,7 +754,7 @@ export function createThreadpoolApi(core){
          * value, an IO_STATUS_BLOCK and the object. One not expected is not
          * delivered, as CancelThreadpoolIo says.
          *
-         * @param {number} file @param {number} callback @param {number} context
+         * @param {number} file @param {number} callback @param {number | bigint} context
          * @param {number} environment @param {boolean} native
          * @returns {number | { error: number }}  the object's handle
          */
@@ -895,8 +898,8 @@ export function createThreadpoolApi(core){
     };
 
     /** @param {Item['kind']} kind @param {number[]} args */
-    const created = (kind, [callback, context, environment])=>{
-        const made = objects.create(kind, callback, context, environment);
+    const created = (kind, args)=>{
+        const made = objects.create(kind, args[0], args[1], args[2]);
         return typeof made === 'number' ? made : fail(made.error);
     };
 
@@ -938,10 +941,10 @@ export function createThreadpoolApi(core){
                 return 0;
             }),
         CloseThreadpoolCleanupGroupMembers: fn('VOID CloseThreadpoolCleanupGroupMembers('
-            + 'PTP_CLEANUP_GROUP, BOOL, PVOID)', ([group, cancel, userdata])=>
-            objects.releaseMembers(group, cancel, userdata)),
+            + 'PTP_CLEANUP_GROUP, BOOL, ULONG_PTR)', args=>
+            objects.releaseMembers(args[0], args[1], args[2])),
 
-        CreateThreadpoolWork: fn('PTP_WORK CreateThreadpoolWork(PTP_WORK_CALLBACK, PVOID, '
+        CreateThreadpoolWork: fn('PTP_WORK CreateThreadpoolWork(PTP_WORK_CALLBACK, ULONG_PTR, '
             + 'PTP_CALLBACK_ENVIRON)', args=>created('work', args)),
         SubmitThreadpoolWork: fn('VOID SubmitThreadpoolWork(PTP_WORK)', ([work])=>{
             objects.post(work);
@@ -954,12 +957,12 @@ export function createThreadpoolApi(core){
             return 0;
         }),
         TrySubmitThreadpoolCallback: fn('BOOL TrySubmitThreadpoolCallback(PTP_SIMPLE_CALLBACK, '
-            + 'PVOID, PTP_CALLBACK_ENVIRON)', ([callback, context, environment])=>{
-            const error = objects.simple(callback, context, environment);
+            + 'ULONG_PTR, PTP_CALLBACK_ENVIRON)', args=>{
+            const error = objects.simple(args[0], args[1], args[2]);
             return error === 0 ? 1 : fail(error);
         }),
 
-        CreateThreadpoolTimer: fn('PTP_TIMER CreateThreadpoolTimer(PTP_TIMER_CALLBACK, PVOID, '
+        CreateThreadpoolTimer: fn('PTP_TIMER CreateThreadpoolTimer(PTP_TIMER_CALLBACK, ULONG_PTR, '
             + 'PTP_CALLBACK_ENVIRON)', args=>created('timer', args)),
         SetThreadpoolTimer: fn('VOID SetThreadpoolTimer(PTP_TIMER, PFILETIME pftDueTime, '
             + 'DWORD msPeriod, DWORD msWindowLength)', ([timer, due, period])=>{
@@ -980,7 +983,7 @@ export function createThreadpoolApi(core){
             return 0;
         }),
 
-        CreateThreadpoolWait: fn('PTP_WAIT CreateThreadpoolWait(PTP_WAIT_CALLBACK, PVOID, '
+        CreateThreadpoolWait: fn('PTP_WAIT CreateThreadpoolWait(PTP_WAIT_CALLBACK, ULONG_PTR, '
             + 'PTP_CALLBACK_ENVIRON)', args=>created('wait', args)),
         SetThreadpoolWait: fn('VOID SetThreadpoolWait(PTP_WAIT, HANDLE, '
             + 'PFILETIME pftTimeout)', ([wait, object, timeout])=>{
@@ -998,9 +1001,9 @@ export function createThreadpoolApi(core){
             return 0;
         }),
 
-        CreateThreadpoolIo: fn('PTP_IO CreateThreadpoolIo(HANDLE, PTP_WIN32_IO_CALLBACK, PVOID, '
-            + 'PTP_CALLBACK_ENVIRON)', ([file, callback, context, environment])=>{
-            const made = objects.createIo(file, callback, context, environment, false);
+        CreateThreadpoolIo: fn('PTP_IO CreateThreadpoolIo(HANDLE, PTP_WIN32_IO_CALLBACK, '
+            + 'ULONG_PTR, PTP_CALLBACK_ENVIRON)', args=>{
+            const made = objects.createIo(args[0], args[1], args[2], args[3], false);
             return typeof made === 'number' ? made : fail(made.error);
         }),
         StartThreadpoolIo: fn('VOID StartThreadpoolIo(PTP_IO)', ([io])=>{
@@ -1022,29 +1025,29 @@ export function createThreadpoolApi(core){
             ([instance])=>(objects.mayRunLong(instance) ? 1 : 0)),
         SetEventWhenCallbackReturns: fn('VOID SetEventWhenCallbackReturns(PTP_CALLBACK_INSTANCE, '
             + 'HANDLE)', ([instance, event])=>{
-            objects.onCompletion(instance, 'SetEvent', [event >>> 0]);
+            objects.onCompletion(instance, 'SetEvent', [event]);
             return 0;
         }),
         ReleaseSemaphoreWhenCallbackReturns: fn('VOID ReleaseSemaphoreWhenCallbackReturns('
             + 'PTP_CALLBACK_INSTANCE, HANDLE, DWORD)', ([instance, semaphore, count])=>{
-            objects.onCompletion(instance, 'ReleaseSemaphore', [semaphore >>> 0, count >>> 0,
+            objects.onCompletion(instance, 'ReleaseSemaphore', [semaphore, count,
                 0]);
             return 0;
         }),
         ReleaseMutexWhenCallbackReturns: fn('VOID ReleaseMutexWhenCallbackReturns('
             + 'PTP_CALLBACK_INSTANCE, HANDLE)', ([instance, mutex])=>{
-            objects.onCompletion(instance, 'ReleaseMutex', [mutex >>> 0]);
+            objects.onCompletion(instance, 'ReleaseMutex', [mutex]);
             return 0;
         }),
         LeaveCriticalSectionWhenCallbackReturns: fn('VOID '
             + 'LeaveCriticalSectionWhenCallbackReturns(PTP_CALLBACK_INSTANCE, '
             + 'PCRITICAL_SECTION)', ([instance, section])=>{
-            objects.onCompletion(instance, 'LeaveCriticalSection', [wholeAddress(section)]);
+            objects.onCompletion(instance, 'LeaveCriticalSection', [section]);
             return 0;
         }),
         FreeLibraryWhenCallbackReturns: fn('VOID FreeLibraryWhenCallbackReturns('
             + 'PTP_CALLBACK_INSTANCE, HMODULE)', ([instance, module])=>{
-            objects.onCompletion(instance, 'FreeLibrary', [wholeAddress(module)]);
+            objects.onCompletion(instance, 'FreeLibrary', [module]);
             return 0;
         }),
         DisassociateCurrentThreadFromCallback: fn('VOID DisassociateCurrentThreadFromCallback('

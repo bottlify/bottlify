@@ -11,7 +11,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { compare, exportsOf, untypedOf } from './check-signatures.mjs';
+import { compare, exportsOf, routineCuts, untypedOf } from './check-signatures.mjs';
 import { bareTrapsOf, sourceOf } from './handler-parameters.mjs';
 import { WIDEST, layerAt } from './check-wide-addresses.mjs';
 import { PCI_VENDOR_IDS, VIDEO_CARDS } from '../../modules/core/src/layers/win32/devices.js';
@@ -25,7 +25,16 @@ test('an export without a signature is counted in each library that has it, data
             table: { data: new Uint8Array(4) } },
         'two.dll': { Named: { argBytes: 4, handler }, Signed: { argBytes: 0, handler } },
         'none.dll': undefined,
-    }), { unsigned: { 'one.dll': ['Named'], 'two.dll': ['Named', 'Signed'] }, untyped: {} });
+    }), { unsigned: { 'one.dll': ['Named'], 'two.dll': ['Named', 'Signed'] }, untyped: {},
+        variadics: {} });
+});
+
+test('a variadic that reads the stack itself is counted, one told where they lie is not', ()=>{
+    const sig = 'int printf(const char *format, ...)';
+    assert.deepEqual(exportsOf({ 'c.dll': { made: { sig, handler },
+        byHand: { sig, argBytes: 132, handler } } }).variadics, { 'c.dll': ['byHand'] });
+    assert.deepEqual(compare({ variadics: { 'c.dll': 1 } }, {}),
+        ['variadics c.dll: 1, 0 allowed']);
 });
 
 test('a type of no kind is told as it is written, a result\'s among them', ()=>{
@@ -82,4 +91,14 @@ test('no Windows and no card has a function the widest machine lacks', async()=>
         assert.deepEqual((await namesOf(machine)).filter(name=>!widest.has(name)), [],
             `${JSON.stringify(machine)} has what no check has read`);
     }
+});
+
+test('a routine of the program\'s called at its low dword is found, however it is called', ()=>{
+    const calls = (/** @type {string} */ text)=>routineCuts(text).map(({ call })=>call);
+    assert.deepEqual(calls('await call(proc >>> 0, [data], thread)'), ['call(proc >>> 0']);
+    assert.deepEqual(calls('host.call(\n    job.entry | 0,\n    [])'), ['call( job.entry | 0']);
+    assert.deepEqual(calls('h.callGuest({ args, entry: to >>> 0 })'),
+        ['callGuest({ args, entry: to >>> 0']);
+    assert.deepEqual(calls('call(wholeAddress(proc), [point.x >>> 0])'), []);
+    assert.deepEqual(routineCuts('one();\ncall(p >>> 0)').map(({ line })=>line), [2]);
 });

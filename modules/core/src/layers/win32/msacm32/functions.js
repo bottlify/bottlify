@@ -837,9 +837,9 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
         acmMetrics: {
             sig: 'MMRESULT acmMetrics(HACMOBJ hao, UINT uMetric, LPVOID pMetric)',
             handler: ([object, metric, out])=>{
-                const named = (object >>> 0) === 0 ? null
-                    : driverOf(object) ?? (streams.has(object >>> 0) ? 'stream' : null);
-                if ((object >>> 0) !== 0 && named === null)
+                const named = object === 0 ? null
+                    : driverOf(object) ?? (streams.has(object) ? 'stream' : null);
+                if (object !== 0 && named === null)
                 {
                     return MMSYSERR_INVALHANDLE;
                 }
@@ -927,11 +927,11 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
                 {
                     return MMSYSERR_INVALPARAM;
                 }
-                if ((flags >>> 0) !== 0)
+                if (flags !== 0)
                 {
                     return MMSYSERR_INVALFLAG;
                 }
-                const driver = allDrivers().find(candidate=>candidate.id === (id >>> 0));
+                const driver = allDrivers().find(candidate=>candidate.id === id);
                 if (!driver)
                 {
                     return MMSYSERR_INVALHANDLE;
@@ -945,15 +945,15 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
         acmDriverClose: {
             sig: 'MMRESULT acmDriverClose(HACMDRIVER had, DWORD fdwClose)',
             handler: ([handle, flags])=>{
-                if (!opened.has(handle >>> 0))
+                if (!opened.has(handle))
                 {
                     return MMSYSERR_INVALHANDLE;
                 }
-                if ((flags >>> 0) !== 0)
+                if (flags !== 0)
                 {
                     return MMSYSERR_INVALFLAG;
                 }
-                opened.delete(handle >>> 0);
+                opened.delete(handle);
                 return MMSYSERR_NOERROR;
             },
         },
@@ -969,7 +969,7 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
                 {
                     return MMSYSERR_INVALPARAM;
                 }
-                if ((flags >>> 0) !== 0)
+                if (flags !== 0)
                 {
                     return MMSYSERR_INVALFLAG;
                 }
@@ -1014,12 +1014,12 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
                 {
                     return MMSYSERR_INVALPARAM;
                 }
-                if (((flags >>> 0) & ~ACM_FORMATSUGGESTF_TYPEMASK) !== 0)
+                if ((flags & ~ACM_FORMATSUGGESTF_TYPEMASK) !== 0)
                 {
                     return MMSYSERR_INVALFLAG;
                 }
-                const named = (handle >>> 0) === 0 ? null : driverOf(handle);
-                if ((handle >>> 0) !== 0 && !named)
+                const named = handle === 0 ? null : driverOf(handle);
+                if (handle !== 0 && !named)
                 {
                     return MMSYSERR_INVALHANDLE;
                 }
@@ -1041,7 +1041,7 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
                 {
                     return ACMERR_NOTPOSSIBLE;
                 }
-                if ((room >>> 0) < largest)
+                if (room < largest)
                 {
                     return MMSYSERR_INVALPARAM;
                 }
@@ -1114,12 +1114,12 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
         acmStreamClose: {
             sig: 'MMRESULT acmStreamClose(HACMSTREAM has, DWORD fdwClose)',
             handler: ([handle])=>{
-                const stream = streams.get(handle >>> 0);
+                const stream = streams.get(handle);
                 if (!stream)
                 {
                     return MMSYSERR_INVALHANDLE;
                 }
-                streams.delete(handle >>> 0);
+                streams.delete(handle);
                 stream.codec?.close?.();
                 return MMSYSERR_NOERROR;
             },
@@ -1132,7 +1132,7 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
             sig: 'MMRESULT acmStreamSize(HACMSTREAM has, DWORD cbInput, LPDWORD pdwOutputBytes, '
                 + 'DWORD fdwSize)',
             handler: ([handle, input, out, flags])=>{
-                const stream = streams.get(handle >>> 0);
+                const stream = streams.get(handle);
                 if (!stream)
                 {
                     return MMSYSERR_INVALHANDLE;
@@ -1150,7 +1150,7 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
                 let size;
                 if (stream.codec)
                 {
-                    size = stream.codec.size(input >>> 0, toDestination);
+                    size = stream.codec.size(input, toDestination);
                 }
                 else if (from.tag === WAVE_FORMAT_PCM)
                 {
@@ -1178,7 +1178,7 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
         acmStreamPrepareHeader: {
             sig: 'MMRESULT acmStreamPrepareHeader(HACMSTREAM has, LPACMSTREAMHEADER pash, DWORD)',
             handler: ([handle, header])=>{
-                if (!streams.has(handle >>> 0))
+                if (!streams.has(handle))
                 {
                     return MMSYSERR_INVALHANDLE;
                 }
@@ -1195,7 +1195,7 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
         acmStreamUnprepareHeader: {
             sig: 'MMRESULT acmStreamUnprepareHeader(HACMSTREAM has, LPACMSTREAMHEADER pash, DWORD)',
             handler: ([handle, header])=>{
-                if (!streams.has(handle >>> 0))
+                if (!streams.has(handle))
                 {
                     return MMSYSERR_INVALHANDLE;
                 }
@@ -1220,7 +1220,7 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
             sig: 'MMRESULT acmStreamConvert(HACMSTREAM has, LPACMSTREAMHEADER pash, '
                 + 'DWORD fdwConvert)',
             handler: ([handle, header])=>{
-                const stream = streams.get(handle >>> 0);
+                const stream = streams.get(handle);
                 if (!stream)
                 {
                     return MMSYSERR_INVALHANDLE;
@@ -1297,7 +1297,7 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
         /** Nothing is ever pending. */
         acmStreamReset: {
             sig: 'MMRESULT acmStreamReset(HACMSTREAM has, DWORD fdwReset)',
-            handler: ([handle])=>(streams.has(handle >>> 0)
+            handler: ([handle])=>(streams.has(handle)
                 ? MMSYSERR_NOERROR : MMSYSERR_INVALHANDLE),
         },
         ...paired(guest, {

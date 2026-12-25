@@ -196,7 +196,7 @@ export function createSpoolerFunctions(host){
         sig,
         /** @param {number[]} args */
         handler: ([, level, info])=>{
-            if (!levels.includes(level >>> 0))
+            if (!levels.includes(level))
             {
                 return fail(ERROR_INVALID_LEVEL);
             }
@@ -251,7 +251,7 @@ export function createSpoolerFunctions(host){
             {
                 return fail(ERROR_INVALID_ENVIRONMENT);
             }
-            if ((level >>> 0) !== 1)
+            if (level !== 1)
             {
                 return fail(ERROR_INVALID_LEVEL);
             }
@@ -262,7 +262,7 @@ export function createSpoolerFunctions(host){
             const path = root + folder;
             const length = (path.length + 1) * (wide ? 2 : 1);
             guest.set32(needed, length);
-            if ((size >>> 0) < length)
+            if (size < length)
             {
                 return fail(ERROR_INSUFFICIENT_BUFFER);
             }
@@ -360,7 +360,7 @@ export function createSpoolerFunctions(host){
             sig: 'BOOL EnumPrintProcessorDatatypesW(LPWSTR pName, LPWSTR pPrintProcessorName, '
                 + 'DWORD Level, LPBYTE, DWORD, LPDWORD, LPDWORD)',
             /** @param {number[]} args */
-            handler: ([, , level])=>fail((level >>> 0) !== 1 ? ERROR_INVALID_LEVEL
+            handler: ([, , level])=>fail(level !== 1 ? ERROR_INVALID_LEVEL
                 : ERROR_UNKNOWN_PRINTPROCESSOR),
         },
 

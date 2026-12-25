@@ -14,9 +14,14 @@
  *     nothing of their arguments but the bytes, so a 64-bit caller's pointer past 4 GiB arrives
  *     cut to a dword. An export several libraries publish is counted in each.
  *   - `untyped`: exports whose `sig` names a type `system/signature.js` has no kind for.
+ *   - `variadics`: exports whose signature ends in `...` that name the bytes they read of the
+ *     stack themselves: the bridge hands such a function where its arguments lie, and one that
+ *     slices dwords of its own has half of a 64-bit caller's double.
  *   - `patches`: places where a handler makes an address or a dword of its own parameter again
- *     (`wholeAddress(p)`, `p >>> 0`, `p | 0`, `p === -1`, ...), which its type decides once at
- *     the boundary.
+ *     (`wholeAddress(p)`, `p >>> 0`, `p | 0`, ...) though its declared type did at the boundary,
+ *     or compares an unsigned one with -1; and every remake in a handler whose spec has no
+ *     signature written in it. A sign changed on purpose (`p >>> 0` of an `int`) is none. A
+ *     routine of the program's called at its low dword is one wherever it is.
  *   - `traps`: traps that hand on to an export's handler and do not say its declaration
  *     (`bareTrapsOf`), by file: an argument that crosses there is not made by its type. None is
  *     allowed.
@@ -30,8 +35,12 @@
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { REPO_ROOT, isMain } from '../lib/common.mjs';
-import { bareTrapsOf, handlersOf, sourceOf } from './handler-parameters.mjs';
-import { parametersOf, partsOf, resultKindOf, signatureIn } from '../../modules/core/src/system/signature.js';
+import {
+    bareTrapsOf, declaredOf, handlersOf, settled, sourceOf,
+} from './handler-parameters.mjs';
+import {
+    argBytesOf, parametersOf, partsOf, resultKindOf, signatureIn,
+} from '../../modules/core/src/system/signature.js';
 import { layerAt } from './check-wide-addresses.mjs';
 
 const LAYERS = join(REPO_ROOT, 'modules/core/src/layers');
@@ -52,11 +61,13 @@ export function untypedOf(sig){
  * The exports a program calls that say too little, by the library that publishes each.
  *
  * @param {Record<string, Record<string, any> | undefined>} libraries
- * @returns {{ unsigned: Record<string, string[]>, untyped: Record<string, string[]> }}
+ * @returns {{ unsigned: Record<string, string[]>, untyped: Record<string, string[]>,
+ *     variadics: Record<string, string[]> }}
  */
 export function exportsOf(libraries){
-    /** @type {{ unsigned: Record<string, string[]>, untyped: Record<string, string[]> }} */
-    const found = { unsigned: {}, untyped: {} };
+    /** @type {{ unsigned: Record<string, string[]>, untyped: Record<string, string[]>,
+     *     variadics: Record<string, string[]> }} */
+    const found = { unsigned: {}, untyped: {}, variadics: {} };
     for (const [library, specs] of Object.entries(libraries))
     {
         for (const [name, spec] of Object.entries(specs ?? {}))
@@ -74,9 +85,28 @@ export function exportsOf(libraries){
             {
                 (found.untyped[library] ??= []).push(`${name} (${untypedOf(sig).join('; ')})`);
             }
+            if (/\.\.\.\s*\)\s*$/.test(sig ?? '')
+                && (spec.argBytes ?? argBytesOf({ sig })) !== argBytesOf({ sig }))
+            {
+                (found.variadics[library] ??= []).push(name);
+            }
         }
     }
     return found;
+}
+
+/**
+ * Where a routine of the program's is called at its low dword (`call(proc >>> 0, ...)`,
+ * `callGuest({ entry: proc >>> 0 })`): one in an image kept past 4 GiB lies elsewhere, and
+ * the program ran zeros there. It is passed on as it came: the bridge makes it whole, once.
+ *
+ * @param {string} text  a source file's
+ * @returns {{ line: number, call: string }[]}
+ */
+export function routineCuts(text){
+    const cut = /\b(?:call|callGuest)\(\s*(?:\{[^}]*?\bentry:\s*)?[\w$.[\]]+\s*(?:>>>|\|)\s*0\b/g;
+    return [...text.matchAll(cut)].map(one=>({
+        line: text.slice(0, one.index).split('\n').length, call: one[0].replace(/\s+/g, ' ') }));
 }
 
 /**
@@ -97,11 +127,22 @@ export function sitesOfLayers(){
             continue;
         }
         const path = join(entry.parentPath, entry.name);
-        const source = sourceOf(path, readFileSync(path, 'utf8'));
-        for (const { sites } of handlersOf(source))
+        const text = readFileSync(path, 'utf8');
+        for (const { line, call } of routineCuts(text))
         {
-            for (const { patch, node } of sites)
+            (found['a routine at its dword'] ??= []).push(
+                `${path.slice(REPO_ROOT.length + 1)}:${line} ${call}`);
+        }
+        const source = sourceOf(path, text);
+        for (const { sites, spec } of handlersOf(source))
+        {
+            const declared = declaredOf(spec);
+            for (const { patch, place, node } of sites)
             {
+                if (declared ? !settled(patch, declared.get(place)) : patch === '=== -1')
+                {
+                    continue;
+                }
                 const { line } = source.getLineAndCharacterOfPosition(node.getStart(source));
                 (found[patch] ??= []).push(`${path.slice(REPO_ROOT.length + 1)}:${line + 1} ${
                     node.getText(source).slice(0, 60)}`);
@@ -133,7 +174,7 @@ const total = by=>new Set(Object.values(by).flat()).size;
  * @param {Counts} counts @param {Counts} baseline
  */
 export function compare(counts, baseline){
-    return ['unsigned', 'untyped', 'patches', 'traps'].flatMap(kind=>{
+    return ['unsigned', 'untyped', 'variadics', 'patches', 'traps'].flatMap(kind=>{
         const [now, was] = [counts[kind] ?? {}, baseline[kind] ?? {}];
         return [...new Set([...Object.keys(now), ...Object.keys(was)])].sort().flatMap(key=>{
             const [count, allowed] = [now[key] ?? 0, was[key] ?? 0];
@@ -187,7 +228,8 @@ if (isMain(import.meta.url))
         writeFileSync(BASELINE, `${JSON.stringify(baseline, null, 4)}\n`);
     }
     const summary = `${total(found.unsigned)} exports without a signature, ${
-        total(found.untyped)} with a type of no kind, ${total(found.patches)
+        total(found.untyped)} with a type of no kind, ${
+        total(found.variadics)} variadic by hand, ${total(found.patches)
     } patches of width on a parameter, ${total(found.traps)
     } traps without their export's declaration`;
     const wrong = compare(counts, baseline);

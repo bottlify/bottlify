@@ -63,8 +63,9 @@ import { storageCalls } from './storages.js';
 import { applyBlock, captureBlock, emptyBlock, fillBlock } from './stateblock.js';
 import { processStreams } from './process.js';
 import { createBufferLocks } from './buffer-locks.js';
-import { BUFFERS_BY_POOL, TEXTURES_BY_POOL } from '../internal/held-by.js';
+import { TEXTURES_BY_POOL, bufferKind } from '../internal/held-by.js';
 import { E_OUTOFMEMORY, createRoom, makeWhole } from '../internal/room.js';
+import { TargetPictures } from '../internal/target-pictures.js';
 import { POSITION_MASK, decodeFvf } from '../webgpu/internal/vertexformat.js';
 import {
     SURFACE_TYPE, copyRectsResult, createResult, imageSurfaceCreateResult,
@@ -890,7 +891,11 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
     // Whoever lets the last reference go -- the program, or a resource or
     // state block that held the device -- the device's teardown runs
     // (Wine's test_refcount: the last state block destroys it).
-    const count = createReferenceCount({ onLastRef: ()=>teardown() });
+    const count = createReferenceCount({ onLastRef: ()=>{
+        teardown();
+        // What the seam keeps for it, given back: a function it set (`device-memory.itest.js`).
+        /** @type {any} */ (device).whenGone?.();
+    } });
 
     /**
      * The vertices each range of an index buffer named, while none of its pages is written:
@@ -942,37 +947,9 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
      */
     const readBacks = { backBuffer: 0, backBufferMs: 0, other: 0, otherMs: 0 };
 
-    /**
-     * How many times each surface may have been drawn into, cleared or copied
-     * into on the GPU.
-     *
-     * @type {WeakMap<object, number>}
-     */
-    const drawnInto = new WeakMap();
-    /**
-     * The picture a copy out of a render target last read back: what `drawnInto` was then, and
-     * its coming while it has not. Until that has moved or a lock wrote there, the target's
-     * memory is still the GPU's picture and the next copy is made from it, with no wait for an
-     * answer the program has. A recording and the device it is played on find the same, so
-     * neither reads back what the other does not wait for.
-     *
-     * @type {WeakMap<object, { at: number, coming: Promise<void> | null }>}
-     */
-    const pictures = new WeakMap();
-    /** The picture a surface's memory holds or is about to, if any. @param {any} surface */
-    const pictureIn = surface=>{
-        const picture = pictures.get(surface);
-        return picture?.at === (drawnInto.get(surface) ?? 0) ? picture : null;
-    };
+    const pictures = new TargetPictures();
     /** @param {any} surface */
-    const written = surface=>void pictures.delete(surface);
-    /** @param {any} surface */
-    const drew = surface=>{
-        if (surface)
-        {
-            drawnInto.set(surface, (drawnInto.get(surface) ?? 0) + 1);
-        }
-    };
+    const drew = surface=>pictures.drew(surface);
 
     /**
      * How a lockable render target reaches its pixels: read back off the GPU
@@ -983,16 +960,21 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
      */
     const targetPixels = ()=>{
         const { guest } = services;
+        const asked = (/** @type {any} */ surface)=>pictures.asked(surface);
         if (services.renderedElsewhere === true)
         {
-            return { written };
+            // The played device reads it back where `asked` says so.
+            return { readBack: surface=>pictures.bring(surface, ()=>null), asked,
+                lost: surface=>pictures.lost(surface), written(){} };
         }
         if (!renderer?.readSurface || !guest)
         {
             return undefined;
         }
         return {
-            readBack: surface=>{
+            asked,
+            lost: surface=>pictures.lost(surface),
+            readBack: surface=>pictures.bring(surface, ()=>{
                 const at = performance.now();
                 const back = backBuffers.includes(surface);
                 readBacks[back ? 'backBuffer' : 'other']++;
@@ -1004,31 +986,9 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
                         }
                         readBacks[back ? 'backBufferMs' : 'otherMs'] += performance.now() - at;
                     });
-            },
-            written: surface=>{
-                written(surface);
-                renderer.markDirty(surface);
-            },
+            }),
+            written: surface=>renderer.markDirty(surface),
         };
-    };
-
-    /**
-     * Has a target's pixels read back into its memory, where this device draws. A picture that
-     * does not come is none: its memory holds what it did before.
-     *
-     * @param {any} surface @param {{ coming: Promise<void> | null }} picture
-     */
-    const readPicture = (surface, picture)=>{
-        const reading = targetPixels()?.readBack?.(surface);
-        picture.coming = reading ? reading.then(()=>{
-            picture.coming = null;
-        }, (/** @type {unknown} */ e)=>{
-            if (pictures.get(surface) === picture)
-            {
-                pictures.delete(surface);
-            }
-            throw e;
-        }) : null;
     };
 
     /**
@@ -1426,7 +1386,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
      *           format?: number }} spec
      */
     const createBuffer = spec=>{
-        const storages = [allocate(spec.length, true, BUFFERS_BY_POOL[spec.pool])];
+        const storages = [allocate(spec.length, true, bufferKind(spec.pool, spec.usage))];
         // Its storages go back with its last reference, as a Direct3D 9
         // buffer's do.
         const bufferCount = explicitCount(spec.pool, ()=>storages.forEach(free), spec.length);
@@ -1504,7 +1464,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
         });
         Object.assign(buffer, storageCalls(buffer, storages,
             { allocate: bytes=>storage.whole(()=>allocate(bytes, true,
-                BUFFERS_BY_POOL[spec.pool]), 0), renderer,
+                bufferKind(spec.pool, spec.usage)), 0), renderer,
             left: services.leftStorage }));
         return buffer;
     };
@@ -1721,7 +1681,8 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
         stopWatchingLoss?.();
         releasePalettes();
         showGamma(true);
-        // The targets it kept bound go with it.
+        // What it kept bound goes with it.
+        unbindAll();
         renderTarget = rebound(renderTarget, null);
         depthStencil = rebound(depthStencil, null);
         retireImplicitResources();
@@ -3520,15 +3481,9 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             // an image surface -- how a program samples what it drew -- was
             // black. They are read back first, as a lock of the target reads.
             const drawn = surfaceTypeOf(from) === SURFACE_TYPE.RENDER_TARGET;
-            let picture = drawn ? pictureIn(source) : null;
-            out.readBack = drawn && picture === null;
-            if (out.readBack)
-            {
-                picture = { at: drawnInto.get(source) ?? 0, coming: null };
-                pictures.set(source, picture);
-                readPicture(source, picture);
-            }
-            return picture?.coming ? picture.coming.then(describeMoves) : describeMoves();
+            const coming = drawn ? targetPixels()?.readBack?.(source) ?? null : null;
+            out.readBack = drawn && pictures.asked(source);
+            return coming ? coming.then(describeMoves) : describeMoves();
         },
 
         /**
@@ -3537,7 +3492,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
          *
          * @param {any} surface
          */
-        pictureLost: surface=>written(surface),
+        pictureLost: surface=>pictures.lost(surface),
 
         /**
          * Every level a system-memory texture and a device-memory one share.

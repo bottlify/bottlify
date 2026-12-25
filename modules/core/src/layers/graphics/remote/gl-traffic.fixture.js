@@ -21,6 +21,7 @@ import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { createReceiver, createSender } from './channel.js';
 import { CALLS_BYTES, REPLIES_BYTES, createRingMemory } from './ring.js';
 import { playedOpengl, recordedOpengl } from './opengl.js';
+import { gpuReads } from '../seam/frames-contract.itest.js';
 import { sharedGuest } from './lending.fixture.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { glRun } from '../opengl/run.fixture.js';
@@ -65,12 +66,18 @@ const floatBits = value=>{
  * @param {number} [options.ringIndices]  each frame also draws the static buffer by this
  *     many 32-bit indices out of the program's memory, never written again, as the
  *     command ring plays a draw whose routine copied them (`playRing`)
- * @returns {Promise<Traffic>}
+ * @param {{ scratches: (name: string) => import('../../cache/scratch.js').Scratch,
+ *     holds: (name: string, length: number, whole?: boolean) =>
+ *         import('../../cache/scratch.js').Held,
+ *     lose: (detail: string, severity?: 'loss') => void }} [options.rooms]  the played device's
+ *     rooms and its backend's, and who is told of its losses
+ * @returns {Promise<Traffic & { drawn: string[] }>}  `drawn`: what each frame's
+ *     draws read (`gpuReads`), with `rooms`
  */
 export async function glTraffic(options = {}){
     const { textures = 8, frames = 4, stillBytes = 1 << 20, remote = true,
         loaded = undefined, drawn = undefined, texelCache = null, idleSwaps = 0,
-        ringIndices = 0 } = options;
+        ringIndices = 0, rooms = undefined } = options;
     // The RAM lies in a run's memory beside the lending, as a process's in a space.
     const shared = await sharedGuest({ ramBytes: 64 << 20,
         lost: detail=>assert.fail(detail) });
@@ -78,9 +85,10 @@ export async function glTraffic(options = {}){
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
     let next = 48 << 20;
     // Quiet: the device keeps one copy of what it is handed, as a GPU does, and no log.
-    const gpu = createFakeDevice({ quiet: true });
-    const backend = createBackend({ scratches: testScratch, device: gpu.device, queue: gpu.queue,
-        presentTo: ()=>{}, now: ()=>0 });
+    const gpu = createFakeDevice({ quiet: !rooms });
+    const reads = rooms ? gpuReads(gpu) : null;
+    const backend = createBackend({ scratches: rooms?.scratches ?? testScratch,
+        device: gpu.device, queue: gpu.queue, presentTo: ()=>{}, now: ()=>0 });
     /** @type {(() => void)[]} */
     const ends = [];
     /** @type {ReturnType<typeof createSender> | null} */
@@ -121,6 +129,7 @@ export async function glTraffic(options = {}){
                 playedSide = factory(made);
                 return playedSide;
             }, { ...services, texelCache,
+                ...rooms ? { holds: rooms.holds, divergence: rooms.lose } : {},
                 writeBack: services.guest.setBytes,
                 borrower });
             const receiver = createReceiver({ played: /** @type {any} */ (played), rings });
@@ -218,6 +227,9 @@ export async function glTraffic(options = {}){
         }
         /** @type {number[]} */
         const frameBytes = [];
+        /** @type {string[]} */
+        const draws = [];
+        let called = reads?.length ?? 0;
         for (let frame = 0; frame < frames; frame++)
         {
             const before = published();
@@ -231,7 +243,7 @@ export async function glTraffic(options = {}){
             gl('glDrawArrays', GL.TRIANGLES, 0, dynamicBytes / 8);
             // A buffer it maps and writes every frame.
             gl('glBindBufferARB', GL.ARRAY_BUFFER, mapped);
-            const at = gl('glMapBufferARB', GL.ARRAY_BUFFER, GL.WRITE_ONLY);
+            const at = await gl('glMapBufferARB', GL.ARRAY_BUFFER, GL.WRITE_ONLY);
             assert.notEqual(at, 0);
             fill(frame + 2, at, at + dynamicBytes);
             assert.equal(gl('glUnmapBufferARB', GL.ARRAY_BUFFER), 1);
@@ -281,10 +293,12 @@ export async function glTraffic(options = {}){
             }
             await queued[settled + frame];
             frameBytes.push(published() - before);
+            draws.push(reads?.slice(called).join('\n') ?? '');
+            called = reads?.length ?? 0;
         }
         await drawn?.();
         const diagnostics = playedSide?.diagnostics();
-        return { diagnostics, loadBytes, uploadedBytes: uploaded, frameBytes,
+        return { drawn: draws, diagnostics, loadBytes, uploadedBytes: uploaded, frameBytes,
             frameDataBytes: 2 * dynamicBytes + clientBytes,
             methods: channel?.methodBytes() ?? [], lentBy: channel?.lentBy() ?? {} };
     }

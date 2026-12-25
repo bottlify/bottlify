@@ -85,9 +85,8 @@ const ERROR_NOT_ENOUGH_MEMORY = 8;
  *     dword answer is sign-extended there, as a HANDLE of -1 is
  *     INVALID_HANDLE_VALUE whole; the callers of a function that answers a
  *     dword read EAX alone, and its high half is no one's.
- *     `tools/checks/check-wide-arguments.mjs` holds each spec to the return
- *     type its signature comment writes; a function with guest code takes
- *     its `returns` from the type its source declares (`guestExport`).
+ *     A signature says it (`shapeOf`); a function with guest code takes
+ *     it from the type its source declares (`guestExport`).
  * @property {Record<number, number>} [structs]  The structures wider than eight
  *     bytes passed by value -- a GUID, a VARIANT -- by their first dword's index,
  *     and how many dwords each is: the 32-bit signature has them inline, an
@@ -154,7 +153,7 @@ const ERROR_NOT_ENOUGH_MEMORY = 8;
  * @property {{ calls: number, handled: number, fellThrough: number,
  *     mismatches: number, ms: number } | null} hookStats
  * @property {boolean} readsError
- * @property {number[] & { high?: number[] }} args  A waiting call keeps both halves.
+ * @property {number[]} args
  * @property {number} kept          How many of them the ring keeps.
  * @property {number} writer
  *     Where the memory layer charges what this call writes into the guest,
@@ -170,6 +169,7 @@ const ERROR_NOT_ENOUGH_MEMORY = 8;
  * @property {number[] | null} quadwords  Of `fn`, checked; null for none.
  * @property {number[] | null} addresses  Of `fn`, checked; null for none.
  * @property {number[] | null} sizes  Of `fn`, checked; null for none.
+ * @property {boolean} list  Whether its last argument is the list a variadic's caller pushed.
  * @property {boolean} zeroExtends  `zeroExtendsOf(fn)`: RAX takes the answer zero-extended.
  * @property {import('./arguments.js').ArgumentPlan} plan  Each x64 slot's kind and the
  *     dwords of `args` it fills (`argumentPlan`).
@@ -445,7 +445,8 @@ const NO_ERROR = ()=>0;
  *        Where a host call's time is accounted. Optional: this layer is
  *        testable without one, and a phase nobody reads is work nobody asked
  *        for.
- * @param {(call: { entry: number, args?: number[] }) => number | undefined} [deps.inPlace]
+ * @param {(call: import('../../../system/steps.js').GuestCall | Promise<any>) =>
+ *        number | undefined} [deps.inPlace]
  *        What a driven step's guest call is answered with in place, with no
  *        entry into the guest (`answerInPlace` of the vtables), or undefined
  *        for one that goes in.
@@ -918,7 +919,7 @@ class Dispatcher {
         const end = region.base + region.size;
         const last = rsp + 8 + slots * 8;
         return { readU32: (/** @type {number} */ address)=>(address >= end && address < last
-            ? 0 : this.memory.readU32(address)) };
+            ? 0 : this.memory.readU32(address)), writeU32: this.memory.writeU32 };
     }
 
     /**
@@ -1125,9 +1126,8 @@ class Dispatcher {
                     this.memory.readU32sInto(esp + 4, count - 1, args, at);
                 }
                 catch (e){
-                    // A variadic entry reads a fixed number of slots, and a
-                    // call made near the top of its thread's stack has fewer
-                    // words above it than that: past the stack is nothing the
+                    // A call made near the top of its thread's stack with fewer
+                    // arguments than declared: past the stack is nothing the
                     // caller passed, so it reads as zero rather than stopping
                     // the machine.
                     this.readWithinStack(esp + 4, count - 1, args, at, e);
@@ -1166,12 +1166,8 @@ class Dispatcher {
      * An x86-64 call's arguments, as the x64 convention passes them: the first
      * four in RCX, RDX, R8 and R9 -- RDX as the stub kept it, in R11, before
      * the trap spent DX -- and the rest on the stack past the return address
-     * and the 32 bytes of home space the caller leaves for the four. Each
-     * argument is its slot's low dword: a handler takes dwords. Its high dword
-     * goes into `args.high` beside it, for a handler that takes a pointer past
-     * 4 GiB whole (`pointerArg`): a space's image and its data lie
-     * there. A quadword or a float the function declares (`quadwords`,
-     * `floats`) is read whole into the dwords the 32-bit signature has it in.
+     * and the 32 bytes of home space the caller leaves for the four; each the
+     * value its kind says (`readLongArguments`).
      *
      * @param {Entry} entry @param {number} rsp
      * @returns {number} the return address at RSP, whole: a caller in an image
@@ -1184,15 +1180,13 @@ class Dispatcher {
             this.divergence?.(entry.name, 'has no signature: a 64-bit caller\'s arguments are'
                 + ' taken as dwords, an address past 4 GiB as its low one');
         }
-        const args = entry.args;
-        const high = args.high ??= argumentArray(entry.plan.count);
         try
         {
-            readLongArguments(entry.plan, this.cpu, this.memory, rsp, args, high);
+            readLongArguments(entry.plan, this.cpu, this.memory, rsp, entry.args);
         }
         catch (e){
             const within = this.withinStack(rsp, entry.plan.kinds.length, e);
-            readLongArguments(entry.plan, this.cpu, within, rsp, args, high);
+            readLongArguments(entry.plan, this.cpu, within, rsp, entry.args);
         }
         return this.longReturn(rsp);
     }
@@ -1369,6 +1363,44 @@ class Dispatcher {
     }
 
     /**
+     * Steps a handler answered with: the first runs here, in the call. Those that
+     * enter the guest for nothing answer now; the rest the bridge runs in this slice.
+     *
+     * @param {import('./drive.js').Driven} driven @param {number} at  Its slot in the ring.
+     * @param {Entry | null} entry  Null for the steps an exception is raised by.
+     * @returns {any} the answer, or what it is to come from, as `kinds` says of the call
+     */
+    begin(driven, at, entry){
+        let first = driven.steps.next();
+        const inPlace = this.inPlace;
+        if (inPlace)
+        {
+            for (let answered; !first.done && (answered = inPlace(first.value)) !== undefined;)
+            {
+                first = driven.steps.next(answered | 0);
+            }
+        }
+        this.kinds[at] = WAITING;
+        if (!first.done)
+        {
+            if (entry !== null && this.guestFault !== null && !entry.hook)
+            {
+                driven.raises = entry.raisesLate ??= this.lateRaise(entry.name);
+            }
+            driven.first = first.value;
+            return driven;
+        }
+        if (typeof first.value === 'object')
+        {
+            // Where the thread goes on, or a promise: taken as a promise's answer is.
+            return Promise.resolve(first.value);
+        }
+        this.kinds[at] = ANSWERED;
+        this.answers[at] = Number(first.value);
+        return first.value;
+    }
+
+    /**
      * The answer of a call there was no memory for, as Windows gives it, and never the end
      * of the run: by the function's type or its `noRoom`, the last error saying why where
      * the answer does not. Said once a function and counted (`diagnostics`); a function
@@ -1464,6 +1496,10 @@ class Dispatcher {
                 : this.readCall(entry, regs, pushed, esp);
         if (!long)
         {
+            if (entry.list)
+            {
+                args[args.length - 1] = esp + 4 + entry.stackWords * 4;
+            }
             typedArguments(entry.plan, args);
         }
 
@@ -1650,32 +1686,8 @@ class Dispatcher {
             }
             else if (isDriven(result))
             {
-                // Steps: the first runs here, while the call still holds the
-                // processor. Steps that call the guest for nothing answer now,
-                // as a plain handler does -- those whose every call is answered
-                // in place too; the rest the bridge runs on in this slice.
-                let first = result.steps.next();
-                const inPlace = this.inPlace;
-                if (inPlace)
-                {
-                    for (let answered; !first.done
-                        && (answered = inPlace(first.value)) !== undefined;)
-                    {
-                        first = result.steps.next(answered | 0);
-                    }
-                }
-                if (first.done)
-                {
-                    result = first.value;
-                    kinds[at] = ANSWERED;
-                    this.answers[at] = Number(result);
-                }
-                else
-                {
-                    result.first = first.value;
-                    kinds[at] = WAITING;
-                    late = true;
-                }
+                result = this.begin(result, at, entry);
+                late = kinds[at] === WAITING;
             }
             else if (typeof (/** @type {any} */ (result))?.then === 'function')
             {
@@ -1715,7 +1727,11 @@ class Dispatcher {
             {
                 result = this.guestFault(Object.assign(e, { call: entry.name }));
                 kinds[at] = WAITING;
-                late = true;
+                if (isDriven(result))
+                {
+                    result = this.begin(result, at, null);
+                }
+                late = kinds[at] === WAITING;
             }
         }
         finally
@@ -1864,7 +1880,8 @@ class Dispatcher {
         this.pending[id] = undefined;
         declare(fn);
         const { site, registerArgs, cleanup, stackWords, hook, quadwords, floats, structs,
-            addresses, sizes, numbers, dwords, words } = this.shape(fn);
+            addresses, sizes, numbers, dwords, words, list } = this.shape(fn);
+        const count = site ? 8 : words + (list ? 1 : 0);
         /** @type {Entry} */
         const made = this.functions[id] = {
             fn,
@@ -1892,9 +1909,10 @@ class Dispatcher {
             sizes,
             zeroExtends: zeroExtendsOf(fn),
             plan: argumentPlan(words, { quadwords, floats, structs, addresses, sizes,
-                numbers, dwords }),
-            args: argumentArray(site ? 8 : stackWords + registerArgs),
-            kept: Math.min(site ? 8 : stackWords + registerArgs, KEPT_ARGS),
+                numbers, dwords, list }),
+            list,
+            args: argumentArray(count),
+            kept: Math.min(count, KEPT_ARGS),
             chainCount: 0,
             undeclared: fn.undeclared === true && words > 0,
             writer: this.memory.writer(fn.name),
@@ -1961,7 +1979,7 @@ class Dispatcher {
         for (const [at, size] of Object.entries(structs ?? {}))
         {
             const word = Number(at);
-            if (!Number.isInteger(word) || word < 0 || !Number.isInteger(size) || size < 3
+            if (!Number.isInteger(word) || word < 0 || !Number.isInteger(size) || size < 2
                 || word + size > words || quadwords?.includes(word) || floats?.[word])
             {
                 throw new Error(`bridge: ${fn.name}'s structure of ${size} dwords at dword ${at}`
@@ -1999,7 +2017,7 @@ class Dispatcher {
             }
         }
         return { site, registerArgs, cleanup, stackWords, hook, quadwords, floats, structs,
-            addresses, sizes, numbers, dwords: fn.dwords ?? null, words };
+            addresses, sizes, numbers, dwords: fn.dwords ?? null, words, list: fn.list === true };
     }
 
     /** @param {number} id */

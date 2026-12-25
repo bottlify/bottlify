@@ -16,7 +16,6 @@
  * in it is named as the neutral language is.
  */
 
-import { wholeAddress } from '../common/pointers.js';
 
 /** @type {ReadonlyMap<number, string>} */
 const LANGUAGE_NAMES = new Map([
@@ -123,12 +122,10 @@ export function verLanguageName(setText, wide){
         sig: 'DWORD VerLanguageName(DWORD wLang, LPSTR szLang, DWORD cchLang)',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [language, buffer, size])=>{
-            const name = languageName(language >>> 0);
-            const room = size >>> 0;
-            const at = wholeAddress(buffer);
-            if (at && room)
+            const name = languageName(language);
+            if (buffer && size)
             {
-                setText(at, name, wide, room);
+                setText(buffer, name, wide, size);
             }
             return name.length;
         },

@@ -40,6 +40,12 @@ every 15 s for 180 s.
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-24 | an OpenGL ring's lists of indices under 2 KB go with their draw's record each time, none looked for among those the worker keeps | Doom 3, NVIDIA L4, real Chrome, three runs a side by turns, f21755216 against a04cf5b36, a whole level: 26.28 26.42 26.10 -> 27.97 27.20 27.31 frames a second; the worker's own time the same | some 90 KiB a frame more to the graphics worker; `gl-ring-draws.mjs` at 100 indices sends 1010 bytes a draw where it sent 649 | taken | a program whose lists are mostly just under 2 KB |
 
+## Storage and memory
+
+| Date | Idea | Gain | Cost | Status | Settled by / revisit when |
+| --- | --- | --- | --- | --- | --- |
+| 2026-12-24 | a space of the run's cache keeps the whole names asked lately, 256 in each of two generations, not up to 65,536 (1c6e56fee) | 30,000 names read once leave 11 KB, not 2.5 MB (node 24.24, a synthetic space over Cellar 83726e2, one run); Doom 3's two threads held about 1,970 and 2,050 names, each asked once | a thread that goes round 256 names or more pays 125 to 150 ns more a hit: 400 names in turn 329 to 337 ns against 193, 3 runs | taken | a space found that does so in a program |
+
 ## Win32
 
 | Date | Idea | Gain | Cost | Status | Settled by / revisit when |

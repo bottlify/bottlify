@@ -5,7 +5,6 @@
  */
 
 import { compareGuestBytes, verifyGuestRange } from '../../../system/port.js';
-import { wholeAddress } from '../common/pointers.js';
 
 /**
  * The item id list functions: an ITEMIDLIST walked by its items' `cb`
@@ -53,8 +52,7 @@ export function createIdListFunctions(host){
 
     /** @param {number} list */
     const walk = list=>{
-        const start = wholeAddress(list);
-        let end = start;
+        let end = list;
         let count = 0;
         let last;
         while (end && count < MOST_ITEMS)
@@ -68,7 +66,7 @@ export function createIdListFunctions(host){
             end += cb;
             count++;
         }
-        return { last, end, count, size: end - start };
+        return { last, end, count, size: end - list };
     };
 
     /**
@@ -89,11 +87,11 @@ export function createIdListFunctions(host){
             verifyGuestRange(guest, out, size, 'write');
             if (count)
             {
-                guest.copy(out, wholeAddress(first), count, true);
+                guest.copy(out, first, count, true);
             }
             if (more)
             {
-                guest.copy(out + count, wholeAddress(second), more, true);
+                guest.copy(out + count, second, more, true);
             }
             guest.set16(out + count + more, 0);
             return out;
@@ -113,12 +111,12 @@ export function createIdListFunctions(host){
         const above = walk(parent);
         const below = walk(child);
         if (above.count > below.count || above.size > below.size
-            || compareGuestBytes(guest.foldBytes, wholeAddress(parent), wholeAddress(child),
+            || compareGuestBytes(guest.foldBytes, parent, child,
                 above.size))
         {
             return null;
         }
-        return { at: wholeAddress(child) + above.size, count: below.count - above.count };
+        return { at: child + above.size, count: below.count - above.count };
     };
 
     return {
@@ -126,7 +124,7 @@ export function createIdListFunctions(host){
         ILGetSize: {
             sig: 'UINT ILGetSize(PCUIDLIST_RELATIVE pidl)',
             /** @param {number[]} args */
-            handler: ([list])=>(wholeAddress(list) === 0 ? 0 : walk(list).end - wholeAddress(list)
+            handler: ([list])=>(list === 0 ? 0 : walk(list).end - list
                 + 2),
         },
 
@@ -135,11 +133,11 @@ export function createIdListFunctions(host){
             sig: 'PUIDLIST_RELATIVE ILGetNext(PCUIDLIST_RELATIVE pidl)',
             /** @param {number[]} args */
             handler: ([list])=>{
-                if (wholeAddress(list) === 0 || cbAt(list) === 0)
+                if (list === 0 || cbAt(list) === 0)
                 {
                     return 0;
                 }
-                const next = wholeAddress(list) + cbAt(list);
+                const next = list + cbAt(list);
                 return cbAt(next) === 0 ? 0 : next;
             },
         },
@@ -148,8 +146,8 @@ export function createIdListFunctions(host){
         ILFindLastID: {
             sig: 'PUITEMID_CHILD ILFindLastID(PCUIDLIST_RELATIVE pidl)',
             /** @param {number[]} args */
-            handler: ([list])=>(wholeAddress(list) === 0 ? 0 : walk(list).last
-                ?? wholeAddress(list)),
+            handler: ([list])=>(list === 0 ? 0 : walk(list).last
+                ?? list),
         },
 
         /** FALSE for an empty list. */
@@ -157,7 +155,7 @@ export function createIdListFunctions(host){
             sig: 'BOOL ILRemoveLastID(PUIDLIST_RELATIVE pidl)',
             /** @param {number[]} args */
             handler: ([list])=>{
-                const last = wholeAddress(list) === 0 ? undefined : walk(list).last;
+                const last = list === 0 ? undefined : walk(list).last;
                 if (last === undefined)
                 {
                     return 0;
@@ -170,7 +168,7 @@ export function createIdListFunctions(host){
         ILClone: {
             sig: 'PIDLIST_RELATIVE ILClone(PCUIDLIST_RELATIVE pidl)',
             /** @param {number[]} args */
-            handler: ([list])=>(wholeAddress(list) === 0 ? 0 : joined(list, walk(list).size)),
+            handler: ([list])=>(list === 0 ? 0 : joined(list, walk(list).size)),
         },
 
         /** The first item, ended. */
@@ -178,7 +176,7 @@ export function createIdListFunctions(host){
             sig: 'PITEMID_CHILD ILCloneFirst(PCUIDLIST_RELATIVE pidl)',
             /** @param {number[]} args */
             handler: ([list])=>{
-                if (wholeAddress(list) === 0)
+                if (list === 0)
                 {
                     return 0;
                 }
@@ -191,7 +189,7 @@ export function createIdListFunctions(host){
             sig: 'BOOL ILIsEqual(PCIDLIST_ABSOLUTE pidl1, PCIDLIST_ABSOLUTE pidl2)',
             /** @param {number[]} args */
             handler: ([first, second])=>{
-                if (wholeAddress(first) === 0 || wholeAddress(second) === 0)
+                if (first === 0 || second === 0)
                 {
                     return 0;
                 }
@@ -208,7 +206,7 @@ export function createIdListFunctions(host){
                 + 'BOOL fImmediate)',
             /** @param {number[]} args */
             handler: ([parent, child, immediate])=>{
-                if (wholeAddress(parent) === 0 || wholeAddress(child) === 0)
+                if (parent === 0 || child === 0)
                 {
                     return 0;
                 }
@@ -217,7 +215,7 @@ export function createIdListFunctions(host){
                 {
                     return 0;
                 }
-                return (immediate | 0) === 0 || part.count === 1 ? 1 : 0;
+                return immediate === 0 || part.count === 1 ? 1 : 0;
             },
         },
 
@@ -230,7 +228,7 @@ export function createIdListFunctions(host){
                 + 'PCIDLIST_ABSOLUTE pidlChild)',
             /** @param {number[]} args */
             handler: ([parent, child])=>{
-                if (wholeAddress(parent) === 0 || wholeAddress(child) === 0)
+                if (parent === 0 || child === 0)
                 {
                     return 0;
                 }
@@ -247,7 +245,7 @@ export function createIdListFunctions(host){
             sig: 'PIDLIST_ABSOLUTE ILCombine(PCIDLIST_ABSOLUTE pidl1, PCUIDLIST_RELATIVE pidl2)',
             /** @param {number[]} args */
             handler: ([first, second])=>{
-                if (wholeAddress(first) === 0 && wholeAddress(second) === 0)
+                if (first === 0 && second === 0)
                 {
                     return 0;
                 }
@@ -265,12 +263,12 @@ export function createIdListFunctions(host){
             /** @param {number[]} args */
             handler: ([list, item, append])=>{
                 const old = walk(list).size;
-                const added = wholeAddress(item) === 0 ? 0 : cbAt(item);
-                const made = (append | 0) !== 0 ? joined(list, old, item, added)
+                const added = item === 0 ? 0 : cbAt(item);
+                const made = append !== 0 ? joined(list, old, item, added)
                     : joined(item, added, list, old);
-                if (made !== 0 && wholeAddress(list) !== 0)
+                if (made !== 0 && list !== 0)
                 {
-                    host.free?.(wholeAddress(list));
+                    host.free?.(list);
                 }
                 return made;
             },
@@ -281,9 +279,9 @@ export function createIdListFunctions(host){
             sig: 'void ILFree(PIDLIST_RELATIVE pidl)',
             /** @param {number[]} args */
             handler: ([list])=>{
-                if (wholeAddress(list) !== 0)
+                if (list !== 0)
                 {
-                    host.free?.(wholeAddress(list));
+                    host.free?.(list);
                 }
                 return 0;
             },
@@ -294,9 +292,9 @@ export function createIdListFunctions(host){
             sig: 'void SHFree(LPVOID pv)',
             /** @param {number[]} args */
             handler: ([block])=>{
-                if (wholeAddress(block) !== 0)
+                if (block !== 0)
                 {
-                    host.free?.(wholeAddress(block));
+                    host.free?.(block);
                 }
                 return 0;
             },
@@ -306,7 +304,7 @@ export function createIdListFunctions(host){
         SHAlloc: {
             sig: 'LPVOID SHAlloc(SIZE_T cb)',
             /** @param {number[]} args */
-            handler: ([bytes])=>host.allocate?.(Math.max(bytes >>> 0, 1)) ?? 0,
+            handler: ([bytes])=>host.allocate?.(Math.max(bytes, 1)) ?? 0,
         },
     };
 }

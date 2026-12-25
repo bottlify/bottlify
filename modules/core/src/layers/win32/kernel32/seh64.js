@@ -38,11 +38,12 @@
  */
 
 import { guestFields } from '../../../system/port.js';
+import { stepsThroughPromises } from '../../../system/steps.js';
 import { EXCEPTION_NONCONTINUABLE, STATUS, eflagsOf } from './seh.js';
 import { createRoutineFaults } from './routine-faults.js';
 import { createStackGuard } from './stack-guard.js';
-import { UNW_FLAG, copyContext, stackOf } from './unwind.js';
-import { pointerArg, wholeAddress } from '../common/pointers.js';
+import { UNW_FLAG, copyContext, ownXmm, stackOf } from './unwind.js';
+import { wholeAddress } from '../common/pointers.js';
 
 /** EXCEPTION_RECORD at 64 bits: the code and flags, then quadword fields. */
 const RECORD64 = Object.freeze({
@@ -188,11 +189,11 @@ const FLOOR_GAP = 0x100;
 const STATUS_INVALID_PARAMETER = 0xc000000d;
 
 /**
- * Where a funclet the dispatcher called stands, once its frame has been
- * undone: the return into the call the bridge built, a few quadwords below
- * the stack the call was given.
+ * How far below the stack it was given a call the walk made returns to: RSP is
+ * six quadwords down once it has, by the bridge's frame (callback.test.js holds
+ * it), and whatever the call itself calls returns at least two further.
  */
-const NESTED_REACH = 0x100;
+const NESTED_REACH = 0x40;
 
 /** Codes raised by the processor, by their vector, reused from the 32-bit table's values. */
 const VECTOR_TO_STATUS = Object.freeze({
@@ -237,20 +238,12 @@ const quadOf = value=>(typeof value === 'bigint' ? BigInt.asUintN(64, value)
 /** RAX as a funclet answers it, as EAX: a filter's or a handler's int. @param {bigint} rax */
 const eaxOf = rax=>Number(BigInt.asIntN(32, rax));
 
+/** RAX as a funclet answers it, as an address. @param {bigint} rax */
+export const addressIn = rax=>Number(BigInt.asUintN(64, rax));
+
 /** A stack address rounded down to 16, whole. @param {number} at */
 const align16 = at=>at - at % 16;
 
-/**
- * RAX whole from a call into a 64-bit routine as the bridge makes it
- * (`callGuest`): the dword it resolves with, and the high half it sets on the
- * promise before resolving. A catch block answers where its function goes
- * on, which past 4 GiB the dword alone does not say.
- *
- * @param {Promise<number> & { high?: number }} call
- * @returns {Promise<bigint>}
- */
-export const raxOf = call=>call.then(low=>
-    BigInt((call.high ?? 0) >>> 0) << 32n | BigInt(low >>> 0));
 /** The general registers in the encoding's order, as an UnwindContext keeps them. */
 const LONG_NAMES = ['rax', 'rcx', 'rdx', 'rbx', 'rsp', 'rbp', 'rsi', 'rdi',
     'r8', 'r9', 'r10', 'r11', 'r12', 'r13', 'r14', 'r15'];
@@ -284,16 +277,35 @@ const LONG_NAMES = ['rax', 'rcx', 'rdx', 'rbx', 'rsp', 'rbp', 'rsi', 'rdi',
  */
 
 /**
- * A funclet the dispatcher called and whose frame a later walk may meet:
- * where it was called from, and what the walk goes on with past it.
+ * Where a walk begun inside a call made for an exception goes on past it: the
+ * raise while handlers are looked for (Windows' nested exception), the frame
+ * being unwound after that (its collided unwind).
  *
- * @typedef {Object} NestedCall
- * @property {number} stack            The stack the call was given.
- * @property {UnwindContext} resume    The registers the walk takes on past the funclet.
- * @property {(pass: Pass) => Promise<void> | void} [abandoned]
- *     Told when an unwind takes the funclet's frame off the stack, the call
- *     never to return.
+ * @typedef {Object} Progress
+ * @property {UnwindContext} resume
+ * @property {[key: string, value: any] | null} done  What the frame's handler has already
+ *     run, for the `memo` of the walk that comes to it again.
  */
+
+/**
+ * What a walk is told of a call it meets from inside.
+ *
+ * @typedef {Object} NestedHow
+ * @property {(pass: Pass) => Steps} [abandoned]
+ *     Told when an unwind takes the call's frame off the stack, the call
+ *     never to return.
+ * @property {(pass: Pass) => Steps | null} [searched]
+ *     Told when an exception raised in the call has found no handler in it:
+ *     where it may not be let out, the process ends here.
+ */
+
+/**
+ * A call into the program made for an exception, which a later walk may meet.
+ *
+ * @typedef {NestedHow & Progress & { stack: number }} NestedCall  `stack` what it was given
+ */
+
+/** @typedef {import('../../../system/steps.js').Steps} Steps */
 
 /**
  * An exception's dispatch, as a language handler sees it.
@@ -303,19 +315,15 @@ const LONG_NAMES = ['rax', 'rcx', 'rdx', 'rbx', 'rsp', 'rbp', 'rsi', 'rdi',
  * @property {UnwindContext} faultContext  The registers at the raise.
  * @property {any} thread
  * @property {number} floor  The stack funclets are called on.
+ * @property {Progress} progress
  * @property {(entry: number, registers?: { rcx?: number, rdx?: number, r8?: number,
- *     r9?: number }) => Promise<number>} call
- *     Calls guest code on the floor with the argument registers set; answers EAX.
- * @property {(entry: number, registers: { rcx?: number, rdx?: number },
- *     resume: UnwindContext, abandoned?: (pass: Pass) => Promise<void> | void)
- *     => Promise<number>} callNested
- *     The same for a funclet that runs on after the frames below its function
- *     are unwound -- a catch block: a walk from inside it goes on at `resume`.
- *     Answers RAX whole: where the thread goes on after it.
+ *     r9?: number }, how?: NestedHow) => Generator<any, bigint, any>} call
+ *     Calls guest code on the floor with the argument registers set; answers
+ *     RAX whole, where the thread goes on after a catch block.
  * @property {number} pointers  The exception's EXCEPTION_POINTERS, above the
  *     floor: its record and the context at the raise, the same for everyone
  *     asked about it. Zero for an unwind no exception's dispatch began.
- * @property {(target: { frame: number, ip: number, state?: number }) => Promise<void>} unwindTo
+ * @property {(target: { frame: number, ip: number, state?: number }) => Steps} unwindTo
  *     Runs the termination handlers of every frame from the raise up to the
  *     frame whose establisher is `frame`, that frame's own included.
  * @property {(context: UnwindContext) => any} continueAt
@@ -326,11 +334,11 @@ const LONG_NAMES = ['rax', 'rcx', 'rdx', 'rbx', 'rsp', 'rbp', 'rsi', 'rdi',
  * A language handler this engine interprets rather than calls.
  *
  * @typedef {Object} Interpreter
- * @property {(visit: FrameVisit, pass: Pass) => Promise<any | null>} search
+ * @property {(visit: FrameVisit, pass: Pass) => Generator<any, any | null, any>} search
  *     The exception pass over one frame: the continuation the thread takes
  *     when the frame handles the exception, null to search on.
  * @property {(visit: FrameVisit, pass: Pass,
- *     target: { at: boolean, ip: number, state?: number }) => Promise<void>} unwind
+ *     target: { at: boolean, ip: number, state?: number }) => Generator<any, void, any>} unwind
  *     The unwind pass: the frame's termination handlers, down to the target's
  *     scope or state when it is the target.
  */
@@ -341,17 +349,14 @@ const LONG_NAMES = ['rax', 'rcx', 'rdx', 'rbx', 'rsp', 'rbp', 'rsi', 'rdi',
  * @property {import('../common/guest.js').Guest} guest
  * @property {() => { gpr: bigint[], eflags: number, xmm: Uint8Array, mxcsr: number }} longState
  *     The running thread's registers whole (`cpu.longState`).
- * @property {(options: { entry: number, rcx?: number, rdx?: number, r8?: number, r9?: number,
- *     stack: number, thread?: any }) => Promise<bigint>} callFunclet
- *     Runs a funclet or filter with the x64 argument registers set and its
- *     stack at `stack`; answers RAX whole, as a catch block answers where its
- *     function goes on.
  * @property {(registers: { rip: number, rsp: number, below?: number,
  *     eflags: number, long: { gpr: bigint[], xmm: Uint8Array, mxcsr: number } }) => any} continueAt
  *     Sends the thread on at a whole 64-bit context, abandoning the calls below it, or
  *     below `below`.
- * @property {(call: { entry: number, args: (number | bigint)[], thread: any,
- *     stackAtRest: number }) => Promise<number>} callGuest
+ * @property {(call: Omit<import('../../../system/steps.js').GuestCall, 'args'>
+ *     & { args: (number | bigint)[] }) => Promise<number> & { high?: number }} callGuest
+ * @property {(steps: Steps) => any} [drive]
+ *     Runs steps in the slice the exception came in (`bridge.drive`).
  * @property {(thread: any) => number} stackPointer  Where the thread's stack is free from.
  * @property {(thread: any) => number} callbackFrame  Where the frame of the last call made on
  *     the thread by `callGuest` begins.
@@ -398,6 +403,15 @@ export function createSeh64(host){
             return unwinder.enterRoutine(entered, args)
                 ? Object.assign(entered, { rip: at }) : null;
         } });
+    /** Steps through promises, for a caller that is no host call. @param {Steps} steps */
+    const throughPromises = steps=>stepsThroughPromises(steps, host.callGuest);
+    /**
+     * Runs steps that call the program's handlers, in the slice the exception
+     * came in where the host drives them.
+     *
+     * @param {Steps} steps
+     */
+    const run = steps=>(host.drive ? host.drive(steps) : throughPromises(steps));
     /** A quadword's 64 bits. @param {number} at */
     const readQuad = at=>guest.u64(wholeAddress(at));
     /** A pointer-wide field, whole. @param {number} at */
@@ -405,14 +419,14 @@ export function createSeh64(host){
     /** A DWORD64 argument from its two dwords, low first. @param {number} low @param {number} high */
     const joined = (low, high)=>(high >>> 0) * 2 ** 32 + (low >>> 0);
     /** @param {number} at @param {number | bigint} value */
-    const writeQuad = (at, value)=>guest.set64(wholeAddress(at), quadOf(value));
+    const writeQuad = (at, value)=>guest.set64(at, quadOf(value));
 
     /** The last top-level filter SetUnhandledExceptionFilter installed. */
     let topLevelFilter = 0;
 
     /**
-     * The funclets each thread is inside that a walk may have to go past: a
-     * catch block called by a C++ handler, innermost last.
+     * The calls into the program each thread is inside that were made for an
+     * exception, innermost last.
      *
      * @type {WeakMap<object, NestedCall[]>}
      */
@@ -456,6 +470,37 @@ export function createSeh64(host){
     const dispatching = new Map();
 
     /**
+     * Calls guest code for an exception: a walk from inside it goes on where
+     * the exception's handling stands.
+     *
+     * @param {any} thread @param {Progress} progress
+     * @param {{ entry: number, rcx?: number, rdx?: number, r8?: number, r9?: number,
+     *     stack: number }} call
+     * @param {NestedHow} [how]
+     * @returns {Generator<any, bigint, any>}  RAX
+     */
+    const callNested = function*(thread, progress, call, how = {}){
+        const list = nestedOf(thread);
+        /** @type {NestedCall} */
+        const nested = { ...how, ...progress, stack: call.stack };
+        list.push(nested);
+        try
+        {
+            const { entry, rcx = 0, rdx = 0, r8 = 0, r9 = 0, stack } = call;
+            return yield { entry, args: [rcx, rdx, r8, r9], thread, stackAtRest: stack,
+                wide: true };
+        }
+        finally
+        {
+            const at = list.indexOf(nested);
+            if (at >= 0)
+            {
+                list.splice(at, 1);
+            }
+        }
+    };
+
+    /**
      * The running thread's registers as an unwind context.
      *
      * @param {{ gpr?: bigint[], eflags?: number, xmm?: Uint8Array, mxcsr?: number }} [over]
@@ -491,17 +536,11 @@ export function createSeh64(host){
         guest.setBytes(at, bytes);
     };
 
-    /**
-     * Read into the walk's registers if it is done with them. A virtual
-     * unwind instead owns its mutable copy for the duration of the call.
-     *
-     * @param {number} at @param {UnwindContext} [into]
-     * @returns {UnwindContext}
-     */
-    const readContext = (at, into)=>{
+    /** @param {number} at @returns {UnwindContext} */
+    const readContext = at=>{
         const view = guestFields(guest, at, CONTEXT64.SIZE);
         /** @type {UnwindContext} */
-        const context = into ?? { gpr: [], xmm: new Uint8Array(256), rip: 0, eflags: 0, mxcsr: 0 };
+        const context = { gpr: [], xmm: new Uint8Array(256), rip: 0, eflags: 0, mxcsr: 0 };
         for (let index = 0; index < 16; index++)
         {
             context.gpr[index] = view.getBigUint64(CONTEXT64.RAX + index * 8, true);
@@ -520,7 +559,8 @@ export function createSeh64(host){
     const resumeOwned = (context, below)=>host.continueAt({
         rip: wholeAddress(context.rip),
         rsp: stackOf(context),
-        long: { gpr: context.gpr, xmm: context.xmm, mxcsr: context.mxcsr },
+        // The thread's own from here on, changed in place by a SetThreadContext.
+        long: { gpr: context.gpr, xmm: context.xmm.slice(), mxcsr: context.mxcsr },
         eflags: eflagsOf(context.eflags),
         ...below === undefined ? {} : { below },
     });
@@ -641,13 +681,15 @@ export function createSeh64(host){
      * with its handler, a leaf, or the place past a funclet or callback the
      * engine itself called. Null where the walk can go no further.
      *
-     * @param {UnwindContext} context @param {any} thread @param {number} type
+     * @param {UnwindContext} context @param {Pass} pass @param {number} type
      *     UNW_FLAG.EHANDLER for the exception pass, UHANDLER for the unwind.
      * @param {Map<string, any>} memo
-     * @returns {Promise<Step | null>}
+     * @returns {Generator<any, Step | null, any>}
      */
-    const step = async(context, thread, type, memo)=>{
-        const fn = await unwinder.resolve(context.rip, thread);
+    const step = function*(context, { thread, call }, type, memo){
+        // A JIT's lookup is called as a handler is, below what the exception laid.
+        const fn = unwinder.lookup(context.rip) ?? (yield* unwinder.resolve(context.rip,
+            (entry, rcx, rdx)=>call(entry, { rcx, rdx })));
         if (fn)
         {
             const frameContext = copyContext(context);
@@ -664,9 +706,8 @@ export function createSeh64(host){
             unwinder.unwindLeaf(context);
             return {};
         }
-        // Outside every image: a return into a call the engine made. A catch
-        // block the dispatcher called goes on in its function, at the
-        // registers the function had when the catch was entered.
+        // Outside every image: a return into a call the engine made. One made
+        // for an exception goes on where the handling of that exception stands.
         const stack = stackOf(context);
         const list = nestedOf(thread);
         for (let index = list.length - 1; index >= 0; index--)
@@ -674,8 +715,13 @@ export function createSeh64(host){
             const nested = list[index];
             if (stack <= nested.stack && stack > nested.stack - NESTED_REACH)
             {
-                const resume = copyContext(nested.resume);
-                Object.assign(context, resume);
+                Object.assign(context, copyContext(nested.resume));
+                // A catch block's own frame, met on the way here, says more of its
+                // function's state than the call of the block could.
+                if (nested.done && !memo.has(nested.done[0]))
+                {
+                    memo.set(...nested.done);
+                }
                 return { nested };
             }
         }
@@ -706,7 +752,7 @@ export function createSeh64(host){
      * @param {FrameVisit} visit @param {Pass} pass
      * @param {{ at: boolean, ip: number, state?: number } | null} unwinding
      */
-    const callGuestHandler = async(visit, pass, unwinding)=>{
+    const callGuestHandler = function*(visit, pass, unwinding){
         const scratch = scratchBelow(pass.floor);
         const flags = unwinding
             ? pass.record.flags | EH_UNWINDING | (unwinding.at ? EH_TARGET_UNWIND : 0)
@@ -728,13 +774,13 @@ export function createSeh64(host){
         guest.setBytes(scratch.dispatcher, bytes);
         dispatching.set(scratch.dispatcher, { visit,
             pass: passFor(pass.record, pass.faultContext, pass.thread, scratch.top,
-                pass.pointers), unwinding });
+                pass.pointers, pass.progress), unwinding });
         try
         {
-            const answer = await host.callFunclet({
+            const answer = yield* callNested(pass.thread, pass.progress, {
                 entry: visit.handler, rcx: scratch.record, rdx: visit.establisher,
                 r8: unwinding ? scratch.context : guest.ptr(pass.pointers + 8),
-                r9: scratch.dispatcher, stack: scratch.top, thread: pass.thread,
+                r9: scratch.dispatcher, stack: scratch.top,
             });
             return eaxOf(answer) >>> 0;
         }
@@ -754,10 +800,10 @@ export function createSeh64(host){
      *     The target's establisher frame -- zero to unwind every frame -- and
      *     the address and C++ state the thread goes on at there; or a guarded
      *     call, its stack the frame.
-     * @returns {Promise<UnwindContext>} the target frame's own registers, or
+     * @returns {Generator<any, UnwindContext, any>} the target frame's own registers, or
      *     where the walk ended when it never met the target
      */
-    const unwindFrames = async(pass, target)=>{
+    const unwindFrames = function*(pass, target){
         const frame = wholeAddress(target.frame);
         const everything = frame === 0;
         const context = copyContext(pass.faultContext);
@@ -765,11 +811,11 @@ export function createSeh64(host){
         const memo = new Map();
         const unwindingPass = passFor({ ...pass.record,
             flags: pass.record.flags | EH_UNWINDING | (everything ? EH_EXIT_UNWIND : 0) },
-        pass.faultContext, pass.thread, pass.floor);
+        pass.faultContext, pass.thread, pass.floor, pass.pointers, pass.progress);
         const list = nestedOf(pass.thread);
         for (let guard = 0; guard < WALK_LIMIT; guard++)
         {
-            const taken = await step(context, pass.thread, UNW_FLAG.UHANDLER, memo);
+            const taken = yield* step(context, pass, UNW_FLAG.UHANDLER, memo);
             if (!taken)
             {
                 break;
@@ -786,14 +832,18 @@ export function createSeh64(host){
             }
             if (taken.nested)
             {
-                const at = list.indexOf(taken.nested);
-                if (at >= 0)
+                // The calls inside it are gone with it, and those between it and
+                // the frame gone on in: a language handler's that called it.
+                const { nested } = taken;
+                const inner = list.indexOf(nested);
+                const gone = list.filter((one, at)=>at >= inner
+                    || one.stack > nested.stack && one.stack < stackOf(context));
+                list.splice(0, list.length, ...list.filter(one=>!gone.includes(one)));
+                pass.progress.resume = nested.resume;
+                pass.progress.done = nested.done;
+                for (const one of gone.reverse())
                 {
-                    const gone = list.splice(at);
-                    for (const nested of gone.reverse())
-                    {
-                        await nested.abandoned?.(pass);
-                    }
+                    yield* one.abandoned?.(pass) ?? [];
                 }
                 continue;
             }
@@ -802,6 +852,8 @@ export function createSeh64(host){
             {
                 continue;
             }
+            pass.progress.resume = visit.context;
+            pass.progress.done = null;
             const atTarget = !everything && wholeAddress(visit.establisher) === frame;
             if (visit.handler !== 0)
             {
@@ -810,11 +862,11 @@ export function createSeh64(host){
                 const interpreter = interpreterFor(visit.handler);
                 if (interpreter)
                 {
-                    await interpreter.unwind(visit, unwindingPass, options);
+                    yield* interpreter.unwind(visit, unwindingPass, options);
                 }
                 else
                 {
-                    await callGuestHandler(visit, unwindingPass, options);
+                    yield* callGuestHandler(visit, unwindingPass, options);
                 }
             }
             if (atTarget)
@@ -837,20 +889,22 @@ export function createSeh64(host){
      * handed, so what one writes in the context the next one reads, and the
      * thread goes on with.
      *
-     * @typedef {{ context: number, pointers: number, floor: number }} LaidException
+     * @typedef {{ pointers: number, floor: number, thread: any,
+     *     progress: Progress }} LaidException
      *     `floor`: the stack below them, for what is called next.
      */
     /**
-     * @param {ExceptionRecord} record @param {UnwindContext} faultContext
+     * @param {ExceptionRecord} record @param {UnwindContext} faultContext @param {any} thread
      * @returns {LaidException}
      */
-    const layException = (record, faultContext)=>{
+    const layException = (record, faultContext, thread)=>{
         const scratch = scratchBelow(floorBelow(stackOf(faultContext)));
         writeRecord(scratch.record, record);
         writeContext(scratch.context, faultContext);
         guest.setPtr(scratch.pointers, scratch.record);
         guest.setPtr(scratch.pointers + 8, scratch.context);
-        return { context: scratch.context, pointers: scratch.pointers, floor: scratch.top };
+        return { pointers: scratch.pointers, floor: scratch.top, thread,
+            progress: { resume: faultContext, done: null } };
     };
 
     /**
@@ -858,15 +912,15 @@ export function createSeh64(host){
      * one may add or remove another, up to the first that answers
      * EXCEPTION_CONTINUE_EXECUTION.
      *
-     * @param {{ entry: number }[]} list @param {number} pointers @param {number} stack
-     * @param {any} thread @returns {Promise<boolean>}  whether one did
+     * @param {{ entry: number }[]} list @param {LaidException} laid
+     * @returns {Generator<any, boolean, any>}  whether one did
      */
-    const offered = async(list, pointers, stack, thread)=>{
+    const offered = function*(list, laid){
         for (const { entry } of [...list])
         {
-            const answer = await host.callFunclet({ entry, rcx: pointers, stack, thread })
-                .then(eaxOf);
-            if (answer === EXCEPTION_CONTINUE_EXECUTION)
+            const answer = yield* callNested(laid.thread, laid.progress,
+                { entry, rcx: laid.pointers, stack: laid.floor });
+            if (eaxOf(answer) === EXCEPTION_CONTINUE_EXECUTION)
             {
                 return true;
             }
@@ -878,11 +932,11 @@ export function createSeh64(host){
      * On from the exception's context as its handlers left it, once the vectored
      * continue handlers were told.
      *
-     * @param {number} pointers @param {number} stack @param {any} thread
+     * @param {LaidException} laid
      */
-    const goOn = async(pointers, stack, thread)=>{
-        await offered(host.vectored?.continue ?? [], pointers, stack, thread);
-        return resumeOwned(readContext(guest.ptr(pointers + 8)));
+    const goOn = function*(laid){
+        yield* offered(host.vectored?.continue ?? [], laid);
+        return resumeOwned(readContext(guest.ptr(laid.pointers + 8)));
     };
 
     /**
@@ -890,10 +944,12 @@ export function createSeh64(host){
      *
      * @param {ExceptionRecord} record @param {UnwindContext} faultContext @param {any} thread
      * @param {number} [floor] @param {number} [pointers]  Where the exception is laid.
+     * @param {Progress} [progress]
      * @returns {Pass}
      */
     const passFor = (record, faultContext, thread,
-        floor = floorBelow(stackOf(faultContext)), pointers = 0)=>
+        floor = floorBelow(stackOf(faultContext)), pointers = 0,
+        progress = { resume: faultContext, done: null })=>
     {
         /** @type {Pass} */
         const pass = {
@@ -902,32 +958,11 @@ export function createSeh64(host){
             thread,
             floor,
             pointers,
-            call: (entry, registers = {})=>host.callFunclet({
-                entry, ...registers, stack: pass.floor, thread,
-            }).then(eaxOf),
-            callNested: async(entry, registers, resume, abandoned)=>{
-                const list = nestedOf(thread);
-                /** @type {NestedCall} */
-                const nested = { stack: pass.floor, resume: copyContext(resume),
-                    ...abandoned ? { abandoned } : {} };
-                list.push(nested);
-                try
-                {
-                    // Where the thread goes on, an address: RAX whole.
-                    return Number(BigInt.asUintN(64, await host.callFunclet({ entry,
-                        ...registers, stack: pass.floor, thread })));
-                }
-                finally
-                {
-                    const at = list.indexOf(nested);
-                    if (at >= 0)
-                    {
-                        list.splice(at, 1);
-                    }
-                }
-            },
-            unwindTo: async target=>{
-                await unwindFrames(pass, target);
+            progress,
+            call: (entry, registers = {}, how = {})=>callNested(thread, progress,
+                { entry, ...registers, stack: pass.floor }, how),
+            unwindTo: function*(target){
+                yield* unwindFrames(pass, target);
             },
             continueAt: context=>resumeOwned(copyContext(context)),
         };
@@ -946,13 +981,13 @@ export function createSeh64(host){
      * @param {number} returnValue
      * @param {ExceptionRecord} record
      * @param {any} thread
-     * @returns {Promise<any>} the continuation the thread takes
+     * @returns {Generator<any, any, any>} the continuation the thread takes
      */
-    const unwindEx = async(context, targetFrame, targetIp, returnValue, record, thread)=>{
+    const unwindEx = function*(context, targetFrame, targetIp, returnValue, record, thread){
         const pass = passFor(record, context, thread);
         // The target frame is not itself unwound -- execution goes on inside it
         // with its own registers.
-        const resume = copyContext(await unwindFrames(pass,
+        const resume = copyContext(yield* unwindFrames(pass,
             { frame: wholeAddress(targetFrame), ip: wholeAddress(targetIp) }));
         resume.rip = wholeAddress(targetIp);
         resume.gpr[0] = quadOf(returnValue);
@@ -965,11 +1000,21 @@ export function createSeh64(host){
             // RIP, as a catch funclet does.
             const scratch = scratchBelow(pass.floor);
             writeRecord(scratch.record, record);
-            const below = passFor(record, pass.faultContext, thread, scratch.top);
-            resume.rip = await below.callNested(callback, { rcx: scratch.record }, resume);
+            const below = passFor(record, pass.faultContext, thread, scratch.top, 0,
+                { resume, done: null });
+            resume.rip = addressIn(yield* below.call(callback, { rcx: scratch.record }));
         }
         return pass.continueAt(resume);
     };
+
+    /**
+     * The memo's name for how many of a frame's scopes have had their turn, the
+     * dispatcher context's ScopeIndex: a __finally left by an exception is not
+     * run again by the walk that comes back to its frame.
+     *
+     * @param {FrameVisit} visit
+     */
+    const scopesDone = visit=>`scopes:${wholeAddress(visit.establisher)}`;
 
     /**
      * The C language handler, `__C_specific_handler`: its scope table read
@@ -979,11 +1024,11 @@ export function createSeh64(host){
      * @type {Interpreter}
      */
     const scopeTable = {
-        async search(visit, pass){
+        *search(visit, pass){
             const scopes = readScopeTable(visit.handlerData);
             const controlPc = visit.context.rip - visit.fn.imageBase >>> 0;
             const establisher = visit.establisher;
-            for (const scope of scopes)
+            for (const scope of scopes.slice(visit.memo.get(scopesDone(visit)) ?? 0))
             {
                 if (controlPc < scope.begin || controlPc >= scope.end || scope.target === 0)
                 {
@@ -995,8 +1040,8 @@ export function createSeh64(host){
                 let answer = EXCEPTION_EXECUTE_HANDLER;
                 if (scope.handler !== 1)
                 {
-                    answer = await pass.call(visit.fn.imageBase + scope.handler,
-                        { rcx: pass.pointers, rdx: establisher });
+                    answer = eaxOf(yield* pass.call(visit.fn.imageBase + scope.handler,
+                        { rcx: pass.pointers, rdx: establisher }));
                 }
                 if (answer === EXCEPTION_CONTINUE_SEARCH)
                 {
@@ -1004,11 +1049,11 @@ export function createSeh64(host){
                 }
                 if (answer === EXCEPTION_CONTINUE_EXECUTION)
                 {
-                    return goOn(pass.pointers, pass.floor, pass.thread);
+                    return yield* goOn(pass);
                 }
                 // Accepted: unwind the frames below the __except to it and jump in.
                 const targetIp = visit.fn.imageBase + scope.target;
-                const resume = copyContext(await unwindFrames(pass,
+                const resume = copyContext(yield* unwindFrames(pass,
                     { frame: establisher, ip: targetIp }));
                 resume.rip = targetIp;
                 resume.gpr[0] = BigInt(pass.record.code >>> 0);
@@ -1021,12 +1066,14 @@ export function createSeh64(host){
         // around the frame's address, and at the target only those inside the
         // scope the unwind goes to. A __finally funclet takes RCX the
         // abnormal-termination flag and RDX the establisher frame.
-        async unwind(visit, pass, target){
+        *unwind(visit, pass, target){
             const scopes = readScopeTable(visit.handlerData);
             const controlPc = visit.context.rip - visit.fn.imageBase >>> 0;
             const targetPc = target.ip - visit.fn.imageBase >>> 0;
-            for (const scope of scopes)
+            const done = scopesDone(visit);
+            for (let index = visit.memo.get(done) ?? 0; index < scopes.length; index++)
             {
+                const scope = scopes[index];
                 if (controlPc < scope.begin || controlPc >= scope.end)
                 {
                     continue;
@@ -1039,7 +1086,8 @@ export function createSeh64(host){
                 {
                     continue;
                 }
-                await pass.call(visit.fn.imageBase + scope.handler,
+                pass.progress.done = [done, index + 1];
+                yield* pass.call(visit.fn.imageBase + scope.handler,
                     { rcx: 1, rdx: visit.establisher });
             }
         },
@@ -1094,9 +1142,10 @@ export function createSeh64(host){
      * @param {{ code: number, flags?: number, address: number,
      *     parameters?: (number | bigint)[] }} what
      * @param {UnwindContext} faultContext
-     * @returns {Promise<{ handled: boolean, continuation?: any, laid?: LaidException }>}
+     * @returns {Generator<any, { handled: boolean, continuation?: any,
+     *     laid?: LaidException }, any>}
      */
-    const dispatch = async(what, faultContext)=>{
+    const dispatch = function*(what, faultContext){
         /** @type {ExceptionRecord} */
         const record = { code: what.code >>> 0, flags: what.flags ?? 0,
             address: wholeAddress(what.address),
@@ -1121,8 +1170,9 @@ export function createSeh64(host){
             return { handled: false };
         }
         const thread = host.currentThread();
-        const laid = layException(record, faultContext);
-        const pass = passFor(record, faultContext, thread, laid.floor, laid.pointers);
+        const laid = layException(record, faultContext, thread);
+        const pass = passFor(record, faultContext, thread, laid.floor, laid.pointers,
+            laid.progress);
         // A dispatcher context below this raise belongs to a walk a handler
         // left by sending the thread on: nothing will hand it on again.
         for (const address of dispatching.keys())
@@ -1134,10 +1184,9 @@ export function createSeh64(host){
         }
         const context = copyContext(faultContext);
         // The vectored handlers before any frame, and before it is known there is one.
-        if (await offered(host.vectored?.exception ?? [], pass.pointers, pass.floor, thread))
+        if (yield* offered(host.vectored?.exception ?? [], laid))
         {
-            return { handled: true,
-                continuation: await goOn(pass.pointers, pass.floor, thread) };
+            return { handled: true, continuation: yield* goOn(laid) };
         }
         const back = record.code === STATUS.ACCESS_VIOLATION
             ? routineFault('handled', record.address, faultContext) : null;
@@ -1159,7 +1208,7 @@ export function createSeh64(host){
             {
                 frames.push(wholeAddress(probe.rip));
                 const at = { rip: wholeAddress(probe.rip), stack: stackOf(probe) };
-                if (!await step(probe, thread, UNW_FLAG.NHANDLER, new Map())
+                if (!(yield* step(probe, pass, UNW_FLAG.NHANDLER, new Map()))
                     || wholeAddress(probe.rip) === at.rip && stackOf(probe) === at.stack)
                 {
                     break;
@@ -1170,7 +1219,7 @@ export function createSeh64(host){
         for (let guard = 0; guard < WALK_LIMIT; guard++)
         {
             const before = { rip: wholeAddress(context.rip), stack: stackOf(context) };
-            const taken = await step(context, thread, UNW_FLAG.EHANDLER, memo);
+            const taken = yield* step(context, pass, UNW_FLAG.EHANDLER, memo);
             if (!taken)
             {
                 break;
@@ -1180,19 +1229,20 @@ export function createSeh64(host){
                 // Taken here: the frames below are unwound, and the routine returns `failed`.
                 const { failed, report, frame } = taken.guard;
                 report?.(record.code.toString(16), record.address.toString(16));
-                const resume = copyContext(await unwindFrames(pass,
+                const resume = copyContext(yield* unwindFrames(pass,
                     { frame: frame + PAST_RETURN, ip: 0, guard: taken.guard }));
                 resume.gpr[0] = quadOf(failed);
                 return { handled: true,
                     continuation: resumeOwned(resume, frame) };
             }
+            yield* taken.nested?.searched?.(pass) ?? [];
             const visit = taken.visit;
             if (visit && visit.handler !== 0)
             {
                 const interpreter = interpreterFor(visit.handler);
                 if (interpreter)
                 {
-                    const continuation = await interpreter.search(visit, pass);
+                    const continuation = yield* interpreter.search(visit, pass);
                     if (continuation)
                     {
                         return { handled: true, continuation };
@@ -1200,12 +1250,11 @@ export function createSeh64(host){
                 }
                 else
                 {
-                    const answer = await callGuestHandler(visit, pass, null);
+                    const answer = yield* callGuestHandler(visit, pass, null);
                     if (answer === Disposition.CONTINUE_EXECUTION
                         && (record.flags & EXCEPTION_NONCONTINUABLE) === 0)
                     {
-                        return { handled: true,
-                            continuation: await goOn(pass.pointers, pass.floor, thread) };
+                        return { handled: true, continuation: yield* goOn(laid) };
                     }
                 }
             }
@@ -1224,19 +1273,18 @@ export function createSeh64(host){
      * @param {{ code: number, flags?: number, address: number }} what
      * @param {LaidException} [laid]  As the dispatch laid it; none where the
      *     thread had no stack left for it.
-     * @returns {Promise<{ handled: boolean, continuation?: any }>}
+     * @returns {Generator<any, { handled: boolean, continuation?: any }, any>}
      */
-    const lastChance = async(what, laid)=>{
+    const lastChance = function*(what, laid){
         if (topLevelFilter !== 0 && laid)
         {
-            const thread = host.currentThread();
-            const answer = await host.callFunclet({ entry: topLevelFilter, rcx: laid.pointers,
-                stack: laid.floor, thread }).then(eaxOf);
-            if (answer === EXCEPTION_CONTINUE_EXECUTION
+            const answer = yield* callNested(laid.thread, laid.progress,
+                { entry: topLevelFilter, rcx: laid.pointers, stack: laid.floor });
+            if (eaxOf(answer) === EXCEPTION_CONTINUE_EXECUTION
                 && ((what.flags ?? 0) & EXCEPTION_NONCONTINUABLE) === 0)
             {
                 return { handled: true,
-                    continuation: resumeOwned(readContext(laid.context)) };
+                    continuation: resumeOwned(readContext(guest.ptr(laid.pointers + 8))) };
             }
         }
         host.trace?.(`unhandled exception ${hex(what.code)} at ${hex(what.address)}`);
@@ -1245,20 +1293,19 @@ export function createSeh64(host){
     };
 
     /**
-     * An exception raised or faulted: dispatched, then the last chance.
+     * An exception raised by a host call: dispatched, then the last chance. It
+     * answers where a handler sent the thread on. Where the process ended the call
+     * never returns: answered, the thread ran on, into an exit of its own.
      *
      * @param {{ code: number, flags?: number, address: number,
      *     parameters?: (number | bigint)[] }} what
      * @param {UnwindContext} faultContext
      */
-    const raiseOn = async(what, faultContext)=>{
-        const result = await dispatch(what, faultContext);
-        if (result.handled)
-        {
-            return result;
-        }
-        return lastChance(what, result.laid);
-    };
+    const raiseOn = (what, faultContext)=>run((function*(){
+        const result = yield* dispatch(what, faultContext);
+        const last = result.handled ? result : yield* lastChance(what, result.laid);
+        return last.handled ? last.continuation ?? 0 : yield new Promise(()=>{});
+    })());
 
     /**
      * The caller's registers as it stands at a host call this engine answers:
@@ -1274,11 +1321,11 @@ export function createSeh64(host){
      * @param {number} recordPtr @param {number} returnValue
      */
     const unwindCalled = (context, targetFrame, targetIp, recordPtr, returnValue)=>{
-        const record = wholeAddress(recordPtr) !== 0
-            ? readRecord(wholeAddress(recordPtr))
+        const record = recordPtr !== 0
+            ? readRecord(recordPtr)
             : { code: STATUS.UNWIND, flags: EH_UNWINDING, address: context.rip };
-        return unwindEx(context, targetFrame, targetIp, returnValue, record,
-            host.currentThread());
+        return run(unwindEx(context, targetFrame, targetIp, returnValue, record,
+            host.currentThread()));
     };
 
     const callerContext = ()=>{
@@ -1321,7 +1368,7 @@ export function createSeh64(host){
      *
      * @param {number} buffer @param {number} value
      */
-    const longJump = async(buffer, value)=>{
+    const longJump = function*(buffer, value){
         // A copy: the buffer is read again after the frames are unwound, which may run guest code.
         const bytes = guest.snapshot(buffer, JUMP_BUFFER64.SIZE);
         const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -1332,15 +1379,15 @@ export function createSeh64(host){
         const pass = passFor({ code: STATUS_LONGJUMP, flags: EH_UNWINDING, address: context.rip,
             parameters: [buffer] }, context, thread);
         const resume = frame === 0 ? copyContext(context)
-            : copyContext(await unwindFrames(pass, { frame, ip: rip }));
+            : copyContext(yield* unwindFrames(pass, { frame, ip: rip }));
         for (const [register, at] of JUMP_REGISTERS)
         {
             resume.gpr[register] = view.getBigUint64(at, true);
         }
         resume.rip = rip;
-        resume.gpr[0] = BigInt(((value | 0) === 0 ? 1 : value) >>> 0);
+        resume.gpr[0] = BigInt((value === 0 ? 1 : value) >>> 0);
         resume.mxcsr = view.getUint32(JUMP_BUFFER64.MXCSR, true);
-        resume.xmm.set(bytes.subarray(JUMP_BUFFER64.XMM6, JUMP_BUFFER64.SIZE), 6 * 16);
+        ownXmm(resume).set(bytes.subarray(JUMP_BUFFER64.XMM6, JUMP_BUFFER64.SIZE), 6 * 16);
         host.setControlWord?.(view.getUint16(JUMP_BUFFER64.FPCSR, true));
         return pass.continueAt(resume);
     };
@@ -1362,8 +1409,24 @@ export function createSeh64(host){
         const { pass } = found;
         const floor = Math.min(pass.floor, floorBelow(stackOf(captureContext())));
         return { ...found, pass: passFor(pass.record, pass.faultContext, pass.thread, floor,
-            pass.pointers) };
+            pass.pointers, pass.progress) };
     };
+
+    /**
+     * A frame a program's own handler handed on to a runtime's: the runtime's
+     * interpreter over it, its answer the disposition the handler returns.
+     *
+     * @param {Interpreter} interpreter
+     * @param {NonNullable<ReturnType<typeof dispatcherContextAt>>} found
+     */
+    const handedOn = (interpreter, { visit, pass, unwinding })=>run((function*(){
+        if (unwinding)
+        {
+            yield* interpreter.unwind(visit, pass, unwinding);
+            return Disposition.CONTINUE_SEARCH;
+        }
+        return (yield* interpreter.search(visit, pass)) ?? Disposition.CONTINUE_SEARCH;
+    })());
 
     /** @param {any} thread @param {Guard} guard */
     const forgetGuard = (thread, guard)=>{
@@ -1393,14 +1456,13 @@ export function createSeh64(host){
     };
 
     return {
-        dispatch,
+        run,
         guarded,
+        raiseOn,
         unwindEx,
         captureContext,
         writeContext,
         readContext,
-        raiseOn,
-
         /**
          * Raises an exception from the host call being answered, as
          * RaiseException does: dispatched from the caller's registers; the
@@ -1411,11 +1473,11 @@ export function createSeh64(host){
          */
         raise(what){
             const context = callerContext();
-            return raiseOn({ ...what, address: context.rip }, context)
-                .then(result=>result.continuation ?? 0);
+            return raiseOn({ ...what, address: context.rip }, context);
         },
 
         dispatcherContextAt,
+        handedOn,
 
         /** @param {number} vector */
         claims: vector=>Object.hasOwn(VECTOR_TO_STATUS, vector),
@@ -1457,8 +1519,8 @@ export function createSeh64(host){
                     fault.vector === 13 ? 0xffffffff : wholeAddress(fault.address ?? 0)]
                 : code === STATUS.IN_PAGE_ERROR ? [(fault.errorCode ?? 0) & 2 ? 1 : 0,
                     wholeAddress(fault.address ?? 0), fault.inPage ?? 0] : [];
-            const result = await dispatch({ code, address: faultContext.rip, parameters },
-                faultContext);
+            const result = await throughPromises(dispatch({ code,
+                address: faultContext.rip, parameters }, faultContext));
             if (result.handled)
             {
                 return result;
@@ -1467,7 +1529,7 @@ export function createSeh64(host){
             {
                 return { handled: false };
             }
-            return lastChance({ code, address: faultContext.rip }, result.laid);
+            return throughPromises(lastChance({ code, address: faultContext.rip }, result.laid));
         },
 
         /**
@@ -1512,7 +1574,8 @@ export function createSeh64(host){
 
             longjmp: {
                 sig: 'void longjmp(_JUMP_BUFFER *env, int value)',
-                convention: 'cdecl', handler: (/** @type {number[]} */ [buffer, value])=>longJump(buffer, value),
+                convention: 'cdecl', handler: (/** @type {number[]} */ [buffer, value])=>
+                    run(longJump(buffer, value)),
             },
         },
 
@@ -1528,7 +1591,7 @@ export function createSeh64(host){
                 /** @param {number[]} args */
                 handler: ([out])=>{
                     // The stub has not moved the non-volatiles the unwinder reads.
-                    writeContext(wholeAddress(out), callerContext());
+                    writeContext(out, callerContext());
                     return 0;
                 },
             },
@@ -1543,24 +1606,23 @@ export function createSeh64(host){
                 sig: 'WORD RtlCaptureStackBackTrace(DWORD FramesToSkip, DWORD FramesToCapture, '
                     + 'PVOID *BackTrace, PDWORD BackTraceHash)',
                 /** @param {number[]} args */
-                handler: async([skip, wanted, out, hash])=>{
-                    if (wholeAddress(out) === 0)
+                handler: args=>run(function*([skip, wanted, out, hash]){
+                    if (out === 0)
                     {
                         return 0;
                     }
                     const context = callerContext();
-                    const thread = host.currentThread();
-                    const count = Math.min(wanted >>> 0, 0xffff);
+                    const count = Math.min(wanted, 0xffff);
                     /** @type {number[]} */
                     const frames = [];
                     for (let depth = 0; frames.length < count && context.rip !== 0
-                        && depth < (skip >>> 0) + count; depth++)
+                        && depth < skip + count; depth++)
                     {
-                        if (depth >= (skip >>> 0))
+                        if (depth >= skip)
                         {
                             frames.push(context.rip);
                         }
-                        const fn = await unwinder.resolve(context.rip, thread);
+                        const fn = yield* unwinder.resolve(context.rip);
                         if (fn)
                         {
                             unwinder.virtualUnwind(0, fn, context.rip, context);
@@ -1581,13 +1643,13 @@ export function createSeh64(host){
                         view.setBigUint64(index * 8, quadOf(address), true);
                         sum = (sum + (address >>> 0)) >>> 0;
                     });
-                    guest.setBytes(wholeAddress(out), bytes);
-                    if (wholeAddress(hash) !== 0)
+                    guest.setBytes(out, bytes);
+                    if (hash !== 0)
                     {
-                        guest.set32(wholeAddress(hash), sum);
+                        guest.set32(hash, sum);
                     }
                     return frames.length;
-                },
+                }(args)),
             },
 
             /**
@@ -1599,10 +1661,10 @@ export function createSeh64(host){
                 sig: 'PVOID RtlPcToFileHeader(PVOID PcValue, PVOID *BaseOfImage)',
                 /** @param {number[]} args */
                 handler: ([pc, baseOut])=>{
-                    const base = unwinder.imageBase(wholeAddress(pc));
-                    if (wholeAddress(baseOut) !== 0)
+                    const base = unwinder.imageBase(pc);
+                    if (baseOut !== 0)
                     {
-                        writeQuad(wholeAddress(baseOut), base);
+                        writeQuad(baseOut, base);
                     }
                     return BigInt(base);
                 },
@@ -1615,9 +1677,9 @@ export function createSeh64(host){
                 handler: ([pc, pcHigh, imageBaseOut])=>{
                     /** @param {FunctionEntry | null} fn */
                     const answer = fn=>{
-                        if (fn && wholeAddress(imageBaseOut) !== 0)
+                        if (fn && imageBaseOut !== 0)
                         {
-                            writeQuad(wholeAddress(imageBaseOut), fn.imageBase);
+                            writeQuad(imageBaseOut, fn.imageBase);
                         }
                         return BigInt(fn ? fn.entry : 0);
                     };
@@ -1627,7 +1689,9 @@ export function createSeh64(host){
                     const fn = unwinder.lookup(at);
                     return fn || !unwinder.asksCallback(at)
                         ? answer(fn)
-                        : unwinder.resolve(at, host.currentThread()).then(answer);
+                        : run((function*(){
+                            return answer(yield* unwinder.resolve(at));
+                        })());
                 },
             },
 
@@ -1640,18 +1704,18 @@ export function createSeh64(host){
                 handler: ([type, imageBase, imageBaseHigh, controlPc, controlPcHigh,
                     functionEntry, contextRecord, handlerDataOut, establisherOut])=>{
                     const fn = unwinder.entryAt(joined(imageBase, imageBaseHigh),
-                        wholeAddress(functionEntry));
-                    const context = readContext(wholeAddress(contextRecord));
-                    const unwound = unwinder.virtualUnwind(type >>> 0, fn,
+                        functionEntry);
+                    const context = readContext(contextRecord);
+                    const unwound = unwinder.virtualUnwind(type, fn,
                         joined(controlPc, controlPcHigh), context);
-                    writeContext(wholeAddress(contextRecord), context);
-                    if (wholeAddress(handlerDataOut) !== 0)
+                    writeContext(contextRecord, context);
+                    if (handlerDataOut !== 0)
                     {
-                        writeQuad(wholeAddress(handlerDataOut), unwound.handlerData);
+                        writeQuad(handlerDataOut, unwound.handlerData);
                     }
-                    if (wholeAddress(establisherOut) !== 0)
+                    if (establisherOut !== 0)
                     {
-                        writeQuad(wholeAddress(establisherOut), unwound.establisher);
+                        writeQuad(establisherOut, unwound.establisher);
                     }
                     return BigInt(unwound.handler);
                 },
@@ -1715,14 +1779,8 @@ export function createSeh64(host){
                         return Disposition.CONTINUE_SEARCH;
                     }
                     const visit = { ...found.visit, handlerData:
-                        addressAt(wholeAddress(dispatcher) + DISPATCHER64.HANDLER_DATA) };
-                    if (found.unwinding)
-                    {
-                        return scopeTable.unwind(visit, found.pass, found.unwinding)
-                            .then(()=>Disposition.CONTINUE_SEARCH);
-                    }
-                    return scopeTable.search(visit, found.pass)
-                        .then(continuation=>continuation ?? Disposition.CONTINUE_SEARCH);
+                        addressAt(dispatcher + DISPATCHER64.HANDLER_DATA) };
+                    return handedOn(scopeTable, { ...found, visit });
                 },
             },
 
@@ -1730,8 +1788,8 @@ export function createSeh64(host){
                 sig: 'BOOLEAN RtlAddFunctionTable(PRUNTIME_FUNCTION FunctionTable, '
                     + 'DWORD EntryCount, DWORD64 BaseAddress)',
                 /** @param {number[]} args */
-                handler: ([table, count, base, baseHigh])=>(unwinder.add(wholeAddress(table),
-                    count >>> 0, joined(base, baseHigh)) ? 1 : 0),
+                handler: ([table, count, base, baseHigh])=>(unwinder.add(table,
+                    count, joined(base, baseHigh)) ? 1 : 0),
             },
 
             /**
@@ -1741,7 +1799,7 @@ export function createSeh64(host){
             RtlDeleteFunctionTable: {
                 sig: 'BOOLEAN RtlDeleteFunctionTable(PRUNTIME_FUNCTION FunctionTable)',
                 /** @param {number[]} args */
-                handler: ([table])=>(unwinder.remove(wholeAddress(table)) ? 1 : 0),
+                handler: ([table])=>(unwinder.remove(table) ? 1 : 0),
             },
 
             /**
@@ -1758,8 +1816,8 @@ export function createSeh64(host){
                     + 'PCWSTR OutOfProcessCallbackDll)',
                 /** @param {number[]} args */
                 handler: ([id, idHigh, base, baseHigh, length, callback, context])=>(
-                    unwinder.install(joined(id, idHigh), joined(base, baseHigh), length >>> 0,
-                        wholeAddress(callback), wholeAddress(context)) ? 1 : 0),
+                    unwinder.install(joined(id, idHigh), joined(base, baseHigh), length,
+                        callback, context) ? 1 : 0),
             },
 
             /** A table the program grows in place: Windows 8 and later. */
@@ -1778,7 +1836,7 @@ export function createSeh64(host){
                         return STATUS_INVALID_PARAMETER;
                     }
                     writeQuad(wholeAddress(out), unwinder.addGrowable(wholeAddress(table),
-                        count >>> 0, max >>> 0, pointerArg(args, 4), pointerArg(args, 5)));
+                        count >>> 0, max >>> 0, args[4], args[5]));
                     return 0;
                 },
             },
@@ -1787,7 +1845,7 @@ export function createSeh64(host){
                 sig: 'VOID RtlGrowFunctionTable(PVOID DynamicTable, DWORD NewEntryCount)',
                 /** @param {number[]} args */
                 handler: ([handle, count])=>{
-                    unwinder.grow(wholeAddress(handle), count >>> 0);
+                    unwinder.grow(handle, count);
                     return 0;
                 },
             },
@@ -1796,7 +1854,7 @@ export function createSeh64(host){
                 sig: 'VOID RtlDeleteGrowableFunctionTable(PVOID DynamicTable)',
                 /** @param {number[]} args */
                 handler: ([handle])=>{
-                    unwinder.deleteGrowable(wholeAddress(handle));
+                    unwinder.deleteGrowable(handle);
                     return 0;
                 },
             },
@@ -1807,7 +1865,7 @@ export function createSeh64(host){
                 /** @param {number[]} args */
                 handler: ([filter])=>{
                     const previous = topLevelFilter;
-                    topLevelFilter = wholeAddress(filter);
+                    topLevelFilter = filter;
                     return BigInt(previous);
                 },
             },
@@ -1822,19 +1880,17 @@ export function createSeh64(host){
                     + 'const ULONG_PTR *Arguments)',
                 /** @param {number[]} args */
                 handler: ([code, flags, count, argsPtr])=>{
-                    const from = wholeAddress(argsPtr);
-                    const total = from === 0 ? 0 : Math.min(count >>> 0, 15);
+                    const total = argsPtr === 0 ? 0 : Math.min(count, 15);
                     /** @type {(number | bigint)[]} */
                     const parameters = [];
                     for (let index = 0; index < total; index++)
                     {
-                        parameters.push(valueOf(readQuad(from + index * 8)));
+                        parameters.push(valueOf(readQuad(argsPtr + index * 8)));
                     }
                     const context = callerContext();
-                    return raiseOn({ code: code >>> 0,
-                        flags: flags >>> 0 & EXCEPTION_NONCONTINUABLE,
-                        address: context.rip, parameters }, context)
-                        .then(result=>result.continuation ?? 0);
+                    return raiseOn({ code,
+                        flags: flags & EXCEPTION_NONCONTINUABLE,
+                        address: context.rip, parameters }, context);
                 },
             },
         },

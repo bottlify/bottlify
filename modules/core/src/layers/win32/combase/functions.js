@@ -134,30 +134,29 @@ export function createCombaseFunctions(host){
                 {
                     return E_INVALIDARG;
                 }
-                const count = length >>> 0;
-                if (!source && count !== 0)
+                if (!source && length !== 0)
                 {
                     return E_POINTER;
                 }
-                if (count === 0)
+                if (length === 0)
                 {
                     guest.setPtr(out, 0);
                     return S_OK;
                 }
-                if (count > MAX_TEXT / 2)
+                if (length > MAX_TEXT / 2)
                 {
                     return E_OUTOFMEMORY;
                 }
-                const block = host.allocate(H.SIZE + (count + 1) * 2);
+                const block = host.allocate(H.SIZE + (length + 1) * 2);
                 if (block === 0)
                 {
                     return E_OUTOFMEMORY;
                 }
                 guest.fill(block, 0, H.SIZE);
-                guest.set32(block + H.length, count);
+                guest.set32(block + H.length, length);
                 guest.setPtr(block + H.buffer, block + H.SIZE);
-                guest.copy(block + H.SIZE, source, count * 2);
-                guest.set16(block + H.SIZE + count * 2, 0);
+                guest.copy(block + H.SIZE, source, length * 2);
+                guest.set16(block + H.SIZE + length * 2, 0);
                 made.add(block);
                 guest.setPtr(out, block);
                 return S_OK;
@@ -174,8 +173,7 @@ export function createCombaseFunctions(host){
                 {
                     return E_INVALIDARG;
                 }
-                const count = length >>> 0;
-                if (count === 0)
+                if (length === 0)
                 {
                     guest.setPtr(out, 0);
                     return S_OK;
@@ -184,13 +182,13 @@ export function createCombaseFunctions(host){
                 {
                     return E_POINTER;
                 }
-                if (guest.u16(source + count * 2) !== 0)
+                if (guest.u16(source + length * 2) !== 0)
                 {
                     return E_INVALIDARG;
                 }
                 guest.fill(header, 0, H.SIZE);
                 guest.set32(header + H.flags, REFERENCE);
-                guest.set32(header + H.length, count);
+                guest.set32(header + H.length, length);
                 guest.setPtr(header + H.buffer, source);
                 guest.setPtr(out, header);
                 return S_OK;

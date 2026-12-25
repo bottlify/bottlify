@@ -23,16 +23,19 @@ import { CannotWait, FRAME_CHECK, FRAME_CLOSED, FRAME_OUT, FRAME_TRIMMED, LendTi
     bufferReaching, createLendingMemory, frameBits, frameDelta, lendingBytes, openBorrower,
     openLender, viewReaching,
 } from '@bottlify/cellar';
+import { RESERVED_MOST, reservedOf } from '../../../system/reserved.js';
+import { WATCH_BYTES, watchWaits } from './worker-watch.js';
 import { createWriteStamps } from './write-stamps.js';
 
 /** How many lends may be outstanding at once; one more is copied as before. */
 export const LEND_SLOTS = 4096;
 
 /**
- * The bytes the stash holds: the copies claims make of lends not read yet. A lend
- * takes none; a claim's copy that finds no room waits for the lend's read.
+ * The bytes the stash holds in a bottle of 1 GiB and more, fewer in a smaller one (`reservedOf`):
+ * the copies claims make of lends not read yet. A lend takes none; a claim's copy that finds no
+ * room waits for the lend's read.
  */
-export const STASH_BYTES = 16 << 20;
+export const STASH_BYTES = RESERVED_MOST;
 
 /** The frames of 4 GiB, which a space has unless it reaches past them. */
 export const LOW_FRAMES = 0x10000;
@@ -155,14 +158,22 @@ function placeIn(table, base, address, length){
 }
 
 /**
- * A lending placed in the run's memory; the played side gives it back at its close.
+ * A lending placed in the run's memory; the played side gives it back at its close. `watch`:
+ * the place after it where the played side says what it does while a wait is on
+ * (`worker-watch.js`).
  *
- * @param {{ memory: WebAssembly.Memory, place: (bytes: number) => number }} run
- * @returns {import('@bottlify/cellar').LendingMemory}
+ * @typedef {import('@bottlify/cellar').LendingMemory & { watch?: number }} Lending
+ * @param {{ memory: WebAssembly.Memory, hot: number, place: (bytes: number) => number }} run
+ * @param {number} [stash]  its bytes, a power of two @returns {Lending}
  */
-export const placeLending = run=>createLendingMemory({ memory: run.memory,
-    at: run.place(lendingBytes({ slots: LEND_SLOTS, stash: STASH_BYTES })),
-    slots: LEND_SLOTS, stash: STASH_BYTES });
+export function placeLending(run, stash = reservedOf(run)){
+    const shape = { slots: LEND_SLOTS, stash };
+    const bytes = lendingBytes(shape);
+    const at = run.place(bytes + WATCH_BYTES);
+    new Uint8Array(bufferReaching(run.memory, at + bytes + WATCH_BYTES), at + bytes, WATCH_BYTES)
+        .fill(0);
+    return { ...createLendingMemory({ memory: run.memory, at, ...shape }), watch: at + bytes };
+}
 
 /**
  * What reads pages of the program's memory where they lie, as the memory layer
@@ -203,9 +214,24 @@ export const placeLending = run=>createLendingMemory({ memory: run.memory,
  * @property {(address: number, length: number) => void} claimAtEnd  the same for a write that
  *     comes only once the open record has ended: what has no room for its copy inside it is
  *     claimed at its end (`recordEnded`), where it can be sent and its read waited for
+ * @property {(address: number, length: number, give: () => void) => void} whenRead
+ *     a block let go of: `give` once the played side has read what was lent of it, now where
+ *     nothing is out. A lend made ahead is read where its range lies, which a block given back
+ *     to the heap no longer says: it read as zeros
+ * @property {() => number} leaving  how many blocks wait so
+ * @property {() => boolean} leavingSent  whether one of them waits only for lends that are sent:
+ *     no other can be read while a record is open
+ * @property {() => boolean} leavingMost  whether they hold more than the stash would: their pages
+ *     are pinned, and a program whose next blocks find none left faults at its first store there
+ * @property {() => void} giveRead  those the played side has read by now given back. Never from
+ *     inside a batch's sending or a wait: the heap's own free may be what sends (a held page
+ *     claimed, the stash full), and a free inside it tore the heap's lists
+ * @property {() => void} giveHeard  the same, where a batch went or a present came since
  * @property {() => void} recordEnded  the last open record ended: what was owed is claimed
  * @property {PageReader} reader  the same lends, as the memory layer's held pages ask
  * @property {() => void} close  lends not begun withdrawn, those being read waited out; once
+ * @property {ReturnType<typeof watchWaits> | null} watch  where any long wait is kept with
+ *     what the played side did in it
  * @property {() => Record<string, any>} diagnostics  the lending's figures (the bytes
  *     lent are the transport's, `lent`)
  */
@@ -215,7 +241,7 @@ export const placeLending = run=>createLendingMemory({ memory: run.memory,
  * Cellar's own: the RAM's place and the frame table are known once.
  *
  * @param {Object} options
- * @param {import('@bottlify/cellar').LendingMemory} options.lending
+ * @param {Lending} options.lending
  * @param {import('@bottlify/cellar').Identity} options.identity  this thread's in the run
  * @param {number} [options.ramAt]   where in the lending's memory guest address `base` lies
  * @param {number} [options.ramBytes]  the RAM's length, which bounds a lend where there is
@@ -230,13 +256,29 @@ export const placeLending = run=>createLendingMemory({ memory: run.memory,
  *     claim waits for a read: its copy found no room in the stash (Cellar's `beforeWait`)
  * @param {() => boolean} [options.recordOpen]  whether a record is open, so nothing can be
  *     sent: a claim then waits for no lend not sent, which would never be read
+ * @param {() => number} [options.clock]  the clock both threads read: with it and a place to
+ *     (`lending.watch`), the longest waits for room are kept with what the played side did
  * @returns {Lender}
  */
 export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base = 0, frames = -1,
-    entryBytes = 4, frameCount = LOW_FRAMES, lost, beforeWait, recordOpen = ()=>false })
+    entryBytes = 4, frameCount = LOW_FRAMES, lost, beforeWait, recordOpen = ()=>false,
+    clock })
 {
-    const lender = openLender(lending, { base: 0 }, { identity,
-        ...beforeWait ? { beforeWait } : {} });
+    const watch = clock && lending.watch !== undefined
+        ? watchWaits(lending.memory, lending.watch, clock) : null;
+    /** The wait for room under way: the watch's, when it began, and what the stash held. */
+    const roomWait = { on: false, number: 0, since: 0,
+        stash: /** @type {Record<string, number>} */ ({}) };
+    const lender = openLender(lending, { base: 0 }, { identity, beforeWait: ()=>{
+        beforeWait?.();
+        if (watch && clock)
+        {
+            roomWait.on = true;
+            roomWait.stash = inStash();
+            roomWait.since = clock();
+            roomWait.number = watch.began();
+        }
+    } });
     // The table lies below anything the memory grows by: a view made once reaches it.
     const table = frames < 0 ? null
         : tableAt(bufferReaching(/** @type {WebAssembly.Memory} */ (lending.memory),
@@ -250,9 +292,34 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
     let closed = false;
     /** The figures as they stood at the end. @type {Record<string, any> | null} */
     let atEnd = null;
-    const figures = ()=>({ ...lender.figures(), ...refusals });
+    const figures = ()=>({ ...lender.figures(), ...refusals,
+        // Blocks let go of that wait for their reads: the program's heap counts them full.
+        blocksLeaving: leaving.length, blocksLeavingBytes: leavingBytes,
+        longWaits: watch?.figures() ?? 'not measured' });
     /** What each slot's lend was lent as, for the waits' count by kind. @type {string[]} */
     const kinds = new Array(LEND_SLOTS).fill('other');
+    /** Each slot's last lend, and its bytes. */
+    const lastLent = new Float64Array(LEND_SLOTS).fill(-1);
+    const lengths = new Float64Array(LEND_SLOTS);
+    /** Its guest address. */
+    const starts = new Float64Array(LEND_SLOTS);
+    /** The bytes copied into the stash and not read yet, by what lent them. */
+    const inStash = ()=>{
+        /** @type {Record<string, number>} */
+        const by = {};
+        for (let slot = 0; slot < LEND_SLOTS; slot++)
+        {
+            const lend = lastLent[slot];
+            if (lend >= 0 && !lender.settled(lend) && !lender.readsInPlace(lend))
+            {
+                by[kinds[slot]] = (by[kinds[slot]] ?? 0) + lengths[slot];
+            }
+        }
+        // Room taken at a lend made ahead, for a copy not made yet, and what copies round up to.
+        const taken = lending.stash - lender.figures().stashFree
+            - Object.values(by).reduce((sum, bytes)=>sum + bytes, 0);
+        return taken > 0 ? { ...by, 'held for a copy not made': taken } : by;
+    };
     /**
      * Lends not made, whose call is fenced: not whole in the memory (`unplaced`), past
      * the longest Cellar takes (`tooLong`), refused by Cellar for every slot out
@@ -365,6 +432,15 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
         catch (e){
             safe = timedOut(e) && safe;
         }
+        finally
+        {
+            if (roomWait.on)
+            {
+                roomWait.on = false;
+                watch?.ended(roomWait.number, roomWait.since, 'room in the stash', length,
+                    roomWait.stash);
+            }
+        }
         return true;
     };
     /** @param {number} address @param {number} length */
@@ -400,6 +476,44 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
     const readsRun = (place, length)=>{
         readsLend = lender.outOver(place, length, found) > 0 ? found[0] : -1;
         return readsLend < 0;
+    };
+    /** Blocks let go of, each back to the heap once the lends made of it are read (`whenRead`).
+     * @type {{ address: number, length: number, lends: number[], give: () => void }[]} */
+    let leaving = [];
+    let leavingBytes = 0;
+    /** Whether the played side was heard of since the last look at them. */
+    let heard = false;
+    /** Lends done let go of their pages as they are looked at: a frame still pinned is not the
+     * memory's again when its block is freed. @param {number} place @param {number} length */
+    const unpinRun = (place, length)=>{
+        lender.outOver(place, length, found);
+        return true;
+    };
+    /** Whether the played side is done with a lend, or this side is. @param {number} lend */
+    const isRead = lend=>closed || lender.settled(lend);
+    const giveRead = ()=>{
+        if (leaving.length === 0)
+        {
+            return;
+        }
+        const looked = leaving;
+        leaving = [];
+        for (const one of looked)
+        {
+            if (one.lends.every(isRead))
+            {
+                if (!closed)
+                {
+                    eachRun(one.address, one.length, unpinRun);
+                }
+                leavingBytes -= one.length;
+                one.give();
+            }
+            else
+            {
+                leaving.push(one);
+            }
+        }
     };
     /** @type {PageReader} */
     const reader = {
@@ -453,6 +567,9 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
                 return -1;
             }
             kinds[lend % LEND_SLOTS] = kind;
+            lastLent[lend % LEND_SLOTS] = lend;
+            lengths[lend % LEND_SLOTS] = length;
+            starts[lend % LEND_SLOTS] = address;
             unsent.push(lend);
             if (stashed)
             {
@@ -493,10 +610,43 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
         sent(){
             unsent.clear();
             reader.look?.();
+            heard = true;
         },
         played(){
             reader.look?.();
+            heard = true;
         },
+        whenRead(address, length, give){
+            // Not only those that read it in place: one stashed is found by its address as well.
+            /** @type {number[]} */
+            const lends = [];
+            for (let slot = 0; slot < lastLent.length; slot++)
+            {
+                const from = starts[slot];
+                if (from < address + length && from + lengths[slot] > address
+                    && !isRead(lastLent[slot]))
+                {
+                    lends.push(lastLent[slot]);
+                }
+            }
+            leaving.push({ address, length, lends, give });
+            leavingBytes += length;
+            if (lends.length === 0)
+            {
+                giveRead();
+            }
+        },
+        giveRead,
+        giveHeard(){
+            if (heard)
+            {
+                heard = false;
+                giveRead();
+            }
+        },
+        leaving: ()=>leaving.length,
+        leavingSent: ()=>leaving.some(({ lends })=>!lends.some(lend=>unsent.includes(lend))),
+        leavingMost: ()=>leavingBytes > STASH_BYTES,
         claim,
         claimAtEnd,
         recordEnded(){
@@ -513,10 +663,12 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
             {
                 closed = true;
                 lender.close();
+                giveRead();
                 // The rings close after this one: until then the place is the lending's.
                 atEnd = figures();
             }
         },
+        watch,
         diagnostics: ()=>atEnd ?? figures(),
     };
 }

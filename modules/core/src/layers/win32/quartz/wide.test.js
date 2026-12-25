@@ -196,7 +196,7 @@ test('a notify message carries the instance data whole, and an owner is a handle
     await process.call(control, slotOf(process, control, 'Run'), []);
     await ended(process, events);
     assert.deepEqual(posted.get(process)?.at(-1), { hwnd: 0x44, message: 0x8001, wParam: 0,
-        lParam: instance | 0, wide: { l: BigInt(instance) } });
+        lParam: instance });
     const window = oleEnv(process).ole.publish(process.vtables.objectAt(events),
         IID_IVIDEO_WINDOW);
     const out = process.allocateFar(8);

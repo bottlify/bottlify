@@ -29,7 +29,8 @@ import { framePresenter } from './pictures.js';
  *
  * @typedef {{ memory: WebAssembly.Memory, identity: import('@bottlify/cellar').Identity,
  *     place: (bytes: number) => number, give: (at: number) => void,
- *     entryBytes?: number }} RunMemory  `entryBytes`: a frame table's entries over it, 4 or 8
+ *     entryBytes?: number,
+ *     hot: number }} RunMemory  `entryBytes`: a frame table's entries over it, 4 or 8
  */
 
 /**
@@ -121,7 +122,9 @@ function plainOf(services){
  *     through the ring (built in place, spilled, copied in, as parts, waiting for room);
  *     `calls`: the
  *     methods whose records fill the batches, the heaviest first
- * @property {() => Promise<void>} answered
+ * @property {() => boolean} takeBack
+ *     blocks the program let go of and the worker still reads, waited for: whether one came back
+ * @property {(deadline?: number) => Promise<void>} answered
  *     settles once every root's played device has answered the diagnostics asked of it so
  *     far, or stopped
  * @property {() => Promise<void>} dispose
@@ -149,7 +152,8 @@ export const lentOf = senders=>{
     const sum = { lentBytes: 0 };
     for (const sender of senders)
     {
-        const { waitedFor = null, ...counts } = sender.lender?.diagnostics() ?? {};
+        const { waitedFor = null, longWaits = null, ...counts }
+            = sender.lender?.diagnostics() ?? {};
         for (const [key, value] of Object.entries(counts))
         {
             sum[key] = (sum[key] ?? 0) + value;
@@ -158,6 +162,12 @@ export const lentOf = senders=>{
         {
             sum.waitedFor = { read: withWaits(sum.waitedFor?.read, waitedFor.read),
                 room: withWaits(sum.waitedFor?.room, waitedFor.room) };
+        }
+        if (typeof longWaits === 'object' && longWaits !== null)
+        {
+            sum.longWaits ??= { overMs: longWaits.overMs, long: 0, longest: [] };
+            sum.longWaits.long += longWaits.long;
+            sum.longWaits.longest.push(...longWaits.longest);
         }
         for (const bytes of Object.values(sender.lentBy()))
         {
@@ -237,11 +247,13 @@ const WORKER_LINK_SHAPE = Object.freeze({ capacity: 64 << 10, stash: 4 << 10 });
 
 /**
  * This thread's side of the run's link to its graphics worker, and what it answers there,
- * filled by the connections on this thread (`join`).
+ * filled by the connections on this thread (`join`). `said`: where what is lost on it goes, the
+ * console until the run has a journal; `over` once the run ends, whose link's end is no loss.
  *
  * @typedef {{ link: import('@bottlify/cellar').Link,
  *     listen?: (listener: Connection) => () => void,
- *     handlers: Record<string, Record<string, (...args: any[]) => unknown>> }} WorkerLink
+ *     handlers: Record<string, Record<string, (...args: any[]) => unknown>>,
+ *     said?: (detail: string) => void, over?: boolean }} WorkerLink
  */
 
 /**
@@ -256,13 +268,23 @@ const WORKER_LINK_SHAPE = Object.freeze({ capacity: 64 << 10, stash: 4 << 10 });
 export async function attachGraphicsWorker(run, worker, said = console.error, timeoutMs = 10000){
     /** @type {WorkerLink['handlers']} */
     const handlers = {};
-    const side = linkSide({ handlers, lost: said });
+    const attached = /** @type {WorkerLink} */ ({ handlers, said });
+    /** @param {string} detail */
+    const lost = detail=>attached.said?.(detail);
+    const side = linkSide({ handlers, lost });
     const link = side.open((await run.attach(worker, { link: WORKER_LINK_SHAPE, timeoutMs,
         handlers: side.handlers, calls: { onTellFailure: (/** @type {unknown} */ e,
-            /** @type {string} */ target, /** @type {string} */ method)=>said(toldFailure(e,
+            /** @type {string} */ target, /** @type {string} */ method)=>lost(toldFailure(e,
             target, method)) } })).link);
-    link.serve().catch(e=>said(`the graphics worker's link stopped: ${errorText(e)}`));
-    return { link, handlers };
+    attached.link = link;
+    link.serve().then(()=>{
+        if (!attached.over)
+        {
+            lost('the graphics worker\'s link ended while the run goes on: nothing it draws or'
+                + ' shows is seen from here on');
+        }
+    }, e=>lost(`the graphics worker's link stopped: ${errorText(e)}`));
+    return attached;
 }
 
 /**
@@ -367,10 +389,11 @@ export const toldFrames = (run, frame)=>{
     const counted = { frameIndex: 0, source: undefined };
     /** @type {{ pixels: Uint8Array, bytesPerRow: number, width: number, height: number,
      *     frameIndex: number, format: string, dropped: number, source: number | undefined,
-     *     serial: number, sentAt: number, waitedMs: number, back: typeof back }} */
+     *     serial: number, sentAt: number, waitedMs: number, at: number,
+     *     back: typeof back }} */
     const readBack = { pixels: new Uint8Array(0), bytesPerRow: 0, width: 0, height: 0,
         frameIndex: 0, format: '', dropped: 0, source: undefined, serial: 0, sentAt: 0,
-        waitedMs: 0, back };
+        waitedMs: 0, at: 0, back };
     return {
         /** @param {string} name */
         format: name=>{
@@ -382,9 +405,10 @@ export const toldFrames = (run, frame)=>{
          * @param {number} dropped @param {number} serial @param {number} sentAt
          * @param {number} waitedMs @param {number} backCount @param {number} backMs
          * @param {number} backMaxMs @param {number} backEarly
+         * @param {number} presentedAt  by the program, on the clock the threads share
          */
         frame: (frameIndex, source, at, bytesPerRow, width, height, dropped, serial, sentAt,
-            waitedMs, backCount, backMs, backMaxMs, backEarly)=>
+            waitedMs, backCount, backMs, backMaxMs, backEarly, presentedAt)=>
         {
             if (at < 0)
             {
@@ -410,6 +434,7 @@ export const toldFrames = (run, frame)=>{
             readBack.serial = serial;
             readBack.sentAt = sentAt;
             readBack.waitedMs = waitedMs;
+            readBack.at = presentedAt;
             back.count = backCount;
             back.ms = backMs;
             back.maxMs = backMaxMs;
@@ -774,7 +799,7 @@ export function connectGraphicsWorker(options){
                 memory: lending && memory ? { at: memory.byteOffset, length: memory.byteLength }
                     : null,
                 lending: lending && { at: lending.at, slots: lending.slots,
-                    stash: lending.stash, ...tableShape },
+                    stash: lending.stash, watch: lending.watch, ...tableShape },
                 cache: joined && served ? cachePlace(joined, served) : null }]);
             const sender = createSender({
                 rings,
@@ -834,6 +859,7 @@ export function connectGraphicsWorker(options){
                             holdPages: lending ? holdPages : undefined }, sender);
             }
         },
+        takeBack: ()=>senders.map(sender=>sender.takeBack()).includes(true),
         /** @param {number} [deadline] */
         answered: deadline=>Promise.all(senders.map(sender=>sender.answered(deadline)))
             .then(()=>{}),

@@ -320,7 +320,7 @@ export function createThreadPumps(host, prefix){
                 { sig: 'HRESULT ProcessDeviceWorkItems(UINT iWorkItemCount)',
                     name: 'ProcessDeviceWorkItems', invoke: async(self, [count])=>{
                         void self;
-                        await deviceWork(count >>> 0, host.currentThread?.());
+                        await deviceWork(count, host.currentThread?.());
                         return S_OK;
                     } },
                 { sig: 'HRESULT PurgeAllItems()',
@@ -362,8 +362,8 @@ export function createThreadPumps(host, prefix){
                 + 'ID3DX10ThreadPump **ppThreadPump)',
             /** @param {number[]} args */
             handler: ([ioThreads, processThreads, out])=>{
-                if ((ioThreads >>> 0) >= THREADS_REFUSED
-                    || (processThreads >>> 0) >= THREADS_REFUSED)
+                if (ioThreads >= THREADS_REFUSED
+                    || processThreads >= THREADS_REFUSED)
                 {
                     return E_FAIL;
                 }
@@ -375,8 +375,8 @@ export function createThreadPumps(host, prefix){
                 {
                     return E_FAIL;
                 }
-                const pointer = make((ioThreads >>> 0) || 1,
-                    (processThreads >>> 0) || DEFAULT_PROCESS_THREADS);
+                const pointer = make(ioThreads || 1,
+                    processThreads || DEFAULT_PROCESS_THREADS);
                 guest.setPtr(out, pointer);
                 return pointer === 0 ? E_OUTOFMEMORY : S_OK;
             },

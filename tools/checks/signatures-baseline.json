@@ -20,16 +20,14 @@
     "untyped": {
         "MSVCP71.dll": 2,
         "MSVCP80.dll": 2,
-        "MSVCP90.dll": 2,
-        "dhcpcsvc.dll": 1
+        "MSVCP90.dll": 2
     },
     "patches": {
-        "=== -1": 2,
-        ">>> 0": 2722,
-        "forwarded": 19,
-        "lowDword": 5,
-        "pointerArg": 27,
-        "wholeAddress": 3501,
-        "| 0": 676
+        ">>> 0": 8,
+        "lowDword": 1,
+        "| 0": 2
+    },
+    "variadics": {
+        "RPCRT4.dll": 1
     }
 }

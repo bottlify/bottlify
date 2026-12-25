@@ -14,9 +14,14 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { FC, POINTER, RPC_STATUS, RpcException, STUB_DESC, STUB_MESSAGE, createNdr }
-    from './ndr.js';
+import { createNdr } from './ndr.js';
+import { FC, POINTER } from './ndr-format.js';
+import { RPC_STATUS, RpcException } from './rpc-status.js';
+import * as layouts from './layouts.js';
 import { guestOver } from '../common/guest.fixture.js';
+
+const STUB_DESC = layouts.STUB_DESC.at(4);
+const STUB_MESSAGE = layouts.STUB_MESSAGE.at(4);
 
 const MESSAGE = 0x100;
 const FORMAT = 0x400;
@@ -630,9 +635,9 @@ test('a failed call clears its [out] parameters, freeing only what its unmarshal
 
 test('what is not implemented says so and fails as RPC_S_CANNOT_SUPPORT', async()=>{
     const h = harness();
-    const bogus = h.place(FORMAT, [FC.BOGUS_STRUCT, 3, 8, 0, 0, 0, 0, 0]);
-    await raises(h.marshalled(DATA, bogus), RPC_STATUS.S_CANNOT_SUPPORT);
-    assert.match(h.said[0], /0x1a/);
+    const pipe = h.place(FORMAT, [0xb5, 3, 8, 0, 0, 0, 0, 0]);
+    await raises(h.marshalled(DATA, pipe), RPC_STATUS.S_CANNOT_SUPPORT);
+    assert.match(h.said[0], /FC_PIPE \(0xb5\)/);
 
     const callback = h.place(FORMAT + 0x10, [FC.CARRAY, 0, 1, 0, 0x10 | FC.LONG, FC.CALLBACK,
         0, 0, FC.BYTE, FC.END]);
@@ -699,7 +704,7 @@ test('a user-marshal type crosses through the four routines its stub descriptor 
     assert.equal(h.u32(made), 0xcafe, 'read into memory of the type\'s size, made for it');
     await h.ndr.free(h.call, made, format);
     assert.deepEqual(seen.slice(2).map(one=>one.kind), [2, 3], 'UNMARSHALL, then FREE');
-    assert.equal(h.ndr.memorySize(format), 4);
+    assert.equal(h.ndr.roomToFill(h.call, format), 4);
 });
 
 test('an unmarshal that runs past the buffer fails as bad stub data', async()=>{

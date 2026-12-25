@@ -163,16 +163,16 @@ export function createUrlmonFunctions(host){
                 + 'DWORD dwFlags, BOOL fEnable)',
             /** @param {number[]} args */
             handler: ([feature, flags, enable])=>{
-                if ((feature >>> 0) >= FEATURE_ENTRY_COUNT || (flags >>> 0) === 0
-                    || ((flags >>> 0) & ~SET_FEATURE_ALL) !== 0)
+                if ((feature >>> 0) >= FEATURE_ENTRY_COUNT || flags === 0
+                    || (flags & ~SET_FEATURE_ALL) !== 0)
                 {
                     return E_INVALIDARG;
                 }
-                if (((flags >>> 0) & ~SET_FEATURE_ON_PROCESS) & ~SET_FEATURE_IN_REGISTRY)
+                if ((flags & ~SET_FEATURE_ON_PROCESS) & ~SET_FEATURE_IN_REGISTRY)
                 {
                     sayOnce('a feature set for a thread is kept for the whole process');
                 }
-                if (((flags >>> 0) & SET_FEATURE_IN_REGISTRY) !== 0)
+                if ((flags & SET_FEATURE_IN_REGISTRY) !== 0)
                 {
                     sayOnce('a feature set in the registry is kept for this process alone');
                 }
@@ -213,14 +213,14 @@ export function createUrlmonFunctions(host){
                 + 'LPWSTR *ppwzMimeOut, DWORD dwReserved)',
             /** @param {number[]} args */
             handler: ([, url, buffer, size, proposed, , out])=>{
-                if (wholeAddress(out) === 0 || (wholeAddress(url) === 0
-                    && wholeAddress(buffer) === 0))
+                if (out === 0 || (url === 0
+                    && buffer === 0))
                 {
                     return E_INVALIDARG;
                 }
                 guest.setPtr(out, 0);
-                const data = buffer !== 0 && (size >>> 0) !== 0
-                    ? guest.foldBytes(buffer, Math.min(size >>> 0, SNIFFED),
+                const data = buffer !== 0 && size !== 0
+                    ? guest.foldBytes(buffer, Math.min(size, SNIFFED),
                         (text, offset, part)=>text + String.fromCharCode(...part), '') : null;
                 const offered = proposed !== 0 ? guest.wstr(proposed, URL_BYTES) : '';
                 const extension = url !== 0 ? urlExtension(guest.wstr(url, URL_BYTES)) : '';
@@ -249,7 +249,7 @@ export function createUrlmonFunctions(host){
             sig: 'HRESULT ObtainUserAgentString(DWORD dwOption, LPSTR pcszUAOut, DWORD *cbSize)',
             /** @param {number[]} args */
             handler: ([, out, size])=>{
-                if (wholeAddress(out) === 0 || wholeAddress(size) === 0)
+                if (out === 0 || size === 0)
                 {
                     return E_INVALIDARG;
                 }

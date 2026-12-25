@@ -145,15 +145,15 @@ export function createImageFunctions(host){
             /** @param {number[]} args */
             handler: ([given, count, entries, delta])=>{
                 const page = wholeAddress(Number(given));
-                for (let i = 0; i < (count >>> 0); i++)
+                for (let i = 0; i < count; i++)
                 {
-                    const entry = guest.u16(wholeAddress(entries) + i * 2);
+                    const entry = guest.u16(entries + i * 2);
                     if (!relocate(entry >>> 12, page + (entry & 0xfff), delta))
                     {
                         return 0;
                     }
                 }
-                return wholeAddress(entries + (count >>> 0) * 2);
+                return wholeAddress(entries + count * 2);
             },
         },
 
@@ -169,13 +169,12 @@ export function createImageFunctions(host){
                 + 'USHORT DirectoryEntry, PULONG Size)',
             /** @param {number[]} args */
             handler: ([base, mappedAsImage, entry, size])=>{
-                const address = wholeAddress(base);
-                const asData = (address & 1) !== 0;
+                const asData = (base & 1) !== 0;
                 try
                 {
-                    return directoryData((address & ~1) >>> 0,
+                    return directoryData((base & ~1) >>> 0,
                         !asData && (mappedAsImage & 0xff) !== 0, entry & 0xffff,
-                        wholeAddress(size));
+                        size);
                 }
                 catch {
                     return 0;

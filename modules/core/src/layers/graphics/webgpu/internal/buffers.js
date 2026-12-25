@@ -22,6 +22,7 @@
 
 import { verifyGuestRange } from '../../../../system/port.js';
 import { GuestSpan, byteOf } from '../../../../system/byte-source.js';
+import { refusedRoom } from '../../internal/lost-rooms.js';
 import { visitRecordRanges } from '../../internal/guest-records.js';
 
 /** What the guest promised when it took the lock. */
@@ -217,6 +218,9 @@ export function createCarries(device){
     };
 }
 
+/** The most bytes a lease is written one by one. */
+const MOVED_BY_ONE = 256;
+
 /**
  * A lock's lease: its view made only when asked for (`data`), a writer that takes `bytes` at
  * `offset` making none (`BufferLock`).
@@ -244,6 +248,25 @@ class Lease {
         this.flags = flags;
         this.renamed = renamed;
         this.view = null;
+    }
+
+    /**
+     * The whole of the lock written, from `source`'s bytes `from` to `to`. A few are moved one by
+     * one: a view of each side for sixty bytes of constants is more made than moved.
+     *
+     * @param {Uint8Array} source @param {number} from @param {number} to
+     */
+    put(source, from, to){
+        const { bytes, offset } = this;
+        if (to - from > MOVED_BY_ONE)
+        {
+            bytes.set(source.subarray(from, to), offset);
+            return;
+        }
+        for (let at = from; at < to; at++)
+        {
+            bytes[offset + at - from] = source[at];
+        }
     }
 
     get data(){
@@ -459,6 +482,18 @@ export function createDynamicBuffer(options){
         return false;
     };
 
+    /** The live backing was written there: the next flush sends it. */
+    const rewritten = (/** @type {number} */ offset, /** @type {number} */ length)=>{
+        marked += length;
+        if (copied)
+        {
+            copied.frame += length;
+        }
+        dirtyStart = dirtyStart < 0 ? offset : Math.min(dirtyStart, offset);
+        dirtyEnd = Math.max(dirtyEnd, offset + length);
+        touch();
+    };
+
     /** @returns {Backing} */
     const allocate = ()=>({
         gpu: options.device.createBuffer({
@@ -471,9 +506,11 @@ export function createDynamicBuffer(options){
     let live = allocate();
     let exposed = false;
 
+    /** Where in the buffer what `replace` puts there begins. */
+    let placed = 0;
     /** @param {Uint8Array} part @param {number} at @param {number} run @param {number} first */
     const upload = (part, at, run, first)=>{
-        options.queue.writeBuffer(live.gpu, first * alignment, part, at, run);
+        options.queue.writeBuffer(live.gpu, placed + first * alignment, part, at, run);
         writes++;
     };
 
@@ -642,6 +679,27 @@ export function createDynamicBuffer(options){
             return held;
         },
 
+        /** Whether its copy on the processor has its room, asked for where it has none yet. */
+        roomed(){
+            try
+            {
+                return shadowed().length === capacity;
+            }
+            catch (e){
+                if (!refusedRoom(e))
+                {
+                    throw e;
+                }
+                return false;
+            }
+        },
+
+        /** What it holds is no draw's to come: those recorded keep what they read. */
+        discard(){
+            begin(0, options.size, LockFlags.DISCARD);
+            touch();
+        },
+
         /**
          * Before the bytes of a lock held are written: a draw made inside it keeps what it
          * read, the backing renamed under it as for a lock taken now.
@@ -658,19 +716,27 @@ export function createDynamicBuffer(options){
         },
 
         /**
-         * A full replacement with no shadow: `length` bytes of `bytes` from `from`, nothing
-         * said of what a buffer larger than that holds past them. Each
-         * write reaches the queue before the frame is released. Only a split or final
-         * partial word needs scratch, and an unsubmitted draw keeps its old backing.
+         * Bytes put into a buffer with no shadow: `length` of `bytes` from `from`, at the word
+         * `at`. Of one that keeps its contents (`keep`) the last word is whole, or the buffer's
+         * own last; else nothing is said of what it holds past them. Each write reaches the queue
+         * before the frame is released, and an unsubmitted draw keeps its old backing.
+         *
          * @param {import('../../internal/guest-span.js').ByteSource} bytes
-         * @param {number} [from] @param {number} [length]
+         * @param {number} [from] @param {number} [length] @param {number} [at]
+         * @param {number} [flags]  a lock's: by NOOVERWRITE only draws that read these bytes do
          */
-        replace(bytes, from = 0, length = bytes.length - from){
-            if (!options.gpuOnly || options.keep !== false)
+        replace(bytes, from = 0, length = bytes.length - from, at = 0, flags = LockFlags.NONE){
+            if (!options.gpuOnly)
             {
-                throw new Error('Only a GPU-only buffer is replaced whole');
+                throw new Error('Only a GPU-only buffer is replaced');
             }
-            if (length > options.size || from + length > bytes.length)
+            const end = at + length;
+            if (at % alignment !== 0 || (options.keep === false ? at !== 0
+                : end % alignment !== 0 && end !== options.size))
+            {
+                throw new RangeError(`"${label}" is written from ${at} to ${end}, not whole words`);
+            }
+            if (end > options.size || from + length > bytes.length)
             {
                 throw new RangeError(`"${label}" is replaced by ${length} bytes from ${from} of`
                     + ` ${bytes.length}, more than the ${options.size} it has or the source`);
@@ -679,30 +745,56 @@ export function createDynamicBuffer(options){
             {
                 verifyGuestRange(bytes.guest, bytes.address + from, length);
             }
-            begin(0, length, LockFlags.NONE);
+            begin(at, length, flags);
             lockedBytes += length;
             marked += length;
             const whole = length - length % alignment;
             if (whole && bytes instanceof GuestSpan)
             {
+                placed = at;
                 visitRecordRanges(bytes.guest.foldRuns, bytes.address + from,
                     whole / alignment, alignment, upload);
             }
             else if (whole && bytes instanceof Uint8Array)
             {
-                options.queue.writeBuffer(live.gpu, 0, bytes, from, whole);
+                options.queue.writeBuffer(live.gpu, at, bytes, from, whole);
                 writes++;
             }
             if (whole < length)
             {
                 const padded = paddedTail(bytes, from + whole, alignment, from + length);
-                options.queue.writeBuffer(live.gpu, whole, padded, 0, alignment);
+                options.queue.writeBuffer(live.gpu, at + whole, padded, 0, alignment);
                 writes++;
             }
             const sent = Math.ceil(length / alignment) * alignment;
             written += sent;
+            if (live.from)
+            {
+                wrote(live, at, at + sent);
+            }
             touch();
             options.onUpload?.(label, sent);
+        },
+
+        /**
+         * Whole words into the backing the draws recorded by now read, where they are to read
+         * them: what a frame that is done has brought, before the next is begun.
+         *
+         * @param {number} at @param {Uint8Array} bytes @param {number} length
+         */
+        land(at, bytes, length){
+            flush();
+            options.queue.writeBuffer(live.gpu, at, bytes, 0, length);
+            writes++;
+            written += length;
+            if (live.from)
+            {
+                wrote(live, at, at + length);
+            }
+            if (shadow.length > 0)
+            {
+                shadow.set(bytes.subarray(0, Math.min(length, shadow.length - at)), at);
+            }
         },
 
         /**
@@ -766,14 +858,26 @@ export function createDynamicBuffer(options){
                 copied.sameOverBytes += bytes.length;
             }
             shadowed().set(bytes, offset);
-            marked += bytes.length;
-            if (copied)
+            rewritten(offset, bytes.length);
+        },
+
+        /**
+         * `rewrite` of bytes that lie in memory, copied from there with no view of them made:
+         * where no draw not submitted yet reads there, so that nothing is compared.
+         *
+         * @param {number} offset @param {number} length
+         * @param {Pick<import('../../../../system/port.js').Port, 'snapshot'>} memory
+         * @param {number} address
+         * @returns {boolean}  whether they were taken
+         */
+        takeIn(offset, length, memory, address){
+            if (source || (readCount > 0 && readUnsubmitted(offset, offset + length)))
             {
-                copied.frame += bytes.length;
+                return false;
             }
-            dirtyStart = dirtyStart < 0 ? offset : Math.min(dirtyStart, offset);
-            dirtyEnd = Math.max(dirtyEnd, offset + bytes.length);
-            touch();
+            memory.snapshot(address, length, shadowed(), offset);
+            rewritten(offset, length);
+            return true;
         },
 
         /**

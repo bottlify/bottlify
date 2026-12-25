@@ -862,7 +862,7 @@ export const ID3D10DEVICE1_SLOTS = [
  *     [callGuest]   Into the program, for the ID3DInclude a compile is given.
  * @property {() => any} [currentThread]  The thread a compile's include calls run on.
  * @property {() => void} [presented]  Told of every frame a swap chain presents.
- * @property {(window: number, fullscreen: boolean) => void} [shownIn]  Hears each frame a
+ * @property {import('./present-window.js').ShownIn} [shownIn]  Hears each frame a
  *     swap chain shows, with its window: the seam's one record across the APIs.
  * @property {{ create: (options: { manualReset: boolean, signalled: boolean }) => number,
  *     set: (handle: number) => void }} [events]  Kernel events by handle: a swap chain's
@@ -1061,6 +1061,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
         }
         const ring = createDeviceRing({
             allocate: ringAllocate,
+            free,
             memory,
             device,
             objectAt: pointer=>publisher.objectAt(pointer),
@@ -1072,6 +1073,11 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
             rings.add(ring);
             ringsOf.set(device, ring);
             device.guestState = ()=>ring.address();
+            device.whenGone = ()=>{
+                ring.close();
+                rings.delete(ring);
+                publisher.unpublish(device);
+            };
         }
     };
     /** @type {import('../d3d10/dxgi.js').FactoryOptions} */
@@ -2246,7 +2252,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
             if (hr >= 0 && (flags & DXGI_PRESENT_TEST) === 0 && swapChain.GetDesc?.(held) >= 0
                 && held.desc)
             {
-                picture.shownIn(held.desc.outputWindow, !held.desc.windowed);
+                picture.shownIn(held.desc.outputWindow, !held.desc.windowed, swapChain);
             }
         };
         if (answer instanceof Promise)
@@ -4281,10 +4287,10 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
      * @param {number} data
      * @param {number} size
      */
-    const shaderBytes = (data, size)=>(data === 0 || (size >>> 0) === 0
-        || (size >>> 0) > LARGEST_BLOB
+    const shaderBytes = (data, size)=>(data === 0 || size === 0
+        || size > LARGEST_BLOB
         ? null
-        : checkedSpan(memory.guest, wholeAddress(data), size >>> 0));
+        : checkedSpan(memory.guest, data, size));
 
     /**
      * Where each reflection's copy of its container sits: every name it hands
@@ -4864,7 +4870,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
             const hr = operation(mask, ...rest.map(value=>value >>> 0));
             if (mask && hr === S_OK)
             {
-                memory.writeMemory(wholeAddress(address), mask);
+                memory.writeMemory(address, mask);
             }
             return hr;
         },
@@ -4886,7 +4892,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
             const hr = operation(readMask(a), readMask(b), result);
             if (result && hr === S_OK)
             {
-                memory.writeMemory(wholeAddress(out), result);
+                memory.writeMemory(out, result);
             }
             return hr;
         },
@@ -5035,9 +5041,9 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
                 {
                     return D3DERR_INVALIDCALL;
                 }
-                return (size >>> 0) > LARGEST_BLOB
+                return size > LARGEST_BLOB
                     ? E_OUTOFMEMORY
-                    : blobInto(out, new Uint8Array(size >>> 0), E_OUTOFMEMORY);
+                    : blobInto(out, new Uint8Array(size), E_OUTOFMEMORY);
             },
         },
         D3D10GetInputSignatureBlob: signatureEntry('D3D10GetInputSignatureBlob', ['ISGN']),
@@ -5159,7 +5165,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
                 + 'D3D10_DEVICE_STATE_TYPES, UINT)',
             /** @param {number[]} args */
             handler: ([maskAt, type, entry])=>stateBlockMask.GetSetting(readMask(maskAt),
-                type >>> 0, entry >>> 0),
+                type >>> 0, entry),
         },
         D3D10StateBlockMaskDifference: combineEntry('D3D10StateBlockMaskDifference',
             stateBlockMask.Difference),
@@ -5249,7 +5255,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
                         const id = readGuid(memory.guest, guid);
                         /** @type {{ object?: any }} */
                         const held = {};
-                        const hr = root().CreateDXGIFactory2(flags >>> 0, id, held);
+                        const hr = root().CreateDXGIFactory2(flags, id, held);
                         if (hr !== S_OK)
                         {
                             guest.setPtr(out, 0);

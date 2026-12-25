@@ -17,10 +17,11 @@
 
 import { encodeAnsi } from '../kernel32/locale.js';
 import { GUID_NULL, parseGuid } from '../../../system/guid.js';
-import { dwordBytes } from './text.js';
+import { DISPPARAMS, VARIANT, setScalarVariant } from '../common/variant.js';
 import { wholeAddress } from '../common/pointers.js';
 import { utf16z } from '../common/utf16.js';
 import { signed } from '../../../system/signature.js';
+import { struct } from '../../../system/layout.js';
 
 /**
  * Each is [ordinal, name]: the number a program imports the function by.
@@ -122,11 +123,12 @@ const VT_EMPTY = 0;
 const VT_I4 = 3;
 const WIDE_VARIANTS = new Set([5, 6, 7, 20, 21]);
 const VARIANT_SIZE = 16;
-/** The most varargs SHPackDispParams reads: pairs of type and value, each two words wide. */
-const PACK_MOST = 16;
+/** Those whose value is a pointer: VT_BSTR, VT_DISPATCH, VT_UNKNOWN. */
+const POINTER_VARIANTS = new Set([8, 9, 13]);
 
 /** FDSA_info: the items in it, the array, its room, the growth step, an item's size, flags. */
-const FDSA = Object.freeze({ count: 0, mem: 4, room: 8, inc: 12, size: 13, flags: 14 });
+const FDSA_INFO = struct([['count', 'u32'], ['mem', 'ptr'], ['room', 'u32'], ['inc', 'u8'],
+    ['size', 'u8'], ['flags', 'u8']]);
 /** FDSA_info.flags: the array is one shlwapi allocated, not the caller's. */
 const FDSA_FLAG_OWN = 0x1;
 
@@ -188,6 +190,8 @@ const wordBytes = value=>Uint8Array.of(value & 0xff, (value >>> 8) & 0xff);
  * @property {(bytes: number) => number} [allocate]
  * @property {(address: number) => void} [free]
  * @property {(code: number) => void} [setLastError]
+ * @property {(spec: any, args: number[]) => any} [callExport]  An export called as a program
+ *           calls it, its answer read by its signature (the bridge's); given with `library`.
  * @property {(library: string) => Exports | undefined} [library]
  * @property {(steps: Generator<{ entry: number, args: number[] }, number, number>) => any} [drive]
  *           Runs a handler's calls into the guest one after another: the COM
@@ -214,7 +218,7 @@ export function createOrdinalFunctions(host){
         {
             throw new Error(`shlwapi: ${library}!${name} is not there to build on`);
         }
-        return /** @type {number} */ (await target.handler(args)) | 0;
+        return await /** @type {any} */ (host).callExport(target, args);
     };
     /** @param {string} name @param {number[]} args */
     const kernel32 = (name, args)=>call('KERNEL32.dll', name, args);
@@ -270,9 +274,9 @@ export function createOrdinalFunctions(host){
             {
                 return 0;
             }
-            return await scratch(4, async out=>((await kernel32('DuplicateHandle', [source, handle,
-                target, out, access, 0, options | (access === 0 ? DUPLICATE_SAME_ACCESS : 0)]))
-                ? guest.u32(out) : 0));
+            const how = options | (access === 0 ? DUPLICATE_SAME_ACCESS : 0);
+            return await scratch(guest.pointerSize, async out=>(await kernel32('DuplicateHandle',
+                [source, handle, target, out, access, 0, how]) ? guest.u32(out) : 0));
         }
         finally
         {
@@ -287,19 +291,19 @@ export function createOrdinalFunctions(host){
     };
     /** @param {number} process */
     const isSelf = async process=>
-        (process >>> 0) === (await kernel32('GetCurrentProcessId', [])) >>> 0;
+        process === (await kernel32('GetCurrentProcessId', [])) >>> 0;
 
+    const FDSA = FDSA_INFO.at(guest.pointerSize);
     /**
      * An item's place in an FDSA, and its bytes there.
      *
      * @param {number} info
      */
     const fdsa = info=>{
-        const at = wholeAddress(info);
         return {
-            count: guest.u32(at + FDSA.count), mem: guest.u32(at + FDSA.mem),
-            room: guest.u32(at + FDSA.room), inc: guest.u8(at + FDSA.inc),
-            size: guest.u8(at + FDSA.size), flags: guest.u8(at + FDSA.flags),
+            count: guest.u32(info + FDSA.count), mem: guest.ptr(info + FDSA.mem),
+            room: guest.u32(info + FDSA.room), inc: guest.u8(info + FDSA.inc),
+            size: guest.u8(info + FDSA.size), flags: guest.u8(info + FDSA.flags),
         };
     };
 
@@ -344,7 +348,7 @@ export function createOrdinalFunctions(host){
      * @param {number} fileTime @param {number} flagsAt
      */
     const formatDateTime = async(fileTime, flagsAt)=>{
-        const flags = (flagsAt >>> 0) === 0 ? FDTF_DEFAULT : guest.u32(flagsAt);
+        const flags = flagsAt === 0 ? FDTF_DEFAULT : guest.u32(flagsAt);
         return scratch(8 + 16 + 2 * 128, async at=>{
             if (!await kernel32('FileTimeToLocalFileTime', [fileTime, at])
                 || !await kernel32('FileTimeToSystemTime', [at, at + 8]))
@@ -373,7 +377,8 @@ export function createOrdinalFunctions(host){
     const shFormatDateTime = wide=>({
         /** @param {number[]} args */
         handler: async([fileTime, flags, buffer, room])=>{
-            if ((buffer >>> 0) === 0 || (room | 0) <= 0 || (fileTime >>> 0) === 0)
+            // A UINT the shell takes as an int: a size past 2 GiB is none.
+            if (buffer === 0 || (room | 0) <= 0 || fileTime === 0)
             {
                 return 0;
             }
@@ -382,7 +387,7 @@ export function createOrdinalFunctions(host){
             {
                 return 0;
             }
-            const cut = text.slice(0, (room | 0) - 1);
+            const cut = text.slice(0, room - 1);
             guest.setBytes(buffer, wide ? utf16z(cut) : encodeAnsi(`${cut}\0`));
             return cut.length + 1;
         },
@@ -410,12 +415,12 @@ export function createOrdinalFunctions(host){
     const getAcceptLanguages = wide=>({
         /** @param {number[]} args */
         handler: async([buffer, countAt])=>{
-            if ((countAt >>> 0) === 0)
+            if (countAt === 0)
             {
                 return E_INVALIDARG;
             }
             const room = guest.u32(countAt);
-            if ((buffer >>> 0) !== 0 && room === 0)
+            if (buffer !== 0 && room === 0)
             {
                 return E_INVALIDARG;
             }
@@ -438,7 +443,7 @@ export function createOrdinalFunctions(host){
                 return status === ERROR_SUCCESS ? guest.cstr(data, 0x3f0) : null;
             });
             const text = stored ?? await defaultLanguage();
-            if ((buffer >>> 0) === 0)
+            if (buffer === 0)
             {
                 guest.set32(countAt, text.length);
                 return S_OK;
@@ -469,6 +474,8 @@ export function createOrdinalFunctions(host){
     /** @param {number} object */
     const release = object=>method(object, SLOT.Release);
 
+    /** What a pointer a call hands back takes. */
+    const slot = guest.pointerSize;
     /**
      * Steps over scratch that holds the interfaces' IIDs and room for the
      * pointers the calls hand back, freed when the steps end. Without a way
@@ -515,13 +522,13 @@ export function createOrdinalFunctions(host){
      * @param {number} point @param {number} dispId @param {number} params
      */
     const invokeSinks = (point, dispId, params)=>withObjects(function* (iid, out){
-        if ((point >>> 0) === 0)
+        if (point === 0)
         {
             return E_INVALIDARG;
         }
         // An empty DISPPARAMS for none: Invoke is never handed NULL.
-        const args = (params >>> 0) === 0 ? out + 32 : params >>> 0;
-        if ((params >>> 0) === 0)
+        const args = params === 0 ? out + 32 : params;
+        if (params === 0)
         {
             guest.fill(args, 0, 16);
         }
@@ -529,26 +536,27 @@ export function createOrdinalFunctions(host){
         {
             return S_OK;
         }
-        const enumerator = guest.u32(out);
+        const enumerator = guest.ptr(out);
         try
         {
             for (;;)
             {
-                guest.fill(out + 8, 0, 12);
-                if ((yield* method(enumerator, SLOT.Next, 1, out + 8, out + 16)) !== S_OK)
+                guest.fill(out + 2 * slot, 0, 3 * slot);
+                if ((yield* method(enumerator, SLOT.Next, 1, out + 2 * slot,
+                    out + 4 * slot)) !== S_OK)
                 {
                     break;
                 }
-                const sink = guest.u32(out + 8);
+                const sink = guest.ptr(out + 2 * slot);
                 if (sink === 0)
                 {
                     continue;
                 }
-                guest.set32(out + 4, 0);
-                if ((yield* queryInterface(sink, iid('dispatch'), out + 4)) >= 0
-                    && guest.u32(out + 4))
+                guest.setPtr(out + slot, 0);
+                if ((yield* queryInterface(sink, iid('dispatch'), out + slot)) >= 0
+                    && guest.ptr(out + slot))
                 {
-                    const dispatch = guest.u32(out + 4);
+                    const dispatch = guest.ptr(out + slot);
                     yield* method(dispatch, SLOT.Invoke, dispId, iid('null'), 0, DISPATCH_METHOD,
                         args, 0, 0, 0);
                     yield* release(dispatch);
@@ -574,11 +582,11 @@ export function createOrdinalFunctions(host){
                 + 'IConnectionPoint **lppCP)',
             /** @param {number[]} args */
             handler: ([sink, riid, connect, unknown, cookie, pointOut])=>{
-                if (wholeAddress(pointOut) !== 0)
+                if (pointOut !== 0)
                 {
                     guest.setPtr(pointOut, 0);
                 }
-                if (wholeAddress(unknown) === 0)
+                if (unknown === 0)
                 {
                     return E_FAIL;
                 }
@@ -588,19 +596,19 @@ export function createOrdinalFunctions(host){
                     {
                         return status;
                     }
-                    const container = guest.u32(out);
-                    status = yield* method(container, SLOT.FindConnectionPoint, riid, out + 4);
+                    const container = guest.ptr(out);
+                    status = yield* method(container, SLOT.FindConnectionPoint, riid, out + slot);
                     yield* release(container);
                     if (status < 0)
                     {
                         return status;
                     }
-                    const point = guest.u32(out + 4);
-                    status = (connect | 0) !== 0
+                    const point = guest.ptr(out + slot);
+                    status = connect !== 0
                         ? yield* method(point, SLOT.Advise, sink, cookie)
                         : yield* method(point, SLOT.Unadvise,
-                            wholeAddress(cookie) === 0 ? 0 : guest.u32(cookie));
-                    if (status < 0 || wholeAddress(pointOut) === 0)
+                            cookie === 0 ? 0 : guest.u32(cookie));
+                    if (status < 0 || pointOut === 0)
                     {
                         yield* release(point);
                     }
@@ -636,7 +644,7 @@ export function createOrdinalFunctions(host){
                 + 'const GUID *group, DWORD cmdId, DWORD cmdOpt, VARIANT *pIn, VARIANT *pOut)',
             /** @param {number[]} args */
             handler: ([unknown, service, group, command, options, input, output])=>{
-                if (wholeAddress(unknown) === 0)
+                if (unknown === 0)
                 {
                     return E_FAIL;
                 }
@@ -646,15 +654,15 @@ export function createOrdinalFunctions(host){
                     {
                         return status;
                     }
-                    const provider = guest.u32(out);
+                    const provider = guest.ptr(out);
                     status = yield* method(provider, SLOT.QueryService, service,
-                        iid('commandTarget'), out + 4);
+                        iid('commandTarget'), out + slot);
                     yield* release(provider);
                     if (status < 0)
                     {
                         return status;
                     }
-                    const target = guest.u32(out + 4);
+                    const target = guest.ptr(out + slot);
                     status = yield* method(target, SLOT.Exec, group, command, options, input,
                         output);
                     yield* release(target);
@@ -672,7 +680,7 @@ export function createOrdinalFunctions(host){
                 + 'IServiceProvider *pService, DWORD *pCookie)',
             /** @param {number[]} args */
             handler: ([unknown, service, provided, cookie])=>{
-                if (wholeAddress(unknown) === 0)
+                if (unknown === 0)
                 {
                     return E_FAIL;
                 }
@@ -682,16 +690,16 @@ export function createOrdinalFunctions(host){
                     {
                         return status;
                     }
-                    const provider = guest.u32(out);
+                    const provider = guest.ptr(out);
                     status = yield* method(provider, SLOT.QueryService, iid('profferService'),
-                        iid('profferService'), out + 4);
+                        iid('profferService'), out + slot);
                     yield* release(provider);
                     if (status < 0)
                     {
                         return status;
                     }
-                    const proffer = guest.u32(out + 4);
-                    if (wholeAddress(provided) !== 0)
+                    const proffer = guest.ptr(out + slot);
+                    if (provided !== 0)
                     {
                         status = yield* method(proffer, SLOT.ProfferService, service, provided,
                             cookie);
@@ -699,8 +707,8 @@ export function createOrdinalFunctions(host){
                     else
                     {
                         status = yield* method(proffer, SLOT.RevokeService,
-                            wholeAddress(cookie) === 0 ? 0 : guest.u32(cookie));
-                        if (wholeAddress(cookie) !== 0)
+                            cookie === 0 ? 0 : guest.u32(cookie));
+                        if (cookie !== 0)
                         {
                             guest.set32(cookie, 0);
                         }
@@ -719,9 +727,9 @@ export function createOrdinalFunctions(host){
             sig: 'HRESULT IUnknown_GetClassID(IUnknown *lpUnknown, CLSID *clsid)',
             /** @param {number[]} args */
             handler: ([unknown, clsid])=>{
-                if (wholeAddress(unknown) === 0)
+                if (unknown === 0)
                 {
-                    if (wholeAddress(clsid) !== 0)
+                    if (clsid !== 0)
                     {
                         guest.fill(clsid, 0, 16);
                     }
@@ -732,7 +740,7 @@ export function createOrdinalFunctions(host){
                     {
                         if ((yield* queryInterface(unknown, iid(name), out)) >= 0)
                         {
-                            const persist = guest.u32(out);
+                            const persist = guest.ptr(out);
                             const status = yield* method(persist, SLOT.GetClassID, clsid);
                             yield* release(persist);
                             return status;
@@ -752,8 +760,8 @@ export function createOrdinalFunctions(host){
                 + 'LPLONG pValue)',
             /** @param {number[]} args */
             handler: ([bag, name, value])=>{
-                if (wholeAddress(bag) === 0 || wholeAddress(name) === 0
-                    || wholeAddress(value) === 0)
+                if (bag === 0 || name === 0
+                    || value === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -786,18 +794,18 @@ export function createOrdinalFunctions(host){
             /** @param {number[]} args */
             handler: async([data, size, process])=>{
                 const mapping = await kernel32('CreateFileMappingA',
-                    [INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, Math.max(size >>> 0, 1), 0]);
+                    [INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, Math.max(size, 1), 0]);
                 if (!mapping)
                 {
                     return 0;
                 }
-                if (wholeAddress(data) !== 0 && (size >>> 0) !== 0)
+                if (data !== 0 && size !== 0)
                 {
-                    const view = (await kernel32('MapViewOfFile',
-                        [mapping, FILE_MAP_ALL_ACCESS, 0, 0, 0])) >>> 0;
+                    const view = wholeAddress(await kernel32('MapViewOfFile',
+                        [mapping, FILE_MAP_ALL_ACCESS, 0, 0, 0]));
                     if (view)
                     {
-                        guest.copy(view, wholeAddress(data), size >>> 0);
+                        guest.copy(view, data, size);
                         await kernel32('UnmapViewOfFile', [view]);
                     }
                 }
@@ -815,14 +823,14 @@ export function createOrdinalFunctions(host){
             sig: 'PVOID SHLockShared(HANDLE hShared, DWORD dwProcId)',
             /** @param {number[]} args */
             handler: async([shared, process])=>{
-                if ((shared >>> 0) === 0)
+                if (shared === 0)
                 {
                     return 0;
                 }
                 if (await isSelf(process))
                 {
-                    return (await kernel32('MapViewOfFile', [shared, FILE_MAP_ALL_ACCESS, 0, 0, 0]))
-                        >>> 0;
+                    return wholeAddress(await kernel32('MapViewOfFile',
+                        [shared, FILE_MAP_ALL_ACCESS, 0, 0, 0]));
                 }
                 const self = await kernel32('GetCurrentProcessId', []);
                 const local = await duplicate(shared, process, self, 0, 0);
@@ -850,7 +858,7 @@ export function createOrdinalFunctions(host){
             sig: 'BOOL SHFreeShared(HANDLE hShared, DWORD dwProcId)',
             /** @param {number[]} args */
             handler: async([shared, process])=>{
-                if ((shared >>> 0) === 0)
+                if (shared === 0)
                 {
                     return 1;
                 }
@@ -868,8 +876,8 @@ export function createOrdinalFunctions(host){
             sig: 'HANDLE SHMapHandle(HANDLE hShared, DWORD dwSrcProcId, DWORD dwDstProcId, '
                 + 'DWORD dwAccess, DWORD dwOptions)',
             /** @param {number[]} args */
-            handler: async([shared, from, to, access, options])=>((shared >>> 0) === 0 ? 0
-                : (await duplicate(shared, from, to, access >>> 0, options >>> 0)) >>> 0),
+            handler: async([shared, from, to, access, options])=>(shared === 0 ? 0
+                : (await duplicate(shared, from, to, access, options)) >>> 0),
         },
 
         GetAcceptLanguagesA: signed(
@@ -909,13 +917,13 @@ export function createOrdinalFunctions(host){
             sig: 'HWND SHSetParentHwnd(HWND hWnd, HWND hWndParent)',
             /** @param {number[]} args */
             handler: async([hwnd, parent])=>{
-                if ((hwnd >>> 0) === 0)
+                if (hwnd === 0)
                 {
                     return 0;
                 }
                 const style = (await user32('GetWindowLongA', [hwnd, GWL_STYLE])) >>> 0;
                 const kind = style & (WS_CHILD | WS_POPUP);
-                if ((parent >>> 0) === 0)
+                if (parent === 0)
                 {
                     if ((style & WS_CHILD) !== 0)
                     {
@@ -941,16 +949,16 @@ export function createOrdinalFunctions(host){
             sig: 'int SHSearchMapInt(const int *lpKeys, const int *lpValues, int iLen, int iKey)',
             /** @param {number[]} args */
             handler: ([keys, values, length, key])=>{
-                if (wholeAddress(keys) === 0 || wholeAddress(values) === 0)
+                if (keys === 0 || values === 0)
                 {
                     return -1;
                 }
                 // Read as the arrays they are: one past what is mapped faults
                 // at once, as Windows' walk would when it got there.
-                const count = Math.max(0, length | 0);
+                const count = Math.max(0, length);
                 for (let at = 0; at < count; at++)
                 {
-                    if (guest.i32(wholeAddress(keys) + at * 4) === (key | 0))
+                    if (guest.i32(keys + at * 4) === key)
                     {
                         return guest.u32(values + at * 4) | 0;
                     }
@@ -965,16 +973,16 @@ export function createOrdinalFunctions(host){
                 + 'DWORD init_blocks)',
             /** @param {number[]} args */
             handler: ([size, inc, info, mem, blocks])=>{
-                if (wholeAddress(info) === 0)
+                if (info === 0)
                 {
                     return 0;
                 }
-                const bytes = new Uint8Array(16);
-                bytes.set(dwordBytes(mem), FDSA.mem);
-                bytes.set(dwordBytes(blocks), FDSA.room);
-                bytes[FDSA.inc] = (inc & 0xff) || 1;
-                bytes[FDSA.size] = size & 0xff;
-                guest.setBytes(info, bytes.subarray(0, 15));
+                guest.set32(info + FDSA.count, 0);
+                guest.setPtr(info + FDSA.mem, mem);
+                guest.set32(info + FDSA.room, blocks);
+                guest.set8(info + FDSA.inc, (inc & 0xff) || 1);
+                guest.set8(info + FDSA.size, size & 0xff);
+                guest.set8(info + FDSA.flags, 0);
                 return 1;
             },
         },
@@ -1007,13 +1015,13 @@ export function createOrdinalFunctions(host){
             /** @param {number[]} args */
             handler: async([info, where, block])=>{
                 const state = fdsa(info);
-                const at = Math.min(where >>> 0, state.count);
+                const at = Math.min(where, state.count);
                 let mem = state.mem;
                 if (state.count >= state.room)
                 {
                     const room = state.room + state.inc;
-                    const grown = (await kernel32('LocalAlloc', [LMEM_ZEROINIT, room * state.size]))
-                        >>> 0;
+                    const grown = wholeAddress(await kernel32('LocalAlloc',
+                        [LMEM_ZEROINIT, room * state.size]));
                     if (!grown)
                     {
                         return -1;
@@ -1024,13 +1032,13 @@ export function createOrdinalFunctions(host){
                         await kernel32('LocalFree', [mem]);
                     }
                     mem = grown;
-                    guest.set32(info + FDSA.mem, mem);
+                    guest.setPtr(info + FDSA.mem, mem);
                     guest.set32(info + FDSA.room, room);
                     guest.set8(info + FDSA.flags, state.flags | FDSA_FLAG_OWN);
                 }
                 guest.copy(mem + (at + 1) * state.size, mem + at * state.size,
                     (state.count - at) * state.size);
-                guest.copy(mem + at * state.size, wholeAddress(block), state.size);
+                guest.copy(mem + at * state.size, block, state.size);
                 guest.set32(info + FDSA.count, state.count + 1);
                 return at;
             },
@@ -1042,13 +1050,12 @@ export function createOrdinalFunctions(host){
             /** @param {number[]} args */
             handler: ([info, where])=>{
                 const state = fdsa(info);
-                if ((where >>> 0) >= state.count)
+                if (where >= state.count)
                 {
                     return 0;
                 }
-                const at = wholeAddress(where);
-                guest.copy(state.mem + at * state.size, state.mem + (at + 1) * state.size,
-                    (state.count - at - 1) * state.size);
+                guest.copy(state.mem + where * state.size, state.mem + (where + 1) * state.size,
+                    (state.count - where - 1) * state.size);
                 guest.set32(info + FDSA.count, state.count - 1);
                 return 1;
             },
@@ -1080,7 +1087,7 @@ export function createOrdinalFunctions(host){
                         const view = new DataView(fields.buffer);
                         view.setUint32(4, procedureAddress >>> 0, true);
                         view.setUint32(12, 4, true);
-                        view.setUint32(16, instance >>> 0, true);
+                        view.setUint32(16, instance, true);
                         const cursor = await user32('LoadCursorA', [0, IDC_ARROW]);
                         view.setUint32(24, cursor >>> 0, true);
                         view.setUint32(36, at + 40, true);
@@ -1096,7 +1103,7 @@ export function createOrdinalFunctions(host){
                     if (hwnd)
                     {
                         await user32('SetWindowLongA', [hwnd, 0, extra]);
-                        if (wholeAddress(procedure) !== 0)
+                        if (procedure !== 0)
                         {
                             await user32('SetWindowLongA', [hwnd, GWLP_WNDPROC, procedure]);
                         }
@@ -1109,9 +1116,9 @@ export function createOrdinalFunctions(host){
             sig: 'BOOL GUIDFromStringA(LPCSTR idstr, CLSID *id)',
             /** @param {number[]} args */
             handler: ([text, guid])=>{
-                const bytes = wholeAddress(text) === 0 ? null
+                const bytes = text === 0 ? null
                     : parseGuid(guest.cstr(text, 64));
-                if (bytes === null || wholeAddress(guid) === 0)
+                if (bytes === null || guid === 0)
                 {
                     return 0;
                 }
@@ -1124,9 +1131,9 @@ export function createOrdinalFunctions(host){
             sig: 'BOOL GUIDFromStringW(LPCWSTR idstr, CLSID *id)',
             /** @param {number[]} args */
             handler: ([text, guid])=>{
-                const bytes = wholeAddress(text) === 0 ? null
+                const bytes = text === 0 ? null
                     : parseGuid(guest.wstr(text, 64 * 2));
-                if (bytes === null || wholeAddress(guid) === 0)
+                if (bytes === null || guid === 0)
                 {
                     return 0;
                 }
@@ -1145,32 +1152,31 @@ export function createOrdinalFunctions(host){
             sig: 'HRESULT WINAPIV SHPackDispParams(DISPPARAMS *params, VARIANTARG *args, '
                 + 'UINT cnt, ...)',
             convention: 'cdecl',
-            argBytes: 12 + PACK_MOST * 12,
             /** @param {number[]} args */
-            handler: ([params, variants, count, ...rest])=>{
-                if (wholeAddress(params) === 0)
+            handler: ([params, variants, count, list])=>{
+                if (params === 0)
                 {
                     return E_INVALIDARG;
                 }
-                const total = Math.min(count >>> 0, PACK_MOST);
-                let next = 0;
-                for (let at = 0; at < total; at++)
+                // A slot each, but an eight-byte value's two of a 32-bit caller.
+                const { SIZE } = VARIANT.at(slot);
+                const at = DISPPARAMS.at(slot);
+                let next = list;
+                for (let item = count - 1; item >= 0; item--)
                 {
-                    const type = rest[next++] & 0xffff;
-                    const variant = new Uint8Array(VARIANT_SIZE);
-                    variant.set(wordBytes(type === VT_EMPTY ? VT_I4 : type), 0);
-                    variant.set(dwordBytes(rest[next++] ?? 0), 8);
-                    if (WIDE_VARIANTS.has(type))
-                    {
-                        variant.set(dwordBytes(rest[next++] ?? 0), 12);
-                    }
-                    guest.setBytes(variants + (total - 1 - at) * VARIANT_SIZE,
-                        variant.subarray(0, WIDE_VARIANTS.has(type) ? 16 : 12));
+                    const type = guest.u32(next) & 0xffff;
+                    next += slot;
+                    const wide = WIDE_VARIANTS.has(type)
+                        || slot === 8 && POINTER_VARIANTS.has(type);
+                    setScalarVariant(guest, variants + item * SIZE,
+                        type === VT_EMPTY ? VT_I4 : type,
+                        wide ? guest.u64(next) : guest.u32(next));
+                    next += wide ? 8 : slot;
                 }
-                const head = new Uint8Array(16);
-                head.set(dwordBytes(total ? variants : 0), 0);
-                head.set(dwordBytes(total), 8);
-                guest.setBytes(params, head);
+                guest.setPtr(params + at.rgvarg, count ? variants : 0);
+                guest.setPtr(params + at.rgdispidNamedArgs, 0);
+                guest.set32(params + at.cArgs, count);
+                guest.set32(params + at.cNamedArgs, 0);
                 return S_OK;
             },
         },
@@ -1185,7 +1191,7 @@ export function createOrdinalFunctions(host){
                 + 'DWORD outLen, LPCWSTR filename)',
             /** @param {number[]} args */
             handler: ([app, key, out, room, file])=>{
-                if ((room >>> 0) === 0 || wholeAddress(out) === 0)
+                if (room === 0 || out === 0)
                 {
                     return 0;
                 }
@@ -1221,7 +1227,7 @@ export function createOrdinalFunctions(host){
             sig: 'DWORD SHGetObjectCompatFlags(IUnknown *pUnk, const CLSID *clsid)',
             /** @param {number[]} args */
             handler: async([, clsid])=>{
-                if (wholeAddress(clsid) === 0)
+                if (clsid === 0)
                 {
                     return 0;
                 }
@@ -1320,7 +1326,7 @@ export function createOrdinalFunctions(host){
                 + 'void **data, DWORD *count)',
             /** @param {number[]} args */
             handler: async([flags, subKey, value, type, dataOut, count])=>{
-                if (wholeAddress(dataOut) === 0)
+                if (dataOut === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -1339,8 +1345,8 @@ export function createOrdinalFunctions(host){
                             return fromWin32(status);
                         }
                         const length = guest.u32(size);
-                        const block = (await kernel32('LocalAlloc',
-                            [LMEM_ZEROINIT, length + 2])) >>> 0;
+                        const block = wholeAddress(await kernel32('LocalAlloc',
+                            [LMEM_ZEROINIT, length + 2]));
                         if (!block)
                         {
                             return E_OUTOFMEMORY;
@@ -1353,7 +1359,7 @@ export function createOrdinalFunctions(host){
                             return fromWin32(status);
                         }
                         guest.setPtr(dataOut, block);
-                        if (wholeAddress(count) !== 0)
+                        if (count !== 0)
                         {
                             guest.set32(count, guest.u32(size));
                         }

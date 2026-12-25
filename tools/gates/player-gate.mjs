@@ -90,7 +90,7 @@ async function evaluate(cdp, sessionId, expression){
 /**
  * @param {string} folder @param {string} name @param {Uint8Array} program
  */
-async function packBottle(folder, name, program){
+export async function packBottle(folder, name, program){
     const files = join(folder, 'files', name);
     mkdirSync(files, { recursive: true });
     writeFileSync(join(files, 'still.exe'), program);
@@ -406,7 +406,8 @@ export async function playerGate({ only, seconds = 40, headed = false } = {}){
         const { cdp, sessionId } = shows;
         for (const name of names)
         {
-            const { samples, ends = false, ownDevice = false, concurrency = 1 }
+            const { samples, ends = false, ownDevice = false, concurrency = 1,
+                executors = 1 }
                 = STILL[name];
             try
             {
@@ -415,7 +416,7 @@ export async function playerGate({ only, seconds = 40, headed = false } = {}){
                 for (const way of WAYS)
                 {
                     shown.push(await picturesOf(cdp, `${base}?bottle=${name}&graphics=${way}`
-                        + `&concurrency=${concurrency}`,
+                        + `&concurrency=${concurrency}&cores=${executors}`,
                     ends, seconds, way === 'canvas').catch(e=>{
                         throw new Error(`${way}: ${e.message}`);
                     }));

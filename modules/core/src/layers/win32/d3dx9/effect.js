@@ -41,6 +41,7 @@
  *   the caller releases.
  */
 
+import { stepsThroughPromises } from '../../../system/steps.js';
 import { struct, write } from '../../../system/layout.js';
 import { guestFields } from '../../../system/port.js';
 import { createComObject } from '../ole32/objects.js';
@@ -301,8 +302,7 @@ const COLOR_SCALE = 255;
  * @property {{ publish: (object: any, interfaceId: string) => number }} [vtables]
  * @property {{ allocate: (bytes: number) => number, free: (address: number) => any,
  *     allocateCode?: (bytes: number) => number }} [heap]
- * @property {(call: { entry: number, args: number[], thread?: any }) => Promise<number>}
- *     [callGuest]
+ * @property {(call: import('../../../system/steps.js').GuestCall) => Promise<number>} [callGuest]
  * @property {(steps: Steps) => any} [drive]
  *     Steps run by the bridge in the slice the call came in: what BeginPass and
  *     CommitChanges answer with, so a pass's states reach the program's state
@@ -571,7 +571,7 @@ export function createEffects(host, helpers, options = {}){
     /** A NUL-ended string, at most 4 KB. @param {number} at */
     const cString = at=>guest.cstr(at, 4096);
     /** @param {number} at */
-    const wideString = at=>guest.wstr(at, 1024);
+    const wideString = at=>guest.wstr(at, 512 * 2);
     /** Text as D3DX's strings are: a byte a character, then a NUL. @param {string} text */
     const encode = text=>Uint8Array.from([...text, '\0'], c=>c.charCodeAt(0) & 0xff);
     /** @typedef {Uint8Array | import('../common/image-work.js').ResourceRange} Input */
@@ -1162,7 +1162,7 @@ export function createEffects(host, helpers, options = {}){
                     {
                         return E_FAIL;
                     }
-                    if (data === 0 || p.model.bytes > (bytes >>> 0))
+                    if (data === 0 || p.model.bytes > bytes)
                     {
                         return D3DERR_INVALIDCALL;
                     }
@@ -1186,7 +1186,7 @@ export function createEffects(host, helpers, options = {}){
                     {
                         return E_FAIL;
                     }
-                    if (data === 0 || p.model.bytes > (bytes >>> 0))
+                    if (data === 0 || p.model.bytes > bytes)
                     {
                         return D3DERR_INVALIDCALL;
                     }
@@ -1335,14 +1335,14 @@ export function createEffects(host, helpers, options = {}){
             { sig: 'HRESULT SetVectorArray(D3DXHANDLE, CONST D3DXVECTOR4 *, UINT Count)',
                 name: 'SetVectorArray', invoke: (object, [h, at, count])=>{
                     const p = paramOf(of(object), h);
-                    if (!p || !p.model.elements || p.model.elements < (count >>> 0)
+                    if (!p || !p.model.elements || p.model.elements < count
                     || p.model.cls !== PC.VECTOR)
                     {
                         return D3DERR_INVALIDCALL;
                     }
                     /** @type {number[]} */
                     const out = [];
-                    for (let i = 0; i < (count >>> 0); i++)
+                    for (let i = 0; i < count; i++)
                     {
                         out.push(...words(at + i * 16, p.model.columns).map(word=>convert(word,
                             PT.FLOAT, p.model.type)));
@@ -1352,17 +1352,17 @@ export function createEffects(host, helpers, options = {}){
                 } },
             { sig: 'HRESULT GetVectorArray(D3DXHANDLE, D3DXVECTOR4 *, UINT Count)',
                 name: 'GetVectorArray', invoke: (object, [h, out, count])=>{
-                    if ((count >>> 0) === 0)
+                    if (count === 0)
                     {
                         return D3D_OK;
                     }
                     const p = paramOf(of(object), h);
-                    if (out === 0 || !p || (count >>> 0) > p.model.elements
+                    if (out === 0 || !p || count > p.model.elements
                     || p.model.cls !== PC.VECTOR)
                     {
                         return D3DERR_INVALIDCALL;
                     }
-                    for (let i = 0; i < (count >>> 0); i++)
+                    for (let i = 0; i < count; i++)
                     {
                         guest.setBytes(out + i * 16, vectorBytes(p, i * p.model.columns));
                     }
@@ -1435,7 +1435,7 @@ export function createEffects(host, helpers, options = {}){
             {
                 return D3DERR_INVALIDCALL;
             }
-            const size = Math.min(count >>> 0, p.model.bytes >>> 2);
+            const size = Math.min(count, p.model.bytes >>> 2);
             setValueWords(p, words(at, size).map(word=>convert(word, from, p.model.type)));
             return D3D_OK;
         } });
@@ -1454,7 +1454,7 @@ export function createEffects(host, helpers, options = {}){
             {
                 return D3DERR_INVALIDCALL;
             }
-            const size = Math.min(count >>> 0, p.model.bytes >>> 2);
+            const size = Math.min(count, p.model.bytes >>> 2);
             guest.set32s(out, wordsOf(p).slice(0, size).map(word=>convert(word, p.model.type, to)));
             return D3D_OK;
         } });
@@ -1531,39 +1531,39 @@ export function createEffects(host, helpers, options = {}){
             { sig: `HRESULT SetMatrix${kind}Array(D3DXHANDLE, CONST D3DXMATRIX *, UINT Count)`,
                 name: `SetMatrix${kind}Array`, invoke: (object, [h, at, count])=>{
                     const p = paramOf(object.state, h);
-                    return p && p.model.elements >= (count >>> 0) && isMatrix(p)
-                        ? setMany(p, count >>> 0, i=>at + i * 64) : D3DERR_INVALIDCALL;
+                    return p && p.model.elements >= count && isMatrix(p)
+                        ? setMany(p, count, i=>at + i * 64) : D3DERR_INVALIDCALL;
                 } },
             { sig: `HRESULT GetMatrix${kind}Array(D3DXHANDLE, D3DXMATRIX *, UINT Count)`,
                 name: `GetMatrix${kind}Array`, invoke: (object, [h, out, count])=>{
-                    if ((count >>> 0) === 0)
+                    if (count === 0)
                     {
                         return D3D_OK;
                     }
                     const p = paramOf(object.state, h);
-                    return p && out !== 0 && (count >>> 0) <= p.model.elements && isMatrix(p)
-                        ? getMany(p, count >>> 0, i=>out + i * 64) : D3DERR_INVALIDCALL;
+                    return p && out !== 0 && count <= p.model.elements && isMatrix(p)
+                        ? getMany(p, count, i=>out + i * 64) : D3DERR_INVALIDCALL;
                 } },
             { sig: `HRESULT SetMatrix${kind}PointerArray(D3DXHANDLE, `
                 + 'CONST D3DXMATRIX **, UINT Count)',
             name: `SetMatrix${kind}PointerArray`,
             invoke: (object, [h, at, count])=>{
                 const p = paramOf(object.state, h);
-                return p && (count >>> 0) <= p.model.elements && isMatrix(p)
-                    ? setMany(p, count >>> 0, i=>guest.ptr(at + i * guest.pointerSize))
+                return p && count <= p.model.elements && isMatrix(p)
+                    ? setMany(p, count, i=>guest.ptr(at + i * guest.pointerSize))
                     : D3DERR_INVALIDCALL;
             } },
             { sig: `HRESULT GetMatrix${kind}PointerArray(D3DXHANDLE, `
                 + 'D3DXMATRIX **, UINT Count)',
             name: `GetMatrix${kind}PointerArray`,
             invoke: (object, [h, out, count])=>{
-                if ((count >>> 0) === 0)
+                if (count === 0)
                 {
                     return D3D_OK;
                 }
                 const p = paramOf(object.state, h);
-                return p && out !== 0 && (count >>> 0) <= p.model.elements
-                        && isMatrix(p) ? getMany(p, count >>> 0,
+                return p && out !== 0 && count <= p.model.elements
+                        && isMatrix(p) ? getMany(p, count,
                         i=>guest.ptr(out + i * guest.pointerSize))
                     : D3DERR_INVALIDCALL;
             } },
@@ -1677,10 +1677,10 @@ export function createEffects(host, helpers, options = {}){
                     const effect = of(object);
                     if (h === 0)
                     {
-                        return effect.params[index >>> 0]?.handle ?? 0;
+                        return effect.params[index]?.handle ?? 0;
                     }
                     const p = paramOf(effect, h);
-                    return p && !p.model.elements ? p.members[index >>> 0]?.handle ?? 0 : 0;
+                    return p && !p.model.elements ? p.members[index]?.handle ?? 0 : 0;
                 } },
             { sig: 'D3DXHANDLE GetParameterByName(D3DXHANDLE hParent, LPCSTR pName)',
                 name: 'GetParameterByName', invoke: (object, [h, name])=>{
@@ -1717,13 +1717,13 @@ export function createEffects(host, helpers, options = {}){
                     const p = paramOf(effect, h);
                     if (!p)
                     {
-                        return effect.params[index >>> 0]?.handle ?? 0;
+                        return effect.params[index]?.handle ?? 0;
                     }
-                    return (index >>> 0) < p.model.elements ? p.members[index >>> 0].handle : 0;
+                    return index < p.model.elements ? p.members[index].handle : 0;
                 } },
             { sig: 'D3DXHANDLE GetTechnique(UINT Index)',
                 name: 'GetTechnique', invoke: (object, [index])=>
-                    of(object).techniques[index >>> 0]?.handle ?? 0 },
+                    of(object).techniques[index]?.handle ?? 0 },
             { sig: 'D3DXHANDLE GetTechniqueByName(LPCSTR pName)',
                 name: 'GetTechniqueByName', invoke: (object, [name])=>{
                     if (name === 0)
@@ -1735,7 +1735,7 @@ export function createEffects(host, helpers, options = {}){
                 } },
             { sig: 'D3DXHANDLE GetPass(D3DXHANDLE hTechnique, UINT Index)',
                 name: 'GetPass', invoke: (object, [h, index])=>
-                    techniqueOf(of(object), h)?.passes[index >>> 0]?.handle ?? 0 },
+                    techniqueOf(of(object), h)?.passes[index]?.handle ?? 0 },
             { sig: 'D3DXHANDLE GetPassByName(D3DXHANDLE hTechnique, LPCSTR pName)',
                 name: 'GetPassByName', invoke: (object, [h, name])=>{
                     const t = techniqueOf(of(object), h);
@@ -1748,7 +1748,7 @@ export function createEffects(host, helpers, options = {}){
                 } },
             { sig: 'D3DXHANDLE GetFunction(UINT Index)',
                 name: 'GetFunction', invoke: (object, [index])=>
-                    of(object).functions[index >>> 0]?.handle ?? 0 },
+                    of(object).functions[index]?.handle ?? 0 },
             { sig: 'D3DXHANDLE GetFunctionByName(LPCSTR pName)',
                 name: 'GetFunctionByName', invoke: (object, [name])=>{
                     if (name === 0)
@@ -1760,7 +1760,7 @@ export function createEffects(host, helpers, options = {}){
                 } },
             { sig: 'D3DXHANDLE GetAnnotation(D3DXHANDLE hObject, UINT Index)',
                 name: 'GetAnnotation', invoke: (object, [h, index])=>
-                    annotationsOf(of(object), h)[index >>> 0]?.handle ?? 0 },
+                    annotationsOf(of(object), h)[index]?.handle ?? 0 },
             { sig: 'D3DXHANDLE GetAnnotationByName(D3DXHANDLE hObject, LPCSTR pName)',
                 name: 'GetAnnotationByName', invoke: (object, [h, name])=>{
                     if (name === 0)
@@ -1817,37 +1817,14 @@ export function createEffects(host, helpers, options = {}){
     };
 
     /**
-     * Steps run through promises, each guest call through `callGuest`: for a
-     * host that cannot drive them, and for an async caller of its own.
-     *
-     * @param {Steps} steps
-     * @returns {Promise<any>}
-     */
-    const stepsThroughPromises = async steps=>{
-        // Begun once the handler has returned and its caller is parked, as these
-        // calls always were on this path: nothing of the guest runs inside it.
-        await null;
-        /** @type {number | undefined} */
-        let returned;
-        for (;;)
-        {
-            const next = steps.next(/** @type {number} */ (returned));
-            if (next.done)
-            {
-                return next.value;
-            }
-            returned = await /** @type {NonNullable<EffectHost['callGuest']>} */ (
-                host.callGuest)(next.value);
-        }
-    };
-
-    /**
      * What a handler answers with for steps: the bridge's to run in the slice,
      * or a promise where the host has no bridge to.
      *
      * @param {Steps} steps
      */
-    const answerWith = steps=>(host.drive ? host.drive(steps) : stepsThroughPromises(steps));
+    const answerWith = steps=>(host.drive ? host.drive(steps)
+        : stepsThroughPromises(steps,
+            /** @type {NonNullable<EffectHost['callGuest']>} */ (host.callGuest)));
 
     /**
      * Bytes in the heap for the length of the steps given them, freed after.
@@ -3374,12 +3351,12 @@ export function createEffects(host, helpers, options = {}){
             name: 'BeginPass', invoke: (object, [index])=>{
                 const effect = stateOf(object);
                 const t = currentOf(effect);
-                if (!startedOf(effect) || !t || (index >>> 0) >= t.passes.length
+                if (!startedOf(effect) || !t || index >= t.passes.length
                     || activeOf(effect))
                 {
                     return D3DERR_INVALIDCALL;
                 }
-                const pass = t.passes[index >>> 0];
+                const pass = t.passes[index];
                 clearBuilt(effect);
                 setActive(effect, pass);
                 const thread = host.currentThread?.();
@@ -3587,12 +3564,12 @@ export function createEffects(host, helpers, options = {}){
             sig: 'HRESULT SetRawValue(D3DXHANDLE, LPCVOID pData, UINT ByteOffset, UINT Bytes)',
             name: 'SetRawValue', invoke: (object, [h, data, offset, bytes])=>{
                 const p = paramOf(stateOf(object), h);
-                if (!p || data === 0 || (offset >>> 0) + (bytes >>> 0) > p.model.bytes
+                if (!p || data === 0 || offset + bytes > p.model.bytes
                     || !numeric(p) || (offset & 3) !== 0)
                 {
                     return D3DERR_INVALIDCALL;
                 }
-                setValueWords(p, words(data, (bytes >>> 0) >>> 2), (offset >>> 0) >>> 2);
+                setValueWords(p, words(data, bytes >>> 2), offset >>> 2);
                 return D3D_OK;
             } })] : []),
     ];
@@ -3700,7 +3677,7 @@ export function createEffects(host, helpers, options = {}){
                 if (release === 0)
                 {
                     host.divergence?.('ID3DXEffect::OnLostDevice', `technique ${t.model.name}`
-                        + ` saved 0x${(block >>> 0).toString(16)}, which is no state block`);
+                        + ` saved 0x${block.toString(16)}, which is no state block`);
                     continue;
                 }
                 await method(thread, block, UNKNOWN_RELEASE, []);
@@ -3858,7 +3835,7 @@ export function createEffects(host, helpers, options = {}){
                 host.divergence?.('ID3DXEffectCompiler::CompileEffect', 'the compiled effect is '
                     + 'this layer\'s own container of the source, not fx_2_0 bytecode');
                 return helpers.giveBuffer(out, containerOf({ ...origin,
-                    flags: origin.flags | (flags >>> 0) }));
+                    flags: origin.flags | flags }));
             } },
             { sig: 'HRESULT CompileShader(D3DXHANDLE hFunction, LPCSTR pTarget, DWORD Flags, '
                   + 'LPD3DXBUFFER *ppShader, LPD3DXBUFFER *ppErrorMsgs, '
@@ -3881,7 +3858,7 @@ export function createEffects(host, helpers, options = {}){
                 }
                 const origin = effect.origin;
                 return helpers.compile(origin.source, { entry: found.name,
-                    profile: cString(target), flags: flags >>> 0, defines: origin.defines,
+                    profile: cString(target), flags: flags, defines: origin.defines,
                     include: replay(origin.files) }).then(result=>{
                     if (errorsOut !== 0 && result.messages !== '')
                     {
@@ -4668,11 +4645,11 @@ export function createEffects(host, helpers, options = {}){
                 + 'to this layer');
             return null;
         }
-        return host.resource(wholeAddress(module), name, 10);
+        return host.resource(module, name, 10);
     };
 
     /** A resource name: an ordinal or a string. @param {number} at @param {boolean} wide */
-    const resourceName = (at, wide)=>(wholeAddress(at) < 0x10000 ? wholeAddress(at)
+    const resourceName = (at, wide)=>(at < 0x10000 ? at
         : wide ? wideString(at) : cString(at));
 
     /**
@@ -4692,8 +4669,8 @@ export function createEffects(host, helpers, options = {}){
     };
 
     /** @param {number} at @param {number} size */
-    const bytesAt = (at, size)=>wholeAddress(at) === 0 ? null
-        : { address: wholeAddress(at), size: size >>> 0 };
+    const bytesAt = (at, size)=>at === 0 ? null
+        : { address: at, size };
 
     const exports = {
         D3DXCreateEffect: { sig: 'HRESULT D3DXCreateEffect(LPDIRECT3DDEVICE9, LPCVOID pSrcData, '
@@ -4805,7 +4782,7 @@ export function createEffects(host, helpers, options = {}){
         })),
         D3DXCreateEffectPool: { sig: 'HRESULT D3DXCreateEffectPool(LPD3DXEFFECTPOOL *ppPool)',
             handler: (/** @type {number[]} */ [out])=>{
-                if (wholeAddress(out) === 0 || !host.vtables)
+                if (out === 0 || !host.vtables)
                 {
                     return D3DERR_INVALIDCALL;
                 }
@@ -4833,7 +4810,7 @@ export function createEffects(host, helpers, options = {}){
         D3DXDisassembleEffect: { sig: 'HRESULT D3DXDisassembleEffect(LPD3DXEFFECT, '
                                      + 'BOOL EnableColorCode, LPD3DXBUFFER *)',
         handler: (/** @type {number[]} */ [, , out])=>{
-            if (wholeAddress(out) !== 0)
+            if (out !== 0)
             {
                 guest.setPtr(out, 0);
             }

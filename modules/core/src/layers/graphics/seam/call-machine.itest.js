@@ -66,6 +66,49 @@ export const u32 = value=>[
  * @typedef {{ eax: number, traps: string[], threw: string | null }} Returned
  */
 
+/** What a counted heap fills with what it is given back. */
+const FREED = 0xdd;
+
+/**
+ * A machine's heap as a layer holds it: what is out, and whether anything was written into a
+ * block after it was given back, which is never handed out again.
+ *
+ * @param {(bytes: number) => number} place
+ * @param {{ readBytes: (at: number, length: number) => Uint8Array,
+ *     writeBytes: (at: number, bytes: Uint8Array) => void }} memory
+ */
+export function countedHeap(place, { readBytes, writeBytes }){
+    /** @type {Map<number, number>} */
+    const held = new Map();
+    /** @type {Map<number, number>} */
+    const freed = new Map();
+    return {
+        /** @param {number} bytes */
+        allocate(bytes){
+            const at = place(bytes);
+            if (at !== 0)
+            {
+                held.set(at, bytes);
+            }
+            return at;
+        },
+        /** @param {number} at */
+        free(at){
+            const bytes = held.get(at);
+            assert.ok(bytes !== undefined, `0x${at.toString(16)} freed, which nobody holds`);
+            held.delete(at);
+            freed.set(at, bytes);
+            writeBytes(at, new Uint8Array(bytes).fill(FREED));
+        },
+        /** The bytes out. */
+        held: ()=>[...held.values()].reduce((sum, bytes)=>sum + bytes, 0),
+        /** The blocks written into after they were given back. */
+        writtenFreed: ()=>[...freed].filter(([at, bytes])=>
+            readBytes(at, bytes).some(byte=>byte !== FREED))
+            .map(([at, bytes])=>`${bytes} bytes at 0x${at.toString(16)}`),
+    };
+}
+
 /**
  * @param {{ bits?: 32 | 64, space?: any }} [options]  `space`: the run's memory the process
  *     lies in, in a space over it, as a process's does; none has a RAM of its own.
@@ -154,8 +197,7 @@ export function callMachine({ bits = 32, space = null } = {}){
             given.flatMap(({ kind }, i)=>(kind === 'float' ? [i + 1] : [])),
             'a FLOAT is passed where the method declares one');
         const args = /** @type {any} */ (new Array(count).fill(0));
-        args.high = new Array(count).fill(0);
-        readLongArguments(argumentPlan(count, fn), atTrap, memory, rsp, args, args.high);
+        readLongArguments(argumentPlan(count, fn), atTrap, memory, rsp, args);
         return args;
     };
 

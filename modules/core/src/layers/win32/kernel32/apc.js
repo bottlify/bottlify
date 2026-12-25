@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-import { forwarded, wholeAddress } from '../common/pointers.js';
+import { wholeAddress } from '../common/pointers.js';
 
 /**
  * Asynchronous procedure calls: routines queued to a thread, run by that thread
@@ -77,6 +77,7 @@ const CURRENT_PROCESS = 0xffffffff;
  * @property {() => any} currentThread
  * @property {import('../common/guest.js').Guest} guest
  * @property {(code: number) => void} setLastError
+ * @property {(api: string, detail: string) => void} [divergence]
  * @property {(name: string) => ((args: number[]) => any)} call
  *           Another kernel32 or user32 export's handler, by name, read when it
  *           is called: the waits here are those calls, made alertable.
@@ -239,7 +240,7 @@ export function createApcs(host){
     const queueUser = args=>{
         const [routine, handle] = args;
         const thread = threadOf(handle);
-        if (!thread || (routine >>> 0) === 0)
+        if (!thread || routine === 0)
         {
             host.setLastError(ERROR_INVALID_HANDLE);
             return 0;
@@ -252,7 +253,7 @@ export function createApcs(host){
             return 0;
         }
         // The parameter is the program's alone: whole to its routine.
-        queue(thread, routine, [forwarded(args, 2)]);
+        queue(thread, routine, [args[2]]);
         return 1;
     };
 
@@ -274,7 +275,7 @@ export function createApcs(host){
         {
             return STATUS_UNSUCCESSFUL;
         }
-        if ((routine >>> 0) !== 0)
+        if (routine !== 0)
         {
             if (reserve)
             {
@@ -321,8 +322,15 @@ export function createApcs(host){
         return reserve.busy ? STATUS_INVALID_PARAMETER_2 : reserve;
     };
 
+    /** What is queued to the calling thread run now, or null where nothing is. */
+    const testAlert = ()=>{
+        const thread = host.currentThread();
+        return queueOf(thread).length === 0 ? null : deliver(thread);
+    };
+
     return {
         queue,
+        testAlert,
         deliver,
         waitWith,
         /** @param {any} thread */
@@ -353,7 +361,7 @@ export function createApcs(host){
                             + 'ULONG_PTR, ULONG_PTR)',
                         /** @param {number[]} args */
                         handler: args=>queueNative(args[0], args[1],
-                            [2, 3, 4].map(at=>forwarded(args, at))),
+                            [2, 3, 4].map(at=>args[at])),
                     },
 
                     /**
@@ -375,7 +383,7 @@ export function createApcs(host){
                                 : userApcReserve(reserve);
                             return typeof taken === 'number' ? taken
                                 : queueNative(handle, routine,
-                                    [3, 4, 5].map(at=>forwarded(args, at)), taken);
+                                    [3, 4, 5].map(at=>args[at]), taken);
                         },
                     },
 
@@ -395,11 +403,11 @@ export function createApcs(host){
                             {
                                 return STATUS_INVALID_PARAMETER;
                             }
-                            if (wholeAddress(out) === 0)
+                            if (out === 0)
                             {
                                 return STATUS_ACCESS_VIOLATION;
                             }
-                            guest.setPtr(wholeAddress(out), kernel.handles.open('reserve',
+                            guest.setPtr(out, kernel.handles.open('reserve',
                                 { type: type >>> 0, busy: false }));
                             return STATUS_SUCCESS;
                         },
@@ -411,12 +419,7 @@ export function createApcs(host){
                      */
                     NtTestAlert: {
                         sig: 'NTSTATUS NtTestAlert(void)',
-                        handler: ()=>{
-                            const thread = host.currentThread();
-                            return queueOf(thread).length === 0
-                                ? STATUS_SUCCESS
-                                : deliver(thread).then(()=>STATUS_SUCCESS);
-                        },
+                        handler: ()=>testAlert()?.then(()=>STATUS_SUCCESS) ?? STATUS_SUCCESS,
                     },
                 },
             },
@@ -425,6 +428,9 @@ export function createApcs(host){
              * With no flags, QueueUserAPC. A special user APC, delivered without
              * waiting for an alertable wait, is a 64-bit facility: a 32-bit
              * process is answered ERROR_NOT_SUPPORTED, as Windows answers it.
+             * On the caller's own thread it runs before the call returns; another's
+             * alertable wait it ends. Code another thread is running it does not
+             * interrupt here: it waits for that thread's next alertable wait.
              */
             QueueUserAPC2: {
                 sig: 'BOOL QueueUserAPC2(PAPCFUNC ApcRoutine, HANDLE Thread, ULONG_PTR Data, '
@@ -436,9 +442,33 @@ export function createApcs(host){
                     {
                         return queueUser(args);
                     }
-                    host.setLastError((flags >>> 0) === QUEUE_USER_APC_FLAGS_SPECIAL_USER_APC
-                        ? ERROR_NOT_SUPPORTED : ERROR_INVALID_PARAMETER);
-                    return 0;
+                    if ((flags >>> 0) !== QUEUE_USER_APC_FLAGS_SPECIAL_USER_APC)
+                    {
+                        host.setLastError(ERROR_INVALID_PARAMETER);
+                        return 0;
+                    }
+                    if (guest.pointerSize === 4)
+                    {
+                        host.setLastError(ERROR_NOT_SUPPORTED);
+                        return 0;
+                    }
+                    const thread = threadOf(args[1]);
+                    if (thread !== null && thread === host.currentThread()
+                        && args[0] !== 0)
+                    {
+                        queued++;
+                        delivered++;
+                        return host.callGuest({ entry: args[0], thread,
+                            args: /** @type {number[]} */ ([args[2]]) }).then(()=>1);
+                    }
+                    const before = interrupted;
+                    const answer = queueUser(args);
+                    if (answer === 1 && interrupted === before)
+                    {
+                        host.divergence?.('QueueUserAPC2', 'a special user APC for a thread in no'
+                            + ' alertable wait runs at its next one, not at once');
+                    }
+                    return answer;
                 },
             },
 
@@ -483,7 +513,7 @@ export function createApcs(host){
                 noRoom: -1,
                 /** @param {number[]} args */
                 handler: ([signal, waitOn, milliseconds, alertable])=>{
-                    const kind = kernel.handles.typeOf(signal >>> 0);
+                    const kind = kernel.handles.typeOf(signal);
                     const signalled = kind === 'event'
                         ? host.call('SetEvent')([signal])
                         : kind === 'mutex'

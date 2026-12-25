@@ -186,7 +186,7 @@ export function createDispatchServer(host){
             const answer = await target.invoke(dispid, flags, args, thisValue);
             if (result !== 0 && !putting)
             {
-                await codec.write(wholeAddress(result), answer);
+                await codec.write(result, answer);
             }
             return S_OK;
         }
@@ -199,7 +199,7 @@ export function createDispatchServer(host){
             {
                 return e.number;
             }
-            await describe(wholeAddress(excepinfo), e);
+            await describe(excepinfo, e);
             return DISP_E_EXCEPTION;
         }
     };
@@ -229,7 +229,7 @@ export function createDispatchServer(host){
                     return E_INVALIDARG;
                 }
                 let hr = S_OK;
-                for (let i = 0; i < (count >>> 0); i++)
+                for (let i = 0; i < count; i++)
                 {
                     const name = memory.wstr(memory.ptr(names + i * memory.pointerSize),
                         MAX_NAME * 2);
@@ -246,7 +246,7 @@ export function createDispatchServer(host){
             { sig: 'HRESULT Invoke(DISPID, REFIID, LCID, WORD wFlags, DISPPARAMS *, '
                   + 'VARIANT *pVarResult, EXCEPINFO *, UINT *puArgErr)',
             name: 'Invoke', invoke: (object, [id, , , flags, params, result, excepinfo])=>invoke(
-                targetOf(object), id | 0, flags & 0xffff, params, result, excepinfo) },
+                targetOf(object), id, flags & 0xffff, params, result, excepinfo) },
         ],
     };
 
@@ -261,7 +261,7 @@ export function createDispatchServer(host){
                     {
                         return E_POINTER;
                     }
-                    const id = targetOf(object).dispId(codec.readBstr(wholeAddress(name)),
+                    const id = targetOf(object).dispId(codec.readBstr(name),
                         (grfdex & FDEX_NAME_CASE_INSENSITIVE) !== 0,
                         (grfdex & FDEX_NAME_ENSURE) !== 0);
                     memory.set32(out, id);
@@ -270,17 +270,17 @@ export function createDispatchServer(host){
             { sig: 'HRESULT InvokeEx(DISPID, LCID, WORD wFlags, DISPPARAMS *, VARIANT *pvarRes, '
                   + 'EXCEPINFO *, IServiceProvider *)',
             name: 'InvokeEx', invoke: (object, [id, , flags, params, result, excepinfo])=>invoke(
-                targetOf(object), id | 0, flags & 0xffff, params, result, excepinfo) },
+                targetOf(object), id, flags & 0xffff, params, result, excepinfo) },
             { sig: 'HRESULT DeleteMemberByName(BSTR, DWORD grfdex)',
                 name: 'DeleteMemberByName', invoke: (object, [name, grfdex])=>{
                     const target = targetOf(object);
-                    const id = target.dispId(codec.readBstr(wholeAddress(name)),
+                    const id = target.dispId(codec.readBstr(name),
                         (grfdex & FDEX_NAME_CASE_INSENSITIVE) !== 0, false);
                     return id !== DISPID_UNKNOWN && target.remove(id) ? S_OK : S_FALSE;
                 } },
             { sig: 'HRESULT DeleteMemberByDispID(DISPID)',
                 name: 'DeleteMemberByDispID', invoke: (object,
-                    [id])=>(targetOf(object).remove(id | 0) ? S_OK : S_FALSE) },
+                    [id])=>(targetOf(object).remove(id) ? S_OK : S_FALSE) },
             { sig: 'HRESULT GetMemberProperties(DISPID, DWORD, DWORD *)',
                 name: 'GetMemberProperties', invoke: (_object, [, , out])=>{
                     writeOut(out, 0);
@@ -292,7 +292,7 @@ export function createDispatchServer(host){
                     {
                         return E_POINTER;
                     }
-                    const name = targetOf(object).nameOf(id | 0);
+                    const name = targetOf(object).nameOf(id);
                     memory.setPtr(out, name === null ? 0 : await codec.allocateBstr(name));
                     return name === null ? DISP_E_UNKNOWNNAME : S_OK;
                 } },
@@ -302,7 +302,7 @@ export function createDispatchServer(host){
                     {
                         return E_POINTER;
                     }
-                    const next = targetOf(object).next(id | 0);
+                    const next = targetOf(object).next(id);
                     memory.set32(out, next);
                     return next === DISPID_UNKNOWN ? S_FALSE : S_OK;
                 } },

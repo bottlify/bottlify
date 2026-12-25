@@ -23,7 +23,7 @@
  */
 
 import { encodeAnsi } from '../kernel32/locale.js';
-import { messageAddress, wholeAddress } from '../common/pointers.js';
+import { wholeAddress } from '../common/pointers.js';
 import { sendNotify } from './notify.js';
 import { LPSTR_TEXTCALLBACK, textPointer } from './strings.js';
 import {
@@ -338,7 +338,7 @@ export function createTooltipProcedure(host, tk, resources){
     return (record, message, thread)=>{
         const held = state(record);
         const { wParam } = message;
-        const lParam = messageAddress(message);
+        const lParam = message.lParam;
         const wide = [TTM.ADDTOOLW, TTM.DELTOOLW, TTM.NEWTOOLRECTW, TTM.GETTOOLINFOW,
             TTM.SETTOOLINFOW, TTM.HITTESTW, TTM.GETTEXTW, TTM.UPDATETIPTEXTW, TTM.ENUMTOOLSW,
             TTM.GETCURRENTTOOLW].includes(message.message);

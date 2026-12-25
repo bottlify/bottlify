@@ -53,12 +53,13 @@ const NO_OPENGL = Object.freeze({
  *             figures: () => import('../figures.js').FrameFigures | null,
  *             drainRings: (least: number) => number,
  *             shadow: () => any, screenHeld: () => number,
- *             presentedWindow: () => { window: number, fullscreen: boolean } | null }}
+ *             presentedWindow: () => { window: number, fullscreen: boolean } | null,
+ *             shownIn: import('./present-window.js').ShownIn, windowRepainted: () => void }}
  */
 export function createGraphicsLibraries(deps){
     const { only, pointerSize = 4 } = deps;
     // The desktop follows the last picture shown through any graphics API.
-    const { shownIn, read: presentedWindow } = createPresentedWindow();
+    const { shownIn, read: presentedWindow, clear: windowRepainted } = createPresentedWindow();
     /** What a program has actually asked us to make, for a report. @type {string[]} */
     const created = [];
     const services = sharedServices(deps, { created, shownIn });
@@ -129,9 +130,13 @@ export function createGraphicsLibraries(deps){
                 imageTimes: gl ? gl.imageTimes : [],
                 // OpenGL calls the command ring carried past the bridge.
                 openglCommandCalls: gl ? gl.commandCalls : 0,
+                // Of those, the ones of runs in no doubt: played without what the engine knows.
+                openglCallsUndoubted: gl ? gl.ringLeft : 0,
                 // Client-index draws that named the indices by address.
                 openglRingIndices: gl ? gl.ringIndices : null,
                 openglDoubts: gl ? gl.doubts : null,
+                // Buffer objects' bytes this side asked the worker for, by the call.
+                openglStoresAsked: gl ? gl.storesAsked : null,
                 // Of the host time OpenGL's entry points took, what playing the
                 // ring before each cost and what the calls themselves did.
                 openglRingMs: gl ? gl.ringMs : 0,
@@ -158,5 +163,7 @@ export function createGraphicsLibraries(deps){
          * or not: a DXGI swap chain's, or a Direct3D 8 or 9 device's or chain's.
          */
         presentedWindow,
+        shownIn,
+        windowRepainted,
     };
 }

@@ -6,6 +6,7 @@
 
 import { loadGuestCode } from '../../system/guest-code.js';
 import { apiCode, DRAWING_LIBRARIES } from './api-code.js';
+import { WINDOW_PROCEDURE } from '../win32/common/message.js';
 import { reportedBufferTotals } from './buffer-totals.js';
 import { createBackend } from './webgpu/backend.js';
 import { trackDevice } from './webgpu/ledger.js';
@@ -20,6 +21,7 @@ import { videoCard } from '../win32/devices.js';
 import { connectGraphicsWorker } from './remote/connect.js';
 import { createGraphicsLibraries } from './seam/exports.js';
 import { commandPlacement } from './seam/placement.js';
+import { createPresentedWindow } from './seam/present-window.js';
 import { createPresenter, expandRow } from './webgpu/internal/presenter.js';
 import { createGdiDrawing } from './gdi/context.js';
 import { blitPaths } from './gdi/blit.js';
@@ -655,10 +657,15 @@ export function createGraphicsModule(){
                     divergence: config?.divergence,
                     lost: lose,
                     failed: message=>config?.divergence?.('graphics',
-                        `the graphics worker stopped playing a device's calls: ${message}`),
+                        `the graphics worker stopped playing a device's calls: ${message}`,
+                        'loss'),
                 })
                 : null;
             state.remote = remote;
+            if (remote)
+            {
+                win32.whenHeapFull(()=>remote.takeBack());
+            }
             const workerLink = remote ? (device?.link ?? config?.clientLink)?.link ?? null : null;
             /** The APIs the worker has, or is loading, what plays them. @type {Set<string>} */
             const inWorker = new Set();
@@ -877,11 +884,7 @@ export function createGraphicsModule(){
                  *
                  * @param {number} address @param {number} length
                  */
-                writable: (address, length)=>{
-                    const region = memory.find(address >>> 0);
-                    return !!region && (address >>> 0) + length <= region.base + region.size
-                        && region.access.includes('w');
-                },
+                writable: (address, length)=>win32.writable(address, length),
                 /** How many bytes a surface of this size needs. */
                 allocate: (/** @type {number} */ bytes)=>new Uint8Array(bytes),
                 screen: config?.screen ?? { width: 640, height: 480, bitsPerPixel: 32 },
@@ -1055,6 +1058,7 @@ export function createGraphicsModule(){
                     probeTexture: knobs?.probeTexture,
                     keepImages: knobs?.keepImages,
                     digestTexels: knobs?.digestTexels === true,
+                    verifyBlock: knobs?.verifyBlock === true,
                     // Which window a DC belongs to is GDI's knowledge, and the
                     // pixel format belongs to the window: without this every DC
                     // would be a drawable of its own and a format set on one
@@ -1253,9 +1257,11 @@ export function createGraphicsModule(){
                  * @param {number} [window]  The window the picture belongs to; zero
                  *     for the program's topmost.
                  * @param {boolean} [exclusive]  Whether it covers the screen.
+                 * @param {import('./seam/present-window.js').Maker} [maker]  What drew it, with
+                 *     which it goes.
                  */
-                present: (surface, window = 0, exclusive = false)=>
-                    presentPrimary(surface, window, exclusive),
+                present: (surface, window = 0, exclusive = false, maker = undefined)=>
+                    presentPrimary(surface, window, exclusive, maker),
 
                 /**
                  * The display the program asked for. Anything drawn outside the
@@ -1337,7 +1343,8 @@ export function createGraphicsModule(){
             /** @typedef {import('./webgpu/internal/presenter.js').Picture} Picture */
             /** @type {Picture | null} The exclusive picture, kept across desktop paints. */
             let fullScreen = null;
-            let fullScreenWindow = 0;
+            /** Its window, for as long as what made it is there. */
+            const screenHolder = createPresentedWindow();
 
             /**
              * Copies the rectangles of a primary surface into a surface of the
@@ -1444,14 +1451,39 @@ export function createGraphicsModule(){
              * @param {Picture} surface
              * @param {number} [window]  The cooperative window, or zero.
              * @param {boolean} [exclusive]
+             * @param {import('./seam/present-window.js').Maker} [maker]  an OpenGL context's
              */
-            const presentPrimary = (surface, window = 0, exclusive = false)=>{
+            const presentPrimary = (surface, window = 0, exclusive = false, maker)=>{
+                const onDevice = typeof surface === 'number'
+                    || state.shown.isClaimed(surface.buffer);
                 fullScreen = exclusive ? surface : null;
-                fullScreenWindow = window;
-                if (!exclusive)
+                if (exclusive)
                 {
-                    unveil();
+                    screenHolder.shownIn(window, true, maker);
                 }
+                else
+                {
+                    screenHolder.clear();
+                    unveil();
+                    // Guest pixels go into the window's own surface, which the desktop shows.
+                    if (onDevice && window !== 0)
+                    {
+                        state.seam?.shownIn(window, false, maker);
+                    }
+                    else
+                    {
+                        state.seam?.windowRepainted();
+                    }
+                }
+                showPrimary(surface, window, exclusive);
+            };
+
+            /**
+             * Shows it, as it is presented or again.
+             *
+             * @param {Picture} surface @param {number} window @param {boolean} exclusive
+             */
+            const showPrimary = (surface, window, exclusive)=>{
                 const screen = services.screen;
                 if (typeof surface === 'number' || state.shown.isClaimed(surface.buffer)
                     || surface.width !== screen.width || surface.height !== screen.height)
@@ -1563,7 +1595,7 @@ export function createGraphicsModule(){
                 cover: (/** @type {number} */ hwnd)=>win32.coverWindow(hwnd),
                 procedure: (/** @type {string} */ name,
                     /** @type {(args: number[]) => unknown} */ handler)=>
-                    bridge.register(`<${name}>`, { argBytes: 16, handler }),
+                    bridge.register(`<${name}>`, { sig: WINDOW_PROCEDURE, handler }),
                 answering: (/** @type {unknown} */ thread, /** @type {() => any} */ fn)=>
                     bridge.answering(thread, fn),
                 free: config?.free,
@@ -1835,8 +1867,8 @@ export function createGraphicsModule(){
                     // dialog and loads in a window of its own leaves the last
                     // flip on the screen, and showing the desktop instead kept
                     // the dialog's controls drawn over the picture.
-                    const held = fullScreen;
-                    const window = fullScreenWindow;
+                    const window = screenHolder.read()?.window ?? 0;
+                    const held = screenHolder.read() ? fullScreen : null;
                     const owner = held && `0x${(window >>> 0).toString(16)}`;
                     if (held && !win32.applicationDeactivated()
                         && win32.windows().some(
@@ -1846,7 +1878,7 @@ export function createGraphicsModule(){
                         {
                             veilOver(window);
                         }
-                        presentPrimary(held, window, true);
+                        showPrimary(held, window, true);
                         return;
                     }
                     // A full-screen Direct3D device's picture is the screen too,
@@ -2090,6 +2122,13 @@ export function createGraphicsModule(){
                         d3d10Held: seam?.direct3d10?.renderer?.held ?? null,
                         // Direct3D 8's and 9's, by pool, in the program's own memory: one copy.
                         d3d9Held: seam?.device?.held ?? null,
+                        // And what the backend keeps beside it, which nobody is owed.
+                        d3d9Shadows: seam?.device?.shadows ?? null,
+                        // The texels a device keeps past the call that gave them.
+                        texelsHeld: seam?.device?.texelsHeld ?? null,
+                        // And the rooms of the graphics worker by who asked for them, its roots'
+                        // and its backend's; the program's thread's are the cache's `heldByName`.
+                        workerHeld: worker?.gpuMemory?.roomsHeld ?? null,
                         // State the program set in the guest, and the calls that never
                         // crossed: the saving is a number here, not a belief.
                         shadow: instance.seam.shadow(),

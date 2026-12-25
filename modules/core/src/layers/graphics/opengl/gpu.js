@@ -55,7 +55,7 @@ import {
     createTextureObject, isTextureComplete, knownOf, levelKey, ownBytes, textureEdits, unionRect,
     widenWritten,
 } from './objects.js';
-import { dxt1ToAstc, dxt1Transcodes } from '../webgpu/internal/astc.js';
+import { dxt1ToAstc } from '../webgpu/internal/astc.js';
 import { depthWriteBuffer } from '../webgpu/internal/depth.js';
 import { UniformSlot } from '../webgpu/internal/bindings.js';
 import { createPipelineWaits } from '../webgpu/internal/pipeline-waits.js';
@@ -93,7 +93,7 @@ const blockSide = format=>(/^(bc|astc|etc)/.test(format) ? 4 : 1);
 const wholeBlocks = (extent, block)=>Math.ceil(extent / block) * block;
 import {
     FRAGMENT_PROGRAM_BINDING, FRAGMENT_PROGRAM_GROUP, VARYING_TEXCOORDS,
-    VERTEX_PROGRAM_BINDING, samplerBinding, samplerIndex,
+    VERTEX_PROGRAM_BINDING, needsOf, samplerBinding, samplerIndex,
 } from './arb-wgsl.js';
 import {
     BLIT_UNIFORM_FLOATS, CLEAR_UNIFORM_FLOATS, CLIP_PLANES, COPY_UNIFORM_FLOATS, READS, READS_ALL,
@@ -151,6 +151,11 @@ const BOUND_TARGETS = Object.freeze({
 
 /** How many states `keyOf` keeps with their keys before it lets them all go. */
 const KEYED_STATES = 1024;
+/**
+ * The frames a buffer object goes unwritten before a draw's indices over it are not scanned:
+ * the frame is taken to read all of it (`readsWhole`).
+ */
+export const STILL_FRAMES = 60;
 /** A hash no state was keyed under has these. @type {readonly any[]} */
 const NO_KEYED = Object.freeze([]);
 
@@ -1140,6 +1145,8 @@ export function createGpuRenderer(services){
         blits: 0, mipmaps: 0,
         // An index list's (min, max) scan and widened copy: built fresh, or
         // reused because the buffer it came from has not been written since.
+        // Lists not scanned, their draws taken to read their buffers whole (`readsWhole`).
+        rangesWhole: 0,
         indexScansBuilt: 0, indexScansReused: 0, keptUploads: 0, keptReused: 0,
         // Two draws joined into the one draw call their combined range reads
         // exactly as.
@@ -1478,6 +1485,9 @@ export function createGpuRenderer(services){
      * @property {any} gpu    the dynamic buffer
      * @property {number} size
      * @property {ReturnType<typeof createBufferReads>} reads
+     * @property {number} writtenIn  the frame it was last written in, for `readsWhole`; past
+     *           every frame, once a write met a draw taken to read all of it
+     * @property {number} wholeIn  the recording a draw was last taken to in
      */
     /** @type {WeakMap<import('./objects.js').BufferObject, BufferRecord>} */
     const buffers = new WeakMap();
@@ -1860,7 +1870,7 @@ export function createGpuRenderer(services){
                 const image = texture.levels.get(levelKey(level, face));
                 const mapped = image?.compressed ? formats[image.compressed.format] : undefined;
                 if (!mapped || (format !== null && format !== mapped)
-                    || (mapped === ASTC_FROM_DXT1 && !transcodable(/** @type {any} */ (image))))
+                    || (mapped === ASTC_FROM_DXT1 && image?.fourthColour))
                 {
                     return null;
                 }
@@ -1876,25 +1886,6 @@ export function createGpuRenderer(services){
             }
         }
         return format;
-    };
-
-    /**
-     * Whether a DXT1 level's blocks transcode to ASTC, asked of its blocks
-     * once: a texture's format is settled at each use.
-     *
-     * @type {WeakMap<Uint8Array, boolean>}
-     */
-    const transcodes = new WeakMap();
-    /** @param {{ compressed: { bytes: Uint8Array }, width: number, height: number }} image */
-    const transcodable = image=>{
-        const { bytes } = image.compressed;
-        let known = transcodes.get(bytes);
-        if (known === undefined)
-        {
-            known = dxt1Transcodes(bytes, image.width, image.height);
-            transcodes.set(bytes, known);
-        }
-        return known;
     };
 
     /** @param {TextureRecord} copy */
@@ -3209,6 +3200,8 @@ export function createGpuRenderer(services){
             }),
             size: buffer.size,
             reads: createBufferReads(isUnflushed),
+            writtenIn: stats.frames,
+            wholeIn: 0,
         };
         buffers.set(buffer, record);
         // A fresh backing has the whole store to receive.
@@ -3263,6 +3256,9 @@ export function createGpuRenderer(services){
         }
         buffer.written = null;
         const collides = record.reads.overlaps(written.start, written.end);
+        // Such a buffer is asked exactly from here on: a rename it may not have needed is one.
+        record.writtenIn = collides && isUnflushed(record.wholeIn) ? Infinity
+            : Math.max(record.writtenIn, stats.frames);
         if (collides)
         {
             stats.renames++;
@@ -3680,7 +3676,8 @@ export function createGpuRenderer(services){
             DRAW_GLSL.subroutines = scene.subroutines ?? null;
         }
         state.glsl = glsl ? DRAW_GLSL : null;
-        state.samplerSwizzles = glsl ? samplerSwizzlesOf(scene, glsl) : '';
+        state.samplerSwizzles = glsl ? samplerSwizzlesOf(scene, glsl)
+            : scene.programs.fragment ? unitSwizzlesOf(scene, scene.programs.fragment.ir) : '';
         state.twoSide = glsl || scene.programs.vertex ? scene.twoSide : false;
         state.units = units;
         state.colourSum = scene.colourSum;
@@ -3857,6 +3854,36 @@ export function createGpuRenderer(services){
             if (code)
             {
                 list += `${list ? ',' : ''}${index}:${code}`;
+            }
+        }
+        return list;
+    };
+
+    /** What each ARB fragment program samples. @type {WeakMap<object, readonly any[]>} */
+    const programSamples = new WeakMap();
+    /**
+     * The same of the textures an ARB fragment program samples, by their units.
+     *
+     * @param {import('./pipeline.js').Scene} scene
+     * @param {import('./arb-program.js').ParsedProgram} ir
+     */
+    const unitSwizzlesOf = (scene, ir)=>{
+        let samples = programSamples.get(ir);
+        if (samples === undefined)
+        {
+            const known = needsOf(ir);
+            samples = 'needs' in known ? known.needs.textures.map(({ unit, target })=>({ unit,
+                binding: samplerBinding(unit), cube: target === 'CUBE',
+                rectangle: target === 'RECT' })) : [];
+            programSamples.set(ir, samples);
+        }
+        let list = '';
+        for (let k = 0; k < samples.length; k++)
+        {
+            const code = knownOf(textureForBinding(scene, samples[k], true)).swizzle;
+            if (code)
+            {
+                list += `${list ? ',' : ''}${samples[k].unit}:${code}`;
             }
         }
         return list;
@@ -4128,7 +4155,7 @@ export function createGpuRenderer(services){
      * to be reused when nothing it was built from has moved.
      *
      * @type {WeakMap<object, { matrices: object, matrixVersion: number,
-     *           mvp: number[], floats: number,
+     *           mvp: Float64Array, floats: number,
      *           unitIndices: number[], unitColours: any[], unitCount: number,
      *           unitsGenerate: boolean,
      *           current: { color: Float64Array, secondary: Float64Array, normal: Float64Array,
@@ -4278,7 +4305,7 @@ export function createGpuRenderer(services){
         // The context's entry, written over: it holds what the scene named, never the scene
         // nor its records, which the next draw fills again.
         const kept = cached ?? { matrices: scene.matrices, matrixVersion: 0,
-            mvp: [], floats,
+            mvp: new Float64Array(16), floats,
             unitIndices: [], unitColours: [], unitCount: 0, unitsGenerate: false,
             current: { color: new Float64Array(4), secondary: new Float64Array(4),
                 normal: new Float64Array(3), texCoords: [], fogCoord: 0, version: -1 },
@@ -4287,7 +4314,9 @@ export function createGpuRenderer(services){
             lit: false, clipPlanes: [], clipCount: 0, ySign, height: 0, upperLeft, zeroToOne };
         kept.matrices = scene.matrices;
         kept.matrixVersion = scene.matrices.version;
-        keepNumbers(kept, 'mvp', mvp);
+        // Whole, not through `keepNumbers`: its loop takes lists of several kinds, and in a
+        // browser's V8 each number it read of this one was an object, 16 a draw.
+        kept.mvp.set(mvp);
         kept.floats = floats;
         keepUnits(kept, scene.units);
         const parts = kept.current;
@@ -4992,12 +5021,6 @@ export function createGpuRenderer(services){
         let texture = entry.sampler !== undefined && executable
             ? textureForSampler(scene, executable, entry)
             : textureForBinding(scene, entry, plan.fragmentBlock);
-        if (entry.sampler === undefined && (scene.programs.fragment || scene.programs.vertex)
-            && knownOf(texture).swizzle)
-        {
-            diverge('an assembly program sampled a swizzled texture, and read its'
-                + ' components unswizzled');
-        }
         // Sampled while it is drawn into: GL leaves it undefined, and
         // WebGPU refuses the pass. The depth of a draw that writes no depth
         // is only read, which WebGPU allows as a read-only aspect of the
@@ -6475,17 +6498,44 @@ export function createGpuRenderer(services){
     };
 
     /**
+     * Whether a draw's vertices all lie in buffer objects unwritten for `STILL_FRAMES`: what its
+     * indices reach is then only asked for to tell a write into those bytes from one beside
+     * them, and "all of the buffer" is as right an answer, with nothing scanned.
+     *
+     * @param {DrawRequest} request @param {readonly import('./gpu-layout.js').DrawSlot[]} slots
+     */
+    const readsWhole = (request, slots)=>{
+        if (!request.indices || request.lock || dumpDraws || slots.length === 0)
+        {
+            return false;
+        }
+        for (let k = 0; k < slots.length; k++)
+        {
+            const slot = slots[k];
+            const object = slot.buffer !== 0 && slot.divisor === 0
+                ? request.bufferObject(slot.buffer) : null;
+            const held = object && !object.written ? buffers.get(object) : undefined;
+            if (held === undefined || stats.frames - held.writtenIn < STILL_FRAMES)
+            {
+                return false;
+            }
+        }
+        stats.rangesWhole++;
+        return true;
+    };
+
+    /**
      * Where a draw's slot is bound: instanced, a copy of client memory, or its buffer object.
      * @param {object} context @param {DrawRequest} request
      * @param {import('./gpu-layout.js').DrawSlot} slot
      * @param {number} from @param {number} index
      * @param {{ first: number, count: number, epoch: number } | null} lock
      * @param {number} instances @param {number} baseInstance @param {number} min
-     * @param {number} max @param {CheckedRange[] | null} checks
+     * @param {number} max @param {CheckedRange[] | null} checks @param {boolean} whole `readsWhole`
      * @returns {{ gpu: any, offset: number }}
      */
     const slotBound = (context, request, slot, from, index, lock, instances, baseInstance,
-        min, max, checks)=>
+        min, max, checks, whole)=>
     {
         if (slot.divisor > 0)
         {
@@ -6531,8 +6581,16 @@ export function createGpuRenderer(services){
         const object = /** @type {any} */ (request.bufferObject(slot.buffer));
         const gpuBuffer = bufferFor(object);
         const recording = recordingOf(context);
-        gpuBuffer.reads.note(recording.id, slot.base + min * slot.stride,
-            slot.base + (max + 1) * slot.stride);
+        if (whole)
+        {
+            gpuBuffer.wholeIn = recording.id;
+            gpuBuffer.reads.note(recording.id, 0, object.size);
+        }
+        else
+        {
+            gpuBuffer.reads.note(recording.id, slot.base + min * slot.stride,
+                slot.base + (max + 1) * slot.stride);
+        }
         if (checks)
         {
             const start = slot.base + min * slot.stride;
@@ -6601,6 +6659,9 @@ export function createGpuRenderer(services){
      * @param {() => import('./pipeline.js').Scene} scene
      */
     const drawArraysNumbered = (context, request, scene)=>{
+        // Before any refusal: the side that does not draw keeps the same ranges, and knows
+        // nothing of the arrays (`keepRing`).
+        const keptList = request.indices?.bytes === null ? keptIndices(request) : null;
         const layout = layoutOf(request.arrays);
         if (!layout)
         {
@@ -6620,21 +6681,21 @@ export function createGpuRenderer(services){
             }
         }
         const drawn = scene();
-        // Past the refusals, as the model takes them (`gpu-model.js`): both sides keep
-        // the same ranges.
-        const keptList = request.indices?.bytes === null ? keptIndices(request) : null;
         if (request.indices?.bytes === null && !keptList)
         {
             lose(`a draw's indices at 0x${request.indices.offset.toString(16)} were neither`
                 + ' handed over nor kept');
             return true;
         }
+        const whole = !keptList && readsWhole(request, layout.slots);
         const source = request.indices?.bytes;
         const split = source instanceof GuestSpan && request.indices
             ? indexBounds(source, request.indices.type, request.count,
-                request.indices.from, SCANNED) : null;
+                request.indices.from, SCANNED, !whole) : null;
         const scanned = request.indices && !keptList && !split
-            ? scannedIndicesFor(request.indices, request.count) : null;
+            ? whole ? scanIndices(/** @type {Uint8Array} */ (request.indices.bytes),
+                request.indices.type, request.count, SCANNED, request.indices.from, false)
+                : scannedIndicesFor(request.indices, request.count) : null;
         // A geometry shader reads each primitive's vertices whole, adjacent
         // ones included, in the order it takes them.
         const geometryLayout = drawn.programs.glsl?.linked.geometryLayout ?? null;
@@ -6709,7 +6770,7 @@ export function createGpuRenderer(services){
         for (let index = 0; index < layout.slots.length; index++)
         {
             slots[index] = slotBound(context, request, layout.slots[index], from, index,
-                lock, instances, baseInstance, min, max, checks);
+                lock, instances, baseInstance, min, max, checks, whole);
         }
         /** @type {{ gpu: any, offset: number, format: string, count: number } | null} */
         let indices = null;
@@ -8951,6 +9012,7 @@ export function createGpuRenderer(services){
             // What the store holds and has done, the frames' bytes kept for their replays
             // among it.
             keptTexels: texelStore.figures(),
+            texelsHeld: texelStore.line(),
             resident: pipelines.size,
             samplers: samplers.size,
             unflushed,

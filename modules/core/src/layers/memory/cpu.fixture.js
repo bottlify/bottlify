@@ -26,6 +26,8 @@ export const cpuForMemory = raw=>({
     shareFrames: ()=>null,
     outsideFrames: (/** @type {() => any} */ work)=>work(),
     makeRuns: ()=>false,
+    lockHeld: (/** @type {() => any} */ work)=>work(),
+    commitRoom: ()=>null,
     takeFrames: ()=>null,
     own: ()=>{},
     unback: ()=>{},

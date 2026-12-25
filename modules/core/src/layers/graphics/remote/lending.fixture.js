@@ -44,7 +44,7 @@ export async function lendingOver(ramBytes = 1 << 16, tableAt = -1, more = 1, ca
     const run = await createMemory({ memory: { hot: ramBytes + (1 + more) * STASH_BYTES
         + (1 + more) * (AT_ONCE_BYTES + 4096) + (8 << 20) + cacheBytes, reserve } });
     const at = run.place(ramBytes);
-    const lending = placeLending(run);
+    const lending = placeLending(run, STASH_BYTES);
     const ram = new Uint8Array(run.memory.buffer, at, ramBytes);
     const frames = tableAt < 0 ? -1 : at + tableAt;
     /** Where the lender put a span, for the borrower. @param {number} address @param {number} length */
@@ -173,7 +173,7 @@ export async function sharedGuest({ ramBytes = 16 << 20, base = 0, pointerSize =
          * `more` lendings.
          */
         another(){
-            const placed = placeLending(run);
+            const placed = placeLending(run, STASH_BYTES);
             return { lent: { lending: placed, identity: run.identity, ramAt: ram.byteOffset,
                 ramBytes: ram.length, base }, calls: atOnceRing(run),
             borrower: createBorrower(placed, address=>ram.byteOffset + address - base,
@@ -196,7 +196,7 @@ export async function sharedGuest({ ramBytes = 16 << 20, base = 0, pointerSize =
  * @param {(address: number, bytes: Uint8Array) => void} write
  */
 export function spaceLending(run, frames, write){
-    const lending = placeLending(run);
+    const lending = placeLending(run, STASH_BYTES);
     const whole = new Uint8Array(run.memory.buffer);
     return {
         lent: { lending, identity: run.identity, frames },

@@ -40,6 +40,7 @@ import {
     translation,
 } from './matrix.js';
 import { createImmediate } from './immediate.js';
+import { GL_BLOCK, GL_BOUND, GL_UNITS, GL_UNIT_WORDS } from '../seam/block.js';
 import { createShareGroup } from './objects.js';
 import { giveBackGroup, giveBackList } from './deleted-objects.js';
 import { TEXTURE_UNITS, createDefaultState, readState, settleDrawableState, stateList }
@@ -831,6 +832,7 @@ export function createGlContext(options = {}){
         gpuBacked: ()=>gpu !== null && attached,
         twinDraws: ()=>drawsElsewhere && attached && plain(),
         keepTexels: options.keepTexels !== false,
+        storesElsewhere: drawsElsewhere,
         levels: gpu ? null : options.levels ?? null,
         holdTexels: holding('gl/rgba'),
         holdBuffer: holding('gl/buffer'),
@@ -841,7 +843,70 @@ export function createGlContext(options = {}){
         side: {},
     };
 
+    const bound = new Uint32Array((GL_BOUND.END - GL_BOUND.ACTIVE_UNIT) / 4);
+    /** @param {number} at  of `GL_BOUND` */
+    const boundAt = at=>(at - GL_BOUND.ACTIVE_UNIT) / 4;
+    /** The calls of a run this context leaves to its twin (`PASSED`), null for none. */
+    let passed = /** @type {Uint8Array | null} */ (null);
+    const boundWords = ()=>{
+        const { matrices, side } = kernel;
+        bound[boundAt(GL_BOUND.ACTIVE_UNIT)] = side.activeUnit();
+        bound[boundAt(GL_BOUND.VERTEX_PROGRAM)] = side.programs.bindings.get(
+            GL.VERTEX_PROGRAM_ARB);
+        bound[boundAt(GL_BOUND.FRAGMENT_PROGRAM)] = side.programs.bindings.get(
+            GL.FRAGMENT_PROGRAM_ARB);
+        bound[boundAt(GL_BOUND.MATRIX_MODE)] = matrixMode;
+        bound[boundAt(GL_BOUND.MODELVIEW_DEPTH)] = matrices.modelview.depth;
+        bound[boundAt(GL_BOUND.PROJECTION_DEPTH)] = matrices.projection.depth;
+        for (let unit = 0; unit < GL_UNITS; unit++)
+        {
+            bound[boundAt(GL_BOUND.TEXTURE_DEPTHS) + unit] = matrices.texture[unit]?.depth ?? 0;
+            side.unitTextures(unit, bound,
+                boundAt(GL_BOUND.TEXTURES) + unit * GL_UNIT_WORDS);
+        }
+        return bound;
+    };
     const context = {
+        /**
+         * What `GL_BOUND` holds of the context, its words in their order: filled again by the
+         * next look. A list being compiled is open with it, or none (`listOpen`).
+         */
+        get boundWords(){
+            return boundWords();
+        },
+        get listOpen(){
+            return compiling !== null;
+        },
+        /**
+         * Which calls the next runs leave to the twin that draws: none here without one.
+         *
+         * @param {Uint8Array | null} slots
+         */
+        leaves(slots){
+            passed = drawsElsewhere ? slots : null;
+        },
+        /**
+         * Takes over what the block says is bound and where the arrays are: a run was played
+         * without those calls. Each object is there, its first bind having been played.
+         *
+         * @param {Int32Array} words  the block's, from `GL_BLOCK.ARRAY_BUFFER`
+         * @param {Int32Array} pointers  `GL_POINTERS` as it was taken last, and is after
+         */
+        takeBound(words, pointers){
+            const { side } = kernel;
+            const from = (GL_BOUND.ACTIVE_UNIT - GL_BLOCK.ARRAY_BUFFER) / 4;
+            side.takeArrays(words, pointers);
+            side.programs.bindings.set(GL.VERTEX_PROGRAM_ARB,
+                words[from + boundAt(GL_BOUND.VERTEX_PROGRAM)] >>> 0);
+            side.programs.bindings.set(GL.FRAGMENT_PROGRAM_ARB,
+                words[from + boundAt(GL_BOUND.FRAGMENT_PROGRAM)] >>> 0);
+            for (let unit = 0; unit < GL_UNITS; unit++)
+            {
+                side.bindUnit(unit, words,
+                    from + boundAt(GL_BOUND.TEXTURES) + unit * GL_UNIT_WORDS);
+            }
+            side.selectUnit(words[from + boundAt(GL_BOUND.ACTIVE_UNIT)]);
+        },
         /** The error glGetError would answer, left as it is. */
         get errorFlag(){
             return error;
@@ -986,7 +1051,7 @@ export function createGlContext(options = {}){
          * @returns {number} how many calls were made
          */
         commands(pieces, copies){
-            return playPieces(context, pieces, copies, refusedRun);
+            return playPieces(context, pieces, copies, refusedRun, passed);
         },
 
         // --- the error flag ---
@@ -2019,6 +2084,17 @@ export function createGlContext(options = {}){
             if (!PRIMITIVE_MODES.has(mode))
             {
                 setError(GL.INVALID_ENUM);
+                return;
+            }
+            // As a draw by arrays (3.0 section 2.6.1, 3.2 section 2.12.1).
+            if (kernel.side.takesMode?.(mode) === false)
+            {
+                setError(GL.INVALID_OPERATION);
+                return;
+            }
+            if (!kernel.side.drawComplete())
+            {
+                setError(GL.INVALID_FRAMEBUFFER_OPERATION);
                 return;
             }
             if (packs)

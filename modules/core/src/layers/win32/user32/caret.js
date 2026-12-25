@@ -4,7 +4,6 @@
  * See LICENSE for details
  */
 
-import { wholeAddress } from '../common/pointers.js';
 
 /**
  * The caret: the flashing mark where typing goes, one per thread.
@@ -168,7 +167,7 @@ export function createCaret(host){
      */
     const owned = hwnd=>{
         const state = mine();
-        if (!state.caret || ((hwnd >>> 0) !== 0 && (hwnd >>> 0) !== state.caret.hwnd))
+        if (!state.caret || (hwnd !== 0 && hwnd !== state.caret.hwnd))
         {
             host.setLastError?.(ERROR_ACCESS_DENIED);
             return null;
@@ -181,6 +180,11 @@ export function createCaret(host){
      * @param {(caret: Caret, at: { x: number, y: number }) => void} change
      */
     const eachOn = (hwnd, change)=>{
+        // Asked at every paint: the walk makes its iterator, and few programs have a caret.
+        if (threads.size === 0)
+        {
+            return;
+        }
         for (const state of threads.values())
         {
             if (state.caret && state.caret.hwnd === (hwnd >>> 0))
@@ -223,12 +227,11 @@ export function createCaret(host){
                 }
                 const SM_CXBORDER = 5;
                 const SM_CYBORDER = 6;
-                let across = width | 0;
-                let down = height | 0;
-                const handle = wholeAddress(bitmap);
-                if (handle > GRAY_CARET)
+                let across = width;
+                let down = height;
+                if (bitmap > GRAY_CARET)
                 {
-                    const size = host.bitmapSize?.(handle) ?? null;
+                    const size = host.bitmapSize?.(bitmap) ?? null;
                     if (size)
                     {
                         across = size.width;
@@ -245,7 +248,7 @@ export function createCaret(host){
                     hwnd: record.hwnd >>> 0,
                     width: across > 0 ? across : host.metric?.(SM_CXBORDER) ?? 1,
                     height: down > 0 ? down : host.metric?.(SM_CYBORDER) ?? 1,
-                    gray: handle === GRAY_CARET,
+                    gray: bitmap === GRAY_CARET,
                     hidden: 1,
                     on: false,
                     suspended: false,
@@ -320,14 +323,14 @@ export function createCaret(host){
                 {
                     return 0;
                 }
-                if (state.x === (x | 0) && state.y === (y | 0))
+                if (state.x === x && state.y === y)
                 {
                     return 1;
                 }
                 const wasOn = state.caret.on;
                 takeOff(state.caret, state);
-                state.x = x | 0;
-                state.y = y | 0;
+                state.x = x;
+                state.y = y;
                 if (wasOn)
                 {
                     putOn(state.caret, state);
@@ -341,13 +344,13 @@ export function createCaret(host){
             sig: 'BOOL GetCaretPos(LPPOINT lpPoint)',
             /** @param {number[]} args */
             handler: ([point])=>{
-                if (wholeAddress(point) === 0)
+                if (point === 0)
                 {
                     host.setLastError?.(ERROR_NOACCESS);
                     return 0;
                 }
                 const state = mine();
-                host.guest.set32s(wholeAddress(point), [state.x, state.y]);
+                host.guest.set32s(point, [state.x, state.y]);
                 return 1;
             },
         },

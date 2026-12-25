@@ -1220,14 +1220,12 @@ test('a 64-bit PrefetchVirtualMemory reads 16-byte entries whole, from an array 
     const entries = [['pageIn', 0x1_4000_0000, 0x1_4000_0000 + 3 * PAGE_SIZE],
         ['pageIn', 0x2_0000_1000, 0x2_0000_1000 + 0x1_0000_2000]];
 
-    assert.equal(fns.PrefetchVirtualMemory.handler(Object.assign([0xffffffff, 2, array, 0],
-        { high: [0xffffffff, 0, 0, 0] })), 1);
+    assert.equal(fns.PrefetchVirtualMemory.handler([0xffffffff, 2, array, 0]), 1);
     assert.deepEqual(said, entries);
     said.length = 0;
     wide.bytes.copyWithin(0x1000 + array, array, array + 32);
     wide.bytes.fill(0, array, array + 32);
-    assert.equal(fns.PrefetchVirtualMemory.handler(Object.assign([0xffffffff, 2, array, 0],
-        { high: [0xffffffff, 0, 1, 0] })), 1);
+    assert.equal(fns.PrefetchVirtualMemory.handler([0xffffffff, 2, 2 ** 32 + array, 0]), 1);
     assert.deepEqual(said, entries, 'the array\'s address whole');
 });
 
@@ -1922,10 +1920,9 @@ test('a 64-bit VirtualQuery past 4 GiB answers whole addresses, its walk reachin
         assert.ok(host.bytes.length < 0x20000, 'the high image does not back the gap');
         const quad = (/** @type {number} */ at)=>Number(view.getBigUint64(buffer + at, true));
         /** @param {number} address */
-        const query = address=>fns.VirtualQuery.handler(Object.assign(
-            [address >>> 0, buffer, 48], { high: [Math.floor(address / 2 ** 32), 0, 0] }));
+        const query = address=>fns.VirtualQuery.handler([address, buffer, 48]);
 
-        assert.equal(fns.VirtualQueryEx.handler([-1, 0x140001234, buffer, 48]), 48);
+        assert.equal(fns.VirtualQueryEx.handler([0xffffffff, 0x140001234, buffer, 48]), 48);
         assert.equal(quad(0), 0x140001000, 'a whole argument stays whole through the Ex call');
         assert.equal(query(0x140001234), 48);
         assert.equal(quad(0), 0x140001000, 'BaseAddress whole');
@@ -3533,8 +3530,8 @@ test('a wide working set query keeps both halves of each address and attribute',
     host.guest.setPtr(at, base);
     host.guest.setPtr(at + 16, base + 0x20000);
     const query = fns.K32QueryWorkingSetEx.handler;
-    assert.equal(query([-1, at, 8]), 0);
-    assert.equal(query([-1, at, 32]), 1);
+    assert.equal(query([0xffffffff, at, 8]), 0);
+    assert.equal(query([0xffffffff, at, 32]), 1);
     assert.equal(host.guest.ptr(at), base);
     assert.equal(host.guest.ptr(at + 8), 1 | 0x40 << 4);
     assert.equal(host.guest.ptr(at + 16), base + 0x20000);
@@ -3757,4 +3754,31 @@ test('a 64-bit process\'s whole block crosses no frame\'s edge or is backed in o
             assert.equal(runs.size, 1, `turn ${turn}: ${bytes} bytes at ${at.toString(16)}`);
         }
     }
+});
+
+test('an arena about to refuse a block asks for those on their way back, while any comes', ()=>{
+    /** @type {number[]} */
+    const leaving = [];
+    let asked = 0;
+    /** @type {ReturnType<typeof createHeapAllocator>} */
+    const allocator = createHeapAllocator({ base: 0x10000, size: 0x10000, returning: ()=>{
+        asked++;
+        const at = leaving.shift();
+        if (at !== undefined)
+        {
+            allocator.free(at);
+        }
+        return at !== undefined;
+    } });
+    const blocks = [1, 2, 3, 4].map(()=>allocator.allocate(0x3000));
+    assert.ok(blocks.every(at=>at !== 0));
+    assert.equal(asked, 0, 'nothing is waited for while there is room');
+    leaving.push(blocks[0], blocks[1]);
+    assert.notEqual(allocator.allocate(0x6000), 0, 'both had to come');
+    assert.equal(asked, 2);
+    assert.equal(allocator.diagnostics().refused.count, 0, 'and nothing was refused');
+    assert.equal(allocator.allocate(0x8000), 0);
+    assert.deepEqual([asked, allocator.diagnostics().refused.count], [3, 1]);
+    assert.equal(allocator.allocate(0x20000), 0, 'larger than the arena');
+    assert.equal(asked, 3, 'which nothing that comes back would cure');
 });

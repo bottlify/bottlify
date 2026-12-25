@@ -307,4 +307,4 @@ test('recorded: Direct3D 9 frames of lit and shader draws ask the same of the GP
 
 // A draw reads the constants' block of the draw before while they hold still.
 // constant-blocks.itest.js checks the bytes each draw reads at its offsets.
-const EXPECTED = ['9a1f7212', '11bcd5ad', '0d7c69ad'];
+const EXPECTED = ['22577c38', '11bcd5ad', '0d7c69ad'];

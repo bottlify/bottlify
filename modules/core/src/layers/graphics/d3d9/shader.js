@@ -605,6 +605,7 @@ class Shader9 extends ShaderFunction {
         super(tokens);
         this.id = ++lastShaderId;
         this.kind = kind;
+        this.madeAt = performance.now();
         // Where guest code may count its references (`ReferenceCount.place`),
         // as a declaration's: set before every draw, as a declaration is.
         this.counter = count;

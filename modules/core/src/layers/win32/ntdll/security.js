@@ -5,7 +5,6 @@
  */
 
 import { descriptorReader } from '../advapi32/descriptors.js';
-import { wholeAddress } from '../common/pointers.js';
 import { blockLayouts } from '../kernel32/teb.js';
 import { partsOf } from '../../../system/signature.js';
 
@@ -176,7 +175,7 @@ export function createSecurityFunctions(host){
             }
             const sid = held.part(name);
             guest.setPtr(out, sid);
-            guest.set8(wholeAddress(defaulted),
+            guest.set8(defaulted,
                 sid !== 0 && (held.control & defaultedBit) !== 0 ? 1 : 0);
             return STATUS_SUCCESS;
         },
@@ -203,9 +202,9 @@ export function createSecurityFunctions(host){
             {
                 return 0;
             }
-            const end = wholeAddress(acl) + guest.u16(acl + 2);
+            const end = acl + guest.u16(acl + 2);
             const count = guest.u16(acl + 4);
-            let at = wholeAddress(acl) + ACL_HEADER;
+            let at = acl + ACL_HEADER;
             for (let index = 0; index < count; index++)
             {
                 if (at >= end)

@@ -84,18 +84,18 @@ export function createGuardedCaller(host){
         }
         handler = host.register('<guarded-call>', {
             convention: 'cdecl',
-            argBytes: 16,
+            sig: 'int GuardedCall(void *record, void *frame, void *context, void *dispatcher)',
             /** @param {number[]} args */
             handler: ([record, frame])=>{
-                const call = guarded.get(frame >>> 0);
+                const call = guarded.get(frame);
                 if (!call || (host.readU32(record + 4) & (EH_UNWINDING | EH_EXIT_UNWIND)) !== 0)
                 {
                     return CONTINUE_SEARCH;
                 }
                 call.report?.((host.readU32(record) >>> 0).toString(16),
                     (host.readU32(record + 12) >>> 0).toString(16));
-                return host.unwind(frame >>> 0, call.resume,
-                    { record: record >>> 0, thread: call.thread })
+                return host.unwind(frame, call.resume,
+                    { record: record, thread: call.thread })
                     .then(()=>{
                         // The routine's own return, as the call was built: one
                         // that ended in a jump to an import (`jmp
