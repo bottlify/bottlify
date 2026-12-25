@@ -801,6 +801,8 @@ export async function openRunCache(opened = {}){
             freeInsideBytes: keeper.freeInsideBytes(), freeEndBytes: keeper.freeEndBytes(),
             holeBytes: keeper.holeBytes(), memoryBytes: keeper.shared.memory.buffer.byteLength,
             given: everGiven?.look() ?? null,
+            // Who waits for pages at this moment, whose they are, what is pinned: in words.
+            pagesStand: pages?.stands() ?? null,
             // What each owner whose names are out but not a channel's holds:
             // a process's in a worker of its own, by its prefix.
             ownersOut: Object.fromEntries([...ownersOut].sort()
