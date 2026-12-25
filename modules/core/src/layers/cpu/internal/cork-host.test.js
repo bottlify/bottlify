@@ -1055,8 +1055,8 @@ test('pages of a frame on the disk are held for their reader, brought back, thou
 });
 
 // A frame with no page (on the disk, or its contents let go of) looks as one at home; its home
-// another's, it comes elsewhere, where no hold is had: it was closed for the reader all the same
-// and opened by nobody, and the program's next store there was an access violation.
+// another's, it comes elsewhere: closed for the reader, it must be known for held there too, or
+// nobody opens it and the program's next store there is an access violation.
 for (const bits of /** @type {const} */ ([32, 64]))
 {
     test(`${bits} bits: a page that comes away from its home for a reader is open to the program`
@@ -1077,7 +1077,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
         h.frames().settle();
         const held = h.holdPages(data, 0x20000, true);
         h.holdPages(data, 0x20000, false);
-        assert.equal(held, false, 'no hold is had there: the range is lent another way');
+        assert.equal(held, true);
         h.writeReg32('eip', code);
         h.runSlice(1000);
         assert.equal(h.fault(), null);
