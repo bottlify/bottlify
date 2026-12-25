@@ -21,7 +21,9 @@ export const LEAST = 0.3;
 /** A process of one executor, as a game's: placed, its state in its own range. */
 export const ALONE = [0, FrameFallback.TABLE, FrameFallback.STACK, FrameFallback.FIXED]
     .map(frameFallback=>({ ...RUN_OPTIONS[0], frameFallback, placed: true, alone: true }));
-export const RUNS = [...RUN_OPTIONS, ...ALONE];
+/** After its first fault on a closed page: every read is tested. */
+const READS_CHECKED = [RUN_OPTIONS[2], ...ALONE].map(set=>({ ...set, checkReads: true }));
+export const RUNS = [...RUN_OPTIONS, ...ALONE, ...READS_CHECKED];
 export const SETS = /** @type {any[]} */ ([...OPTIONS, ...RUNS]);
 
 /** What a set of the corpus's options is to a batch: its layout and its translator's options.

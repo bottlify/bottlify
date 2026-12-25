@@ -143,7 +143,7 @@ impl Emitter<'_> {
     }
 
     fn wraps_read(&self, store: bool) -> bool {
-        !store && reads_only(&self.current())
+        !store && !self.cfg.check_reads && reads_only(&self.current())
     }
 
     /// The address an operand has whatever the registers hold, or -1.
@@ -661,7 +661,8 @@ impl Emitter<'_> {
                 self.b.get(index).i32(stream.scale as i32).op(op::MUL).op(op::ADD);
             }
             self.b.i32(from as i32).op(op::ADD).set(local::ADDR);
-            let whole = stream.store || stream.tested || width > self.cfg.ram_size as i64;
+            let whole = stream.store || stream.tested || self.cfg.check_reads
+                || width > self.cfg.ram_size as i64;
             if self.cfg.flat && !whole {
                 self.past_run(width);
                 self.b.op(op::OR);

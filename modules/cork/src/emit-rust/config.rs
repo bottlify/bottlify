@@ -23,6 +23,8 @@ pub struct Config {
     pub loose: bool,
     /// The table's code in a process of one run: the window's helper reads the table too.
     pub by_table: bool,
+    /// Every read has its pages tested too, else one instruction that only reads has not.
+    pub check_reads: bool,
     /// The state and the tables lie where the instance is told, the pages' flags in a range
     /// a parameter places.
     pub placed: bool,
@@ -97,7 +99,8 @@ impl Config {
         let tables = TABLES + ram_size;
         let mmu = tables + (3 << 20) + (1 << 18);
         Config {
-            flat: false, hash: false, loose: false, by_table: false, placed: false, moved: false,
+            flat: false, hash: false, loose: false, by_table: false, check_reads: false,
+            placed: false, moved: false,
             stack_rebased: false, fixed_loose: false, ram_base: TABLES, ram_size,
             page_flags: tables, mmu, used: tables + (3 << 20), stale: mmu + (3 << 17), state: 0,
             run_top: 0, state_global: 0, tables_global: 0, shut: 1, entered: 0,
@@ -128,7 +131,7 @@ impl Config {
             f64_to_bcd: words[25], x87_round: words[26], remainder: words[27],
             math: core::array::from_fn(|k| words[28 + k]),
             trap_port: words[35], trap: words[36], rdtsc: words[37], atomic: flag(13),
-            tail_calls: flag(14), roomy: flag(15),
+            tail_calls: flag(14), roomy: flag(15), check_reads: flag(16),
         }
     }
 

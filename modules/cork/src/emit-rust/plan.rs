@@ -565,6 +565,8 @@ pub struct Asked<'a> {
     pub edges: Option<&'a Edges>,
     /// The blocks whose windows start anew: the loops' heads.
     pub heads: T<i32>,
+    /// A read's pages are tested as a store's are.
+    pub check_reads: bool,
 }
 
 /// A group of accesses open in the walk: the symbols its address is of, the block it began in,
@@ -1179,7 +1181,7 @@ pub fn plan_windows(arena: &mut Arena, region: &Region, asked: Asked) -> WindowP
     let mut planner = Planner {
         region: *region,
         descriptors: asked.sources.descriptors,
-        masked: asked.edges.is_some(),
+        masked: asked.edges.is_some() && !asked.check_reads,
         plan,
         values: Values { sym: [0; REGS], delta: [0; REGS], next: 0 },
         child: arena.table(count, -1),

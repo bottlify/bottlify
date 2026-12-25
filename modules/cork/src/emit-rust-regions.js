@@ -23,7 +23,7 @@ const KINDS = new Map([['fallthrough', 1], ['jcc', 2], ['jump', 3], ['call', 4],
     ['ret', 6], ['hlt', 7], ['cut', 8], ['refused', 8],
     ['trap', 9]]);
 /** Contexts the Rust has no code for: each asks something of every access or call. */
-const LEFT = Object.freeze(['precise', 'undo', 'watchWrites', 'checkReads', 'check',
+const LEFT = Object.freeze(['precise', 'undo', 'watchWrites', 'check',
     'blockProfile', 'countTransfers', 'markBlocks', 'expansion']);
 /** What a function's words are, from the answer's sixteenth. */
 const FUNCTIONS = 16, FUNCTION_WORDS = 8;
@@ -111,7 +111,8 @@ export function rustEmitter(memory, place, { room, module, counts = false } = {}
             | (precision === 'narrow' ? 1024 : 0)
             | (context.features.defaultNaNNegative ? 0 : 2048)
             | (precision === 'narrow' && options.floats ? 4096 : 0)
-            | (context.atomic === true ? 8192 : 0) | (context.features.tailCalls ? 16384 : 0),
+            | (context.atomic === true ? 8192 : 0) | (context.features.tailCalls ? 16384 : 0)
+            | (context.checkReads === true ? 65536 : 0),
         layout.ramBase, layout.ramSize, pageFlagsAt(layout), mmuAt(layout), usedAt(layout),
         layout.tables + Tables.STALE_LOW, layout.regs, (layout.runTop ?? 0) - layout.regs,
         context.stateBase ?? 0, context.tablesBase ?? 0, context.materialise, context.codeHit,

@@ -943,14 +943,15 @@ impl<'a> Emitter<'a> {
         let sources = describe_accesses(arena, &region);
         let heads = if layout.looped { layout.loops } else { T::none() };
         let plan = plan_windows(arena, &region,
-            Asked { sources, edges: Some(&layout.edges), heads });
+            Asked { sources, edges: Some(&layout.edges), heads,
+                check_reads: cfg.check_reads });
         let owed_in = owed_into(arena, &region, &layout.edges);
         let (live_in, live_after) = plan_flags(arena, &region, &layout.edges, &sources);
         // Flat over a run, addresses of the code's own are looked at at once where it reads many.
         let fixed = |from: usize| region.blocks.items().iter().flat_map(|block| region.code(block))
             .flat_map(|one| &one.ops[from..one.n.max(from as u8) as usize])
             .filter(|operand| operand.kind == MEM && operand.base < 0 && operand.index < 0).count();
-        let has_fixed = !cfg.fixed_loose && if cfg.flat { fixed(1) >= 3 } else { fixed(0) > 0 };
+        let has_fixed = !cfg.fixed_loose && if cfg.flat { !cfg.check_reads && fixed(1) >= 3 } else { fixed(0) > 0 };
         let (copy_index, copies) = copies_of(arena, &region, &layout, copied, cfg.hash);
         let leaving = arena.list(region.blocks.len());
         let why = if plan.past { (Why::Room, 0) } else { (Why::Emitted, 0) };
@@ -3260,12 +3261,12 @@ impl<'a> Emitter<'a> {
             };
             if let Some(streams) = planned {
                 let stores = stores_any(&streams);
-                if !stores && reads_alone(code) {
+                if !stores && !self.cfg.check_reads && reads_alone(code) {
                     self.streams = streams;
                     self.emit_read_loop(&block, index);
                     return;
                 }
-                if stores {
+                if stores || self.cfg.check_reads {
                     self.streams = streams;
                     self.emit_hoisted_loop(&block, index);
                     return;
@@ -3297,7 +3298,8 @@ impl<'a> Emitter<'a> {
         start_of[1] = descriptors.len() as i32;
         let sources = Sources { start_of, descriptors, longest: descriptors.len() };
         self.plans[CHECKED_PLAN] = plan_windows(self.arena, &region,
-            Asked { sources, edges: None, heads: T::none() });
+            Asked { sources, edges: None, heads: T::none(),
+                check_reads: self.cfg.check_reads });
     }
 
     /// Opens a turn's way back: the budget is looked at, the result owed is paid.
@@ -3654,7 +3656,7 @@ impl<'a> Emitter<'a> {
         const ABOVE: u8 = 7;
         let next = &self.region.blocks[falls];
         let code = self.region.code(block);
-        if self.x87.active || next.exit.table == 0 || next.count != 1 || code.len() < 2 {
+        if self.x87.active || self.cfg.check_reads || next.exit.table == 0 || next.count != 1 || code.len() < 2 {
             return false;
         }
         let table = self.region.tables[next.exit.table - 1];
