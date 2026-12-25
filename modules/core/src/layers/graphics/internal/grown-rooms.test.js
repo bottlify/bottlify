@@ -122,6 +122,8 @@ test('what owners made of their rooms is on the memory\'s buffer too: a frame\'s
     const lock = buffer.lock(0, 64, 0);
     lock.data.fill(7);
     buffer.unlock(lock);
+    // Held as the memory grows, and written after.
+    const open = buffer.lock(64, 64, 0);
     /** @type {import('../d3d10/device.js').DeviceRequest11} */
     const out = { wantDevice: true, wantContext: true };
     assert.equal(D3D11CreateDevice(null, 1, null, 0, null, out, { holds: scratches.hold }), S_OK);
@@ -146,6 +148,9 @@ test('what owners made of their rooms is on the memory\'s buffer too: a frame\'s
     assert.ok(slot.floats().buffer === now);
     assert.deepEqual([...slot.floats()], [...floats]);
     assert.ok(pool.address(floats), 'a view a recording has from before is still its own');
+    assert.ok(open.bytes.buffer === now && open.data.buffer === now);
+    buffer.unlock(open);
+    assert.ok(open.bytes.buffer !== now, 'a lock ended keeps nothing');
     assert.ok(buffer.bytes(0, 64).buffer === now);
     assert.ok(buffer.bytes(0, 64).every((/** @type {number} */ byte)=>byte === 7));
     scratches.releaseAll();

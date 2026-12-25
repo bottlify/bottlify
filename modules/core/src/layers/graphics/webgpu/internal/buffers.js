@@ -254,6 +254,18 @@ class Lease {
         this.view = null;
     }
 
+    /** Unlocked: the bytes it was over are let go of, its place and length stay to be read. */
+    empty(){
+        this.bytes = EMPTY;
+        this.view = null;
+    }
+
+    /** The same bytes on another of the memory's buffers. @param {Uint8Array} bytes */
+    over(bytes){
+        this.bytes = bytes;
+        this.view = null;
+    }
+
     /**
      * The whole of the lock written, from `source`'s bytes `from` to `to`. A few are moved one by
      * one: a view of each side for sixty bytes of constants is more made than moved.
@@ -456,6 +468,7 @@ class DynamicBuffer {
     #renews(room){
         room.renewed = buffer=>{
             this.#shadow = onNow(this.#shadow, buffer);
+            this.#held && this.#lease?.over(this.#shadow);
         };
     }
 
@@ -890,6 +903,7 @@ class DynamicBuffer {
             this.#rewritten(start, end - start);
         }
         this.#held = null;
+        this.#lease?.empty();
         this.#touch();
         if (this.#options.source)
         {
