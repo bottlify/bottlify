@@ -443,7 +443,8 @@ const NO_ERROR = ()=>0;
  *        Where a host call's time is accounted. Optional: this layer is
  *        testable without one, and a phase nobody reads is work nobody asked
  *        for.
- * @param {(call: { entry: number, args?: number[] }) => number | undefined} [deps.inPlace]
+ * @param {(call: import('../../../system/steps.js').GuestCall | Promise<any>) =>
+ *        number | undefined} [deps.inPlace]
  *        What a driven step's guest call is answered with in place, with no
  *        entry into the guest (`answerInPlace` of the vtables), or undefined
  *        for one that goes in.
@@ -1338,6 +1339,44 @@ class Dispatcher {
     }
 
     /**
+     * Steps a handler answered with: the first runs here, in the call. Those that
+     * enter the guest for nothing answer now; the rest the bridge runs in this slice.
+     *
+     * @param {import('./drive.js').Driven} driven @param {number} at  Its slot in the ring.
+     * @param {Entry | null} entry  Null for the steps an exception is raised by.
+     * @returns {any} the answer, or what it is to come from, as `kinds` says of the call
+     */
+    begin(driven, at, entry){
+        let first = driven.steps.next();
+        const inPlace = this.inPlace;
+        if (inPlace)
+        {
+            for (let answered; !first.done && (answered = inPlace(first.value)) !== undefined;)
+            {
+                first = driven.steps.next(answered | 0);
+            }
+        }
+        this.kinds[at] = WAITING;
+        if (!first.done)
+        {
+            if (entry !== null && this.guestFault !== null && !entry.hook)
+            {
+                driven.raises = entry.raisesLate ??= this.lateRaise(entry.name);
+            }
+            driven.first = first.value;
+            return driven;
+        }
+        if (typeof first.value === 'object')
+        {
+            // Where the thread goes on, or a promise: taken as a promise's answer is.
+            return Promise.resolve(first.value);
+        }
+        this.kinds[at] = ANSWERED;
+        this.answers[at] = Number(first.value);
+        return first.value;
+    }
+
+    /**
      * The answer of a call there was no memory for, as Windows gives it, and never the end
      * of the run: by the function's type or its `noRoom`, the last error saying why where
      * the answer does not. Said once a function and counted (`diagnostics`); a function
@@ -1619,32 +1658,8 @@ class Dispatcher {
             }
             else if (isDriven(result))
             {
-                // Steps: the first runs here, while the call still holds the
-                // processor. Steps that call the guest for nothing answer now,
-                // as a plain handler does -- those whose every call is answered
-                // in place too; the rest the bridge runs on in this slice.
-                let first = result.steps.next();
-                const inPlace = this.inPlace;
-                if (inPlace)
-                {
-                    for (let answered; !first.done
-                        && (answered = inPlace(first.value)) !== undefined;)
-                    {
-                        first = result.steps.next(answered | 0);
-                    }
-                }
-                if (first.done)
-                {
-                    result = first.value;
-                    kinds[at] = ANSWERED;
-                    this.answers[at] = Number(result);
-                }
-                else
-                {
-                    result.first = first.value;
-                    kinds[at] = WAITING;
-                    late = true;
-                }
+                result = this.begin(result, at, entry);
+                late = kinds[at] === WAITING;
             }
             else if (typeof (/** @type {any} */ (result))?.then === 'function')
             {
@@ -1684,7 +1699,11 @@ class Dispatcher {
             {
                 result = this.guestFault(Object.assign(e, { call: entry.name }));
                 kinds[at] = WAITING;
-                late = true;
+                if (isDriven(result))
+                {
+                    result = this.begin(result, at, null);
+                }
+                late = kinds[at] === WAITING;
             }
         }
         finally

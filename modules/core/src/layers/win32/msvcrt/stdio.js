@@ -495,10 +495,10 @@ export function createStdioFunctions(host){
      * read. A scan that needed more is run again over more, and only the last
      * run's stores are made.
      *
-     * @param {Stream} stream @param {string} format @param {number[]} pointers
+     * @param {Stream} stream @param {string} format @param {(index: number) => number} pointerAt
      * @returns {number | Promise<number>}
      */
-    const scanStream = (stream, format, pointers)=>{
+    const scanStream = (stream, format, pointerAt)=>{
         const store = createScanStore(host);
         let text = '';
         let ended = false;
@@ -518,7 +518,7 @@ export function createStdioFunctions(host){
                 };
                 const progress = { consumed: 0, starved: false };
                 let taken = 0;
-                const assigned = runScan(text, format, ()=>pointers[taken++] ?? 0, deferred,
+                const assigned = runScan(text, format, ()=>pointerAt(taken++), deferred,
                     { progress });
                 if (!progress.starved || ended)
                 {
@@ -1503,15 +1503,16 @@ export function createStdioFunctions(host){
          * The count of wide characters written, or -1. In this family %s is a
          * wide string and %S a narrow one.
          */
-        fwprintf: variadic('int fwprintf(FILE *stream, const wchar_t *format, ...)', args=>{
-            const stream = argument(args[0]);
-            return stream ? printWide(stream, args[1], args.slice(2)) : -1;
-        }),
+        fwprintf: variadic('int fwprintf(FILE *stream, const wchar_t *format, ...)',
+            ([file, format], rest)=>{
+                const stream = argument(file);
+                return stream ? printWide(stream, format, rest.slots()) : -1;
+            }),
 
         /** Fwprintf on stdout. */
-        wprintf: variadic('int wprintf(const wchar_t *format, ...)', args=>{
+        wprintf: variadic('int wprintf(const wchar_t *format, ...)', ([format], rest)=>{
             const stream = standardStream(1);
-            return stream ? printWide(stream, args[0], args.slice(1)) : -1;
+            return stream ? printWide(stream, format, rest.slots()) : -1;
         }),
 
         /** The descriptor, as the macro reads `_file`. */
@@ -1525,30 +1526,31 @@ export function createStdioFunctions(host){
          * scanf over what the stream reads, consuming no more of it than the
          * scan did.
          */
-        fscanf: variadic('int fscanf(FILE *stream, const char *format, ...)', args=>{
-            const stream = argument(args[0]);
-            if (!stream || wholeAddress(args[1]) === 0)
-            {
-                fail(EINVAL);
-                return EOF;
-            }
-            return narrowRefused(stream) ? EOF
-                : scanStream(stream, narrowAt(args[1]), args.slice(2));
-        }),
+        fscanf: variadic('int fscanf(FILE *stream, const char *format, ...)',
+            ([file, format], rest)=>{
+                const stream = argument(file);
+                if (!stream || wholeAddress(format) === 0)
+                {
+                    fail(EINVAL);
+                    return EOF;
+                }
+                return narrowRefused(stream) ? EOF
+                    : scanStream(stream, narrowAt(format), rest.pointer);
+            }),
 
-        fprintf: variadic('int fprintf(FILE *stream, const char *format, ...)', args=>{
-            const stream = argument(args[0]);
-            return stream ? printTo(stream, args[1], args.slice(2)) : EOF;
-        }),
+        fprintf: variadic('int fprintf(FILE *stream, const char *format, ...)',
+            ([file, format], rest)=>{
+                const stream = argument(file);
+                return stream ? printTo(stream, format, rest.slots()) : EOF;
+            }),
 
         /**
          * fprintf on stdout, so a program that moved stdout with freopen
-         * finds the text where it moved it. The variadic arguments sit above
-         * the format on the caller's stack and arrive as the tail of `args`.
+         * finds the text where it moved it.
          */
-        printf: variadic('int printf(const char *format, ...)', args=>{
+        printf: variadic('int printf(const char *format, ...)', ([format], rest)=>{
             const stream = standardStream(1);
-            return stream ? printTo(stream, args[0], args.slice(1)) : EOF;
+            return stream ? printTo(stream, format, rest.slots()) : EOF;
         }),
 
         /** The string and a newline on stdout: 0, or EOF. */

@@ -102,7 +102,11 @@ const PIPES = ['create', 'open', 'query', 'wait', 'read', 'write', 'peek', 'conn
 /** What a process asks of the run's file-security store (`named-security.js`). */
 const FILE_SECURITY = ['get', 'set'];
 
-/** What a process answers about its own windows (`directory.js`'s `WindowEndpoint`). */
+/**
+ * What a process answers about its own windows (`directory.js`'s `WindowEndpoint`). None touches
+ * the guest's memory: the run's thread stands still for the answer, and may be the one thread
+ * that brings the page such a touch would wait for.
+ */
 const ENDPOINT = ['find', 'describe', 'post', 'send', 'answer', 'withdraw', 'lostForeground',
     'activate'];
 
