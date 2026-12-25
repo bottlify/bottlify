@@ -5558,7 +5558,8 @@ export function createCorkHost(config){
         },
         /**
          * Opens or closes pages to the program, as a reservation's commit and
-         * VirtualProtect do: a closed one faults any access, with its address.
+         * VirtualProtect do: a closed one faults any access, with its address. A page the
+         * program closes itself takes `readsDenied` too, or flat reads by it go on untested.
          * Not with `checkReads: false`, where translated reads never test -- a
          * translated read would wrap into RAM where the interpreter faults, the
          * same instruction answering two ways for the whole run; left unset,
