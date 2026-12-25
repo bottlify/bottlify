@@ -12,12 +12,9 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { GDI, PICTURE, onceProgram } from '../../../tools/fixtures/once-programs.mjs';
+import { GDI, LET_GO, PICTURE, onceProgram } from '../../../tools/fixtures/once-programs.mjs';
 import { createApp } from './app.js';
 import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.fixture.js';
-
-/** Past the time a desktop draw is held back for a paint pass (`call-later.js`). */
-const LATE = 700;
 
 for (const api of ['d3d8', 'd3d9', 'd3d11', 'ddraw7', 'd3d7'])
 {
@@ -32,28 +29,35 @@ for (const api of ['d3d8', 'd3d9', 'd3d11', 'ddraw7', 'd3d7'])
                 screen: { width: 640, height: 480, bitsPerPixel: 32 },
                 device: { device: gpu.device, queue: gpu.queue, screen: gpu.screen,
                     canvas: gpu.canvas, adapter: {}, now: ()=>performance.now() } });
+            let letGo = false;
+            app.on('debug', (/** @type {{ text: string }} */ { text })=>{
+                letGo ||= text.includes(LET_GO);
+            });
             const over = app.run().catch(()=>{});
             const pixel = ()=>{
                 const [blue, green, red] = gpu.screen.getCurrentTexture().bytes ?? [];
                 return red << 16 | green << 8 | blue;
             };
-            /** @param {number} colour @param {string} what */
-            const until = async(colour, what)=>{
+            /**
+             * @param {number} colour @param {string} what
+             * @param {(seen: number) => void} [meanwhile]
+             */
+            const until = async(colour, what, meanwhile)=>{
                 const deadline = performance.now() + 20_000;
-                while (pixel() !== colour)
+                for (let seen = pixel(); seen !== colour; seen = pixel())
                 {
-                    assert.ok(performance.now() < deadline, `${what}: ${pixel().toString(16)}`);
+                    meanwhile?.(seen);
+                    assert.ok(performance.now() < deadline, `${what}: ${seen.toString(16)}`);
                     await new Promise(resolve=>setTimeout(resolve, 5));
                 }
             };
             try
             {
                 await until(PICTURE, 'its picture');
-                // The program sleeps longer than that between the two.
-                await new Promise(resolve=>setTimeout(resolve, LATE));
-                assert.equal(pixel().toString(16), PICTURE.toString(16),
-                    'the desktop\'s late paint is not over it');
-                await until(GDI, 'GDI\'s after it');
+                // The desktop's late paint falls while the picture stands, and is not over it.
+                await until(GDI, 'GDI\'s after it', seen=>assert.ok(letGo || seen === PICTURE,
+                    `${seen.toString(16)} is over the picture`));
+                assert.ok(letGo, 'the program was heard');
             }
             finally
             {
