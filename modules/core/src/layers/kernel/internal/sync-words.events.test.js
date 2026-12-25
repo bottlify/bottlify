@@ -11,7 +11,7 @@ import { bytesMadeIn } from '../../graphics/opengl/allocation-by-file.fixture.js
 import { EVENT_WORD, createSyncWords } from './sync-words.js';
 import { EVENT_TAG, HANDLE_WORD, createHandleWords } from './handle-words.js';
 import { createHandleTable } from './handles.js';
-import { SyncKind, createSyncObjects } from './sync.js';
+import { NOBODY, SyncKind, createSyncObjects } from './sync.js';
 
 const BASE = 0x1000;
 const TABLE = 0x10000;
@@ -122,7 +122,8 @@ test('an event another process holds has no word, nor one past the room', ()=>{
     assert.equal(first.word, BASE);
     assert.equal(second.word, undefined, 'past the room');
     assert.equal(second.signalled, true, 'its state the host\'s, as before');
-    const standIn = { kind: 'event', manualReset: false, signalled: false, waiters: [], remote: 7 };
+    const standIn = { kind: 'event', manualReset: false, signalled: false, waiters: NOBODY,
+        remote: 7 };
     events.made(standIn);
     assert.equal(/** @type {any} */ (standIn).word, undefined);
 });

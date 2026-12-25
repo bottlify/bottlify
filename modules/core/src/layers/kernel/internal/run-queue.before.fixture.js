@@ -11,6 +11,7 @@
  * stood in the way of those coming back to the front (`toFront`).
  */
 
+import { Line } from '../../../system/line.js';
 import { ThreadState, absolutePriority, pinOf } from './thread-state.js';
 
 /** @param {(thread: any) => Float64Array} rowOf @param {number} had
@@ -39,10 +40,10 @@ export function createWalkedQueue(rowOf, had){
         return threads;
     };
     return {
-        get taking(){ return threads.filter(takesPart); },
+        get taking(){ return Line.of(threads.filter(takesPart)); },
         get passedOver(){
-            return threads.filter(thread=>thread.resumedSinceRan === true
-                && thread.suspendCount > 0 && thread.state === ThreadState.READY);
+            return Line.of(threads.filter(thread=>thread.resumedSinceRan === true
+                && thread.suspendCount > 0 && thread.state === ThreadState.READY));
         },
         join(thread){ threads.push(thread); },
         changed(){},
@@ -68,9 +69,10 @@ export function createWalkedQueue(rowOf, had){
             moveTo(thread, at);
         },
         hadMore(){},
-        mostHad: (thread, level)=>live().filter(other=>other !== thread
-            && absolutePriority(other.priority) >= level)
-            .reduce((most, other)=>Math.max(most, rowOf(other)[had]), 0),
+        hadMost: (thread, level)=>live().filter(other=>other !== thread
+            && absolutePriority(other.priority) >= level && rowOf(other)[had] > 0)
+            .reduce((most, other)=>(most !== null && rowOf(most)[had] >= rowOf(other)[had]
+                ? most : other), /** @type {any} */ (null)),
         continuesLate: ()=>live().some(thread=>thread.hostContinues && thread.awaitingHost),
         naming: index=>live().filter(({ affinityMask: mask })=>mask !== undefined
             && (mask >>> index & 1) === 1).length,

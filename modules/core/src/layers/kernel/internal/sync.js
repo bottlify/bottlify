@@ -16,6 +16,28 @@
 
 import { HANDLE_CHANGE } from './handles.js';
 import { createContention } from './contention.js';
+import { Line } from '../../../system/line.js';
+
+/**
+ * The queue of every object no thread has waited on yet: one for all, which takes nobody.
+ * @extends {Line<any>}
+ */
+class Nobody extends Line {
+    push(){
+        throw new Error('kernel: a thread queues for an object by enqueue()');
+    }
+}
+export const NOBODY = /** @type {Line<any>} */ (new Nobody());
+
+/** A thread, or another process's stand-in, stands in an object's queue.
+ * @param {any} object @param {any} thread */
+export const enqueue = (object, thread)=>{
+    if (object.waiters === NOBODY)
+    {
+        object.waiters = new Line();
+    }
+    object.waiters.push(thread);
+};
 
 /**
  * A local thread or a stand-in on a link leaves the same queue.
@@ -27,16 +49,9 @@ export function unqueue(thread, object){
     {
         return;
     }
-    const queue = object.waiters;
-    const at = queue.indexOf(thread);
-    if (at >= 0)
+    if (object.waiters.remove(thread) && object.handleRefs === 0)
     {
-        queue.copyWithin(at, at + 1);
-        queue.pop();
-        if (object.handleRefs === 0)
-        {
-            object[HANDLE_CHANGE]?.(object, 0);
-        }
+        object[HANDLE_CHANGE]?.(object, 0);
     }
 }
 
@@ -358,20 +373,19 @@ export function createSyncObjects({ scheduler, remote = null, words = null,
      */
     const forsake = (object, ours)=>{
         // A name is not always a sync object's: a section's has no queue.
-        if (!Array.isArray(object?.waiters))
+        if (!(object?.waiters instanceof Line))
         {
             return;
         }
         const queue = object.waiters;
-        let kept = 0;
-        for (let i = 0; i < queue.length; i++)
+        for (let i = queue.length - 1; i >= 0; i--)
         {
-            if (!ours(queue[i]))
+            const thread = queue.at(i);
+            if (ours(thread))
             {
-                queue[kept++] = queue[i];
+                queue.remove(thread);
             }
         }
-        queue.length = kept;
         if (object.handleRefs === 0)
         {
             object[HANDLE_CHANGE]?.(object, 0);
@@ -490,7 +504,7 @@ export function createSyncObjects({ scheduler, remote = null, words = null,
         const queue = object.waiters;
         for (let i = 0; i < queue.length; i++)
         {
-            const thread = queue[i];
+            const thread = queue.at(i);
             // A suspended waiter is not waiting while it is suspended: what it
             // took it could not use, and whoever else waits would starve for
             // as long as it stays suspended. It stays queued, and `retry`
@@ -669,7 +683,7 @@ export function createSyncObjects({ scheduler, remote = null, words = null,
         {
             if (!object.remote)
             {
-                object.waiters.push(thread);
+                enqueue(object, thread);
             }
         }
         scheduler.block(thread, label, timed);
@@ -766,7 +780,7 @@ export function createSyncObjects({ scheduler, remote = null, words = null,
         {
             const object = {
                 kind: SyncKind.EVENT, name: name ?? 'event',
-                manualReset, waiters: [], signalled,
+                manualReset, waiters: NOBODY, signalled,
             };
             if (runOwned)
             {
@@ -787,7 +801,7 @@ export function createSyncObjects({ scheduler, remote = null, words = null,
         createMutex({ name, runOwned = false, handleOwned = false, owner = null } = {}){
             const object = {
                 kind: SyncKind.MUTEX, name: name ?? 'mutex',
-                owner: null, recursion: 0, abandoned: false, waiters: [],
+                owner: null, recursion: 0, abandoned: false, waiters: NOBODY,
             };
             if (!runOwned)
             {
@@ -817,7 +831,7 @@ export function createSyncObjects({ scheduler, remote = null, words = null,
             }
             const object = {
                 kind: SyncKind.SEMAPHORE, name: name ?? 'semaphore',
-                count: initial, maximum, waiters: [],
+                count: initial, maximum, waiters: NOBODY,
             };
             if (runOwned)
             {
@@ -842,7 +856,7 @@ export function createSyncObjects({ scheduler, remote = null, words = null,
         createTimer({ manualReset = false, name } = {}){
             const object = {
                 kind: SyncKind.TIMER, name: name ?? 'timer',
-                manualReset, signalled: false, waiters: [],
+                manualReset, signalled: false, waiters: NOBODY,
                 due: null, period: 0, token: null,
                 /** @type {((at: number) => void) | null} */
                 fired: null,
@@ -934,7 +948,7 @@ export function createSyncObjects({ scheduler, remote = null, words = null,
             for (let i = 0; i < count; i++)
             {
                 const one = set ? set.objects[i] : thread.queuedOn;
-                const ready = one && !(one.remote && remote) && one.waiters.includes(thread)
+                const ready = one && !(one.remote && remote) && one.waiters.indexOf(thread) >= 0
                     && (isSignalled(one) || owns(one, thread));
                 if (set?.all)
                 {
@@ -998,7 +1012,7 @@ export function createSyncObjects({ scheduler, remote = null, words = null,
             }
             thread.waitSet = null;
             thread.queuedOn = object;
-            object.waiters.push(thread);
+            enqueue(object, thread);
             scheduler.block(thread, labelOf(object), timed);
             return null;
         },
@@ -1078,9 +1092,9 @@ export function createSyncObjects({ scheduler, remote = null, words = null,
                 thread.waitSet = { objects: objects_, all: true };
                 for (const object of objects_)
                 {
-                    if (!object.waiters.includes(thread))
+                    if (object.waiters.indexOf(thread) < 0)
                     {
-                        object.waiters.push(thread);
+                        enqueue(object, thread);
                     }
                 }
                 // Named rather than counted: "all of 2 objects" is the one thing
@@ -1134,7 +1148,7 @@ export function createSyncObjects({ scheduler, remote = null, words = null,
             thread.waitSet = { objects: objects_, all: false };
             for (const object of objects_)
             {
-                object.waiters.push(thread);
+                enqueue(object, thread);
             }
             scheduler.block(thread, `any of ${describeSet(objects_)}`, timed);
             return null;

@@ -19,6 +19,13 @@ export class Line {
         this.length = 0;
     }
 
+    /** @template T @param {T[]} values @returns {Line<T>} */
+    static of(values){
+        const line = new Line();
+        values.forEach(value=>line.push(value));
+        return line;
+    }
+
     /** @param {T} value */
     push(value){
         if (this.length === this.places.length)
@@ -70,6 +77,55 @@ export class Line {
         const from = at < 0 ? at + this.length : at;
         return /** @type {T} */ (from >= 0 && from < this.length
             ? this.places[(this.first + from) & this.places.length - 1] : undefined);
+    }
+
+    /** Its place from the oldest, or -1. @param {T} value */
+    indexOf(value){
+        for (let at = 0; at < this.length; at++)
+        {
+            if (this.at(at) === value)
+            {
+                return at;
+            }
+        }
+        return -1;
+    }
+
+    /** Puts one in before what stands at a place. @param {number} at @param {T} value */
+    insert(at, value){
+        this.push(value);
+        const { places, first } = this;
+        const last = places.length - 1;
+        for (let to = this.length - 1; to > at; to--)
+        {
+            places[(first + to) & last] = places[(first + to - 1) & last];
+        }
+        places[(first + at) & last] = value;
+    }
+
+    /** Takes one out, wherever it stands. @param {T} value @returns {boolean} whether it was in */
+    remove(value){
+        const found = this.indexOf(value);
+        if (found < 0)
+        {
+            return false;
+        }
+        const { places, first } = this;
+        const last = places.length - 1;
+        for (let at = found; at < this.length - 1; at++)
+        {
+            places[(first + at) & last] = places[(first + at + 1) & last];
+        }
+        this.pop();
+        return true;
+    }
+
+    /** Lets all of them go. */
+    clear(){
+        while (this.length > 0)
+        {
+            this.pop();
+        }
     }
 
     /** All of them, the oldest first, for a report. @returns {T[]} */

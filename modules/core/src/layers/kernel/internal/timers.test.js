@@ -50,7 +50,7 @@ function harness(){
         skipTo: deadline=>{
             const jump = Math.max(0, deadline - clock);
             clock = deadline;
-            return jump;
+            return jump > 0;
         },
     });
     const sync = createSyncObjects({ scheduler: sched });

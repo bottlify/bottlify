@@ -1186,7 +1186,7 @@ test('a thread parked on a host call is not a candidate for a turn', ()=>{
         skipTo: deadline=>{
             const jump = Math.max(0, deadline - clock);
             clock = deadline;
-            return jump;
+            return jump > 0;
         },
     });
 
@@ -1223,7 +1223,7 @@ test('a thread a timed wait wakes, pinned to an executor still opening, is waite
         skipTo: deadline=>{
             const jump = Math.max(0, deadline - clock);
             clock = deadline;
-            return jump;
+            return jump > 0;
         },
     });
     const main = sched.create({ entry: 0x1000, stackTop: 0x2000, tebAddress: 0, name: 'main' });
@@ -2334,7 +2334,7 @@ function besideLong({ others, home, first = 'long', ms: length = 1000, fillerBes
         skipTo: (/** @type {number} */ deadline)=>{
             const skipped = Math.max(0, deadline - wall);
             wall += skipped;
-            return skipped;
+            return skipped > 0;
         } });
     const long = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'long' });
     long.home = home;

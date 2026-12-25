@@ -15,6 +15,7 @@
  */
 
 import { ThreadState, absolutePriority, pinOf } from './thread-state.js';
+import { Line } from '../../../system/line.js';
 
 /** Between two places given at the queue's back, for the ones put between them later. */
 const STEP = 2 ** 20;
@@ -49,16 +50,6 @@ class Place {
     }
 }
 
-/** @param {any[]} list @param {any} thread */
-const takeOut = (list, thread)=>{
-    const last = list.length - 1;
-    for (let at = list.indexOf(thread); at < last; at++)
-    {
-        list[at] = list[at + 1];
-    }
-    list.pop();
-};
-
 /**
  * @param {(thread: any) => Float64Array} rowOf  a thread's times
  * @param {number} had  which of them is the host ms it has had of the processors: compared in
@@ -69,12 +60,12 @@ export function createRunQueue(rowOf, had){
     let head = null;
     /** @type {Place | null} */
     let tail = null;
-    /** Ready or running, and neither suspended nor held in a host call: in order. @type {any[]} */
-    const taking = [];
-    /** Those a host call that has not answered holds. @type {any[]} */
-    const heldInHost = [];
-    /** Resumed and suspended again without a slice between. @type {any[]} */
-    const passedOver = [];
+    /** Ready or running, and neither suspended nor held in a host call: in order. @type {Line<any>} */
+    const taking = new Line();
+    /** Those a host call that has not answered holds. @type {Line<any>} */
+    const heldInHost = new Line();
+    /** Resumed and suspended again without a slice between. @type {Line<any>} */
+    const passedOver = new Line();
     /** How many are ready, and how many whose state says so, suspended and held ones too. */
     let ready = 0;
     let standing = 0;
@@ -149,12 +140,11 @@ export function createRunQueue(rowOf, had){
     /** Into `taking` at its place. @param {Place} place */
     const enlist = place=>{
         let at = taking.length;
-        taking.push(place.thread);
-        for (; at > 0 && taking[at - 1].place.order > place.order; at--)
+        while (at > 0 && taking.at(at - 1).place.order > place.order)
         {
-            taking[at] = taking[at - 1];
+            at--;
         }
-        taking[at] = place.thread;
+        taking.insert(at, place.thread);
     };
     /** @param {Place} place @param {Place | null} next */
     const move = (place, next)=>{
@@ -162,7 +152,7 @@ export function createRunQueue(rowOf, had){
         link(place, next);
         if (place.takes)
         {
-            takeOut(taking, place.thread);
+            taking.remove(place.thread);
             enlist(place);
         }
     };
@@ -232,7 +222,7 @@ export function createRunQueue(rowOf, had){
             }
             else
             {
-                takeOut(taking, thread);
+                taking.remove(thread);
             }
         }
         if (held !== place.listedHeld)
@@ -244,7 +234,7 @@ export function createRunQueue(rowOf, had){
             }
             else
             {
-                takeOut(heldInHost, thread);
+                heldInHost.remove(thread);
             }
         }
         const passed = suspended && state === ThreadState.READY && thread.resumedSinceRan === true;
@@ -257,7 +247,7 @@ export function createRunQueue(rowOf, had){
             }
             else
             {
-                takeOut(passedOver, thread);
+                passedOver.remove(thread);
             }
         }
     };
@@ -284,9 +274,9 @@ export function createRunQueue(rowOf, had){
 
     return {
         /** The threads ready or running that no suspension and no host call holds, in order:
-         * read in place, and not across a change of any thread. @type {readonly any[]} */
+         * read in place, and not across a change of any thread. @type {Line<any>} */
         taking,
-        /** Those resumed and suspended again without a slice between. @type {readonly any[]} */
+        /** Those resumed and suspended again without a slice between. @type {Line<any>} */
         passedOver,
 
         /** Puts a new thread at the back. @param {any} thread */
@@ -414,11 +404,13 @@ export function createRunQueue(rowOf, had){
             }
         },
         /**
-         * The most a live thread of a priority or above, other than `thread`, has had.
+         * The live thread of a priority or above, other than `thread`, that has had the most;
+         * null where there is none that had any.
          * @param {any} thread @param {number} level
          */
-        mostHad(thread, level){
+        hadMost(thread, level){
             let ms = 0;
+            let found = null;
             for (let at = level; at < LEVELS; at++)
             {
                 const by = most[at] === thread ? second[at] : most[at];
@@ -426,15 +418,16 @@ export function createRunQueue(rowOf, had){
                 if (its !== null && its[had] > ms)
                 {
                     ms = its[had];
+                    found = by;
                 }
             }
-            return ms;
+            return found;
         },
         /** Whether a thread's host call, still to answer, owes it the processor. */
         continuesLate(){
             for (let at = 0; at < heldInHost.length; at++)
             {
-                if (heldInHost[at].hostContinues)
+                if (heldInHost.at(at).hostContinues)
                 {
                     return true;
                 }
@@ -454,9 +447,9 @@ export function createRunQueue(rowOf, had){
             }
             head = null;
             tail = null;
-            taking.length = 0;
-            heldInHost.length = 0;
-            passedOver.length = 0;
+            taking.clear();
+            heldInHost.clear();
+            passedOver.clear();
             byId.clear();
             most.fill(null);
             second.fill(null);

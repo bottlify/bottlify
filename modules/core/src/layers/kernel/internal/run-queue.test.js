@@ -80,7 +80,7 @@ function queued(names){
     {
         queue.join(thread);
     }
-    return { queue, threads, order: ()=>queue.taking.map(({ name })=>name).join('') };
+    return { queue, threads, order: ()=>queue.taking.list().map(({ name })=>name).join('') };
 }
 
 test('one back from a wait goes behind those back before it, over one that ended', ()=>{

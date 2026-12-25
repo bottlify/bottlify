@@ -163,7 +163,7 @@ export function runProgram(schedule, draw, { executors, ends, timed, turns = 400
         skipTo: (/** @type {number} */ deadline)=>{
             const skipped = Math.max(0, deadline - wall);
             wall += skipped;
-            return skipped;
+            return skipped > 0;
         } });
     for (let at = 0; at < 6; at++)
     {

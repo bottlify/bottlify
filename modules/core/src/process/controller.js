@@ -469,7 +469,7 @@ export function processController(deps){
                         // Looking cost several thousand clamped timeouts a run.
                         const due = wait.timer && fetching() === 0
                             ? nextTimerDue() : null;
-                        if (due !== null && clock.skipTo(due) > 0)
+                        if (due !== null && clock.skipTo(due))
                         {
                             journal.end(wait.phase);
                             continue;
