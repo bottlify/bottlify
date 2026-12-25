@@ -6,10 +6,11 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { Session } from 'node:inspector/promises';
 import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { Convention } from './conventions.js';
 import { createParking, isParkedCall } from './parking.js';
-import { createDispatcher } from './dispatch.js';
+import { argumentArray, createDispatcher } from './dispatch.js';
 import { LONG_RSP, longMachine as machine64 } from './long-machine.fixture.js';
 import { WRITER_COLUMNS, WRITER_COUNTS, createWriterAccount } from '../../memory/internal/writers.js';
 import { RoomRefused, createTableMemory, openTable } from '@bottlify/cellar';
@@ -2456,4 +2457,44 @@ test('a report\'s string whose page cannot be brought back is no string, the rep
     assert.deepEqual([call.name, call.strings], ['X!Named', [null]]);
     error = new Error('of the host');
     assert.throws(()=>dispatcher.peekString(0x5000), /of the host/);
+});
+
+test('a handler that takes its arguments apart makes nothing of them, compiled or not', async()=>{
+    const args = argumentArray(4);
+    args.splice(0, 4, 0x10, 0x90000000, 3, 4);
+    assert.deepEqual([...args], [0x10, 0x90000000, 3, 4]);
+    // As handlers read them: a word passed over, fewer than there are, more, a rest, a loop.
+    /** @type {((list: any) => unknown)[]} */
+    const read = [([a, , c])=>[a, c], ([a, b, c, d, e = 7])=>[a, b, c, d, e],
+        ([a, ...rest])=>[a, rest], (/** @type {number[]} */ list)=>list.map(one=>one + 1)];
+    assert.deepEqual(read.map(handler=>handler(args)), [[0x10, 3], [0x10, 0x90000000, 3, 4, 7],
+        [0x10, [0x90000000, 3, 4]], [0x11, 0x90000001, 4, 5]]);
+    let sum = 0;
+    for (const one of args)
+    {
+        sum += one;
+    }
+    assert.equal(sum, 0x90000017);
+    assert.deepEqual([[...argumentArray(0)], Object.keys(args).length], [[], 4]);
+
+    // Each handler called a few times, as in a load: none is compiled for long.
+    const session = new Session();
+    session.connect();
+    const made = async(/** @type {number[]} */ list)=>{
+        const handlers = Array.from({ length: 100 }, ()=>
+            new Function('return ([a, , c])=>a ^ c')());
+        await session.post('HeapProfiler.startSampling', { samplingInterval: 64,
+            includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true });
+        for (let call = 0; call < 20_000; call++)
+        {
+            handlers[call % 100](list);
+        }
+        const { profile } = await session.post('HeapProfiler.stopSampling');
+        const total = (/** @type {any} */ node)=>node.children.reduce(
+            (/** @type {number} */ all, /** @type {any} */ one)=>all + total(one), node.selfSize);
+        return total(profile.head) / 20_000;
+    };
+    const [own, plain] = [await made(args.fill(5)), await made([1, 2, 3, 4])];
+    session.disconnect();
+    assert.ok(plain > 100 && own < 20, `${own} bytes a call, ${plain} of a list that brings none`);
 });

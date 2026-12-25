@@ -339,10 +339,33 @@ const chainCounts = chains=>[...chains].flatMap(([first, below])=>[...below].map
     ([second, count])=>/** @type {[string, number]} */ ([first === 0 ? ''
         : `0x${first.toString(16)}${second === 0 ? '' : `<0x${second.toString(16)}`}`, count])));
 
+/** What a list of arguments is read by (`argumentArray`), begun again at every reading. */
+class ArgumentsRead {
+    /** @param {number[]} list */
+    constructor(list){
+        this.list = list;
+        this.at = 0;
+        /** @type {number | undefined} */
+        this.value = undefined;
+        this.done = false;
+    }
+
+    /** Its own answer, as an iterator's is. */
+    next(){
+        const { list } = this;
+        this.done = this.at >= list.length;
+        this.value = this.done ? undefined : list[this.at++];
+        return this;
+    }
+}
+
 /**
- * Give a call exactly its argument words. A non-number first
- * keeps V8 from turning the whole list into doubles on a high address
- * and boxing every argument a handler reads.
+ * Give a call exactly its argument words. A non-number first keeps V8 from turning the whole
+ * list into doubles on a high address and boxing every argument a handler reads.
+ *
+ * A handler takes them apart in its parameters, `([handle, , pointer])=>`, by an iterator and an
+ * answer a word: 170 to 330 bytes a call for the ten thousand or so until V8 has compiled it.
+ * The list brings an iterator of its own, for one reading at a time.
  *
  * @param {number} count @returns {number[]}
  */
@@ -356,7 +379,11 @@ export const argumentArray = count=>{
     {
         words[index] = 0;
     }
-    return words;
+    const read = new ArgumentsRead(words);
+    return Object.defineProperty(words, Symbol.iterator, { value: ()=>{
+        read.at = 0;
+        return read;
+    } });
 };
 const TRAP_WEIGHT = Object.freeze({ weight: TRAP_SAMPLE });
 /** What a phase inside a timed crossing stands for: as many as the crossing (`innerBegin`). */
