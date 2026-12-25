@@ -256,8 +256,7 @@ export function placeLending(run, stash = reservedOf(run)){
  * @param {(detail: string) => void} options.lost  a read that did not end in time:
  *     the program writes over bytes the played side has not read
  * @param {() => void} [options.beforeWait]  sends what was lent and not sent, before a
- *     claim waits for a read: its copy found no room in the stash (Cellar's `beforeWait`);
- *     and before this thread waits for pages of the run, which the lends pin
+ *     claim waits for a read: its copy found no room in the stash (Cellar's `beforeWait`)
  * @param {() => boolean} [options.recordOpen]  whether a record is open, so nothing can be
  *     sent: a claim then waits for no lend not sent, which would never be read
  * @param {import('./read-back.js').Outside} [options.outside]  how a wait for the played side is
@@ -298,7 +297,7 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
     let closed = false;
     /** The figures as they stood at the end. @type {Record<string, any> | null} */
     let atEnd = null;
-    const figures = ()=>({ ...lender.figures(), ...refusals, ...forRoom,
+    const figures = ()=>({ ...lender.figures(), ...refusals,
         // Blocks let go of that wait for their reads: the program's heap counts them full.
         blocksLeaving: leaving.length, blocksLeavingBytes: leavingBytes,
         longWaits: watch?.figures() ?? 'not measured' });
@@ -333,12 +332,6 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
      */
     const refusals = { unplaced: 0, tooLong: 0, noSlot: 0, unpinned: 0, aheadRoomless: 0,
         stashRoomless: 0, stashedAtOnce: 0 };
-    /**
-     * What a wait for a page inside a call had copied, on the program's thread: how many times,
-     * the lends and their bytes, and the milliseconds in all and at the most.
-     */
-    const forRoom = { roomCopies: 0, roomCopiedLends: 0, roomCopiedBytes: 0, roomCopiesMs: 0,
-        roomCopyMsPeak: 0 };
     /**
      * A claim that could not wait - past its limit, or on a thread that may not block -
      * said as a loss; anything else thrown on.
@@ -460,11 +453,6 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
         }
         return true;
     };
-    /** The lends over a run copied, those the stash has room for. @param {number} place @param {number} length */
-    const stashRun = (place, length)=>{
-        lender.claim(place, length, NO_WAIT);
-        return true;
-    };
     /** @param {number} address @param {number} length */
     const claim = (address, length)=>{
         if (closed)
@@ -552,43 +540,6 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
         claim: (address, length)=>closed || claim(address, length),
         readsInPlace: lend=>!closed && lender.readsInPlace(lend),
         closed: ()=>closed,
-        send(){
-            if (closed || unsent.length === 0)
-            {
-                return;
-            }
-            if (!recordOpen())
-            {
-                beforeWait?.();
-                return;
-            }
-            // Half a call is never played: its lends, and those of the calls before it in the
-            // batch, are copied as far as the stash has room.
-            const before = forRoom.roomCopiedLends;
-            const began = performance.now();
-            for (let k = 0; k < unsent.length; k++)
-            {
-                const lend = unsent.at(k);
-                const slot = lend % LEND_SLOTS;
-                // One copied at an earlier look is passed by.
-                if (lender.readsInPlace(lend))
-                {
-                    eachRun(starts[slot], lengths[slot], stashRun);
-                    if (!lender.readsInPlace(lend))
-                    {
-                        forRoom.roomCopiedLends++;
-                        forRoom.roomCopiedBytes += lengths[slot];
-                    }
-                }
-            }
-            if (forRoom.roomCopiedLends > before)
-            {
-                const ms = performance.now() - began;
-                forRoom.roomCopies++;
-                forRoom.roomCopiesMs += ms;
-                forRoom.roomCopyMsPeak = Math.max(forRoom.roomCopyMsPeak, ms);
-            }
-        },
         look: null,
     };
     return {
