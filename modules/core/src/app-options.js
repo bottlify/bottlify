@@ -253,7 +253,9 @@
  * @property {number} [quantum]  Guest instructions per scheduler turn. Lowering
  *           it is what makes `sample` a profile rather than a rumour.
  * @property {{ cores?: number, eager?: boolean, placement?: 'spread' | 'concentrate',
- *           executorIdleMs?: number,
+ *           executorNeed?: Partial<
+ *               import('./layers/kernel/internal/executor-need.js').NeedRule>,
+ *           executorsAfterMs?: number,
  *           stretch?: boolean,
  *           outlived?: { space: (at: number, page: number, pages: number) => void,
  *               thread: (id: number) => void },
@@ -269,11 +271,12 @@
  *           them, one. On a page that cannot share memory the program runs on one and
  *           is told of one.
  *           Named, they all open before the program starts; automatic, each opens
- *           when a thread wants it, some tens of milliseconds before it runs one, so
- *           a program of one thread pays for none. `eager` says which outright.
- *           Either way an executor that runs no thread for `executorIdleMs` (10 s) is
- *           closed, and opened again when a thread wants it; the processors the
- *           program is told of stay `cores`.
+ *           once its threads have waited long enough for one (`executorNeed`, the
+ *           kernel's rule unless given), or at once for a thread bound to it.
+ *           `eager` says which outright. Either way one long spare is closed and may
+ *           open again; the processors the program is told of stay `cores`.
+ *           `executorsAfterMs`, a debugging switch: none past the process's own opens
+ *           sooner after the start, for a run that measures what opening one costs.
  *           `stretch`: a stretch of the run can be recorded (`debug.stretch`), for a
  *           32-bit program on one core and the virtual clock: a diagnostic run.
  *           `outlived`, a process's in a worker of its own: told what the run's thread ends

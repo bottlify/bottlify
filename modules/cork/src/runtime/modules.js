@@ -634,6 +634,13 @@ export function createModules(state){
         counts.evictedRegions += records.length;
     };
 
+    /** Lets go every module held, as `evict` does, for a tool that weighs them: how many. */
+    const letGoModules = ()=>{
+        const all = [...heldModules.values()];
+        all.forEach(evict);
+        return all.length;
+    };
+
     /** When the held modules were last swept (`evictCold`), on the runtime's work clock. */
     let sweptAt = -Infinity;
     /**
@@ -806,6 +813,7 @@ export function createModules(state){
         unrun,
         cameTo,
         noteComing,
+        letGoModules,
         readMarks,
         evictCold,
         instantiate,

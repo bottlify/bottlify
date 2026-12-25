@@ -39,7 +39,7 @@ for (const seed of [2, 3])
             const run = await createMemory({ memory: { hot: RAM } });
             const { reads, cacheSpace } = blocksOf(file);
             const first = host({ run, cacheSpace });
-            const other = host({ run, cacheSpace, executor: 1, slotAt: first.slotAt() });
+            const other = host({ run, cacheSpace, executor: 1, ...first.makeRoomFor(1) });
             const place = { space: 'blocks', prefix: 'f/', firstBlock: 0, blockSize: BLOCK,
                 size: file.length };
             assert.equal(first.mapFile(base, base + whole.length,
@@ -204,7 +204,7 @@ test('an image whose relocations are cold when another executor first faults it 
     const cold = new Set();
     const { cacheSpace, warm, warmed } = blocksOf(file, cold);
     const first = host({ run, cacheSpace });
-    const other = host({ run, cacheSpace, executor: 1, slotAt: first.slotAt(), warmBody: warm });
+    const other = host({ run, cacheSpace, executor: 1, ...first.makeRoomFor(1), warmBody: warm });
     const place = { space: 'blocks', prefix: 'f/', firstBlock: 0, blockSize: BLOCK,
         size: file.length };
     assert.equal(first.mapFile(base, base + whole.length, { layout, place }), true);
@@ -246,7 +246,7 @@ test('an image whose blocks left the run\'s cache is read on another executor on
     /** @type {string[]} */
     const asked = [];
     const first = host({ run, cacheSpace });
-    const other = host({ run, cacheSpace, executor: 1, slotAt: first.slotAt(),
+    const other = host({ run, cacheSpace, executor: 1, ...first.makeRoomFor(1),
         warmBody: (/** @type {string} */ _space, /** @type {string} */ key)=>{
             asked.push(key);
             return false;
@@ -355,6 +355,8 @@ for (const { comes, executor } of [{ comes: true, executor: 0 }, { comes: false,
         // mov eax, [base + 0x40]; hlt
         first.writePhysical(0x20000, Uint8Array.of(0x8b, 0x04, 0x25, 0x40, 0, 0, 0x40, 0xf4));
         first.writeReg64('rip', 0x20000n);
+        // Its own tables are had before the pages are taken.
+        const room = executor === 0 ? null : first.makeRoomFor(executor);
         /** @type {number[]} */
         const taken = [];
         for (let bytes = RAM; bytes >= 0x10000;)
@@ -370,7 +372,7 @@ for (const { comes, executor } of [{ comes: true, executor: 0 }, { comes: false,
         const from = performance.now();
         // An executor of its own thread has nothing else to run: it stands and waits.
         const runs = executor === 0 ? first : host({ run, bits: 64, space: 2 ** 34,
-            cacheSpace: blocksOf(file, new Set()).cacheSpace, executor, slotAt: first.slotAt(),
+            cacheSpace: blocksOf(file, new Set()).cacheSpace, executor, ...room,
             onLoss: (/** @type {string} */ detail)=>losses.push(detail) });
         runs.writeReg64('rip', 0x20000n);
         let parked = 0;
@@ -427,15 +429,15 @@ for (const after of [0, 300, 1500])
             const threw = new Promise((_, reject)=>worker.once('error', reject));
             threw.catch(()=>{});
             // Its own tables are had before the pages are taken.
-            assert.notEqual(first.makeRoomFor(1), false);
+            const room = first.makeRoomFor(1);
+            assert.notEqual(room, null);
             /** @type {number[]} */
             const taken = [];
             try
             {
                 await run.attach(worker, { extra: { said: said.buffer, file: file.slice().buffer,
                     engineUrl: new URL('../../cork/src/index.js', import.meta.url).href,
-                    memory: first.wasmMemory(), config: { ...shared, executor: 1,
-                        slotAt: first.slotAt() } } });
+                    memory: first.wasmMemory(), config: { ...shared, executor: 1, ...room } } });
                 const word = (/** @type {number} */ held)=>Promise.race([threw,
                     /** @type {any} */ (Atomics).waitAsync(said, 0, held).value]);
                 for (let bytes = RAM; bytes >= 0x10000;)
@@ -668,7 +670,9 @@ for (const bits of [32, 64])
         const shared = { run, cacheSpace, memoryBudget,
             ...bits === 64 ? { bits, space: 2 ** 34 } : {}, ...config };
         const first = host(shared);
-        const other = host({ ...shared, executor: 1, slotAt: first.slotAt() });
+        const rooms = Array.from({ length: (config.executors ?? 2) - 1 },
+            (_, k)=>first.makeRoomFor(k + 1));
+        const other = host({ ...shared, executor: 1, ...rooms[0] });
         const machine = first.machineMemory().used;
         /** @param {number} at @param {[number, number][]} [writable] */
         const map = (at, writable = [])=>first.mapFile(at, at + size, { place: { space: 'blocks',
@@ -684,7 +688,7 @@ for (const bits of [32, 64])
             assert.equal(first.machineMemory().used - machine, held, `${step}: of the machine`);
             return held / 0x10000;
         };
-        return { first, other, map, agree, run, shared };
+        return { rooms, first, other, map, agree, run, shared };
     };
 
     test(`a view mapped, unmapped and mapped again, and two views over one frame of a file, are`
@@ -733,7 +737,7 @@ for (const bits of [32, 64])
 
     test(`views unmapped and mapped again while another thread makes their frames its own are`
         + ` charged as the frames held (${bits}-bit)`, { timeout: 60_000 }, async()=>{
-        const { first, map, agree, run, shared } = await setUp();
+        const { first, map, agree, run, shared, rooms } = await setUp({ executors: 3 });
         const said = new Int32Array(new SharedArrayBuffer(8));
         const worker = new Worker(new URL('./image-owning.worker.fixture.js', import.meta.url));
         // One that throws ends the waits below, which nothing else would.
@@ -742,8 +746,8 @@ for (const bits of [32, 64])
         await run.attach(worker, { extra: { views, frames: FRAMES, said: said.buffer,
             engineUrl: new URL('../../cork/src/index.js', import.meta.url).href,
             memory: first.wasmMemory(),
-            config: { ...shared, run: undefined, cacheSpace: undefined, executor: 1,
-                slotAt: first.slotAt() } } });
+            config: { ...shared, run: undefined, cacheSpace: undefined, executor: 2,
+                ...rooms[1] } } });
         try
         {
             const up = /** @type {any} */ (Atomics).waitAsync(said, 0, 0).value;
@@ -863,7 +867,7 @@ for (const bits of [32, 64])
             const shared = { run, cacheSpace, memorySize: RAM, onLoss: (/** @type {string} */ detail)=>
                 losses.push(detail), ...bits === 64 ? { bits, space: 2 ** 34 } : {} };
             const first = host(shared);
-            const other = host({ ...shared, executor: 1, slotAt: first.slotAt() });
+            const other = host({ ...shared, executor: 1, ...first.makeRoomFor(1) });
             assert.equal(first.mapFile(base, base + size, { place: { space: 'blocks', prefix: 'f/',
                 firstBlock: 0, blockSize: BLOCK, size }, layout: { base, size,
                 runs: [[0, 0, size]], delta: 0, relocations: null, imageBaseAt: -1, width: 4,
@@ -903,7 +907,7 @@ for (const bits of [32, 64])
         const shared = { run, cacheSpace, memorySize: RAM,
             ...bits === 64 ? { bits, space: 2 ** 34 } : {} };
         const first = host(shared);
-        const other = host({ ...shared, executor: 1, slotAt: first.slotAt() });
+        const other = host({ ...shared, executor: 1, ...first.makeRoomFor(1) });
         assert.equal(first.mapFile(base, base + size, { place: { space: 'blocks', prefix: 'f/',
             firstBlock: 0, blockSize: BLOCK, size }, layout: { base, size, runs: [[0, 0, size]],
             delta: 0, relocations: null, imageBaseAt: -1, width: 4, writable: [] } }), true);

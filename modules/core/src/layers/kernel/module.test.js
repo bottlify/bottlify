@@ -1263,6 +1263,52 @@ test('a remote process record lives with its handles, never with the observing m
     await kernelModule.dispose();
 });
 
+test('a thread that has ended begins no wait: it takes nothing, queues nowhere, stays ended',
+    async()=>{
+        const kernel = /** @type {any} */ (await kernelModule.create(
+            { stacks: { base: STACK_BASE, size: 0x40000 }, run: testRun },
+            /** @type {any} */ ({
+                /** @param {string} name */
+                requireApi: await withLog(name=>(name === 'cpu' ? fakeCpu() : fakeMemory())),
+                provide: ()=>{},
+            })));
+        const event = kernel.createEvent({ signalled: false });
+        const other = kernel.createEvent({ signalled: false });
+        const mutex = kernel.createMutex();
+        const timed = { deadline: 1000, result: 258 };
+        /** Each way a call of its may begin to wait, met as the end has come between. */
+        const waits = {
+            sleep: (/** @type {any} */ thread)=>kernel.sleep(thread, 10),
+            'one, for ever': (/** @type {any} */ thread)=>kernel.wait(event, thread),
+            'one, timed': (/** @type {any} */ thread)=>kernel.wait(event, thread, timed),
+            all: (/** @type {any} */ thread)=>kernel.waitAll([event, other], thread, timed),
+            any: (/** @type {any} */ thread)=>kernel.waitAny([event, other], thread),
+            'a free mutex': (/** @type {any} */ thread)=>kernel.wait(mutex, thread),
+            'a poll of one': (/** @type {any} */ thread)=>kernel.poll(mutex, thread),
+            'a poll of some': (/** @type {any} */ thread)=>kernel.pollAny([mutex], thread),
+            'a wait of the host\'s': (/** @type {any} */ thread)=>
+                kernel.block(thread, 'the host', timed),
+        };
+        for (const [what, wait] of Object.entries(waits))
+        {
+            const thread = kernel.createThread({ entry: 0x00402000 });
+            kernel.exitThread(thread, 7);
+            wait(thread);
+            assert.equal(thread.state, 'terminated', `${what}: not brought back`);
+            assert.equal(mutex.owner, null, `${what}: nothing taken`);
+            assert.deepEqual([event, other, mutex].flatMap(one=>one.waiters), [],
+                `${what}: queued nowhere`);
+        }
+        const ready = kernel.createEvent({ signalled: true });
+        assert.equal(kernel.waitAny([event, ready], null).index, 1,
+            'the host polls for a window\'s thread and names none (MsgWaitForMultipleObjects)');
+        const alive = kernel.createThread({ entry: 0x00402000 });
+        assert.equal(kernel.wait(event, alive), null, 'one that lives waits');
+        kernel.setEvent(event);
+        assert.equal(alive.state, 'ready', 'and the signal is its');
+        await kernelModule.dispose();
+    });
+
 test('a refused thread slot leaves the stack pool and the first thread id untouched', async t=>{
     const memory = fakeMemory();
     const ids = { thread: 0x42, process: 0x2000 };
