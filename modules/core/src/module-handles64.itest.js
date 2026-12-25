@@ -29,7 +29,8 @@ const library = buildExe({ bits: 64, dll: true, imageBase: BASE,
 
 test('a library past 4 GiB is named, listed and let go of by its handle', { timeout: 60000 },
     async()=>{
-        const app = await createApp({ files: [{ path: 'C:\\lib.dll', bytes: library }],
+        const app = await createApp({ windows: 'auto',
+            files: [{ path: 'C:\\lib.dll', bytes: library }],
             executable: programOf(64, [
                 { call: 'LoadLibraryA', with: [{ text: 'C:\\lib.dll' }], into: 'lib' },
                 { note: 'lib' },
