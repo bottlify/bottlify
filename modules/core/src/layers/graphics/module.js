@@ -76,11 +76,28 @@ const subtractRect = (rect, hole)=>{
 /**
  * The windows as a tree: whether each is shown, it and every window it is
  * inside, and the top-level window it is in; the shown top-level windows,
- * bottom to top.
+ * bottom to top. Made once of a list that no one can change: the window
+ * manager hands out one until a window does, and each present asks.
  *
  * @param {ListedWindow[]} windows
  */
 function windowTree(windows){
+    const known = trees.get(windows);
+    if (known)
+    {
+        return known;
+    }
+    const tree = treeOf(windows);
+    if (Object.isFrozen(windows))
+    {
+        trees.set(windows, tree);
+    }
+    return tree;
+}
+/** @type {WeakMap<ListedWindow[], ReturnType<typeof treeOf>>} */
+const trees = new WeakMap();
+/** @param {ListedWindow[]} windows */
+function treeOf(windows){
     const byHandle = new Map(windows.map(window=>[window.hwnd, window]));
     /** @param {ListedWindow} window @returns {ListedWindow | null} the one it is inside */
     const parentOf = window=>(window.child && window.parent
