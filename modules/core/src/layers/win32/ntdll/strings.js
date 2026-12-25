@@ -23,7 +23,6 @@
 import { STATUS } from './status.js';
 import { ANSI_PAGE, OEM_PAGE, decodeAnsi, decodeOem, writeSingleByte } from '../kernel32/locale.js';
 import { foldName } from '../../../system/text.js';
-import { wholeAddress } from '../common/pointers.js';
 import { signed } from '../../../system/signature.js';
 import { struct } from '../../../system/layout.js';
 
@@ -115,29 +114,27 @@ export function createCountedStringFunctions(host){
      * @param {number} string
      */
     const freeString = string=>{
-        const at = wholeAddress(string);
-        const { buffer } = readDescriptor(at);
+        const { buffer } = readDescriptor(string);
         if (buffer !== 0)
         {
             host.free(buffer);
         }
         // Cleared rather than merely freed: a caller that frees twice then frees
         // nothing, which is defined, instead of the same block again.
-        writeDescriptor(at, { length: 0, maximumLength: 0, buffer: 0 });
+        writeDescriptor(string, { length: 0, maximumLength: 0, buffer: 0 });
         return 0;
     };
 
     const initAnsiString = {
         /** @param {number[]} args */
         handler: ([destination, source])=>{
-            const at = wholeAddress(source);
-            const text = at === 0 ? '' : guest.cstr(at, MAX_ANSI_BYTES);
-            writeDescriptor(wholeAddress(destination), {
+            const text = source === 0 ? '' : guest.cstr(source, MAX_ANSI_BYTES);
+            writeDescriptor(destination, {
                 length: text.length,
                 // Zero rather than one for a NULL source: there is no buffer, so
                 // there is no room for a terminator to account for.
-                maximumLength: at === 0 ? 0 : text.length + 1,
-                buffer: at,
+                maximumLength: source === 0 ? 0 : text.length + 1,
+                buffer: source,
             });
             return 0;
         },
@@ -159,7 +156,7 @@ export function createCountedStringFunctions(host){
         sig,
         /** @param {number[]} args */
         handler: ([destination, source, allocateDestination])=>{
-            const from = readDescriptor(wholeAddress(source));
+            const from = readDescriptor(source);
             const text = from.buffer === 0 || from.length === 0 ? ''
                 : guest.foldBytes(from.buffer, from.length, (value, offset, part)=>
                     value + decode(part), '');
@@ -170,7 +167,7 @@ export function createCountedStringFunctions(host){
                 return STATUS.INVALID_PARAMETER_2;
             }
 
-            const to = readDescriptor(wholeAddress(destination));
+            const to = readDescriptor(destination);
             let buffer = to.buffer;
             let maximumLength = to.maximumLength;
             if (asked(allocateDestination))
@@ -188,7 +185,7 @@ export function createCountedStringFunctions(host){
             }
 
             guest.writeWide(buffer, text);
-            writeDescriptor(wholeAddress(destination), { length: total - 2, maximumLength,
+            writeDescriptor(destination, { length: total - 2, maximumLength,
                 buffer });
             return STATUS.SUCCESS;
         },
@@ -211,7 +208,7 @@ export function createCountedStringFunctions(host){
         sig,
         /** @param {number[]} args */
         handler: ([destination, source, allocateDestination])=>{
-            const from = readDescriptor(wholeAddress(source));
+            const from = readDescriptor(source);
             const read = countedText(from, true);
             const text = upcase ? foldName(read) : read;
             const terminator = counted ? 0 : 1;
@@ -221,7 +218,7 @@ export function createCountedStringFunctions(host){
                 return STATUS.INVALID_PARAMETER_2;
             }
 
-            const to = readDescriptor(wholeAddress(destination));
+            const to = readDescriptor(destination);
             let buffer = to.buffer;
             let maximumLength = to.maximumLength;
             let kept = text;
@@ -248,7 +245,7 @@ export function createCountedStringFunctions(host){
             }
 
             writeSingleByte(guest, buffer, kept, kept.length, page, !counted);
-            writeDescriptor(wholeAddress(destination), { length: kept.length, maximumLength,
+            writeDescriptor(destination, { length: kept.length, maximumLength,
                 buffer });
             return status;
         },
@@ -270,12 +267,11 @@ export function createCountedStringFunctions(host){
                 + 'PCWSTR SourceString)',
             /** @param {number[]} args */
             handler: ([destination, source])=>{
-                const at = wholeAddress(source);
-                const text = at === 0 ? '' : guest.wstr(at, MAX_WIDE_BYTES);
-                writeDescriptor(wholeAddress(destination), {
+                const text = source === 0 ? '' : guest.wstr(source, MAX_WIDE_BYTES);
+                writeDescriptor(destination, {
                     length: text.length * 2,
-                    maximumLength: at === 0 ? 0 : text.length * 2 + 2,
-                    buffer: at,
+                    maximumLength: source === 0 ? 0 : text.length * 2 + 2,
+                    buffer: source,
                 });
                 return 0;
             },
@@ -317,7 +313,7 @@ export function createCountedStringFunctions(host){
                 + 'PCSZ Source)',
             /** @param {number[]} args */
             handler: ([destination, source])=>{
-                const text = guest.cstr(wholeAddress(source), MAX_ANSI_BYTES);
+                const text = guest.cstr(source, MAX_ANSI_BYTES);
                 const total = text.length * 2 + 2;
                 if (total > MAX_MAXIMUM)
                 {
@@ -329,7 +325,7 @@ export function createCountedStringFunctions(host){
                     return 0;
                 }
                 guest.writeWide(buffer, text);
-                writeDescriptor(wholeAddress(destination),
+                writeDescriptor(destination,
                     { length: total - 2, maximumLength: total, buffer });
                 return 1;
             },
@@ -344,7 +340,7 @@ export function createCountedStringFunctions(host){
             sig: 'BOOLEAN RtlCreateUnicodeString(PUNICODE_STRING Destination, PCWSTR Source)',
             /** @param {number[]} args */
             handler: ([destination, source])=>{
-                const text = guest.wstr(wholeAddress(source), MAX_WIDE_BYTES);
+                const text = guest.wstr(source, MAX_WIDE_BYTES);
                 const total = text.length * 2 + 2;
                 if (total > MAX_MAXIMUM)
                 {
@@ -356,7 +352,7 @@ export function createCountedStringFunctions(host){
                     return 0;
                 }
                 guest.writeWide(buffer, text);
-                writeDescriptor(wholeAddress(destination),
+                writeDescriptor(destination,
                     { length: total - 2, maximumLength: total, buffer });
                 return 1;
             },

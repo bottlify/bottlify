@@ -147,11 +147,8 @@ test('a 64-bit bitmap past 4 GiB: Buffer pointer-wide at 8, its padding not read
     const view = new DataView(memory.buffer);
     const fns = /** @type {any} */ (createBitmapFunctions({
         guest: guestWindow(memory, { base, pointerSize: 8 }) }));
-    /** @param {number[]} whole  as the bridge hands a 64-bit call's: low dwords, `high` beside */
-    const args = whole=>Object.assign(whole.map(v=>v % 2 ** 32),
-        { high: whole.map(v=>Math.floor(v / 2 ** 32)) });
     /** @param {string} name @param {...number} rest */
-    const call = (name, ...rest)=>fns[name].handler(args([base + HEADER, ...rest]));
+    const call = (name, ...rest)=>fns[name].handler([base + HEADER, ...rest]);
     const runs = (/** @type {number} */ n)=>Array.from({ length: n * 2 },
         (_, i)=>view.getUint32(RUNS + i * 4, true));
     view.setUint32(HEADER + 4, 0xdeadbeef, true);
