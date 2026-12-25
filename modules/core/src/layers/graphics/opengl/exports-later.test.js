@@ -222,3 +222,43 @@ test('a program\'s resources: a name to the size given, properties to the buffer
         assert.equal(gl('glGetProgramResourceLocationIndex', program, 0x92e4 /* PROGRAM_OUTPUT */,
             string('gl_FragColor')), -1);
     });
+
+test('a colour given is its four values, whatever lies past them in the program\'s memory', ()=>{
+    const { gl, put, bytes } = library();
+    const floats = (/** @type {number[]} */ ...values)=>
+        put(new Uint8Array(new Float32Array(values).buffer));
+    const given = floats(0.25, 0.5, 0.75, 1, 7, 8);
+    const words = put([1, 2, 3, 4, 7, 8]);
+    const out = put(new Array(8).fill(0));
+    const texture = [GL.TEXTURE_2D, GL.TEXTURE_BORDER_COLOR];
+    gl('glGenSamplers', 1, out);
+    const sampler = new DataView(bytes.buffer).getUint32(out, true);
+    /** What the getter writes of six. @param {string} name @param {number[]} of */
+    const asked = (name, ...of)=>{
+        bytes.fill(0, out, out + 24);
+        gl(name, ...of, out);
+        return [...new Float32Array(bytes.slice(out, out + 24).buffer)];
+    };
+    const colour = [0.25, 0.5, 0.75, 1, 0, 0];
+    gl('glTexParameterfv', ...texture, given);
+    assert.deepEqual(asked('glGetTexParameterfv', ...texture), colour);
+    gl('glTexEnvfv', GL.TEXTURE_ENV, GL.TEXTURE_ENV_COLOR, given);
+    assert.deepEqual(asked('glGetTexEnvfv', GL.TEXTURE_ENV, GL.TEXTURE_ENV_COLOR), colour);
+    gl('glSamplerParameterfv', sampler, GL.TEXTURE_BORDER_COLOR, given);
+    assert.deepEqual(asked('glGetSamplerParameterfv', sampler, GL.TEXTURE_BORDER_COLOR), colour);
+    for (const form of ['Iiv', 'Iuiv'])
+    {
+        gl(`glTexParameter${form}`, ...texture, words);
+        assert.deepEqual(asked('glGetTexParameterfv', ...texture), [1, 2, 3, 4, 0, 0], form);
+        gl(`glSamplerParameter${form}`, sampler, GL.TEXTURE_BORDER_COLOR, words);
+        assert.deepEqual(asked('glGetSamplerParameterfv', sampler, GL.TEXTURE_BORDER_COLOR),
+            [1, 2, 3, 4, 0, 0], form);
+    }
+    for (const [name, ...of] of /** @type {[string, ...number[]][]} */ ([
+        ['glTexParameteriv', ...texture], ['glSamplerParameteriv', sampler,
+            GL.TEXTURE_BORDER_COLOR], ['glTexEnviv', GL.TEXTURE_ENV, GL.TEXTURE_ENV_COLOR]]))
+    {
+        gl(name, ...of, words);
+    }
+    assert.equal(gl('glGetError'), GL.NO_ERROR);
+});
