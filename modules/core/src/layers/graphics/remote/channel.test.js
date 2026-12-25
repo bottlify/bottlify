@@ -121,6 +121,39 @@ function receiverOf(played, options = {}){
     };
 }
 
+test('a batch after one the device has no room behind is read once there is', async()=>{
+    /** @type {any[]} */
+    const played = [];
+    /** @type {Promise<void> | null} */
+    let full = null;
+    let roomy = ()=>{};
+    const r = receiverOf(/** @type {any} */ ({
+        play: ()=>{},
+        read: ()=>{
+            played.push(played.length);
+        },
+        spent: (/** @type {any} */ buffer, /** @type {() => void} */ done)=>done(),
+    }), { room: ()=>full });
+    r.batch();
+    assert.equal(played.length, 1);
+    full = new Promise(resolve=>{
+        roomy = ()=>resolve(undefined);
+    });
+    r.batch();
+    assert.equal(played.length, 2, 'the batch that filled it is played');
+    r.batch();
+    r.batch();
+    assert.equal(played.length, 2, 'those after it wait');
+    const released = r.receiver.released();
+    assert.ok(released, 'and whoever drives the ring is told of it');
+    full = null;
+    roomy();
+    await released;
+    r.receiver.take();
+    assert.equal(played.length, 4);
+    r.receiver.close();
+});
+
 test('what is done of a frame shown or a value said may wait for the played side: the record is'
     + ' not heard again, and the answer behind it is', ()=>{
     for (const kind of [KIND.PRESENT, KIND.VALUE])
@@ -162,39 +195,6 @@ test('what is done of a frame shown or a value said may wait for the played side
         made.close();
         calls.close();
     }
-});
-
-test('a batch after one the device has no room behind is read once there is', async()=>{
-    /** @type {any[]} */
-    const played = [];
-    /** @type {Promise<void> | null} */
-    let full = null;
-    let roomy = ()=>{};
-    const r = receiverOf(/** @type {any} */ ({
-        play: ()=>{},
-        read: ()=>{
-            played.push(played.length);
-        },
-        spent: (/** @type {any} */ buffer, /** @type {() => void} */ done)=>done(),
-    }), { room: ()=>full });
-    r.batch();
-    assert.equal(played.length, 1);
-    full = new Promise(resolve=>{
-        roomy = ()=>resolve(undefined);
-    });
-    r.batch();
-    assert.equal(played.length, 2, 'the batch that filled it is played');
-    r.batch();
-    r.batch();
-    assert.equal(played.length, 2, 'those after it wait');
-    const released = r.receiver.released();
-    assert.ok(released, 'and whoever drives the ring is told of it');
-    full = null;
-    roomy();
-    await released;
-    r.receiver.take();
-    assert.equal(played.length, 4);
-    r.receiver.close();
 });
 
 test('with no gap every turn that recorded something sends it', ()=>{

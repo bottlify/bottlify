@@ -121,74 +121,6 @@ const BLANK_TEXELS = new WeakMap();
  */
 const NO_MATRICES = Object.freeze([]);
 
-/**
- * How many values of a kind a context keeps to hand out again. The stencil faces' pool holds
- * front and back alike: a shadow pass taking turns among more than this many made a face at
- * every draw, so it is a few frames' worth of states, each found by a compare or seven.
- */
-const RECENT = 32;
-
-/**
- * @typedef {(value: any, a: number, b: number, c: number, d: number, e: number, f: number,
- *     g: number) => boolean} Same  whether a value of a kind reads these numbers
- */
-/**
- * A value of a kind (a stencil face, a blend, a polygon offset, a cull, an alpha test): one
- * in `pool` handed out lately while it reads the same, the newest first. A shadow's passes
- * take turns between a few, and what keeps one (a pipeline's key) keeps a value never
- * written again. `same` and `make` are the kind's, of up to seven numbers.
- * @template T
- * @param {T[]} pool @param {Same} same @param {(...n: number[]) => T} make
- * @param {number} a @param {number} [b] @param {number} [c] @param {number} [d]
- * @param {number} [e] @param {number} [f] @param {number} [g] @returns {T}
- */
-function recent(pool, same, make, a, b = 0, c = 0, d = 0, e = 0, f = 0, g = 0){
-    let found = 0;
-    while (found < pool.length && !same(pool[found], a, b, c, d, e, f, g))
-    {
-        found++;
-    }
-    const value = found < pool.length ? pool[found] : make(a, b, c, d, e, f, g);
-    for (let k = Math.min(found, RECENT - 1); k > 0; k--)
-    {
-        pool[k] = pool[k - 1];
-    }
-    pool[0] = value;
-    return value;
-}
-
-/** @param {any} v @param {number} func @param {number} reference @param {number} readMask
- * @param {number} writeMask @param {number} fail @param {number} zfail @param {number} zpass */
-const sameFace = (v, func, reference, readMask, writeMask, fail, zfail, zpass)=>v.func === func
-    && v.reference === reference && v.readMask === readMask && v.writeMask === writeMask
-    && v.fail === fail && v.zfail === zfail && v.zpass === zpass;
-/** @param {number} func @param {number} reference @param {number} readMask
- * @param {number} writeMask @param {number} fail @param {number} zfail @param {number} zpass */
-const makeFace = (func, reference, readMask, writeMask, fail, zfail, zpass)=>
-    ({ func, reference, readMask, writeMask, fail, zfail, zpass });
-/** @param {any} v @param {number} src @param {number} dst @param {number} srcAlpha
- * @param {number} dstAlpha @param {number} equation @param {number} equationAlpha */
-const sameBlend = (v, src, dst, srcAlpha, dstAlpha, equation, equationAlpha)=>v.src === src
-    && v.dst === dst && v.srcAlpha === srcAlpha && v.dstAlpha === dstAlpha
-    && v.equation === equation && v.equationAlpha === equationAlpha;
-/** @param {number} src @param {number} dst @param {number} srcAlpha @param {number} dstAlpha
- * @param {number} equation @param {number} equationAlpha */
-const makeBlend = (src, dst, srcAlpha, dstAlpha, equation, equationAlpha)=>
-    ({ src, dst, srcAlpha, dstAlpha, equation, equationAlpha });
-/** @param {any} v @param {number} factor @param {number} units @param {number} clamp */
-const sameOffset = (v, factor, units, clamp)=>v.factor === factor && v.units === units
-    && v.clamp === clamp;
-/** @param {number} factor @param {number} units @param {number} clamp */
-const makeOffset = (factor, units, clamp)=>({ factor, units, clamp });
-/** @param {any} v @param {number} mode */
-const sameCull = (v, mode)=>v.mode === mode;
-/** @param {number} mode */
-const makeCull = mode=>({ mode, frontIsCcw: true });
-/** @param {any} v @param {number} func @param {number} reference */
-const sameAlphaTest = (v, func, reference)=>v.func === func && v.reference === reference;
-/** @param {number} func @param {number} reference */
-const makeAlphaTest = (func, reference)=>({ func, reference });
-
 /** @param {{ width: number, height: number }} level */
 function blankTexels(level){
     const bytes = level.width * level.height * 4;
@@ -488,19 +420,15 @@ export function createSceneBuilder(kernel){
     /** The units' bindings as a draw reads them, made once. @type {BoundUnit[] | null} */
     let boundUnits = null;
 
-    // What a scene names is the context's own or, where a renderer keeps it past the draw
-    // (the fixed block's cache, a draw state's key), a value never written again: one of the
-    // kind's handed out lately that reads the same (`recent`).
-    /** The stencil faces handed out lately, front and back alike. @type {any[]} */
-    const stencilFaces = [];
-    /** @type {import('./pipeline.js').SceneBlend[]} */
-    const blends = [];
-    /** @type {any[]} */
-    const offsets = [];
-    /** @type {any[]} */
-    const culls = [];
-    /** @type {any[]} */
-    const alphaTests = [];
+    // What a scene names is the context's own, filled again as its state changes: a renderer
+    // that keeps any of it past the draw keeps its values.
+    const frontFace = { func: 0, reference: 0, readMask: 0, writeMask: 0, fail: 0, zfail: 0,
+        zpass: 0 };
+    const backFace = { ...frontFace };
+    const blendBox = { src: 0, dst: 0, srcAlpha: 0, dstAlpha: 0, equation: 0, equationAlpha: 0 };
+    const offsetBox = { factor: 0, units: 0, clamp: 0 };
+    const cullBox = { mode: 0, frontIsCcw: true };
+    const alphaBox = { func: 0, reference: 0 };
     /** @type {number} */
     let blendSrc = GL.ONE;
     /** @type {number} */
@@ -576,6 +504,7 @@ export function createSceneBuilder(kernel){
      * @type {import('./pipeline.js').Scene & { lit: (vertex: any, eye: number[]) => number[] }}
      */
     const built = /** @type {any} */ ({
+        version: 0,
         modelview: null, projection: null, matrices: null, viewport: null, depthRange: null,
         clipControl: { upperLeft: false, zeroToOne: false }, framebuffer: null, scissor: null,
         viewportAt: null, clipPlanes: NO_PLANES, clipNumbers: null,
@@ -611,8 +540,7 @@ export function createSceneBuilder(kernel){
 
     /** What `readState` read last that a draw makes more of, and the version it read it at. */
     const now = { version: -1, lighting: false, fog: false, vertexProgram: false,
-        fragmentProgram: false, blendOn: false, colourSum: false,
-        blend: /** @type {import('./pipeline.js').SceneBlend | null} */ (null) };
+        fragmentProgram: false, blendOn: false, colourSum: false };
 
     /**
      * The scene's part that hangs on the state's records and nothing else, read again only
@@ -650,32 +578,38 @@ export function createSceneBuilder(kernel){
         const src = kept.blendSrc.values[0];
         const dst = kept.blendDst.values[0];
         now.blendOn = isOn(kept.blend);
-        now.blend = recent(blends, sameBlend, makeBlend, src, dst,
-            kept.blendSrcAlpha.values[0], kept.blendDstAlpha.values[0],
-            kept.blendEquationRgb.values[0], kept.blendEquationAlpha.values[0]);
+        blendBox.src = src;
+        blendBox.dst = dst;
+        blendBox.srcAlpha = kept.blendSrcAlpha.values[0];
+        blendBox.dstAlpha = kept.blendDstAlpha.values[0];
+        blendBox.equation = kept.blendEquationRgb.values[0];
+        blendBox.equationAlpha = kept.blendEquationAlpha.values[0];
         built.blendColor = kept.blendColor.values;
         built.twoSide = isOn(kept.vertexProgramTwoSide);
         const stencilOn = isOn(kept.stencilTest);
-        built.stencil = stencilOn ? recent(stencilFaces, sameFace, makeFace,
-            kept.stencilFunc.values[0], kept.stencilRef.values[0],
-            kept.stencilValueMask.values[0] & 0xff,
-            kept.stencilWritemask.values[0] & 0xff, kept.stencilFail.values[0],
-            kept.stencilPassDepthFail.values[0],
-            kept.stencilPassDepthPass.values[0]) : null;
+        frontFace.func = kept.stencilFunc.values[0];
+        frontFace.reference = kept.stencilRef.values[0];
+        frontFace.readMask = kept.stencilValueMask.values[0] & 0xff;
+        frontFace.writeMask = kept.stencilWritemask.values[0] & 0xff;
+        frontFace.fail = kept.stencilFail.values[0];
+        frontFace.zfail = kept.stencilPassDepthFail.values[0];
+        frontFace.zpass = kept.stencilPassDepthPass.values[0];
+        built.stencil = stencilOn ? frontFace : null;
         built.stencilBack = stencilOn ? stencilBack(isOn(kept.stencilTestTwoSide)) : null;
-        built.polygonOffset = isOn(kept.polygonOffsetFill) ? recent(offsets, sameOffset,
-            makeOffset, kept.polygonOffsetFactor.values[0],
-            kept.polygonOffsetUnits.values[0],
-            kept.polygonOffsetClamp.values[0]) : null;
-        built.cull = isOn(kept.cullFace) ? recent(culls, sameCull, makeCull,
-            kept.cullFaceMode.values[0]) : null;
+        offsetBox.factor = kept.polygonOffsetFactor.values[0];
+        offsetBox.units = kept.polygonOffsetUnits.values[0];
+        offsetBox.clamp = kept.polygonOffsetClamp.values[0];
+        built.polygonOffset = isOn(kept.polygonOffsetFill) ? offsetBox : null;
+        cullBox.mode = kept.cullFaceMode.values[0];
+        built.cull = isOn(kept.cullFace) ? cullBox : null;
         built.frontIsCcw = kept.frontFace.values[0] === GL.CCW;
         built.flat = kept.shadeModel.values[0] === GL.FLAT;
         built.lastProvokes = kept.provokingVertex.values[0] === GL.LAST_VERTEX_CONVENTION;
         built.polygonMode = kept.polygonMode.values;
         built.pointSize = kept.pointSize.values[0];
-        built.alphaTest = isOn(kept.alphaTest) ? recent(alphaTests, sameAlphaTest, makeAlphaTest,
-            kept.alphaTestFunc.values[0], kept.alphaTestRef.values[0]) : null;
+        alphaBox.func = kept.alphaTestFunc.values[0];
+        alphaBox.reference = kept.alphaTestRef.values[0];
+        built.alphaTest = isOn(kept.alphaTest) ? alphaBox : null;
         const operations = built.operations;
         operations.depthTest = isOn(kept.depthTest) ? compare : undefined;
         operations.depthFunc = kept.depthFunc.values[0];
@@ -695,7 +629,7 @@ export function createSceneBuilder(kernel){
         }
         built.discard = isOn(kept.rasterizerDiscard);
         // Last: a record read here for the first time counts from now.
-        now.version = kernel.states.version;
+        built.version = now.version = kernel.states.version;
     }
 
     /** @returns {typeof built} */
@@ -778,7 +712,7 @@ export function createSceneBuilder(kernel){
         built.current = kernel.currentAttributes();
         // Blending and colour masks per draw buffer, when they differ.
         const perBuffer = side.perBuffer?.() ?? null;
-        built.blend = now.blendOn || perBuffer?.blend.includes(true) ? now.blend : null;
+        built.blend = now.blendOn || perBuffer?.blend.includes(true) ? blendBox : null;
         built.perBuffer = perBuffer;
         // Each unit's sampler object (3.3), when a unit has one.
         built.samplers = side.boundSamplers?.() ?? null;
@@ -882,13 +816,14 @@ export function createSceneBuilder(kernel){
      * @param {boolean} twoSide
      */
     function stencilBack(twoSide){
-        return recent(stencilFaces, sameFace, makeFace, backOf(twoSide, GL.STENCIL_BACK_FUNC),
-            backOf(twoSide, GL.STENCIL_BACK_REF),
-            backOf(twoSide, GL.STENCIL_BACK_VALUE_MASK) & 0xff,
-            backOf(twoSide, GL.STENCIL_BACK_WRITEMASK) & 0xff,
-            backOf(twoSide, GL.STENCIL_BACK_FAIL),
-            backOf(twoSide, GL.STENCIL_BACK_PASS_DEPTH_FAIL),
-            backOf(twoSide, GL.STENCIL_BACK_PASS_DEPTH_PASS));
+        backFace.func = backOf(twoSide, GL.STENCIL_BACK_FUNC);
+        backFace.reference = backOf(twoSide, GL.STENCIL_BACK_REF);
+        backFace.readMask = backOf(twoSide, GL.STENCIL_BACK_VALUE_MASK) & 0xff;
+        backFace.writeMask = backOf(twoSide, GL.STENCIL_BACK_WRITEMASK) & 0xff;
+        backFace.fail = backOf(twoSide, GL.STENCIL_BACK_FAIL);
+        backFace.zfail = backOf(twoSide, GL.STENCIL_BACK_PASS_DEPTH_FAIL);
+        backFace.zpass = backOf(twoSide, GL.STENCIL_BACK_PASS_DEPTH_PASS);
+        return backFace;
     }
 
     /**

@@ -87,6 +87,9 @@ export const ENDLESS = {
         graphics: true },
     d3d11: { program: ()=>d3d11FramesProgram({ frames, draws, queries: 0, saves: 0 }),
         graphics: true },
+    // Its draws through a geometry shader: compute passes before each.
+    'd3d11-geometry': { program: ()=>d3d11FramesProgram({ frames, draws, queries: 0, saves: 0,
+        geometry: true }), graphics: true },
     // The same with their memory where a game's lies, each address a number V8 boxes.
     'gl-high': { program: ()=>glFramesProgram({ frames, draws, stream: true, high: true }),
         graphics: true },

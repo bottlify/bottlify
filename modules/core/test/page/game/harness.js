@@ -2578,6 +2578,7 @@ export function createHarness(canvas, how = {}){
                 hostMaps: graphics.seam.direct3d10.hostMaps,
                 rings: graphics.d3d10Rings ?? null } : null,
             sentToWorker: graphics.worker?.sent ?? null,
+            fencedForWorker: graphics.worker?.fencedFor ?? null,
             linkToWorker: graphics.worker?.link ?? null,
             // The messages the worker posted back by type, and the calls this
             // thread waited on it for: with the batches, its messages both ways.

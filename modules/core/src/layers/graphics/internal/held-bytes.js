@@ -8,10 +8,8 @@
  * Bytes that lie in memory held in the run's cache (`cache/scratch.js` Held)
  * and are owned by whoever has the view - a texture level's texels or blocks,
  * handed from the level to the texel store and back. The owner that lets the
- * view go lets the hold go with it (`letGoOf`), at once: a hold left for the
- * collector stays in the cache, pinning its segment, for as long as the
- * collector waits. The collector is only the fallback for an owner that
- * drops the view without saying so.
+ * view go lets the hold go with it (`letGoOf`), at once. Nothing else does: a
+ * hold keeps its bytes, so the collector never finds the view unused.
  */
 
 /** @type {WeakMap<Uint8Array, import('../../cache/scratch.js').Held>} */
@@ -24,7 +22,6 @@ const heldOf = new WeakMap();
  */
 export function ownedBytes(held){
     heldOf.set(held.bytes, held);
-    held.until(held.bytes);
     return held.bytes;
 }
 

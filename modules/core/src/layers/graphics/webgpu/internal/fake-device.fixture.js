@@ -6,7 +6,10 @@
 
 import { toHalf } from '../../../../system/floats.js';
 import { noteBuffer, ownedBuffer } from '../../../../system/buffers.js';
-import { PassRules, blocksRefusal, createStillFrames } from './fake-device-still.fixture.js';
+import {
+    bufferCopyRefusal, copyRefusal, mappedRefusal, writeRefusal,
+} from './copy-rules.fixture.js';
+import { PassRules, createStillFrames, goneRefusal } from './fake-device-still.fixture.js';
 import { blockInfo } from './textures.js';
 
 /** The fake GPU's own memory, named for a run whose buffers are listed (`system/buffers.js`). */
@@ -45,9 +48,6 @@ const KEPT_FORMATS = /** @type {Record<string, number>} */ ({
     rgba32float: 16,
     r8unorm: 1, rgba16uint: 8,
 });
-
-/** The side of a copy that is no texture. */
-const NOWHERE = Object.freeze({});
 
 /** GPUBufferUsage's two that let a program map a buffer. */
 const MAP_READ = 1;
@@ -293,7 +293,9 @@ export function pipelineRefusal(descriptor, features){
  *           occlusionSamples?: (index: number) => number,
  *           workDone?: boolean, features?: string[], pipelineDelayMs?: number,
  *           quiet?: boolean, empty?: boolean, limits?: Record<string, number>,
- *           programs?: Record<string, (draw: any) => void> }} [options]
+ *           programs?: Record<string, (draw: any) => void>,
+ *           refuseCopy?: (copy: { source: any, destination: any, size: any }) => string | null }}
+ *        [options]
  *        `occlusionSamples` is what the occlusion query at each slot of a query
  *        set resolves to, standing in for the rasteriser; zero when absent.
  *        `workDone` gives the queue an `onSubmittedWorkDone` whose answers the
@@ -306,6 +308,7 @@ export function pipelineRefusal(descriptor, features){
  *        what a draw of it writes into the pass's first attachment, run at submit
  *        with its pipeline, the draw's scissor, its bound textures' levels and its
  *        buffers' bytes.
+ *        `refuseCopy` names what a copy into a texture is refused with, if it is.
  *        `quiet` keeps no log of calls and does no more per call than a
  *        device that renders must: what a buffer or texture holds is still
  *        kept, so read-backs answer, but nothing a test would look at. For a
@@ -369,11 +372,22 @@ export function createFakeDevice(options = {}){
     /** @param {string} message */
     const refuse = message=>{
         errors.push(message);
+        if (scopes.length > 0)
+        {
+            scopes[scopes.length - 1] ??= { message };
+            return;
+        }
+        heard({ error: { message } });
+    };
+    /** @param {any} event  an `uncapturederror` */
+    const heard = event=>{
         for (const listener of errorListeners)
         {
-            listener({ error: { message } });
+            listener(event);
         }
     };
+    /** The error scopes pushed, each the first error it caught. @type {any[]} */
+    const scopes = [];
     let nextId = 0;
     /** The optional features the device was made with. */
     const features = new Set(options.features ?? []);
@@ -429,7 +443,8 @@ export function createFakeDevice(options = {}){
         }
         // What a GPUTexture says of itself, read by whoever decides how to use one.
         const texture = object('texture', { descriptor, usage: descriptor.usage ?? 0,
-            format: descriptor.format, sampleCount: descriptor.sampleCount ?? 1 });
+            label: descriptor.label ?? '', format: descriptor.format,
+            sampleCount: descriptor.sampleCount ?? 1 });
         const kept = KEPT_FORMATS[descriptor.format];
         const block = /^bc\d/.test(descriptor.format) ? blockInfo(descriptor.format) : null;
         if (block)
@@ -486,12 +501,6 @@ export function createFakeDevice(options = {}){
      */
     const moveTexels = (from, to, size)=>{
         const extent = extentOf(size);
-        const broken = blocksRefusal(from, to, size);
-        if (broken !== null)
-        {
-            refuse(broken);
-            return;
-        }
         if (empty)
         {
             return;
@@ -825,10 +834,6 @@ export function createFakeDevice(options = {}){
         {
             // What a draw sets, checked as above and logged nowhere: a run measuring the
             // engine's garbage over this device sees none of the device's.
-            pass.setBindGroup = (/** @type {number} */ _index, /** @type {any} */ group)=>{
-                stats.bindGroups++;
-                hold(rules.group(group));
-            };
             pass.setViewport = ()=>{};
             pass.setScissorRect = ()=>{};
             pass.setStencilReference = ()=>{};
@@ -898,47 +903,58 @@ export function createFakeDevice(options = {}){
         // which is the ordering a read-back at the end of a frame relies on.
         /** @type {(() => void)[]} */
         const deferred = [];
-        /**
-         * Stricter than WebGPU, which looks at a buffer as its commands are submitted: Safari
-         * refused whole submits whose copies were encoded out of a buffer mapped still.
-         *
-         * @param {any} buffer @param {string} what
-         */
-        const settled = (buffer, what)=>{
-            if (buffer?.mapped)
+        /** What its copies name, asked at submit whether it is there and not mapped.
+         * @type {[string, any][]} */
+        encoder.named = [];
+        /** The first thing the whole command buffer is refused for. @param {string | null} why */
+        const hold = why=>{
+            if (why !== null && !encoder.invalid)
             {
                 encoder.invalid = true;
-                refuse(`${what}: encoded over a buffer mapped still`);
+                refuse(why);
             }
         };
-        encoder.beginRenderPass = (/** @type {any} */ passDescriptor)=>
-            beginRenderPass(passDescriptor, deferred, encoder);
+        /** @param {string} what @param {any} from @param {any} to @param {string | null} why */
+        const copied = (what, from, to, why)=>{
+            hold(why ?? mappedRefusal(from, what) ?? mappedRefusal(to, what));
+            encoder.named.push([what, from], [what, to]);
+        };
+        /** The render pass not ended yet: only its own commands may be encoded. @type {any} */
+        let open = null;
+        const closed = (/** @type {string} */ what)=>{
+            if (open)
+            {
+                refuse(`${what}: the encoder's render pass is not ended`);
+            }
+        };
+        encoder.beginRenderPass = (/** @type {any} */ passDescriptor)=>{
+            closed('beginRenderPass');
+            const pass = beginRenderPass(passDescriptor, deferred, encoder);
+            const { end } = pass;
+            pass.end = ()=>{
+                open = null;
+                end();
+            };
+            open = pass;
+            return pass;
+        };
         /** @param {any} from @param {any} to @param {any} extent */
         encoder.copyBufferToTexture = (from, to, extent)=>{
-            settled(from.buffer, 'copyBufferToTexture');
+            closed('copyBufferToTexture');
             // The dictionaries are read at the call, as a browser reads them: the caller may
             // fill them again for its next copy.
             const source = { ...from };
             const destination = { ...to, ...to.origin ? { origin: { ...to.origin } } : {} };
             const size = Array.isArray(extent) ? [...extent] : { ...extent };
-            deferred.push(()=>{
-                if (source.buffer.destroyed)
-                {
-                    refuse('copyBufferToTexture: a buffer destroyed before its submit');
-                    return;
-                }
-                moveTexels(source, destination, size);
-            });
+            copied('copyBufferToTexture', source.buffer, destination.texture,
+                options.refuseCopy?.({ source, destination, size })
+                    ?? copyRefusal(source, destination, size));
+            deferred.push(()=>moveTexels(source, destination, size));
             calls.push({ op: 'copyBufferToTexture', encoder, source, destination, size });
         };
-        if (quiet && empty)
-        {
-            // Nothing to move and nothing logged: a load's every level is one of these.
-            encoder.copyBufferToTexture = (/** @type {any} */ from)=>
-                settled(from.buffer, 'copyBufferToTexture');
-        }
         /** A compute pass: its pipeline, its group, and its grid, recorded. @param {any} label */
         encoder.beginComputePass = label=>{
+            closed('beginComputePass');
             const pass = object('computePass', { descriptor: label });
             /** @type {any} */
             let pipeline = null;
@@ -946,18 +962,29 @@ export function createFakeDevice(options = {}){
             let group = null;
             /** @type {any[]} every group, by its number */
             const groups = [];
+            /** @type {number[]} the first group's dynamic offsets, as they were bound */
+            let offsets = [];
             pass.setPipeline = (/** @type {any} */ next)=>{
                 pipeline = next;
             };
-            pass.setBindGroup = (/** @type {number} */ index, /** @type {any} */ next)=>{
+            pass.setBindGroup = (/** @type {number} */ index, /** @type {any} */ next,
+                /** @type {number[]} */ at = [])=>
+            {
                 for (const { resource } of next?.descriptor?.entries ?? [])
                 {
-                    settled(resource?.buffer, 'a compute pass');
+                    hold(mappedRefusal(resource?.buffer, 'a compute pass'));
                 }
                 groups[index] = next;
+                offsets = index === 0 ? [...at] : offsets;
                 group = groups[0] ?? next;
             };
             pass.dispatchWorkgroups = (/** @type {number[]} */ ...grid)=>{
+                const program = options.programs?.[pipeline?.descriptor?.label];
+                if (program && !empty)
+                {
+                    const bound = { group: groups[0], offsets };
+                    deferred.push(()=>program(bound));
+                }
                 calls.push({ op: 'dispatchWorkgroups', encoder, pipeline, group,
                     groups: [...groups], grid });
             };
@@ -975,14 +1002,9 @@ export function createFakeDevice(options = {}){
          */
         encoder.copyBufferToBuffer = (source, sourceOffset, destination, destinationOffset, size)=>{
             beforeDraws(destination, 'copyBufferToBuffer');
-            settled(source, 'copyBufferToBuffer');
-            settled(destination, 'copyBufferToBuffer');
+            copied('copyBufferToBuffer', source, destination,
+                bufferCopyRefusal(source, sourceOffset, destination, destinationOffset, size));
             deferred.push(()=>{
-                if (source.destroyed || destination.destroyed)
-                {
-                    refuse('copyBufferToBuffer: a destroyed buffer');
-                    return;
-                }
                 if (empty)
                 {
                     return;
@@ -999,6 +1021,8 @@ export function createFakeDevice(options = {}){
             const source = { ...from, origin: from.origin && { ...from.origin } };
             const destination = { ...to };
             const size = Array.isArray(extent) ? [...extent] : { ...extent };
+            copied('copyTextureToBuffer', source.texture, destination.buffer,
+                copyRefusal(source, destination, size));
             deferred.push(()=>moveTexels(source, destination, size));
             calls.push({ op: 'copyTextureToBuffer', encoder, source, destination, size });
         };
@@ -1008,12 +1032,8 @@ export function createFakeDevice(options = {}){
          */
         encoder.resolveQuerySet = (querySet, firstQuery, queryCount, destination, at)=>{
             const destinationOffset = at;
+            encoder.named.push(['resolveQuerySet', destination]);
             deferred.push(()=>{
-                if (destination.destroyed)
-                {
-                    refuse('resolveQuerySet: a destroyed buffer');
-                    return;
-                }
                 if (empty)
                 {
                     return;
@@ -1030,6 +1050,8 @@ export function createFakeDevice(options = {}){
         };
         /** @param {any} source @param {any} destination @param {any} size */
         encoder.copyTextureToTexture = (source, destination, size)=>{
+            copied('copyTextureToTexture', source.texture, destination.texture,
+                copyRefusal(source, destination, size));
             deferred.push(()=>moveTexels(source, destination, size));
             calls.push({ op: 'copyTextureToTexture', encoder, source, destination, size });
         };
@@ -1068,7 +1090,7 @@ export function createFakeDevice(options = {}){
      */
     const createBuffer = descriptor=>{
         const mappable = (descriptor.usage & (MAP_READ | MAP_WRITE)) !== 0;
-        const buffer = object('createBuffer', { descriptor,
+        const buffer = object('createBuffer', { descriptor, size: descriptor.size,
             bytes: !empty || mappable || descriptor.mappedAtCreation
                 ? new Uint8Array(ownedBuffer(FAKE_BUFFER, descriptor.size)) : null });
         // In a task of its own, as a browser's: what is chained to one map is over before a map
@@ -1119,6 +1141,11 @@ export function createFakeDevice(options = {}){
                 errorListeners.push(listener);
             }
         },
+        dispatchEvent: heard,
+        pushErrorScope: ()=>{
+            scopes.push(null);
+        },
+        popErrorScope: async()=>scopes.pop(),
         createTexture,
         createCommandEncoder,
         createShaderModule,
@@ -1168,11 +1195,13 @@ export function createFakeDevice(options = {}){
             return recorder('createRenderPipeline')(descriptor);
         },
         /** @param {any} descriptor */
-        createComputePipelineAsync: async descriptor=>{
+        createComputePipeline: descriptor=>{
             const made = object('createComputePipeline', { descriptor });
             calls.push({ op: 'createComputePipeline', createComputePipeline: made, descriptor });
             return made;
         },
+        /** @param {any} descriptor */
+        createComputePipelineAsync: async descriptor=>device.createComputePipeline(descriptor),
         // Recorded under the same name, so a test counts pipelines one way.
         // `options.refusePipeline` names the validation message a descriptor
         // is refused with, for a test of a build that fails;
@@ -1193,6 +1222,37 @@ export function createFakeDevice(options = {}){
         },
     };
 
+    /** @param {any[]} buffers @returns {string | null} */
+    const submitRefusal = buffers=>{
+        for (const { encoder } of buffers)
+        {
+            if (encoder?.invalid)
+            {
+                return '[Invalid CommandBuffer] is invalid.';
+            }
+            for (const [what, one] of encoder?.named ?? [])
+            {
+                const why = goneRefusal(what, one);
+                if (why !== null)
+                {
+                    return why;
+                }
+            }
+        }
+        return null;
+    };
+
+    /** Bytes handed to `writeTexture`, as the side of a copy; one object, filled again. */
+    const side = { bytes: 0, offset: 0, bytesPerRow: undefined, rowsPerImage: undefined };
+    /** @param {any} data @param {any} layout */
+    const handed = (data, layout)=>{
+        side.bytes = data.byteLength;
+        side.offset = layout.offset;
+        side.bytesPerRow = layout.bytesPerRow;
+        side.rowsPerImage = layout.rowsPerImage;
+        return side;
+    };
+
     const queue = {
         /**
          * The copy matters: the backend hands over a live view on its shadow copy,
@@ -1207,9 +1267,10 @@ export function createFakeDevice(options = {}){
             const length = size === undefined ? data.byteLength - sourceAt : size * unit;
             stats.writes++;
             stats.written += length;
-            if (buffer.destroyed)
+            const broken = writeRefusal(buffer, bufferOffset, length);
+            if (broken !== null)
             {
-                refuse('writeBuffer: a destroyed buffer');
+                refuse(broken);
                 return;
             }
             beforeDraws(buffer, 'writeBuffer');
@@ -1241,6 +1302,12 @@ export function createFakeDevice(options = {}){
                 ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
                 : new Uint8Array(data);
             const bytes = quiet ? source : source.slice();
+            const broken = copyRefusal(handed(data, layout), destination, size);
+            if (broken !== null)
+            {
+                refuse(broken);
+                return;
+            }
             moveTexels({ buffer: { bytes }, offset: layout.offset ?? 0,
                 bytesPerRow: layout.bytesPerRow }, destination, size);
             if (quiet)
@@ -1269,15 +1336,12 @@ export function createFakeDevice(options = {}){
                     indexed.delete(read);
                 }
             }
-            for (const buffer of buffers)
+            // One command buffer refused, for what it encoded or for an object gone or mapped
+            // since, takes the whole submit with it: none of its copies or clears lands.
+            const why = submitRefusal(buffers);
+            why !== null && refuse(why);
+            for (const buffer of why === null ? buffers : [])
             {
-                // An invalid command buffer is refused whole, as a device
-                // refuses it: none of its copies or clears land.
-                if (buffer.encoder?.invalid)
-                {
-                    refuse('[Invalid CommandBuffer] is invalid.');
-                    continue;
-                }
                 for (const copy of buffer.deferred ?? [])
                 {
                     copy();
@@ -1349,13 +1413,16 @@ export function createFakeDevice(options = {}){
                 return;
             }
             const unit = data.BYTES_PER_ELEMENT ?? 1;
+            const length = size === undefined ? data.byteLength - dataOffset * unit : size * unit;
             stats.writes++;
-            stats.written += size === undefined ? data.byteLength - dataOffset * unit : size * unit;
+            stats.written += length;
+            const broken = writeRefusal(buffer, bufferOffset, length);
+            broken !== null && refuse(broken);
         };
-        queue.writeTexture = (destination, data, _layout, size)=>{
+        queue.writeTexture = (destination, data, layout, size)=>{
             stats.textureWrites++;
             stats.texels += data.byteLength;
-            const broken = blocksRefusal(NOWHERE, destination, size);
+            const broken = copyRefusal(handed(data, layout), destination, size);
             broken !== null && refuse(broken);
         };
         queue.submit = buffers=>{

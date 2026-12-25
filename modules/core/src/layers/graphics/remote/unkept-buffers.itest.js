@@ -241,6 +241,12 @@ async function run(seed, recorded, eleven, bits){
     }
     assert.deepEqual(said, [], `seed ${seed}`);
     assert.deepEqual(gpu.errors, []);
+    // What a copy into one let go of since passes through goes with its frame, which nobody waits
+    // for.
+    for (let turn = 0; turn < 100 && rooms.figures().byName['d3d10/passing']; turn++)
+    {
+        await new Promise(resolve=>setTimeout(resolve, 0));
+    }
     // No copy stays of a buffer the program cannot map, but a constant one's.
     const constants = live.some(one=>one.bind === D3D10_BIND.CONSTANT_BUFFER
         && one.usage !== D3D10_USAGE.STAGING);

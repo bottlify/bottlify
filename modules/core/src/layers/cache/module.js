@@ -22,7 +22,7 @@
 
 import { ChannelClosed, createReader, openClient, openKeeperClient, reserveFlags }
     from '@bottlify/cellar';
-import { cacheWrites, dropCommitted } from './writes.js';
+import { cacheWrites, dropCommitted, largeRooms } from './writes.js';
 import { createScratches, heldLine } from './scratch.js';
 
 /** @typedef {import('./scratch.js').Scratch} Scratch */
@@ -56,7 +56,8 @@ import { createScratches, heldLine } from './scratch.js';
  * @property {(prefix: string) => void} dropPrefix  committed bodies under `prefix`,
  *     whoever put it; one read now goes when its last reader leaves
  * @property {(key: string, length: number, options?: { urgent?: boolean, zero?: boolean })
- *     => { bytes: Uint8Array, release: () => void } | null} hold  memory of `length` bytes
+ *     => { bytes: Uint8Array, release: () => void, memory?: { buffer: ArrayBufferLike } }
+ *     | null} hold  memory of `length` bytes
  *     this thread writes and reads in place for as long as it holds it, counted in the run's
  *     budget under the space; null where there is no room; `urgent`: room that must be had
  *     (Cellar's urgent room), a refusal thrown as `NoRoom` saying why
@@ -470,13 +471,15 @@ function ownerNames(reader, prefix, out){
                 {
                     return null;
                 }
-                const mine = { length, release: got.release };
+                const { bytes, release, memory } = got;
+                const mine = { length, release };
                 holds.set(key, mine);
-                return { bytes: got.bytes, release: ()=>{
+                // Of the hold its release alone is kept: its view may be made anew (`scratch.js`).
+                return { bytes, memory, release: ()=>{
                     if (holds.get(key) === mine && out())
                     {
                         holds.delete(key);
-                        got.release();
+                        release();
                     }
                 } };
             },
@@ -657,6 +660,8 @@ export function createCacheModule(){
                     // The same by name on one line, which a report keeps where it drops
                     // a deeper structure.
                     heldByName: heldLine([scratches?.figures().byName ?? {}]),
+                    // Rooms over 1 MiB asked in one piece on this thread, all its processes'.
+                    largeRooms: largeRooms(),
                 },
                 issues: [],
             };
