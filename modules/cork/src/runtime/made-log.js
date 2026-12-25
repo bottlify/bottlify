@@ -5,18 +5,19 @@
  */
 
 /**
- * What a run goes on making, for a run under observation (`madeLog`): every region published, by
- * why and by the minute, and the addresses met most often under each reason. In a level that no
- * longer changes, anything but nothing is a rule that does not come to rest. Each of them with its
- * time, for what one executor of a process made that another had made (`tools/lib/made-twice.mjs`).
- * And what became of the wasm made for them: a region's part of its module's bytes, dead as the
+ * What a run goes on making, for a run under observation (`madeLog`): the regions published, by
+ * why and by the minute, and the addresses met most often. In a level that no longer changes,
+ * anything but nothing is a rule that does not come to rest. A sum that stays small however long
+ * the run is, for a report of megabytes is not taken. Each region with its time only where asked
+ * for (`madeLog: 'rows'`), for what one executor of a process made that another had made
+ * (`tools/lib/made-twice.mjs`). And what became of the wasm made for them: a region's part of its module's bytes, dead as the
  * region leaves it.
  */
 
 import { keyOf } from './entries.js';
 
-/** The most often met told a reason, and the regions remembered. */
-const TOLD = 12, REMEMBERED = 1 << 16;
+/** The most often met addresses told, the last minutes told apart, and what is remembered. */
+const TOLD = 20, MINUTES = 30, REMEMBERED = 1 << 16;
 
 /**
  * Why a region is published. `new`: none was at its address. `returned`: let go and brought back.
@@ -54,14 +55,42 @@ const TOLD = 12, REMEMBERED = 1 << 16;
  * two functions, a little under its own. @param {Placed} record */
 const partOf = ({ held })=>(held === undefined ? 0 : held.bytes / Math.max(1, held.functions));
 
+/** @typedef {{ regions: number, guest: number, stored: number }} MadeOf */
+
+/**
+ * The minutes to tell: the last by themselves, all before them as one, `earlier`.
+ * @template T
+ * @param {Map<number, T>} minutes @param {(into: T, one: T) => T} join  adds one to another
+ * @param {() => T} none
+ * @returns {Record<string, T>}
+ */
+function lastOf(minutes, join, none){
+    const from = Math.max(0, ...minutes.keys()) - MINUTES;
+    const earlier = [...minutes].filter(([minute])=>minute <= from);
+    return { ...earlier.length > 0 ? { earlier: earlier.reduce((into, [, one])=>join(into, one),
+        none()) } : {}, ...Object.fromEntries([...minutes].filter(([minute])=>minute > from)) };
+}
+
+/** @param {Record<string, MadeOf>} into @param {Record<string, MadeOf>} one */
+function joinReasons(into, one){
+    for (const [why, { regions, guest, stored }] of Object.entries(one))
+    {
+        const sum = into[why] ??= { regions: 0, guest: 0, stored: 0 };
+        sum.regions += regions;
+        sum.guest += guest;
+        sum.stored += stored;
+    }
+    return into;
+}
+
 /** @param {() => number} nowMs @param {(entry: number) => boolean} [ran]  whether the region there
- *     was ever entered */
-export function createMadeLog(nowMs, ran = ()=>true){
+ *     was ever entered
+ * @param {boolean} [wholeRows]  every region made here is kept and told, a row each */
+export function createMadeLog(nowMs, ran = ()=>true, wholeRows = false){
     const bornAt = nowMs();
-    /** By minute, by reason. @type {Map<number, Record<string, { regions: number, guest: number,
-     *     stored: number }>>} */
+    /** By minute, by reason. @type {Map<number, Record<string, MadeOf>>} */
     const minutes = new Map();
-    /** By reason, how often each address. @type {Map<string, Map<number, number>>} */
+    /** By address, how often for each reason. @type {Map<number, Record<string, number>>} */
     const met = new Map();
     /** What was last published at an address and top. @type {Map<number, string>} */
     const last = new Map();
@@ -102,11 +131,11 @@ export function createMadeLog(nowMs, ran = ()=>true){
         one.regions++;
         one.guest += guest;
         one.stored += stored ? 1 : 0;
-        const times = met.get(why) ?? new Map();
-        met.set(why, times);
-        if (times.size < REMEMBERED || times.has(entry))
+        const times = met.get(entry) ?? (met.size < REMEMBERED ? {} : null);
+        if (times !== null)
         {
-            times.set(entry, (times.get(entry) ?? 0) + 1);
+            times[why] = (times[why] ?? 0) + 1;
+            met.set(entry, times);
         }
     };
     /** @param {Made} one @returns {Why} */
@@ -124,7 +153,7 @@ export function createMadeLog(nowMs, ran = ()=>true){
             const { entry, entryTop, hash, form, guest, stored } = one;
             const why = whyOf(one);
             add(why, entry, guest, stored);
-            if (!stored && rows.length < REMEMBERED)
+            if (wholeRows && !stored && rows.length < REMEMBERED)
             {
                 rows.push({ entry, top: entryTop, hash, form, why, spans: one.spans ?? [],
                     missedAt: missed.get(entry) ?? 0, at: Date.now() });
@@ -180,11 +209,15 @@ export function createMadeLog(nowMs, ran = ()=>true){
         /** Why a held region is here: what `published` said of its address last, and whether
          * the program asked for it or a region calling it took it along. @param {number} entry */
         causeOf: entry=>causes.get(entry) ?? 'not known',
-        report: ()=>({ rows, minutes: Object.fromEntries(minutes),
-            wasm: { ...bytes, minutes: Object.fromEntries(bytesByMinute), deaths },
-            // Those met more than once.
-            again: Object.fromEntries([...met].map(([why, times])=>[why, [...times]
-                .filter(([, count])=>count > 1).sort((a, b)=>b[1] - a[1]).slice(0, TOLD)
-                .map(([entry, count])=>[entry.toString(16), count])])) }),
+        report: ()=>({ ...wholeRows ? { rows } : {},
+            minutes: lastOf(minutes, joinReasons,
+                ()=>/** @type {Record<string, MadeOf>} */ ({})),
+            wasm: { ...bytes, deaths, minutes: lastOf(bytesByMinute, (into, { made, dead })=>
+                ({ made: into.made + made, dead: into.dead + dead }), ()=>({ made: 0, dead: 0 })) },
+            // Those met more than once, with how often for each reason.
+            often: [...met].map(([entry, by])=>/** @type {const} */ ([entry, by,
+                Object.values(by).reduce((sum, times)=>sum + times, 0)]))
+                .filter(([, , times])=>times > 1).sort((a, b)=>b[2] - a[2]).slice(0, TOLD)
+                .map(([entry, by])=>/** @type {const} */ ([entry.toString(16), by])) }),
     };
 }

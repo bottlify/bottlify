@@ -254,8 +254,8 @@ export function engineContractProblem(engineModule, url){
  *     brought each copy (`copies` in the figures).
  * @property {boolean} [heldDigests]  A diagnostic: every held module and region by a digest, with
  *     its wasm bytes (`heldDigests` in the figures).
- * @property {boolean} [madeLog]  A diagnostic: the regions published and what they died of
- *     (`madeLog` in the figures).
+ * @property {boolean | 'rows'} [madeLog]  A diagnostic: the regions published and what they died
+ *     of (`madeLog` in the figures); `'rows'`: each of them too, megabytes for a game.
  * @property {boolean} [regionRows]  A diagnostic: every live region, what it holds and what
  *     forming it was told (`regionRows` in the figures).
  * @property {number} [firstCallBytes]  The wasm body from which on a new region waits for a

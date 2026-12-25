@@ -378,14 +378,16 @@ test('what two executors hold alike is told by module and by region', ()=>{
 test('what a run went on making is a line a minute, and what each reason met more than once', ()=>{
     assert.deepEqual(describeMade({ minutes: { 0: { new: { regions: 3, guest: 2048, stored: 1 },
         relinked: { regions: 2, guest: 0, stored: 0 } }, 4: { calls: { regions: 1, guest: 1024,
-        stored: 0 } } }, again: { new: [], calls: [['401000', 5], ['402000', 2]] },
+        stored: 0 } } }, often: [['401000', { new: 1, calls: 5 }],
+        ['402000', { calls: 2 }]],
     wasm: { made: 3 << 20, dead: 2 << 20, minutes: { 0: { made: 3 << 20, dead: 2 << 20 } },
         deaths: { written: { regions: 1, bytes: 0, never: 0, neverBytes: 0, alongBytes: 0,
             againBytes: 0 },
         moved: { regions: 4, bytes: 2 << 20, never: 1, neverBytes: 1 << 20,
             alongBytes: 1 << 19, againBytes: 1 << 20 } } } }),
     ['minute 0: new 3 (2 KB of code), 1 of them stored; relinked 2',
-        'minute 4: calls 1 (1 KB of code)', 'most often calls: 401000 x5, 402000 x2',
+        'minute 4: calls 1 (1 KB of code)', 'often at 401000: calls x5, new x1',
+        'often at 402000: calls x2',
         'wasm made 3.0 MiB, of it alive 1.0: 3.00 made to one alive',
         'wasm of minute 0: made 3.0 MiB, dead 2.0',
         'died, moved: 4 regions, 2.0 MiB; never entered 1, 1.0 MiB; not asked for 0.5; moved '

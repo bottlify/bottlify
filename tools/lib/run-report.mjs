@@ -236,22 +236,22 @@ export function describeHeldTwice(corks){
 }
 
 /**
- * What a run went on making (cork's `madeLog`): a line a minute, by why, and the addresses each
- * reason met most often; then the wasm made and dead by the minute, and what it died of.
+ * What a run went on making (cork's `madeLog`): a line a minute, by why, and the addresses met
+ * most often; then the wasm made and dead by the minute, and what it died of.
  *
  * @param {Pick<ReturnType<ReturnType<typeof
  *     import('../../modules/cork/src/runtime/made-log.js').createMadeLog>['report']>,
- *     'minutes' | 'again' | 'wasm'>} made
+ *     'minutes' | 'often' | 'wasm'>} made
  * @returns {string[]}
  */
-export function describeMade({ minutes, again, wasm }){
+export function describeMade({ minutes, often, wasm }){
     const { made, dead } = wasm;
     return [...Object.entries(minutes).map(([minute, row])=>`minute ${minute}: ${
         Object.entries(row).map(([why, { regions, guest, stored }])=>`${why} ${regions}${
             guest > 0 ? ` (${(guest / 1024).toFixed(0)} KB of code)` : ''}${
             stored > 0 ? `, ${stored} of them stored` : ''}`).join('; ')}`),
-    ...Object.entries(again).filter(([, met])=>met.length > 0).map(([why, met])=>
-        `most often ${why}: ${met.map(([at, times])=>`${at} x${times}`).join(', ')}`),
+    ...often.map(([at, by])=>`often at ${at}: ${Object.entries(by).sort(([, a], [, b])=>b - a)
+        .map(([why, times])=>`${why} x${times}`).join(', ')}`),
     `wasm made ${mib(made)} MiB, of it alive ${mib(made - dead)}: ${
         made > dead ? `${(made / (made - dead)).toFixed(2)} made to one alive` : 'none alive'}`,
     ...Object.entries(wasm.minutes).map(([minute, one])=>
