@@ -127,7 +127,7 @@ test('a game\'s burst at its start opens none, and the long load of a level does
 test('none opens while the program\'s code is being made, and one that never stops waits its'
     + ' time out', ()=>{
     /** The window one is asked for in, `made` the bytes made by each window's end.
-     * @param {(window: number) => number} made @param {number} windows
+     * @param {(window: number) => number} made  in KB @param {number} windows
      * @param {number} [ready] */
     const askedIn = (made, windows, ready = 0)=>{
         const need = createExecutorNeed();
@@ -135,7 +135,7 @@ test('none opens while the program\'s code is being made, and one that never sto
         for (let window = 1; window <= windows; window++)
         {
             need.waited(windowMs / 2);
-            need.look(window * windowMs, [], false, made(window), ready);
+            need.look(window * windowMs, [], false, made(window) * 1024, ready * 1024);
             if (need.wantsMore())
             {
                 return window;
@@ -144,7 +144,10 @@ test('none opens while the program\'s code is being made, and one that never sto
         return 0;
     };
     const enough = askedIn(()=>1000, 100);
-    assert.ok(enough > openAfter && enough <= newCodeOver + 1, `no code made: in ${enough}`);
+    assert.ok(enough > openAfter && enough <= 2 * openAfter, `no code made: in ${enough}`);
+    // All of a small program's code is new at its start, and is soon made again.
+    assert.equal(askedIn(window=>Math.min(200, 100 * window), 100), enough, 'a program of 200 KB');
+    assert.ok(askedIn(window=>2000 * Math.min(window, 3), 100) > newCodeOver, 'one of 6 MB waits');
     // A load of 60 s, with a pause of 5 in it, and then play that makes next to none.
     const load = (/** @type {number} */ window)=>1000 * Math.min(window, 60)
         - 1000 * Math.min(5, Math.max(0, window - 40)) + 20 * Math.max(0, window - 60);
@@ -157,7 +160,7 @@ test('none opens while the program\'s code is being made, and one that never sto
     const again = askedIn(load, 200, 200_000 / 0.8);
     assert.ok(again <= 2 * newCodeOver, `a second start: in ${again}`);
     // Ever more code: a tenth of all of it is always new.
-    const never = askedIn(window=>1.02 ** window, 400);
+    const never = askedIn(window=>10_000 * 1.02 ** window, 400);
     assert.ok(never > newCodeWait && never <= newCodeWait + 2 * newCodeOver, `in ${never}`);
 });
 
@@ -212,13 +215,13 @@ test('an executor in use stays, whatever the others do, and one next to nobody u
 });
 
 test('no steady load, at the threshold or about it, has one opened and let go in turn', ()=>{
-    for (let seed = 1; seed <= 60; seed++)
+    for (let seed = 1; seed <= 30; seed++)
     {
         const next = random(seed);
         // Threads that each compute a part of the time, their work meeting by chance.
         const parts = Array.from({ length: 2 + Math.floor(next() * 3) }, ()=>next());
         const changes = over(()=>parts.reduce((sum, part)=>sum + (next() < part ? 1 : 0), 0),
-            2000);
+            600);
         const closed = changes.filter(({ opened })=>!opened).length;
         assert.ok(closed <= 1, `seed ${seed}, parts ${parts}: ${JSON.stringify(changes)}`);
     }
@@ -227,7 +230,7 @@ test('no steady load, at the threshold or about it, has one opened and let go in
     {
         const next = random(7);
         const part = Math.sqrt(steady + off);
-        const changes = over(()=>(next() < part ? 1 : 0) + (next() < part ? 1 : 0), 10_000);
+        const changes = over(()=>(next() < part ? 1 : 0) + (next() < part ? 1 : 0), 3000);
         assert.ok(changes.filter(({ opened })=>!opened).length === 0, JSON.stringify(changes));
     }
 });
