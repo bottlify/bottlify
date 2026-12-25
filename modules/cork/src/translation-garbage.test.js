@@ -326,15 +326,16 @@ test('an emitter kept for the next region holds nothing of the last', async()=>{
     const code = [0xb9, 5, 0, 0, 0, 0x49, 0x75, 0xfd, 0xc3];
     const emitted = ()=>{
         const region = formRegion(address=>code[address - 0x1000] ?? 0, 0x1000, {});
-        emitBatch([{ region, entryTop: 0 }], ownLayout({ ramSize: 1 << 20 }), FEATURES,
-            { hash: true });
-        return new WeakRef(region);
+        const layout = ownLayout({ ramSize: 1 << 20 });
+        emitBatch([{ region, entryTop: 0 }], layout, FEATURES, { hash: true });
+        return [new WeakRef(region), new WeakRef(layout)];
     };
-    const region = emitted();
-    for (let round = 0; round < 10 && region.deref() !== undefined; round++)
+    const held = emitted();
+    const left = ()=>held.filter(one=>one.deref() !== undefined).length;
+    for (let round = 0; round < 10 && left() > 0; round++)
     {
         await new Promise(resolve=>setTimeout(resolve, 1));
         collect();
     }
-    assert.equal(region.deref(), undefined);
+    assert.equal(left(), 0);
 });
