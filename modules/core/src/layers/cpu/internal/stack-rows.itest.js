@@ -27,7 +27,7 @@ const STACK = [LOW, LOW + FRAME, LOW + 2 * FRAME, LOW + 3 * FRAME];
 /** The order the stack's frames come in, and where the row its top is in begins. */
 const PLACES = [
     { name: 'in one row', order: STACK, from: LOW },
-    { name: 'each by itself', order: STACK.toReversed(), from: HIGH - FRAME },
+    { name: 'each by itself', order: [...STACK].reverse(), from: HIGH - FRAME },
     { name: 'in two rows', order: [STACK[2], STACK[3], STACK[0], STACK[1]], from: STACK[2] },
 ];
 
