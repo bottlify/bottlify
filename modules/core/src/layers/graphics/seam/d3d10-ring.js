@@ -56,8 +56,7 @@ const MAP_WRITE_NO_OVERWRITE = 5;
  * @property {(address: number, length: number) => void} [unpinRun]  lets go of one placed
  * @property {(address: number, length: number) => number} [placedRun]  where a span
  *     lies whole in the shared RAM, or -1 (the frame table's place)
- * @property {() => Uint8Array | null} [sharedMemory]  the RAM over shared memory, byte 0 at
- *     address 0: the ring read where it lies
+ * @property {() => Uint8Array | null} [sharedMemory]  the RAM the ring is read in, from address 0
  */
 
 /**
