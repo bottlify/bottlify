@@ -172,6 +172,8 @@ export function outputMemory(run){
  * @param {Run} [options.run]
  * @param {boolean} [options.beside]
  * @param {() => number} [options.now]  the program's clock in ms, `performance.now` by default
+ * @param {() => number} [options.deviceNow]  the host's clock in ms, which says whether the
+ *     device stands; the program's where not given
  * @param {(detail: string, severity?: 'loss') => void} [options.divergence]
  */
 export function createMixer(options){
@@ -193,11 +195,12 @@ export function createMixer(options){
  *     A process beside another on the same table rather than in its place:
  *     the other's slots are left as they are.
  * @param {() => number} [options.now]
+ * @param {() => number} [options.deviceNow]
  * @param {(detail: string, severity?: 'loss') => void} [options.divergence]
  */
 function createSharedMixer(options){
     const { sampleRate = OUTPUT_RATE_DEFAULT, fill, memory, made, beside = false,
-        now: clock = ()=>performance.now(), divergence } = options;
+        now: clock = ()=>performance.now(), deviceNow = clock, divergence } = options;
     const run = options.run ?? made?.run;
     const isFresh = !memory?.table;
     const kept = memory?.table ? memory : made;
@@ -403,21 +406,25 @@ function createSharedMixer(options){
      * output stands before its program has a clock: there it is counted from the first look.
      */
     let blocksSeen = isFresh ? counts.look()[BLOCKS] : -1;
-    let movedAt = isFresh ? clock() : 0;
+    let movedAt = isFresh ? deviceNow() : 0;
     /** What `standing` last answered: a track reads it at every write, and no clock for it. */
     let stands = false;
-    /** Whether the device takes nothing, and has not for `STANDS_MS`: looked at once a turn. */
+    /**
+     * Whether the device takes nothing, and has not for `STANDS_MS`: looked at once a turn. By
+     * the host's clock, as the program's catches up in leaps: a device that played on through
+     * one was taken for dead, and 140 ms of sound was lost.
+     */
     const standing = ()=>{
         const blocks = counts.look()[BLOCKS];
         if (blocks !== blocksSeen)
         {
             blocksSeen = blocks;
-            movedAt = clock();
+            movedAt = deviceNow();
             stands = false;
         }
         else
         {
-            stands = clock() - movedAt >= STANDS_MS;
+            stands = deviceNow() - movedAt >= STANDS_MS;
         }
         return stands;
     };

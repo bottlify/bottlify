@@ -4058,7 +4058,7 @@ async function startApp(options, onFailure){
         // A cache in the guest's memory has no budget of its own: the bottle bounds it
         // with the guest, and the guest's need lets its cold bodies go.
         const inGuest = !options.system;
-        const asked = options.machineMemory ?? options.memorySize ?? defaultMemorySize();
+        const asked = options.machineMemory ?? run.limit;
         if (asked > run.limit)
         {
             machineSaid = `machineMemory of ${asked / 2 ** 20} MiB is past the commit limit,`

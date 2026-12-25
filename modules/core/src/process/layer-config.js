@@ -161,8 +161,8 @@ export async function layerConfig(deps){
             // The run's memory (`runMemoryOf`): in a space, its frames and tables pages of it,
             // beside the run's cache; another executor is attached by it.
             run: options.run,
-            // What the program may be given of it: its RAM (`AppOptions.memorySize`).
-            ramLimit,
+            // What the program may be given: the RAM and the page file, as it is told.
+            commitLimit: options.run?.limit,
             ...(options.memoryBudget ? { memoryBudget: options.memoryBudget,
                 startup: options.buildingProcess, memoryHolder: options.memoryHolder }
                 : {}),
@@ -320,6 +320,8 @@ export async function layerConfig(deps){
             // it took from somewhere else; two clocks make it disagree with
             // itself about whether it is behind.
             now: ()=>core().api('kernel').clock.virtualTime(),
+            // But whether the device itself stands still is the host's to say.
+            deviceNow: ()=>core().api('kernel').hostClock.now(),
             // Whether anything is reading the other end of the ring. Told from
             // outside because only the assembling caller knows whether it
             // opened a device, and it decides whether a program's play cursor

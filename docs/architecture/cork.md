@@ -20,8 +20,8 @@ kernel, and where a system call would be, a trap into the bridge fires instead (
 
 **Memory.** Every process is a space (2 GiB, 4 GiB for a large-address-aware program, 16 GiB at
 64 bits) over the run's one shared `WebAssembly.Memory`, with no memory of its own;
-`memorySize` (1 GiB by default, 512 MiB in JavaScriptCore, 16 GiB at most) is a limit on what the program is given of it,
-refused past it at the commit limit. A process runs on
+`memorySize` (1 GiB by default, 512 MiB in JavaScriptCore, 16 GiB at most) is its RAM, how much of what the program is given is held in memory: the rest lies
+in the page file, and a gift past both is refused at the commit limit. A process runs on
 the run's memory (Cellar's `createMemory`) - a memory64 past 4 GiB, whose frame entries are 8
 bytes, a delta of the whole address, and every access of whose code takes an i64 address (the
 code's own i32 widened as the access is made, from the process's range where its layout is
