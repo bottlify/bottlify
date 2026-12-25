@@ -28,29 +28,32 @@ import { pageFlagsAt, writeStackBounds } from '../runtime/layout.js';
 import { PageFlag } from '../runtime/pages.js';
 import { interpret64 } from '../interp64.js';
 import { mapOf } from '../runtime/transfer-checks.js';
+import { knownOnly, looseAsked } from './asked.js';
 
 /**
  * @param {{ memory: WebAssembly.Memory,
  *     layout: import('../../../core/src/layers/cpu/engine.js').StateLayout,
  *     precise?: boolean, leafCalls?: boolean, looseStacks?: boolean,
- *     callTargets?: Map<number, number[]>, inside?: boolean }} settings
- *     looseStacks: with precise false, the stack untested, as the runtime emits it until code
- *     lies on a stack; callTargets: each indirect call's predicted callees, by its address;
- *     inside: an address a region has a label for is entered there, as the runtime does
+ *     callTargets?: Map<number, number[]>, inside?: boolean, stackRun?: boolean }} settings
+ *     stackRun: a thread's stack is named, on unless given (`stats.rebased` counts those without);
+ *     looseStacks: with precise false, the stack untested; callTargets: each indirect call's
+ *     predicted callees, by its address; inside: a region is entered at any label it has
  */
 export function createSharedRunner64({ memory, layout, precise = true, leafCalls = true,
-    looseStacks = false, callTargets = undefined, inside = false })
+    looseStacks = false, callTargets = undefined, inside = false, stackRun = true, ...unknown })
 {
+    knownOnly('shared runner', unknown);
+    looseAsked({ precise, looseStacks, stackRun });
     const found = features();
-    // Its RAM is a thread's stack, as the runtime names one.
-    writeStackBounds(new DataView(memory.buffer), layout, 0, layout.ramSize);
+    // Its RAM is a thread's stack, as the runtime names one, or none is.
+    writeStackBounds(new DataView(memory.buffer), layout, 0, stackRun ? layout.ramSize : 0);
     const flagsAt = pageFlagsAt(layout);
     const helpers = new WebAssembly.Instance(new WebAssembly.Module(
         /** @type {Uint8Array<ArrayBuffer>} */ (buildHelpersModule(layout))),
     { env: { memory } }).exports;
     /** @type {Map<number, { fn: Function, labels: Map<number, number> } | null>} */
     const regions = new Map();
-    const stats = { regions: 0, translated: 0, interpreted: 0, exits: 0, stepped: 0 };
+    const stats = { regions: 0, rebased: 0, translated: 0, interpreted: 0, exits: 0, stepped: 0 };
     const bytes = ()=>new Uint8Array(memory.buffer);
     const view = ()=>new DataView(memory.buffer);
     /** @param {number} page */
@@ -74,7 +77,16 @@ export function createSharedRunner64({ memory, layout, precise = true, leafCalls
         }
         const m = new ModuleBuilder();
         const context = prepareModule(m, layout, found, {}, { precise, looseStacks });
-        const translation = emitRegion(context, region, { entryTop: 0, checked: true });
+        // As the runtime makes one where no stack is named (`flagsOf` in variants.js).
+        const rebased = layout.stackHi !== undefined
+            && view().getUint32(layout.stackHi, true) === 0;
+        if (looseStacks && rebased)
+        {
+            throw new Error('shared runner: a loose stack asked for, and none named');
+        }
+        const translation = emitRegion(context, region, { entryTop: 0, checked: true,
+            frameFallback: rebased ? 1 : 0 });
+        stats.rebased += rebased ? 1 : 0;
         finishModule(context, [translation.functionIndex]);
         m.exportFunction('region', translation.functionIndex);
         const built = m.toBytes();
