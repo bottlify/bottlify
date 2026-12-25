@@ -1261,22 +1261,33 @@ export const RENDERBUFFER_FORMATS = new Map([
     [GL.DEPTH_STENCIL, 'depthStencil'], [GL.DEPTH24_STENCIL8, 'depthStencil'],
 ]);
 
+/** @typedef {{ holds: 'colour' | 'depth' | 'stencil' | 'depthStencil', width: number,
+ *     height: number, internalFormat: number }} AttachedImage */
+
 /**
  * What an attachment holds, by its image's format: colour, depth, stencil
  * or both, or null when it has no image.
  *
  * @param {Attachment} attachment
- * @returns {{ holds: 'colour' | 'depth' | 'stencil' | 'depthStencil', width: number,
- *     height: number, internalFormat: number } | null}
+ * @param {AttachedImage} [into]  the record filled: a draw's own, kept
+ * @returns {AttachedImage | null}
  */
-export function attachmentImage(attachment){
+export function attachmentImage(attachment,
+    into = { holds: 'colour', width: 0, height: 0, internalFormat: 0 })
+{
     if (attachment.kind === 'renderbuffer')
     {
         const rb = attachment.renderbuffer;
         const holds = RENDERBUFFER_FORMATS.get(rb.internalFormat);
-        return holds && rb.width > 0 && rb.height > 0
-            ? { holds, width: rb.width, height: rb.height, internalFormat: rb.internalFormat }
-            : null;
+        if (!holds || rb.width <= 0 || rb.height <= 0)
+        {
+            return null;
+        }
+        into.holds = holds;
+        into.width = rb.width;
+        into.height = rb.height;
+        into.internalFormat = rb.internalFormat;
+        return into;
     }
     const level = attachment.texture.levels.get(attachedLevelKey(attachment));
     if (!level || level.width === 0 || level.height === 0)
@@ -1288,10 +1299,12 @@ export function attachmentImage(attachment){
         return null;
     }
     const base = level.baseFormat;
-    const holds = base === GL.DEPTH_COMPONENT ? 'depth' : base === GL.DEPTH_STENCIL
+    into.holds = base === GL.DEPTH_COMPONENT ? 'depth' : base === GL.DEPTH_STENCIL
         ? 'depthStencil' : base === GL.STENCIL_INDEX ? 'stencil' : 'colour';
-    return { holds, width: level.width, height: level.height,
-        internalFormat: level.internalFormat };
+    into.width = level.width;
+    into.height = level.height;
+    into.internalFormat = level.internalFormat;
+    return into;
 }
 
 /**
