@@ -802,11 +802,11 @@ export class Body {
         }
         if (this.memory64 === null)
         {
-            return this.frameSlot().load('i32', { offset: frames.at }).i32const(~FRAME_ENTRY_BITS)
+            return this.frameSlot().loadAt('i32', frames.at).i32const(~FRAME_ENTRY_BITS)
                 .byte(0x71).byte(0x6a);
         }
         // i64.and, i64.add
-        this.frameSlot().load('i64', { offset: frames.at }).i64const(~FRAME_ENTRY_BITS)
+        this.frameSlot().loadAt('i64', frames.at).i64const(~FRAME_ENTRY_BITS)
             .byte(0x83).byte(0x7c);
         return this.space === null || this.space.low ? this
             : this.localGet(this.space.whole).i64const(HIGH_HALF).byte(0x83).byte(0x7c);
@@ -1182,6 +1182,18 @@ export class Body {
         memory = guest ? this.guestAddress(ValType.v128, memory, false, offset) : memory;
         this.widened(ValType.v128, false, guest || place);
         return this.byte(0xfd).u32(SIMD_STORE).memarg(align, offset, memory);
+    }
+
+    /** `loadV128({ offset })` with no options object made (`loadAt`). @param {number} offset */
+    loadV128At(offset){
+        this.widened(undefined, false, false);
+        return this.byte(0xfd).u32(SIMD_LOAD).memarg(4, offset, undefined);
+    }
+
+    /** `storeV128({ offset })` so. @param {number} offset */
+    storeV128At(offset){
+        this.widened(ValType.v128, false, false);
+        return this.byte(0xfd).u32(SIMD_STORE).memarg(4, offset, undefined);
     }
 
     /** A placed `value` is where the process's range lies, past it by its offset.

@@ -2221,8 +2221,8 @@ export function emitAddress64(e, operand, withSegment = true){
     }
     if (withSegment && (operand.segment === 4 || operand.segment === 5))
     {
-        atState(e.context, b).load('i64',
-            { offset: operand.segment === 4 ? e.layout.fsBase : /** @type {number} */ (e.layout.gsBase) })
+        atState(e.context, b).loadAt('i64',
+            operand.segment === 4 ? e.layout.fsBase : /** @type {number} */ (e.layout.gsBase))
             .op(I64.add);
     }
 }
@@ -2286,7 +2286,7 @@ export function emitAddress(e, operand, withSegment){
     }
     else if (withSegment && wrap && operand.segment === 5)
     {
-        atState(e.context, b).load('i32', { offset: /** @type {number} */ (e.layout.gsBase) })
+        atState(e.context, b).loadAt('i32', /** @type {number} */ (e.layout.gsBase))
             .op(I32.add);
     }
 }

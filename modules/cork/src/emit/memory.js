@@ -192,7 +192,7 @@ export function pastRun(e, width, at = e.width.bits === 64 ? windowLocal(e) : Lo
  * @param {{ wrap?: number }} layout
  */
 export function wrapMask(b, layout){
-    b.i32const(0).load('i32', { offset: /** @type {number} */ (layout.wrap) });
+    b.i32const(0).loadAt('i32', /** @type {number} */ (layout.wrap));
 }
 
 /**
@@ -552,8 +552,8 @@ function crossesPage(e, width){
  * @param {E} e
  */
 export function loadEntry(e){
-    return e.b.load(e.layout.entryBytes === 8 ? 'i64' : 'i32',
-        { offset: /** @type {NonNullable<E['frames']>} */ (e.frames).at });
+    return e.b.loadAt(e.layout.entryBytes === 8 ? 'i64' : 'i32',
+        /** @type {NonNullable<E['frames']>} */ (e.frames).at);
 }
 
 /** The loaded entry on the stack made its low 32 bits, where its bits are. @param {E} e */

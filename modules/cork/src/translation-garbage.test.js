@@ -42,8 +42,8 @@ const EMITTED = 4 * BATCH;
  * time, and a twentieth (Node 24.22.3, x64).
  */
 const BOUNDS = {
-    x87: { decode: 260, form: 395, emit: 206, relink: 249, scout: 80 },
-    x64: { decode: 265, form: 405, emit: 263, relink: 269, scout: 85 },
+    x87: { decode: 260, form: 395, emit: 189, relink: 239, scout: 80 },
+    x64: { decode: 265, form: 405, emit: 246, relink: 261, scout: 85 },
 };
 
 /**

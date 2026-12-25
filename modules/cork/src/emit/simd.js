@@ -2137,7 +2137,7 @@ function oweOtherWidth(e, reg, double){
  */
 function oweLow(e, reg, local, double, how){
     e.lows.set(reg, { local, double });
-    e.xmmWritten.add(reg);
+    e.xmmWritten.set(reg);
     e.pendingLows.set(reg, how === 'zero' || e.pendingLows.get(reg) === 'zero' ? 'zero' : how);
 }
 
@@ -2154,11 +2154,11 @@ function copyHeld(e, to, from){
     const owed = e.pendingLows.get(from);
     e.pendingLows.delete(to);
     e.lows.delete(to);
-    b.localGet(/** @type {number} */ (e.xmmLocals.get(from)))
-        .localSet(/** @type {number} */ (e.xmmLocals.get(to)));
+    b.localGet(e.xmmLocals.get(from))
+        .localSet(e.xmmLocals.get(to));
     const low = e.lowLocal(to, held.double);
     b.localGet(held.local).localSet(low);
-    e.xmmWritten.add(to);
+    e.xmmWritten.set(to);
     e.lows.set(to, { local: low, double: held.double });
     if (owed !== undefined)
     {
