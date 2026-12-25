@@ -178,6 +178,7 @@ export function createBackend(options){
     let shortPass = options.shortPass ?? SHORT_PASS;
     /** What it answered, for the report. */
     let longPass = NOT_ASKED;
+    let begunAgain = 0;
     const askLongPass = ()=>{
         longPass = 'not answered yet';
         // Loaded here: most programs have no such pass.
@@ -978,7 +979,7 @@ export function createBackend(options){
             }
             const raw = this.raw = this.encoder.beginRenderPass(PASS);
             profiler.count('passes');
-            profiler.count('passesBegunAgain');
+            begunAgain++;
             this.indexed = 0;
             const { view, clip } = this;
             raw.setViewport(view[0], view[1], view[2], view[3], view[4], view[5]);
@@ -2462,6 +2463,9 @@ export function createBackend(options){
         /** What the shader modules cost: built, reused, and the compiler's time. */
         shaderStats: ()=>shaders.stats(),
 
+        /** Whether the device keeps a long pass whole, and how many were begun again. */
+        longPasses: ()=>`${longPass}, ${begunAgain} passes begun again`,
+
         /** The caches of GPU objects by state (`object-cache.js`), summed by kind. */
         cached(){
             /** @type {Record<string, ReturnType<ObjectCache<any, any>['stats']>>} */
@@ -2490,7 +2494,7 @@ export function createBackend(options){
                 cached: this.cached(),
                 bindGroups: cache.stats(),
                 gpuPasses: gpuTimer.stats(),
-                longPass,
+                longPass: this.longPasses(),
                 uniforms: uniforms.stats(),
                 buffers: [...dynamicBuffers.keys()].map(buffer=>buffer.diagnostics()),
                 dynamic: dynamicHeld(),

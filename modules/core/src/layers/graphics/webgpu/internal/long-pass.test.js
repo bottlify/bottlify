@@ -269,7 +269,7 @@ test('a pass is begun again only where it has a reference to lose, and makes not
     const kit = await kitOf(r);
     const frame = (/** @type {number} */ draws, /** @type {number} */ reference)=>
         longPassOf(r, kit, draws, reference);
-    const begun = ()=>r.backend.diagnostics().counters.passesBegunAgain;
+    const begun = ()=>Number(/, (\d+) passes begun again$/.exec(r.backend.longPasses())?.[1]);
     for (const [draws, reference, times] of [[480, 128, 0], [481, 128, 1], [1500, 128, 3],
         [1500, 0, 0]])
     {
@@ -362,7 +362,9 @@ test('passes are short until the device has answered, and as long as they come a
         const first = parts();
         await new Promise(resolve=>setTimeout(resolve, 50));
         assert.deepEqual([first, parts()], [3, turns === 0 ? 1 : 3], `turns at ${turns}`);
-        assert.equal(backend.diagnostics().longPass, turns === 0 ? 'kept' : 'forgotten');
+        const said = `${turns === 0 ? 'kept, 2' : 'forgotten, 4'} passes begun again`;
+        assert.equal(backend.longPasses(), said);
+        assert.equal(backend.diagnostics().longPass, said);
         assert.equal(gpu.count('createShaderModule'), 1, 'and once');
         assert.ok(gpu.calls.filter(({ op, buffer })=>op === 'destroy'
             && buffer.descriptor.label === 'long-pass').length === 3, 'its buffers go');
