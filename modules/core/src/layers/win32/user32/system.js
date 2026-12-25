@@ -1380,6 +1380,9 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         return 1;
     };
 
+    /** What GetKeyboardState reads the keys into, one for all. */
+    const keyboardBytes = new Uint8Array(256);
+
     /**
      * What SendMessage does, shared with the timed form: the procedure runs
      * on the thread that created the window, and the caller waits for it.
@@ -5766,7 +5769,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                     return 1;
                 }
                 const bytes = (host.queue?.writeSyncedKeyboard ? null
-                    : host.queue?.syncedKeyboard?.()) ?? host.keyboardState?.();
+                    : host.queue?.syncedKeyboard?.()) ?? host.keyboardState?.(keyboardBytes);
                 if (bytes)
                 {
                     guest.setBytes(address, bytes);

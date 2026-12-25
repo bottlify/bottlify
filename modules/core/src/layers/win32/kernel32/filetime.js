@@ -24,6 +24,7 @@
  * rather than an invented one.
  */
 
+import { FILETIME_EPOCH_MS } from './due-time.js';
 import { guestFields, verifyGuestRange } from '../../../system/port.js';
 import { ZONE_KEYS, zoneForYear } from './timezones.js';
 import { wholeAddress } from '../common/pointers.js';
@@ -130,6 +131,22 @@ export function systemTimeToMs(bytes){
     }
     const ms = Date.UTC(year, month - 1, day, hour, minute, second, millisecond);
     return new Date(ms).getUTCDate() === day ? ms : null;
+}
+
+/**
+ * A moment as a FILETIME written where it lies, to the hundred nanoseconds: in two halves, a
+ * bigint of the whole being an object a call.
+ *
+ * @param {{ set32: (address: number, value: number) => void }} guest
+ * @param {number} address @param {number} ms  since 1970
+ */
+export function setFileTime(guest, address, ms){
+    const whole = Math.floor(ms);
+    const since = whole + FILETIME_EPOCH_MS;
+    const high = Math.floor(since / 2 ** 32);
+    const low = (since - high * 2 ** 32) * 10_000 + Math.floor((ms - whole) * 10_000);
+    guest.set32(address, low % 2 ** 32);
+    guest.set32(address + 4, high * 10_000 + Math.floor(low / 2 ** 32));
 }
 
 /** The date `setSystemTime` reads the parts of a moment from, one for all. */

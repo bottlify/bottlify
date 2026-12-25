@@ -640,8 +640,16 @@ export function createTimeFunctions(host){
 
     /** @param {number} block @param {BrokenDown} tm */
     const writeTm = (block, tm)=>{
-        guest.set32s(wholeAddress(block), [tm.sec, tm.min, tm.hour, tm.mday, tm.mon, tm.year,
-            tm.wday, tm.yday, tm.isdst]);
+        const at = wholeAddress(block);
+        guest.set32(at + TM.SEC, tm.sec);
+        guest.set32(at + TM.MIN, tm.min);
+        guest.set32(at + TM.HOUR, tm.hour);
+        guest.set32(at + TM.MDAY, tm.mday);
+        guest.set32(at + TM.MON, tm.mon);
+        guest.set32(at + TM.YEAR, tm.year);
+        guest.set32(at + TM.WDAY, tm.wday);
+        guest.set32(at + TM.YDAY, tm.yday);
+        guest.set32(at + TM.ISDST, tm.isdst);
         return block;
     };
 
@@ -862,9 +870,12 @@ export function createTimeFunctions(host){
             zoneRead = true;
             tzset();
         }
-        return { timezone: variable('_timezone'), daylight: variable('_daylight') !== 0,
-            dstbias: variable('_dstbias') };
+        zoneNow.timezone = variable('_timezone');
+        zoneNow.daylight = variable('_daylight') !== 0;
+        zoneNow.dstbias = variable('_dstbias');
+        return zoneNow;
     };
+    const zoneNow = { timezone: 0, daylight: false, dstbias: 0 };
 
     /**
      * A time broken down in local time.
