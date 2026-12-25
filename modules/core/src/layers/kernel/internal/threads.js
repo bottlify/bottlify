@@ -118,6 +118,14 @@ const STOOD_MS = 10;
 const NEED_TURNS = 31;
 /** One opened again this soon after it was let go was let go wrongly, and is counted. */
 const SOON_AGAIN_MS = 60_000;
+
+/**
+ * The part of a window a thread runs from which it fills an executor, and for how many windows
+ * running, to live on another than the process's own (`settleDweller`); under half of it for as
+ * many, it lives as the rest. Chosen, not measured.
+ */
+const FILLS = 0.6;
+const FILLS_FOR = 2;
 /** The part of a window a thread runs without a call into the host to be named a spinner. */
 const SPINS_SHARE = 0.9;
 /** Of how many seconds from the run's start a report has each one's share. */
@@ -421,6 +429,8 @@ function isOpen(remotes, index){
  * @param {(text: string) => number} [options.intern]  A name as a dictionary id.
  * @param {{ thread: number }} [options.ids]  The run's next thread id, shared with
  *        the schedulers of the processes beside or after this one.
+ * @param {boolean} [options.fillerBeside]  False keeps a thread that fills an executor on the
+ *     process's own, where it began (`settleDweller`).
  * @param {import('./executor-need.js').NeedRule} [options.needRule]  When one executor more is
  *        opened and one let go.
  * @param {'spread' | 'concentrate' | null} [options.placement]  Where a process with
@@ -1334,7 +1344,7 @@ export function createScheduler(options){
      */
     const account = (next, instructions, from, at, asked = quantum, remote)=>{
         const began = remote ? remote.began : times[BEGAN];
-        next.ranHere = remote === undefined;
+        next.ranHere = remote === undefined && next !== dweller;
         const row = threadFields.numbers(next);
         // Resumed during the slice and suspended again by its end: passed over at a
         // choice it could have had (`resume`).
@@ -1666,6 +1676,8 @@ export function createScheduler(options){
     let soloShared = false;
     /** Set while a turn among ready threads runs past a quantum (`turnMs`). */
     let longTurn = false;
+    /** Threads made ready in the call being answered, an executor idle for each. @type {any[]} */
+    const woken = [];
     /** Set when another executor's call, answered inside this one's slice, made a thread ready. */
     let readiedInAnswer = false;
 
@@ -1696,12 +1708,6 @@ export function createScheduler(options){
         {
             return;
         }
-        if (longTurn)
-        {
-            longTurn = false;
-            cpu.stop();
-            return;
-        }
         const remotes = cpu.executors();
         let canMove = false;
         for (let at = 0; at < remotes.length; at++)
@@ -1713,14 +1719,17 @@ export function createScheduler(options){
             }
             if (allowedOn(thread, remote.index))
             {
-                if (soloShared)
-                {
-                    soloShared = false;
-                    cpu.stop();
-                }
+                // Started there as this call ends (`startWoken`).
+                woken.push(thread);
                 return;
             }
             canMove ||= current !== null && allowedOn(current, remote.index);
+        }
+        if (longTurn)
+        {
+            longTurn = false;
+            cpu.stop();
+            return;
         }
         // One that may run only here, readied in the slice of one that may run
         // on an executor left free: the slice ends, and the turn's choice puts
@@ -1935,6 +1944,77 @@ export function createScheduler(options){
     const heldByMask = index=>threads.some(thread=>thread.state !== ThreadState.TERMINATED
         && thread.state !== ThreadState.BLOCKED && thread.affinityMask !== undefined
         && !allowedOn(thread, 0) && allowedOn(thread, index));
+    /**
+     * The thread that fills an executor, and the one it lives on, not the process's own: that one
+     * plays the graphics' rings, answers the host's calls and has the short threads' visits, all
+     * of which a game's main thread waited for there. Found by its last windows (`FILLS`), alone
+     * at it: two such have an executor each as it is.
+     * @type {any}
+     */
+    let dweller = null;
+    let dwellsOn = 0;
+    let dwellerMoves = 0;
+    /** The one that may be it, and for how many windows; the windows it no longer filled.
+     * @type {any} */
+    let filling = null;
+    let windowsFilled = 0;
+    let windowsRested = 0;
+    /**
+     * Host ms `thread` ran in the window of `took` that ends at `at`, a slice still out with it.
+     * @param {any} thread @param {number} at @param {number} took
+     */
+    const ranInWindow = (thread, at, took)=>{
+        const row = threadFields.numbers(thread);
+        let ran = row[CPU] - row[WINDOW_CPU];
+        for (let which = 0; which < placed.length; which++)
+        {
+            ran += placed[which].thread === thread ? at - placed[which].began : 0;
+        }
+        return Math.min(ran, took);
+    };
+    /** @param {any[]} remotes @param {number} at @param {number} took  the window's host ms */
+    const settleDweller = (remotes, at, took)=>{
+        let fills = null;
+        let filled = 0;
+        for (let which = 0; which < threads.length; which++)
+        {
+            if (threads[which].state !== ThreadState.TERMINATED
+                && ranInWindow(threads[which], at, took) >= took * FILLS)
+            {
+                fills = threads[which];
+                filled++;
+            }
+        }
+        if (dweller !== null)
+        {
+            windowsRested = ranInWindow(dweller, at, took) >= took * FILLS / 2 ? 0
+                : windowsRested + 1;
+            if (windowsRested < FILLS_FOR && dweller.state !== ThreadState.TERMINATED
+                && isOpen(remotes, dwellsOn) && allowedOn(dweller, dwellsOn))
+            {
+                return;
+            }
+            dweller = null;
+        }
+        windowsFilled = filled === 1 && fills === filling ? windowsFilled + 1 : filled;
+        filling = filled === 1 ? fills : null;
+        if (filling === null || windowsFilled < FILLS_FOR)
+        {
+            return;
+        }
+        for (let which = 0; which < remotes.length; which++)
+        {
+            if (allowedOn(filling, remotes[which].index))
+            {
+                dweller = filling;
+                dwellsOn = remotes[which].index;
+                dweller.ranHere = false;
+                dwellerMoves++;
+                windowsRested = 0;
+                return;
+            }
+        }
+    };
     let needLooked = -1;
     /** Ends a window of the need once it is over, and lets an executor go that is spare. */
     const lookAtNeed = ()=>{
@@ -1951,6 +2031,10 @@ export function createScheduler(options){
         }
         if (needLooked >= 0)
         {
+            if (options.fillerBeside !== false)
+            {
+                settleDweller(remotes, at, at - needLooked);
+            }
             noteWindow(at - needLooked);
         }
         needLooked = at;
@@ -2033,6 +2117,18 @@ export function createScheduler(options){
      * @returns {number} the executor's index, 0 for this one
      */
     const homeOf = (thread, remotes)=>{
+        if (dweller !== null && isOpen(remotes, dwellsOn))
+        {
+            // Its executor is its own: another whose home that is lives here, where it may.
+            if (thread === dweller)
+            {
+                return dwellsOn;
+            }
+            if (thread.home === dwellsOn && allowedOn(thread, 0))
+            {
+                return 0;
+            }
+        }
         if (thread.home !== undefined && allowedOn(thread, thread.home)
             && (thread.home === 0 || isOpen(remotes, thread.home)))
         {
@@ -2123,7 +2219,7 @@ export function createScheduler(options){
     const placedMayRunHere = ()=>{
         for (let at = 0; at < placed.length; at++)
         {
-            if (allowedOn(placed[at].thread, 0))
+            if (placed[at].thread !== dweller && allowedOn(placed[at].thread, 0))
             {
                 return true;
             }
@@ -2534,7 +2630,10 @@ export function createScheduler(options){
                 sharedTime.elsewhereRetired += ended.instructions;
                 ran = on.thread;
                 instructions += ended.instructions;
-                if (on.thread.awaitingHost === true)
+                // Stopped by an answer and ready, no wait of its own ended: its call ended the
+                // program, or the turn, and the run loop is to look.
+                if (on.thread.awaitingHost === true || ended.stopped === true
+                    && isReady(on.thread) && !on.thread.stoodWoken)
                 {
                     heldInAnswer = true;
                 }
@@ -2822,7 +2921,7 @@ export function createScheduler(options){
      */
     const waitsHere = (thread, visitor)=>{
         const row = threadFields.numbers(visitor);
-        if (staying !== null || thread.home !== 0 && !thread.ranHere
+        if (staying !== null || thread === dweller || thread.home !== 0 && !thread.ranHere
             || !allowedOn(thread, 0) || thread.patience <= 0
             || row[BETWEEN_WAITS] < 0 || row[BETWEEN_WAITS] >= VISIT_MS
             || row[SINCE_WAIT] >= VISIT_MS)
@@ -2904,7 +3003,7 @@ export function createScheduler(options){
         {
             for (let at = 0; at < goingThreads.length; at++)
             {
-                if (allowedOn(goingThreads[at], 0))
+                if (goingThreads[at] !== dweller && allowedOn(goingThreads[at], 0))
                 {
                     here = goingThreads[at];
                     free.push(goingRemotes[at]);
@@ -3243,6 +3342,82 @@ export function createScheduler(options){
         }
     };
 
+    /**
+     * As a call into the host ends, not amid it, whose answer may be unwritten: the threads it
+     * made ready start on executors that idle, those the turn would send there, while the thread
+     * that made it runs on. One left here ends a turn longer than a quantum. Left to the turn's
+     * end, a worker handed a job of 0.1 ms stood 250 us before each beside an idle executor.
+     */
+    const startWoken = ()=>{
+        if (woken.length === 0 || answering)
+        {
+            return;
+        }
+        let left = false;
+        if (inSlice && current !== null && current.state === ThreadState.RUNNING)
+        {
+            const remotes = cpu.executors();
+            staying = null;
+            for (let at = 0; at < woken.length; at++)
+            {
+                const thread = woken[at];
+                const remote = isReady(thread) && !placedElsewhere(thread)
+                    && !keptHere(thread) && !waitsHere(thread, current) && noneBefore(thread)
+                    ? idleFor(thread, remotes) : null;
+                if (remote === null)
+                {
+                    left = true;
+                }
+                else
+                {
+                    place(remote, thread);
+                }
+            }
+        }
+        emptied(woken);
+        // What the guest's polls read: left at one who has gone, each of them called the host.
+        publishReady();
+        if (left && (longTurn || soloShared))
+        {
+            longTurn = false;
+            soloShared = false;
+            cpu.stop();
+        }
+    };
+    /** Whether no thread but those just woken stands ready to go before it. @param {any} thread */
+    const noneBefore = thread=>{
+        const { taking } = queue;
+        for (let at = 0; at < taking.length; at++)
+        {
+            const other = taking[at];
+            if (other !== thread && isReady(other) && !placedElsewhere(other)
+                && !woken.includes(other) && !keptHere(other))
+            {
+                return false;
+            }
+        }
+        return true;
+    };
+    /** The idle executor `thread` starts on, its home first. @param {any} thread @param {any[]} remotes */
+    const idleFor = (thread, remotes)=>{
+        const home = homeOf(thread, remotes);
+        let found = null;
+        if (home === -1)
+        {
+            return found;
+        }
+        for (let at = 0; at < remotes.length; at++)
+        {
+            const remote = remotes[at];
+            if (!remote.busy() && remote.index !== tradeWanted && allowedOn(thread, remote.index)
+                && (found === null || remote.index === home))
+            {
+                found = remote;
+            }
+        }
+        return found;
+    };
+
     // Something the other executors said since they were last answered: the
     // translator forming regions here stops at the next one to let it be.
     cpu.awaitedBy(()=>placed.length > 0 && cpu.executorBell().rung() !== answeredAt);
@@ -3278,7 +3453,7 @@ export function createScheduler(options){
             answerExecutors();
         }
         return true;
-    });
+    }, startWoken);
 
     const api = {
         // Check before taking a stack, so a failed placement reserves nothing else.
@@ -4284,6 +4459,7 @@ export function createScheduler(options){
                 // When an executor was opened by need or let go, in ms of the run, and the share of
                 // the window that made it; those opened again within a minute; and the threads
                 // that ran whole windows with no call into the host.
+                fills: { thread: dweller?.name ?? null, on: dwellsOn, moves: dwellerMoves },
                 executorNeed: { share: need.share(), soonAgain: needs.soonAgain,
                     changes: needs.changes.map(({ at, index, opened, share })=>
                         ({ atMs: Math.round(at - together.first * 1000), index, opened, share })),

@@ -189,7 +189,7 @@ test('the run cache line tells the bodies its disk should have had from those le
         + ' between bodies not measured'), 'nor what is free');
     const whole = describeRunCache({ ...figures, freeInsideBytes: 3 * MIB, freeEndBytes: MIB,
         holeBytes: 2 * MIB, memoryBytes: 512 * MIB,
-        touched: { bytes: 344 * MIB, freeBytes: 40 * MIB, most: { atBytes: 344 * MIB,
+        given: { bytes: 344 * MIB, freeBytes: 40 * MIB, most: { atBytes: 344 * MIB,
             frames: 200 * MIB, cache: 100 * MIB, placed: 30 * MIB, taken: 4 * MIB,
             free: 10 * MIB } },
         spacesBack: { texels: { times: 2, bytes: MIB } },
@@ -198,10 +198,10 @@ test('the run cache line tells the bodies its disk should have had from those le
     assert.ok(whole.includes('; disk by space: late not counted, texels written 5 (4.0 MiB),'
         + ' gone unread 3 (2.0 MiB), read back 2 (1.0 MiB)'), whole);
     assert.ok(whole.includes('between bodies 3.0 MiB, past the last 1.0 MiB, in pages a body lies'
-        + ' in 2.0 MiB; the run\'s memory is 512.0 MiB long, touched ever 344.0 MiB'
-        + ' (free of it now 40.0); at 344.0 MiB: the program 200.0, the cache 100.0, the'
-        + ' engine\'s own places 34.0, free 10.0'), whole);
-    assert.ok(older.includes('touched not measured'), older);
+        + ' in 2.0 MiB; the run\'s memory is 512.0 MiB long, given out ever 344.0 MiB'
+        + ' (free of it now 40.0); at 344.0 MiB: the program 200.0, the cache'
+        + ' 100.0, the engine\'s places and the processes\' tables 34.0, free 10.0'), whole);
+    assert.ok(older.includes('given out not measured'), older);
 });
 
 test('a run cache that did not answer says so, never a zero', ()=>{
@@ -522,9 +522,9 @@ test('the mappings line says what mapping files held the thread for, and its wai
 test('what the run\'s memory holds beside the cache, in how many places, the longest first', ()=>{
     assert.equal(describeRunPlaces(null), 'placed in the run\'s memory: not measured');
     assert.equal(describeRunPlaces({ placed: 30 * MIB, touched: 5 * MIB, runs: 2666, ranges: [
-        { bytes: 20 * MIB, touched: 4 * MIB }, { bytes: 65536, touched: 65536 }] }),
+        { bytes: 20 * MIB, touched: 4 * MIB, name: 'tables' }, { bytes: 65536, touched: 65536 }] }),
     'placed in the run\'s memory: 30.0 MB, 5.0 MB of it touched, in 2666 places of whole pages;'
-        + ' the longest 20.0 MB (4.0 MB), 0.1 MB (0.1 MB)');
+        + ' the longest tables 20.0 MB (4.0 MB), 0.1 MB (0.1 MB)');
 });
 
 test('a watch of memory given back says what it looked at, and that it did not', ()=>{

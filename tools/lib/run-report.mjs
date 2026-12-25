@@ -645,7 +645,8 @@ export function describeRunPlaces(places){
     const mb = (/** @type {number} */ bytes)=>`${(bytes / 2 ** 20).toFixed(1)} MB`;
     return `placed in the run's memory: ${mb(places.placed)}, ${mb(places.touched)} of it touched,`
         + ` in ${places.runs} places of whole pages; the longest ${places.ranges.slice(0, 8)
-            .map((/** @type {any} */ one)=>`${mb(one.bytes)} (${mb(one.touched)})`).join(', ')}`;
+            .map((/** @type {any} */ one)=>`${one.name ? `${one.name} ` : ''}${mb(one.bytes)} (${
+                mb(one.touched)})`).join(', ')}`;
 }
 
 /** The longest call of the disk within a hold. @param {any} call @returns {string} */
@@ -691,25 +692,25 @@ function describeFreeRoom(figures){
     return `free in its segments: whole pages between bodies ${size(figures.freeInsideBytes)},`
         + ` past the last ${size(figures.freeEndBytes)}, in pages a body lies in`
         + ` ${size(figures.holeBytes)}; the run's memory is ${size(figures.memoryBytes)} long,`
-        + ` ${describeTouched(figures.touched)}`;
+        + ` ${describeGiven(figures.given)}`;
 }
 
 /**
- * What of the run's memory was ever touched, which the tab pays for to the end, and who held it
- * as it last grew.
+ * How much of the run's memory was ever given out, and who held it as that last grew. The tab
+ * pays for what of it was written, so for no more than this.
  *
- * @param {any} touched  the cache's `figures().touched`
+ * @param {any} given  the cache's `figures().given`
  */
-function describeTouched(touched){
-    if (!touched)
+function describeGiven(given){
+    if (!given)
     {
-        return 'touched not measured';
+        return 'given out not measured';
     }
-    const { most } = touched;
-    return `touched ever ${mib(touched.bytes)} MiB (free of it now ${mib(touched.freeBytes)});`
+    const { most } = given;
+    return `given out ever ${mib(given.bytes)} MiB (free of it now ${mib(given.freeBytes)});`
         + ` at ${mib(most.atBytes)} MiB: the program ${mib(most.frames)}, the cache`
-        + ` ${mib(most.cache)}, the engine's own places ${mib(most.placed + most.taken)}, free`
-        + ` ${mib(most.free)}`;
+        + ` ${mib(most.cache)}, the engine's places and the processes' tables`
+        + ` ${mib(most.placed + most.taken)}, free ${mib(most.free)}`;
 }
 
 /**

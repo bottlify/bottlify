@@ -528,6 +528,7 @@ export function createCpuModule(){
              *          placed: { run: import('@bottlify/cellar').MemoryHandle, at: number }[],
              *          unbroken: ReturnType<typeof unbrokenTable> | null,
              *          beforeTrap: ((crossing: boolean) => boolean | void) | null,
+             *          afterTrap: (() => void) | null,
              *          awaited: (() => boolean) | null,
              *          remoteFigures: Map<number, any>, remoteUnanswered: Map<number, string>,
              *          remoteAnswered: Map<number, number>,
@@ -588,6 +589,7 @@ export function createCpuModule(){
                 // placed once the process has others.
                 unbroken: null,
                 beforeTrap: null,
+                afterTrap: null,
                 // Whether another executor waits for this one's answer (`awaitedBy`).
                 awaited: null,
                 // The other executors' translator figures, as each last answered.
@@ -1379,10 +1381,16 @@ export function createCpuModule(){
                     // slice (`interruptProcess`): answered as at a crossing,
                     // and no crossing of this one's thread -- or put off to
                     // the next back edge where the scheduler says so.
-                    state.host.onInterrupt?.(()=>state.beforeTrap?.(false));
+                    state.host.onInterrupt?.(()=>{
+                        const answered = state.beforeTrap?.(false);
+                        state.afterTrap?.();
+                        return answered;
+                    });
                     state.host.onTrap((/** @type {number} */ id)=>{
                         state.beforeTrap?.(true);
-                        return dispatch(id);
+                        const answer = dispatch(id);
+                        state.afterTrap?.();
+                        return answer;
                     });
                     // Cork's tiers build a processor exception's record themselves
                     // and offer it here.
@@ -2011,9 +2019,11 @@ export function createCpuModule(){
                  * back edge.
                  *
                  * @param {((crossing: boolean) => boolean | void) | null} handler
+                 * @param {(() => void) | null} [after]  told once either is answered
                  */
-                beforeTrap(handler){
+                beforeTrap(handler, after = null){
                     state.beforeTrap = handler;
+                    state.afterTrap = after;
                 },
 
                 /**
