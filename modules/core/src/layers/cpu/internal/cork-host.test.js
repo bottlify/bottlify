@@ -4696,7 +4696,8 @@ test('aligned and block writes keep their byte count past four gigabytes', async
     assert.ok(bytes < 16, `${bytes} bytes a pair of stores`);
 });
 
-test('the translator is told whether the browser keeps one code for a module\'s bytes', t=>{
+test('the translator is told whether the browser keeps one code for a module\'s bytes, and of'
+    + ' JavaScriptCore by name', t=>{
     const told = (/** @type {string} */ agent)=>{
         t.mock.getter(globalThis, 'navigator', ()=>({ userAgent: agent }));
         /** @type {any} */
@@ -4706,11 +4707,12 @@ test('the translator is told whether the browser keeps one code for a module\'s 
             return engine.createEngine(env);
         } } });
         t.mock.restoreAll();
-        return config.codeByBytes;
+        return [config.codeByBytes, config.engine];
     };
-    assert.equal(told('Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko)'
-        + ' Chrome/140.0.0.0 Safari/537.36'), true);
-    assert.equal(told('Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15'
-        + ' (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1'), false);
-    assert.equal(told('Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0'), false);
+    assert.deepEqual(told('Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko)'
+        + ' Chrome/140.0.0.0 Safari/537.36'), [true, undefined]);
+    assert.deepEqual(told('Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15'
+        + ' (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1'), [false, 'JavaScriptCore']);
+    assert.deepEqual(told('Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0'),
+        [false, undefined]);
 });
