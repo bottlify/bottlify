@@ -13,7 +13,7 @@ import { binaryGuestCode, buildGuestCode, compileGuestCode } from './build-guest
 import { buildCompilerVersion } from './build-compiler-version.mjs';
 import { buildLibrarySizes } from './build-library-sizes.mjs';
 import { buildFamily } from './families.mjs';
-import { handlersOfBundle } from './handler-arguments.mjs';
+import { listsOfBundle } from './lists-by-number.mjs';
 import { importsAhead } from './import-ahead.mjs';
 import { cellarStanding, refuseWrongCellar } from '../../../tools/lib/cellar-commit.mjs';
 
@@ -202,8 +202,8 @@ if (keepDiagnostics)
 /** What every bundle of the engine is built with. */
 const ENGINE_BUILD = {
     bundle: true,
-    // The one form a bundle has otherwise than the sources: a handler's arguments.
-    plugins: [importsAhead(), binaryGuestCode(compiled), handlersOfBundle()],
+    // The one form a bundle has otherwise than the sources: a list taken apart.
+    plugins: [importsAhead(), binaryGuestCode(compiled), listsOfBundle()],
     format: /** @type {const} */ ('esm'),
     platform: /** @type {const} */ ('browser'),
     target: ['es2022'],
@@ -274,6 +274,7 @@ await writeFamilies(join(DIST, 'cork'), CORK_SRC, {
     platform: 'browser',
     target: ['es2022'],
     external: ['node:worker_threads', 'node:zlib'],
+    plugins: [listsOfBundle()],
     minify: !readable,
     sourcemap: false,
     define: DIAGNOSTICS_OFF,
@@ -288,6 +289,7 @@ await build({
     entryPoints: [join(SRC, 'layers', 'audio', 'output', 'worklet.js')],
     outfile: join(DIST, 'worklet.js'),
     bundle: true,
+    plugins: [listsOfBundle()],
     format: 'iife',
     target: 'es2022',
     minify: !readable,
