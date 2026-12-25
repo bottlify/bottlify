@@ -125,14 +125,16 @@ export function createCodeWrites(state){
         }
     };
 
-    /** @param {Iterable<number>} of */
+    /** What says that none of these pages was written since. Their generations' sum is the same
+     * only where each is, as long as one only grows, is never taken out of the map, and the
+     * pages asked are the same ones. @param {Iterable<number>} of */
     const stamp = of=>{
-        let said = '';
+        let sum = 0;
         for (const page of of)
         {
-            said += `${generation.get(page) ?? 0},`;
+            sum += generation.get(page) ?? 0;
         }
-        return said;
+        return sum;
     };
 
     /**

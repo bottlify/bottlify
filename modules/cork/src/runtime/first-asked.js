@@ -96,7 +96,7 @@ export function createFirstAsked(state){
      * again carries what for (`again`).
      * @param {number} eip @param {number} entryTop */
     const firstOf = (eip, entryTop)=>({ first: true, entryTop, cached: null, waited: true,
-        stamp: '', region: { entry: eip, entries: [eip], pages: NO_PAGES },
+        stamp: 0, region: { entry: eip, entries: [eip], pages: NO_PAGES },
         ...registers === 0 ? {} : { registers: registersNow() } });
 
     /** @param {any[]} metas  as `firstOf` made them @returns {import('./state.js').FirstAsk} */

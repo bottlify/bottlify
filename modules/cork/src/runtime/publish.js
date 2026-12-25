@@ -143,7 +143,7 @@ export function createPublish(state, onPublished){
      * The whole of the publish half of the old batch loop, so a worker's
      * answer and an inline emission take the same path.
      *
-     * @param {{ region: import('../region.js').Region, entryTop: number, stamp: string,
+     * @param {{ region: import('../region.js').Region, entryTop: number, stamp: number,
      *     wide?: boolean, narrow?: boolean, floats?: boolean, checked?: boolean,
      *     frameFallback?: number, ownWindows?: boolean, copies?: boolean,
      *     loose?: boolean, wrapped?: boolean, flat?: boolean, byMap?: boolean, anyTop?: boolean,
