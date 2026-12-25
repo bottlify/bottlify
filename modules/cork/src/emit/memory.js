@@ -2757,7 +2757,7 @@ const ALIGNED_KEPT = 8;
 /** By register, what it holds against the start of the block being emitted, and what of the
  * block was followed; the addresses found on a 16-byte boundary, by what they are made of. */
 const ALIGNED = {
-    values: { sym: new Int32Array(16), delta: new Float64Array(16), next: { n: 0 } },
+    values: { sym: new Int32Array(16), delta: new Float64Array(16), next: { n: 0 }, cuts: 0 },
     upTo: 0, count: 0, base: new Int32Array(ALIGNED_KEPT), index: new Int32Array(ALIGNED_KEPT),
     form: new Int32Array(ALIGNED_KEPT), low: new Float64Array(ALIGNED_KEPT),
 };
@@ -3642,6 +3642,10 @@ export function planLoop(instructions, long = false, codeBase = 0, descriptors){
     }
 }
 
+/** The values a walk of a loop met cut to 32 bits (`cut`), the first `cuts` of them its own; one
+ * the loop's window looks at is let go of to it (`rangesOf`). @type {Range[]} */
+const CUTS = [];
+
 /** The streams a walk of a loop met, the first of them its own (`planLoop`).
  * @type {(Stream & { id: number })[]} */
 const STREAMS = [];
@@ -3690,18 +3694,20 @@ function cut(values, at){
         return;
     }
     const scale = index < 0 ? 1 : /** @type {Int32Array} */ (values.iscale)[at];
-    const rows = values.cuts ??= [];
-    const i = findForm(rows, rows.length, base, index, scale);
     const d = values.delta[at];
+    let i = findForm(CUTS, values.cuts, base, index, scale);
     if (i < 0)
     {
-        rows.push({ base, index, scale, lo: d, hi: d, stride: 0 });
+        i = values.cuts++;
+        const row = CUTS[i] ??= { base, index, scale, lo: d, hi: d, stride: 0 };
+        row.base = base;
+        row.index = index;
+        row.scale = scale;
+        row.lo = row.hi = d;
+        row.stride = 0;
     }
-    else
-    {
-        rows[i].lo = Math.min(rows[i].lo, d);
-        rows[i].hi = Math.max(rows[i].hi, d);
-    }
+    CUTS[i].lo = Math.min(CUTS[i].lo, d);
+    CUTS[i].hi = Math.max(CUTS[i].hi, d);
 }
 
 /** @type {Range[]} */
@@ -3709,23 +3715,21 @@ const NO_RANGES = [];
 
 /** @param {Values} values */
 function rangesOf(values){
-    const rows = values.cuts;
-    if (rows === undefined)
+    /** @type {Range[]} */
+    let ranges = NO_RANGES;
+    for (let i = 0; i < values.cuts; i++)
     {
-        return NO_RANGES;
-    }
-    let count = 0;
-    for (let i = 0; i < rows.length; i++)
-    {
-        const { base, index, scale } = rows[i];
+        const row = CUTS[i];
+        const { base, index, scale } = row;
         if (fixedRegister(values, base) && fixedRegister(values, index))
         {
-            rows[i].stride = values.delta[base] + (index < 0 ? 0 : values.delta[index] * scale);
-            rows[count++] = rows[i];
+            row.stride = values.delta[base] + (index < 0 ? 0 : values.delta[index] * scale);
+            ranges = ranges === NO_RANGES ? [] : ranges;
+            ranges.push(row);
+            CUTS[i] = /** @type {any} */ (undefined);
         }
     }
-    rows.length = count;
-    return rows;
+    return ranges;
 }
 
 /** @param {import('../decode/decoder.js').Instruction} ins */
