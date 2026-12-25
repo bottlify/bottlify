@@ -86,21 +86,17 @@ static int64_t draw(void)
     return (int64_t)(-log(u) * EVERY) + 1;
 }
 
+/* Where the main thread's stack begins (the dynamic loader's). */
+extern void *__libc_stack_end;
+
+/* No frame lies above it: another thread's own record stands at the top of its stack. The libc's
+ * pthread_getattr_np is not asked: it allocates with a lock held, so when WebKit asks it, a call
+ * of it from here waits for ever. */
 static uintptr_t topOfStack(void)
 {
     if (stackTop == 0)
-    {
-        pthread_attr_t attr;
-        void *base = 0;
-        size_t size = 0;
-        stackTop = 1;
-        if (pthread_getattr_np(pthread_self(), &attr) == 0)
-        {
-            pthread_attr_getstack(&attr, &base, &size);
-            pthread_attr_destroy(&attr);
-            stackTop = (uintptr_t)base + size;
-        }
-    }
+        stackTop = syscall(SYS_gettid) == getpid() ? (uintptr_t)__libc_stack_end
+            : (uintptr_t)pthread_self();
     return stackTop;
 }
 
