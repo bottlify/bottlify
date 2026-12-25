@@ -20,8 +20,9 @@
  *   event      bit 0 SIGNALLED, bit 1 MANUAL (a wait leaves it signalled), bit 7 HOST
  *   mutex      bits 8..31 the owner's thread id (FS:[0x24]), 0 when free;
  *              bit 7 HOST; bits 0..6 how many times the owner has taken it
- *   semaphore  bits 0..30 the count, bit 31 HOST; a second word, the maximum,
- *              which never changes
+ *   semaphore  bit 0 HOST, bits 1..31 the count, so that a small count is a small
+ *              word whoever has it (V8 makes an object of one from 2^30 up); a
+ *              second word, the maximum, which never changes
  *
  * The guest changes a word it has with `lock cmpxchg` (`sync-guest.js`);
  * everything else -- an object the host keeps, a wait
@@ -68,9 +69,9 @@ export const MUTEX_WORD = Object.freeze({
 
 export const SEMAPHORE_WORD = Object.freeze({
     /** The host keeps the semaphore: no guest exchange may change it. */
-    HOST: 0x80000000,
-    /** The count's bits. */
-    COUNT: 0x7fffffff,
+    HOST: 0x1,
+    /** Where the count starts. */
+    COUNT_SHIFT: 1,
     /** Bytes a semaphore's words take: the count's and the maximum's. */
     SIZE: 8,
 });
@@ -146,9 +147,9 @@ const kinds = (memory, threadById)=>({
         host: SEMAPHORE_WORD.HOST, size: SEMAPHORE_WORD.SIZE,
         initial: semaphore=>{
             memory.writeU32(semaphore.word + 4, semaphore.maximum >>> 0);
-            return semaphore.count;
+            return semaphore.count << SEMAPHORE_WORD.COUNT_SHIFT;
         },
-        release: semaphore=>memory.readU32(semaphore.word) & SEMAPHORE_WORD.COUNT,
+        release: semaphore=>memory.readU32(semaphore.word) & ~SEMAPHORE_WORD.HOST,
     },
 });
 
@@ -290,12 +291,12 @@ export function createSyncWords(memory, threadById, run){
             count: {
                 /** @this {any} */
                 get(){
-                    return take(this) & SEMAPHORE_WORD.COUNT;
+                    return take(this) >>> SEMAPHORE_WORD.COUNT_SHIFT;
                 },
                 /** @this {any} @param {number} value */
                 set(value){
                     take(this);
-                    store(this, SEMAPHORE_WORD.HOST | value);
+                    store(this, SEMAPHORE_WORD.HOST | value << SEMAPHORE_WORD.COUNT_SHIFT);
                 },
             },
         },

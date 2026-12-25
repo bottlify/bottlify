@@ -301,7 +301,7 @@ test('mutex and two-word semaphore slots return with fresh state after fragmente
     assert.equal(make(4, 8).word, TABLE);
     assert.equal(make(5, 9).word, TABLE + 16);
     assert.deepEqual(Array.from({ length: 8 }, (_, i)=>words.get(TABLE + i * 4)),
-        [4, 8, 1, 3, 5, 9, 1, 3]);
+        [4 << 1, 8, 1 << 1, 3, 5 << 1, 9, 1 << 1, 3]);
     assert.equal(sync.summary().objects, 5);
 });
 
@@ -408,18 +408,33 @@ test('events and counts keep their only state in the word even while the kernel 
     event.signalled = true;
     semaphore.count = 3;
     assert.equal(words.get(BASE), EVENT_WORD.HOST | EVENT_WORD.MANUAL | EVENT_WORD.SIGNALLED);
-    assert.equal(words.get(BASE + 16), 0x80000003);
+    assert.equal(words.get(BASE + 16), 3 << 1 | 1);
     words.set(BASE, EVENT_WORD.HOST | EVENT_WORD.MANUAL);
-    words.set(BASE + 16, 0x80000005);
+    words.set(BASE + 16, 5 << 1 | 1);
     assert.equal(event.signalled, false);
     assert.equal(semaphore.count, 5);
     events.reattach();
     assert.equal(words.get(BASE), EVENT_WORD.MANUAL);
-    assert.equal(words.get(BASE + 16), 5);
+    assert.equal(words.get(BASE + 16), 5 << 1);
     sync.settleAll(()=>false, []);
     words.clear();
     assert.equal(event.signalled, false);
     assert.equal(semaphore.count, 5);
+});
+
+test('a semaphore of the largest count is held, taken and given back whole', ()=>{
+    const { events, sync, words } = machine();
+    const most = 0x7fffffff;
+    const semaphore = sync.createSemaphore({ initial: most - 1, maximum: most });
+    events.attach(SyncKind.SEMAPHORE, BASE, 1);
+    assert.equal(words.get(BASE), (most - 1) * 2);
+    assert.equal(sync.releaseSemaphore(semaphore, 1), most - 1);
+    assert.equal(semaphore.count, most);
+    assert.throws(()=>sync.releaseSemaphore(semaphore, 1), /past its maximum/);
+    assert.equal(words.get(BASE), most * 2);
+    events.detach();
+    semaphore.count = most;
+    assert.equal(words.get(BASE), 0xffffffff, 'all of it, the host keeping it');
 });
 
 test('a word taken and given back makes nothing', async()=>{
