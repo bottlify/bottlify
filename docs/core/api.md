@@ -80,7 +80,7 @@ is ignored; `executors`, the older name of `cpu.cores`, is refused.
 | `screen` | `{ width, height, bitsPerPixel }` | 640 × 480, 32 | The display the program is told it has. |
 | `desktop` | `{ picture? }` | none | What the desktop shows where no window is: `picture` is `{ width, height, bits }`, 32 bits a pixel (B, G, R, unused), top row first, scaled to the screen. Absent: the desktop colour. |
 | `maxFps` | number | 60 | The display's refresh rate the program is told, which its vertical sync keeps to; 0 for none. |
-| `graphics` | `{ compressedTextures?, maxFrameLatency?, videoMemory?, driverRules? }` | `true`, 3, the card's, `'legacy'` | The device's settings ([configuration.md](configuration.md#graphics)). |
+| `graphics` | `{ compressedTextures?, maxFrameLatency?, videoMemory?, driverRules? }` | `true`, 3, a quarter of `memorySize`, `'legacy'` | The device's settings ([configuration.md](configuration.md#graphics)). |
 | `device.graphicsWorker` | `true` \| `'pixels'` \| `false` | `true` | Draw Direct3D 7–11 and OpenGL in a graphics worker that shows each frame on the canvas itself; on SwiftShader, and with `'pixels'`, it sends the frame's bytes back to the engine thread, which shows them; `false` draws on the engine thread. |
 | `audio` | `{ drained?, sampleRate?, port? }` | `false`, none, none | The sound output, as `openSpeaker().audioOptions()` gives it ([configuration.md](configuration.md#audio)). |
 
