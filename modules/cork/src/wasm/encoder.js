@@ -679,9 +679,9 @@ export class Body {
         if (immediates !== undefined)
         {
             this.reserve(immediates.length);
-            for (const value of immediates)
+            for (let k = 0; k < immediates.length; k++)
             {
-                this.buffer[this.size++] = value;
+                this.buffer[this.size++] = immediates[k];
             }
         }
         return this;
@@ -690,6 +690,27 @@ export class Body {
     /** A SIMD instruction by its number in the 0xfd space. @param {number} opcode */
     simd(opcode){
         return this.byte(0xfd).u32(opcode);
+    }
+
+    /** A vector operation on one lane. @param {number} opcode @param {number} lane */
+    simdLane(opcode, lane){
+        return this.byte(0xfd).u32(opcode).byte(lane);
+    }
+
+    /** The bytes of two vectors by their numbers, 16 on the second's.
+     * @param {ArrayLike<number>} bytes */
+    shuffle(bytes){
+        return this.byte(0xfd).u32(13).sixteen(bytes);
+    }
+
+    /** @param {ArrayLike<number>} bytes */
+    sixteen(bytes){
+        this.reserve(16);
+        for (let k = 0; k < 16; k++)
+        {
+            this.buffer[this.size++] = bytes[k];
+        }
+        return this;
     }
 
     /**
@@ -1293,7 +1314,7 @@ export class Body {
         {
             throw new Error('encoder: a v128 constant is sixteen bytes');
         }
-        return this.byte(0xfd).u32(12).op(lanes[0], [...lanes].slice(1));
+        return this.byte(0xfd).u32(12).sixteen(lanes);
     }
 
     /** The bytes written so far, a copy. */

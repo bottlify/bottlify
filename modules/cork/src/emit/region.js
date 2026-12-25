@@ -370,6 +370,11 @@ const RECORDS = Array.from({ length: 4 * (Kind.FCMP + 1) }, (_, at)=>
 /** @param {number} kind  an unfolded Kind @param {number} width  its width code */
 const recordOf = (kind, width)=>RECORDS[kind * 4 + width];
 
+/** What a register's vector is owed besides its low lane (`pendingLows`): nothing, or zeros in
+ * its other lanes. */
+export const LOW_ALONE = 1, LOW_ZERO = 2;
+export const ZERO_VECTOR = new Uint8Array(16);
+
 /**
  * Registers of one file in the order they were put, each with a number: an emitter's own, kept
  * with it and emptied for the next region.
@@ -399,6 +404,22 @@ class RegisterTable {
     /** @param {number} register */
     has(register){
         return this.places[register] !== 0;
+    }
+
+    /** The others keep their order. @param {number} register */
+    delete(register){
+        const place = this.places[register];
+        if (place === 0)
+        {
+            return;
+        }
+        this.places[register] = 0;
+        this.size--;
+        for (let k = place - 1; k < this.size; k++)
+        {
+            this.registers[k] = this.registers[k + 1];
+            this.places[this.registers[k]] = k + 1;
+        }
     }
 
     clear(){
@@ -1913,6 +1934,8 @@ class KeptLists {
     mmLocals = new RegisterTable();
     xmmWritten = new RegisterTable();
     mmWritten = new RegisterTable();
+    lows = new RegisterTable();
+    pendingLows = new RegisterTable();
 
     clear(){
         this.controls.clear();
@@ -1928,6 +1951,8 @@ class KeptLists {
         this.mmLocals.clear();
         this.xmmWritten.clear();
         this.mmWritten.clear();
+        this.lows.clear();
+        this.pendingLows.clear();
     }
 }
 
@@ -1935,6 +1960,32 @@ class KeptLists {
  * @type {RegionEmitter[]} */
 const EMITTERS = [];
 const SPARE_EMITTERS = 2;
+
+/** A region's blocks in the order they are emitted. @param {import('../region.js').Region} region
+ * @param {ArrayLike<number>} order */
+const inOrder = (region, order)=>withBlocks(region,
+    region.blocks.map((_, i)=>region.blocks[order[i]]));
+
+/** @param {RegionEmitter} e */
+const wideMemoryOf = e=>memory64Of(e.layout,
+    (type, second = 0)=>e.lazyLocal(type, second ? 'second' : 'scratch'));
+
+/** Whether the stack's accesses are found bounded, where there is room to ask.
+ * @param {RegionEmitter} e */
+const stackBounded = e=>optionalTables(()=>e.boundedStack());
+
+/** By a sited block's start, its block's place in the region as formed.
+ * @param {import('../region.js').Region} region @param {import('../region.js').Region} formed */
+const formedIndexOf = (region, formed)=>new Map(region.blocks.map(block=>[block.start,
+    formed.blocks.findIndex(one=>one.start === guestOf(block.start))]));
+
+/** Whether a block looks at the budget itself, asked of it once (`asked`).
+ * @param {readonly import('../region.js').Block[]} blocks @param {Uint8Array} asked
+ * @param {number} i */
+function stopsCarry(blocks, asked, i){
+    asked[i] ||= 1 + Number(blocks[i].instructions.some(({ op })=>CARRY_STOPS.has(op)));
+    return asked[i] === 2;
+}
 
 /**
  * Gives the constructor below an emitter done with as its `this`, every field of which it then
@@ -2033,8 +2084,7 @@ export class RegionEmitter extends Reused {
         // A structured region's blocks in the order they are emitted, which
         // is their labels' order too.
         this.region = planned?.region ?? (!this.structure.reordered
-            ? region : withBlocks(region,
-                region.blocks.map((_, i)=>region.blocks[this.structure.order[i]])));
+            ? region : inOrder(region, this.structure.order));
         /** The planning of the region's x87 (`analyseX87`). */
         this.x87Plan = planned !== null ? planned.x87
             : analyseX87(this.region, context.leaveOut, entryTop, checked, this.callReturn,
@@ -2087,8 +2137,7 @@ export class RegionEmitter extends Reused {
         this.b.frames = this.frames;
         this.b.range = this.width.range ?? -1;
         /** A memory64's (`Body.memory64`): a store's values held in the frames' scratch. */
-        this.memory64 = this.layout.address !== 'i64' ? null : memory64Of(this.layout,
-            (type, second = 0)=>this.lazyLocal(type, second ? 'second' : 'scratch'));
+        this.memory64 = this.layout.address !== 'i64' ? null : wideMemoryOf(this);
         this.b.memory64 = this.memory64;
         /** Each access group's frame delta local (`frameDelta`).
          * @type {Map<object | number, number>} */
@@ -2128,7 +2177,7 @@ export class RegionEmitter extends Reused {
         this.stackOffsetOf = NO_WORDS;
         if (this.frames !== null && !this.stackRebased)
         {
-            this.stackRebased = !optionalTables(()=>this.boundedStack());
+            this.stackRebased = !stackBounded(this);
         }
         if (this.stackRebased && context.looseStacks === true)
         {
@@ -2136,8 +2185,7 @@ export class RegionEmitter extends Reused {
         }
         /** By block start, its index in the region as formed, for a diagnostic build's marks. */
         this.formedIndex = import.meta.BOTTLIFY_DIAGNOSTICS !== false && context.markBlocks
-            ? new Map(region.blocks.map(block=>[block.start,
-                formed.blocks.findIndex(one=>one.start === guestOf(block.start))])) : null;
+            ? formedIndexOf(region, formed) : null;
         this.controls = this.kept.controls;
         this.serial = ++serials;
         /** Where in `controls` the outermost open guard is (`openGuard`), -1 for none. */
@@ -2406,12 +2454,12 @@ export class RegionEmitter extends Reused {
          * The xmm registers whose low lane a scalar float form left in a local
          * of its own as well (`setLow` in simd.js), for the next scalar form
          * to read with no lane taken out of the vector: held within a block's
-         * straight line, forgotten at any other write of the register.
-         * @type {Map<number, { local: number, double: boolean }>}
+         * straight line, forgotten at any other write of the register. By register, twice the
+         * local and one for a double.
          */
-        this.lows = spareMap();
-        /** Those locals, one an xmm register and width. @type {Map<string, number>} */
-        this.lowLocals = spareMap();
+        this.lows = this.kept.lows;
+        /** Those locals, a register's for a single and for a double; -1 until made. */
+        this.lowLocals = i32Table(32).fill(-1);
         /**
          * The locals a fused float compare keeps its operands in while
          * instructions stand between it and its branch (`compareLocal`), by
@@ -2423,11 +2471,10 @@ export class RegionEmitter extends Reused {
         /**
          * The xmm registers whose low lane only their `lows` local holds yet,
          * the vector's own lane behind it: put back (`settleLows`) where the
-         * vector is read, at the block's end and on every way out. 'zero': the
+         * vector is read, at the block's end and on every way out. `LOW_ZERO`: the
          * other lanes are zero too (a scalar load wrote the register).
-         * @type {Map<number, 'replace' | 'zero'>}
          */
-        this.pendingLows = spareMap();
+        this.pendingLows = this.kept.pendingLows;
         /** @type {RegisterTable} */
         this.mmWritten = this.kept.mmWritten;
         /** The instruction being emitted. @type {import('../decode/decoder.js').Instruction} */
@@ -2487,10 +2534,7 @@ export class RegionEmitter extends Reused {
         keepMap(this.refusals);
         keepMap(this.relaxedReads);
         keepMap(this.testedOnce);
-        keepMap(this.lows);
-        keepMap(this.lowLocals);
         keepMap(this.compareLocals);
-        keepMap(this.pendingLows);
         keepSet(this.leaving);
         if (EMITTERS.length < SPARE_EMITTERS)
         {
@@ -2520,7 +2564,7 @@ export class RegionEmitter extends Reused {
             {
                 throw new Error(`xmm${index} written in a branch while its low lane is owed`);
             }
-            this.settleLows([index], this.controls.length === this.blockDepth);
+            this.settleLow(index, this.controls.length === this.blockDepth);
         }
         if (write)
         {
@@ -2530,42 +2574,51 @@ export class RegionEmitter extends Reused {
         return this.xmmLocals.get(index);
     }
 
+    /** The local a register's low lane is in at a width, -1 where none has it.
+     * @param {number} index @param {boolean} double */
+    heldLow(index, double){
+        const low = this.lows.has(index) ? this.lows.get(index) : -1;
+        return low >= 0 && (low & 1) === (double ? 1 : 0) ? low >> 1 : -1;
+    }
+
     /**
-     * Puts the owed low lanes (`pendingLows`) of these registers back into
-     * their vectors, here; `clear`: where every later way through has them
-     * (the block's straight line), so they are no longer owed. Null: all of them.
+     * Puts the owed low lanes (`pendingLows`) back into their vectors, here; `clear`: where
+     * every later way through has them (the block's straight line), so they are no longer owed.
      *
-     * @param {Iterable<number> | null} indices @param {boolean} clear
+     * @param {boolean} clear
      */
-    settleLows(indices, clear){
-        if (this.pendingLows.size === 0)
+    settleLows(clear){
+        for (let k = 0; k < this.pendingLows.size;)
+        {
+            const index = this.pendingLows.registers[k];
+            this.settleLow(index, clear);
+            k += this.pendingLows.has(index) ? 1 : 0;
+        }
+    }
+
+    /** `settleLows` of one register, where its lane is owed. @param {number} index
+     * @param {boolean} clear */
+    settleLow(index, clear){
+        if (!this.pendingLows.has(index) || !this.lows.has(index))
         {
             return;
         }
         const { b } = this;
-        for (const index of [...indices ?? this.pendingLows.keys()])
+        const low = this.lows.get(index);
+        const vector = this.xmmLocals.get(index);
+        if (this.pendingLows.get(index) === LOW_ZERO)
         {
-            const how = this.pendingLows.get(index);
-            const low = this.lows.get(index);
-            if (how === undefined || low === undefined)
-            {
-                continue;
-            }
-            const vector = this.xmmLocals.get(index);
-            if (how === 'zero')
-            {
-                b.v128const(new Array(16).fill(0));
-            }
-            else
-            {
-                b.localGet(vector);
-            }
-            // f64x2.replace_lane / f32x4.replace_lane
-            b.localGet(low.local).op(0xfd, [low.double ? 0x22 : 0x20, 0]).localSet(vector);
-            if (clear)
-            {
-                this.pendingLows.delete(index);
-            }
+            b.v128const(ZERO_VECTOR);
+        }
+        else
+        {
+            b.localGet(vector);
+        }
+        // f64x2.replace_lane / f32x4.replace_lane
+        b.localGet(low >> 1).simdLane(low & 1 ? 0x22 : 0x20, 0).localSet(vector);
+        if (clear)
+        {
+            this.pendingLows.delete(index);
         }
     }
 
@@ -2789,13 +2842,13 @@ export class RegionEmitter extends Reused {
      * @param {number} index @param {boolean} double
      */
     lowLocal(index, double){
-        const key = `${index}${double ? 'd' : 's'}`;
-        let local = this.lowLocals.get(key);
-        if (local === undefined)
+        const at = 2 * index + (double ? 1 : 0);
+        let local = this.lowLocals[at];
+        if (local < 0)
         {
             local = this.localTypes.length + STATE_PARAMS;
             this.localTypes.push(double ? ValType.f64 : ValType.f32);
-            this.lowLocals.set(key, local);
+            this.lowLocals[at] = local;
         }
         return local;
     }
@@ -6121,15 +6174,11 @@ export class RegionEmitter extends Reused {
         const { first, to } = this.labels.lists(FLAGS, true);
         /** By block, whether it looks at the budget itself: 0 not asked yet, 1 no, 2 yes. */
         const asked = u8Table(blocks.length);
-        const stops = (/** @type {number} */ i)=>{
-            asked[i] ||= 1 + Number(blocks[i].instructions.some(({ op })=>CARRY_STOPS.has(op)));
-            return asked[i] === 2;
-        };
         for (let t = 0; t < blocks.length; t++)
         {
             // A block emitted twice (a hoisted loop's copies) starts at no count of one way.
             if (!interior(this.copyIndex[t]) || this.loopEnds.has(t) || this.loopsOntoItself(t)
-                || stops(t))
+                || stopsCarry(blocks, asked, t))
             {
                 continue;
             }
@@ -6138,7 +6187,7 @@ export class RegionEmitter extends Reused {
             {
                 const s = to[k];
                 if (s < t && (likeliest < 0 || s === t - 1 && blocks[s].exit.kind !== 'jump')
-                    && !this.loopsOntoItself(s) && !stops(s))
+                    && !this.loopsOntoItself(s) && !stopsCarry(blocks, asked, s))
                 {
                     likeliest = s;
                 }
@@ -7083,7 +7132,7 @@ export class RegionEmitter extends Reused {
             if (i === block.instructions.length - 1 && block.exit.kind !== 'fallthrough')
             {
                 // The block's way on: its vectors whole before any of it.
-                this.settleLows(null, true);
+                this.settleLows(true);
                 this.freezeKill();
             }
             const bodyAt = this.b.length;
@@ -7190,7 +7239,7 @@ export class RegionEmitter extends Reused {
                 this.close();
             }
         }
-        this.settleLows(null, true);
+        this.settleLows(true);
         if (this.loopsOntoItself(index))
         {
             // Its way back may be a branch of the loop's own making.
@@ -7937,7 +7986,7 @@ export class RegionEmitter extends Reused {
             this.clearRecord();
         }
         // This way out has the owed lanes; the block's way on still owes them.
-        this.settleLows(null, false);
+        this.settleLows(false);
         this.payBytes();
         if (this.staleCheck)
         {

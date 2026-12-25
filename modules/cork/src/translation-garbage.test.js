@@ -48,8 +48,8 @@ const EMITTED = 4 * BATCH;
  * time, and a twentieth (Node 24.22.3, x64).
  */
 const BOUNDS = {
-    x87: { decode: 260, first: 51, form: 345, emit: 128, relink: 153, scout: 53 },
-    x64: { decode: 265, first: 59, form: 360, emit: 166, relink: 185, scout: 58 },
+    x87: { decode: 260, first: 51, form: 345, emit: 124, relink: 151, scout: 53 },
+    x64: { decode: 265, first: 59, form: 360, emit: 157, relink: 180, scout: 58 },
 };
 
 /**
@@ -396,3 +396,29 @@ test('a region done with holds none of the memory it was formed over', async()=>
     }
     assert.equal(held.deref(), undefined);
 });
+
+/** Vector code as a compiler writes it: moves, loads, a store, arithmetic whole and of one lane,
+ * shuffles, a word out. The images above have next to none. */
+const VECTORS = [0x0f, 0x28, 0xc1, 0x0f, 0x58, 0xc2, 0x0f, 0x59, 0xcb, 0x0f, 0x10, 0x03,
+    0x0f, 0x11, 0x43, 0x10, 0xf3, 0x0f, 0x10, 0x4b, 0x04, 0xf3, 0x0f, 0x59, 0xc8,
+    0x66, 0x0f, 0xfe, 0xc1, 0x0f, 0xc6, 0xc0, 0x1b, 0x66, 0x0f, 0x6f, 0xd1, 0x0f, 0x57, 0xdb,
+    0x66, 0x0f, 0x70, 0xe0, 0x4e, 0x66, 0x0f, 0x7e, 0xc0, 0x66, 0x0f, 0xd4, 0xc1];
+
+for (const [bits, most] of /** @type {const} */ ([[32, 256], [64, 253]]))
+{
+    test(`emitting ${bits}-bit vector code makes at most ${most} bytes an instruction`, async t=>{
+        const code = [...VECTORS, ...VECTORS, ...VECTORS, ...VECTORS, 0xc3];
+        const wide = bits === 64;
+        const regions = Array.from({ length: BATCH }, (_, k)=>formRegion(
+            address=>code[address - BASE - k * 0x1000] ?? 0, BASE + k * 0x1000,
+            { mode: wide ? MODE_64 : undefined }));
+        const layout = ownLayout({ ramSize: 64 << 20, ...wide ? { ramBase: 0, bits } : {} });
+        const heap = await heapPerCall(()=>{
+            emitBatch(regions.map(region=>({ region, entryTop: 0 })), layout, FEATURES,
+                { hash: true, callReturn: true });
+        }, { calls: 20 });
+        const each = heap / countOf(regions);
+        t.diagnostic(`${each.toFixed(0)} bytes an instruction`);
+        assert.ok(each <= most, `${each.toFixed(0)} bytes an instruction`);
+    });
+}

@@ -29,7 +29,7 @@
 import { EMPTY, ValType } from '../wasm/encoder.js';
 import { I32, I64 } from './flags.js';
 import { Exit, LIBM, Local } from './region.js';
-import { MADE, belowFourGiB, fixedEnd, inFrame, placedAddress, takeFrame, takeFrames }
+import { MADE, belowFourGiB, fixedEnd, inFrame, placedIn, takeFrame, takeFrames }
     from './memory.js';
 import { registerLocal } from './width.js';
 import { atState, pageFlagsAt } from './bases.js';
@@ -862,7 +862,7 @@ function leaveIf(e, instruction){
  */
 function guestAddress(e, local){
     e.b.localGet(local);
-    inFrame(e, local, ()=>placedAddress(e));
+    placedIn(e, local);
 }
 
 /**

@@ -4112,6 +4112,17 @@ export function inFrame(e, pointer, emit){
     }
 }
 
+/** `placedAddress` of an address in the frame `takeFrame` took for `pointer`.
+ * @param {E} e @param {number} pointer */
+export function placedIn(e, pointer){
+    if (e.frames !== null)
+    {
+        e.frames.armed = e.frameDelta(pointer);
+    }
+    placedAddress(e);
+    unarm(e);
+}
+
 /**
  * The end of the addresses the code may fix a read at: every 32-bit one where the frame
  * table and the page flags answer for each, the RAM's end where the memory is the RAM.
@@ -4164,7 +4175,7 @@ export function leadOf(e, to, from){
         b.localGet(pointer);
         if (e.frames !== null)
         {
-            inFrame(e, pointer, ()=>placedAddress(e));
+            placedIn(e, pointer);
         }
     }
     if (e.frames !== null && e.layout.address === 'i64')
@@ -4204,6 +4215,11 @@ export function armStack(e){
     }
 }
 
+/** The guest page an address the code fixes lies on: a RIP-relative address of a code block past
+ * 4 GiB names a frame past 65 535. @param {E} e @param {number} at */
+const pageAt = (e, at)=>(e.space !== null ? Math.floor(at / 4096) & spacePagesMask(e.layout)
+    : Math.floor(at / 4096));
+
 /**
  * The next access is of `size` bytes at `address`, which the code fixes: it
  * adds its frame's delta, loaded where the registers are (`fixedFrameDelta`),
@@ -4215,11 +4231,8 @@ export function armFixed(e, address, size){
     if (!(e.frameFallback & 2) && e.frames !== null && e.frames.armed < 0
         && (address & 0xffff) <= 0x10000 - size)
     {
-        // A RIP-relative address of a code block past 4 GiB names a frame past 65 535.
-        const page = (/** @type {number} */ at)=>(e.space !== null
-            ? Math.floor(at / 4096) & spacePagesMask(e.layout) : Math.floor(at / 4096));
         e.frames.armed = e.fixedFrameDelta(Math.floor(address / 0x10000),
-            [page(address), page(address + size - 1)]);
+            [pageAt(e, address), pageAt(e, address + size - 1)]);
     }
 }
 
