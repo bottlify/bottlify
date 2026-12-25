@@ -394,10 +394,8 @@ const createSource = ()=>({ bytes: new Uint8Array(0), mask: -1, origin: 0, start
 /**
  * A slot as the device plays it: the engine's words as last seen whole, its own words, the
  * seam, its row of doubles and the source; and of the `opening` it plays the bytes, a voice's
- * mirror or a queue's `ring`'s, opened once for each. `frames`, the stereo frames a block
- * decodes, is one room for every slot; `led`: a queue plays with its lead behind it; `waited`:
- * the output frames what came to an empty one has waited.
- *
+ * mirror or a queue's `ring`'s, opened once for each. `frames`: the stereo frames a block decodes,
+ * one room for all; `led`: its lead is behind it; `waited`: the output frames it has, not led.
  * @typedef {{ engine: ReturnType<typeof copyOf>, device: ReturnType<typeof writerOf>,
  *     opening: number, ring: ReturnType<typeof openByteRing> | null, pcm: Uint8Array,
  *     seam: Seam, row: Float64Array,
