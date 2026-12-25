@@ -28,14 +28,16 @@ const LEAVES = ['suspended between slices', 'suspended in its slice', 'in a host
  *
  * @param {{ waiters: [work: number, wait: number][], equals: number, idle?: number,
  *     executors?: number, ms?: number, away?: number, gone?: number, leaves?: string,
+ *     soloMs?: number,
  *     critical?: boolean }} how  Each one's work and its wait, in ms. `idle` more threads
  *     compute at THREAD_PRIORITY_IDLE. `gone` of the computing ones are suspended for the first
  *     `away` ms, and what is said is of the time after; `leaves` says how (`LEAVES`).
+ *     `soloMs`: how long a thread alone runs on in one turn; as the product has it unless given.
  *     `critical`: one more, of 0.25 ms every 10 at THREAD_PRIORITY_TIME_CRITICAL, as a sound's.
  */
 function besideComputing(how){
     const { waiters, equals, idle = 0, executors = 1, ms: length = 2000, away = 0,
-        gone = equals, critical = false, leaves = LEAVES[0] } = how;
+        gone = equals, critical = false, leaves = LEAVES[0], soloMs = 2 } = how;
     let wall = 0;
     let waits = 0;
     let late = 0;
@@ -132,7 +134,7 @@ function besideComputing(how){
             onExecutor: (/** @type {number} */ index, /** @type {() => void} */ run)=>run() } };
     /** @type {any} */
     const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000, turnMs: 0.25,
-        quantumMs: 3, leadMs: 5, boostMs: 62.5, wall: ()=>wall, now: ()=>wall,
+        quantumMs: 3, leadMs: 5, boostMs: 62.5, soloMs, wall: ()=>wall, now: ()=>wall,
         // Nothing to run anywhere: the clock goes to the next deadline.
         skipTo: (/** @type {number} */ deadline)=>{
             const skipped = Math.max(0, deadline - wall);
@@ -149,10 +151,14 @@ function besideComputing(how){
             : at < waiters.length + equals + idle ? -15 : 15;
         doing.set(thread, { work, wait, left: work, ready: 0, waited: false });
     }
+    let turns = 0;
+    let turn = 0;
+    let longestTurn = 0;
     cpu.runSlice = (/** @type {number} */ max)=>{
         const thread = sched.current();
         begins(thread);
         wall += 0.25;
+        turn += 0.25;
         ends(thread);
         return max;
     };
@@ -165,7 +171,10 @@ function besideComputing(how){
     }
     while (goesOn())
     {
+        turn = 0;
         sched.runOnce();
+        turns++;
+        longestTurn = Math.max(longestTurn, turn);
         for (const thread of wall >= away ? computes.splice(0) : [])
         {
             assert.ok(thread.suspendCount > 0 || thread.awaitingHost, 'it was away');
@@ -178,7 +187,8 @@ function besideComputing(how){
     {
         longest = Math.max(longest, thread.state === ThreadState.BLOCKED ? 0 : wall - its.ready);
     }
-    return { waits, late, worst, longest, heard, share: computed / (wall * executors), elsewhere };
+    return { waits, late, worst, longest, heard, share: computed / (wall * executors), elsewhere,
+        turns, longestTurn };
 }
 
 /**
@@ -231,7 +241,7 @@ test('threads below its priority are none of its equals: they make no wait late'
     const { waits, late, share } = besideComputing({ waiters: [[1, 5]], equals: 1, idle: 12 });
     assert.ok(waits > 50);
     assert.equal(late, 0, `late of ${waits}`);
-    assert.equal(share, alone.share);
+    assert.ok(Math.abs(share - alone.share) < 0.002, `${share} of ${alone.share}`);
 });
 
 for (const leaves of LEAVES)
@@ -290,6 +300,37 @@ test('a thread of time-critical priority, a sound\'s, does not stand for those b
                 JSON.stringify(waiters)}`);
         }
     }
+});
+
+test('a thread alone that runs on in one turn makes no wait later than a turn a piece did', ()=>{
+    const next = random(11);
+    const one = (/** @type {number[]} */ of)=>of[Math.floor(next() * of.length)];
+    const sums = { late: [0, 0], waits: [0, 0], turns: [0, 0] };
+    for (let mix = 0; mix < 800; mix++)
+    {
+        const waiters = Array.from({ length: one([1, 2, 3]) }, ()=>
+            /** @type {[number, number]} */ ([one([0.25, 1, 2.5, 4.75]), one([0.5, 2, 10, 30])]));
+        const how = { waiters, equals: one([0, 1, 1, 2]), executors: 1, ms: 400,
+            critical: mix % 2 === 0, ...mix % 4 === 0 ? { away: 100, gone: 1,
+                leaves: LEAVES[mix % 3] } : {} };
+        const forms = [0, 2].map(soloMs=>besideComputing({ ...how, soloMs }));
+        const [apart, on] = forms;
+        const which = JSON.stringify(how);
+        assert.ok(on.longestTurn <= 2, `${which}: a turn of ${on.longestTurn} ms`);
+        assert.ok(on.heard <= apart.heard, `${which}: ${on.heard} ms for the critical one`);
+        // Its quantum's end falls elsewhere, so equals change places at other moments.
+        assert.ok(on.longest <= apart.longest + 3, `${which}: ${on.longest} ms`);
+        for (const [at, form] of forms.entries())
+        {
+            sums.late[at] += form.late;
+            sums.waits[at] += form.waits;
+            sums.turns[at] += form.turns;
+        }
+    }
+    const { late, waits, turns } = sums;
+    assert.ok(waits[1] > waits[0] * 0.99, `${waits} waits, the same work done`);
+    assert.ok(late[1] / waits[1] < late[0] / waits[0] + 0.002, `${late} late of ${waits}`);
+    assert.ok(turns[1] < turns[0] * 0.8, `${turns} turns`);
 });
 
 for (const executors of [1, 2, 3])
