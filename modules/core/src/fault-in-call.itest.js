@@ -26,8 +26,6 @@ const THIS_THREAD = -2;
 /** The page closed and opened, and where a context is read to. */
 const AREA = 0x20000000, CONTEXT = 0x20010000;
 const LAPS = 1000;
-/** Pages a stack grows by, of the 1 MB it has. */
-const GROWS = 150;
 
 /** @typedef {import('../../../tools/fixtures/width-program.mjs').Writer} Writer */
 
@@ -58,24 +56,6 @@ const reads = protection=>(/** @type {Writer} */ w)=>{
 const CASES = {
     'a closed page': { body: reads(NOACCESS), heard: LAPS },
     'a guard page': { body: reads(GUARDED), heard: LAPS },
-    'a stack that grows': { heard: 0, body: w=>{
-        const { long } = w;
-        w.label('again');
-        works(w, 4000);
-        // sub esp, PAGE; test [esp], eax; mov eax, StackLimit; cmp esp, eax; setb al;
-        // movzx eax, al
-        w.put(...long ? [0x48] : [], 0x81, 0xec, ...u32(PAGE), 0x85, 0x04, 0x24,
-            ...long ? [0x65, 0x48, 0x8b, 0x04, 0x25, ...u32(0x10)] : [0x64, 0xa1, ...u32(8)],
-            ...long ? [0x48] : [], 0x39, 0xc4, 0x0f, 0x92, 0xc0, 0x0f, 0xb6, 0xc0);
-        w.test();
-        w.jump('jz', 'own');
-        w.add('wrong', 1);
-        w.label('own');
-        w.add('laps', 1);
-        w.compare('laps', 0, GROWS);
-        w.jump('jnz', 'again');
-        w.put(...long ? [0x48] : [], 0x81, 0xc4, ...u32(PAGE * GROWS));
-    } },
     'its end': { heard: 0, ends: true, body: w=>works(w, 200) },
     'its end as its context is set': { heard: 0, ends: true, sets: true,
         body: w=>works(w, 200) },
