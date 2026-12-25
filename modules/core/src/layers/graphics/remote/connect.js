@@ -322,10 +322,10 @@ export async function lendBackend(worker, cache){
  * @property {() => boolean} drew   whether a root of its plays on the worker
  * @property {(data: any, timing?: ReturnType<import('./shown.js').Shown['timing']>)
  *     => void} frame
- * @property {(reason?: string, message?: string, recent?: string[]) => void} lost
- *     the device gone, with the last things it was asked to make
+ * @property {(reason?: string, message?: string, recent?: string[]) => void} lost  the device
  * @property {(message: string, seen: number) => void} refused  GPU rejected a frame
  * @property {(message: string) => void} unshown  a frame the worker made is not shown
+ * @property {(message: string) => void} late  the GPU has owed an answer for long
  */
 
 /**
@@ -485,6 +485,8 @@ function join(worker, connection, run, link){
             },
             /** @param {string} message */
             unshown: message=>showing(connections)?.unshown(message),
+            /** @param {string} message */
+            late: message=>showing(connections)?.late(message),
             // One GPU, told once, by whichever connection shows it.
             /** @param {string} message @param {number} seen */
             refused: (message, seen)=>showing(connections)?.refused(message, seen),
@@ -504,6 +506,9 @@ function join(worker, connection, run, link){
                     break;
                 case 'unshown':
                     showing(connections)?.unshown(data.message);
+                    break;
+                case 'late':
+                    showing(connections)?.late(data.message);
                     break;
                 case 'refused':
                     // One GPU, told once, by whichever connection shows it.
@@ -757,6 +762,7 @@ export function connectGraphicsWorker(options){
             lost?.();
         },
         unshown: message=>divergence?.('graphics', message, 'loss'),
+        late: message=>divergence?.('graphics', message),
         refused: (message, seen)=>divergence?.('graphics', `the GPU refused a frame: ${message}`
             + (seen > 1 ? ` (x${seen})` : ''), 'loss'),
     };

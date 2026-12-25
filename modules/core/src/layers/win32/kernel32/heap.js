@@ -2422,7 +2422,10 @@ export function createHeapFunctions(host){
         const page = at - at % PAGE_SIZE;
         const arenaEnd = host.arena.base + host.arena.size;
         const inArena = page >= host.arena.base && page < arenaEnd;
-        const region = inArena ? null : host.regionAt ? host.regionAt(at) : null;
+        // A region of the engine's may be a few bytes of a page: the page is its, whole, as
+        // Windows gives whole pages. Told its bytes, a walk by RegionSize stood on it for ever.
+        const region = inArena ? null : host.regionAt?.(at) ?? host.regionAt?.(page) ?? null;
+        const toEnd = region ? roundUp(region.base + region.size, PAGE_SIZE) - page : 0;
         // A view is a region of its own, its pages rounded up from its
         // length: a program that opens a section another made learns the
         // section's size from its view's RegionSize.
@@ -2480,22 +2483,21 @@ export function createHeapFunctions(host){
         {
             // Kept from everything (an image's low dword span, past 4 GiB): reserved,
             // nothing the program may touch.
-            return answer(out, page, region.base, PAGE_NOACCESS, region.base + region.size - page,
+            return answer(out, page, region.base, PAGE_NOACCESS, toEnd,
                 MEM_RESERVE, 0, MEM_PRIVATE);
         }
         if (region && region.kind === 'image')
         {
-            return answer(out, page, region.base, PAGE_EXECUTE_READWRITE,
-                region.base + region.size - page, MEM_COMMIT, PAGE_EXECUTE_READWRITE,
-                MEM_IMAGE);
+            return answer(out, page, region.base, PAGE_EXECUTE_READWRITE, toEnd, MEM_COMMIT,
+                PAGE_EXECUTE_READWRITE, MEM_IMAGE);
         }
         if (region)
         {
             // A stack is data: a collector looks for its bottom by PAGE_READWRITE, and found
             // none it scans nothing of it.
             const protection = region.kind === 'stack' ? PAGE_READWRITE : PAGE_EXECUTE_READWRITE;
-            return answer(out, page, region.base, protection, region.base + region.size - page,
-                MEM_COMMIT, protection, MEM_PRIVATE);
+            return answer(out, page, region.base, protection, toEnd, MEM_COMMIT, protection,
+                MEM_PRIVATE);
         }
         const next = host.nextRegionAfter ? host.nextRegionAfter(at) : null;
         let limit = next ? next.base : spaceTop();
