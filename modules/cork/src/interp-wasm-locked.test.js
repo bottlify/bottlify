@@ -24,7 +24,7 @@ import {
 } from './interp-wasm.js';
 import { PAGE, executorBytes, executorLayout, ownLayout, pagesFor, tablesSize }
     from './runtime/layout.js';
-import { createPageTable } from './runtime/pages.js';
+import { PageFlag, createPageTable } from './runtime/pages.js';
 
 const RAM = 1 << 20;
 const CODE = 0x1000;
@@ -47,7 +47,7 @@ function machine(bits, given){
         ?? new WebAssembly.Memory({ initial: pages, maximum: pages, shared: true });
     const sides = [{ layout: own, base: 0 }, { layout: executorLayout(own, first * PAGE),
         base: first * PAGE }].map(({ layout, base })=>{
-        createPageTable(memory, layout);
+        const table = createPageTable(memory, layout);
         const tier = createWasmInterpreter({ memory, layout, atomic: true, hotThreshold: 2,
             area: layout.tables + tablesSize(layout), statics: base + WASM_INTERPRETER_STATICS_AT,
             trapPort: 0xb077, parkBase: 0x100000 });
@@ -55,7 +55,7 @@ function machine(bits, given){
         // The JavaScript interpreter's, which keeps the 32-bit code it met decoded.
         const fresh = ()=>/** @type {any} */ ((bits === 64 ? blockState64 : blockState)({ memory,
             layout, atomic: true }));
-        return { layout, tier, fresh, state: fresh() };
+        return { layout, table, tier, fresh, state: fresh() };
     });
     return { bits, memory, sides, bytes: new Uint8Array(memory.buffer),
         view: new DataView(memory.buffer) };
@@ -243,6 +243,36 @@ if (isMainThread)
                 assert.equal(left > 0, odd, `${left} instructions left to JavaScript`);
             });
         }
+
+        test('a locked store into code is told, a page closed and a lock out of place left, at '
+            + `${bits} bits`, ()=>{
+            const m = machine(bits);
+            const [side] = m.sides;
+            const at = side.layout.ramBase;
+            /** @param {number[]} code */
+            const run = code=>{
+                m.bytes.set([...code, 0xf4], at + CODE);
+                stand(m, side, CODE, [0, 0, 0, DATA, 0, 0, 0, 0], 0);
+                return side.tier.run(100);
+            };
+            const inc = [0xf0, 0xff, 0x03]; // lock inc dword [ebx]
+            m.view.setUint32(at + DATA, 41, true);
+            side.table.markCode(DATA, 0x20);
+            assert.equal(run(inc), WasmExit.CODE_WRITE);
+            assert.deepEqual([side.tier.exitValue(), side.tier.exitSize(),
+                m.view.getUint32(at + DATA, true)], [DATA, 4, 42], 'after it, once');
+            side.table.set(DATA >>> 12, PageFlag.INACCESSIBLE);
+            assert.equal(run(inc), WasmExit.FAULT);
+            assert.equal(m.view.getUint32(at + DATA, true), 42);
+            // lock mov, and lock inc of a register: #UD, the JavaScript interpreter's to raise.
+            for (const code of [[0xf0, 0x89, 0x03], [0xf0, 0xff, 0xc3]])
+            {
+                assert.equal(run(code), WasmExit.UNSUPPORTED);
+                assert.equal(m.view.getUint32(side.layout.eip, true), CODE, 'nothing of it ran');
+                side.state = side.fresh();
+                assert.throws(()=>runJs(m, side, 1), { vector: 6 });
+            }
+        });
 
         for (const beside of ['the tier', 'JavaScript'])
         {
