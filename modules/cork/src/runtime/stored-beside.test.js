@@ -177,3 +177,22 @@ test('they go in parts of the thread\'s share as any work here does', async()=>{
         await m.runtime.flush();
     }
 });
+
+test('a store with none of them is asked for a key as it waits and as it is formed, no more',
+    async()=>{
+        const { store, asked } = storeNow();
+        const m = program(store);
+        try
+        {
+            ALL.forEach(i=>m.runtime.noteHot(startOf(i), 0, 2));
+            await goOn(m, 20);
+            assert.deepEqual(entered(m), ALL);
+            assert.ok(asked.size >= COUNT);
+            const most = Math.max(...asked.values());
+            assert.ok(most <= 2, `a key asked for ${most} times`);
+        }
+        finally
+        {
+            await m.runtime.flush();
+        }
+    });
