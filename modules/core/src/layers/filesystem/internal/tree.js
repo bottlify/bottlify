@@ -448,14 +448,14 @@ export function createOverlay({
     /** @param {string[]} components @returns {Node | null} */
     const lookUp = components=>{
         let node = root;
-        for (const part of components)
+        for (let i = 0; i < components.length; i++)
         {
             const inside = follow(node);
             if (!inside?.directory)
             {
                 return null;
             }
-            const child = inside.children.get(foldName(part));
+            const child = inside.children.get(foldName(components[i]));
             if (!child || child.tombstone)
             {
                 return null;
