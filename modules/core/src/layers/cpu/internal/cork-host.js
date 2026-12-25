@@ -27,6 +27,7 @@
  * and page arithmetic) is handed in by `module.js`, which loaded it by URL.
  */
 
+import { entrySlotsOf } from './entry-slots.js';
 import { liesIn } from '../../../system/buffer-now.js';
 import { CLOCK_CREDIT_CAP_MS, countForward, MACHINE_MS, UPTIME_MS } from '../../../system/guest-time.js';
 import { writeMade } from '../../../system/port.js';
@@ -725,7 +726,7 @@ export function createCorkHost(config){
     // The guest RAM is the whole memorySize; the tables and the state block are
     // memory of cork's own beside it, not carved out of the guest's. `own` is
     // the first executor's layout.
-    // The entry hash's slots are the engine's own unless the config names a size.
+    // The entry hash's slots are the bottle's (`entrySlotsOf`) unless the config names a size.
     // Guest RAM from the memory's start: a Windows program maps nothing in its
     // first 64 KiB, where the state page lies instead (`ownLayout`), and RAM
     // addressed from 0 is shorter code on arm64. An engine whose layout has no
@@ -740,7 +741,8 @@ export function createCorkHost(config){
             runMemory).address, entryBytes: runMemory?.entryBytes } : {}),
         ...(long ? { bits } : {}),
         ...(long && spaced ? { space, codeBase } : {}),
-        ...(corkConfig?.hashSlots ? { hashSlots: corkConfig.hashSlots } : {}) };
+        ...(corkConfig?.hashSlots ? { hashSlots: corkConfig.hashSlots }
+            : runMemory ? { hashSlots: entrySlotsOf(runMemory) } : {}) };
     // Long mode's RAM reaches the whole 4 GiB only in a space: a memory of its own keeps
     // the window's last page from it (`longLayout`).
     if (long && !spaced && memorySize > 2 ** 32 - 4096)
@@ -857,13 +859,16 @@ export function createCorkHost(config){
                     + ` tables: ${/** @type {Error} */ (e).message}`), { code: 'MACHINE_MEMORY' });
             }
             stateAt = run.page * 65536;
-            // Placed: the frames keep their head in it, and never take it for a frame.
-            spacePages.placed(run.page, slotBytes / 65536);
-            // Frames another held once: the tables are zero as a runtime starts on them.
-            if (run.given.length > 0)
+            // Placed: the frames keep their head in it, and never take it for a frame. By a name,
+            // so a report says whose they are and no one asks the cache to move from them.
+            spacePages.placed(run.page, slotBytes / 65536, spacePages.named('tables'));
+            // The tables are zero as a runtime starts on them. Only the pages another held need
+            // clearing: one written is memory the tab pays for, used or not.
+            const bytes = new Uint8Array(reaching(
+                /** @type {WebAssembly.Memory} */ (spaceMemory), stateAt + slotBytes));
+            for (const page of run.given)
             {
-                new Uint8Array(reaching(/** @type {WebAssembly.Memory} */ (spaceMemory),
-                    stateAt + slotBytes), stateAt, slotBytes).fill(0);
+                bytes.fill(0, page * 65536, (page + 1) * 65536);
             }
         }
         else if (slotAt === undefined)
@@ -1881,6 +1886,16 @@ export function createCorkHost(config){
         for (let frame = first; frame < end; frame++)
         {
             let closed = false;
+            if (spaceRun !== null && frame * 0x10000 >= spaceRun.bytes)
+            {
+                // Past the run it has no home: flat code leaves it to the interpreter, told so
+                // before its pages open.
+                pastRun = true;
+                if (runFlagged(frame))
+                {
+                    runtime.pages?.markRange(frame * 0x10000, 0x10000, PAGE_HELD);
+                }
+            }
             for (let small = frame * 16; small < frame * 16 + 16; small++)
             {
                 if (!keptShut(small) && !engineHolds(small * 4096) && small * 4096 >= closedBelow)
@@ -1890,15 +1905,6 @@ export function createCorkHost(config){
                 else
                 {
                     closed = true;
-                }
-            }
-            if (spaceRun !== null && frame * 0x10000 >= spaceRun.bytes)
-            {
-                // Past the run it has no home: flat code leaves it to the interpreter.
-                pastRun = true;
-                if (runFlagged(frame))
-                {
-                    runtime.pages?.markRange(frame * 0x10000, 0x10000, PAGE_HELD);
                 }
             }
             opened.locked(()=>markFrameClosed(frameTable(), engine.nullFrameOf(layout), frame,
@@ -2237,7 +2243,6 @@ export function createCorkHost(config){
         /** @param {number} frame */
         const done = frame=>{
             counts(caller)[1]++;
-            runtime.pages?.markRange(frame * 0x10000, 0x10000, PAGE_INACCESSIBLE);
             // The next owner sets its pages' access itself: none is kept closed.
             closed.and((frame * 16) >>> 5, ~(0xffff << ((frame * 16) & 31)));
         };
@@ -2286,7 +2291,24 @@ export function createCorkHost(config){
         {
             if (isBacked(frame))
             {
+                // Its pages shut before it has no home, as another executor may look then: opened
+                // again where a pin kept it.
+                let open = 0;
+                for (let small = 0; small < 16; small++)
+                {
+                    open |= ((runtime.pages?.get(frame * 16 + small) ?? 0)
+                        & PAGE_INACCESSIBLE) === 0 ? 1 << small : 0;
+                }
+                runtime.pages?.markRange(frame * 0x10000, 0x10000, PAGE_INACCESSIBLE);
                 const gone = opened.unmap(frame * 0x10000, 0x10000);
+                for (let small = gone ? 16 : 0; small < 16; small++)
+                {
+                    if ((open & 1 << small) !== 0)
+                    {
+                        runtime.pages?.clearRange((frame * 16 + small) * 4096, 4096,
+                            PAGE_INACCESSIBLE);
+                    }
+                }
                 unmapped += gone ? 1 : 0;
                 (gone ? done : pinned)(frame);
             }
@@ -3334,6 +3356,9 @@ export function createCorkHost(config){
                 hotCounts[slot] = Math.min(hotCounts[slot], 1);
             }
         },
+        // The frames' lock: whoever moves one writes its entry and its flags under it.
+        ...frames === null ? {} : { settled: (/** @type {() => boolean} */ look)=>
+            frames.locked(look) },
         onFramesMapped: ()=>{
             if (spaceRun === null || runLeft !== null)
             {
