@@ -35,3 +35,6 @@ for (let i = 0; i < voices; i++)
     }
 }
 parentPort?.postMessage({ id: here.identity.id, placed });
+// Held here until it is ended: with nothing to wait for it would leave by itself, its voices the
+// maker's before the test had looked at whose they are.
+setInterval(()=>{}, 1000);
