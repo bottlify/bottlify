@@ -26,8 +26,12 @@ import { createLiveBytes } from './runtime/live-bytes.js';
 import { PageRuns } from './runtime/page-runs.js';
 import { PageFlag } from './runtime/pages.js';
 import { createRegionFacts } from './runtime/region-facts.js';
-import { relinkPages } from './runtime/emit-built.js';
-import { summaryOf } from './runtime/summary.js';
+import { relinkBatch, relinkPages } from './runtime/emit-built.js';
+import { formBatch } from './runtime/first-batch.js';
+import { rustEmitter } from './emit-rust-regions.js';
+import { batchOptions, SETS } from './testing/emit-rust.fixture.js';
+import { WIDTHS } from './runtime/region-words.js';
+import { SUMMARY_PARTS, sourcesOf, summaryOf } from './runtime/summary.js';
 import { builtWords } from './testing/built-words.fixture.js';
 import { random } from './testing/sequences.js';
 import { integerProgram } from './testing/integer-programs.js';
@@ -580,3 +584,125 @@ test('code written as it is read: what is decoded, hashed and kept is one text',
         await writer.terminate();
     }
 });
+
+/** Where a summary's sources begin, and how many words they are. @param {Uint32Array} summary */
+function sourceWords(summary){
+    const from = WIDTHS.reduce((at, width, part)=>at + width * summary[part], SUMMARY_PARTS);
+    return { from, length: 3 * summary[WIDTHS.length] };
+}
+
+/** That the Rust read of a region all the JavaScript did: that looks at a callee once for all of
+ * a batch, and tells what was read for it with one region alone. The summary is then given the
+ * other's sources, for the rest to be compared.
+ * @param {any} got @param {any} wanted */
+function readsAll(got, wanted){
+    if (got.summary === undefined || wanted.summary === undefined)
+    {
+        return;
+    }
+    const spans = [got, wanted].map(({ summary })=>sourcesOf(summary,
+        (start, end)=>new Uint8Array(end - start)));
+    const read = new Set(spans[0].flatMap(({ start, bytes })=>
+        Array.from(bytes, (_, k)=>start + k)));
+    assert.ok(spans[1].every(({ start, bytes })=>bytes.every((_, k)=>read.has(start + k))),
+        'a byte the JavaScript read and the Rust did not');
+    const mine = sourceWords(got.summary), other = sourceWords(wanted.summary);
+    got.summary[WIDTHS.length] = wanted.summary[WIDTHS.length];
+    got.summary = Uint32Array.from([...got.summary.slice(0, mine.from),
+        ...wanted.summary.slice(other.from, other.from + other.length),
+        ...got.summary.slice(mine.from + mine.length)]);
+}
+
+test('a translator\'s batch: what is told of its regions, its module and rows are the same',
+    async t=>{
+        const run = /** @type {any} */ (await createMemory({ memory: { hot: 64 << 20 } }));
+        const entries = createEntries({ run });
+        const facts = createRegionFacts(run);
+        const ram = { buffer: run.memory.buffer, tables: 0, mmu: run.place(1 << 18),
+            pageFlags: run.place(1 << 20),
+            entryBytes: undefined, ramBase: run.place(5 << 20), codeBase: 0, pages: [] };
+        const [seenAt, bitsAt, claimsAt] = [1 << 12, 1 << 17, 1 << 16].map(size=>run.place(size));
+        const rust = rustEmitter(run.memory, run.place(ROOM), { room: ROOM, guest: true });
+        const buffer = ram.buffer = run.memory.buffer;
+        const bytes = new Uint8Array(buffer);
+        const next = random(4242);
+        const pick = (/** @type {number} */ n)=>Math.floor(next() * n);
+        const { layout, features, options, job } = batchOptions(SETS[0]);
+        const met = { made: 0, covered: 0, nothing: 0, brought: 0, unrun: 0, held: 0, stubs: 0 };
+        for (let seed = 1; seed <= 300; seed++)
+        {
+            // Each fifth a loop round a switch, the loop held by a region of a block or two.
+            const most = seed % 5 === 0 ? 1 + pick(20) : 128;
+            const { code, at, beside } = most < 128 ? switchLoop(most, 1 + pick(16), [])
+                : /** @type {Case} */ (flowProgram(seed));
+            const form = { maxBlocks: most, leafCalls: true };
+            bytes.set(code, ram.ramBase + at);
+            const first = at >>> 12, count = (code.length >>> 12) + 1;
+            for (let page = first; page < first + count; page++)
+            {
+                bytes[ram.pageFlags + page] = pick(12) === 0 ? PageFlag.VOLATILE : 0;
+            }
+            const start = ()=>(beside === undefined ? at + APART * pick(FUNCTIONS) : at);
+            for (let k = 0; k < 1 << 12; k++)
+            {
+                bytes[seenAt + k] = pick(6) === 0 ? 0 : 1;
+            }
+            // Some of its functions are held by regions that run.
+            const slots = Array.from({ length: beside?.length ?? pick(6) }, (_, k)=>{
+                const region = formRegion(address=>code[address - at] ?? 0, beside?.[k] ?? start(),
+                    { maxBlocks: beside === undefined ? 128 : 1 + pick(2) });
+                const place = facts.put(summaryOf(region, 0), builtWords({}), 0);
+                const its = region.entries.filter(one=>entries.entryOf(one, ANY_TOP) < 0)
+                    .map((one, i)=>entries.add(one, ()=>0, i, ANY_TOP));
+                its.forEach(slot=>entries.hold(slot, place));
+                return { its, place };
+            });
+            const jobs = Array.from({ length: 1 + pick(10) }, ()=>({ ...job,
+                entry: start() + (pick(8) === 0 ? pick(40) : 0),
+                entryTop: pick(3) === 0 ? pick(8) : 0, checked: pick(2) === 0,
+                ...pick(6) === 0 ? { seam: start() } : {} }));
+            const held = pick(4) === 0 ? null : heldTables(entries, facts, buffer);
+            const around = { buffer, held,
+                seen: pick(4) === 0 ? null : { at: seenAt, mask: (1 << 12) - 1 },
+                stacks: [null, { at: bitsAt }, { runs: [first + 1, first + 2] }][pick(3)],
+                stubs: pick(4) === 0 ? [first + pick(count)] : [], most: 4 + pick(40),
+                fresh: { ...job, checked: false }, switchOnce: pick(2) === 0,
+                claimed: { buffer, at: claimsAt, length: 1 << 14, ticket: 1, before: [] } };
+            const batch = (/** @type {any} */ apart)=>{
+                bytes.fill(0, claimsAt, claimsAt + (1 << 16));
+                const { over, ...formed } = formBatch({ jobs, ram, form, around,
+                    former: apart?.former });
+                const told = structuredClone(formed);
+                const { module, rows, bodies } = relinkBatch({ jobs: formed.jobs,
+                    ram: { ...ram, pages: formed.pages }, form }, layout, features, options,
+                undefined, over, apart);
+                return { told, module: Buffer.from(module), rows: structuredClone(rows), bodies };
+            };
+            const wanted = batch(null), got = batch(rust);
+            got.told.firsts.forEach((/** @type {any} */ one, /** @type {number} */ k)=>
+                readsAll(one, wanted.told.firsts[k]));
+            got.told.jobs.forEach((/** @type {any} */ one, /** @type {number} */ k)=>
+                readsAll(one, wanted.told.jobs[k]));
+            assert.deepEqual(got.told, wanted.told, `program ${seed}`);
+            assert.deepEqual(got.rows, wanted.rows, `program ${seed}`);
+            assert.deepEqual(got.bodies, wanted.bodies, `program ${seed}`);
+            assert.ok(got.module.equals(wanted.module), `program ${seed}: the module`);
+            const { firsts, stops } = wanted.told;
+            firsts.forEach((/** @type {any} */ one)=>{
+                met[/** @type {'made'} */ (one.none ?? 'made')]++;
+            });
+            met.brought += firsts.length - jobs.length;
+            met.unrun += stops.unrun;
+            met.held += stops.held;
+            met.stubs += around.stubs.length;
+            slots.forEach(({ its, place })=>{
+                its.forEach(slot=>entries.remove(slot));
+                facts.drop({ facts: place });
+            });
+        }
+        t.diagnostic(JSON.stringify({ ...met, taken: rust.told.taken.regions,
+            left: Object.fromEntries(rust.told.why) }));
+        assert.ok(Object.values(met).every(count=>count >= 20), JSON.stringify(met));
+        // The rest run into the filling between functions, `int3` or no instruction at all.
+        assert.ok(rust.told.taken.regions >= met.made / 2, `${rust.told.taken.regions} taken`);
+    });

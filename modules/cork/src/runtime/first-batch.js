@@ -28,7 +28,7 @@ import { createLiveBytes } from './live-bytes.js';
 import { pageFlagsAt } from './layout.js';
 import { inRuns } from './page-runs.js';
 import { GUEST_PAGE, PageFlag } from './pages.js';
-import { SUMMARY_PARTS, eachCall, summaryOf, usesX87 } from './summary.js';
+import { SUMMARY_PARTS, eachCall, hasX87, summaryOf } from './summary.js';
 import { BLOCKS, WIDTHS } from './region-words.js';
 
 /** A page code is never formed on. */
@@ -93,20 +93,26 @@ export const compiledAs = ({ checked, precision, floats, frameFallback, ownWindo
 /** The keys a region formed has entries at.
  * @param {{ summary: import('./summary.js').RegionSummary, entryTop: number, x87: boolean }}
  *     first @param {(key: number) => void} each */
-export function eachKey({ summary, entryTop, x87 }, each){
-    const top = x87 ? entryTop : ANY_TOP;
+export const eachKey = ({ summary, entryTop, x87 }, each)=>
+    eachStart(summary, x87 ? entryTop : ANY_TOP, each);
+
+/** @param {import('./summary.js').RegionSummary} summary @param {number} top
+ * @param {(key: number) => void} each */
+function eachStart(summary, top, each){
     for (let i = 0; i < summary[BLOCKS]; i++)
     {
         each(keyOf(summary[SUMMARY_PARTS + WIDTHS[BLOCKS] * i], top));
     }
 }
 
+/** `maps`: reads the images'; `former`: the forming in Rust, asked first.
+ * @typedef {{ maps?: import('@bottlify/cellar').Reader | null,
+ *     former?: import('../emit-rust-former.js').RustFormer | null }} Helped */
 /**
  * The regions of `jobs` and the callees they bring, in order; and of those formed, the jobs a
  * batch emits them by (`from`: which of `firsts` each is) and the pages it reads.
  * @param {{ jobs: FirstJob[], ram: import('./emit-built.js').RelinkPages,
- *     form: Parameters<typeof formRegion>[2], around: Around,
- *     maps?: import('@bottlify/cellar').Reader | null }} request  `maps`: reads the images'
+ *     form: Parameters<typeof formRegion>[2], around: Around } & Helped} request
  * @param {(index: number) => void} [progress]
  * @returns {Formed & { jobs: import('./emit-built.js').RelinkJob[], from: number[],
  *     pages: number[], over: import('./emit-built.js').FormedOver }}
@@ -152,6 +158,8 @@ const NO_SUMMARY = new Uint32Array(0);
 /** @type {Made[]} */
 const RECORDS = [];
 
+/** Pages in a row, a `PageSet` or as the Rust has them.
+ * @typedef {{ size: number, at(i: number): number }} Pages */
 const NO_BYTES = new Uint8Array(0);
 
 /** The stops a batch's regions were given, none yet (`Formed`). */
@@ -223,6 +231,10 @@ class Batch {
     job = null;
     entry = 0;
     onStubs = false;
+    apart = false;
+    /** Asked before the JavaScript, null where it does not form as this batch asks.
+     * @type {NonNullable<Helped['former']> | null} */
+    former = null;
 
     /** @param {Request} request @param {Claims | null} claims */
     begin(request, claims){
@@ -230,6 +242,9 @@ class Batch {
         const { held, seen, stacks, switchOnce } = around;
         this.request = request;
         this.claims = claims;
+        // A map of functions says more of where to stop: that is the JavaScript's.
+        this.former = (around.images?.length ?? 0) === 0
+            && request.former?.beginFirst(ram, form, around) ? request.former : null;
         this.ticket = around.claimed?.ticket ?? 0;
         this.live = createLiveBytes(ram, null, RUNS);
         this.bytes = new Uint8Array(ram.buffer);
@@ -268,6 +283,7 @@ class Batch {
     /** Lets go of the batch: a memory it read would live for as long as the thread is idle. */
     end(){
         this.request = this.claims = this.marks = this.words = this.runs = this.live = null;
+        this.former = null;
         this.running = this.job = this.surroundings.running = this.surroundings.known = null;
         this.bytes = NO_BYTES;
         this.options = {};
@@ -313,7 +329,7 @@ class Batch {
     formed = (told, first = false)=>{
         const { options } = this;
         const { targets, bases } = told;
-        options.shared = this.onStubs ? undefined : this.shared;
+        options.shared = this.apart ? undefined : this.shared;
         options.callTargets = targets === undefined ? undefined : new Map(targets);
         options.stops = told.stops;
         options.ran = told.ran;
@@ -386,17 +402,18 @@ class Batch {
 
     /**
      * A region the batch makes: what is told of it, the job it is emitted by and its pages.
-     * @param {number} index  its job's @param {import('../region.js').Region} region
+     * @param {number} index  its job's
+     * @param {Pick<import('../region.js').Region, 'hash' | 'stops' | 'bases'>
+     *     & { refused?: Map<string, number> }} region
+     * @param {Pages} reads @param {Pages} formable
      * @param {import('./summary.js').RegionSummary} summary
      * @param {Missed} [missed]
      */
-    keep(index, region, summary, missed = undefined){
+    keep(index, region, reads, formable, summary, missed = undefined){
+        const { hash, stops: given, bases, refused } = region;
         const job = this.all[index];
         const { entry, entryTop } = job;
-        const x87 = usesX87(region);
-        const { hash, stops: given, bases, refused } = region;
-        const reads = /** @type {import('../page-set.js').PageSet} */ (region.reads);
-        const formable = /** @type {import('../page-set.js').PageSet} */ (region.formable);
+        const x87 = hasX87(summary);
         for (let i = 0; i < reads.size; i++)
         {
             PAGES.add(reads.at(i)) && this.pages.push(reads.at(i));
@@ -407,7 +424,7 @@ class Batch {
         one.hash = hash;
         one.x87 = x87;
         one.summary = summary;
-        one.refused = refused.size === 0 ? NO_REFUSED : [...refused];
+        one.refused = refused === undefined || refused.size === 0 ? NO_REFUSED : [...refused];
         one.copies = job.copies === true;
         one.checked = x87 && job.checked === true;
         one.frameFallback = job.frameFallback;
@@ -426,13 +443,57 @@ class Batch {
         this.firsts.push(one);
         this.from.push(index);
         this.made.push(one);
+    }
+
+    /** `keep` of a region the JavaScript formed, its blocks given back.
+     * @param {number} index @param {import('../region.js').Region} region
+     * @param {import('./summary.js').RegionSummary} summary @param {Missed} [missed] */
+    keepFormed(index, region, summary, missed = undefined){
+        this.keep(index, region, /** @type {import('../page-set.js').PageSet} */ (region.reads),
+            /** @type {import('../page-set.js').PageSet} */ (region.formable), summary, missed);
         releaseBlocks(region);
+    }
+
+    /** What is had by a region's summary: its calls' callees are asked for, its places its own.
+     * @param {number} entryTop @param {import('./summary.js').RegionSummary} summary */
+    covers(entryTop, summary){
+        eachCall(summary, entryTop, this.addCallee);
+        eachStart(summary, hasX87(summary) ? entryTop : ANY_TOP, this.cover);
+    }
+
+    /** @param {number} key */
+    cover = key=>{
+        COVERED.add(key);
+        this.claims?.claim(key, this.ticket);
+    };
+
+    /** The region at the place being formed, by the Rust: false where it is the JavaScript's.
+     * @param {number} index */
+    byFormer(index){
+        const { former, stops } = this;
+        const { entry, entryTop, seam } = /** @type {FirstJob} */ (this.job);
+        if (former === null || !former.first(entry, entryTop, seam))
+        {
+            return false;
+        }
+        const { region } = former;
+        stops.unrun += region.unrun;
+        stops.held += region.held;
+        if (region.empty)
+        {
+            this.firsts.push({ entry, entryTop, none: 'nothing' });
+            return true;
+        }
+        const summary = former.summary();
+        this.covers(entryTop, summary);
+        this.keep(index, region, region.reads, region.formable, summary);
+        return true;
     }
 
     /** @param {((index: number) => void) | undefined} progress
      * @returns {ReturnType<typeof formBatch>} */
     form(progress){
-        const { all, firsts, claims, ticket, stops, shared } = this;
+        const { all, firsts, claims, stops, shared } = this;
         /** @type {Set<number>} */
         const alone = new Set();
         for (let index = 0; index < all.length; index++)
@@ -449,7 +510,10 @@ class Batch {
                 continue;
             }
             this.onStubs = STUBS.has(entry >>> 12);
-            this.onStubs && alone.add(entry);
+            // One on a stub's page or a stack's may bring in other pages than the rest: what was
+            // found of a callee for them is not so for it.
+            this.apart = this.onStubs || this.onStack(entry >>> 12);
+            this.apart && alone.add(entry);
             if (again !== undefined)
             {
                 const { region, missed } = formAgain(this.formed, again);
@@ -458,7 +522,11 @@ class Batch {
                     firsts.push({ entry, entryTop, none: 'unformed', missed });
                     continue;
                 }
-                this.keep(index, region, summaryOf(region, entryTop), missed);
+                this.keepFormed(index, region, summaryOf(region, entryTop), missed);
+                continue;
+            }
+            if (this.byFormer(index))
+            {
                 continue;
             }
             const { region, unrun, held: stopped } = this.firstByMap();
@@ -471,16 +539,8 @@ class Batch {
                 continue;
             }
             const summary = summaryOf(region, entryTop);
-            const x87 = usesX87(region);
-            eachCall(summary, entryTop, this.addCallee);
-            const { entries } = region;
-            for (let i = 0; i < entries.length; i++)
-            {
-                const key = keyOf(entries[i], x87 ? entryTop : ANY_TOP);
-                COVERED.add(key);
-                claims?.claim(key, ticket);
-            }
-            this.keep(index, region, summary);
+            this.covers(entryTop, summary);
+            this.keepFormed(index, region, summary);
         }
         const before = this.request?.around.claimed?.before ?? [];
         if (claims !== null && before.length > 0)
