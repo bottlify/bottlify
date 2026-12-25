@@ -255,7 +255,7 @@ export function processController(deps){
             const wakes = [];
             const until = { timer: false, sleep: false, deadlineMs: /** @type {number | null} */ (null),
                 wakes };
-            const idle = { ...pending, others: false, ready: false };
+            const idle = { ...pending, others: false, ready: false, runnable: false };
             const guest = { instructions: 0 };
             /** What the wait under way was handed to end it, by its reason (`idle-rounds.js`).
              * @type {number} */
@@ -461,7 +461,8 @@ export function processController(deps){
                     // What came by now - an answer in the yield, a message a caller found -
                     // rang before the wait: its thread is ready, and nothing would end the
                     // wait but the look. Not twice running for one that then ran nothing.
-                    idle.ready = spun > 0 && !idle.ready && kernel.threadReady();
+                    idle.runnable = kernel.threadReady();
+                    idle.ready = spun > 0 && !idle.ready && idle.runnable;
                     const wait = idleWait(idle);
                     if (wait)
                     {
@@ -516,7 +517,8 @@ export function processController(deps){
                         until.timer = wait.timer;
                         until.sleep = wait.timer;
                         until.deadlineMs = nextDeadlineMs();
-                        rounds.waited(reasonOf(await pacing.wait(until), until.deadlineMs, wake));
+                        rounds.waited(reasonOf(await pacing.wait(until), until.deadlineMs, wake,
+                            wait.timer));
                         // This time passed for the guest too, and it is the only
                         // time nothing credits. A thread suspended on a host call
                         // is parked on `hlt` and still counts as runnable, so the
