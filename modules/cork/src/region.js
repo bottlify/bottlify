@@ -543,6 +543,18 @@ export function inlineReturns(region, index){
  */
 const RETURNS_KEPT = [null, [], null, null, [], null];
 
+/** An array of blocks given to another region (`Lent`): with its blocks used again as well, what
+ * was kept of the last one would answer for it. @param {readonly Block[]} blocks */
+function forgetReturns(blocks){
+    for (let k = 0; k < RETURNS_KEPT.length; k += 3)
+    {
+        if (RETURNS_KEPT[k] === blocks)
+        {
+            RETURNS_KEPT[k] = null;
+        }
+    }
+}
+
 /** Whether an array holds the blocks it held. @param {readonly Block[]} blocks @param {Block[]} held */
 function sameBlocks(blocks, held){
     if (blocks.length !== held.length)
@@ -1487,6 +1499,20 @@ const highOf = address=>(address >>> 0 === address ? 0 : Math.floor(address / 2 
 /** The address of two words. @param {number} high @param {number} low */
 const addressOf = (high, low)=>(high === 0 ? low >>> 0 : high * 2 ** 32 + (low >>> 0));
 
+/** Takes an item out where it is one, with no list of what went, as `splice` answers.
+ * @param {number[]} list @param {number} at */
+function dropAt(list, at){
+    if (at < 0)
+    {
+        return;
+    }
+    for (let i = at + 1; i < list.length; i++)
+    {
+        list[i - 1] = list[i];
+    }
+    list.length--;
+}
+
 class Starts {
     rows = NO_ROWS;
     end = STRIDE;
@@ -1514,6 +1540,11 @@ class Starts {
             }
         }
         return 0;
+    }
+
+    /** Where the flags of the block at an address are. @param {number} address */
+    flagsOf(address){
+        return this.find(address) + FLAGS;
     }
 
     /** @param {number} address */
@@ -2520,19 +2551,18 @@ function newForming(){
         const { ends } = scratch;
         ends.length = 0;
         const { rows } = starts;
-        const rowOf = (/** @type {Block} */ block)=>starts.find(block.start) + FLAGS;
         const own = blockAt(first);
         if (own === undefined)
         {
             return false;
         }
-        rows[rowOf(own)] |= OWN;
+        rows[starts.flagsOf(first)] |= OWN;
         for (let grown = true; grown;)
         {
             grown = false;
             for (let k = 0; k < blocks.length; k++)
             {
-                const row = rowOf(blocks[k]);
+                const row = starts.flagsOf(blocks[k].start);
                 if ((rows[row] & (OWN | SEEN)) !== OWN)
                 {
                     continue;
@@ -2560,7 +2590,7 @@ function newForming(){
             grown = false;
             for (let k = 0; k < blocks.length; k++)
             {
-                const row = rowOf(blocks[k]);
+                const row = starts.flagsOf(blocks[k].start);
                 if ((rows[row] & (OWN | BACK)) !== OWN)
                 {
                     continue;
@@ -2576,7 +2606,7 @@ function newForming(){
                 grown ||= back;
             }
         }
-        if ((rows[rowOf(own)] & BACK) === 0)
+        if ((rows[starts.flagsOf(first)] & BACK) === 0)
         {
             return false;
         }
@@ -2589,7 +2619,8 @@ function newForming(){
         }
         for (let k = 0; k < blocks.length; k++)
         {
-            if ((rows[rowOf(blocks[k])] & (OWN | BACK)) === OWN && ran(blocks[k].start))
+            if ((rows[starts.flagsOf(blocks[k].start)] & (OWN | BACK)) === OWN
+                && ran(blocks[k].start))
             {
                 return false;
             }
@@ -2597,7 +2628,7 @@ function newForming(){
         let leaving = 0;
         for (let k = 0; k < blocks.length; k++)
         {
-            const row = rowOf(blocks[k]);
+            const row = starts.flagsOf(blocks[k].start);
             if ((rows[row] & OWN) === 0 || blocks[k].exit.table !== undefined)
             {
                 continue;
@@ -2620,15 +2651,14 @@ function newForming(){
         inPredicted = false;
         for (let k = 0; k < blocks.length; k++)
         {
-            if ((rows[rowOf(blocks[k])] & LEAVES) === 0)
+            if ((rows[starts.flagsOf(blocks[k].start)] & LEAVES) === 0)
             {
                 continue;
             }
             const ways = waysOn(blocks[k], WAY);
             for (let i = 0; i < ways.length; i++)
             {
-                const at = waiting.indexOf(ways[i]);
-                at >= 0 && waiting.splice(at, 1);
+                dropAt(waiting, waiting.indexOf(ways[i]));
             }
             follow(blocks[k].exit);
         }
@@ -3138,6 +3168,7 @@ function newForming(){
         {
             touched.clear();
             granted.clear();
+            forgetReturns(lent.blocks);
         }
         noting = null;
         spanCount = 0;
@@ -3195,7 +3226,7 @@ function newForming(){
                 const at = waiting.indexOf(start);
                 if (falls && at >= 0)
                 {
-                    waiting.splice(at, 1);
+                    dropAt(waiting, at);
                     late = true;
                 }
                 else if (!falls && (!open || cased) && !ran(start))

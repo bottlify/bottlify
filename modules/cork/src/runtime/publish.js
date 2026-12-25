@@ -375,6 +375,7 @@ export function createPublish(state, onPublished){
                 byPage.set(page, set);
             }
             set.add(record);
+            rt.wakeCalls(page);
             watch(page, WATCH_REGIONS);
         }
         countExtents(record, 1);
