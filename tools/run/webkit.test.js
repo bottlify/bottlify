@@ -9,7 +9,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { bottleOf, collectionsOf, regionsOf } from './webkit.mjs';
+import { bottleOf, collectionsOf, regionsOf, enteredLine } from './webkit.mjs';
 
 const MB = 1048576;
 
@@ -74,4 +74,12 @@ test('a browser it does not know is refused by name', ()=>{
     assert.equal(status, 1);
     assert.match(stderr, /--browser opera: webkit or chrome/);
     assert.equal(stdout, '');
+});
+
+test('the held wasm is told by when it was last entered', ()=>{
+    const bytes = { 0: 15 * 1048576, 1: 1048576, 2: 0, 3: 0, 4: 0, 5: 0, 6: 1048576,
+        older: 4 * 1048576, never: 3 * 1048576 };
+    assert.equal(enteredLine({ windowMs: 20_000, windows: 11, dead: 7 * 1048576, bytes }),
+        'of it, MB: entered in the last 20 s 15.0, before that in the last 140 2.0, longer ago'
+        + ' 4.0, never 3.0, functions with no region any more 7.0; 11 such times have passed');
 });
