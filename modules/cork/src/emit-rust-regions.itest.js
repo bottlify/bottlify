@@ -150,5 +150,5 @@ test('seeded x87 programs, entered at any top under each precision: every one ta
         }
         assert.deepEqual([...told.why], []);
         assert.equal(told.taken.regions, X87_SEEDS);
-        assert.ok(met.size >= 80, `${met.size} of the x87's operations met`);
+        assert.ok(met.size >= 84, `${met.size} of the x87's operations met`);
     });
