@@ -14,6 +14,7 @@ import { describeBatchRooms, describeBuffers, describeFrames, describeRun, descr
     describeMemoryRoad, describeSoundTaken,
     describeModuleLives, describeNoRoom, describePageFile, describeProcesses, describeReturns,
     describeRunCache, describeRunPlaces, describeBottle, describeEntryHash,
+    describePaging,
     describeWatchedLeft, describeSpoiled, describeStart, describeStoreModules, describeStoresOnCode,
     describeTabMemory, describeTogether, describeWriteWatch, liveWriteWatch,
     describeOpenings, describeTakenOff, takenOff,
@@ -564,6 +565,21 @@ test('who holds the bottle, by kind, the most first', ()=>{
         + ' processes\' tables and the cache\'s own words 25.0 MB, the cache\'s bodies 15.0 MB,'
         + ' free 1.0 MB; the memory is 256.0 MB long, 9.0 MB of what is no program\'s past its low'
         + ' part');
+});
+
+test('what a program has past its RAM is said with how fast it comes back from the disk', ()=>{
+    const guestMemory = { given: 333 * MIB, limit: 768 * MIB, ceiling: 256 * MIB, refused: 0,
+        roomsRefused: 1 };
+    const frames = { onDisk: 1478, pagesOut: 17326, pagesIn: 15848 };
+    assert.equal(describePaging({ guestMemory, frames }, 10),
+        'given 333 MB of a limit of 768 MB: 77 MB past the RAM of 256 MB; 92 MB on the disk now,'
+        + ' 17326 pages of 64 KB put out and 15848 brought back (1585 a second), 1 gifts refused');
+    assert.match(describePaging({ guestMemory: { ...guestMemory, given: 90 * MIB }, frames }, 0),
+        /: 0 MB past the RAM .*\(not timed\)/);
+    for (const none of [null, {}, { guestMemory }, { frames }])
+    {
+        assert.equal(describePaging(none, 10), 'given past the RAM: not measured');
+    }
 });
 
 test('the entry hash is said full, aloud, once entries are left to the host', ()=>{

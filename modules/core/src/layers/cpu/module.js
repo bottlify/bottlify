@@ -736,9 +736,9 @@ export function createCpuModule(){
                 // its textures, models and sound into the heap and asks for
                 // hundreds of megabytes of it.
                 memorySize: config?.memorySize ?? defaultMemorySize(),
-                // What the guest may be given of it in all: the program's RAM
-                // (`CorkHostConfig.ramLimit`).
-                ramLimit: config?.ramLimit,
+                // What the guest may be given in all: the RAM and the page file
+                // (`CorkHostConfig.commitLimit`).
+                commitLimit: config?.commitLimit,
                 // A space as large as the RAM or larger (`CorkHostConfig.space`), each frame
                 // of it given a frame of the RAM as the guest is given it.
                 space: config?.space,
@@ -1174,7 +1174,8 @@ export function createCpuModule(){
                     }
                     const hostConfig = {
                         memorySize: settings.memorySize,
-                        ...settings.ramLimit === undefined ? {} : { ramLimit: settings.ramLimit },
+                        ...settings.commitLimit === undefined ? {}
+                            : { commitLimit: settings.commitLimit },
                         ...settings.space === undefined ? {} : { space: settings.space },
                         ...settings.run === undefined ? {} : { run: settings.run },
                         trapPort: settings.trapPort,
@@ -1571,6 +1572,9 @@ export function createCpuModule(){
                 /** @type {import('../../system/port.js').FoldBytes} */
                 foldPhysical: (address, length, take, seed)=>
                     started().foldPhysical(address, length, take, seed),
+                /** @type {import('../../system/port.js').FoldRuns} */
+                foldRuns: (address, length, take, seed)=>
+                    started().foldRuns(address, length, take, seed),
                 /**
                  * Bytes copied into `into` at `at`, with no region check (the
                  * memory layer's checks the span first) and no view made of them.

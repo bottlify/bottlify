@@ -629,7 +629,7 @@ for (const bits of [32, 64])
 
     test(`a view larger than the RAM left is mapped where it is the file's, and refused where`
         + ` its frames are the program's (${bits}-bit)`, async()=>{
-        const { first, map, agree } = await setUp({ ramLimit: 4 * 0x10000 });
+        const { first, map, agree } = await setUp({ commitLimit: 4 * 0x10000 });
         assert.equal(map(views[0]), true);
         assert.equal(map(views[1], [[0, size]]), false);
         assert.equal(agree('refused'), 0);
@@ -696,7 +696,7 @@ for (const bits of [32, 64])
     test(`random maps, writes and unmaps are charged as the frames held (${bits}-bit)`, async()=>{
         for (let seed = 1; seed <= 12; seed++)
         {
-            const { first, other, map, agree } = await setUp({ ramLimit: 40 * 0x10000 });
+            const { first, other, map, agree } = await setUp({ commitLimit: 40 * 0x10000 });
             let state = seed;
             const pick = (/** @type {number} */ n)=>{
                 state = Math.imul(state, 0x41c64e6d) + 12345 & 0x7fffffff;

@@ -50,6 +50,15 @@ import { wholeAddress } from '../../../system/address.js';
 import { assembleTo } from './code-arena.js';
 import { imm32 } from '../../../system/x86.js';
 
+/**
+ * How far a block of `size` bytes is zeroed where zeroes were asked for: to the end of the last
+ * pointer it reaches into, as Windows leaves it (Wine's heap.c, test_heap_tail_zeroing). A
+ * block's room is a multiple of eight, so that is always the block's own.
+ *
+ * @param {number} size @param {number} pointerBytes
+ */
+export const zeroedTo = (size, pointerBytes)=>Math.ceil(size / pointerBytes) * pointerBytes;
+
 /** The largest block the guest's own path hands out. */
 export const SMALL_LIMIT = 1024;
 
@@ -885,7 +894,7 @@ function allocBody(p, zero, pop){
             [0x57],                                          // push edi
             [0x89, 0xc7],                                    // mov edi, eax
             [0x89, 0xc2],                                    // mov edx, eax
-            [0x8d, 0x4e, 0x03],                              // lea ecx, [esi + 3]
+            [0x8d, 0x4e, 0x03],                              // lea ecx, [esi + 3]: `zeroedTo`
             [0xc1, 0xe9, 0x02],                              // shr ecx, 2
             [0x31, 0xc0],                                    // xor eax, eax
             [0xf3, 0xab],                                    // rep stosd
@@ -1144,7 +1153,8 @@ function resizeBody(pop, zeroFlag){
             { jump: JZ, to: 'resized' },
             [0x39, 0xf8],                                    // cmp eax, edi
             { jump: JBE, to: 'resized' },
-            [0x89, 0xc1],                                    // mov ecx, eax
+            [0x8d, 0x48, 0x03],                              // lea ecx, [eax + 3]
+            [0x83, 0xe1, 0xfc],                              // and ecx, -4: `zeroedTo`
             [0x29, 0xf9],                                    // sub ecx, edi: what it gained
             [0x01, 0xf7],                                    // add edi, esi: from the old end
             [0x31, 0xc0],                                    // xor eax, eax
