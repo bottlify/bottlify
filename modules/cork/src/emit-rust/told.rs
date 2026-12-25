@@ -5,7 +5,8 @@
  */
 
 
-//! told - a region JavaScript formed, read from the words that tell it.
+//! told - a region as the words that tell it: one JavaScript formed, read here, and one formed
+//! here (`form.rs`), written for JavaScript.
 
 use crate::arena::{Arena, Vek, T};
 use crate::decode::{decode, Decoded, Ins};
@@ -107,3 +108,31 @@ pub fn read_formed(arena: &mut Arena, words: T<u32>, code: T<u8>) -> Result<Regi
 /// Beside an exit's kind: what the run was seen to do there.
 const PREDICTED: u32 = 0x100;
 const QUIET: u32 = 0x200;
+
+/// The words `read_formed` reads, of a region formed here.
+pub fn tell(arena: &mut Arena, region: &Region) -> Vek<u32> {
+    let held = |block: &Block| 6 + block.exit.count as usize
+        + if block.exit.table > 0 { 2 + region.entries(block.exit.table).len() } else { 0 };
+    let mut words = arena.list(2 + region.blocks.items().iter().map(held).sum::<usize>());
+    words.push(region.entry);
+    words.push(region.blocks.len() as u32);
+    for block in region.blocks.items() {
+        let exit = &block.exit;
+        words.push(block.start as u32);
+        words.push(block.end as u32);
+        words.push(exit.kind as u32 | if exit.predicted { PREDICTED } else { 0 }
+            | if exit.quiet { QUIET } else { 0 } | (exit.cold as u32) << 16);
+        words.push(exit.next as u32);
+        words.push(exit.count as u32);
+        region.targets(block).iter().for_each(|&target| { words.push(target as u32); });
+        let entries = if exit.table > 0 { region.entries(exit.table) } else { &[] };
+        words.push(entries.len() as u32);
+        if exit.table > 0 {
+            let table = &region.tables[exit.table - 1];
+            words.push(table.index as u32);
+            words.push(table.address);
+            entries.iter().for_each(|&entry| { words.push(entry); });
+        }
+    }
+    words
+}

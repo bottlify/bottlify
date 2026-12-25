@@ -64,6 +64,8 @@ struct Start {
 const BUCKETS: usize = 1024;
 
 struct Former {
+    /// Formed for another to emit: no operation is refused for what the emitter here lacks.
+    alone: bool,
     code: T<u8>,
     at: u32,
     ins: Vek<Ins>,
@@ -476,11 +478,16 @@ impl Former {
                 self.nope(Why::Forming, eip);
                 return;
             }
-            if one.op >= MINE || one.odd {
+            // What leaves other than as `exit_of` says: a trap, a fault, a `loop`.
+            if self.alone && (one.op == LOOP || one.faults != 0 && one.faults != 4 && one.op != HLT) {
+                self.nope(Why::Forming, eip);
+                return;
+            }
+            if !self.alone && (one.op >= MINE || one.odd) {
                 self.nope(Why::Operation, one.op as u32);
                 return;
             }
-            if outside(&one) {
+            if !self.alone && outside(&one) {
                 self.nope(Why::Form, one.op as u32);
                 return;
             }
@@ -624,9 +631,12 @@ fn merge(spans: &mut Vek<[u32; 2]>) {
     spans.n = n;
 }
 
-/// The region from `entry`, or why it is not the slice's.
-pub fn form(arena: &mut Arena, code: T<u8>, at: u32, entry: u32) -> Result<Region, (Why, u32)> {
+/// The region from `entry`, or why it is not the slice's. `alone`: for another to emit.
+pub fn form(arena: &mut Arena, code: T<u8>, at: u32, entry: u32, alone: bool)
+    -> Result<Region, (Why, u32)>
+{
     let mut f = Former {
+        alone,
         code,
         at,
         ins: arena.list(INSTRUCTION_LIMIT),
