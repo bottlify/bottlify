@@ -51,6 +51,10 @@ function addCounts(counted, pairs){
     }
 }
 
+/** Whether a region formed again got callees, or its calls are only sampled no more: `sites`
+ * names the calls of both. @param {{ sites?: number[], quiet?: number }} one */
+const namesCallees = ({ sites, quiet = 0 })=>(sites?.length ?? 0) > quiet;
+
 /**
  * @param {object} state  the runtime's state (`state.js`), typed inside: its type is
  *     made of what this returns
@@ -261,7 +265,7 @@ export function createPublish(state, onPublished){
             if (regions.has(one.replaces))
             {
                 unpublish([one.replaces], one.copying ? 'copies'
-                    : (one.sites ?? []).length > 0 ? 'calls' : 'quieted');
+                    : namesCallees(one) ? 'calls' : 'quieted');
             }
         }
         if (settings.absorb)
@@ -413,7 +417,7 @@ export function createPublish(state, onPublished){
         const returned = goneRegions.cameBack(record, one.came);
         rt.madeLog?.published({ entry: eip, entryTop: record.anyTop ? ANY_TOP : one.entryTop,
             hash: region.hash, form: formOf(record), again: one.replaces !== undefined,
-            copying: one.copying, calls: (one.sites ?? []).length > 0, returned,
+            copying: one.copying, calls: namesCallees(one), returned,
             guest: rt.facts.spans(record.facts).reduce((sum, [from, to])=>sum + to - from, 0),
             stored: one.came !== undefined });
         rt.transferChecks?.publish(record, summary, built);

@@ -41,7 +41,8 @@ const TOLD = 12, REMEMBERED = 1 << 16;
 /** @typedef {{ entry: number, entryTop: number, hash: string, form: string, copying?: boolean,
  *     calls?: boolean, again: boolean, returned: boolean, guest: number, stored: boolean }} Made */
 
-/** A region's part of the bytes of the module it is in. @param {Placed} record */
+/** A region's part of the bytes of the module it is in: an even one, so of a region with copies,
+ * two functions, a little under its own. @param {Placed} record */
 const partOf = ({ held })=>(held === undefined ? 0 : held.bytes / Math.max(1, held.functions));
 
 /** @param {() => number} nowMs @param {(entry: number) => boolean} [ran]  whether the region there

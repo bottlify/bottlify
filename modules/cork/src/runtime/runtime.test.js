@@ -4221,7 +4221,8 @@ test('an indirect call whose callees are spread is sampled until it comes due, t
     // formed in would not pay for the compares the other half of the calls make
     // (`calleesWorth`). Looked at once there are eight samples for each of those.
     const loop = spreadLoop(1600);
-    const { m, run, counted } = await profiledLoop({}, loop, 1600 + 25 * 2016);
+    const { m, run, counted } = await profiledLoop({ madeLog: true }, loop,
+        1600 + 25 * 2016);
     assert.equal(await counted(), 1600, 'every call counted while the profile is on');
     // The samples by hand, every callee as often as any other: the profile's own are
     // the last calls of each run of the loop, the same few callees every time.
@@ -4247,6 +4248,9 @@ test('an indirect call whose callees are spread is sampled until it comes due, t
     const d = m.runtime.diagnostics();
     assert.equal(d.reforms, 1);
     assert.equal(d.prediction?.quiet, 1);
+    const { minutes, wasm } = /** @type {any} */ (d).madeLog;
+    assert.deepEqual([minutes[0].quieted?.regions, minutes[0].calls, wasm.deaths.quieted?.regions,
+        wasm.deaths.calls], [1, undefined, 1, undefined], 'not for callees it got');
     assert.equal(await counted(), 0, 'formed again, the call is not counted');
     for (let i = 0; i < 16; i++)
     {
