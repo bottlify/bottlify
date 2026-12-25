@@ -7,30 +7,30 @@
 /**
  * When a process needs one executor more, and which of them it can do without, by load.
  *
- * Need is time a thread stood ready while every open executor was busy, or the one that fills an
- * executor was kept from it by what else that one does - graphics played between turns, short
- * visitors. It has to last, as an executor is dear to open. One goes after a long rest of its own:
- * next to nothing ran on it, nor did the threads that live there. That the others were idle says
- * nothing: a game's main thread filled one, the process's own playing its graphics, and lost it.
+ * One is opened once the time lost for want of it comes to what an opening costs: the time a thread
+ * stood ready while every open executor was busy, or the one that fills an executor was kept from
+ * it by what else that one does. What was lost fades, so scattered moments never add up, and a
+ * burst counts whole however it falls on the windows. One goes after a long rest of its own, next
+ * to nothing run on it or by who lives there: that the others were idle says nothing of it.
  */
 
 /**
  * @typedef {Object} NeedRule
- * @property {number} windowMs
- * @property {number} share  the part of a window a thread waited that is need
- * @property {number} crowd  the part the thread that fills an executor was kept from it
- * @property {number} openAfter  for how many windows running either
+ * @property {number} windowMs  how often it is looked at
+ * @property {number} opening  host ms lost that are worth an opening
+ * @property {number} fade  in how many ms what was lost falls to a third (by e)
  * @property {number} closeAfter  how many windows running one must rest
  * @property {number} used  the part of a window from which one is in use
  */
 
-/** @type {Readonly<NeedRule>} Chosen, not measured yet. */
-export const NEED_RULE = Object.freeze({ windowMs: 1000, share: 0.3, crowd: 0.1, openAfter: 3,
+/** @type {Readonly<NeedRule>} An opening made a game's load 4 to 5 s longer, measured: the new one
+ * translates again what the first has. A steady loss of 8 % comes to that in the end. */
+export const NEED_RULE = Object.freeze({ windowMs: 1000, opening: 5000, fade: 60_000,
     closeAfter: 30, used: 0.01 });
 
 /** The most executors a process has (`cpu.cores`). */
 const MOST = 32;
-const [FROM, WAITED, SHARE, OVER, CROWDED, CROWD, COLUMNS] = [0, 1, 2, 3, 4, 5, 6];
+const [FROM, WAITED, SHARE, LOST, CROWDED, CROWD, COLUMNS] = [0, 1, 2, 3, 4, 5, 6];
 
 /** @param {Readonly<NeedRule>} [rule] */
 export function createExecutorNeed(rule = NEED_RULE){
@@ -40,8 +40,9 @@ export function createExecutorNeed(rule = NEED_RULE){
     /** By executor: the host ms used in this window, and the windows it rested. */
     const usedMs = new Float64Array(MOST);
     const rested = new Float64Array(MOST);
-    // Asked at every turn, so kept as an answer and not worked out.
-    let wantsMore = false;
+    // Asked at every turn, so kept as an answer and not worked out. One that costs nothing is
+    // wanted before anything was lost.
+    let wantsMore = rule.opening <= 0;
     return {
         /** Host ms a thread stood ready with every executor busy. @param {number} ms */
         waited(ms){
@@ -67,7 +68,7 @@ export function createExecutorNeed(rule = NEED_RULE){
             return at - now[FROM] >= rule.windowMs;
         },
         /**
-         * Ends the window once it is over, over an idle stretch as many as fitted in it.
+         * Ends the window once it is over; an idle stretch is as many as fitted in it.
          *
          * @param {number} at  the host's clock @param {{ index: number }[]} open  the executors
          *     past the process's own @param {boolean} opening  one asked for is on its way: what
@@ -83,9 +84,10 @@ export function createExecutorNeed(rule = NEED_RULE){
             const windows = Math.floor(took / rule.windowMs);
             now[SHARE] = Math.min(1, now[WAITED] / took);
             now[CROWD] = Math.min(1, now[CROWDED] / took);
-            now[OVER] = (now[SHARE] >= rule.share || now[CROWD] >= rule.crowd) && !opening
-                ? now[OVER] + windows : 0;
-            wantsMore = now[OVER] >= rule.openAfter;
+            // The greater of the two: a visitor's slice that keeps the filler waiting is in both.
+            now[LOST] = opening ? 0 : now[LOST] * Math.exp(-took / rule.fade)
+                + took * (now[SHARE] > now[CROWD] ? now[SHARE] : now[CROWD]);
+            wantsMore = !opening && now[LOST] >= rule.opening;
             for (let which = 0; which < open.length; which++)
             {
                 const { index } = open[which];
@@ -104,11 +106,13 @@ export function createExecutorNeed(rule = NEED_RULE){
         spare: index=>rested[index] >= rule.closeAfter,
         /** One was asked for or let go: all is counted afresh. */
         changed(){
-            now[OVER] = 0;
+            now[LOST] = 0;
             rested.fill(0);
-            wantsMore = false;
+            wantsMore = rule.opening <= 0;
         },
-        /** The last window's share, and the filler's (`crowded`). */
+        /** Host ms lost for want of one more, faded. */
+        lost: ()=>now[LOST],
+        /** The last window's share of it by threads that stood ready, and by the filler. */
         share: ()=>now[SHARE],
         crowd: ()=>now[CROWD],
     };
