@@ -15,7 +15,7 @@
 import { analyze } from 'eslint-scope';
 import * as espree from 'espree';
 
-/** What an array's method answers a new list by. */
+/** What an array's method answers a new list by; a string has some of them too (`list`). */
 const LISTS = new Set(['map', 'filter', 'slice', 'concat', 'splice', 'flatMap', 'from']);
 const NAMED = new Set(['Property', 'MethodDefinition', 'PropertyDefinition']);
 /** Where a function takes no name from what it is given to, so brackets change nothing of it. */
@@ -24,7 +24,9 @@ const UNNAMED = new Set(['CallExpression', 'NewExpression', 'ConditionalExpressi
 const NO_SCOPE = new Set(['module', 'global', 'class']);
 
 /**
- * A place that makes an object of `kind` each time counter `counter` moves. A call in an optional
+ * A place that makes an object of `kind` each time counter `counter` moves. A method a string has
+ * too is counted by what it answered: the counters have a `list(number, answer)` that hands the
+ * answer back and counts it where it is one (`countLists`). A call in an optional
  * chain is counted as its block is, as if always reached: brackets there would end the chain.
  *
  * @typedef {{ kind: string, line: number, name: string, counter: number }} Place
@@ -72,6 +74,14 @@ function madeBy(node, parent){
     }
 }
 
+/** Gives counters their `list`. @template {Float64Array} T @param {T} counters */
+export const countLists = counters=>Object.assign(counters, {
+    /** @template A @param {number} number @param {A} answer @returns {A} */
+    list(number, answer){
+        counters[number] += Array.isArray(answer) ? 1 : 0;
+        return answer;
+    } });
+
 /**
  * @param {string} text  a module's source
  * @param {{ counters: string, next: () => number }} count  the name its counters go by there, and
@@ -118,7 +128,13 @@ export function countedPlaces(text, { counters, next }){
         }
         if (made !== null && counter >= 0)
         {
-            places.push({ kind: made, line, name: within, counter });
+            let own = counter;
+            if (made === 'Array' && node.type === 'CallExpression' && !chained)
+            {
+                own = next();
+                put.push([node.range[0], `${counters}.list(${own},`], [node.range[1], ')']);
+            }
+            places.push({ kind: made, line, name: within, counter: own });
         }
         if (isFunction || (node.type === 'BlockStatement' && !counted.has(node)))
         {

@@ -16,10 +16,10 @@
 import { heapStats } from 'bun:jsc';
 import { readFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { countedPlaces } from '../lib/jsc-places.mjs';
+import { countLists, countedPlaces } from '../lib/jsc-places.mjs';
 
 const [root, name, settle, seconds, args = ''] = process.argv.slice(2);
-const counters = new Float64Array(1 << 20);
+const counters = countLists(new Float64Array(1 << 20));
 /** @type {any} */ (globalThis).jscPlaces = counters;
 let given = 0;
 /** @type {(import('../lib/jsc-places.mjs').Place & { file: string })[]} */
