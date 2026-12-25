@@ -23,7 +23,7 @@ const KINDS = new Map([['fallthrough', 1], ['jcc', 2], ['jump', 3], ['call', 4],
     ['ret', 6], ['hlt', 7], ['cut', 8], ['refused', 8],
     ['trap', 9]]);
 /** Contexts the Rust has no code for: each asks something of every access or call. */
-const LEFT = Object.freeze(['precise', 'undo', 'watchWrites', 'checkReads', 'check',
+const LEFT = Object.freeze(['precise', 'undo', 'check',
     'blockProfile', 'countTransfers', 'markBlocks', 'expansion']);
 /** What a function's words are, from the answer's sixteenth. */
 const FUNCTIONS = 16, FUNCTION_WORDS = 8;
@@ -44,13 +44,16 @@ function leftFor(context){
     {
         return 'width';
     }
-    if (layout.interrupt !== undefined || layout.wrap !== undefined
-        || layout.staleSpan !== undefined || layout.stackSafe === undefined
-        || layout.ramFloor !== undefined || layout.shared === true && layout.placed !== true
-        || layout.regs + 32 !== layout.eip || context.leaveOut.size > 0
+    if (layout.wrap !== undefined || layout.staleSpan !== undefined
+        || layout.stackSafe === undefined || layout.ramFloor !== undefined
+        || layout.regs + 32 !== layout.eip
         || given.runBase === undefined && context.flat === true)
     {
         return 'layout';
+    }
+    if (context.leaveOut.size > 0)
+    {
+        return 'leaveOut';
     }
     if (!context.features.simd || context.hash && context.callReturn !== true)
     {
@@ -111,6 +114,8 @@ export function rustEmitter(memory, place, { room, module, counts = false } = {}
             | (context.features.defaultNaNNegative ? 0 : 2048)
             | (precision === 'narrow' && options.floats ? 4096 : 0)
             | (context.atomic === true ? 8192 : 0) | (context.features.tailCalls ? 16384 : 0)
+            | (context.checkReads === true ? 1 << 16 : 0)
+            | (context.watchWrites === true ? 1 << 17 : 0) | (layout.shared === true ? 1 << 18 : 0)
             | (context.features.armHost === true ? 1 << 19 : 0),
         layout.ramBase, layout.ramSize, pageFlagsAt(layout), mmuAt(layout), usedAt(layout),
         layout.tables + Tables.STALE_LOW, layout.regs, (layout.runTop ?? 0) - layout.regs,
@@ -121,7 +126,8 @@ export function rustEmitter(memory, place, { room, module, counts = false } = {}
         entryTop, context.f80ToF64, context.f64ToF80, context.f64ToBcd, context.round,
         context.remainder, math.sin, math.cos, math.tan, math.atan2, math.exp2m1, math.log2,
         math.log1p, context.trapPort ?? 0,
-        context.trap ?? 0, context.rdtsc],
+        context.trap ?? 0, context.rdtsc,
+        layout.interrupt === undefined ? 0 : layout.interrupt - layout.regs],
         config);
     };
 

@@ -11,7 +11,7 @@ use crate::module::IMPORTED;
 use crate::x87::math;
 
 /// The words, in the order `emit-rust-regions.js` writes them.
-pub const WORDS: usize = 38;
+pub const WORDS: usize = 39;
 
 #[derive(Clone, Copy)]
 pub struct Config {
@@ -23,11 +23,17 @@ pub struct Config {
     pub loose: bool,
     /// The table's code in a process of one run: the window's helper reads the table too.
     pub by_table: bool,
+    /// Every read has its pages tested too, else one instruction that only reads has not.
+    pub check_reads: bool,
+    /// A store leaves before a page a watch is kept of: each access is tested by itself.
+    pub watch_writes: bool,
     /// The state and the tables lie where the instance is told, the pages' flags in a range
     /// a parameter places.
     pub placed: bool,
     /// So for a process of one executor: the state and the tables lie in that range.
     pub moved: bool,
+    /// Several executors run it, each with its own state and tables.
+    pub shared: bool,
     /// The stack's frame, and the fixed ones, are not assumed.
     pub stack_rebased: bool,
     pub fixed_loose: bool,
@@ -41,6 +47,8 @@ pub struct Config {
     /// The state block, from where the state begins.
     pub state: u32,
     pub run_top: u32,
+    /// The word other executors store when they need an answer, or 0 with none beside.
+    pub interrupt: u32,
     pub state_global: u32,
     pub tables_global: u32,
     /// The page flags no access is let through with.
@@ -99,10 +107,11 @@ impl Config {
         let tables = TABLES + ram_size;
         let mmu = tables + (3 << 20) + (1 << 18);
         Config {
-            flat: false, hash: false, loose: false, by_table: false, placed: false, moved: false,
+            flat: false, hash: false, loose: false, by_table: false, check_reads: false,
+            watch_writes: false, placed: false, moved: false, shared: false,
             stack_rebased: false, fixed_loose: false, ram_base: TABLES, ram_size,
             page_flags: tables, mmu, used: tables + (3 << 20), stale: mmu + (3 << 17), state: 0,
-            run_top: 0, state_global: 0, tables_global: 0, shut: 1, entered: 0,
+            run_top: 0, interrupt: 0, state_global: 0, tables_global: 0, shut: 1, entered: 0,
             materialise: 9, code_hit: 13,
             span_hit: 17, window_hit: 18, transfer: 0, guest_call: 0, sampled_call: 0,
             profile: 0, trap_port: 0, trap: 0, rdtsc: 0, atomic: false, tail_calls: true, roomy: true, arm_host: false,
@@ -116,7 +125,7 @@ impl Config {
         let flag = |bit: u32| words[0] >> bit & 1 != 0;
         Config {
             flat: flag(0), hash: flag(1), loose: flag(2), by_table: flag(3), placed: flag(4),
-            moved: flag(7),
+            moved: flag(7), shared: flag(18),
             stack_rebased: flag(5), fixed_loose: flag(6),
             ram_base: words[1], ram_size: words[2], page_flags: words[3], mmu: words[4],
             used: words[5], stale: words[6], state: words[7], run_top: words[8],
@@ -130,7 +139,8 @@ impl Config {
             f64_to_bcd: words[25], x87_round: words[26], remainder: words[27],
             math: core::array::from_fn(|k| words[28 + k]),
             trap_port: words[35], trap: words[36], rdtsc: words[37], atomic: flag(13),
-            tail_calls: flag(14), roomy: flag(15),
+            tail_calls: flag(14), roomy: flag(15), check_reads: flag(16),
+            watch_writes: flag(17), interrupt: words[38],
             arm_host: flag(19),
         }
     }

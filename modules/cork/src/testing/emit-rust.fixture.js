@@ -21,7 +21,14 @@ export const LEAST = 0.3;
 /** A process of one executor, as a game's: placed, its state in its own range. */
 export const ALONE = [0, FrameFallback.TABLE, FrameFallback.STACK, FrameFallback.FIXED]
     .map(frameFallback=>({ ...RUN_OPTIONS[0], frameFallback, placed: true, alone: true }));
-export const RUNS = [...RUN_OPTIONS, ...ALONE];
+/** After its first fault on a closed page: every read is tested. */
+const READS_CHECKED = [RUN_OPTIONS[2], ...ALONE].map(set=>({ ...set, checkReads: true }));
+/** Several executors, their code flat and by the frame table; and a watch kept of what is
+ * written, which a run of one has. */
+const SEVERAL = [0, FrameFallback.TABLE].map(frameFallback=>({ ...RUN_OPTIONS[2], frameFallback,
+    processors: 3, atomic: true }));
+const WATCHED = [OPTIONS[1], ALONE[0]].map(set=>({ ...set, watchWrites: true }));
+export const RUNS = [...RUN_OPTIONS, ...ALONE, ...READS_CHECKED, ...SEVERAL, ...WATCHED];
 /** The same on a phone's or a Mac's processor, whose page flags lie at a whole megabyte where
  * the memory is a frame short of one: the address is then joined to the index. */
 const ARM = [OPTIONS[1], RUN_OPTIONS[0], RUN_OPTIONS[1], ALONE[0]].map(options=>({ ...options,
