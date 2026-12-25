@@ -13,7 +13,7 @@ use crate::x87::math;
 use crate::x87_stack::is_x87;
 
 /// The words, in the order `emit-rust-regions.js` writes them.
-pub const WORDS: usize = 43;
+pub const WORDS: usize = 44;
 
 #[derive(Clone, Copy)]
 pub struct Config {
@@ -113,6 +113,8 @@ pub struct Config {
     pub x87_round: u32,
     pub remainder: u32,
     pub math: [u32; math::COUNT],
+    /// The host's own functions, by `does`.
+    pub libm: u32,
 }
 
 const TABLES: u32 = 65536;
@@ -135,7 +137,7 @@ impl Config {
             first: IMPORTED, entry_top: 0, checked: true, wide: false,
             narrow: false, floats: false, signs_nan: false, owes_loads: false,
             f80_to_f64: 0, f64_to_f80: 0, f64_to_bcd: 0,
-            x87_round: 0, remainder: 0, math: [0; math::COUNT],
+            x87_round: 0, remainder: 0, math: [0; math::COUNT], libm: 0,
         }
     }
 
@@ -161,7 +163,7 @@ impl Config {
             tail_calls: flag(14), roomy: flag(15), check_reads: flag(16),
             watch_writes: flag(17), interrupt: words[38],
             closed: flag(24), own_windows: flag(25), leaves: [flag(26), flag(27), flag(28)], frame_entry: words[39], lock_word: words[40],
-            check: words[41], caller: words[42],
+            check: words[41], caller: words[42], libm: words[43],
             arm_host: flag(19),
         }
     }

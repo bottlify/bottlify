@@ -154,6 +154,29 @@ export const FTOL2 = Object.freeze({
 });
 
 /**
+ * What a call is formed as, by what it does and the bytes around it: every 32-bit helper is of
+ * one, known by `kindOfRoutine`. The Rust emitter's table is made of these.
+ * @param {readonly RuntimeHelper[]} helpers
+ * @returns {Map<string, RuntimeHelper>}
+ */
+export const routineKinds = helpers=>{
+    const kinds = new Map();
+    for (const helper of helpers)
+    {
+        const key = kindOfRoutine(helper.does ?? helper.name, helper.precise);
+        if ((helper.bits ?? 32) === 32 && !kinds.has(key))
+        {
+            kinds.set(key, helper);
+        }
+    }
+    return kinds;
+};
+
+/** @param {string} does  what it does, or its name where it is a body alone
+ * @param {boolean} [precise] */
+export const kindOfRoutine = (does, precise = false)=>(precise ? `${does}, precise` : does);
+
+/**
  * Every helper a call is looked up against: the compiler's own, and the C
  * runtime's functions of the dictionary (`crt-dictionary.js`).
  * @type {readonly RuntimeHelper[]}

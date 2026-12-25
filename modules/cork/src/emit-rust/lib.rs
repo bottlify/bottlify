@@ -21,6 +21,7 @@
 mod arena;
 mod body;
 mod config;
+mod crt;
 mod decode;
 mod edges;
 mod flags;

@@ -93,7 +93,9 @@ pub mod lazy {
     /// The value under a scratch of its type, where an atomic takes two.
     pub const SECOND: usize = 18;
     pub const SECOND_I64: usize = 19;
-    pub const COUNT: usize = 20;
+    /// A routine's size, as it was given.
+    pub const CRT_SIZE: usize = 20;
+    pub const COUNT: usize = 21;
 }
 
 /// The return stack, in the state page.
@@ -213,6 +215,8 @@ const FIXED_FRAME_MISS: u32 = 8;
 const RECORD_ABSENT: i32 = 44;
 /// A stack put far from where it was.
 pub const RARE: u32 = 6;
+/// The vector of a call left to be made as it was.
+pub const MADE: u32 = 5;
 
 /// The most instructions a loop has two turns of written one after the other.
 const PAIRED_MAX: usize = 32;
@@ -4097,7 +4101,7 @@ impl<'a> Emitter<'a> {
     /// Leaves for the current instruction itself, which another runs. A block that begins with it
     /// has run nothing then, and is no way in: entered there it would leave for its own start.
     pub fn exit_before(&mut self, kind: u32, vector: u32) {
-        if kind == exit::UNTRANSLATED && vector != RARE
+        if kind == exit::UNTRANSLATED && vector != RARE && vector != MADE
             && self.block_retired - self.block_carried == 1
             && !self.leaving.items().contains(&(self.block_index as i32)) {
             self.leaving.push(self.block_index as i32);

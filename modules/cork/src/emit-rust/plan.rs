@@ -142,6 +142,12 @@ impl Values {
                 return;
             }
             CLD | STD | CLC | STC | CMC | SAHF => return,
+            CRT => {
+                let routine = &ROUTINES[one.routine().kind as usize];
+                (0..REGS as i8).filter(|r| routine.writes >> r & 1 != 0).for_each(|r| self.bump(r));
+                self.delta[4] += routine.pops as i64;
+                return;
+            }
             PUSHF | POPF if !one.narrow => {
                 self.delta[4] += if one.op == PUSHF { -4 } else { 4 };
                 return;

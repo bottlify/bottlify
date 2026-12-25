@@ -80,349 +80,435 @@ pub const SAHF: u16 = 62;
 pub const CLC: u16 = 63;
 pub const STC: u16 = 64;
 pub const CMC: u16 = 65;
-pub const MOVS: u16 = 66;
-pub const CMPS: u16 = 67;
-pub const STOS: u16 = 68;
-pub const LODS: u16 = 69;
-pub const SCAS: u16 = 70;
-pub const FLD: u16 = 71;
-pub const FILD: u16 = 72;
-pub const FLD1: u16 = 73;
-pub const FLDZ: u16 = 74;
-pub const FLDPI: u16 = 75;
-pub const FLDL2E: u16 = 76;
-pub const FLDLN2: u16 = 77;
-pub const FLDLG2: u16 = 78;
-pub const FLDL2T: u16 = 79;
-pub const FST: u16 = 80;
-pub const FSTP: u16 = 81;
-pub const FIST: u16 = 82;
-pub const FISTP: u16 = 83;
-pub const FISTTP: u16 = 84;
-pub const FBSTP: u16 = 85;
-pub const FBLD: u16 = 86;
-pub const FXCH: u16 = 87;
-pub const FFREE: u16 = 88;
-pub const FFREEP: u16 = 89;
-pub const FINCSTP: u16 = 90;
-pub const FDECSTP: u16 = 91;
-pub const FCHS: u16 = 92;
-pub const FABS: u16 = 93;
-pub const FSQRT: u16 = 94;
-pub const FRNDINT: u16 = 95;
-pub const FSCALE: u16 = 96;
-pub const FXTRACT: u16 = 97;
-pub const FSIN: u16 = 98;
-pub const FCOS: u16 = 99;
-pub const FSINCOS: u16 = 100;
-pub const FPTAN: u16 = 101;
-pub const FPATAN: u16 = 102;
-pub const F2XM1: u16 = 103;
-pub const FYL2X: u16 = 104;
-pub const FYL2XP1: u16 = 105;
-pub const FPREM: u16 = 106;
-pub const FPREM1: u16 = 107;
-pub const FADD: u16 = 108;
-pub const FSUB: u16 = 109;
-pub const FSUBR: u16 = 110;
-pub const FMUL: u16 = 111;
-pub const FDIV: u16 = 112;
-pub const FDIVR: u16 = 113;
-pub const FADDP: u16 = 114;
-pub const FSUBP: u16 = 115;
-pub const FSUBRP: u16 = 116;
-pub const FMULP: u16 = 117;
-pub const FDIVP: u16 = 118;
-pub const FDIVRP: u16 = 119;
-pub const FIADD: u16 = 120;
-pub const FISUB: u16 = 121;
-pub const FISUBR: u16 = 122;
-pub const FIMUL: u16 = 123;
-pub const FIDIV: u16 = 124;
-pub const FIDIVR: u16 = 125;
-pub const FCOM: u16 = 126;
-pub const FCOMP: u16 = 127;
-pub const FCOMPP: u16 = 128;
-pub const FUCOM: u16 = 129;
-pub const FUCOMP: u16 = 130;
-pub const FUCOMPP: u16 = 131;
-pub const FTST: u16 = 132;
-pub const FICOM: u16 = 133;
-pub const FICOMP: u16 = 134;
-pub const FCOMI: u16 = 135;
-pub const FCOMIP: u16 = 136;
-pub const FUCOMI: u16 = 137;
-pub const FUCOMIP: u16 = 138;
-pub const FCMOVB: u16 = 139;
-pub const FCMOVE: u16 = 140;
-pub const FCMOVBE: u16 = 141;
-pub const FCMOVU: u16 = 142;
-pub const FCMOVNB: u16 = 143;
-pub const FCMOVNE: u16 = 144;
-pub const FCMOVNBE: u16 = 145;
-pub const FCMOVNU: u16 = 146;
-pub const FXAM: u16 = 147;
-pub const FWAIT: u16 = 148;
-pub const FNOP: u16 = 149;
-pub const FNCLEX: u16 = 150;
-pub const FNINIT: u16 = 151;
-pub const FLDCW: u16 = 152;
-pub const FNSTSW: u16 = 153;
-pub const FNSTCW: u16 = 154;
-pub const FNSTENV: u16 = 155;
-pub const FNSAVE: u16 = 156;
-pub const FLDENV: u16 = 157;
-pub const FRSTOR: u16 = 158;
-pub const ADDPS: u16 = 159;
-pub const ADDPD: u16 = 160;
-pub const ADDSS: u16 = 161;
-pub const ADDSD: u16 = 162;
-pub const SUBPS: u16 = 163;
-pub const SUBPD: u16 = 164;
-pub const SUBSS: u16 = 165;
-pub const SUBSD: u16 = 166;
-pub const MULPS: u16 = 167;
-pub const MULPD: u16 = 168;
-pub const MULSS: u16 = 169;
-pub const MULSD: u16 = 170;
-pub const DIVPS: u16 = 171;
-pub const DIVPD: u16 = 172;
-pub const DIVSS: u16 = 173;
-pub const DIVSD: u16 = 174;
-pub const SQRTPS: u16 = 175;
-pub const SQRTPD: u16 = 176;
-pub const SQRTSS: u16 = 177;
-pub const SQRTSD: u16 = 178;
-pub const MINPS: u16 = 179;
-pub const MINPD: u16 = 180;
-pub const MINSS: u16 = 181;
-pub const MINSD: u16 = 182;
-pub const MAXPS: u16 = 183;
-pub const MAXPD: u16 = 184;
-pub const MAXSS: u16 = 185;
-pub const MAXSD: u16 = 186;
-pub const CMPPS: u16 = 187;
-pub const CMPPD: u16 = 188;
-pub const CMPSS: u16 = 189;
-pub const CMPSD: u16 = 190;
-pub const ROUNDPS: u16 = 191;
-pub const ROUNDPD: u16 = 192;
-pub const ROUNDSS: u16 = 193;
-pub const ROUNDSD: u16 = 194;
-pub const MOVAPS: u16 = 195;
-pub const MOVUPS: u16 = 196;
-pub const MOVAPD: u16 = 197;
-pub const MOVUPD: u16 = 198;
-pub const MOVDQA: u16 = 199;
-pub const MOVDQU: u16 = 200;
-pub const LDDQU: u16 = 201;
-pub const MOVNTPS: u16 = 202;
-pub const MOVNTPD: u16 = 203;
-pub const MOVNTDQ: u16 = 204;
-pub const MOVNTDQA: u16 = 205;
-pub const MOVSS: u16 = 206;
-pub const MOVSD: u16 = 207;
-pub const MOVLPS: u16 = 208;
-pub const MOVLPD: u16 = 209;
-pub const MOVHPS: u16 = 210;
-pub const MOVHPD: u16 = 211;
-pub const MOVD: u16 = 212;
-pub const MOVQ: u16 = 213;
-pub const MOVDDUP: u16 = 214;
-pub const MOVSLDUP: u16 = 215;
-pub const MOVSHDUP: u16 = 216;
-pub const HADDPS: u16 = 217;
-pub const HADDPD: u16 = 218;
-pub const HSUBPS: u16 = 219;
-pub const HSUBPD: u16 = 220;
-pub const ADDSUBPS: u16 = 221;
-pub const ADDSUBPD: u16 = 222;
-pub const STMXCSR: u16 = 223;
-pub const LDMXCSR: u16 = 224;
-pub const RSQRTPS: u16 = 225;
-pub const RSQRTSS: u16 = 226;
-pub const RCPPS: u16 = 227;
-pub const RCPSS: u16 = 228;
-pub const COMISS: u16 = 229;
-pub const UCOMISS: u16 = 230;
-pub const COMISD: u16 = 231;
-pub const UCOMISD: u16 = 232;
-pub const MOVMSKPS: u16 = 233;
-pub const MOVMSKPD: u16 = 234;
-pub const CVTSI2SS: u16 = 235;
-pub const CVTSI2SD: u16 = 236;
-pub const CVTTSS2SI: u16 = 237;
-pub const CVTSS2SI: u16 = 238;
-pub const CVTTSD2SI: u16 = 239;
-pub const CVTSD2SI: u16 = 240;
-pub const CVTSS2SD: u16 = 241;
-pub const CVTSD2SS: u16 = 242;
-pub const CVTDQ2PS: u16 = 243;
-pub const CVTPS2PD: u16 = 244;
-pub const CVTPD2PS: u16 = 245;
-pub const CVTDQ2PD: u16 = 246;
-pub const CVTTPS2DQ: u16 = 247;
-pub const CVTPS2DQ: u16 = 248;
-pub const CVTTPD2DQ: u16 = 249;
-pub const CVTPD2DQ: u16 = 250;
-pub const ANDPS: u16 = 251;
-pub const ANDPD: u16 = 252;
-pub const PAND: u16 = 253;
-pub const ORPS: u16 = 254;
-pub const ORPD: u16 = 255;
-pub const POR: u16 = 256;
-pub const XORPS: u16 = 257;
-pub const XORPD: u16 = 258;
-pub const PXOR: u16 = 259;
-pub const ANDNPS: u16 = 260;
-pub const ANDNPD: u16 = 261;
-pub const PANDN: u16 = 262;
-pub const SHUFPS: u16 = 263;
-pub const SHUFPD: u16 = 264;
-pub const UNPCKLPS: u16 = 265;
-pub const UNPCKLPD: u16 = 266;
-pub const UNPCKHPS: u16 = 267;
-pub const UNPCKHPD: u16 = 268;
-pub const PADDB: u16 = 269;
-pub const PADDW: u16 = 270;
-pub const PADDD: u16 = 271;
-pub const PADDQ: u16 = 272;
-pub const PADDSB: u16 = 273;
-pub const PADDSW: u16 = 274;
-pub const PADDUSB: u16 = 275;
-pub const PADDUSW: u16 = 276;
-pub const PSUBB: u16 = 277;
-pub const PSUBW: u16 = 278;
-pub const PSUBD: u16 = 279;
-pub const PSUBQ: u16 = 280;
-pub const PSUBSB: u16 = 281;
-pub const PSUBSW: u16 = 282;
-pub const PSUBUSB: u16 = 283;
-pub const PSUBUSW: u16 = 284;
-pub const PCMPEQB: u16 = 285;
-pub const PCMPEQW: u16 = 286;
-pub const PCMPEQD: u16 = 287;
-pub const PCMPGTB: u16 = 288;
-pub const PCMPGTW: u16 = 289;
-pub const PCMPGTD: u16 = 290;
-pub const PMULLW: u16 = 291;
-pub const PMINUB: u16 = 292;
-pub const PMAXUB: u16 = 293;
-pub const PMINSW: u16 = 294;
-pub const PMAXSW: u16 = 295;
-pub const PAVGB: u16 = 296;
-pub const PAVGW: u16 = 297;
-pub const PMADDWD: u16 = 298;
-pub const PACKSSWB: u16 = 299;
-pub const PACKUSWB: u16 = 300;
-pub const PACKSSDW: u16 = 301;
-pub const PMULHW: u16 = 302;
-pub const PMULHUW: u16 = 303;
-pub const PMULUDQ: u16 = 304;
-pub const PSADBW: u16 = 305;
-pub const PUNPCKLBW: u16 = 306;
-pub const PUNPCKLWD: u16 = 307;
-pub const PUNPCKLDQ: u16 = 308;
-pub const PUNPCKLQDQ: u16 = 309;
-pub const PUNPCKHBW: u16 = 310;
-pub const PUNPCKHWD: u16 = 311;
-pub const PUNPCKHDQ: u16 = 312;
-pub const PUNPCKHQDQ: u16 = 313;
-pub const PSLLW: u16 = 314;
-pub const PSLLD: u16 = 315;
-pub const PSLLQ: u16 = 316;
-pub const PSRLW: u16 = 317;
-pub const PSRLD: u16 = 318;
-pub const PSRLQ: u16 = 319;
-pub const PSRAW: u16 = 320;
-pub const PSRAD: u16 = 321;
-pub const PSLLDQ: u16 = 322;
-pub const PSRLDQ: u16 = 323;
-pub const PMOVMSKB: u16 = 324;
-pub const PEXTRW: u16 = 325;
-pub const PINSRW: u16 = 326;
-pub const PSHUFD: u16 = 327;
-pub const PSHUFLW: u16 = 328;
-pub const PSHUFHW: u16 = 329;
-pub const MASKMOVDQU: u16 = 330;
-pub const PSHUFB: u16 = 331;
-pub const PHADDW: u16 = 332;
-pub const PHADDD: u16 = 333;
-pub const PHADDSW: u16 = 334;
-pub const PHSUBW: u16 = 335;
-pub const PHSUBD: u16 = 336;
-pub const PHSUBSW: u16 = 337;
-pub const PMADDUBSW: u16 = 338;
-pub const PSIGNB: u16 = 339;
-pub const PSIGNW: u16 = 340;
-pub const PSIGND: u16 = 341;
-pub const PMULHRSW: u16 = 342;
-pub const PABSB: u16 = 343;
-pub const PABSW: u16 = 344;
-pub const PABSD: u16 = 345;
-pub const PALIGNR: u16 = 346;
-pub const PBLENDVB: u16 = 347;
-pub const BLENDVPS: u16 = 348;
-pub const BLENDVPD: u16 = 349;
-pub const BLENDPS: u16 = 350;
-pub const BLENDPD: u16 = 351;
-pub const PBLENDW: u16 = 352;
-pub const PTEST: u16 = 353;
-pub const PMOVSXBW: u16 = 354;
-pub const PMOVSXBD: u16 = 355;
-pub const PMOVSXBQ: u16 = 356;
-pub const PMOVSXWD: u16 = 357;
-pub const PMOVSXWQ: u16 = 358;
-pub const PMOVSXDQ: u16 = 359;
-pub const PMOVZXBW: u16 = 360;
-pub const PMOVZXBD: u16 = 361;
-pub const PMOVZXBQ: u16 = 362;
-pub const PMOVZXWD: u16 = 363;
-pub const PMOVZXWQ: u16 = 364;
-pub const PMOVZXDQ: u16 = 365;
-pub const PMULDQ: u16 = 366;
-pub const PCMPEQQ: u16 = 367;
-pub const PCMPGTQ: u16 = 368;
-pub const PACKUSDW: u16 = 369;
-pub const PMINSB: u16 = 370;
-pub const PMINSD: u16 = 371;
-pub const PMINUW: u16 = 372;
-pub const PMINUD: u16 = 373;
-pub const PMAXSB: u16 = 374;
-pub const PMAXSD: u16 = 375;
-pub const PMAXUW: u16 = 376;
-pub const PMAXUD: u16 = 377;
-pub const PMULLD: u16 = 378;
-pub const PHMINPOSUW: u16 = 379;
-pub const DPPS: u16 = 380;
-pub const DPPD: u16 = 381;
-pub const MPSADBW: u16 = 382;
-pub const PEXTRB: u16 = 383;
-pub const PEXTRD: u16 = 384;
-pub const EXTRACTPS: u16 = 385;
-pub const PINSRB: u16 = 386;
-pub const PINSRD: u16 = 387;
-pub const INSERTPS: u16 = 388;
-pub const EMMS: u16 = 389;
-pub const MOVNTQ: u16 = 390;
-pub const MASKMOVQ: u16 = 391;
-pub const PSHUFW: u16 = 392;
-pub const CVTPS2PI: u16 = 393;
-pub const CVTTPS2PI: u16 = 394;
-pub const CVTPD2PI: u16 = 395;
-pub const CVTTPD2PI: u16 = 396;
-pub const CVTPI2PS: u16 = 397;
-pub const CVTPI2PD: u16 = 398;
-pub const MOVQ2DQ: u16 = 399;
-pub const MOVDQ2Q: u16 = 400;
-pub const LOOP: u16 = 401;
+pub const CRT: u16 = 66;
+pub const MOVS: u16 = 67;
+pub const CMPS: u16 = 68;
+pub const STOS: u16 = 69;
+pub const LODS: u16 = 70;
+pub const SCAS: u16 = 71;
+pub const FLD: u16 = 72;
+pub const FILD: u16 = 73;
+pub const FLD1: u16 = 74;
+pub const FLDZ: u16 = 75;
+pub const FLDPI: u16 = 76;
+pub const FLDL2E: u16 = 77;
+pub const FLDLN2: u16 = 78;
+pub const FLDLG2: u16 = 79;
+pub const FLDL2T: u16 = 80;
+pub const FST: u16 = 81;
+pub const FSTP: u16 = 82;
+pub const FIST: u16 = 83;
+pub const FISTP: u16 = 84;
+pub const FISTTP: u16 = 85;
+pub const FBSTP: u16 = 86;
+pub const FBLD: u16 = 87;
+pub const FXCH: u16 = 88;
+pub const FFREE: u16 = 89;
+pub const FFREEP: u16 = 90;
+pub const FINCSTP: u16 = 91;
+pub const FDECSTP: u16 = 92;
+pub const FCHS: u16 = 93;
+pub const FABS: u16 = 94;
+pub const FSQRT: u16 = 95;
+pub const FRNDINT: u16 = 96;
+pub const FSCALE: u16 = 97;
+pub const FXTRACT: u16 = 98;
+pub const FSIN: u16 = 99;
+pub const FCOS: u16 = 100;
+pub const FSINCOS: u16 = 101;
+pub const FPTAN: u16 = 102;
+pub const FPATAN: u16 = 103;
+pub const F2XM1: u16 = 104;
+pub const FYL2X: u16 = 105;
+pub const FYL2XP1: u16 = 106;
+pub const FPREM: u16 = 107;
+pub const FPREM1: u16 = 108;
+pub const FADD: u16 = 109;
+pub const FSUB: u16 = 110;
+pub const FSUBR: u16 = 111;
+pub const FMUL: u16 = 112;
+pub const FDIV: u16 = 113;
+pub const FDIVR: u16 = 114;
+pub const FADDP: u16 = 115;
+pub const FSUBP: u16 = 116;
+pub const FSUBRP: u16 = 117;
+pub const FMULP: u16 = 118;
+pub const FDIVP: u16 = 119;
+pub const FDIVRP: u16 = 120;
+pub const FIADD: u16 = 121;
+pub const FISUB: u16 = 122;
+pub const FISUBR: u16 = 123;
+pub const FIMUL: u16 = 124;
+pub const FIDIV: u16 = 125;
+pub const FIDIVR: u16 = 126;
+pub const FCOM: u16 = 127;
+pub const FCOMP: u16 = 128;
+pub const FCOMPP: u16 = 129;
+pub const FUCOM: u16 = 130;
+pub const FUCOMP: u16 = 131;
+pub const FUCOMPP: u16 = 132;
+pub const FTST: u16 = 133;
+pub const FICOM: u16 = 134;
+pub const FICOMP: u16 = 135;
+pub const FCOMI: u16 = 136;
+pub const FCOMIP: u16 = 137;
+pub const FUCOMI: u16 = 138;
+pub const FUCOMIP: u16 = 139;
+pub const FCMOVB: u16 = 140;
+pub const FCMOVE: u16 = 141;
+pub const FCMOVBE: u16 = 142;
+pub const FCMOVU: u16 = 143;
+pub const FCMOVNB: u16 = 144;
+pub const FCMOVNE: u16 = 145;
+pub const FCMOVNBE: u16 = 146;
+pub const FCMOVNU: u16 = 147;
+pub const FXAM: u16 = 148;
+pub const FWAIT: u16 = 149;
+pub const FNOP: u16 = 150;
+pub const FNCLEX: u16 = 151;
+pub const FNINIT: u16 = 152;
+pub const FLDCW: u16 = 153;
+pub const FNSTSW: u16 = 154;
+pub const FNSTCW: u16 = 155;
+pub const FNSTENV: u16 = 156;
+pub const FNSAVE: u16 = 157;
+pub const FLDENV: u16 = 158;
+pub const FRSTOR: u16 = 159;
+pub const ADDPS: u16 = 160;
+pub const ADDPD: u16 = 161;
+pub const ADDSS: u16 = 162;
+pub const ADDSD: u16 = 163;
+pub const SUBPS: u16 = 164;
+pub const SUBPD: u16 = 165;
+pub const SUBSS: u16 = 166;
+pub const SUBSD: u16 = 167;
+pub const MULPS: u16 = 168;
+pub const MULPD: u16 = 169;
+pub const MULSS: u16 = 170;
+pub const MULSD: u16 = 171;
+pub const DIVPS: u16 = 172;
+pub const DIVPD: u16 = 173;
+pub const DIVSS: u16 = 174;
+pub const DIVSD: u16 = 175;
+pub const SQRTPS: u16 = 176;
+pub const SQRTPD: u16 = 177;
+pub const SQRTSS: u16 = 178;
+pub const SQRTSD: u16 = 179;
+pub const MINPS: u16 = 180;
+pub const MINPD: u16 = 181;
+pub const MINSS: u16 = 182;
+pub const MINSD: u16 = 183;
+pub const MAXPS: u16 = 184;
+pub const MAXPD: u16 = 185;
+pub const MAXSS: u16 = 186;
+pub const MAXSD: u16 = 187;
+pub const CMPPS: u16 = 188;
+pub const CMPPD: u16 = 189;
+pub const CMPSS: u16 = 190;
+pub const CMPSD: u16 = 191;
+pub const ROUNDPS: u16 = 192;
+pub const ROUNDPD: u16 = 193;
+pub const ROUNDSS: u16 = 194;
+pub const ROUNDSD: u16 = 195;
+pub const MOVAPS: u16 = 196;
+pub const MOVUPS: u16 = 197;
+pub const MOVAPD: u16 = 198;
+pub const MOVUPD: u16 = 199;
+pub const MOVDQA: u16 = 200;
+pub const MOVDQU: u16 = 201;
+pub const LDDQU: u16 = 202;
+pub const MOVNTPS: u16 = 203;
+pub const MOVNTPD: u16 = 204;
+pub const MOVNTDQ: u16 = 205;
+pub const MOVNTDQA: u16 = 206;
+pub const MOVSS: u16 = 207;
+pub const MOVSD: u16 = 208;
+pub const MOVLPS: u16 = 209;
+pub const MOVLPD: u16 = 210;
+pub const MOVHPS: u16 = 211;
+pub const MOVHPD: u16 = 212;
+pub const MOVD: u16 = 213;
+pub const MOVQ: u16 = 214;
+pub const MOVDDUP: u16 = 215;
+pub const MOVSLDUP: u16 = 216;
+pub const MOVSHDUP: u16 = 217;
+pub const HADDPS: u16 = 218;
+pub const HADDPD: u16 = 219;
+pub const HSUBPS: u16 = 220;
+pub const HSUBPD: u16 = 221;
+pub const ADDSUBPS: u16 = 222;
+pub const ADDSUBPD: u16 = 223;
+pub const STMXCSR: u16 = 224;
+pub const LDMXCSR: u16 = 225;
+pub const RSQRTPS: u16 = 226;
+pub const RSQRTSS: u16 = 227;
+pub const RCPPS: u16 = 228;
+pub const RCPSS: u16 = 229;
+pub const COMISS: u16 = 230;
+pub const UCOMISS: u16 = 231;
+pub const COMISD: u16 = 232;
+pub const UCOMISD: u16 = 233;
+pub const MOVMSKPS: u16 = 234;
+pub const MOVMSKPD: u16 = 235;
+pub const CVTSI2SS: u16 = 236;
+pub const CVTSI2SD: u16 = 237;
+pub const CVTTSS2SI: u16 = 238;
+pub const CVTSS2SI: u16 = 239;
+pub const CVTTSD2SI: u16 = 240;
+pub const CVTSD2SI: u16 = 241;
+pub const CVTSS2SD: u16 = 242;
+pub const CVTSD2SS: u16 = 243;
+pub const CVTDQ2PS: u16 = 244;
+pub const CVTPS2PD: u16 = 245;
+pub const CVTPD2PS: u16 = 246;
+pub const CVTDQ2PD: u16 = 247;
+pub const CVTTPS2DQ: u16 = 248;
+pub const CVTPS2DQ: u16 = 249;
+pub const CVTTPD2DQ: u16 = 250;
+pub const CVTPD2DQ: u16 = 251;
+pub const ANDPS: u16 = 252;
+pub const ANDPD: u16 = 253;
+pub const PAND: u16 = 254;
+pub const ORPS: u16 = 255;
+pub const ORPD: u16 = 256;
+pub const POR: u16 = 257;
+pub const XORPS: u16 = 258;
+pub const XORPD: u16 = 259;
+pub const PXOR: u16 = 260;
+pub const ANDNPS: u16 = 261;
+pub const ANDNPD: u16 = 262;
+pub const PANDN: u16 = 263;
+pub const SHUFPS: u16 = 264;
+pub const SHUFPD: u16 = 265;
+pub const UNPCKLPS: u16 = 266;
+pub const UNPCKLPD: u16 = 267;
+pub const UNPCKHPS: u16 = 268;
+pub const UNPCKHPD: u16 = 269;
+pub const PADDB: u16 = 270;
+pub const PADDW: u16 = 271;
+pub const PADDD: u16 = 272;
+pub const PADDQ: u16 = 273;
+pub const PADDSB: u16 = 274;
+pub const PADDSW: u16 = 275;
+pub const PADDUSB: u16 = 276;
+pub const PADDUSW: u16 = 277;
+pub const PSUBB: u16 = 278;
+pub const PSUBW: u16 = 279;
+pub const PSUBD: u16 = 280;
+pub const PSUBQ: u16 = 281;
+pub const PSUBSB: u16 = 282;
+pub const PSUBSW: u16 = 283;
+pub const PSUBUSB: u16 = 284;
+pub const PSUBUSW: u16 = 285;
+pub const PCMPEQB: u16 = 286;
+pub const PCMPEQW: u16 = 287;
+pub const PCMPEQD: u16 = 288;
+pub const PCMPGTB: u16 = 289;
+pub const PCMPGTW: u16 = 290;
+pub const PCMPGTD: u16 = 291;
+pub const PMULLW: u16 = 292;
+pub const PMINUB: u16 = 293;
+pub const PMAXUB: u16 = 294;
+pub const PMINSW: u16 = 295;
+pub const PMAXSW: u16 = 296;
+pub const PAVGB: u16 = 297;
+pub const PAVGW: u16 = 298;
+pub const PMADDWD: u16 = 299;
+pub const PACKSSWB: u16 = 300;
+pub const PACKUSWB: u16 = 301;
+pub const PACKSSDW: u16 = 302;
+pub const PMULHW: u16 = 303;
+pub const PMULHUW: u16 = 304;
+pub const PMULUDQ: u16 = 305;
+pub const PSADBW: u16 = 306;
+pub const PUNPCKLBW: u16 = 307;
+pub const PUNPCKLWD: u16 = 308;
+pub const PUNPCKLDQ: u16 = 309;
+pub const PUNPCKLQDQ: u16 = 310;
+pub const PUNPCKHBW: u16 = 311;
+pub const PUNPCKHWD: u16 = 312;
+pub const PUNPCKHDQ: u16 = 313;
+pub const PUNPCKHQDQ: u16 = 314;
+pub const PSLLW: u16 = 315;
+pub const PSLLD: u16 = 316;
+pub const PSLLQ: u16 = 317;
+pub const PSRLW: u16 = 318;
+pub const PSRLD: u16 = 319;
+pub const PSRLQ: u16 = 320;
+pub const PSRAW: u16 = 321;
+pub const PSRAD: u16 = 322;
+pub const PSLLDQ: u16 = 323;
+pub const PSRLDQ: u16 = 324;
+pub const PMOVMSKB: u16 = 325;
+pub const PEXTRW: u16 = 326;
+pub const PINSRW: u16 = 327;
+pub const PSHUFD: u16 = 328;
+pub const PSHUFLW: u16 = 329;
+pub const PSHUFHW: u16 = 330;
+pub const MASKMOVDQU: u16 = 331;
+pub const PSHUFB: u16 = 332;
+pub const PHADDW: u16 = 333;
+pub const PHADDD: u16 = 334;
+pub const PHADDSW: u16 = 335;
+pub const PHSUBW: u16 = 336;
+pub const PHSUBD: u16 = 337;
+pub const PHSUBSW: u16 = 338;
+pub const PMADDUBSW: u16 = 339;
+pub const PSIGNB: u16 = 340;
+pub const PSIGNW: u16 = 341;
+pub const PSIGND: u16 = 342;
+pub const PMULHRSW: u16 = 343;
+pub const PABSB: u16 = 344;
+pub const PABSW: u16 = 345;
+pub const PABSD: u16 = 346;
+pub const PALIGNR: u16 = 347;
+pub const PBLENDVB: u16 = 348;
+pub const BLENDVPS: u16 = 349;
+pub const BLENDVPD: u16 = 350;
+pub const BLENDPS: u16 = 351;
+pub const BLENDPD: u16 = 352;
+pub const PBLENDW: u16 = 353;
+pub const PTEST: u16 = 354;
+pub const PMOVSXBW: u16 = 355;
+pub const PMOVSXBD: u16 = 356;
+pub const PMOVSXBQ: u16 = 357;
+pub const PMOVSXWD: u16 = 358;
+pub const PMOVSXWQ: u16 = 359;
+pub const PMOVSXDQ: u16 = 360;
+pub const PMOVZXBW: u16 = 361;
+pub const PMOVZXBD: u16 = 362;
+pub const PMOVZXBQ: u16 = 363;
+pub const PMOVZXWD: u16 = 364;
+pub const PMOVZXWQ: u16 = 365;
+pub const PMOVZXDQ: u16 = 366;
+pub const PMULDQ: u16 = 367;
+pub const PCMPEQQ: u16 = 368;
+pub const PCMPGTQ: u16 = 369;
+pub const PACKUSDW: u16 = 370;
+pub const PMINSB: u16 = 371;
+pub const PMINSD: u16 = 372;
+pub const PMINUW: u16 = 373;
+pub const PMINUD: u16 = 374;
+pub const PMAXSB: u16 = 375;
+pub const PMAXSD: u16 = 376;
+pub const PMAXUW: u16 = 377;
+pub const PMAXUD: u16 = 378;
+pub const PMULLD: u16 = 379;
+pub const PHMINPOSUW: u16 = 380;
+pub const DPPS: u16 = 381;
+pub const DPPD: u16 = 382;
+pub const MPSADBW: u16 = 383;
+pub const PEXTRB: u16 = 384;
+pub const PEXTRD: u16 = 385;
+pub const EXTRACTPS: u16 = 386;
+pub const PINSRB: u16 = 387;
+pub const PINSRD: u16 = 388;
+pub const INSERTPS: u16 = 389;
+pub const EMMS: u16 = 390;
+pub const MOVNTQ: u16 = 391;
+pub const MASKMOVQ: u16 = 392;
+pub const PSHUFW: u16 = 393;
+pub const CVTPS2PI: u16 = 394;
+pub const CVTTPS2PI: u16 = 395;
+pub const CVTPD2PI: u16 = 396;
+pub const CVTTPD2PI: u16 = 397;
+pub const CVTPI2PS: u16 = 398;
+pub const CVTPI2PD: u16 = 399;
+pub const MOVQ2DQ: u16 = 400;
+pub const MOVDQ2Q: u16 = 401;
+pub const LOOP: u16 = 402;
 pub const REST: core::ops::Range<u16> = 31..66;
-pub const STRINGS: core::ops::Range<u16> = 66..71;
-pub const X87: core::ops::Range<u16> = 71..159;
-pub const SIMD: core::ops::Range<u16> = 159..389;
-pub const MMX: core::ops::Range<u16> = 389..401;
+pub const CALLS: core::ops::Range<u16> = 66..67;
+pub const STRINGS: core::ops::Range<u16> = 67..72;
+pub const X87: core::ops::Range<u16> = 72..160;
+pub const SIMD: core::ops::Range<u16> = 160..390;
+pub const MMX: core::ops::Range<u16> = 390..402;
+/// What a routine does.
+pub mod does {
+    pub const CISIN: u8 = 0;
+    pub const CICOS: u8 = 1;
+    pub const CITAN: u8 = 2;
+    pub const CIATAN: u8 = 3;
+    pub const CIASIN: u8 = 4;
+    pub const CIACOS: u8 = 5;
+    pub const CILOG: u8 = 6;
+    pub const CILOG10: u8 = 7;
+    pub const CIEXP: u8 = 8;
+    pub const CIPOW: u8 = 9;
+    pub const MEMMOVE: u8 = 10;
+    pub const MEMSET: u8 = 11;
+    pub const STRLEN: u8 = 12;
+    pub const SQRT: u8 = 13;
+    pub const ALLMUL: u8 = 14;
+    pub const ALLDIV: u8 = 15;
+    pub const AULLDIV: u8 = 16;
+    pub const ALLREM: u8 = 17;
+    pub const AULLREM: u8 = 18;
+    pub const AULLDVRM: u8 = 19;
+    pub const ALLSHL: u8 = 20;
+    pub const AULLSHR: u8 = 21;
+    pub const CHKSTK: u8 = 22;
+    pub const ALLSHR: u8 = 23;
+    pub const FLOOR: u8 = 24;
+    pub const CEIL: u8 = 25;
+    pub const MEMCMP: u8 = 26;
+    pub const STRCMP: u8 = 27;
+    pub const MEMCHR: u8 = 28;
+    pub const STRCHR: u8 = 29;
+    pub const FTOL2SSE: u8 = 30;
+    pub const GSCOOKIE: u8 = 31;
+    /// Those below it are the host's own functions, by their number.
+    pub const LIBM: usize = 10;
+    /// Nothing but its body.
+    pub const NONE: u8 = 255;
+}
+
+/// A runtime routine a call is made as: the instructions formed before and after it, the
+/// registers it writes as bits, and what it takes off the stack.
+pub struct Kind {
+    pub does: u8, pub precise: bool, pub lead: &'static [u8], pub body: &'static [u8],
+    pub writes: u8, pub pops: u8,
+}
+pub static ROUTINES: [Kind; 35] = [
+    Kind { does: does::NONE, precise: false, lead: &[], body: &[221, 76, 36, 248, 139, 68, 36, 248, 139, 84, 36, 252], writes: 0, pops: 0 },
+    Kind { does: does::MEMMOVE, precise: false, lead: &[], body: &[], writes: 1, pops: 0 },
+    Kind { does: does::MEMSET, precise: false, lead: &[], body: &[], writes: 1, pops: 0 },
+    Kind { does: does::STRLEN, precise: false, lead: &[], body: &[], writes: 1, pops: 0 },
+    Kind { does: does::SQRT, precise: false, lead: &[], body: &[221, 4, 36, 217, 250], writes: 0, pops: 0 },
+    Kind { does: does::ALLMUL, precise: false, lead: &[], body: &[], writes: 5, pops: 16 },
+    Kind { does: does::ALLDIV, precise: false, lead: &[], body: &[], writes: 5, pops: 16 },
+    Kind { does: does::AULLDIV, precise: false, lead: &[], body: &[], writes: 5, pops: 16 },
+    Kind { does: does::ALLREM, precise: false, lead: &[], body: &[], writes: 5, pops: 16 },
+    Kind { does: does::AULLREM, precise: false, lead: &[], body: &[], writes: 5, pops: 16 },
+    Kind { does: does::AULLDVRM, precise: false, lead: &[], body: &[], writes: 15, pops: 16 },
+    Kind { does: does::ALLSHL, precise: false, lead: &[], body: &[], writes: 7, pops: 0 },
+    Kind { does: does::AULLSHR, precise: false, lead: &[], body: &[], writes: 7, pops: 0 },
+    Kind { does: does::CHKSTK, precise: false, lead: &[], body: &[], writes: 17, pops: 0 },
+    Kind { does: does::ALLSHR, precise: false, lead: &[], body: &[], writes: 7, pops: 0 },
+    Kind { does: does::FLOOR, precise: false, lead: &[], body: &[242, 15, 16, 4, 36, 102, 15, 58, 11, 192, 1, 242, 15, 17, 68, 36, 248, 221, 68, 36, 248], writes: 0, pops: 0 },
+    Kind { does: does::CEIL, precise: false, lead: &[], body: &[242, 15, 16, 4, 36, 102, 15, 58, 11, 192, 2, 242, 15, 17, 68, 36, 248, 221, 68, 36, 248], writes: 0, pops: 0 },
+    Kind { does: does::MEMCMP, precise: false, lead: &[], body: &[], writes: 1, pops: 0 },
+    Kind { does: does::STRCMP, precise: false, lead: &[], body: &[], writes: 1, pops: 0 },
+    Kind { does: does::MEMCHR, precise: false, lead: &[], body: &[], writes: 1, pops: 0 },
+    Kind { does: does::STRCHR, precise: false, lead: &[], body: &[], writes: 1, pops: 0 },
+    Kind { does: does::FTOL2SSE, precise: false, lead: &[], body: &[221, 92, 36, 248, 242, 15, 44, 68, 36, 248], writes: 0, pops: 0 },
+    Kind { does: does::GSCOOKIE, precise: false, lead: &[], body: &[], writes: 0, pops: 0 },
+    Kind { does: does::CISIN, precise: false, lead: &[221, 84, 36, 248], body: &[221, 216, 221, 68, 36, 248], writes: 0, pops: 0 },
+    Kind { does: does::CICOS, precise: false, lead: &[221, 84, 36, 248], body: &[221, 216, 221, 68, 36, 248], writes: 0, pops: 0 },
+    Kind { does: does::CITAN, precise: false, lead: &[221, 84, 36, 248], body: &[221, 216, 221, 68, 36, 248], writes: 0, pops: 0 },
+    Kind { does: does::CIATAN, precise: false, lead: &[221, 84, 36, 248], body: &[221, 216, 221, 68, 36, 248], writes: 0, pops: 0 },
+    Kind { does: does::CIASIN, precise: false, lead: &[221, 84, 36, 248], body: &[221, 216, 221, 68, 36, 248], writes: 0, pops: 0 },
+    Kind { does: does::CIACOS, precise: false, lead: &[221, 84, 36, 248], body: &[221, 216, 221, 68, 36, 248], writes: 0, pops: 0 },
+    Kind { does: does::CILOG, precise: false, lead: &[221, 84, 36, 248], body: &[221, 216, 221, 68, 36, 248], writes: 0, pops: 0 },
+    Kind { does: does::CILOG10, precise: false, lead: &[221, 84, 36, 248], body: &[221, 216, 221, 68, 36, 248], writes: 0, pops: 0 },
+    Kind { does: does::CIASIN, precise: true, lead: &[221, 84, 36, 248], body: &[221, 216, 221, 68, 36, 248], writes: 0, pops: 0 },
+    Kind { does: does::CIACOS, precise: true, lead: &[221, 84, 36, 248], body: &[221, 216, 221, 68, 36, 248], writes: 0, pops: 0 },
+    Kind { does: does::CIEXP, precise: false, lead: &[221, 84, 36, 248], body: &[221, 216, 221, 68, 36, 248], writes: 0, pops: 0 },
+    Kind { does: does::CIPOW, precise: false, lead: &[221, 84, 36, 248, 217, 201, 221, 84, 36, 240, 217, 201], body: &[221, 216, 221, 216, 221, 68, 36, 248], writes: 0, pops: 0 },
+];
+
 /// The operations below this one are emitted here.
-pub const MINE: u16 = 401;
+pub const MINE: u16 = 402;
 
 /// The vector operations by their number after wasm's prefix (`wasm/simd.js`).
 pub mod simd {
@@ -635,28 +721,28 @@ pub static ENTRIES: [Entry; 945] = [
     Entry { op: 4, n: 2, forms: [51,19,0], modrm: true, r: 0, w: 2261, u: 16, faults: 0, cc: 255 },
     Entry { op: 4, n: 2, forms: [128,81,0], modrm: false, r: 0, w: 2261, u: 16, faults: 0, cc: 255 },
     Entry { op: 4, n: 2, forms: [132,84,0], modrm: false, r: 0, w: 2261, u: 16, faults: 0, cc: 255 },
-    Entry { op: 402, n: 0, forms: [0,0,0], modrm: false, r: 17, w: 2261, u: 2048, faults: 0, cc: 255 },
+    Entry { op: 403, n: 0, forms: [0,0,0], modrm: false, r: 17, w: 2261, u: 2048, faults: 0, cc: 255 },
     Entry { op: 5, n: 2, forms: [17,49,0], modrm: true, r: 0, w: 2261, u: 0, faults: 0, cc: 255 },
     Entry { op: 5, n: 2, forms: [19,51,0], modrm: true, r: 0, w: 2261, u: 0, faults: 0, cc: 255 },
     Entry { op: 5, n: 2, forms: [49,17,0], modrm: true, r: 0, w: 2261, u: 0, faults: 0, cc: 255 },
     Entry { op: 5, n: 2, forms: [51,19,0], modrm: true, r: 0, w: 2261, u: 0, faults: 0, cc: 255 },
     Entry { op: 5, n: 2, forms: [128,81,0], modrm: false, r: 0, w: 2261, u: 0, faults: 0, cc: 255 },
     Entry { op: 5, n: 2, forms: [132,84,0], modrm: false, r: 0, w: 2261, u: 0, faults: 0, cc: 255 },
-    Entry { op: 403, n: 0, forms: [0,0,0], modrm: false, r: 17, w: 2261, u: 2048, faults: 0, cc: 255 },
+    Entry { op: 404, n: 0, forms: [0,0,0], modrm: false, r: 17, w: 2261, u: 2048, faults: 0, cc: 255 },
     Entry { op: 6, n: 2, forms: [17,49,0], modrm: true, r: 0, w: 2261, u: 16, faults: 0, cc: 255 },
     Entry { op: 6, n: 2, forms: [19,51,0], modrm: true, r: 0, w: 2261, u: 16, faults: 0, cc: 255 },
     Entry { op: 6, n: 2, forms: [49,17,0], modrm: true, r: 0, w: 2261, u: 16, faults: 0, cc: 255 },
     Entry { op: 6, n: 2, forms: [51,19,0], modrm: true, r: 0, w: 2261, u: 16, faults: 0, cc: 255 },
     Entry { op: 6, n: 2, forms: [128,81,0], modrm: false, r: 0, w: 2261, u: 16, faults: 0, cc: 255 },
     Entry { op: 6, n: 2, forms: [132,84,0], modrm: false, r: 0, w: 2261, u: 16, faults: 0, cc: 255 },
-    Entry { op: 404, n: 0, forms: [0,0,0], modrm: false, r: 16, w: 2261, u: 2244, faults: 0, cc: 255 },
+    Entry { op: 405, n: 0, forms: [0,0,0], modrm: false, r: 16, w: 2261, u: 2244, faults: 0, cc: 255 },
     Entry { op: 7, n: 2, forms: [17,49,0], modrm: true, r: 0, w: 2261, u: 0, faults: 0, cc: 255 },
     Entry { op: 7, n: 2, forms: [19,51,0], modrm: true, r: 0, w: 2261, u: 0, faults: 0, cc: 255 },
     Entry { op: 7, n: 2, forms: [49,17,0], modrm: true, r: 0, w: 2261, u: 0, faults: 0, cc: 255 },
     Entry { op: 7, n: 2, forms: [51,19,0], modrm: true, r: 0, w: 2261, u: 0, faults: 0, cc: 255 },
     Entry { op: 7, n: 2, forms: [128,81,0], modrm: false, r: 0, w: 2261, u: 0, faults: 0, cc: 255 },
     Entry { op: 7, n: 2, forms: [132,84,0], modrm: false, r: 0, w: 2261, u: 0, faults: 0, cc: 255 },
-    Entry { op: 405, n: 0, forms: [0,0,0], modrm: false, r: 16, w: 2261, u: 2244, faults: 0, cc: 255 },
+    Entry { op: 406, n: 0, forms: [0,0,0], modrm: false, r: 16, w: 2261, u: 2244, faults: 0, cc: 255 },
     Entry { op: 13, n: 1, forms: [67,0,0], modrm: false, r: 0, w: 2260, u: 0, faults: 0, cc: 255 },
     Entry { op: 13, n: 1, forms: [67,0,0], modrm: false, r: 0, w: 2260, u: 0, faults: 0, cc: 255 },
     Entry { op: 13, n: 1, forms: [67,0,0], modrm: false, r: 0, w: 2260, u: 0, faults: 0, cc: 255 },
@@ -691,8 +777,8 @@ pub static ENTRIES: [Entry; 945] = [
     Entry { op: 23, n: 1, forms: [67,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 59, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 60, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 406, n: 2, forms: [51,19,0], modrm: true, r: 0, w: 0, u: 0, faults: 2, cc: 255 },
-    Entry { op: 407, n: 2, forms: [18,50,0], modrm: true, r: 0, w: 64, u: 0, faults: 0, cc: 255 },
+    Entry { op: 407, n: 2, forms: [51,19,0], modrm: true, r: 0, w: 0, u: 0, faults: 2, cc: 255 },
+    Entry { op: 408, n: 2, forms: [18,50,0], modrm: true, r: 0, w: 64, u: 0, faults: 0, cc: 255 },
     Entry { op: 22, n: 1, forms: [84,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 21, n: 3, forms: [51,19,84], modrm: true, r: 0, w: 2261, u: 212, faults: 0, cc: 255 },
     Entry { op: 22, n: 1, forms: [82,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
@@ -767,7 +853,7 @@ pub static ENTRIES: [Entry; 945] = [
     Entry { op: 50, n: 2, forms: [132,67,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 34, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 33, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 148, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 149, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 57, n: 0, forms: [0,0,0], modrm: false, r: 3285, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 58, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 3285, u: 0, faults: 0, cc: 255 },
     Entry { op: 62, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 213, u: 0, faults: 0, cc: 255 },
@@ -776,18 +862,18 @@ pub static ENTRIES: [Entry; 945] = [
     Entry { op: 9, n: 2, forms: [132,115,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 9, n: 2, forms: [113,128,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 9, n: 2, forms: [115,132,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 66, n: 2, forms: [249,241,0], modrm: false, r: 1024, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 66, n: 2, forms: [251,243,0], modrm: false, r: 1024, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 67, n: 2, forms: [241,249,0], modrm: false, r: 1024, w: 2261, u: 0, faults: 0, cc: 255 },
-    Entry { op: 67, n: 2, forms: [243,251,0], modrm: false, r: 1024, w: 2261, u: 0, faults: 0, cc: 255 },
+    Entry { op: 67, n: 2, forms: [249,241,0], modrm: false, r: 1024, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 67, n: 2, forms: [251,243,0], modrm: false, r: 1024, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 68, n: 2, forms: [241,249,0], modrm: false, r: 1024, w: 2261, u: 0, faults: 0, cc: 255 },
+    Entry { op: 68, n: 2, forms: [243,251,0], modrm: false, r: 1024, w: 2261, u: 0, faults: 0, cc: 255 },
     Entry { op: 8, n: 2, forms: [128,81,0], modrm: false, r: 0, w: 2261, u: 16, faults: 0, cc: 255 },
     Entry { op: 8, n: 2, forms: [132,84,0], modrm: false, r: 0, w: 2261, u: 16, faults: 0, cc: 255 },
-    Entry { op: 68, n: 2, forms: [249,128,0], modrm: false, r: 1024, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 68, n: 2, forms: [251,132,0], modrm: false, r: 1024, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 69, n: 2, forms: [128,241,0], modrm: false, r: 1024, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 69, n: 2, forms: [132,243,0], modrm: false, r: 1024, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 70, n: 2, forms: [128,249,0], modrm: false, r: 1024, w: 2261, u: 0, faults: 0, cc: 255 },
-    Entry { op: 70, n: 2, forms: [132,251,0], modrm: false, r: 1024, w: 2261, u: 0, faults: 0, cc: 255 },
+    Entry { op: 69, n: 2, forms: [249,128,0], modrm: false, r: 1024, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 69, n: 2, forms: [251,132,0], modrm: false, r: 1024, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 70, n: 2, forms: [128,241,0], modrm: false, r: 1024, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 70, n: 2, forms: [132,243,0], modrm: false, r: 1024, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 71, n: 2, forms: [128,249,0], modrm: false, r: 1024, w: 2261, u: 0, faults: 0, cc: 255 },
+    Entry { op: 71, n: 2, forms: [132,251,0], modrm: false, r: 1024, w: 2261, u: 0, faults: 0, cc: 255 },
     Entry { op: 9, n: 2, forms: [65,81,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 9, n: 2, forms: [65,81,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 9, n: 2, forms: [65,81,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
@@ -806,16 +892,16 @@ pub static ENTRIES: [Entry; 945] = [
     Entry { op: 9, n: 2, forms: [67,84,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 39, n: 2, forms: [17,81,0], modrm: true, r: 0, w: 2049, u: 2048, faults: 0, cc: 255 },
     Entry { op: 40, n: 2, forms: [17,81,0], modrm: true, r: 0, w: 2049, u: 2048, faults: 0, cc: 255 },
-    Entry { op: 408, n: 2, forms: [17,81,0], modrm: true, r: 1, w: 2049, u: 2048, faults: 0, cc: 255 },
     Entry { op: 409, n: 2, forms: [17,81,0], modrm: true, r: 1, w: 2049, u: 2048, faults: 0, cc: 255 },
+    Entry { op: 410, n: 2, forms: [17,81,0], modrm: true, r: 1, w: 2049, u: 2048, faults: 0, cc: 255 },
     Entry { op: 17, n: 2, forms: [17,81,0], modrm: true, r: 0, w: 2261, u: 2064, faults: 0, cc: 255 },
     Entry { op: 19, n: 2, forms: [17,81,0], modrm: true, r: 0, w: 2261, u: 2064, faults: 0, cc: 255 },
     Entry { op: 18, n: 2, forms: [17,81,0], modrm: true, r: 0, w: 2261, u: 2064, faults: 0, cc: 255 },
     Entry { op: 20, n: 2, forms: [17,81,0], modrm: true, r: 0, w: 2261, u: 2064, faults: 0, cc: 255 },
     Entry { op: 39, n: 2, forms: [19,81,0], modrm: true, r: 0, w: 2049, u: 2048, faults: 0, cc: 255 },
     Entry { op: 40, n: 2, forms: [19,81,0], modrm: true, r: 0, w: 2049, u: 2048, faults: 0, cc: 255 },
-    Entry { op: 408, n: 2, forms: [19,81,0], modrm: true, r: 1, w: 2049, u: 2048, faults: 0, cc: 255 },
     Entry { op: 409, n: 2, forms: [19,81,0], modrm: true, r: 1, w: 2049, u: 2048, faults: 0, cc: 255 },
+    Entry { op: 410, n: 2, forms: [19,81,0], modrm: true, r: 1, w: 2049, u: 2048, faults: 0, cc: 255 },
     Entry { op: 17, n: 2, forms: [19,81,0], modrm: true, r: 0, w: 2261, u: 2064, faults: 0, cc: 255 },
     Entry { op: 19, n: 2, forms: [19,81,0], modrm: true, r: 0, w: 2261, u: 2064, faults: 0, cc: 255 },
     Entry { op: 18, n: 2, forms: [19,81,0], modrm: true, r: 0, w: 2261, u: 2064, faults: 0, cc: 255 },
@@ -824,61 +910,61 @@ pub static ENTRIES: [Entry; 945] = [
     Entry { op: 26, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 9, n: 2, forms: [17,81,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 9, n: 2, forms: [19,84,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 410, n: 2, forms: [83,81,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 411, n: 2, forms: [83,81,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 35, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 411, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 2, cc: 255 },
-    Entry { op: 412, n: 1, forms: [81,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 2, cc: 255 },
-    Entry { op: 413, n: 0, forms: [0,0,0], modrm: false, r: 2048, w: 0, u: 0, faults: 2, cc: 255 },
-    Entry { op: 414, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 3285, u: 0, faults: 0, cc: 255 },
+    Entry { op: 412, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 2, cc: 255 },
+    Entry { op: 413, n: 1, forms: [81,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 2, cc: 255 },
+    Entry { op: 414, n: 0, forms: [0,0,0], modrm: false, r: 2048, w: 0, u: 0, faults: 2, cc: 255 },
+    Entry { op: 415, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 3285, u: 0, faults: 0, cc: 255 },
     Entry { op: 39, n: 2, forms: [17,144,0], modrm: true, r: 0, w: 2049, u: 2048, faults: 0, cc: 255 },
     Entry { op: 40, n: 2, forms: [17,144,0], modrm: true, r: 0, w: 2049, u: 2048, faults: 0, cc: 255 },
-    Entry { op: 408, n: 2, forms: [17,144,0], modrm: true, r: 1, w: 2049, u: 2048, faults: 0, cc: 255 },
     Entry { op: 409, n: 2, forms: [17,144,0], modrm: true, r: 1, w: 2049, u: 2048, faults: 0, cc: 255 },
+    Entry { op: 410, n: 2, forms: [17,144,0], modrm: true, r: 1, w: 2049, u: 2048, faults: 0, cc: 255 },
     Entry { op: 17, n: 2, forms: [17,144,0], modrm: true, r: 0, w: 2261, u: 2064, faults: 0, cc: 255 },
     Entry { op: 19, n: 2, forms: [17,144,0], modrm: true, r: 0, w: 2261, u: 2064, faults: 0, cc: 255 },
     Entry { op: 18, n: 2, forms: [17,144,0], modrm: true, r: 0, w: 2261, u: 2064, faults: 0, cc: 255 },
     Entry { op: 20, n: 2, forms: [17,144,0], modrm: true, r: 0, w: 2261, u: 2064, faults: 0, cc: 255 },
     Entry { op: 39, n: 2, forms: [19,144,0], modrm: true, r: 0, w: 2049, u: 2048, faults: 0, cc: 255 },
     Entry { op: 40, n: 2, forms: [19,144,0], modrm: true, r: 0, w: 2049, u: 2048, faults: 0, cc: 255 },
-    Entry { op: 408, n: 2, forms: [19,144,0], modrm: true, r: 1, w: 2049, u: 2048, faults: 0, cc: 255 },
     Entry { op: 409, n: 2, forms: [19,144,0], modrm: true, r: 1, w: 2049, u: 2048, faults: 0, cc: 255 },
+    Entry { op: 410, n: 2, forms: [19,144,0], modrm: true, r: 1, w: 2049, u: 2048, faults: 0, cc: 255 },
     Entry { op: 17, n: 2, forms: [19,144,0], modrm: true, r: 0, w: 2261, u: 2064, faults: 0, cc: 255 },
     Entry { op: 19, n: 2, forms: [19,144,0], modrm: true, r: 0, w: 2261, u: 2064, faults: 0, cc: 255 },
     Entry { op: 18, n: 2, forms: [19,144,0], modrm: true, r: 0, w: 2261, u: 2064, faults: 0, cc: 255 },
     Entry { op: 20, n: 2, forms: [19,144,0], modrm: true, r: 0, w: 2261, u: 2064, faults: 0, cc: 255 },
     Entry { op: 39, n: 2, forms: [17,129,0], modrm: true, r: 0, w: 2049, u: 2048, faults: 0, cc: 255 },
     Entry { op: 40, n: 2, forms: [17,129,0], modrm: true, r: 0, w: 2049, u: 2048, faults: 0, cc: 255 },
-    Entry { op: 408, n: 2, forms: [17,129,0], modrm: true, r: 1, w: 2049, u: 2048, faults: 0, cc: 255 },
     Entry { op: 409, n: 2, forms: [17,129,0], modrm: true, r: 1, w: 2049, u: 2048, faults: 0, cc: 255 },
+    Entry { op: 410, n: 2, forms: [17,129,0], modrm: true, r: 1, w: 2049, u: 2048, faults: 0, cc: 255 },
     Entry { op: 17, n: 2, forms: [17,129,0], modrm: true, r: 0, w: 2261, u: 2064, faults: 0, cc: 255 },
     Entry { op: 19, n: 2, forms: [17,129,0], modrm: true, r: 0, w: 2261, u: 2064, faults: 0, cc: 255 },
     Entry { op: 18, n: 2, forms: [17,129,0], modrm: true, r: 0, w: 2261, u: 2064, faults: 0, cc: 255 },
     Entry { op: 20, n: 2, forms: [17,129,0], modrm: true, r: 0, w: 2261, u: 2064, faults: 0, cc: 255 },
     Entry { op: 39, n: 2, forms: [19,129,0], modrm: true, r: 0, w: 2049, u: 2048, faults: 0, cc: 255 },
     Entry { op: 40, n: 2, forms: [19,129,0], modrm: true, r: 0, w: 2049, u: 2048, faults: 0, cc: 255 },
-    Entry { op: 408, n: 2, forms: [19,129,0], modrm: true, r: 1, w: 2049, u: 2048, faults: 0, cc: 255 },
     Entry { op: 409, n: 2, forms: [19,129,0], modrm: true, r: 1, w: 2049, u: 2048, faults: 0, cc: 255 },
+    Entry { op: 410, n: 2, forms: [19,129,0], modrm: true, r: 1, w: 2049, u: 2048, faults: 0, cc: 255 },
     Entry { op: 17, n: 2, forms: [19,129,0], modrm: true, r: 0, w: 2261, u: 2064, faults: 0, cc: 255 },
     Entry { op: 19, n: 2, forms: [19,129,0], modrm: true, r: 0, w: 2261, u: 2064, faults: 0, cc: 255 },
     Entry { op: 18, n: 2, forms: [19,129,0], modrm: true, r: 0, w: 2261, u: 2064, faults: 0, cc: 255 },
     Entry { op: 20, n: 2, forms: [19,129,0], modrm: true, r: 0, w: 2261, u: 2064, faults: 0, cc: 255 },
-    Entry { op: 415, n: 1, forms: [81,0,0], modrm: false, r: 0, w: 2261, u: 2065, faults: 4, cc: 255 },
-    Entry { op: 416, n: 1, forms: [81,0,0], modrm: false, r: 0, w: 2261, u: 2065, faults: 0, cc: 255 },
-    Entry { op: 417, n: 0, forms: [0,0,0], modrm: false, r: 1, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 418, n: 1, forms: [240,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 401, n: 1, forms: [97,0,0], modrm: false, r: 64, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 401, n: 1, forms: [97,0,0], modrm: false, r: 64, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 401, n: 1, forms: [97,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 401, n: 1, forms: [97,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 419, n: 2, forms: [128,81,0], modrm: false, r: 0, w: 0, u: 0, faults: 2, cc: 255 },
-    Entry { op: 419, n: 2, forms: [132,81,0], modrm: false, r: 0, w: 0, u: 0, faults: 2, cc: 255 },
+    Entry { op: 416, n: 1, forms: [81,0,0], modrm: false, r: 0, w: 2261, u: 2065, faults: 4, cc: 255 },
+    Entry { op: 417, n: 1, forms: [81,0,0], modrm: false, r: 0, w: 2261, u: 2065, faults: 0, cc: 255 },
+    Entry { op: 418, n: 0, forms: [0,0,0], modrm: false, r: 1, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 419, n: 1, forms: [240,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 402, n: 1, forms: [97,0,0], modrm: false, r: 64, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 402, n: 1, forms: [97,0,0], modrm: false, r: 64, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 402, n: 1, forms: [97,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 402, n: 1, forms: [97,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 420, n: 2, forms: [128,81,0], modrm: false, r: 0, w: 0, u: 0, faults: 2, cc: 255 },
+    Entry { op: 420, n: 2, forms: [132,81,0], modrm: false, r: 0, w: 0, u: 0, faults: 2, cc: 255 },
     Entry { op: 30, n: 2, forms: [81,128,0], modrm: false, r: 0, w: 0, u: 0, faults: 2, cc: 255 },
     Entry { op: 30, n: 2, forms: [81,132,0], modrm: false, r: 0, w: 0, u: 0, faults: 2, cc: 255 },
     Entry { op: 25, n: 1, forms: [99,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 27, n: 1, forms: [99,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 27, n: 1, forms: [97,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 419, n: 2, forms: [128,131,0], modrm: false, r: 0, w: 0, u: 0, faults: 2, cc: 255 },
-    Entry { op: 419, n: 2, forms: [132,131,0], modrm: false, r: 0, w: 0, u: 0, faults: 2, cc: 255 },
+    Entry { op: 420, n: 2, forms: [128,131,0], modrm: false, r: 0, w: 0, u: 0, faults: 2, cc: 255 },
+    Entry { op: 420, n: 2, forms: [132,131,0], modrm: false, r: 0, w: 0, u: 0, faults: 2, cc: 255 },
     Entry { op: 30, n: 2, forms: [131,128,0], modrm: false, r: 0, w: 0, u: 0, faults: 2, cc: 255 },
     Entry { op: 30, n: 2, forms: [131,132,0], modrm: false, r: 0, w: 0, u: 0, faults: 2, cc: 255 },
     Entry { op: 28, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 1, cc: 255 },
@@ -901,8 +987,8 @@ pub static ENTRIES: [Entry; 945] = [
     Entry { op: 38, n: 1, forms: [19,0,0], modrm: true, r: 0, w: 2261, u: 2261, faults: 4, cc: 255 },
     Entry { op: 63, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 1, u: 0, faults: 0, cc: 255 },
     Entry { op: 64, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 1, u: 0, faults: 0, cc: 255 },
-    Entry { op: 420, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 2, cc: 255 },
     Entry { op: 421, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 2, cc: 255 },
+    Entry { op: 422, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 2, cc: 255 },
     Entry { op: 53, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 1024, u: 0, faults: 0, cc: 255 },
     Entry { op: 54, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 1024, u: 0, faults: 0, cc: 255 },
     Entry { op: 13, n: 1, forms: [17,0,0], modrm: true, r: 0, w: 2260, u: 0, faults: 0, cc: 255 },
@@ -912,47 +998,47 @@ pub static ENTRIES: [Entry; 945] = [
     Entry { op: 25, n: 1, forms: [19,0,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 27, n: 1, forms: [19,0,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 22, n: 1, forms: [19,0,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 422, n: 1, forms: [18,0,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 423, n: 1, forms: [18,0,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 424, n: 1, forms: [37,0,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 424, n: 1, forms: [18,0,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 425, n: 1, forms: [37,0,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 426, n: 1, forms: [18,0,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 427, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 3, cc: 255 },
-    Entry { op: 428, n: 1, forms: [17,0,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 426, n: 1, forms: [37,0,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 427, n: 1, forms: [18,0,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 428, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 3, cc: 255 },
     Entry { op: 429, n: 1, forms: [17,0,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 428, n: 1, forms: [17,0,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 428, n: 1, forms: [17,0,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 428, n: 1, forms: [17,0,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 428, n: 1, forms: [17,0,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 428, n: 1, forms: [17,0,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 428, n: 1, forms: [17,0,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 196, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 198, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 206, n: 2, forms: [164,180,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 207, n: 2, forms: [165,181,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 196, n: 2, forms: [182,166,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 198, n: 2, forms: [182,166,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 206, n: 2, forms: [180,164,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 207, n: 2, forms: [181,165,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 430, n: 1, forms: [17,0,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 429, n: 1, forms: [17,0,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 429, n: 1, forms: [17,0,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 429, n: 1, forms: [17,0,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 429, n: 1, forms: [17,0,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 429, n: 1, forms: [17,0,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 429, n: 1, forms: [17,0,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 197, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 199, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 207, n: 2, forms: [164,180,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 208, n: 2, forms: [165,181,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 209, n: 2, forms: [165,37,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 215, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 214, n: 2, forms: [166,181,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 208, n: 2, forms: [37,165,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 197, n: 2, forms: [182,166,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 199, n: 2, forms: [182,166,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 207, n: 2, forms: [180,164,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 208, n: 2, forms: [181,165,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 209, n: 2, forms: [165,181,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 210, n: 2, forms: [165,37,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 216, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 215, n: 2, forms: [166,181,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 209, n: 2, forms: [37,165,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 265, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 210, n: 2, forms: [37,165,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 266, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 267, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 268, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 210, n: 2, forms: [165,181,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 211, n: 2, forms: [165,37,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 216, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 210, n: 2, forms: [37,165,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 269, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 211, n: 2, forms: [165,181,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 212, n: 2, forms: [165,37,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 217, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 211, n: 2, forms: [37,165,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 430, n: 1, forms: [17,0,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 212, n: 2, forms: [37,165,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 431, n: 1, forms: [17,0,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 432, n: 1, forms: [17,0,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 433, n: 1, forms: [17,0,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 434, n: 1, forms: [17,0,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 24, n: 1, forms: [19,0,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 24, n: 1, forms: [19,0,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 24, n: 1, forms: [19,0,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
@@ -964,28 +1050,28 @@ pub static ENTRIES: [Entry; 945] = [
     Entry { op: 24, n: 1, forms: [19,0,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 24, n: 1, forms: [19,0,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 24, n: 1, forms: [19,0,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 195, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 197, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 195, n: 2, forms: [182,166,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 197, n: 2, forms: [182,166,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 397, n: 2, forms: [166,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 196, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 198, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 196, n: 2, forms: [182,166,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 198, n: 2, forms: [182,166,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 398, n: 2, forms: [166,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 235, n: 2, forms: [164,20,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 236, n: 2, forms: [165,20,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 202, n: 2, forms: [38,166,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 399, n: 2, forms: [166,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 236, n: 2, forms: [164,20,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 237, n: 2, forms: [165,20,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 203, n: 2, forms: [38,166,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 394, n: 2, forms: [173,181,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 396, n: 2, forms: [173,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 237, n: 2, forms: [52,180,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 239, n: 2, forms: [52,181,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 393, n: 2, forms: [173,181,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 395, n: 2, forms: [173,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 204, n: 2, forms: [38,166,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 395, n: 2, forms: [173,181,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 397, n: 2, forms: [173,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 238, n: 2, forms: [52,180,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 240, n: 2, forms: [52,181,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 394, n: 2, forms: [173,181,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 396, n: 2, forms: [173,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 239, n: 2, forms: [52,180,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 241, n: 2, forms: [52,181,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 231, n: 2, forms: [164,180,0], modrm: true, r: 0, w: 2261, u: 0, faults: 0, cc: 255 },
+    Entry { op: 233, n: 2, forms: [165,181,0], modrm: true, r: 0, w: 2261, u: 0, faults: 0, cc: 255 },
     Entry { op: 230, n: 2, forms: [164,180,0], modrm: true, r: 0, w: 2261, u: 0, faults: 0, cc: 255 },
     Entry { op: 232, n: 2, forms: [165,181,0], modrm: true, r: 0, w: 2261, u: 0, faults: 0, cc: 255 },
-    Entry { op: 229, n: 2, forms: [164,180,0], modrm: true, r: 0, w: 2261, u: 0, faults: 0, cc: 255 },
-    Entry { op: 231, n: 2, forms: [165,181,0], modrm: true, r: 0, w: 2261, u: 0, faults: 0, cc: 255 },
     Entry { op: 55, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 32, n: 2, forms: [51,19,0], modrm: true, r: 2048, w: 0, u: 0, faults: 0, cc: 0 },
     Entry { op: 32, n: 2, forms: [51,19,0], modrm: true, r: 2048, w: 0, u: 0, faults: 0, cc: 1 },
@@ -1003,96 +1089,90 @@ pub static ENTRIES: [Entry; 945] = [
     Entry { op: 32, n: 2, forms: [51,19,0], modrm: true, r: 2176, w: 0, u: 0, faults: 0, cc: 13 },
     Entry { op: 32, n: 2, forms: [51,19,0], modrm: true, r: 2240, w: 0, u: 0, faults: 0, cc: 14 },
     Entry { op: 32, n: 2, forms: [51,19,0], modrm: true, r: 2240, w: 0, u: 0, faults: 0, cc: 15 },
-    Entry { op: 233, n: 2, forms: [52,198,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 234, n: 2, forms: [52,198,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 175, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 235, n: 2, forms: [52,198,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 176, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 177, n: 2, forms: [164,180,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 178, n: 2, forms: [165,181,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 225, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 226, n: 2, forms: [164,180,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 227, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 228, n: 2, forms: [164,180,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 251, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 177, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 178, n: 2, forms: [164,180,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 179, n: 2, forms: [165,181,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 226, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 227, n: 2, forms: [164,180,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 228, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 229, n: 2, forms: [164,180,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 252, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 260, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 253, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 261, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 254, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 262, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 255, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 257, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 256, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 258, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 159, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 259, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 160, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 161, n: 2, forms: [164,180,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 162, n: 2, forms: [165,181,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 167, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 161, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 162, n: 2, forms: [164,180,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 163, n: 2, forms: [165,181,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 168, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 169, n: 2, forms: [164,180,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 170, n: 2, forms: [165,181,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 244, n: 2, forms: [166,181,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 245, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 241, n: 2, forms: [165,180,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 242, n: 2, forms: [164,181,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 243, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 169, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 170, n: 2, forms: [164,180,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 171, n: 2, forms: [165,181,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 245, n: 2, forms: [166,181,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 246, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 242, n: 2, forms: [165,180,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 243, n: 2, forms: [164,181,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 244, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 249, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 248, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 247, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 163, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 164, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 165, n: 2, forms: [164,180,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 166, n: 2, forms: [165,181,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 179, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 165, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 166, n: 2, forms: [164,180,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 167, n: 2, forms: [165,181,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 180, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 181, n: 2, forms: [164,180,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 182, n: 2, forms: [165,181,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 171, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 181, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 182, n: 2, forms: [164,180,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 183, n: 2, forms: [165,181,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 172, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 173, n: 2, forms: [164,180,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 174, n: 2, forms: [165,181,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 183, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 173, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 174, n: 2, forms: [164,180,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 175, n: 2, forms: [165,181,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 184, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 185, n: 2, forms: [164,180,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 186, n: 2, forms: [165,181,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 306, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 306, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 185, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 186, n: 2, forms: [164,180,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 187, n: 2, forms: [165,181,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 307, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 307, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 308, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 308, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 299, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 299, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 288, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 288, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 309, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 309, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 300, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 300, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 289, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 289, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 290, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 290, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 300, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 300, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 310, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 310, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 291, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 291, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 301, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 301, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 311, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 311, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 312, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 312, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 301, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 301, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 309, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 313, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 313, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 212, n: 2, forms: [173,20,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 212, n: 2, forms: [166,20,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 213, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 199, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 302, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 302, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 310, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 314, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 213, n: 2, forms: [173,20,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 213, n: 2, forms: [166,20,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 214, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 200, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 392, n: 3, forms: [173,189,81], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 327, n: 3, forms: [166,182,81], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 329, n: 3, forms: [166,182,81], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 201, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 393, n: 3, forms: [173,189,81], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 328, n: 3, forms: [166,182,81], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 317, n: 2, forms: [205,81,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 320, n: 2, forms: [205,81,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 314, n: 2, forms: [205,81,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 317, n: 2, forms: [198,81,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 320, n: 2, forms: [198,81,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 314, n: 2, forms: [198,81,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 330, n: 3, forms: [166,182,81], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 329, n: 3, forms: [166,182,81], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 318, n: 2, forms: [205,81,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 321, n: 2, forms: [205,81,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 315, n: 2, forms: [205,81,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
@@ -1100,28 +1180,34 @@ pub static ENTRIES: [Entry; 945] = [
     Entry { op: 321, n: 2, forms: [198,81,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 315, n: 2, forms: [198,81,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 319, n: 2, forms: [205,81,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 322, n: 2, forms: [205,81,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 316, n: 2, forms: [205,81,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 319, n: 2, forms: [198,81,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 323, n: 2, forms: [198,81,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 316, n: 2, forms: [198,81,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 322, n: 2, forms: [198,81,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 285, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 285, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 316, n: 2, forms: [198,81,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 320, n: 2, forms: [205,81,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 317, n: 2, forms: [205,81,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 320, n: 2, forms: [198,81,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 324, n: 2, forms: [198,81,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 317, n: 2, forms: [198,81,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 323, n: 2, forms: [198,81,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 286, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 286, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 287, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 287, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 389, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 218, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 217, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 220, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 288, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 288, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 390, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 219, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 212, n: 2, forms: [20,173,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 212, n: 2, forms: [20,166,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 213, n: 2, forms: [165,181,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 213, n: 2, forms: [189,173,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 199, n: 2, forms: [182,166,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 218, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 221, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 220, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 213, n: 2, forms: [20,173,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 213, n: 2, forms: [20,166,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 214, n: 2, forms: [165,181,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 214, n: 2, forms: [189,173,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 200, n: 2, forms: [182,166,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 201, n: 2, forms: [182,166,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 29, n: 1, forms: [99,0,0], modrm: false, r: 2048, w: 0, u: 0, faults: 0, cc: 0 },
     Entry { op: 29, n: 1, forms: [99,0,0], modrm: false, r: 2048, w: 0, u: 0, faults: 0, cc: 1 },
     Entry { op: 29, n: 1, forms: [99,0,0], modrm: false, r: 1, w: 0, u: 0, faults: 0, cc: 2 },
@@ -1156,7 +1242,7 @@ pub static ENTRIES: [Entry; 945] = [
     Entry { op: 31, n: 1, forms: [17,0,0], modrm: true, r: 2240, w: 0, u: 0, faults: 0, cc: 15 },
     Entry { op: 22, n: 1, forms: [224,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 23, n: 1, forms: [224,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 434, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 435, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 45, n: 2, forms: [19,51,0], modrm: true, r: 0, w: 2197, u: 2196, faults: 0, cc: 255 },
     Entry { op: 41, n: 3, forms: [19,51,81], modrm: true, r: 0, w: 2261, u: 2064, faults: 0, cc: 255 },
     Entry { op: 41, n: 3, forms: [19,51,129], modrm: true, r: 0, w: 2261, u: 2064, faults: 0, cc: 255 },
@@ -1165,22 +1251,22 @@ pub static ENTRIES: [Entry; 945] = [
     Entry { op: 46, n: 2, forms: [19,51,0], modrm: true, r: 0, w: 2197, u: 2196, faults: 0, cc: 255 },
     Entry { op: 42, n: 3, forms: [19,51,81], modrm: true, r: 0, w: 2261, u: 2064, faults: 0, cc: 255 },
     Entry { op: 42, n: 3, forms: [19,51,129], modrm: true, r: 0, w: 2261, u: 2064, faults: 0, cc: 255 },
-    Entry { op: 435, n: 1, forms: [32,0,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 436, n: 1, forms: [32,0,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 437, n: 1, forms: [32,0,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 225, n: 1, forms: [36,0,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 224, n: 1, forms: [36,0,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 223, n: 1, forms: [36,0,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 437, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 438, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 439, n: 1, forms: [33,0,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 440, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 439, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 440, n: 1, forms: [33,0,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 441, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 21, n: 2, forms: [51,19,0], modrm: true, r: 0, w: 2261, u: 212, faults: 0, cc: 255 },
     Entry { op: 51, n: 2, forms: [17,49,0], modrm: true, r: 0, w: 2261, u: 0, faults: 0, cc: 255 },
     Entry { op: 51, n: 2, forms: [19,51,0], modrm: true, r: 0, w: 2261, u: 0, faults: 0, cc: 255 },
     Entry { op: 47, n: 2, forms: [19,51,0], modrm: true, r: 0, w: 2197, u: 2196, faults: 0, cc: 255 },
     Entry { op: 10, n: 2, forms: [51,17,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 10, n: 2, forms: [51,18,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 441, n: 2, forms: [51,19,0], modrm: true, r: 0, w: 2261, u: 0, faults: 0, cc: 255 },
-    Entry { op: 442, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 3, cc: 255 },
+    Entry { op: 442, n: 2, forms: [51,19,0], modrm: true, r: 0, w: 2261, u: 0, faults: 0, cc: 255 },
+    Entry { op: 443, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 3, cc: 255 },
     Entry { op: 45, n: 2, forms: [19,81,0], modrm: true, r: 0, w: 2197, u: 2196, faults: 0, cc: 255 },
     Entry { op: 46, n: 2, forms: [19,81,0], modrm: true, r: 0, w: 2197, u: 2196, faults: 0, cc: 255 },
     Entry { op: 47, n: 2, forms: [19,81,0], modrm: true, r: 0, w: 2197, u: 2196, faults: 0, cc: 255 },
@@ -1192,19 +1278,19 @@ pub static ENTRIES: [Entry; 945] = [
     Entry { op: 11, n: 2, forms: [51,18,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 52, n: 2, forms: [17,49,0], modrm: true, r: 0, w: 2261, u: 0, faults: 0, cc: 255 },
     Entry { op: 52, n: 2, forms: [19,51,0], modrm: true, r: 0, w: 2261, u: 0, faults: 0, cc: 255 },
-    Entry { op: 187, n: 3, forms: [166,182,81], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 188, n: 3, forms: [166,182,81], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 189, n: 3, forms: [164,180,81], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 190, n: 3, forms: [165,181,81], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 443, n: 2, forms: [36,52,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 326, n: 3, forms: [173,18,81], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 326, n: 3, forms: [166,18,81], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 325, n: 3, forms: [52,205,81], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 325, n: 3, forms: [52,198,81], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 263, n: 3, forms: [166,182,81], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 189, n: 3, forms: [166,182,81], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 190, n: 3, forms: [164,180,81], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 191, n: 3, forms: [165,181,81], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 444, n: 2, forms: [36,52,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 327, n: 3, forms: [173,18,81], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 327, n: 3, forms: [166,18,81], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 326, n: 3, forms: [52,205,81], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 326, n: 3, forms: [52,198,81], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 264, n: 3, forms: [166,182,81], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 265, n: 3, forms: [166,182,81], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 56, n: 1, forms: [37,0,0], modrm: true, r: 0, w: 64, u: 0, faults: 0, cc: 255 },
-    Entry { op: 444, n: 1, forms: [19,0,0], modrm: true, r: 0, w: 2261, u: 0, faults: 0, cc: 255 },
+    Entry { op: 445, n: 1, forms: [19,0,0], modrm: true, r: 0, w: 2261, u: 0, faults: 0, cc: 255 },
     Entry { op: 49, n: 1, forms: [68,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 49, n: 1, forms: [68,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 49, n: 1, forms: [68,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
@@ -1213,153 +1299,152 @@ pub static ENTRIES: [Entry; 945] = [
     Entry { op: 49, n: 1, forms: [68,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 49, n: 1, forms: [68,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 49, n: 1, forms: [68,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 223, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 222, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 221, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 317, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 317, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 318, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 318, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 319, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 319, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 272, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 272, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 291, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 291, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 213, n: 2, forms: [181,165,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 399, n: 2, forms: [166,205,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 400, n: 2, forms: [173,197,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 324, n: 2, forms: [52,205,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 324, n: 2, forms: [52,198,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 283, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 283, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 284, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 284, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 292, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 292, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 253, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 253, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 275, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 275, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 276, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 276, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 293, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 293, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 262, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 262, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 296, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 296, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 320, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 320, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 321, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 321, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 297, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 297, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 303, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 303, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 302, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 302, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 249, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 246, n: 2, forms: [166,181,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 250, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 390, n: 2, forms: [37,173,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 204, n: 2, forms: [38,166,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 281, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 281, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 282, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 282, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 294, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 294, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 256, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 256, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 273, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 273, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 274, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 274, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 292, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 292, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 214, n: 2, forms: [181,165,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 400, n: 2, forms: [166,205,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 401, n: 2, forms: [173,197,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 325, n: 2, forms: [52,205,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 325, n: 2, forms: [52,198,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 284, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 284, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 285, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 285, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 293, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 293, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 254, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 254, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 276, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 276, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 277, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 277, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 294, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 294, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 263, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 263, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 297, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 297, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 321, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 321, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 322, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 322, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 298, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 298, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 304, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 304, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 303, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 303, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 250, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 247, n: 2, forms: [166,181,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 251, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 391, n: 2, forms: [37,173,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 205, n: 2, forms: [38,166,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 282, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 282, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 283, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 283, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 295, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 295, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 259, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 259, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 201, n: 2, forms: [166,38,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 314, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 314, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 257, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 257, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 274, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 274, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 275, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 275, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 296, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 296, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 260, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 260, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 202, n: 2, forms: [166,38,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 315, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 315, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 316, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 316, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 304, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 304, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 298, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 298, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 317, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 317, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 305, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 305, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 391, n: 2, forms: [173,205,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 330, n: 2, forms: [166,198,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 277, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 277, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 299, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 299, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 306, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 306, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 392, n: 2, forms: [173,205,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 331, n: 2, forms: [166,198,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 278, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 278, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 279, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 279, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 280, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 280, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 269, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 269, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 281, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 281, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 270, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 270, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 271, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 271, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 331, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 331, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 272, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 272, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 332, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 332, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 333, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 333, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 334, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 334, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 338, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 338, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 335, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 335, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 339, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 339, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 336, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 336, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 337, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 337, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 339, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 339, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 338, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 338, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 340, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 340, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 341, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 341, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 342, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 342, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 347, n: 3, forms: [166,182,160], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 348, n: 3, forms: [166,182,160], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 349, n: 3, forms: [166,182,160], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 353, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 2261, u: 0, faults: 0, cc: 255 },
     Entry { op: 343, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 343, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 348, n: 3, forms: [166,182,160], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 349, n: 3, forms: [166,182,160], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 350, n: 3, forms: [166,182,160], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 354, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 2261, u: 0, faults: 0, cc: 255 },
     Entry { op: 344, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 344, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 345, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 345, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 354, n: 2, forms: [166,181,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 355, n: 2, forms: [166,180,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 356, n: 2, forms: [166,178,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 357, n: 2, forms: [166,181,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 358, n: 2, forms: [166,180,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 359, n: 2, forms: [166,181,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 366, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 367, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 205, n: 2, forms: [166,38,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 369, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 346, n: 2, forms: [173,189,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 346, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 355, n: 2, forms: [166,181,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 356, n: 2, forms: [166,180,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 357, n: 2, forms: [166,178,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 358, n: 2, forms: [166,181,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 359, n: 2, forms: [166,180,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 360, n: 2, forms: [166,181,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 361, n: 2, forms: [166,180,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 362, n: 2, forms: [166,178,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 363, n: 2, forms: [166,181,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 364, n: 2, forms: [166,180,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 365, n: 2, forms: [166,181,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 367, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 368, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 206, n: 2, forms: [166,38,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 370, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 361, n: 2, forms: [166,181,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 362, n: 2, forms: [166,180,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 363, n: 2, forms: [166,178,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 364, n: 2, forms: [166,181,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 365, n: 2, forms: [166,180,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 366, n: 2, forms: [166,181,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 369, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 371, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 372, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 373, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
@@ -1369,180 +1454,181 @@ pub static ENTRIES: [Entry; 945] = [
     Entry { op: 377, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 378, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 379, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 445, n: 2, forms: [51,35,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 446, n: 2, forms: [52,17,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 445, n: 2, forms: [35,51,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 446, n: 2, forms: [52,19,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 191, n: 3, forms: [166,182,81], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 380, n: 2, forms: [166,182,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 446, n: 2, forms: [51,35,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 447, n: 2, forms: [52,17,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 446, n: 2, forms: [35,51,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 447, n: 2, forms: [52,19,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 192, n: 3, forms: [166,182,81], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 193, n: 3, forms: [164,180,81], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 194, n: 3, forms: [165,181,81], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 350, n: 3, forms: [166,182,81], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 193, n: 3, forms: [166,182,81], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 194, n: 3, forms: [164,180,81], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 195, n: 3, forms: [165,181,81], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 351, n: 3, forms: [166,182,81], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 352, n: 3, forms: [166,182,81], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 346, n: 3, forms: [173,189,81], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 346, n: 3, forms: [166,182,81], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 383, n: 3, forms: [17,166,81], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 383, n: 3, forms: [20,166,81], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 325, n: 3, forms: [18,166,81], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 325, n: 3, forms: [20,166,81], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 353, n: 3, forms: [166,182,81], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 347, n: 3, forms: [173,189,81], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 347, n: 3, forms: [166,182,81], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 384, n: 3, forms: [17,166,81], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 384, n: 3, forms: [20,166,81], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 326, n: 3, forms: [18,166,81], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 326, n: 3, forms: [20,166,81], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 385, n: 3, forms: [20,166,81], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 386, n: 3, forms: [166,17,81], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 386, n: 3, forms: [166,20,81], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 388, n: 3, forms: [166,180,81], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 386, n: 3, forms: [20,166,81], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 387, n: 3, forms: [166,17,81], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 387, n: 3, forms: [166,20,81], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 380, n: 3, forms: [166,182,81], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 389, n: 3, forms: [166,180,81], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 388, n: 3, forms: [166,20,81], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 381, n: 3, forms: [166,182,81], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 382, n: 3, forms: [166,182,81], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 447, n: 3, forms: [166,182,81], modrm: true, r: 0, w: 2261, u: 0, faults: 0, cc: 255 },
+    Entry { op: 383, n: 3, forms: [166,182,81], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 448, n: 3, forms: [166,182,81], modrm: true, r: 0, w: 2261, u: 0, faults: 0, cc: 255 },
     Entry { op: 449, n: 3, forms: [166,182,81], modrm: true, r: 0, w: 2261, u: 0, faults: 0, cc: 255 },
     Entry { op: 450, n: 3, forms: [166,182,81], modrm: true, r: 0, w: 2261, u: 0, faults: 0, cc: 255 },
-    Entry { op: 108, n: 2, forms: [168,146,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 111, n: 2, forms: [168,146,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 126, n: 2, forms: [168,146,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 127, n: 2, forms: [168,146,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 451, n: 3, forms: [166,182,81], modrm: true, r: 0, w: 2261, u: 0, faults: 0, cc: 255 },
     Entry { op: 109, n: 2, forms: [168,146,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 110, n: 2, forms: [168,146,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 112, n: 2, forms: [168,146,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 127, n: 2, forms: [168,146,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 128, n: 2, forms: [168,146,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 110, n: 2, forms: [168,146,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 111, n: 2, forms: [168,146,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 113, n: 2, forms: [168,146,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 71, n: 2, forms: [168,146,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 80, n: 2, forms: [146,168,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 81, n: 2, forms: [146,168,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 157, n: 1, forms: [149,0,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 152, n: 1, forms: [34,0,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 155, n: 1, forms: [149,0,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 154, n: 1, forms: [34,0,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 120, n: 2, forms: [168,146,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 123, n: 2, forms: [168,146,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 133, n: 2, forms: [168,146,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 134, n: 2, forms: [168,146,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 121, n: 2, forms: [168,146,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 122, n: 2, forms: [168,146,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 124, n: 2, forms: [168,146,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 125, n: 2, forms: [168,146,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 114, n: 2, forms: [168,146,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 72, n: 2, forms: [168,146,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 84, n: 2, forms: [146,168,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 81, n: 2, forms: [146,168,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 82, n: 2, forms: [146,168,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 83, n: 2, forms: [146,168,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 71, n: 2, forms: [168,148,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 81, n: 2, forms: [148,168,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 108, n: 2, forms: [168,147,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 111, n: 2, forms: [168,147,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 126, n: 2, forms: [168,147,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 127, n: 2, forms: [168,147,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 109, n: 2, forms: [168,147,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 110, n: 2, forms: [168,147,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 112, n: 2, forms: [168,147,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 113, n: 2, forms: [168,147,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 71, n: 2, forms: [168,147,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 84, n: 2, forms: [147,168,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 80, n: 2, forms: [147,168,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 81, n: 2, forms: [147,168,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 158, n: 1, forms: [150,0,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 156, n: 1, forms: [150,0,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 158, n: 1, forms: [149,0,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 153, n: 1, forms: [34,0,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 120, n: 2, forms: [168,145,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 123, n: 2, forms: [168,145,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 133, n: 2, forms: [168,145,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 134, n: 2, forms: [168,145,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 121, n: 2, forms: [168,145,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 122, n: 2, forms: [168,145,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 124, n: 2, forms: [168,145,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 125, n: 2, forms: [168,145,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 72, n: 2, forms: [168,145,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 84, n: 2, forms: [145,168,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 82, n: 2, forms: [145,168,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 83, n: 2, forms: [145,168,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 86, n: 2, forms: [168,148,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 156, n: 1, forms: [149,0,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 155, n: 1, forms: [34,0,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 121, n: 2, forms: [168,146,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 124, n: 2, forms: [168,146,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 134, n: 2, forms: [168,146,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 135, n: 2, forms: [168,146,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 122, n: 2, forms: [168,146,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 123, n: 2, forms: [168,146,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 125, n: 2, forms: [168,146,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 126, n: 2, forms: [168,146,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 73, n: 2, forms: [168,146,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 85, n: 2, forms: [146,168,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 83, n: 2, forms: [146,168,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 84, n: 2, forms: [146,168,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 72, n: 2, forms: [168,148,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 82, n: 2, forms: [148,168,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 109, n: 2, forms: [168,147,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 112, n: 2, forms: [168,147,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 127, n: 2, forms: [168,147,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 128, n: 2, forms: [168,147,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 110, n: 2, forms: [168,147,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 111, n: 2, forms: [168,147,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 113, n: 2, forms: [168,147,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 114, n: 2, forms: [168,147,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 72, n: 2, forms: [168,147,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 85, n: 2, forms: [148,168,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 83, n: 2, forms: [147,168,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 108, n: 2, forms: [168,169,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 111, n: 2, forms: [168,169,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 126, n: 2, forms: [168,169,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 127, n: 2, forms: [168,169,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 85, n: 2, forms: [147,168,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 81, n: 2, forms: [147,168,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 82, n: 2, forms: [147,168,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 159, n: 1, forms: [150,0,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 157, n: 1, forms: [150,0,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 154, n: 1, forms: [34,0,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 121, n: 2, forms: [168,145,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 124, n: 2, forms: [168,145,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 134, n: 2, forms: [168,145,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 135, n: 2, forms: [168,145,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 122, n: 2, forms: [168,145,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 123, n: 2, forms: [168,145,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 125, n: 2, forms: [168,145,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 126, n: 2, forms: [168,145,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 73, n: 2, forms: [168,145,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 85, n: 2, forms: [145,168,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 83, n: 2, forms: [145,168,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 84, n: 2, forms: [145,168,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 87, n: 2, forms: [168,148,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 73, n: 2, forms: [168,147,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 86, n: 2, forms: [148,168,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 84, n: 2, forms: [147,168,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 109, n: 2, forms: [168,169,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 110, n: 2, forms: [168,169,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 112, n: 2, forms: [168,169,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 127, n: 2, forms: [168,169,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 128, n: 2, forms: [168,169,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 110, n: 2, forms: [168,169,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 111, n: 2, forms: [168,169,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 113, n: 2, forms: [168,169,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 71, n: 2, forms: [168,169,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 87, n: 2, forms: [168,169,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 149, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 81, n: 2, forms: [169,168,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 92, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 114, n: 2, forms: [168,169,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 72, n: 2, forms: [168,169,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 88, n: 2, forms: [168,169,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 150, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 82, n: 2, forms: [169,168,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 93, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 132, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 147, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 73, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 79, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 76, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 75, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 78, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 77, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 74, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 103, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 104, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 101, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 102, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 97, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 107, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 91, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 90, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 106, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 105, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 94, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 100, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 95, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 96, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 133, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 148, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 74, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 80, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 77, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 76, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 79, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 78, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 75, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 104, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 105, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 102, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 103, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 98, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 108, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 92, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 91, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 107, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 106, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 95, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 101, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 96, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 97, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 99, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 139, n: 2, forms: [168,169,0], modrm: true, r: 1, w: 0, u: 0, faults: 0, cc: 2 },
-    Entry { op: 140, n: 2, forms: [168,169,0], modrm: true, r: 64, w: 0, u: 0, faults: 0, cc: 4 },
-    Entry { op: 141, n: 2, forms: [168,169,0], modrm: true, r: 65, w: 0, u: 0, faults: 0, cc: 6 },
-    Entry { op: 142, n: 2, forms: [168,169,0], modrm: true, r: 4, w: 0, u: 0, faults: 0, cc: 10 },
-    Entry { op: 131, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 143, n: 2, forms: [168,169,0], modrm: true, r: 1, w: 0, u: 0, faults: 0, cc: 3 },
-    Entry { op: 144, n: 2, forms: [168,169,0], modrm: true, r: 64, w: 0, u: 0, faults: 0, cc: 5 },
-    Entry { op: 145, n: 2, forms: [168,169,0], modrm: true, r: 65, w: 0, u: 0, faults: 0, cc: 7 },
-    Entry { op: 146, n: 2, forms: [168,169,0], modrm: true, r: 4, w: 0, u: 0, faults: 0, cc: 11 },
-    Entry { op: 149, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 149, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 100, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 140, n: 2, forms: [168,169,0], modrm: true, r: 1, w: 0, u: 0, faults: 0, cc: 2 },
+    Entry { op: 141, n: 2, forms: [168,169,0], modrm: true, r: 64, w: 0, u: 0, faults: 0, cc: 4 },
+    Entry { op: 142, n: 2, forms: [168,169,0], modrm: true, r: 65, w: 0, u: 0, faults: 0, cc: 6 },
+    Entry { op: 143, n: 2, forms: [168,169,0], modrm: true, r: 4, w: 0, u: 0, faults: 0, cc: 10 },
+    Entry { op: 132, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 144, n: 2, forms: [168,169,0], modrm: true, r: 1, w: 0, u: 0, faults: 0, cc: 3 },
+    Entry { op: 145, n: 2, forms: [168,169,0], modrm: true, r: 64, w: 0, u: 0, faults: 0, cc: 5 },
+    Entry { op: 146, n: 2, forms: [168,169,0], modrm: true, r: 65, w: 0, u: 0, faults: 0, cc: 7 },
+    Entry { op: 147, n: 2, forms: [168,169,0], modrm: true, r: 4, w: 0, u: 0, faults: 0, cc: 11 },
+    Entry { op: 150, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 150, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 151, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 149, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 137, n: 2, forms: [168,169,0], modrm: true, r: 0, w: 2261, u: 0, faults: 0, cc: 255 },
-    Entry { op: 135, n: 2, forms: [168,169,0], modrm: true, r: 0, w: 2261, u: 0, faults: 0, cc: 255 },
-    Entry { op: 108, n: 2, forms: [169,168,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 111, n: 2, forms: [169,168,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 126, n: 2, forms: [168,169,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 127, n: 2, forms: [168,169,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 110, n: 2, forms: [169,168,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 109, n: 2, forms: [169,168,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 113, n: 2, forms: [169,168,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 112, n: 2, forms: [169,168,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 88, n: 1, forms: [169,0,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 87, n: 2, forms: [168,169,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 80, n: 2, forms: [169,168,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 81, n: 2, forms: [169,168,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 129, n: 2, forms: [168,169,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 130, n: 2, forms: [168,169,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 114, n: 2, forms: [169,168,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 117, n: 2, forms: [169,168,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 127, n: 2, forms: [168,169,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 128, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 116, n: 2, forms: [169,168,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 115, n: 2, forms: [169,168,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 119, n: 2, forms: [169,168,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 118, n: 2, forms: [169,168,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 89, n: 1, forms: [169,0,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 87, n: 2, forms: [168,169,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 81, n: 2, forms: [169,168,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 81, n: 2, forms: [169,168,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
-    Entry { op: 153, n: 1, forms: [130,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 152, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 150, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
     Entry { op: 138, n: 2, forms: [168,169,0], modrm: true, r: 0, w: 2261, u: 0, faults: 0, cc: 255 },
     Entry { op: 136, n: 2, forms: [168,169,0], modrm: true, r: 0, w: 2261, u: 0, faults: 0, cc: 255 },
+    Entry { op: 109, n: 2, forms: [169,168,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 112, n: 2, forms: [169,168,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 127, n: 2, forms: [168,169,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 128, n: 2, forms: [168,169,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 111, n: 2, forms: [169,168,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 110, n: 2, forms: [169,168,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 114, n: 2, forms: [169,168,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 113, n: 2, forms: [169,168,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 89, n: 1, forms: [169,0,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 88, n: 2, forms: [168,169,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 81, n: 2, forms: [169,168,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 82, n: 2, forms: [169,168,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 130, n: 2, forms: [168,169,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 131, n: 2, forms: [168,169,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 115, n: 2, forms: [169,168,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 118, n: 2, forms: [169,168,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 128, n: 2, forms: [168,169,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 129, n: 0, forms: [0,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 117, n: 2, forms: [169,168,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 116, n: 2, forms: [169,168,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 120, n: 2, forms: [169,168,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 119, n: 2, forms: [169,168,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 90, n: 1, forms: [169,0,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 88, n: 2, forms: [168,169,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 82, n: 2, forms: [169,168,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 82, n: 2, forms: [169,168,0], modrm: true, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 154, n: 1, forms: [130,0,0], modrm: false, r: 0, w: 0, u: 0, faults: 0, cc: 255 },
+    Entry { op: 139, n: 2, forms: [168,169,0], modrm: true, r: 0, w: 2261, u: 0, faults: 0, cc: 255 },
+    Entry { op: 137, n: 2, forms: [168,169,0], modrm: true, r: 0, w: 2261, u: 0, faults: 0, cc: 255 },
 ];
 
 pub static GROUPS: [[u16; 8]; 30] = [

@@ -50,6 +50,7 @@ pub mod op {
     pub const EXTEND8_S: u8 = 0xc0;
     pub const EXTEND16_S: u8 = 0xc1;
     pub const SELECT: u8 = 0x1b;
+    pub const EQZ_64: u8 = 0x50;
     pub const EQ_64: u8 = 0x51;
     pub const NE_64: u8 = 0x52;
     pub const GT_U_64: u8 = 0x56;
@@ -81,6 +82,7 @@ pub const STORE: Access = Access(0x36, 2);
 pub const STORE_8: Access = Access(0x3a, 0);
 pub const STORE_16: Access = Access(0x3b, 1);
 pub const STORE_I64: Access = Access(0x37, 3);
+pub const STORE_F64: Access = Access(0x39, 3);
 
 pub fn leb_length(value: u32) -> usize {
     match value {

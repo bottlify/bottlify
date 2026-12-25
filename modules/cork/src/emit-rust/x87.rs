@@ -15,7 +15,7 @@
 
 use crate::arena::{Arena, T};
 use crate::body::{op, Access, EMPTY, F32, F64, I32, I64, LOAD, LOAD_16U, LOAD_I64, STORE, STORE_16,
-    STORE_I64};
+    STORE_I64, STORE_F64};
 use crate::config::Config;
 use crate::decode::{Ins, Operand, ARITH_FLAGS, CF, IMM, MEM, PF, REG, X87 as ST, ZF};
 use crate::edges::Index;
@@ -86,7 +86,6 @@ const LOAD_16S: Access = Access(0x2e, 1);
 const LOAD_I64_16S: Access = Access(0x32, 1);
 const LOAD_I64_32S: Access = Access(0x34, 2);
 const STORE_F32: Access = Access(0x38, 2);
-const STORE_F64: Access = Access(0x39, 3);
 
 /// The state block's x87: the registers, sixteen bytes each, an exact quadword in the second
 /// eight; the top and the empty mask side by side, the words, the exact quadwords' marks.

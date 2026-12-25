@@ -109,7 +109,34 @@ pub struct Ins {
     pub ops: [Operand; 3],
 }
 
+/// A runtime routine a call is made as (`crt.rs`): which, how many instructions were formed before
+/// it, the word the runtime set for it, and the import's slot it was found through, if any.
+#[derive(Clone, Copy)]
+pub struct Routine {
+    pub kind: u8,
+    pub lead: u8,
+    pub word: u32,
+    pub slot: u32,
+    pub target: u32,
+}
+
 impl Ins {
+    /// The routine as an instruction in the place of `call`: what it is lies in its operands'
+    /// room, which it has none of.
+    pub fn of_routine(call: &Ins, length: u8, routine: Routine) -> Ins {
+        let told = Operand { size: routine.lead, reg: routine.kind as i8, value: routine.word, ..NONE };
+        let slot = Operand { value: routine.slot, ..NONE };
+        let target = Operand { value: routine.target, ..NONE };
+        Ins { op: CRT, length, n: 0, memory: false, r: 0, w: 0, u: ARITH_FLAGS as u16, faults: 0,
+            ops: [told, slot, target], ..*call }
+    }
+
+    pub fn routine(&self) -> Routine {
+        let [told, slot, target] = &self.ops;
+        Routine { kind: told.reg as u8, lead: told.size, word: told.value, slot: slot.value,
+            target: target.value }
+    }
+
     pub fn operands(&self) -> &[Operand] {
         &self.ops[..self.n as usize]
     }

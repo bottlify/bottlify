@@ -11,6 +11,7 @@
  * mix the two.
  */
 
+import { RUNTIME_HELPERS, kindOfRoutine, routineKinds } from './helpers.js';
 import { Answer, WHY, createRustEmitter } from './emit-rust.js';
 import { OPERATIONS, OWN } from './emit-rust.bytes.js';
 import { FrameFallback } from './emit/region.js';
@@ -65,6 +66,44 @@ function refusalsOf(region, rows){
             rows[at + 1] & 16 ? 'unknown' : 'known'})`, rows[at + 2]);
     }
     return { unsupported, refusals };
+}
+
+/** By kind, the number the Rust knows a runtime routine by (`ROUTINES` of `tables.rs`). */
+const ROUTINES = new Map([...routineKinds(RUNTIME_HELPERS).keys()].map((kind, at)=>[kind, at]));
+/** @type {number[][]} */
+const NO_ROUTINES = [];
+
+/** The calls of a block made as runtime routines (`helperInstructions`), five words each: the
+ * address, which, its word, and the slot and the target of one an import led to; null where one
+ * is not of the Rust's table.
+ * @param {import('./decode/decoder.js').Instruction[]} instructions */
+function routinesOf(instructions){
+    let calls = NO_ROUTINES;
+    for (let k = 0; k < instructions.length; k++)
+    {
+        const { helper, thunk, eip } = instructions[k];
+        if (helper === undefined || thunk !== undefined)
+        {
+            continue;
+        }
+        // All that is formed for the call: at its address, the last of its length.
+        let end = k;
+        while (instructions[end].length === 0)
+        {
+            end++;
+        }
+        const { crt, crtPrecise, crtWord = 0, crtSlot = 0, crtTarget = 0 } =
+            instructions.slice(k, end + 1).find(({ op })=>op === 'crt') ?? {};
+        const kind = ROUTINES.get(kindOfRoutine(crt ?? helper.name, crtPrecise));
+        if (kind === undefined || (crt === 'gscookie' || crt === 'ftol2sse') && crtWord === 0)
+        {
+            return null;
+        }
+        calls = calls === NO_ROUTINES ? [] : calls;
+        calls.push([eip, kind, crtWord, crtSlot, crtTarget]);
+        k = end;
+    }
+    return calls;
 }
 
 /** Why the Rust has no code for a context, or null. @param {any} context */
@@ -171,7 +210,7 @@ export function rustEmitter(memory, place, { room, module, counts = false, layer
         context.trap ?? 0, context.rdtsc,
         layout.interrupt === undefined ? 0 : layout.interrupt - layout.regs,
         context.frameEntry, layout.lockWord ?? 0, context.check?.hook ?? 0,
-        context.check?.caller ?? 0],
+        context.check?.caller ?? 0, math.libm],
         config);
     };
 
@@ -191,13 +230,12 @@ export function rustEmitter(memory, place, { room, module, counts = false, layer
             {
                 return `exit: ${exit.kind}`;
             }
-            for (let k = 0; k < instructions.length; k++)
+            const calls = routinesOf(instructions);
+            if (calls === null)
             {
-                if (instructions[k].helper !== undefined && instructions[k].thunk === undefined)
-                {
-                    return 'a routine';
-                }
+                return 'a routine';
             }
+            count += calls.length === 0 ? 0 : 1 + 5 * calls.length;
             if (exit.kind === 'trap' && context.trap === undefined)
             {
                 return 'exit: trap';
@@ -215,11 +253,19 @@ export function rustEmitter(memory, place, { room, module, counts = false, layer
         {
             const last = instructions[instructions.length - 1];
             const stub = last?.thunk === undefined ? undefined : last;
+            const calls = /** @type {number[][]} */ (routinesOf(instructions));
             view[word++] = start;
             view[word++] = end;
             view[word++] = /** @type {number} */ (KINDS.get(exit.kind)) | (exit.predicted ? 0x100 : 0)
-                | (exit.quiet ? 0x200 : 0) | (stub === undefined ? 0 : 0x400) | coldOf(exit);
+                | (exit.quiet ? 0x200 : 0) | (stub === undefined ? 0 : 0x400) | coldOf(exit)
+                | (calls.length === 0 ? 0 : 0x800);
             view[word++] = exit.next;
+            if (calls.length > 0)
+            {
+                view[word++] = calls.length;
+                view.set(calls.flat(), word);
+                word += 5 * calls.length;
+            }
             if (stub !== undefined)
             {
                 view[word++] = /** @type {number} */ (stub.operands[0].disp);

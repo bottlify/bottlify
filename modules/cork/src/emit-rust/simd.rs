@@ -8,7 +8,7 @@
 //! apart from them, the moves, the float arithmetic and the conversions. The packed integers and
 //! the shuffles are `packed.rs`.
 
-use crate::body::{op, Access, EMPTY, F32, F64, V128};
+use crate::body::{op, Access, EMPTY, F32, F64, V128, STORE_F64};
 use crate::decode::{Ins, Operand, ARITH_FLAGS, MEM, MM, XMM};
 use crate::flags::{self, Record};
 use crate::memory::{PLAIN, STORED, STORE_ONLY, THROUGH};
@@ -24,7 +24,6 @@ const MXCSR: u32 = 336;
 const LOAD_F32: Access = Access(0x2a, 2);
 const LOAD_F64: Access = Access(0x2b, 3);
 const STORE_F32: Access = Access(0x38, 2);
-const STORE_F64: Access = Access(0x39, 3);
 
 pub const ZERO: [u8; 16] = [0; 16];
 /// The processor's default NaN in every lane: sign set, quiet bit set.

@@ -27,6 +27,7 @@ and the JavaScript emits it.
 | `strings.rs` | the string instructions, those done at once and a loop that copies by them |
 | `simd.rs`, `packed.rs` | SSE: the vectors and the low lanes held apart, the floats and the conversions; the packed integers and the shuffles |
 | `locked.rs` | those no other executor may come between, as the host's atomics |
+| `crt.rs` | a call to a runtime routine the dictionary knows, as the operation it is |
 
 ## Adding a layer
 

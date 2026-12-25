@@ -18,6 +18,7 @@ import { batchesOf, compareRoom } from '../../../tools/lib/two-emitters.mjs';
 import { rustEmitter } from './emit-rust-regions.js';
 import { copyLoopOf } from './emit/copy-loop.js';
 import { emitFirstBy } from './emit/region.js';
+import { fingerprint, RUNTIME_HELPERS, routineKinds } from './helpers.js';
 import { formRegion } from './region.js';
 import { emitBatch } from './runtime/emit-built.js';
 import { batchOptions, LEAST, memory, SETS } from './testing/emit-rust.fixture.js';
@@ -142,10 +143,12 @@ const SEEDED = SETS.filter(({ precise })=>!precise);
 /**
  * Each program is the Rust's under every option set but the precise ones, and the same.
  * @param {number[][]} programs @param {boolean[]} atomics  whether locked instructions are atomics
+ * @param {(code: number[])=>import('./region.js').Region} [form]
  */
-function takenAlike(programs, atomics){
-    const regions = programs.map(code=>
-        formRegion(address=>code[address - 0x80000] ?? 0xf4, 0x80000));
+function takenAlike(programs, atomics, form = code=>
+    formRegion(address=>code[address - 0x80000] ?? 0xf4, 0x80000))
+{
+    const regions = programs.map(form);
     for (const atomic of atomics)
     {
         SETS.forEach((set, which)=>{
@@ -209,6 +212,43 @@ test('every locked instruction, by width, place and flags read: taken, and the s
                 [0xf0, ...prefix, ...size, ...opcode, modrm | middle << 3, ...rest, ...after,
                     ...reader, 0xc3]))));
     takenAlike(programs, [true, false]);
+});
+
+test('every runtime routine a call is made as, called and through an import: the same', ()=>{
+    const FUNCTION = 0x90000, SLOT = 0x91000, STUB = 0x92000;
+    const dword = (/** @type {number} */ value)=>[0, 8, 16, 24].map(by=>value >>> by & 255);
+    const rel = (/** @type {number} */ to, /** @type {number} */ at)=>dword(to - at - 5);
+    // A word the runtime set: on a page, across two, and past the memory.
+    const words = [0x404010, 0x404ffe, 0x7ffffff0];
+    for (const [kind, helper] of routineKinds(RUNTIME_HELPERS))
+    {
+        for (const word of helper.word === undefined ? [0] : words)
+        {
+            // The function's own bytes are another's: these stand for it, its word at 2.
+            const body = [0x90, 0x90, ...dword(word), ...Buffer.from(kind), 0xc3];
+            const { name, does, lead, precise } = helper;
+            const known = { name, does, lead, precise, body: helper.body, length: body.length,
+                hash: fingerprint(at=>body[at], 0, body.length),
+                ...helper.word === undefined ? {} : { word: 2 } };
+            const held = new Map([[FUNCTION, body], [SLOT, dword(FUNCTION)],
+                [STUB, [0xff, 0x25, ...dword(SLOT)]]].flatMap(([at, bytes])=>
+                /** @type {number[]} */ (bytes).map((byte, k)=>
+                    [(at) + k, byte])));
+            // Two on the x87's stack, a push, a byte written, the call, the flags left.
+            const first = [0xd9, 0xe8, 0xd9, 0xeb, 0x53, 0xb0, 5];
+            const at = 0x80000 + first.length;
+            const calls = [[0xe8, ...rel(FUNCTION, at)], [0xff, 0x15, ...dword(SLOT)],
+                [0xe8, ...rel(STUB, at)]];
+            takenAlike(calls.map(call=>[...first, ...call, 0x01, 0xc8, 0x8b, 0x4c, 0x24, 4,
+                0x5b, 0xc3]), [true], code=>{
+                const region = formRegion(address=>code[address - 0x80000]
+                    ?? held.get(address) ?? 0xf4, 0x80000, { helpers: [known] });
+                assert.ok(region.blocks.some(({ instructions })=>instructions.some(one=>
+                    one.helper?.name === name)) || does === undefined, `${kind}: not formed`);
+                return region;
+            });
+        }
+    }
 });
 
 test('the flags and all registers pushed and popped, and the flags written alone: the same', ()=>{
