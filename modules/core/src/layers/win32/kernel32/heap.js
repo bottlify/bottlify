@@ -1395,7 +1395,7 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
 }
 
 /**
- * A view of a section, as mapping.js records it for VirtualQuery: its base and length,
+ * A view of a section, as mapping.js records it for VirtualQuery: its length,
  * whether it writes through, the protection it was mapped with (`protect`, its
  * AllocationProtect: PAGE_EXECUTE_WRITECOPY for an image's), whether its
  * section is the page file's (`anonymous`), each page VirtualProtect has
@@ -1403,8 +1403,7 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
  * written under and the pages it found copied (`copies`), and an image's sections, each with the
  * protection its pages start with.
  *
- * @typedef {{ base: number, length: number, writable: boolean, protect?: number,
- *     anonymous?: boolean,
+ * @typedef {{ length: number, writable: boolean, protect?: number, anonymous?: boolean,
  *     pages?: Map<number, number>, copies?: ViewCopies,
  *     prepareCopy?: (from: number, to: number) => boolean,
  *     sections?: { start: number, end: number, protect: number }[] }} ViewRegion
@@ -1425,7 +1424,7 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
  * else what its image section or the view itself was mapped with; an image's
  * headers, and a page of it no section holds, read-only.
  *
- * @param {ViewRegion} view
+ * @param {ViewRegion & { base: number }} view
  * @param {number} page
  * @returns {number}
  */
@@ -1479,7 +1478,7 @@ const viewPageProtection = (view, page)=>{
  * @property {() => any} [currentThread]
  * @property {(thread: any, code: number) => void} [setLastErrorFor]
  * @property {(address: number) => { base: number, size: number, kind?: string } | null} [regionAt]
- * @property {(address: number) => ViewRegion | null}
+ * @property {(address: number) => ViewRegion & { base: number } | null}
  *     [viewAt]  The view of a section an address is in (mapping.js): VirtualQuery answers
  *     its pages as Windows does, MEM_MAPPED and as long as the view; an image's view
  *     MEM_IMAGE, each of its sections (RVAs, end exclusive) with its own protection.
@@ -2777,7 +2776,7 @@ export function createHeapFunctions(host){
      * `oldProtect`, a PAGE_NOACCESS page closed to the processor and any
      * other open.
      *
-     * @param {ViewRegion} view
+     * @param {ViewRegion & { base: number }} view
      * @param {number} from @param {number} to @param {number} protection
      * @param {number} oldProtect
      * @returns {boolean}
@@ -2810,7 +2809,7 @@ export function createHeapFunctions(host){
      * page-file section's view takes a protection within the view's, which
      * its pages then have, and refuses one past it (ERROR_INVALID_PARAMETER).
      *
-     * @param {ViewRegion} view
+     * @param {ViewRegion & { base: number }} view
      * @param {number} from @param {number} to @param {number} protection
      * @returns {boolean}
      */
@@ -2842,7 +2841,7 @@ export function createHeapFunctions(host){
     };
 
     /**
-     * @param {ViewRegion} view
+     * @param {ViewRegion & { base: number }} view
      * @param {number} from @param {number} end @param {number} protection
      */
     const settleView = (view, from, end, protection)=>{
@@ -2876,7 +2875,7 @@ export function createHeapFunctions(host){
      * Only [from, to) is looked at: a page past it keeps its mark for a
      * later look.
      *
-     * @param {ViewRegion} view
+     * @param {ViewRegion & { base: number }} view
      * @param {number} from @param {number} to
      */
     const takeCopies = (view, from, to)=>{

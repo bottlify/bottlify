@@ -252,10 +252,8 @@ export function createRegionMap({ backed = ()=>true } = {}){
                 && address >= secondMostRecent.base
                 && address < secondMostRecent.base + secondMostRecent.size)
             {
-                const found = secondMostRecent;
-                secondMostRecent = mostRecent;
-                mostRecent = found;
-                return found;
+                [mostRecent, secondMostRecent] = [secondMostRecent, mostRecent];
+                return mostRecent;
             }
             table.scans++;
             for (let index = 0; index < regions.length; index++)

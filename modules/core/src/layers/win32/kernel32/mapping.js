@@ -509,8 +509,9 @@ const pageRound = bytes=>Math.ceil(bytes / PAGE_SIZE) * PAGE_SIZE;
  *     take?: import('./shared-views.js').Take }} [sharedViews]
  *           The run's agreement between views of one page-file section, and
  *           this process's name in it (`shared-views.js`).
- * @property {import('../../../system/walked.js').Walked<import('./heap.js').ViewRegion>}
- *     [viewRegions]  Every view of this process, for VirtualQuery and VirtualProtect.
+ * @property {Map<number, import('./heap.js').ViewRegion>} [viewRegions]
+ *           Every view of this process by its address, for VirtualQuery and
+ *           VirtualProtect.
  * @property {(address: number, length: number) =>
  *     ({ take: (address: number, length: number) => number[] } | null)} [watchWrites]
  *           The engine's watch over a range's writes (the memory layer's): a view
@@ -671,8 +672,7 @@ export function createMappingFunctions(host){
      * @typedef {{ mapping: any, offset: number, length: number, writable: boolean, node?: any,
      *     file?: import('./file-views.js').FileView,
      *     shared?: import('./shared-views.js').SharedView,
-     *     unwatch?: (() => void) | null, letGo?: () => void,
-     *     region?: import('./heap.js').ViewRegion }} View
+     *     unwatch?: (() => void) | null, letGo?: () => void }} View
      * @type {Map<number, View>}
      */
     const views = new Map();
@@ -1137,10 +1137,7 @@ export function createMappingFunctions(host){
         }
         view.unwatch?.();
         views.delete(base);
-        if (view.region)
-        {
-            host.viewRegions?.delete(view.region);
-        }
+        host.viewRegions?.delete(base);
         host.release(base);
         // Its frames gone: nothing is filled from the file's pieces as it was mapped.
         view.letGo?.();
@@ -1550,7 +1547,7 @@ export function createMappingFunctions(host){
                         const protect = image ? PAGE_EXECUTE_WRITECOPY : protection;
                         const sections = image ? imageSections(mapping.image.image) : undefined;
                         /** @type {import('./heap.js').ViewRegion} */
-                        const region = { base: address, length: wanted, writable, protect,
+                        const region = { length: wanted, writable, protect,
                             anonymous: !mapping.node, pages: new Map(),
                             ...sections ? { sections } : {} };
                         region.copies = watchCopies(address, wanted,
@@ -1588,8 +1585,7 @@ export function createMappingFunctions(host){
                                     host.divergence?.('MapViewOfFile', detail, 'loss') };
                             fileViews.attach(view.file);
                         }
-                        view.region = region;
-                        host.viewRegions?.add(region);
+                        host.viewRegions?.set(address, region);
                         views.set(address, view);
                     }
                     catch (e){

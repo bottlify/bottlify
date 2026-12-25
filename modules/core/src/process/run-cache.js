@@ -378,10 +378,6 @@ export async function openRunCache(opened = {}){
         },
         pages,
     });
-    /** @param {ReturnType<typeof serveChannel>} one */
-    const answerOne = one=>{
-        one.now();
-    };
     /**
      * The channels a worker that writes calls the keeper through, served here.
      *
@@ -392,7 +388,10 @@ export async function openRunCache(opened = {}){
     const asked = createAsked();
     /** Whatever the channels have asked, answered now, none waited for. */
     const answerAsked = ()=>{
-        served.forEach(answerOne);
+        for (const one of served)
+        {
+            one.now();
+        }
     };
     // A wait of this thread's on another, which its event loop cannot reach,
     // answers them too: the thread waited for may be waiting on the keeper.

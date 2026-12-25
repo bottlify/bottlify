@@ -14,7 +14,6 @@ import { createLinkMemory, openLink } from '@bottlify/cellar';
 import { answerKey, remoteVolume, volumeHandlers } from './volume-link.js';
 import { logHost } from '../../log/testing.fixture.js';
 import { freshSpace, testCache } from '../../cache/testing.fixture.js';
-import { Walked } from '../../../system/walked.js';
 
 const here = (/** @type {string} */ path)=>new URL(path, import.meta.url).href;
 
@@ -25,7 +24,7 @@ test('a process in another thread stands on the run\'s volume: it reads and writ
     + ' one does, and the sharing both agreed to holds across them', { timeout: 30000 }, async()=>{
     const run = { pageFile: await testPageFile(), drives: new Map(), volumes: new Map(),
         writables: new Map(),
-        watchers: new Walked() };
+        watchers: new Set() };
     const layer = createFilesystemModule();
     const here_ = await layer.create({ volume: run }, await logHost());
     here_.createDirectory('C:\\Save');
@@ -107,7 +106,7 @@ test('what a process reads of a drive from afar it keeps until the drive changes
     + ' again after', async()=>{
     const run = { pageFile: await testPageFile(), drives: new Map(), volumes: new Map(),
         writables: new Map(),
-        watchers: new Walked(), revisions: new Int32Array(new SharedArrayBuffer(26 * 4)) };
+        watchers: new Set(), revisions: new Int32Array(new SharedArrayBuffer(26 * 4)) };
     const here_ = await createFilesystemModule().create({ pageFile: await testPageFile(),
         volume: run }, await logHost());
     const file = here_.open('C:\\data.bin', { write: true,
@@ -217,7 +216,7 @@ test('the chunks a process reads from afar are the run cache\'s: another process
     // Each process kept 8 MiB of chunks in a heap of its own, beside the run's cache.
     const run = { pageFile: await testPageFile(), drives: new Map(), volumes: new Map(),
         writables: new Map(),
-        watchers: new Walked(), revisions: new Int32Array(new SharedArrayBuffer(26 * 4)) };
+        watchers: new Set(), revisions: new Int32Array(new SharedArrayBuffer(26 * 4)) };
     const here_ = await createFilesystemModule().create({ pageFile: await testPageFile(),
         volume: run }, await logHost());
     const file = here_.open('C:\\data.bin', { write: true,
@@ -261,7 +260,7 @@ test('what a process was answered of a drive from afar lies in the run\'s cache:
     // Each process kept its answers in a Map of its own, beside the run's cache.
     const run = { pageFile: await testPageFile(), drives: new Map(), volumes: new Map(),
         writables: new Map(),
-        watchers: new Walked(), revisions: new Int32Array(new SharedArrayBuffer(26 * 4)) };
+        watchers: new Set(), revisions: new Int32Array(new SharedArrayBuffer(26 * 4)) };
     const here_ = await createFilesystemModule().create({ pageFile: await testPageFile(),
         volume: run }, await logHost());
     here_.createDirectory('C:\\Data');
@@ -315,7 +314,7 @@ test('what a process was answered of a drive from afar lies in the run\'s cache:
 test('the chunks a process put outlive it for the others, and go with their word', async()=>{
     const run = { pageFile: await testPageFile(), drives: new Map(), volumes: new Map(),
         writables: new Map(),
-        watchers: new Walked(), revisions: new Int32Array(new SharedArrayBuffer(26 * 4)) };
+        watchers: new Set(), revisions: new Int32Array(new SharedArrayBuffer(26 * 4)) };
     const here_ = await createFilesystemModule().create({ pageFile: await testPageFile(),
         volume: run }, await logHost());
     const file = here_.open('C:\\data.bin', { write: true,
@@ -351,7 +350,7 @@ test('a process on the run\'s volume from afar links a file as one standing on i
     + ' under both names, for both of them', async()=>{
     const run = { pageFile: await testPageFile(), drives: new Map(), volumes: new Map(),
         writables: new Map(),
-        watchers: new Walked() };
+        watchers: new Set() };
     const layer = createFilesystemModule();
     const local = await layer.create({ volume: run }, await logHost());
     const handlers = volumeHandlers(run);
@@ -375,7 +374,7 @@ test('a process on the run\'s volume from afar makes a junction the run\'s volum
     // to WinSxS; under concurrency that process stands on the volume from afar.
     const run = { pageFile: await testPageFile(), drives: new Map(), volumes: new Map(),
         writables: new Map(),
-        watchers: new Walked() };
+        watchers: new Set() };
     const layer = createFilesystemModule();
     const local = await layer.create({ volume: run }, await logHost());
     const handlers = volumeHandlers(run);

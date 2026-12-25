@@ -27,7 +27,6 @@ import { CLOSE_HANDLE, createFileFunctions, searchDirectories, withSystemLibrari
     from './kernel32/files.js';
 import { createRichEditControls } from './riched/richedit.js';
 import { loadGuestCode } from '../../system/guest-code.js';
-import { Walked } from '../../system/walked.js';
 import { createLazyLibraries } from './lazy-libraries.js';
 import { D3DX10_VERSIONS, D3DX11_VERSIONS, D3DX9_VERSIONS, LIBRARY_CODE } from './library-code.js';
 import { WAIT_WITH_INPUT, createSyncFunctions } from './kernel32/sync.js';
@@ -817,17 +816,15 @@ export function createWin32Module(){
             };
             // This process's views of sections, by address: mapping.js keeps
             // them, VirtualQuery answers them as the regions they are.
-            /** @type {Walked<import('./kernel32/heap.js').ViewRegion>} */
-            const viewRegions = new Walked();
+            /** @type {Map<number, import('./kernel32/heap.js').ViewRegion>} */
+            const viewRegions = new Map();
             /** @param {number} at */
             const viewAt = at=>{
-                const { list } = viewRegions;
-                for (let index = 0; index < list.length; index++)
+                for (const [base, view] of viewRegions)
                 {
-                    const view = list[index];
-                    if (at >= view.base && at < view.base + ((view.length + 0xfff) & ~0xfff))
+                    if (at >= base && at < base + ((view.length + 0xfff) & ~0xfff))
                     {
-                        return view;
+                        return { base, ...view };
                     }
                 }
                 return null;

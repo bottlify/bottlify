@@ -29,7 +29,6 @@ const testRun = await createMemory({ memory: { hot: 64 << 20 } });
 import { CHUNK, remoteVolume, volumeHandlers } from './volume-link.js';
 import { logHost } from '../../log/testing.fixture.js';
 import { freshSpace } from '../../cache/testing.fixture.js';
-import { Walked } from '../../../system/walked.js';
 
 /** @param {number} seed */
 const random = seed=>{
@@ -63,7 +62,7 @@ async function world(seed, kept){
         sharing: createSharingMemory(testRun), identity: testRun.identity };
     const run = { pageFile: await testPageFile(), drives: new Map(), volumes: new Map(),
         writables: new Map(),
-        watchers: new Walked(), revisions: memory.revisions,
+        watchers: new Set(), revisions: memory.revisions,
         ...kept ? { sharing: openSharedSharing(memory.sharing, testRun.identity) } : {} };
     /** @type {Record<string, Uint8Array | null>} */
     const seeded = { 'Data': null, 'Data\\Maps': null, 'Save': null };

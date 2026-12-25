@@ -20,7 +20,6 @@ import { openIso } from './internal/iso/iso9660.js';
 import { createIsoSource } from './internal/iso/source.js';
 import { logHost, testRun } from '../log/testing.fixture.js';
 import { createMetrics } from '../log/internal/metrics.js';
-import { Walked } from '../../system/walked.js';
 
 /** @param {string} text */
 const bytes = text=>Uint8Array.from([...text].map(character=>character.charCodeAt(0)));
@@ -386,7 +385,7 @@ test('a bundle\'s file renamed, linked, written and cut by one process is the sa
     const held = createMemoryStore({ 'big.pak': whole });
     let read = 0;
     const shared = { drives: new Map(), volumes: new Map(), writables: new Map(),
-        watchers: new Walked(), pageFile: await testPageFile() };
+        watchers: new Set(), pageFile: await testPageFile() };
     const layers = [createFilesystemModule(), createFilesystemModule()];
     const [first, second] = /** @type {any[]} */ (await Promise.all(layers.map(async layer=>
         layer.create({ volume: shared }, await logHost()))));
@@ -695,7 +694,7 @@ test('what changed after a generation is named, and what a quiet apply put in is
 async function twoProcesses(){
     const run = { pageFile: await testPageFile(), drives: new Map(), volumes: new Map(),
         writables: new Map(),
-        watchers: new Walked() };
+        watchers: new Set() };
     const first = createFilesystemModule();
     const second = createFilesystemModule();
     const one = await first.create({ volume: run }, await logHost());
