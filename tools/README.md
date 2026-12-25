@@ -365,10 +365,10 @@ From `node tools/run/vcredist-matrix.mjs --fetch (21 rows, 0 DIFF)`. A row a run
 
 ### What does a phone's browser keep, which wasm tail call takes its page down, do draws go wrong as the buffers they read are written about their submit, what does a wasm memory's length cost beside what is written in it, and is a function with v128 locals compiled at its first call?
 
-[`run/webkit-probe/tail-calls.html`](run/webkit-probe/tail-calls.html): `open tools/run/webkit-probe/tail-calls.html, storage.html, buffer-order.html, index-order.html, memory-length.html or simd-locals.html from the launcher on the phone; the last two open as files too`
+[`run/webkit-probe/tail-calls.html`](run/webkit-probe/tail-calls.html): `open tools/run/webkit-probe/tail-calls.html, storage.html, buffer-order.html, index-order.html, memory-length.html, simd-locals.html or byte-atomics.html from the launcher on the phone; the last three open as files too, and byte-atomics.js runs in a shell (jsc, bun, node)`
 
 Needs the shared browser, a GPU or a phone: no sample yet from this
-machine's data. Run `open tools/run/webkit-probe/tail-calls.html, storage.html, buffer-order.html, index-order.html, memory-length.html or simd-locals.html from the launcher on the phone; the last two open as files too` and put what it prints here.
+machine's data. Run `open tools/run/webkit-probe/tail-calls.html, storage.html, buffer-order.html, index-order.html, memory-length.html, simd-locals.html or byte-atomics.html from the launcher on the phone; the last three open as files too, and byte-atomics.js runs in a shell (jsc, bun, node)` and put what it prints here.
 
 ### At which quantum does a race between a program's threads show - every time, so it can be hunted?
 

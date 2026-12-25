@@ -1,0 +1,12 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>What the engine leaves out</title>
+<!-- byte-atomics.js in a page, for a phone: opened from any server or from the disk, it takes
+     about a minute and ends in `lost: N of M`. -->
+<pre id="said">running, about a minute
+</pre>
+<script>
+globalThis.probeSays = line=>document.getElementById('said').append(`${line}\n`);
+</script>
+<script src="byte-atomics.js"></script>

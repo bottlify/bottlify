@@ -208,15 +208,15 @@ const COUNTED = { clock: 'virtual', worker: false, wasmInterpreterAfter: 0 };
 /**
  * Where a process's state block has what `causesOf` asks, by offsets from its start.
  *
- * @param {Record<string, any>} layout  @param {number} pageFlags
+ * @param {Record<string, any>} layout  @param {number} pageFlags @param {number} frames
  */
-const stateOf = (layout, pageFlags)=>{
+const stateOf = (layout, pageFlags, frames)=>{
     const { regs, xmm, flagRecord, bits = 32 } = layout;
     const fields = Object.values(layout).flatMap(at=>(typeof at === 'number' && at >= regs
         && at < regs + WRAP_WORD ? [at - regs] : []));
     const slots = (/** @type {number} */ from, /** @type {number} */ count, /** @type {number} */
         step)=>Array.from({ length: count }, (_, k)=>from - regs + k * step);
-    return { flags: pageFlags - regs, end: WRAP_WORD, state: [...fields,
+    return { flags: pageFlags - regs, frames: frames - regs, end: WRAP_WORD, state: [...fields,
         ...slots(regs, bits / 4, bits / 8), ...slots(xmm, bits / 4, 16),
         ...slots(flagRecord, 8, 4)] };
 };
@@ -250,10 +250,10 @@ const innerStretch = async(root, { stretch, cork })=>{
     mark();
     listCode();
     const { left: gone, ...rest } = toldBy(host.corkDiagnostics());
-    const { pageFlagsAt } = await import(`${root}/modules/cork/src/runtime/layout.js`);
+    const { mmuAt, pageFlagsAt } = await import(`${root}/modules/cork/src/runtime/layout.js`);
     const layout = host.stateLayout();
     console.log(JSON.stringify({ at: [...at, instructions], left: [...left, gone], ...rest,
-        exit: 0, state: stateOf(layout, pageFlagsAt(layout)) }));
+        exit: 0, state: stateOf(layout, pageFlagsAt(layout), mmuAt(layout)) }));
     process.exit(0);
 };
 
