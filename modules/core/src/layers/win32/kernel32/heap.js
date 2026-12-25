@@ -3690,7 +3690,9 @@ export function createHeapFunctions(host){
             sig: 'LPVOID HeapAlloc(HANDLE hHeap, DWORD dwFlags, SIZE_T dwBytes)',
             /** @param {number[]} args */
             handler: args=>{
-                const [handle, flags] = args;
+                // By number: taken apart, the list makes an iterator until this is compiled.
+                const handle = args[0];
+                const flags = args[1];
                 const heap = wholeAddress(handle);
                 if (!heaps.has(heap))
                 {

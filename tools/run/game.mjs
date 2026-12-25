@@ -32,7 +32,7 @@
  *                                  [--file HOST=GUEST] [--save-files] [--session opfs]
  *                                  [--user-data-dir DIR] [--port N] [--store local] [--quota MB]
  *                                  [--prefetch]
- *                                  [--cpu-profile SECONDS] [--heap-profile [old]]
+ *                                  [--cpu-profile SECONDS] [--heap-profile [old]] [--as-shipped]
  *                                  [--copies] [--copies-from SECONDS] [--copies-same]
  *                                  [--heap-walk [SECONDS]]
  *                                  [--allocations] [--watch-left]
@@ -65,7 +65,7 @@ import { describeMachine, watchMachine } from '../lib/machine-speed.mjs';
 import { lookAtThreads, watchStands, withoutHolds } from '../lib/threads-stand.mjs';
 import { CdpEndpoint, openPage } from '../lib/cdp.mjs';
 import { pausedStack, reportTimeout } from '../lib/timeout-report.mjs';
-import { serveStatic } from '../lib/server.mjs';
+import { serveStatic, shippedScript } from '../lib/server.mjs';
 import { commitHere } from '../lib/commit.mjs';
 import { heapSites, siteLines } from '../lib/heap-sites.mjs';
 import { toPng } from '../lib/png.mjs';
@@ -109,6 +109,8 @@ import { BUNDLES_DIR } from '../lib/common.mjs';
 
 const TOOL_ROOT = resolve(fileURLToPath(new URL('.', import.meta.url)));
 
+/** A row of the run loop's empty rounds this long is no wait but a fault, ms. */
+const IDLE_ROW_MS = 100;
 /**
  * When an action happens: a presented-frame count (`120`), or a time since
  * the first presented frame (`12s`) -- the clock, not the frame count, is
@@ -447,6 +449,9 @@ function parse(argv){
         heapProfile: argv.includes('--heap-profile')
             ? argv[argv.indexOf('--heap-profile') + 1] === 'old' ? 'old' : 'all'
             : null,
+        // The instruments a shipped bundle leaves out are left out here too (`shippedScript`):
+        // what a run costs or makes is then a player's, and the report says less.
+        asShipped: argv.includes('--as-shipped'),
         // V8 flags for the browser ("--no-liftoff", "--liftoff-only"): how a run
         // depends on the wasm tiers.
         jsFlags: argv.includes('--js-flags') ? argv[argv.indexOf('--js-flags') + 1] : undefined,
@@ -1694,6 +1699,12 @@ function describe(result, context, calls, symbols){
                 value !== null && typeof value === 'object' ? JSON.stringify(value) : value}`)
             .join(' ');
         say(`  ${layer.name} [${layer.status}] ${metrics}`);
+        const row = layer.metrics?.idleRow;
+        if (row?.ms >= IDLE_ROW_MS)
+        {
+            say(`  !!! THE RUN LOOP WENT ROUND IDLE ${row.ms} ms on end, ${row.rounds} rounds:`
+                + ' idleRow above says why (process/idle-rounds.js) !!!');
+        }
     }
     // What the graphics worker's lends cost the program (memory/internal/page-holds.js):
     // stores that waited on a page a lend held, how long, and holds refused.
@@ -2607,6 +2618,7 @@ export async function game(options){
             ? await steam.ownershipTickets(options.steamSession, [steamAppOf(manifest)]) : {} }
         : {};
     const server = await serveStatic({
+        ...options.asShipped ? { script: shippedScript } : {},
         sandboxDir: PACKAGE_DIR,
         srcDir: join(PACKAGE_DIR, 'src'),
         extra: [
@@ -2754,8 +2766,8 @@ export async function game(options){
             concurrency: options.concurrency,
             maxMs: options.runSeconds > 0 ? options.runSeconds * 1000 : null,
             // A harness run is a diagnostic one: the translator's timings and its
-            // record of long holds are on unless the run turns them off.
-            cork: { config: { timings: true, ...options.corkConfig,
+            // record of long holds are on unless the run turns them off, or is as shipped.
+            cork: { config: { timings: !options.asShipped, ...options.corkConfig,
                 // A stretch is of a run on the guest's own clock.
                 ...options.stretch ? { clock: 'virtual' } : {} } },
             steamClientUrls: steamClient ? Object.fromEntries(Object.keys(steamClient.files)
