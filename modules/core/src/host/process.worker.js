@@ -23,6 +23,7 @@
  * journal, diagnostics and layouts return on the link.
  */
 
+import '../system/last-words.js';
 // Its machine's layers with it: this worker builds one at once.
 import { haveMachine } from '../layers/index.js';
 import * as machine from '../layers/machine.js';
