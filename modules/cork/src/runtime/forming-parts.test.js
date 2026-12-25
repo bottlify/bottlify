@@ -22,6 +22,7 @@ import { features as probeFeatures } from '../wasm/features.js';
 import { callingLoop, machine, observe, piece, translateUntil, untilTranslatorsLoaded }
     from '../testing/seeded-pieces.js';
 import { Candidates } from './candidates.js';
+import { heldTranslator } from '../testing/held-translator.fixture.js';
 
 /** Why a test of the entry hash cannot run here. */
 const NO_TAIL_CALLS = 'this host\'s wasm has no tail calls: every region leaves for the host'
@@ -228,41 +229,6 @@ test('a batch left half formed is formed on with no further ask', async()=>{
         await m.runtime.flush();
     }
 });
-
-/**
- * A translator lent as a pool lends one, which says it is ready and then holds
- * every batch it is given: busy for as long as a test wants.
- */
-function heldTranslator(){
-    /** @type {any[]} */
-    const held = [];
-    /** @type {((data: any) => void) | null} */
-    let answer = null;
-    /** @type {((reason: string) => void) | null} */
-    let lost = null;
-    return {
-        held,
-        ready: ()=>answer?.({ ready: true }),
-        lose: ()=>lost?.('gone'),
-        /** Answers the last batch with none. */
-        fail: ()=>answer?.({ id: held.at(-1).id, message: 'failed' }),
-        adapter: {
-            post: (/** @type {any} */ message)=>{
-                if (message?.ready !== true)
-                {
-                    held.push(message);
-                }
-            },
-            onMessage: (/** @type {(data: any) => void} */ handler)=>{
-                answer = handler;
-            },
-            onLost: (/** @type {(reason: string) => void} */ handler)=>{
-                lost = handler;
-            },
-            terminate: ()=>{},
-        },
-    };
-}
 
 const turn = ()=>new Promise(resolve=>setTimeout(resolve, 5));
 
