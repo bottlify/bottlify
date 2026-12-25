@@ -38,7 +38,7 @@ function machine(){
         now: ()=>clock,
         /** @param {any} notice */
         notify: notice=>{
-            notices.push(notice);
+            notices.push({ ...notice });
         },
     });
 
@@ -999,7 +999,7 @@ test('a callback-form WOM_DONE goes to the notice thread, never to the caller', 
     const m = machine();
     /** @type {any[]} */
     const threaded = [];
-    m.host.deliverDone = (/** @type {any} */ notice)=>threaded.push(notice);
+    m.host.deliverDone = (/** @type {any} */ notice)=>threaded.push({ ...notice });
 
     const device = opened(m, CALLBACK_FUNCTION, 0x38230b0);
     assert.equal(m.notices.length, 1, 'the open notice still goes out on the caller');

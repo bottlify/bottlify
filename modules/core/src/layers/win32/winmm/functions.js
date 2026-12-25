@@ -556,6 +556,12 @@ export function createWinmmFunctions(host){
     /** @param {number} header @param {number} flags */
     const setFlags = (header, flags)=>guest.set32(header + WAVEHDR.dwFlags, flags);
 
+    /** Notices told and buffers played, for the next: a program that streams sound has one of
+     * each a buffer. Who is told reads a notice before it answers and keeps none of it. @type {import('./notify.js').WaveNotice[]} */
+    const spareNotices = [];
+    /** @type {WaveOut['queue']} */
+    const spareBuffers = [];
+
     /**
      * Records that the caller is owed a notification.
      *
@@ -572,17 +578,18 @@ export function createWinmmFunctions(host){
      * @param {WaveOut} device @param {number} message @param {number} param
      */
     const notice = (device, message, param)=>{
-        const owed = {
-            kind: device.callbackKind,
-            target: device.callbackTarget,
-            instance: device.callbackInstance,
-            device: device.handle,
-            message,
-            param,
-        };
+        const owed = spareNotices.pop() ?? { kind: 0, target: 0, instance: 0, device: 0,
+            message: 0, param: 0 };
+        owed.kind = device.callbackKind;
+        owed.target = device.callbackTarget;
+        owed.instance = device.callbackInstance;
+        owed.device = device.handle;
+        owed.message = message;
+        owed.param = param;
         if (host.deliverDone && message === MM_WOM_DONE && owed.kind === CALLBACK_FUNCTION)
         {
             host.deliverDone(owed);
+            spareNotices.push(owed);
             return;
         }
         device.pending.push(owed);
@@ -642,26 +649,36 @@ export function createWinmmFunctions(host){
             }
             device.pending.shift();
             const answer = notify(next, asked);
+            // Read by now: a routine is handed its arguments, not the notice.
+            spareNotices.push(next);
             if (typeof (/** @type {any} */ (answer))?.then === 'function')
             {
-                return (async()=>{
-                    try
-                    {
-                        await answer;
-                        for (let more = device.pending.shift(); more;
-                            more = device.pending.shift())
-                        {
-                            await notify(more, asked);
-                        }
-                    }
-                    finally
-                    {
-                        device.delivering = false;
-                    }
-                    return result;
-                })();
+                return tellRest(notify, device, result, asked, answer);
             }
         }
+    };
+
+    /**
+     * The notices after one that waits, each once the one before it has ended: apart, as `tell`
+     * would keep what this one closes over at every call.
+     *
+     * @param {NonNullable<WinmmHost['notify']>} notify @param {WaveOut} device
+     * @param {number} result @param {any} asked @param {any} answer
+     */
+    const tellRest = async(notify, device, result, asked, answer)=>{
+        try
+        {
+            await answer;
+            for (let more = device.pending.shift(); more; more = device.pending.shift())
+            {
+                await notify(more, asked);
+            }
+        }
+        finally
+        {
+            device.delivering = false;
+        }
+        return result;
     };
 
     /**
@@ -720,6 +737,7 @@ export function createWinmmFunctions(host){
             device.retired++;
             device.bytesRetired += done.length;
             notice(device, MM_WOM_DONE, done.header);
+            spareBuffers.push(done);
         }
         if (device.queue.length === 0)
         {
@@ -1410,7 +1428,12 @@ export function createWinmmFunctions(host){
                     device.sinceMs = host.now();
                     device.playedBytes = 0;
                 }
-                device.queue.push({ header: at, at: data, length, fed: 0 });
+                const queued = spareBuffers.pop() ?? { header: 0, at: 0, length: 0, fed: 0 };
+                queued.header = at;
+                queued.at = data;
+                queued.length = length;
+                queued.fed = 0;
+                device.queue.push(queued);
                 device.written++;
                 device.bytesWritten += length;
                 // Read where it lies: what the track has no room for yet is read as it

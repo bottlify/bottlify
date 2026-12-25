@@ -7554,6 +7554,34 @@ export function createWindowFunctions(host){
     // The MDI client: a built-in class whose procedure keeps a frame's document
     // windows, through the window manager's own calls (mdi.js).
     /**
+     * The windows' surfaces as they were last told, bottom to top: asked at every picture, and
+     * made again only where one is another.
+     *
+     * @typedef {{ readonly hwnd: number, readonly rect: Rect, readonly shown: boolean,
+     *     readonly shape: readonly Rect[] }} Surface
+     * @type {Surface[]}
+     */
+    let surfacesNow = [];
+    /** @type {WeakMap<object, Surface>} */
+    const surfaceTold = new WeakMap();
+    /** @type {readonly Rect[]} */
+    const NO_SHAPE = Object.freeze([]);
+    /** @param {any} record @returns {Surface} */
+    const surfaceNow = record=>{
+        const rect = geometry.windowRect(record);
+        const visible = shown(record);
+        const shape = visible ? geometry.shapeRects(record) : NO_SHAPE;
+        const told = surfaceTold.get(record);
+        if (told?.rect === rect && told.shown === visible && told.shape === shape)
+        {
+            return told;
+        }
+        const surface = Object.freeze({ hwnd: record.hwnd, rect, shown: visible, shape });
+        surfaceTold.set(record, surface);
+        return surface;
+    };
+
+    /**
      * DefWindowProc for a message, run on the thread a caller past an await
      * names; a wide message reaches it converted, as DefWindowProcW's does.
      *
@@ -7885,18 +7913,24 @@ export function createWindowFunctions(host){
          * keeps, in screen coordinates.
          */
         surfaces: ()=>{
-            /** @type {{ hwnd: number, rect: Rect, shown: boolean, shape: readonly Rect[] }[]} */
-            const out = [];
+            let count = 0;
+            let same = true;
             for (const record of windows.values())
             {
                 if (!record.destroyed && !isChild(record))
                 {
-                    const visible = shown(record);
-                    out.push({ hwnd: record.hwnd, rect: geometry.windowRect(record),
-                        shown: visible, shape: visible ? geometry.shapeRects(record) : [] });
+                    const surface = surfaceNow(record);
+                    same = same && surfacesNow[count] === surface;
+                    if (!same)
+                    {
+                        // The list before may be held by who asked for it.
+                        surfacesNow = [...surfacesNow.slice(0, count), surface];
+                    }
+                    count++;
                 }
             }
-            return out;
+            return surfacesNow.length === count ? surfacesNow
+                : surfacesNow = surfacesNow.slice(0, count);
         },
         windowExists: hwnd=>live(hwnd) !== null,
         shownWindow: hwnd=>{
