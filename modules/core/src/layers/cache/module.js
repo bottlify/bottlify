@@ -627,8 +627,9 @@ export function createCacheModule(){
                 owner,
                 /** @param {string} name */
                 scratch: name=>rooms.scratch(name),
-                /** @param {string} name @param {number} length @param {boolean} [whole] */
-                hold: (name, length, whole)=>rooms.hold(name, length, whole),
+                /** @param {string} name @param {number} length @param {boolean} [whole]
+                 * @param {number} [least] */
+                hold: (name, length, whole, least)=>rooms.hold(name, length, whole, least),
                 room: config?.room ?? null,
                 pageFile: config?.pageFile ?? null,
                 bring: (space, name)=>config?.bring?.(space, name) ?? null,
