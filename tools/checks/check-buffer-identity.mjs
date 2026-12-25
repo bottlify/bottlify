@@ -43,8 +43,6 @@ const ALLOWED = Object.fromEntries([
         'buffer objects of OpenGL, no views'],
     ['modules/core/src/layers/graphics/opengl/gpu.js',
         'buffers of the GPU, no views'],
-    ['modules/core/src/layers/graphics/seam/structs.js',
-        'views kept for one buffer, made again for another'],
     ['modules/core/src/layers/win32/crypto/aes.js',
         'a false no copies the same bytes over themselves'],
     ['modules/core/src/layers/win32/d3dx10/functions.js',
