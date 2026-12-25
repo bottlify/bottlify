@@ -114,9 +114,10 @@ function pageRunner(){
         const blocks = device.createBuffer({ size: outPitch * rows, usage: 0x80 | 0x4 });
         const out = device.createBuffer({ size: outPitch * rows, usage: 0x8 | 0x1 });
         const commands = device.createCommandEncoder();
-        encoder.encode(commands, { buffer: source, offset: at, words: new Uint32Array(mapped) },
-            blocks, { width, height, encode: kind }, columns, rows, pitch, outPitch);
+        encoder.head({ buffer: source, offset: at, words: new Uint32Array(mapped) },
+            { width, height, encode: kind }, columns, rows, pitch, outPitch);
         source.unmap();
+        encoder.encode(commands, source, at, blocks, columns, rows);
         commands.copyBufferToBuffer(blocks, 0, out, 0, outPitch * rows);
         device.queue.submit([commands.finish()]);
         await out.mapAsync(1);
