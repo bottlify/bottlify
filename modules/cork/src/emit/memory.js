@@ -259,14 +259,6 @@ function loadFlags(e, table, type){
 }
 
 /**
- * Stores whose code note `checkAccess` already made, by the instruction they
- * belong to: `noteStore` for that instruction only keeps the undo log.
- *
- * @type {WeakMap<E, object>}
- */
-const noted = new WeakMap();
-
-/**
  * With the address of a `size`-byte access in `addr`: reads the page flags
  * of its first and its last byte into `pflags` and leaves with #GP, before
  * the instruction, when either page is inaccessible.
@@ -393,7 +385,7 @@ export function checkAccess(e, size, options = NO_OPTIONS){
         e.openGuard('maybeCode', EMPTY);
         noteCodeStore(e, size);
         e.close();
-        noted.set(e, e.current);
+        e.noted = e.current;
     }
     e.close();
     if (e.frames !== null && e.frames.armed < 0)
@@ -657,9 +649,9 @@ export function noteStore(e, size){
         }
         return;
     }
-    if (noted.get(e) === e.current)
+    if (e.noted === e.current)
     {
-        noted.delete(e);
+        e.noted = null;
         return;
     }
     // `checkAccess` left both pages' flags in `pflags`, and a store to a page

@@ -2432,6 +2432,9 @@ export class RegionEmitter extends Reused {
         this.mmWritten = this.kept.mmWritten;
         /** The instruction being emitted. @type {import('../decode/decoder.js').Instruction} */
         this.current = region.blocks[0].instructions[0];
+        /** The store whose code note `checkAccess` already made: `noteStore` for it only keeps
+         * the undo log. @type {import('../decode/decoder.js').Instruction | null} */
+        this.noted = null;
         /** A store was emitted for the current instruction: check `stale` after it. */
         this.staleCheck = false;
         /** The control depth at the start of the block being emitted. */
