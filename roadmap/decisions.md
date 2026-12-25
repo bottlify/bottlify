@@ -3543,4 +3543,6 @@ withheld wrongly stops it. The Wow64 calls stay on XP, whose 64-bit edition had 
 tests end earlier than before, as they would there - advapi32:registry, iphlpapi:iphlpapi and
 shlwapi:string import Vista's functions by name, kernel32:process and kernel32:locale call what
 GetProcAddress did not find. The engine's own libraries reach such a function still
-(`ownAddressOf`): Visual C++ 2013's threads run on XP, over locks XP has no name for. *2026-12-25.*
+(`ownAddressOf`): Visual C++ 2013's threads run on XP, over locks XP has no name for. A program whose static imports name one is not started
+(STATUS_ENTRYPOINT_NOT_FOUND), and a library that does is not loaded (ERROR_PROC_NOT_FOUND), so
+that who asked goes on without it. *2026-12-25.*

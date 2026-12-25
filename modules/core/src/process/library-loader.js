@@ -995,6 +995,17 @@ export function createLibraryLoader(deps){
                             return refuse(`it imports ${absent.join(', ')}`);
                         }
 
+                        // Nor one that imports a function of a later Windows'.
+                        const later = imports.flatMap(({ dll, entries })=>entries.filter(
+                            ({ name: imported })=>imported !== null && !given.has(dll)
+                                && moduleUnderContext(dll)?.isLater?.(imported)).map(
+                            ({ name: imported })=>`${dll}!${imported}`));
+                        if (later.length > 0)
+                        {
+                            errors.set(key, ERROR_PROC_NOT_FOUND);
+                            return refuse(`this Windows has no ${later.join(', ')}`);
+                        }
+
                         // Binding cannot wait: their code first.
                         try
                         {

@@ -1145,7 +1145,7 @@ export async function mapShippedLibraries(options){
     const shipped = shippedLibraryReader(filesystem, blocks, imagePath,
         (name, wanted)=>isSystem(name) && (options.covers?.(name, wanted) ?? true),
         { currentDirectory: options.currentDirectory, path: options.path });
-    const { order, missing, absent, system } = await planDependencies({
+    const { order, missing, absent, later, system } = await planDependencies({
         entry: executable,
         entryName: imagePath.slice(
             Math.max(imagePath.lastIndexOf('\\'), imagePath.lastIndexOf('/')) + 1),
@@ -1153,6 +1153,8 @@ export async function mapShippedLibraries(options){
         isKnownDll,
         isWindowsLibrary: (/** @type {string} */ name)=>isWindowsLibrary(name,
             options.windows, bits),
+        isLater: (library, name)=>options.windows !== undefined
+            && exportSince(library, name) > windowsNumber(options.windows),
         // A file the program brought is read from beside it; a file it did not
         // bring is looked for in the system directories the engine fills, which
         // is where the runtime a title links against actually lives. Only when
@@ -1183,7 +1185,14 @@ export async function mapShippedLibraries(options){
         // A library the program was meant to bring, found nowhere: Windows does
         // not start it, and the start is refused (`options.onAbsent`).
         events.emit('libraries-not-found', { names: absent, program: imagePath });
-        options.onAbsent?.(absent);
+        options.onAbsent?.(STATUS.DLL_NOT_FOUND);
+    }
+    else if (later.length > 0)
+    {
+        // No Windows this old has the function: it does not start the program either.
+        events.emit('functions-not-found', { names: later, program: imagePath,
+            windows: options.windows.name });
+        options.onAbsent?.(STATUS.ENTRYPOINT_NOT_FOUND);
     }
 
     let next = options.base;
@@ -2813,19 +2822,18 @@ async function buildApp(options){
     // base. And they are bound after the program is mapped and known by name,
     // because a library may import from the program that loads it.
     /**
-     * The static imports found nowhere: the process is created and ends in its
-     * first thread with STATUS_DLL_NOT_FOUND, before anything of it runs.
-     * @type {string[]}
+     * The status of a start refused for a static import found nowhere: the process is
+     * created and ends in its first thread with it, before anything of it runs. 0 for none.
      */
-    let refusedLibraries = [];
+    let startRefused = 0;
     /** Those the engine answers. @type {string[]} */
     let ownLibraries = [];
     const shipped = await mapShippedLibraries({
         onSystem: (/** @type {string[]} */ names)=>{
             ownLibraries = names;
         },
-        onAbsent: (/** @type {string[]} */ names)=>{
-            refusedLibraries = names;
+        onAbsent: (/** @type {number} */ status)=>{
+            startRefused = status;
         },
         executable: options.executable,
         bits: processBits,
@@ -3154,12 +3162,11 @@ async function buildApp(options){
     // only creates a boundary two allocations can land on either side of.
     const exitProcess = kernel32?.addressOf('ExitProcess') ?? 0;
     let start = image.entryPoint;
-    if (refusedLibraries.length > 0 && exitProcess !== 0)
+    if (startRefused !== 0 && exitProcess !== 0)
     {
         // Nothing of the program runs, no library is attached: the first
         // thread's one act is the loader's refusal, as on Windows (A256).
-        const refusal = synthesiseStartRefused({ exitProcess, status: STATUS.DLL_NOT_FOUND,
-            long });
+        const refusal = synthesiseStartRefused({ exitProcess, status: startRefused, long });
         start = allocateFromHeap(refusal.length);
         memory.writeBytes(start, refusal);
         attachOrder.length = 0;

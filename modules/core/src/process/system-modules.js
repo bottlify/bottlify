@@ -342,6 +342,8 @@ export function createSystemModules(host){
             // module's bytes are there from the moment any is.
             /** @param {string} exported @returns {number | null} */
             addressOf: exported=>placed().addressOf(exported) ?? null,
+            /** Whether a function came with a later Windows than this. @param {string} exported */
+            isLater: exported=>host.offers?.(name, exported) === false,
             /** Where a function is, one this Windows does not export too: for our own libraries. */
             ownAddressOf: (/** @type {string} */ exported)=>placed().ownAddressOf(exported) ?? null,
             /** What it exports by name (`tools/checks/check-export-releases.mjs`). */
