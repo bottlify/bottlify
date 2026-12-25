@@ -4488,7 +4488,7 @@ async function startApp(options, onFailure){
      * first one too: where processes run at once, this thread is the
      * system alone and runs no program (`buildSystemHost`).
      */
-    const rootAcross = processesAtOnce && !options.system;
+    const rootAcross = processesAtOnce && !options.system && false;
     /** The number of the program the run began with. */
     const programId = options.processId ?? FIRST_PROCESS_ID;
     /** @type {import('./layers/win32/ole32/remote.js').ClassTableHooks} */
