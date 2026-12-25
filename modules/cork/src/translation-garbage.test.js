@@ -140,6 +140,39 @@ function batchesOf(read, wide, regions){
     return { ask, entries };
 }
 
+// First of the file: lists an earlier test's emitter filled would hide one not emptied.
+test('an emitter kept for the next region holds no memory of a run that is over', async()=>{
+    setFlagsFromString('--expose_gc');
+    const collect = runInNewContext('gc');
+    // call F; ret; F: add eax, 1; ret - a region with a guest call in it.
+    const code = [0xe8, 1, 0, 0, 0, 0xc3, 0x83, 0xc0, 1, 0xc3];
+    const ran = ()=>{
+        const memory = new SharedArrayBuffer(1 << 20);
+        placeWorkspace(memory, 0, memory.byteLength, ()=>{
+            throw new Error('grew');
+        }, ()=>{});
+        const region = formRegion(address=>code[address - 0x1000] ?? 0, 0x1000, {});
+        emitBatch([{ region, entryTop: 0 }], ownLayout({ ramSize: 1 << 20 }), FEATURES,
+            { hash: true, callReturn: true });
+        releaseWorkspace();
+        return new WeakRef(memory);
+    };
+    try
+    {
+        const memory = ran();
+        for (let round = 0; round < 10 && memory.deref() !== undefined; round++)
+        {
+            await new Promise(resolve=>setTimeout(resolve, 1));
+            collect();
+        }
+        assert.equal(memory.deref(), undefined);
+    }
+    finally
+    {
+        await placeTestWorkspace();
+    }
+});
+
 for (const variant of /** @type {const} */ (['x87', 'x64']))
 {
     const { read, translatable, mode, wide, regions, instructions } = imageOf(variant);
@@ -340,36 +373,4 @@ test('an emitter kept for the next region holds nothing of the last', async()=>{
         collect();
     }
     assert.equal(left(), 0);
-});
-
-test('an emitter kept for the next region holds no memory of a run that is over', async()=>{
-    setFlagsFromString('--expose_gc');
-    const collect = runInNewContext('gc');
-    // call F; ret; F: add eax, 1; ret - a region with a guest call in it.
-    const code = [0xe8, 1, 0, 0, 0, 0xc3, 0x83, 0xc0, 1, 0xc3];
-    const ran = ()=>{
-        const memory = new SharedArrayBuffer(1 << 20);
-        placeWorkspace(memory, 0, memory.byteLength, ()=>{
-            throw new Error('grew');
-        }, ()=>{});
-        const region = formRegion(address=>code[address - 0x1000] ?? 0, 0x1000, {});
-        emitBatch([{ region, entryTop: 0 }], ownLayout({ ramSize: 1 << 20 }), FEATURES,
-            { hash: true, callReturn: true });
-        releaseWorkspace();
-        return new WeakRef(memory);
-    };
-    try
-    {
-        const memory = ran();
-        for (let round = 0; round < 10 && memory.deref() !== undefined; round++)
-        {
-            await new Promise(resolve=>setTimeout(resolve, 1));
-            collect();
-        }
-        assert.equal(memory.deref(), undefined);
-    }
-    finally
-    {
-        await placeTestWorkspace();
-    }
 });
