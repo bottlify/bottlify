@@ -61,15 +61,19 @@ export class Line {
         return value;
     }
 
-    /** One by its place from the oldest, or below zero from the newest. @param {number} at */
+    /**
+     * One by its place from the oldest, or below zero from the newest.
+     *
+     * @param {number} at @returns {T}  undefined past the ends, as an array's by its number
+     */
     at(at){
         const from = at < 0 ? at + this.length : at;
-        return from >= 0 && from < this.length
-            ? this.places[(this.first + from) & this.places.length - 1] : undefined;
+        return /** @type {T} */ (from >= 0 && from < this.length
+            ? this.places[(this.first + from) & this.places.length - 1] : undefined);
     }
 
     /** All of them, the oldest first, for a report. @returns {T[]} */
     list(){
-        return Array.from({ length: this.length }, (_, at)=>/** @type {T} */ (this.at(at)));
+        return Array.from({ length: this.length }, (_, at)=>this.at(at));
     }
 }

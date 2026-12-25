@@ -42,6 +42,7 @@ import { createMciCalls } from './mci-calls.js';
 import { createMciVideo } from './mci-video.js';
 import { createMciWave } from './mci-wave.js';
 import { forwarded, lowDword, pointerArg, wholeAddress } from '../common/pointers.js';
+import { Line } from '../../../system/line.js';
 import { bufferPort, guestFields, verifyGuestRange } from '../../../system/port.js';
 import { namesOf, partsOf } from '../../../system/signature.js';
 import { struct } from '../../../system/layout.js';
@@ -353,7 +354,7 @@ const MMTIME_SIZE = 12;
  *           processor then, and a callback built on a stranger's stack is a
  *           crash with no author.
  * @property {(notice: import('./notify.js').WaveNotice, thread?: any) =>
- *               void | Promise<any>} [notify]
+ *               void | Promise<any>} [notify]  the notice read before it returns
  *           Tells the caller a buffer came back, through whichever of the
  *           window, thread, callback or event forms it asked for. Answering
  *           with a promise means guest code is running and the notice is not
@@ -424,7 +425,7 @@ export function createWinmmFunctions(host){
      * @property {number} callbackKind
      * @property {number} callbackTarget
      * @property {number | bigint} callbackInstance
-     * @property {(import('./player.js').Piece & { header: number })[]} queue
+     * @property {Line<import('./player.js').Piece & { header: number }>} queue
      * @property {number} playedBytes  Into the buffer at the head of the queue.
      * @property {number} position     Bytes played to the end since the open or the last reset.
      * @property {number} blockAlign   Bytes a sample frame takes, for TIME_SAMPLES.
@@ -435,7 +436,7 @@ export function createWinmmFunctions(host){
      * @property {number} trackBytes   Guest bytes the device had played last time.
      * @property {number} companded    WAVE_FORMAT_ALAW or _MULAW where the track is given the
      *                                 16-bit samples a byte expands to; 0 otherwise.
-     * @property {import('./notify.js').WaveNotice[]} pending  Owed, not yet told.
+     * @property {Line<import('./notify.js').WaveNotice>} pending  Owed, not yet told.
      * @property {boolean} delivering  A flush() is walking `pending` right now.
      * @property {number} written      Buffers handed over, ever.
      * @property {number} retired      Of those, the ones handed back.
@@ -472,7 +473,7 @@ export function createWinmmFunctions(host){
         }
         for (let index = 0; index < queue.length; index++)
         {
-            const block = queue[index];
+            const block = queue.at(index);
             if (block.fed < block.length && !player.feed(track, block, blockAlign, companded))
             {
                 return;
@@ -547,6 +548,16 @@ export function createWinmmFunctions(host){
         },
     });
 
+    /**
+     * Notices told and buffers played, for the next: a device kept fed has some hundred of each
+     * a second, and whoever is told of one reads it at once.
+     *
+     * @type {Line<import('./notify.js').WaveNotice>}
+     */
+    const spareNotices = new Line();
+    /** @type {WaveOut['queue']} */
+    const sparePieces = new Line();
+
     /** @param {number} handle */
     const deviceOf = handle=>devices.get(handle >>> 0) ?? null;
 
@@ -572,17 +583,18 @@ export function createWinmmFunctions(host){
      * @param {WaveOut} device @param {number} message @param {number} param
      */
     const notice = (device, message, param)=>{
-        const owed = {
-            kind: device.callbackKind,
-            target: device.callbackTarget,
-            instance: device.callbackInstance,
-            device: device.handle,
-            message,
-            param,
-        };
+        const owed = spareNotices.pop()
+            ?? { kind: 0, target: 0, instance: 0, device: 0, message: 0, param: 0 };
+        owed.kind = device.callbackKind;
+        owed.target = device.callbackTarget;
+        owed.instance = device.callbackInstance;
+        owed.device = device.handle;
+        owed.message = message;
+        owed.param = param;
         if (host.deliverDone && message === MM_WOM_DONE && owed.kind === CALLBACK_FUNCTION)
         {
             host.deliverDone(owed);
+            spareNotices.push(owed);
             return;
         }
         device.pending.push(owed);
@@ -629,6 +641,7 @@ export function createWinmmFunctions(host){
             for (let more = device.pending.shift(); more; more = device.pending.shift())
             {
                 await notify(more, asked);
+                spareNotices.push(more);
             }
         }
         finally
@@ -653,7 +666,7 @@ export function createWinmmFunctions(host){
         const asked = host.currentThread?.() ?? null;
         for (;;)
         {
-            const next = device.pending[0];
+            const next = device.pending.at(0);
             // Stopping rather than skipping: these are delivered in the order
             // they happened, and a later one overtaking a deferred callback
             // would tell a program about the second buffer first.
@@ -668,6 +681,7 @@ export function createWinmmFunctions(host){
             {
                 return tellOn(/** @type {any} */ (answer), notify, device, result, asked);
             }
+            spareNotices.push(next);
         }
     };
 
@@ -714,9 +728,10 @@ export function createWinmmFunctions(host){
             device.sinceMs = now;
         }
 
-        while (device.queue.length > 0 && device.playedBytes >= device.queue[0].length)
+        while (device.queue.length > 0 && device.playedBytes >= device.queue.at(0).length)
         {
-            const done = /** @type {WaveOut['queue'][number]} */ (device.queue.shift());
+            const done = device.queue.at(0);
+            device.queue.shift();
             device.playedBytes -= done.length;
             device.position += done.length;
             // The flag is set before the notice is queued, and so before any
@@ -727,6 +742,7 @@ export function createWinmmFunctions(host){
             device.retired++;
             device.bytesRetired += done.length;
             notice(device, MM_WOM_DONE, done.header);
+            sparePieces.push(done);
         }
         if (device.queue.length === 0)
         {
@@ -1226,7 +1242,7 @@ export function createWinmmFunctions(host){
                 return MMSYSERR_ERROR;
             }
             const wanted = guest.u32(time);
-            const head = device.queue[0]?.length ?? 0;
+            const head = device.queue.at(0)?.length ?? 0;
             const bytes = device.position + Math.floor(Math.min(device.playedBytes, head));
             const unit = wanted === TIME_SAMPLES ? TIME_SAMPLES : TIME_BYTES;
             guest.set32s(time, [unit, unit === TIME_SAMPLES
@@ -1308,7 +1324,7 @@ export function createWinmmFunctions(host){
                     callbackKind: (flags >>> 0) & CALLBACK_TYPEMASK,
                     callbackTarget: pointerArg(args, 3),
                     callbackInstance: forwarded(args, 4),
-                    queue: [],
+                    queue: new Line(),
                     playedBytes: 0,
                     position: 0,
                     blockAlign: header.getUint16(WAVEFORMATEX.nBlockAlign, true) || 1,
@@ -1322,7 +1338,7 @@ export function createWinmmFunctions(host){
                     }) ?? null,
                     companded,
                     trackBytes: 0,
-                    pending: [],
+                    pending: new Line(),
                     delivering: false,
                     written: 0,
                     retired: 0,
@@ -1417,7 +1433,12 @@ export function createWinmmFunctions(host){
                     device.sinceMs = host.now();
                     device.playedBytes = 0;
                 }
-                device.queue.push({ header: at, at: data, length, fed: 0 });
+                const piece = sparePieces.pop() ?? { header: 0, at: 0, length: 0, fed: 0 };
+                piece.header = at;
+                piece.at = data;
+                piece.length = length;
+                piece.fed = 0;
+                device.queue.push(piece);
                 device.written++;
                 device.bytesWritten += length;
                 // Read where it lies: what the track has no room for yet is read as it
@@ -1467,7 +1488,7 @@ export function createWinmmFunctions(host){
                 {
                     return MMSYSERR_INVALHANDLE;
                 }
-                for (const queued of device.queue)
+                for (const queued of device.queue.list())
                 {
                     setFlags(queued.header,
                         flagsOf(queued.header) & ~WHDR_INQUEUE | WHDR_DONE);
@@ -1475,7 +1496,7 @@ export function createWinmmFunctions(host){
                     device.bytesRetired += queued.length;
                     notice(device, MM_WOM_DONE, queued.header);
                 }
-                device.queue = [];
+                device.queue = new Line();
                 device.playedBytes = 0;
                 device.position = 0;
                 device.trackBytes = 0;
@@ -1700,7 +1721,7 @@ export function createWinmmFunctions(host){
             bytesWritten: device.bytesWritten,
             bytesRetired: device.bytesRetired,
             owed: device.pending.length,
-            deferred: device.pending[0]?.kind === CALLBACK_FUNCTION,
+            deferred: device.pending.at(0)?.kind === CALLBACK_FUNCTION,
         })),
     };
 }
