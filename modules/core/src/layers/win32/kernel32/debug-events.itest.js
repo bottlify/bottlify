@@ -18,6 +18,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createApp } from '../../../app.js';
 import { assemble, buildExe } from '../../../../../../tools/fixtures/make-pe.mjs';
+import { waitingParent } from '../../../../../../tools/fixtures/spawn-program.mjs';
 
 /** @param {number} value */
 const u32 = value=>[0, 8, 16, 24].map(at=>(value >>> at) & 0xff);
@@ -144,8 +145,13 @@ const faulting = buildExe({
  *     and whether in a worker of its own
  */
 async function run(executable, child, concurrency = 1, started = []){
-    const app = await createApp({ executable, imagePath: 'C:\\debugger.exe', concurrency,
-        files: [{ path: 'C:\\child.exe', bytes: child }] });
+    // With room for two the debugger is a launcher's child, in a worker of its own.
+    const across = concurrency > 1;
+    const app = await createApp({
+        executable: across ? waitingParent('C:\\debugger.exe') : executable,
+        imagePath: across ? 'C:\\launcher.exe' : 'C:\\debugger.exe', concurrency,
+        files: [{ path: 'C:\\child.exe', bytes: child },
+            ...across ? [{ path: 'C:\\debugger.exe', bytes: executable }] : []] });
     app.on('process-started', (/** @type {any} */ event)=>
         started.push([event.image, event.worker === true]));
     try

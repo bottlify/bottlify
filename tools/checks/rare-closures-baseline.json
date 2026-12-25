@@ -1887,10 +1887,6 @@
   "entry",
   "resolveKernel"
  ],
- "modules/core/src/process/system-host.js": [
-  "diagnostics",
-  "send"
- ],
  "modules/core/src/process/unpacker.js": [
   "unpack"
  ],

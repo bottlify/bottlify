@@ -17,6 +17,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { launched, tablesOfLaunched } from './launched.fixture.js';
 import { createApp } from './app.js';
 import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
 
@@ -151,8 +152,9 @@ for (const cores of [1, 2, 4])
             // executor, it does so in about half the runs: three of them.
             for (let run = 0; run < (suspends === 'other' && cores === 1 ? 3 : 1); run++)
             {
-                await runsWell(await createApp({ executable: program(suspends, sleeps),
-                    cpu: atOnce(cores), ...inWorker ? { concurrency: 2 } : {} }));
+                const own = { executable: program(suspends, sleeps), cpu: atOnce(cores) };
+                const app = await createApp(inWorker ? launched(own) : own);
+                await runsWell(app, inWorker ? tablesOfLaunched(app) : null);
             }
         });
     }
@@ -162,18 +164,19 @@ for (const cores of [1, 2, 4])
  * Runs the program to its end: every round counted, no thread back with registers
  * not its own, no call parked with another's.
  *
- * @param {any} app
+ * @param {any} app @param {((name: string, whole?: boolean) => any) | null} [launchedTables]
  */
-async function runsWell(app){
+async function runsWell(app, launchedTables = null){
     try
     {
         const code = (await app.run({ timeoutMs: 60_000 })) >>> 0;
         assert.notEqual(code, MIXED, 'a thread came back with registers not its own');
         assert.equal(code, WELL, 'every round counted');
         const tables = await app.diagnostics();
-        const kernel = (Array.isArray(tables) ? tables : [])
-            .find(table=>table.name === 'kernel');
-        assert.deepEqual(kernel?.metrics?.mixedParks, [],
+        /** @type {any} */
+        const kernel = launchedTables?.('kernel', true) ?? (Array.isArray(tables) ? tables : [])
+            .find(table=>table.name === 'kernel')?.metrics;
+        assert.deepEqual(kernel?.mixedParks, [],
             'no call parked with another thread\'s registers');
     }
     finally

@@ -12,6 +12,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { launched, tablesOfLaunched } from '../../../launched.fixture.js';
 import { createApp } from '../../../app.js';
 import { JOURNAL, countedBundle, patterned, programOf, wordAt, wordsOf }
     from '../../../../../../tools/fixtures/file-programs.mjs';
@@ -22,7 +23,7 @@ const SIZES = [1, 4, 16, 17].map(size=>size * MIB);
 const PATHS = /** @type {[string, Record<string, any>, boolean][]} */ ([
     ['one executor', {}, true],
     ['two executors', { cpu: { cores: 2, eager: true } }, true],
-    ['a worker of its own', { concurrency: 2 }, true],
+    ['a worker of its own', { across: true }, true],
     // Its blocks come through the program's own loop: read before the view stands, no mapping
     // of a file as it lies.
     ['a bundle that has to be waited for', {}, false],
@@ -43,15 +44,18 @@ for (const [how, options, local] of PATHS)
                     { call: 'CreateFileMappingA', into: 's', with: [{ of: 'f' }, 0, 2, 0, 0, 0] },
                     { call: 'MapViewOfFile', into: `v${i}`, with: [{ of: 's' }, 4, 0, 0, 0] },
                     { peek: `v${i}`, at: size / 2 }, { peek: `v${i}`, at: size - 4 }]);
-                const app = /** @type {any} */ (await createApp({ bundle: source.bundle, ...options,
+                const app = /** @type {any} */ (await createApp((options.across ? launched
+                    : (/** @type {any} */ own)=>own)({ bundle: source.bundle, cpu: options.cpu,
                     executable: programOf(bits, steps),
-                    ...bits === 64 ? { machine: 'amd64' } : {} }));
+                    ...bits === 64 ? { machine: 'amd64' } : {} })));
+                const tables = options.across ? tablesOfLaunched(app) : null;
                 t.after(()=>app.dispose());
                 assert.equal(await app.run({ timeoutMs: 50_000 }), 0);
                 assert.deepEqual(wordsOf(await app.files.read(JOURNAL)),
                     SIZES.flatMap(size=>[wordAt(size / 2), wordAt(size - 4)]));
-                const { mappings, roomWaits } = (await app.debug.tables()).find(
-                    (/** @type {any} */ table)=>table.name === 'cpu').metrics.frames;
+                const { mappings, roomWaits } = (tables?.('cpu', true)
+                    ?? (await app.debug.tables()).find((/** @type {any} */ table)=>
+                        table.name === 'cpu').metrics).frames;
                 assert.ok(mappings.count >= (local ? SIZES.length : 0),
                     `${mappings.count} mappings`);
                 assert.deepEqual(roomWaits, { count: 0, ms: 0, most: 0, refused: 0 });

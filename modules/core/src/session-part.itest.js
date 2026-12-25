@@ -11,13 +11,14 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { launched } from './launched.fixture.js';
 import { createApp } from './app.js';
 import { countedBundle, patterned, programOf } from '../../../tools/fixtures/file-programs.mjs';
 
 const SIZE = 3 << 20;
 
 for (const [how, options] of /** @type {[string, Record<string, any>][]} */ ([
-    ['on the engine\'s thread', {}], ['in a worker of its own', { concurrency: 2 }]]))
+    ['on the engine\'s thread', {}], ['in a worker of its own', { across: true }]]))
 {
     test(`a bundle's file a program ${how} wrote a word into is saved whole`,
         { timeout: 60000 }, async t=>{
@@ -27,7 +28,8 @@ for (const [how, options] of /** @type {[string, Record<string, any>][]} */ ([
             let saved;
             /** @type {string[]} */
             const losses = [];
-            const app = await createApp({ ...options, bundle: source.bundle,
+            const app = await createApp((options.across ? launched : (/** @type {any} */ own)=>own)({
+                bundle: source.bundle,
                 storage: { load: async()=>null, save: async(/** @type {any} */ session)=>{
                     // Long enough for the run to be let go of meanwhile.
                     await new Promise(resolve=>setTimeout(resolve, 200));
@@ -45,7 +47,7 @@ for (const [how, options] of /** @type {[string, Record<string, any>][]} */ ([
                     { call: 'MulDiv', with: [77, 1, 1], into: 'put' },
                     { call: 'SetFilePointer', with: [{ of: 'f' }, 0x180000, 0, 0] },
                     { call: 'WriteFile', with: [{ of: 'f' }, { to: 'v:put' }, 4,
-                        { to: 'done' }, 0] }]) });
+                        { to: 'done' }, 0] }]) }));
             app.on('loss', (/** @type {any} */ loss)=>losses.push(loss.detail));
             assert.equal(await app.run({ timeoutMs: 50000 }), 0);
             // At once: the last save reads the file while the machine goes.
