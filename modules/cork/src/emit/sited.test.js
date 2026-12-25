@@ -10,6 +10,7 @@ import { createTestMachine } from '../testing/machine.js';
 import { SITE, formRegion, guestOf, inlineReturns, sited } from '../region.js';
 import { blockState, interpret } from '../interp.js';
 import { Exit, planStructure } from './region.js';
+import { mapOf } from '../runtime/transfer-checks.js';
 
 const CODE = 0x1000;
 const STACK = 0x8000;
@@ -76,7 +77,7 @@ test('a region with a callee\'s copies runs as the interpreter runs it, from eve
     m.write(CODE, TWICE);
     m.setReg('esp', STACK);
     const unit = m.translate(CODE);
-    assert.deepEqual(unit.translation.labels.map(([start])=>start).sort((a, b)=>a - b),
+    assert.deepEqual([...mapOf(unit.translation.labels).keys()].sort((a, b)=>a - b),
         [CODE, LOOP, CODE + 15, CODE + 18, F]);
     const exit = unit.run(CODE, 1000);
     assert.equal(exit.kind, Exit.HALT);

@@ -390,6 +390,7 @@ export function lastingI32Table(length){
 
 /** The words of a chunk of `LastingWords`. */
 const CHUNK = 256;
+const NO_CHUNK = new Int32Array(0);
 
 /**
  * Words that grow until the translation ends, a chunk at a time: a table that doubled left
@@ -401,11 +402,17 @@ export class LastingWords {
     /** The words there is room for. */
     room = 0;
 
+    /** Of nothing again, for another translation: of the run's memory it keeps no view. */
+    clear(){
+        this.chunks.fill(NO_CHUNK);
+        this.room = 0;
+    }
+
     /** Room for the words before `end`, what is added not zeroed. @param {number} end */
     reserve(end){
         while (this.room < end)
         {
-            this.chunks.push(lastingI32Table(CHUNK));
+            this.chunks[this.room >>> 8] = lastingI32Table(CHUNK);
             this.room += CHUNK;
         }
     }

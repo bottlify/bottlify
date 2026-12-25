@@ -192,7 +192,7 @@ export function pastRun(e, width, at = e.width.bits === 64 ? windowLocal(e) : Lo
  * @param {{ wrap?: number }} layout
  */
 export function wrapMask(b, layout){
-    b.i32const(0).load('i32', { offset: /** @type {number} */ (layout.wrap) });
+    b.i32const(0).loadAt('i32', /** @type {number} */ (layout.wrap));
 }
 
 /**
@@ -257,14 +257,6 @@ function loadFlags(e, table, type){
     }
     return b.loadAt(type, table);
 }
-
-/**
- * Stores whose code note `checkAccess` already made, by the instruction they
- * belong to: `noteStore` for that instruction only keeps the undo log.
- *
- * @type {WeakMap<E, object>}
- */
-const noted = new WeakMap();
 
 /**
  * With the address of a `size`-byte access in `addr`: reads the page flags
@@ -393,7 +385,7 @@ export function checkAccess(e, size, options = NO_OPTIONS){
         e.openGuard('maybeCode', EMPTY);
         noteCodeStore(e, size);
         e.close();
-        noted.set(e, e.current);
+        e.noted = e.current;
     }
     e.close();
     if (e.frames !== null && e.frames.armed < 0)
@@ -552,8 +544,8 @@ function crossesPage(e, width){
  * @param {E} e
  */
 export function loadEntry(e){
-    return e.b.load(e.layout.entryBytes === 8 ? 'i64' : 'i32',
-        { offset: /** @type {NonNullable<E['frames']>} */ (e.frames).at });
+    return e.b.loadAt(e.layout.entryBytes === 8 ? 'i64' : 'i32',
+        /** @type {NonNullable<E['frames']>} */ (e.frames).at);
 }
 
 /** The loaded entry on the stack made its low 32 bits, where its bits are. @param {E} e */
@@ -657,9 +649,9 @@ export function noteStore(e, size){
         }
         return;
     }
-    if (noted.get(e) === e.current)
+    if (e.noted === e.current)
     {
-        noted.delete(e);
+        e.noted = null;
         return;
     }
     // `checkAccess` left both pages' flags in `pflags`, and a store to a page
@@ -4127,6 +4119,17 @@ export function inFrame(e, pointer, emit){
     }
 }
 
+/** `placedAddress` of an address in the frame `takeFrame` took for `pointer`.
+ * @param {E} e @param {number} pointer */
+export function placedIn(e, pointer){
+    if (e.frames !== null)
+    {
+        e.frames.armed = e.frameDelta(pointer);
+    }
+    placedAddress(e);
+    unarm(e);
+}
+
 /**
  * The end of the addresses the code may fix a read at: every 32-bit one where the frame
  * table and the page flags answer for each, the RAM's end where the memory is the RAM.
@@ -4179,7 +4182,7 @@ export function leadOf(e, to, from){
         b.localGet(pointer);
         if (e.frames !== null)
         {
-            inFrame(e, pointer, ()=>placedAddress(e));
+            placedIn(e, pointer);
         }
     }
     if (e.frames !== null && e.layout.address === 'i64')
@@ -4219,6 +4222,11 @@ export function armStack(e){
     }
 }
 
+/** The guest page an address the code fixes lies on: a RIP-relative address of a code block past
+ * 4 GiB names a frame past 65 535. @param {E} e @param {number} at */
+const pageAt = (e, at)=>(e.space !== null ? Math.floor(at / 4096) & spacePagesMask(e.layout)
+    : Math.floor(at / 4096));
+
 /**
  * The next access is of `size` bytes at `address`, which the code fixes: it
  * adds its frame's delta, loaded where the registers are (`fixedFrameDelta`),
@@ -4230,11 +4238,8 @@ export function armFixed(e, address, size){
     if (!(e.frameFallback & 2) && e.frames !== null && e.frames.armed < 0
         && (address & 0xffff) <= 0x10000 - size)
     {
-        // A RIP-relative address of a code block past 4 GiB names a frame past 65 535.
-        const page = (/** @type {number} */ at)=>(e.space !== null
-            ? Math.floor(at / 4096) & spacePagesMask(e.layout) : Math.floor(at / 4096));
         e.frames.armed = e.fixedFrameDelta(Math.floor(address / 0x10000),
-            [page(address), page(address + size - 1)]);
+            [pageAt(e, address), pageAt(e, address + size - 1)]);
     }
 }
 
@@ -4271,6 +4276,11 @@ export function fixedFrameMiss(e, local, pages){
     b.else().i32const(0).end();
 }
 
+/** How `checkAccess` tests a stack access: a dword's address, rsp's low half, the whole of it. */
+const STACK_32 = Object.freeze({ window: false, whole: false });
+const STACK_LOW = Object.freeze({ window: false, whole: true });
+const STACK_WIDE = Object.freeze({ window: true, whole: true });
+
 /**
  * Sets `addr` to the stack pointer and checks a `size`-byte access there.
  *
@@ -4306,7 +4316,7 @@ export function stackAccess(e, size){
     }
     e.stackNext = true;
     // rsp's low half has no window to test.
-    checkAccess(e, size, { window: e.width.bits === 64 && !low, whole: e.width.bits === 64 });
+    checkAccess(e, size, e.width.bits !== 64 ? STACK_32 : low ? STACK_LOW : STACK_WIDE);
 }
 
 /**

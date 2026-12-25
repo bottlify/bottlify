@@ -1931,34 +1931,11 @@
   "emitCrt"
  ],
  "modules/cork/src/emit/integer.js": [
-  "casesByEntry",
-  "predictCall",
-  "profileCall",
-  "rotate",
-  "shortString",
-  "switchCases",
-  "widenedNext"
- ],
- "modules/cork/src/emit/memory.js": [
-  "armFixed",
-  "leadOf"
+  "shortString"
  ],
  "modules/cork/src/emit/region.js": [
-  "constructor",
   "emitHoistedLoop",
-  "finishModule",
-  "planCounts"
- ],
- "modules/cork/src/emit/simd.js": [
-  "bitwise",
-  "emitForm",
-  "moveQuad"
- ],
- "modules/cork/src/emit/x87.js": [
-  "emitForm",
-  "guard",
-  "loadFloat",
-  "storeFloat"
+  "finishModule"
  ],
  "modules/cork/src/runtime/batch-record.js": [
   "readRequest"

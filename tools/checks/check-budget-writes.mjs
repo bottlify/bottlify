@@ -59,7 +59,7 @@ for (const name of readdirSync(EMIT).filter(file=>file.endsWith('.js')
             && statement.endsWith(`.op(I32.sub)${match[0]}`);
         const returned = statement.includes('CallStack.BUDGET');
         const ended = ending !== null && at > ending.start && at < ending.end
-            && /store\('i32',\{offset:\/\*\*@type\{number\}\*\/\(this\.layout\.origin\)\}\)/
+            && /storeAt\('i32',\/\*\*@type\{number\}\*\/\(this\.layout\.origin\)\)/
                 .test(ending.text.replace(/\s+/g, ''));
         if (!charge && !returned && !ended)
         {

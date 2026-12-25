@@ -39,7 +39,7 @@ import { Exit, Local, STATE_PARAMS, controlName, keepsFlags } from './region.js'
 import {
     addressUnasked, armsKnown, belowFourGiB, checkAccess,
     emitStaleExit, leftUnwritten, looseStackStore, noteStore, plannedDelta, stackAccess,
-    stackLow, windowAddress, placedAddress, placedPointer, takeFrame, inFrame, leadOf, fixedEnd,
+    stackLow, windowAddress, placedPointer, takeFrame, inFrame, placedIn, leadOf, fixedEnd,
     isMm, isXmm, wrapsRead, ram, ramAt, registersChanged, RARE,
 } from './memory.js';
 import { Mechanism } from '../runtime/layout.js';
@@ -190,16 +190,23 @@ const samples = e=>e.context.profileCalls === true
  * @param {E} e @param {number} site @param {number} [target]
  */
 export function profileCall(e, site, target = undefined){
-    const { b, context } = e;
     if (samples(e))
     {
-        sampleCall(context, b, Local.t1, ()=>b.i32const(site | 0),
-            ()=>(target === undefined ? b.localGet(Local.count) : b.i32const(target | 0)));
+        sampleLeaving(e, site, target);
     }
+}
+
+/** @param {E} e @param {number} site @param {number | undefined} target */
+function sampleLeaving({ context, b }, site, target){
+    sampleCall(context, b, Local.t1, ()=>b.i32const(site | 0),
+        ()=>(target === undefined ? b.localGet(Local.count) : b.i32const(target | 0)));
 }
 
 /** The options of an access only written, `noteStore` after it (`checkAccess`): one object for all. */
 export const STORE_ONLY = Object.freeze({ store: true, through: true });
+/** So in long mode, where the address is whole (`windowAddress`), and a read's there. */
+const STORE_WINDOW = Object.freeze({ store: true, window: true });
+const READ_WINDOW = Object.freeze({ window: true });
 /** Of an operand whose every access goes by `accessAddress`, as `readOp`'s and `writeOp`'s do. */
 export const THROUGH = Object.freeze({ through: true });
 
@@ -276,22 +283,18 @@ function callAndReturn(e, next, target, mechanism, site = undefined){
     // What the block wrote so far: the stores wait for the whole body, and a
     // local no way to this call wrote since the state block last held it is
     // left out (`fillDeferred`).
-    /** @type {import('./region.js').CallSite | undefined} */
     const call = e.b.written === null ? undefined
-        : { block: e.blockIndex, written: e.b.written.copy() };
+        : e.callSites.take(e.blockIndex, e.b.written.copy());
     if (call !== undefined)
     {
-        call.previous = e.callSites[e.blockIndex];
         // Without path stores no flow says which of the record's fields are read past
         // the return; that no flag is says none is, as at a way out (`exitWithKind`).
         call.emptied = !e.pathStores && (e.flagsLiveAt(next) & ARITH_FLAGS) === 0;
-        e.callSites[e.blockIndex] = call;
         if (e.pathStores)
         {
             call.must = e.segment?.must.copy() ?? localSet();
             call.exposed = e.segment?.exposed;
             call.after = localSet();
-            e.sites.push(call);
         }
     }
     e.storeMemoryState(call);
@@ -392,6 +395,10 @@ function returnToCall(e, popped = 0){
  * a guest one). */
 const PREDICT_CHAIN = 8;
 
+/** The addresses that begin a block of the region, in a list anew.
+ * @param {E} e @param {readonly number[]} targets */
+const blocksHere = (e, targets)=>targets.filter(target=>e.labels.has(target));
+
 /**
  * An indirect call whose callees the runtime predicted, with the ones formed
  * into the region: the target compared with each (`PREDICT_CHAIN` of them
@@ -406,9 +413,15 @@ const PREDICT_CHAIN = 8;
  */
 function predictCall(e){
     const { exit } = e.region.blocks[e.blockIndex];
-    const callees = exit.kind === 'indirect' && exit.predicted
-        ? exit.targets.filter(target=>e.labels.has(target)) : [];
     const whole = farPastPrediction(e);
+    if (exit.kind === 'indirect' && exit.predicted)
+    {
+        compareCallees(e, blocksHere(e, exit.targets), whole);
+    }
+}
+
+/** @param {E} e @param {number[]} callees @param {boolean} whole */
+function compareCallees(e, callees, whole){
     if (callees.length === 0)
     {
         return;
@@ -426,7 +439,7 @@ function predictCall(e){
     // compares where a chain took twelve. A chain goes from the highest
     // address down: from the lowest up, the same eight callees cost 3 to 4 %
     // more of the loop in V8's code, for no reason found in what is emitted.
-    const sorted = [...callees].sort((one, two)=>one - two);
+    const sorted = callees.sort((one, two)=>one - two);
     comparePredicted(e, sorted, 0, sorted.length, whole);
     if (e.staleCheck)
     {
@@ -1871,7 +1884,7 @@ function leaveLong(e, size){
     const { b } = e;
     b.localGet(registerLocal(e, 5));
     windowAddress(e);
-    checkAccess(e, size, { window: true });
+    checkAccess(e, size, READ_WINDOW);
     b.localGet(registerLocal(e, 5)).i64const(size).op(I64.add)
         .localSet(registerLocal(e, 4));
     b.localGet(Local.addr);
@@ -2221,8 +2234,8 @@ export function emitAddress64(e, operand, withSegment = true){
     }
     if (withSegment && (operand.segment === 4 || operand.segment === 5))
     {
-        atState(e.context, b).load('i64',
-            { offset: operand.segment === 4 ? e.layout.fsBase : /** @type {number} */ (e.layout.gsBase) })
+        atState(e.context, b).loadAt('i64',
+            operand.segment === 4 ? e.layout.fsBase : /** @type {number} */ (e.layout.gsBase))
             .op(I64.add);
     }
 }
@@ -2286,7 +2299,7 @@ export function emitAddress(e, operand, withSegment){
     }
     else if (withSegment && wrap && operand.segment === 5)
     {
-        atState(e.context, b).load('i32', { offset: /** @type {number} */ (e.layout.gsBase) })
+        atState(e.context, b).loadAt('i32', /** @type {number} */ (e.layout.gsBase))
             .op(I32.add);
     }
 }
@@ -2403,7 +2416,7 @@ export function writeOp(e, operand, pushValue, exact = false){
  * across the computation so multi-step values need no closure.
  * @param {E} e @param {Operand} operand
  */
-function beginWrite(e, operand){
+export function beginWrite(e, operand){
     if (operand.kind !== 'mem')
     {
         return 0;
@@ -2418,7 +2431,7 @@ function beginWrite(e, operand){
 }
 
 /** @param {E} e @param {Operand} operand @param {number} offset @param {boolean} [exact] */
-function finishWrite(e, operand, offset, exact = false){
+export function finishWrite(e, operand, offset, exact = false){
     switch (operand.kind)
     {
         case 'reg':
@@ -2486,6 +2499,22 @@ export function writeReg(e, reg, size, high, exact = false){
     b.op(I32.or).localSet(local);
 }
 
+/** Whether an instruction names a register, or a place in memory it reaches.
+ * @param {Instruction} instruction @param {number} reg */
+function names({ op, operands }, reg){
+    for (let k = 0; k < operands.length; k++)
+    {
+        const operand = operands[k];
+        if (operand.kind === 'reg' ? operand.reg === reg
+            : operand.kind === 'mem' ? op !== 'lea' || operand.base === reg || operand.index === reg
+                : operand.kind !== 'imm')
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 /**
  * Whether an instruction soon after the current one in its block widens the
  * register's low `size` bytes into the whole register (`movzx`/`movsx` of it
@@ -2519,10 +2548,7 @@ function widenedNext(e, reg, size){
         // Between them only what neither names the register nor can leave
         // (no memory, no fault, nothing it reads or writes unnamed).
         if (!PASSED_OVER.has(next.op) || next.faults !== 'none' || next.prefixes.rep
-            || next.op === 'imul' && next.operands.length < 2
-            || next.operands.some(operand=>operand.kind === 'reg' ? operand.reg === reg
-                : operand.kind === 'mem' ? next.op !== 'lea' || operand.base === reg
-                    || operand.index === reg : operand.kind !== 'imm'))
+            || next.op === 'imul' && next.operands.length < 2 || names(next, reg))
         {
             return false;
         }
@@ -2607,7 +2633,7 @@ function push(e, size){
         if (!looseStackStore(e, size))
         {
             // Not loose: the window `windowAddress` left to the test.
-            checkAccess(e, size, { store: true, window: true });
+            checkAccess(e, size, STORE_WINDOW);
             noteStore(e, size);
         }
         b.localGet(Local.addr).localGet(size === 8 ? Local.t64b : Local.t2)
@@ -3014,6 +3040,16 @@ function msbOf(e, local, size){
     b.i32const(SIGN_BITS[widthCode(size)]).op(I32.and).i32const(0).op(I32.ne);
 }
 
+/** The count modulo the width, which a rotation is by: none at all for a count of the width,
+ * though the flags are still written from the value. @param {E['b']} b @param {number} size */
+function pushTurns(b, size){
+    b.localGet(Local.count);
+    if (size < 4)
+    {
+        b.i32const(size * 8).op(I32_EXTRA.remU);
+    }
+}
+
 /**
  * rol/ror: CF and OF eagerly, the rest untouched.
  *
@@ -3071,30 +3107,21 @@ function rotate(e, instruction, flagsLive){
         return true;
     }
     const sign = SIGN_BITS[widthCode(size)];
-    // The rotation is by the count modulo the width -- none at all for a
-    // count of the width, though the flags are still written from the value.
-    const pushN = ()=>{
-        b.localGet(Local.count);
-        if (size < 4)
-        {
-            b.i32const(bits).op(I32_EXTRA.remU);
-        }
-    };
     const offset = beginWrite(e, dst);
     readOp(e, dst);
     if (size === 4)
     {
-        pushN();
+        pushTurns(b, size);
         b.op(op === 'rol' ? I32_EXTRA.rotl : I32_EXTRA.rotr);
     }
     else
     {
         b.localSet(Local.t2);
         b.localGet(Local.t2);
-        pushN();
+        pushTurns(b, size);
         b.op(op === 'rol' ? I32.shl : I32.shrU);
         b.localGet(Local.t2).i32const(bits);
-        pushN();
+        pushTurns(b, size);
         b.op(I32.sub).op(op === 'rol' ? I32.shrU : I32.shl);
         b.op(I32.or);
         mask(e, size);
@@ -4129,7 +4156,7 @@ function bitTestLong(e, instruction, flagsLive){
         b.localGet(LONG_WIDE).i64const(Math.log2(bits)).op(I64.shrS)
             .i64const(Math.log2(size)).op(I64.shl).op(I64.add);
         windowAddress(e);
-        checkAccess(e, size, { window: true });
+        checkAccess(e, size, READ_WINDOW);
     }
     else
     {
@@ -4697,7 +4724,7 @@ function bulkString(e, instruction){
         up();
         b.select();
         // The run lies on the pointer's page, so in its frame.
-        inFrame(e, pointer, ()=>placedAddress(e));
+        placedIn(e, pointer);
     };
     if (movs)
     {
@@ -4839,7 +4866,7 @@ function bulkRunLong(e, instruction, step){
         up();
         b.select();
         // The run lies on the pointer's page, so in its frame.
-        inFrame(e, pointer, ()=>placedAddress(e));
+        placedIn(e, pointer);
     };
     lowest(Local.addr);
     if (movs)
@@ -5150,6 +5177,17 @@ function stringInstruction(e, instruction){
     return true;
 }
 
+/** The entries of a table that lead to a block here, by number. @param {E} e
+ * @param {readonly number[]} entries */
+const armsOf = (e, entries)=>entries.map((_, i)=>i).filter(i=>e.labels.has(entries[i]));
+
+/** By a table's entry, the depth of its arm. @param {E} e @param {readonly number[]} entries
+ * @param {number[]} arms */
+const armDepths = (e, entries, arms)=>entries.map((_, i)=>{
+    const k = arms.indexOf(i);
+    return e.depthOf(k < 0 ? 'switchOut' : controlName('entry', k));
+});
+
 /**
  * A switch's jump at 32 bits whose table read goes untested (`wrapsRead`) and
  * lies in RAM: the index picks its table entry by a `br_table` before any
@@ -5173,24 +5211,20 @@ function casesByEntry(e){
     {
         return false;
     }
-    const taken = table.entries.map(target=>e.labels.has(target));
-    if (!taken.some(Boolean))
+    const arms = armsOf(e, table.entries);
+    if (arms.length === 0)
     {
         return false;
     }
     // Charged once, at the block's depth, for every way out below.
     e.charge();
     e.open('switchOut', EMPTY);
-    const arms = table.entries.map((_, i)=>i).filter(i=>taken[i]);
     for (let k = arms.length - 1; k >= 0; k--)
     {
         e.open(controlName('entry', k), EMPTY);
     }
     b.localGet(registerLocal(e, table.index));
-    b.brTable(table.entries.map((_, i)=>{
-        const k = arms.indexOf(i);
-        return k < 0 ? e.depthOf('switchOut') : e.depthOf(controlName('entry', k));
-    }), e.depthOf('switchOut'));
+    b.brTable(armDepths(e, table.entries, arms), e.depthOf('switchOut'));
     for (let k = 0; k < arms.length; k++)
     {
         e.close();
@@ -5247,17 +5281,20 @@ export function keepSwitchIndex(e, instruction){
  * @param {E} e
  */
 function switchCases(e){
-    const { b } = e;
     const table = e.region.blocks[e.blockIndex].exit.table;
-    if (table === undefined)
+    if (table !== undefined)
     {
-        return;
+        openCases(e, table, blocksHere(e, [...new Set(table.entries)]));
     }
-    const cases = [...new Set(table.entries)].filter(target=>e.labels.has(target));
+}
+
+/** @param {E} e @param {import('../region.js').SwitchTable} table @param {number[]} cases */
+function openCases(e, table, cases){
     if (cases.length === 0)
     {
         return;
     }
+    const { b } = e;
     // Charged once, at the block's depth, for every way out below.
     e.charge();
     e.open('switchOut', EMPTY);

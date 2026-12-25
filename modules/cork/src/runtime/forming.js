@@ -636,7 +636,7 @@ export function createForming(state){
             }
             formed.push({ region, entryTop, stamp: stamp(region.pages), cached: null,
                 ...precisionFlags(region, entryTop), loose: rt.loose,
-                wrapped: !rt.readsChecked, flat: !rt.mapped,
+                wrapped: !rt.readsChecked, flat: !rt.mapped, byMap: rt.formsByMap(eip),
                 checked: checkedAt(region, entryTop),
                 // Formed with the record's callees, and translated with them should
                 // the record be refused: the translator forms the region again from

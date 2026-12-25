@@ -25,6 +25,7 @@ import { ModuleBuilder } from '../wasm/encoder.js';
 import { features } from '../wasm/features.js';
 import { blockState, interpret } from '../interp.js';
 import { Fault } from '../ir.js';
+import { mapOf } from '../runtime/transfer-checks.js';
 
 const CODE = 0x1000;
 const STACK = 0x80000;
@@ -825,7 +826,7 @@ function translateWith(m, entry){
         translation,
         /** @param {number} eip */
         run(eip){
-            const label = /** @type {number} */ (new Map(translation.labels).get(eip));
+            const label = /** @type {number} */ (mapOf(translation.labels).get(eip));
             const code = enterRegion(fn, label, 1_000_000, new DataView(m.memory.buffer),
                 m.layout) >>> 0;
             return { kind: code & 0xff, vector: code >>> 8 };
@@ -877,7 +878,7 @@ function againstInterpreter(setup, entry, what){
     const machine = createTestMachine();
     setup(machine);
     const unit = translateWith(machine, CODE);
-    const exit = (new Map(unit.translation.labels).has(entry) ? unit
+    const exit = (mapOf(unit.translation.labels).has(entry) ? unit
         : translateWith(machine, entry)).run(entry);
     const ended = exit.kind === Exit.FAULT
         ? `fault ${exit.vector} at ${machine.eip().toString(16)}`
