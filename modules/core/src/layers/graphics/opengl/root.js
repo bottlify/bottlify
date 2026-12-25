@@ -44,8 +44,8 @@ const swapped = ()=>1;
  * @property {() => void} [occlusionCounted]  told whenever a query's count is known, where
  *     a twin elsewhere is to be told it (`remote/counted.js`)
  * @property {import('../webgpu/internal/latency.js').FrameQueued} [frameQueued]
- * @property {(detail: string, severity?: 'loss') => void} [refusedRun]  `divergence` of a
- *           ring's run left half made, for a root that is given no other
+ * @property {(detail: string, severity?: 'loss') => void} [ownLoss]  `divergence` of what is
+ *           lost on this side, for a root whose twin draws and that is given no other
  * @property {(detail: string, severity?: 'loss') => void} [divergence]
  * @property {() => void} [unkept]  told that a client range a draw was named is not here
  * @property {boolean} [raster]
@@ -208,7 +208,7 @@ export function createOpenglRoot(services){
                 version: options.version,
                 memory,
                 divergence: services.divergence,
-                refusedRun: services.refusedRun ?? services.divergence,
+                ownLoss: services.ownLoss ?? services.divergence,
                 gpu: drawsOn,
                 levels: drawsOn ? undefined : processorLevels ?? undefined,
                 // A model's twin draws, and is sent each level's data with
@@ -216,7 +216,8 @@ export function createOpenglRoot(services){
                 // program loaded was held twice (the Doom 3 demo's first
                 // level: 161 MB of texels and 47 MB of blocks on the engine's
                 // thread).
-                keepTexels: !services.model,
+                // But a context on a memory DC, drawn here whoever draws the windows.
+                keepTexels: !services.model || drawsOn === undefined,
                 twinCounts: services.model,
                 occlusionCounted: services.occlusionCounted,
                 raster: services.raster,

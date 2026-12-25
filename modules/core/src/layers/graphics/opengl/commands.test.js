@@ -866,7 +866,7 @@ test('a run whose rest is left unmade is a loss, said by a root whose twin draws
         const said = [];
         const tell = (/** @type {any[]} */ ...what)=>void said.push(what);
         const root = createOpenglRoot({ run: glRun, holds: roomy.api.hold, model,
-            ...model ? { refusedRun: tell } : { divergence: tell } });
+            ...model ? { ownLoss: tell } : { divergence: tell } });
         const context = root.CreateContext({});
         const clear = [GL_COMMANDS.commandSlot('glClearStencil'), 12, 7];
         const words = Uint32Array.from([...clear, 0xffff, 12, 0, ...clear]);

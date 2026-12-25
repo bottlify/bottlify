@@ -82,7 +82,7 @@ export function recordedOpengl(factory, services, transport, holdPages){
         // them say.
         divergence: undefined,
         // But a run left half made is this side's own.
-        refusedRun: services.divergence,
+        ownLoss: services.divergence,
         // What the contexts read and write there the played side is told of.
         guest: guest && createPort(observed(guest, {
             read: (address, length)=>recording?.read(address, length),

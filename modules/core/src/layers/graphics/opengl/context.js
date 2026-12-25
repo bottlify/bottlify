@@ -312,8 +312,8 @@ const EMPTY_BYTES = new Uint8Array(0);
  * @property {import('./version.js').ContextVersion} [version]  the version, profile and
  *           flags the context was made for; `DEFAULT_VERSION` unless asked
  * @property {ContextMemory} [memory]
- * @property {(detail: string, severity?: 'loss') => void} [refusedRun]  a ring's run left
- *           half made, which a context whose twin draws says too
+ * @property {(detail: string, severity?: 'loss') => void} [ownLoss]  what is lost on this
+ *           side, which a context whose twin draws, silent else, says too
  * @property {(detail: string, severity?: 'loss') => void} [divergence]
  *           Told, once per distinct message, when a call was accepted but
  *           its effect is not what the real API would have had.
@@ -535,7 +535,7 @@ export function createGlContext(options = {}){
     const refusedRun = name=>{
         if (name === 'commands')
         {
-            options.refusedRun?.(LEFT_UNMADE, 'loss');
+            options.ownLoss?.(LEFT_UNMADE, 'loss');
         }
     };
 
@@ -1018,6 +1018,9 @@ export function createGlContext(options = {}){
                 { depth: framebuffer.depth !== null });
         },
 
+        /** Whether its levels keep their texels: not of one whose twin draws elsewhere. */
+        keepsTexels: options.keepTexels !== false,
+
         /** @param {ReturnType<typeof createShareGroup>} group */
         adoptShareGroup(group){
             shareGroup.contexts--;
@@ -1038,9 +1041,14 @@ export function createGlContext(options = {}){
          * group is named by the context that holds it, so that a recorded
          * call carries a context rather than the group's every object.
          *
-         * @param {{ shareGroup: ReturnType<typeof createShareGroup> }} source
+         * @param {{ shareGroup: ReturnType<typeof createShareGroup>, keepsTexels: boolean }} source
          */
         shareLists(source){
+            if (source.keepsTexels !== context.keepsTexels)
+            {
+                options.ownLoss?.('a context on a memory DC shares its objects with a window\'s: a'
+                    + ' texture given through the window\'s has no texels in the bitmap', 'loss');
+            }
             context.adoptShareGroup(source.shareGroup);
         },
 
