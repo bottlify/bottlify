@@ -87,8 +87,7 @@
   "(anonymous)",
   "diagnostics",
   "executorRow",
-  "wantExecutor",
-  "watchIdle"
+  "wantExecutor"
  ],
  "modules/core/src/layers/filesystem/internal/iso/source.js": [
   "reader"
