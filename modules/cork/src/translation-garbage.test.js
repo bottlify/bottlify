@@ -22,6 +22,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { readFileSync } from 'node:fs';
 import { allocationPerCall, bytesPerCall, heapPerCall } from '../../../tools/fixtures/allocation.mjs';
 import { DecodeWorkspace, decode, MODE_64 } from './decode/decoder.js';
@@ -42,8 +44,8 @@ const EMITTED = 4 * BATCH;
  * time, and a twentieth (Node 24.22.3, x64).
  */
 const BOUNDS = {
-    x87: { decode: 260, first: 64, form: 395, emit: 216, relink: 258, scout: 66 },
-    x64: { decode: 265, first: 74, form: 405, emit: 282, relink: 282, scout: 81 },
+    x87: { decode: 260, first: 64, form: 395, emit: 206, relink: 249, scout: 66 },
+    x64: { decode: 265, first: 74, form: 405, emit: 263, relink: 269, scout: 81 },
 };
 
 /**
@@ -252,3 +254,23 @@ for (const variant of /** @type {const} */ (['x87', 'x64']))
                 + ` beside its module of ${modulePerCall.toFixed(0)}`);
         });
 }
+
+test('an emitter kept for the next region holds nothing of the last', async()=>{
+    setFlagsFromString('--expose_gc');
+    const collect = runInNewContext('gc');
+    // mov ecx, 5; L: dec ecx; jnz L; ret
+    const code = [0xb9, 5, 0, 0, 0, 0x49, 0x75, 0xfd, 0xc3];
+    const emitted = ()=>{
+        const region = formRegion(address=>code[address - 0x1000] ?? 0, 0x1000, {});
+        emitBatch([{ region, entryTop: 0 }], ownLayout({ ramSize: 1 << 20 }), FEATURES,
+            { hash: true });
+        return new WeakRef(region);
+    };
+    const region = emitted();
+    for (let round = 0; round < 10 && region.deref() !== undefined; round++)
+    {
+        await new Promise(resolve=>setTimeout(resolve, 1));
+        collect();
+    }
+    assert.equal(region.deref(), undefined);
+});

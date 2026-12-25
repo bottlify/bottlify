@@ -48,7 +48,7 @@ function partsOf(text){
         dword: DWORD.test(operands[0]), literal: /^0x[0-9a-f]+$/.test(operands.at(-1) ?? ''),
         value: Number.parseInt(operands.at(-1) ?? '', 16),
         memory: place !== null, stores: place !== null && operands[0].includes('['),
-        registers: inside.match(/\br[a-z0-9]+\b|\be[a-z]{2}\b/g) ?? [],
+        registers: /** @type {string[]} */ (inside.match(/\br[a-z0-9]+\b|\be[a-z]{2}\b/g) ?? []),
         disp: Number.parseInt(digits, 16) * (sign === '-' ? -1 : 1) };
 }
 /** @typedef {ReturnType<typeof partsOf>} Parts */

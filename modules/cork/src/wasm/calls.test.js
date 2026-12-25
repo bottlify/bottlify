@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { functionReferences } from './calls.js';
 import { Body, ModuleBuilder, ValType } from './encoder.js';
+import { BATCHES, batchOf } from '../testing/image-batches.js';
 
 /** A body's bytes with its final `end`. @param {Body} b */
 const bytesOf = b=>{
@@ -82,4 +83,27 @@ test('call positions follow a draft through inserted exits and index widths', ()
         assert.equal(functionReferences(m.bodyOf(index), found), written.length);
         assert.deepEqual(found.filter((_, i)=>i % 3 === 2), written);
     }
+});
+
+test('where a module says its functions\' calls are written is where a walk of them finds them', t=>{
+    const { toBytes } = ModuleBuilder.prototype;
+    /** @type {number[]} */
+    const found = [];
+    let calls = 0;
+    t.mock.method(ModuleBuilder.prototype, 'toBytes', /** @this {ModuleBuilder} */ function(
+        /** @type {number} */ before){
+        for (const { body, calls: from, called } of this.functions)
+        {
+            const count = functionReferences(body, found);
+            assert.deepEqual(this.calls.slice(from, from + called),
+                Array.from({ length: count }, (_, k)=>found[3 * k]));
+            calls += called;
+        }
+        return toBytes.call(this, before);
+    });
+    for (const { bits, name, place } of BATCHES)
+    {
+        batchOf(bits, name, place);
+    }
+    assert.ok(calls > 1000, `${calls} calls`);
 });

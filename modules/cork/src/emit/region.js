@@ -1818,7 +1818,28 @@ function pushFarOf({ b }, local){
         .i32const(8).op(I32.shl).i32const(Exit.UNTRANSLATED).op(I32.or);
 }
 
-export class RegionEmitter {
+/** Emitters done with, for the next region's to be: one emits in another (`emitCopies`).
+ * @type {RegionEmitter[]} */
+const EMITTERS = [];
+const SPARE_EMITTERS = 2;
+
+/**
+ * Gives the constructor below an emitter done with as its `this`, every field of which it then
+ * sets anew: an object of 150 fields is a kilobyte a region. Of a class itself, for only a
+ * derived constructor may answer before an object is made for it.
+ */
+class Reused extends Object {
+    constructor(){
+        const spare = EMITTERS.pop();
+        if (spare !== undefined)
+        {
+            return spare;
+        }
+        super();
+    }
+}
+
+export class RegionEmitter extends Reused {
     /**
      * @param {ModuleContext} context
      * @param {import('../region.js').Region} formed  the region as formed
@@ -1839,6 +1860,7 @@ export class RegionEmitter {
                 : context.narrow === true ? 'narrow' : 'mixed', floats = false,
             frameFallback = 0, ownWindows = false, rejoin = -1, copied = undefined } = {})
     {
+        super();
         // An arbitrary stack switch breaks every offset relative to the entry stack pointer.
         this.frameFallback = frameFallback;
         this.stackRebased = (frameFallback & FrameFallback.STACK) !== 0;
@@ -2312,6 +2334,8 @@ export class RegionEmitter {
         this.blockDepth = 0;
         /** @type {number[]} */
         this.localTypes = [...this.width.locals];
+        /** The v128 scratch locals the code names, as bits (`vecTempLocal`). */
+        this.vecTemps = 0;
         this.entryTop = entryTop;
         if (context.features.simd)
         {
@@ -2365,6 +2389,16 @@ export class RegionEmitter {
         keepSet(this.leaving);
         keepSet(this.xmmWritten);
         keepSet(this.mmWritten);
+        if (EMITTERS.length < SPARE_EMITTERS)
+        {
+            // Not with the region and the module it was for, held until the next one.
+            const held = /** @type {any} */ (this);
+            held.context = held.formed = held.sited = held.region = held.current = null;
+            held.b = held.x87 = held.x87Plan = held.memoryPlan = held.sources = null;
+            held.structure = held.labels = held.loopEnds = held.flags = held.use = null;
+            held.returns = held.callSites = held.sites = held.emitting = held.stackRun = null;
+            EMITTERS.push(this);
+        }
     }
 
     /** The local an xmm register lives in. @param {number} index @param {boolean} [write] */
@@ -2696,6 +2730,7 @@ export class RegionEmitter {
 
     /** One of the three v128 scratch locals. @param {number} which */
     vecTempLocal(which){
+        this.vecTemps |= 1 << which;
         return Local.vec + which;
     }
 
@@ -2746,8 +2781,7 @@ export class RegionEmitter {
             const { start } = blocks[this.closed[k]];
             closed = start < SITE ? (closed ?? new Set()).add(start) : closed;
         }
-        this.giveBack();
-        return {
+        const made = {
             functionIndex, copiesIndex: this.copiesIndex, labels,
             ...privateLabels ? { privateLabels } : {},
             unsupported: this.unsupported.size > 0 ? this.unsupported : NO_COUNTS,
@@ -2759,6 +2793,8 @@ export class RegionEmitter {
             x87RelaxedReads: this.x87.relaxedReads, fusedCompares: this.fusedCompares,
             folds: this.folds, stackProofs: this.stackRebased ? -1 : this.proofCount,
         };
+        this.giveBack();
+        return made;
     }
 
     /** A copy needs only the function index. Entry metadata belongs to the region. */
@@ -2823,9 +2859,25 @@ export class RegionEmitter {
         }
         this.epilogue();
         this.fillDeferred();
+        this.dropVecTemps();
         return this.context.m.function(
             this.context.regionType, this.localTypes, this.b,
             { hints: this.b.hints, ...this.selfIndex >= 0 ? { at: this.selfIndex } : {} });
+    }
+
+    /**
+     * The v128 scratch locals the code never named are declared i32, each in its place. WebKit
+     * compiles a function with a v128 anywhere ahead of its first run, used or not: 4.9 bytes
+     * of a tab a byte of it, where one its interpreter takes costs 1.2.
+     */
+    dropVecTemps(){
+        for (let which = 0; this.context.features.simd && which < 3; which++)
+        {
+            if ((this.vecTemps & 1 << which) === 0)
+            {
+                this.localTypes[Local.vec + which - STATE_PARAMS] = ValType.i32;
+            }
+        }
     }
 
     // --- control structure bookkeeping ---
