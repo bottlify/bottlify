@@ -97,6 +97,8 @@ const PAGE_NO_EXECUTE = 16;
  * (`holdPages`): the translator has no use for the bit, past its own flags'.
  */
 const PAGE_HELD = 128;
+/** Why a page not at its home in the space's run is not held (`holdPages`). */
+const AWAY = 'away from home';
 /** `Frames.windowStateAt`'s word: every frame of the space in its run has its page, one may be
  * away (its pages' flags say so), or the space's frames lie in one run no more. */
 const RUN_WHOLE = 0;
@@ -1421,6 +1423,16 @@ export function createCorkHost(config){
     /** Whether the space's frame has a page outside its run. @param {number} frame */
     const elsewhere = frame=>runFlagged(frame) && !inRunNow(frame)
         && (ramWords[entryWord(frame)] & FRAME_AWAY) === 0;
+    /**
+     * Why page `page`, its flags `found`, is not to be held for another thread's read; null where
+     * it is. One flat code finds away from its home has no flag of its own to be held by.
+     *
+     * @param {number} found @param {number} page
+     */
+    const unheld = (found, page)=>((found & PAGE_INACCESSIBLE) !== 0 ? 'closed'
+        : engineHolds(page * 4096) ? 'the engine\'s'
+            : mapped && !isBacked(page >>> 4) ? 'not backed'
+                : elsewhere(page >>> 4) ? AWAY : null);
     /** The frames of the space's run on another page than their home, which go there as it
      * comes free (Cellar's); a page shared lies where its owner has it. */
     const strays = ()=>{
@@ -5701,13 +5713,12 @@ export function createCorkHost(config){
          * one the program closed, but an access there goes to the held page's
          * handler (`onHeldPage`), which waits the hold out, and is made again.
          * Translated reads, which do not test their page, read it as before.
-         * A page held already stays as it is. Answers whether it held them: not
-         * where any page is closed by the program, the engine's, past the RAM held,
-         * below `closedBelow`, or one whose stores go untested (a thread's stack
-         * while stores through esp test no page).
+         * A page held already stays as it is. True where it held them, else why not, in a
+         * word or two a report counts by.
          *
          * @param {number} address @param {number} length  page-aligned
          * @param {boolean} hold
+         * @returns {true | string}
          */
         holdPages: (address, length, hold)=>{
             const flags = runtime.pages;
@@ -5715,7 +5726,7 @@ export function createCorkHost(config){
             const end = start + (length >>> 0);
             if (!flags || end > spaceTop || start % 4096 !== 0 || end % 4096 !== 0)
             {
-                return false;
+                return 'no page of the program\'s';
             }
             if (!hold)
             {
@@ -5736,28 +5747,27 @@ export function createCorkHost(config){
             // elsewhere where the memory holds it.
             if (start < closedBelow || (!mapped && end > held))
             {
-                return false;
+                return 'no page of the program\'s';
             }
             for (let page = pageOf(start); page < end / 4096; page++)
             {
                 const pageFlags = flags.get(page);
-                // One flat code finds elsewhere has no flag of its own to be held by.
-                if (!isHeld(pageFlags, page) && ((pageFlags & PAGE_INACCESSIBLE) !== 0
-                    || engineHolds(page * 4096) || (mapped && !isBacked(page >>> 4))
-                    || elsewhere(page >>> 4)))
+                const refused = isHeld(pageFlags, page) ? null : unheld(pageFlags, page);
+                if (refused !== null)
                 {
-                    return false;
+                    return refused;
                 }
             }
             if (!storesTested(start, end - start))
             {
                 // A store through esp there would not stop at the hold.
-                return false;
+                return 'stores untested';
             }
             // A held page is pinned, a pin a page: its frame stays where the reader
             // reads it, never evicted, discarded or unmapped under it.
             let low = pageOf(start);
             let high = low;
+            /** @type {true | string} */
             let success = true;
             /** @type {number[] | undefined} */
             let earlier;
@@ -5769,7 +5779,7 @@ export function createCorkHost(config){
                 }
                 if (frames && pinRefused(page * 4096, 4096) !== null)
                 {
-                    success = false;
+                    success = 'not pinned';
                     break;
                 }
                 if (elsewhere(page >>> 4))
@@ -5777,7 +5787,7 @@ export function createCorkHost(config){
                     // It had no page when looked at above, and came to one that is not its home:
                     // closed there, no one would know it for held and open it again.
                     frames?.release(page * 4096, 4096);
-                    success = false;
+                    success = AWAY;
                     break;
                 }
                 if (page !== high)
@@ -5801,7 +5811,7 @@ export function createCorkHost(config){
             {
                 const from = earlier?.[i] ?? low;
                 const to = earlier?.[i + 1] ?? high;
-                if (success)
+                if (success === true)
                 {
                     flags.markRange(from * 4096, (to - from) * 4096,
                         PAGE_INACCESSIBLE | PAGE_HELD);
