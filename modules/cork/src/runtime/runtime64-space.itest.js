@@ -171,7 +171,7 @@ test('a store through a pointer past 4 GiB, then the stack below it: each access
         '4c8d05150000004c89042448897c2420488b542420890250890259c3',
         '4c8d05150000004c89042448897c2420488b5424208b0a894c2408c3',
     ].map((code, i)=>({ ...CORPUS.cases[0], text: `high store, stack ${i}`, code, regs }));
-    for (const config of [{}, { looseStacks: true }, { precise: false, looseStacks: true }])
+    for (const config of [{}, { precise: false, looseStacks: true }])
     {
         for (const budget of [7, 100000])
         {

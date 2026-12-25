@@ -709,6 +709,9 @@ question the person cannot usefully answer. Packages are applied oldest product 
 the newest runtime's files and detection values are the bottle's. Revisit if a title's own
 package installs into the Windows folder something that must not be there before it asks.
 *2026-10-31.*
+On a 64-bit machine the keys go where that Windows keeps them: a package's in its component's
+view, and a Steam script's under Wow6432Node, which is where Steam writes them there (Steamworks'
+InstallScripts page). *2026-12-23.*
 
 **A68. A GLSL program's generic attribute 0 is the vertex position, and generic attributes alias
 the conventional arrays.** OpenGL 2.0 lets an implementation alias them or not (section 2.7);
@@ -2601,6 +2604,8 @@ starts a process for the pass. It is where an install that
 runs no guest code leaves a COM server's registration (A67, and DirectX's setup): the library's
 own DllRegisterServer writes what it writes. Revisit when a setup is found that leaves another
 program in RunOnce, or a registration that must run in a process of its own. *2026-11-17.*
+On a 64-bit Windows the machine's key is read in both views, a command's system32 being the
+folder its writer's width has. *2026-12-23.*
 
 **A262. IsOS answers OS_NT4ORGREATER and OS_XPORGREATER yes on Windows XP and no from Vista on.**
 The documentation today has both "Always returns FALSE"; it does not say from which Windows, and
@@ -3513,3 +3518,18 @@ goes before, and so does a rate of calls that keeps it here (`HOST_BOUND`). Two 
 stay as they are. On the owner's machine, two executors, one pair each, the first thread put there
 from its start: Doom 3 34 to 36 frames a second for 25 to 27, System Shock 6.65 for 3.54. Whether
 another program loses by it is not measured: `cpu.fillerBeside: false` puts it back. *2026-12-25.*
+
+**A344. A handle is its low dword, whatever a 64-bit program put above it.** Windows takes a
+handle's 32 bits but refuses a pseudo-handle whose upper half is not its sign: (HANDLE)0xffffffff,
+or that with a bit above it, is ERROR_INVALID_HANDLE where -1 is the process (Wine's kernel32
+process.c, test_Handles). Here all of them are the process. Refusing would be a test of every handle
+of every 64-bit call, on the hottest road from the program into the engine, to turn down what does no
+harm. To be taken again when a program is met that relies on the refusal. *2026-12-25.*
+
+**A345. A call into a function the engine does not have returns zero where it can. TEMPORARY.** A
+C runtime's caller takes its own arguments off the stack, so the stub of a missing one can return,
+where an ordinary Windows library's stops the process with the function's name. It is a loss: an
+error in the journal and the report, and a caller that wanted a double reads what its register held.
+It stands in for the names those runtimes still lack (361 of ucrtbase's 2547 on 2026-12-25). To be
+removed, and the process stopped as for the other libraries, once they are written and the reports
+of the games on the stand show no such loss. *2026-12-25.*

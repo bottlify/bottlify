@@ -735,10 +735,10 @@ export function createCpuModule(){
                         ran > 0 ? (cork.retired - last.retired) / ran * 1e6 : 0);
                     frameCounters.set(0, CORK_AT + 4, (cork.translateMs - last.translateMs) * 1e6);
                     frameCounters.set(0, CORK_AT + 5, leaves - last.leaves);
-                    state.corkFrame = {
-                        instructions, retired: cork.retired, translateMs: cork.translateMs,
-                        leaves,
-                    };
+                    last.instructions = instructions;
+                    last.retired = cork.retired;
+                    last.translateMs = cork.translateMs;
+                    last.leaves = leaves;
                 }
                 frameCounters.set(0, FRAME_INTERPRETED, state.worstInterpreted);
                 frameCounters.set(0, FRAME_INTERPRETED + 1, state.worstInterpretedAt);
@@ -1257,7 +1257,9 @@ export function createCpuModule(){
                         onRunLeft: (/** @type {string} */ detail)=>log.warn('cpu', detail),
                         onStands: (/** @type {string} */ detail)=>log.warn('cpu', detail),
                         onSpace: config?.outlived?.space,
-                        cacheSpace: (/** @type {string} */ name)=>cache.space(name), warmBody,
+                        cacheSpace: (/** @type {string} */ name, /** @type {any} */ options)=>
+                            cache.space(name, options), warmBody,
+                        cacheIndex: ()=>cache.join()?.shared,
                         bringBody, needBodies: cache.need });
                     if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && config?.stretch === true)
                     {
