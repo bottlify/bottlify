@@ -3519,7 +3519,9 @@ thread does not move it. Its affinity mask goes before, and so does a rate of ca
 here (`HOST_BOUND`). Two that fill one each stay as they are. On the owner's machine, two executors,
 one pair each, the first thread put there from its start: Doom 3 34 to 36 frames a second for 25 to
 27, System Shock 6.65 for 3.54. Whether another program loses by it is not measured:
-`cpu.fillerBeside: false` puts it back. *2026-12-25.*
+`cpu.fillerBeside: false` puts it back. Where executors open by need, as they do unless cores are
+named, its being kept waiting by its executor's other work is need too (`crowd`): nobody else stands
+ready in a game of one thread. *2026-12-25.*
 
 **A344. A handle is its low dword, whatever a 64-bit program put above it.** Windows takes a
 handle's 32 bits but refuses a pseudo-handle whose upper half is not its sign: (HANDLE)0xffffffff,
