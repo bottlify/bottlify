@@ -20,7 +20,7 @@ import {
     PAGE_YIELD_MS, PENDING_YIELD_MS, relocatablePrefix, jumpBytes, feedFilmSound,
     createFilmAudio, filmSoundOwed, heapBaseOf, heapSizeFor, spaceAbove, placeMainStack,
     stackReserveOf, shippedLibraryReader, areaOf, answeredByEngine, mapShippedLibraries, createApp,
-    runProcessId, runMemoryOf, flatBytesOf,
+    runProcessId, runMemoryOf, flatBytesOf, cacheFloorOf,
     withCpuSetup, withoutFaultingTailCalls, tailCallsFault, mobileOrSafari, automaticCores,
     translatorsBeside,
 } from './app.js';
@@ -2628,6 +2628,14 @@ test('the run backs a non-power-of-two bottle by frames, including its tables an
             bottle.close();
         }
     });
+
+test('a bottle with a disk keeps a 64th of its RAM for the cache, 4 MiB at most', ()=>{
+    const MIB = 2 ** 20;
+    assert.deepEqual([64, 256, 512, 2048].map(hot=>cacheFloorOf(hot * MIB, true) / MIB),
+        [1, 4, 4, 4]);
+    assert.equal(cacheFloorOf(96 * MIB + 65536, true) % 65536, 0, 'whole pages');
+    assert.equal(cacheFloorOf(256 * MIB, false), 0, 'it would be taken from the program for good');
+});
 
 /** @param {number} value */
 const dword = value=>[0, 8, 16, 24].map(by=>value >>> by & 255);

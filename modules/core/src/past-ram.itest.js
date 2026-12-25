@@ -14,7 +14,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from './app.js';
-import { ownLosses } from './layers/cpu/testing.fixture.js';
 import { fakeOpfs } from './layers/filesystem/internal/opfs.fixture.js';
 import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
 import { NO_HEAP, heapProgram } from '../../../tools/fixtures/heap-program.mjs';

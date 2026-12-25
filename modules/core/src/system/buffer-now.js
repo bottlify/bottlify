@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-import { copyWithinRun, reaches } from '@bottlify/cellar';
+import { reaches, sameRun } from '@bottlify/cellar';
 
 /**
  * A shared memory's buffer as long as it truly is, for whoever cannot say how far it needs it
@@ -27,7 +27,7 @@ export function bufferNow(memory){
 /**
  * Whether a view lies in a memory. A shared memory answers with another object each time it
  * grows or is asked how long it is, so the objects differ where the memory is one: Cellar
- * knows a run by the mark in its head (`copyWithinRun`, of nothing here).
+ * knows a run by the mark in its head (`sameRun`).
  *
  * @param {ArrayBufferView} view @param {WebAssembly.Memory | ArrayBufferLike} memory
  */
@@ -35,6 +35,5 @@ export function liesIn(view, memory){
     const buffer = memory instanceof WebAssembly.Memory ? memory.buffer : memory;
     return view.buffer === buffer
         || (typeof SharedArrayBuffer === 'function' && view.buffer instanceof SharedArrayBuffer
-            && copyWithinRun(new Uint8Array(view.buffer, 0, 0), 0,
-                new Uint8Array(buffer, 0, 0), 0, 0));
+            && sameRun(view.buffer, buffer));
 }
