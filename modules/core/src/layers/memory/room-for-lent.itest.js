@@ -152,3 +152,26 @@ test('and in the middle of a record, where nothing can be sent, what was lent is
             run.close();
         }
     });
+
+test('with no room for the copies either the wait ends, and says what was in the way',
+    { timeout: 30_000 }, async()=>{
+        const one = await program();
+        const { run, host } = one;
+        const lending = placeLending(run, 4096);
+        const lender = createLender({ lending, identity: run.identity, base: 0,
+            ramAt: host.ramStart(), frames: host.framesAt(), frameCount: host.frameCount(),
+            lost: detail=>assert.fail(detail), recordOpen: ()=>true });
+        try
+        {
+            lendAll(one, lender.reader, at=>lender.lend(at, F));
+            const began = performance.now();
+            assert.throws(()=>host.readPhysical(AWAY, 1),
+                /frame 0x100 of the space was given no page: .*pinned/);
+            const took = performance.now() - began;
+            assert.ok(took < 10_000, `${took} ms`);
+        }
+        finally
+        {
+            run.close();
+        }
+    });
