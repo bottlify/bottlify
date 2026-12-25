@@ -774,6 +774,11 @@ export function createCorkRuntime(env){
             }
         },
         invalidatePage,
+        /** The program closed the page an address of code lies on: nothing made of it runs again.
+         * @param {number} at */
+        codeClosed(at){
+            invalidatePage(at >>> 12);
+        },
         stored,
         codeWritten,
         takeWrites,

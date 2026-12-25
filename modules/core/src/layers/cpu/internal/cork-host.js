@@ -2329,6 +2329,7 @@ export function createCorkHost(config){
         /** @param {number} frame */
         const done = frame=>{
             counts(caller)[1]++;
+            letCodeGo(frame * 0x10000, 0x10000);
             // The next owner sets its pages' access itself: none is kept closed.
             closed.and((frame * 16) >>> 5, ~(0xffff << ((frame * 16) & 31)));
         };
@@ -3193,6 +3194,26 @@ export function createCorkHost(config){
         return 2;
     };
 
+    /** Whether translated code lay on memory the program let go of or closed since its last call. */
+    let codeGone = false;
+    /**
+     * The program freed or closed [at, at + length): what was translated of it goes, and the code
+     * that asked, which may lie there itself, goes on from here. Memory freed reads as other bytes,
+     * by which every executor drops it; a page closed is its own executor's to drop.
+     *
+     * @param {number} at @param {number} length @param {boolean} [closed]
+     */
+    const letCodeGo = (at, length, closed = false)=>{
+        for (let page = pageOf(at); page < Math.ceil((at + length) / 4096); page++)
+        {
+            if (runtime.holdsPage?.(page))
+            {
+                codeGone = true;
+                closed ? runtime.codeClosed?.(page * 4096) : invalidate(page * 4096, 4096);
+            }
+        }
+    };
+
     /** The trap the call channel reaches: run the handler, answer whether to leave
      * -- 1 where the handler moved EIP, 2 where the turn is to end (a stop, a halt),
      * which a region answers by going back to the loop rather than on to the
@@ -3216,8 +3237,9 @@ export function createCorkHost(config){
         }
         // A call that changed how the run is read ends the turn: the code that made it, and
         // its callers waiting in wasm, read as it was. So does one that comes back on a stack
-        // past the run, and one whose thread is to be stepped from here (TF).
-        const off = stackLeft() !== 0;
+        // past the run, one whose thread is to be stepped from here (TF), and one that freed code.
+        const off = stackLeft() !== 0 || codeGone;
+        codeGone = false;
         return followRun() || off || halted || stopped || trapFlag() ? 2 : eip() !== at ? 1 : 0;
     };
 
@@ -5615,6 +5637,7 @@ export function createCorkHost(config){
                         }
                         else if (!open)
                         {
+                            letCodeGo(page * 4096, 4096, true);
                             runtime.pages.markRange(page * 4096, 4096, PAGE_INACCESSIBLE);
                         }
                     }
@@ -6391,7 +6414,8 @@ export function createCorkHost(config){
 
 /** What a runtime is told of an address of code, its first argument: each code block's knows its
  * own addresses alone, as offsets in the block. */
-const BY_RIP = ['noteHot', 'missAt', 'runMissed', 'forcedStep', 'interpretedAt', 'refusedFirst'];
+const BY_RIP = ['noteHot', 'missAt', 'runMissed', 'forcedStep', 'interpretedAt', 'refusedFirst',
+    'codeClosed'];
 
 /**
  * A space's two code blocks (cork's `spaceLayout`), each translated by a
