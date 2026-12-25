@@ -146,6 +146,50 @@ test('a read catches the current block up, so a tail since the last poll is not 
     assert.equal(whole[whole.length - 1].text, 'line-199');
 });
 
+test('a tail or a drain longer than the link gathers comes in parts, whole and in order', async t=>{
+    const keeper = openKeeper({ follow: false, capacity: 512 });
+    t.after(()=>keeper.stop());
+    const journal = createJournal({ run: testRun, now: ()=>0, capacity: 512 });
+    await keeper.attach({ journal: journal.memory() }, 0);
+    const texts = Array.from({ length: 400 }, (_, i)=>`${i} ${'\u0436'.repeat(900)}`);
+    for (const text of texts)
+    {
+        journal.write(Level.INFO, 'boot', text);
+    }
+    /** @type {any[]} */
+    let tail = [];
+    let asked = 0;
+    for (let more = await keeper.ask('recent', [300]); more.length > 0;
+        more = await keeper.ask('recent', [300 - tail.length, tail[0].sequence]))
+    {
+        tail = [...more, ...tail];
+        asked++;
+    }
+    assert.ok(asked > 1, `${asked} answers`);
+    assert.deepEqual(tail.map(record=>record.text), texts.slice(100));
+    /** @type {string[]} */
+    const drained = [];
+    for (let from = 0; ;)
+    {
+        const part = await keeper.ask('drain', [from, 1000]);
+        if (part.records.length === 0)
+        {
+            break;
+        }
+        assert.equal(part.lost, 0);
+        drained.push(...part.records.map((/** @type {any} */ record)=>record.text));
+        from = part.next;
+    }
+    assert.deepEqual(drained, texts);
+});
+
+test('a read by what is no number of records is refused, not answered with all there is', async t=>{
+    const keeper = openKeeper({ follow: false, capacity: 64 });
+    t.after(()=>keeper.stop());
+    await assert.rejects(keeper.ask('recent', [{ limit: 4 }]), /by a number of records/);
+    await assert.rejects(keeper.ask('drain', [0, 'many']), /by a number of records/);
+});
+
 test('a second block attached continues the first, and a cursor from it resolves', async t=>{
     const keeper = openKeeper({ follow: false, capacity: 64 });
     t.after(()=>keeper.stop());
