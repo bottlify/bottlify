@@ -17,6 +17,7 @@ import { FORMATS, convertRow, formatOf, putRow, rowBytes } from './formats.js';
 import { GUID } from './layout.js';
 import { PALETTE_TYPE, medianCut, predefinedPalette } from './palettes.js';
 import { bgraOf, convertedSource, flippedSource, heldSource, scaledSource } from './sources.js';
+import { liesIn } from '../../../system/buffer-now.js';
 
 /** @param {string} name */
 const container = name=>/** @type {import('./frames.js').Container} */ (
@@ -82,7 +83,7 @@ test('a multi-image icon keeps only small PNG payloads between uses', async()=>{
     file.fill(0);
     frames[0].storage?.hold();
     frames[1].storage?.hold();
-    assert.equal(frames[0].pixels.buffer === run.memory.buffer, true);
+    assert.ok(liesIn(frames[0].pixels, run.memory));
     assert.equal(frames[0].pixels.length, 32 * 32 * 4);
     frames[0].pixels[3] = 0;
     assert.equal(frames[1].pixels[3], 255);
@@ -494,7 +495,7 @@ test('every WIC decoder writes its final plane in one run placement, even on reu
             const source = Uint8Array.from(data);
             const image = decodeContainer(codec, source, run);
             const actual = image.frames[0].pixels;
-            assert.equal(actual.buffer === run.memory.buffer, true, codec.name);
+            assert.ok(liesIn(actual, run.memory), codec.name);
             assert.equal(calls, 1, codec.name);
             assert.equal(run.count(), 1);
             source.fill(0);

@@ -23,6 +23,7 @@ import { readIntoBy, writeAt } from './vfs.js';
 import { buildExe } from '../../../../../../tools/fixtures/make-pe.mjs';
 import { argBytesOf } from '../../../system/signature.js';
 import { Walked } from '../../../system/walked.js';
+import { liesIn } from '../../../system/buffer-now.js';
 
 const testRun = await createMemory({ memory: { hot: 16 << 20 } });
 
@@ -618,8 +619,9 @@ test('CreateFileMappingA argBytes accounts for the name', ()=>{
 });
 
 test('unmapping an address nobody was given fails', ()=>{
-    const { fns } = setup();
+    const { fns, errors } = setup();
     assert.equal(fns.UnmapViewOfFile.handler([0x1234]), 0);
+    assert.equal(errors.at(-1), 487, 'ERROR_INVALID_ADDRESS (Wine\'s virtual.c)');
 });
 
 test('a view of a file whose bytes are not here yet is answered when they are', async()=>{
@@ -1390,7 +1392,7 @@ for (const cold of [false, true])
                 [handle, 1, 0x300, 48, 0x340]), 0);
             assert.equal(dword(bytes, 0x300 + 40), input.length);
             const held = handles.get(handle)?.object.image;
-            assert.equal(held.headers.buffer, run.memory.buffer);
+            assert.ok(liesIn(held.headers, run.memory));
             assert.equal(run.count(), 2);
             held.dispose();
             run.close();

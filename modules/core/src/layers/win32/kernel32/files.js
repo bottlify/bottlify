@@ -1569,7 +1569,9 @@ export function createFileFunctions(host){
      * dangling one the place it names, which a create then makes.
      *
      * @param {string} path @param {any} entry  `files.stat(path)`
-     * @returns {{ path: string, error?: undefined } | { error: number, path?: undefined }}
+     * @returns {{ path: string, reached?: string, error?: undefined }
+     *     | { error: number, path?: undefined }}  `reached`: the directory a link stands for,
+     *     which a deletion by the handle is of
      */
     const throughReparse = (path, entry)=>{
         let at = path;
@@ -1579,7 +1581,7 @@ export function createFileFunctions(host){
             const tag = here?.exists ? here.reparseTag ?? 0 : 0;
             if (tag === 0)
             {
-                return { path: here?.isDirectory ? path : at };
+                return here?.isDirectory ? { path, reached: at } : { path: at };
             }
             if (unhandledTag(tag))
             {
@@ -1600,6 +1602,14 @@ export function createFileFunctions(host){
         }
         return { error: ERROR_CANT_RESOLVE_FILENAME };
     };
+
+    /**
+     * What a handle's deletion removes: the directory a link led it to, the link by a handle of
+     * its own (FILE_FLAG_OPEN_REPARSE_POINT).
+     *
+     * @param {any} file @returns {string}
+     */
+    const removedBy = file=>String(file.reached ?? file.path);
 
     /**
      * Whether the last name of a path holds a wildcard: no file or directory
@@ -3336,8 +3346,9 @@ export function createFileFunctions(host){
                 return { error: ERROR_SHARING_VIOLATION };
             }
             const handle = host.handles.open('file',
-                { path, node: null, directory: true, read: false, write: false, position: 0,
-                    held: hold.held, ...deleteOnClose ? { deleteOnClose } : {},
+                { path, reached: landed?.reached, node: null, directory: true, read: false,
+                    write: false, position: 0, held: hold.held,
+                    ...deleteOnClose ? { deleteOnClose } : {},
                     // A folder watched through a completion port is opened so.
                     ...((flags >>> 0) & FILE_FLAG_OVERLAPPED) !== 0 ? { overlapped: true } : {} },
                 mappedAccess('file', rights | implied | (deleteOnClose ? DELETE : 0)));
@@ -3808,6 +3819,7 @@ export function createFileFunctions(host){
         {
             return STATUS.IO_REPARSE_DATA_INVALID;
         }
+        /** @type {ReturnType<typeof throughReparse>} */
         const landed = found?.reparseTag && !literal ? throughReparse(path, found) : { path };
         if (landed.error !== undefined)
         {
@@ -3839,7 +3851,8 @@ export function createFileFunctions(host){
                 return STATUS_SHARING_VIOLATION;
             }
             return opened(host.handles.open('directory',
-                { path, held: hold.held, ...deleteOnClose ? { deleteOnClose } : {} }), FILE_OPENED);
+                { path, reached: landed.reached, held: hold.held,
+                    ...deleteOnClose ? { deleteOnClose } : {} }), FILE_OPENED);
         }
         if (directoryOnly)
         {
@@ -4184,7 +4197,7 @@ export function createFileFunctions(host){
             // POSIX semantics: the name goes with the handle that asked.
             if (closed?.posixDelete && closed.path !== undefined && !host.handles.holds?.(closed))
             {
-                files.remove(closed.path);
+                files.remove(removedBy(closed));
             }
             // A handle that deletes on close leaves the file pending while
             // other opens of it remain - a handle, or a section made from it -
@@ -4192,10 +4205,10 @@ export function createFileFunctions(host){
             if (closed?.deleteOnClose && closed.path !== undefined
                 && !host.handles.holds?.(closed))
             {
-                deletePending.set(foldName(String(closed.path)), String(closed.path));
+                deletePending.set(foldName(removedBy(closed)), removedBy(closed));
             }
             if (closed && deletePending.size > 0
-                && (closed.node || deletePending.has(foldName(String(closed.path ?? ''))))
+                && (closed.node || deletePending.has(foldName(removedBy(closed))))
                 && !host.handles.holds?.(closed))
             {
                 for (const [key, path] of [...deletePending])
@@ -5746,7 +5759,7 @@ export function createFileFunctions(host){
                 }
                 if (deleting)
                 {
-                    const entry = files.stat(file.path);
+                    const entry = files.stat(removedBy(file));
                     const ignoreReadOnly = type === FILE_INFO.DISPOSITION_EX
                         && (view.getUint32(0, true) & FILE_DISPOSITION_FLAG_IGNORE_READONLY) !== 0;
                     // A file a section maps, or a view of it, is not deleted.
@@ -5755,7 +5768,7 @@ export function createFileFunctions(host){
                     {
                         return { error: ERROR_ACCESS_DENIED, status: STATUS_CANNOT_DELETE };
                     }
-                    if (entry?.isDirectory && files.list(file.path, '*')
+                    if (entry?.isDirectory && !entry.reparseTag && files.list(file.path, '*')
                         .some(each=>each.name !== '.' && each.name !== '..'))
                     {
                         return ERROR_DIR_NOT_EMPTY;
@@ -5763,7 +5776,7 @@ export function createFileFunctions(host){
                 }
                 // Pending, the file opens no more, and goes with the last
                 // handle onto it; cleared through any handle, it stays.
-                const key = foldName(String(file.path));
+                const key = foldName(removedBy(file));
                 // FILE_DISPOSITION_ON_CLOSE sets or clears the open's
                 // delete-on-close itself, as FILE_FLAG_DELETE_ON_CLOSE set it.
                 if (type === FILE_INFO.DISPOSITION_EX
@@ -5779,7 +5792,7 @@ export function createFileFunctions(host){
                 }
                 else if (deleting)
                 {
-                    deletePending.set(key, String(file.path));
+                    deletePending.set(key, removedBy(file));
                 }
                 else
                 {

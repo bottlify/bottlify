@@ -103,6 +103,9 @@ flowchart TD
   What is hot is under the keeper's budget; the rest is on the disk, or fetched again.
 - **Synchronous handles** (`createSyncAccessHandle`) exist only in a worker. In return, a read from
   OPFS waits for nothing, and `ReadFile` on a block already fetched answers at once.
+- **A bottle's Windows** is kept with the session's registry, and a user's folders are on the
+  volume under both Windows' names, the files where they were first written
+  ([`process/profile-links.js`](../../modules/core/src/process/profile-links.js), A347).
 - **The session** is read and written asynchronously (`getFile`, `createWritable`).
 - **One writer:** every store above writes through one module, which says once how: a
   synchronous handle is taken in one place; a write the disk takes in part is a failure, as a

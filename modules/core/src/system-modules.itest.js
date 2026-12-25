@@ -220,6 +220,39 @@ for (const bits of /** @type {const} */ ([32, 64]))
         });
 }
 
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test(`a name that came with a later Windows is found on none before it (${bits} bits)`,
+        { timeout: 90000 }, async t=>{
+            const NAMES = ['Sleep', 'GetTickCount64', 'K32EnumProcesses', 'CreateFile2',
+                'VirtualAlloc2'];
+            const program = ()=>widthProgram(bits, {
+                imports: { 'KERNEL32.dll': ['GetModuleHandleA', 'GetProcAddress', 'ExitProcess'] },
+                data: { module: 8, none: 8, found: 8 },
+                text: { library: 'kernel32.dll', ...Object.fromEntries(NAMES.map(name=>
+                    [name, name])) },
+            }, w=>{
+                w.call('GetModuleHandleA', [addressOf('library')]);
+                w.keep('module');
+                for (const name of NAMES)
+                {
+                    w.call('GetProcAddress', [heldBy('module'), addressOf(name)]);
+                    w.keep('found');
+                    w.foldSame('found', 'none');
+                }
+                w.exit();
+            });
+            for (const [windows, absent] of /** @type {const} */ ([['winxp', [0, 1, 1, 1, 1]],
+                ['win7', [0, 0, 0, 1, 1]], ['win10', [0, 0, 0, 0, 0]]]))
+            {
+                const app = await createApp({ executable: program(), windows });
+                t.after(()=>app.dispose());
+                assert.equal(await app.run({ timeoutMs: 50000 }), absent.reduce(
+                    (/** @type {number} */ fold, each)=>fold * 31 + each, 0), windows);
+            }
+        });
+}
+
 test('a module whose code holds another\'s addresses places that one with it, and only then',
     { timeout: 120000 }, async t=>{
         /**

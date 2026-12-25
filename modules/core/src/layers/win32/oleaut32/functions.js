@@ -41,6 +41,7 @@ import {
 } from './varformat.js';
 import { compareStrings, decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
 import { dateOf, fieldsOf, rollYear } from './dates.js';
+import { doubleReal, putReal, singleReal } from './reals.js';
 import {
     compareExact, decimalBytes, exactOf, fitDecimal, readDecimal, round, roundNumber, toNumber,
 } from './varmath.js';
@@ -2215,10 +2216,10 @@ export function createAutomationFunctions(host){
                 return { text: bstr === 0 ? '' : guest.wstr(bstr, WHOLE) };
             }
             case VT_R4:
-                return { real: guest.f32(at) };
+                return singleReal(guest.u32(at));
             case VT_R8:
             case VT_DATE:
-                return { real: guest.f64(at) };
+                return doubleReal(guest.u32(at), guest.u32(at + 4));
             case VT_CY:
                 return { exact: { value: guest.i64(at), scale: 4 } };
             case VT_DECIMAL: {
@@ -2254,7 +2255,7 @@ export function createAutomationFunctions(host){
             guest.set16(pvar, VT_EMPTY);
             return outcome;
         }
-        const { type, integer, real, exact, text } = outcome;
+        const { type, integer, exact, text } = outcome;
         switch (type)
         {
             case VT_EMPTY:
@@ -2273,11 +2274,11 @@ export function createAutomationFunctions(host){
                 return writeVariant(pvar, type, cyBytes(exact?.value ?? 0n));
             case VT_R4:
                 return writeVariant(pvar, type,
-                    valueBytes(view=>view.setFloat32(0, Number(real), true)));
+                    valueBytes(view=>putReal(view, outcome, true)));
             case VT_R8:
             case VT_DATE:
                 return writeVariant(pvar, type,
-                    valueBytes(view=>view.setFloat64(0, Number(real), true)));
+                    valueBytes(view=>putReal(view, outcome, false)));
             default: {
                 const bits = 8 * (INTEGER_BYTES.get(type) ?? 4);
                 return writeVariant(pvar, type, valueBytes(view=>view.setBigUint64(0,
@@ -2401,7 +2402,7 @@ export function createAutomationFunctions(host){
             case VT_UI4: return variantValue(type, { integer: BigInt(args[0] >>> 0) });
             case VT_I8: return variantValue(type, { integer: view.getBigInt64(0, true) });
             case VT_UI8: return variantValue(type, { integer: view.getBigUint64(0, true) });
-            case VT_R4: return variantValue(type, { real: view.getFloat32(0, true) });
+            case VT_R4: return variantValue(type, singleReal(args[0]));
             case VT_CY:
                 return variantValue(type,
                     { exact: { value: view.getBigInt64(0, true), scale: 4 } });
@@ -2414,7 +2415,7 @@ export function createAutomationFunctions(host){
             case VT_BSTR:
                 return wholeAddress(args[0]) === 0 ? DISP_E_TYPEMISMATCH
                     : variantValue(type, { text: guest.wstr(wholeAddress(args[0]), WHOLE) });
-            default: return variantValue(type, { real: view.getFloat64(0, true) });
+            default: return variantValue(type, doubleReal(args[0], args[1] ?? 0));
         }
     };
 
@@ -2431,9 +2432,9 @@ export function createAutomationFunctions(host){
             case VT_DECIMAL: return /** @type {Uint8Array} */ (
                 decimalBytes(/** @type {import('./varmath.js').Exact} */ (value.exact)));
             case VT_CY: return cyBytes(value.exact?.value ?? 0n);
-            case VT_R4: return valueBytes(view=>view.setFloat32(0, Number(value.real), true));
+            case VT_R4: return valueBytes(view=>putReal(view, value, true));
             case VT_R8:
-            case VT_DATE: return valueBytes(view=>view.setFloat64(0, Number(value.real), true));
+            case VT_DATE: return valueBytes(view=>putReal(view, value, false));
             default: return valueBytes(view=>view.setBigUint64(0,
                 BigInt.asUintN(64, value.integer ?? 0n), true));
         }

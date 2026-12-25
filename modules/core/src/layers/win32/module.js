@@ -16,8 +16,8 @@ import { createRunRegistry, directxOf } from './run-registry.js';
 import { createDebugFunctions } from './kernel32/debug.js';
 import { DEBUG_EVENT, attachEvents, createDebuggerFunctions } from './kernel32/debug-events.js';
 import {
-    ALIGNMENT_64, GLOBAL_MEMORY, GUARD_PAGES, IMAGE_MAPPED, PAGE_STATE, PROCESS_ALLOCATE, STACKS,
-    TABLES, createHeapAllocator, createHeapFunctions,
+    ALIGNMENT_64, GLOBAL_MEMORY, GUARD_PAGES, IMAGE_MAPPED, PAGE_STATE, PLACEHOLDERS,
+    PROCESS_ALLOCATE, STACKS, TABLES, createHeapAllocator, createHeapFunctions,
 } from './kernel32/heap.js';
 import { createProcessFunctions, createThreadState, PERFORMANCE_FREQUENCY }
     from './kernel32/process.js';
@@ -4417,6 +4417,8 @@ export function createWin32Module(){
                         // A child's views, unmapped where the child runs.
                         processTarget,
                         askChild,
+                        placeholders: ()=>/** @type {any} */ (
+                            libraries['KERNEL32.dll'])[PLACEHOLDERS],
                         pointerSize,
                         machine64,
                         divergence: config?.divergence,
@@ -7267,7 +7269,7 @@ export function createWin32Module(){
                     modules.find(library)?.addressOf?.(name) ?? 0,
                 kernel32: ()=>libraries['KERNEL32.dll'],
                 kernel32Address: (/** @type {string} */ name)=>
-                    modules.find('KERNEL32.dll')?.addressOf?.(name) ?? 0,
+                    modules.find('KERNEL32.dll')?.ownAddressOf?.(name) ?? 0,
                 allocateCode: (/** @type {number} */ bytes)=>heap.allocateCode(bytes),
                 wallNow: ()=>kernel.wallNow(),
                 setRegisters, ...floatResults ? { fpu: floatResults } : {} });

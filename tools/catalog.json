@@ -1432,6 +1432,20 @@
    ]
   },
   {
+   "path": "tools/checks/check-export-releases.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "Is every function Windows has only since a later release dated, so that no earlier Windows is given it?",
+   "command": "node tools/checks/check-export-releases.mjs",
+   "tests": [
+    "tools/checks/check-export-releases.test.js"
+   ],
+   "parts": [
+    "tools/checks/export-releases.json"
+   ]
+  },
+  {
    "path": "tools/checks/check-float-copies.mjs",
    "category": "checks",
    "kind": "check",
@@ -2024,6 +2038,17 @@
    "command": "npm run check:boundaries",
    "tests": [
     "tools/checks/check-wide-limits.test.js"
+   ]
+  },
+  {
+   "path": "tools/checks/check-buffer-identity.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "Whether two views are of one memory is asked of the memory, not told by their buffers, of which a shared memory that grew has several",
+   "command": "npm run check:boundaries",
+   "tests": [
+    "tools/checks/check-buffer-identity.test.js"
    ]
   },
   {

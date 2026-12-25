@@ -22,6 +22,7 @@ import { CodecError, WINCODEC } from './frames.js';
 import { PixelWork } from './sources.js';
 import { guestOver, piecesVolume } from '../common/guest.fixture.js';
 import { encodeBmp } from '../gdiplus/codecs.js';
+import { liesIn } from '../../../system/buffer-now.js';
 
 const S_OK = 0;
 const E_INVALIDARG = 0x80070057 | 0;
@@ -707,7 +708,7 @@ test('GIF frame handles share one expansion until the last release', async()=>{
         assert.equal(await t.call(handle, 'CopyPixels', [0, 32, size, out]), S_OK);
         assert.ok(t.guest.snapshot(out, size).every(value=>value === 1));
         assert.equal(frames[1].storage.bytes, cold + size);
-        assert.equal(frames[1].pixels.buffer, run.memory.buffer);
+        assert.ok(liesIn(frames[1].pixels, run.memory));
         assert.equal(frames[0].storage.bytes, cold);
         t.records.get(handle).object.release();
         assert.equal(frames[1].storage.bytes, handle === first ? cold + size : cold);

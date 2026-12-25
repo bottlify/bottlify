@@ -102,6 +102,7 @@ test('every status translated here answers what Wine\'s ntdll error tests expect
         [STATUS.NO_MEMORY, 8],
         [STATUS.ACCESS_DENIED, 5],
         [STATUS.DLL_NOT_FOUND, 126],
+        [STATUS.ENTRYPOINT_NOT_FOUND, 127],
         [STATUS.DLL_INIT_FAILED, 1114],
         [STATUS.INVALID_PIPE_STATE, 230],
         [STATUS.NOT_A_REPARSE_POINT, 4390],

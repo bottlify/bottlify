@@ -8,8 +8,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { guestOver } from '../common/guest.fixture.js';
 import { createMixer } from '../../audio/output/mixer.js';
-import { DEVICE_LEAD_MS, mixBlock, playedTable } from '../../audio/output/mix.js';
-import { soundMemory } from '../../audio/output/sound.fixture.js';
+import { DEVICE_LEAD_MS, mixBlock } from '../../audio/output/mix.js';
+import { playedIn, soundMemory } from '../../audio/output/sound.fixture.js';
 import { bytesMadeIn } from '../../graphics/opengl/allocation-by-file.fixture.js';
 import { createPlayer } from './player.js';
 
@@ -25,7 +25,7 @@ function playing(){
     /** @type {string[]} */
     const told = [];
     const mixer = createMixer({ made: soundMemory(), now: ()=>now });
-    const played = playedTable(mixer.table);
+    const played = playedIn(mixer.table);
     const block = new Float32Array(480 * 2);
     const player = createPlayer({ guest: guestOver(new Uint8Array(0x10000)), now: ()=>now,
         gain: ()=>1, output: ()=>mixer });
