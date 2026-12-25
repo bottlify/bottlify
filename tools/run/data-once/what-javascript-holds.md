@@ -63,6 +63,17 @@ held twice, the cells and the first bytecode are in both. It is what a part cost
 JavaScript whole gives back its compiled code and this: win32's 2,959 KB some 13 to 18 MB, OpenGL's 2,100 some 9 to 13,
 the emitter's 1,448 some 7 to 9, each over all the threads that load it.
 
+TWO PRICES WERE MEASURED, of different scripts. The Safari and the signatures sessions, each apart, loaded core-program with
+its imports, 4 MB: about 9 MB for each MB, 35 to 36 before a program starts. That script makes its tables as it loads;
+the DLLs above mostly declare functions. So win32's part is 13 to 18 MB by the lower price and up to some 26 by the higher
+(its 2.5 MB there at the start perhaps 20, by share of text): by part it was not measured.
+
+## Checked
+
+The signatures session added up 98c5f7558 by itself, with other lines between the parts: 275.0 MB in all, 115.3, 100.0,
+53.1 and 6.5 by thread, and the same by part: emitter 76.8 without the wasm encoder (82 here with it), OpenGL 47.0,
+Cellar 25.5, win32 13.0, WebGPU 10.3. Lines agree but for what is counted as made by a build.
+
 ## What is wrong or missing in it
 
 - One function's code holds what was inlined into it, so a part pays for others' small functions: Cellar's and the
