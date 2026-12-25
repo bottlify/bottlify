@@ -194,10 +194,12 @@ if (isMain(import.meta.url))
             const byPlace = (/** @type {typeof rows} */ part, /** @type {number} */ most)=>
                 [...Map.groupBy(part, ({ kind, place })=>`${kind.padEnd(13)}  ${place}`)]
                     .sort(([, a], [, b])=>sum(b) - sum(a)).slice(0, most);
-            console.log(`thread ${thread}: ${mb(sum(list) - sum(alone)).trim()} MB; ${alone.length}`
+            const cells = list.filter(({ kind })=>kind !== 'a count alone');
+            const taken = mb(sum(cells)).trim();
+            console.log(`thread ${thread}: ${taken} MB; ${alone.length}`
                 + ' times a buffer that was there told its length again, last here');
-            for (const [place, made] of [...byPlace(list.filter(({ kind })=>kind !== 'a count alone'),
-                number(argv, '--top', 30)), ...byPlace(alone, 5)])
+            for (const [place, made] of [...byPlace(cells, number(argv, '--top', 30)),
+                ...byPlace(alone, 5)])
             {
                 console.log(`${mb(sum(made))}${windows.map(window=>
                     mb(sum(made.filter(inside(window))))).join('')} ${
