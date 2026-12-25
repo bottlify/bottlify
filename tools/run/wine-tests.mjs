@@ -639,7 +639,8 @@ async function filesUnder(host, guest){
  * run ended from outside still reports how far it got.
  *
  * @param {string} exePath @param {string} test
- * @param {{ timeout: number, corkConfig: object, volume?: string, windows?: string }} settings
+ * @param {{ timeout: number, corkConfig: object, volume?: string, windows?: string,
+ *     engine?: 'jsc' | 'v8' }} settings
  */
 async function runChild(exePath, test, settings){
     const send = (/** @type {any} */ message)=>new Promise(resolve=>{
