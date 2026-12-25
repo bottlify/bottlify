@@ -34,6 +34,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { REPO_ROOT, isMain, option } from '../lib/common.mjs';
+import { tickScript } from '../lib/thread-ticks.mjs';
 import { fakeGpuModule } from '../lib/fake-gpu.mjs';
 import { serveStatic } from '../lib/server.mjs';
 import { ensureEntry } from './play.mjs';
@@ -41,6 +42,8 @@ import { settingsOf } from './play/modes.js';
 import { sumOf } from './phone-stand/ledger.js';
 
 const PAGE = fileURLToPath(new URL('./phone-stand/', import.meta.url));
+/** The workers whose timers are listened for: the engine's thread, and a program's own. */
+const ENGINE = ['engine', 'program.engine', 'process'];
 /** Seconds a run has to come to its level, where the queue does not say. */
 const LOAD_MOST_S = 600;
 /** A run left by hand is tried so many times over in all. */
@@ -51,9 +54,10 @@ const LEFT_MOST = 20;
  *     mount?: any, address?: string, seconds?: number, times?: number,
  *     loadMost?: number, fresh?: boolean }} Asked
  * @typedef {{ asked: number, time: number, end: string | null, last: any, ledger: any,
- *     before?: any, read?: Record<string, number>, hidden?: boolean }} Run  `end`: null while it is
+ *     before?: any, read?: Record<string, number>,
+ *     ticks?: Record<string, import('../lib/thread-ticks.mjs').Ticks>, hidden?: boolean }} Run  `end`: null while it is
  *     under way, `last`: its last line, `ledger`: the last it told, `before`: the one before that,
- *     `read`: the files read between the two
+ *     `read`: the files read between the two, `ticks`: its threads' timers, as last told
  */
 
 /**
@@ -120,6 +124,7 @@ export function standQueue(asked, runs = []){
             {
                 Object.assign(of, { before: of.ledger, ledger: line.ledger, read: line.read });
             }
+            of.ticks = line.ticks ?? of.ticks;
             of.hidden = line.visible === undefined ? of.hidden : !line.visible;
             of.end = line.end ?? null;
             return true;
@@ -154,12 +159,17 @@ function describeLastSecond({ before, ledger, read = {} }){
         more('regions')} regions more, ${more('modules')} modules, told ${grown} MB more`;
 }
 
+/** The longest silence of each thread's timers. @param {Run['ticks']} ticks */
+const describeTicks = (ticks = {})=>(Object.keys(ticks).length === 0 ? ''
+    : `; timers silent at the longest: ${Object.entries(ticks).map(([name, { longestMs }])=>
+        `${name} ${(longestMs / 1000).toFixed(1)} s`).join(', ')}`);
+
 /** A run a line. @param {Asked[]} asked @param {Run[]} runs */
 export const describeRuns = (asked, runs)=>runs.map(run=>{
     const { asked: index, time, end, last, ledger } = run;
     const why = last.why ? ` (${last.why.split('\n')[0].slice(0, 160)})` : '';
     return `${asked[index].name} ${time}: ${end ?? 'under way'}, ${last.stage} at ${
-        (last.t / 1000).toFixed(0)} s${why}; ${describeLedger(ledger)}${
+        (last.t / 1000).toFixed(0)} s${why}; ${describeLedger(ledger)}${describeTicks(run.ticks)}${
         end === 'fallen' ? describeLastSecond(run) : ''}`;
 }).join('\n');
 
@@ -209,8 +219,11 @@ async function main(argv){
     const before = argv.includes('--fake-gpu') ? join(out, 'fake-gpu.js') : null;
     before && writeFileSync(before, await fakeGpuModule());
     const server = await serveStatic({ sandboxDir: PAGE,
-        script: (path, code)=>(before && /^\/build\/.*worker\.js$/.test(path)
-            ? `import '/fake-gpu.js';${code}` : code),
+        script(path, code){
+            const [, worker] = /^\/build\/\d+\/([\w.]+)\.worker\.js$/.exec(path) ?? [];
+            return !worker ? code : `${before ? 'import \'/fake-gpu.js\';' : ''}${
+                ENGINE.includes(worker) ? tickScript(worker) : ''}${code}`;
+        },
         srcDir: join(REPO_ROOT, 'modules', 'core', 'src'), coi: true,
         port: Number(option(argv, '--port', '8099')),
         extra: [{ prefix: '/bundles/', root: bundles },

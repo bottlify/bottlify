@@ -337,7 +337,7 @@
    ],
    "sample": "gdi 1: fallen, first frame at 8 s; told 264 MB: memory 264 (cache 1), modules 0, card's buffers - and textures -\ngdi 2: done, level at 12 s; told 264 MB: memory 264 (cache 1), modules 0, card's buffers - and textures -",
    "source": "headless Chromium 159 on Linux, the gdi frames program, its first page crashed over CDP, 2026-12-25; no phone yet",
-   "read": "`fallen`: the browser closed the tab, after the line told. `left`: by hand or in the background, and it is run again. `no level`: it did not begin to play in `loadMost` seconds. `told` is what our engine says it holds, not what the phone counts: the difference is the browser's own. `-`: that build or that moment did not say. Staging and the card's memory by holder are only in a build made with --diagnostics. A line a second: what was made in the last second before a fall is not in it."
+   "read": "`fallen`: the browser closed the tab, after the line told. `left`: by hand or in the background, and it is run again. `no level`: it did not begin to play in `loadMost` seconds. `told` is what our engine says it holds, not what the phone counts: the difference is the browser's own. `-`: that build or that moment did not say. Staging and the card's memory by holder are only in a build made with --diagnostics. A line a second: what was made in the last second before a fall is not in it. `timers silent`: how long a thread of the engine did not come back to its event loop, 0.1 to 0.3 s in Chrome with Doom 3 in its level."
   },
   {
    "path": "tools/run/play.mjs",
@@ -2667,6 +2667,17 @@
    "command": "",
    "tests": [
     "tools/lib/jsc-places.test.js"
+   ]
+  },
+  {
+   "path": "tools/lib/thread-ticks.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "Whether the timers of an engine's threads come while a program plays, and their longest silence",
+   "command": "",
+   "tests": [
+    "tools/lib/thread-ticks.test.js"
    ]
   },
   {

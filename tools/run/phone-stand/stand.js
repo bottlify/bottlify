@@ -12,6 +12,7 @@
 
 import { formatsOf, ledgerOf, readSince, sumOf } from './ledger.js';
 import { settingsOf } from '../play/modes.js';
+import { listenToTicks } from '../../lib/thread-ticks.mjs';
 import { openingOf } from '../../lib/run-opening.mjs';
 import { openFrameClock } from '../../../modules/core/src/host/frame-clock.js';
 
@@ -38,6 +39,8 @@ const post = (path, body)=>fetch(path, { method: 'POST', body: JSON.stringify(bo
     keepalive: true });
 
 let stage = 'page';
+/** Before a worker is opened, so that its first tick is heard. */
+const ticks = listenToTicks();
 /** @type {any} */
 let app = null;
 let over = false;
@@ -99,7 +102,7 @@ async function light(){
 /**
  * A line a second, whatever the engine is doing: what it holds is asked of it one answer at a
  * time, and a line says how old the last one is.
- * @param {() => { frames: number, files?: number }} seen
+ * @param {() => Promise<{ frames: number, files?: number }>} seen
  */
 function follow(seen){
     /** @type {Record<string, number> | null} */
@@ -144,17 +147,16 @@ function follow(seen){
         }
         // An answer that comes at once goes with this second: a fall is told by the last line.
         await Promise.race([ask(), sleep(ANSWER_MS)]);
-        const now = { at: performance.now() - began, ...seen() };
+        const now = { at: performance.now() - began, ...await seen() };
         seconds.push(now);
-        const opening = playsFrom === null ? openingOf(seconds) : null;
-        if (opening)
-        {
-            playsFrom = opening.at;
-            enter('level');
-        }
+        // Told anew each second: a loading screen may look like play till the load goes on.
+        const opening = openingOf(seconds);
+        (opening === null) === (playsFrom === null) || enter(opening ? 'level' : 'load again');
+        playsFrom = opening?.at ?? null;
         const age = ledger ? Math.round(performance.now() - answeredAt) : null;
         line({ second: seconds.length, frames: now.frames, files: now.files ?? null, ledger,
-            ledgerAge: age, read, ...formats && seconds.length % FORMATS_S === 0
+            ledgerAge: age, read, ticks: ticks.read(),
+            ...formats && seconds.length % FORMATS_S === 0
                 ? { formats } : {}, wrong: [...wrong.values()].reduce((sum, one)=>sum + one, 0) });
         show(`${document.title}\n${stage}, ${seconds.length} s, ${now.frames} frames\n${
             ledger ? `${(sumOf(ledger) / 1048576).toFixed(0)} MB told, ${age} ms ago` : ''}`);
@@ -179,7 +181,7 @@ async function play(asked){
     const executable = new Uint8Array(await (await fetch(`${base}/entry`)).arrayBuffer());
     enter('engine loaded');
     const build = `/build/${asked.build}`;
-    const { createApp, createLogReader, openSpeaker } = await import(`${build}/core.js`);
+    const { createApp, openSpeaker } = await import(`${build}/core.js`);
     const root = /^c:\\(.*)$/i.exec(manifest.root ?? '');
     const prefix = root ? root[1].replace(/\\+$/, '') : 'App';
     const imagePath = `C:\\${prefix ? `${prefix}\\` : ''}${manifest.entry}`;
@@ -209,8 +211,6 @@ async function play(asked){
     app.on('message-box', (/** @type {any} */ box)=>app.answerMessageBox(box.id,
         box.defaultButton));
     app.on('loss', (/** @type {any} */ { api, detail })=>note(`${api}: ${detail}`));
-    const memory = app.log.memory();
-    const reader = memory && createLogReader ? createLogReader({ memory }) : null;
     app.on('frame', ()=>{
         stage === 'run' && enter('first frame');
     });
@@ -219,8 +219,10 @@ async function play(asked){
     // The clock each frame is written into; there is none before a program has started.
     const range = await app.frameClock();
     const clock = range && openFrameClock(range);
-    const { level } = follow(()=>({ frames: clock?.read(0, []) ?? 0,
-        files: reader?.counters('filesystem')?.opened }));
+    const { level } = follow(async()=>({ frames: clock?.read(0, []) ?? 0,
+        // Of the process on the screen, which with several at once is not the first one's log.
+        files: (await Promise.race([app.log.counters('filesystem'),
+            sleep(ANSWER_MS)]))?.opened }));
     ran.then((/** @type {number} */ code)=>finish('exited', { code }),
         (/** @type {any} */ e)=>finish('failed', { why: String(e?.message ?? e) }));
     for (;;)

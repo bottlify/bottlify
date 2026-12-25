@@ -490,7 +490,7 @@ gdi 1: fallen, first frame at 8 s; told 264 MB: memory 264 (cache 1), modules 0,
 gdi 2: done, level at 12 s; told 264 MB: memory 264 (cache 1), modules 0, card's buffers - and textures -
 ```
 
-From `headless Chromium 159 on Linux, the gdi frames program, its first page crashed over CDP, 2026-12-25; no phone yet`. `fallen`: the browser closed the tab, after the line told. `left`: by hand or in the background, and it is run again. `no level`: it did not begin to play in `loadMost` seconds. `told` is what our engine says it holds, not what the phone counts: the difference is the browser's own. `-`: that build or that moment did not say. Staging and the card's memory by holder are only in a build made with --diagnostics. A line a second: what was made in the last second before a fall is not in it.
+From `headless Chromium 159 on Linux, the gdi frames program, its first page crashed over CDP, 2026-12-25; no phone yet`. `fallen`: the browser closed the tab, after the line told. `left`: by hand or in the background, and it is run again. `no level`: it did not begin to play in `loadMost` seconds. `told` is what our engine says it holds, not what the phone counts: the difference is the browser's own. `-`: that build or that moment did not say. Staging and the card's memory by holder are only in a build made with --diagnostics. A line a second: what was made in the last second before a fall is not in it. `timers silent`: how long a thread of the engine did not come back to its event loop, 0.1 to 0.3 s in Chrome with Doom 3 in its level.
 
 ### Play a bottle from this checkout, with nothing else set up
 
@@ -1862,6 +1862,7 @@ From `garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25`
 - [`lib/webkit-threads.mjs`](lib/webkit-threads.mjs) - Where each worker of a WebKit page stands when no frame comes: its wait in the kernel and its stack by gdb, nothing put into the page (`webkit.mjs --stands S`)
 - [`lib/heap-sites.mjs`](lib/heap-sites.mjs) - V8's sampling heap profile summed by the JS function that allocated, a built-in's bytes its caller's, over a window or between two readings, as rows and as a report's lines
 - [`lib/jsc-places.mjs`](lib/jsc-places.mjs) - Where JavaScriptCore makes objects in a source, and the source with a counter at every function and block
+- [`lib/thread-ticks.mjs`](lib/thread-ticks.mjs) - Whether the timers of an engine's threads come while a program plays, and their longest silence
 - [`lib/shipped-form.mjs`](lib/shipped-form.mjs) - The engine's sources run in node as the build writes them for a player, the places still told by the sources' lines
 - [`lib/shipped-form-make.mjs`](lib/shipped-form-make.mjs) - Writes those forms, in a process apart from the one measured
 - [`lib/node-heaps.mjs`](lib/node-heaps.mjs) - V8's sampling heap profiler on this thread and every worker of a node run, read while they run

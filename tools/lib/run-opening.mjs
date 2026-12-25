@@ -20,6 +20,11 @@
 const PLAYS = 10;
 /** A second is of a load that has more than this share of all the files opened in it. */
 const LOADS = 0.001;
+/**
+ * Frames in each second of play of a run that opened no file, where files tell of no load: a
+ * loading screen draws one now and then, and a burst.
+ */
+const SHOWS = 5;
 /** The share of a stretch's seconds that may be otherwise: a file opened in play, a long frame. */
 const OTHERWISE = 0.2;
 
@@ -53,7 +58,7 @@ export function openingOf(seconds, named = null){
         const opened = files[files.length - 1] - files[0];
         const plays = seconds.map((now, n)=>n > 0
             && files[n] - files[n - 1] <= opened * LOADS
-            && now.frames > seconds[n - 1].frames);
+            && now.frames - seconds[n - 1].frames >= (opened > 0 ? 1 : SHOWS));
         // The longest run of seconds up to the end that is play all but for a few.
         let otherwise = 0;
         for (let n = plays.length - 1; n > 0; n--)

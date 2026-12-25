@@ -77,3 +77,10 @@ test('an engine that does not publish the files opened is told of, not the progr
     assert.equal(opening?.at, 51_000, 'a line of the program\'s own needs no files');
     assert.match(describeOpening(seconds, opening), /BEGAN TO PLAY at 51 s/);
 });
+
+test('a run that opened no file begins to play where frames flow, not by its loading screen', ()=>{
+    // Doom 3's, its files counted in another process: a burst, and one or two a second.
+    const loads = run([4, 40, 0], [2, 1200, 0], [30, 1, 0], [8, 3, 0]);
+    assert.equal(openingOf(loads), null);
+    assert.equal(openingOf(run([4, 40, 0], [2, 1200, 0], [30, 1, 0], [20, 40, 0]))?.at, 37_000);
+});
