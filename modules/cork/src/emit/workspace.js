@@ -36,6 +36,8 @@ const doubles = new Array(VIEWS / 4);
  * @typedef {{ buffer: ArrayBufferLike, offset: number, bytes: number }} Range
  * @typedef {(bytesNeeded: number) => Range} Grow
  * @typedef {(offset: number) => void} Give
+ */
+/**
  * @typedef {{ memory: WebAssembly.Memory,
  *     place: (bytes: number, options?: { wait?: boolean, name?: string }) => number,
  *     give: (at: number) => void,
