@@ -621,6 +621,7 @@ const isDepthFormat = format=>FORMAT_INFO[format] !== undefined && FORMAT_INFO[f
  * @property {boolean} [rectangleBump]  The renderer's (`createRenderer`).
  * @property {boolean} [keepConstantBlocks]  The renderer's (`createRenderer`).
  * @property {boolean} [keepSampled]  The renderer's, as well.
+ * @property {boolean} [keepStates]  The renderer's, as well.
  * @property {boolean} [verifyDynamic]  The renderer's (`createRenderer`).
  * @property {boolean} [drawsNothing]  Nothing is drawn on purpose (the graphics
  *     setting `draw: false`): an occlusion query without a renderer counts every
@@ -689,7 +690,7 @@ export function createDirect3D9(options = {}){
         occlusionCounted, countsInGuest, storeCount,
         drawsFrom, drawReads, playedFirst, leftStorage, rectangleBump, drawsNothing,
         watchWrites, lastWrite, indexReads, tookIn,
-        keepConstantBlocks, keepSampled, verifyDynamic, texelCache, scratches, holds,
+        keepConstantBlocks, keepSampled, keepStates, verifyDynamic, texelCache, scratches, holds,
         gone, ...caps
     } = options;
     /** @type {DeviceCaps} */
@@ -703,7 +704,7 @@ export function createDirect3D9(options = {}){
         occlusionCounted, countsInGuest, storeCount,
         drawsFrom, drawReads, playedFirst, leftStorage, rectangleBump, drawsNothing,
         watchWrites, lastWrite, indexReads, tookIn,
-        keepConstantBlocks, keepSampled, verifyDynamic, texelCache, scratches, holds,
+        keepConstantBlocks, keepSampled, keepStates, verifyDynamic, texelCache, scratches, holds,
         storage: createRoom({ allocate: guestMemory, free: giveBack,
             lost: detail=>divergence?.('Direct3D 9', detail, 'loss') }),
     };
@@ -1091,6 +1092,9 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
     let bindingVersion = 0;
     /** The bindings that were textures. */
     let textureVersion = 0;
+    /** Raised where a stream past the first may be read at another stride, or any at another
+     * frequency. */
+    let streamsVersion = 0;
 
     /** @type {Map<number, Map<number, number>>} stage -> its states, made on first touch */
     let stageStates = new Map();
@@ -1259,6 +1263,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             compressedTextures: caps.compressedTextures,
             keepConstantBlocks: services.keepConstantBlocks,
             keepSampled: services.keepSampled,
+            keepStates: services.keepStates,
         })
         : null;
     // Made before the device's surfaces, which may find no room.
@@ -1900,6 +1905,9 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         },
         get textureVersion(){
             return textureVersion;
+        },
+        get streamsVersion(){
+            return streamsVersion;
         },
         get material(){
             return material;
@@ -2644,6 +2652,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         pixelConstants.clear();
         streams.clear();
         streamFrequencies.clear();
+        streamsVersion++;
         textures.clear();
         indices = rebound(indices, null);
         baseVertexIndex = 0;
@@ -4239,8 +4248,12 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 return D3D_OK;
             }
             // Another buffer at the stride the stream had is a binding: a
-            // preparation reads the stride, never the buffer.
-            const sameStride = !buffer || bound.stride === stride;
+            // preparation reads the stride, never the buffer. A stream with
+            // none is read at a stride of zero, but for the first, whose
+            // stride each draw names.
+            const sameStride = index === 0 ? !buffer || bound.stride === stride
+                : (bound.buffer ? bound.stride : 0) === (buffer ? stride : 0);
+            streamsVersion += sameStride || index === 0 ? 0 : 1;
             bound.buffer = rebound(bound.buffer, buffer ?? null);
             if (buffer)
             {
@@ -4292,6 +4305,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 return D3D_OK;
             }
             streamFrequencies.set(index, frequency >>> 0);
+            streamsVersion++;
             return stateChanged(false);
         },
 
@@ -5564,6 +5578,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             }
             applyRecord(record, view);
             drawStateVersion++;
+            streamsVersion++;
             return D3D_OK;
         },
     });

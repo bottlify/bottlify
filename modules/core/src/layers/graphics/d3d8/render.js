@@ -1913,6 +1913,9 @@ const INVERSE = new Float64Array(9);
  *     once per draw. Whoever keys a preparation by a binding names it apart.
  * @property {number} [textureVersion]
  *     Raised by every texture bound that `stateVersionBesideTextures` does not count.
+ * @property {number} [streamsVersion]
+ *     Raised where a stream past the first may be read at another stride, or any at another
+ *     frequency; `stateVersionBesideTextures` is raised then too. Absent, both are read afresh.
  * @property {Material} material
  * @property {boolean} [normalsByWorld]
  *     A device of Direct3D 1 to 6: its normals move by the world matrix itself
@@ -3482,6 +3485,8 @@ const CLEAR_STRIDE = 20;
  *     its own: the gate's second path.
  * @property {boolean} [keepSampled]  Whether a shader draw that samples what the last did takes
  *     its answers (`LastSampled`, the default) or works them out: the gate's second path.
+ * @property {boolean} [keepStates]  Whether what a draw is prepared by is named again only as
+ *     the device's versions of it move, as by default; off, for a gate, at every draw.
  * @property {import('../internal/texel-store.js').TexelCache | null} [texelCache]
  *     The root's names in the run's cache (`channelSpace`), where the texels of an
  *     upload that waits for its frame's replay are kept (`uploadTexels`); none only
@@ -3522,6 +3527,9 @@ export function createRenderer(options){
     const { guest } = options;
     // The device's own view: what it still holds goes back when it goes (`dispose`).
     const backend = options.backend.scope?.() ?? options.backend;
+    const keepStates = options.keepStates !== false;
+    /** @param {RenderModel} model */
+    const stateVersionOf = model=>(keepStates ? model.stateVersionBesideTextures : undefined);
     const verify = options.verifyDynamic === true
         ? createDynamicVerify(guest) : null;
     // The probe reads the program's memory after the draw did, as the run was lent it.
@@ -4106,6 +4114,7 @@ export function createRenderer(options){
          * draw is a version moved by a set that changed nothing.
          */
         statesNamed: 0,
+        streamsNamed: 0,
         /**
          * Draws that ran fewer stages than the program had set up.
          *
@@ -7735,7 +7744,7 @@ export function createRenderer(options){
         // before -- a program flipping a render state between draws -- and the
         // pieces are looked up by its values, as a fixed-function preparation
         // is.
-        const version = model.stateVersionBesideTextures;
+        const version = stateVersionOf(model);
         const stands = drawSampled.stands(model, program);
         const sampling = stands && drawSampled.sampling || samplingOf(model, program);
         if (stands)
@@ -8044,7 +8053,7 @@ export function createRenderer(options){
      * @returns {number}
      */
     const programKeyOf = (model, stride, topology, program, samplingKey, shape = 0)=>{
-        const version = model.stateVersionBesideTextures;
+        const version = stateVersionOf(model);
         if (version === undefined || version !== programStateVersion)
         {
             programStateNumber = programStateNumberOf(model);
@@ -8060,13 +8069,28 @@ export function createRenderer(options){
         words[at++] = topologyIdOf(topology);
         words[at++] = samplingIdOf(samplingKey);
         words[at++] = shape;
+        const streams = keepStates ? model.streamsVersion : undefined;
+        if (streams === undefined || streams !== streamsNumbered)
+        {
+            streamsNumber = streamsNumberOf(model);
+            streamsNumbered = streams;
+        }
+        words[at++] = strideOf(model, 0);
+        words[at++] = streamsNumber;
+        return programNumbering(words, at);
+    };
+
+    /** Every stream's frequency, and the stride of each past the first. @param {RenderModel} model */
+    const streamsNumberOf = model=>{
+        counters.streamsNamed++;
+        const words = streamWords;
         const frequencies = model.streamFrequencies;
         for (let stream = 0; stream < PROGRAM_STREAMS; stream++)
         {
-            words[at++] = strideOf(model, stream);
-            words[at++] = frequencies?.get(stream) ?? 1;
+            words[stream * 2] = stream === 0 ? 0 : strideOf(model, stream);
+            words[stream * 2 + 1] = frequencies?.get(stream) ?? 1;
         }
-        return programNumbering(words, at);
+        return streamNumbering(words, words.length);
     };
 
     /**
@@ -8116,7 +8140,12 @@ export function createRenderer(options){
     const PROGRAM_STREAMS = 16;
     /** A shader draw's state is named apart from any vertex format. */
     const PROGRAM_PROCESSING = Object.freeze({ fvf: 0, fixedFunctionLayout: null });
-    const programWords = new Int32Array(8 + PROGRAM_STREAMS * 2);
+    const programWords = new Int32Array(10);
+    const streamWords = new Int32Array(PROGRAM_STREAMS * 2);
+    const streamNumbering = createNumbering();
+    let streamsNumber = -1;
+    /** The streams' version it is of. @type {number | undefined} */
+    let streamsNumbered;
     const programNumbering = createNumbering();
     let programStateNumber = -1;
     /** @type {number | undefined} */
@@ -8490,7 +8519,7 @@ export function createRenderer(options){
         // buffers between draws, changes none of it. Which stages have a
         // texture, and of what dimension, shapes the cascade and is no
         // version's, so it is looked at on every draw.
-        const version = model.stateVersionBesideTextures;
+        const version = stateVersionOf(model);
         const shape = textureShapeOf(model);
         const last = mixedPieces;
         let pieces = version !== undefined && last.made !== null
@@ -10340,7 +10369,7 @@ export function createRenderer(options){
     const preparationKeyOf = (model, processing, stride, topology)=>{
         // The format and the declared layout are in the state's name, and a
         // declaration is a binding the version may not move for.
-        const version = model.stateVersionBesideTextures;
+        const version = stateVersionOf(model);
         const layout = processing.fixedFunctionLayout ?? null;
         if (version === undefined || version !== stateKeyVersion
             || processing.fvf !== stateKeyFvf || layout !== stateKeyLayout)
@@ -12614,6 +12643,7 @@ export function createRenderer(options){
                 // The copies kept beside the program's own memory, by the buffers' kind.
                 shadows: shadowsHeld(),
                 statesNamed: counters.statesNamed,
+                streamsNamed: counters.streamsNamed,
                 programs: programs.stats(),
                 shaderUse: shaderUse.report(),
                 // The fixed-function pipelines the backend built, and the GPU's
