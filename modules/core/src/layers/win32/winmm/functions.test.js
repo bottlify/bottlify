@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { setFlagsFromString } from 'node:v8';
+import { uncompiled } from '../../../system/uncompiled.fixture.js';
 import { playedIn, ringOf, soundMemory } from '../../audio/output/sound.fixture.js';
 import { bytesMadeIn } from '../../graphics/opengl/allocation-by-file.fixture.js';
 import { guestOver } from '../common/guest.fixture.js';
@@ -39,7 +39,7 @@ function machine(){
         now: ()=>clock,
         /** @param {any} notice */
         notify: notice=>{
-            notices.push(notice);
+            notices.push({ ...notice });
         },
     });
 
@@ -554,15 +554,8 @@ test('a turn with no device open, or one with nothing queued, makes nothing', as
     }
 });
 
-test('a notice told at once makes nothing to wait by', async t=>{
-    // As a program that plays has it, some hundred notices a second: run ten thousand at a time
-    // `tell` is compiled at once, and V8's last compiler leaves out what it need not make.
-    setFlagsFromString('--no-opt');
-    setFlagsFromString('--no-maglev');
-    t.after(()=>{
-        setFlagsFromString('--opt');
-        setFlagsFromString('--maglev');
-    });
+test('a notice makes nothing: no record, no place in line, no wait it does not have', async t=>{
+    uncompiled(t);
     const TURNS = 2000;
     const m = machine();
     let told = 0;
@@ -579,9 +572,9 @@ test('a notice told at once makes nothing to wait by', async t=>{
             m.tick(11);
             m.pulse();
         }
-    }, { named: ['flush', 'tell'] });
+    }, { named: ['flush', 'tell', 'notice'] });
     assert.ok(told >= rounds, `${told} buffers told of in ${rounds} rounds`);
-    assert.ok(made / TURNS < 16, `${made / TURNS} bytes a notice`);
+    assert.ok(made / TURNS < 24, `${made / TURNS} bytes a notice`);
 });
 
 test('a turn of a device that plays and owes nothing makes nothing', async()=>{
@@ -671,7 +664,7 @@ test('a callback that runs guest code parks the entry point that retired the buf
     /** @type {(value: number) => void} */
     let answer = ()=>{};
     m.host.notify = (/** @type {any} */ notice)=>{
-        calls.push(notice);
+        calls.push({ ...notice });
         return new Promise(resolve=>{
             answer = resolve;
         });
@@ -736,7 +729,7 @@ test('a tick defers the callback form and delivers the rest', async()=>{
     /** @type {any[]} */
     const calls = [];
     m.host.notify = (/** @type {any} */ notice)=>{
-        calls.push(notice);
+        calls.push({ ...notice });
         return notice.kind === CALLBACK_FUNCTION ? Promise.resolve(0) : undefined;
     };
 

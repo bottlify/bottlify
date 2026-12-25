@@ -18,6 +18,8 @@ import { DATA, equivalence, random } from '../../../../scripts/guest-code/equiva
 import { createMixer } from '../output/mixer.js';
 import { mixBlock } from '../output/mix.js';
 import { playedIn, soundMemory } from '../output/sound.fixture.js';
+import { bytesMadeIn } from '../../graphics/opengl/allocation-by-file.fixture.js';
+import { uncompiled } from '../../../system/uncompiled.fixture.js';
 import { TEB, TEB64 } from '../../win32/kernel32/teb.js';
 import { createSoundBuffer, DSBPLAY_LOOPING } from './buffers.js';
 import { ROW, createBufferRows } from './buffer-rows.js';
@@ -632,4 +634,18 @@ test('the count of locks goes over its end: a range given back there is not take
         const [block] = p.pass(1, 0);
         assert.ok(block.length > 0 && block.every(value=>value > 0), 'what was written is heard');
     }
+});
+
+test('a pump that looks at a row makes nothing', async t=>{
+    uncompiled(t);
+    const PUMPS = 4000;
+    const args = [0];
+    const f = played();
+    const made = await bytesMadeIn('dsound/buffer-rows.js', ()=>{
+        for (let pump = 0; pump < PUMPS; pump++)
+        {
+            f.rows.asked(f.buffer, false, 'Restore', args);
+        }
+    });
+    assert.ok(made / PUMPS < 8, `${made / PUMPS} bytes a pump`);
 });

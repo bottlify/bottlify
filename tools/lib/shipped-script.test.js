@@ -20,7 +20,7 @@ test('a script as shipped keeps none of the instruments a bundle leaves out', ()
 });
 
 test('and takes no handler\'s arguments apart, as the build does', ()=>{
-    assert.match(build, /handlersOfBundle\(\)/, 'the build has this step');
+    assert.match(build, /listsOfBundle\(\)/, 'the build has this step');
     const written = shippedScript('/src/a.js', '({ handler: ([a, b])=>a - b })');
     assert.ok(!written.includes('(['), written);
     assert.equal(new Function(`return ${written}`)().handler([5, 3]), 2);

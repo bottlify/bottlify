@@ -10,6 +10,10 @@ import { createCallbacks } from './callback.js';
 import { lookingForAnswer } from '../../../process/run-waits.js';
 import { stackByEsp } from '../../cpu/stack-pointer.fixture.js';
 
+/** Where a thread goes on, as the kernel takes it: read at once. @param {Record<string, any>} where */
+const taken = where=>Object.fromEntries(Object.entries(where)
+    .filter(([, value])=>value !== undefined));
+
 /**
  * Enough of the machine for the bookkeeping a suspended call does. Nothing
  * here runs guest code: what is under test is what the report can say about a
@@ -27,7 +31,7 @@ function callbacks(threads){
         kernel: {
             threads: ()=>threads,
             /** @param {any} thread @param {any} where */
-            scheduleResume: (thread, where)=>resumed.push([thread.name, where]),
+            scheduleResume: (thread, where)=>resumed.push([thread.name, taken(where)]),
         },
         memory: {
             /** @param {number} address @param {number} value */
@@ -653,7 +657,7 @@ test('a 64-bit routine is handed a negative argument sign-extended, any other ze
             kernel: {
                 threads: ()=>[],
                 /** @param {any} who @param {any} where */
-                scheduleResume: (who, where)=>resumed.push(where),
+                scheduleResume: (who, where)=>resumed.push(taken(where)),
             },
             memory: {
                 /** @param {number} address @param {number} value */
@@ -693,7 +697,7 @@ test('a 64-bit routine is handed a quadword whole: an argument that came into th
         kernel: {
             threads: ()=>[],
             /** @param {any} who @param {any} where */
-            scheduleResume: (who, where)=>resumed.push(where),
+            scheduleResume: (who, where)=>resumed.push(taken(where)),
         },
         memory: {
             /** @param {number} address @param {number} value */

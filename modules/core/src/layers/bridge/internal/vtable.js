@@ -405,9 +405,7 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
             slots = table.map((method, index)=>{
                 // What the method's `sig` declares, a field it names beside it in its place.
                 const declared = declaredBy(method, { method: true });
-                // A method receives the words after the interface pointer.
-                // A promise or a guest callback can outlive the next call.
-                let rest = argumentArray(((declared.argBytes ?? 0) >>> 2) - 1);
+                const words = ((declared.argBytes ?? 0) >>> 2) - 1;
                 const fn = {
                     convention: Convention.STDCALL,
                     ...declared,
@@ -417,7 +415,7 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
                     // An HRESULT is the whole answer; nothing here sets the
                     // thread's error, so the trace need not read it.
                     lastError: false,
-                    /** @param {number[]} args */
+                    /** @param {number[] & { rest?: number[] }} args */
                     handler: args=>{
                         // The first argument is the interface pointer the guest
                         // called through, not the object. What it identifies is
@@ -441,18 +439,15 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
                         {
                             return 0;
                         }
-                        const given = rest;
+                        // The words after the interface pointer, kept with the call's own:
+                        // while one waits, the next has another of both.
+                        const given = args.rest ??= argumentArray(words);
                         for (let i = 1; i < args.length; i++)
                         {
                             given[i - 1] = args[i];
                         }
-                        const answer = dispatch(owner.object, owner.interfaceId, index,
+                        return dispatch(owner.object, owner.interfaceId, index,
                             owner.methods[index] ?? method, given, declared.returns !== undefined);
-                        if (waiting(answer))
-                        {
-                            rest = argumentArray(given.length);
-                        }
-                        return answer;
                     },
                 };
                 const trap = register(`${interfaceId}::${method.name}`, fn);

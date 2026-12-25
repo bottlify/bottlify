@@ -11,6 +11,7 @@ import {
 import { isParkedCall } from './parking.js';
 import { isDriven } from './drive.js';
 import { roomDenied } from '../../../system/byte-range.js';
+import { Line } from '../../../system/line.js';
 import {
     argBytesOf, isDeclared, noRoomFor, placesByHand, shapeOf,
 } from '../../../system/signature.js';
@@ -155,6 +156,7 @@ const ERROR_NOT_ENOUGH_MEMORY = 8;
  *     mismatches: number, ms: number } | null} hookStats
  * @property {boolean} readsError
  * @property {number[] & { high?: number[] }} args  A waiting call keeps both halves.
+ * @property {Line<number[] & { high?: number[] }>} spareArgs  Those of calls that waited, answered.
  * @property {number} kept          How many of them the ring keeps.
  * @property {number} writer
  *     Where the memory layer charges what this call writes into the guest,
@@ -190,6 +192,9 @@ const ERROR_NOT_ENOUGH_MEMORY = 8;
  *     an answer that comes after a wait goes into RAX zero-extended, as one in place does.
  * @property {any} thread           Whose call this is: parking stamps it as the call begins.
  * @property {Entry | null} entry   The function called.
+ * @property {(number[] & { high?: number[] }) | null} args  Its arguments, while it waits.
+ * @property {{ eip: number, esp: number, registers: Record<string, any> | null }} [sent]
+ *     Where another thread sent its own meanwhile (callback.js `sendOn`).
  */
 
 /**
@@ -734,6 +739,8 @@ class Dispatcher {
          * @type {(CallFrame | null | undefined)[]}
          */
         this.frames = [null];
+        /** Those of calls that waited and were answered. @type {Line<CallFrame>} */
+        this.spareFrames = new Line();
         this.depth = 0;
         /**
          * The high half of the answer the handler running now gives, when it
@@ -1326,17 +1333,19 @@ class Dispatcher {
      * @param {any} result @param {CallFrame} frame
      */
     settleLate(entry, args, at, result, frame){
-        // The handler can still read its arguments and frame after another
-        // thread has entered the same function.
-        entry.args = argumentArray(args.length);
-        this.frames[this.depth] = undefined;
         // A parked call's EAX belongs to whatever wakes the thread, and it
         // carries the wait's own result. Writing a placeholder here would
-        // overwrite the answer before the guest ever sees it.
+        // overwrite the answer before the guest ever sees it. Its handler has
+        // returned, so its arguments and frame are the next call's.
         if (this.kinds[at] === PARKED_KIND)
         {
             return;
         }
+        // The handler can still read its arguments and frame after another
+        // thread has entered the same function.
+        frame.args = args;
+        entry.args = entry.spareArgs.pop() ?? argumentArray(args.length);
+        this.frames[this.depth] = this.spareFrames.pop();
         if (this.suspend === null)
         {
             throw new Error(
@@ -1347,6 +1356,23 @@ class Dispatcher {
             this.traceAnswer(this.onCall, at, result, frame);
         }
         this.suspend(result, frame);
+    }
+
+    /**
+     * A call that waited has its answer and its thread goes back: what it kept meanwhile is
+     * the next call's. One an exception left keeps its own, as its handler may still run.
+     *
+     * @param {CallFrame} frame
+     */
+    release(frame){
+        const { entry, args } = frame;
+        if (entry !== null && args !== null)
+        {
+            entry.spareArgs.push(args);
+            this.spareFrames.push(frame);
+            frame.thread = frame.entry = frame.args = null;
+            frame.sent = undefined;
+        }
     }
 
     /**
@@ -1532,7 +1558,7 @@ class Dispatcher {
         const depth = this.depth;
         const frame = this.frames[depth] ??= {
             name: '', freeStack: 0, callerStack: 0, restingStack: 0, hostReturn: 0,
-            zeroExtends: false, thread: null, entry: null, at: 0,
+            zeroExtends: false, thread: null, entry: null, args: null, sent: undefined, at: 0,
         };
         frame.name = entry.name;
         frame.entry = entry;
@@ -1926,6 +1952,7 @@ class Dispatcher {
             plan: argumentPlan(words, { quadwords, floats, structs, addresses, sizes,
                 numbers, dwords }),
             args: argumentArray(site ? 8 : stackWords + registerArgs),
+            spareArgs: new Line(),
             kept: Math.min(site ? 8 : stackWords + registerArgs, KEPT_ARGS),
             chainCount: 0,
             undeclared: fn.undeclared === true && words > 0,
