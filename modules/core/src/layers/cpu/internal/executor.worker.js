@@ -493,6 +493,8 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         host.formPending();
         spent.feedMs += performance.now() - feedFrom;
         words.store(Word.EMITTED, Math.round(host.cork().translatedHere?.() ?? 0));
+        words.store(Word.NEW_CODE, Math.round(host.newCodeBytes() / 1024));
+        words.store(Word.READY_CODE, Math.round(host.readyCodeBytes() / 1024));
     }
 }
 
