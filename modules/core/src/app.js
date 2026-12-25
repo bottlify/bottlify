@@ -280,14 +280,23 @@ export function pacedYield({ macrotask, now, intervalMs, signalled = ()=>false, 
  * @returns {import('./app-options.js').Nap}
  */
 export function napOn(bell){
+    /**
+     * One that `watch.clear` ends. Apart, as its closure is an object made at every call of the
+     * function it is in.
+     *
+     * @param {number} ms @param {{ clear?: () => void }} watch
+     */
+    const watchedNap = (ms, watch)=>{
+        const quit = { asleep: false, ended: false };
+        watch.clear = ()=>bell.quit(quit);
+        return bell.waitAsync(bell.seen(), ms, quit);
+    };
     return (ms, watch)=>{
         if (!watch)
         {
             return bell.waitAsync(bell.seen(), ms);
         }
-        const quit = { asleep: false, ended: false };
-        watch.clear = ()=>bell.quit(quit);
-        return bell.waitAsync(bell.seen(), ms, quit);
+        return watchedNap(ms, watch);
     };
 }
 
