@@ -40,7 +40,7 @@ const MAKERS = new Set(['slice', 'subarray', 'map', 'filter', 'concat', 'flat', 
 const CLASS_MAKERS = new Set(['from', 'of', 'assign', 'fromEntries', 'fromCharCode', 'keys',
     'values', 'entries']);
 /** Where the counts are while the counted code runs, and what it calls. */
-const COUNTS = '__madeSites', PUSH = '__madePush', EMPTIED = '__madeEmptied';
+const COUNTS = '__madeSites', PUSH = '__madePush', LENGTH = '__madeLength';
 
 /** How many elements each list has room for, where it was seen to grow. @type {WeakMap<any[], number>} */
 let rooms = new WeakMap();
@@ -61,16 +61,21 @@ function push(at, list, ...added){
     return list.push(...added);
 }
 
-/** A list about to be set to no length. @template T @param {T} list @returns {T} */
-function emptied(list){
-    Array.isArray(list) && rooms.set(list, 0);
-    return list;
+/** `list.length = length`: one with something in it set to none gives its store up, and the next
+ * thing written makes another. @param {number} at @param {any} list @param {number} length */
+function setLength(at, list, length){
+    if (length === 0 && Array.isArray(list))
+    {
+        /** @type {any} */ (globalThis)[COUNTS][at] += list.length > 0 ? 1 : 0;
+        rooms.set(list, 0);
+    }
+    return list.length = length;
 }
 
 /** Has what the counted code calls count into these. @param {number[]} counts */
 export function countInto(counts){
     rooms = new WeakMap();
-    Object.assign(globalThis, { [COUNTS]: counts, [PUSH]: push, [EMPTIED]: emptied });
+    Object.assign(globalThis, { [COUNTS]: counts, [PUSH]: push, [LENGTH]: setLength });
 }
 
 /** The name a node gives to what is written in it. @param {any} node @param {string} owner */
@@ -128,20 +133,10 @@ const pushes = node=>node.type === 'CallExpression' && node.callee.type === 'Mem
     && !node.callee.computed && !node.callee.optional && node.callee.property.name === 'push'
     && node.callee.object.type !== 'Super' && !node.chained;
 
-/** Whether a node sets something's length to 0, alone or in a row of such. @param {any} node */
-function empties(node){
-    if (node.type !== 'AssignmentExpression' || node.left.type !== 'MemberExpression'
-        || node.left.property.name !== 'length')
-    {
-        return false;
-    }
-    let set = node.right;
-    while (set.type === 'AssignmentExpression')
-    {
-        set = set.right;
-    }
-    return set.value === 0;
-}
+/** Whether a node sets something's length. @param {any} node */
+const setsLength = node=>node.type === 'AssignmentExpression' && node.operator === '='
+    && node.left.type === 'MemberExpression' && node.left.property.name === 'length'
+    && node.left.object.type !== 'Super';
 
 /**
  * A module's source with a count at each place outside its top level, whose places are made once.
@@ -181,10 +176,14 @@ export function counted(source, file, made){
             instead.set(source.lastIndexOf('.', property.range[0]), { text: ',',
                 to: source.indexOf('(', property.range[1]) + 1 });
         }
-        else if (empties(node))
+        else if (setsLength(node) && owner !== OF_MODULE)
         {
-            const [from, to] = node.left.object.range;
-            opens.set(from, `${opens.get(from) ?? ''}globalThis.${EMPTIED}(`);
+            const [from, to] = node.range;
+            const { property } = node.left;
+            opens.set(from, `${opens.get(from) ?? ''}globalThis.${LENGTH}(${
+                siteOf(node, owner, 'emptied')},`);
+            instead.set(source.lastIndexOf('.', property.range[0]), { text: ',',
+                to: source.indexOf('=', property.range[1]) + 1 });
             closes.set(to, (closes.get(to) ?? 0) + 1);
         }
         for (const [expression, what] of owner === OF_MODULE ? [] : unseen(node))

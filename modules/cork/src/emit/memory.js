@@ -1302,7 +1302,7 @@ export function describeAccesses(blocks, long, known){
  * An entry from outside the parent's path checks the windows it inherits.
  * @param {import('../region.js').Block[]} blocks  in address order
  * @param {{ entry?: number, heads?: Set<number>,
- *     returns?: Map<number, number[]>, reach?: boolean, masked?: boolean,
+ *     returns?: import('../region.js').ReturnsBy, reach?: boolean, masked?: boolean,
  *     long?: boolean, readsTested?: boolean, codeBase?: number,
  *     edges?: BlockEdges, sources?: ReturnType<typeof describeAccesses> }} [options]
  *     Heads start new windows. Masked reads are grouped where one costs a test (`readsTested`).

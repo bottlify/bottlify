@@ -24,6 +24,13 @@ const rel8 = value=>value & 0xff;
 /** @param {number} value */
 const le32 = value=>[value & 0xff, (value >>> 8) & 0xff, (value >>> 16) & 0xff, value >>> 24];
 
+/** By each block that goes back to callers, its start and where to.
+ * @param {import('./region.js').Region} region @returns {[number, number[]][]} */
+const returnsOf = region=>region.blocks.flatMap(({ start })=>{
+    const to = inlineReturns(region).get(start);
+    return to === undefined ? [] : [([start, to])];
+});
+
 test('a countdown loop forms three blocks with one back-edge into the loop head', ()=>{
     // 1000: mov ecx, 10   (b9 0a 00 00 00)
     // 1005: dec ecx       (49)              <- L
@@ -131,7 +138,7 @@ test('call $+5 is a push of its own return address: the block goes on past it', 
     assert.deepEqual(region.blocks[0].instructions.map(one=>one.op),
         ['call', 'pop', 'fld1', 'ret']);
     assert.equal(region.blocks[0].exit.kind, 'ret');
-    assert.deepEqual([...inlineReturns(region)], [], 'no return comes back into the region');
+    assert.deepEqual(returnsOf(region), [], 'no return comes back into the region');
     const short = regionOf([0x66, 0xe8, 0, 0, 0x5b, 0xc3]);
     assert.equal(short.blocks[0].exit.kind, 'call');
 });
@@ -275,7 +282,7 @@ test('a small leaf callee is formed into its caller, and only its rets return in
     // 1000: call F (e8 01 00 00 00)   1005: ret        F = 1006: inc eax; ret
     const leaf = regionOf([0xe8, 1, 0, 0, 0, 0xc3, 0x40, 0xc3]);
     assert.deepEqual(leaf.entries, [0x1000, 0x1005, 0x1006], 'the callee is a block');
-    assert.deepEqual([...inlineReturns(leaf)], [[0x1006, [0x1005]]],
+    assert.deepEqual(returnsOf(leaf), [[0x1006, [0x1005]]],
         'the callee\'s ret comes back after the call; the caller\'s own ret is no edge');
     const off = regionOf([0xe8, 1, 0, 0, 0, 0xc3, 0x40, 0xc3], 0x1000, { leafCalls: false });
     assert.deepEqual(off.entries, [0x1000, 0x1005]);
@@ -283,7 +290,7 @@ test('a small leaf callee is formed into its caller, and only its rets return in
     // exit, and its ret comes back after the call into it.
     const nested = regionOf([0xe8, 1, 0, 0, 0, 0xc3, 0xe8, 0xf5, 0x0f, 0, 0, 0xc3]);
     assert.deepEqual(nested.entries, [0x1000, 0x1005, 0x1006, 0x100b]);
-    assert.deepEqual([...inlineReturns(nested)], [[0x100b, [0x1005]]]);
+    assert.deepEqual(returnsOf(nested), [[0x100b, [0x1005]]]);
     // Its callee that calls on in turn is not: 1006 F: call G; ret
     // 100c G: call 2000; ret -- G stays a call out of the region.
     const deeper = regionOf([0xe8, 1, 0, 0, 0, 0xc3, 0xe8, 1, 0, 0, 0, 0xc3,
@@ -311,7 +318,7 @@ test('a callee whose far conditional branch goes to cold code is formed in witho
     const branch = formed.blocks.find(block=>block.start === 0x1006)?.exit;
     assert.deepEqual(branch?.targets, [cold, 0x100e], 'the branch still names its cold target');
     assert.deepEqual(branch?.cold, [cold], 'and says which of them was left out as cold');
-    assert.deepEqual([...inlineReturns(formed)], [[0x100e, [0x1005]]]);
+    assert.deepEqual(returnsOf(formed), [[0x100e, [0x1005]]]);
     // A branch the run saw taken often is no cold path: followed, F is no leaf either.
     const hot = form({ callTargets: new Map([[0x1008, [cold]]]) });
     assert.deepEqual(hot.entries, [0x1000, 0x1005]);
@@ -355,7 +362,7 @@ test('an indirect call\'s predicted callees are formed in as a direct call\'s ar
     assert.equal(call.kind, 'indirect');
     assert.equal(call.predicted, true);
     assert.deepEqual(call.targets, [0x1003, 0x1005]);
-    assert.deepEqual([...inlineReturns(predicted)].sort((x, y)=>x[0] - y[0]),
+    assert.deepEqual(returnsOf(predicted).sort((x, y)=>x[0] - y[0]),
         [[0x1003, [0x1002]], [0x1005, [0x1002]]],
         'each callee\'s ret comes back after the call');
     assert.notEqual(predicted.hash, plain.hash, 'the prediction is part of what the region is');
@@ -749,12 +756,12 @@ for (const bits of /** @type {const} */ ([32, 64]))
 
 test('a long worker job keeps every record distinct and bounds scratch across jobs', ()=>{
     const workspace = new DecodeWorkspace();
-    const read = (/** @type {number} */ at)=>at < 2048 ? 0x90 : 0xc3;
+    const read = (/** @type {number} */ at)=>at < 8192 ? 0x90 : 0xc3;
     const block = formRegion(read, 0, { workspace }).blocks[0];
-    assert.equal(block.instructions.length, 2049);
+    assert.equal(block.instructions.length, 8193);
     assert.ok(block.instructions.every((one, i)=>one.eip === i));
     assert.ok(workspace.slots.length < block.instructions.length);
-    assert.equal(formRegion(read, 2048, { workspace }).blocks[0].instructions[0],
+    assert.equal(formRegion(read, 8192, { workspace }).blocks[0].instructions[0],
         block.instructions[0]);
 });
 
@@ -804,8 +811,8 @@ test('what is asked of a region in the last one\'s room is not the last one\'s a
     {
         const code = codeOf(gap);
         const read = (/** @type {number} */ at)=>code[at] ?? 0xcc;
-        const kept = [...inlineReturns(formRegion(read, 0))];
+        const kept = returnsOf(formRegion(read, 0));
         assert.equal(kept.length, 1);
-        assert.deepEqual([...inlineReturns(formRegion(read, 0, { workspace, once: true }))], kept);
+        assert.deepEqual(returnsOf(formRegion(read, 0, { workspace, once: true })), kept);
     }
 });

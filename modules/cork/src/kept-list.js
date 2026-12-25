@@ -29,30 +29,57 @@ export class KeptList {
 }
 
 /**
- * Lists of a length known before they are filled, one kept for each length asked for: a list
- * made longer and shorter by its `length` would give its room up and take it again.
+ * Lists of a length known before they are filled, kept by it for the next asked for: a list made
+ * longer and shorter by its `length` would give its room up and take it again.
  * @template T
  */
 export class ListsByLength {
-    /** @type {(T[] | undefined)[]} */
-    lists = [];
-    /** Those lent, and how many. @type {T[][]} */
-    lent = [];
-    count = 0;
+    /** By length, those made and how many are lent. @type {({ lists: T[][], lent: number }
+     * | undefined)[]} */
+    of = [];
+    /** The lengths some of which are lent. @type {KeptList<number>} */
+    lengths = new KeptList();
 
-    /** What it holds is the last one's until it is written. @param {number} length
-     * @returns {T[]}  of this length, the asker's until `clear`; one at a time of a length */
-    of(length){
-        const list = this.lists[length] ??= new Array(length);
-        this.lent[this.count++] = list;
-        return list;
+    /** A list of a length, the asker's until `clear`; what it holds is the last one's.
+     * @param {number} length @returns {T[]} */
+    take(length){
+        const kept = this.of[length] ??= { lists: [], lent: 0 };
+        if (kept.lent === 0)
+        {
+            this.lengths.push(length);
+        }
+        return kept.lists[kept.lent++] ??= new Array(length);
     }
 
-    /** What they held is let go of. */
+    /** All are given back, and what they held is let go of. */
     clear(){
-        while (this.count > 0)
+        for (let i = 0; i < this.lengths.length; i++)
         {
-            this.lent[--this.count].fill(/** @type {any} */ (undefined));
+            const kept = /** @type {{ lists: T[][], lent: number }} */ (
+                this.of[this.lengths.items[i]]);
+            while (kept.lent > 0)
+            {
+                kept.lists[--kept.lent].fill(/** @type {any} */ (undefined));
+            }
         }
+        this.lengths.length = 0;
+    }
+}
+
+/** Records written again from one use to the next, made as they are first needed.
+ * @template T */
+export class Records {
+    /** @type {T[]} */
+    made = [];
+    count = 0;
+
+    /** @param {() => T} make */
+    constructor(make){
+        this.make = make;
+    }
+
+    next(){
+        const at = this.count++;
+        return this.made[at] ??= this.make();
     }
 }

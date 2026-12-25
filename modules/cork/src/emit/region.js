@@ -1611,7 +1611,8 @@ export function emitRegionTo(to, context, region, options){
  * Both functions borrow the same plan until the emission scope closes.
  * Locals, writes and access use belong to the function that emits them.
  * @typedef {Object} RegionPlanning
- * @property {Map<number, number[]>} returns  by ret block, the return addresses it jumps to
+ * @property {import('../region.js').ReturnsBy} returns
+ *     by ret block, the return addresses it jumps to
  * @property {ReturnType<typeof layoutBlocks>} structure
  * @property {import('../region.js').Region} sited  the region with its callees' copies (`sited`)
  * @property {import('../region.js').Region} region  the same in its emitting order
@@ -2273,7 +2274,7 @@ const SPARE_EMITTERS = 2;
  * @param {Words} order @param {KeptLists} kept */
 function inOrder(region, order, kept){
     const { blocks } = region;
-    const ordered = kept.lists.of(blocks.length);
+    const ordered = kept.lists.take(blocks.length);
     for (let i = 0; i < blocks.length; i++)
     {
         ordered[i] = blocks[order[i]];
@@ -8651,7 +8652,7 @@ const FALLS_THROUGH = new Set(['fallthrough', 'jcc', 'loop']);
  * A wasm call returns in place, so only an unexpected return needs a copy.
  * Order and reentry use original indices. Loop bounds use emitted positions.
  * @param {import('../region.js').Region} region
- * @param {Map<number, number[]>} returns
+ * @param {import('../region.js').ReturnsBy} returns
  * @param {boolean} [callReturn]
  * @returns {{ order: number[], loops: Map<number, number>, reentered: number[] }}
  */
@@ -8719,7 +8720,7 @@ function holds(list, value){
 
 /**
  * @param {import('../region.js').Region} region
- * @param {Map<number, number[]>} returns @param {boolean} callReturn
+ * @param {import('../region.js').ReturnsBy} returns @param {boolean} callReturn
  * @param {Layout} into
  */
 function layoutBlocks(region, returns, callReturn, into){
