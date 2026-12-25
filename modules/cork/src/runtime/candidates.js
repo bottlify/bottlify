@@ -25,14 +25,16 @@ const FIRST = KEY_HEADS + PAGE_HEADS, LAST = FIRST + BUCKETS;
 const ROW = 8;
 const FIRST_ROW = Math.ceil((LAST + BUCKETS) / ROW);
 
-/** A row's words: the address; its top, what it is, its bucket and by how many regions not
+/** A row's words: the address; its top, what it is (LOOKED: waiting, and looked for in the store
+ * since it does), its bucket and by how many regions not
  * published yet it is covered; the next of its hash; its
  * neighbours in its bucket, or since when it is in flight; its neighbours on its page; why it
  * is barren. A free row's CHAIN is the next free one. */
 const EIP = 0, META = 1, CHAIN = 2, BEFORE = 3, AFTER = 4, PAGE_BEFORE = 5, PAGE_AFTER = 6,
     WHY = 7;
 const SINCE = BEFORE;
-const TOP = 15, QUEUED = 16, BARREN = 32, FLYING = 64, BUCKET_SHIFT = 8, COVER = 1 << 12;
+const TOP = 15, QUEUED = 16, BARREN = 32, FLYING = 64, LOOKED = 128,
+    BUCKET_SHIFT = 8, COVER = 1 << 12;
 const COVERS = -COVER;
 /** What a write of its page ends, and what its page is watched for. */
 const NOTED = QUEUED | BARREN;
@@ -59,6 +61,8 @@ export class Candidates {
         this.queued = 0;
         this.barren = 0;
         this.covered = 0;
+        /** How many of those that wait were not looked for in the store. */
+        this.unlooked = 0;
         /** Each reason said once. @type {string[]} */
         this.reasons = [];
         /** The clock a time in flight is counted from: a word holds its milliseconds. */
@@ -212,11 +216,14 @@ export class Candidates {
         this.#set(last === 0 ? FIRST + bucket : last + AFTER, row);
         this.#set(LAST + bucket, row);
         this.queued++;
+        this.unlooked += (this.#get(row + META) & LOOKED) === 0 ? 1 : 0;
     }
 
     /** @param {number} row */
     #unlink(row){
-        const bucket = bucketIn(this.#get(row + META));
+        const meta = this.#get(row + META);
+        const bucket = bucketIn(meta);
+        this.unlooked -= (meta & LOOKED) === 0 ? 1 : 0;
         const before = this.#get(row + BEFORE);
         const after = this.#get(row + AFTER);
         this.#set(before === 0 ? FIRST + bucket : before + AFTER, after);
@@ -247,7 +254,8 @@ export class Candidates {
             this.#unlink(row);
         }
         this.#link(row, bucket);
-        this.#be(row, meta & (TOP | BARREN | COVERS) | QUEUED | bucket << BUCKET_SHIFT);
+        this.#be(row, meta & (TOP | BARREN | LOOKED | COVERS) | QUEUED
+            | bucket << BUCKET_SHIFT);
     }
 
     /** @param {number} eip @param {number} top */
@@ -258,6 +266,17 @@ export class Candidates {
         {
             this.#unlink(row);
             this.#be(row, meta & (TOP | BARREN | COVERS));
+        }
+    }
+
+    /** A waiting key was looked for in the store. @param {number} eip @param {number} top */
+    looked(eip, top){
+        const row = this.#find(eip, top);
+        const meta = row === 0 ? 0 : this.#get(row + META);
+        if ((meta & (QUEUED | LOOKED)) === QUEUED)
+        {
+            this.#set(row + META, meta | LOOKED);
+            this.unlooked--;
         }
     }
 
@@ -287,8 +306,9 @@ export class Candidates {
     }
 
     /** The keys of the hottest, in the order they came within a bucket. @param {number} count
+     * @param {boolean} [unlooked]  of those not looked for in the store alone
      * @returns {number[]} */
-    hottest(count){
+    hottest(count, unlooked = false){
         /** @type {number[]} */
         const keys = [];
         for (let b = BUCKETS - 1; b >= 0 && this.queued > 0; b--)
@@ -296,7 +316,11 @@ export class Candidates {
             for (let row = this.#get(FIRST + b); row !== 0 && keys.length < count;
                 row = this.#get(row + AFTER))
             {
-                keys.push(this.#get(row + EIP) * 16 + (this.#get(row + META) & TOP));
+                const meta = this.#get(row + META);
+                if (!unlooked || (meta & LOOKED) === 0)
+                {
+                    keys.push(this.#get(row + EIP) * 16 + (meta & TOP));
+                }
             }
         }
         return keys;
@@ -417,5 +441,6 @@ export class Candidates {
     release(){
         this.words.release();
         this.rows = this.free = this.queued = this.barren = this.covered = 0;
+        this.unlooked = 0;
     }
 }

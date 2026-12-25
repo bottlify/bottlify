@@ -23,17 +23,22 @@ function model(){
     const flying = new Set();
     /** @type {Map<number, number>} */
     const covers = new Map();
+    /** Of those that wait, the ones looked for in the store. @type {Set<number>} */
+    const looked = new Set();
     const pageOf = (/** @type {number} */ key)=>Math.floor(key / 65536);
     const noted = ()=>new Set([...heat.keys(), ...barren.keys()]);
     const unqueue = (/** @type {number} */ key)=>{
         buckets[heat.get(key) ?? 0].delete(key);
         heat.delete(key);
+        looked.delete(key);
     };
-    return { heat, barren, flying, covers, unqueue,
+    return { heat, barren, flying, covers, looked, unqueue,
         enqueue(/** @type {number} */ key, /** @type {number} */ bucket){
             if ((heat.get(key) ?? -1) < bucket)
             {
+                const was = looked.has(key);
                 unqueue(key);
+                was && looked.add(key);
                 flying.delete(key);
                 heat.set(key, bucket);
                 buckets[bucket].set(key, 1);
@@ -43,8 +48,9 @@ function model(){
             const coldest = buckets.find(({ size })=>size > 0);
             coldest && unqueue([...coldest.keys()][0]);
         },
-        hottest: (/** @type {number} */ count)=>[...buckets].reverse()
-            .flatMap(one=>[...one.keys()]).slice(0, count),
+        hottest: (/** @type {number} */ count, unlooked = false)=>[...buckets].reverse()
+            .flatMap(one=>[...one.keys()]).filter(key=>!unlooked || !looked.has(key))
+            .slice(0, count),
         forget(/** @type {number} */ page, /** @type {boolean} */ all){
             const keys = [...noted()].filter(key=>pageOf(key) === page);
             for (const key of keys)
@@ -126,6 +132,12 @@ test('candidates are as Maps of them would be, over seeded steps', async t=>{
                 assert.equal(those.uncover(eip, top), covered <= 1);
                 covered <= 1 ? kept.covers.delete(key) : kept.covers.set(key, covered - 1);
             }
+            if (does % 5 === 0)
+            {
+                those.looked(eip, top);
+                kept.heat.has(key) && kept.looked.add(key);
+            }
+            assert.equal(those.unlooked, kept.heat.size - kept.looked.size);
             if (does >= 20)
             {
                 those.cover(eip, top);
@@ -141,6 +153,7 @@ test('candidates are as Maps of them would be, over seeded steps', async t=>{
             {
                 const count = pick(60);
                 assert.deepEqual(those.hottest(count), kept.hottest(count), `step ${step}`);
+                assert.deepEqual(those.hottest(count, true), kept.hottest(count, true));
                 assert.deepEqual([...watched].sort((a, b)=>a - b), kept.pages());
                 const from = pick(BUCKETS);
                 assert.equal(those.anyFrom(from), kept.hottest(1)

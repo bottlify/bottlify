@@ -298,9 +298,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * @property {number} [entryMisses]  held before the first instruction
  * @property {number} [heldMisses]  the times it left held in the span of instructions below
  * @property {number} [heldSpan]  the span it last left held in (`HELD_SPAN` in variants.js)
- * @property {number} [runMisses]  accesses it left for that its space's run does not have, in
- *     the span `runSpan` (`runMissed`)
- * @property {number} [runSpan]
+ * @property {number} [runMisses]  accesses it left for that its space's run does not have
  * @property {number} [floatMisses]  its float results that were not the processor's
  * @property {number} [shapeMisses]  its entries' tests that failed
  * @property {[number, number[]][]} [targets]  by indirect call, the callees formed into it
@@ -398,8 +396,9 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * `lookup`: the store's answers so far (`lookUpOn`), null once the store
  * cannot answer at once. `known`: what the store answered for the batch's
  * keys before they were formed (`recordBefore`). `firsts`: those no store holds, which the
- * translator is to form (`first-asked.js`), null where they are formed here. Decoding replaces
- * an owned record with its metadata. A borrowed record only ever contributes metadata.
+ * translator is to form (`first-asked.js`), null where they are formed here. `stored`: only
+ * what the store holds goes, and so many of the batch were asked for (`takeStored`). Decoding
+ * replaces an owned record with its metadata. A borrowed record only ever contributes metadata.
  * @typedef {Uint8Array | import('./cache.js').StoredRegion | null} Candidate
  * @typedef {{ fetched: boolean,
  *     cached: (import('./cache.js').StoredRegion | null)[], wanted: string[] | null,
@@ -409,7 +408,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  *     covered: Set<number>, ceiling: number, takenAt: number,
  *     forTranslator: boolean, lookup?: Lookup | null,
  *     known?: Map<string, Candidate>, asked?: number[], askedMode?: number,
- *     asking?: boolean, firsts?: any[] | null }} Forming
+ *     asking?: boolean, firsts?: any[] | null, stored?: number }} Forming
  */
 
 /**

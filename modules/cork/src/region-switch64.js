@@ -4,6 +4,8 @@
  * See LICENSE for details
  */
 
+import { flagsWritten } from './decode/flag-word.js';
+
 /**
  * The switch tables of long-mode code, as `region.js`'s `switchTable` finds
  * them at 32 bits: where a block's indirect jump goes through a table the
@@ -97,7 +99,7 @@ function boundOf(block, blocks, looks, tested, most){
             continue;
         }
         let at = instructions.length - 2;
-        while (at >= 0 && instructions[at].flagsWritten === 0)
+        while (at >= 0 && flagsWritten(instructions[at]) === 0)
         {
             at--;
         }

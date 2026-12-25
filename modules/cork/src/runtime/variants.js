@@ -41,8 +41,8 @@ const HELD_OWN = 64;
  * half as many instructions again for good.
  */
 const HELD_SPAN = 2 ** 25;
-/** Accesses of a flat region the interpreter made in place of the run, in one span, before the
- * region reads the frame table. */
+/** Accesses of a flat region the interpreter made in place of the run before the region reads
+ * the frame table: ever, as one that misses once a frame does so for good. */
 const RUN_MISSES = 8;
 /** The pages of the low 4 GiB, all a stack lies on. */
 const LOW_PAGES = 2 ** 32 / GUEST_PAGE;
@@ -515,7 +515,6 @@ export function createVariants(state, onStackChecks, onFramesMapped){
      * @returns {RegionRecord[]}  those that went, one a top it is entered at
      */
     const runMissed = (eip, mark)=>{
-        const span = Math.floor(rt.corkRetired / HELD_SPAN);
         counts.runMisses++;
         const going = [...byPage.get(eip >>> 12) ?? []].filter(record=>{
             if (!record.flat || regionMark(record.entry) !== mark
@@ -524,8 +523,7 @@ export function createVariants(state, onStackChecks, onFramesMapped){
             {
                 return false;
             }
-            record.runMisses = record.runSpan === span ? (record.runMisses ?? 0) + 1 : 1;
-            record.runSpan = span;
+            record.runMisses = (record.runMisses ?? 0) + 1;
             return record.runMisses >= RUN_MISSES;
         });
         for (const record of going)
