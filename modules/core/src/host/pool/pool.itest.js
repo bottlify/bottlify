@@ -12,7 +12,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { callingLoop, machine, observe, translateUntil }
+import { callingLoop, machine, observe, random, translateUntil,
+    untilTranslatorsLoaded }
     from '../../../../cork/src/testing/seeded-pieces.js';
 import { translatorWorkerUrl } from '../../../../cork/src/runtime/runtime.js';
 import { openProcessWorker } from '../process-worker.js';
@@ -52,6 +53,68 @@ for (const seed of [21, 22, 23])
             }
         });
 }
+
+/** The seeded program on a pool whose workers go idle, sleep and are closed at any moment.
+ * @param {number} seed */
+const closedAtRandom = async seed=>{
+    const url = /** @type {string} */ (translatorWorkerUrl());
+    const next = random(seed);
+    let clock = 0;
+    const pool = createTranslatorPool({ open: ()=>openProcessWorker(url), perProcess: 2,
+        run: testRun, now: ()=>clock, windowMs: 1e9, restAfterMs: 1000, closeAfterMs: 1 });
+    /** @type {Map<number, any>} */
+    const lent = new Map();
+    /** @type {ReturnType<typeof setInterval> | undefined} */
+    let looks;
+    try
+    {
+        const { runs } = await observe(seed, { worker: true, translators: 0 }, async m=>{
+            await pool.addProcess(1, {
+                lend: (port, token)=>{
+                    lent.set(token, portTranslator(port));
+                    m.runtime.attachTranslator?.(lent.get(token));
+                },
+                recall: token=>{
+                    m.runtime.detachTranslator?.(lent.get(token));
+                    lent.delete(token);
+                },
+                demand: ()=>m.runtime.translatedHere?.() ?? 0,
+            });
+            // The first is there as the program begins.
+            await untilTranslatorsLoaded(m, 1);
+            looks = setInterval(()=>{
+                // Hours to the pool: a batch out is no work of such a window.
+                clock += next() < 0.5 ? 1e6 : 0;
+                pool.tick();
+            }, 1);
+            return 1;
+        });
+        const { closed, opened } = pool.diagnostics();
+        return { runs, closed, opened };
+    }
+    finally
+    {
+        clearInterval(looks);
+        pool.removeProcess(1);
+        await pool.dispose();
+    }
+};
+
+test('workers taken back and closed at any moment change nothing published',
+    { timeout: 120000 }, async()=>{
+        let gone = 0;
+        let again = 0;
+        for (let seed = 31; seed < 55; seed++)
+        {
+            const { runs: inline } = await observe(seed, {});
+            const { runs, closed, opened } = await closedAtRandom(seed);
+            assert.ok(!inline.includes('untranslated'), 'inline translated every start');
+            assert.deepEqual(runs, inline, `seed ${seed}`);
+            gone += closed;
+            again += opened - 1;
+        }
+        assert.ok(gone >= 4 && again >= 2, `${gone} closed, ${again} opened again`);
+    });
 
 test('work that waits for a translator has the pool lend one it took back as idle',
     { timeout: 120000 }, async()=>{

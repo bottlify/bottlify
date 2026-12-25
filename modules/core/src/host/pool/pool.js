@@ -22,8 +22,12 @@
  * it as a translator (`attachTranslator`) and gives it back when asked
  * (`detachTranslator`). A worker that works for no process sleeps in the pool,
  * holding nothing of any process -- what translation keeps is the process's
- * arena, not the worker's -- and one sleeper is kept: the others go, each a
- * heap of its own (some 55 MB in a browser).
+ * arena, not the worker's -- and one sleeper is kept for a while: the others go at
+ * once, each a heap of its own (some 55 MB in a browser, and 101 in WebKit after a
+ * load), and the last once it has slept `closeAfterMs`. Its heap and its compiled code
+ * go with it, with no collector asked, and opening another costs a tenth to a third of a
+ * second, in which the process translates on its own thread as at its start. A run that
+ * wants one back within that time waits twice as long before it closes the next.
  *
  * Each worker adds the microseconds it works to a cell of shared memory, so the
  * driver reads how busy each was over a window without asking. Every decision
@@ -72,22 +76,26 @@ const SERVING = 1, FORGET = 0, RETURNED = -1;
  * @property {number} share  its busy share of the last window
  * @property {number} token
  * @property {boolean} promised  taken for a process and not lent yet
+ * @property {number | null} sleptAt  since when it sleeps, null while it does not
  */
 
 /** @typedef {import('@bottlify/cellar').MemoryHandle} RunMemory */
 
 /**
  * @param {{ open: () => Promise<PoolWorker>, perProcess: number, capacity?: number,
- *     windowMs?: number, restAfterMs?: number, now?: () => number, journalSize?: number,
+ *     windowMs?: number, restAfterMs?: number, closeAfterMs?: number, now?: () => number,
+ *     journalSize?: number,
  *     driver?: Partial<import('./driver.js').DriverSettings>, run: RunMemory }} options
  *     open: a new translation worker; run: where each worker's busy cell lies; perProcess:
  *     workers at most for one process (the host's concurrency); capacity: workers the run
  *     holds at most before one joins a process (perProcess when not given), a process's first
  *     lent past it; windowMs: how often the driver reads the workers; restAfterMs: how long
- *     a process's workers sit idle before it gives back its first
+ *     a process's workers sit idle before it gives back its first; closeAfterMs: how long the
+ *     last sleeper is kept, Infinity for good
  */
 export function createTranslatorPool({ open, perProcess, capacity, windowMs = 500,
-    restAfterMs = 5000, now = ()=>performance.now(), journalSize = 256, driver = {}, run })
+    restAfterMs = 5000, closeAfterMs = 10_000, now = ()=>performance.now(), journalSize = 256,
+    driver = {}, run })
 {
     /** @param {Loan} loan */
     const forget = loan=>{
@@ -171,6 +179,10 @@ export function createTranslatorPool({ open, perProcess, capacity, windowMs = 50
         refused: 0 };
     let tokens = 0;
     let disposed = false;
+    /** How long the last sleeper is kept now, and when one was closed for its sleep. */
+    let sleepMost = closeAfterMs;
+    /** @type {number | null} */
+    let sleeperGone = null;
     /** @type {ReturnType<typeof setInterval> | null} */
     let timer = null;
     let lastAt = now();
@@ -209,12 +221,18 @@ export function createTranslatorPool({ open, perProcess, capacity, windowMs = 50
         if (idle !== undefined)
         {
             idle.promised = true;
+            idle.sleptAt = null;
             return idle;
         }
         if (!first && entries.length + opening.size >= most)
         {
             counts.refused++;
             return null;
+        }
+        if (sleeperGone !== null)
+        {
+            sleepMost *= now() - sleeperGone < sleepMost ? 2 : 1;
+            sleeperGone = null;
         }
         const pending = open();
         opening.add(pending);
@@ -229,7 +247,7 @@ export function createTranslatorPool({ open, perProcess, capacity, windowMs = 50
         }
         /** @type {PoolEntry} */
         const entry = { worker, active: null, loans: new Set(), seen: 0, emitted: 0,
-            share: 0, token: 0, promised: true };
+            share: 0, token: 0, promised: true, sleptAt: null };
         if (disposed)
         {
             closeEntry(entry);
@@ -331,7 +349,8 @@ export function createTranslatorPool({ open, perProcess, capacity, windowMs = 50
         return false;
     };
 
-    /** Sleeping workers past one go: leave a recalled port its last batch. */
+    /** Sleeping workers past one go, and that one once it has slept its time: leave a recalled
+     * port its last batch. */
     const trim = ()=>{
         let kept = 0;
         for (let i = 0; i < entries.length; i++)
@@ -347,7 +366,14 @@ export function createTranslatorPool({ open, perProcess, capacity, windowMs = 50
             if (kept === 0)
             {
                 kept++;
-                continue;
+                const { sleptAt } = entries[i];
+                entries[i].sleptAt ??= now();
+                if (sleptAt === null || now() - sleptAt < sleepMost)
+                {
+                    continue;
+                }
+                sleeperGone = now();
+                note('close', -1);
             }
             closeEntry(entries[i]);
             entries.splice(i, 1);
