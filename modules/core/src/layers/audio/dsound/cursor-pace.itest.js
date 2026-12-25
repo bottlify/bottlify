@@ -102,7 +102,7 @@ async function heardOf(executable, late){
         }
     };
     app.on('sound-table', (/** @type {{ table: Uint8Array }} */ made)=>{
-        table = playedTable(made.table);
+        table = playedTable(made.table, app.soundOutput().ram);
         from = performance.now();
     });
     const device = setInterval(play, 2);
