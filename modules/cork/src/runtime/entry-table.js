@@ -11,41 +11,31 @@
  */
 
 import { ROW_OF } from './entries.js';
+import { RowList } from './row-list.js';
 
 /** @template {object} T */
 export function createEntryTable(){
-    /** @type {(T | undefined)[]} */
-    const kept = [];
-    /** @type {number[]} */
-    const keptFor = [];
+    const kept = new RowList(/** @type {T | undefined} */ (undefined));
+    const keptFor = new RowList(-1);
     return Object.freeze({
         /** @param {number} index @returns {T | undefined} */
         get(index){
             const row = index & ROW_OF;
-            return keptFor[row] === index ? kept[row] : undefined;
+            return keptFor.get(row) === index ? kept.get(row) : undefined;
         },
-        /**
-         * Neither array is left with a gap, which would make it a dictionary.
-         *
-         * @param {number} index @param {T} value
-         */
+        /** @param {number} index @param {T} value */
         set(index, value){
             const row = index & ROW_OF;
-            while (kept.length < row)
-            {
-                kept.push(undefined);
-                keptFor.push(-1);
-            }
-            kept[row] = value;
-            keptFor[row] = index;
+            kept.set(row, value);
+            keptFor.set(row, index);
         },
         /** @param {number} index */
         delete(index){
             const row = index & ROW_OF;
-            if (keptFor[row] === index)
+            if (keptFor.get(row) === index)
             {
-                kept[row] = undefined;
-                keptFor[row] = -1;
+                kept.set(row, undefined);
+                keptFor.set(row, -1);
             }
         },
     });

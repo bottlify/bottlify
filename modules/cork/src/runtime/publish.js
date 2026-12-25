@@ -814,7 +814,7 @@ export function createPublish(state, onPublished){
     const publishCompiled = async(held, module)=>{
         // One made anew answers for its addresses meanwhile; a running one does already.
         const covers = held.map(({ one, relink })=>(relink === undefined
-            ? cover(coverKeys(one)) : []));
+            ? cover(coverKeys([one])) : []));
         for (let i = 0; i < held.length; i++)
         {
             await rt.compiledAhead(module, [exportOf(held[i].words, held[i].at)]);
@@ -1161,7 +1161,7 @@ export function createPublish(state, onPublished){
         }
         if (waiting !== null && waiting.length > 0)
         {
-            publishLater(waiting, cover(waiting.flatMap(({ one })=>coverKeys(one))));
+            publishLater(waiting, cover(coverKeys(waiting.map(({ one })=>one))));
         }
         const unbuilt = formed.filter(one=>one.cached === null && one.first !== true);
         const firsts = formed.filter(one=>one.first === true);
@@ -1193,7 +1193,7 @@ export function createPublish(state, onPublished){
                 // Made anew while the program runs it.
                 ...rt.postingAlone
                     ? { ahead: [...unbuilt, ...firsts].map((_, at)=>`r${at}`) } : {},
-                covers: cover([...unbuilt, ...firsts].flatMap(coverKeys)) };
+                covers: cover(coverKeys([...unbuilt, ...firsts])) };
             for (const one of unbuilt)
             {
                 one.waited = true;

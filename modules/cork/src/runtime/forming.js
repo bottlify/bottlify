@@ -699,7 +699,7 @@ export function createForming(state){
                 ...(record === null ? {} : { formedAs: record.key, formedRegion: region,
                     ...(record.shape.targets === undefined ? {}
                         : { targets: record.shape.targets }) }) });
-            for (const covers of coverKeys({ region, entryTop }))
+            for (const covers of coverKeys([{ region, entryTop }]))
             {
                 covered.add(covers);
             }
