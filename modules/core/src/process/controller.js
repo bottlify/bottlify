@@ -325,10 +325,10 @@ export function processController(deps){
                     // pump, the cursors, the polls -- is the program's time as
                     // much as the slice was, and it is credited before the
                     // sound is pumped so that a cursor read there is current.
-                    // The clock is read here, as a slice begins and as it ends, and no more:
-                    // each read is an object, and a turn asked nine times.
-                    readHost();
-                    creditClock(undefined, false);
+                    // The machine's clock is read by this, as a slice begins and as it ends,
+                    // and no more (`HOST_MS`): each read is an object, and a turn asked nine
+                    // times. Not here: an async function makes one of what it holds.
+                    creditClock();
 
                     // So that a host function suspended on a guest callback goes on
                     // between turns. Only while a call is suspended: an await is some
@@ -488,7 +488,7 @@ export function processController(deps){
                         // Looking cost several thousand clamped timeouts a run.
                         const due = wait.timer && fetching() === 0
                             ? nextTimerDue() : null;
-                        if (due !== null && clock.skipTo(due) > 0)
+                        if (due !== null && clock.skipTo(due))
                         {
                             journal.end(wait.phase);
                             continue;

@@ -47,6 +47,29 @@ const LEAD_MS = 5;
  */
 const BOOST_MS = 62.5;
 
+/** What a thread asleep is said to wait on, each length a program sleeps made once.
+ * @type {Map<number, string>} */
+const sleepNames = new Map();
+/** Past this many lengths the text is made each time. */
+const SLEEP_NAMES_KEPT = 256;
+
+/** @param {number} ms */
+const sleepName = ms=>{
+    let name = sleepNames.get(ms);
+    if (name === undefined)
+    {
+        name = `${ms} ms`;
+        if (sleepNames.size < SLEEP_NAMES_KEPT)
+        {
+            sleepNames.set(ms, name);
+        }
+    }
+    return name;
+};
+
+/** What the scheduler is told of a sleep, which it reads at once. */
+const slept = { deadline: 0.5, result: 0 };
+
 /** How long a flush looks on the engine's thread before it goes on through its event loop, ms. */
 const FLUSH_LOOK_MS = 20;
 
@@ -183,9 +206,9 @@ function describeEvents(instance){
             + ` local ${object.word === undefined ? object.signalled : '-'}`
             + ` manual ${object.manualReset === true} waiters `;
         let separator = '';
-        for (const waiter of object.waiters ?? [])
+        for (let at = 0; at < (object.waiters?.count ?? 0); at++)
         {
-            text += separator + (waiter.name ?? '');
+            text += separator + (object.waiters.items[at].name ?? '');
             separator = ',';
         }
     };
@@ -384,7 +407,7 @@ export function createKernelModule(){
                 // past that time in one step - a parent's timed wait on a child
                 // ending before the child had the wall time to start.
                 /** @param {number} deadline */
-                skipTo: deadline=>(state.othersRunning?.() ? 0 : state.clock.skipTo(deadline)),
+                skipTo: deadline=>!state.othersRunning?.() && state.clock.skipTo(deadline),
                 // A slice that calls the host in a loop moves the clock as it
                 // goes, as between slices (`refreshClockWith`).
                 refreshClock: ()=>state.refreshClock?.(),
@@ -1366,10 +1389,8 @@ export function createKernelModule(){
                     // From now: from the clock as last credited, a sleep ended early by
                     // what ran since, on the clock the program reads.
                     state.refreshClock?.();
-                    state.scheduler.block(thread, `${milliseconds} ms`, {
-                        deadline: state.clock.virtualTime() + milliseconds,
-                        result: 0,
-                    });
+                    slept.deadline = state.clock.virtualTime() + milliseconds;
+                    state.scheduler.block(thread, sleepName(milliseconds), slept);
                 },
                 /**
                  * @param {any[]} objects @param {any} thread

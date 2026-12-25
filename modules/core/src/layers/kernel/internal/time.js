@@ -137,9 +137,9 @@ export function createClock({
          * fractions here so no boxed interval crosses a call every turn.
          * @param {() => number} source @param {number} cap  milliseconds
          * @returns {(limit?: number, fresh?: boolean, told?: boolean) => void} Credit the clock up
-         *     to the given limit; not `fresh`, at the machine clock's last read on this thread
-         *     (`HOST_MS`); not `told`, the mirrors hear of it with the next credit, which has to
-         *     come before the program runs on.
+         *     to the given limit. A fresh one reads the machine's clock, on any clock; another
+         *     goes by its last read on this thread (`HOST_MS`). Not `told`, the mirrors hear of
+         *     it with the next credit, which has to come before the program runs on.
          */
         creditFrom(source, cap){
             const last = new Float64Array([source()]);
@@ -147,12 +147,12 @@ export function createClock({
             let owed = false;
             return (limit = cap, fresh = true, told = true)=>{
                 // Read here where it is the machine's: a fraction handed back is a number made.
+                if (fresh)
+                {
+                    readHost();
+                }
                 if (source === machineNow)
                 {
-                    if (fresh)
-                    {
-                        readHost();
-                    }
                     read[0] = ORIGIN_MS + HOST_MS[0];
                 }
                 else
@@ -216,22 +216,22 @@ export function createClock({
          * a real sound device for far more audio than it can drain.
          *
          * @param {number} targetMs  Guest time the machine is waiting for.
-         * @returns {number} how far the clock actually moved
+         * @returns {boolean} whether the clock moved
          */
         skipTo(targetMs){
             const at = now();
-            const limit = Math.min(targetMs, at - startedAt);
-            const jump = Math.max(0, limit - ms[UPTIME_MS]);
-            if (jump === 0)
+            const passed = at - startedAt;
+            const jump = (targetMs < passed ? targetMs : passed) - ms[UPTIME_MS];
+            if (!(jump > 0))
             {
                 overtaken++;
-                return 0;
+                return false;
             }
             ms[UPTIME_MS] += jump;
             ms[MACHINE_MS] = now === machineNow ? at : NaN;
             tell();
             ms[SKIPPED] += jump;
-            return jump;
+            return true;
         },
 
         /** Our code is about to run; the guest is not executing from here. */

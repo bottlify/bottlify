@@ -145,13 +145,13 @@ test('a wait nobody has to sit through is skipped, but never past real time', ()
     const clock = createClock({ now: ()=>host });
 
     host += 40;
-    assert.equal(clock.skipTo(25), 25, 'a deadline the host has already passed');
+    assert.equal(clock.skipTo(25), true, 'a deadline the host has already passed');
     assert.equal(clock.virtualTime(), 25);
 
-    assert.equal(clock.skipTo(500), 15, 'and only as far as the host has got');
+    assert.equal(clock.skipTo(500), true, 'and only as far as the host has got');
     assert.equal(clock.virtualTime(), 40);
 
-    assert.equal(clock.skipTo(500), 0, 'with nothing left, the machine has to wait');
+    assert.equal(clock.skipTo(500), false, 'with nothing left, the machine has to wait');
     assert.equal(clock.diagnostics().overtaken, 1, 'and says it refused');
     assert.equal(clock.diagnostics().skippedMs, 40);
 });
