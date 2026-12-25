@@ -19,13 +19,24 @@
  * @param {(() => number) | null} [now]  The clock, where it is not the machine's.
  * @returns {HostInstant}
  */
-export function hostInstant(now = null){
+export const hostInstant = (now = null)=>(now === null ? machineInstant() : instantOf(now));
+
+/** @returns {HostInstant} */
+function machineInstant(){
     const at = new Float64Array(1);
-    const look = now === null ? ()=>{
+    const look = ()=>{
         at[0] = performance.now();
-    } : ()=>{
+    };
+    look();
+    return { at, look, machine: true };
+}
+
+/** @param {() => number} now @returns {HostInstant} */
+function instantOf(now){
+    const at = new Float64Array(1);
+    const look = ()=>{
         at[0] = now();
     };
     look();
-    return { at, look, machine: now === null };
+    return { at, look, machine: false };
 }

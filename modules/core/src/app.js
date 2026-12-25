@@ -320,6 +320,29 @@ export function pagePacing({ macrotask, hidden, lookMs = IDLE_LOOK_MS, yieldMs =
     // second, whose garbage held 356 MB of a worker's heap in Chromium and more
     // where JavaScriptCore lets it grow.
     const paced = pacedYield({ macrotask, now, intervalMs: yieldMs, signalled, counts });
+    /**
+     * A look `limit` ms from now, sooner where one of `wakes` settles. Apart from `wait`, whose
+     * every call would make the scope its closures share: 29 of a sound turn's 127 KB in
+     * JavaScriptCore.
+     *
+     * @param {number} limit @param {Promise<unknown>[]} wakes
+     */
+    const lookAgain = (limit, wakes)=>{
+        /** @type {{ clear?: () => void } | undefined} */
+        const watch = wakes.length ? {} : undefined;
+        const look = timedWait({
+            hidden,
+            macrotask,
+            timer: ()=>nap ? nap(limit, watch) : /** @type {Promise<void>} */(new Promise(resolve=>{
+                const deadline = timerAt(deadlineOf(limit), resolve);
+                if (watch)
+                {
+                    watch.clear = deadline.clear;
+                }
+            })),
+        });
+        return watch ? waitForWake(look, wakes).finally(()=>watch.clear?.()) : look;
+    };
     return {
         counts: ()=>({ ...counts }),
         now,
@@ -350,21 +373,7 @@ export function pagePacing({ macrotask, hidden, lookMs = IDLE_LOOK_MS, yieldMs =
                 return macrotask();
             }
             // Bound the gap between guest device updates even without input.
-            /** @type {{ clear?: () => void } | undefined} */
-            const watch = wakes.length ? {} : undefined;
-            const look = timedWait({
-                hidden,
-                macrotask,
-                timer: ()=>nap ? nap(limit, watch) : /** @type {Promise<void>} */(new Promise(resolve=>{
-                    const deadline = timerAt(deadlineOf(limit), resolve);
-                    if (watch)
-                    {
-                        watch.clear = deadline.clear;
-                    }
-                })),
-            });
-            return watch ? waitForWake(look, wakes).finally(()=>watch.clear?.())
-                : look;
+            return lookAgain(limit, wakes);
         },
     };
 }
