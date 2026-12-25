@@ -18,6 +18,11 @@ pub const REL: u8 = 4;
 /// An operand no operation of the slice takes.
 pub const OTHER: u8 = 5;
 pub const SEG: u8 = 6;
+/// A register of the x87 stack: ST(`reg`).
+pub const X87: u8 = 7;
+
+/// The sizes of the memory forms that name their own, from form 0x91 on.
+const FIXED_SIZES: [u8; 6] = [2, 4, 8, 10, 28, 108];
 
 pub const CF: u32 = 1;
 pub const PF: u32 = 1 << 2;
@@ -331,7 +336,15 @@ pub fn decode<R: FnMut(u32) -> u8>(read: &mut R, eip: u32) -> Decoded {
                 4 => register(0, operand_size),
                 n => register(n as u32 - 5, 4),
             },
-            9 => Operand { kind: IMM, size: 1, value: 1, ..NONE },
+            9 if form == 0x90 => Operand { kind: IMM, size: 1, value: 1, ..NONE },
+            9 => {
+                odd |= segment;
+                Operand { size: FIXED_SIZES[(form & 15) as usize - 1], ..c.memory(!near) }
+            }
+            0xa if form & 8 != 0 => {
+                let reg = if form & 1 != 0 { c.modrm() as i8 & 7 } else { 0 };
+                Operand { kind: X87, size: 10, reg, ..NONE }
+            }
             0xd => {
                 if c.modrm() >> 3 & 7 > 5 {
                     return Decoded::Refused;
@@ -343,7 +356,7 @@ pub fn decode<R: FnMut(u32) -> u8>(read: &mut R, eip: u32) -> Decoded {
             _ => Operand { kind: OTHER, ..NONE },
         };
         memory |= one.kind == MEM;
-        odd |= one.kind >= OTHER;
+        odd |= matches!(one.kind, OTHER | SEG);
         if k == 0 && one.kind != SEG {
             main = one.size;
         }
