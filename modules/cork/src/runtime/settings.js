@@ -122,8 +122,8 @@ export const SETTINGS = {
     // Let go while a load goes on, nine in ten of what came back did within `coldMs`, each cut into
     // a module of its own; and with no collection meanwhile it is held all the same.
     coldWaits: { kind: 'test', value: false,
-        doc: '`coldMs` lets go of nothing while the program reaches new code: all of it once next'
-            + ' to none has come for as long.' },
+        doc: '`coldMs` lets go of nothing while the program reaches new code: all of it once little'
+            + ' has come for twice as long.' },
     // A module the bound has no room for lets those gone longest without running
     // go until there is (`take` answers false where there is none).
     charge: { kind: 'host',
@@ -519,7 +519,7 @@ export const SETTINGS = {
     idleShare: { kind: 'test', value: 0,
         doc: 'The share of a module\'s functions that were not entered lately from which on, held'
             + ' for `coldMs`, those that were are gathered into another and the module is let go,'
-            + ' once the program reaches next to no new code (0: never; JavaScriptCore: 0.6).' },
+            + ' once the program reaches little new code (0: never; JavaScriptCore: 0.6).' },
     lightenEvery: { kind: 'test', value: 2 ** 26, shown: '2^26',
         doc: 'Translated instructions between two looks for such modules.' },
     relinkRegions: { kind: 'test', value: 512, doc: 'Regions in each gathered module.' },

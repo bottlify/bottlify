@@ -109,7 +109,7 @@ default is the product's.
 <!-- settings: test -->
 | Setting | Default | What it moves |
 | --- | --- | --- |
-| `coldWaits` | `false` | `coldMs` lets go of nothing while the program reaches new code: all of it once next to none has come for as long. |
+| `coldWaits` | `false` | `coldMs` lets go of nothing while the program reaches new code: all of it once little has come for twice as long. |
 | `firstCallBytes` | 16384 | The wasm body from which on a new region waits for a translator to compile it, rather than its first call on the engine's thread; the rest of its batch does not wait. |
 | `translateFirst` | `false` | Code is translated before one instruction of it is interpreted, on the calling thread and however slow, with no store: a short program judges the translator. Its reads are tested from the start, a game's from its first fault on: `checkReads: null` has that, and `false`, none ever tested, is no game's. What the translator refuses is interpreted an instruction at a time, `interpretedFirst` in the diagnostics by why. All a region reaches is in it, not only what ran. |
 | `hotThreshold` | 64 (`createMachine`: 50) | Jumps to a target before it is a candidate, 128 at most: past it no count of a byte reaches it. |
@@ -138,7 +138,7 @@ default is the product's.
 | `relinkQuiet` | 2^30 | Instructions of translated code since the last batch module before the running regions are gathered. |
 | `relinkWait` | 2^32 | Instructions of translated code a relink that has enough waits for such a quiet; then it begins without one. |
 | `deadShare` | 0.25 | The share of a gathered module's functions no region has any more from which on its other regions are gathered anew without them, the program quiet (0: never). |
-| `idleShare` | 0 | The share of a module's functions that were not entered lately from which on, held for `coldMs`, those that were are gathered into another and the module is let go, once the program reaches next to no new code (0: never; JavaScriptCore: 0.6). |
+| `idleShare` | 0 | The share of a module's functions that were not entered lately from which on, held for `coldMs`, those that were are gathered into another and the module is let go, once the program reaches little new code (0: never; JavaScriptCore: 0.6). |
 | `lightenEvery` | 2^26 | Translated instructions between two looks for such modules. |
 | `relinkRegions` | 512 | Regions in each gathered module. |
 | `relinkLive` | 40 | Regions the program runs in a module a relink builds, and so moved at once. |

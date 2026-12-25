@@ -138,7 +138,7 @@ for the access keeps testing one window for several (`closedReached`).
   module held that long of which `idleShare` was not entered lately is let go all the same: what
   runs of it is gathered into another as its functions are in the store, a portion at a time as
   a relink's, and the rest comes back from the store if asked for (`lightenStep`). Not while a
-  load runs: only once next to no new code has come for `coldMs` of work.
+  load runs: only once little new code has come for twice `coldMs` of work (`settled.js`).
   When the last region leaves a batch, the runtime removes the instance from its
   lookup table immediately. Eviction and replacement by a different stored module
   also retire the compiled code here and at the store. A paid shared module stays
