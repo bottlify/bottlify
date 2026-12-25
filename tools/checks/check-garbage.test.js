@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
     agreed, anew, decide, doubted, judge, medianOf, refuseOutside, seesWhatItMade,
-    settled, shrink, whose,
+    settled, shrink, unreadLines, whose,
 } from './check-garbage.mjs';
 import { ofKnown } from './garbage-windows.mjs';
 
@@ -291,4 +291,18 @@ test('an accusation names the boxed numbers\' sites, and whose a browser\'s are'
         '    few c.js:2034 40; IN NODE TOO, 3 bytes a step', thing]);
     assert.deepEqual(whose([line, numbers], measured, null),
         [line, numbers, `    ${RUN}:2034 260`, '    few c.js:2034 40']);
+});
+
+test('a mark for an entry\'s owner stays while the entry does, and is said', ()=>{
+    const unread = { [RUN]: 'sound: 0 before', 'gone a.js': 'sound: 0 before',
+        numbers: 'sound: 9 before' };
+    const listed = { engine: { sites: { [RUN]: 64, 'gone a.js': 80 }, numbers: 40, unread } };
+    const run = { engine: thread({ [RUN]: 60 }, 40) };
+    const left = { [RUN]: 'sound: 0 before', numbers: 'sound: 9 before' };
+    assert.deepEqual(shrink(run, listed).engine.unread, left);
+    assert.deepEqual(anew([run, run], listed).engine.unread, left);
+    assert.equal(anew([run, run]).engine.unread, undefined);
+    assert.deepEqual(judge({ engine: thread({ [RUN]: 60, 'gone a.js': 80 }, 40) }, listed), []);
+    assert.deepEqual(unreadLines(listed)[0], `unread, engine: ${RUN}: sound: 0 before`);
+    assert.deepEqual(unreadLines({ engine: { sites: {}, numbers: 0 } }), []);
 });
