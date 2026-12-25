@@ -2792,22 +2792,27 @@ const CONSTANTS = { fld1: 1, fldz: 0, fldpi: Math.PI, fldl2e: Math.LOG2E, fldln2
  * The arithmetic forms: the operation, as wasm has it for a float and a double, and whether
  * its operands are the other way round.
  *
- * @type {Record<string, { f32: number, f64: number, multiplies: boolean, divides: boolean,
+ * @returns {Record<string, { f32: number, f64: number, multiplies: boolean, divides: boolean,
  *     reversed: boolean }>}
  */
-const ARITHMETIC = {};
-for (const [name, f32, f64] of /** @type {[string, number, number][]} */ ([
-    ['add', F32.add, F64.add], ['sub', F32.sub, F64.sub], ['mul', F32.mul, F64.mul],
-    ['div', F32.div, F64.div]]))
-{
-    for (const reversed of name === 'sub' || name === 'div' ? [false, true] : [false])
+function arithmeticForms(){
+    /** @type {ReturnType<typeof arithmeticForms>} */
+    const forms = {};
+    for (const [name, f32, f64] of /** @type {[string, number, number][]} */ ([
+        ['add', F32.add, F64.add], ['sub', F32.sub, F64.sub], ['mul', F32.mul, F64.mul],
+        ['div', F32.div, F64.div]]))
     {
-        const form = Object.freeze({ f32, f64, multiplies: name === 'mul',
-            divides: name === 'div', reversed });
-        const op = `${name}${reversed ? 'r' : ''}`;
-        ARITHMETIC[`f${op}`] = ARITHMETIC[`f${op}p`] = ARITHMETIC[`fi${op}`] = form;
+        for (const reversed of name === 'sub' || name === 'div' ? [false, true] : [false])
+        {
+            const form = Object.freeze({ f32, f64, multiplies: name === 'mul',
+                divides: name === 'div', reversed });
+            const op = `${name}${reversed ? 'r' : ''}`;
+            forms[`f${op}`] = forms[`f${op}p`] = forms[`fi${op}`] = form;
+        }
     }
+    return forms;
 }
+const ARITHMETIC = arithmeticForms();
 
 /** The top stored, or the indefinite the guard found. @param {X87Context} cx @param {Operand} dst */
 function storeTop(cx, dst){

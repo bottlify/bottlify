@@ -14,6 +14,7 @@
  */
 
 import { bufferReaching } from '@bottlify/cellar';
+import { emptyPlaces } from '../kept-list.js';
 
 /** Where a table may start: coarse, so another region's tables fall on places whose views
  * are kept. On 8 bytes they met one so seldom that views were three times the garbage. */
@@ -338,10 +339,10 @@ function take(bytes, lasting = false){
 /** The views of a range this thread has left. */
 function dropViews(){
     ranged = NO_CHUNK;
-    words.fill(undefined);
-    bytes8.fill(undefined);
-    doubles.fill(undefined);
-    halves.fill(undefined);
+    emptyPlaces(words);
+    emptyPlaces(bytes8);
+    emptyPlaces(doubles);
+    emptyPlaces(halves);
 }
 
 /** Where a kept view of `length` elements at `at` lies among `kept` (a power of two): mixed, as
@@ -513,7 +514,7 @@ export function u16Table(length){
 function bytesAt(at, length){
     const slot = slotOf(at, length, bytes8.length);
     let view = bytes8[slot];
-    if (view === undefined || view.byteOffset !== at || view.length !== length)
+    if (view === undefined || view.byteOffset !== at || view.byteLength !== length)
     {
         view = new Uint8Array(/** @type {ArrayBufferLike} */ (buffer), at, length);
         bytes8[slot] = view;

@@ -70,7 +70,7 @@ import {
     HOST_OPS, MADE, RARE, FAR, FIXED_FRAME_MISS, FRAME_REACH, STACK_FRAME_MISS, fixedEnd,
 } from './memory.js';
 import { RegisterValues } from './register-values.js';
-import { KeptList, ListsByLength } from '../kept-list.js';
+import { KeptList, ListsByLength, emptyPlaces } from '../kept-list.js';
 import { importHelpers } from './helpers.js';
 import { LONG_SCRATCH, WIDTH_32, registerLocal, shiftCountMask, widthOf } from './width.js';
 import { atState, atTables, baseOf, importBases, intoState, intoTables, memory64Of, mmuAt,
@@ -1941,7 +1941,7 @@ class CallSites {
 
     clear(){
         this.count = 0;
-        this.last.fill(undefined);
+        emptyPlaces(this.last);
     }
 }
 
@@ -2218,9 +2218,9 @@ class KeptLists {
         this.points.clear();
         this.exits.clear();
         this.ends.fill(null);
-        this.blockWrites.fill(undefined);
-        this.blockExposed.fill(undefined);
-        this.blockKill.fill(undefined);
+        emptyPlaces(this.blockWrites);
+        emptyPlaces(this.blockExposed);
+        emptyPlaces(this.blockKill);
         this.xmmLocals.clear();
         this.mmLocals.clear();
         this.xmmWritten.clear();

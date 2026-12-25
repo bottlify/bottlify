@@ -29,6 +29,18 @@ export class KeptList {
 }
 
 /**
+ * Empties a list's places, its length kept. Not `fill(undefined)`: V8 of Chrome 159 answers that
+ * by a new array of the whole length, 500 bytes for forty places (node 24's does not).
+ * @param {any[]} list
+ */
+export function emptyPlaces(list){
+    for (let i = 0; i < list.length; i++)
+    {
+        list[i] = undefined;
+    }
+}
+
+/**
  * Lists of a length known before they are filled, kept by it for the next asked for: a list made
  * longer and shorter by its `length` would give its room up and take it again.
  * @template T
@@ -59,7 +71,7 @@ export class ListsByLength {
                 this.of[this.lengths.items[i]]);
             while (kept.lent > 0)
             {
-                kept.lists[--kept.lent].fill(/** @type {any} */ (undefined));
+                emptyPlaces(kept.lists[--kept.lent]);
             }
         }
         this.lengths.length = 0;
