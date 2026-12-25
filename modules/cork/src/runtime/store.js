@@ -32,6 +32,7 @@ import { TRANSFER_CHECKS_VARIANT, cacheKeys, moduleKey, packRegion,
     unpackRegion } from './cache.js';
 import { regionOfSummary, summaryOf } from './summary.js';
 import { usesX87 } from './variants.js';
+import { WordPage } from './record-words.js';
 import { StoredBlocks } from './stored-blocks.js';
 
 /** @typedef {import('./state.js').Lookup} Lookup */
@@ -105,9 +106,15 @@ export function createStore(state){
     /** @param {number} entry @param {number} top @param {boolean} any
      * @param {boolean} [loose] @param {boolean} [wrapped] @param {boolean} [flat]
      * @param {boolean} [byMap] */
-    const keyFor = (entry, top, any, loose, wrapped, flat, byMap)=>keyAt(entry,
-        `${any ? 'x' : top}${loose ? '-s' : ''}${wrapped === false ? '-q' : ''}`
-        + (flat ? '-f' : '') + (byMap ? cutByMap : ''));
+    const keyFor = (entry, top, any, loose, wrapped, flat, byMap)=>{
+        const at = (any ? 16 : top) * 16 + (loose ? 1 : 0) + (wrapped === false ? 2 : 0)
+            + (flat ? 4 : 0) + (byMap ? 8 : 0);
+        return keyAt(entry, madeFor[at] ??= `${any ? 'x' : top}${loose ? '-s' : ''}${
+            wrapped === false ? '-q' : ''}${flat ? '-f' : ''}${byMap ? cutByMap : ''}`);
+    };
+    /** The end of a key by the top and the modes it says: a few of them, and five strings were
+     * made for each at every ask. @type {string[]} */
+    const madeFor = new Array(17 * 16);
     /**
      * The store key of one formed region: its entry, its top, and the run's modes its
      * code is made for -- what a run knows before it forms the region. The region stored
@@ -643,6 +650,8 @@ export function createStore(state){
         }
         startSending(store);
     })();
+    /** The blocks of a send, as they are gathered. */
+    const blockRows = new WordPage();
     /** The regions whose blocks are in the store's map already, sent by this runtime. */
     const sentBlocks = new WeakSet();
     /**
@@ -653,8 +662,7 @@ export function createStore(state){
      * @param {any} store
      */
     const sendBlocks = store=>{
-        /** @type {Map<number, number>} */
-        const ours = new Map();
+        blockRows.next = 0;
         /** @type {object[]} */
         const sent = [];
         for (const record of regions)
@@ -665,12 +673,13 @@ export function createStore(state){
             }
             sent.push(record);
             const owner = keyOf(record.entry, record.entryTop);
-            for (const slot of record.slots)
+            for (let i = 0; i < record.slots.length; i++)
             {
-                const block = keyOf(entries.eipOf(slot), entries.topOf(slot));
-                if (storedBlocks?.get(block) !== owner)
+                const eip = entries.eipOf(record.slots[i]);
+                const top = entries.topOf(record.slots[i]);
+                if (storedBlocks?.get(keyOf(eip, top)) !== owner)
                 {
-                    ours.set(block, owner);
+                    StoredBlocks.putRow(blockRows, eip, top, record.entry, record.entryTop);
                 }
             }
         }
@@ -681,12 +690,13 @@ export function createStore(state){
                 sentBlocks.add(record);
             }
         };
-        if (ours.size === 0)
+        if (blockRows.next === 0)
         {
             marked();
             return Promise.resolve();
         }
-        return store.append(blocksKey(), StoredBlocks.fromMap(ours).bytes()).then(marked, ()=>{});
+        return store.append(blocksKey(), StoredBlocks.fromRows(blockRows).bytes())
+            .then(marked, ()=>{});
     };
     /**
      * `sendBlocks` every `BLOCKS_EVERY_MS`, where the store appends; on the virtual clock
@@ -1257,10 +1267,12 @@ export function createStore(state){
      */
     const recordBefore = (step, store, eip, entryTop)=>{
         const known = step.known;
+        step.absent = false;
         if (store === null || known === undefined)
         {
             return null;
         }
+        let none = 0;
         for (let choice = 0; choice < 2; choice++)
         {
             const key = candidateKey(eip, entryTop, choice === 1);
@@ -1273,7 +1285,9 @@ export function createStore(state){
             {
                 if (known.has(key) || store.readCurrent || typeof store.getManyNow !== 'function')
                 {
-                    shape = recordNow(known, store, key)?.shape;
+                    const cached = recordNow(known, store, key);
+                    none += cached === null ? 1 : 0;
+                    shape = cached?.shape;
                 }
             }
             catch {
@@ -1284,6 +1298,7 @@ export function createStore(state){
                 return { key, shape };
             }
         }
+        step.absent = none === 2;
         return null;
     };
 
@@ -1298,7 +1313,8 @@ export function createStore(state){
     /** Whether the store says at once that it holds a record of a region at an address, at its
      * top or any. @param {any} store @param {number} eip @param {number} entryTop */
     const recordThere = (store, eip, entryTop)=>typeof store?.getNow === 'function'
-        && [false, true].some(anyTop=>!!store.getNow(candidateKey(eip, entryTop, anyTop)));
+        && (!!store.getNow(candidateKey(eip, entryTop, false))
+            || !!store.getNow(candidateKey(eip, entryTop, true)));
     /** Whether the store has said it holds no record of a candidate, at its top or any: one it
      * has not in memory it may hold. @param {Forming} step @param {any} store
      * @param {number} eip @param {number} entryTop */
@@ -1364,7 +1380,8 @@ export function createStore(state){
             if (linked && !lookup.fetched)
             {
                 const asked = [...keys, ...keys.map((key, at)=>`${key}/${formed[at].region.hash}`)]
-                    .filter(key=>!known.has(key));
+                    .filter((key, at)=>formed[at % formed.length].unstored !== true
+                        && !known.has(key));
                 const answers = asked.length === 0 ? [] : store.getManyNow(asked) ?? null;
                 if (answers === null || answers.some((/** @type {any} */ bytes)=>
                     bytes === undefined))
@@ -1382,7 +1399,7 @@ export function createStore(state){
                 }
                 any = true;
                 const at = lookup.cached.length;
-                const cached = answer(keys[at]);
+                const cached = formed[at].unstored === true ? null : answer(keys[at]);
                 if (cached === undefined)
                 {
                     return 'later';
@@ -1500,7 +1517,7 @@ export function createStore(state){
                 }
                 return decoded(await fetchCandidate(store, name));
             };
-            const record = await got(key);
+            const record = one.unstored === true ? null : await got(key);
             const other = besideKey(one, key, record);
             return accepted(one, record, other === null ? null : await got(other));
         };

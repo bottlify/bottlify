@@ -474,6 +474,8 @@ export function createForming(state){
         return goes.length === 0 ? 0 : finishBatch(goes, store);
     };
 
+    /** The run's modes a store's keys say, as the candidates that wait were looked for. */
+    let lookedModes = 0;
     /**
      * Forms the batch `forming` holds from where it stopped, until it is whole
      * or the call has taken the credit, and then sends it on. A candidate is
@@ -520,6 +522,12 @@ export function createForming(state){
         {
             return 0;
         }
+        const modes = (rt.loose ? 1 : 0) | (rt.readsChecked ? 2 : 0) | (rt.mapped ? 4 : 0);
+        if (modes !== lookedModes)
+        {
+            candidates.relook();
+            lookedModes = modes;
+        }
         // Nothing runs while this call forms, so its regions share what
         // decoding finds; the guest runs between two calls, which may write
         // the code over.
@@ -541,6 +549,11 @@ export function createForming(state){
             }
             let key = candidate;
             let eip = Math.floor(key / 16);
+            // The store said it has none as this waited: asked again, that was a
+            // key and a file's name made to hear the same. Not beside other executors, whose
+            // record may have come since.
+            const none = !stays && codeShared === null
+                && candidates.isNotStored(eip, key % 16, rt.formsByMap(eip));
             stays ? candidates.looked(eip, key % 16) : candidates.unqueue(eip, key % 16);
             // A block of a region the store holds: that region is formed, which the
             // store answers, and has an entry here once published.
@@ -574,9 +587,13 @@ export function createForming(state){
                 continue;
             }
             // One the store holds is formed as its record says (`recordBefore`).
-            const record = recordBefore(step, store, eip, entryTop);
+            const record = none && owner < 0 ? null : recordBefore(step, store, eip, entryTop);
             if (stays && record === null)
             {
+                if (step.absent === true && owner < 0)
+                {
+                    candidates.notStored(eip, entryTop, rt.formsByMap(eip));
+                }
                 continue;
             }
             if (record === null && store !== null && codeShared !== null
@@ -594,7 +611,8 @@ export function createForming(state){
                 codeShared.markForming(key);
             }
             record === null && rt.madeLog?.missed(eip);
-            if (record === null && step.firsts && recordMissing(step, store, eip, entryTop))
+            if (record === null && step.firsts && (none && owner < 0
+                || step.absent === true || recordMissing(step, store, eip, entryTop)))
             {
                 rt.missedInStore(store);
                 step.firsts.push(rt.firstOf(eip, entryTop));
@@ -692,7 +710,7 @@ export function createForming(state){
             formed.push({ region, entryTop, candidate, stamp: stamp(region.pages), cached: null,
                 ...precisionFlags(region, entryTop), loose: rt.loose,
                 wrapped: !rt.readsChecked, flat: !rt.mapped, byMap: rt.formsByMap(eip),
-                checked: checkedAt(region, entryTop),
+                checked: checkedAt(region, entryTop), unstored: none && owner < 0,
                 // Formed with the record's callees, and translated with them should
                 // the record be refused: the translator forms the region again from
                 // what it is sent, and refuses it when it hashes otherwise.
