@@ -17,30 +17,23 @@ import { GL } from './constants.js';
 /** The bytes of an index, by its type. @type {Record<number, number>} */
 const INDEX_BYTES = { [GL.UNSIGNED_BYTE]: 1, [GL.UNSIGNED_SHORT]: 2, [GL.UNSIGNED_INT]: 4 };
 
-/** Which argument counts what a draw the ring has none of draws. @type {Record<string, number>} */
-const COUNTED = { glDrawRangeElements: 3 };
-
-/** What is told of: the draws there is a routine for, and those by another name. */
-export const isDraw = (/** @type {string} */ name)=>name in COUNTED
-    || Boolean(GL_COMMANDS.COMMANDS[name]?.arrays || GL_COMMANDS.COMMANDS[name]?.elements);
+/** What is told of: the draws there is a routine for. */
+export const isDraw = (/** @type {string} */ name)=>Boolean(GL_COMMANDS.COMMANDS[name]?.arrays || GL_COMMANDS.COMMANDS[name]?.elements);
 
 /**
  * @param {string} name @param {readonly number[]} args
- * @param {((word: number) => number) | null} word  of the context's block; null without a ring
+ * @param {{ u32: (address: number) => number }} guest
+ * @param {number} block  the context's; zero with no ring
  * @returns {string}
  */
-export function whyLeft(name, args, word){
-    if (word === null || word(SHADOW.COMMANDS) === 0)
+export function whyLeft(name, args, guest, block){
+    if (block === 0 || guest.u32(block + SHADOW.COMMANDS) === 0)
     {
         return 'no ring';
     }
     const entry = GL_COMMANDS.COMMANDS[name];
-    if (!entry)
-    {
-        return 'no routine';
-    }
-    const arrays = word(GL_BLOCK.ARRAYS);
-    if ((arrays & word(GL_BLOCK.CLIENT_ARRAYS)) !== 0)
+    const arrays = guest.u32(block + GL_BLOCK.ARRAYS);
+    if ((arrays & guest.u32(block + GL_BLOCK.CLIENT_ARRAYS)) !== 0)
     {
         return 'an array in the program\'s memory';
     }
@@ -52,7 +45,7 @@ export function whyLeft(name, args, word){
         {
             return 'no vertex array';
         }
-        if (word(GL_BLOCK.ELEMENT_BUFFER) === 0)
+        if (guest.u32(block + GL_BLOCK.ELEMENT_BUFFER) === 0)
         {
             const width = INDEX_BYTES[args[type] >>> 0];
             if (args[indices] === 0 || (args[count] | 0) <= 0 || width === undefined)
@@ -67,8 +60,8 @@ export function whyLeft(name, args, word){
         }
     }
     const record = COMMAND.ARGS + 4 * entry.args + (bytes + 3 & ~3);
-    return word(SHADOW.COMMAND_HEAD) + record > word(SHADOW.COMMAND_BYTES) ? 'the ring full'
-        : 'not known';
+    const room = guest.u32(block + SHADOW.COMMAND_BYTES) - guest.u32(block + SHADOW.COMMAND_HEAD);
+    return record > room ? 'the ring full' : 'not known';
 }
 
 /** Counts them, by the call and the reason, with how many vertices or indices they had. */
@@ -78,15 +71,17 @@ export function createDrawsLeft(){
     return {
         /**
          * @param {string} name @param {readonly number[]} args
-         * @param {((word: number) => number) | null} word
+         * @param {{ u32: (address: number) => number }} guest @param {number} block
          */
-        note(name, args, word){
+        note(name, args, guest, block){
             const entry = GL_COMMANDS.COMMANDS[name];
-            const count = entry?.elements?.count ?? COUNTED[name] ?? 2;
-            const one = left[`${name}: ${whyLeft(name, args, word)}`] ??= { calls: 0, elements: 0 };
+            const count = entry.elements?.count ?? 2;
+            const why = `${name}: ${whyLeft(name, args, guest, block)}`;
+            const one = left[why] ??= { calls: 0, elements: 0 };
             one.calls++;
             one.elements += Math.max(0, args[count] | 0);
         },
-        report: ()=>structuredClone(left),
+        report: ()=>Object.fromEntries(Object.entries(left).map(([why, { calls, elements }])=>
+            [why, { calls, elements }])),
     };
 }

@@ -39,7 +39,7 @@ import { GL_BLOCK, GL_DOUBT } from '../seam/block.js';
 import { commandCode } from '../seam/routines/command.js';
 import { isDraw, whyLeft } from './draws-left.js';
 import { GL_COMMANDS } from './commands.js';
-import { PROOFS } from './proofs.js';
+import { OTHER_NAMES, PROOFS } from './proofs.js';
 import { createOpengl } from './exports.js';
 import { GL } from './constants.js';
 import { roomy } from '../../cache/testing.fixture.js';
@@ -469,7 +469,9 @@ function once(processor, name, one){
 
     direct.table[name].handler(values);
     poison();
-    const reason = isDraw(name) ? whyLeft(name, values, blockWord(processor)) : null;
+    const guest = wordsAt(processor);
+    const reason = isDraw(name) ? whyLeft(name, values, guest,
+        guest.u32(TEBS[0] + TEB_GL_CONTEXT)) : null;
     const trapped = processor.run(name, values, 0);
     if (reason !== null && (reason === 'not known') !== (trapped === null))
     {
@@ -545,14 +547,9 @@ function once(processor, name, one){
     return { wrong, taken: trapped === null };
 }
 
-/** The words of the first thread's block, or null with no context current there.
- * @param {ReturnType<typeof machine>} processor */
-const blockWord = processor=>{
-    const word = (/** @type {number} */ at)=>new DataView(processor.host.readPhysical(at, 4)
-        .slice().buffer).getUint32(0, true);
-    const block = word(TEBS[0] + TEB_GL_CONTEXT);
-    return block === 0 ? null : (/** @type {number} */ at)=>word(block + at);
-};
+/** The program's memory by its words. @param {ReturnType<typeof machine>} processor */
+const wordsAt = processor=>({ u32: (/** @type {number} */ at)=>new DataView(
+    processor.host.readPhysical(at, 4).slice().buffer).getUint32(0, true) });
 
 /**
  * What a draw's routine checks in the first thread's block (`GL_BLOCK`), or
@@ -1318,7 +1315,8 @@ for (const count of [2, 3, 4])
  * A fragment shader with a uniform of every kind the ring's uniform calls
  * write, at the locations its declarations give them: f1 0, f2 1, f3 2, f4 3,
  * i1 4, i2 5, i3 6, i4 7, fa 8-11, f2a 12-13, f4a 14-15, ia 16-18, i2a 19-20,
- * i4a 21-22, m2 23-24, m4 25, m24 26, m42 27, s 28, b 29.
+ * i4a 21-22, m2 23-24, m4 25, m24 26, m42 27, s 28, b 29, f3a 30-31, i3a 32-33, m3 34-35,
+ * m23 36, m32 37, m34 38, m43 39.
  */
 const UNIFORMS = `uniform float f1; uniform vec2 f2; uniform vec3 f3; uniform vec4 f4;
 uniform int i1; uniform ivec2 i2; uniform ivec3 i3; uniform ivec4 i4;
@@ -1326,13 +1324,16 @@ uniform float fa[4]; uniform vec2 f2a[2]; uniform vec4 f4a[2];
 uniform int ia[3]; uniform ivec2 i2a[2]; uniform ivec4 i4a[2];
 uniform mat2 m2[2]; uniform mat4 m4; uniform mat2x4 m24; uniform mat4x2 m42;
 uniform sampler2D s; uniform bool b;
+uniform vec3 f3a[2]; uniform ivec3 i3a[2]; uniform mat3 m3[2];
+uniform mat2x3 m23; uniform mat3x2 m32; uniform mat3x4 m34; uniform mat4x3 m43;
 void main()
 {
     vec4 v = vec4(f1) + vec4(f2, f3.xy) + f4 + vec4(float(i1)) + vec4(vec2(i2), vec2(i3.xy))
         + vec4(i4) + vec4(fa[0] + fa[3]) + vec4(f2a[1], f2a[0]) + f4a[1]
         + vec4(float(ia[2])) + vec4(vec2(i2a[1]), vec2(i2a[0])) + vec4(i4a[1])
         + vec4(m2[1][0], m2[0][1]) + m4[2] + m24[1] + vec4(m42[3], m42[0])
-        + texture2D(s, vec2(0.5));
+        + texture2D(s, vec2(0.5)) + vec4(f3a[1] + f3a[0] + vec3(i3a[1] + i3a[0]), 1.0)
+        + vec4(m3[1][2] + m3[0][0] + m23[1] + m43[3], 1.0) + m34[2] + vec4(m32[2], m32[0]);
     gl_FragColor = b ? v : -v;
 }
 `;
@@ -1374,14 +1375,6 @@ const GENERATED_FRAMEBUFFER = (/** @type {Gl} */ gl)=>{
 };
 
 Object.assign(CASES, {
-    glActiveTexture: CASES.glActiveTextureARB,
-    glClientActiveTexture: CASES.glClientActiveTextureARB,
-    glBindBuffer: CASES.glBindBufferARB,
-    glBufferData: CASES.glBufferDataARB,
-    glBufferSubData: CASES.glBufferSubDataARB,
-    glVertexAttribPointer: CASES.glVertexAttribPointerARB,
-    glEnableVertexAttribArray: CASES.glEnableVertexAttribArrayARB,
-    glDisableVertexAttribArray: CASES.glDisableVertexAttribArrayARB,
     glBlendFuncSeparate: [
         { label: 'separate factors', args: [GL.SRC_ALPHA, GL.ONE_MINUS_SRC_ALPHA, GL.ONE,
             GL.CONSTANT_ALPHA], error: GL.NO_ERROR },
@@ -1468,6 +1461,8 @@ Object.assign(CASES, {
         { label: 'a negative count', args: [8, -1, 'data'], before: uniforms, data: [0],
             error: GL.INVALID_VALUE }],
     glUniform2fv: uniformCases(12, [2, 'data'], 19, { data: floats([1, 2, 3, 4]) }),
+    glUniform3fv: uniformCases(30, [2, 'data'], 21, { data: floats([1, 2, 3, 4, 5, 6]) }),
+    glUniform3iv: uniformCases(32, [2, 'data'], 14, { data: [1, -2, 3, -4, 5, -6] }),
     glUniform4fv: uniformCases(14, [2, 'data'], 21,
         { data: floats([1, 2, 3, 4, 5, 6, 7, 8]) }),
     glUniform1iv: [...uniformCases(16, [3, 'data'], 8, { data: [1, -2, 3] }),
@@ -1487,7 +1482,17 @@ Object.assign(CASES, {
         { data: floats([1, 2, 3, 4, 5, 6, 7, 8]) }),
     glUniformMatrix4x2fv: uniformCases(27, [1, 1, 'data'], 26,
         { data: floats([1, 2, 3, 4, 5, 6, 7, 8]) }),
+    glUniformMatrix3fv: uniformCases(34, [2, 0, 'data'], 25,
+        { data: floats(Array.from({ length: 18 }, (unused, k)=>k + 0.5)) }),
+    ...Object.fromEntries(/** @type {const} */ ([['2x3', 36, 37], ['3x2', 37, 36], ['3x4', 38, 39],
+        ['4x3', 39, 38]]).map(([size, at, wrong])=>[`glUniformMatrix${size}fv`,
+        uniformCases(at, [1, 1, 'data'], wrong,
+            { data: floats(Array.from({ length: 12 }, (unused, k)=>k - 0.5)) })])),
 });
+for (const [name, call] of Object.entries(OTHER_NAMES))
+{
+    CASES[name] = CASES[call];
+}
 
 test('every call the ring carries has its cases, and only those', ()=>{
     assert.deepEqual(Object.keys(CASES).sort(), Object.keys(GL_COMMANDS.COMMANDS).sort());
@@ -2793,7 +2798,7 @@ test('a context that comes to share programs has its own of no name, and what it
     assert.equal(answers.at(-3), 1, 'they share');
 });
 
-test('the report says why each draw was left to the host, a ring full and a name of none too',
+test('the report says why each draw was left to the host, a ring full too',
     ()=>{
         const draw = { ring: 'glDrawElements', args: [GL.TRIANGLES, 8190, GL.UNSIGNED_SHORT,
             'data'], data: new Uint8Array(16380) };
@@ -2804,8 +2809,6 @@ test('the report says why each draw was left to the host, a ring full and a name
             { ring: 'glBufferDataARB',
                 args: [GL.ARRAY_BUFFER, 16384, 0, GL.STATIC_DRAW] }, { host: 'glFlush' },
             ...new Array(63).fill(filler), draw,
-            { host: 'glDrawRangeElements', args: [GL.TRIANGLES, 0, 0, 3, GL.UNSIGNED_SHORT, 'data'],
-                data: new Uint8Array(8) },
             { ...draw, args: [GL.TRIANGLES, 8196, GL.UNSIGNED_SHORT, 'data'],
                 data: new Uint8Array(16392) },
             { ring: 'glBindBufferARB', args: [GL.ARRAY_BUFFER, 0] },
@@ -2814,7 +2817,6 @@ test('the report says why each draw was left to the host, a ring full and a name
         assert.equal(trapped, 3);
         assert.deepEqual(drawsLeft, {
             'glDrawElements: the ring full': { calls: 1, elements: 8190 },
-            'glDrawRangeElements: no routine': { calls: 1, elements: 3 },
             'glDrawElements: more indices than a record takes': { calls: 1, elements: 8196 },
             'glDrawElements: an array in the program\'s memory': { calls: 1, elements: 8190 } });
     });

@@ -82,6 +82,13 @@ const placeCode = (block, target, index, { own = false, limit, at }, none)=>{
     ];
 };
 
+/** Goes to `differs` unless the place at EAX holds four arguments. @param {number} first */
+const sameArguments = first=>[0, 1, 2, 3].flatMap(k=>/** @type {Part[]} */ ([
+    argAt([0x8b], EDX, first + k),                               // mov edx, [esp+value k]
+    [0x3b, 0x50, WORDS + 4 * k],                                 // cmp edx, [eax+WORDS+4k]
+    { jcc: 0x75, to: 'differs', near: true },                    // jne differs
+]));
+
 /**
  * Run first, the block in ECX: to `same` where the parameter holds the four words given. The
  * program's memory is read before anything is written, so a pointer that faults leaves all as it
@@ -116,11 +123,7 @@ export const repeatCode = repeat=>[
             { jcc: 0x75, to: 'differsPushed', near: true },      // jne differsPushed
         ])),
         [0x59],                                                  // pop ecx
-    ]) : [0, 1, 2, 3].flatMap(k=>/** @type {Part[]} */ ([
-        argAt([0x8b], EDX, repeat.values + k),                   // mov edx, [esp+value k]
-        [0x3b, 0x50, WORDS + 4 * k],                             // cmp edx, [eax+WORDS+4k]
-        { jcc: 0x75, to: 'differs', near: true },                // jne differs
-    ]))),
+    ]) : sameArguments(repeat.values)),
     [0xff, 0x81, ...imm32(GL_REPEATS.LEFT)],                     // inc dword [ecx+LEFT]
     { jcc: 0xeb, to: 'same', near: true },                       // jmp same
     ...(repeat.pointer ? /** @type {Part[]} */ ([

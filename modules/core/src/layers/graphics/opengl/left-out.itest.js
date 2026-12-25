@@ -16,6 +16,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { leftBeforeMade } from '../d3d8/left-out.fixture.js';
+import { OTHER_NAMES } from './proofs.js';
 import { GL_COMMANDS } from './commands.js';
 import { GL } from './constants.js';
 import * as cork from '../../../../../cork/src/index.js';
@@ -33,17 +34,19 @@ const TEXT = DATA[0] + 0x400;
 const UNIFORMS = `uniform float f1; uniform vec2 f2; uniform vec3 f3; uniform vec4 f4;
 uniform int i1; uniform ivec2 i2; uniform ivec3 i3; uniform ivec4 i4;
 uniform mat2 m2; uniform mat4 m4; uniform mat2x4 m24; uniform mat4x2 m42; uniform sampler2D s;
+uniform mat3 m3; uniform mat2x3 m23; uniform mat3x2 m32; uniform mat3x4 m34; uniform mat4x3 m43;
 void main()
 {
     gl_FragColor = vec4(f1) + vec4(f2, f3.xy) + f4 + vec4(float(i1)) + vec4(vec2(i2), vec2(i3.xy))
         + vec4(i4) + vec4(m2[0], m2[1]) + m4[2] + m24[1] + vec4(m42[3], m42[0])
-        + texture2D(s, vec2(0.5));
+        + texture2D(s, vec2(0.5)) + vec4(m3[2] + m23[1] + m43[3], 1.0) + m34[2]
+        + vec4(m32[2], m32[0]);
 }
 `;
 /** The second name of the namespace shaders and programs share. */
 const PROGRAM = 2;
 const LOCATIONS = { f1: 0, f2: 1, f3: 2, f4: 3, i1: 4, i2: 5, i3: 6, i4: 7, m2: 8, m4: 9,
-    m24: 10, m42: 11, s: 12 };
+    m24: 10, m42: 11, s: 12, m3: 13, m23: 14, m32: 15, m34: 16, m43: 17 };
 
 /** A call made each of these ways. @param {string} name @param {number[][]} ways @returns {Call[][]} */
 const each = (name, ...ways)=>ways.map(args=>[([name, ...args])]);
@@ -198,7 +201,8 @@ const WAYS = /** @type {Record<string, Call[][]>} */ ({
             [at, ...Array(n).fill(value(1))], [at, ...Array(n).fill(value(2))])],
         [`glUniform${n}${kind}v`, each(`glUniform${n}${kind}v`, [at, 1, AT], [at, 1, AT + 16])]];
     }))),
-    ...Object.fromEntries([['2', 'm2'], ['4', 'm4'], ['2x4', 'm24'], ['4x2', 'm42']].map(
+    ...Object.fromEntries([['2', 'm2'], ['4', 'm4'], ['2x4', 'm24'], ['4x2', 'm42'],
+        ['3', 'm3'], ['2x3', 'm23'], ['3x2', 'm32'], ['3x4', 'm34'], ['4x3', 'm43']].map(
         ([size, name])=>[`glUniformMatrix${size}fv`, each(`glUniformMatrix${size}fv`,
             ...[AT, AT + 16].map(at=>[LOCATIONS[/** @type {keyof typeof LOCATIONS} */ (name)], 1,
                 0, at]))])),
@@ -208,9 +212,13 @@ const WAYS = /** @type {Record<string, Call[][]>} */ ({
     [`glMultiTexCoord${n}fv`, each(`glMultiTexCoord${n}fv`, [GL.TEXTURE0, AT],
         [GL.TEXTURE1, AT + 16])]])),
 });
-/** An extension's name made as the core's, by its own name. @param {string} name */
-const waysOf = name=>WAYS[name] ?? WAYS[name.replace(/ARB$/, '')]?.map(calls=>calls.map(
-    ([made, ...args])=>/** @type {Call} */ ([`${made}ARB` === name ? name : made, ...args])));
+/** A call by another name of its own is made as the one there are ways of. @param {string} name */
+const waysOf = name=>{
+    const call = [name, OTHER_NAMES[name], ...Object.keys(OTHER_NAMES).filter(other=>
+        OTHER_NAMES[other] === name)].find(one=>one in WAYS) ?? name.replace(/ARB$/, '');
+    return WAYS[call]?.map(calls=>calls.map(([made, ...args])=>
+        /** @type {Call} */ ([made === call ? name : made, ...args])));
+};
 const ALL = Object.fromEntries(Object.keys(GL_COMMANDS.COMMANDS).map(name=>[name, waysOf(name)]));
 
 /** @param {string} host @param {(number | string)[]} args @returns {Step} */

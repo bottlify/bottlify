@@ -27,8 +27,7 @@ import { GL_BLOCK, GL_BOUND, GL_DOUBT, GL_PROOFS, GL_REPEATS, GL_UNIT_WORDS } fr
  * `key`: what an error of the call hangs on, null where the block does not hold it, kept in
  * `places` (a power of two) from `at`. In doubt whatever the key: outside `primitive`, a
  * negative one of `signs`, `ordered`'s second below its first, a value `only` does not name; a
- * matrix saved or taken back (`stack`) with no room or none; the bound buffer's `store`.
- * `binds`: a program, whose parameters are kept by its name.
+ * matrix saved or taken back (`stack`) with no room; the bound buffer's `store`. `binds`: a program
  * @typedef {{ key: readonly KeyPart[] | null, places: number, at: number, only?: Values,
  *     primitive?: 'outside' | 'inside' | 'any', signs?: readonly number[], stack?: 1 | -1,
  *     ordered?: readonly [number, number], store?: 'given' | 'part',

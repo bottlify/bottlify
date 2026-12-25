@@ -800,14 +800,11 @@ export function createOpengl(services){
     const current = ()=>acting ?? wgl.wglGetCurrentContext();
 
     /**
-     * Each context's command ring (`commands.js`): a block whose address the
-     * routines read out of the TEB of the thread it is current on, and the host's
-     * reader of what they wrote; made when the context is first made current, none
-     * where there is no guest memory to make one in. `since` is `keptLooks` when the
-     * ring was last read: what the reader finds next was written after it (`playRing`).
-     *
-     * `parameters`: how many had been written as the ring was last read; `stamp`: what the
-     * routines keep of them is kept under (`GL_REPEATS`).
+     * Each context's command ring (`commands.js`): a block the routines find through the TEB of
+     * the thread it is current on, and the host's reader of what they wrote; none without guest
+     * memory to make one in. `since` is `keptLooks` when the ring was last read: what the reader
+     * finds next was written after it (`playRing`). `parameters` is how many had been written
+     * then, and `stamp` what the routines keep them under (`GL_REPEATS`).
      *
      * @type {WeakMap<any, import('./doubts.js').Doubted & { span: number, since: number,
      *     pointers: Int32Array, reader: CommandReader, parameters: number, stamp: number }>}
@@ -835,9 +832,9 @@ export function createOpengl(services){
     let ringLeft = 0;
     /** And of these, the ones of runs whose binds and pointers were left out too. */
     let ringUnbound = 0;
+    const drawsLeft = createDrawsLeft();
     /** The calls that wrote a parameter what it held, of rings gone, and how often what the
      * routines kept of them was made unknown (`GL_REPEATS`). */
-    const drawsLeft = createDrawsLeft();
     let repeatsLeft = 0;
     let repeatsForgotten = 0;
     /** The TEB each context's block was written into, while it is current. @type {Map<any, number>} */
@@ -3087,7 +3084,7 @@ export function createOpengl(services){
         const told = isDraw(name) ? (/** @type {number[]} */ args)=>{
             const context = current();
             const ring = context && rings.get(context);
-            drawsLeft.note(name, args, ring ? word=>guest.u32(ring.block + word) : null);
+            drawsLeft.note(name, args, guest, ring?.block ?? 0);
             return taken(args);
         } : taken;
         const stored = services.remote && READS_STORES.test(name)
