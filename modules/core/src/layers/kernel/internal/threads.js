@@ -25,6 +25,7 @@ import { signalledNow } from './sync.js';
 import { takeId } from './processes.js';
 import { ThreadState, absolutePriority } from './thread-state.js';
 import { createRunQueue } from './run-queue.js';
+import { Doing } from '../../../system/doing.js';
 import { createDeadlines } from '../../../system/deadlines.js';
 import { noteRing } from '../../../system/note-ring.js';
 import { SlotRows, slotLayout } from '../../../system/slot-rows.js';
@@ -2494,12 +2495,14 @@ export function createScheduler(options){
         }
         current = on.thread;
         inSlice = true;
+        const wasAt = cpu.does(Doing.ANSWER, on.remote.index);
         try
         {
             reply();
         }
         finally
         {
+            cpu.goesOn(wasAt);
             if (!outer)
             {
                 onProcessor = null;
@@ -2804,7 +2807,9 @@ export function createScheduler(options){
         soloShared = shared && solo;
         longTurn = !solo && asked > quantum;
         publishReady();
+        cpu.does(Doing.GUEST, next.id, next.name);
         let instructions = cpu.runSlice(asked);
+        cpu.does(Doing.CHOOSE);
         soloShared = false;
         longTurn = false;
         inSlice = false;
@@ -3197,12 +3202,14 @@ export function createScheduler(options){
         }
         sharedTime.turns++;
         playPinned(remotes);
+        cpu.does(Doing.CHOOSE);
         try
         {
             return takeEnding(runSharedTurn(remotes));
         }
         finally
         {
+            cpu.does(Doing.LOOP);
             times[SHARED_END] = wall();
         }
     };

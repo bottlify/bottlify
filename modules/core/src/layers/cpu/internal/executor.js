@@ -21,6 +21,7 @@
 
 import { BELL_WORDS, Bell, LINK_BYTES, STATE_WORDS, Said, Word, clockUs, framesPrefix, lookFor,
     signalStopped } from './executor-channel.js';
+import { Doing, doingWord } from '../../../system/doing.js';
 import { frameName, openDoorbell, openWords, serveWhileWaiting } from '@bottlify/cellar';
 import { sharedRecords } from './translation-store.js';
 import { answerStoreAsks } from './store-relay.js';
@@ -102,6 +103,24 @@ export function createBell(run){
         index: placed.at / 4 + Bell.RUNG };
     const doorbell = openDoorbell(memory);
     const look = lookFor(words, /** @type {any} */ (globalThis).navigator?.hardwareConcurrency);
+    // Written by this thread alone, and read for a report: a plain store.
+    let doing = 0;
+    /** What this thread goes on with (`Doing`). @param {number} word */
+    const goesOn = word=>{
+        doing = word;
+        words.view[Bell.DOING] = word;
+    };
+    /**
+     * What this thread is at from here on.
+     *
+     * @param {number} kind  of `Doing` @param {number} [of]
+     * @returns {number}  what it was at, for `goesOn`
+     */
+    const does = (kind, of)=>{
+        const was = doing;
+        goesOn(doingWord(kind, of));
+        return was;
+    };
     return {
         /** Its words' place, which each executor's worker opens. */
         placed,
@@ -123,8 +142,12 @@ export function createBell(run){
          * @param {number} seen @param {number} [ms]
          */
         wait(seen, ms = Infinity){
+            const was = does(Doing.SLEEP);
             doorbell.wait(seen, ms, look());
+            goesOn(was);
         },
+        does,
+        goesOn,
         /**
          * The same wait without blocking, for a caller whose other wake comes through the
          * event loop; Cellar's own promise, as a yield looks at the bell every few ms.

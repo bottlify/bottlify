@@ -13,6 +13,8 @@
  * process's own, and retire as many instructions.
  */
 
+import { Bell } from './executor-channel.js';
+import { Doing, doingWord } from '../../../system/doing.js';
 import { LONG_ANSWER_MS } from './long-answers.js';
 import { test } from 'node:test';
 import { Worker, setEnvironmentData } from 'node:worker_threads';
@@ -431,7 +433,7 @@ test('a memory-only pump answers a fault but leaves the trap and slice for step'
     });
 
 test('an executor says what it waited long for: the host call by its trap\'s number, the fault as'
-    + ' one, and each as often as its waits are counted past the last bound',
+    + ' one, as often as its waits are counted past the last bound, and what the process was at',
 { timeout: 20_000 }, async()=>{
     const process = createCorkHost({ ...CONFIG, engine, executors: 2 });
     /** The call answered late, and one answered as it comes. */
@@ -453,7 +455,8 @@ test('an executor says what it waited long for: the host call by its trap\'s num
         stand(3 * LONG_ANSWER_MS);
         return true;
     });
-    const remote = await createRemoteExecutor({ storeFailed: failOnStore, run: testRun,
+    const bell = createBell(testRun);
+    const remote = await createRemoteExecutor({ storeFailed: failOnStore, run: testRun, bell,
         account: testAccountCalls, host: process, index: 1, engineUrl: ENGINE_URL,
         config: { ...CONFIG, executors: 2 } });
     try
@@ -464,6 +467,8 @@ test('an executor says what it waited long for: the host call by its trap\'s num
         begin(process, [...call(LATE), ...call(SOON), ...call(LATE), 0x89, 0x35, ...u32(0), 0xf4],
             random(0xd1a6));
         remote.block().set(process.block());
+        // What this side says it is at as the calls are asked: a thread's code, by its id.
+        const was = bell.does(Doing.GUEST, 1212);
         for (let halted = false; !halted;)
         {
             remote.start(500);
@@ -478,7 +483,17 @@ test('an executor says what it waited long for: the host call by its trap\'s num
         }
         assert.deepEqual(taken, [LATE, SOON, LATE]);
         const { spent } = /** @type {any} */ (await remote.diagnostics());
-        const { rows, recent } = spent.longAnswers;
+        const { rows, during, recent } = spent.longAnswers;
+        const guest = doingWord(Doing.GUEST, 1212);
+        assert.equal(during.find((/** @type {any} */ row)=>row.what === guest).count,
+            during.reduce((/** @type {number} */ sum, /** @type {any} */ row)=>sum + row.count, 0));
+        assert.ok(recent.every((/** @type {any} */ one)=>one.during === guest));
+        // Asleep on the bell it says so, and after it what it was at.
+        assert.equal(was, doingWord(Doing.LOOP));
+        bell.wait(bell.rung(), 1);
+        assert.equal(bell.words.load(Bell.DOING), guest);
+        bell.goesOn(was);
+        assert.equal(bell.words.load(Bell.DOING), was);
         const late = rows.find((/** @type {any} */ row)=>row.what === LATE);
         assert.equal(late.count, 2);
         assert.ok(late.most >= 3 * LONG_ANSWER_MS && late.ms >= late.most, JSON.stringify(late));
