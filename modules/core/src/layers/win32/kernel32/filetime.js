@@ -132,6 +132,9 @@ export function systemTimeToMs(bytes){
     return new Date(ms).getUTCDate() === day ? ms : null;
 }
 
+/** The date `setSystemTime` reads the parts of a moment from, one for all. */
+const MOMENT = new Date(0);
+
 /**
  * The SYSTEMTIME of a moment written where it lies, the day of the week filled in.
  *
@@ -140,7 +143,8 @@ export function systemTimeToMs(bytes){
  */
 export function setSystemTime(guest, address, ms){
     // Two words to a dword: half the checked writes.
-    const at = new Date(ms);
+    const at = MOMENT;
+    at.setTime(ms);
     guest.set32(address, at.getUTCFullYear() | (at.getUTCMonth() + 1) << 16);
     guest.set32(address + 4, at.getUTCDay() | at.getUTCDate() << 16);
     guest.set32(address + 8, at.getUTCHours() | at.getUTCMinutes() << 16);

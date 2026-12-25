@@ -228,6 +228,43 @@ export function frameRings(style, exStyle = 0, active = true){
     return rings;
 }
 
+/** @typedef {{ readonly x: number, readonly y: number }} Point */
+/** @typedef {{ readonly width: number, readonly height: number }} Size */
+/** @type {Point} */
+export const SCREEN_ORIGIN = Object.freeze({ x: 0, y: 0 });
+/** @type {Size} */
+const NO_SIZE = Object.freeze({ width: 0, height: 0 });
+/** @type {readonly Rect[]} */
+const NO_RECTS = Object.freeze([]);
+
+/** The last point answered where it is this one, else this one. @param {Point | null} last
+ * @param {number} x @param {number} y @returns {Point} */
+const samePoint = (last, x, y)=>(last !== null && last.x === x && last.y === y ? last
+    : Object.freeze({ x, y }));
+
+/** The same of a rectangle. @param {Rect | null} last @param {number} left @param {number} top
+ * @param {number} right @param {number} bottom @returns {Rect} */
+const sameRect = (last, left, top, right, bottom)=>(last !== null && last.left === left
+    && last.top === top && last.right === right && last.bottom === bottom ? last
+    : Object.freeze({ left, top, right, bottom }));
+
+/** A window region's rectangles, placed and cut to the window.
+ * @param {Rect} rect @param {readonly Rect[]} pieces */
+const piecesOf = (rect, pieces)=>pieces.map(piece=>intersect(rect, {
+    left: rect.left + piece.left, top: rect.top + piece.top,
+    right: rect.left + piece.right, bottom: rect.top + piece.bottom }));
+
+/**
+ * What `createGeometry` last answered of a window (`placedOf`), and what its frame was made of.
+ *
+ * @typedef {{ style: number, exStyle: number, bar: number,
+ *     styled: Frame | null, inner: object | null, framed: Frame | null, size: Size | null,
+ *     origin: Point | null, client: Point | null, window: Rect | null, shaped: Rect | null,
+ *     clientArea: Rect | null, visibleClient: Rect | null, visibleWindow: Rect | null,
+ *     shape: { of: Rect, pieces: readonly Rect[] | undefined, rects: readonly Rect[] } | null
+ * }} Placed
+ */
+
 /** No frame at all: what a window covering the display is given. */
 const NO_FRAME = Object.freeze({
     left: 0, top: 0, right: 0, bottom: 0, edge: 0, caption: 0, menu: 0,
@@ -254,6 +291,7 @@ const NO_FRAME = Object.freeze({
  *           [ncFrame]  How far in from each edge its procedure put the client
  *           area when WM_NCCALCSIZE asked, where that is not what its style
  *           says: a skinned window's whole rectangle, say.
+ * @property {Placed} [placed]  What was last answered of where it is.
  */
 
 /**
@@ -265,13 +303,41 @@ const NO_FRAME = Object.freeze({
  */
 export function createGeometry(windowOf, barHeight = ()=>MENU_HEIGHT){
     /**
+     * What was last answered of a window. An answer is made again only where its numbers are
+     * others, so one that stays where it is makes nothing, whoever asks and however often; it
+     * is frozen, as whoever asked before may hold it still.
+     *
+     * @param {PlacedWindow} record @returns {Placed}
+     */
+    const placedOf = record=>(record.placed ??= { style: 0, exStyle: 0, bar: 0,
+        styled: null, inner: null, framed: null, size: null, origin: null, client: null,
+        window: null, shaped: null, clientArea: null, visibleClient: null, visibleWindow: null,
+        shape: null });
+
+    /**
      * The frame its style describes, which DefWindowProc's WM_NCCALCSIZE
      * answers and the frame is painted by.
      *
      * @param {PlacedWindow} record @returns {Frame}
      */
-    const styleFrame = record=>(record.frameless ? NO_FRAME
-        : frameOf(record.style, record.exStyle, (record.menu ?? 0) !== 0 ? barHeight(record) : 0));
+    const styleFrame = record=>{
+        if (record.frameless)
+        {
+            return NO_FRAME;
+        }
+        const placed = placedOf(record);
+        const bar = (record.menu ?? 0) !== 0 ? barHeight(record) : 0;
+        if (placed.styled === null || placed.style !== record.style
+            || placed.exStyle !== record.exStyle || placed.bar !== bar)
+        {
+            placed.style = record.style;
+            placed.exStyle = record.exStyle;
+            placed.bar = bar;
+            placed.styled = Object.freeze(frameOf(record.style, record.exStyle, bar));
+            placed.framed = null;
+        }
+        return placed.styled;
+    };
 
     /**
      * The frame the client area is placed inside: the style's, or what the
@@ -279,8 +345,20 @@ export function createGeometry(windowOf, barHeight = ()=>MENU_HEIGHT){
      *
      * @param {PlacedWindow} record @returns {Frame}
      */
-    const frame = record=>(record.ncFrame && !record.frameless
-        ? { ...styleFrame(record), ...record.ncFrame } : styleFrame(record));
+    const frame = record=>{
+        const styled = styleFrame(record);
+        if (!record.ncFrame || record.frameless)
+        {
+            return styled;
+        }
+        const placed = placedOf(record);
+        if (placed.framed === null || placed.inner !== record.ncFrame)
+        {
+            placed.inner = record.ncFrame;
+            placed.framed = Object.freeze({ ...styled, ...record.ncFrame });
+        }
+        return placed.framed;
+    };
 
     /**
      * The window a child is placed inside. An owned top-level window names
@@ -296,19 +374,21 @@ export function createGeometry(windowOf, barHeight = ()=>MENU_HEIGHT){
     /**
      * The client area's size: the window less its frame, never negative.
      *
-     * @param {PlacedWindow} record
+     * @param {PlacedWindow} record @returns {Size}
      */
     const clientSize = record=>{
         // A minimised window has no client area (WM_SIZE SIZE_MINIMIZED says 0 by 0).
         if ((record.style & WS_MINIMIZE) !== 0)
         {
-            return { width: 0, height: 0 };
+            return NO_SIZE;
         }
         const edges = frame(record);
-        return {
-            width: Math.max(0, record.width - edges.left - edges.right),
-            height: Math.max(0, record.height - edges.top - edges.bottom),
-        };
+        const width = Math.max(0, record.width - edges.left - edges.right);
+        const height = Math.max(0, record.height - edges.top - edges.bottom);
+        const placed = placedOf(record);
+        const { size } = placed;
+        return size !== null && size.width === width && size.height === height ? size
+            : placed.size = Object.freeze({ width, height });
     };
 
     /**
@@ -316,40 +396,34 @@ export function createGeometry(windowOf, barHeight = ()=>MENU_HEIGHT){
      * position is relative to its parent's client area, so the parents are
      * walked up to the top.
      *
-     * @param {PlacedWindow} record
-     * @returns {{ x: number, y: number }}
+     * @param {PlacedWindow} record @returns {Point}
      */
     const windowOrigin = record=>{
         const parent = container(record);
-        if (!parent)
-        {
-            return { x: record.x, y: record.y };
-        }
-        const origin = clientOrigin(parent);
-        return { x: origin.x + record.x, y: origin.y + record.y };
+        const from = parent ? clientOrigin(parent) : SCREEN_ORIGIN;
+        const placed = placedOf(record);
+        return placed.origin = samePoint(placed.origin, from.x + record.x, from.y + record.y);
     };
 
     /**
      * Where the client area begins on the screen.
      *
-     * @param {PlacedWindow} record
-     * @returns {{ x: number, y: number }}
+     * @param {PlacedWindow} record @returns {Point}
      */
     const clientOrigin = record=>{
         const origin = windowOrigin(record);
         const edges = frame(record);
-        return { x: origin.x + edges.left, y: origin.y + edges.top };
+        const placed = placedOf(record);
+        return placed.client = samePoint(placed.client, origin.x + edges.left,
+            origin.y + edges.top);
     };
 
     /** @param {PlacedWindow} record @returns {Rect} the window on the screen */
     const windowRect = record=>{
-        const origin = windowOrigin(record);
-        return {
-            left: origin.x,
-            top: origin.y,
-            right: origin.x + record.width,
-            bottom: origin.y + record.height,
-        };
+        const { x, y } = windowOrigin(record);
+        const placed = placedOf(record);
+        return placed.window = sameRect(placed.window, x, y, x + record.width,
+            y + record.height);
     };
 
     /**
@@ -367,10 +441,16 @@ export function createGeometry(windowOf, barHeight = ()=>MENU_HEIGHT){
     const shapedRect = record=>{
         const rect = windowRect(record);
         const region = record.regionBox;
-        return region
-            ? intersect(rect, { left: rect.left + region.left, top: rect.top + region.top,
-                right: rect.left + region.right, bottom: rect.top + region.bottom })
-            : rect;
+        if (!region)
+        {
+            return rect;
+        }
+        const placed = placedOf(record);
+        return placed.shaped = sameRect(placed.shaped,
+            Math.max(rect.left, rect.left + region.left),
+            Math.max(rect.top, rect.top + region.top),
+            Math.min(rect.right, rect.left + region.right),
+            Math.min(rect.bottom, rect.top + region.bottom));
     };
 
     /**
@@ -380,19 +460,21 @@ export function createGeometry(windowOf, barHeight = ()=>MENU_HEIGHT){
      * picture around its transparent colour -- shows the window only there.
      *
      * @param {PlacedWindow} record
-     * @returns {Rect[]}
+     * @returns {readonly Rect[]}
      */
     const shapeRects = record=>{
         const pieces = record.regionBox?.rects;
-        if (!pieces)
+        const rect = pieces ? windowRect(record) : shapedRect(record);
+        const placed = placedOf(record);
+        const { shape } = placed;
+        if (shape !== null && shape.of === rect && shape.pieces === pieces)
         {
-            const rect = shapedRect(record);
-            return isEmpty(rect) ? [] : [rect];
+            return shape.rects;
         }
-        const rect = windowRect(record);
-        return pieces.map(piece=>intersect(rect, { left: rect.left + piece.left,
-            top: rect.top + piece.top, right: rect.left + piece.right,
-            bottom: rect.top + piece.bottom })).filter(piece=>!isEmpty(piece));
+        const rects = Object.freeze((pieces ? piecesOf(rect, pieces) : [rect])
+            .filter(piece=>!isEmpty(piece)));
+        placed.shape = { of: rect, pieces, rects };
+        return rects;
     };
 
     /**
@@ -400,23 +482,42 @@ export function createGeometry(windowOf, barHeight = ()=>MENU_HEIGHT){
      * leaves out: where it draws nothing and what is beneath shows.
      *
      * @param {PlacedWindow} record
-     * @returns {Rect[]}
+     * @returns {readonly Rect[]}
      */
     const holesOf = record=>(record.regionBox?.rects
         ? shapeRects(record).reduce((area, piece)=>subtractFromArea(area, piece),
             [shapedRect(record)])
-        : []);
+        : NO_RECTS);
 
     /** @param {PlacedWindow} record @returns {Rect} the client area on the screen */
     const clientRect = record=>{
-        const origin = clientOrigin(record);
-        const size = clientSize(record);
-        return {
-            left: origin.x,
-            top: origin.y,
-            right: origin.x + size.width,
-            bottom: origin.y + size.height,
-        };
+        const { x, y } = clientOrigin(record);
+        const { width, height } = clientSize(record);
+        const placed = placedOf(record);
+        return placed.clientArea = sameRect(placed.clientArea, x, y, x + width, y + height);
+    };
+
+    /**
+     * A window's rectangle cut down by every ancestor's, the last answer where it is the same.
+     *
+     * @param {PlacedWindow} record @param {Rect} area @param {Rect} shaped
+     * @param {Rect | null} last
+     */
+    const cutToAncestors = (record, area, shaped, last)=>{
+        let left = Math.max(area.left, shaped.left);
+        let top = Math.max(area.top, shaped.top);
+        let right = Math.min(area.right, shaped.right);
+        let bottom = Math.min(area.bottom, shaped.bottom);
+        for (let parent = container(record); parent; parent = container(parent))
+        {
+            const inside = clientRect(parent);
+            const shape = shapedRect(parent);
+            left = Math.max(left, inside.left, shape.left);
+            top = Math.max(top, inside.top, shape.top);
+            right = Math.min(right, inside.right, shape.right);
+            bottom = Math.min(bottom, inside.bottom, shape.bottom);
+        }
+        return sameRect(last, left, top, right, bottom);
     };
 
     /**
@@ -428,12 +529,9 @@ export function createGeometry(windowOf, barHeight = ()=>MENU_HEIGHT){
      * @returns {Rect}
      */
     const visibleClientRect = record=>{
-        let rect = intersect(clientRect(record), shapedRect(record));
-        for (let parent = container(record); parent; parent = container(parent))
-        {
-            rect = intersect(intersect(rect, clientRect(parent)), shapedRect(parent));
-        }
-        return rect;
+        const placed = placedOf(record);
+        return placed.visibleClient = cutToAncestors(record, clientRect(record),
+            shapedRect(record), placed.visibleClient);
     };
 
     /**
@@ -444,12 +542,10 @@ export function createGeometry(windowOf, barHeight = ()=>MENU_HEIGHT){
      * @returns {Rect}
      */
     const visibleWindowRect = record=>{
-        let rect = shapedRect(record);
-        for (let parent = container(record); parent; parent = container(parent))
-        {
-            rect = intersect(intersect(rect, clientRect(parent)), shapedRect(parent));
-        }
-        return rect;
+        const placed = placedOf(record);
+        const shaped = shapedRect(record);
+        return placed.visibleWindow = cutToAncestors(record, shaped, shaped,
+            placed.visibleWindow);
     };
 
     return {

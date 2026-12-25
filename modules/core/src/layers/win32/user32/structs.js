@@ -429,7 +429,26 @@ export function readMessage(memory, address, layouts = userLayouts(4), text = un
  * @param {{ left: number, top: number, right: number, bottom: number }} rect
  */
 export function writeRect(memory, address, rect){
-    memory.set32s(address, [rect.left, rect.top, rect.right, rect.bottom]);
+    writeSides(memory, address, rect.left, rect.top, rect.right, rect.bottom);
+}
+
+/**
+ * A RECT by its sides, no object of them made. @param {StructMemory} memory
+ * @param {number} address @param {number} left @param {number} top @param {number} right
+ * @param {number} bottom
+ */
+export function writeSides(memory, address, left, top, right, bottom){
+    memory.set32(address, left);
+    memory.set32(address + 4, top);
+    memory.set32(address + 8, right);
+    memory.set32(address + 12, bottom);
+}
+
+/** A POINT. @param {StructMemory} memory @param {number} address @param {number} x
+ * @param {number} y */
+export function writePoint(memory, address, x, y){
+    memory.set32(address, x);
+    memory.set32(address + 4, y);
 }
 
 /** MONITORINFO. cbSize is written by the caller and tells us which it wants. */

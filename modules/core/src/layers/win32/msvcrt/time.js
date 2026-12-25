@@ -306,12 +306,17 @@ function utcSeconds(year, mon, mday, hour, min, sec){
  * A second since 1970, broken down in UTC.
  *
  * @param {number} seconds @param {number} [isdst]
- * @returns {BrokenDown}
+ * @returns {Readonly<BrokenDown>}
  */
 function breakDown(seconds, isdst = 0){
+    if (lastBroken !== null && lastSeconds === seconds && lastBroken.isdst === isdst)
+    {
+        return lastBroken;
+    }
     const when = new Date(seconds * 1000);
     const year = when.getUTCFullYear();
-    return {
+    lastSeconds = seconds;
+    lastBroken = Object.freeze({
         sec: when.getUTCSeconds(),
         min: when.getUTCMinutes(),
         hour: when.getUTCHours(),
@@ -322,8 +327,14 @@ function breakDown(seconds, isdst = 0){
         yday: Math.round((utcSeconds(year, when.getUTCMonth(), when.getUTCDate(), 0, 0, 0)
             - utcSeconds(year, 0, 1, 0, 0, 0)) / 86400),
         isdst,
-    };
+    });
+    return lastBroken;
 }
+
+/** The second broken down last, and it: a program asks the time many times in one.
+ * @type {Readonly<BrokenDown> | null} */
+let lastBroken = null;
+let lastSeconds = 0;
 
 /**
  * asctime's text of a struct tm, as msvcrt makes it from the fields

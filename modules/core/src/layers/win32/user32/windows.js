@@ -62,6 +62,7 @@ import {
     writeMessage,
     writeMouseHook,
     writeRect,
+    writeSides,
     writeWindowClass, lowLevelBytes,
     BSMINFO, COPYDATASTRUCT, FLASHWINFO, TRACKMOUSEEVENT, structIn,
 } from './structs.js';
@@ -543,6 +544,10 @@ export function watchDispatch(host, message, answer){
 const spareCalls = [];
 /** @type {any[]} */
 const NONE_OPEN = [];
+/** A message sent as SendMessage sends one: waited for, nothing past its dwords.
+ * @type {{ kind?: number, timeout?: number, callback?: number, data?: number,
+ *     wide?: import('../common/pointers.js').WideParams }} */
+const AS_SENT = Object.freeze({});
 
 /** @returns {OpenCall} */
 function openCall(){
@@ -794,7 +799,8 @@ const MAX_WINDOW_TEXT = 1 << 16;
  *           What COM's modal loop runs for a thread waiting on another apartment.
  * @property {(hwnd: number) => { hwnd: number, rect: Rect } | null} surfaceOf
  *           The top-level window whose surface a window draws on, and where it is.
- * @property {() => { hwnd: number, rect: Rect, shown: boolean, shape: Rect[] }[]} surfaces
+ * @property {() => { hwnd: number, rect: Rect, shown: boolean,
+ *     shape: readonly Rect[] }[]} surfaces
  *           The top-level windows bottom to top, for the screen to be composed of.
  * @property {(hwnd: number) => boolean} windowExists  A hidden window still exists.
  * @property {(hwnd: number) => boolean} shownWindow
@@ -1773,7 +1779,7 @@ export function createWindowFunctions(host){
      * @returns {number | null | Promise<number | null>} the answer; null when
      *     the timeout passed first
      */
-    const sendAcross = (hwnd, message, wParam, lParam, thread, unicode = false, how = {})=>{
+    const sendAcross = (hwnd, message, wParam, lParam, thread, unicode = false, how = AS_SENT)=>{
         if ((hwnd >>> 0) === HWND_BROADCAST)
         {
             return broadcastSend(message, wParam, lParam, thread, unicode, how);
@@ -7852,7 +7858,7 @@ export function createWindowFunctions(host){
          * keeps, in screen coordinates.
          */
         surfaces: ()=>{
-            /** @type {{ hwnd: number, rect: Rect, shown: boolean, shape: Rect[] }[]} */
+            /** @type {{ hwnd: number, rect: Rect, shown: boolean, shape: readonly Rect[] }[]} */
             const out = [];
             for (const record of windows.values())
             {
@@ -9245,7 +9251,7 @@ export function createWindowFunctions(host){
                     return 0;
                 }
                 const size = geometry.clientSize(record);
-                writeRect(guest, out, { left: 0, top: 0, right: size.width, bottom: size.height });
+                writeSides(guest, wholeAddress(out), 0, 0, size.width, size.height);
                 return 1;
             },
         },

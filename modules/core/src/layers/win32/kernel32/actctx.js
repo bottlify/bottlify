@@ -1263,6 +1263,31 @@ export function createActivationContexts(host){
         return stack;
     };
 
+    /**
+     * `redirect`'s answer from the first of the contexts that has the file.
+     *
+     * @param {string} key  the name in capitals @param {(Context | null)[]} from
+     */
+    const redirectedBy = (key, from)=>{
+        for (const context of from)
+        {
+            for (const assembly of context?.assemblies ?? [])
+            {
+                const file = assembly.manifest.files
+                    .find(entry=>entry.name.toUpperCase() === key);
+                if (context && file)
+                {
+                    const path = `${assembly.directory ?? context.appDirectory}${file.name}`;
+                    const entry = host.stat(path);
+                    const source = entry?.exists && !entry.isDirectory ? path
+                        : host.answers?.(file.name) ? null : bottleCopyOf(file.name);
+                    return { path, source, context: context.handle };
+                }
+            }
+        }
+        return null;
+    };
+
     /** The context on top of the running thread's stack, or null for none. */
     const activeContext = ()=>{
         const stack = stackOf(false);
@@ -2317,28 +2342,11 @@ export function createActivationContexts(host){
          * @returns {{ path: string, source: string | null, context: number } | null}
          */
         redirect(name, own = 0){
-            const key = name.toUpperCase();
-            for (const context of [contextOf(own), activeContext(), processDefault])
-            {
-                if (!context)
-                {
-                    continue;
-                }
-                for (const assembly of context.assemblies)
-                {
-                    const file = assembly.manifest.files
-                        .find(entry=>entry.name.toUpperCase() === key);
-                    if (file)
-                    {
-                        const path = `${assembly.directory ?? context.appDirectory}${file.name}`;
-                        const entry = host.stat(path);
-                        const source = entry?.exists && !entry.isDirectory ? path
-                            : host.answers?.(file.name) ? null : bottleCopyOf(file.name);
-                        return { path, source, context: context.handle };
-                    }
-                }
-            }
-            return null;
+            const active = activeContext();
+            const asked = contextOf(own);
+            // Most programs have none: each look for a module by name comes by here.
+            return asked === null && active === null && processDefault === null ? null
+                : redirectedBy(name.toUpperCase(), [asked, active, processDefault]);
         },
 
         /**

@@ -10,6 +10,7 @@
  * (`tools/run/jsc-heap.mjs`).
  */
 
+import { frameCallsProgram } from '../fixtures/frame-calls-program.mjs';
 import { d3d11FramesProgram } from '../fixtures/d3d11-frames-program.mjs';
 import { d3d8FramesProgram } from '../fixtures/d3d8-frames-program.mjs';
 import { framesProgram } from '../fixtures/d3d9-frames-program.mjs';
@@ -40,6 +41,9 @@ export const ENDLESS = {
         step: { of: 'calls' } },
     // A game's input, round and round: both devices read, both clocks.
     input: { program: inputProgram, step: { of: 'calls', each: INPUT_CALLS } },
+    // What a game calls each frame beside its drawing: objects, messages, clocks, text.
+    'frame-calls': { step: { of: 'calls' },
+        program: ()=>frameCallsProgram({ only: process.env.ONLY }) },
     // A file read by 4 KB and written to another, round and round.
     files: { program: ()=>fileRoundsProgram(), step: { of: 'calls', each: FILE_CALLS } },
     // A game that loads: files opened, there and not there, read, blocks of the heap.

@@ -1053,7 +1053,7 @@ export function createWin32Module(){
              *     windowExists: (hwnd: number) => boolean,
              *     modalPump?: (thread: unknown) => number | Promise<number>,
              *     surfaces?: () => { hwnd: number, rect: any, shown: boolean,
-             *         shape: any[] }[], shownWindow?: (hwnd: number) => boolean }} */
+             *         shape: readonly any[] }[], shownWindow?: (hwnd: number) => boolean }} */
             let windowService = {
                 windowExists: ()=>false,
                 list: ()=>[], clientRect: ()=>null, place: ()=>false, cover: ()=>{}, active: ()=>0,
@@ -1141,7 +1141,17 @@ export function createWin32Module(){
                     : { address, enter, leave };
             };
             /** The C runtime image the program loaded (`CRT_IMAGES`), or null before it has one. */
-            const crtImage = ()=>CRT_IMAGES.map(name=>modules.find(name)).find(Boolean) ?? null;
+            const crtImage = ()=>{
+                for (let at = 0; at < CRT_IMAGES.length; at++)
+                {
+                    const image = modules.find(CRT_IMAGES[at]);
+                    if (image)
+                    {
+                        return image;
+                    }
+                }
+                return null;
+            };
             /** A NUL-terminated string's units before its terminator, 1- or 2-byte units,
              * as far as its region goes. @param {number} address @param {number} unit */
             const stringLength = (address, unit)=>(unit === 1
