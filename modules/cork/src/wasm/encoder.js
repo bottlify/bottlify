@@ -404,6 +404,10 @@ function bufferOf(size, lend = undefined){
     {
         return new Uint8Array(size);
     }
+    if (size > SPARE_LARGEST)
+    {
+        return lend?.(size) ?? new Uint8Array(size);
+    }
     const whole = 2 ** Math.ceil(Math.log2(size));
     return SPARE.get(whole)?.pop() ?? lend?.(whole) ?? new Uint8Array(whole);
 }
@@ -482,6 +486,19 @@ export function tableStart(depths, fallback, end){
     return first > START_COST ? first : 0;
 }
 
+/**
+ * The room a body has from each look at it (`Body.look`: at each instruction of the guest's, and
+ * where a control instruction is written) to the next: what is written between is written without a
+ * look. The most met was 535 bytes (emit-digest.mjs, 9729 modules), and past it a look throws.
+ * A look at every byte, and the growing behind it, was inlined into some hundred functions each:
+ * JavaScriptCore keeps a record of every variable for every place one may be left.
+ */
+const STRETCH = 4096;
+/** What a region's fixups add at most: 24 KB is the most met. */
+const FIXUPS_MOST = 32 * 1024;
+/** What a body begins with, so that one seldom grows. */
+const FIRST_ROOM = 2 * STRETCH;
+
 /** The bodies modules drafted and laid out, done with (`ModuleBuilder.draft`, `layout`).
  * @type {Body[]} */
 const SPARE_BODIES = [];
@@ -489,11 +506,12 @@ const BODIES_KEPT = 4;
 
 export class Body {
     /** @param {number | Uint8Array} [capacity] Initial capacity or storage from the module.
-     * @param {ModuleBuilder | null} [owner] A chunk stays with its module when the body grows.
      * @param {(words: number)=>Int32Array} [allocate] */
-    constructor(capacity = 64, owner = null, allocate = localWords){
-        this.owner = owner;
-        this.buffer = typeof capacity === 'number' ? bufferOf(capacity) : capacity;
+    constructor(capacity = FIRST_ROOM, allocate = localWords){
+        this.buffer = typeof capacity === 'number' ? bufferOf(Math.max(capacity, FIRST_ROOM))
+            : capacity;
+        /** Up to where a stretch begun has its room: past it `look` grows the body. */
+        this.limit = this.buffer.length - STRETCH;
         this.spanStart = 0;
         this.spanHint = 0;
         this.spanCall = 0;
@@ -603,12 +621,12 @@ export class Body {
     }
 
     /** Begins again as one just made. What `constructor` takes.
-     * @param {number | Uint8Array} capacity @param {ModuleBuilder | null} owner
-     * @param {(words: number)=>Int32Array} [allocate] */
-    restart(capacity, owner, allocate = localWords){
+     * @param {number | Uint8Array} capacity @param {(words: number)=>Int32Array} [allocate] */
+    restart(capacity, allocate = localWords){
         this.release();
-        this.owner = owner;
-        this.buffer = typeof capacity === 'number' ? bufferOf(capacity) : capacity;
+        this.buffer = typeof capacity === 'number' ? bufferOf(Math.max(capacity, FIRST_ROOM))
+            : capacity;
+        this.limit = this.buffer.length - STRETCH;
         this.setLocal = this.pushAt = -1;
         this.setConstant = this.constantKey = undefined;
         this.setWide = this.constantWide = false;
@@ -683,9 +701,18 @@ export class Body {
         return this;
     }
 
-    /** Room for `count` more bytes. @param {number} count */
+    /** Room for the next stretch (`STRETCH`). */
+    look(){
+        if (this.size > this.limit)
+        {
+            this.grow(0);
+        }
+        return this;
+    }
+
+    /** Room for `count` more bytes and the stretch after them. @param {number} count */
     reserve(count){
-        if (this.size + count > this.buffer.length)
+        if (this.size + count > this.limit)
         {
             this.grow(count);
         }
@@ -693,34 +720,31 @@ export class Body {
 
     /** @param {number} count */
     grow(count){
-        // From one byte at least: a released body's buffer is empty.
-        let size = Math.max(1, this.buffer.length * 2);
-        while (size < this.size + count)
-        {
-            size *= 2;
-        }
-        const grown = bufferOf(size);
+        this.whole();
+        const grown = bufferOf(Math.max(2 * this.buffer.length, this.size + count + FIRST_ROOM));
         copyBytes(grown, 0, this.buffer, 0, this.size);
-        if (this.owner === null)
-        {
-            spare(this.buffer);
-        }
-        this.owner = null;
+        spare(this.buffer);
         this.buffer = grown;
+        this.limit = grown.length - STRETCH;
+    }
+
+    /** Nothing written lies past the buffer, where the engine drops it without a word. */
+    whole(){
+        if (this.size > this.buffer.length)
+        {
+            throw new Error(`encoder: ${this.size - this.limit} bytes written from one look for`
+                + ` room to the next (${STRETCH})`);
+        }
     }
 
     /**
      * The body is done with, its bytes taken (`toBytes`): its buffer goes to the next body
-     * that grows as big, and this one is left empty, writing into a buffer of its own if
-     * written again.
+     * that grows as big, and this one is left empty, with no room till it is looked for.
      */
     release(){
-        if (this.owner === null)
-        {
-            spare(this.buffer);
-        }
-        this.owner = null;
+        spare(this.buffer);
         this.buffer = NONE;
+        this.limit = -1;
         this.spanStart = 0;
         this.spanHint = 0;
         this.spanCall = 0;
@@ -742,20 +766,12 @@ export class Body {
 
     /** @param {number} value */
     byte(value){
-        if (this.size === this.buffer.length)
-        {
-            this.grow(1);
-        }
         this.buffer[this.size++] = value;
         return this;
     }
 
     /** Unsigned LEB128, 0 .. 2^32 - 1. @param {number} value */
     u32(value){
-        if (this.size + 5 > this.buffer.length)
-        {
-            this.reserve(leb128Length(value >>> 0));
-        }
         let rest = value >>> 0;
         while (rest >= 0x80)
         {
@@ -766,21 +782,33 @@ export class Body {
         return this;
     }
 
+    /** An instruction of one byte and an unsigned number. @param {number} opcode
+     * @param {number} value */
+    put(opcode, value){
+        const { buffer } = this;
+        let at = this.size;
+        buffer[at++] = opcode;
+        let rest = value >>> 0;
+        while (rest >= 0x80)
+        {
+            buffer[at++] = rest & 0x7f | 0x80;
+            rest >>>= 7;
+        }
+        buffer[at++] = rest;
+        this.size = at;
+        return this;
+    }
+
     /** Signed LEB128 of a 32-bit pattern. @param {number} value */
     s32(value){
-        this.reserve(5);
         let rest = value | 0;
-        for (;;)
+        while (rest >= 64 || rest < -64)
         {
-            const byte = rest & 0x7f;
+            this.buffer[this.size++] = rest & 0x7f | 0x80;
             rest >>= 7;
-            if ((rest === 0 && (byte & 0x40) === 0) || (rest === -1 && (byte & 0x40) !== 0))
-            {
-                this.buffer[this.size++] = byte;
-                return this;
-            }
-            this.buffer[this.size++] = byte | 0x80;
         }
+        this.buffer[this.size++] = rest & 0x7f;
+        return this;
     }
 
     /**
@@ -859,12 +887,12 @@ export class Body {
 
     /** `memory.copy` of the places and the i32 length on the stack. */
     memoryCopy(){
-        return this.lengthWidened().byte(0xfc).u32(0x0a).byte(0).byte(0);
+        return this.lengthWidened().put(0xfc, 0x0a).byte(0).byte(0);
     }
 
     /** `memory.fill` of the place, the byte and the i32 length on the stack. */
     memoryFill(){
-        return this.lengthWidened().byte(0xfc).u32(0x0b).byte(0);
+        return this.lengthWidened().put(0xfc, 0x0b).byte(0);
     }
 
     /** A bulk operation's i32 length made a memory64's i64. */
@@ -915,7 +943,6 @@ export class Body {
         this.byte(opcode);
         if (immediates !== undefined)
         {
-            this.reserve(immediates.length);
             for (let k = 0; k < immediates.length; k++)
             {
                 this.buffer[this.size++] = immediates[k];
@@ -926,23 +953,22 @@ export class Body {
 
     /** A SIMD instruction by its number in the 0xfd space. @param {number} opcode */
     simd(opcode){
-        return this.byte(0xfd).u32(opcode);
+        return this.put(0xfd, opcode);
     }
 
     /** A vector operation on one lane. @param {number} opcode @param {number} lane */
     simdLane(opcode, lane){
-        return this.byte(0xfd).u32(opcode).byte(lane);
+        return this.put(0xfd, opcode).byte(lane);
     }
 
     /** The bytes of two vectors by their numbers, 16 on the second's.
      * @param {ArrayLike<number>} bytes */
     shuffle(bytes){
-        return this.byte(0xfd).u32(13).sixteen(bytes);
+        return this.put(0xfd, 13).sixteen(bytes);
     }
 
     /** @param {ArrayLike<number>} bytes */
     sixteen(bytes){
-        this.reserve(16);
         for (let k = 0; k < 16; k++)
         {
             this.buffer[this.size++] = bytes[k];
@@ -964,7 +990,7 @@ export class Body {
         const above = lane !== undefined || opcode === SIMD_STORE ? ValType.v128 : undefined;
         memory = guest ? this.guestAddress(above, memory, false, offset) : memory;
         this.widened(above, false, guest || place);
-        this.byte(0xfd).u32(opcode).memarg(align, offset, memory);
+        this.put(0xfd, opcode).memarg(align, offset, memory);
         return lane === undefined ? this : this.byte(lane);
     }
 
@@ -1125,13 +1151,13 @@ export class Body {
     /** @param {number} type  A value type, or EMPTY. */
     block(type = EMPTY){
         this.depth++;
-        return this.byte(0x02).byte(type);
+        return this.look().byte(0x02).byte(type);
     }
 
     /** @param {number} type */
     loop(type = EMPTY){
         this.depth++;
-        return this.byte(0x03).byte(type);
+        return this.look().byte(0x03).byte(type);
     }
 
     /** The loop that starts `at` made a block, where nothing went back to it.
@@ -1144,7 +1170,7 @@ export class Body {
     /** @param {number} type */
     if(type = EMPTY){
         this.depth++;
-        this.byte(0x04).byte(type);
+        this.look().byte(0x04).byte(type);
         this.ifEnd = type === EMPTY ? this.size : -1;
         return this;
     }
@@ -1167,7 +1193,7 @@ export class Body {
         {
             return this.leapAlone();
         }
-        return this.byte(0x0b);
+        return this.look().byte(0x0b);
     }
 
     /** An `if` of a branch alone is a `br_if`, of which JavaScriptCore holds 9 bytes less. */
@@ -1181,7 +1207,7 @@ export class Body {
     /** @param {number} depth */
     br(depth){
         const alone = this.ifEnd === this.size && depth > 0;
-        this.byte(0x0c).u32(depth);
+        this.put(0x0c, depth);
         this.leapEnd = alone ? this.size : -1;
         this.leapDepth = depth;
         return this;
@@ -1189,7 +1215,7 @@ export class Body {
 
     /** @param {number} depth */
     brIf(depth){
-        return this.byte(0x0d).u32(depth);
+        return this.put(0x0d, depth);
     }
 
     /**
@@ -1199,13 +1225,14 @@ export class Body {
      * @param {ArrayLike<number>} depths @param {number} fallback
      */
     brTable(depths, fallback){
+        this.reserve(5 * depths.length);
         const end = tableEnd(depths, fallback);
         const first = tableStart(depths, fallback, end);
         if (first > 0)
         {
             this.i32const(first).byte(I32_SUB);
         }
-        this.byte(0x0e).u32(end - first);
+        this.put(0x0e, end - first);
         for (let i = first; i < end; i++)
         {
             this.u32(depths[i]);
@@ -1229,22 +1256,22 @@ export class Body {
 
     /** @param {number} functionIndex */
     call(functionIndex){
-        return this.byte(0x10).noteCall(this.size).u32(functionIndex);
+        return this.look().noteCall(this.size + 1).put(0x10, functionIndex);
     }
 
     /** @param {number} typeIndex @param {number} table */
     callIndirect(typeIndex, table = 0){
-        return this.byte(0x11).u32(typeIndex).u32(table);
+        return this.put(0x11, typeIndex).u32(table);
     }
 
     /** A tail call. @param {number} functionIndex */
     returnCall(functionIndex){
-        return this.byte(0x12).noteCall(this.size).u32(functionIndex);
+        return this.noteCall(this.size + 1).put(0x12, functionIndex);
     }
 
     /** @param {number} typeIndex @param {number} table */
     returnCallIndirect(typeIndex, table = 0){
-        return this.byte(0x13).u32(typeIndex).u32(table);
+        return this.put(0x13, typeIndex).u32(table);
     }
 
     drop(){
@@ -1270,7 +1297,7 @@ export class Body {
             return this;
         }
         this.pushAt = this.size;
-        this.byte(0x20).u32(index);
+        this.put(0x20, index);
         this.pushEnd = this.size;
         return this;
     }
@@ -1298,7 +1325,6 @@ export class Body {
 
     /** The push `lift` took off, back on top. @param {number} count */
     lower(count){
-        this.reserve(count);
         for (let i = 0; i < count; i++)
         {
             this.buffer[this.size++] = LIFTED[i];
@@ -1311,7 +1337,7 @@ export class Body {
         this.touch(index, 3);
         this.setConstant = this.constantEnd === this.size ? this.constantKey : undefined;
         this.setWide = this.constantWide;
-        this.byte(0x21).u32(index);
+        this.put(0x21, index);
         this.setEnd = this.size;
         this.setLocal = index;
         return this;
@@ -1340,17 +1366,17 @@ export class Body {
     /** @param {number} index */
     localTee(index){
         this.touch(index, 3);
-        return this.byte(0x22).u32(index);
+        return this.put(0x22, index);
     }
 
     /** @param {number} index */
     globalGet(index){
-        return this.byte(0x23).u32(index);
+        return this.put(0x23, index);
     }
 
     /** @param {number} index */
     globalSet(index){
-        return this.byte(0x24).u32(index);
+        return this.put(0x24, index);
     }
 
     /**
@@ -1464,12 +1490,12 @@ export class Body {
         const twice = kind.startsWith('cmpxchg');
         memory = guest ? this.guestAddress(above, memory, twice, offset) : memory;
         this.widened(above, twice, guest || place);
-        return this.byte(0xfe).u32(opcode).memarg(natural, offset, memory);
+        return this.put(0xfe, opcode).memarg(natural, offset, memory);
     }
 
     /** `atomic.fence`: every access before it is seen before any after it. */
     atomicFence(){
-        return this.byte(0xfe).u32(0x03).byte(0);
+        return this.put(0xfe, 0x03).byte(0);
     }
 
     /** @param {{ offset?: number, align?: number, memory?: number,
@@ -1477,7 +1503,7 @@ export class Body {
     loadV128({ offset = 0, align = 4, memory, guest = false, place = false } = {}){
         memory = guest ? this.guestAddress(undefined, memory, false, offset) : memory;
         this.widened(undefined, false, guest || place);
-        return this.byte(0xfd).u32(SIMD_LOAD).memarg(align, offset, memory);
+        return this.put(0xfd, SIMD_LOAD).memarg(align, offset, memory);
     }
 
     /** @param {{ offset?: number, align?: number, memory?: number,
@@ -1485,19 +1511,19 @@ export class Body {
     storeV128({ offset = 0, align = 4, memory, guest = false, place = false } = {}){
         memory = guest ? this.guestAddress(ValType.v128, memory, false, offset) : memory;
         this.widened(ValType.v128, false, guest || place);
-        return this.byte(0xfd).u32(SIMD_STORE).memarg(align, offset, memory);
+        return this.put(0xfd, SIMD_STORE).memarg(align, offset, memory);
     }
 
     /** `loadV128({ offset })` with no options object made (`loadAt`). @param {number} offset */
     loadV128At(offset){
         this.widened(undefined, false, false);
-        return this.byte(0xfd).u32(SIMD_LOAD).memarg(4, offset, undefined);
+        return this.put(0xfd, SIMD_LOAD).memarg(4, offset, undefined);
     }
 
     /** `storeV128({ offset })` so. @param {number} offset */
     storeV128At(offset){
         this.widened(ValType.v128, false, false);
-        return this.byte(0xfd).u32(SIMD_STORE).memarg(4, offset, undefined);
+        return this.put(0xfd, SIMD_STORE).memarg(4, offset, undefined);
     }
 
     /** A placed `value` is where the process's range lies, past it by its offset.
@@ -1527,7 +1553,7 @@ export class Body {
      * @param {number} low @param {number} high */
     i64Parts(low, high){
         let n = signedLength(low, high);
-        this.byte(0x42).reserve(n);
+        this.byte(0x42);
         while (--n > 0)
         {
             this.buffer[this.size++] = low & 127 | 128;
@@ -1570,7 +1596,6 @@ export class Body {
     /** @param {number} value */
     f32const(value){
         FLOAT_VIEW.setFloat32(0, value, true);
-        this.reserve(5);
         this.buffer[this.size++] = 0x43;
         for (let i = 0; i < 4; i++)
         {
@@ -1582,7 +1607,6 @@ export class Body {
     /** @param {number} value */
     f64const(value){
         FLOAT_VIEW.setFloat64(0, value, true);
-        this.reserve(9);
         this.buffer[this.size++] = 0x44;
         for (let i = 0; i < 8; i++)
         {
@@ -1597,7 +1621,7 @@ export class Body {
         {
             throw new Error('encoder: a v128 constant is sixteen bytes');
         }
-        return this.byte(0xfd).u32(12).sixteen(lanes);
+        return this.put(0xfd, 12).sixteen(lanes);
     }
 
     /** The bytes written so far, a copy. */
@@ -1611,6 +1635,7 @@ export class Body {
         {
             throw new Error(`encoder: block left open (${this.depth} deep)`);
         }
+        this.whole();
         const out = new Uint8Array(this.size + 1);
         copyBytes(out, 0, this.buffer, 0, this.size);
         out[this.size] = 0x0b;
@@ -1654,7 +1679,7 @@ export class ModuleBuilder {
         /**
          * The buffers the bodies lie in until `toBytes` lays them out into the module and
          * gives these to the next bodies: chunks a body is copied into after the others
-         * (`place`), and a big body's own buffer, taken as it is. One buffer of every body
+         * (`place`), and one of its own for a big body. One buffer of every body
          * that doubled as it grew left a copy of the batch in each buffer it outgrew.
          * @type {Uint8Array[]}
          */
@@ -1662,8 +1687,11 @@ export class ModuleBuilder {
         /** The chunk bodies are copied into now, and its bytes taken. @type {Uint8Array} */
         this.chunk = NONE;
         this.chunkUsed = 0;
-        /** @type {Uint8Array} */
+        /** The buffers of a draft and of a layout past the spare ones, for this module's next.
+         * @type {Uint8Array} */
         this.scratch = NONE;
+        /** @type {Uint8Array} */
+        this.wide = NONE;
         /** The body `layout` gave last, until `function` takes it. @type {Body | null} */
         this.laid = null;
         /** Whether `toBytes` has been asked: the bodies' buffers are given back then. */
@@ -1795,7 +1823,7 @@ export class ModuleBuilder {
      * @returns {number} the global index
      */
     global(valType, mutable, init){
-        const initial = new Body();
+        const initial = this.body(FIRST_ROOM);
         switch (valType)
         {
             case ValType.i32: initial.i32const(Number(init)); break;
@@ -1806,6 +1834,7 @@ export class ModuleBuilder {
                 throw new Error(`encoder: no initialiser for value type 0x${valType.toString(16)}`);
         }
         this.globals.push([valType, mutable ? 1 : 0, ...initial.toBytes()]);
+        this.idle(initial);
         return this.importedGlobals + this.globals.length - 1;
     }
 
@@ -2000,38 +2029,11 @@ export class ModuleBuilder {
         {
             throw new Error(`encoder: block left open (${body.depth} deep)`);
         }
-        body.byte(0x0b);
-        const { length } = body;
-        if (body.owner !== null)
+        body.byte(0x0b).whole();
+        this.place(row, body.buffer, body.length);
+        if (body === this.laid && body.buffer.length > SPARE_LARGEST)
         {
-            if (body.owner !== this)
-            {
-                throw new Error('encoder: layout belongs to another module');
-            }
-            // Lent chunks share one memory: this one's is told by where it lies.
-            const at = body.buffer.byteOffset - this.chunk.byteOffset;
-            const here = body.buffer.buffer === this.chunk.buffer && at >= 0
-                && at < this.chunk.length;
-            row.body = here ? this.chunk : body.buffer;
-            row.at = here ? at : 0;
-            row.length = length;
-            if (here)
-            {
-                this.chunkUsed = at + length;
-            }
-        }
-        else if (body.buffer.length <= SPARE_LARGEST)
-        {
-            this.place(row, body.buffer, length);
-        }
-        else
-        {
-            // A buffer a released body could not keep spare is taken as it is, not copied.
-            this.held.push(body.buffer);
-            row.body = body.buffer;
-            row.at = 0;
-            row.length = length;
-            body.buffer = NONE;
+            this.wide = body.buffer;
         }
         body.release();
         if (body === this.laid)
@@ -2047,15 +2049,15 @@ export class ModuleBuilder {
     draft(capacity, allocate){
         const buffer = this.scratch;
         this.scratch = NONE;
-        return this.body(buffer.length ? buffer : capacity, null, allocate);
+        // The largest kept, whatever it is for: one that has to grow is a rare thing then.
+        return this.body(buffer.length ? buffer : Math.max(capacity, SPARE_LARGEST),
+            allocate);
     }
 
     /** A body of this module's, one done with where there is one. What `Body` takes.
-     * @param {number | Uint8Array} capacity @param {ModuleBuilder | null} owner
-     * @param {(words: number)=>Int32Array} [allocate] */
-    body(capacity, owner, allocate){
-        return SPARE_BODIES.pop()?.restart(capacity, owner, allocate)
-            ?? new Body(capacity, owner, allocate);
+     * @param {number | Uint8Array} capacity @param {(words: number)=>Int32Array} [allocate] */
+    body(capacity, allocate){
+        return SPARE_BODIES.pop()?.restart(capacity, allocate) ?? new Body(capacity, allocate);
     }
 
     /** Nobody writes or reads it any more. @param {Body} body */
@@ -2063,7 +2065,7 @@ export class ModuleBuilder {
         if (SPARE_BODIES.length < BODIES_KEPT)
         {
             // Of the region it was of it keeps nothing.
-            SPARE_BODIES.push(body.restart(NONE, null));
+            SPARE_BODIES.push(body.restart(NONE));
         }
     }
 
@@ -2080,8 +2082,8 @@ export class ModuleBuilder {
     }
 
     /**
-     * Reserve the free end until `function` takes the body. A body that outgrows it
-     * finishes in its own buffer. The module keeps all earlier functions in place.
+     * The body `source` goes on in once its fixups are known (`finishLayout`), with room for
+     * those: `function` copies it into the module, once.
      * @param {Body} source
      */
     layout(source){
@@ -2093,18 +2095,18 @@ export class ModuleBuilder {
         {
             throw new Error('encoder: layout after encoding');
         }
-        this.room(source.length + 1);
-        const out = this.body(this.chunk.subarray(this.chunkUsed), this, source.allocate);
-        this.chunkUsed = this.chunk.length;
-        this.laid = out;
-        return out;
+        const wanted = Math.max(SPARE_LARGEST, source.length + FIXUPS_MOST + FIRST_ROOM);
+        const wide = this.wide.length >= wanted;
+        this.laid = this.body(wide ? this.wide : wanted, source.allocate);
+        this.wide = wide ? NONE : this.wide;
+        return this.laid;
     }
 
     /** @param {number} length */
     room(length){
         if (this.chunkUsed + length > this.chunk.length)
         {
-            this.chunk = bufferOf(Math.max(CHUNK, length), this.lend);
+            this.chunk = bufferOf(CHUNK, this.lend);
             this.chunkUsed = 0;
             this.held.push(this.chunk);
         }
@@ -2113,6 +2115,17 @@ export class ModuleBuilder {
     /** Copies a body into the chunk.
      * @param {FunctionRow} row @param {Uint8Array} bytes @param {number} length */
     place(row, bytes, length){
+        if (length > CHUNK / 2)
+        {
+            // A buffer of its own, to the byte: the chunk's end is another's.
+            const own = this.lend?.(length) ?? new Uint8Array(length);
+            copyBytes(own, 0, bytes, 0, length);
+            this.held.push(own);
+            row.body = own;
+            row.at = 0;
+            row.length = length;
+            return;
+        }
         this.room(length);
         copyBytes(this.chunk, this.chunkUsed, bytes, 0, length);
         row.body = this.chunk;
@@ -2248,7 +2261,7 @@ export class ModuleBuilder {
             SPARE_COLUMNS.push(this.columns);
         }
         this.chunk = NONE;
-        this.scratch = NONE;
+        this.scratch = this.wide = NONE;
         return out;
     }
 }
@@ -2463,7 +2476,8 @@ class Sections extends Body {
 
     /** @param {ModuleBuilder} m @param {number} before */
     encode(m, before){
-        this.buffer = bufferOf(1024);
+        this.buffer = bufferOf(FIRST_ROOM);
+        this.limit = this.buffer.length - STRETCH;
         this.size = this.spanStart = this.count = this.extra = 0;
         this.byte(0).byte(0x61).byte(0x73).byte(0x6d).byte(1).byte(0).byte(0).byte(0);
         this.entries(1, m.typeBytes, m.prefix?.types.length, m.prefix?.typeBytes);
@@ -2478,7 +2492,7 @@ class Sections extends Body {
         for (let i = 0; i < defined; i++)
         {
             const fn = functions[i];
-            this.u32(fn.typeIndex);
+            this.look().u32(fn.typeIndex);
             if (fn.hinted > 0)
             {
                 hinted++;
@@ -2511,7 +2525,7 @@ class Sections extends Body {
             for (let k = 0; k < entry.functions.length; k++)
             {
                 const index = entry.functions[k];
-                this.u32(this.placeOf(index));
+                this.look().u32(this.placeOf(index));
             }
         }
         this.finish(elements);
@@ -2528,7 +2542,7 @@ class Sections extends Body {
                     this.u32(this.placeOf(m.importedFunctions + i)).u32(count);
                     for (let k = from; k < from + count; k++)
                     {
-                        this.u32(localsLength + m.hints[k]).byte(1).byte(0);
+                        this.look().u32(localsLength + m.hints[k]).byte(1).byte(0);
                     }
                 }
             }
@@ -2556,7 +2570,7 @@ class Sections extends Body {
                 {
                     continue;
                 }
-                this.u32(this.placeOf(i));
+                this.look().u32(this.placeOf(i));
                 if (how[i] === BY_TEXT)
                 {
                     this.text(texts[i]);
@@ -2582,6 +2596,8 @@ class Sections extends Body {
             m.lend?.(length) ?? new Uint8Array(length));
         const out = this.out;
         out.buffer = bytes;
+        // Of the length its bytes come to: it grows by no look, and is measured at the end.
+        out.limit = bytes.length;
         out.size = before;
         for (let i = 0; i < this.count; i++)
         {
