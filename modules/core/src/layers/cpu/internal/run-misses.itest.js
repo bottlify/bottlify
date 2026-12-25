@@ -375,6 +375,49 @@ for (const [where, code] of /** @type {[string, number][]} */ ([['below 4 GiB', 
     });
 }
 
+// An image linked past 4 GiB with no relocations reaches its own data off RIP, off the run; the
+// block below, where a JIT's pages lie, has a runtime beside it or none.
+for (const lowCode of [false, true])
+{
+    test(`code past 4 GiB that keeps reaching its own data goes to the frame table${
+        lowCode ? ', code below it too' : ''}`, async()=>{
+        const image = 0x140000000, code = image + 0x1000, data = image + FRAME;
+        const memory = await createMemory({ memory: { hot: 2 ** 30, window: 2 ** 31 } });
+        const h = createCorkHost({ memoryBudget: testAccount(), engine, run: memory,
+            memorySize: 2 ** 30, bits: 64, space: 2 ** 33, codeBase: ABOVE, trapPort: PORT,
+            entryVector: 0x7000, initialStack: START, stack: /** @type {any} */ (THREAD_STACK),
+            closedBelow: FRAME, cork: { sliceMs: Infinity, hashSlots: 1 << 16, hotThreshold: 1,
+                worker: false, clock: 'virtual' } });
+        for (const at of [CODE, image, data, THREAD_STACK[0]])
+        {
+            assert.ok(h.back(at, at + FRAME));
+        }
+        // L: inc dword [rip + data]; dec ecx; jnz L; hlt
+        h.writePhysical(code, Uint8Array.from([0xff, 0x05, ...le(data - code - 6),
+            0xff, 0xc9, 0x75, 0xf6, 0xf4]));
+        if (lowCode)
+        {
+            // mov ecx, 50000; mov rax, code; jmp rax
+            h.writePhysical(CODE, Uint8Array.from([0xb9, ...le(50_000), 0x48, 0xb8,
+                ...le(code - ABOVE), ...le(1), 0xff, 0xe0]));
+        }
+        h.writeReg32('ecx', 50_000);
+        h.writeReg64('rsp', BigInt(THREAD_STACK[1] - 0x100));
+        h.writeReg64('rip', BigInt(lowCode ? CODE : code));
+        for (let k = 0; k < 1000 && !h.halted(); k++)
+        {
+            h.runSlice(1000);
+            await h.cork().translatePending();
+        }
+        assert.ok(h.halted());
+        assert.deepEqual([...h.readPhysical(data, 4)], le(50_000));
+        const { oneRun, tabled, translatedShare } = h.corkDiagnostics();
+        assert.deepEqual([oneRun, tabled], [true, 1]);
+        assert.ok(translatedShare > 0.9, `${translatedShare} translated`);
+        memory.close();
+    });
+}
+
 for (const [bits, home] of /** @type {const} */ ([[32, false], [64, false], [32, true],
     [64, true]]))
 {
