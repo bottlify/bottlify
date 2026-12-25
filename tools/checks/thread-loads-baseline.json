@@ -919,6 +919,7 @@
   "cork/src/runtime/region-words.js",
   "cork/src/runtime/row-list.js",
   "cork/src/runtime/scan-job.js",
+  "cork/src/runtime/sent-places.js",
   "cork/src/runtime/spare-pages.js",
   "cork/src/runtime/stored-functions.js",
   "cork/src/runtime/summary.js",
