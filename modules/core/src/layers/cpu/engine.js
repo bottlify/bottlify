@@ -364,15 +364,21 @@ export function engineContractProblem(engineModule, url){
  *     did named in the diagnostics. Default false.
  * @property {[number, number] | null} [interpretRange]  A diagnostic: addresses in [from, to)
  *     left to the interpreter. Default none.
- * @property {number} [relinkAfter]  Batch modules published before the running regions are
- *     gathered into large ones (0: never). Default 16.
+ * @property {number} [relinkAfter]  Regions published before the running ones are gathered
+ *     into large modules (0: never). Default 160.
  * @property {number} [relinkQuiet]  Instructions of translated code since the last batch
  *     module before the running regions are gathered. Default 2^30.
+ * @property {number} [relinkWait]  Instructions of translated code a relink that has enough
+ *     waits for that quiet; then it begins without one. Default 2^32.
  * @property {number} [relinkRegions]  Regions in each gathered module. Default 512.
  * @property {boolean} [absorb]  A region with every entry of a running one takes them, and that
  *     one goes.
  * @property {number} [mergeAfter]  Transfers between two modules' regions before the two are
  *     gathered into one on the translation worker (0: never). Default 2^16.
+ * @property {number} [relinkLive]  Regions the program runs in a module a relink builds, and so
+ *     moved at once. Default 40.
+ * @property {number} [relinkPauseMs]  Milliseconds between two such modules let in, where a
+ *     worker translates. Default 1000.
  * @property {number} [relinkCold]  Regions in each module a relink builds of those no entry
  *     or crossing reached lately: a module is held or let go whole. Default 128.
  * @property {number} [deadShare]  The share of a gathered module's functions no region has any
@@ -589,6 +595,8 @@ export function engineContractProblem(engineModule, url){
  *     `RecordFrames.pieceKeys`, which whoever reads it reads after it. A map a run adds to
  *     (cork's blocks) is written by its additions, not whole at each. The bytes are the
  *     store's from the call on, as `put`'s are. Optional.
+ * @property {(key: string) => void} [dropModule]  Lets a batch's module go, which no record
+ *     names any more. Optional: it stays until its room is wanted.
  * @property {(key: string) => void} [touch]  Counts a record as used without reading it (a
  *     module whose instance the run holds already). Optional.
  * @property {() => any} [heldModules]  The compiled modules it keeps alive (`withHeldModules`).

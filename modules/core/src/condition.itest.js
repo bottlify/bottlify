@@ -129,6 +129,7 @@ function buildOnceExe(){
 test('InitOnceExecuteOnce runs the program\'s function once and hands back its context',
     { timeout: 30000 }, async t=>{
         const app = await createApp({
+            windows: 'auto',
             executable: buildOnceExe(),
         });
         t.after(()=>app.dispose());
@@ -139,6 +140,7 @@ test('InitOnceExecuteOnce runs the program\'s function once and hands back its c
 test('a timed sleep on a condition variable answers FALSE and holds the lock again',
     { timeout: 30000 }, async t=>{
         const app = await createApp({
+            windows: 'auto',
             executable: buildConditionExe(),
         });
         t.after(()=>app.dispose());

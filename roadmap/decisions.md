@@ -256,6 +256,13 @@ written before 7 existed may not recognise 7 or 10. *2026-09-26, the commit addi
 `SysWOW64` are there. What is above of a 32-bit system holds for a 32-bit machine. The volume
 still answers no short names, so the temporary directory stays. *2026-12-23.*
 
+*Reconsidered:* what a run that names none gets is no longer XP but the Windows its program was made
+for (`windows: 'auto'`): its manifest's or its header's, raised to one with every library and
+function it imports. A program that asks for nothing later gets XP, as before. Since A346 a function
+XP has not is refused on it, so XP for all would stop programs that ran. One bottle's programs may
+run on different ones by this, whose profile folders differ; a bottle that keeps its user's files in
+XP's names `winxp`. *2026-12-25.*
+
 **A32. `CoGetDefaultContext` answers only for an apartment the caller can name.** For
 `APTTYPE_CURRENT`, or the type of the apartment the calling thread is in, it hands out that
 apartment's context; for `APTTYPE_MTA` it hands out the multithreaded apartment's context while
@@ -3499,7 +3506,7 @@ IDirectDraw7 hands out no IDirect3D7 and refuses a texture with E_NOINTERFACE (W
 answered draws, where on Windows it would have taken another way or stopped. Of Wine's checks at
 64 bits these stay failed: ddraw7.c 6354, 7792, 8456, 9614, 10530, 11134 and 13424. *2026-12-24.*
 
-**A340. In JavaScriptCore a bottle under 640 MiB reads memory by the frame table.** One run, faster
+**A340. In JavaScriptCore a bottle reads memory by the frame table.** One run, faster
 in V8, is slower there where memory is short. Doom 3 in 512 MiB (Safari 26.6.2, M1, one executor,
 two runs each by turns): 28.8 and 30.9 frames a second in one run, 50.4 and 40.6 by the table; the
 tab 2,799 and 2,787 MB against 2,415 and 2,462, its peaks 3,248 and 3,954 against 2,939 and 2,762;
@@ -3510,7 +3517,13 @@ out), but that its length puts the engine's collections off is refuted (WebKitGT
 frame rates are in doubt: the Mac has 8 GB, and that evening Safari's graphics process held 3,192 MB
 with no program open, 12.3 of 13.3 GB of swap were in use and 1.5 to 2.0 GB of the tab were swapped
 out. The 350 MB stand. To be measured again after a restart of Safari, before this is kept for
-speed. *2026-12-24.*
+speed. *2026-12-24.* Of any size since 2026-12-25, not under 640 MiB alone: Call of Duty 4 in 1 GiB
+(WebKitGTK 2.52.6, one run an arm, the tab in its seventh minute) held 3,796 MB in one run and near
+1,950, at rest, by the table (both 898f24f18; 7.6 and 6.0 frames a second); on a later build 3,717
+in one run grown as used, and 3,166 with the memory made whole at once. The three in one run grew by
+some 300 MB a minute to the end, one heap not collected after the 150th second. With places the
+cache's next range lies at the far end: the memory went from 536 to 997 MB in one step in the 20th
+second, every page of it written.
 
 **A341. In JavaScriptCore a bottle is 512 MiB unless the page asks for more; elsewhere 1 GiB.** Safari
 pays for a memory's length and not for what of it is written: with 1 GiB Doom 3's tab held 2,791 MB in
@@ -3558,3 +3571,29 @@ taken keeps its translation: just-in-time compilers take it and give it back aro
 translating their code anew each time would cost what no program that jumps into such a page by
 mistake is owed. And an executor that is running the page as another frees or closes it drops the
 code as a call of its own to the host comes back, or at its next slice, not at the next instruction. `freed-page.itest.js` holds the rest. *2026-12-25.*
+
+**A346. A name is found from the Windows that brought it on, and an unsure one on all.** The
+releases are learn.microsoft.com's, a function at a time (`common/exports-since.js`). That page
+often names Vista for what XP had (GetScrollInfo), so a Vista date is taken only where nothing says
+otherwise, and what is unsure or not looked up is given to every Windows and counted by
+`check-export-releases.mjs`: a name found too early sends a program down a road we have, one
+withheld wrongly stops it. The Wow64 calls stay on XP, whose 64-bit edition had them. No regression: run as XP, five of Wine's
+tests end earlier than before, as they would there - advapi32:registry, iphlpapi:iphlpapi and
+shlwapi:string import Vista's functions by name, kernel32:process and kernel32:locale call what
+GetProcAddress did not find. The engine's own libraries reach such a function still
+(`ownAddressOf`): Visual C++ 2013's threads run on XP, over locks XP has no name for. A program whose static imports name one is not started
+(STATUS_ENTRYPOINT_NOT_FOUND), and a library that does is not loaded (ERROR_PROC_NOT_FOUND), so
+that who asked goes on without it. *2026-12-25.*
+
+**A347. A bottle's Windows is the bottle's, and a move to a later one leaves its files in place.** As a
+machine has one Windows whatever runs on it, so a bottle: the one its first program was made for,
+kept with its saved registry (`windows`; for one saved before that, the version the registry
+names). A program that does not start on it - an import it has not, 64 bits before 7 - raises it,
+and nothing lowers it; the header's version alone does not raise it. A run that names a Windows
+gets that one. Vista moved the user's folders from `Documents and Settings` to `Users`; an upgrade
+of Windows moves the files and leaves junctions under the old names. Here the files stay and the
+new names are the junctions (`process/profile-links.js`): moving one from a bundle or a saved
+session reads it whole, over the network it may be, and stopped half way parts a user's saves in
+two; and a run on XP still finds them. A folder inside another linked one has no link of its own,
+so a walk of either tree meets a file once; one of the whole disk that does not skip reparse
+points meets it twice. `GetFinalPathNameByHandle` answers the old name. *2026-12-25.*

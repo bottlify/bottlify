@@ -124,11 +124,14 @@ function leftOf(h, block, bits, { words }){
 /**
  * A thread on the process's own executor.
  * @param {number} seed @param {32 | 64} bits
- * @param {{ cork: Record<string, unknown>, window?: boolean, drops?: number }} how
- *     `drops`: how likely all of it is let go at a slice's end
+ * @param {{ cork: Record<string, unknown>, window?: boolean, drops?: number, turns?: number }} how
+ *     `drops`: how likely all of it is let go at a slice's end; `turns`: how many the translator
+ *     has at the least between slices. With two, code that waits is never all made, and nothing
+ *     is relinked while some waits.
  * @param {typeof THREADS[number]} [thread]
  */
-async function run(seed, bits, { cork, window = false, drops = 0 }, thread = THREADS[0]){
+async function run(seed, bits, how, thread = THREADS[0]){
+    const { cork, window = false, drops = 0, turns: least = 2 } = how;
     const { h, memory } = await placed(seed, bits, window, cork);
     begin(h, thread);
     const drawn = random(seed + 77);
@@ -137,7 +140,7 @@ async function run(seed, bits, { cork, window = false, drops = 0 }, thread = THR
     {
         retired += h.runSlice(1 + Math.floor(drawn() * 3000));
         // What is asked for is taken from the store, or made, as the program's turns go.
-        for (let turns = 0, made = 1; turns < 2 || made > 0 && turns < 24; turns++)
+        for (let turns = 0, made = 1; turns < least || made > 0 && turns < 24; turns++)
         {
             made = await h.cork().translatePending();
         }
@@ -212,7 +215,7 @@ async function runElsewhere(seed, bits, window, cork, beside){
 const APART = { batchRegions: 1, maxBatchRegions: 1, leafBytes: 1 };
 const GATHERED = { ...APART, relinkAfter: 3, relinkQuiet: 0, relinkRegions: 4, relinkCold: 3 };
 /** What the modes are of, and what has to have happened in one for it to be tested.
- * @type {Record<string, { cork: object, drops?: number, went: string[] }>} */
+ * @type {Record<string, { cork: object, drops?: number, turns?: number, went: string[] }>} */
 const MODES = {
     'all of it at once': { cork: { ...APART, relinkAfter: 0, coldMs: 0 }, drops: 0.01,
         went: ['evictions', 'module', 'formed'] },
@@ -223,10 +226,10 @@ const MODES = {
         drops: 0.003, went: ['evictions'] },
     'what is cold': { cork: { ...APART, relinkAfter: 0, coldMs: 0.2 },
         went: ['evictedCold', 'module'] },
-    'what is cold, relinked between': { cork: { ...GATHERED, coldMs: 0.2 },
+    'what is cold, relinked between': { cork: { ...GATHERED, coldMs: 0.2 }, turns: 8,
         went: ['evictedCold', 'module', 'relinked'] },
     'all of it at once, relinked between': { cork: { ...GATHERED, coldMs: 0 }, drops: 0.002,
-        went: ['evictions', 'module', 'relinked'] },
+        turns: 8, went: ['evictions', 'module', 'relinked'] },
 };
 const SEEDS = { 32: 12, 64: 6 };
 
@@ -242,9 +245,9 @@ for (const bits of /** @type {const} */ ([32, 64]))
             {
                 const wanted = await run(seed, bits, { window,
                     cork: { translate: false, wasmInterpreter: false } });
-                for (const [name, { cork, drops }] of Object.entries(MODES))
+                for (const [name, { cork, drops, turns }] of Object.entries(MODES))
                 {
-                    const { left, figures } = await run(seed, bits, { window, drops,
+                    const { left, figures } = await run(seed, bits, { window, drops, turns,
                         cork: { store: memoryTranslationStore(), ...cork } });
                     assert.deepEqual(left, wanted.left, `seed ${seed}, ${name}`);
                     const { evictions, evictedCold, relinked, translatedShare, returns } = figures;

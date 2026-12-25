@@ -60,8 +60,9 @@ export function createStore(state){
         copiesCode, readsHere, layout, read, settings, sharedMemory, view
     } = /** @type {import('./state.js').Base} */ (state);
     /**
-     * The regions this run took from the store, by store key: their entries, whose byte
-     * (`Tables.USED`) says at the run's end whether any executor entered them.
+     * The regions this run took from the store, by store key: their entries with their tops
+     * (`keyOf`). The entry's byte (`Tables.USED`) says at the run's end whether any executor
+     * entered it.
      * @type {Map<string, number>}
      */
     const takenHere = new Map();
@@ -225,6 +226,32 @@ export function createStore(state){
             && Object.keys(code).every(name=>name in theirs);
     };
     /**
+     * Of each running region, its record where another executor relinked the same code, else
+     * null.
+     * @param {import('./state.js').RegionRecord[]} records @param {any} store
+     */
+    const linkedRecords = (records, store)=>Promise.all(records.map(record=>{
+        const one = storedOf(record);
+        return Promise.resolve(fetchCandidate(store, storeKey(one))).then(decoded)
+            .then(cached=>(cached?.linked === true && cached.moduleKey !== undefined
+                && cached.shape !== undefined && sameCode(cached.shape, one)
+                ? cached : null), ()=>null);
+    }));
+    /** The module another executor relinked each region into, for those one did: what
+     * `relinkedElsewhere` takes them from, a portion at a time.
+     * @param {import('./state.js').RegionRecord[]} records @param {any} store
+     * @returns {Promise<Map<import('./state.js').RegionRecord, string>>} */
+    const modulesElsewhere = async(records, store)=>{
+        const linked = await linkedRecords(records, store);
+        /** @type {Map<import('./state.js').RegionRecord, string>} */
+        const modules = new Map();
+        records.forEach((record, i)=>{
+            const key = linked[i]?.moduleKey;
+            key !== undefined && modules.set(record, key);
+        });
+        return modules;
+    };
+    /**
      * The running regions whose records name a module another executor relinked of the
      * same code, to move there as a store hit takes its module (`takeModule`), and the
      * rest: the executors then hold one copy of the bytes, one compiled module in V8.
@@ -235,13 +262,7 @@ export function createStore(state){
      *     left: import('./state.js').RegionRecord[] }>}
      */
     const relinkedElsewhere = async(records, store)=>{
-        const linked = await Promise.all(records.map(record=>{
-            const one = storedOf(record);
-            return Promise.resolve(fetchCandidate(store, storeKey(one))).then(decoded)
-                .then(cached=>(cached?.linked === true && cached.moduleKey !== undefined
-                    && cached.shape !== undefined && sameCode(cached.shape, one)
-                    ? cached : null), ()=>null);
-        }));
+        const linked = await linkedRecords(records, store);
         /** @type {Map<string, { record: import('./state.js').RegionRecord,
          *     cached: import('./cache.js').StoredRegion }[]>} */
         const byModule = new Map();
@@ -878,7 +899,7 @@ export function createStore(state){
         }
         if (one.cached !== null)
         {
-            takenHere.set(storeKey(one), one.region.entry);
+            takenHere.set(storeKey(one), keyOf(one.region.entry, one.entryTop));
             one.came = moduleBytes instanceof Cut ? 'cut'
                 : moduleBytes === undefined ? 'instance' : 'module';
             counts.cacheHits++;
@@ -1490,12 +1511,19 @@ export function createStore(state){
         // and forgotten at once it was translated again at every start).
         if (store !== null && typeof store.forget === 'function')
         {
-            for (const [key, entry] of takenHere)
+            for (const [key, at] of takenHere)
             {
-                if (!rt.entered.ever(entry))
+                const entry = Math.floor(at / 16);
+                if (rt.entered.ever(entry))
                 {
-                    store.forget(key);
-                    counts.forgotten++;
+                    continue;
+                }
+                store.forget(key);
+                counts.forgotten++;
+                const record = rt.recordOf.get(entries.entryOf(entry, at % 16));
+                if (record?.entry === entry)
+                {
+                    rt.forgotten(record, store);
                 }
             }
         }
@@ -1578,6 +1606,7 @@ export function createStore(state){
         summaryStored,
         cutBatches,
         relinkedElsewhere,
+        modulesElsewhere,
         formAt,
         formNew,
         formTogether,

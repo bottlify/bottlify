@@ -18,6 +18,7 @@
 import { verifyGuestRange } from '../../../system/port.js';
 import { STATUS } from './status.js';
 import { DLL_SEARCH_PATH } from '../kernel32/modules.js';
+import { afterWait } from '../after-wait.js';
 import { wholeAddress } from '../common/pointers.js';
 import { utf16z } from '../common/utf16.js';
 
@@ -82,6 +83,8 @@ export const LOADER_ENTRIES = ['GetModuleHandleExW', 'LoadLibraryW', 'LoadLibrar
  * @property {{ register: (callback: number, context: number) => number,
  *     unregister: (cookie: number) => boolean }} [notifications]  The loader's
  *     LdrRegisterDllNotification callbacks; absent, the two calls are not exported.
+ * @property {() => any} [callerThread]  With `answering`, the bridge's: `afterWait`'s.
+ * @property {<T>(thread: any, work: () => T) => T} [answering]
  * @property {{ inProgress: () => boolean, begin: () => Promise<any>,
  *     terminate: () => void }} [shutdown]
  *     The process's shutdown: whether it has begun (ExitProcess or
@@ -96,9 +99,10 @@ export const LOADER_ENTRIES = ['GetModuleHandleExW', 'LoadLibraryW', 'LoadLibrar
  * @returns {Record<string, { argBytes?: number, sig?: string, handler: Function }>}
  */
 export function createLoaderFunctions({
-    guest, kernel32, allocate, free, notifications, shutdown,
+    guest, kernel32, allocate, free, notifications, shutdown, callerThread, answering,
 })
 {
+    const andThen = afterWait({ callerThread, answering });
     /** How many times the loader lock was taken: each a cookie of its own. */
     let locks = 0;
     const { pointerSize } = guest;
@@ -208,7 +212,7 @@ export function createLoaderFunctions({
             return refused ? status >>> 0 : null;
         };
         const status = section.handler([out, SECTION_QUERY, 0, 0, PAGE_READONLY, SEC_IMAGE, file]);
-        return status instanceof Promise ? status.then(settle) : settle(status);
+        return andThen(status, settle);
     };
 
     return {
@@ -329,7 +333,7 @@ export function createLoaderFunctions({
                                 free(text);
                                 return status === null ? look(next + 1) : status;
                             };
-                            return refused instanceof Promise ? refused.then(then) : then(refused);
+                            return andThen(refused, then);
                         }
                         free(text);
                         guest.setPtr(wholeAddress(out), wholeAddress(base));
@@ -338,7 +342,7 @@ export function createLoaderFunctions({
                     const base = flags !== 0
                         ? kernel32.LoadLibraryExW.handler([text, 0, flags])
                         : kernel32.LoadLibraryW.handler([text]);
-                    return typeof base?.then === 'function' ? base.then(settle) : settle(base);
+                    return andThen(base, settle);
                 };
                 return look(0);
             },
@@ -448,7 +452,7 @@ export function createLoaderFunctions({
                 // GetProcAddress waits while a forwarder's target loads.
                 const found = kernel32.GetProcAddress.handler([base,
                     text !== 0 ? text : ordinal & 0xffff]);
-                return found instanceof Promise ? found.then(answer) : answer(found);
+                return andThen(found, answer);
             },
         },
 

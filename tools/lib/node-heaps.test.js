@@ -102,6 +102,8 @@ test('a worker that does not answer is an error, not an empty profile', async()=
 
 test('a worker\'s answer is taken between two pieces of code, not in the midst of one', async()=>{
     const worker = new Worker('setInterval(()=>{}, 1000)', { eval: true, name: 'idle' });
+    // One still starting has no heap to read, and is not among those that answer.
+    await once(worker, 'online');
     const heaps = await sampleHeaps();
     const disarm = globalThis.clearTimeout;
     let running = false;

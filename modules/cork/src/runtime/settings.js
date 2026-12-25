@@ -224,7 +224,7 @@ export const SETTINGS = {
         doc: 'A process\'s memory asked for as one run, which its translated code addresses with'
             + ' no table read; the frame table where none is had, and in a region that keeps'
             + ' missing the run. `false` keeps every process to the table; `true`, named, has the'
-            + ' run on JavaScriptCore below 640 MiB too.' },
+            + ' run on JavaScriptCore too.' },
     // Left unset, reads are wrapped into RAM (one `and` for a shift, a load and
     // a branch) until the program first touches a closed page where it is
     // tested -- the interpreter, a store -- and tested from then on
@@ -489,21 +489,32 @@ export const SETTINGS = {
     // but the engine thread instantiates each one whole -- 4096 regions of a
     // real title held it for 160 ms, 512 for 23 -- and a stall that long is a
     // frame lost and a sound mixer late.
-    relinkAfter: { kind: 'test', value: 16,
-        doc: 'Batch modules published before the running regions are gathered into large'
-            + ' ones (0: never).' },
+    // Sixteen batches as a game's load has them: Doom 3's 910 held 9 941 regions, eleven each.
+    // By modules, one region formed again or given back weighed as much as a batch.
+    relinkAfter: { kind: 'test', value: 160,
+        doc: 'Regions published before the running ones are gathered into large modules (0:'
+            + ' never); not one the run had let go of and its store gave back.' },
     // Gathering emits and compiles every region again: 71 % more work over the first
     // 215 million instructions of a program of 453 regions, for the same cost of an
     // instruction once settled. So only once the program has stopped reaching new code.
     relinkQuiet: { kind: 'test', value: 2 ** 30, shown: '2^30',
         doc: 'Instructions of translated code since the last batch module before the running'
             + ' regions are gathered.' },
+    relinkWait: { kind: 'test', value: 2 ** 32, shown: '2^32',
+        doc: 'Instructions of translated code a relink that has enough waits for such a quiet;'
+            + ' then it begins without one.' },
     // A region formed again, or that gave way to a larger one, leaves its function in the module,
     // and its machine code with it: some 15 % of what a run held.
     deadShare: { kind: 'test', value: 0.25,
         doc: 'The share of a gathered module\'s functions no region has any more from which on its'
             + ' other regions are gathered anew without them, the program quiet (0: never).' },
     relinkRegions: { kind: 'test', value: 512, doc: 'Regions in each gathered module.' },
+    // Forty of Doom 3's left no mark in its frames, and hot code in one module of 512 had won
+    // nothing over many (`mergeAfter` in negative-results.md).
+    relinkLive: { kind: 'test', value: 40,
+        doc: 'Regions the program runs in a module a relink builds, and so moved at once.' },
+    relinkPauseMs: { kind: 'test', value: 1000,
+        doc: 'Milliseconds between two such modules let in, where a worker translates.' },
     // A module is held or let go whole (`cacheBytes`), and one hot region in a
     // module of cold ones held them all.
     relinkCold: { kind: 'test', value: 128,

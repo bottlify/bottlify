@@ -133,6 +133,7 @@ export async function replaySession(session, log){
         },
         kernel: {
             currentThread: ()=>running,
+            answerCrossingsBy: ()=>{},
             threads: ()=>[...threads.values()],
             holdThread: ()=>{},
             parkThread: ()=>{},

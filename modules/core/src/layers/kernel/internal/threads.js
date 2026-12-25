@@ -2458,6 +2458,9 @@ export function createScheduler(options){
     };
     /** What `answerExecutors` answers: one record, read by its caller at once. */
     const answeredTurn = { ran: /** @type {any} */ (null), instructions: 0 };
+    /** What runs the answer to another executor's thread as that thread's (`answerCrossingsBy`).
+     * @type {(thread: any, reply: () => void) => void} */
+    let crossingAs = (_thread, reply)=>reply();
     /** The placement whose crossing `answerCrossing` answers. @type {any} */
     let answeringOn = null;
     /** The thread and slice the processor had while another's crossing is answered. */
@@ -2501,7 +2504,7 @@ export function createScheduler(options){
         inSlice = true;
         try
         {
-            reply();
+            crossingAs(on.thread, reply);
         }
         finally
         {
@@ -3802,6 +3805,11 @@ export function createScheduler(options){
             }
             const eip = thread === current ? cpu.eip() : thread.context?.eip;
             return eip !== undefined && !insideAtomic(eip >>> 0);
+        },
+
+        /** Who runs the answers to the other executors' threads. @param {typeof crossingAs} run */
+        answerCrossingsBy(run){
+            crossingAs = run;
         },
 
         /**

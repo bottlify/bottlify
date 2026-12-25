@@ -147,7 +147,7 @@ test('a relink puts the regions entered lately in one module and the rest in sma
         const F = 0x3000;
         const m = machine({ leafCalls: false, dispatch: true, worker: true, callReturn: false,
             crossTailCalls: false, batchRegions: 2, maxBatchRegions: 2, relinkRegions: 8,
-            relinkCold: 2, relinkAfter: 4, mergeAfter: 0, relinkQuiet: 0 });
+            relinkCold: 2, relinkAfter: 8, mergeAfter: 0, relinkQuiet: 0 });
         try
         {
             m.write(LOOP, [0xb9, ...le32(1000), ...call(LOOP + 5, F), 0x49, 0x75, 0xf8, 0xf4]);
@@ -197,7 +197,7 @@ test('a relink puts the regions entered lately in one module and the rest in sma
 test('a relink keeps what ran lately apart from what did not, which then goes for being cold',
     async()=>{
         let now = 0;
-        const m = machine({ batchRegions: 2, maxBatchRegions: 2, relinkAfter: 3, relinkCold: 2,
+        const m = machine({ batchRegions: 2, maxBatchRegions: 2, relinkAfter: 5, relinkCold: 2,
             relinkQuiet: 1_000_000, enteredMs: 1000, coldMs: 2 }, ()=>now);
         const LOOP = 0x2000, OLD = [0x4000, 0x5000], LATE = [0x6000, 0x7000];
         // mov ecx, 50000; add eax, 1; sub ecx, 1; jnz; hlt
@@ -247,7 +247,7 @@ test('a gathered module with many functions no region has is built again without
         {
             const m = machine({ store: memoryTranslationStore(), worker: true, relinkUnrun: true,
                 batchRegions: 8, maxBatchRegions: 8, relinkAfter: 1, relinkQuiet: 0,
-                deadShare });
+                relinkPauseMs: 0, deadShare });
             try
             {
                 // mov eax, k; hlt, each on a page of its own.
@@ -346,7 +346,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
         test(`a relink separates load code from loops (load entries = ${visits}), ${bits}-bit`,
             async()=>{
                 // A short quiet period catches a single visit. A long one outlasts the load.
-                const m = machine({ batchRegions: 2, maxBatchRegions: 2, relinkAfter: 2,
+                const m = machine({ batchRegions: 2, maxBatchRegions: 2, relinkAfter: 4,
                     relinkQuiet: visits === 1 ? 200_000 : 1_500_000, coldMs: 1 }, undefined, bits);
                 const loops = [0x2000, 0x3000];
                 const load = [0x4000, 0x5000];
@@ -665,7 +665,7 @@ for (const [where, config] of RUNTIMES)
     test(`modules a relink replaced are collected: one generation lives (${where})`, async t=>{
         setFlagsFromString('--expose-gc');
         const gc = /** @type {() => void} */ (runInNewContext('gc'));
-        const m = machine({ ...config, batchRegions: 2, maxBatchRegions: 2, relinkAfter: 4,
+        const m = machine({ ...config, batchRegions: 2, maxBatchRegions: 2, relinkAfter: 8,
             relinkQuiet: 0, store: memoryTranslationStore(), bundleId: 'test' });
         // Its worker would keep the test's process alive past a failure.
         t.after(()=>m.runtime.flush());
