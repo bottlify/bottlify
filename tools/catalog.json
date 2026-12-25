@@ -2228,12 +2228,31 @@
    "parts": []
   },
   {
+   "path": "tools/run/webkit-probe/x86-corpus.mjs",
+   "category": "run",
+   "kind": "instrument",
+   "browser": true,
+   "question": "Does a browser's engine compute cork's translation as the processor does, cold and once it is hot? A page for Safari on a Mac or any other browser: the hardware corpora through the interpreter and translated code, each region called till the engine has compiled it at its best",
+   "command": "node tools/run/webkit-probe/x86-corpus.mjs --serve, then http://localhost:8123/x86-corpus.html",
+   "tests": [
+    "tools/run/webkit-probe/x86-corpus.test.js"
+   ],
+   "parts": [
+    "tools/run/webkit-probe/x86-corpus.html",
+    "tools/run/webkit-probe/x86-corpus.worker.js",
+    "tools/run/webkit-probe/x86-corpus.part.js"
+   ],
+   "sample": "Mozilla/5.0 (X11; Ubuntu; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15, 4 cores\ntree 007729b63, node v24.24.0, 5000 calls a region, 3 workers, NOT ALL CASES: every=40&workers=3\n\nx86-corpus, exact: 654 cases, 639 judged, 0 diverged, 0 right here and wrong in node, 571 heated, 0 changed when hot, 0 in a NaN's bits alone; 0 are node's too; 10 s\n\nx86-corpus, game: 654 cases, 639 judged, 0 diverged, 0 right here and wrong in node, 571 heated, 0 changed when hot, 3 in a NaN's bits alone; 1088 are node's too; 9 s\n\nDONE: every case as the processor has it, and as node",
+   "source": "WebKitGTK 2.52.6 with shared memory on, over the tree 007729b63 with this page, a 4-core Linux VM, 2026-12-25; the lines of the interpreter and of the floats left out",
+   "read": "Exact is code as the processor computes, judged by the answers of a real one; game is code as a program is given, which leaves out some of the x87's status on purpose, so it is judged by what node made of the same case. Heated: the cases one region runs whole, called 5,000 times, left 25 ms for the compiler and called 300 more, each call from the same state; changed when hot is a call that left other bytes than the first, and is the engine's compiler or cork's reliance on what wasm leaves open. A NaN's bits alone: which of two NaNs an addition answers with is the engine's choice in wasm, and V8 and JavaScriptCore both choose otherwise once the code is hot. A case is told by its number: ?corpus=x86-floats&way=exact&cases=5890 runs it alone. A page that dies in WebKitGTK with JSC_useWasmIPIntSIMD=1 is that engine's: its interpreter ends the process at the case of pmuludq, #760 (2.52.6)."
+  },
+  {
    "path": "tools/generators/x86-corpus.mjs",
    "category": "generators",
    "kind": "generator",
    "browser": false,
-   "question": "Rewrite the 32-bit instruction corpus a real processor answered (gcc -m32)",
-   "command": "node tools/generators/x86-corpus.mjs",
+   "question": "Rewrite the 32-bit instruction corpus a real processor answered (gcc -m32), or with --only floats the dense set of float operations beside it",
+   "command": "node tools/generators/x86-corpus.mjs [--only floats]",
    "tests": [],
    "parts": [
     "tools/generators/x86-corpus/"

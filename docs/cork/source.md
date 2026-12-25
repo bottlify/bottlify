@@ -39,6 +39,13 @@ node tools/bench/serve.mjs                  # the same stand as a page, for any 
   and why, is in [`src/testing/x86-corpus.js`](../../modules/cork/src/testing/x86-corpus.js), and
   the cases an engine still gets wrong are listed with their reasons in
   [`src/testing/x86-known.js`](../../modules/cork/src/testing/x86-known.js).
+- **Float operations** ([`src/x86-floats.json.gz`](../../modules/cork/src/x86-floats.json.gz)): SSE's
+  and x87's arithmetic over every pair of NaNs, infinities, zeros, denormals and range edges, and
+  the conversions under each rounding, by the same processor (`--only floats` of the same
+  generator), through the interpreter in wasm and translated code.
+- **A browser's own engine** ([`x86-corpus.mjs`](../../tools/run/webkit-probe/x86-corpus.mjs)): both of
+  these as a page, `node tools/run/webkit-probe/x86-corpus.mjs --serve`, for Safari on a Mac or any
+  other: each case once, then its region called till the engine has compiled it at its best.
 - **Sequence corpus** ([`src/testing/sequences-judge.js`](../../modules/cork/src/testing/sequences-judge.js)):
   generated chains of instructions run on the model and in translated code and are compared bit for
   bit.

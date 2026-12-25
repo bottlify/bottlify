@@ -1,0 +1,163 @@
+<!doctype html>
+<!--
+  Copyright © 2026 Bottlify Project
+  Licensed under the Mozilla Public License, version 2.0
+  See LICENSE for details
+
+  Does this browser compute cork's translation as the processor does? Every case of the hardware
+  corpora, whose answers a real x86 gave, run through the interpreter in wasm and through
+  translated code; then each region called till the engine has compiled it at its best, for a wrong
+  compiler shows only in hot code. Made and served by `node tools/run/webkit-probe/x86-corpus.mjs`.
+
+  ?calls=5000 of each region before the pause, ?workers=4, ?every=1 (each Nth case: a quick look),
+  ?way=interpreter,exact,game, ?corpus=x86-corpus,x86-floats, ?cases=100-200 (or one, by the
+  number it is told with: with ?corpus= and ?way= the way to that case alone).
+-->
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>x86 corpus: loading</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 15px/1.4 system-ui, sans-serif; margin: 16px; }
+  td, th { border-bottom: 1px solid #8884; padding: 6px 12px 6px 0; text-align: left; }
+  #now, #answer { font-weight: 600; }
+  pre { white-space: pre-wrap; }
+</style>
+<h1>x86 corpus in this browser</h1>
+<p>Keep the tab in front till it says DONE. "Diverged" is from the answers of a real processor, and
+  for code as a game runs it, from what node made of the same case; "changed when hot" is a case
+  whose region gave another answer once it had been called often. Which NaN of two, and a NaN's
+  bits, are counted apart. The text at the end is the answer to copy.</p>
+<p><code id="agent"></code></p>
+<p id="now"></p>
+<table><thead><tr><th>corpus<th>way<th>cases<th>judged (node)<th>diverged<th>heated
+  <th>changed when hot<th>NaN's bits alone<th>s</thead><tbody id="rows"></tbody></table>
+<p id="answer"></p>
+<pre id="out"></pre>
+<script type="module">
+const asked = new URLSearchParams(location.search);
+const number = (name, usual)=>Number(asked.get(name) ?? usual);
+const list = (name, usual)=>(asked.get(name) ?? usual).split(',');
+const show = (id, text)=>{ document.getElementById(id).textContent = text; };
+const say = text=>{ document.getElementById('out').textContent += `${text}\n`; };
+/** The text so far to the server, which keeps it in a file; one that takes none is no harm. */
+const send = ()=>fetch('answer', { method: 'POST',
+    body: document.getElementById('out').textContent }).then(({ ok })=>ok && show('now',
+    'kept by the server beside the page, answer.txt'), ()=>{});
+/** Cases said whole of each kind. */
+const SHOWN = 20;
+show('agent', `${navigator.userAgent}, ${navigator.hardwareConcurrency} cores`);
+say(`${navigator.userAgent}, ${navigator.hardwareConcurrency} cores`);
+
+/** One corpus one way, by every worker. */
+async function run(workers, corpus, way, calls, which){
+    const parts = await Promise.all(workers.map((worker, part)=>new Promise((done, lost)=>{
+        worker.onmessage = ({ data })=>{
+            if (data.failed)
+            {
+                lost(new Error(data.failed));
+            }
+            else if (data.told)
+            {
+                done(data.told);
+            }
+            else
+            {
+                progress[part] = data.done;
+                show('now', `${corpus}, ${way}: ${progress.reduce((a, b)=>a + b, 0)} cases done`);
+            }
+        };
+        worker.onerror = event=>lost(new Error(`a worker: ${event.message ?? 'did not load'}`));
+        const progress = workers.progress;
+        progress[part] = 0;
+        worker.postMessage({ corpus, way, part, of: workers.length, calls, ...which });
+    })));
+    const all = of=>parts.flatMap(part=>part[of]).sort((a, b)=>a.index - b.index);
+    const sum = of=>parts.reduce((total, part)=>total + part[of], 0);
+    return { cases: sum('cases'), judged: sum('judged'), heated: sum('heated'),
+        diverged: all('diverged'), changed: all('changed') };
+}
+
+try
+{
+    if (!crossOriginIsolated)
+    {
+        throw new Error('the page is not isolated: open it from the server that'
+            + ' x86-corpus.mjs --serve starts, on localhost');
+    }
+    const node = await (await fetch('node.json')).json();
+    const every = number('every', 1);
+    const calls = number('calls', 5000);
+    const [first, last = first] = (asked.get('cases') ?? '0-9999999').split('-').map(Number);
+    const whole = every === 1 && !asked.has('cases');
+    const workers = Array.from({ length: number('workers',
+        Math.max(1, Math.min(6, navigator.hardwareConcurrency >> 1))) },
+    ()=>new Worker('x86-corpus.worker.js', { type: 'module' }));
+    workers.progress = [];
+    say(`tree ${node.tree}, node ${node.version}, ${calls} calls a region, ${workers.length}`
+        + ` workers${whole ? '' : `, NOT ALL CASES: ${asked}`}`);
+    window.answer = { rows: [] };
+    let bad = 0;
+    for (const corpus of list('corpus', 'x86-corpus,x86-floats'))
+    {
+        for (const way of list('way', 'interpreter,exact,game'))
+        {
+            const began = performance.now();
+            const told = await run(workers, corpus, way, calls, { every, first, last });
+            const there = node.answers[corpus][way];
+            // What node's run of the same code diverges in, and by the same, is cork's own.
+            const same = new Map(there.diverged.map(({ index, differs })=>[index, differs]));
+            const fresh = told.diverged.filter(({ index, differs })=>same.get(index) !== differs);
+            const found = new Set(told.diverged.map(({ index })=>index));
+            const mended = there.diverged.filter(({ index })=>index % every === 0
+                && index >= first && index <= last && !found.has(index));
+            const real = of=>of.filter(({ nan })=>!nan);
+            const nans = fresh.length + told.changed.length - real(fresh).length
+                - real(told.changed).length;
+            const counted = !whole || told.cases === there.cases && told.judged === there.judged;
+            bad += real(fresh).length + real(told.changed).length + mended.length
+                + (counted ? 0 : 1);
+            const seconds = ((performance.now() - began) / 1000).toFixed(0);
+            const cells = [corpus, way, told.cases, `${told.judged} (${whole ? there.judged : '-'})`, real(fresh).length + mended.length, told.heated,
+            real(told.changed).length, nans, seconds];
+            const row = document.getElementById('rows').insertRow();
+            cells.forEach(cell=>{ row.insertCell().textContent = cell; });
+            say(`\n${corpus}, ${way}: ${told.cases} cases, ${told.judged} judged${
+                whole ? ` (node ${there.judged})` : ''}${counted ? '' : ', NOT AS MANY'}, ${real(fresh).length} diverged, ${
+                mended.length} right here and wrong in node, ${told.heated} heated, ${
+                real(told.changed).length} changed when hot, ${nans} in a NaN's bits alone; ${
+                there.diverged.length} are node's too; ${seconds} s`);
+            for (const [kind, of] of [['DIVERGED', real(fresh)], ['CHANGED', real(told.changed)],
+                ['NaN DIVERGED', fresh.filter(({ nan })=>nan)],
+                ['NaN CHANGED', told.changed.filter(({ nan })=>nan)]])
+            {
+                // Of the NaNs a few: which of two is known to be the engine's choice.
+                const most = kind.startsWith('NaN') ? 3 : SHOWN;
+                of.slice(0, most).forEach(({ text, differs, index })=>say(`${kind} ${text}\n  ${
+                    differs}${same.has(index) ? `\n  node: ${same.get(index)}` : ''}`));
+                of.length > most && say(`${kind}: and ${of.length - most} more: ${
+                    of.slice(most, most + 200).map(({ index })=>`#${index}`).join(' ')}`);
+            }
+            await send();
+            window.answer.rows.push({ corpus, way, ...told, diverged: real(fresh).length,
+                mended: mended.length, changed: real(told.changed).length, nans, counted });
+        }
+    }
+    window.answer.bad = bad;
+    show('now', '');
+    const words = bad === 0 ? 'DONE: every case as the processor has it, and as node'
+        : `DONE: ${bad} NOT AS THE PROCESSOR OR NODE, below`;
+    show('answer', words);
+    say(`\n${words}`);
+    await send();
+    document.title = words;
+}
+catch (e){
+    show('answer', `FAILED: ${e?.message ?? e}`);
+    // WebKit's stack has no message in it.
+    say(`FAILED: ${e?.message ?? e}\n${e?.stack ?? ''}`);
+    await send();
+    document.title = `FAILED: ${e?.message ?? e}`;
+}
+</script>
