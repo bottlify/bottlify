@@ -9,7 +9,6 @@ import assert from 'node:assert/strict';
 import { functionReferences } from './calls.js';
 import { Body, ModuleBuilder, ValType } from './encoder.js';
 import { BATCHES, batchOf } from '../testing/image-batches.js';
-import { ModuleBuilder } from './encoder.js';
 
 /** A body's bytes with its final `end`. @param {Body} b */
 const bytesOf = b=>{
@@ -102,7 +101,7 @@ test('where a module says its functions\' calls are written is where a walk of t
         }
         return toBytes.call(this, before);
     });
-    for (const [bits, name, place] of BATCHES)
+    for (const { bits, name, place } of BATCHES)
     {
         batchOf(bits, name, place);
     }
