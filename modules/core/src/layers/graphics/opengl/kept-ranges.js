@@ -31,6 +31,11 @@ import { GL } from './constants.js';
 
 /** The bytes of client ranges each side keeps, past which the least recently drawn go. */
 export const KEPT_BYTES = 32 << 20;
+/**
+ * The frames a range is kept for with no draw of it: what a program draws again after so long is
+ * sent again, and what it left behind with its last room or level is not held.
+ */
+export const KEPT_FRAMES = 60;
 
 /**
  * The ranges watched apart from the list at most: each costs a record and a watch, not its
@@ -77,13 +82,20 @@ export const keptLooks = ()=>looks;
  */
 
 /**
+ * What is kept now, and what went by its age (`KEPT_FRAMES`).
+ *
+ * @typedef {{ ranges: number, bytes: number, aged: number, agedBytes: number }} KeptFigures
+ */
+
+/**
  * @typedef {{ (kind: string, address: number, length: number, ring?: RingIndices | null):
  *     KeptRange,
  *     stillAt: (kind: string, address: number, length: number, since: number)
- *         => 'kept' | 'handed' | 'written' | null }} Keep
+ *         => 'kept' | 'handed' | 'written' | null, frame: () => void,
+ *     figures: () => KeptFigures }} Keep
  *     a range a draw reads as `kind`, with its `bytes` where the drawing side is to take
  *     them (always, on the recording), null where it binds its own copy; a ring's draw gives
- *     `ring`, is not looked at, and is answered the copy it hands, if any.
+ *     `ring`, not looked at, and is answered its copy. `frame`: a swap, told on both sides
  */
 
 /**
@@ -113,6 +125,8 @@ class KeptRecord extends GuestSpan {
         /** @type {RangeWatch | number | null | undefined} */
         this.watch = undefined;
         this.from = 0;
+        /** The frame of its last draw. */
+        this.drawnIn = 0;
         this.stale = false;
         /** @type {ByteSource | null} */
         this.bytes = null;
@@ -153,6 +167,9 @@ export function createKeptRanges(guest, take, watchWrites = null){
     /** The ranges kept, by address, least recently drawn first. */
     const kept = createRanges();
     let bytes = 0;
+    let frames = 0;
+    let aged = 0;
+    let agedBytes = 0;
     /** Records let go, the one resting longest first. */
     const resting = createChain();
     /**
@@ -246,6 +263,26 @@ export function createKeptRanges(guest, take, watchWrites = null){
         }
         return entry !== undefined && !entry.stale ? 'kept' : 'handed';
     };
+    /** @param {KeptRecord} old  the least recently drawn @returns {number} its bytes */
+    const letGo = old=>{
+        kept.remove(old);
+        old.drop?.(old);
+        old.watch = undefined;
+        old.buffer = null;
+        resting.append(old);
+        return old.length;
+    };
+    const frame = ()=>{
+        frames++;
+        for (let old = kept.oldest(); old && frames - old.drawnIn >= KEPT_FRAMES;
+            old = kept.oldest())
+        {
+            const length = letGo(old);
+            bytes -= length;
+            aged++;
+            agedBytes += length;
+        }
+    };
     /**
      * @param {string} kind @param {number} address @param {number} length
      * @param {RingIndices | null} [ring]
@@ -266,14 +303,10 @@ export function createKeptRanges(guest, take, watchWrites = null){
         {
             kept.touch(entry);
         }
-        while (bytes > KEPT_BYTES && kept.oldest() !== entry)
+        entry.drawnIn = frames;
+        for (let old = kept.oldest(); bytes > KEPT_BYTES && old !== entry; old = kept.oldest())
         {
-            const old = /** @type {KeptRange} */ (kept.dropOldest());
-            bytes -= old.length;
-            old.drop?.(old);
-            old.watch = undefined;
-            old.buffer = null;
-            resting.append(old);
+            bytes -= letGo(old);
         }
         if (!ring)
         {
@@ -302,7 +335,8 @@ export function createKeptRanges(guest, take, watchWrites = null){
         entry.at = ring.from;
         return entry;
     };
-    return Object.assign(keep, { stillAt });
+    return Object.assign(keep, { stillAt, frame,
+        figures: ()=>({ ranges: kept.count(), bytes, aged, agedBytes }) });
 }
 
 /** Records in the order they were appended, chained through themselves. */
@@ -443,6 +477,7 @@ function createRanges(){
             }
         },
         oldest: drawn.first,
+        count: ()=>drawn.count,
         remove,
         /** Lets the least recently drawn go, and answers it. */
         dropOldest(){
