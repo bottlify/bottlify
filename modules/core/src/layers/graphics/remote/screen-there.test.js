@@ -24,6 +24,7 @@ import { processDisplay, sendFrames } from './pictures.js';
 import { screenHere } from './screen-here.js';
 import { displayThere, giveCanvas, surfacesThere } from './screen-there.js';
 import { openShown } from './shown.js';
+import { foldOver } from '../webgpu/internal/fold-over.fixture.js';
 
 /** @param {number} state @returns {(n: number) => number} the next whole number below n */
 const random = state=>n=>{
@@ -173,7 +174,7 @@ async function play(seed, there, apart){
     const backend = createBackend({ scratches: testScratch, device: gpu.device, queue: gpu.queue,
         now: ()=>0, presentTo: shown=>presenter.show({ ...shown, source: 1 }) });
     const view = presenter.attach({ backend: ()=>backend, source: 1,
-        readMemory: (address, length)=>ram.slice(address, address + length) });
+        foldRuns: foldOver((address, length)=>ram.slice(address, address + length)) });
     /** @type {any[]} */
     const windows = [];
     /** @type {number | null} */
@@ -213,8 +214,8 @@ async function play(seed, there, apart){
         {
             const own = apart ? await presenterOf(source) : presenter;
             seconds.set(source, { own, view: own.attach({ backend: ()=>null, source,
-                readMemory: (/** @type {number} */ address, /** @type {number} */ length)=>
-                    ram.slice(address, address + length) }) });
+                foldRuns: foldOver((/** @type {number} */ address, /** @type {number} */ length)=>
+                    ram.slice(address, address + length)) }) });
         }
         return seconds.get(source).view;
     };
@@ -468,7 +469,7 @@ test('the next device is watched as well, and three lost within a minute are the
     const { crossed } = there;
     const before = crossed.length;
     const view = there.presenter.attach({ backend: ()=>null, source: 1,
-        readMemory: (_address, length)=>new Uint8Array(length) });
+        foldRuns: foldOver((_address, length)=>new Uint8Array(length)) });
     const surface = { buffer: 0, width: 4, height: 2, pitch: 16, bitCount: 32, palette: null };
     view.present(surface);
     await new Promise(resolve=>setImmediate(resolve));
@@ -560,7 +561,7 @@ test('the surfaces of a second process on the engine\'s thread are its own', asy
     const there = await arm(true);
     const ram = new Uint8Array(64).fill(8);
     const second = there.presenter.attach({ backend: ()=>null, source: 2,
-        readMemory: (address, length)=>ram.slice(address, address + length) });
+        foldRuns: foldOver((address, length)=>ram.slice(address, address + length)) });
     second.present({ buffer: 0, width: 4, height: 2, pitch: 16, bitCount: 32, palette: null });
     await new Promise(resolve=>setImmediate(resolve));
     assert.deepEqual(there.figures().framesFrom, { 2: 1 });
@@ -586,7 +587,7 @@ test('a tool that asks is told each frame presented and reads what is seen, wind
         await settled();
         there.frame(filled(there.gpu, 2, 1));
         const view = there.presenter.attach({ backend: ()=>null, source: 1,
-            readMemory: (_address, length)=>new Uint8Array(length).fill(9) });
+            foldRuns: foldOver((_address, length)=>new Uint8Array(length).fill(9)) });
         await settled();
         view.overlay({ buffer: 0, width: 16, height: 8, pitch: 64, bitCount: 32, palette: null },
             [{ left: 0, top: 0, right: 2, bottom: 1 }]);

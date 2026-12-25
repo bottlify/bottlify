@@ -39,7 +39,7 @@ const TRAP = 0x7800;
 const PROGRAMS = [0x8000, 0x9000];
 /** Every routine at a place of its own, so both threads may be inside the same one. */
 const ROUTINES = 0x60000;
-const ROUTINE_SPAN = 0x400;
+const ROUTINE_SPAN = 0x500;
 export const TEBS = [0x20000, 0x22000];
 const STACKS = [0xf0000, 0xe0000];
 /** What each thread's calls point at: written as its call starts, so never under the other's. */

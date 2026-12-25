@@ -17,6 +17,7 @@ import { encodeBmp, encodePng as savePng, encoders } from './codecs.js';
 import { gdiplusMachine } from './machine.fixture.js';
 import { encodePng } from '../user32/png.fixture.js';
 import { argumentPlan, readLongArguments } from '../../bridge/internal/arguments.js';
+import { halvesOf } from '../../bridge/internal/long-machine.fixture.js';
 import { shapeOf } from '../../../system/signature.js';
 
 const Ok = 0;
@@ -45,7 +46,7 @@ test('a transform takes its order from R9 where its REALs fill XMM1 and XMM2', (
     const args = [];
     /** @type {Record<string, bigint>} */
     const registers = { rcx: 1n, r11: 0n, r8: 0n, r9: 1n };
-    readLongArguments(argumentPlan(4, shape), { readReg64: name=>registers[name],
+    readLongArguments(argumentPlan(4, shape), { readRegHalf: halvesOf(name=>registers[name]),
         readXmm: index=>[index === 3 ? 0x7f7f7f7f : 0x3f800000 + index, 0, 0, 0] },
     { readU32: ()=>0 }, 0, args, []);
     assert.deepEqual(args, [1, 0x3f800001, 0x3f800002, 1]);

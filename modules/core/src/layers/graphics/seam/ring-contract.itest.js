@@ -19,13 +19,15 @@
  */
 
 import { ringStateOf } from './ring-state.fixture.js';
+import { callOf } from './routine-call.fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { deviceRooms } from '../../cache/testing.fixture.js';
 import { createCorkHost } from '../../cpu/internal/cork-host.js';
 import { runToHalt } from '../../cpu/internal/halt.fixture.js';
 import * as cork from '../../../../../cork/src/index.js';
-import { SHADOW, SURFACE, TEXTURE, VERTEX_BUFFER7 } from './block.js';
+import { COMMAND, SHADOW, SURFACE, TEXTURE, VERTEX_BUFFER7 } from './block.js';
+import { I386, X64 } from './routines/assemble.js';
 import { commandCode } from './routines/command.js';
 import { COMMAND_MIRRORS as MIRRORS_9 } from './d3d9.js';
 import { COMMAND_MIRRORS as MIRRORS_8 } from './d3d8.js';
@@ -58,6 +60,9 @@ const SURFACES = 0x19000;
 /** Each texture's block (`TEXTURE`), for a texture's own calls. */
 const TEXTURES = 0x1b000;
 const STACK = 0x300000;
+const PAGE = 0x1000, RAM = 64 << 20;
+/** A page with nothing in it for the program (`faults`), the one before it open. */
+const CLOSED = 0x41000;
 /** The device's interface: its block one word on. */
 const DEVICE = OBJECTS + 0x800;
 /** What a surface named `...Elsewhere` says made it: another device's block. */
@@ -103,15 +108,20 @@ const floats = values=>[...new Uint32Array(new Float32Array(values).buffer)];
 
 /**
  * The processor, with the routine's block and ring in place.
+ *
+ * @param {32 | 64} [bits]  the process's width
  */
-const machine = ()=>{
+const machine = (bits = 32)=>{
+    const long = bits === 64;
     const host = createCorkHost({ memoryBudget: testAccount(),
-        memorySize: 64 * 1024 * 1024, trapPort: 0xb077, entryVector: 0x7000,
+        memorySize: RAM, trapPort: 0xb077, entryVector: 0x7000,
         initialStack: STACK, engine: cork, cork: { sliceMs: Infinity },
+        ...long ? { bits: /** @type {64} */ (64) } : {},
     });
+    const place = ()=>(long ? Number(host.readReg64('rip')) : host.readReg32('eip'));
     host.writePhysical(TRAP, new Uint8Array([0xf4]));
     host.writePhysical(0x7000, new Uint8Array(u32(PROGRAM)));
-    host.writePhysical(DEVICE + 4, new Uint8Array(u32(BLOCK)));
+    host.writePhysical(DEVICE + bits / 8, new Uint8Array(u32(BLOCK)));
     /** @param {number} at */
     const read = at=>{
         const bytes = host.readPhysical(at, 4);
@@ -174,31 +184,75 @@ const machine = ()=>{
      * @param {Uint8Array} routine @param {number} object @param {number[]} args
      */
     const call = (routine, object, args)=>{
-        host.writePhysical(ROUTINE, routine);
         const before = read(BLOCK + SHADOW.COMMAND_HEAD);
-        /** @type {number[]} */
-        const code = [];
-        for (const value of [...args].reverse())
-        {
-            code.push(0x68, ...u32(value));
-        }
-        code.push(0x68, ...u32(object));
-        code.push(0xe8, ...u32((ROUTINE - (PROGRAM + code.length + 5)) | 0), 0xf4);
-        host.writePhysical(PROGRAM, new Uint8Array(code));
-        host.writeReg32('eip', PROGRAM);
-        host.writeReg32('esp', STACK);
+        const code = begin(routine, object, args);
         runToHalt(host, 10000);
-        if (host.readReg32('eip') === TRAP + 1)
+        if (place() === TRAP + 1)
         {
             assert.equal(read(BLOCK + SHADOW.COMMAND_HEAD), before, 'a call left to the trap'
                 + ' leaves the ring as it was');
             return null;
         }
-        assert.equal(host.readReg32('eip'), PROGRAM + code.length, 'the routine returned');
-        assert.equal(host.readReg32('eax'), D3D_OK, 'and answered D3D_OK');
+        assert.equal(place(), PROGRAM + code.length, 'the routine returned');
+        assert.equal(long ? Number(host.readReg64('rax')) : host.readReg32('eax'), D3D_OK,
+            'and answered D3D_OK');
         return host.readPhysical(RING, read(BLOCK + SHADOW.COMMAND_HEAD)).slice();
     };
-    return { host, run, start, call };
+    /**
+     * The program that makes the call, its thread at its start.
+     *
+     * @param {Uint8Array} routine @param {number} object @param {number[]} args
+     */
+    const begin = (routine, object, args)=>{
+        host.writePhysical(ROUTINE, routine);
+        const code = callOf(bits, PROGRAM, ROUTINE, [object, ...args]);
+        host.writePhysical(PROGRAM, new Uint8Array(code));
+        host.writePhysical(STACK - 0x100, new Uint8Array(0x100));
+        if (long)
+        {
+            host.writeReg64('rip', BigInt(PROGRAM));
+            host.writeReg64('rsp', BigInt(STACK));
+        }
+        else
+        {
+            host.writeReg32('eip', PROGRAM);
+            host.writeReg32('esp', STACK);
+        }
+        return code;
+    };
+    host.pageAccess(CLOSED, PAGE, false);
+    /**
+     * Runs `routine` as `run` does with its data not all there: what it left behind where that
+     * is a fault, or null where it went another way.
+     *
+     * @param {Uint8Array} routine @param {number} object @param {number[]} args
+     * @param {ReturnType<typeof ringStateOf>} state @param {Uint8Array} valid
+     */
+    const faults = (routine, object, args, state, valid)=>{
+        start(state, valid);
+        const before = host.readPhysical(BLOCK, SHADOW.SIZE).slice();
+        begin(routine, object, args);
+        for (let slices = 0; slices === 0 || !host.halted() && host.fault() === null; slices++)
+        {
+            assert.ok(slices < 1000, 'the routine ends or faults');
+            host.runSlice(10000);
+        }
+        if (host.fault() === null)
+        {
+            return null;
+        }
+        host.clearFault();
+        const after = host.readPhysical(BLOCK, SHADOW.SIZE);
+        const changed = after.some((/** @type {number} */ byte, /** @type {number} */ at)=>
+            byte !== before[at] && ![SHADOW.HELD, SHADOW.COMMAND_HEAD].includes(at & ~3));
+        /** @param {number} word */
+        const moved = word=>read(BLOCK + word)
+            !== new DataView(before.buffer).getUint32(word, true);
+        return [...moved(SHADOW.HELD) ? ['the lock held'] : [],
+            ...moved(SHADOW.COMMAND_HEAD) ? ['room taken'] : [],
+            ...changed ? ['the block changed'] : []];
+    };
+    return { host, run, start, call, faults };
 };
 
 /**
@@ -243,10 +297,10 @@ const renderStatesOf = device=>{
  * with the device's block and the top level's extent, as the seams write it.
  *
  * @param {ReturnType<typeof machine>['host']} host @param {Record<string, any>} made
- * @param {boolean} [textures]
+ * @param {boolean} [textures] @param {4 | 8} [word]  a pointer's bytes
  * @returns {Map<number, any>} the objects by pointer
  */
-function placeObjects(host, made, textures = false){
+function placeObjects(host, made, textures = false, word = 4){
     /** @type {Map<number, any>} */
     const pointers = new Map();
     /** @type {Map<object, number>} */
@@ -304,7 +358,7 @@ function placeObjects(host, made, textures = false){
                 container ? /** @type {number} */ (containers.get(container)) : 0,
                 0, key.endsWith('Elsewhere') ? OTHER_DEVICE : BLOCK]).buffer));
         }
-        host.writePhysical(at + 4, new Uint8Array(u32(block)));
+        host.writePhysical(at + word, new Uint8Array(u32(block)));
         pointers.set(at, made[key]);
     });
     return pointers;
@@ -318,18 +372,29 @@ function placeObjects(host, made, textures = false){
  * @param {Record<string, Case[]>} table
  */
 function gate(api, table){
+    for (const bits of /** @type {(32 | 64)[]} */ ([32, 64]))
+    {
+        gateAt(api, table, bits);
+    }
+}
+
+/** @param {RingApi} api @param {Record<string, Case[]>} table @param {32 | 64} bits */
+function gateAt(api, table, bits){
     assert.deepEqual(Object.keys(table).sort(), Object.keys(api.COMMANDS).sort(),
         'every command the ring carries has its cases, and only those');
-    const { host, run } = machine();
+    const { host, run, faults } = machine(bits);
     /** @type {string[]} */
     const wrong = [];
+    /** Of the calls whose data is not there, those that faulted. @type {Set<string>} */
+    const faulted = new Set();
     /** @type {Set<string>} */
     const taken = new Set();
     for (const [name, cases] of Object.entries(table))
     {
         const shape = api.COMMANDS[name];
         const routine = commandCode(ROUTINE, TRAP,
-            { ...shape, slot: api.commandSlot(name), mirror: api.mirrors[name] });
+            { ...shape, slot: api.commandSlot(name), mirror: api.mirrors[name] },
+            bits === 64 ? X64 : I386);
         for (const { label, args, data = [], caps, setup, host: toHost } of cases)
         {
             const device = api.device(caps);
@@ -337,13 +402,17 @@ function gate(api, table){
             const made = {};
             setup?.(device, made);
             const names = Object.keys(made);
-            const pointers = placeObjects(host, made, shape.dirty !== undefined);
+            const pointers = placeObjects(host, made, shape.dirty !== undefined,
+                bits === 64 ? 8 : 4);
             /** @param {number | string | ((made: Record<string, any>) => number)} arg */
             const value = arg=>(typeof arg === 'number' ? arg >>> 0
                 : typeof arg === 'function' ? arg(made) >>> 0
                     : arg === 'data' ? DATA : arg === 'data+16' ? DATA + 16
                         : OBJECTS + names.indexOf(arg) * 16);
             host.writePhysical(DATA, new Uint8Array(new Uint32Array(data).buffer));
+            /** @param {number} at  where the data lies */
+            const valuesAt = at=>args.map(arg=>value(arg) + (typeof arg === 'string'
+                && arg.startsWith('data') ? at - DATA : 0));
             const values = args.map(value);
             const state = ringStateOf(device);
             const valid = renderStatesOf(device);
@@ -364,6 +433,29 @@ function gate(api, table){
                 continue;
             }
             taken.add(name);
+            if (data.length > 0)
+            {
+                // The same call with its memory missing: whatever its handler does, the ring,
+                // the lock and what the getters read are as they were.
+                const copied = record.length - COMMAND.ARGS - 4 * shape.args;
+                const length = args.includes('data+16') ? data.length * 4
+                    : Math.min(data.length * 4, copied);
+                for (const [lies, at] of /** @type {[string, number][]} */ ([
+                    ['closed', CLOSED + 16], ['its end closed', CLOSED + 4 - length],
+                    ['its end past the RAM', RAM + 4 - length]]))
+                {
+                    const there = Math.max(0, Math.min(length, lies === 'closed' ? 0 : length - 4));
+                    host.writePhysical(at, new Uint8Array(new Uint32Array(data).buffer, 0, there));
+                    const [self, ...rest] = shape.self ? valuesAt(at) : [DEVICE, ...valuesAt(at)];
+                    const left = faults(routine, self, rest, state, valid);
+                    if (left !== null)
+                    {
+                        faulted.add(`${name}, ${lies}`);
+                        wrong.push(...left.map(what=>
+                            `${name} (${label}), its data ${lies}: ${what}`));
+                    }
+                }
+            }
             const objects = api.commandObjects(record, pointer=>pointers.get(pointer));
             api.runCommands(device, record, objects, (refused, hr)=>{
                 wrong.push(`${refused} (${label}): D3D_OK in the guest, `
@@ -371,9 +463,14 @@ function gate(api, table){
             });
         }
     }
-    assert.deepEqual(wrong, [], 'a call the guest answered for is one the device takes');
+    assert.deepEqual(wrong, [], `a call the guest answered for is one the device takes, ${bits}`);
     assert.deepEqual(Object.keys(table).filter(name=>!taken.has(name)), [],
         'each command has a case the guest takes, so its routine is exercised');
+    const read = Object.keys(table).filter(name=>api.COMMANDS[name].pointer >= 0
+        || api.COMMANDS[name].rects);
+    assert.deepEqual(read.flatMap(name=>['closed', 'its end closed', 'its end past the RAM']
+        .map(lies=>`${name}, ${lies}`)).filter(one=>!faulted.has(one)), [],
+    'each command that reads the program\'s memory met it missing');
 }
 
 /** Direct3D 9: a HAL device with a D24S8 depth surface, as programs make one. */

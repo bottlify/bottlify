@@ -451,3 +451,14 @@ test('an object held past the end of its words keeps its state, and writes none 
     events.settle();
     assert.deepEqual(words, before);
 });
+
+test('a call through the objects\' words is passed on whole, a timer\'s own routine with it', ()=>{
+    // The wrapper that settles the words once passed three of armTimer's four, and no waitable
+    // timer ran its completion routine.
+    const { sync } = machine();
+    const timer = sync.createTimer({ manualReset: true });
+    const fired = ()=>{};
+    sync.armTimer(timer, 100, 0, fired);
+    assert.equal(timer.fired, fired);
+    assert.throws(()=>/** @type {any} */ (sync).armTimer(timer, 100, 0, fired, 1), /more than/);
+});

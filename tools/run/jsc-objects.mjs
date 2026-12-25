@@ -8,13 +8,15 @@
 /**
  * What objects a settled program has JavaScriptCore, Safari's engine, make on the engine's thread,
  * and where: the engine on Bun with its collections off, so that nothing made is lost, over a
- * program that never ends (`endless-programs.mjs`), or over the whole of `unpack`, one that reads
- * and unpacks megabytes and meets new code all along. By kind it is Bun's own count and exact. By
- * place it is how often each expression that makes one ran (`lib/jsc-places.mjs`), what the
- * optimising compiler left out among it: a place counts only where the kind's figure bears it out.
+ * program that never ends (`endless-programs.mjs`), or over the whole of `unpack`, which reads
+ * and unpacks megabytes and meets new code all along, or of an .exe of your own. By kind it is
+ * Bun's own count and exact. By place it is how often each expression that makes one ran
+ * (`lib/jsc-places.mjs`), what the optimising compiler left out among it: a place counts only
+ * where the kind's figure bears it out.
  *
- *     node tools/run/jsc-objects.mjs --bun PATH [--program files,gl] [--kind
- *         all|JSLexicalEnvironment,Function] [--top 12] [--root DIR] [--settle 2] [--seconds 1.5]
+ *     node tools/run/jsc-objects.mjs --bun PATH [--program files,gl,unpack,FILE.exe] [--args '...']
+ *         [--kind all|JSLexicalEnvironment,Function] [--top 12] [--root DIR] [--settle 2]
+ *         [--seconds 1.5]
  */
 
 import { spawnSync } from 'node:child_process';
@@ -27,16 +29,18 @@ const RUN = fileURLToPath(new URL('./jsc-objects-run.mjs', import.meta.url));
 
 /**
  * @typedef {{ kind: string, file: string, line: number, name: string, count: number }} Place
- * @typedef {{ calls: number, turns: number, frames: number, megabytes: number, seconds: number,
- *     bytes: number, made: Record<string, number>,
+ * @typedef {{ calls: number, turns: number, frames: number, megabytes: number, runs: number,
+ *     seconds: number, bytes: number, made: Record<string, number>,
  *     places: Place[] }} Run
  */
 
 /** What a run's figures are divided by: a frame, a thousand calls, a turn. @param {Run} run */
-export const stepOf = ({ calls, turns, frames, megabytes })=>(megabytes > 0
-    ? { name: 'a MB read', steps: megabytes } : frames > 10 ? { name: 'a frame', steps: frames }
-        : calls > 2000 ? { name: 'a 1000 calls', steps: calls / 1000 }
-            : { name: 'a turn', steps: turns });
+export const stepOf = ({ calls, turns, frames, megabytes, runs })=>(runs > 0
+    ? { name: 'a run', steps: runs }
+    : megabytes > 0 ? { name: 'a MB read', steps: megabytes }
+        : frames > 10 ? { name: 'a frame', steps: frames }
+            : calls > 2000 ? { name: 'a 1000 calls', steps: calls / 1000 }
+                : { name: 'a turn', steps: turns });
 
 /** Bytes of one of a kind, as Bun 1.4.5 makes a small one; `USUAL` for the others. */
 const BYTES = /** @type {Record<string, number>} */ ({ JSLexicalEnvironment: 56, Function: 32,
@@ -117,12 +121,15 @@ if (isMain(import.meta.url))
     console.log(`Bun ${version?.stdout.trim()}, the engine of ${root}`);
     for (const program of programs)
     {
-        if (program !== 'unpack' && !ENDLESS[program])
+        const own = program.endsWith('.exe');
+        if (!own && program !== 'unpack' && !ENDLESS[program])
         {
-            fail(`--program ${program}: one of unpack, ${Object.keys(ENDLESS).join(', ')}`);
+            fail(`--program ${program}: an .exe, unpack, ${Object.keys(ENDLESS).join(', ')}`);
         }
-        const ran = spawnSync(bun, [RUN, root, program, String(number(argv, '--settle', 2)),
-            String(number(argv, '--seconds', 1.5))], { encoding: 'utf8', cwd: REPO_ROOT,
+        const ran = spawnSync(bun, [RUN, root, own ? resolve(program) : program,
+            String(number(argv, '--settle', 2)),
+            String(number(argv, '--seconds', 1.5)), option(argv, '--args', '') ?? ''],
+        { encoding: 'utf8', cwd: REPO_ROOT,
             maxBuffer: 1 << 28, env: { ...process.env, BUN_JSC_useGC: '0' } });
         const said = ran.stdout.trim().split('\n').pop() ?? '';
         if (ran.status !== 0 || !said.startsWith('{'))
