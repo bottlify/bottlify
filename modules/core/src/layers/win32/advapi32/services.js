@@ -36,7 +36,7 @@ import { createPerfFunctions } from './perf.js';
 import {
     WELL_KNOWN_SIDS, aceBytes, aclBytes, selfRelativeDescriptor, sidBytes,
 } from './tokens.js';
-import { callArgument, pointerArg, pointerWidth, wholeAddress } from '../common/pointers.js';
+import { pointerWidth, wholeAddress } from '../common/pointers.js';
 import { utf16z } from '../common/utf16.js';
 
 const ERROR_SUCCESS = 0;
@@ -295,12 +295,12 @@ export function createServiceFunctions(host){
      * @param {boolean} wide @param {number} address @returns {string[] | null}
      */
     const listAt = (wide, address)=>{
-        if ((address >>> 0) === 0)
+        if (address === 0)
         {
             return null;
         }
         const names = [];
-        let at = wholeAddress(address);
+        let at = address;
         for (;;)
         {
             const name = /** @type {string} */ (reader(wide)(at, MAX_TEXT));
@@ -651,7 +651,7 @@ export function createServiceFunctions(host){
                 return fail(ERROR_INVALID_NAME);
             }
             const account = read(startNameAddress, MAX_TEXT);
-            if (path === '' || !validConfig(type >>> 0, start >>> 0, errorControl >>> 0, account))
+            if (path === '' || !validConfig(type, start, errorControl, account))
             {
                 return fail(ERROR_INVALID_PARAMETER);
             }
@@ -666,9 +666,9 @@ export function createServiceFunctions(host){
                 return fail(ERROR_DUPLICATE_SERVICE_NAME);
             }
             configure(hive.create(servicesKey(), name).key, {
-                type: type >>> 0,
-                start: start >>> 0,
-                errorControl: errorControl >>> 0,
+                type: type,
+                start: start,
+                errorControl: errorControl,
                 imagePath: path,
                 displayName: display,
                 group: read(groupAddress, MAX_TEXT),
@@ -705,8 +705,8 @@ export function createServiceFunctions(host){
                 return fail(ERROR_INVALID_HANDLE);
             }
             /** @param {number} value @param {string} name @param {number} fallback */
-            const merged = (value, name, fallback)=>((value >>> 0) === SERVICE_NO_CHANGE
-                ? numberOf(key, name, fallback) : value >>> 0);
+            const merged = (value, name, fallback)=>(value === SERVICE_NO_CHANGE
+                ? numberOf(key, name, fallback) : value);
             const account = read(startNameAddress, MAX_TEXT) ?? textOf(key, 'ObjectName');
             if (!validConfig(merged(type, 'Type', SERVICE_WIN32_OWN_PROCESS),
                 merged(start, 'Start', 3), merged(errorControl, 'ErrorControl', 1), account))
@@ -719,9 +719,9 @@ export function createServiceFunctions(host){
                 return fail(ERROR_DUPLICATE_SERVICE_NAME);
             }
             configure(key, {
-                type: type >>> 0,
-                start: start >>> 0,
-                errorControl: errorControl >>> 0,
+                type: type,
+                start: start,
+                errorControl: errorControl,
                 imagePath: read(pathAddress, MAX_TEXT),
                 displayName: display,
                 group: read(groupAddress, MAX_TEXT),
@@ -853,7 +853,7 @@ export function createServiceFunctions(host){
         sig: 'BOOL StartServiceCtrlDispatcher(const SERVICE_TABLE_ENTRY *lpServiceStartTable)',
         /** @param {number[]} args */
         handler: args=>{
-            const table = pointerArg(args, 0);
+            const table = args[0];
             const name = host.service ?? null;
             if (name === null || !host.call || !host.allocate)
             {
@@ -893,7 +893,7 @@ export function createServiceFunctions(host){
             const argv = wholeAddress(host.allocate(list + text.length));
             guest.setBytes(argv, pointer.array([argv + list]));
             guest.setBytes(argv + list, text);
-            return Promise.resolve(host.call(entry.main, [1, callArgument(argv)])).then(()=>1);
+            return Promise.resolve(host.call(entry.main, [1, argv])).then(()=>1);
         },
     });
 
@@ -938,7 +938,7 @@ export function createServiceFunctions(host){
             {
                 return fail(ERROR_INVALID_HANDLE);
             }
-            if ((needed >>> 0) === 0)
+            if (needed === 0)
             {
                 return fail(ERROR_INVALID_ADDRESS);
             }
@@ -956,7 +956,7 @@ export function createServiceFunctions(host){
             ];
             const total = strings.reduce((sum, bytes)=>sum + bytes.length, HEADER);
             guest.set32(needed, total);
-            if ((size >>> 0) < total || buffer === 0)
+            if (size < total || buffer === 0)
             {
                 return fail(ERROR_INSUFFICIENT_BUFFER);
             }
@@ -969,7 +969,7 @@ export function createServiceFunctions(host){
             let at = HEADER;
             for (const [index, offset] of CONFIG.strings.entries())
             {
-                pointer.set(view, offset, wholeAddress(buffer) + at);
+                pointer.set(view, offset, buffer + at);
                 out.set(strings[index], at);
                 at += strings[index].length;
             }
@@ -991,10 +991,9 @@ export function createServiceFunctions(host){
             + 'DWORD cbBufSize, LPDWORD pcbBytesNeeded)',
         /** @param {number[]} args */
         handler: ([service, level, buffer, size, needed])=>{
-            const kind = wholeAddress(level);
-            if (kind !== SERVICE_CONFIG_DESCRIPTION && kind !== SERVICE_CONFIG_FAILURE_ACTIONS
-                && kind !== SERVICE_CONFIG_PRESHUTDOWN_INFO
-                && kind !== SERVICE_CONFIG_DELAYED_AUTO_START_INFO)
+            if (level !== SERVICE_CONFIG_DESCRIPTION && level !== SERVICE_CONFIG_FAILURE_ACTIONS
+                && level !== SERVICE_CONFIG_PRESHUTDOWN_INFO
+                && level !== SERVICE_CONFIG_DELAYED_AUTO_START_INFO)
             {
                 return fail(ERROR_INVALID_LEVEL);
             }
@@ -1008,14 +1007,14 @@ export function createServiceFunctions(host){
             {
                 return fail(ERROR_INVALID_HANDLE);
             }
-            if ((needed >>> 0) === 0)
+            if (needed === 0)
             {
                 return fail(ERROR_INVALID_ADDRESS);
             }
             /** @type {Uint8Array} */
             let out;
             let total;
-            if (kind === SERVICE_CONFIG_DESCRIPTION)
+            if (level === SERVICE_CONFIG_DESCRIPTION)
             {
                 const description = textOf(key, 'Description');
                 const text = description === null ? null : encode(wide, description);
@@ -1024,16 +1023,16 @@ export function createServiceFunctions(host){
                 out = new Uint8Array(head + (text?.length ?? 0));
                 if (text)
                 {
-                    pointer.set(new DataView(out.buffer), 0, wholeAddress(buffer) + head);
+                    pointer.set(new DataView(out.buffer), 0, buffer + head);
                     out.set(text, head);
                 }
             }
-            else if (kind === SERVICE_CONFIG_PRESHUTDOWN_INFO)
+            else if (level === SERVICE_CONFIG_PRESHUTDOWN_INFO)
             {
                 out = le32(numberOf(key, 'PreshutdownTimeout', PRESHUTDOWN_TIMEOUT));
                 total = 4;
             }
-            else if (kind === SERVICE_CONFIG_DELAYED_AUTO_START_INFO)
+            else if (level === SERVICE_CONFIG_DELAYED_AUTO_START_INFO)
             {
                 out = le32(numberOf(key, 'DelayedAutostart', 0));
                 total = 4;
@@ -1045,12 +1044,12 @@ export function createServiceFunctions(host){
                 total = FAILURE_ACTIONS_SIZE;
             }
             guest.set32(needed, total);
-            if ((buffer >>> 0) === 0 || (size >>> 0) < total)
+            if (buffer === 0 || size < total)
             {
-                return fail((buffer >>> 0) === 0 && (size >>> 0) !== 0 ? ERROR_INVALID_ADDRESS
+                return fail(buffer === 0 && size !== 0 ? ERROR_INVALID_ADDRESS
                     : ERROR_INSUFFICIENT_BUFFER);
             }
-            guest.setBytes(wholeAddress(buffer), out);
+            guest.setBytes(buffer, out);
             return 1;
         },
     });
@@ -1076,11 +1075,11 @@ export function createServiceFunctions(host){
             {
                 return fail(ERROR_INVALID_HANDLE);
             }
-            if ((info >>> 0) === 0)
+            if (info === 0)
             {
                 return fail(ERROR_INVALID_ADDRESS);
             }
-            switch (level >>> 0)
+            switch (level)
             {
                 case SERVICE_CONFIG_DESCRIPTION:
                 {
@@ -1135,14 +1134,14 @@ export function createServiceFunctions(host){
             {
                 return fail(ERROR_INVALID_HANDLE);
             }
-            if ((sizeAddress >>> 0) === 0)
+            if (sizeAddress === 0)
             {
                 return fail(ERROR_INVALID_ADDRESS);
             }
             const size = guest.u32(sizeAddress);
             // The A form answers a size of one -- the terminator of the empty
             // name it did not write -- whenever it has no buffer to write to.
-            if (!wide && ((buffer >>> 0) === 0 || size === 0))
+            if (!wide && (buffer === 0 || size === 0))
             {
                 guest.set32(sizeAddress, 1);
             }
@@ -1159,23 +1158,23 @@ export function createServiceFunctions(host){
                 {
                     guest.set32(sizeAddress, 2);
                 }
-                else if ((buffer >>> 0) !== 0 && size !== 0)
+                else if (buffer !== 0 && size !== 0)
                 {
-                    guest.setBytes(wholeAddress(buffer), new Uint8Array(wide ? 2 : 1));
+                    guest.setBytes(buffer, new Uint8Array(wide ? 2 : 1));
                 }
                 return fail(ERROR_SERVICE_DOES_NOT_EXIST);
             }
             const answer = byDisplay ? entry.name : entry.display;
-            if ((buffer >>> 0) === 0 || size <= answer.length)
+            if (buffer === 0 || size <= answer.length)
             {
-                if ((buffer >>> 0) !== 0 && size > 0)
+                if (buffer !== 0 && size > 0)
                 {
-                    guest.setBytes(wholeAddress(buffer), new Uint8Array(wide ? 2 : 1));
+                    guest.setBytes(buffer, new Uint8Array(wide ? 2 : 1));
                 }
                 guest.set32(sizeAddress, wide ? answer.length : answer.length * 2);
                 return fail(ERROR_INSUFFICIENT_BUFFER);
             }
-            guest.setBytes(wholeAddress(buffer), encode(wide, answer));
+            guest.setBytes(buffer, encode(wide, answer));
             if (wide)
             {
                 guest.set32(sizeAddress, answer.length);
@@ -1249,7 +1248,7 @@ export function createServiceFunctions(host){
             // answers in UTF-16, and the A side converts in the room it got.
             const costOf = (/** @type {{ name: string, display: string }} */ entry)=>
                 record + (entry.name.length + entry.display.length + 2) * 2;
-            let room = (buffer >>> 0) === 0 ? 0 : size >>> 0;
+            let room = buffer === 0 ? 0 : size >>> 0;
             let fitting = 0;
             while (fitting < rest.length && costOf(rest[fitting]) <= room)
             {
@@ -1289,7 +1288,7 @@ export function createServiceFunctions(host){
             + 'DWORD dwDesiredAccess)',
         /** @param {number[]} args */
         handler: ([machine, database, access])=>openManager(reader(wide)(machine, MAX_TEXT),
-            reader(wide)(database, MAX_TEXT), access >>> 0),
+            reader(wide)(database, MAX_TEXT), access),
     });
 
     /** @param {boolean} wide */
@@ -1298,7 +1297,7 @@ export function createServiceFunctions(host){
             + 'DWORD dwDesiredAccess)',
         /** @param {number[]} args */
         handler: ([manager, nameAddress, access])=>
-            openService(manager, reader(wide)(nameAddress, MAX_SERVICE_NAME), access >>> 0),
+            openService(manager, reader(wide)(nameAddress, MAX_SERVICE_NAME), access),
     });
 
     const extras = host.allocate ? {
@@ -1393,15 +1392,15 @@ export function createServiceFunctions(host){
                     [SERVICE_CONTROL_PAUSE, SERVICE_PAUSE_CONTINUE],
                     [SERVICE_CONTROL_CONTINUE, SERVICE_PAUSE_CONTINUE],
                     [SERVICE_CONTROL_INTERROGATE, SERVICE_INTERROGATE]]);
-                const needed = rights.get(control >>> 0) ?? SERVICE_USER_DEFINED_CONTROL;
+                const needed = rights.get(control) ?? SERVICE_USER_DEFINED_CONTROL;
                 const object = holding(service, 'service', needed);
                 if (typeof object === 'number')
                 {
                     return fail(object);
                 }
-                if (wholeAddress(status) !== 0)
+                if (status !== 0)
                 {
-                    guest.setBytes(wholeAddress(status),
+                    guest.setBytes(status,
                         statusOf(/** @type {string} */ (object.name), false));
                 }
                 return fail(ERROR_SERVICE_NOT_ACTIVE);
@@ -1416,12 +1415,12 @@ export function createServiceFunctions(host){
             sig: 'BOOL QueryServiceStatus(SC_HANDLE hService, LPSERVICE_STATUS lpServiceStatus)',
             /** @param {number[]} args */
             handler: ([service, status])=>{
-                const object = handles.get(service >>> 0);
+                const object = handles.get(service);
                 if (!object || object.kind !== 'service')
                 {
                     return fail(ERROR_INVALID_HANDLE);
                 }
-                if (wholeAddress(status) === 0)
+                if (status === 0)
                 {
                     return fail(ERROR_INVALID_ADDRESS);
                 }
@@ -1429,7 +1428,7 @@ export function createServiceFunctions(host){
                 {
                     return fail(ERROR_ACCESS_DENIED);
                 }
-                guest.setBytes(wholeAddress(status), statusOf(/** @type {string} */ (object.name),
+                guest.setBytes(status, statusOf(/** @type {string} */ (object.name),
                     false));
                 return 1;
             },
@@ -1448,9 +1447,9 @@ export function createServiceFunctions(host){
                 {
                     return fail(ERROR_INVALID_LEVEL);
                 }
-                if ((size >>> 0) < SERVICE_STATUS_PROCESS_SIZE)
+                if (size < SERVICE_STATUS_PROCESS_SIZE)
                 {
-                    if (wholeAddress(needed) === 0)
+                    if (needed === 0)
                     {
                         return fail(ERROR_INVALID_ADDRESS);
                     }
@@ -1462,11 +1461,11 @@ export function createServiceFunctions(host){
                 {
                     return fail(object);
                 }
-                if (wholeAddress(needed) === 0 || wholeAddress(buffer) === 0)
+                if (needed === 0 || buffer === 0)
                 {
                     return fail(ERROR_INVALID_ADDRESS);
                 }
-                guest.setBytes(wholeAddress(buffer), statusOf(/** @type {string} */ (object.name),
+                guest.setBytes(buffer, statusOf(/** @type {string} */ (object.name),
                     true));
                 return 1;
             },
@@ -1487,16 +1486,16 @@ export function createServiceFunctions(host){
                 {
                     return fail(object);
                 }
-                const bytes = describe(/** @type {string} */ (object.name), wanted >>> 0);
-                if (wholeAddress(needed) !== 0)
+                const bytes = describe(/** @type {string} */ (object.name), wanted);
+                if (needed !== 0)
                 {
                     guest.set32(needed, bytes.length);
                 }
-                if (wholeAddress(buffer) === 0 || (size >>> 0) < bytes.length)
+                if (buffer === 0 || size < bytes.length)
                 {
                     return fail(ERROR_INSUFFICIENT_BUFFER);
                 }
-                guest.setBytes(wholeAddress(buffer), bytes);
+                guest.setBytes(buffer, bytes);
                 return 1;
             },
         },
@@ -1513,29 +1512,29 @@ export function createServiceFunctions(host){
                 + 'PSECURITY_DESCRIPTOR lpSecurityDescriptor)',
             /** @param {number[]} args */
             handler: ([service, information, descriptor])=>{
-                const asked = wholeAddress(information);
                 const object = holding(service, 'service',
-                    ((asked & 4) !== 0 ? WRITE_DAC : 0) | ((asked & 3) !== 0 ? WRITE_OWNER : 0));
+                    ((information & 4) !== 0 ? WRITE_DAC : 0)
+                    | ((information & 3) !== 0 ? WRITE_OWNER : 0));
                 if (typeof object === 'number')
                 {
                     return fail(object);
                 }
-                const read = descriptorParts(wholeAddress(descriptor));
+                const read = descriptorParts(descriptor);
                 if (!read)
                 {
                     return fail(ERROR_INVALID_SECURITY_DESCR);
                 }
                 const name = /** @type {string} */ (object.name);
                 const kept = { ...security.get(name) };
-                if ((asked & 1) !== 0)
+                if ((information & 1) !== 0)
                 {
                     kept.owner = read.owner;
                 }
-                if ((asked & 2) !== 0)
+                if ((information & 2) !== 0)
                 {
                     kept.group = read.group;
                 }
-                if ((asked & 4) !== 0)
+                if ((information & 4) !== 0)
                 {
                     kept.dacl = read.dacl;
                 }
@@ -1590,7 +1589,7 @@ export function createServiceFunctions(host){
         UnlockServiceDatabase: {
             sig: 'BOOL UnlockServiceDatabase(SC_LOCK ScLock)',
             /** @param {number[]} args */
-            handler: ([lock])=>(held(lock, 'lock') && handles.delete(lock >>> 0)
+            handler: ([lock])=>(held(lock, 'lock') && handles.delete(lock)
                 ? 1
                 : fail(ERROR_INVALID_SERVICE_LOCK)),
         },
@@ -1623,12 +1622,12 @@ export function createServiceFunctions(host){
             sig: 'BOOL CloseServiceHandle(SC_HANDLE hSCObject)',
             /** @param {number[]} args */
             handler: ([handle])=>{
-                const object = handles.get(handle >>> 0);
+                const object = handles.get(handle);
                 if (!object)
                 {
                     return fail(ERROR_INVALID_HANDLE);
                 }
-                handles.delete(handle >>> 0);
+                handles.delete(handle);
                 const name = object.name;
                 if (object.kind === 'service' && name !== undefined && marked.has(name)
                     && ![...handles.values()].some(other=>other.name === name))
@@ -1669,22 +1668,22 @@ export function createServiceFunctions(host){
         RegisterServiceCtrlHandlerA: {
             sig: 'SERVICE_STATUS_HANDLE RegisterServiceCtrlHandler(LPCTSTR lpServiceName, '
             + 'LPHANDLER_FUNCTION lpHandlerProc)',
-            handler: (/** @type {number[]} */ args)=>register(pointerArg(args, 0), false),
+            handler: (/** @type {number[]} */ args)=>register(args[0], false),
         },
         RegisterServiceCtrlHandlerW: {
             sig: 'SERVICE_STATUS_HANDLE RegisterServiceCtrlHandlerW(LPCTSTR lpServiceName, '
             + 'LPHANDLER_FUNCTION lpHandlerProc)',
-            handler: (/** @type {number[]} */ args)=>register(pointerArg(args, 0), true),
+            handler: (/** @type {number[]} */ args)=>register(args[0], true),
         },
         RegisterServiceCtrlHandlerExA: {
             sig: 'SERVICE_STATUS_HANDLE RegisterServiceCtrlHandlerExA(LPCSTR lpServiceName, '
                 + 'LPHANDLER_FUNCTION_EX lpHandlerProc, LPVOID lpContext)',
-            handler: (/** @type {number[]} */ args)=>register(pointerArg(args, 0), false),
+            handler: (/** @type {number[]} */ args)=>register(args[0], false),
         },
         RegisterServiceCtrlHandlerExW: {
             sig: 'SERVICE_STATUS_HANDLE RegisterServiceCtrlHandlerExW(LPCWSTR lpServiceName, '
                 + 'LPHANDLER_FUNCTION_EX lpHandlerProc, LPVOID lpContext)',
-            handler: (/** @type {number[]} */ args)=>register(pointerArg(args, 0), true),
+            handler: (/** @type {number[]} */ args)=>register(args[0], true),
         },
         /**
          * Reports a state through the handle the registration gave, which is
@@ -1694,7 +1693,7 @@ export function createServiceFunctions(host){
             sig: 'BOOL SetServiceStatus(SERVICE_STATUS_HANDLE hServiceStatus, '
                 + 'LPSERVICE_STATUS lpServiceStatus)',
             handler: (/** @type {number[]} */ args)=>{
-                const [handle, status] = [args[0], pointerArg(args, 1)];
+                const [handle, status] = [args[0], args[1]];
                 if ((handle >>> 0) !== STATUS_HANDLE || running === null || status === 0)
                 {
                     return fail(ERROR_INVALID_HANDLE);

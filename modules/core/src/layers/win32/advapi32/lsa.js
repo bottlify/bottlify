@@ -238,7 +238,7 @@ export function createLsaFunctions(host){
 
     /** @param {number} at  An LSA_UNICODE_STRING's address. @returns {string | null} */
     const unicodeAt = at=>{
-        if ((at >>> 0) === 0)
+        if (at === 0)
         {
             return null;
         }
@@ -248,7 +248,7 @@ export function createLsaFunctions(host){
     };
     /** @param {number} at */
     const sidAt = at=>{
-        if ((at >>> 0) === 0)
+        if (at === 0)
         {
             return null;
         }
@@ -264,8 +264,8 @@ export function createLsaFunctions(host){
      * @param {number} names @param {number} count @returns {string[] | null}
      */
     const rightsNamed = (names, count)=>{
-        const found = Array.from({ length: count >>> 0 }, (_, at)=>
-            RIGHTS.get((unicodeAt(wholeAddress(names) + at * 2 * width) ?? '').toLowerCase()));
+        const found = Array.from({ length: count }, (_, at)=>
+            RIGHTS.get((unicodeAt(names + at * 2 * width) ?? '').toLowerCase()));
         return found.includes(undefined) ? null : /** @type {string[]} */ (found);
     };
 
@@ -384,7 +384,7 @@ export function createLsaFunctions(host){
                 {
                     return RPC_NT_SERVER_UNAVAILABLE;
                 }
-                if (wholeAddress(attributes) === 0 || wholeAddress(out) === 0)
+                if (attributes === 0 || out === 0)
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
@@ -399,11 +399,11 @@ export function createLsaFunctions(host){
             sig: 'NTSTATUS LsaClose(LSA_HANDLE ObjectHandle)',
             /** @param {number[]} args */
             handler: ([handle])=>{
-                if (!policies.delete(handle >>> 0))
+                if (!policies.delete(handle))
                 {
                     return STATUS_INVALID_HANDLE;
                 }
-                host.release?.(handle >>> 0);
+                host.release?.(handle);
                 return STATUS_SUCCESS;
             },
         },
@@ -418,7 +418,7 @@ export function createLsaFunctions(host){
                 + 'PLSA_UNICODE_STRING KeyName, PLSA_UNICODE_STRING PrivateData)',
             /** @param {number[]} args */
             handler: ([policy, key, data])=>{
-                if (!policies.has(policy >>> 0))
+                if (!policies.has(policy))
                 {
                     return STATUS_INVALID_HANDLE;
                 }
@@ -427,12 +427,12 @@ export function createLsaFunctions(host){
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
-                if (wholeAddress(data) === 0)
+                if (data === 0)
                 {
                     return secrets.remove(name) ? STATUS_SUCCESS : STATUS_OBJECT_NAME_NOT_FOUND;
                 }
                 const length = guest.u16(data);
-                const buffer = guest.ptr(wholeAddress(data) + width);
+                const buffer = guest.ptr(data + width);
                 // The secret becomes the registry's own value: its bytes kept there.
                 secrets.set(name, buffer === 0 ? new Uint8Array(0)
                     : guest.snapshot(buffer, length));
@@ -449,12 +449,12 @@ export function createLsaFunctions(host){
                 + 'PLSA_UNICODE_STRING KeyName, PLSA_UNICODE_STRING *PrivateData)',
             /** @param {number[]} args */
             handler: ([policy, key, out])=>{
-                if (!policies.has(policy >>> 0))
+                if (!policies.has(policy))
                 {
                     return STATUS_INVALID_HANDLE;
                 }
                 const name = unicodeAt(key);
-                if (name === null || wholeAddress(out) === 0)
+                if (name === null || out === 0)
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
@@ -492,9 +492,9 @@ export function createLsaFunctions(host){
             sig: 'NTSTATUS LsaFreeMemory(PVOID Buffer)',
             /** @param {number[]} args */
             handler: ([buffer])=>{
-                if (wholeAddress(buffer) !== 0)
+                if (buffer !== 0)
                 {
-                    host.release?.(wholeAddress(buffer));
+                    host.release?.(buffer);
                 }
                 return STATUS_SUCCESS;
             },
@@ -514,7 +514,7 @@ export function createLsaFunctions(host){
                 {
                     return STATUS_INVALID_HANDLE;
                 }
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
@@ -569,7 +569,7 @@ export function createLsaFunctions(host){
                     return STATUS_INVALID_HANDLE;
                 }
                 const account = sidAt(sid);
-                if (account === null || (wholeAddress(names) === 0 && (count >>> 0) !== 0))
+                if (account === null || (names === 0 && count !== 0))
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
@@ -596,7 +596,7 @@ export function createLsaFunctions(host){
                 const account = sidAt(sid);
                 const every = (all & 0xff) !== 0;
                 if (account === null
-                    || (!every && wholeAddress(names) === 0 && (count >>> 0) !== 0))
+                    || (!every && names === 0 && count !== 0))
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
@@ -630,7 +630,7 @@ export function createLsaFunctions(host){
                     return STATUS_INVALID_HANDLE;
                 }
                 const account = sidAt(sid);
-                if (account === null || wholeAddress(rights) === 0 || wholeAddress(count) === 0)
+                if (account === null || rights === 0 || count === 0)
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
@@ -676,18 +676,18 @@ export function createLsaFunctions(host){
                 {
                     return STATUS_INVALID_HANDLE;
                 }
-                if (wholeAddress(sids) === 0 || wholeAddress(domainsOut) === 0
-                    || wholeAddress(namesOut) === 0)
+                if (sids === 0 || domainsOut === 0
+                    || namesOut === 0)
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
                 const list = domainList();
                 const NAME = translatedName.at(width);
-                const block = new Block(NAME.SIZE * (count >>> 0), width);
+                const block = new Block(NAME.SIZE * count, width);
                 let mapped = 0;
-                for (let at = 0; at < (count >>> 0); at++)
+                for (let at = 0; at < count; at++)
                 {
-                    const sid = sidAt(guest.ptr(wholeAddress(sids) + at * width));
+                    const sid = sidAt(guest.ptr(sids + at * width));
                     const found = sid === null ? null : accountOfSid(sid);
                     const entry = at * NAME.SIZE;
                     if (found === null)
@@ -705,7 +705,7 @@ export function createLsaFunctions(host){
                 }
                 guest.setPtr(namesOut, block.write(host));
                 guest.setPtr(domainsOut, list.write());
-                return lookupStatus(mapped, count >>> 0);
+                return lookupStatus(mapped, count);
             },
         },
 
@@ -718,7 +718,7 @@ export function createLsaFunctions(host){
                 {
                     return STATUS_INVALID_HANDLE;
                 }
-                if (wholeAddress(luid) === 0 || wholeAddress(out) === 0)
+                if (luid === 0 || out === 0)
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
@@ -745,14 +745,14 @@ export function createLsaFunctions(host){
             sig: 'NTSTATUS LsaGetUserName(PUNICODE_STRING *UserName, PUNICODE_STRING *DomainName)',
             /** @param {number[]} args */
             handler: ([user, domain])=>{
-                if (wholeAddress(user) === 0)
+                if (user === 0)
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
                 for (const [out, text] of /** @type {const} */ ([[user, USER_NAME],
                     [domain, COMPUTER_NAME]]))
                 {
-                    if ((out >>> 0) !== 0)
+                    if (out !== 0)
                     {
                         const block = new Block(2 * width, width);
                         block.string(0, text);
