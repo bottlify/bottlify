@@ -12,12 +12,13 @@
  * `emit/width64.itest.js` share it.
  */
 
-import { readFileSync } from 'node:fs';
-import { gunzipSync } from 'node:zlib';
+import { CORPUS } from './x64-corpus.js';
 import { markFrameClosed, markSeams } from '@bottlify/cellar';
 import {
     PAGE, Tables, frameTableOf, nullFrameOf, ownLayout, pageFlagsAt, pagesFor, tablesSize,
+    writeStackBounds,
 } from '../runtime/layout.js';
+import { knownOnly, looseAsked } from './asked.js';
 import { memory64 as memory64Of } from '../wasm/features.js';
 import { PageFlag, readableFrameOffset } from '../runtime/pages.js';
 import { blockState64, interpret64 } from '../interp64.js';
@@ -51,12 +52,13 @@ function wideMemory(bytes){
     return lastWide;
 }
 
-export const CORPUS = JSON.parse(gunzipSync(readFileSync(new URL('../x64-corpus.json.gz',
-    import.meta.url))).toString('utf8'));
+export { CORPUS };
 /** CF, PF, AF, ZF, SF and OF. */
 export const STATUS = 0x8d5;
 /** The flags a case is compared on: the status flags and DF. */
 export const COMPARED = STATUS | 0x400;
+/** Where in the data area the corpus's rsp points. */
+const STACK_AT = Number(BigInt(`0x${CORPUS.cases[0].regs[4]}`)) - CORPUS.dataAt;
 /** Where the runner's exit jump goes: a closed page, whose fetch ends the case. */
 export const EXIT = 0x1f000000;
 
@@ -88,7 +90,9 @@ export function fill(seed, size){
  *     makeRunner?: MakeRunner | null, ramSize?: number, closed?: number[], space?: number,
  *     high?: number, codeHigh?: number, processors?: number, lowBlock?: boolean,
  *     tierHot?: number, features?: Record<string, boolean>, apart?: number,
- *     unmapped?: boolean, memory64?: boolean, framesClosed?: boolean }} [options]
+ *     unmapped?: boolean, memory64?: boolean, framesClosed?: boolean, stackRun?: boolean }}
+ *     [options]
+ *     `stackRun`: a thread's stack is named, on unless a test asks for none;
  *     `framesClosed`: each area's frame with a page closed has CHECK and CLOSED, as a host
  *     keeps one (`closeFrames`);
  *     `memory64`: with `space`, the memory a memory64 (Cellar's `address` 'i64', 8-byte
@@ -115,8 +119,10 @@ export function machine({ config = {}, trapPort = undefined, tiered = false,
     makeRunner = null, ramSize = CORPUS.codeAt + 0x100000, closed = [], space = undefined,
     high = 0, codeHigh = 0, processors = 1, lowBlock = false, tierHot = 1,
     features = undefined, apart = undefined, unmapped = false, memory64 = false,
-    framesClosed = false } = {})
+    framesClosed = false, stackRun = true, ...unknown } = {})
 {
+    knownOnly('long machine', unknown);
+    looseAsked({ ...config, stackRun });
     /** Where a memory64 puts what a memory32 has from 0. */
     const shift = memory64 ? PAST : 0;
     /** A memory64's layout fields (`ownLayout`). @type {{ address?: 'i64', entryBytes?: 8 }} */
@@ -174,6 +180,17 @@ export function machine({ config = {}, trapPort = undefined, tiered = false,
         const code = [0, CORPUS.codeSize, (CORPUS.codeAt + codeHigh) % 2 ** 32 + shift,
             CORPUS.codeAt + codeHigh];
         mapPieces(memory, layout, [code, ...open]);
+    }
+    // The data's frame rsp points into is a thread's stack, as the runtime names one: with none
+    // named every region is compiled strict. By its low half, which is all a stack has: a data
+    // area moved past 4 GiB (`high`) has an rsp that lies in none.
+    const stack = pieces.find(([offset, bytes])=>
+        STACK_AT >= offset && STACK_AT < offset + bytes) ?? pieces[0];
+    const low32 = stack[3] % 2 ** 32;
+    for (const each of low === undefined ? [layout] : [layout, low])
+    {
+        writeStackBounds(new DataView(memory.buffer), each, stackRun ? low32 : 0,
+            stackRun ? low32 + stack[1] : 0);
     }
     if (framesClosed)
     {
@@ -719,7 +736,8 @@ export function run(m, translated, budget = 7){
  *     makeRunner?: MakeRunner | null, ramSize?: number, closed?: number[], space?: number,
  *     high?: number, codeHigh?: number, processors?: number, lowBlock?: boolean,
  *     tierHot?: number, features?: Record<string, boolean>, apart?: number,
- *     unmapped?: boolean, memory64?: boolean, framesClosed?: boolean }} [options]
+ *     unmapped?: boolean, memory64?: boolean, framesClosed?: boolean, stackRun?: boolean }}
+ *     [options]
  *     `budget`: each translated run's; `closed` both machines'; the rest the translated
  *     machine's (`machine`)
  */

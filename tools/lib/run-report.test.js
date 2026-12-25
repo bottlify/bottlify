@@ -7,11 +7,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { flatBytesOf } from '../../modules/core/src/app.js';
-import { describeBatchRooms, describeBuffers, describeFrames, describeRun, describeRelinked,
+import { describeBatchRooms, describeBuffers, describeCauses, describeFrames, describeRun,
+    describeRelinkTook, describeRelinkWave, describeRelinked,
     describeNeed, describeShare, describeWakes,
     describeLinks,
-    describeCodeDrops, describeCodeMarks, describeFootprint, describeHeldTwice, describeMappings,
-    describeMemoryRoad, describeSoundTaken,
+    describeCodeDrops, describeCodeMarks, describeFootprint, describeHeldTwice, describeMade,
+    describeMappings, describeMemoryRoad, describeSoundTaken,
     describeModuleLives, describeNoRoom, describePageFile, describeProcesses, describeReturns,
     describeRunCache, describeRunPlaces, describeBottle, describeEntryHash,
     describeWatchedLeft, describeSpoiled, describeStart, describeStoreModules, describeStoresOnCode,
@@ -308,6 +309,24 @@ test('the line of a flat process\'s run says why it was left and how its frames 
     assert.match(line, /; now 3 frames off/);
 });
 
+test('the line of what relinks took says how much of it was not entered lately', ()=>{
+    assert.equal(describeRelinkTook({ relinkTook: { modules: 146, regions: 4232,
+        bytes: 73 << 20, idleRegions: 2100, idleModules: 40, idleBytes: 11 << 20 } }),
+    'the relinks took 4232 regions of 146 modules, 73.0 MiB; not entered lately: 2100 regions,'
+        + ' and all of 40 modules, 11.0 MiB');
+    assert.match(describeRelinkTook({}), /not measured$/);
+});
+
+test('the line of a relink says what was held at once and what kept the old', ()=>{
+    assert.equal(describeRelinkWave({ relinkWave: { from: 20 << 20, most: 37 << 20,
+        after: 21 << 20, regions: 4789, modules: 150, mixed: 120 } }),
+    'the relink that held the most: 20.0 MiB as it began, 37.0 at the most, 21.0 after;'
+        + ' 4789 regions of 150 modules, 120 of them with hot and cold both');
+    assert.equal(describeRelinkWave({ relinkWave: null }),
+        'the relink that held the most: none was made');
+    assert.match(describeRelinkWave({}), /not measured$/);
+});
+
 test('the relinked functions line says whence each came, and the batch rooms line where batches'
     + ' were made', ()=>{
     assert.equal(describeRelinked({}), 'relinked functions: not measured');
@@ -350,6 +369,23 @@ test('what two executors hold alike is told by module and by region', ()=>{
         + ' 2 regions again, 4.0 MB of 13.0');
     assert.match(describeHeldTwice([first]), /not measured/);
     assert.match(describeHeldTwice([first, {}]), /not measured/);
+});
+
+test('what a run went on making is a line a minute, and what each reason met more than once', ()=>{
+    assert.deepEqual(describeMade({ minutes: { 0: { new: { regions: 3, guest: 2048, stored: 1 },
+        relinked: { regions: 2, guest: 0, stored: 0 } }, 4: { calls: { regions: 1, guest: 1024,
+        stored: 0 } } }, again: { new: [], calls: [['401000', 5], ['402000', 2]] } }),
+    ['minute 0: new 3 (2 KB of code), 1 of them stored; relinked 2',
+        'minute 4: calls 1 (1 KB of code)', 'most often calls: 401000 x5, 402000 x2']);
+});
+
+test('the held regions are told by why they were made, those never entered first', ()=>{
+    assert.deepEqual(describeCauses({ byCause: {
+        'new, asked for': { regions: 9, bytes: 4 << 20, never: 1, neverBytes: 1 << 19 },
+        'new, taken along': { regions: 5, bytes: 3 << 20, never: 4, neverBytes: 2 << 20 } } }),
+    ['new, taken along: 5 held, 3.0 MiB; never entered 4, 2.0 MiB',
+        'new, asked for: 9 held, 4.0 MiB; never entered 1, 0.5 MiB']);
+    assert.deepEqual(describeCauses({}), ['not measured']);
 });
 
 test('the regions brought back are told by how long they were gone', ()=>{
