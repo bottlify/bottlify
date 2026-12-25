@@ -85,6 +85,12 @@ its imports, 4 MB: about 9 MB for each MB, 35 to 36 before a program starts. Tha
 the DLLs above mostly declare functions. So win32's part is 13 to 18 MB by the lower price and up to some 26 by the higher
 (its 2.5 MB there at the start perhaps 20, by share of text): by part it was not measured.
 
+WHY THEY DIFFER (the Safari session, 4dfb0a77e, one run each): the cost goes by where code stands. Past the text's two
+copies, a function at a module's top level never run is 450 to 460 bytes, one inside a function that has not run 1 byte, an
+object of five short methods made at load 1,980. So a price a MB is an average of a script and foretells no part of it:
+the figures by part above are rough. Of core-program's 24.8 MB that stay, text is 8.2, the top level's names and scopes 4,
+bytecode 3.4, cells 7.6; 17.9 are there before a line of ours runs.
+
 ## Checked
 
 The signatures session added up 98c5f7558 by itself, with other lines between the parts: 275.0 MB in all, 115.3, 100.0,
