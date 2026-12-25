@@ -55,12 +55,14 @@ export function lookingForAnswer(bridge){
  * A slice that ended on a host call waits here for its answer, as long as `lookingForAnswer`
  * says: how many microtasks it took. One promise is awaited and the ticks are microtasks of one
  * function: an await is 199 bytes of garbage and such a microtask 31 (node 24), and a thread
- * parked for long is looked for so at every round.
+ * parked for long is looked for so at every round. A run that ends meanwhile gives its threads'
+ * records back: the look is over with it, and asks the thread nothing.
  *
  * @param {Parameters<typeof lookingForAnswer>[0]} bridge
+ * @param {() => boolean} ended  whether the run is over
  * @returns {(thread: { awaitingHost?: boolean }) => Promise<number>}
  */
-export function answerSoon(bridge){
+export function answerSoon(bridge, ended){
     const looking = lookingForAnswer(bridge);
     /** @type {{ awaitingHost?: boolean }} */
     let thread;
@@ -68,7 +70,7 @@ export function answerSoon(bridge){
     let settle;
     let ticks = 0;
     const look = ()=>{
-        if (looking(thread, ticks))
+        if (!ended() && looking(thread, ticks))
         {
             ticks++;
             queueMicrotask(look);
