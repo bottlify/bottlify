@@ -141,18 +141,21 @@ export function createPageHolds({ close, open: release, lost, held = ()=>true,
         hold.walked = walked;
         return hold;
     };
-    /** A record off the list for good; the last made may still be given its lend.
-     * @param {Hold} hold */
+    /** A record off the list for good; the last made may still be given its lend, and is to
+     * spare once another is asked for. @param {Hold} hold */
     const spent = hold=>{
-        if (hold !== making)
+        if (hold === making)
         {
-            spare.push(hold);
+            makingSpent = true;
+            return;
         }
+        spare.push(hold);
     };
     const holdAt = (/** @type {number} */ k)=>/** @type {Hold} */ (closed[k]);
     const left = ()=>tail - head;
     /** The last hold made: its lend is made next, or its pages wait for nothing. @type {Hold | null} */
     let making = null;
+    let makingSpent = false;
     /**
      * Bytes held so far; stores that waited on a held page, the milliseconds they
      * waited in all and at most; waits past their limit; holds refused (a page that
@@ -422,7 +425,12 @@ export function createPageHolds({ close, open: release, lost, held = ()=>true,
             }
             before(address, length);
             // The last one's lend was made, or could not be, before another is asked for.
+            if (making !== null && makingSpent)
+            {
+                spare.push(making);
+            }
             making = null;
+            makingSpent = false;
             if (!readers.includes(reader))
             {
                 readers.push(reader);
