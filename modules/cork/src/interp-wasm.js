@@ -57,8 +57,9 @@ export const WasmExit = Object.freeze({
     ENTRY: 8,
 });
 
-/** Hot-count slots: a byte for every four bytes of the first sixteen megabytes, wrapping. */
-export const HOT_SLOTS = 1 << 22;
+/** Hot-count slots: a byte for every four bytes of four megabytes of code, wrapping there. A
+ * game's level uses some 40 to 130 thousand (Doom 3's demo, System Shock's). */
+export const HOT_SLOTS = 1 << 20;
 /** Starts the ring of recent ones holds. */
 const RING_STARTS = 256;
 /** Bytes the tier keeps past the tables: the counts, the ring, the ring's next index and
