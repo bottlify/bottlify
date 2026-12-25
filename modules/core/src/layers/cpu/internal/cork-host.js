@@ -1521,6 +1521,22 @@ export function createCorkHost(config){
         return answer === 'later' && fillsLater !== fills ? 'filling' : answer;
     };
     /**
+     * Whether pages of the run are out to another thread that reads them. Pinned till this one,
+     * which nobody else does it for, sees them read: so it is asked at every look of a wait.
+     */
+    const readsOut = ()=>roomWaitHandler?.() === true;
+    /**
+     * `askedOf` at a look of a wait: where no frame may go but for reads that are out, one may.
+     *
+     * @template {string} Answer
+     * @param {() => Answer} call
+     */
+    const askedAnew = call=>{
+        const out = readsOut();
+        const answer = askedOf(call);
+        return out && answer === 'failed' ? /** @type {Answer} */ ('later') : answer;
+    };
+    /**
      * `call` of the space's frames, `later` for want of pages, asked again through the run's one
      * way to room (Cellar's `withRoom`), outside the section: its answer, or the refusal's words
      * where no page came. `filling` ends the wait at once: no page brings a source's bytes, and
@@ -1539,7 +1555,7 @@ export function createCorkHost(config){
             {
                 return /** @type {Answer | 'filling'} */ (
                     /** @type {NonNullable<typeof spacePages>} */ (spacePages).withRoom(wanted,
-                        askRoom, roomRefused, ()=>askedOf(call), here));
+                        askRoom, roomRefused, ()=>askedAnew(call), here));
             }
             catch (e){
                 if (/** @type {any} */ (e)?.name !== 'RoomRefused')
@@ -1761,7 +1777,7 @@ export function createCorkHost(config){
         for (let waited = false; ; waited = true)
         {
             let answer = faultOf(opened, frame);
-            if (answer === 'later')
+            if (answer === 'later' || (answer === 'failed' && readsOut()))
             {
                 const room = !slice || asksRoom(frame) ? roomFor(1, ()=>faultOf(opened, frame))
                     : { refused: 'none yet' };
@@ -3058,6 +3074,11 @@ export function createCorkHost(config){
      * @type {((address: number) => boolean) | null}
      */
     let heldPageHandler = null;
+    /**
+     * Who lets go of the pages another thread was lent and has read (`onRoomWait`).
+     * @type {(() => boolean) | null}
+     */
+    let roomWaitHandler = null;
     /** @type {((address: number, end: number) => void) | null} */
     let unbackedHandler = null;
     // V8 updates large counts in numeric fields without boxing each sum.
@@ -5846,6 +5867,15 @@ export function createCorkHost(config){
          */
         onHeldPage(handler){
             heldPageHandler = handler;
+        },
+        /**
+         * Who is asked at each look of a wait for pages: sends what this thread lent another and
+         * had not sent, lets go of what was read, and says whether some is read still.
+         *
+         * @param {(() => boolean) | null} handler
+         */
+        onRoomWait(handler){
+            roomWaitHandler = handler;
         },
         /**
          * Who is told a host write reaches `[address, end)` of the space where nothing

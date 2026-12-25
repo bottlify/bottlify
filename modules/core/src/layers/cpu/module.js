@@ -532,6 +532,7 @@ export function createCpuModule(){
              *              leaves: number },
              *          faultHandler: ((fault: any) => boolean) | null,
              *          heldPageHandler: ((address: number) => boolean) | null,
+             *          roomWaitHandler: (() => boolean) | null,
              *          unbackedHandler: ((address: number, end: number) => void) | null,
              *          guestClock: (() => number) | null, creditGuest: (() => void) | null,
              *          baseBlock: Uint8Array | null, baseView: DataView | null,
@@ -641,6 +642,7 @@ export function createCpuModule(){
                 writes: null,
                 faultHandler: null,
                 heldPageHandler: null,
+                roomWaitHandler: null,
                 unbackedHandler: null,
                 // The guest's clock once the kernel gives it (`useGuestClock`).
                 guestClock: null,
@@ -1415,6 +1417,7 @@ export function createCpuModule(){
                     state.host.onFault?.((/** @type {any} */ fault)=>state.faultHandler?.(fault) === true);
                     state.host.onHeldPage?.((/** @type {number} */ address)=>
                         state.heldPageHandler?.(address) === true);
+                    state.host.onRoomWait?.(()=>state.roomWaitHandler?.() === true);
                     state.host.onUnbacked?.((/** @type {number} */ address,
                         /** @type {number} */ end)=>state.unbackedHandler?.(address, end));
                 },
@@ -2537,6 +2540,15 @@ export function createCpuModule(){
                  */
                 onHeldPage(handler){
                     state.heldPageHandler = handler;
+                },
+                /**
+                 * Who is asked at each look of a wait for pages of the run what of them is lent
+                 * to another thread: pinned till it is read there (`readsOut`).
+                 *
+                 * @param {(() => boolean) | null} handler
+                 */
+                onRoomWait(handler){
+                    state.roomWaitHandler = handler;
                 },
                 /**
                  * Who is told of a host write where the space has nothing backed, before a

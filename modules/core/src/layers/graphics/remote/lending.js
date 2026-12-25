@@ -260,7 +260,8 @@ export function placeLending(run, stash = reservedOf(run)){
  * @param {(detail: string) => void} options.lost  a read that did not end in time:
  *     the program writes over bytes the played side has not read
  * @param {() => void} [options.beforeWait]  sends what was lent and not sent, before a
- *     claim waits for a read: its copy found no room in the stash (Cellar's `beforeWait`)
+ *     claim waits for a read: its copy found no room in the stash (Cellar's `beforeWait`);
+ *     and before this thread waits for pages of the run, which the lends pin
  * @param {() => boolean} [options.recordOpen]  whether a record is open, so nothing can be
  *     sent: a claim then waits for no lend not sent, which would never be read
  * @param {() => number} [options.clock]  the clock both threads read: with it and a place to
@@ -537,6 +538,12 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
         claim: (address, length)=>closed || claim(address, length),
         readsInPlace: lend=>!closed && lender.readsInPlace(lend),
         closed: ()=>closed,
+        send(){
+            if (!closed && unsent.length > 0)
+            {
+                beforeWait?.();
+            }
+        },
         look: null,
     };
     return {
