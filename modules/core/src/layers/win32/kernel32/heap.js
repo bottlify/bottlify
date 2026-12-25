@@ -623,7 +623,7 @@ const LARGER = 'larger than the arena';
  *     unback?: (from: number, to: number, caller?: string) => void,
  *     returning?: () => boolean, dirtyTo?: number,
  *     clean?: (address: number, length: number) => boolean, split?: number,
- *     keep?: number }} arena
+ *     keep?: number, run?: import('../../../system/keyed-rows.js').Run }} arena
  *        Memory nothing has
  *        written yet, and where every block starts and how its size is rounded:
  *        ALIGNMENT, or ALIGNMENT_64 in a 64-bit process. The base is on it. `back`
@@ -649,7 +649,8 @@ const LARGER = 'larger than the arena';
  *        block of frames of its own placed on them has them zeroed by `clean`.
  */
 export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, back, unback,
-    returning = ()=>false, dirtyTo = base, clean, split = base + size, keep = KEPT_FRAMES_LEAST })
+    returning = ()=>false, dirtyTo = base, clean, split = base + size,
+    keep = KEPT_FRAMES_LEAST, run })
 {
     /** The size classes below the split and past it. @type {FreeSpan[][][]} */
     const parts = [0, 1].map(()=>Array.from({ length: BINS }, ()=>[]));
@@ -943,9 +944,9 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
     /**
      * Whole free frames a heap's block left, still backed, the oldest first: the next block
      * of a heap placed on one uses it, any other has it given back first, so a view or a
-     * reservation finds its frames as before.
+     * reservation finds its frames as before. By number, the address over FRAME: 31 bits.
      */
-    const kept = new NumberQueue();
+    const kept = new NumberQueue(run);
     // Frames given back, neighbours together: one `unback` a run, not one a frame.
     let runFrom = 0;
     let runTo = 0;
@@ -969,7 +970,7 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
     const keepTo = bound=>{
         while (kept.size > bound)
         {
-            giveFrame(kept.shift());
+            giveFrame(kept.shift() * FRAME);
         }
         giveRun();
     };
@@ -983,7 +984,7 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
     const takeKept = (start, end, reuse, own)=>{
         for (let frame = start - start % FRAME; frame < end; frame += FRAME)
         {
-            if (!kept.delete(frame) || (reuse && clean?.(frame, FRAME)))
+            if (!kept.delete(frame / FRAME) || (reuse && clean?.(frame, FRAME)))
             {
                 continue;
             }
@@ -1042,7 +1043,10 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
             {
                 for (let frame = from; frame < to; frame += FRAME)
                 {
-                    kept.add(frame);
+                    if (!kept.add(frame / FRAME))
+                    {
+                        giveFrame(frame);
+                    }
                 }
                 keepTo(Math.max(keep, Math.floor((size - freeBytes) / FRAME / KEPT_SHARE)));
             }
