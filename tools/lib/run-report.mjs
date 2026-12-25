@@ -566,6 +566,22 @@ export function takenOff(now, then = null){
 }
 
 /**
+ * What the process's executor waited for of the others: their work, or nobody's.
+ *
+ * @param {{ waitMs: number, waitGuestMs?: number, waitStoodMs?: number,
+ *     emptyRounds?: number }} own  `sharedTime`
+ */
+export function describeWaited({ waitMs, waitGuestMs, waitStoodMs, emptyRounds = 0 }){
+    if (waitGuestMs === undefined || waitStoodMs === undefined || !(waitMs > 0))
+    {
+        return '';
+    }
+    const part = (/** @type {number} */ ms)=>`${(ms / waitMs * 100).toFixed(0)} %`;
+    return ` (${part(waitGuestMs)} begun while another ran the program, ${part(waitStoodMs)}`
+        + ` with none running it, ${emptyRounds} rounds for a thread no free executor may run)`;
+}
+
+/**
  * `takenOff` over a stretch, in a line.
  * @param {string} when @param {ReturnType<typeof takenOff>} taken
  */

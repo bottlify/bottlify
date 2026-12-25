@@ -17,7 +17,8 @@ import { describeBatchRooms, describeBuffers, describeCauses, describeFrames, de
     describeRunCache, describeRunPlaces, describeBottle, describeEntryHash,
     describeWatchedLeft, describeSpoiled, describeStart, describeStoreModules, describeStoresOnCode,
     describeStretches, describeTabMemory, describeTogether, describeWriteWatch, liveWriteWatch,
-    describeOpenings, describeOtherRegions, describeTakenOff, takenOff,
+    describeOpenings, describeOtherRegions, describeWaited,
+    describeTakenOff, takenOff,
     parseWriteWatches } from './run-report.mjs';
 
 const MIB = 1024 * 1024;
@@ -74,6 +75,14 @@ test('how long woken threads stood is told by where they ran, what is not measur
             + ' a slice given is taken there after 20 us each']);
     assert.match(describeWakes(wakes)[1], /taken there after not measured$/);
     assert.match(describeWakes(null)[0], /not measured/);
+});
+
+test('a wait for the other executors is told by whether one ran the program', ()=>{
+    assert.equal(describeWaited({ waitMs: 200, waitGuestMs: 150, waitStoodMs: 20, emptyRounds: 3 }),
+        ' (75 % begun while another ran the program, 10 % with none running it, 3 rounds for a'
+            + ' thread no free executor may run)');
+    assert.equal(describeWaited({ waitMs: 0, waitGuestMs: 0, waitStoodMs: 0 }), '');
+    assert.equal(describeWaited({ waitMs: 5 }), '', 'an older build did not count it');
 });
 
 test('stored records not taken are told by why, those of other modes by which', ()=>{

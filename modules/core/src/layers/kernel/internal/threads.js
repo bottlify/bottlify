@@ -1601,6 +1601,12 @@ export function createScheduler(options){
      */
     const sharedTime = { hereMs: 0, answerMs: 0, waitMs: 0, answers: 0, crossings: 0,
         crossingsInTurn: 0, turns: 0,
+        // Of `waitMs`, the waits begun while another ran guest code, and those it stood
+        // through itself: then both stand, and nobody computes.
+        waitGuestMs: 0, waitStoodMs: 0,
+        // Rounds that neither ran a thread here nor waited: one is ready, and no executor it may
+        // run on is free.
+        emptyRounds: 0,
         betweenMs: 0, heldMs: 0, gapMs: 0, gaps: 0, hereRetired: 0, elsewhereRetired: 0,
         // Counts by bound in ms: the gaps before another executor's next slice,
         // and this executor's own turns.
@@ -3369,6 +3375,19 @@ export function createScheduler(options){
         return turn;
     };
 
+    /** Whether a thread placed on another executor is in guest code now, not between two runs of
+     * it or at a call it waits an answer for (`Word.EPOCH`). */
+    const anyInGuest = ()=>{
+        for (let at = 0; at < placed.length; at++)
+        {
+            if (((placed[at].remote.epoch?.() ?? 0) & 1) === 1)
+            {
+                return true;
+            }
+        }
+        return false;
+    };
+
     /**
      * @param {any[]} remotes
      * @returns {Turn}
@@ -3441,13 +3460,21 @@ export function createScheduler(options){
                 // of this executor's is the turn's, theirs still being run.
                 const deadline = soonest();
                 const waitFrom = wall();
+                const inGuest = anyInGuest();
                 bell.wait(seen, Math.max(0, Math.min(EXECUTORS_WAIT_MS,
                     deadline === null ? Infinity : deadline - now())));
-                sharedTime.waitMs += wall() - waitFrom;
+                const waited = wall() - waitFrom;
+                sharedTime.waitMs += waited;
+                sharedTime.waitStoodMs += inGuest || anyInGuest() ? 0 : waited;
+                sharedTime.waitGuestMs += inGuest ? waited : 0;
                 if (bell.rung() === seen)
                 {
                     return turned(null, instructions, false, true);
                 }
+            }
+            else
+            {
+                sharedTime.emptyRounds++;
             }
             // Round again, as a turn of its own would begin: the clock moved
             // on and the deadlines it passed woken. While another executor's

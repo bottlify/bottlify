@@ -2868,6 +2868,55 @@ test('a turn with nothing to run here leaves at once while a host call is still 
     assert.deepEqual(waits, [4], 'and took no wait of its own');
 });
 
+test('a wait for the other executor is told by whether it ran guest code, and a round that neither'
+    + ' ran nor waited is counted', ()=>{
+    const { cpu } = twoExecutors();
+    const [remote] = /** @type {any[]} */ (cpu.executors());
+    const bell = cpu.executorBell();
+    let clock = 0;
+    let epoch = 0;
+    /** The epoch as each wait of 3 ms ends. @type {number[]} */
+    const after = [];
+    remote.epoch = ()=>epoch;
+    bell.wait = ()=>{
+        clock += 3;
+        epoch = after.shift() ?? epoch;
+        return 0;
+    };
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000,
+        wall: ()=>clock });
+    const main = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'main' });
+    const worker = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'worker' });
+    assert.equal(sched.runOnce().ran, main);
+    assert.equal(sched.processorOf(worker), 1, 'the worker runs on the other executor');
+    sched.block(main, 'the worker');
+    /** @param {number} from @param {number} to  the other's epoch as the wait begins and ends */
+    const waited = (from, to)=>{
+        epoch = from;
+        after.push(to);
+        const before = JSON.parse(sched.diagnostics().sharedTime);
+        assert.equal(sched.runOnce().elsewhere, true);
+        const now = JSON.parse(sched.diagnostics().sharedTime);
+        return [now.waitMs - before.waitMs, now.waitGuestMs - before.waitGuestMs,
+            now.waitStoodMs - before.waitStoodMs, now.emptyRounds - before.emptyRounds];
+    };
+    assert.deepEqual(waited(1, 1), [3, 3, 0, 0], 'it computed');
+    assert.deepEqual(waited(1, 2), [3, 3, 0, 0], 'and came out of the guest meanwhile');
+    assert.deepEqual(waited(2, 3), [3, 0, 0, 0], 'it stood, and went in');
+    assert.deepEqual(waited(4, 4), [3, 0, 3, 0], 'it stood throughout: nobody computed');
+
+    // One more, bound to the executor the worker has, which ends its slice at the sixth look.
+    const bound = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xc000, name: 'bound' });
+    bound.affinityMask = 2;
+    let looks = 0;
+    remote.step = ()=>(++looks < 6 ? null : { instructions: 100, fault: null });
+    const before = JSON.parse(sched.diagnostics().sharedTime);
+    sched.runOnce();
+    const now = JSON.parse(sched.diagnostics().sharedTime);
+    assert.deepEqual([looks, now.waitMs - before.waitMs, now.emptyRounds - before.emptyRounds],
+        [6, 0, 4], 'ready, and only for the busy one: round again at once, no wait');
+});
+
 test('a thread ended while it runs on another executor runs there until its slice ends, and the'
     + ' executor is told to end it', ()=>{
     // TerminateThread of a thread on another processor: until that one's

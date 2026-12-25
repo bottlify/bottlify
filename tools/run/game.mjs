@@ -91,7 +91,7 @@ import { describeNeed, describeWakes,
     describeSpoiled, describeStoresOnCode, describeStretches, describeFootprint,
     describeMappings,
     describeMemoryRoad, describeSoundTaken, describeTabMemory,
-    describeWriteWatch, describeTogether, describeOpenings, describeOtherRegions,
+    describeWriteWatch, describeTogether, describeOpenings, describeOtherRegions, describeWaited,
     describeTakenOff, takenOff,
     liveWriteWatch, parseWriteWatches } from '../lib/run-report.mjs';
 import { openBundle } from '../lib/btl.mjs';
@@ -1458,7 +1458,8 @@ function describe(result, context, calls, symbols){
         if (own)
         {
             say(`    e0: own slices ${seconds(own.hereMs)} (answers inside them included),`
-                + ` answering ${seconds(own.answerMs)}, waiting ${seconds(own.waitMs)},`
+                + ` answering ${seconds(own.answerMs)}, waiting ${seconds(own.waitMs)}`
+                + `${describeWaited(own)},`
                 + ` between turns ${seconds(own.betweenMs)}; retired`
                 + ` ${(own.hereRetired / 1e9).toFixed(1)} G, ${rate(own.hereRetired, own.hereMs)}`
                 + ' in its slices');
