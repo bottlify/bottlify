@@ -9368,7 +9368,7 @@ export function createWindowFunctions(host){
                     return 0;
                 }
                 const size = geometry.clientSize(record);
-                writeSides(guest, wholeAddress(out), 0, 0, size.width, size.height);
+                writeSides(guest, out, 0, 0, size.width, size.height);
                 return 1;
             },
         },

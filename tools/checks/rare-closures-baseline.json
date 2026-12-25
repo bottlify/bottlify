@@ -1117,9 +1117,7 @@
   "readToEnd"
  ],
  "modules/core/src/layers/win32/gdi32/drawing.js": [
-  "apiAreaOf",
   "describeBitmap",
-  "drawnAreaOf",
   "extTextOut",
   "handler",
   "handler",
@@ -1318,7 +1316,6 @@
   "encodeSingleByteInto",
   "enumerateFormats",
   "enumerateLocaleNames",
-  "handler",
   "handler",
   "handler",
   "handler",
@@ -1727,9 +1724,6 @@
   "fill",
   "withString"
  ],
- "modules/core/src/layers/win32/user32/frame.js": [
-  "shapeRects"
- ],
  "modules/core/src/layers/win32/user32/hooks.js": [
   "notify"
  ],
@@ -1782,7 +1776,6 @@
  ],
  "modules/core/src/layers/win32/user32/paint.js": [
   "(anonymous)",
-  "beginPaint",
   "cellOf",
   "drawState",
   "drawText",
@@ -1790,11 +1783,9 @@
   "handler",
   "handler",
   "handler",
-  "handler",
   "next",
   "paintNow",
-  "tabbedExtent",
-  "visibleArea"
+  "tabbedExtent"
  ],
  "modules/core/src/layers/win32/user32/rawinput.js": [
   "handler",

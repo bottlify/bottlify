@@ -254,7 +254,7 @@ export function moduleKeyOf(name){
     }
     const file = name.slice(Math.max(name.lastIndexOf('\\'), name.lastIndexOf('/')) + 1);
     const bare = file.toLowerCase().replace(/\.dll$/, '');
-    const key = API_SETS.find(([set])=>set.test(bare))?.[1] ?? bare;
+    const key = setOf(bare) ?? bare;
     if (keysOf.size >= KEYS_MOST)
     {
         keysOf.clear();
@@ -262,6 +262,9 @@ export function moduleKeyOf(name){
     keysOf.set(name, key);
     return key;
 }
+
+/** The library an API set's name stands for. @param {string} bare */
+const setOf = bare=>API_SETS.find(([set])=>set.test(bare))?.[1];
 
 /** The keys of the names asked for, of a run's few libraries over and over: each made four
  * strings a time, and the C runtime's image alone is asked for at every localtime.

@@ -117,10 +117,8 @@ const read = [];
  * the base to the end of its SizeOfImage; null where the bytes there are no
  * image's headers (a packer that wiped its own, a block not yet filled).
  *
- * @param {Headers} guest
- * @param {number} base
- * @param {ImageLayout | null} [last]  what was answered of this base before, answered again
- *     while the headers say the same
+ * @param {Headers} guest @param {number} base
+ * @param {ImageLayout | null} [last]  what was answered of it before, again if it stands
  * @returns {ImageLayout | null}
  */
 export function imageLayout(guest, base, last = null){
