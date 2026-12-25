@@ -33,6 +33,24 @@ const FREE = by([]);
 const VERTEX = by([], 1, { primitive: 'any' });
 const UNKNOWN = by(null, 0);
 
+/**
+ * A call's other names, by which it is one call: one entry of the ring's table (`commands.js`),
+ * one proof and one table of what it proved.
+ */
+export const OTHER_NAMES = /** @type {Readonly<Record<string, string>>} */ (Object.freeze({
+    ...Object.fromEntries(['glActiveTexture', 'glClientActiveTexture', 'glBindBuffer',
+        'glBufferData', 'glBufferSubData', 'glVertexAttribPointer', 'glEnableVertexAttribArray',
+        'glDisableVertexAttribArray'].map(name=>[name, `${name}ARB`])),
+    ...Object.fromEntries(['glBlendColor', 'glBlendEquation', 'glBlendFuncSeparate',
+        'glCopyTexSubImage2D', 'glPolygonOffsetClamp'].map(name=>[`${name}EXT`, name])),
+    glDrawRangeElements: 'glDrawRangeElementsEXT',
+    glUseProgramObjectARB: 'glUseProgram',
+    ...Object.fromEntries([1, 2, 3, 4].flatMap(n=>['f', 'i', 'fv', 'iv'].map(form=>
+        [`glUniform${n}${form}ARB`, `glUniform${n}${form}`]))),
+    ...Object.fromEntries([2, 3, 4].map(size=>[`glUniformMatrix${size}fvARB`,
+        `glUniformMatrix${size}fv`])),
+}));
+
 /** @type {Record<string, Proof>} */
 export const PROOFS = {
     glEnable: by([0], 32),
@@ -152,13 +170,6 @@ function addFamilies(){
             PROOFS[`glMultiTexCoord${count}${form}`] = by([0], 16, { primitive: 'any' });
         }
     }
-    // The core names are the extensions' calls, with one table for both.
-    for (const name of ['glActiveTexture', 'glClientActiveTexture', 'glBindBuffer', 'glBufferData',
-        'glBufferSubData', 'glVertexAttribPointer', 'glEnableVertexAttribArray',
-        'glDisableVertexAttribArray'])
-    {
-        PROOFS[name] = PROOFS[`${name}ARB`];
-    }
     for (const n of [1, 2, 3, 4])
     {
         for (const kind of ['f', 'i'])
@@ -169,9 +180,13 @@ function addFamilies(){
             PROOFS[`glUniform${n}${kind}v`] = sampler ? UNKNOWN : by([0, 1, 'PROGRAM'], 64);
         }
     }
-    for (const size of ['2', '4', '2x4', '4x2'])
+    for (const size of ['2', '3', '4', '2x3', '2x4', '3x2', '3x4', '4x2', '4x3'])
     {
         PROOFS[`glUniformMatrix${size}fv`] = by([0, 1, 'PROGRAM'], 64);
+    }
+    for (const [name, call] of Object.entries(OTHER_NAMES))
+    {
+        PROOFS[name] = PROOFS[call];
     }
 }
 addFamilies();
@@ -213,7 +228,7 @@ export const PROOF_BYTES = (placeProofs() + 4095) & ~4095;
  */
 export const HARMLESS = new Set([...Object.keys(PROOFS), 'glGetError', 'glFlush', 'glFinish',
     'glTexSubImage2D', 'glCompressedTexSubImage2DARB', 'glCompressedTexSubImage2D',
-    'glReadPixels', 'glDrawRangeElements', 'glMultiDrawArraysEXT', 'glMultiDrawElementsEXT',
+    'glReadPixels', 'glMultiDrawArraysEXT', 'glMultiDrawElementsEXT',
     'glMultiDrawArrays', 'glMultiDrawElements', 'glArrayElement', 'glTexParameterfv',
     'glTexParameteriv', 'glMaterialfv', 'glMaterialf', 'glHint', 'glLockArraysEXT',
     'glUnlockArraysEXT', 'glGenTextures', 'glGenBuffers', 'glGenBuffersARB', 'glGenProgramsARB',
