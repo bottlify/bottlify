@@ -418,9 +418,8 @@ class Batch {
         {
             // Asked for before the region was made: inside a loop such a block would have no
             // entry, and the region be formed again for it.
-            const ways = region.entries.filter(at=>at !== entry
-                && MET.has(keyOf(at, x87 ? entryTop : ANY_TOP)));
-            if (ways.length > 0)
+            const ways = metIn(region, x87 ? entryTop : ANY_TOP);
+            if (ways !== null)
             {
                 emitted.ways = ways;
             }
@@ -504,26 +503,19 @@ class Batch {
         const holders = new Map();
         for (let i = 0; i < made.length; i++)
         {
-            /** @type {number[]} */
-            const own = [];
             const first = firsts[from[i]];
-            if (all[from[i]].again === undefined && !('none' in first))
+            const own = all[from[i]].again === undefined && !('none' in first)
+                ? keysOf(first) : NO_KEYS;
+            for (let k = 0; k < own.length; k++)
             {
-                eachKey(first, key=>{
-                    own.push(key);
-                    const those = holders.get(key);
-                    those === undefined ? holders.set(key, [i]) : those.push(i);
-                });
+                const those = holders.get(own[k]);
+                those === undefined ? holders.set(own[k], [i]) : those.push(i);
             }
             keys.push(own);
         }
         for (let i = made.length - 1; i >= 0; i--)
         {
-            const own = keys[i];
-            const held = own.length > 0 && holders.get(own[0])?.some(other=>other !== i
-                && (keys[other].length > own.length || keys[other].length === own.length
-                    && other < i) && own.every(key=>holders.get(key)?.includes(other)));
-            if (held)
+            if (heldByAnother(i, keys, holders))
             {
                 const { entry, entryTop } = made[i];
                 firsts[from[i]] = { entry, entryTop, none: 'covered' };
@@ -554,6 +546,63 @@ class Batch {
             from.splice(i, 1);
         }
     }
+}
+
+/** @type {number[]} */
+const NO_KEYS = [];
+
+/** @param {Parameters<typeof eachKey>[0]} first @returns {number[]} the keys it answers */
+function keysOf(first){
+    /** @type {number[]} */
+    const keys = [];
+    eachKey(first, key=>keys.push(key));
+    return keys;
+}
+
+/**
+ * Whether another region has every key of region `i`: a larger one, or of two alike the earlier.
+ * @param {number} i @param {number[][]} keys  each region's
+ * @param {Map<number, number[]>} holders  by key, the regions with it
+ */
+function heldByAnother(i, keys, holders){
+    const own = keys[i];
+    const others = own.length === 0 ? NO_KEYS : /** @type {number[]} */ (holders.get(own[0]));
+    for (let k = 0; k < others.length; k++)
+    {
+        const other = others[k];
+        const more = keys[other].length - own.length;
+        if (other === i || more < 0 || more === 0 && other > i)
+        {
+            continue;
+        }
+        let at = 1;
+        while (at < own.length && holders.get(own[at])?.includes(other))
+        {
+            at++;
+        }
+        if (at === own.length)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * The blocks of a region besides its first the program was met at, null of none.
+ * @param {import('../region.js').Region} region @param {number} top  the region's
+ */
+function metIn({ entry, entries }, top){
+    /** @type {number[] | null} */
+    let met = null;
+    for (let i = 0; i < entries.length; i++)
+    {
+        if (entries[i] !== entry && MET.has(keyOf(entries[i], top)))
+        {
+            (met ??= []).push(entries[i]);
+        }
+    }
+    return met;
 }
 
 const BATCH = new Batch();

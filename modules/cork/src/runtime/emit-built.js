@@ -94,7 +94,7 @@ function optionsOf(text){
  * 219 ns a call where one module of them ran it at 6.
  *
  * @param {({ region: import('../region.js').Region, entryTop: number, checked?: boolean,
- *     frameFallback?: number, ownWindows?: boolean,
+ *     frameFallback?: number, ownWindows?: boolean, ways?: number[],
  *     copies?: boolean, precision?: import('../emit/region.js').X87Precision,
  *     floats?: boolean } | null)[]} jobs  null for changed bytes;
  *     checked: an x87 region whose entries test nothing of the stack's shape;
