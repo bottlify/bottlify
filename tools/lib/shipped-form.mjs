@@ -7,8 +7,8 @@
 /**
  * The engine's sources in the form a player has them, file by file: loaded ahead of a run
  * (`node --import ./tools/lib/shipped-form.mjs`), this gives each of core's, cork's and Cellar's
- * modules as the build writes it - the diagnostics folded away (`BOTTLIFY_DIAGNOSTICS`), a
- * handler's arguments read by number, the syntax minified - on every thread. The names of
+ * modules as the build writes it - the diagnostics folded away (`BOTTLIFY_DIAGNOSTICS`), every
+ * list read by number, the syntax minified - on every thread. The names of
  * functions and files stay, so that what a run made is told by its place in the sources: letters
  * for names and one file for many allocate nothing.
  *
@@ -28,7 +28,7 @@ import { fileURLToPath } from 'node:url';
 const SHIPPED = new RegExp('/(?:modules/(?:core|cork)|cellar[^/]*)/src/'
     + '(?!.*\\.(?:test|itest|fixture)\\.js$).*\\.js$');
 /** Changed with what `shipped-form-make.mjs` does to a text. */
-const FORM = 3;
+const FORM = 6;
 /** Forms made before, by what they were made of. */
 export const KEPT = join(tmpdir(), 'bottlify-shipped-form');
 

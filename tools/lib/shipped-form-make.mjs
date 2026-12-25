@@ -15,7 +15,7 @@ import { existsSync, globSync, mkdirSync, readFileSync, renameSync, writeFileSyn
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { transform } from 'esbuild';
-import { handlersByNumber } from '../../modules/core/scripts/handler-arguments.mjs';
+import { listsByNumber } from '../../modules/core/scripts/lists-by-number.mjs';
 import { KEPT, isShipped, keptAt } from './shipped-form.mjs';
 
 mkdirSync(KEPT, { recursive: true });
@@ -34,7 +34,7 @@ await Promise.all([...roots].flatMap(root=>globSync('**/*.js', { cwd: root })
             return;
         }
         // As `build.mjs` has it, but for the names, and one file each.
-        const { code: made, map } = await transform(handlersByNumber(code, path), {
+        const { code: made, map } = await transform(listsByNumber(code, path), {
             format: 'esm', target: 'es2022', supported: { 'import-attributes': true },
             minifySyntax: true, sourcemap: 'external', sourcefile: path,
             define: { 'import.meta.BOTTLIFY_DIAGNOSTICS': 'false',

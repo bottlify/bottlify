@@ -10,7 +10,8 @@ import { globSync, readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
-import { listsByNumber } from './lists-by-number.mjs';
+import { listsByNumber, walkOf } from './lists-by-number.mjs';
+import { allocationPerCall } from '../../../tools/fixtures/allocation.mjs';
 
 /** What a body answers, a thrown error by its kind; what it did on the way under `log`. */
 const said = (/** @type {string} */ body)=>{
@@ -77,6 +78,10 @@ const BODIES = [
     'const l = [1, 2, 3]; for (const x of l){ l.pop(); log.push(x); }',
     'for (const x of [, 1]) log.push(x);',
     'for (const [k, { v }] of new Map([[1, { v: 2 }], [3, { v: 4 }]])) log.push(k, v);',
+    'const m = new Map([[1, [2]], [3, [4]]]);'
+        + ' for (const [k, [v]] of m.entries()) log.push(k, v);'
+        + ' for (const [v] of m.values()) log.push(v); for (const k of m.keys()) log.push(k);',
+    'for (const [k, v] of Object.entries({ a: 1, b: 2 })) log.push(k, v);',
     'const s = new Set([1, 2]); for (const x of s){ if (x < 6) s.add(x + 2); log.push(x); }',
     'for (const c of "a\u{1f600}b") log.push(c);',
     'for (const x of new Uint8Array([7, 8])) log.push(x);',
@@ -143,6 +148,22 @@ test('it makes nothing where the iterator made an object an element', ()=>{
     assert.ok(now < 8, `${now} bytes a call`);
 });
 
+test('a loop through a Map makes nothing once compiled, as in the source', async()=>{
+    const map = new Map(Array.from({ length: 8 }, (_, i)=>[i, { i }]));
+    const code = 'let sum = 0; for (const one of map.values()) sum += one.i;'
+        + ' for (const one of set) sum += one; return sum;';
+    const run = new Function('map', 'set', listsByNumber(code));
+    // Each loop of a bundle goes through its own kind of thing.
+    const others = new Function('map', 'set', listsByNumber(code.replaceAll('one', 'two')));
+    for (let i = 0; i < 2000; i++)
+    {
+        others({ values: ()=>[{ i: 1 }] }, [1, 2]);
+    }
+    const set = new Set([1, 2, 3]);
+    const { heap } = await allocationPerCall(()=>void run(map, set));
+    assert.ok(heap < 8, `${heap} bytes`);
+});
+
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const SOURCES = globSync('{core,cork}/src/**/*.js', { cwd: ROOT })
     .filter(name=>!/test|fixture/.test(name));
@@ -151,7 +172,7 @@ const SOURCES = globSync('{core,cork}/src/**/*.js', { cwd: ROOT })
 const holds = (node, is)=>is(node)
     || (ts.forEachChild(node, child=>holds(child, is) || undefined) ?? false);
 
-test('no list of the tree goes through an iterator in a bundle, and all of it still parses', ()=>{
+test('no list of the tree goes by an iterator in a bundle, and all of it still parses', ()=>{
     let lists = 0;
     for (const file of SOURCES)
     {
@@ -170,6 +191,7 @@ test('no list of the tree goes through an iterator in a bundle, and all of it st
             ts.isVariableDeclaration(node) && ts.isArrayBindingPattern(node.name)
                 && node.initializer !== undefined
             || ts.isForOfStatement(node) && !node.awaitModifier
+                && walkOf(node.expression) === null
                 && ts.isVariableDeclarationList(node.initializer));
         assert.ok(!left, file);
     }

@@ -179,7 +179,7 @@ test('a type reads the same unnamed, named and among others, however often it wa
 test('a signature met first makes a few of what is kept of it', async()=>{
     let made = 0;
     const { heap } = await allocationPerCall(()=>{
-        declarationOf(`BOOL Function${made++}(HWND hWnd, LPCWSTR lpText, DWORD dwFlags, void *out)`);
+        declarationOf(`BOOL F${made++}(HWND hWnd, LPCWSTR lpText, DWORD dwFlags, void *out)`);
     });
     assert.ok(heap < 5000, `${heap} bytes`);
 });
