@@ -47,6 +47,8 @@
  * @property {number} [cork.poolCapacity]  Workers of the run's translation pool at most for
  *     every process together: the host's processors less two, at least one
  *     (`translatorsInRun`). A process whose workers sat idle 5 s gives back its first.
+ * @property {number} [cork.poolCloseAfterMs]  How long the last worker no process has is kept
+ *     before it is closed, its memory with it: 10 s; `Infinity` keeps it.
  * @property {Object} [media]             Video decoding, when this build has it.
  * @property {ArrayBuffer} [media.wasmBytes]
  *           The decoder binary, if already available. Takes precedence over wasmUrl.

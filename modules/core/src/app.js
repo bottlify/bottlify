@@ -819,6 +819,7 @@ async function openTranslationPool(options){
         perProcess: cork.poolPerProcess ?? translatorsBeside(processorsFor({
             executors: options.cpu?.cores }), host),
         capacity: cork.poolCapacity ?? translatorsInRun(host),
+        closeAfterMs: cork.poolCloseAfterMs,
     });
 }
 

@@ -45,7 +45,7 @@ page or the core's `EngineConfig` parts from it.
 | `callDepth` | 256 | With `callReturn`, the calls made as wasm calls that may wait at once. Unset, the engine measures its own thread's native stack at start (a probe recursion shaped like a region's call, once per thread) and takes what it holds with a margin, 256 at most; a depth named here is used as given. A call past it goes through the dispatcher. Translated code reads it from the thread's state, so a translation is the same on every thread. (`withoutFaultingTailCalls` names 64 where it is asked for.) |
 <!-- /settings -->
 
-The core also takes `cork.pool`, `cork.poolPerProcess`, `cork.poolCapacity`, `cork.poolWindowMs` and `cork.poolDriver`
+The core also takes `cork.pool`, `cork.poolPerProcess`, `cork.poolCapacity`, `cork.poolCloseAfterMs`, `cork.poolWindowMs` and `cork.poolDriver`
 beside `config`, and `quantum` and `executors` on `createApp`: see
 [`docs/core/configuration.md`](../../docs/core/configuration.md#cpu).
 
