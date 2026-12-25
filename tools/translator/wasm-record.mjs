@@ -213,7 +213,8 @@ function calibrate(modules){
                     [fileURLToPath(import.meta.url), '--held', file], { encoding: 'utf8', env });
                 if (status !== 0)
                 {
-                    throw new Error(`not measured: without ${kind}, ended with ${status}: ${stderr}`);
+                    throw new Error(`not measured: without ${kind}, ended with ${status}: ${
+                        stderr}`);
                 }
                 held.push(Number(stdout.trim()));
             }
