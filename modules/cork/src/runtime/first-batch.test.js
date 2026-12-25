@@ -242,6 +242,36 @@ test('a loop met while the region it is in is with a translator is not made twic
     assert.ok(once > 0, 'the loop is the first region\'s');
 });
 
+test('a block asked for before the region it is in is not made beside it', async()=>{
+    const START = 0x2000, BLOCK = START + 7;
+    const m = machine({ worker: true, translators: 1, run: await runOf() }, { shared: true });
+    try
+    {
+        await untilTranslatorsLoaded(m, 1);
+        // test ecx, ecx; jz BLOCK; add eax, 1; BLOCK: add eax, 2; hlt
+        m.write(START, [0x85, 0xc9, 0x74, 0x03, 0x83, 0xc0, 0x01, 0x83, 0xc0, 0x02, 0xf4]);
+        // The hotter is formed first.
+        m.runtime.noteHot(BLOCK, 0, 255);
+        m.runtime.noteHot(START, 0, 64);
+        await translateUntil(m, ()=>[START, BLOCK].every(at=>m.runtime.entryOf(at) >= 0));
+        const { absorbed, heldFunctions, firstsApart } = /** @type {any} */ (
+            m.runtime.diagnostics());
+        assert.deepEqual({ absorbed, heldFunctions }, { absorbed: 0, heldFunctions: 1 });
+        assert.ok(firstsApart > 0, 'formed by the translator');
+        for (const [at, sum] of [[START, 3], [BLOCK, 2]])
+        {
+            m.setReg(0, 0);
+            m.setReg(1, 1);
+            assert.equal(m.runtime.run(m.runtime.entryOf(at), 100).kind, 'halt');
+            assert.equal(m.reg(0), sum);
+        }
+    }
+    finally
+    {
+        await m.runtime.flush();
+    }
+});
+
 test('a page shut only while a translator looked leaves its code to be translated', async()=>{
     const layout = ownLayout({ ramSize: 4 << 20, hashSlots: 1 << 16 });
     const m = machine({ worker: true, translators: 1, run: await runOf() }, { shared: true });

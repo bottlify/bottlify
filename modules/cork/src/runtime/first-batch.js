@@ -470,6 +470,7 @@ class Batch {
             }
             this.keep(index, region, summary);
         }
+        this.leaveHeld();
         const before = this.request?.around.claimed?.before ?? [];
         if (claims !== null && before.length > 0)
         {
@@ -477,6 +478,45 @@ class Batch {
         }
         return { firsts, jobs: this.made, from: this.from, pages: this.pages, stops,
             over: { live: /** @type {NonNullable<Batch['live']>} */ (this.live), shared, alone } };
+    }
+
+    /** Leaves out the regions another of the batch has every entry of: made of a block of it met
+     * first, they would give way to it as they are published (`heldWhole`, publish.js). */
+    leaveHeld(){
+        const { all, made, from, firsts } = this;
+        /** Each region's keys, and by key the regions with it. @type {number[][]} */
+        const keys = [];
+        /** @type {Map<number, number[]>} */
+        const holders = new Map();
+        for (let i = 0; i < made.length; i++)
+        {
+            /** @type {number[]} */
+            const own = [];
+            const first = firsts[from[i]];
+            if (all[from[i]].again === undefined && !('none' in first))
+            {
+                eachKey(first, key=>{
+                    own.push(key);
+                    const those = holders.get(key);
+                    those === undefined ? holders.set(key, [i]) : those.push(i);
+                });
+            }
+            keys.push(own);
+        }
+        for (let i = made.length - 1; i >= 0; i--)
+        {
+            const own = keys[i];
+            const held = own.length > 0 && holders.get(own[0])?.some(other=>other !== i
+                && (keys[other].length > own.length || keys[other].length === own.length
+                    && other < i) && own.every(key=>holders.get(key)?.includes(other)));
+            if (held)
+            {
+                const { entry, entryTop } = made[i];
+                firsts[from[i]] = { entry, entryTop, none: 'covered' };
+                made.splice(i, 1);
+                from.splice(i, 1);
+            }
+        }
     }
 
     /** Leaves out the regions whose address a batch before this one has: that one answers for it.
