@@ -11,6 +11,8 @@
  * engine that does not is not waited for.
  */
 
+import { lossOf } from '../loss.js';
+
 /** How long the device may owe an answer before that is said. */
 export const SAID_AFTER_MS = 5000;
 /** A timer later than this was held up with the thread, and the answers may be with it. */
@@ -22,11 +24,11 @@ const unheard = ()=>{};
 
 /**
  * @param {Object} options
- * @param {PromiseLike<{ reason?: string, message?: string } | void>} [options.lost]  the device's
+ * @param {any} options.device
  * @param {(detail: string) => void} [options.say]  told once of an answer owed for long
  * @param {number} [options.after]
  */
-export function createDeviceAnswers({ lost, say, after = SAID_AFTER_MS }){
+export function createDeviceAnswers({ device, say, after = SAID_AFTER_MS }){
     /** The oldest first. @type {Set<Owed>} */
     const owed = new Set();
     /** Why nothing is waited for any more. */
@@ -35,13 +37,8 @@ export function createDeviceAnswers({ lost, say, after = SAID_AFTER_MS }){
     /** @param {string} what */
     const whyRefused = what=>new Error(`the GPU was lost before ${what} came${gone}`);
 
-    lost?.then(info=>{
-        // One the host destroyed is the run ending, and what it owes is nobody's.
-        if (info?.reason === 'destroyed')
-        {
-            return;
-        }
-        gone = info?.message ? `: ${info.message}` : '.';
+    const leave = lossOf(device).watch(message=>{
+        gone = message ? `: ${message}` : '.';
         for (const one of owed)
         {
             one.refuse(whyRefused(one.what));
@@ -109,5 +106,10 @@ export function createDeviceAnswers({ lost, say, after = SAID_AFTER_MS }){
         },
         /** How many it owes. */
         owed: ()=>owed.size,
+        /** The device outlives whoever asks, and holds nothing of it from here on. */
+        dispose(){
+            leave();
+            say = undefined;
+        },
     };
 }
