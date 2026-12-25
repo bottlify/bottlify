@@ -69,6 +69,8 @@ const runsHere = new Map();
 let most = 0;
 let high = 0;
 let spent = 0;
+/** Where the usual way of `take` ends in the range: -1 outside every scope (`settle`). */
+let room = -1;
 let fixed = false;
 let limit = Infinity;
 const FULL = Symbol('optional tables full');
@@ -113,6 +115,7 @@ export function placeWorkspace(at, offset, bytes, grow, give){
     size = bytes;
     used = 0;
     top = bytes;
+    settle();
     growRange = grow;
     giveRange = give;
 }
@@ -168,6 +171,16 @@ export function workspacePlaced(){
     return buffer !== null || placedIn !== null;
 }
 
+/** What the usual way of `take` is bounded by, after anything it follows from changed. */
+function settle(){
+    room = depth === 0 ? -1 : Math.min(top, limit - spent - size + top);
+}
+
+/** This translation's most, before what it holds is given back. */
+function noteHigh(){
+    high = Math.max(high, spent + used + size - top);
+}
+
 /** How deep the scopes open now are, and by scope the bytes and the range's epoch it began at. */
 let depth = 0;
 const SCOPES = new Int32Array(2 * 64);
@@ -200,11 +213,12 @@ export function openTables(){
     }
     SCOPES[2 * depth] = used;
     SCOPES[2 * depth + 1] = epoch;
-    if (depth === 0)
+    depth++;
+    if (depth === 1)
     {
         translation++;
+        settle();
     }
-    depth++;
 }
 
 /**
@@ -218,6 +232,7 @@ export function workspaceTranslation(){
 
 /** Closes the scope `openTables` opened last. */
 export function closeTables(){
+    noteHigh();
     depth--;
     if (depth > 0)
     {
@@ -233,6 +248,7 @@ export function closeTables(){
     spent = 0;
     used = 0;
     top = size;
+    settle();
     if (outgrown.length)
     {
         for (const offset of outgrown.splice(0))
@@ -248,7 +264,7 @@ export function closeTables(){
  * @returns {number}
  */
 export function workspaceMost(){
-    return Math.max(most, high);
+    return Math.max(most, high, depth === 0 ? 0 : spent + used + size - top);
 }
 
 /**
@@ -274,6 +290,7 @@ export function optionalTables(build){
     const previous = limit;
     const budget = Math.min(WORKER_WORKSPACE_BYTES, fixed ? top - used : Infinity) / 2;
     limit = Math.min(previous, spent + used + size - top + budget);
+    settle();
     try
     {
         return build();
@@ -283,6 +300,7 @@ export function optionalTables(build){
         {
             throw e;
         }
+        noteHigh();
         used = range === epoch ? bottom : 0;
         top = range === epoch ? end : size;
         return null;
@@ -290,16 +308,34 @@ export function optionalTables(build){
     finally
     {
         limit = previous;
+        settle();
     }
 }
 
 /**
- * `bytes` more of the workspace, at their offset in `buffer`: from the bottom, given back
- * when its scope closes, or `lasting` from the top, given back when the translation ends.
- * @param {number} bytes @param {boolean} [lasting]
+ * `bytes` more of the workspace, at their offset in `buffer`: from the bottom, given back when
+ * its scope closes. One check and no more: JavaScriptCore puts this into hundreds of functions,
+ * and for each place that may leave one it keeps a value of every local there.
+ * @param {number} bytes @returns {number}
+ */
+function take(bytes){
+    const at = used;
+    const end = at + (bytes + (ALIGN - 1) & ~(ALIGN - 1));
+    if (end > room)
+    {
+        return takeRarely(bytes, false);
+    }
+    used = end;
+    return base + at;
+}
+
+/**
+ * As `take`, whatever comes: `lasting` from the top, given back when the translation ends; a
+ * range outgrown; an optional analysis past its limit; no scope open.
+ * @param {number} bytes @param {boolean} lasting
  * @returns {number}
  */
-function take(bytes, lasting = false){
+function takeRarely(bytes, lasting){
     if (depth === 0)
     {
         throw new Error('cork: a table taken outside a scope of tables (openTables)');
@@ -314,21 +350,19 @@ function take(bytes, lasting = false){
         if (lasting)
         {
             top -= whole;
+            settle();
+            return base + top;
         }
-        else
-        {
-            used += whole;
-        }
-        high = Math.max(high, spent + used + size - top);
-        return base + (lasting ? top : used - whole);
+        used += whole;
+        return base + used - whole;
     }
     // The rest of this translation in a range twice the most one took: the
     // tables before stay where they lie until the next translation starts.
+    noteHigh();
     const wanted = Math.max(2 * Math.max(most, size), whole);
     const range = /** @type {Grow} */ (growRange)(wanted);
     outgrown.push(base);
     spent += used + size - top;
-    high = Math.max(high, spent + whole);
     epoch++;
     dropViews();
     buffer = range.buffer;
@@ -336,6 +370,7 @@ function take(bytes, lasting = false){
     size = range.bytes;
     used = lasting ? 0 : whole;
     top = lasting ? size - whole : size;
+    settle();
     return base + (lasting ? top : 0);
 }
 
@@ -348,18 +383,19 @@ function dropViews(){
 
 /** Where a kept view of `length` elements at `at` lies among `kept` (a power of two).
  * @param {number} at @param {number} length @param {number} kept */
-const slotOf = (at, length, kept)=>((at - base) / ALIGN + length * 31) & (kept - 1);
+const slotOf = (at, length, kept)=>(at / ALIGN + length * 31) & (kept - 1);
 
 /** @param {number} at @param {number} length */
 function wordsAt(at, length){
-    const slot = slotOf(at, length, words.length);
-    let view = words[slot];
-    if (view === undefined || view.byteOffset !== at || view.length !== length)
-    {
-        view = new Int32Array(/** @type {ArrayBufferLike} */ (buffer), at, length);
-        words[slot] = view;
-    }
-    return view;
+    const view = words[slotOf(at, length, words.length)];
+    return view !== undefined && view.byteOffset === at && view.length === length ? view
+        : wordsMade(at, length);
+}
+
+/** @param {number} at @param {number} length */
+function wordsMade(at, length){
+    return words[slotOf(at, length, words.length)]
+        = new Int32Array(/** @type {ArrayBufferLike} */ (buffer), at, length);
 }
 
 /** @param {number} length @returns {Int32Array} */
@@ -382,7 +418,7 @@ export function i32Room(length){
  * Not zeroed. @param {number} length @returns {Int32Array}
  */
 export function lastingI32Table(length){
-    return wordsAt(take(length * 4, true), length);
+    return wordsAt(takeRarely(length * 4, true), length);
 }
 
 /** The words of a chunk of `LastingWords`. */
