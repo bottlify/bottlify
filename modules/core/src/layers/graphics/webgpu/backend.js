@@ -138,6 +138,9 @@ function sameOffsets(held, offsets){
     return true;
 }
 
+/** The frames shown by which the buffer of `copyThroughBuffer` is judged: two seconds at 60. */
+const BETWEEN_FRAMES = 120;
+
 /**
  * @param {import('./contract.js').BackendOptions} options
  * @returns {any}
@@ -1251,6 +1254,29 @@ export function createBackend(options){
     /** What is destroyed once it is submitted. @type {any[]} */
     const stagingBuffers = [];
     /**
+     * The buffer texels go through from one format to another (`copyThroughBuffer`): copies run
+     * in order, so one serves all of them. `most`: the largest asked for in the `frames` shown
+     * since that was last judged.
+     */
+    const between = { buffer: /** @type {any} */ (null), size: 0, most: 0, frames: 0 };
+    /** Where in it a copy's texels lie, filled again by each: a copy reads it as it is made. */
+    const BETWEEN = { buffer: /** @type {any} */ (null), offset: 0, bytesPerRow: 0,
+        rowsPerImage: 0 };
+    /** A frame shown: the buffer let go of where it is over twice what was asked for of late. */
+    const judgeBetween = ()=>{
+        if (between.size === 0 || ++between.frames < BETWEEN_FRAMES)
+        {
+            return;
+        }
+        if (between.size > 2 * between.most)
+        {
+            between.buffer.destroy();
+            between.buffer = null;
+            between.size = 0;
+        }
+        between.frames = between.most = 0;
+    };
+    /**
      * Its occlusion queries: one set, made by the first pass that counts, its slots handed out
      * in order across passes.
      *
@@ -1318,13 +1344,24 @@ export function createBackend(options){
         copyThroughBuffer(source, destination, size, texelBytes){
             closeCurrentPass();
             const bytesPerRow = Math.ceil(size.width * texelBytes / 256) * 256;
-            const layout = { bytesPerRow, rowsPerImage: size.height };
-            const buffer = device.createBuffer({ label: 'reinterpreted',
-                size: bytesPerRow * size.height * (size.depthOrArrayLayers ?? 1),
-                usage: BufferUsage.COPY_SRC | BufferUsage.COPY_DST });
-            encoder.copyTextureToBuffer(source, { buffer, ...layout }, size);
-            encoder.copyBufferToTexture({ buffer, ...layout }, destination, size);
-            stagingBuffers.push(buffer);
+            const bytes = bytesPerRow * size.height * (size.depthOrArrayLayers ?? 1);
+            if (bytes > between.size)
+            {
+                if (between.buffer)
+                {
+                    stagingBuffers.push(between.buffer);
+                }
+                between.buffer = device.createBuffer({ label: 'reinterpreted', size: bytes,
+                    usage: BufferUsage.COPY_SRC | BufferUsage.COPY_DST });
+                between.size = bytes;
+            }
+            between.most = Math.max(between.most, bytes);
+            BETWEEN.buffer = between.buffer;
+            BETWEEN.bytesPerRow = bytesPerRow;
+            BETWEEN.rowsPerImage = size.height;
+            encoder.copyTextureToBuffer(source, BETWEEN, size);
+            encoder.copyBufferToTexture(BETWEEN, destination, size);
+            BETWEEN.buffer = null;
         },
 
         /**
@@ -1512,12 +1549,17 @@ export function createBackend(options){
                 await staging.mapAsync(MapMode.READ);
                 const mapped = new Uint8Array(staging.getMappedRange());
                 const rowBytes = columns * texel;
-                const data = new Uint8Array(rowBytes * rows);
-                for (let row = 0; row < rows; row++)
+                // The rows closed up where they lie, what is written there being this side's
+                // alone: a view for each row was the most a read-back made.
+                if (rowBytes < bytesPerRow)
                 {
-                    data.set(mapped.subarray(row * bytesPerRow,
-                        row * bytesPerRow + rowBytes), row * rowBytes);
+                    for (let row = 1; row < rows; row++)
+                    {
+                        mapped.copyWithin(row * rowBytes, row * bytesPerRow,
+                            row * bytesPerRow + rowBytes);
+                    }
                 }
+                const data = mapped.slice(0, rowBytes * rows);
                 staging.unmap();
                 // A snapshot that was in flight when `dispose()` ran has
                 // nowhere left to park a buffer: `spareStaging` will never
@@ -1793,6 +1835,7 @@ export function createBackend(options){
             if (shown)
             {
                 uniforms.shown();
+                judgeBetween();
                 profiler.phaseBegin('present');
                 shownFrame.surface = shown;
                 shownFrame.frameIndex = index;
@@ -2246,6 +2289,9 @@ export function createBackend(options){
             uploads.dispose();
             spareStaging?.buffer.destroy();
             spareStaging = null;
+            between.buffer?.destroy();
+            between.buffer = null;
+            between.size = 0;
             caches.forEach(kept=>kept.clear());
             caches.clear();
             // A frame opened and never ended -- a fault mid-frame, the machine

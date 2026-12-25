@@ -510,9 +510,8 @@
    "host -> guest (writeMemory)": 1
   },
   "src/layers/graphics/webgpu/backend.js": {
-   "block copied (.slice)": 1,
+   "block copied (.slice)": 2,
    "block into a JS array ([...])": 1,
-   "block into block (.set)": 1,
    "guest -> host (readMemory)": 1,
    "guest read use": 1
   },

@@ -1096,8 +1096,12 @@ export function createFakeDevice(options = {}){
             calls.push({ op: 'copyBufferToBuffer', encoder, source, sourceOffset,
                 destination, destinationOffset, size });
         };
-        /** @param {any} source @param {any} destination @param {any} size */
-        encoder.copyTextureToBuffer = (source, destination, size)=>{
+        /** @param {any} from @param {any} to @param {any} extent */
+        encoder.copyTextureToBuffer = (from, to, extent)=>{
+            // Read at the call, as WebGPU does: the caller may write them over for its next.
+            const source = { ...from, origin: from.origin && { ...from.origin } };
+            const destination = { ...to };
+            const size = Array.isArray(extent) ? [...extent] : { ...extent };
             deferred.push(()=>moveTexels(source, destination, size));
             calls.push({ op: 'copyTextureToBuffer', encoder, source, destination, size });
         };

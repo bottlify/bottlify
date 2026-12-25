@@ -1445,3 +1445,70 @@ test('a renamed buffer destroyed while its frame is encoded costs that frame not
     frame.end();
     assert.deepEqual(gpu.errors, []);
 });
+
+test('texels copied from format to format go through one buffer, each copy its own, let go of when'
+    + ' it is no longer used', ()=>{
+    const { gpu, backend } = harness();
+    const seed = [...'0123'].map((_, k)=>k * 50 + 7);
+    const surfaces = seed.map((byte, k)=>{
+        const size = 4 << k;
+        const [from, to] = ['rgba8unorm', 'bgra8unorm'].map(format=>backend.createSurface({
+            width: size, height: size, format, label: `${format}-${size}` }));
+        backend.uploadTexture({ texture: from.texture, format: 'rgba8unorm', width: size,
+            height: size, data: new Uint8Array(size * size * 4).fill(byte) });
+        return { from, to, size };
+    });
+    const made = ()=>gpu.of('createBuffer').filter((/** @type {any} */ one)=>
+        one.descriptor.label === 'reinterpreted');
+    const copyAll = ()=>{
+        const frame = backend.beginFrame();
+        // The largest first, then the smaller through a part of the same.
+        for (const { from, to, size } of [...surfaces].reverse())
+        {
+            frame.copyThroughBuffer({ texture: from.texture }, { texture: to.texture },
+                { width: size, height: size }, 4);
+        }
+        frame.present(surfaces[0].to);
+        frame.end();
+    };
+    copyAll();
+    copyAll();
+    assert.deepEqual(gpu.errors, []);
+    surfaces.forEach(({ to }, k)=>assert.ok(to.texture.bytes.every((/** @type {number} */ one)=>
+        one === seed[k]), `the ${k}th texture has its own texels`));
+    assert.equal(made().length, 1);
+    const [{ createBuffer: buffer }] = made();
+    for (let shown = 0; shown < 240; shown++)
+    {
+        const frame = backend.beginFrame();
+        frame.present(surfaces[0].to);
+        frame.end();
+    }
+    assert.equal(buffer.destroyed, true, 'no copy asked for it in two hundred frames');
+    copyAll();
+    assert.equal(made().length, 2, 'and one is made again where it is asked for');
+    backend.dispose();
+    assert.equal(made()[1].createBuffer.destroyed, true);
+    assert.deepEqual(gpu.errors, []);
+});
+
+test('a read-back is the texels alone, whatever its rows are padded to, time after time',
+    async()=>{
+        const { gpu, backend } = harness();
+        // Rows of 20, of 252 and of just 256 bytes, the pitch a copy asks for.
+        for (const width of [5, 63, 64])
+        {
+            const surface = backend.createSurface({ width, height: 3, format: 'rgba8unorm' });
+            for (const turn of [1, 2])
+            {
+                const data = Uint8Array.from({ length: width * 3 * 4 }, (_, k)=>k * 7 * turn);
+                backend.uploadTexture({ texture: surface.texture, format: 'rgba8unorm', width,
+                    height: 3, data });
+                const frame = backend.beginFrame();
+                const read = frame.snapshot(surface);
+                frame.end();
+                assert.deepEqual((await read()).data, data, `${width} wide, turn ${turn}`);
+            }
+        }
+        assert.deepEqual(gpu.errors, []);
+    });
