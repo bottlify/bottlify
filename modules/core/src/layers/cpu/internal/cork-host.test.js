@@ -4743,7 +4743,7 @@ test('the translator is told whether the browser keeps one code for a module\'s 
         [false, undefined]);
 });
 
-test('a program that runs untranslated for a while is told of, and one translated is not', async()=>{
+test('a program that runs untranslated for a while is told of, one translated is not', async()=>{
     // L: inc eax; jmp L
     const LOOP = Uint8Array.of(0x40, 0xeb, 0xfd);
     for (const translate of [false, true])
