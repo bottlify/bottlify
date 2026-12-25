@@ -30,6 +30,8 @@ export const DERIVED = [
         make: 'modules/core/scripts/build-guest-code.mjs' },
     { files: /^modules\/core\/src\/layers\/win32\/d3dx9\/compiler-version\.js$/,
         make: 'modules/core/scripts/build-compiler-version.mjs' },
+    { files: /^modules\/core\/src\/layers\/graphics\/seam\/opengl-routines\.js$/,
+        make: 'modules/core/scripts/build-opengl-routines.mjs' },
     { files: /^modules\/core\/src\/process\/library-(sizes|exports)\.js$/,
         make: 'modules/core/scripts/build-library-sizes.mjs' },
     { files: /^tools\/README\.md$/, make: 'tools/checks/check-catalog.mjs --write' },
