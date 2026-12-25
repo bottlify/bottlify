@@ -32,7 +32,7 @@
 
 import { AF, CF, CS, DF, OF, PF, SELECTORS, SF, SS, USER_FLAGS, ZF } from './decode/table.js';
 import { flagsDefined } from './decode/flag-word.js';
-import { Fault, Unsupported, condition } from './ir.js';
+import { Fault, Unsupported, WORK_ELEMENTS, chargeWork, condition } from './ir.js';
 import { cpuidLeaf, topologyOf } from './cpuid.js';
 import { evaluateSimd, isSimdOp, mmxState, storeVector } from './ir-simd.js';
 import { evaluateX87, fxrstor, fxsave, isX87Op } from './ir-x87.js';
@@ -77,6 +77,8 @@ const signOf = size=>signs[size];
  * @property {boolean} halted
  * @property {number} retired
  * @property {number[]} trapped    the values written to the trap port, in order
+ * @property {number} [until]  the count of retired at which the run's budget is spent
+ * @property {number} [work]  charged to the budget past what retired (`chargeWork`), all told
  * @property {boolean} [stepping]  TF is set: a repeated string instruction does one round
  * @property {boolean} [shadow]    the last segment register loaded was SS, after which no
  *     debug exception comes until one instruction more
@@ -1088,6 +1090,13 @@ function strings(instruction, state){
         if (state.stepping && (state.r[1] & maskOf(width)) !== 0n)
         {
             state.rip = BigInt(instruction.eip);
+            return false;
+        }
+        if ((state.r[1] & BigInt(WORK_ELEMENTS - 1)) === 0n && (state.r[1] & maskOf(width)) !== 0n
+            && chargeWork(state, WORK_ELEMENTS))
+        {
+            state.rip = BigInt(instruction.eip);
+            state.retired--;
             return false;
         }
     }

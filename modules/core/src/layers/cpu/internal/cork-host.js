@@ -4096,6 +4096,7 @@ export function createCorkHost(config){
         }
         let retired = 0;
         let tierRetired = 0;
+        const worked = runtime.work();
         // The first instruction runs whatever is due, as the JavaScript
         // interpreter's first run does: the jump that brought the range here
         // may have made its start hot and the feed due, and a range that
@@ -4103,9 +4104,13 @@ export function createCorkHost(config){
         let first = true;
         try
         {
-            while (retired < budget && (first || (!feedDue && !translateDue)))
+            while (first || (!feedDue && !translateDue))
             {
-                const left = budget - retired;
+                const left = budget - retired - (runtime.work() - worked >>> 0);
+                if (left <= 0)
+                {
+                    break;
+                }
                 // A candidate is waiting: back after the feed's spacing, to feed it.
                 const code = tier.run(first && (feedDue || translateDue) ? 1
                     : notedSinceFeed ? Math.min(left, FEED_MIN_STEPS) : left);
@@ -4257,6 +4262,7 @@ export function createCorkHost(config){
         // the machine is awake for clears it, as the host's own flag is.
         state.halted = false;
         const before = state.retired;
+        const workBefore = state.work;
         lastStart = address;
         /** @type {unknown} */
         let thrown = null;
@@ -4286,6 +4292,10 @@ export function createCorkHost(config){
                 startInterpreter(fault.eip ?? lastStart);
             }
             thrown = e;
+        }
+        if (state.work !== workBefore)
+        {
+            runtime.addWork(state.work - workBefore);
         }
         return settle(state, state.retired - before, thrown);
     };
@@ -4484,6 +4494,8 @@ export function createCorkHost(config){
         return retired;
     };
 
+    /** The work the last slice did past the instructions it retired (`runtime.work`). */
+    let sliceWork = 0;
     /**
      * Runs at most `maxInstructions` and answers how many were retired.
      *
@@ -4555,6 +4567,8 @@ export function createCorkHost(config){
         }
         let remaining = maxInstructions;
         let ran = 0;
+        let workSeen = runtime.work();
+        sliceWork = 0;
         const startedAt = eip();
         const trapsBefore = trapCrossings;
         // What the slice spent on the interpreter, for a slow slice's account of
@@ -4577,6 +4591,19 @@ export function createCorkHost(config){
         let retried = false;
         while (remaining > 0 && !isHalted() && !isStopped() && !isFeedDue())
         {
+            // What ran as part of an instruction, a long copy, is of the turn's budget too.
+            const workNow = runtime.work();
+            if (workNow !== workSeen)
+            {
+                const units = workNow - workSeen >>> 0;
+                workSeen = workNow;
+                sliceWork += units;
+                remaining -= units;
+                if (remaining <= 0)
+                {
+                    break;
+                }
+            }
             if (retried && now() - wallAt >= sliceMs)
             {
                 break;
@@ -4813,6 +4840,7 @@ export function createCorkHost(config){
                 break;
             }
         }
+        sliceWork += runtime.work() - workSeen >>> 0;
         fold();
         const slice = recent[slices++ % RECENT];
         slice.at = startedAt;
@@ -5149,6 +5177,8 @@ export function createCorkHost(config){
         /** The slices the word interrupted. */
         interrupts: ()=>interrupts,
         runSlice,
+        /** The work the last slice did past the instructions it retired: long copies. */
+        sliceWork: ()=>sliceWork,
         /**
          * What the slice just ended waits for: the commit of the bytes of a frame its
          * access found not back (`faultIn`), which come through this thread's event loop.

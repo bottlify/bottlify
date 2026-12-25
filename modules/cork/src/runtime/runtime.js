@@ -274,6 +274,13 @@ export function createCorkRuntime(env){
         return held < 0 ? 1 : settings.missThreshold
             * (rt.recordOf.get(held)?.entry === eip && !entries.isBlocked(eip) ? 1 : INNER);
     };
+    /**
+     * Has the regions that hold the block in a loop with no way in formed again with copies of
+     * it to enter. One entered only in the middle of a block, where a run once left and no jump
+     * goes, held its loop for the interpreter to run to the end.
+     * @param {number} start
+     */
+    const waysInWanted = start=>closedIn.of(start).forEach(record=>copiesWanted.add(record));
     /** @param {number} eip @param {number} top @param {number} hotness */
     const note = (eip, top, hotness)=>{
         if (!settings.translate)
@@ -296,8 +303,14 @@ export function createCorkRuntime(env){
             candidates.enqueue(eip, top & 7, bucketOf(hotness));
             return;
         }
+        if (hotness >= settings.missThreshold && closedIn.has(eip)
+            && entries.entryOf(eip, top & 7) < 0)
+        {
+            waysInWanted(eip);
+        }
         // A block closed in a live region's loop is that region's, formed
-        // again with copies should translated code keep leaving for it. A
+        // again with copies should translated code keep leaving for it, or the
+        // interpreter keep running it (`waysInWanted`). A
         // block of a region formed and not yet published has its entry
         // once it is: queued, a batch took it, found it covered and dropped
         // it, and the interpreter noted it again - a .NET runtime's load
@@ -561,10 +574,7 @@ export function createCorkRuntime(env){
                     // keeps leaving for (a jump back to it that is no loop's,
                     // another region's exit): that region, formed again with
                     // copies, takes it rather than a region formed here.
-                    for (const record of closedIn.of(address))
-                    {
-                        copiesWanted.add(record);
-                    }
+                    waysInWanted(address);
                     return;
                 }
                 // Noted with the exits this target has taken as its heat, and
@@ -766,6 +776,11 @@ export function createCorkRuntime(env){
             tierEntered = entered;
             return true;
         },
+        /** The work charged to turns past what retired (`CallStack.WORK`), wrapping. */
+        work: ()=>view().getInt32(layout.regs + CallStack.WORK, true),
+        /** As much more of it, an interpreter's. @param {number} units */
+        addWork: units=>view().setInt32(layout.regs + CallStack.WORK,
+            view().getInt32(layout.regs + CallStack.WORK, true) + units | 0, true),
         noteStall,
         noteSlice: stretches?.slice,
         seenWith,

@@ -270,7 +270,8 @@ for the access keeps testing one window for several (`closedReached`).
 ## Execution in Bottlify
 
 - **Counting instructions.** Each block subtracts its instruction count from a budget on the way
-  out, and the budget is checked on backward jumps. Translated code is given the turn's whole
+  out, and the budget is checked on backward jumps. A repeated string instruction counts as one and
+  is charged by the bytes it moves, and a turn may end inside it (A315). Translated code is given the turn's whole
   budget; another executor's call ends it early at a back edge. How long a turn is (the 100,000-instruction quantum,
   a quarter of a millisecond among ready threads, about 750,000 for fast translated code, and a
   solo turn of ten quanta) is in [`core/configuration.md`](../core/configuration.md#kernel). While

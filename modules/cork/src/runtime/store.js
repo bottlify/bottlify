@@ -31,8 +31,10 @@ import { Cut, cutWorth } from './cut-module.js';
 import { same } from './stored-functions.js';
 import { TRANSFER_CHECKS_VARIANT, cacheKeys, moduleKey, packRegion,
     unpackRegion } from './cache.js';
+import { pieceKeys } from './record-frame.js';
 import { regionOfSummary, summaryOf } from './summary.js';
 import { usesX87 } from './variants.js';
+import { WordPage } from './record-words.js';
 import { StoredBlocks } from './stored-blocks.js';
 
 /** @typedef {import('./state.js').Lookup} Lookup */
@@ -106,9 +108,15 @@ export function createStore(state){
     /** @param {number} entry @param {number} top @param {boolean} any
      * @param {boolean} [loose] @param {boolean} [wrapped] @param {boolean} [flat]
      * @param {boolean} [byMap] */
-    const keyFor = (entry, top, any, loose, wrapped, flat, byMap)=>keyAt(entry,
-        `${any ? 'x' : top}${loose ? '-s' : ''}${wrapped === false ? '-q' : ''}`
-        + (flat ? '-f' : '') + (byMap ? cutByMap : ''));
+    const keyFor = (entry, top, any, loose, wrapped, flat, byMap)=>{
+        const at = (any ? 16 : top) * 16 + (loose ? 1 : 0) + (wrapped === false ? 2 : 0)
+            + (flat ? 4 : 0) + (byMap ? 8 : 0);
+        return keyAt(entry, madeFor[at] ??= `${any ? 'x' : top}${loose ? '-s' : ''}${
+            wrapped === false ? '-q' : ''}${flat ? '-f' : ''}${byMap ? cutByMap : ''}`);
+    };
+    /** The end of a key by the top and the modes it says: a few of them, and five strings were
+     * made for each at every ask. @type {string[]} */
+    const madeFor = new Array(17 * 16);
     /**
      * The store key of one formed region: its entry, its top, and the run's modes its
      * code is made for -- what a run knows before it forms the region. The region stored
@@ -606,16 +614,42 @@ export function createStore(state){
             sending = null;
         }
     };
+    /** A record's bytes, the caller's own, null for none: at once where the store answers so.
+     * @param {any} store @param {string} key
+     * @returns {Uint8Array | null | Promise<Uint8Array | null>} */
+    const partOf = (store, key)=>{
+        const now = store.readCurrent?.(key, (/** @type {Uint8Array} */ bytes)=>bytes.slice());
+        const later = ()=>(typeof store.get === 'function' ? store.get(key) : null);
+        return now instanceof Promise ? now.then(got=>(got === undefined ? later() : got))
+            : now === undefined ? later() : now;
+    };
     /** The read of `storedBlocks`, which a flush waits for before it writes them back. */
     const blocksRead = (async()=>{
         const store = storeHere();
         try
         {
             let length = 0;
+            // Before the record they were added to: laid into it meanwhile, they are read twice,
+            // and the other way round they were read in neither.
+            const asked = typeof store?.append !== 'function' ? []
+                : pieceKeys(blocksKey()).map(key=>partOf(store, key));
+            const pieces = (asked.some(part=>part instanceof Promise) ? await Promise.all(asked)
+                : /** @type {(Uint8Array | null)[]} */ (asked)).filter(part=>part !== null);
             /** @param {Uint8Array} bytes @param {boolean} lent */
             const table = (bytes, lent)=>{
-                length = bytes.length;
-                return StoredBlocks.fromBytes(bytes, !lent);
+                length = pieces.reduce((sum, piece)=>sum + piece.length, bytes.length);
+                if (pieces.length === 0)
+                {
+                    return StoredBlocks.fromBytes(bytes, !lent);
+                }
+                const whole = new Uint8Array(length);
+                let at = 0;
+                for (const part of [bytes, ...pieces])
+                {
+                    whole.set(part, at);
+                    at += part.length;
+                }
+                return StoredBlocks.fromBytes(whole, true);
             };
             const reading = store?.readCurrent?.(blocksKey(), table);
             const current = reading instanceof Promise ? await reading : reading;
@@ -623,11 +657,11 @@ export function createStore(state){
             {
                 const bytes = typeof store?.get === 'function'
                     ? await store.get(blocksKey()) : null;
-                storedBlocks = bytes === null ? StoredBlocks.empty() : table(bytes, false);
+                storedBlocks = table(bytes ?? NO_MODULE, false);
             }
             else
             {
-                storedBlocks = current ?? StoredBlocks.empty();
+                storedBlocks = current ?? table(NO_MODULE, false);
             }
             // The map grows by appends, a block met again in another run appended again:
             // past half of it such repeats, it is put whole once more, as it reads. An append
@@ -644,6 +678,8 @@ export function createStore(state){
         }
         startSending(store);
     })();
+    /** The blocks of a send, as they are gathered. */
+    const blockRows = new WordPage();
     /** The regions whose blocks are in the store's map already, sent by this runtime. */
     const sentBlocks = new WeakSet();
     /**
@@ -654,8 +690,7 @@ export function createStore(state){
      * @param {any} store
      */
     const sendBlocks = store=>{
-        /** @type {Map<number, number>} */
-        const ours = new Map();
+        blockRows.next = 0;
         /** @type {object[]} */
         const sent = [];
         for (const record of regions)
@@ -666,12 +701,13 @@ export function createStore(state){
             }
             sent.push(record);
             const owner = keyOf(record.entry, record.entryTop);
-            for (const slot of record.slots)
+            for (let i = 0; i < record.slots.length; i++)
             {
-                const block = keyOf(entries.eipOf(slot), entries.topOf(slot));
-                if (storedBlocks?.get(block) !== owner)
+                const eip = entries.eipOf(record.slots[i]);
+                const top = entries.topOf(record.slots[i]);
+                if (storedBlocks?.get(keyOf(eip, top)) !== owner)
                 {
-                    ours.set(block, owner);
+                    StoredBlocks.putRow(blockRows, eip, top, record.entry, record.entryTop);
                 }
             }
         }
@@ -682,12 +718,13 @@ export function createStore(state){
                 sentBlocks.add(record);
             }
         };
-        if (ours.size === 0)
+        if (blockRows.next === 0)
         {
             marked();
             return Promise.resolve();
         }
-        return store.append(blocksKey(), StoredBlocks.fromMap(ours).bytes()).then(marked, ()=>{});
+        return store.append(blocksKey(), StoredBlocks.fromRows(blockRows).bytes())
+            .then(marked, ()=>{});
     };
     /**
      * `sendBlocks` every `BLOCKS_EVERY_MS`, where the store appends; on the virtual clock
@@ -1260,10 +1297,12 @@ export function createStore(state){
      */
     const recordBefore = (step, store, eip, entryTop)=>{
         const known = step.known;
+        step.absent = false;
         if (store === null || known === undefined)
         {
             return null;
         }
+        let none = 0;
         for (let choice = 0; choice < 2; choice++)
         {
             const key = candidateKey(eip, entryTop, choice === 1);
@@ -1276,7 +1315,9 @@ export function createStore(state){
             {
                 if (known.has(key) || store.readCurrent || typeof store.getManyNow !== 'function')
                 {
-                    shape = recordNow(known, store, key)?.shape;
+                    const cached = recordNow(known, store, key);
+                    none += cached === null ? 1 : 0;
+                    shape = cached?.shape;
                 }
             }
             catch {
@@ -1287,6 +1328,7 @@ export function createStore(state){
                 return { key, shape };
             }
         }
+        step.absent = none === 2;
         return null;
     };
 
@@ -1301,7 +1343,8 @@ export function createStore(state){
     /** Whether the store says at once that it holds a record of a region at an address, at its
      * top or any. @param {any} store @param {number} eip @param {number} entryTop */
     const recordThere = (store, eip, entryTop)=>typeof store?.getNow === 'function'
-        && [false, true].some(anyTop=>!!store.getNow(candidateKey(eip, entryTop, anyTop)));
+        && (!!store.getNow(candidateKey(eip, entryTop, false))
+            || !!store.getNow(candidateKey(eip, entryTop, true)));
     /** Whether the store has said it holds no record of a candidate, at its top or any: one it
      * has not in memory it may hold. @param {Forming} step @param {any} store
      * @param {number} eip @param {number} entryTop */
@@ -1367,7 +1410,8 @@ export function createStore(state){
             if (linked && !lookup.fetched)
             {
                 const asked = [...keys, ...keys.map((key, at)=>`${key}/${formed[at].region.hash}`)]
-                    .filter(key=>!known.has(key));
+                    .filter((key, at)=>formed[at % formed.length].unstored !== true
+                        && !known.has(key));
                 const answers = asked.length === 0 ? [] : store.getManyNow(asked) ?? null;
                 if (answers === null || answers.some((/** @type {any} */ bytes)=>
                     bytes === undefined))
@@ -1385,7 +1429,7 @@ export function createStore(state){
                 }
                 any = true;
                 const at = lookup.cached.length;
-                const cached = answer(keys[at]);
+                const cached = formed[at].unstored === true ? null : answer(keys[at]);
                 if (cached === undefined)
                 {
                     return 'later';
@@ -1503,7 +1547,7 @@ export function createStore(state){
                 }
                 return decoded(await fetchCandidate(store, name));
             };
-            const record = await got(key);
+            const record = one.unstored === true ? null : await got(key);
             const other = besideKey(one, key, record);
             return accepted(one, record, other === null ? null : await got(other));
         };

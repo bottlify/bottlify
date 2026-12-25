@@ -13,6 +13,8 @@ import { bufferReaching } from '@bottlify/cellar';
 import { WORKER_WORKSPACE_BYTES, workspaceRun } from '../emit/workspace.js';
 import { createBatchRooms } from './batch-rooms.js';
 import { batchWords, readAnswer, writeRequest } from './batch-record.js';
+import { answerOf, sentBatch } from './sent-places.js';
+import { sharesPages } from './spare-pages.js';
 import { addFirstCalls } from './compiled-ahead.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { AGAINS } from './queue.js';
@@ -52,7 +54,7 @@ const AGAIN_MOST = 4;
  */
 export function createTranslators(state){
     const rt = /** @type {import('./state.js').State} */ (state);
-    const { clock, emitLayout, formOptions, found, leaveOut, profiling, resumable, settings,
+    const { clock, emitLayout, formOptions, found, leaveOut, profiling, ramOf, resumable, settings,
         sharedMemory, table, transfersCounted
     } = /** @type {import('./state.js').Base} */ (state);
     const { candidates, met, counts, noteHeld, noteWay, refused } = rt;
@@ -313,12 +315,17 @@ export function createTranslators(state){
         const cache = translator.toldCache === true || first === undefined ? undefined
             : imageScans.cache();
         translator.toldCache ||= cache !== undefined;
-        translator.adapter.post(translator.words === undefined
-            ? { id, relink, layout: emitLayout, features: found, room, ahead: pending.ahead,
-                options: { ...fixedOptions, ...optionsNow() }, ...version }
-            : { id, record: writeRequest(translator.words, relink), options: optionsNow(),
-                ...first === undefined ? {} : { first: first.request, cache }, room,
-                ahead: pending.ahead, ...version }, transfer);
+        if (translator.words === undefined)
+        {
+            translator.adapter.post({ id, relink, layout: emitLayout, features: found, room,
+                ahead: pending.ahead, options: { ...fixedOptions, ...optionsNow() }, ...version },
+            transfer);
+            return;
+        }
+        const batch = { id, record: writeRequest(translator.words, relink), options: optionsNow(),
+            ...first === undefined ? {} : { first: first.request, cache }, room,
+            ahead: pending.ahead, ...version };
+        translator.adapter.post(translator.placed ? sentBatch(batch) : batch, transfer);
     };
 
     /** What a worker says of the functions it compiled ahead (`compileFunctions`).
@@ -563,7 +570,8 @@ export function createTranslators(state){
                 {
                     return;
                 }
-                data.batch = readAnswer(translator.words ?? null, data.record);
+                data.batch = readAnswer(translator.words ?? null, translator.placed && workspace
+                    ? answerOf(data.record, workspace.memory) : data.record);
             }
             if (data?.ready === true)
             {
@@ -622,9 +630,12 @@ export function createTranslators(state){
             refused[`worker: ${reason}`] = 1;
             dropTranslator(translator);
         });
-        adapter.post({ ready: true, doorbell: settings.doorbell ?? null,
-            workspace, current, setup: { layout: emitLayout, features: found, form: formOptions,
-                options: fixedOptions, inFlightMs: settings.inFlightMs },
+        // The program's memory is the run's, which the worker has: messages say places in it.
+        translator.placed = workspace !== null && workspace.memory === ramOf
+            && sharesPages(runOfWorkspace);
+        adapter.post({ ready: true, doorbell: settings.doorbell ?? null, workspace,
+            placed: translator.placed, current, setup: { layout: emitLayout, features: found,
+                form: formOptions, options: fixedOptions, inFlightMs: settings.inFlightMs },
             stored: translator.stored ?? null }, []);
     };
 

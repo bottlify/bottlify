@@ -954,3 +954,14 @@ export function deflateRaw(input){
     workspace ??= new Deflater();
     return workspace.encode(input);
 }
+
+/** The most pieces beside a record that grew by additions. */
+const PIECES = 16;
+
+/**
+ * The keys of a record's pieces, in the order they were added: a store may keep what it is given
+ * to `append` as these, so that an addition writes itself and not all before it again. What reads
+ * the record reads those there are after it.
+ * @param {string} key
+ */
+export const pieceKeys = key=>Array.from({ length: PIECES }, (_, i)=>`${key}/+${i}`);

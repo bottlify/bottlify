@@ -4727,6 +4727,40 @@ function shortString(e, instruction){
     e.close();
 }
 
+/** A repeated string instruction's work: a unit of the budget for 16 bytes copied or filled, as
+ * `crt.js` charges a routine's: about an instruction's time where they are in the caches. */
+const WORK_SHIFT = 4;
+/** The elements taken one by one between two charges of them, a power of two. */
+const WORK_ELEMENTS = 1024;
+
+/**
+ * A repeated string instruction goes on past the run it just made, or is done. Going on it is
+ * charged the units in `t1`; and, the budget spent, it is left where it stands, as a processor's
+ * interrupt leaves one: the next turn goes on at the same instruction, not counted till it is
+ * done. Without it a turn of copies had no end: one instruction each, whatever they moved. One
+ * that ends within its first run pays nothing for it, and each entry makes a run, so one begun
+ * again and again ends.
+ *
+ * @param {E} e @param {Instruction} instruction
+ */
+function goOnCharged(e, instruction){
+    const { b } = e;
+    b.localGet(registerLocal(e, 1)).op(isLong(e) ? I64.eqz : I32.eqz);
+    b.brIf(e.depthOf('done'));
+    e.chargeWork(Local.t1);
+    b.localGet(Local.budget).i32const(0).op(I32.leS);
+    e.openGuard('turnOver');
+    e.exitBefore(instruction.eip, Exit.BUDGET);
+    e.close();
+    b.br(e.depthOf('again'));
+}
+
+/** The bytes a bulk run moved, in `t1`, as its units, and on to `goOnCharged`. @param {E} e */
+function ranBulk(e){
+    e.b.localGet(Local.t1).i32const(WORK_SHIFT).op(I32.shrU).localSet(Local.t1);
+    e.b.br(e.depthOf('ran'));
+}
+
 /**
  * A `rep movs` or `rep stos` takes, per turn of its loop, every element that
  * lies wholly on the current page of each pointer the way DF goes (as far as
@@ -4823,7 +4857,7 @@ function bulkString(e, instruction){
             .localSet(pointer);
     }
     b.localGet(ecx).localGet(Local.t0).op(I32.sub).localSet(ecx);
-    b.br(e.depthOf('again'));
+    ranBulk(e);
     e.close();
 }
 
@@ -4835,8 +4869,7 @@ function bulkString(e, instruction){
  * the pointers moved by the whole run. A pointer past 4 GiB, an element
  * across a page, a flagged page, a copy whose destination lies just ahead of
  * its source the way it goes, and a `stos` of a value that is not one byte
- * repeated take the per-element path after it. No budget is looked at: long
- * mode counts a `rep` as one instruction, run whole.
+ * repeated take the per-element path after it.
  *
  * @param {E} e @param {Instruction} instruction
  * @param {number} step  the local holding the step, the element's size or its negative
@@ -4942,7 +4975,7 @@ function bulkRunLong(e, instruction, step){
             .op(I64.add).localSet(pointer);
     }
     b.localGet(rcx).localGet(Local.t0).op(I64.extendU).op(I64.sub).localSet(rcx);
-    b.br(e.depthOf('again'));
+    ranBulk(e);
     e.close();
 }
 
@@ -5016,6 +5049,12 @@ function bulkScan(e, instruction){
         .localGet(Local.pflags).op(I32.ne);
     b.brIf(e.depthOf('pass'));
     e.close();
+    // Many passed to the last with no stop: charged, an element an instruction's time whatever
+    // its size. The turn is ended where the element after them goes on.
+    b.localGet(Local.t0).i32const(WORK_ELEMENTS / 4).op(I32.geU);
+    e.openGuard('manyPassed');
+    e.chargeWork(Local.t0);
+    e.close();
     e.close();
     // The bytes passed, signed the way the step goes, then their magnitude.
     b.localGet(Local.addr).localGet(edi).op(I32.sub).localSet(Local.t0);
@@ -5087,6 +5126,7 @@ function stringInstruction(e, instruction){
         e.openLoop('again');
         b.localGet(ecx).op(pointerOps.eqz);
         b.brIf(e.depthOf('done'));
+        e.open('ran', EMPTY);
         if (bulky)
         {
             bulkString(e, instruction);
@@ -5226,7 +5266,22 @@ function stringInstruction(e, instruction){
             }
             b.brIf(e.depthOf('done'));
         }
-        b.br(e.depthOf('again'));
+        // The count's low bits come round once in so many; past a page passed over the turn may
+        // be over already.
+        b.localGet(ecx);
+        if (long)
+        {
+            b.op(I64.wrap);
+        }
+        b.i32const(WORK_ELEMENTS - 1).op(I32.and);
+        if (!long && compare && !fsSource)
+        {
+            b.i32const(0).op(I32.ne).localGet(Local.budget).i32const(0).op(I32.gtS).op(I32.and);
+        }
+        b.brIf(e.depthOf('again'));
+        b.i32const(WORK_ELEMENTS).localSet(Local.t1);
+        e.close();
+        goOnCharged(e, instruction);
         e.close();
         e.close();
         e.pending = null;

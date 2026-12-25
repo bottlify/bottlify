@@ -9,7 +9,8 @@
  * the budget is what the run has left, and what it took off since `origin` is
  * what it retired, so every write either takes instructions off it (a charge),
  * takes back what a callee left of it (`CallStack.BUDGET`), or ends it in
- * `endBudget`, which moves the origin by what it gives up.
+ * `endBudget`, which moves the origin by what it gives up. What is charged and is
+ * no instruction (`chargeWork`) moves the origin as far, or it would count as retired.
  *
  * A trap that ended the turn set the budget to zero and nothing else: the exit
  * charged the rest of the quantum as retired, and a thread whose calls ended
@@ -31,7 +32,7 @@ const WRITE = /\.local(?:Set|Tee)\(Local\.budget\)/g;
  * @param {string} text @param {string} name
  */
 function methodText(text, name){
-    const start = text.search(new RegExp(`\\n {4}${name}\\(\\)\\{`));
+    const start = text.search(new RegExp(`\\n {4}${name}\\([a-z]*\\)\\{`));
     const end = text.indexOf('\n    }\n', start);
     return start < 0 || end < 0 ? null : { start, end, text: text.slice(start, end) };
 }
@@ -39,12 +40,23 @@ function methodText(text, name){
 /** @type {string[]} */
 const problems = [];
 let writes = 0;
+let works = 0;
 for (const name of readdirSync(EMIT).filter(file=>file.endsWith('.js')
     && !file.endsWith('.test.js') && !file.endsWith('.itest.js')).sort())
 {
     // A checkout with CRLF line ends reads the same as one with LF.
     const text = readFileSync(`${EMIT}${name}`, 'utf8').replace(/\r\n/g, '\n');
     const ending = methodText(text, 'endBudget');
+    const work = methodText(text, 'chargeWork');
+    if (work !== null)
+    {
+        works++;
+        const body = work.text.replace(/\s+/g, '');
+        if (!body.includes("this.pushOrigin();b.localGet(units).op(I32.sub).storeAt('i32',origin)"))
+        {
+            problems.push(`${name}: chargeWork leaves the origin where it was`);
+        }
+    }
     for (const match of text.matchAll(WRITE))
     {
         writes++;
@@ -72,6 +84,10 @@ if (writes < 5)
 {
     problems.push(`found ${writes} writes of the budget:`
         + ' the shapes this script reads have changed');
+}
+if (works !== 1)
+{
+    problems.push(`found ${works} of chargeWork: the shapes this script reads have changed`);
 }
 if (problems.length > 0)
 {

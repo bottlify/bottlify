@@ -203,7 +203,7 @@ test('a store finishes reading shared input before its link can return the room'
         await Promise.all([large, small, first, second]);
         assert.deepEqual(store.getNow('large'), LARGE);
         assert.deepEqual(store.getNow('small'), SMALL);
-        assert.deepEqual(store.getNow('append'), Uint8Array.of(1, 2, 3, 4, 4, 4));
+        assert.deepEqual(readWhole(store, 'append').bytes, Uint8Array.of(1, 2, 3, 4, 4, 4));
     }
     finally
     {
@@ -219,71 +219,105 @@ test('a failed inflate on append gives the reservation back before starting a ne
         const store = createCacheTranslationStore(run, 'game', recordFrames);
         const name = `${recordsPrefixOf('game')}${fileNameOf('cut')}`;
         assert.ok(run.reader.put(name, Uint8Array.of(2, 64, 0, 0, 0, 1)));
-        await store.append('cut', SMALL);
+        // Laid together once every piece's place is taken, the record's own bytes are asked for.
+        for (let i = 0; i <= recordFrames.pieceKeys('cut').length; i++)
+        {
+            await store.append('cut', new Uint8Array(10).fill(i));
+        }
         assert.equal(store.stats().brokenBy, null);
-        assert.deepEqual(store.getNow('cut'), SMALL);
+        const parts = (/** @type {number} */ count)=>Uint8Array.from({ length: 10 * count },
+            (_, i)=>Math.floor(i / 10));
+        assert.deepEqual(store.getNow('cut'), parts(16));
+        assert.deepEqual(readWhole(store, 'cut'), { bytes: parts(17), pieces: 1 });
         await store.close();
         run.close();
     });
 
-test('a record grows by its additions, read whole', async()=>{
+/** A record and its pieces as whoever reads it lays them together.
+ * @param {ReturnType<typeof createCacheTranslationStore>} store @param {string} key */
+function readWhole(store, key){
+    const parts = [key, ...recordFrames.pieceKeys(key)].map(name=>store.getNow(name) ?? null);
+    return { bytes: Uint8Array.from(parts.flatMap(part=>[...part ?? []])),
+        pieces: parts.slice(1).filter(part=>part !== null).length };
+}
+/** What the keeper gave the disk. @param {Awaited<ReturnType<typeof runOn>>} run */
+const writtenBytes = run=>/** @type {any} */ (run.figures()).writtenBytes;
+
+test('a record grows by its additions, read whole with its pieces', async()=>{
     const run = await runOn(null);
     const store = createCacheTranslationStore(run, 'game', recordFrames);
     await store.append('blocks', Uint8Array.of(1, 2));
     await store.append('blocks', Uint8Array.of(3));
-    assert.deepEqual(store.getNow('blocks'), Uint8Array.of(1, 2, 3));
+    assert.deepEqual(readWhole(store, 'blocks').bytes, Uint8Array.of(1, 2, 3));
     // A record first put whole (compressed) and then added to.
     await store.put('map', LARGE.slice());
     await store.append('map', Uint8Array.of(9));
-    const whole = new Uint8Array(LARGE.length + 1);
-    whole.set(LARGE);
-    whole[LARGE.length] = 9;
-    assert.deepEqual(store.getNow('map'), whole);
+    assert.deepEqual(readWhole(store, 'map').bytes, Uint8Array.from([...LARGE, 9]));
+    assert.deepEqual(store.getNow('map'), LARGE, 'the record itself is as it was');
     run.close();
 });
 
-test('an addition is written behind the record in the cache, the record not copied out',
-    async()=>{
-        const run = await runOn(null);
-        const store = createCacheTranslationStore(run, 'game', recordFrames);
-        const part = new Uint8Array(256 << 10).map((_, i)=>i * 31);
-        await store.append('blocks', part);
-        // Bytes read out of shared memory into memory of our own while the record grows.
-        let out = 0;
-        const typed = Object.getPrototypeOf(Uint8Array).prototype;
-        const { slice, set } = typed;
-        /** @param {any[]} args */
-        typed.slice = function(...args){
-            const copy = slice.apply(this, args);
-            out += this.buffer instanceof SharedArrayBuffer ? copy.byteLength : 0;
-            return copy;
+test('an addition writes itself and not the record, and few pieces are ever there', async()=>{
+    const run = await runOn(createMemoryDirectory());
+    const store = createCacheTranslationStore(run, 'game', recordFrames);
+    const record = new Uint8Array(1 << 20).map((_, i)=>i * 31);
+    await store.append('blocks', record);
+    run.save();
+    const before = writtenBytes(run);
+    assert.ok(before >= record.length, 'the record is on the disk');
+    const part = 240;
+    for (let i = 0; i < 200; i++)
+    {
+        await store.append('blocks', new Uint8Array(part).fill(i));
+        run.save();
+        assert.ok(readWhole(store, 'blocks').pieces <= 16);
+    }
+    const written = writtenBytes(run) - before;
+    // Each of them once, and with the others each time the places are all taken.
+    assert.ok(written < 10 * 200 * part, `${written} bytes for ${200 * part} added`);
+    const { bytes } = readWhole(store, 'blocks');
+    assert.equal(bytes.length, record.length + 200 * part);
+    assert.deepEqual(bytes.subarray(0, record.length), record);
+    await store.close();
+    run.close();
+});
+
+test('additions of any length and number read as if each was laid behind the last, a run cut off'
+    + ' at any of them too', async()=>{
+    for (const seed of [1, 2, 3, 4])
+    {
+        let state = seed;
+        const next = (/** @type {number} */ below)=>{
+            state = Math.imul(state, 0x5bd1e995) + 0x3039 >>> 0;
+            return (state >>> 8) % below;
         };
-        /** @param {any} source @param {number} [offset] */
-        typed.set = function(source, offset){
-            const fromShared = source?.buffer instanceof SharedArrayBuffer;
-            if (fromShared && !(this.buffer instanceof SharedArrayBuffer))
+        const folder = createMemoryDirectory();
+        /** @type {number[]} */
+        let plain = [];
+        for (let start = 0; start < 5; start++)
+        {
+            const run = await runOn(folder);
+            const store = createCacheTranslationStore(run, 'game', recordFrames);
+            assert.deepEqual(readWhole(store, 'blocks').bytes, Uint8Array.from(plain),
+                `seed ${seed}, start ${start}`);
+            for (let k = next(60); k > 0; k--)
             {
-                out += source.byteLength;
+                const part = Uint8Array.from({ length: next(5) === 0 ? 0 : next(400) },
+                    ()=>next(256));
+                await store.append('blocks', part);
+                plain = plain.concat([...part]);
+                if (next(8) === 0)
+                {
+                    assert.deepEqual(readWhole(store, 'blocks').bytes, Uint8Array.from(plain));
+                }
             }
-            return set.call(this, source, offset);
-        };
-        try
-        {
-            await store.append('blocks', Uint8Array.of(7));
-            await store.append('blocks', Uint8Array.of(8));
+            // Written out, and nothing closed: the page has gone.
+            run.save();
+            start % 2 === 0 && await store.close();
+            run.close();
         }
-        finally
-        {
-            typed.slice = slice;
-            typed.set = set;
-        }
-        assert.equal(out, 0, 'bytes of the record copied out to grow it');
-        const whole = store.getNow('blocks');
-        assert.equal(whole?.length, part.length + 2);
-        assert.deepEqual([whole?.[1000], whole?.[part.length], whole?.[part.length + 1]],
-            [part[1000], 7, 8]);
-        run.close();
-    });
+    }
+});
 
 test('a record whose frame does not read is a miss, counted and let go of', async()=>{
     const run = await runOn(null);
@@ -718,4 +752,9 @@ test('no inflation room is a temporary miss and leaves the compressed record int
     assert.equal(store.stats().records, 1);
     await store.put('small', SMALL);
     assert.equal(store.withRecord('small', bytes=>bytes[0]), 1);
+});
+
+test('a record keeps the name it has on disk from earlier runs', ()=>{
+    assert.deepEqual(['', 'cork/1/b/401000/x-s', 'cork/1/b/0/blocks'].map(fileNameOf),
+        ['811c9dc501000193.cork', '3dc2a03022c75a2e.cork', '4aaf5f695e186f7f.cork']);
 });

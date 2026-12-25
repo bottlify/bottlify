@@ -218,6 +218,9 @@ const MODES = {
         went: ['evictions', 'module', 'formed'] },
     'whole batches at once': { cork: { coldMs: 0 }, drops: 0.01, went: ['evictions', 'module',
         'cut'] },
+    // Made anew each time: a loop's way in, formed with copies, is met again and again.
+    'whole batches at once, made anew': { cork: { relinkAfter: 0, coldMs: 0, store: null },
+        drops: 0.003, went: ['evictions'] },
     'what is cold': { cork: { ...APART, relinkAfter: 0, coldMs: 0.2 },
         went: ['evictedCold', 'module'] },
     'what is cold, relinked between': { cork: { ...GATHERED, coldMs: 0.2 },
@@ -242,7 +245,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
                 for (const [name, { cork, drops }] of Object.entries(MODES))
                 {
                     const { left, figures } = await run(seed, bits, { window, drops,
-                        cork: { ...cork, store: memoryTranslationStore() } });
+                        cork: { store: memoryTranslationStore(), ...cork } });
                     assert.deepEqual(left, wanted.left, `seed ${seed}, ${name}`);
                     const { evictions, evictedCold, relinked, translatedShare, returns } = figures;
                     const all = met[name] ??= {};

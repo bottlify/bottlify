@@ -105,6 +105,7 @@ import {
     x87Prologue, x87StoreRegisters, x87DropExact, instructionFacts,
 } from './x87.js';
 import { isX87 } from './x87-stack.js';
+import { atan2 } from '../host-math.js';
 
 /** @typedef {import('./workspace.js').Words} Words */
 /**
@@ -172,7 +173,7 @@ export const MARK_SHIFT = 16;
 /** The import object entries for `MATH_IMPORTS`. */
 export function mathImports(){
     return {
-        sin: Math.sin, cos: Math.cos, tan: Math.tan, atan2: Math.atan2,
+        sin: Math.sin, cos: Math.cos, tan: Math.tan, atan2,
         /** @param {number} x */
         exp2m1: x=>Math.expm1(x * Math.LN2),
         log2: Math.log2, log1p: Math.log1p, libm: libm(),
@@ -2290,6 +2291,10 @@ export class RegionEmitter extends Reused {
         this.serial = ++serials;
         /** Where in `controls` the outermost open guard is (`openGuard`), -1 for none. */
         this.guardAt = -1;
+        /** The outermost loop open within the block's code followed (`closeLoop`): its place among
+         * the controls or -1, and where the points stood at its start. */
+        this.loopAt = -1;
+        this.loopPoints = 0;
         /**
          * What the flag record holds at this point of the block, when known:
          * the unfolded kind and width code, or null when the block was
@@ -3209,6 +3214,11 @@ export class RegionEmitter extends Reused {
 
     /** @param {string} name */
     openLoop(name){
+        if (this.segment && this.loopAt < 0)
+        {
+            this.loopAt = this.controls.length;
+            this.loopPoints = this.pointWords;
+        }
         this.push(name);
         this.b.loop(EMPTY);
     }
@@ -3263,6 +3273,10 @@ export class RegionEmitter extends Reused {
         if (controls.length === this.guardAt)
         {
             this.guardAt = -1;
+        }
+        if (controls.length === this.loopAt)
+        {
+            this.closeLoop();
         }
         this.b.end();
     }
@@ -3617,6 +3631,26 @@ export class RegionEmitter extends Reused {
         b.localGet(Local.budget).op(I32.sub)
             .storeAt('i32', /** @type {number} */ (this.layout.origin));
         b.i32const(0).localSet(Local.budget);
+    }
+
+    /**
+     * Charges the turn for work one instruction does by the length of its operand: `units` of
+     * the budget, each about the time an instruction takes. They are not instructions, so the
+     * origin goes down with the budget and the count of what retired stays.
+     *
+     * @param {number} units  the local that holds them
+     */
+    chargeWork(units){
+        const { b, context, layout } = this;
+        const origin = /** @type {number} */ (layout.origin);
+        const work = layout.regs + CallStack.WORK;
+        b.localGet(Local.budget).localGet(units).op(I32.sub).localSet(Local.budget);
+        atState(context, b);
+        this.pushOrigin();
+        b.localGet(units).op(I32.sub).storeAt('i32', origin);
+        atState(context, b);
+        atState(context, b).loadAt('i32', work).localGet(units).op(I32.add)
+            .storeAt('i32', work);
     }
 
     /** The budget the run started with, which the state block keeps. */
@@ -5066,14 +5100,25 @@ export class RegionEmitter extends Reused {
      * hash's look. A copy runs from a return come back from outside the
      * region to the first jump back, and a region whose calls' returns came
      * back so (a ret to another call than the one waiting, a callee not yet
-     * translated) went through the hash on every such turn.
+     * translated) went through the hash on every such turn. With the x87 stack at
+     * another top than the function is compiled for, the hash is asked, as its key has the top.
      */
     rejoinAt(){
         const { b, rejoin } = this;
         for (const [address, label] of this.rejoins)
         {
             b.localGet(Local.eip).i32const(address).op(I32.eq);
+            if (this.x87.active)
+            {
+                b.localGet(Local.x87Top).i32const(this.entryTop).op(I32.eq).op(I32.and);
+            }
             this.openIf('rejoin');
+            if (this.context.check)
+            {
+                b.i32const(TransferPath.back).i32const(this.region.entry).localGet(Local.eip);
+                this.x87.active ? b.localGet(Local.x87Top) : b.i32const(-1);
+                b.i32const(address).i64const(this.entryLabel(label)).call(this.context.check.hook);
+            }
             b.i32const(label);
             for (let local = Local.budget; local < STATE_PARAMS; local++)
             {
@@ -6537,6 +6582,7 @@ export class RegionEmitter extends Reused {
         segment.frozen = false;
         segment.after = after;
         segment.entry = entry;
+        this.loopAt = -1;
         this.segment = segment;
         this.b.exposed = exposed;
         this.b.must = segment.must;
@@ -6638,6 +6684,24 @@ export class RegionEmitter extends Reused {
         this.points.set(at + STORES,
             kind === 'ret' ? RETURN_STORE : kind === 'full' ? FULL_STORE : 0);
         return at;
+    }
+
+    /**
+     * A loop within a block's code ends: a way out noted in it may be come to after a turn that
+     * wrote what the code writes past it.
+     */
+    closeLoop(){
+        const { points, segment } = this;
+        this.loopAt = -1;
+        if (segment === null || segment.entry)
+        {
+            return;
+        }
+        const written = this.snapshot(this.b.written) & 0xffff;
+        for (let at = this.loopPoints; at < this.pointWords; at += POINT_WORDS)
+        {
+            points.set(at + SNAPSHOT, points.get(at + SNAPSHOT) | written);
+        }
     }
 
     /**

@@ -62,18 +62,19 @@ export class StoredBlocks {
         return blocks.sorted() ? blocks : blocks.sortedCopy();
     }
 
-    /** @param {Map<number, number>} map  owner by block, both as `keyOf` packs them */
-    static fromMap(map){
-        const words = new Uint32Array(map.size * WORDS);
-        let at = 0;
-        for (const [block, owner] of map)
-        {
-            words[at] = Math.floor(block / 16);
-            words[at + 1] = Math.floor(owner / 16);
-            words[at + 2] = (block % 16) << 4 | owner % 16;
-            at += WORDS;
-        }
-        return new StoredBlocks(words).sortedCopy();
+    /** A block put after the rows of others, as `fromRows` reads them.
+     * @param {import('./record-words.js').WordPage} rows @param {number} eip
+     * @param {number} top @param {number} owner  its region's entry @param {number} ownerTop */
+    static putRow(rows, eip, top, owner, ownerTop){
+        rows.put(eip);
+        rows.put(owner);
+        rows.put(top << 4 | ownerTop);
+    }
+
+    /** Rows in any order, the last of a block's standing. The page stays the caller's.
+     * @param {import('./record-words.js').WordPage} rows */
+    static fromRows(rows){
+        return new StoredBlocks(rows.words.subarray(0, rows.next)).sortedCopy();
     }
 
     /** Whether each block is past the one before it. */
