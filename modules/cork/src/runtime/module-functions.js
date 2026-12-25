@@ -165,11 +165,9 @@ export class ModuleFunctions {
     }
 
     /**
-     * Puts region `region`'s functions into `m` after its others: each whole, its locals'
-     * declarations with its code, as the module has them, the functions they name written as
-     * `m` counts them. A module holds only the imports it calls (`Sections.keepCalled`), so one is
-     * found by its name, a function every module has first (the transfer) by its place after
-     * them; the hints past an index are moved by the bytes it grew or shrank.
+     * Puts region `region`'s functions into `m` after its others, whole, the functions they name
+     * written as `m` counts them: an import, of which a module holds only those it calls, by its
+     * name, a function every module has first (the transfer) by its place after them.
      *
      * @param {import('../wasm/encoder.js').ModuleBuilder} m @param {number} region
      * @returns {number}  the region's own function in `m`, its copies' the one after; -1 for no
