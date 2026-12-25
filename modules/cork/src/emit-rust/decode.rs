@@ -20,6 +20,9 @@ pub const OTHER: u8 = 5;
 pub const SEG: u8 = 6;
 /// A register of the x87 stack: ST(`reg`).
 pub const X87: u8 = 7;
+/// A vector register, and one of MMX.
+pub const XMM: u8 = 8;
+pub const MM: u8 = 9;
 
 /// The sizes of the memory forms that name their own, from form 0x91 on.
 const FIXED_SIZES: [u8; 6] = [2, 4, 8, 10, 28, 108];
@@ -101,6 +104,15 @@ pub struct Ins {
 }
 
 impl Ins {
+    pub fn operands(&self) -> &[Operand] {
+        &self.ops[..self.n as usize]
+    }
+
+    /// Whether an operand is of a kind.
+    pub fn names(&self, kind: u8) -> bool {
+        self.operands().iter().any(|operand| operand.kind == kind)
+    }
+
     /// The flags it writes or leaves undefined.
     pub fn changed(&self) -> u32 {
         (self.w | self.u) as u32
@@ -201,6 +213,11 @@ impl<R: FnMut(u32) -> u8> Cursor<'_, R> {
         }
         out
     }
+}
+
+/// A vector register or, by the form's fourth bit, one of MMX.
+fn vector(form: u8, reg: u32, size: u8) -> Operand {
+    Operand { kind: if form & 8 != 0 { MM } else { XMM }, size, reg: reg as i8, ..NONE }
 }
 
 fn register(index: u32, size: u8) -> Operand {
@@ -305,8 +322,7 @@ pub fn decode<R: FnMut(u32) -> u8>(read: &mut R, eip: u32) -> Decoded {
                     if class == 2 {
                         return Decoded::Refused;
                     }
-                    mmx |= class != 1 && form & 8 != 0;
-                    if class == 1 { register(m & 7, size) } else { Operand { kind: OTHER, ..NONE } }
+                    if class == 1 { register(m & 7, size) } else { vector(form, m & 7, size) }
                 } else if class == 0xc {
                     return Decoded::Refused;
                 } else {
@@ -357,10 +373,11 @@ pub fn decode<R: FnMut(u32) -> u8>(read: &mut R, eip: u32) -> Decoded {
                 odd |= segment;
                 Operand { size: FIXED_SIZES[(form & 15) as usize - 1], ..c.memory(!near) }
             }
-            0xa if form & 8 != 0 => {
+            0xa if form & !1 == 0xa8 => {
                 let reg = if form & 1 != 0 { c.modrm() as i8 & 7 } else { 0 };
                 Operand { kind: X87, size: 10, reg, ..NONE }
             }
+            0xa => vector(form, if form == 0xa0 { 0 } else { c.modrm() >> 3 & 7 }, size),
             0xd => {
                 if c.modrm() >> 3 & 7 > 5 {
                     return Decoded::Refused;
@@ -373,7 +390,7 @@ pub fn decode<R: FnMut(u32) -> u8>(read: &mut R, eip: u32) -> Decoded {
         };
         let one = Operand { fs: fs && one.kind == MEM, ..one };
         memory |= one.kind == MEM;
-        mmx |= form == 0xa7;
+        mmx |= one.kind == MM;
         odd |= matches!(one.kind, OTHER | SEG);
         if k == 0 && one.kind != SEG {
             main = one.size;

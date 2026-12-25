@@ -5,13 +5,14 @@
  */
 
 /**
- * Seeded 32-bit programs of integer instructions alone, or with the x87's among them: random
- * operands and addresses, forward and backward branches between instructions, calls and
+ * Seeded 32-bit programs of integer instructions alone, or with the x87's or SSE's among them:
+ * random operands and addresses, forward and backward branches between instructions, calls and
  * returns. The gate of an emitter that carries only part of the translator, which the mixed
  * pool of `sequences.js` seldom reaches.
  */
 
-import { X87 } from '../decode/table.js';
+import { ByMod, Group, Prefixed, THREE_BYTE_38, THREE_BYTE_3A, TWO_BYTE, X87 }
+    from '../decode/table.js';
 import { HALT, random } from './sequences.js';
 
 /** Every x87 instruction but `fbld`, which no emitter carries: its first byte, and its second or
@@ -31,6 +32,59 @@ const COMMON = ['fld', 'fld', 'fld', 'fild', 'fldz', 'fld1', 'fstp', 'fstp', 'fs
     'fmul', 'fadd', 'fsub', 'faddp', 'fmulp', 'fsubrp', 'fdivp', 'fcomp', 'fcomi', 'fnstsw',
     'fldcw', 'fchs'];
 
+/** Every form of an SSE instruction: the bytes before its ModRM, the row it takes there or -1, and
+ * whether it is of memory, of registers or of either.
+ * @typedef {{ op: string, bytes: number[], row: number, memory: boolean, register: boolean,
+ *     immediate: boolean }} VectorForm */
+/** @type {VectorForm[]} */
+const VECTOR_FORMS = [];
+const PREFIXES = /** @type {const} */ ({ '': [], '66': [0x66], 'f3': [0xf3], 'f2': [0xf2] });
+
+/** The forms under a place in the decoder's maps.
+ * @param {any} entry @param {number[]} prefix @param {number[]} bytes @param {number} row
+ * @param {boolean} memory @param {boolean} register */
+function vectorForms(entry, prefix, bytes, row, memory, register){
+    if (entry instanceof Prefixed)
+    {
+        Object.entries(PREFIXES).forEach(([key, own])=>vectorForms(
+            /** @type {any} */ (entry).variants[key], [...own], bytes, row, memory, register));
+        return;
+    }
+    if (entry instanceof Group)
+    {
+        entry.entries.forEach((one, k)=>vectorForms(one, prefix, bytes, k, memory, register));
+        return;
+    }
+    if (entry instanceof ByMod)
+    {
+        vectorForms(entry.memory, prefix, bytes, row, true, false);
+        vectorForms(entry.register, prefix, bytes, row, false, true);
+        return;
+    }
+    const forms = /** @type {string[]} */ (entry?.forms ?? []);
+    if (!/mxcsr$/.test(entry?.op) && !forms.some(form=>/^[VWU]/.test(form))
+        || forms.some(form=>/^[PQN]/.test(form)) || /^pcmp.str/.test(entry.op))
+    {
+        // MMX's, and the string compares, are the JavaScript's.
+        return;
+    }
+    VECTOR_FORMS.push({ op: entry.op, bytes: [...prefix, ...bytes], row,
+        memory: memory && forms.some(form=>/^[EMW]/.test(form)),
+        register: register && !forms.some(form=>form[0] === 'M'),
+        immediate: forms.includes('Ib') });
+}
+for (const [map, escape] of /** @type {[any[], number[]][]} */ (
+    [[TWO_BYTE, [0x0f]], [THREE_BYTE_38, [0x0f, 0x38]], [THREE_BYTE_3A, [0x0f, 0x3a]]]))
+{
+    map.forEach((entry, k)=>vectorForms(entry, [], [...escape, k], -1, true, true));
+}
+export const VECTOR_OPS = [...new Set(VECTOR_FORMS.map(({ op })=>op))];
+/** What compiled code is mostly made of, the low lanes' forms above all. */
+const VECTOR_COMMON = ['movss', 'movss', 'movss', 'movsd', 'movsd', 'movaps', 'movaps', 'movdqa',
+    'addss', 'mulss', 'subss', 'divss', 'addsd', 'mulsd', 'sqrtss', 'xorps', 'pxor', 'shufps',
+    'cvtsi2ss', 'cvttss2si', 'cvtss2sd', 'cvtsd2ss', 'movd', 'maxss', 'minss'];
+const COMPARES = ['comiss', 'ucomiss', 'comisd', 'ucomisd'];
+
 const ALU = [0, 1, 2, 3, 4, 5, 6, 7];
 
 /** @param {number} value */
@@ -43,9 +97,10 @@ const dword = value=>[value & 0xff, value >>> 8 & 0xff, value >>> 16 & 0xff, val
  * @param {number} [length]  its instructions, chosen by the seed where not given
  * @param {number} [x87]  the share of them that are the x87's
  * @param {number} [rest]  and that compilers write less often
+ * @param {number} [vectors]  and that are SSE's
  * @returns {Uint8Array}
  */
-export function integerProgram(seed, length, x87 = 0, rest = 0){
+export function integerProgram(seed, length, x87 = 0, rest = 0, vectors = 0){
     const next = random(seed);
     /** @param {number} n */
     const below = n=>Math.floor(next() * n);
@@ -123,6 +178,15 @@ export function integerProgram(seed, length, x87 = 0, rest = 0){
         const { escape, second, memory: held } = among[below(among.length)];
         return [escape, ...held ? memory(second) : [second]];
     };
+    /** An SSE instruction, of the operations given or any. @param {string[]} [among] */
+    const vectorItem = (among = next() < 0.5 ? VECTOR_COMMON : VECTOR_OPS)=>{
+        const op = among[below(among.length)];
+        const forms = VECTOR_FORMS.filter(form=>form.op === op);
+        const { bytes, row, memory: held, register, immediate } = forms[below(forms.length)];
+        const reg = row >= 0 ? row : written();
+        return [...bytes, ...held && (!register || next() < 0.4) ? memory(reg)
+            : [0xc0 | reg << 3 | written()], ...immediate ? [below(256)] : []];
+    };
     /** x87 code that leaves the stack as deep as it was, past `HELD` values under it, as an
      * expression's is: floats loaded, moved, computed and stored. */
     const expression = ()=>{
@@ -164,6 +228,22 @@ export function integerProgram(seed, length, x87 = 0, rest = 0){
         if (x87 > 0 && next() < x87)
         {
             items.push(next() < expressions ? expression() : x87Item());
+            continue;
+        }
+        if (vectors > 0 && next() < vectors)
+        {
+            if (next() < 0.8)
+            {
+                items.push(vectorItem());
+                continue;
+            }
+            // A compare and the branch it is for, with or without code of the block's between.
+            items.push(vectorItem(COMPARES));
+            for (let between = below(3); between > 0; between--)
+            {
+                items.push(vectorItem(VECTOR_COMMON));
+            }
+            items.push({ cc: below(16), to: below(count + 1), near: false });
             continue;
         }
         const wide = next() < 0.8 ? 1 : 0;

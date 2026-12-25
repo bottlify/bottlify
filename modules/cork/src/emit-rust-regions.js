@@ -111,7 +111,8 @@ export function rustEmitter(memory, place, { room, module, counts = false } = {}
             | (context.features.defaultNaNNegative ? 0 : 2048)
             | (precision === 'narrow' && options.floats ? 4096 : 0)
             | (context.atomic === true ? 8192 : 0) | (context.features.tailCalls ? 16384 : 0)
-            | (context.features.armHost === true ? 1 << 19 : 0),
+            | (context.features.armHost === true ? 1 << 19 : 0)
+            | (context.features.armHost ?? !context.features.defaultNaNNegative ? 1 << 20 : 0),
         layout.ramBase, layout.ramSize, pageFlagsAt(layout), mmuAt(layout), usedAt(layout),
         layout.tables + Tables.STALE_LOW, layout.regs, (layout.runTop ?? 0) - layout.regs,
         context.stateBase ?? 0, context.tablesBase ?? 0, context.materialise, context.codeHit,
@@ -290,7 +291,7 @@ export function rustEmitter(memory, place, { room, module, counts = false } = {}
                     opcodeText(view[relaxed + 2 * k]), view[relaxed + 2 * k + 1]])),
             instructions: words[Answer.INSTRUCTIONS], cut, closed, entryTop,
             loops: words[Answer.LOOPS], x87Guards: words[36],
-            x87RelaxedReads: words[37], fusedCompares: words[38],
+            x87RelaxedReads: words[37], fusedCompares: words[Answer.FUSED],
             folds: words[Answer.FOLDS], stackProofs: words[Answer.STACK_PROOFS] | 0 };
     };
 

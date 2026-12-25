@@ -12,6 +12,7 @@ use crate::arena::{Arena, Vek, T};
 use crate::decode::{Ins, Operand, IMM, MEM, REG, REL, NONE};
 use crate::edges::{Edges, RESET, WINDOW};
 use crate::shape::{Kind, Region};
+use crate::simd;
 use crate::tables::*;
 use crate::x87;
 use crate::x87_stack::is_x87;
@@ -120,7 +121,8 @@ impl Values {
             }
             CLD | STD => return,
             // What the planner has no word for may have done anything.
-            SAL | HLT | OUT | LEAVE | XCHG | XADD | CMPXCHG | BTS | BTR | BTC => {
+            _ if matches!(one.op, SAL | HLT | OUT | LEAVE | XCHG | XADD | CMPXCHG | BTS | BTR | BTC)
+                || SIMD.contains(&one.op) && !simd::is_followed(one) => {
                 (0..REGS as i8).for_each(|r| self.bump(r));
                 return;
             }
@@ -169,6 +171,9 @@ fn access_of(one: &Ins) -> u8 {
         return 0;
     }
     let source = OPERAND + at as u8;
+    if SIMD.contains(&op) {
+        return simd::access_of(one, at).map_or(0, |store| if store { source | STORE } else { source });
+    }
     if X87.contains(&op) {
         return x87::access_of(op).map_or(0, |store| if store { source | STORE } else { source });
     }

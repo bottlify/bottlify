@@ -179,6 +179,7 @@ impl Emitter<'_> {
                 self.finish_write(dst, offset, false);
             }
             op if X87.contains(&op) => self.emit_x87(live),
+            op if SIMD.contains(&op) => self.emit_simd(live),
             other if other == IMUL || REST.contains(&other) => self.rest(&one, live),
             other => self.nope(crate::Why::Operation, other as u32),
         }

@@ -9,7 +9,7 @@
 //! read from.
 
 use crate::arena::{Arena, Vek, T};
-use crate::decode::{decode, Decoded, Ins, Operand, IMM, MEM, NONE, REG, REL};
+use crate::decode::{decode, Decoded, Ins, Operand, IMM, MEM, MM, NONE, REG, REL};
 use crate::shape::{Block, Exit, Kind, Region, Table};
 use crate::stops::{stops_of, Held};
 use crate::tables::*;
@@ -1119,6 +1119,7 @@ impl Former {
 /// The forms of the slice's operations it leaves out.
 pub fn outside(one: &Ins) -> bool {
     match one.op {
+        _ if one.names(MM) => true,
         OUT => one.opcode != 0xef || one.ops[1].size != 4,
         CALL | JMP | RET | JCC => one.narrow || one.rep && one.op != RET,
         _ => false,
