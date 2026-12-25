@@ -31,9 +31,6 @@ import { dibPitch, viewOf } from './surface.js';
  * @typedef {import('./contract.js').Rect} Rect
  * @typedef {{ buffer: number, pitch: number, bitCount: number, palette: null,
  *     width: number, height: number, surface: import('./contract.js').Surface }} HeldSurface
- * @typedef {{ of: import('./contract.js').Surface, left: number, top: number, right: number,
- *     bottom: number, view: import('./contract.js').Surface }} WindowView
- * @typedef {HeldSurface & { retired: boolean, views: WindowView[] }} HeldWindow
  * @typedef {{ readonly hwnd: number, readonly rect: Rect, readonly shown: boolean,
  *     readonly shape: readonly Rect[] }} ComposedWindow
  */
@@ -54,9 +51,6 @@ const sameRect = (a, b)=>a.left === b.left && a.top === b.top && a.right === b.r
  *        to top: one list, never written to, while none of them moves or changes.
  */
 export function createScreen(options){
-    /** How many views of a window's surface are kept: its client area's, the whole's, a few
-     * children's. */
-    const VIEWS_KEPT = 8;
     const free = options.free ?? (()=>{});
     const DETACHED = new Uint8Array(0);
     /** A row between two surfaces that share no view. */
@@ -172,12 +166,10 @@ export function createScreen(options){
      * and every view of it then reads as detached, which has a context bound
      * to it take a view again before its next draw.
      *
-     * `views` are those contexts were last given of it (`viewOn`).
-     *
-     * @type {Map<number, HeldWindow>}
+     * @type {Map<number, HeldSurface & { retired: boolean }>}
      */
     const windows = new Map();
-    /** @param {HeldWindow} held */
+    /** @param {HeldSurface & { retired: boolean }} held */
     const retire = held=>{
         held.retired = true;
         free(held.buffer);
@@ -202,7 +194,7 @@ export function createScreen(options){
         {
             return null;
         }
-        const next = { ...made, retired: false, views: [] };
+        const next = { ...made, retired: false };
         if (held)
         {
             copyRows(held, 0, 0, next, 0, 0,
@@ -357,42 +349,12 @@ export function createScreen(options){
             return null;
         }
         const bounds = dc.bounds ?? owner.rect;
-        return viewOn(held, bounds.left - owner.rect.left, bounds.top - owner.rect.top,
-            bounds.right - owner.rect.left, bounds.bottom - owner.rect.top);
-    };
-
-    /**
-     * A view of a window's surface, the one made before where it is still of that surface: a
-     * program that takes a context every frame takes the same place in it, and nobody writes
-     * to a view but through it.
-     *
-     * @param {HeldWindow} held @param {number} left @param {number} top
-     * @param {number} right @param {number} bottom
-     */
-    const viewOn = (held, left, top, right, bottom)=>{
-        const { surface: under, views } = held;
-        for (let at = 0; at < views.length; at++)
-        {
-            const one = views[at];
-            if (one.of === under && one.left === left && one.top === top
-                && one.right === right && one.bottom === bottom)
-            {
-                return one.view;
-            }
-        }
-        if (views.length === VIEWS_KEPT || (views.length > 0 && views[0].of !== under))
-        {
-            views.length = 0;
-        }
-        const view = newView(held, under, { left, top, right, bottom });
-        views.push({ of: under, left, top, right, bottom, view });
-        return view;
-    };
-    /** @param {HeldWindow} held @param {import('./contract.js').Surface} under
-     * @param {Rect} rect */
-    const newView = (held, under, rect)=>{
-        const view = viewOf(under, rect);
+        const view = viewOf(held.surface, {
+            left: bounds.left - owner.rect.left, top: bounds.top - owner.rect.top,
+            right: bounds.right - owner.rect.left, bottom: bounds.bottom - owner.rect.top,
+        });
         const bytes = view.bytes;
+        const under = held.surface;
         Object.defineProperty(view, 'bytes', { get: ()=>(held.retired ? DETACHED : bytes) });
         return Object.assign(view, { stands: ()=>!held.retired && !!under.stands?.() });
     };
