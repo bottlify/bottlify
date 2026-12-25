@@ -18,6 +18,7 @@
  * shape the emitter turns into one wasm function.
  */
 
+import { hashText, sameHash } from './region-hash.js';
 import { atWorkspaceEnd, openTables, closeTables, i32Room, i32Table, lastingI32Table,
     workspaceTranslation }
     from './emit/workspace.js';
@@ -121,6 +122,8 @@ import { IDENTITY, StackFold, stackEffect } from './emit/x87-stack.js';
  *                                       ones a worker forming it again may, and no others
  * @property {SwitchTable[]} [tables]    the switch tables its jumps go through, read as data
  * @property {string} hash               of the decoded bytes, for the cache
+ * @property {number} [hashHigh]         of one formed `once`: the hash as its words, the text
+ * @property {number} [hashLow]          made of them when it is asked for (`region-hash.js`)
  * @property {{ start: number, bytes: Uint8Array }[]} [sources]  every byte forming read, as
  *                                       it read them: its blocks, and what it looked at past
  *                                       them -- a callee, a jump's target, a table
@@ -1688,7 +1691,9 @@ class Lent {
     notes = new Notes(NO_ROWS, NO_MARKS);
     /** @type {Region & Pick<import('./runtime/summary.js').SummedRegion, 'made' | 'madeTop'>} */
     region = { entry: 0, blocks: this.blocks, entries: this.entries, bytes: 0, pages: this.pages,
-        reads: this.touched, formable: this.granted, tables: NO_TABLES, hash: '',
+        reads: this.touched, formable: this.granted, tables: NO_TABLES, hashHigh: 0, hashLow: 0,
+        get hash(){ return hashText(/** @type {number} */ (this.hashHigh),
+            /** @type {number} */ (this.hashLow)); },
         sources: undefined, refused: NO_REFUSED, spans: undefined, read: undefined,
         stops: undefined, full: undefined, moved: undefined, bases: undefined, mode: undefined,
         forming: 0, made: undefined, madeTop: undefined };
@@ -2230,15 +2235,91 @@ const readerOf = region=>region.read ?? readOf(region.sources ?? []);
  * A region with other blocks. Its fields by name: one standing on its record answers them by
  * getters, which a spread leaves out. The type refuses a field of `Region` not named here.
  * @param {Region} region @param {Block[]} blocks
- * @returns {Region & Record<keyof Region, unknown>}
+ * @param {OtherBlocks} [into]  the record to answer in, one of an emitter's own
+ * @returns {Region}
  */
-export function withBlocks(region, blocks){
-    return { blocks, entry: region.entry, entries: region.entries, bytes: region.bytes,
-        pages: region.pages, reads: region.reads, formable: region.formable,
-        tables: region.tables, hash: region.hash, sources: region.sources,
-        refused: region.refused, bases: region.bases, stops: region.stops, mode: region.mode,
-        full: region.full, moved: region.moved, read: region.read, spans: region.spans,
-        forming: region.forming };
+export function withBlocks(region, blocks, into = new OtherBlocks()){
+    into.whole = region;
+    into.blocks = blocks;
+    into.entry = region.entry;
+    into.entries = region.entries;
+    into.bytes = region.bytes;
+    into.pages = region.pages;
+    into.reads = region.reads;
+    into.formable = region.formable;
+    into.tables = region.tables;
+    into.sources = region.sources;
+    into.refused = region.refused;
+    into.bases = region.bases;
+    into.stops = region.stops;
+    into.mode = region.mode;
+    into.full = region.full;
+    into.moved = region.moved;
+    into.read = region.read;
+    into.spans = region.spans;
+    into.forming = region.forming;
+    return into;
+}
+
+/** @implements {Record<keyof Region, unknown>} */
+export class OtherBlocks {
+    /** The region it is but for the blocks, null for none now. @type {Region | null} */
+    whole = null;
+    /** @type {Block[]} */
+    blocks = NO_BLOCKS;
+    entry = 0;
+    entries = NO_TARGETS;
+    bytes = 0;
+    /** @type {Pages} */
+    pages = NO_PAGES;
+    /** @type {Region['reads']} */
+    reads = undefined;
+    /** @type {Region['formable']} */
+    formable = undefined;
+    /** @type {Region['tables']} */
+    tables = undefined;
+    /** @type {Region['sources']} */
+    sources = undefined;
+    refused = NO_REFUSED;
+    /** @type {Region['bases']} */
+    bases = undefined;
+    /** @type {Region['stops']} */
+    stops = undefined;
+    /** @type {Region['mode']} */
+    mode = undefined;
+    /** @type {Region['full']} */
+    full = undefined;
+    /** @type {Region['moved']} */
+    moved = undefined;
+    /** @type {Region['read']} */
+    read = undefined;
+    /** @type {Region['spans']} */
+    spans = undefined;
+    /** @type {Region['forming']} */
+    forming = undefined;
+
+    get hash(){
+        return this.whole?.hash ?? '';
+    }
+
+    get hashHigh(){
+        return this.whole?.hashHigh;
+    }
+
+    get hashLow(){
+        return this.whole?.hashLow;
+    }
+
+    /** Lets go of the region. */
+    clear(){
+        this.whole = null;
+        this.blocks = NO_BLOCKS;
+        this.entries = NO_TARGETS;
+        this.pages = NO_PAGES;
+        this.refused = NO_REFUSED;
+        this.reads = this.formable = this.tables = this.sources = this.bases = this.stops
+            = this.mode = this.read = this.spans = undefined;
+    }
 }
 
 /**
@@ -2272,7 +2353,7 @@ export function withRecords(region, form, targets){
     const again = formRegion(readerOf(region), region.entry, { ...form,
         records: true, translatable: address=>formable.has(address >>> 12),
         ...formedWith(formationOf(region, targets)) });
-    return again.hash === region.hash ? again : null;
+    return sameHash(again, region) ? again : null;
 }
 
 /**
@@ -3611,7 +3692,8 @@ function newForming(){
         }
         const usedHelpers = helpersOf(ordered);
         // The hash reads the code again, through `read`: its spans are the region's too.
-        const hash = hashBlocks(read, ordered, tables, usedHelpers);
+        hashBlocks(read, ordered, tables, usedHelpers);
+        const hashHigh = laneWord(2), hashLow = laneWord(0);
         const stopsKept = waiting.length + shut.length === 0 ? stopped
             : unionOf(stopped ?? NO_TARGETS, waiting, shut);
         const pages = borrowed ? NO_PAGES : lent === null ? new PageSet() : lent.pages;
@@ -3624,7 +3706,8 @@ function newForming(){
         if (lent === null)
         {
             region = { entry, blocks: ordered, entries, bytes, pages, reads: touched,
-                formable: granted, tables, hash, sources: sourcesOf(),
+                formable: granted, tables, hash: hashText(hashHigh, hashLow),
+                sources: sourcesOf(),
                 refused: refused ?? NO_REFUSED };
         }
         else
@@ -3638,7 +3721,8 @@ function newForming(){
             region.reads = touched;
             region.formable = granted;
             region.tables = tables;
-            region.hash = hash;
+            region.hashHigh = hashHigh;
+            region.hashLow = hashLow;
             region.refused = refused ?? NO_REFUSED;
             region.stops = region.full = region.moved = region.bases = region.mode = undefined;
             // What was kept of the one before it (`summaryOf`).
@@ -3877,7 +3961,8 @@ const NO_SLOTS = Object.freeze([]);
  * @returns {string}
  */
 export function hashRegion(read, { blocks, tables = [] }){
-    return hashBlocks(read, blocks, tables, helpersOf(blocks));
+    hashBlocks(read, blocks, tables, helpersOf(blocks));
+    return lanesText();
 }
 
 /** Forming already knows the helpers whose pages it must watch.
@@ -3918,7 +4003,6 @@ function hashBlocks(read, blocks, tables, helpers){
         mixLanes(0x48);
         mixBytes(read, address, address + length);
     }
-    return laneText(2) + laneText(0);
 }
 
 /** @param {(address: number) => number} read @param {number} start @param {number} end */
@@ -4006,7 +4090,7 @@ export function hashOfPlan(read, { spans, named, tables, helpers }){
             mixLanes(read(byte));
         }
     }
-    return laneText(2) + laneText(0);
+    return lanesText();
 }
 
 /**
@@ -4046,12 +4130,15 @@ export function mixLanes(byte){
     LANES[4] = LANES[4] + 1 & 0x3fffffff;
 }
 
-/** @param {number} at @returns {string} */
-export function laneText(at){
-    return LANES[at].toString(16).padStart(4, '0') + LANES[at + 1].toString(16).padStart(4, '0');
+/** @param {number} at */
+export function laneWord(at){
+    return LANES[at] << 16 | LANES[at + 1];
 }
 
-/** Whether the lanes are those of a hash's text (`laneText` of the second, then the first): one
+/** The hash mixed since `startLanes`. */
+export const lanesText = ()=>hashText(laneWord(2), laneWord(0));
+
+/** Whether the lanes are those of a hash's text (`lanesText`): one
  * compared for every region met is made no text for. @param {string} hash @returns {boolean} */
 export function lanesAre(hash){
     for (let k = 0; k < 16; k++)

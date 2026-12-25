@@ -16,6 +16,7 @@
  */
 
 import { formRegion, formShared, basesBy, instructionCount, releaseBlocks } from '../region.js';
+import { hashText, highOf, lowOf } from '../region-hash.js';
 import { knownBy, noteStops } from './by-function.js';
 import { createClaims } from './claims.js';
 import { withCodeMap } from './code-maps.js';
@@ -74,7 +75,8 @@ const LOW_PAGES = 2 ** 32 / GUEST_PAGE;
  * What came of one: the region's summary, or why there is none, `covered` by another of the
  * batch, or of another not published yet, `nothing` to translate there, or `unformed` where
  * no callee it was to be formed again with could be.
- * @typedef {{ entry: number, entryTop: number, hash: string, x87: boolean, missed?: Missed,
+ * @typedef {import('../region-hash.js').Hashed & { entry: number, entryTop: number,
+ *     x87: boolean, missed?: Missed,
  *     summary: import('./summary.js').RegionSummary, stops?: number[],
  *     bases?: [number, number][], refused: [string, number][] }
  *     | { entry: number, entryTop: number, missed?: Missed,
@@ -142,9 +144,10 @@ const NO_REFUSED = [];
 /** What is told of a region made and the job it is emitted by, in one: a batch's are the next
  * one's too, as a translator writes the first out and emits by the second before it.
  * @typedef {Extract<First, { hash: string }> & import('./emit-built.js').RelinkJob
- *     & { formable: number[] }} Made */
+ *     & { formable: number[], hashHigh: number, hashLow: number }} Made */
 /** @returns {Made} */
-const newRecord = ()=>({ entry: 0, entryTop: 0, hash: '', x87: false, summary: NO_SUMMARY,
+const newRecord = ()=>({ entry: 0, entryTop: 0, hashHigh: 0, hashLow: 0,
+    get hash(){ return hashText(this.hashHigh, this.hashLow); }, x87: false, summary: NO_SUMMARY,
     refused: NO_REFUSED, copies: false, checked: false, formable: [], frameFallback: undefined,
     ownWindows: undefined, precision: undefined, floats: undefined, stops: undefined,
     bases: undefined, missed: undefined, targets: undefined });
@@ -394,7 +397,7 @@ class Batch {
         const job = this.all[index];
         const { entry, entryTop } = job;
         const x87 = usesX87(region);
-        const { hash, stops: given, bases, refused } = region;
+        const { stops: given, bases, refused } = region;
         const reads = /** @type {import('../page-set.js').PageSet} */ (region.reads);
         const formable = /** @type {import('../page-set.js').PageSet} */ (region.formable);
         for (let i = 0; i < reads.size; i++)
@@ -404,7 +407,8 @@ class Batch {
         const one = RECORDS[this.made.length] ??= newRecord();
         one.entry = entry;
         one.entryTop = entryTop;
-        one.hash = hash;
+        one.hashHigh = highOf(region);
+        one.hashLow = lowOf(region);
         one.x87 = x87;
         one.summary = summary;
         one.refused = refused.size === 0 ? NO_REFUSED : [...refused];

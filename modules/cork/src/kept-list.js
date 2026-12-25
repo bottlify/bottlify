@@ -27,3 +27,32 @@ export class KeptList {
         this.length = 0;
     }
 }
+
+/**
+ * Lists of a length known before they are filled, one kept for each length asked for: a list
+ * made longer and shorter by its `length` would give its room up and take it again.
+ * @template T
+ */
+export class ListsByLength {
+    /** @type {(T[] | undefined)[]} */
+    lists = [];
+    /** Those lent, and how many. @type {T[][]} */
+    lent = [];
+    count = 0;
+
+    /** What it holds is the last one's until it is written. @param {number} length
+     * @returns {T[]}  of this length, the asker's until `clear`; one at a time of a length */
+    of(length){
+        const list = this.lists[length] ??= new Array(length);
+        this.lent[this.count++] = list;
+        return list;
+    }
+
+    /** What they held is let go of. */
+    clear(){
+        while (this.count > 0)
+        {
+            this.lent[--this.count].fill(/** @type {any} */ (undefined));
+        }
+    }
+}

@@ -70,7 +70,7 @@ import {
     HOST_OPS, MADE, RARE, FAR, FIXED_FRAME_MISS, FRAME_REACH, STACK_FRAME_MISS, fixedEnd,
 } from './memory.js';
 import { RegisterValues } from './register-values.js';
-import { KeptList } from '../kept-list.js';
+import { KeptList, ListsByLength } from '../kept-list.js';
 import { importHelpers } from './helpers.js';
 import { LONG_SCRATCH, WIDTH_32, registerLocal, shiftCountMask, widthOf } from './width.js';
 import { atState, atTables, baseOf, importBases, intoState, intoTables, memory64Of, mmuAt,
@@ -100,7 +100,8 @@ const I32_EXTEND16_S = 0xc1;
 const I64_REINTERPRET_F64 = 0xbd;
 import { BlockEdges, FLAGS, JUMP, TEST } from './edges.js';
 import { owedInto, owesBytes, touch, writesLow } from './low-bytes.js';
-import { SITE, callsOut, guestOf, inlineReturns, sited, withBlocks } from '../region.js';
+import { OtherBlocks, SITE, callsOut, guestOf, inlineReturns, sited, withBlocks }
+    from '../region.js';
 import {
     analyseX87, floatCondition, prepareX87, sameState, x87BlockEnd, x87BlockStart,
     x87Edge, x87EntryCheck, x87Epilogue, x87LoadRegisters, x87Normalise,
@@ -2134,6 +2135,10 @@ class Ranges {
 /** The lists of a region's emitting, which its emitter keeps for the next one's: each region had
  * them anew. Emptied they hold neither a region nor a table of the run's memory. */
 class KeptLists {
+    /** The region in its emitting order (`inOrder`). */
+    ordered = new OtherBlocks();
+    /** @type {ListsByLength<import('../region.js').Block>} */
+    lists = new ListsByLength();
     controls = new Controls();
     callSites = new CallSites();
     deferred = new Fixups();
@@ -2184,6 +2189,8 @@ class KeptLists {
 
     clear(){
         this.layout.clear();
+        this.ordered.clear();
+        this.lists.clear();
         this.planning.sources = this.planning.edges = this.planning.returns = undefined;
         this.heads.size > 0 && this.heads.clear();
         this.walk.clear();
@@ -2263,16 +2270,15 @@ const EMITTERS = [];
 const SPARE_EMITTERS = 2;
 
 /** A region's blocks in the order they are emitted. @param {import('../region.js').Region} region
- * @param {Words} order */
-function inOrder(region, order){
+ * @param {Words} order @param {KeptLists} kept */
+function inOrder(region, order, kept){
     const { blocks } = region;
-    /** @type {import('../region.js').Block[]} */
-    const ordered = new Array(blocks.length);
+    const ordered = kept.lists.of(blocks.length);
     for (let i = 0; i < blocks.length; i++)
     {
         ordered[i] = blocks[order[i]];
     }
-    return withBlocks(region, ordered);
+    return withBlocks(region, ordered, kept.ordered);
 }
 
 /** @param {RegionEmitter} e */
@@ -2389,7 +2395,6 @@ export class RegionEmitter extends Reused {
         this.selfIndex = -1;
         /** The region's own function, in the function of its copies (`rejoinAt`). */
         this.rejoin = rejoin;
-        /** `shapeCut`, once asked. @type {Set<number> | undefined} */
         /** Where the entry's block is among the region's, -1 for not looked for (`shapeCut`). */
         this.entryAt = -1;
         /** In the function of the copies, by address: the loop heads it goes back to, by the
@@ -2410,7 +2415,7 @@ export class RegionEmitter extends Reused {
         // A structured region's blocks in the order they are emitted, which
         // is their labels' order too.
         this.region = planned?.region ?? (!this.structure.reordered
-            ? region : inOrder(region, this.structure.order));
+            ? region : inOrder(region, this.structure.order, this.kept));
         /** The planning of the region's x87 (`analyseX87`). */
         this.x87Plan = planned !== null ? planned.x87
             : analyseX87(this.region, context.leaveOut, entryTop, checked, this.callReturn,
