@@ -33,6 +33,8 @@ export const keyOf = (eip, top)=>eip * 16 + top;
  * (`slotOf` in interp-wasm.c) probe with. A block of 8 KB of code has 1024 slots of its own,
  * three pages, where its entries are spread; the blocks are spread over the hash. So a hash
  * takes memory by the code a program met, where one spread whole had all of its 12 MB in use.
+ * The interpreter stops at an entry of any x87 top: it enters none, and what does, the transfer
+ * or the host (`entryOf`), compares the top.
  *
  * @param {number} eip @param {number} [shift]  32 less the bits of a slot's number, 22 at most
  */
