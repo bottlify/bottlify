@@ -939,6 +939,7 @@
   "cork/src/runtime/record-frame.js",
   "cork/src/runtime/region-facts.js",
   "cork/src/runtime/region-words.js",
+  "cork/src/runtime/sent-places.js",
   "cork/src/runtime/spare-pages.js",
   "cork/src/runtime/stored-functions.js",
   "cork/src/runtime/summary.js",

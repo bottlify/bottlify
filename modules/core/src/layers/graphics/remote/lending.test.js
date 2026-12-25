@@ -678,7 +678,7 @@ test('in a bottle of 256 MB, whose stash grows by steps, the largest lend is rea
     const run = await createMemory({ memory: { hot: 256 * MIB } });
     const lending = placeLending(run);
     assert.equal(lending.stash, 2 * STASH_BYTES);
-    const length = STASH_BYTES + MIB;
+    const length = 2 * STASH_BYTES + MIB;
     const at = run.place(length);
     const ram = new Uint8Array(run.memory.buffer, at, length);
     const lender = createLender({ lending, identity: run.identity, run, ramAt: at, ramBytes: length,

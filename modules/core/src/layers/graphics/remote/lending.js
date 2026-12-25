@@ -164,11 +164,14 @@ function placeIn(table, base, address, length){
 }
 
 /**
- * A lending placed in the run's memory; the played side gives it back at its close. `watch`:
- * the place after it where the played side says what it does while a wait is on
+ * A lending and the place after it where the played side says what it does while a wait is on
  * (`worker-watch.js`).
  *
  * @typedef {import('@bottlify/cellar').LendingMemory & { watch?: number }} Lending
+ */
+/**
+ * A lending placed in the run's memory; the played side gives it back at its close.
+ *
  * @param {{ memory: WebAssembly.Memory,
  *     place: (bytes: number, options?: { name?: string }) => number }} run
  * @param {number} [stash]  its bytes, a power of two

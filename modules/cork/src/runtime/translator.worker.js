@@ -161,12 +161,10 @@ function connection(send, loan = null){
     };
     /**
      * @param {{ id: number, options: any, ready?: boolean, setup?: any, placed?: boolean,
-     *     current?: Int32Array,
-     *     record: ReturnType<typeof import('./batch-record.js').writeRequest>,
+     *     current?: Int32Array, record: ReturnType<typeof import('./batch-record.js').writeRequest>,
      *     doorbell?: any, compile?: number, module?: WebAssembly.Module, ahead?: string[],
      *     from?: StoredWanted, first?: Omit<Parameters<typeof formBatch>[0], 'form'>,
-     *     storeVersion?: number, frames?: boolean,
-     *     room?: Uint8Array[] | null,
+     *     storeVersion?: number, frames?: boolean, room?: Uint8Array[] | null,
      *     workspace?: { memory: WebAssembly.Memory, at: number, bytes: number } | null,
      *     stored?: import('@bottlify/cellar').SharedIndex | null }} told  as `batchOf` reads it
      */
