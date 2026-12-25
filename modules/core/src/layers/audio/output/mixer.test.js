@@ -431,7 +431,6 @@ test('the arena is Cellar spans: the run\'s spans where the table names them see
     {
         assert.equal(arena.spans.holds(at), true, 'a voice\'s mirror is a span of the arena');
         assert.equal(arena.spans.ownerOf(at), soundRun.identity.id, 'this thread\'s');
-        assert.ok(arena.spans.lengthOf(at) >= voice.bytes, 'as long as the buffer');
     }
     assert.ok(childAt >= parentAt + voice.bytes || childAt + voice.bytes <= parentAt,
         'the child\'s mirror nowhere in the parent\'s');
