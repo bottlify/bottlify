@@ -14,7 +14,8 @@ import {
 } from './structs.js';
 import { createWindowFunctions, endEllipsis, lowLevelLayout, watchDispatch } from './windows.js';
 import { decodeAnsi } from '../kernel32/locale.js';
-import { intersectAreas } from './paint.js';
+import { intersectAreas } from '../gdi32/rects.js';
+import { } from './paint.js';
 import { guestOver } from '../common/guest.fixture.js';
 import { longCall } from '../common/long-call.fixture.js';
 import { paramsOf } from '../common/pointers.js';

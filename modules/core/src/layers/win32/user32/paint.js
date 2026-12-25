@@ -32,7 +32,7 @@
  */
 
 import { PAINTSTRUCT, RECT, readRect, userLayouts, writeFields, writeRect } from './structs.js';
-import { boundsOf, intersectArea, subtractFromArea } from '../gdi32/rects.js';
+import { boundsOf, intersectArea, intersectAreas, subtractFromArea } from '../gdi32/rects.js';
 import { areaOf } from '../gdi32/regions.js';
 import { lowDword, wholeAddress } from '../common/pointers.js';
 import { paired } from '../common/text.js';
@@ -40,6 +40,9 @@ import { paired } from '../common/text.js';
 /** @typedef {import('../common/text.js').Text} Text */
 
 /** DrawText's flags. */
+/** @type {Rect[]} */
+const NO_AREA = [];
+
 const DT_CENTER = 0x0001;
 const DT_RIGHT = 0x0002;
 const DT_VCENTER = 0x0004;
@@ -257,9 +260,6 @@ const unionAreas = (area, more)=>more.reduce(addToArea, area);
 
 /** @param {Rect[]} area @param {Rect[]} taken @returns {Rect[]} */
 export const subtractAreas = (area, taken)=>taken.reduce(subtractFromArea, area);
-
-/** @param {Rect[]} a @param {Rect[]} b @returns {Rect[]} the pixels in both */
-export const intersectAreas = (a, b)=>a.flatMap(piece=>intersectArea(b, piece));
 
 /** @param {Rect[]} area @param {number} dx @param {number} dy @returns {Rect[]} */
 export const offsetArea = (area, dx, dy)=>area.map(piece=>({ left: piece.left + dx,
@@ -1061,16 +1061,34 @@ export function createPaintFunctions(options){
     const visibleArea = (record, whole, origin)=>{
         if (!shown(record) || options.frozen?.(record))
         {
-            return [];
+            return NO_AREA;
         }
         const visible = whole
             ? geometry.visibleWindowRect(record) : geometry.visibleClientRect(record);
-        const covers = options.covering?.(record) ?? [];
-        return covers.reduce((area, cover)=>subtractFromArea(area, cover),
-            isEmpty(visible) ? [] : [visible])
-            .map(piece=>({ left: piece.left - origin.left, top: piece.top - origin.top,
-                right: piece.right - origin.left, bottom: piece.bottom - origin.top }));
+        const revision = options.layoutRevision?.();
+        const kept = whole ? visibleWindows : visibleClients;
+        const last = kept.get(record);
+        if (last && revision !== undefined && last.revision === revision
+            && last.visible === visible && last.origin === origin)
+        {
+            return last.area;
+        }
+        const area = offsetArea(subtractAreas(isEmpty(visible) ? NO_AREA : [visible],
+            options.covering?.(record) ?? NO_AREA), -origin.left, -origin.top);
+        kept.set(record, { revision, visible, origin, area });
+        return area;
     };
+
+    /**
+     * What `visibleArea` last answered of each window's client area and of its whole rectangle,
+     * good until the windows change: a context asks at every paint and every GetDC.
+     *
+     * @typedef {{ revision: number | undefined, visible: Rect, origin: Rect, area: Rect[] }} Seen
+     * @type {WeakMap<object, Seen>}
+     */
+    const visibleClients = new WeakMap();
+    /** @type {WeakMap<object, Seen>} */
+    const visibleWindows = new WeakMap();
 
     /** @param {any} value @param {(answer: any) => any} then */
     const after = (value, then)=>(typeof value?.then === 'function'

@@ -22,7 +22,7 @@ import {
 } from './messages.js';
 import { characterOf } from './keys.js';
 import {
-    createPaintFunctions, intersectAreas, layoutText, offsetArea, subtractAreas,
+    createPaintFunctions, layoutText, offsetArea, subtractAreas,
 } from './paint.js';
 import { createMessageBoxFunctions } from './msgbox.js';
 import { HOVER_SIZE, HOVER_TIME, createSystemColors, createSystemFunctions } from './system.js';
@@ -72,7 +72,7 @@ import {
 import { DESKTOP_WINDOW, HWND_BROADCAST } from './directory.js';
 import { sameState } from './manager.js';
 import { createClassRegistry } from './classes.js';
-import { boundsOf, subtractFromArea } from '../gdi32/rects.js';
+import { boundsOf, intersectAreas, subtractFromArea } from '../gdi32/rects.js';
 import { areaOf } from '../gdi32/regions.js';
 import {
     addressParams, addressed, forwarded, halvesOf, lowDword, messageAddress, messageOf, paramsOf,

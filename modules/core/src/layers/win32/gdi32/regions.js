@@ -157,7 +157,8 @@ export function rectsOf(bands){
  * @param {Rect[]} rects
  * @returns {Rect[]}
  */
-export const areaOf = rects=>rectsOf(bandsOf(rects));
+export const areaOf = rects=>(rects.length === 0 ? []
+    : rects.length > 1 ? rectsOf(bandsOf(rects)) : isEmptyRect(rects[0]) ? [] : [rects[0]]);
 
 /**
  * Two rows of spans combined by an operation on whether a point is in each.

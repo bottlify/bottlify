@@ -826,7 +826,16 @@ export function createGdiFunctions(host){
     const SLOTS = ['pen', 'brush', 'font', 'bitmap', 'palette'];
 
     /** @param {any} dc @param {(handle: number) => void} action */
-    const forEachSelection = (dc, action)=>SLOTS.forEach(slot=>action(dc[slot]));
+    const forEachSelection = (dc, action)=>{
+        for (let at = 0; at < SLOTS.length; at++)
+        {
+            action(dc[SLOTS[at]]);
+        }
+    };
+
+    /** The screen as `surfaceOf` tells it, made again only in another mode. */
+    let shown = /** @type {Readonly<{ width: number, height: number, bitCount: number }>} */ (
+        Object.freeze({ width: 0, height: 0, bitCount: 0 }));
 
     /**
      * What a DC draws onto: the screen for a display DC, the selected bitmap for
@@ -839,7 +848,13 @@ export function createGdiFunctions(host){
     const surfaceOf = dc=>{
         if (dc.kind !== 'memory')
         {
-            return { width: screen.width, height: screen.height, bitCount: screen.bitsPerPixel };
+            if (shown.width !== screen.width || shown.height !== screen.height
+                || shown.bitCount !== screen.bitsPerPixel)
+            {
+                shown = Object.freeze({ width: screen.width, height: screen.height,
+                    bitCount: screen.bitsPerPixel });
+            }
+            return shown;
         }
         const bitmap = objects.get(dc.bitmap);
         return bitmap

@@ -51,22 +51,67 @@ const subtractRect = (rect, hole)=>{
     ].filter(piece=>!isEmptyRect(piece));
 };
 
+/** @param {Rect} a @param {Rect} b  Whether they share a pixel. */
+const meet = (a, b)=>Math.max(a.left, b.left) < Math.min(a.right, b.right)
+    && Math.max(a.top, b.top) < Math.min(a.bottom, b.bottom);
+
+/** @param {Rect} piece @param {Rect} rect  Whether it is a rectangle, and inside the other. */
+const lies = (piece, rect)=>!isEmptyRect(piece) && piece.left >= rect.left
+    && piece.top >= rect.top && piece.right <= rect.right && piece.bottom <= rect.bottom;
+
 /**
- * An area less a rectangle.
+ * An area less a rectangle: the area itself, as every area is a list nobody writes to, where
+ * the rectangle touches none of it.
  *
  * @param {Rect[]} area @param {Rect} hole
  * @returns {Rect[]}
  */
-export const subtractFromArea = (area, hole)=>area.flatMap(piece=>subtractRect(piece, hole));
+export function subtractFromArea(area, hole){
+    for (let at = 0; at < area.length; at++)
+    {
+        if (meet(area[at], hole))
+        {
+            return lessHole(area, hole);
+        }
+    }
+    return area;
+}
+
+/** Apart, as its function is made on entry. @param {Rect[]} area @param {Rect} hole */
+const lessHole = (area, hole)=>area.flatMap(piece=>subtractRect(piece, hole));
 
 /**
- * The part of an area inside a rectangle.
+ * The part of an area inside a rectangle: the area itself where all of it is.
  *
  * @param {Rect[]} area @param {Rect} rect
  * @returns {Rect[]}
  */
-export const intersectArea = (area, rect)=>area.map(piece=>intersectRect(piece, rect))
+export function intersectArea(area, rect){
+    for (let at = 0; at < area.length; at++)
+    {
+        if (!lies(area[at], rect))
+        {
+            return cutTo(area, rect);
+        }
+    }
+    return area;
+}
+
+/** @param {Rect[]} area @param {Rect} rect */
+const cutTo = (area, rect)=>area.map(piece=>intersectRect(piece, rect))
     .filter(piece=>!isEmptyRect(piece));
+
+/**
+ * The pixels in both areas.
+ *
+ * @param {Rect[]} a @param {Rect[]} b
+ * @returns {Rect[]}
+ */
+export const intersectAreas = (a, b)=>(a.length === 1 ? intersectArea(b, a[0])
+    : b.length === 1 ? intersectArea(a, b[0]) : eachInside(a, b));
+
+/** @param {Rect[]} a @param {Rect[]} b */
+const eachInside = (a, b)=>a.flatMap(piece=>intersectArea(b, piece));
 
 /**
  * The smallest rectangle holding every piece; an empty one for no pieces.

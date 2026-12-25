@@ -40,7 +40,7 @@ import { guestFields, verifyGuestRange } from '../../../system/port.js';
 import { readRect } from '../user32/structs.js';
 
 export { bezierPoints } from './paths.js';
-import { boundsOf, intersectArea, subtractFromArea } from './rects.js';
+import { boundsOf, intersectArea, intersectAreas, subtractFromArea } from './rects.js';
 import { forwarded, wholeAddress } from '../common/pointers.js';
 import {
     ALTERNATE, RGN_AND, RGN_COPY, RGN_DIFF, WINDING, areaBox, areaContains, areaOf, areasEqual,
@@ -82,6 +82,9 @@ import { afterWait } from '../after-wait.js';
  * indices into the palette the DC has selected -- or, for the calls that draw
  * a DIB, no table and pixels that are palette indices themselves.
  */
+/** A clip that lets nothing through. */
+const NOWHERE = Object.freeze({ left: 0, top: 0, right: 0, bottom: 0 });
+
 const DIB_PAL_COLORS = 1;
 const DIB_PAL_INDICES = 2;
 
@@ -1390,14 +1393,33 @@ export function createDrawingFunctions(
     const drawnAreaOf = dc=>{
         // The meta region SetMetaRgn fixed bounds the clip selected since,
         // and the window's visible part bounds both.
-        const api = dc.meta
-            ? dc.meta.flatMap((/** @type {import('./rects.js').Rect} */ piece)=>
-                intersectArea(clipAreaOf(dc), piece))
-            : clipAreaOf(dc);
-        return dc.visible
-            ? dc.visible.flatMap((/** @type {import('./rects.js').Rect} */ piece)=>
-                intersectArea(api, piece))
-            : api;
+        const api = dc.meta ? intersectAreas(dc.meta, clipAreaOf(dc)) : clipAreaOf(dc);
+        return dc.visible ? intersectAreas(dc.visible, api) : api;
+    };
+
+    /**
+     * What was last given to the drawing layer of each visible area, and of which clip: the
+     * window manager answers one list while its window stands, and a program that takes a context
+     * every frame takes it with the clip of a new one.
+     *
+     * @type {WeakMap<object, { clip: any, bounds: any, area: import('./rects.js').Rect[] }>}
+     */
+    const drawnOf = new WeakMap();
+    /** `drawnAreaOf` in the one form of an area. @param {any} dc */
+    const drawnFormOf = dc=>{
+        if (!dc.visible || dc.meta || dc.clipRects)
+        {
+            return areaOf(drawnAreaOf(dc));
+        }
+        const clip = dc.clip ?? null;
+        const bounds = clip === null ? surfaceOf(dc) : null;
+        let drawn = drawnOf.get(dc.visible);
+        if (!drawn || drawn.clip !== clip || drawn.bounds !== bounds)
+        {
+            drawn = { clip, bounds, area: areaOf(drawnAreaOf(dc)) };
+            drawnOf.set(dc.visible, drawn);
+        }
+        return drawn.area;
     };
 
     /**
@@ -1410,8 +1432,7 @@ export function createDrawingFunctions(
     const apiAreaOf = dc=>{
         if (dc.meta && dc.clipSelected)
         {
-            return dc.meta.flatMap((/** @type {import('./rects.js').Rect} */ piece)=>
-                intersectArea(clipAreaOf(dc), piece));
+            return intersectAreas(dc.meta, clipAreaOf(dc));
         }
         return dc.meta ?? (dc.clipSelected ? clipAreaOf(dc) : null);
     };
@@ -1427,11 +1448,11 @@ export function createDrawingFunctions(
         {
             return false;
         }
-        const area = areaOf(drawnAreaOf(dc));
+        const area = drawnFormOf(dc);
         return (area.length > 1
             ? interfaces.setClipRegion(handle >>> 0, area)
             : interfaces.setClipRect(handle >>> 0,
-                area[0] ?? { left: 0, top: 0, right: 0, bottom: 0 })) !== false;
+                area[0] ?? NOWHERE)) !== false;
     };
 
     /**
@@ -1446,7 +1467,7 @@ export function createDrawingFunctions(
         {
             return false;
         }
-        dc.visible = area ? area.map(piece=>({ ...piece })) : null;
+        dc.visible = area;
         return pushClip(handle, dc, bound(handle));
     };
 
