@@ -128,7 +128,7 @@ export const Tables = Object.freeze({
     // probe, a slot per hashed address (`blockSlot`): the address and how
     // many times -- the jumps between regions that no direct link took.
     TRANSFER_SLOT: 8,
-    BLOCK_PROFILE_SIZE: (1 << 20) * 12 + 32 * 8 + (1 << 20) * 8,
+    BLOCK_PROFILE_SIZE: (1 << 20) * 12 + 32 * 8 + (1 << 20) * 8 + (1 << 20),
 });
 
 /**
@@ -244,6 +244,7 @@ export const mechanismAt = (layout, mechanism)=>blockProfileAt(layout)
  *
  * @param {{ hashShift?: number }} layout @param {number} slot  a `blockSlot`
  */
+export const tallyAt = layout=>mechanismAt(layout, Tables.MECHANISMS) + (1 << 20) * 8;
 export const transferTargetAt = (layout, slot)=>mechanismAt(layout, Tables.MECHANISMS)
     + slot * Tables.TRANSFER_SLOT;
 

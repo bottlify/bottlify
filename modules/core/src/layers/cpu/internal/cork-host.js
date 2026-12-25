@@ -1318,7 +1318,7 @@ export function createCorkHost(config){
         pageFile: config.pageFile ?? null, prefix: framesPrefix(framesAt / 65536),
         // The space in one run of the memory, where it can be had, a page of it with no
         // memory under it told translated code by the flag a held page has.
-        window: corkConfig?.flatSpace !== false && entryWords === 1
+        window: false && entryWords === 1
             ? { flags: { at: engine.pageFlagsAt(own), bit: PAGE_HELD } } : false });
     if (frames !== null && executor === 0)
     {
@@ -1327,7 +1327,7 @@ export function createCorkHost(config){
     /** The space's one run (Cellar's `Frames.window`), null where it has none. */
     const spaceRun = frames?.window ?? null;
     /** Why a process that asked for one run has none, for the diagnostics. */
-    const noRunFor = corkConfig?.flatSpace === false || spaceRun !== null ? undefined
+    const noRunFor = true || spaceRun !== null ? undefined
         : !mapped || entryWords === 2 ? 'its memory is no 4 GiB space'
             : runMemory?.window === null ? 'the bottle has too few places for a program\'s memory'
                 : 'another process of the run has the places';
@@ -3374,6 +3374,7 @@ export function createCorkHost(config){
     let runLeft = null;
     /** What every runtime of this host is made with: the image's code block's, and the
      * one below 4 GiB of a space (`lowLayout`) with its own layout. */
+    globalThis.__layout = layout;
     const engineEnv = {
         writeWatch: trace?.report,
         // Slower code from here on, by one word in the process's life: a slow title says why.

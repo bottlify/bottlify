@@ -22,6 +22,7 @@
  * the other executor to run.
  */
 
+import { tallyEvent } from './memory.js';
 import { emitCrt } from './crt.js';
 import { LONG_WIDE, registerLocal, shiftCountMask } from './width.js';
 
@@ -324,6 +325,7 @@ function callAndReturn(e, next, target, mechanism, site = undefined){
     atState(context, b).loadAt('i32', layout.regs + CallStack.BUDGET)
         .localSet(Local.budget);
     e.loadState(false, call);
+    tallyEvent(e, 1);
     if (call?.after !== undefined)
     {
         // What follows the return reads what the return reloads (`planPaths`).

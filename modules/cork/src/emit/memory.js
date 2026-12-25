@@ -20,6 +20,7 @@
 
 import { CRT_EFFECTS } from '../helpers.js';
 import { registerLocal, shiftCountMask } from './width.js';
+import { tallyAt } from '../runtime/layout.js';
 import { Body, EMPTY, ValType } from '../wasm/encoder.js';
 import { DF } from '../decode/table.js';
 import { isX87Opcode } from '../decode/decoder.js';
@@ -449,6 +450,7 @@ function takeFrameEntry(e, size, testPages, whole){
     const { b } = e;
     const frames = /** @type {NonNullable<E['frames']>} */ (e.frames);
     const entry = e.lazyLocal(deltaType(e.layout), 'frameEntry');
+    tallyLook(e, testPages ? 1 : 2, whole, e.current.operands.find(o=>o.kind === 'mem')?.base ?? 16);
     frameSlot(e, whole);
     loadEntry(e).localTee(entry);
     entryLow(e).i32const(FRAME_CHECK | FRAME_SEAM).op(I32.and);
@@ -543,6 +545,54 @@ function crossesPage(e, width){
  *
  * @param {E} e
  */
+const tallyBase = e=>e.layout.tables + tallyAt(e.layout);
+/** An event between looks: 0 a region's entry, 1 a call come back, 2 a loop's turn. */
+export function tallyEvent(e, which){
+    if (!e.context.blockProfile) return;
+    const at = tallyBase(e) + 4096 + which * 4;
+    atTables(e.context, atTables(e.context, e.b)).loadAt('i32', at).i32const(1).op(I32.add).storeAt('i32', at);
+}
+export function tallyCount(e, kind, col = 0){
+    if (!e.context.blockProfile) return;
+    const at = tallyBase(e) + (kind * 16 + col) * 4;
+    atTables(e.context, atTables(e.context, e.b)).loadAt('i32', at).i32const(1).op(I32.add).storeAt('i32', at);
+}
+/** Adds the i32 0 or 1 in local tallyB. */
+function tallyIf(e, kind, col){
+    const at = tallyBase(e) + (kind * 16 + col) * 4;
+    atTables(e.context, atTables(e.context, e.b)).loadAt('i32', at).localGet(e.lazyLocal(ValType.i32, 'tallyB')).op(I32.add).storeAt('i32', at);
+}
+/** A look: how many, and whether the frame is the one last found anywhere (1), at this place (2), off this base (3), and of 3 with what between: nothing (4), a loop's turn (5), a call (6), an entry (7); same page as the base's last (8). */
+export function tallyLook(e, kind, whole, base, eip = e.current.eip){
+    if (!e.context.blockProfile) return;
+    const { b } = e; const c = e.context;
+    tallyCount(e, kind);
+    const A = e.lazyLocal(ValType.i32, 'tallyA'), B = e.lazyLocal(ValType.i32, 'tallyB');
+    frameSlot(e, whole); b.i32const(1).op(I32.add).localSet(A);
+    const at = tallyBase(e);
+    const same = (place, col)=>{
+        atTables(c, b).loadAt('i32', place).localGet(A).op(I32.eq).localSet(B); tallyIf(e, kind, col);
+    };
+    const keep = place=>atTables(c, b).localGet(A).storeAt('i32', place);
+    same(at + 4112, 1); keep(at + 4112);
+    const place = at + 65536 + (Math.imul(guestOf(eip), 0x9e3779b1) >>> 16) * 4;
+    same(place, 2); keep(place);
+    const of = at + 8192 + (base + 1) * 32;
+    same(of, 3);
+    // Same base: split by what came since.
+    for (const [which, col] of [[0, 7], [1, 6], [2, 5]])
+    {
+        atTables(c, b).loadAt('i32', of + 4 + which * 4); atTables(c, b).loadAt('i32', at + 4096 + which * 4);
+        b.op(I32.ne).localGet(B).op(I32.and);
+        b.if(EMPTY); tallyCount(e, kind, col); b.i32const(0).localSet(B); b.end();
+    }
+    tallyIf(e, kind, 4);
+    keep(of);
+    for (const which of [0, 1, 2])
+    {
+        atTables(c, b); atTables(c, b).loadAt('i32', at + 4096 + which * 4).storeAt('i32', of + 4 + which * 4);
+    }
+}
 export function loadEntry(e){
     return e.b.loadAt(e.layout.entryBytes === 8 ? 'i64' : 'i32',
         /** @type {NonNullable<E['frames']>} */ (e.frames).at);
@@ -3250,6 +3300,7 @@ export function emitGroupChecks(e, plan, block = -1, at = -1){
             // elsewhere in its frame; one of reads alone tests them with its frame.
             // Taken where it is found, in the branch for an entry with a bit: merged with
             // the common way's 0 it was hinted twice.
+            tallyLook(e, block < 0 ? 3 : 4, true, base, block < 0 ? e.current?.eip ?? at : at);
             openWindow(e, width, first, true, readsAlone ? 'test' : 'tested', EMPTY);
             leaveWindowIf(e, at, shared, 'frames');
             closeWindow(e, first, true);
@@ -3829,6 +3880,7 @@ function planned(e, size, store){
     if (e.frames !== null)
     {
         e.frames.armed = planDelta(e, plan);
+        e.frames.armed >= 0 && tallyCount(e, store ? 6 : 5);
     }
     // A read a group that tests no flags took: wrapped into RAM as an untested read
     // is (`checkAccess`), with the group's delta where the instruction has one. Flat,
@@ -3929,6 +3981,7 @@ function streamFrame(e, stream, width, pages){
             + ' vouches for');
     }
     const first = e.frameDelta(stream);
+    tallyCount(e, 11);
     openWindow(e, width, first, true, pages, ValType.i32);
     e.b.else().i32const(0);
     closeWindow(e, first, true);
@@ -4278,6 +4331,7 @@ export function armStack(e){
     if (!e.stackRebased && e.frames !== null && e.frames.armed < 0)
     {
         e.usesStackDelta = true;
+        tallyCount(e, 7);
         e.frames.armed = e.stackDelta();
     }
 }
@@ -4298,6 +4352,7 @@ export function armFixed(e, address, size){
     if (!(e.frameFallback & 2) && e.frames !== null && e.frames.armed < 0
         && (address & 0xffff) <= 0x10000 - size)
     {
+        tallyCount(e, 9);
         e.frames.armed = e.fixedFrameDelta(Math.floor(address / 0x10000),
             [pageAt(e, address), pageAt(e, address + size - 1)]);
     }

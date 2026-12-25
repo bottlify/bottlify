@@ -60,7 +60,7 @@ import {
     addUndoHelper, armFixed, describeAccesses, emitGroupChecks, emitStaleExit, emitStreamWindow,
     forgetAligned,
     fixedFrameMiss, isStackPointer, leftUnwritten,
-    planLoop, planInTables, WindowPlan, ramAlways, readsWrapped,
+    planLoop, planInTables, tallyEvent, tallyCount, WindowPlan, ramAlways, readsWrapped,
     registersChanged, registerValues,
     stackWindow,
     HOST_OPS, MADE, RARE, FAR, FIXED_FRAME_MISS, FRAME_REACH, STACK_FRAME_MISS, fixedEnd,
@@ -326,7 +326,7 @@ const LOCAL_USES = { scratch: 0, second: 5, whole: 10, address: 11, to: 12, from
     runAt: 14, runEnd: 15, runDelta: 16, stackLimit: 17, stackMissed: 18, frameEntry: 19,
     fixedBits: 20, frameMiss: 21, frameWhy: 22, pageLow: 23, pageHigh: 24, openPage: 25,
     pagesShut: 26, runAway: 27, crtSize: 28, stackFrom: 29, stackRoom: 30, runTop: 31,
-    switchIndex: 32, stackWas: 33 };
+    switchIndex: 32, stackWas: 33, tallyA: 34, tallyB: 35 };
 
 /** The mark of the region's end, before its epilogue (`markBlock`). */
 export const BLOCK_MARK_END = 0xfff;
@@ -2213,7 +2213,7 @@ export class RegionEmitter extends Reused {
         this.fixedFrames = spareMap();
         /** By frame, the pages its fixed accesses reach (`fixedFrameMiss`). @type {Map<number, Set<number>>} */
         this.fixedPages = spareMap();
-        this.lazyLocals = i32Table(LOCAL_USES.stackWas + 1).fill(-1);
+        this.lazyLocals = i32Table(LOCAL_USES.tallyB + 1).fill(-1);
         /** Flat over a run, the end of what the code reads at addresses of its own, looked
          * at once as the function is entered (`reaches`): 0 where it looks at each. */
         this.fixedReach = 0;
@@ -2861,6 +2861,7 @@ export class RegionEmitter extends Reused {
             return;
         }
         const { b } = this;
+        tallyCount(this, 8);
         b.localGet(registerLocal(this, 4));
         if (this.width.bits === 64)
         {
@@ -3138,6 +3139,7 @@ export class RegionEmitter extends Reused {
     openLoop(name){
         this.push(name);
         this.b.loop(EMPTY);
+        tallyEvent(this, 2);
     }
 
     /** @param {string} name @param {number} type */
@@ -3224,6 +3226,7 @@ export class RegionEmitter extends Reused {
             .storeAt('i32_8', at).end();
         this.b.i32const(1).globalSet(this.context.entered);
         this.loadState(true);
+        tallyEvent(this, 0);
         this.resetRun(true);
         // Any block may be the one entered: the bytes one of them starts with owed.
         let owed = 0;
@@ -4102,6 +4105,7 @@ export class RegionEmitter extends Reused {
         }
         for (const [frame, local] of this.fixedFrames)
         {
+            tallyCount(this, 10);
             b.i32const(frame * (wide ? 8 : 4)).loadAt(wide ? 'i64' : 'i32', table)
                 .localSet(local);
             fixedFrameMiss(this, local, this.fixedPages.get(frame) ?? []);
