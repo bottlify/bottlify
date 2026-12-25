@@ -127,9 +127,12 @@ export function createSharedCode(memory, at, index, codeBase = 0){
     const marksOf = reader=>(written[reader] ??= new Int32Array(memory.buffer,
         at + MARKS_AT + reader * OWN_BYTES, TOP + 1));
     const own = marksOf(index);
-    /** By executor, the pages written alone, sixteen a place: what `Atomics.or` answers of a
-     * whole word is, its high bits set, an object in Chrome
-     * (24 bytes; node's small integers have 32 bits, so no test here sees it). @type {Uint16Array[]} */
+    /**
+     * By executor, the pages written alone, sixteen a place: what `Atomics.or` answers of a whole
+     * word is, its high bits set, an object in Chrome (24 bytes; node's small integers have 32
+     * bits, so no test here sees it).
+     * @type {Uint16Array[]}
+     */
     const halves = [];
     /** @param {number} reader */
     const halvesOf = reader=>(halves[reader] ??= new Uint16Array(memory.buffer,
