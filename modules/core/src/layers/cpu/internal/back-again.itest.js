@@ -7,8 +7,8 @@
 /**
  * Code let go of and brought back: seeded programs of functions lose their translated modules
  * as they run - all at a slice's end, those not entered lately, the oldest past a bound of
- * bytes - and take them back from the store, whole, cut out of a module or by an instance still
- * here, regions relinked and formed again between. What is entered was formed apart from what
+ * bytes - and take them back from the store, gathered into a module or by an instance still here,
+ * regions relinked and formed again between. What is entered was formed apart from what
  * enters it, and before it went; the program ends as the interpreter ends it. Its functions are
  * called with the x87 stack at another depth and its precision another each time. So on the
  * process's own executor, and on another of it, alone or with the first in the same functions.
@@ -218,18 +218,18 @@ const GATHERED = { ...APART, relinkAfter: 3, relinkQuiet: 0, relinkRegions: 4, r
  * @type {Record<string, { cork: object, drops?: number, turns?: number, went: string[] }>} */
 const MODES = {
     'all of it at once': { cork: { ...APART, relinkAfter: 0, coldMs: 0 }, drops: 0.01,
-        went: ['evictions', 'module', 'formed'] },
-    'whole batches at once': { cork: { coldMs: 0 }, drops: 0.01, went: ['evictions', 'module',
-        'cut'] },
+        went: ['evictions', 'gathered', 'formed'] },
+    'whole batches at once': { cork: { coldMs: 0 }, drops: 0.01, went: ['evictions', 'instance',
+        'gathered'] },
     // Made anew each time: a loop's way in, formed with copies, is met again and again.
     'whole batches at once, made anew': { cork: { relinkAfter: 0, coldMs: 0, store: null },
         drops: 0.003, went: ['evictions'] },
     'what is cold': { cork: { ...APART, relinkAfter: 0, coldMs: 0.2 },
-        went: ['evictedCold', 'module'] },
+        went: ['evictedCold', 'gathered'] },
     'what is cold, relinked between': { cork: { ...GATHERED, coldMs: 0.2 }, turns: 8,
-        went: ['evictedCold', 'module', 'relinked'] },
+        went: ['evictedCold', 'gathered', 'relinked'] },
     'all of it at once, relinked between': { cork: { ...GATHERED, coldMs: 0 }, drops: 0.002,
-        turns: 8, went: ['evictions', 'module', 'relinked'] },
+        turns: 8, went: ['evictions', 'gathered', 'relinked'] },
 };
 const SEEDS = { 32: 12, 64: 6 };
 
@@ -279,7 +279,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
     {
         test(`code let go of and brought back on another executor runs as it did: ${bits} bits, ${
             beside ? 'the first in the same functions' : 'alone'}`, { timeout: 600_000 }, async()=>{
-            const met = { evictedCold: 0, module: 0, translatedShare: 0 };
+            const met = { evictedCold: 0, gathered: 0, translatedShare: 0 };
             const seeds = SEEDS[bits] / 2;
             for (let seed = 1; seed <= seeds; seed++)
             {
@@ -298,11 +298,11 @@ for (const bits of /** @type {const} */ ([32, 64]))
                             `seed ${seed}, the first`);
                     }
                     met.evictedCold += figures.evictedCold;
-                    met.module += figures.returns.from.module;
+                    met.gathered += figures.returns.from.gathered;
                     met.translatedShare += figures.translatedShare / seeds / 2;
                 }
             }
-            assert.ok(met.evictedCold > seeds && met.module > 0 && met.translatedShare > 0.5,
+            assert.ok(met.evictedCold > seeds && met.gathered > 0 && met.translatedShare > 0.5,
                 JSON.stringify(met));
         });
     }
