@@ -648,12 +648,12 @@ export function createMessageQueue(options = {}){
      * What a tick carries beside its dwords: an id or a TIMERPROC past 4 GiB.
      *
      * @param {{ whole?: bigint, proc: number }} timer
-     * @returns {import('../common/pointers.js').WideParams}
+     * @returns {{ wide?: import('../common/pointers.js').WideParams }}
      */
-    const timerWide = timer=>({
+    const timerWide = timer=>(timer.whole === undefined && timer.proc < 2 ** 32 ? {} : { wide: {
         ...timer.whole === undefined ? {} : { w: timer.whole },
         ...timer.proc < 2 ** 32 ? {} : { l: BigInt(timer.proc) },
-    });
+    } });
 
     // No queue state may pass to another thread reusing the number.
     // Messages addressed to any pump still belong to the process.
@@ -930,7 +930,6 @@ export function createMessageQueue(options = {}){
             return false;
         }
         const at = scan.times[0];
-        /** @type {any} */
         const message = {
             hwnd: timer.hwnd,
             message: WM_TIMER,
@@ -939,14 +938,11 @@ export function createMessageQueue(options = {}){
             // instead of the window procedure. That is the contract, not a
             // convenience: a timer with no window has nowhere else to go.
             lParam: timer.proc >>> 0,
+            ...timerWide(timer),
             time: at >>> 0,
             x: 0,
             y: 0,
         };
-        if (timer.whole !== undefined || timer.proc >= 2 ** 32)
-        {
-            message.wide = timerWide(timer);
-        }
         if (!accepts(message, filter))
         {
             timerDeadlines.move(slot, due);
