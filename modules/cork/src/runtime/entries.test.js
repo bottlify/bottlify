@@ -368,7 +368,7 @@ for (const where of ['spare pages', 'arrays of its own'])
                         one.heat++;
                         if (pick(2))
                         {
-                            assert.equal(entries.takeHeat(index), one.heat);
+                            assert.equal(entries.takeHeat([index]), one.heat);
                             one.heat = 0;
                         }
                         one.fn = fns[pick(20)];
