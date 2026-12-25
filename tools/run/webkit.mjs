@@ -150,7 +150,8 @@ async function start(how){
                     regionPace: one?.regionPace })),
                 rows: cork.regionRows ? (await app.debug.tables('cpu', true))
                     .find((/** @type {any} */ one)=>one.name === 'cpu')
-                    .metrics.cork.regionRows : null } });
+                    .metrics.cork.regionRows : null,
+                entered: metrics.cork.entered } });
         }, seconds * 1000);
         await say({ started: navigator.userAgent });
     }
@@ -187,6 +188,22 @@ export function regionsOf(smaps){
         }
     }
     return at;
+}
+
+/**
+ * What of the held wasm runs: by when each region was last entered (cork's `entered`).
+ *
+ * @param {{ windowMs: number, windows: number, dead: number, bytes: Record<string, number> }} told
+ */
+export function enteredLine({ windowMs, windows, dead, bytes }){
+    const { 0: now, older, never, ...between } = bytes;
+    const rest = Object.values(between);
+    const seconds = windowMs / 1000;
+    const mb = (/** @type {number} */ size)=>(size / MB).toFixed(1);
+    return `of it, MB: entered in the last ${seconds} s ${mb(now)}, before that in the last ${
+        seconds * (rest.length + 1)} ${mb(rest.reduce((sum, size)=>sum + size, 0))}, longer ago ${
+        mb(older)}, never ${mb(never)}, functions with no region any more ${mb(dead)}; ${
+        windows} such times have passed`;
 }
 
 /**
@@ -439,6 +456,12 @@ export async function runInBrowser({ dist, seconds, every, gc, browser = 'webkit
         let shown = -1;
         let moved = 0;
         let now = page.read();
+        // A browser not run lately is some seconds in starting.
+        for (let left = 20; left > 0 && now.pid === 0; left--)
+        {
+            await sleep(500);
+            now = page.read();
+        }
         while (now.s < seconds)
         {
             await sleep(every * 1000);
@@ -575,6 +598,10 @@ if (isMain(import.meta.url))
         console.log(run.wasm ? `wasm held: ${(run.wasm.held / MB).toFixed(1)} MB in ${
             run.wasm.modules} modules, ${run.wasm.regions} regions; with what is let go of and not`
             + ` yet collected ${(run.wasm.alive / MB).toFixed(1)}` : 'wasm held: not measured');
+        if (run.wasm?.entered)
+        {
+            console.log(enteredLine(run.wasm.entered));
+        }
         (run.wasm?.code ?? []).forEach((/** @type {any} */ one, /** @type {number} */ k)=>{
             console.log([`e${k}: ${describeModuleFlow(one)}`, describeCodeRoom(one),
                 ...one.madeLog ? describeMade(one.madeLog) : [],
