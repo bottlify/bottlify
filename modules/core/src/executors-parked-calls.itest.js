@@ -25,6 +25,9 @@ const u32 = value=>[
     value & 0xff, (value >>> 8) & 0xff, (value >>> 16) & 0xff, (value >>> 24) & 0xff,
 ];
 
+/** An executor for each thread ready with none free: these tests need them open, not by need.
+ * @param {number} cores */
+const atOnce = cores=>({ cores, eager: false, executorNeed: { openAfter: 0 } });
 const WORKER_OFFSET = 0x200;
 /** Rounds of each worker: fewer where each suspends itself or sleeps, a turn of the clock a round. */
 const ROUNDS = 3000;
@@ -149,7 +152,7 @@ for (const cores of [1, 2, 4])
             for (let run = 0; run < (suspends === 'other' && cores === 1 ? 3 : 1); run++)
             {
                 await runsWell(await createApp({ executable: program(suspends, sleeps),
-                    cpu: { cores, eager: false }, ...inWorker ? { concurrency: 2 } : {} }));
+                    cpu: atOnce(cores), ...inWorker ? { concurrency: 2 } : {} }));
             }
         });
     }
@@ -230,7 +233,7 @@ for (const cores of [1, 2])
                 return [...main, ...new Array(WORKER_OFFSET - main.length).fill(0x90), ...worker];
             },
         });
-        const app = await createApp({ executable, cpu: { cores, eager: false } });
+        const app = await createApp({ executable, cpu: atOnce(cores) });
         try
         {
             const code = (await app.run({ timeoutMs: 60_000 })) >>> 0;
