@@ -41,6 +41,13 @@ fn panic(_: &core::panic::PanicInfo) -> ! {
     core::arch::wasm32::unreachable()
 }
 
+/// Leaves a region whose tables pass the room, from wherever that is met: JavaScript reads why.
+#[cold]
+pub(crate) fn out_of_room() -> ! {
+    unsafe { (*addr_of_mut!(OUT))[0] = Why::Room as u32 };
+    core::arch::wasm32::unreachable()
+}
+
 /// Why a region is not this emitter's, the answer's first word: 0 when it is.
 #[derive(Clone, Copy, PartialEq)]
 #[repr(u32)]

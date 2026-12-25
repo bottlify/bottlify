@@ -1538,7 +1538,9 @@ impl<'a> Emitter<'a> {
 
     /// Pushes where the state begins.
     pub fn push_state(&mut self) -> &mut Body {
-        if self.cfg.placed {
+        if self.cfg.moved {
+            self.b.get(RANGE);
+        } else if self.cfg.placed {
             self.push_base(self.cfg.state_global, lazy::STATE_BASE);
         } else {
             self.b.i32(0);
@@ -1548,7 +1550,9 @@ impl<'a> Emitter<'a> {
 
     /// Pushes where the tables begin.
     pub fn at_tables(&mut self) -> &mut Body {
-        if self.cfg.placed {
+        if self.cfg.moved {
+            self.b.get(RANGE);
+        } else if self.cfg.placed {
             self.push_base(self.cfg.tables_global, lazy::TABLES_BASE);
         } else {
             self.b.i32(0);

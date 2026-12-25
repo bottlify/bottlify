@@ -20,6 +20,7 @@ import { createTransferChecks } from './transfer-checks.js';
 import { formRegion, formedWith } from '../region.js';
 import { decode } from '../decode/decoder.js';
 import { emitBatch } from './emit-built.js';
+import { noEmitters } from './emitters.js';
 import { ANY_TOP } from './entries.js';
 import { COUNT } from './met-rows.js';
 import { EXIT_BACK, EXIT_FIRST, EXIT_HELD, EXIT_LAST, EXIT_TOPS, exitTime } from './queue.js';
@@ -317,6 +318,8 @@ export function createDiagnostics(state){
         // With `timings`: the worker's busy time by part - emitting, encoding,
         // compiling its modules, and hashing and packing them for the store.
         workerEmitMs: 0, workerEncodeMs: 0, workerCompileMs: 0, workerPackMs: 0,
+        // With `emitRust`: what each emitter took on the workers, and why the Rust left the rest.
+        emitters: noEmitters(),
     };
     /**
      * The engine thread's long holds, host milliseconds: what a guest thread
@@ -766,6 +769,8 @@ export function createDiagnostics(state){
             workerEncodeMs: counts.workerEncodeMs,
             workerCompileMs: counts.workerCompileMs,
             workerPackMs: counts.workerPackMs,
+            ...counts.emitters.left.regions + counts.emitters.taken.regions === 0 ? {}
+                : { emitters: counts.emitters },
             inFlightMs: counts.inFlightMs,
             behindMs: counts.behindMs,
             queueMax: counts.queueMax,

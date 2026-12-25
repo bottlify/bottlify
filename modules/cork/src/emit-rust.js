@@ -11,6 +11,7 @@
  */
 
 import { MODULE_BASE64, OPERATIONS, STATICS, TABLE } from './emit-rust.bytes.js';
+import { bufferReaching } from '@bottlify/cellar';
 import { withSharedMemoryImport } from './wasm/shared-import.js';
 
 /** Why a region is not its own, by the answer's first word (`Why` of `emit-rust/lib.rs`). */
@@ -30,8 +31,10 @@ export const Answer = Object.freeze({
  * which only what the largest region met has used is ever written. */
 const STACK = 256 << 10;
 const TABLES = 32 << 20;
+/** What an instance takes before its tables. */
+const BEFORE = Math.ceil(STATICS / 16) * 16 + STACK;
 /** The bytes an instance is placed in, 16 bytes aligned. */
-export const PLACE_BYTES = Math.ceil(STATICS / 16) * 16 + STACK + TABLES;
+export const PLACE_BYTES = BEFORE + TABLES;
 
 /** The emitter's module, compiled. */
 export const compileRustEmitter = ()=>new WebAssembly.Module(
@@ -39,30 +42,37 @@ export const compileRustEmitter = ()=>new WebAssembly.Module(
         Uint8Array.from(atob(MODULE_BASE64), character=>character.charCodeAt(0)))));
 
 /**
- * An instance in the memory the guest's code lies in: one thread's, `PLACE_BYTES` from `at` its
- * own.
+ * An instance in the memory the guest's code lies in: one thread's, `room` bytes from `at` its
+ * own. A region whose tables pass that room is left (`WHY`'s last).
  *
  * @param {WebAssembly.Memory} memory  shared @param {number} at
- * @param {WebAssembly.Module} [module]
+ * @param {WebAssembly.Module} [module] @param {number} [room]
  */
-export function createRustEmitter(memory, at, module = compileRustEmitter()){
-    const stack = at + Math.ceil(STATICS / 16) * 16;
-    const pointer = (/** @type {number} */ value, mutable = false)=>
-        new WebAssembly.Global({ value: 'i32', mutable }, value);
+export function createRustEmitter(memory, at, module = compileRustEmitter(), room = PLACE_BYTES){
+    const buffer = bufferReaching(memory, at + room);
+    const stack = at + BEFORE - STACK;
+    // Its statics that begin as zeros are not in the module: the room may be another's old one.
+    new Uint8Array(buffer, at, stack - at).fill(0);
+    const top = new WebAssembly.Global({ value: 'i32', mutable: true }, stack + STACK);
+    const pointer = (/** @type {number} */ value)=>new WebAssembly.Global({ value: 'i32' }, value);
     const exports = /** @type {any} */ (new WebAssembly.Instance(module, { env: {
-        memory, __memory_base: pointer(at), __stack_pointer: pointer(stack + STACK, true),
+        memory, __memory_base: pointer(at), __stack_pointer: top,
         __indirect_function_table: new WebAssembly.Table({ element: 'anyfunc', initial: TABLE }),
         __table_base: pointer(0),
     } }).exports);
     exports.__wasm_apply_data_relocs();
-    exports.place(stack + STACK, TABLES);
-    const bytes = new Uint8Array(memory.buffer);
-    const words = new Uint32Array(memory.buffer, exports.answer_at(), 34);
+    exports.place(stack + STACK, room - BEFORE);
+    const bytes = new Uint8Array(buffer);
+    const words = new Uint32Array(buffer, exports.answer_at(), 34);
     return {
         /** The answer's words (`Answer`). */
         words,
         bytes,
         exports,
+        /** Ready again after a call that did not come back. */
+        again(){
+            top.value = stack + STACK;
+        },
         /**
          * Emits the region at `entry` of the `length` bytes of code at `from` in the memory, whose
          * guest address is `at`; answers why it is not this emitter's, 0 where it is.

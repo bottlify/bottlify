@@ -1503,9 +1503,12 @@ const tabled = context=>{
     return made;
 };
 
-/** Another emitter, which answers null for a region it leaves.
- * @typedef {(context: ModuleContext, region: import('../region.js').Region, options: any)
- *     => Translation | null} Emitter */
+/**
+ * Another emitter: `ask` answers null for a region it leaves, whose time here `left` is told.
+ * @typedef {{ ask(context: ModuleContext, region: import('../region.js').Region, options: any):
+ *         Translation | null,
+ *     left(region: import('../region.js').Region, ms: number): void }} Emitter
+ */
 /** The one this thread asks first. @type {Emitter | null} */
 let askedFirst = null;
 
@@ -1531,11 +1534,13 @@ export function emitFirstBy(emitter){
  * @returns {Translation}
  */
 export function emitRegion(context, region, options = {}){
-    const made = askedFirst === null ? null : askedFirst(context, region, options);
+    const asked = askedFirst;
+    const made = asked === null ? null : asked.ask(context, region, options);
     if (made !== null)
     {
         return made;
     }
+    const began = asked === null ? 0 : performance.now();
     openTables();
     try
     {
@@ -1544,6 +1549,7 @@ export function emitRegion(context, region, options = {}){
     finally
     {
         closeTables();
+        asked?.left(region, performance.now() - began);
     }
 }
 

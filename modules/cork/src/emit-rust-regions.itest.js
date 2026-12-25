@@ -14,8 +14,7 @@
 import { before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { corpus, images, IMAGE_BASE, OPTIONS, RUN_OPTIONS } from '../../../tools/lib/emit-corpus.mjs';
-import { emitFirstBy } from './emit/region.js';
-import { emitByRust } from './emit-rust-regions.js';
+import { rustEmitter } from './emit-rust-regions.js';
 import { PLACE_BYTES } from './emit-rust.js';
 import { formRegion, formedWith } from './region.js';
 import { emitBatch, relinkBatch, relinkJob } from './runtime/emit-built.js';
@@ -25,6 +24,7 @@ import { flatLayout, inRun, ownLayout, PAGE, placedLayout, sharedLayout }
 import { DEFAULTS } from './runtime/settings.js';
 import { integerProgram } from './testing/integer-programs.js';
 import { random } from './testing/sequences.js';
+import { FrameFallback, emitFirstBy } from './emit/region.js';
 import { placeTestWorkspace } from './testing/workspace.fixture.js';
 
 const RAM = 16 << 20;
@@ -48,13 +48,15 @@ function regionsOf(){
 
 /** What a set of the corpus's options is to a batch: its layout and its translator's options.
  * @param {any} set */
-function batchOptions({ run, placed, processors = 1, frameFallback = 0, checked = true,
+function batchOptions({ run, placed, alone, processors = 1, frameFallback = 0, checked = true,
     hostFeatures, ...options })
 {
     const own = run === undefined ? ownLayout({ ramSize: RAM, processors, ramBase: PAGE })
         : ownLayout({ ramSize: RAM, processors, ramBase: 0, stateAt: RAM });
     const flat = run === undefined ? own : flatLayout(inRun(own, run));
-    return { layout: placed ? placedLayout(sharedLayout(flat)) : flat, features: hostFeatures,
+    const layout = placed ? placedLayout(alone ? flat : sharedLayout(flat)) : flat;
+    assert.equal(layout.placed === true, placed === true);
+    return { layout, features: hostFeatures,
         options: { ...options, flat: run !== undefined }, job: { frameFallback, checked } };
 }
 
@@ -106,10 +108,15 @@ function coldProgram(){
     return { file: 'cold', code, entries: [IMAGE_BASE] };
 }
 
+/** A process of one executor, as a game's: placed, its state and tables in its own range. */
+const ALONE = [0, FrameFallback.TABLE, FrameFallback.STACK, FrameFallback.FIXED].map(frameFallback=>
+    ({ ...RUN_OPTIONS[0], frameFallback, placed: true, alone: true }));
+const RUNS = [...RUN_OPTIONS, ...ALONE];
+
 const pages = Math.ceil(PLACE_BYTES / 65536) + 1;
 const memory = new WebAssembly.Memory({ initial: pages, maximum: pages, shared: true });
 
-/** @type {any[]} */ ([...OPTIONS, ...RUN_OPTIONS]).forEach((set, which)=>{
+/** @type {any[]} */ ([...OPTIONS, ...RUNS]).forEach((set, which)=>{
     test(`option set ${which}: a batch is the same with the Rust asked first`, ()=>{
         const regions = regionsOf();
         const { layout, features, options, job } = batchOptions(set);
@@ -129,7 +136,8 @@ const memory = new WebAssembly.Memory({ initial: pages, maximum: pages, shared: 
         {
             emitFirstBy(null);
             const wanted = batches(copies);
-            const told = emitByRust(memory, 1024);
+            const { emitter, told } = rustEmitter(memory, 1024);
+            emitFirstBy(emitter);
             const got = batches(copies);
             emitFirstBy(null);
             got.forEach((batch, k)=>{
@@ -139,19 +147,21 @@ const memory = new WebAssembly.Memory({ initial: pages, maximum: pages, shared: 
             });
             // What it has no code for whole: exact x87 state, and an interrupt word.
             const none = set.precise === true || (set.processors ?? 1) > 1;
-            assert.ok(none ? told.taken === 0 : told.taken >= LEAST * regions.length,
-                `${told.taken} of ${regions.length} taken`);
+            const taken = told.taken.regions;
+            assert.ok(none ? taken === 0 : taken >= LEAST * regions.length,
+                `${taken} of ${regions.length} taken`);
         }
     });
 });
 
 test('regions formed in a translator, their calls predicted and noted: the same modules', ()=>{
     let [taken, predicted, cold, regions] = [0, 0, 0, 0];
-    for (const set of RUN_OPTIONS)
+    for (const set of [...RUN_OPTIONS, ALONE[0]])
     {
         const { layout, features, options } = batchOptions(set);
         const form = formOptionsOf(/** @type {any} */ (DEFAULTS), layout);
-        const under = { ...options, profileCalls: true, place: true, resume: true };
+        const under = { ...options, profileCalls: true, place: true, resume: true,
+            trapPort: 0xb077, memory: { shared: true, maxPages: 16384 } };
         for (const { file, code, entries } of [coldProgram(), ...images(32, 40)])
         {
             for (const copies of [false, true])
@@ -164,13 +174,14 @@ test('regions formed in a translator, their calls predicted and noted: the same 
                 const wanted = relinkBatch(asked.relink, layout, features, under);
                 const rows = structuredClone(wanted.rows);
                 const module = Buffer.from(wanted.module);
-                const told = emitByRust(memory, 1024);
+                const { emitter, told } = rustEmitter(memory, 1024);
+                emitFirstBy(emitter);
                 const got = relinkBatch(asked.relink, layout, features, under);
                 emitFirstBy(null);
                 assert.ok(module.equals(got.module), `${file}: the module`);
                 assert.deepEqual(got.rows, rows, `${file}: the rows`);
-                taken += told.taken;
-                assert.ok(file !== 'cold' || told.taken === 1, 'the cold branch\'s region taken');
+                taken += told.taken.regions;
+                assert.ok(file !== 'cold' || told.taken.regions === 1, 'the cold branch\'s region');
             }
         }
     }

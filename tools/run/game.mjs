@@ -88,7 +88,7 @@ import { describeNeed, describeWakes,
     describeEntryHash, describePaging,
     describeWatchedLeft,
     describeShare, describeStoreModules,
-    describeCodeDrops, describeCodeMarks, describeStart,
+    describeCodeDrops, describeCodeMarks, describeEmitters, describeStart,
     describeSpoiled, describeStoresOnCode, describeStretches, describeFootprint,
     describeMappings,
     describeMemoryRoad, describeSoundTaken, describeTabMemory,
@@ -1075,6 +1075,7 @@ function describeCork(cork, say){
     say(`    ${describeRelinkTook(cork)}`);
     say(`    ${describeBatchRooms(cork)}`);
     say(`    ${describeStart(cork)}`);
+    describeEmitters(cork).forEach(line=>say(`    ${line}`));
     say(`    ${describeCodeMarks(cork)}`);
     say(`    ${describeCodeDrops(cork)}`);
     // Modules alive past those held: code a relink replaced that something still keeps.

@@ -18,6 +18,7 @@ import { sharesPages } from './spare-pages.js';
 import { addFirstCalls } from './compiled-ahead.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { AGAINS } from './queue.js';
+import { RUST_BYTES, addEmitters } from './emitters.js';
 import { createImageScans } from './image-scans.js';
 import { openTranslationWorker } from './translator.js';
 import { usesX87 } from './variants.js';
@@ -251,6 +252,22 @@ export function createTranslators(state){
             return null;
         }
     };
+    /** Where a worker's trial emitter lies (`emitRust`), or none: the worker then emits without.
+     * @returns {number | null} */
+    const rustPlace = ()=>{
+        if (settings.emitRust === false || runOfWorkspace === null)
+        {
+            return null;
+        }
+        try
+        {
+            return runOfWorkspace.place(RUST_BYTES);
+        }
+        catch (e){
+            refused[`emitter in Rust: ${String(e).slice(0, 120)}`] = 1;
+            return null;
+        }
+    };
     /** The images' scans take a translator only while no batch is out. */
     const imageScans = createImageScans(runOfWorkspace, emitLayout.codeBase ?? 0,
         { wanted: settings.functionStarts === true || settings.functionStops === true,
@@ -343,12 +360,12 @@ export function createTranslators(state){
         }
     };
 
-    /**
-     * A matching answer returns the workspace before publication can dispatch again.
+    /** A matching answer returns the workspace before publication can dispatch again.
      * @param {Translator} translator
      * @param {{ id: number, batch: import('./emit-built.js').BuiltBatch | null,
      *     compiled?: WebAssembly.Module | null, compileError?: string,
      *     compiledAhead?: number, aheadError?: string, message?: string,
+     *     emitters?: import('./emitters.js').EmittersTold,
      *     firstCalls?: import('./compiled-ahead.js').FirstCalls, large?: string[],
      *     busyMs?: number, compileMs?: number, packMs?: number, made?: { needed: number,
      *     own: number }, formed?: Parameters<typeof rt.formedApart>[4] }} data
@@ -376,6 +393,10 @@ export function createTranslators(state){
             return;
         }
         counts.workerMs += data.batch.emitMs + data.batch.encodeMs;
+        if (data.emitters !== undefined)
+        {
+            addEmitters(counts.emitters, data.emitters);
+        }
         // Compiled again on this thread at publish, which counts its own refusal.
         if (data.compileError !== undefined)
         {
@@ -463,6 +484,11 @@ export function createTranslators(state){
             /** @type {NonNullable<typeof runOfWorkspace>} */ (runOfWorkspace).give(
                 translator.workspace);
             translator.workspace = null;
+            if (translator.rust !== null)
+            {
+                runOfWorkspace?.give(translator.rust);
+                translator.rust = null;
+            }
         }
     };
 
@@ -551,7 +577,7 @@ export function createTranslators(state){
         }
         /** @type {Translator} */
         const translator = { adapter, own, ready: false, pending: null, leaving: false,
-            workspace: workerWorkspace(own), asked: new Map(),
+            workspace: workerWorkspace(own), rust: rustPlace(), asked: new Map(),
             stored: rt.storeHere()?.recordIndex };
         awaitingLend = false;
         translators.push(translator);
@@ -636,7 +662,9 @@ export function createTranslators(state){
         adapter.post({ ready: true, doorbell: settings.doorbell ?? null, workspace,
             placed: translator.placed, current, setup: { layout: emitLayout, features: found,
                 form: formOptions, options: fixedOptions, inFlightMs: settings.inFlightMs },
-            stored: translator.stored ?? null }, []);
+            stored: translator.stored ?? null, ...translator.rust === null ? {}
+                : { rust: { at: translator.rust, bytes: RUST_BYTES,
+                    counts: settings.emitRust === 'counted' } } }, []);
     };
 
     /** One of the runtime's own workers opened: at the start, and in place of one that

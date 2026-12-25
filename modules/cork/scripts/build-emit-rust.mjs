@@ -328,7 +328,8 @@ function build(){
             '/** The bytes its statics take, and the places its functions take in a table. */',
             `export const STATICS = ${statics}, TABLE = ${places};`,
             '',
-            '/** The operations by the number a refusal names one with. */',
+            '/** The operations by the number a refusal names one with, the first `OWN` its own. */',
+            `export const OWN = ${MINE.length};`,
             'export const OPERATIONS = [',
             ...Array.from({ length: Math.ceil(names.length / 6) }, (_, row)=>`    ${names
                 .slice(6 * row, 6 * row + 6).map(name=>`'${name}'`).join(', ')},`),
