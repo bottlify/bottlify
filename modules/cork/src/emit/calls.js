@@ -104,6 +104,25 @@ export function sampleCall(context, b, scratch, site, target){
     b.end();
 }
 
+/** The guest call's sample, its site in the state page. Apart, as only a profiled module's has
+ * one. @param {ModuleContext} context @param {Body} b @param {number} depth  scratch
+ * @param {number} target */
+function sampleWaiting(context, b, depth, target){
+    sampleCall(context, b, depth, ()=>atState(context, b)
+        .loadAt('i32', context.layout.regs + CallStack.SITE), ()=>b.localGet(target));
+}
+
+/** Pushes a region's parameters past the label. @param {Body} b */
+function passState(b){
+    for (let local = Local.budget; local < STATE_PARAMS; local++)
+    {
+        b.localGet(local);
+    }
+}
+
+/** A hash slot's quadword past its key: the table index, the label, the top, the empty code. */
+const SLOT_WORD = Object.freeze({ offset: 4, align: 2 });
+
 /**
  * Writes the module's guest call, a function of a region's type with the target in the label's
  * place; the return address and, `sampled`, the call's own are in the state page. Past the
@@ -123,16 +142,9 @@ export function addGuestCall(context, sampled){
     const b = new Body();
     b.range = context.width.range ?? -1;
     b.memory64 = helperMemory(layout, locals, depth);
-    const pass = ()=>{
-        for (let local = Local.budget; local < STATE_PARAMS; local++)
-        {
-            b.localGet(local);
-        }
-    };
     if (sampled)
     {
-        sampleCall(context, b, depth, ()=>atState(context, b)
-            .loadAt('i32', layout.regs + CallStack.SITE), ()=>b.localGet(target));
+        sampleWaiting(context, b, depth, target);
     }
     b.block(EMPTY); // leaves
     atState(context, b).loadAt('i32', layout.regs + CallStack.DEPTH).localTee(depth);
@@ -155,7 +167,7 @@ export function addGuestCall(context, sampled){
         // The label, the top and the empty code in one load, so that they are one entry's. An
         // empty slot's top is 0 and a removed one's 0xff: neither is any top, and a call to
         // address 0 or all ones, the keys of the two, is the transfer's to fault.
-        b.localGet(slot).load('i64', { offset: 4, align: 2 }).localTee(word)
+        b.localGet(slot).load('i64', SLOT_WORD).localTee(word)
             .i64const(48n).op(I64.shrU).op(I64.wrap).i32const(ANY_TOP).op(I32.ne);
         b.if(EMPTY);
         b.localGet(word).i64const(48n).op(I64.shrU).op(I64.wrap);
@@ -174,7 +186,7 @@ export function addGuestCall(context, sampled){
                 .storeAt('i32', at);
         }
         b.localGet(word).i64const(32n).op(I64.shrU).op(I64.wrap).i32const(0xffff).op(I32.and);
-        pass();
+        passState(b);
         b.localGet(word).op(I64.wrap);
         if (context.crossTailCalls === false)
         {
@@ -189,7 +201,7 @@ export function addGuestCall(context, sampled){
         b.end(); // through the transfer
     }
     b.localGet(target);
-    pass();
+    passState(b);
     b.returnCall(/** @type {number} */ (context.transfer));
     b.end(); // leaves
     writeCarried(context, b, target);
@@ -239,28 +251,33 @@ export function backToCall(context, b, target, depth){
         .localGet(target).op(I32.eq);
     b.if(EMPTY);
     countAnswer(context, b);
-    answerCall(context, b, depth, ()=>b.localGet(Local.budget));
+    beginAnswer(context, b, depth);
+    b.localGet(Local.budget);
+    finishAnswer(context, b);
     b.end();
     b.end();
 }
 
 /**
  * Answers the innermost guest call, its callee done: `esp` and all the parameters do not carry
- * are in the state block.
+ * are in the state block. What is left of the budget is pushed between this and `finishAnswer`.
  *
  * @param {ModuleContext} context @param {Body} b @param {number} depth  its place on the stack
- * @param {() => void} budget  pushes what is left of it
  */
-export function answerCall(context, b, depth, budget){
+export function beginAnswer(context, b, depth){
     const { layout, width } = context;
     atState(context, b).localGet(depth).i32const(1).op(I32.sub)
         .storeAt('i32', layout.regs + CallStack.DEPTH);
-    width.carried.forEach((r, i)=>{
-        atState(context, b).localGet(Local.reg + i)
-            .storeAt(width.bits === 64 ? 'i64' : 'i32', layout.regs + r * width.slot);
-    });
+    for (let i = 0; i < width.carried.length; i++)
+    {
+        atState(context, b).localGet(Local.reg + i).storeAt(width.bits === 64 ? 'i64' : 'i32',
+            layout.regs + width.carried[i] * width.slot);
+    }
     atState(context, b);
-    budget();
-    b.storeAt('i32', layout.regs + CallStack.BUDGET);
+}
+
+/** @param {ModuleContext} context @param {Body} b */
+export function finishAnswer(context, b){
+    b.storeAt('i32', context.layout.regs + CallStack.BUDGET);
     b.i32const(Exit.RETURNED).return();
 }

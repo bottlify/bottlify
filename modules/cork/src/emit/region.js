@@ -56,7 +56,8 @@ import {
     emitFlag, kindOf, recordOffsets, widthCode,
 } from './flags.js';
 import { firstSlot, stepSlot } from './hash-slot.js';
-import { CallStack, addGuestCall, answerCall, backToCall, countReturn } from './calls.js';
+import { CallStack, addGuestCall, backToCall, beginAnswer, countReturn, finishAnswer }
+    from './calls.js';
 import { emitInstruction, keepSwitchIndex, profileCall } from './integer.js';
 import { copyLoopOf, emitCopyAtOnce, emitIndexedCopyAtOnce, indexedCopyOf } from './copy-loop.js';
 import {
@@ -1238,7 +1239,7 @@ function storeIp(context, b, eip){
  * slot's byte 11): that function's `ret`, done here when it returns to the wasm call waiting
  * at the top of the call stack (`callAndReturn`) -- the return address the call pushed read
  * back from the guest's stack, on pages the program can read, and found to be the one the
- * call waits at. Then as `answerCall` leaves it: the call taken off the
+ * call waits at. Then as `finishAnswer` leaves it: the call taken off the
  * stack, `esp` past the address and the bytes the `ret` pops, the registers the parameters
  * carry in the state block beside the rest the caller left there, and the budget less the
  * instructions run (the jumps and the `ret`) where the caller reads it. The flags, the x87
@@ -1301,8 +1302,10 @@ function emptyReturn(context, b, slotAt, code){
     // The low six bits are the dwords popped plus one: the return address's and the rest.
     atState(context, b).localGet(esp).localGet(code).i32const(63).op(I32.and).i32const(2)
         .op(I32.shl).op(I32.add).storeAt('i32', layout.regs + 16);
-    answerCall(context, b, depth, ()=>b.localGet(Local.budget).localGet(code).i32const(6)
-        .op(I32.shrU).i32const(1).op(I32.add).op(I32.sub));
+    beginAnswer(context, b, depth);
+    b.localGet(Local.budget).localGet(code).i32const(6).op(I32.shrU).i32const(1).op(I32.add)
+        .op(I32.sub);
+    finishAnswer(context, b);
     b.end();
     b.end();
     b.end();
