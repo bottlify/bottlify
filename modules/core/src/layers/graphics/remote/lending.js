@@ -23,7 +23,6 @@ import { CannotWait, FRAME_CHECK, FRAME_CLOSED, FRAME_OUT, FRAME_TRIMMED, LendTi
     bufferReaching, createLendingMemory, frameBits, frameDelta, lendingBytes, openBorrower,
     openLender, viewReaching,
 } from '@bottlify/cellar';
-import { RESERVED_MOST, reservedOf } from '../../../system/reserved.js';
 import { WATCH_BYTES, watchWaits } from './worker-watch.js';
 import { createWriteStamps } from './write-stamps.js';
 
@@ -31,11 +30,15 @@ import { createWriteStamps } from './write-stamps.js';
 export const LEND_SLOTS = 4096;
 
 /**
- * The bytes the stash holds in a bottle of 1 GiB and more, fewer in a smaller one (`reservedOf`):
- * the copies claims make of lends not read yet. A lend takes none; a claim's copy that finds no
- * room waits for the lend's read.
+ * The bytes the stash holds at the most: the copies claims make of lends not read yet. A lend
+ * takes none; a claim's copy that finds no room waits for the lend's read.
  */
-export const STASH_BYTES = RESERVED_MOST;
+export const STASH_BYTES = 16 << 20;
+/**
+ * What of it is in the run's memory from the start, and what it grows by, given back once empty
+ * a while: Doom 3 wrote 0.6 MiB of a stash placed whole.
+ */
+const STASH_STEP = 1 << 20;
 
 /** The frames of 4 GiB, which a space has unless it reaches past them. */
 export const LOW_FRAMES = 0x10000;
@@ -163,13 +166,16 @@ function placeIn(table, base, address, length){
  * (`worker-watch.js`).
  *
  * @typedef {import('@bottlify/cellar').LendingMemory & { watch?: number }} Lending
- * @param {{ memory: WebAssembly.Memory, hot: number, place: (bytes: number) => number }} run
- * @param {number} [stash]  its bytes, a power of two @returns {Lending}
+ * @param {{ memory: WebAssembly.Memory,
+ *     place: (bytes: number, options?: { name?: string }) => number }} run
+ * @param {number} [stash]  its bytes, a power of two
+ * @param {number} [step]  those it begins with and grows by, `stash` for one placed whole
+ * @returns {Lending}
  */
-export function placeLending(run, stash = reservedOf(run)){
-    const shape = { slots: LEND_SLOTS, stash };
+export function placeLending(run, stash = STASH_BYTES, step = Math.min(stash, STASH_STEP)){
+    const shape = { slots: LEND_SLOTS, stash, step };
     const bytes = lendingBytes(shape);
-    const at = run.place(bytes + WATCH_BYTES);
+    const at = run.place(bytes + WATCH_BYTES, { name: 'stash' });
     new Uint8Array(bufferReaching(run.memory, at + bytes + WATCH_BYTES), at + bytes, WATCH_BYTES)
         .fill(0);
     return { ...createLendingMemory({ memory: run.memory, at, ...shape }), watch: at + bytes };
@@ -243,6 +249,9 @@ export function placeLending(run, stash = reservedOf(run)){
  * @param {Object} options
  * @param {Lending} options.lending
  * @param {import('@bottlify/cellar').Identity} options.identity  this thread's in the run
+ * @param {{ step: (at: number, bytes: number) => number,
+ *     giveStep: (at: number, step: number) => unknown }} [options.run]  the run as this thread
+ *     holds it, which the stash's steps are taken of; without it the stash has its first alone
  * @param {number} [options.ramAt]   where in the lending's memory guest address `base` lies
  * @param {number} [options.ramBytes]  the RAM's length, which bounds a lend where there is
  *     no frame table; with one, the table says where a range lies
@@ -260,16 +269,22 @@ export function placeLending(run, stash = reservedOf(run)){
  *     (`lending.watch`), the longest waits for room are kept with what the played side did
  * @returns {Lender}
  */
-export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base = 0, frames = -1,
-    entryBytes = 4, frameCount = LOW_FRAMES, lost, beforeWait, recordOpen = ()=>false,
-    clock })
+export function createLender({ lending, identity, run, ramAt = 0, ramBytes = 0, base = 0,
+    frames = -1, entryBytes = 4, frameCount = LOW_FRAMES, lost, beforeWait,
+    recordOpen = ()=>false, clock })
 {
     const watch = clock && lending.watch !== undefined
         ? watchWaits(lending.memory, lending.watch, clock) : null;
     /** The wait for room under way: the watch's, when it began, and what the stash held. */
     const roomWait = { on: false, number: 0, since: 0,
         stash: /** @type {Record<string, number>} */ ({}) };
-    const lender = openLender(lending, { base: 0 }, { identity, beforeWait: ()=>{
+    const steps = run === undefined ? null : {
+        take: (/** @type {number} */ bytes)=>run.step(lending.at, bytes),
+        give: (/** @type {number} */ step)=>{
+            run.giveStep(lending.at, step);
+        },
+    };
+    const lender = openLender(lending, { base: 0 }, { identity, steps, beforeWait: ()=>{
         beforeWait?.();
         if (watch && clock)
         {

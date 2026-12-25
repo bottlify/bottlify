@@ -28,8 +28,9 @@ import { framePresenter } from './pictures.js';
  * The run's memory as this thread opened it (Cellar's `createMemory` or `openMemory`).
  *
  * @typedef {{ memory: WebAssembly.Memory, identity: import('@bottlify/cellar').Identity,
- *     place: (bytes: number) => number, give: (at: number) => void,
- *     entryBytes?: number,
+ *     place: (bytes: number, options?: { name?: string }) => number, give: (at: number) => void,
+ *     step: (at: number, bytes: number) => number,
+ *     giveStep: (at: number, step: number) => unknown, entryBytes?: number,
  *     hot: number }} RunMemory  `entryBytes`: a frame table's entries over it, 4 or 8
  */
 
@@ -827,7 +828,7 @@ export function connectGraphicsWorker(options){
                 },
                 gapMs: BATCH_GAP_MS,
                 lending: lending
-                    ? { lending, identity: run.identity, ...tableShape,
+                    ? { lending, identity: run.identity, run, ...tableShape,
                         ramAt: /** @type {Uint8Array} */ (memory).byteOffset }
                     : null,
             });

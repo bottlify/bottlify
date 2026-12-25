@@ -32,7 +32,7 @@ async function inPlaceOver(base, length = 1 << 16, takesIn = false){
     const forwarded = [];
     /** @type {string[]} */
     const lost = [];
-    const lender = createLender({ lending, identity: run.identity, ramAt: ram.byteOffset,
+    const lender = createLender({ lending, identity: run.identity, run, ramAt: ram.byteOffset,
         ramBytes: length, base, lost: detail=>assert.fail(detail) });
     const borrower = createBorrower(lending, (address, bytes)=>(address >= base
         && address + bytes <= base + length ? ram.byteOffset + address - base : -1), borrowing,
@@ -532,7 +532,7 @@ async()=>{
         const { run, ram, lending, frames, placed, borrowing } = await lendingOver(
             FRAMES * 0x10000 + 0x40000, FRAMES * 0x10000);
         const table = new Int32Array(ram.buffer, ram.byteOffset + FRAMES * 0x10000, 0x10000);
-        const lender = createLender({ lending, identity: run.identity, ramAt: ram.byteOffset,
+        const lender = createLender({ lending, identity: run.identity, run, ramAt: ram.byteOffset,
             ramBytes: ram.length, frames, lost: detail=>assert.fail(detail) });
         const memory = createInPlace({ borrower: createBorrower(lending, placed, borrowing),
             forward: ()=>{} });
@@ -620,7 +620,7 @@ test('a lend claimed and its frame given another place before the call is played
     const { run, ram, lending, frames, placed, borrowing } = await lendingOver(0x30000 + 0x40000,
         0x30000);
     const table = new Int32Array(ram.buffer, ram.byteOffset + 0x30000, 0x10000);
-    const lender = createLender({ lending, identity: run.identity, ramAt: ram.byteOffset,
+    const lender = createLender({ lending, identity: run.identity, run, ramAt: ram.byteOffset,
         ramBytes: ram.length, frames, lost: detail=>assert.fail(detail) });
     const memory = createInPlace({ borrower: createBorrower(lending, placed, borrowing),
         forward: ()=>{} });

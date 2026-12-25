@@ -39,12 +39,12 @@ const atOnceRing = run=>placeRings(run, { calls: AT_ONCE_BYTES, replies: 64 }).c
  * @param {number} [reserve]  address room past the RAM, which a place reaching grows into
  */
 export async function lendingOver(ramBytes = 1 << 16, tableAt = -1, more = 1, cacheBytes = 0,
-    reserve = 0)
+    reserve = 0, /** @type {number | undefined} */ step = undefined)
 {
     const run = await createMemory({ memory: { hot: ramBytes + (1 + more) * STASH_BYTES
         + (1 + more) * (AT_ONCE_BYTES + 4096) + (8 << 20) + cacheBytes, reserve } });
     const at = run.place(ramBytes);
-    const lending = placeLending(run, STASH_BYTES);
+    const lending = placeLending(run, STASH_BYTES, step);
     const ram = new Uint8Array(run.memory.buffer, at, ramBytes);
     const frames = tableAt < 0 ? -1 : at + tableAt;
     /** Where the lender put a span, for the borrower. @param {number} address @param {number} length */
@@ -161,7 +161,7 @@ export async function sharedGuest({ ramBytes = 16 << 20, base = 0, pointerSize =
         /** The memory layer's hold (`holdPages`). @type {import('./fence.js').PageHold['hold']} */
         holdPages: (address, length, reader, anyway)=>holds.hold(address, length, reader, anyway),
         /** The sender's lending (`createSender({ lending })`). */
-        lent: { lending, identity: run.identity, ramAt: ram.byteOffset, ramBytes: ram.length,
+        lent: { lending, identity: run.identity, run, ramAt: ram.byteOffset, ramBytes: ram.length,
             base },
         /** The ring of calls played where they are made (`playedAtOnce`), in the run. */
         calls: atOnceRing(run),
@@ -174,7 +174,7 @@ export async function sharedGuest({ ramBytes = 16 << 20, base = 0, pointerSize =
          */
         another(){
             const placed = placeLending(run, STASH_BYTES);
-            return { lent: { lending: placed, identity: run.identity, ramAt: ram.byteOffset,
+            return { lent: { lending: placed, identity: run.identity, run, ramAt: ram.byteOffset,
                 ramBytes: ram.length, base }, calls: atOnceRing(run),
             borrower: createBorrower(placed, address=>ram.byteOffset + address - base,
                 over.borrowing) };
@@ -199,7 +199,7 @@ export function spaceLending(run, frames, write){
     const lending = placeLending(run, STASH_BYTES);
     const whole = new Uint8Array(run.memory.buffer);
     return {
-        lent: { lending, identity: run.identity, frames },
+        lent: { lending, identity: run.identity, run, frames },
         calls: atOnceRing(run),
         borrower: createBorrower(lending, (address, length)=>placeOf(whole, frames, 0,
             address, length), openMemory(run.memory)),

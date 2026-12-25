@@ -29,10 +29,14 @@ const unexpected = detail=>assert.fail(`lost: ${detail}`);
  * @param {{ lost?: (detail: string) => void, recordOpen?: () => boolean,
  *     frameCount?: number }} [more]  the
  *     lender's other options
+ * @param {number} [step]  the stash's (`placeLending`): whole, so that a lend may fill it
  */
-async function pair(ramBytes = 1 << 16, tableAt = -1, beforeWait = undefined, more = {}){
-    const { run, ram, lending, frames, placed, borrowing } = await lendingOver(ramBytes, tableAt);
-    const lender = createLender({ lending, identity: run.identity,
+async function pair(ramBytes = 1 << 16, tableAt = -1, beforeWait = undefined, more = {},
+    step = STASH_BYTES)
+{
+    const { run, ram, lending, frames, placed, borrowing } = await lendingOver(ramBytes, tableAt,
+        1, 0, 0, step);
+    const lender = createLender({ lending, identity: run.identity, run,
         ramAt: ram.byteOffset, ramBytes: ram.length, frames,
         lost: unexpected, ...beforeWait ? { beforeWait } : {}, ...more });
     const borrower = createBorrower(lending, placed, borrowing);
@@ -121,6 +125,33 @@ test('a block let go of is given back once every lend made of it is read, a stas
         assert.deepEqual(given.slice(2), ['at the end']);
     });
 
+test('the stash is taken of the run as copies need it, and what is read is as it was lent',
+    async()=>{
+        const LENGTH = 512 << 10;
+        const { run, ram, lender, borrower, read } = await pair(8 << 20, -1,
+            undefined, {}, 1 << 20);
+        const before = run.pages.free();
+        const lends = [];
+        for (let n = 0; n < 16; n++)
+        {
+            ram.fill(n + 1, n * LENGTH, (n + 1) * LENGTH);
+            lends.push(lender.lend(n * LENGTH, LENGTH));
+        }
+        lender.claim(0, 16 * LENGTH);
+        ram.fill(0xee);
+        assert.equal(lender.diagnostics().stashed, 16, 'every one copied, none waited for');
+        const took = (before - run.pages.free()) * 65536;
+        assert.ok(took >= 7 << 20 && took <= 9 << 20, `${took} bytes more`);
+        for (const [n, lend] of lends.entries())
+        {
+            assert.ok(read(lend, n * LENGTH).every(byte=>byte === n + 1), `lend ${n}`);
+        }
+        lender.close();
+        // The played side gives the lending back as it closes, and its steps go with it.
+        borrower.close();
+        assert.ok(run.pages.free() > before, 'given back whole');
+    });
+
 test('a range outside the RAM or of no bytes is not lent; one longer than the stash is',
     async()=>{
         const { lender } = await pair();
@@ -134,7 +165,7 @@ test('a range outside the RAM or of no bytes is not lent; one longer than the st
 test('a RAM whose first byte is not address 0 lends and claims by guest address', async()=>{
     const { run, ram, lending, borrowing } = await lendingOver();
     const base = 0x40000000;
-    const lender = createLender({ lending, identity: run.identity,
+    const lender = createLender({ lending, identity: run.identity, run,
         ramAt: ram.byteOffset, ramBytes: ram.length, base,
         lost: unexpected });
     const borrower = createBorrower(lending, address=>ram.byteOffset + address - base, borrowing);
@@ -233,7 +264,7 @@ test('a claim on a lend the played side is reading waits for the read to finish'
     `, { eval: true, workerData: { lending, at: placed(0, 1),
         module: new URL('./lending.js', import.meta.url).href,
         cellar: import.meta.resolve('@bottlify/cellar') } });
-    const lender = createLender({ lending, identity: run.identity,
+    const lender = createLender({ lending, identity: run.identity, run,
         ramAt: ram.byteOffset, ramBytes: ram.length,
         lost: unexpected });
     const slot = lender.lend(0, 4096);
@@ -641,16 +672,16 @@ test('the played side sees a place whole, though its thread sees the memory shor
     borrower.close();
 });
 
-test('in a bottle of 256 MB, whose stash is a share of it, the largest lend is read where it lies,'
+test('in a bottle of 256 MB, whose stash grows by steps, the largest lend is read where it lies,'
     + ' and one that must be copied at once is refused, to be fenced', async()=>{
     const MIB = 1 << 20;
     const run = await createMemory({ memory: { hot: 256 * MIB } });
     const lending = placeLending(run);
-    assert.equal(lending.stash, 4 * MIB);
+    assert.equal(lending.stash, STASH_BYTES);
     const length = 16 * MIB;
     const at = run.place(length);
     const ram = new Uint8Array(run.memory.buffer, at, length);
-    const lender = createLender({ lending, identity: run.identity, ramAt: at, ramBytes: length,
+    const lender = createLender({ lending, identity: run.identity, run, ramAt: at, ramBytes: length,
         lost: unexpected });
     const borrower = createBorrower(lending, address=>at + address, openMemory(run.memory));
     ram[0] = 3;
@@ -665,5 +696,5 @@ test('in a bottle of 256 MB, whose stash is a share of it, the largest lend is r
         assert.ok(lender.settled(slot));
     }
     assert.equal(lender.lend(0, length, 'level', false, true), -1);
-    assert.ok(lender.lend(0, 4 * MIB, 'level', false, true) >= 0, 'one the stash holds');
+    assert.ok(lender.lend(0, 8 * MIB, 'level', false, true) >= 0, 'one the stash holds');
 });
