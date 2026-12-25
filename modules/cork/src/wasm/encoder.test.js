@@ -10,6 +10,7 @@ import { Body, EMPTY, ModuleBuilder, RANGE_IMPORT, ValType, leb128s32, leb128s64
     leb128u, trimBodyBuffers } from './encoder.js';
 import { ifRoom } from '../testing/memory64.js';
 import { features, memory64 } from './features.js';
+import { random } from '../testing/sequences.js';
 
 /**
  * Instantiates a built module, saying why when the engine refuses it: a
@@ -128,6 +129,46 @@ test('br_table dispatches to the case asked and to the fallback beyond them', ()
     m.function(type, [], b.toBytes(), { exportAs: 'pick' });
     const { pick } = /** @type {any} */ (instantiate(m));
     assert.deepEqual([pick(0), pick(1), pick(2), pick(3), pick(-1)], [10, 20, 30, 99, 99]);
+});
+
+test('a br_table goes where it said for every index, its ends to the fallback not written', ()=>{
+    // Eight blocks, each told by the number after its end; the last is the fallback's.
+    const FALLBACK = 7;
+    const next = random(0x7ab1e);
+    let shorter = 0;
+    for (let round = 0; round < 200; round++)
+    {
+        const inside = Array.from({ length: next() * 12 | 0 }, ()=>next() * 8 | 0);
+        const ends = [0, 0].map(()=>new Array(next() * 90 | 0).fill(FALLBACK));
+        const depths = [...ends[0], ...inside, ...ends[1]];
+        const m = new ModuleBuilder();
+        const type = m.type({ params: [ValType.i32], results: [ValType.i32] });
+        const b = new Body();
+        for (let k = 0; k < 8; k++)
+        {
+            b.block(EMPTY);
+        }
+        b.localGet(0);
+        const before = b.length;
+        b.brTable(depths, FALLBACK);
+        const size = b.length - before;
+        assert.ok(size <= 3 + depths.length + Number(depths.length > 127), `${size} bytes`);
+        assert.ok(size <= 8 + inside.length + 3, `${size} bytes for ${inside.length} inside`);
+        shorter += Number(size < 3 + depths.length);
+        for (let k = 0; k < 8; k++)
+        {
+            b.end().i32const(k).return();
+        }
+        b.unreachable();
+        m.function(type, [], b.toBytes(), { exportAs: 'pick' });
+        const { pick } = /** @type {any} */ (instantiate(m));
+        for (const index of [-1, -0x80000000, 0x7fffffff,
+            ...Array.from({ length: depths.length + 3 }, (_, i)=>i)])
+        {
+            assert.equal(pick(index), depths[index] ?? FALLBACK, `${index} of ${depths}`);
+        }
+    }
+    assert.ok(shorter > 150, `${shorter}`);
 });
 
 test('a loop with locals counts down and returns', ()=>{

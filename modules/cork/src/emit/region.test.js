@@ -1113,6 +1113,33 @@ test('copies using the region plan match copies planned afresh at both widths', 
     }
 });
 
+test('a function\'s tables have targets for the labels it is entered with, and no others', ()=>{
+    // mov ecx, 5; L: ten of `test cl, 1; jz +1; inc edx`; dec ecx; jnz L; hlt
+    const program = [0xb9, 5, 0, 0, 0,
+        ...Array(10).fill([0xf6, 0xc1, 0x01, 0x74, 0x01, 0x42]).flat(), 0x49, 0x75, 0xc1, 0xf4];
+    const layout = ownLayout({ ramSize: 1 << 22, hashSlots: 1 << 16 });
+    const m = new ModuleBuilder();
+    const context = prepareModule(m, layout,
+        { simd: true, tailCalls: true, defaultNaNNegative: false }, {}, { hash: true });
+    const region = formRegion(address=>program[address - CODE] ?? 0xf4, CODE);
+    const { functionIndex, copiesIndex } = emitRegion(context, region,
+        { entryTop: 0, checked: false });
+    const labels = mapOf(emitRegion(context, region, { entryTop: 0, checked: false }).labels);
+    const copies = [...labels.values()].filter(label=>label >= 2 * region.blocks.length).length;
+    assert.ok(copies >= 20, `${copies} copies`);
+    /** The targets of the function's largest table. @param {number} index */
+    const largest = index=>{
+        const { locals } = m.functions[index - m.importedFunctions];
+        const code = m.bodyOf(index);
+        const body = Uint8Array.from([...locals, ...code]);
+        return Math.max(...[...instructionsOf(body)].filter(({ op })=>op === 0x0e)
+            .map(({ at })=>body[at + 1]));
+    };
+    assert.ok(largest(copiesIndex) <= copies, `${largest(copiesIndex)} of ${copies}`);
+    assert.ok(largest(functionIndex) <= region.blocks.length,
+        `${largest(functionIndex)} of ${region.blocks.length} blocks`);
+});
+
 test('only the blocks a way in from outside reaches before a loop\'s head are copied: the rest'
     + ' of the region\'s loops have no entry', ()=>{
     const layout = ownLayout({ ramSize: 1 << 22, hashSlots: 1 << 16 });

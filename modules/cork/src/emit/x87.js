@@ -1802,17 +1802,17 @@ export function prepareX87(e, entryTop, checked = false,
 export function x87EntryCheck(e){
     const x = e.x87;
     const count = e.region.blocks.length;
-    // The labels tested, in order, and by label its test's place or -1.
+    // The blocks tested, in order, and by block its test's number from one, or zero.
     const labels = wordTable(count);
-    const testOf = wordTable(count, -1);
+    const testOf = wordTable(count);
     let tests = 0;
     for (let label = 0; label < count; label++)
     {
-        if ((x.needs[label] ?? null) !== null || (x.floatsIn?.[label]?.held ?? 0) !== 0
-            || x.precisionIn?.[label] === true)
+        if (e.entered(label) && ((x.needs[label] ?? null) !== null
+            || (x.floatsIn?.[label]?.held ?? 0) !== 0 || x.precisionIn?.[label] === true))
         {
-            testOf[label] = tests;
             labels[tests++] = label;
+            testOf[label] = tests;
         }
     }
     if (tests === 0)
@@ -1825,15 +1825,12 @@ export function x87EntryCheck(e){
     {
         e.open(shapeLabel(k), EMPTY);
     }
-    const blocks = e.labelBlocks();
-    /** @type {number[]} */
-    const depths = new Array(blocks.length);
-    for (let n = 0; n < blocks.length; n++)
+    const depths = e.byLabel(testOf);
+    for (let i = 0; i < depths.length; i++)
     {
-        const k = blocks[n] >= 0 && blocks[n] < count ? testOf[blocks[n]] : -1;
-        depths[n] = e.depthOf(k < 0 ? 'shaped' : shapeLabel(k));
+        depths[i] = depths[i] > 0 ? depths[i] - 1 : tests;
     }
-    b.localGet(Local.label).brTable(depths, e.depthOf('shaped'));
+    b.localGet(Local.label).brTable(depths, tests);
     for (let k = 0; k < tests; k++)
     {
         const label = labels[k];

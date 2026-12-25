@@ -48,7 +48,8 @@
 import { CF, DF, PF, ZF, ARITH_FLAGS } from '../decode/table.js';
 import { flagsApart, flagsChanged, flagsDefined, flagsRead, flagsUndefined, flagsWritten }
     from '../decode/flag-word.js';
-import { Body, EMPTY, ModuleBuilder, ValType, leb128Length, signedLength } from '../wasm/encoder.js';
+import { Body, EMPTY, ModuleBuilder, ValType, leb128Length, signedLength, tableEnd, tableStart }
+    from '../wasm/encoder.js';
 import { localSet } from '../wasm/local-set.js';
 import {
     ARITH, CARRY_IN_WORD, I32, I64, Kind, MASKS, RECORD_ABSENT, eagerFlagsOf, emitCondition,
@@ -1599,19 +1600,6 @@ const ITEM_LOOP = 1;
 const ITEM_COPY = 2;
 const ITEM_PAIR = 3;
 
-/** Whether `items` (`ranges`) hold the block `t` as an item of its own, not a loop's.
- * @param {ArrayLike<number>} items @param {number} t */
-function ownItem(items, t){
-    for (let k = 0; k < items.length; k += 3)
-    {
-        if (items[k] === t && items[k + 2] !== ITEM_LOOP)
-        {
-            return true;
-        }
-    }
-    return false;
-}
-
 /** By prefix, the control names of a prefix and an index, each made once: made at each
  * use, a name was a new string for every branch to it. @type {Map<string, string[]>} */
 const INDEXED_NAMES = new Map();
@@ -1674,10 +1662,16 @@ function controlId(name){
  * @param {number} count
  */
 function switchSize(table, low, high, count){
-    let size = leb128Length(table.length) + leb128Length(count);
     for (let i = 0; i < table.length; i++)
     {
         table[i] = table[i] ? table[i] - 1 : count;
+    }
+    const end = tableEnd(table, count);
+    const first = tableStart(table, count, end);
+    let size = leb128Length(end - first) + leb128Length(count)
+        + (first > 0 ? 2 + signedLength(first) : 0);
+    for (let i = first; i < end; i++)
+    {
         size += leb128Length(table[i]);
     }
     for (let i = 0; i < count; i++)
@@ -3365,20 +3359,24 @@ export class RegionEmitter extends Reused {
         }
     }
 
-    /** Internal labels skip the entry checks. The copies after them take
-     * the same cases as their original blocks. */
-    labelTable(){
+    /**
+     * By the label this function is entered with, what `of` says of its block, and zero for a
+     * label it is never entered with (`entered`).
+     * @param {import('./workspace.js').Words} of  by block
+     */
+    byLabel(of){
         const count = this.region.blocks.length;
-        return i32Table(this.copies.length ? count * 2 + this.copies.length : count);
-    }
-
-    /** @param {Int32Array} labels */
-    copyLabels(labels){
-        const first = 2 * this.region.blocks.length;
-        for (let i = 0; i < this.copies.length; i++)
+        const { copies } = this;
+        const table = i32Table(this.copyFunction ? 2 * count + copies.length : count);
+        for (let i = 0; i < copies.length && this.copyFunction; i++)
         {
-            labels[first + i] = labels[this.copies[i]];
+            table[2 * count + i] = of[copies[i]];
         }
+        for (let i = 0; i < count && !this.copyFunction; i++)
+        {
+            table[i] = this.entered(i) ? of[i] : 0;
+        }
+        return table;
     }
 
     /**
@@ -3395,7 +3393,7 @@ export class RegionEmitter extends Reused {
             const blocks = this.region.blocks;
             const count = blocks.length;
             const { entry } = this.region;
-            const table = this.labelTable();
+            const caseOf = wordTable(count);
             const deltas = wordTable(count + 1);
             const cases = wordTable(count);
             let used = 0;
@@ -3410,11 +3408,10 @@ export class RegionEmitter extends Reused {
                         deltas[used++] = guestOf(start) - entry;
                         cases[index] = used;
                     }
-                    table[i] = cases[index];
+                    caseOf[i] = cases[index];
                 }
             }
-            this.copyLabels(table);
-            entrySwitch(b, table, deltas, used);
+            entrySwitch(b, this.byLabel(caseOf), deltas, used);
             b.i32const(entry).op(I32.add).localSet(Local.eip);
         }
         finally
@@ -3733,14 +3730,13 @@ export class RegionEmitter extends Reused {
         }
     }
 
-    /** Stack windows at dispatch, by label. The internal labels between
-     * normal and copied entries take the first window.
+    /** Stack windows at dispatch, by label.
      * @returns {StackWindows}
      */
     entryWindows(){
         const { blocks } = this.region;
         const n = blocks.length;
-        const labels = this.labelTable();
+        const windowOf = wordTable(n);
         const below = wordTable(n), above = wordTable(n);
         const span = this.stackHighOffset - this.stackLowOffset;
         let count = 0, reach = 0;
@@ -3763,10 +3759,9 @@ export class RegionEmitter extends Reused {
                 reach = Math.max(reach, low, high);
                 count++;
             }
-            labels[i] = k;
+            windowOf[i] = k;
         }
-        this.copyLabels(labels);
-        return { below, above, labels, count, reach };
+        return { below, above, labels: this.byLabel(windowOf), count, reach };
     }
 
     /** Keep scratch indices stable in cached functions. The epilogue's
@@ -5813,19 +5808,12 @@ export class RegionEmitter extends Reused {
     }
 
     /**
-     * By label, the block the dispatch enters with it, or -1 for a label past
-     * a block's entry test (a jump's inside the region, never an entry).
-     *
-     * @returns {number[]}
+     * Whether this function is entered at a block, by its label: the copies' function at its
+     * copies alone, the region's own at every block but those inside its loops.
+     * @param {number} index
      */
-    labelBlocks(){
-        const count = this.region.blocks.length;
-        if (this.copies.length === 0)
-        {
-            return this.region.blocks.map((_, index)=>index);
-        }
-        return [...this.region.blocks.map((_, index)=>index), ...new Array(count).fill(-1),
-            ...this.copies];
+    entered(index){
+        return this.copyFunction ? this.copyIndex[index] > 0 : !interior(this.copyIndex[index]);
     }
 
     /**
@@ -6019,7 +6007,7 @@ export class RegionEmitter extends Reused {
                 {
                     for (let t = items[k]; items[k + 2] === ITEM_LOOP && t <= items[k + 1]; t++)
                     {
-                        table[t] = this.depthOf(controlName('b', items[k]));
+                        table[t] = this.entered(t) ? this.depthOf(controlName('b', items[k])) : 0;
                     }
                 }
                 b.brTable(table, 0);
@@ -6083,49 +6071,45 @@ export class RegionEmitter extends Reused {
     }
 
     /**
-     * The function's dispatch over its labels (`labelBlocks`): a block's own
-     * label to the item holding it, past its entry test to the block, a copy's
-     * to the copy. Without entry tests or copies, only the blocks' own.
+     * The function's dispatch over its labels: a block's own label to the item
+     * holding it, past its entry test to the block, a copy's to the copy; in the
+     * copies' function the copies' alone. As long as the last label it is entered with.
      *
      * @param {ArrayLike<number>} items  three numbers an item (`ranges`)
      */
     dispatchTable(items){
         const n = this.region.blocks.length;
-        const split = this.copyFunction || this.memoryPlan?.entry.some(Boolean);
-        const table = i32Table((split ? 2 * n : n) + (this.copyFunction ? this.copies.length : 0));
-        for (let t = 0; t < n; t++)
-        {
-            let depth = 0;
-            if (this.copyFunction)
-            {
-                if (this.copyIndex[t] > 0)
-                {
-                    depth = this.depthOf(controlName(this.entryTested(t) ? 'q' : 'c', t));
-                }
-            }
-            else
-            {
-                for (let k = 0; k < items.length; k += 3)
-                {
-                    if (items[k] <= t && t <= items[k + 1])
-                    {
-                        depth = this.depthOf(controlName('b', items[k]));
-                        break;
-                    }
-                }
-            }
-            table[t] = this.entryTested(t) && ownItem(items, t)
-                ? this.depthOf(controlName(this.copyFunction ? 'q' : 'p', t)) : depth;
-            if (split)
-            {
-                table[n + t] = depth;
-            }
-        }
+        const { copies } = this;
         if (this.copyFunction)
         {
-            for (let i = 0; i < this.copies.length; i++)
+            const table = i32Table(2 * n + copies.length);
+            for (let i = 0; i < copies.length; i++)
             {
-                table[2 * n + i] = table[n + this.copies[i]];
+                table[2 * n + i] = this.depthOf(
+                    controlName(this.entryTested(copies[i]) ? 'q' : 'c', copies[i]));
+            }
+            return table;
+        }
+        let past = n;
+        for (let t = 0; t < n; t++)
+        {
+            past = this.entered(t) && this.entryTested(t) ? n + t + 1 : past;
+        }
+        // A label nobody comes with, among the others, goes with its block's: sent elsewhere it
+        // is one more way into there, which V8 lays out and moves values for.
+        const table = i32Table(past);
+        for (let k = 0; k < items.length; k += 3)
+        {
+            const start = items[k];
+            const depth = this.depthOf(controlName('b', start));
+            for (let t = start; t <= items[k + 1]; t++)
+            {
+                table[t] = this.entryTested(t) && t === start && items[k + 2] !== ITEM_LOOP
+                    ? this.depthOf(controlName('p', t)) : depth;
+                if (n + t < past)
+                {
+                    table[n + t] = depth;
+                }
             }
         }
         return table;

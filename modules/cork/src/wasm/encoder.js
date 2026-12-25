@@ -361,6 +361,32 @@ export const RANGE_GLOBAL = 0;
 /** The import a module's range's place comes from (`RANGE_GLOBAL`). */
 export const RANGE_IMPORT = Object.freeze({ module: 'env', field: 'rangeAt' });
 
+const I32_SUB = 0x6b;
+/** How many targets the constant and the subtraction that leave them out are worth. */
+const START_COST = 4;
+
+/** Where a `br_table`'s targets end, what goes to the fallback after them left out.
+ * @param {ArrayLike<number>} depths @param {number} fallback */
+export function tableEnd(depths, fallback){
+    let end = depths.length;
+    while (end > 0 && depths[end - 1] === fallback)
+    {
+        end--;
+    }
+    return end;
+}
+
+/** Where they start: past those to the fallback, where these pay for being left out.
+ * @param {ArrayLike<number>} depths @param {number} fallback @param {number} end */
+export function tableStart(depths, fallback, end){
+    let first = 0;
+    while (first < end && depths[first] === fallback)
+    {
+        first++;
+    }
+    return first > START_COST ? first : 0;
+}
+
 export class Body {
     /** @param {number | Uint8Array} [capacity] Initial capacity or storage from the module.
      * @param {ModuleBuilder | null} [owner] A chunk stays with its module when the body grows.
@@ -996,10 +1022,21 @@ export class Body {
         return this.byte(0x0d).u32(depth);
     }
 
-    /** @param {ArrayLike<number>} depths @param {number} fallback */
+    /**
+     * The ends of the table that go where an index past it does are not written: JavaScriptCore
+     * holds 12 bytes a target beside the code. Those before the first come off the index, which
+     * wraps below it.
+     * @param {ArrayLike<number>} depths @param {number} fallback
+     */
     brTable(depths, fallback){
-        this.byte(0x0e).u32(depths.length);
-        for (let i = 0; i < depths.length; i++)
+        const end = tableEnd(depths, fallback);
+        const first = tableStart(depths, fallback, end);
+        if (first > 0)
+        {
+            this.i32const(first).byte(I32_SUB);
+        }
+        this.byte(0x0e).u32(end - first);
+        for (let i = first; i < end; i++)
         {
             this.u32(depths[i]);
         }
