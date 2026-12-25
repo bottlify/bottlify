@@ -3740,20 +3740,18 @@ const GUEST_SPACE = 2 ** 31;
  * keeps it for what never moves, as the translator's tables. */
 const HOMES_AT = 128 << 20;
 
-/** The least bottle in one run where the engine pays for a memory's length: with Doom 3 in 512 MiB
- * Safari showed 30 frames a second so, and 45 by the table (`roadmap/decisions.md` A340). */
-const LENGTH_FROM = 640 << 20;
-
 /**
  * How many bytes of a 32-bit process's memory a bottle of `hot` bytes is asked to give each a
  * place of its own, so code finds it by a constant (`flatSpace`): all a program addresses, or
  * none. The places are the bottle's RAM, allocations begin at `HEAP_FLOOR`, and places for a part
  * of a program are worth nothing: a region whose accesses go both ways reads the table for all.
+ * None either where the engine writes every page a memory grows by and counts each buffer of it
+ * whole: places make a memory long (`roadmap/decisions.md` A340).
  *
  * @param {number} hot @param {boolean} [byLength]  the engine pays for a memory's length
  */
 export function flatBytesOf(hot, byLength = runsJavaScriptCore()){
-    if (byLength && hot < LENGTH_FROM)
+    if (byLength)
     {
         return 0;
     }

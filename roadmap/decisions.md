@@ -3484,7 +3484,7 @@ IDirectDraw7 hands out no IDirect3D7 and refuses a texture with E_NOINTERFACE (W
 answered draws, where on Windows it would have taken another way or stopped. Of Wine's checks at
 64 bits these stay failed: ddraw7.c 6354, 7792, 8456, 9614, 10530, 11134 and 13424. *2026-12-24.*
 
-**A340. In JavaScriptCore a bottle under 640 MiB reads memory by the frame table.** One run, faster
+**A340. In JavaScriptCore a bottle reads memory by the frame table.** One run, faster
 in V8, is slower there where memory is short. Doom 3 in 512 MiB (Safari 26.6.2, M1, one executor,
 two runs each by turns): 28.8 and 30.9 frames a second in one run, 50.4 and 40.6 by the table; the
 tab 2,799 and 2,787 MB against 2,415 and 2,462, its peaks 3,248 and 3,954 against 2,939 and 2,762;
@@ -3495,7 +3495,11 @@ out), but that its length puts the engine's collections off is refuted (WebKitGT
 frame rates are in doubt: the Mac has 8 GB, and that evening Safari's graphics process held 3,192 MB
 with no program open, 12.3 of 13.3 GB of swap were in use and 1.5 to 2.0 GB of the tab were swapped
 out. The 350 MB stand. To be measured again after a restart of Safari, before this is kept for
-speed. *2026-12-24.*
+speed. *2026-12-24.* Of any size since 2026-12-25, not under 640 MiB alone: Call of Duty 4 in 1 GiB
+(WebKitGTK 2.52.6, one run each) took its tab from 1,398 to 3,796 MB in seven minutes in one run and
+stood near 1,930 by the table, at 7.6 and 6.0 frames a second. With places the cache's second range
+lies at the far end, and the memory grew from 112 to 993 MiB at once with 16 MiB of bodies in it
+(node, a count).
 
 **A341. In JavaScriptCore a bottle is 512 MiB unless the page asks for more; elsewhere 1 GiB.** Safari
 pays for a memory's length and not for what of it is written: with 1 GiB Doom 3's tab held 2,791 MB in
