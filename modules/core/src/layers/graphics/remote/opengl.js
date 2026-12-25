@@ -103,7 +103,8 @@ export function recordedOpengl(factory, services, transport, holdPages){
         // Contexts given no memory of the program's read none.
         guest: /** @type {import('../../../system/port.js').Port} */ (guest),
         transport,
-        answered: (_, name)=>ANSWERED.has(name),
+        // A context on a memory DC is drawn here, and answers for itself.
+        answered: (target, name)=>ANSWERED.has(name) && target.keepsTexels !== true,
         answers: ANSWERED,
         counting: GL_COUNTS,
         readsAs: glReadsAs,

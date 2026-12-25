@@ -550,7 +550,7 @@ async function bitmapThrough(internal, remote){
     const lost = [];
     const SIDE = 4;
     const surface = { width: SIDE, height: SIDE, bitCount: 32, pitch: SIDE * 4, topDown: true,
-        bytes: new Uint8Array(SIDE * SIDE * 4), offset: 0 };
+        bytes: new Uint8Array(SIDE * SIDE * 4).fill(0xcd), offset: 0 };
     let next = 0x20000;
     const gpu = createFakeDevice();
     const backend = createBackend({ scratches: testScratch, device: gpu.device, queue: gpu.queue,
@@ -574,6 +574,9 @@ async function bitmapThrough(internal, remote){
     const onBitmap = gl('wglCreateContext', 0x20);
     assert.equal(gl('wglMakeCurrent', 0x20, onBitmap), 1);
     shared.writing(0x1000, 0x100);
+    await gl('glReadPixels', 0, 0, 1, 1, GL.RGBA, GL.UNSIGNED_BYTE, 0x10c0);
+    assert.deepEqual([...bytes.subarray(0x10c0, 0x10c3)], [0xcd, 0xcd, 0xcd],
+        'its buffer starts as the bitmap');
     bytes.fill(0xff, 0x1000, 0x1040);
     for (let k = 0; k < 16; k++)
     {
