@@ -23,8 +23,9 @@
  *   buffer identity so a stale group cannot rebind the wrong one.
  */
 
+import { liesIn } from '../../../../system/buffer-now.js';
 import { fnv1aKey } from '../../../../system/hash.js';
-import { Use } from '../../../cache/scratch.js';
+import { Use, onNow } from '../../../cache/scratch.js';
 import { UniformBlock } from './kept-block.js';
 import { ObjectCache, generationOf } from './object-cache.js';
 
@@ -520,6 +521,12 @@ export function createUniformPool(options){
                 floats: new Float32Array(staging.buffer, staging.byteOffset, size >>> 2),
                 bytes: staging };
             pages.push(page);
+            const mine = page;
+            room.renewed = buffer=>{
+                mine.floats = onNow(mine.floats, buffer);
+                mine.bytes = onNow(mine.bytes, buffer);
+                staging = page.bytes;
+            };
         }
         capacity = staging.byteLength;
         ring = page.buffer;
@@ -671,7 +678,7 @@ export function createUniformPool(options){
             for (const target of pages)
             {
                 const offset = view.byteOffset - target.floats.byteOffset;
-                if (target.holders && view.buffer === target.floats.buffer && offset >= 0
+                if (target.holders && liesIn(view, target.floats) && offset >= 0
                     && offset + view.byteLength <= target.floats.byteLength)
                 {
                     addressNow.gpu = target.buffer;

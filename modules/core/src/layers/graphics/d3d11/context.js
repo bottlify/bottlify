@@ -25,7 +25,7 @@
 
 import { GuestSpan, putBytes } from '../internal/guest-span.js';
 import { roomDenied } from '../../../system/byte-range.js';
-import { NoRoom, roomFor } from '../../cache/scratch.js';
+import { NoRoom, onNow, roomFor } from '../../cache/scratch.js';
 import {
     D3D11_DEVICE_CONTEXT, DXGI_ERROR_INVALID_CALL, E_OUTOFMEMORY, E_UNEXPECTED, IID, S_OK,
 } from '../d3d10/constants.js';
@@ -211,12 +211,24 @@ class CommandBatch {
                 throw new TypeError('a deferred context requires the device cache');
             }
             block = this.holds('d3d11/lists', roomFor(length));
+            block.renewed = this.renewed;
             this.blocks.push(block);
             at = 0;
         }
         this.used = at + length;
         return block.bytes.subarray(at, this.used);
     }
+
+    /** The bytes saved are views of the blocks, in one memory all. @param {ArrayBufferLike} buffer */
+    renewed = buffer=>{
+        for (const [, args] of this.calls)
+        {
+            args.forEach((arg, at)=>{
+                args[at] = ArrayBuffer.isView(arg) && arg !== EMPTY_BYTES ? onNow(arg, buffer)
+                    : arg;
+            });
+        }
+    };
 
     /** @param {any} arg */
     save(arg){

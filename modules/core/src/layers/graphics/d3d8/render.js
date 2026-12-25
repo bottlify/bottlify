@@ -91,6 +91,7 @@ import { FOG_SOURCE, fogSourceOf, pipelineKey } from '../webgpu/internal/pipelin
 import { createWordTable } from '../webgpu/internal/word-table.js';
 import { createPipelineWaits } from '../webgpu/internal/pipeline-waits.js';
 import { COMMAND_BYTES, RECORDING_BYTES } from '../internal/recorded.js';
+import { onNow } from '../../cache/scratch.js';
 import { createShaderTexts } from '../webgpu/internal/shader-text.js';
 import { bitsFloat, fromHalf, toHalf } from '../../../system/floats.js';
 import { toBase64 } from '../../../system/base64.js';
@@ -1559,7 +1560,24 @@ export function createUniformArena(floats, hold){
     const generation = count=>{
         const held = hold('d3d/uniforms', count * 4);
         // A hold starts on a block of the cache: aligned for floats.
-        return { held, floats: new Float32Array(held.bytes.buffer, held.bytes.byteOffset, count) };
+        const made = { held, floats: new Float32Array(held.bytes.buffer, held.bytes.byteOffset,
+            count) };
+        held.renewed = buffer=>{
+            made.floats = onNow(made.floats, buffer);
+            made === current && renewBlocks(buffer);
+        };
+        return made;
+    };
+    /** The blocks laid in the current one; those of one outgrown go with their frame.
+     * @param {ArrayBufferLike} buffer */
+    const renewBlocks = buffer=>{
+        for (const { blocks: laidOut } of blocks.values())
+        {
+            for (const block of laidOut)
+            {
+                block.floats = onNow(block.floats, buffer);
+            }
+        }
     };
     // A clear or a present needs a frame even when no draw can get uniforms.
     /** @type {ReturnType<typeof generation> | null} */

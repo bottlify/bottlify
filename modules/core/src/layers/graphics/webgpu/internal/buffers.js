@@ -22,6 +22,7 @@
 
 import { verifyGuestRange } from '../../../../system/port.js';
 import { GuestSpan, byteOf } from '../../../../system/byte-source.js';
+import { onNow } from '../../../cache/scratch.js';
 import { refusedRoom } from '../../internal/lost-rooms.js';
 import { visitRecordRanges } from '../../internal/guest-records.js';
 
@@ -327,6 +328,9 @@ export function createDynamicBuffer(options){
     const source = options.source;
     /** @type {Uint8Array} the copy on the processor, held from the first lock to the release */
     let shadow = new Uint8Array(0);
+    const renewed = (/** @type {ArrayBufferLike} */ buffer)=>{
+        shadow = onNow(shadow, buffer);
+    };
     const shadowed = ()=>{
         if (shadow.length === 0 && capacity > 0)
         {
@@ -335,6 +339,7 @@ export function createDynamicBuffer(options){
                 throw new TypeError(`"${label}" is handed no room in the run cache for its bytes`);
             }
             shadow = options.room.bytes(capacity, true);
+            options.room.renewed = renewed;
         }
         return shadow;
     };
