@@ -948,7 +948,7 @@ export function createBackend(options){
 
         /**
          * Before each draw that uses the reference, and not once for all of them: Safari 26
-         * forgets it at some draw of a long pass, and the draws after it compared with another
+         * forgets it at some draw of a long pass, and the draws after it compared with 0
          * (`roadmap/decisions.md`, A361).
          */
         refer(){
