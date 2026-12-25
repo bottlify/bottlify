@@ -1281,7 +1281,12 @@ export class Body {
         {
             throw new Error('encoder: a v128 constant is sixteen bytes');
         }
-        return this.byte(0xfd).u32(12).op(lanes[0], [...lanes].slice(1));
+        this.byte(0xfd).u32(12);
+        for (let k = 0; k < 16; k++)
+        {
+            this.byte(lanes[k]);
+        }
+        return this;
     }
 
     /** The bytes written so far, a copy. */

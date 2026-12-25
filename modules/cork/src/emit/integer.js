@@ -2403,7 +2403,7 @@ export function writeOp(e, operand, pushValue, exact = false){
  * across the computation so multi-step values need no closure.
  * @param {E} e @param {Operand} operand
  */
-function beginWrite(e, operand){
+export function beginWrite(e, operand){
     if (operand.kind !== 'mem')
     {
         return 0;
@@ -2418,7 +2418,7 @@ function beginWrite(e, operand){
 }
 
 /** @param {E} e @param {Operand} operand @param {number} offset @param {boolean} [exact] */
-function finishWrite(e, operand, offset, exact = false){
+export function finishWrite(e, operand, offset, exact = false){
     switch (operand.kind)
     {
         case 'reg':

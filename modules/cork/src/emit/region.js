@@ -1823,6 +1823,18 @@ function pushFarOf({ b }, local){
 const EMITTERS = [];
 const SPARE_EMITTERS = 2;
 
+/** A vector of zeros. */
+const ZERO_LANES = new Array(16).fill(0);
+/** What `settleLows` does of each, by name, as one made where it is called is made at every
+ * way out. @this {RegionEmitter} @param {unknown} _how @param {number} index */
+function settleAndClear(_how, index){
+    this.settleLow(index, true);
+}
+/** @this {RegionEmitter} @param {unknown} _how @param {number} index */
+function settleAndOwe(_how, index){
+    this.settleLow(index, false);
+}
+
 /**
  * Gives the constructor below an emitter done with as its `this`, every field of which it then
  * sets anew: an object of 150 fields is a kilobyte a region. Of a class itself, for only a
@@ -2409,7 +2421,7 @@ export class RegionEmitter extends Reused {
             {
                 throw new Error(`xmm${index} written in a branch while its low lane is owed`);
             }
-            this.settleLows([index], this.controls.length === this.blockDepth);
+            this.settleLow(index, this.controls.length === this.blockDepth);
         }
         if (write)
         {
@@ -2420,41 +2432,39 @@ export class RegionEmitter extends Reused {
     }
 
     /**
-     * Puts the owed low lanes (`pendingLows`) of these registers back into
-     * their vectors, here; `clear`: where every later way through has them
-     * (the block's straight line), so they are no longer owed. Null: all of them.
+     * Puts the owed low lanes (`pendingLows`) back into their vectors, here;
+     * `clear`: where every later way through has them (the block's straight
+     * line), so they are no longer owed.
      *
-     * @param {Iterable<number> | null} indices @param {boolean} clear
+     * @param {boolean} clear
      */
-    settleLows(indices, clear){
-        if (this.pendingLows.size === 0)
+    settleLows(clear){
+        this.pendingLows.forEach(clear ? settleAndClear : settleAndOwe, this);
+    }
+
+    /** One register's (`settleLows`), if owed. @param {number} index @param {boolean} clear */
+    settleLow(index, clear){
+        const how = this.pendingLows.get(index);
+        const low = this.lows.get(index);
+        if (how === undefined || low === undefined)
         {
             return;
         }
         const { b } = this;
-        for (const index of [...indices ?? this.pendingLows.keys()])
+        const vector = /** @type {number} */ (this.xmmLocals.get(index));
+        if (how === 'zero')
         {
-            const how = this.pendingLows.get(index);
-            const low = this.lows.get(index);
-            if (how === undefined || low === undefined)
-            {
-                continue;
-            }
-            const vector = /** @type {number} */ (this.xmmLocals.get(index));
-            if (how === 'zero')
-            {
-                b.v128const(new Array(16).fill(0));
-            }
-            else
-            {
-                b.localGet(vector);
-            }
-            // f64x2.replace_lane / f32x4.replace_lane
-            b.localGet(low.local).op(0xfd, [low.double ? 0x22 : 0x20, 0]).localSet(vector);
-            if (clear)
-            {
-                this.pendingLows.delete(index);
-            }
+            b.v128const(ZERO_LANES);
+        }
+        else
+        {
+            b.localGet(vector);
+        }
+        // f64x2.replace_lane / f32x4.replace_lane
+        b.localGet(low.local).simd(low.double ? 0x22 : 0x20).byte(0).localSet(vector);
+        if (clear)
+        {
+            this.pendingLows.delete(index);
         }
     }
 
@@ -6971,7 +6981,7 @@ export class RegionEmitter extends Reused {
             if (i === block.instructions.length - 1 && block.exit.kind !== 'fallthrough')
             {
                 // The block's way on: its vectors whole before any of it.
-                this.settleLows(null, true);
+                this.settleLows(true);
                 this.freezeKill();
             }
             const bodyAt = this.b.length;
@@ -7078,7 +7088,7 @@ export class RegionEmitter extends Reused {
                 this.close();
             }
         }
-        this.settleLows(null, true);
+        this.settleLows(true);
         if (this.loopsOntoItself(index))
         {
             // Its way back may be a branch of the loop's own making.
@@ -7825,7 +7835,7 @@ export class RegionEmitter extends Reused {
             this.clearRecord();
         }
         // This way out has the owed lanes; the block's way on still owes them.
-        this.settleLows(null, false);
+        this.settleLows(false);
         this.payBytes();
         if (this.staleCheck)
         {
