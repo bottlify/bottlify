@@ -16,7 +16,7 @@
  * its lookups are out or its publication waits, so batches publish in order.
  */
 
-import { hashRegion, instructionCount } from '../region.js';
+import { hashRegion, instructionCount, releaseBlocks } from '../region.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { eachCall, summaryOf } from './summary.js';
 import { reachesOf } from './block-profile.js';
@@ -118,6 +118,11 @@ export function createForming(state){
         }
         return freeTranslator() !== null || !translatorReady();
     };
+    /** Whether some candidate was not looked for yet in a store that answers at once. Its hits
+     * need no translator: they go though every one is busy, a relink's chunk out or not. */
+    const storedMayGo = ()=>candidates.unlooked > 0 && !storePending
+        && toPublish.length < PUBLISH_AHEAD && settings.summaries !== false
+        && typeof storeHere()?.getNow === 'function';
     const hasHot = ()=>candidates.anyFrom(HOT_BUCKET);
     /** @type {Forming | null} */
     let forming = null;
@@ -140,7 +145,7 @@ export function createForming(state){
     const hasCompile = ()=>toPublish.some(batch=>batch.compile.length > 0);
     const sendNext = ()=>{
         if (toPublish[0]?.ready === true || hasCompile() || forming !== null
-            || owed > 0 && candidates.queued > 0 && batchMayGo())
+            || owed > 0 && candidates.queued > 0 && (storedMayGo() || batchMayGo()))
         {
             runtimeApi?.translatePending().catch(()=>{});
         }
@@ -317,6 +322,25 @@ export function createForming(state){
         {
             return formOn();
         }
+        // What goes next, by heat each: hits, which need no translator; then new work; and a
+        // relink's chunk only where nothing hot waits.
+        if (settings.translate && storedMayGo())
+        {
+            // The ask stands for what the store has none of.
+            if (holding() && creditNow() <= 0)
+            {
+                owed = Math.max(owed, 1);
+                counts.heldBack++;
+                resumeWanted = true;
+                return 0;
+            }
+            const published = takeStored();
+            if (published > 0 || forming !== null || storePending)
+            {
+                owed = Math.max(owed, 1);
+                return published;
+            }
+        }
         // Every translator busy, or one holding a batch nothing may be beside:
         // the ask is owed until an answer frees one. With none ready the batch
         // is emitted here, as without a worker.
@@ -403,6 +427,54 @@ export function createForming(state){
     };
 
     /**
+     * A batch of what the store holds alone, of the hottest candidates not looked for there yet:
+     * each is looked for once while it waits, and one with no record that serves keeps its place.
+     *
+     * @returns {number} regions published
+     */
+    const takeStored = ()=>{
+        const batch = candidates.hottest(settings.maxBatchRegions, true);
+        forming = { batch, next: 0, formed: [], covered: new Set(),
+            ceiling: settings.maxBatchRegions, takenAt: performance.now(),
+            forTranslator: false, firsts: null, stored: batch.length };
+        return formOn();
+    };
+
+    /**
+     * What a batch of the store's own came to: the hits go, and one whose record was refused is
+     * new work: with them where a batch may go now and a translator takes it, or work here has no
+     * bound; else a candidate as before, as hundreds emitted here in one call are a long frame.
+     *
+     * @param {any[]} formed @param {any} store @returns {number} regions published
+     */
+    const finishStored = (formed, store)=>{
+        const goes = [];
+        const beside = !batchMayGo() || holding() && freeTranslator() === null;
+        for (const one of formed)
+        {
+            if (one.cached === null && beside)
+            {
+                releaseBlocks(one.region);
+                continue;
+            }
+            const { entry } = one.region;
+            const eip = Math.floor(one.candidate / 16);
+            const top = one.candidate % 16;
+            if (keyOf(entry, one.entryTop) !== one.candidate)
+            {
+                storedOwner(eip, top, true);
+                counts.toStoredRegion++;
+            }
+            candidates.unqueue(eip, top);
+            candidates.fly(entry, one.entryTop, performance.now());
+            noteWay(entry, 'taken');
+            goes.push(one);
+        }
+        counts.takenBeside += beside ? goes.length : 0;
+        return goes.length === 0 ? 0 : finishBatch(goes, store);
+    };
+
+    /**
      * Forms the batch `forming` holds from where it stopped, until it is whole
      * or the call has taken the credit, and then sends it on. A candidate is
      * taken from the queue as it is formed, so one the batch did not reach
@@ -458,23 +530,34 @@ export function createForming(state){
             {
                 break;
             }
-            let key = batch[step.next];
+            const candidate = batch[step.next];
+            const stays = step.stored !== undefined;
+            // Of the store's own what is asked for waits on until it is a hit, and is looked
+            // for this once; a callee brought was not asked for.
+            if (stays && step.next < /** @type {number} */ (step.stored)
+                && candidates.heatOf(Math.floor(candidate / 16), candidate % 16) < 0)
+            {
+                continue;
+            }
+            let key = candidate;
             let eip = Math.floor(key / 16);
-            candidates.unqueue(eip, key % 16);
+            stays ? candidates.looked(eip, key % 16) : candidates.unqueue(eip, key % 16);
             // A block of a region the store holds: that region is formed, which the
             // store answers, and has an entry here once published.
-            const candidate = key;
-            const owner = storedOwner(eip, key % 16, true);
+            const owner = storedOwner(eip, key % 16, !stays);
             if (owner >= 0)
             {
                 key = owner;
                 eip = Math.floor(owner / 16);
-                counts.toStoredRegion++;
+                counts.toStoredRegion += stays ? 0 : 1;
             }
-            candidates.fly(eip, key % 16, takenAt);
-            noteWay(eip, 'taken');
-            noteWay(eip, 'batch', batch.length);
             const entryTop = key % 16;
+            if (!stays)
+            {
+                candidates.fly(eip, entryTop, takenAt);
+                noteWay(eip, 'taken');
+                noteWay(eip, 'batch', batch.length);
+            }
             // A candidate that has an entry by now -- a block of a region
             // published while it waited, the return address of a call the
             // interpreter met before its caller's region came back -- would
@@ -483,12 +566,19 @@ export function createForming(state){
                 || coveredOut(eip, entryTop)
                 || closedIn.has(eip) || owner < 0 && entries.entryOf(eip, entryTop) >= 0)
             {
-                candidates.land(eip, key % 16);
-                owner >= 0 && rt.notSent(candidate);
+                if (!stays)
+                {
+                    candidates.land(eip, entryTop);
+                    owner >= 0 && rt.notSent(candidate);
+                }
                 continue;
             }
             // One the store holds is formed as its record says (`recordBefore`).
             const record = recordBefore(step, store, eip, entryTop);
+            if (stays && record === null)
+            {
+                continue;
+            }
             if (record === null && store !== null && codeShared !== null
                 && settings.formingMarkMs > 0)
             {
@@ -596,9 +686,10 @@ export function createForming(state){
                 // address may be asked for again once its page is written.
                 barrenAdd(eip, entryTop, 'formed nothing');
                 candidates.land(eip, key % 16);
+                stays && candidates.unqueue(Math.floor(candidate / 16), candidate % 16);
                 continue;
             }
-            formed.push({ region, entryTop, stamp: stamp(region.pages), cached: null,
+            formed.push({ region, entryTop, candidate, stamp: stamp(region.pages), cached: null,
                 ...precisionFlags(region, entryTop), loose: rt.loose,
                 wrapped: !rt.readsChecked, flat: !rt.mapped, byMap: rt.formsByMap(eip),
                 checked: checkedAt(region, entryTop),
@@ -624,6 +715,11 @@ export function createForming(state){
             }
             counts.formedInPart++;
             resumeWanted = true;
+            return 0;
+        }
+        if (step.stored !== undefined && formed.length === 0)
+        {
+            forming = null;
             return 0;
         }
         /** @type {'done' | 'part' | 'later' | null} */
@@ -685,7 +781,8 @@ export function createForming(state){
             }
         }
         // Those formed with the answer go in the same batch, past the store's lookups.
-        const { firsts } = step;
+        const { firsts, stored } = step;
+        const finish = stored === undefined ? finishBatch : finishStored;
         const whole = firsts?.length ? [...formed, ...firsts] : formed;
         if (store === null)
         {
@@ -695,7 +792,7 @@ export function createForming(state){
         if (looked === 'done')
         {
             counts.lookedUpNow++;
-            const published = finishBatch(whole, store);
+            const published = finish(whole, store);
             // A batch the store answered whole has no answer to come back
             // with, which is what sends the next one for the asks still owed:
             // the next goes after this turn, as it would after the worker's.
@@ -717,7 +814,7 @@ export function createForming(state){
             {
                 one.waited = true;
             }
-            finishBatch(whole, store);
+            finish(whole, store);
             sendNext();
         }, step.known);
         counts.lookupMs += clock() - lookupAt;

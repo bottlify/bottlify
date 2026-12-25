@@ -1110,10 +1110,12 @@ export function createStore(state){
         {
             answer = take ? take(key) : store.getNow(key);
         }
-        if (answer === undefined || answer === null)
+        if (answer === undefined)
         {
             return answer;
         }
+        // None is an answer too: asked again by the next look of the same batch, it was the
+        // half of what an empty store was asked.
         const cached = decoded(answer);
         known.set(key, cached);
         return cached;

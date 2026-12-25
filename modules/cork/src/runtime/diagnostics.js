@@ -251,6 +251,8 @@ export function createDiagnostics(state){
         heldEntries: 0,
         // Batches the store answered in the call that formed them, and a turn later.
         lookedUpNow: 0, lookedUpLater: 0, lookedUpInPart: 0,
+        // Regions taken from the store with no translator free (`takeStored`).
+        takenBeside: 0,
         // Asks of a store that answers a turn later for records not yet formed (`askBefore`).
         askedBefore: 0,
         // Calls that formed part of a batch and left the rest to a later one
@@ -770,6 +772,7 @@ export function createDiagnostics(state){
             // compiled already, and what the shared modules hold.
             sharedModules: counts.sharedModules,
             lookedUpNow: counts.lookedUpNow,
+            takenBeside: counts.takenBeside,
             lookedUpLater: counts.lookedUpLater,
             lookedUpInPart: counts.lookedUpInPart,
             askedBefore: counts.askedBefore,
