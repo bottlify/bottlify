@@ -14,6 +14,7 @@ import assert from 'node:assert/strict';
 import { compare, exportsOf, untypedOf } from './check-signatures.mjs';
 import { bareTrapsOf, sourceOf } from './handler-parameters.mjs';
 import { WIDEST, layerAt } from './check-wide-addresses.mjs';
+import { variadic } from '../../modules/core/src/layers/win32/msvcrt/cdecl.js';
 import { PCI_VENDOR_IDS, VIDEO_CARDS } from '../../modules/core/src/layers/win32/devices.js';
 import { WINDOWS_VERSIONS } from '../../modules/core/src/layers/win32/kernel32/versions.js';
 
@@ -25,7 +26,16 @@ test('an export without a signature is counted in each library that has it, data
             table: { data: new Uint8Array(4) } },
         'two.dll': { Named: { argBytes: 4, handler }, Signed: { argBytes: 0, handler } },
         'none.dll': undefined,
-    }), { unsigned: { 'one.dll': ['Named'], 'two.dll': ['Named', 'Signed'] }, untyped: {} });
+    }), { unsigned: { 'one.dll': ['Named'], 'two.dll': ['Named', 'Signed'] }, untyped: {},
+        variadics: {} });
+});
+
+test('a variadic that takes its arguments by hand is counted, one `variadic` made is not', ()=>{
+    const sig = 'int printf(const char *format, ...)';
+    assert.deepEqual(exportsOf({ 'c.dll': { made: variadic(sig, handler),
+        byHand: { sig, argBytes: 132, handler } } }).variadics, { 'c.dll': ['byHand'] });
+    assert.deepEqual(compare({ variadics: { 'c.dll': 1 } }, {}),
+        ['variadics c.dll: 1, 0 allowed']);
 });
 
 test('a type of no kind is told as it is written, a result\'s among them', ()=>{

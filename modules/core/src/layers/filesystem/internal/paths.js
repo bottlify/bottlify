@@ -365,6 +365,10 @@ export function createDirectoryState({ drive = 'C', directory = [] } = {}){
     /** @type {Map<string, string[]>} */
     const current = new Map([[drive.toUpperCase(), [...directory]]]);
     let active = drive.toUpperCase();
+    /** The last text resolved and what it came to, until a current directory moves: one call
+     * of a program asks the volume several things of one path.
+     * @type {{ text: string, resolved: ResolvedPath } | null} */
+    let last = null;
 
     return {
         drive: ()=>active,
@@ -383,24 +387,34 @@ export function createDirectoryState({ drive = 'C', directory = [] } = {}){
         setCurrent(letter, components){
             active = letter.toUpperCase();
             current.set(active, [...components]);
+            last = null;
         },
 
         /**
-         * Resolves a path against the current directories into an absolute one.
+         * Resolves a path against the current directories into an absolute one: the same
+         * object for the same path asked again, which nobody writes to.
          *
          * @param {string} text
-         * @returns {ResolvedPath}
+         * @returns {Readonly<ResolvedPath>}
          */
         resolve(text){
+            if (last !== null && last.text === text)
+            {
+                return last.resolved;
+            }
             const parsed = parsePath(text);
             const letter = parsed.drive ?? active;
             const base = parsed.rooted ? [] : (current.get(letter) ?? []);
-            return {
+            const components = normalise(base.length === 0 ? parsed.components
+                : [...base, ...parsed.components]);
+            const resolved = Object.freeze({
                 drive: letter,
-                components: normalise([...base, ...parsed.components]),
+                components: /** @type {string[]} */ (Object.freeze(components)),
                 device: parsed.device,
                 wildcard: parsed.wildcard,
-            };
+            });
+            last = { text, resolved };
+            return resolved;
         },
     };
 }

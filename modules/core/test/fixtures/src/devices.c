@@ -6,9 +6,9 @@
 
 /*
  * Devices made, drawn with and let go of, ROUNDS of each of Direct3D 8, 9 and 11, the next made
- * at once: in the memory the one before gave back. Each draws a triangle, and with a texture in 8
- * and 9, of bytes no other round has, and is released with its calls in its ring and its texture
- * bound. `device-rounds.itest.js` looks for every round's bytes at the GPU. A device and its
+ * at once: in the memory the one before gave back. Each draws a triangle, and in 8 and 9 with a
+ * texture and from a buffer, of bytes no other round has, lets go of them at once and is released
+ * with its calls in its ring; in 11 a texture is made of memory freed as soon as it is. `device-rounds.itest.js` looks for every round's bytes at the GPU. A device and its
  * resources are released to 0, and the program says in how many places the devices lay.
  *
  * Written against the interfaces' slots rather than the headers, which this build does not have.
@@ -83,6 +83,8 @@ int _fltused = 0;
 
 IMPORT void API ExitProcess(UINT code);
 IMPORT void API Sleep(DWORD ms);
+IMPORT void *API VirtualAlloc(void *at, SIZE_T size, DWORD type, DWORD protect);
+IMPORT int API VirtualFree(void *at, SIZE_T size, DWORD type);
 IMPORT HANDLE API GetStdHandle(DWORD which);
 IMPORT int API WriteFile(HANDLE file, const void *data, DWORD length, DWORD *written, void *over);
 IMPORT HANDLE API GetModuleHandleA(const char *name);
@@ -106,6 +108,8 @@ IMPORT HRESULT API D3DCompile(const void *source, SIZE_T length, const char *nam
 #define SIDE 16
 /* A texture past what is copied into a call: lent where it lies. */
 #define TEXELS 256
+/* And a buffer: triangles, the first at its start and the last at its end looked for. */
+#define VERTICES 6552
 
 static void say(const char *text)
 {
@@ -165,6 +169,54 @@ static float value(int version, int round, int at)
     return (float)(version * 1000 + round * 16 + at);
 }
 
+/* A buffer's three vertices from `first`, of numbers past a triangle's of its own. */
+static void triangle(VERTEX *vertices, int version, int round, int first)
+{
+    for (int at = 0; at < 3; at++)
+    {
+        vertices[at].x = value(version, round, 6 + first + at * 2) + 0.25f;
+        vertices[at].y = value(version, round, 7 + first + at * 2) + 0.25f;
+        vertices[at].z = 0.5f;
+        vertices[at].rhw = 1.0f;
+        vertices[at].color = 0xffffffff;
+    }
+}
+
+/* A vertex buffer filled, drawn from, unbound and released at once. */
+static void drawBuffer(void *device, int nine, int version, int round)
+{
+    void *buffer = 0;
+    UINT length = VERTICES * sizeof(VERTEX);
+    HRESULT made = nine
+        ? METHOD(device, 26, HRESULT(API *)(void *, UINT, DWORD, DWORD, UINT, void **, HANDLE *))(
+            device, length, 0, 0x44, 1 /* MANAGED */, &buffer, 0)
+        : METHOD(device, 23, HRESULT(API *)(void *, UINT, DWORD, DWORD, UINT, void **))(device,
+            length, 0, 0x44, 1, &buffer);
+    check("a vertex buffer", made == 0 && buffer);
+    VERTEX *vertices = 0;
+    check("its lock", METHOD(buffer, 11, HRESULT(API *)(void *, UINT, UINT, void **, DWORD))(
+        buffer, 0, 0, (void **)&vertices, 0) == 0 && vertices);
+    clear(vertices, length);
+    triangle(vertices, version, round, 0);
+    triangle(vertices + VERTICES - 3, version, round, 4);
+    METHOD(buffer, 12, HRESULT(API *)(void *))(buffer);
+    if (nine)
+    {
+        typedef HRESULT(API * STREAM)(void *, UINT, void *, UINT, UINT);
+        METHOD(device, 100, STREAM)(device, 0, buffer, 0, sizeof(VERTEX));
+        METHOD(device, 81, HRESULT(API *)(void *, UINT, UINT, UINT))(device, 4, 0, VERTICES / 3);
+        METHOD(device, 100, STREAM)(device, 0, 0, 0, 0);
+    }
+    else
+    {
+        typedef HRESULT(API * STREAM)(void *, UINT, void *, UINT);
+        METHOD(device, 83, STREAM)(device, 0, buffer, sizeof(VERTEX));
+        METHOD(device, 70, HRESULT(API *)(void *, UINT, UINT, UINT))(device, 4, 0, VERTICES / 3);
+        METHOD(device, 83, STREAM)(device, 0, 0, 0);
+    }
+    RELEASE(buffer);
+}
+
 static void draw8or9(void *device, int version, int round)
 {
     int nine = version == 9;
@@ -202,11 +254,17 @@ static void draw8or9(void *device, int version, int round)
     }
     check("drawn", METHOD(device, nine ? 83 : 72, HRESULT(API *)(void *, UINT, UINT, const void *,
         UINT))(device, 4 /* TRIANGLELIST */, 1, vertices, sizeof(VERTEX)) == 0);
+    drawBuffer(device, nine, version, round);
     METHOD(device, nine ? 42 : 35, HRESULT(API *)(void *))(device);
     if (round % 2)
     {
         check("presented", METHOD(device, nine ? 17 : 15, HRESULT(API *)(void *, void *, void *,
             HANDLE, void *))(device, 0, 0, 0, 0) == 0);
+    }
+    /* Every other round leaves it bound as the device goes. */
+    if (round / 2 % 2)
+    {
+        METHOD(device, nine ? 65 : 61, HRESULT(API *)(void *, DWORD, void *))(device, 0, 0);
     }
     check("the device let go of whole", RELEASE(device) == 0);
 }
@@ -254,6 +312,22 @@ static void draw11(int round)
     texture.BindFlags = 32; /* RENDER_TARGET */
     METHOD(device, 5, CREATE)(device, &texture, 0, &target);
     METHOD(device, 9, CREATE)(device, target, 0, &view);
+
+    /* A texture made from memory the program frees as soon as it has it. */
+    DWORD *texels = VirtualAlloc(0, TEXELS * TEXELS * 4, 0x3000 /* COMMIT | RESERVE */,
+        4 /* PAGE_READWRITE */);
+    for (int at = 0; at < TEXELS * TEXELS; at++)
+    {
+        texels[at] = (DWORD)(11000 + round) << 16 | (DWORD)at;
+    }
+    texture.Width = texture.Height = TEXELS;
+    texture.BindFlags = 8; /* SHADER_RESOURCE */
+    struct { const void *at; UINT pitch, slice; } data = { texels, TEXELS * 4, 0 };
+    void *picture = 0;
+    check("a texture of given bytes", METHOD(device, 5, CREATE)(device, &texture, &data, &picture)
+        == 0);
+    VirtualFree(texels, 0, 0x8000 /* RELEASE */);
+    RELEASE(picture);
 
     float vertices[12];
     for (int at = 0; at < 12; at++)

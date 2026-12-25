@@ -310,18 +310,27 @@ export function createMemoryModule(){
                 return ramQuads;
             };
             /**
-             * A swap no one access makes is a read and a write, which only a process with
-             * one executor may do: beside another, its store between the two would be undone.
+             * A swap no one access makes, a read and a write: beside another executor, across two
+             * quadwords it is made as the guest's own split lock is (`lockHeld`), its bytes the
+             * guest's and writable first; elsewhere a store between the two would be undone.
              *
-             * @param {number} address
+             * @template T
+             * @param {number} address @param {4 | 8} length @param {() => T} swap
+             * @returns {T}
              */
-            const alone = address=>{
-                if (/** @type {any} */ (cpu).executorBell() !== null)
+            const inSteps = (address, length, swap)=>{
+                if (/** @type {any} */ (cpu).executorBell() === null)
+                {
+                    return swap();
+                }
+                if (address % 8 + length <= 8 || sharedWords(0) === null)
                 {
                     throw new Error('memory: the word at 0x'
                         + `${wholeAddress(address).toString(16)} cannot be swapped in one step`
                         + ' beside another executor');
                 }
+                atomicDestination(address, length);
+                return /** @type {any} */ (cpu).lockHeld(swap);
             };
             /**
              * An unaligned dword swapped with the aligned quadword it lies in.
@@ -1024,20 +1033,20 @@ export function createMemoryModule(){
                     {
                         return swapInside(address, within8, expected >>> 0, value >>> 0);
                     }
-                    alone(address);
-                    const was = state.accessors.readU32(address);
-                    if (was === expected >>> 0)
-                    {
-                        state.accessors.writeU32(address, value);
-                    }
-                    return was;
+                    return inSteps(address, 4, ()=>{
+                        const was = state.accessors.readU32(address);
+                        if (was === expected >>> 0)
+                        {
+                            state.accessors.writeU32(address, value);
+                        }
+                        return was;
+                    });
                 },
                 /**
                  * The same for a quadword, as `lock cmpxchg8b` takes one: a
                  * 64-bit word the guest's threads move that way -- a counter's
                  * last answer, an SList's header -- moved by the host too.
-                 * Indivisible where the RAM is shared and the address
-                 * 8-aligned; a read then a write elsewhere.
+                 * Indivisible wherever it lies, as the guest's own is.
                  *
                  * @param {number} address @param {bigint} expected @param {bigint} value
                  * @returns {bigint}  what the quadword held, unsigned
@@ -1061,22 +1070,23 @@ export function createMemoryModule(){
                         }
                         return was;
                     }
-                    alone(address);
-                    const was = BigInt(state.accessors.readU32(address))
-                        | BigInt(state.accessors.readU32(address + 4)) << 32n;
-                    if (was === BigInt.asUintN(64, expected))
-                    {
-                        // An unaligned word can straddle two unrelated frames.
-                        state.accessors.writeInto(address, 8, (/** @type {Uint8Array} */ part,
-                            /** @type {number} */ offset)=>
+                    return inSteps(address, 8, ()=>{
+                        const was = BigInt(state.accessors.readU32(address))
+                            | BigInt(state.accessors.readU32(address + 4)) << 32n;
+                        if (was === BigInt.asUintN(64, expected))
                         {
-                            for (let i = 0; i < part.length; i++)
+                            // An unaligned word can straddle two unrelated frames.
+                            state.accessors.writeInto(address, 8, (/** @type {Uint8Array} */ part,
+                                /** @type {number} */ offset)=>
                             {
-                                part[i] = Number((value >> BigInt((offset + i) * 8)) & 255n);
-                            }
-                        });
-                    }
-                    return was;
+                                for (let i = 0; i < part.length; i++)
+                                {
+                                    part[i] = Number((value >> BigInt((offset + i) * 8)) & 255n);
+                                }
+                            });
+                        }
+                        return was;
+                    });
                 },
                 /**
                  * A pointer of `bytes` bytes - 4 in a 32-bit process, 8 in a

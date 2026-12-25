@@ -14,6 +14,9 @@
  *     nothing of their arguments but the bytes, so a 64-bit caller's pointer past 4 GiB arrives
  *     cut to a dword. An export several libraries publish is counted in each.
  *   - `untyped`: exports whose `sig` names a type `system/signature.js` has no kind for.
+ *   - `variadics`: exports whose signature ends in `...` that `msvcrt/cdecl.js`'s `variadic` did
+ *     not make: one that slices its arguments by hand has half of a 64-bit caller's double.
+ *     Those left take none of what is passed there.
  *   - `patches`: places where a handler makes an address or a dword of its own parameter again
  *     (`wholeAddress(p)`, `p >>> 0`, `p | 0`, `p === -1`, ...), which its type decides once at
  *     the boundary.
@@ -32,6 +35,7 @@ import { join } from 'node:path';
 import { REPO_ROOT, isMain } from '../lib/common.mjs';
 import { bareTrapsOf, handlersOf, sourceOf } from './handler-parameters.mjs';
 import { parametersOf, partsOf, resultKindOf, signatureIn } from '../../modules/core/src/system/signature.js';
+import { VARIADIC } from '../../modules/core/src/layers/win32/msvcrt/cdecl.js';
 import { layerAt } from './check-wide-addresses.mjs';
 
 const LAYERS = join(REPO_ROOT, 'modules/core/src/layers');
@@ -52,11 +56,13 @@ export function untypedOf(sig){
  * The exports a program calls that say too little, by the library that publishes each.
  *
  * @param {Record<string, Record<string, any> | undefined>} libraries
- * @returns {{ unsigned: Record<string, string[]>, untyped: Record<string, string[]> }}
+ * @returns {{ unsigned: Record<string, string[]>, untyped: Record<string, string[]>,
+ *     variadics: Record<string, string[]> }}
  */
 export function exportsOf(libraries){
-    /** @type {{ unsigned: Record<string, string[]>, untyped: Record<string, string[]> }} */
-    const found = { unsigned: {}, untyped: {} };
+    /** @type {{ unsigned: Record<string, string[]>, untyped: Record<string, string[]>,
+     *     variadics: Record<string, string[]> }} */
+    const found = { unsigned: {}, untyped: {}, variadics: {} };
     for (const [library, specs] of Object.entries(libraries))
     {
         for (const [name, spec] of Object.entries(specs ?? {}))
@@ -73,6 +79,10 @@ export function exportsOf(libraries){
             else if (untypedOf(sig).length > 0)
             {
                 (found.untyped[library] ??= []).push(`${name} (${untypedOf(sig).join('; ')})`);
+            }
+            if (/\.\.\.\s*\)\s*$/.test(sig ?? '') && !spec[VARIADIC])
+            {
+                (found.variadics[library] ??= []).push(name);
             }
         }
     }
@@ -133,7 +143,7 @@ const total = by=>new Set(Object.values(by).flat()).size;
  * @param {Counts} counts @param {Counts} baseline
  */
 export function compare(counts, baseline){
-    return ['unsigned', 'untyped', 'patches', 'traps'].flatMap(kind=>{
+    return ['unsigned', 'untyped', 'variadics', 'patches', 'traps'].flatMap(kind=>{
         const [now, was] = [counts[kind] ?? {}, baseline[kind] ?? {}];
         return [...new Set([...Object.keys(now), ...Object.keys(was)])].sort().flatMap(key=>{
             const [count, allowed] = [now[key] ?? 0, was[key] ?? 0];
@@ -187,7 +197,8 @@ if (isMain(import.meta.url))
         writeFileSync(BASELINE, `${JSON.stringify(baseline, null, 4)}\n`);
     }
     const summary = `${total(found.unsigned)} exports without a signature, ${
-        total(found.untyped)} with a type of no kind, ${total(found.patches)
+        total(found.untyped)} with a type of no kind, ${
+        total(found.variadics)} variadic by hand, ${total(found.patches)
     } patches of width on a parameter, ${total(found.traps)
     } traps without their export's declaration`;
     const wrong = compare(counts, baseline);
