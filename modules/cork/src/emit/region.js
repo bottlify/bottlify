@@ -1360,8 +1360,8 @@ function addResume(m, layout, bases, materialise, transfer, width = WIDTH_32, in
  * @property {number} functionIndex
  * @property {number} copiesIndex   the function of the copies of a structured region's blocks
  *     inside its loops (`emitCopies`), which the region's own calls, or -1
- * @property {[number, number][]} labels     each block start eip and its label
- * @property {[number, number][]} [privateLabels]  copy label -> guest address for predictions
+ * @property {number[]} labels     each block's start eip and its label, one after another
+ * @property {number[]} [privateLabels]  so a copy's label and its guest address, for predictions
  * @property {ReadonlyMap<string, number>} unsupported  opcode -> instructions the emitter left out
  * @property {ReadonlyMap<string, number>} refusals
  *     `opcode (reason; entry kinds; entry x87)` -> count
@@ -2822,9 +2822,9 @@ export class RegionEmitter extends Reused {
     emit(){
         const functionIndex = this.emitFunction();
         const { blocks } = this.region;
-        /** @type {[number, number][] | undefined} */
+        /** @type {number[] | undefined} */
         let privateLabels;
-        /** @type {[number, number][]} */
+        /** @type {number[]} */
         const labels = [];
         for (let at = 0; at < blocks.length; at++)
         {
@@ -2832,11 +2832,11 @@ export class RegionEmitter extends Reused {
             const { start } = blocks[at];
             if (start < SITE)
             {
-                labels.push([start, this.entryLabel(at)]);
+                labels.push(start, this.entryLabel(at));
             }
             else if (this.context.check)
             {
-                (privateLabels ??= []).push([this.entryLabel(at), guestOf(start)]);
+                (privateLabels ??= []).push(this.entryLabel(at), guestOf(start));
             }
         }
         let cut = this.labelsOf(this.unknownBlocks(), null);

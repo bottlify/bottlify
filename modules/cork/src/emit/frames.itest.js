@@ -40,6 +40,7 @@ import { AREAS, CODE, POINTERS, REGISTERS, SPAN, STACK, STACK_RUN, le, generate 
     from '../testing/frame-programs.js';
 import { placeFrames, scrambleFrames, scrambleFramesMoving, writePlaced }
     from '../testing/frames.js';
+import { mapOf } from '../runtime/transfer-checks.js';
 
 /**
  * The program's run on a machine whose frames the table puts in `order`'s
@@ -176,7 +177,7 @@ function translatedRead(memory, layout, bits, pc, frameFallback = 0, trap, at = 
     { env: { memory } }).exports;
     const compiled = new WebAssembly.Instance(new WebAssembly.Module(builder.toBytes()),
         { env: { memory, ...helpers, ...mathImports(), rdtsc: ()=>0, trap: trap ?? (()=>0) } });
-    const label = new Map(unit.labels).get(at);
+    const label = mapOf(unit.labels).get(at);
     assert.notEqual(label, undefined);
     return ()=>enterRegion(/** @type {Function} */ (compiled.exports.region),
         /** @type {number} */ (label), 10, view, layout);
@@ -1096,7 +1097,7 @@ function sumRegion(bits, order, start, count, stride){
     const compiled = new WebAssembly.Instance(new WebAssembly.Module(builder.toBytes()),
         { env: { memory, ...helpers, ...mathImports(), rdtsc: ()=>0, trap: ()=>0 } });
     const exit = enterRegion(/** @type {Function} */ (compiled.exports.region),
-        /** @type {number} */ (new Map(unit.labels).get(pc)), 50_000_000, view, layout);
+        /** @type {number} */ (mapOf(unit.labels).get(pc)), 50_000_000, view, layout);
     return { exit: exit & 0xff, eax: view.getUint32(layout.regs, true),
         esi: view.getUint32(layout.regs + 6 * (bits / 8), true) };
 }

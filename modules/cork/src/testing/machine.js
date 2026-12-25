@@ -30,6 +30,7 @@ import { isX87 } from '../emit/x87-stack.js';
 import { FIXED_FRAME_MISS, PRECISION, STACK_FRAME_MISS } from '../emit/memory.js';
 import { eflagsOf, setEflags } from '../emit/flags.js';
 import { placeFrames, readPlaced, writePlaced } from './frames.js';
+import { mapOf } from '../runtime/transfer-checks.js';
 
 const REGISTERS = ['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi'];
 
@@ -340,7 +341,7 @@ export function createTestMachine(given = {}){
                 const top = translation.cut.size > 0
                     || region.blocks.some(block=>block.instructions.some(isX87))
                     ? entryTop : ANY_TOP;
-                for (const [eip, label] of translation.labels)
+                for (const [eip, label] of mapOf(translation.labels))
                 {
                     if (!translation.cut.has(label))
                     {
@@ -367,7 +368,7 @@ export function createTestMachine(given = {}){
                  * @param {number} eip @param {number} [budget]
                  */
                 run(eip, budget = 1_000_000){
-                    const label = new Map(translation.labels).get(eip);
+                    const label = mapOf(translation.labels).get(eip);
                     if (label === undefined)
                     {
                         throw new Error(`no block starts at 0x${eip.toString(16)}`);
@@ -447,7 +448,7 @@ export function createTestMachine(given = {}){
                     // A cut block is no entry, as the runtime keeps none: a run
                     // that leaves at one has a region formed there for the top
                     // the machine then has.
-                    for (const [start, label] of unit.translation.labels)
+                    for (const [start, label] of mapOf(unit.translation.labels))
                     {
                         if (start === eip || !unit.translation.cut.has(label))
                         {
