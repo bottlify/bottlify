@@ -3462,21 +3462,20 @@ IDirectDraw7 hands out no IDirect3D7 and refuses a texture with E_NOINTERFACE (W
 answered draws, where on Windows it would have taken another way or stopped. Of Wine's checks at
 64 bits these stay failed: ddraw7.c 6354, 7792, 8456, 9614, 10530, 11134 and 13424. *2026-12-24.*
 
-**A340. In JavaScriptCore a bottle under 640 MiB reads memory by the frame table.** One run, faster
-in V8, is slower there where memory is short. Doom 3 in 512 MiB (Safari 26.6.2, M1, one executor,
-two runs each by turns): 28.8 and 30.9 frames a second in one run, 50.4 and 40.6 by the table; the
-tab 2,799 and 2,787 MB against 2,415 and 2,462, its peaks 3,248 and 3,954 against 2,939 and 2,762;
-the level 14 to 23 s later. In 1 GiB one run gave 54 frames, so it is not the way of reading. Why
-its malloc is 350 MB larger is not known: a memory in one run is longer (200 MiB with the same given
-out), but that its length puts the engine's collections off is refuted (WebKitGTK 2.52.6, Doom 3 in
-512 MiB, one run of 200 s: 60 collections on the program's thread, 52 MB alive at the last). The
-frame rates are in doubt: the Mac has 8 GB, and that evening Safari's graphics process held 3,192 MB
-with no program open, 12.3 of 13.3 GB of swap were in use and 1.5 to 2.0 GB of the tab were swapped
-out. The 350 MB stand. To be measured again after a restart of Safari, before this is kept for
-speed. *2026-12-24.*
+**A340. In JavaScriptCore the bottle is made at its whole length, and has one run from 512 MiB as
+everywhere.** That engine makes every page a memory grew by resident, and none of one created long:
+on Safari (26.6.2, M1 8 GB, a page without our engine, footprint) 1 GiB made at once is 22 MB, grown
+to it from 64 MiB 984. One run makes a memory long, as the program's highest address sets the
+length, and by the frame table it is short, so the table was had there below 640 MiB for a day: it
+costs more than half the speed and a third more wasm. Doom 3 in 1 GiB (WebKitGTK 2.52.6, one
+executor, no disk, frames a second between the 100th and the 150th): by the table 3.6 and 2.9 with
+98 and 95 MB of wasm held, in one run 8.0 and 14.6 with 62 and 66. *2026-12-25.*
 
-**A341. In JavaScriptCore a bottle is 512 MiB unless the page asks for more; elsewhere 1 GiB.** Safari
-pays for a memory's length and not for what of it is written: with 1 GiB Doom 3's tab held 2,791 MB in
-the second minute and 3,019 at most, with 512 MiB 2,253 and 2,525, at 54 and 51 frames a second (Safari
-26.6.2, M1, one run each); 410 MB of the larger were pages we never gave out. A program that commits
-more than 512 MiB has the page file there, or a page that sets `memorySize`. *2026-12-24.*
+**A341. In JavaScriptCore a bottle is 512 MiB unless the page asks for more; elsewhere 1 GiB.** With
+1 GiB Doom 3's tab held 2,791 MB in the second minute and 3,019 at most, with 512 MiB 2,253 and
+2,525, at 54 and 51 frames a second (Safari 26.6.2, M1, one run each, the memory grown as it was
+used); 410 MB of the larger were pages we never gave out. Made whole (A340) those are not paid for,
+but beside a long memory the engine bears more garbage: 492 MB at rest beside 1 GiB, 96 beside 64
+MiB, on a page that does nothing else. To be measured again with the memory made whole. A program
+that commits more than 512 MiB has the page file there, or a page that sets `memorySize`.
+*2026-12-25.*

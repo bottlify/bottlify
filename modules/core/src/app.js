@@ -63,7 +63,7 @@ import { createCallRepeats } from './call-repeats.js';
 import { withConcurrency } from './concurrency.js';
 import { SHARED_MODULE_BYTES, withHeldModules } from './layers/cpu/internal/store-link.js';
 import { runSharedCharge } from './layers/cpu/internal/shared-charge.js';
-import { runsJavaScriptCore } from './layers/cpu/internal/gc-nudge.js';
+import { paysForGrowth } from './layers/cpu/internal/gc-nudge.js';
 import { bufferReaching, createDoorbell, createMemory, deadlineOf, doorbellBytes, openAccount,
     openDoorbell } from '@bottlify/cellar';
 import { timerAt, waitForWake } from '@bottlify/cellar/advanced';
@@ -3740,23 +3740,15 @@ const GUEST_SPACE = 2 ** 31;
  * keeps it for what never moves, as the translator's tables. */
 const HOMES_AT = 128 << 20;
 
-/** The least bottle in one run where the engine pays for a memory's length: with Doom 3 in 512 MiB
- * Safari showed 30 frames a second so, and 45 by the table (`roadmap/decisions.md` A340). */
-const LENGTH_FROM = 640 << 20;
-
 /**
  * How many bytes of a 32-bit process's memory a bottle of `hot` bytes is asked to give each a
  * place of its own, so code finds it by a constant (`flatSpace`): all a program addresses, or
  * none. The places are the bottle's RAM, allocations begin at `HEAP_FLOOR`, and places for a part
  * of a program are worth nothing: a region whose accesses go both ways reads the table for all.
  *
- * @param {number} hot @param {boolean} [byLength]  the engine pays for a memory's length
+ * @param {number} hot
  */
-export function flatBytesOf(hot, byLength = runsJavaScriptCore()){
-    if (byLength && hot < LENGTH_FROM)
-    {
-        return 0;
-    }
+export function flatBytesOf(hot){
     const homes = Math.min(GUEST_SPACE, hot - Math.min(HOMES_AT, hot / 4));
     // Past 4 GiB every address would be a memory64's.
     return hot <= 2 ** 32 && (homes === GUEST_SPACE || homes - HEAP_FLOOR >= hot / 2)
@@ -3774,6 +3766,9 @@ const RUN_THREADS = 256;
  * answers (`GlobalMemoryStatusEx`): the RAM and a page file twice as large, within what
  * the disk has room for, or RAM alone when there is no disk.
  *
+ * Where an engine pays for growth (`paysForGrowth`) it is made at the bottle's whole length, never
+ * grown to it (`wholeBottle`).
+ *
  * @param {import('./app-options.js').AppOptions} options
  */
 export async function runMemoryOf(options){
@@ -3783,7 +3778,8 @@ export async function runMemoryOf(options){
     const spec = options.pageFile ?? 'local';
     const disk = spec === 'local' ? hasOriginRoot() : spec !== false && Boolean(spec.root);
     const window = options.cork?.config?.flatSpace === false ? 0 : flatBytesOf(hot);
-    const run = await createMemory({ memory: { hot, window }, threads: RUN_THREADS,
+    const whole = options.cork?.config?.wholeBottle ?? paysForGrowth();
+    const run = await createMemory({ memory: { hot, window, whole }, threads: RUN_THREADS,
         diskRoom: disk ? undefined : 0, watchLeft: options.watchLeft === true });
     markGuest(noteBuffer({ layer: 'cpu', purpose: 'guest memory', kind: 'guest' }, run.memory));
     return run;

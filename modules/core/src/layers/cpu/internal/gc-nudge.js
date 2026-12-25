@@ -22,6 +22,15 @@ export function runsJavaScriptCore(agent = globalThis.navigator?.userAgent ?? ''
 }
 
 /**
+ * Whether the engine makes every page a WebAssembly memory grew by resident, written or not, as
+ * JavaScriptCore does (Safari 26.6.2: 984 MB for one grown to 1 GiB, 22 for one made so long);
+ * V8 pays for a page as it is written. The one place that says so, for whoever chooses by it.
+ *
+ * @param {string} [agent]
+ */
+export const paysForGrowth = agent=>runsJavaScriptCore(agent);
+
+/**
  * Whether this thread is known to run on V8: Blink's browsers, by the names they carry and those
  * on iOS do not, and node. An engine not known is not V8.
  *
