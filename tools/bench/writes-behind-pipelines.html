@@ -37,6 +37,13 @@ function work(){
         ring: { what: 'as the engine, the bytes through buffers mapped before the clock',
             modules: 2, mapped: 'ring' },
         none: { what: 'the writes alone', only: 'none' },
+        texturesNew: { what: 'no pipelines; each write the first of a texture made for it, its'
+            + ' levels with it', only: 'none', textures: 'new' },
+        texturesMade: { what: 'the same, the textures made before the clock', only: 'none',
+            textures: 'made' },
+        writes64k: { what: 'no pipelines; the same bytes by 64 KB, 24 MB under way at most',
+            only: 'none', kb: 64, bound: 24 },
+        writes4m: { what: 'the same by 4 MB', only: 'none', kb: 4096, bound: 24 },
     };
     let made = 0;
     /** A shader no driver and no cache met before. @param {number} lines */
@@ -71,7 +78,10 @@ ${body.join('\n')}
         const { queue } = device;
         const errors = [];
         device.onuncapturederror = event=>errors.push(event.error.message);
-        const bytes = asked.kb * 1024;
+        const total = asked.writes * asked.kb;
+        const kb = how.kb ?? asked.kb;
+        const count = Math.ceil(total / kb);
+        const bytes = kb * 1024;
         const data = new Uint8Array(bytes);
         for (let k = 0; k < bytes; k += 7)
         {
@@ -88,8 +98,15 @@ ${body.join('\n')}
             fragment: { module, entryPoint: 'f', targets: [{ format: 'rgba8unorm' }] } });
         const staged = ()=>device.createBuffer({ size: bytes, mappedAtCreation: true,
             usage: GPUBufferUsage.MAP_WRITE | GPUBufferUsage.COPY_SRC });
+        // A square of so many texels, the width a row of whole 256 bytes, with every level.
+        const side = Math.max(64, 2 ** Math.floor(Math.log2(Math.sqrt(bytes / 4))));
+        const levels = Math.log2(side) + 1;
+        const textured = ()=>device.createTexture({ size: [side, side], format: 'rgba8unorm',
+            mipLevelCount: levels,
+            usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING });
+        const textures = how.textures === 'made' ? Array.from({ length: count }, textured) : null;
         const before = how.only === 'pipelines' ? texts.map(moduleOf) : null;
-        const ring = how.mapped === 'ring' ? Array.from({ length: asked.writes }, staged) : null;
+        const ring = how.mapped === 'ring' ? Array.from({ length: count }, staged) : null;
         for (const module of before ?? [])
         {
             await module.getCompilationInfo();
@@ -148,10 +165,28 @@ ${body.join('\n')}
         /** @type {number[]} */
         const took = [];
         const writes = async handed=>{
-            for (let k = 0; k < asked.writes; k++)
+            let flying = 0;
+            let since = 0;
+            for (let k = 0; k < count; k++)
             {
+                if (how.bound && flying >= how.bound * 1024)
+                {
+                    await queue.onSubmittedWorkDone();
+                    flying = 0;
+                }
+                flying += kb;
+                since += kb;
                 const from = performance.now();
-                if (how.mapped)
+                if (how.textures)
+                {
+                    const texture = textures ? textures[k] : textured();
+                    for (let level = 0, at = side; level < levels; level++, at >>= 1)
+                    {
+                        queue.writeTexture({ texture, mipLevel: level }, data,
+                            { bytesPerRow: at * 4 }, [at, at]);
+                    }
+                }
+                else if (how.mapped)
                 {
                     const stage = ring ? ring[k] : staged();
                     new Uint8Array(stage.getMappedRange()).set(data);
@@ -165,8 +200,16 @@ ${body.join('\n')}
                     queue.writeBuffer(into[k % into.length], 0, data);
                 }
                 took.push(performance.now() - from);
-                await (asked.pause ? new Promise(resolve=>setTimeout(resolve, asked.pause))
-                    : yielded());
+                // As long between the same bytes, however many writes they are.
+                if (asked.pause && since >= asked.kb)
+                {
+                    await new Promise(resolve=>setTimeout(resolve, asked.pause * since / asked.kb));
+                    since = 0;
+                }
+                else if (!asked.pause)
+                {
+                    await yielded();
+                }
             }
             const written = performance.now() - start;
             handed?.();
@@ -246,8 +289,8 @@ const show = ()=>{
     out.textContent = [failed ? `FAILED ${failed}` : done ? 'done' : 'running, keep it in front',
         navigator.userAgent, JSON.stringify(facts), '',
         'medians in ms (the least to the most of the rounds):',
-        ['arm'.padEnd(10), ...FIELDS.map(name=>name.padStart(24))].join(''),
-        ...arms.map(arm=>[arm.padEnd(10), ...FIELDS.map(name=>{
+        ['arm'.padEnd(14), ...FIELDS.map(name=>name.padStart(24))].join(''),
+        ...arms.map(arm=>[arm.padEnd(14), ...FIELDS.map(name=>{
             const list = rows.filter(row=>row.arm === arm).map(row=>row[name]);
             return `${median(list)} (${Math.min(...list)} to ${Math.max(...list)})`.padStart(24);
         })].join('')), '', ...rows.map(row=>JSON.stringify(row))].join('\n');

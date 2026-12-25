@@ -837,9 +837,8 @@ test('draws alternating between two states build the pipeline key of each state 
         context.glVertex2f(8, 8);
         context.glEnd();
     };
-    // A game's frame alternates a few states, draw by draw: the key, a
-    // string of a hundred-odd characters, is built for the first draw of
-    // each and named again after.
+    // A game's frame alternates a few states, draw by draw: a pipeline is made for the first
+    // draw of each and found again after.
     for (let i = 0; i < 6; i++)
     {
         if (i % 2 === 0)
@@ -854,8 +853,8 @@ test('draws alternating between two states build the pipeline key of each state 
     }
     await r.swap();
     const diag = r.renderer.diagnostics();
-    assert.equal(diag.keysBuilt, 2, 'one key a state');
-    assert.equal(diag.keysReused, 4, 'the other draws name one already built');
+    assert.deepEqual(diag.pipelinePart, { kept: 0, found: 6, made: 2, held: 2 },
+        'one made a state, the other draws find theirs');
 });
 
 test('a texture environment colour set again unchanged keeps the block; a new one reaches it',
@@ -2899,13 +2898,13 @@ test('a repeated draw state generates its source once and reuses it', async()=>{
     const diagnostics = r.renderer.diagnostics();
     // These two draws read the same three indices under the same state --
     // provably the same picture as one draw of six reading them twice over
-    // -- so the draw-joining pass below folds them into one; `prepared` and
-    // `preparedReused` still count generation per draw *attempt*, which is
-    // what this test is about.
+    // -- so the draw-joining pass below folds them into one; the pipeline is
+    // still counted per draw *attempt*, which is what this test is about.
     assert.equal(diagnostics.draws, 1, 'joined into one draw');
     assert.equal(diagnostics.merged, 1);
     assert.equal(diagnostics.prepared, 1, 'the source was generated for the first');
-    assert.equal(diagnostics.preparedReused, 1, 'and the second reused it');
+    assert.deepEqual(diagnostics.pipelinePart, { kept: 1, found: 1, made: 1, held: 1 },
+        'and the second kept it');
 });
 
 test('a changed draw state generates its source again', ()=>{

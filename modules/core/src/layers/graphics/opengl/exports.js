@@ -579,6 +579,7 @@ const LIST_TYPES = new Map([
  * @property {(deadline: number, result: any) => any} [waitUntil]
  *           Stops the calling thread until `deadline` on that clock and answers
  *           `result` then; without it a swap answers at once.
+ * @property {boolean} [keepDraws]  the renderer's (`GpuServices`)
  * @property {boolean} [raster]
  *           `false` leaves primitives drawn on the processor unrasterised, so a
  *           run without a device measures everything but the rasteriser.
@@ -679,6 +680,7 @@ export function createOpengl(services){
         dumpDraws: services.dumpDraws,
         dumpEvery: services.dumpEvery,
         maxDraws: services.maxDraws,
+        keepDraws: services.keepDraws,
         skipTexture: services.skipTexture,
         probeTexture: services.probeTexture,
         // An image is kept by its index among those digested.
