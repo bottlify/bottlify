@@ -23,7 +23,7 @@ function own(key, length, what){
 }
 
 /** A table that says so where it is asked for what is not its own.
- * @param {Int32Array} view @param {number} length */
+ * @param {import('./workspace.js').Words} view @param {number} length */
 const watched = (view, length)=>new Proxy(/** @type {Record<string, any>} */ (view), {
     get(table, key){
         own(key, length, 'read');

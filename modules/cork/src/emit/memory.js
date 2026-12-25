@@ -37,8 +37,9 @@ import { BlockEdges, RESET, WINDOW } from './edges.js';
 import { RegisterValues } from './register-values.js';
 import { KeptList } from '../kept-list.js';
 import { guestOf } from '../region.js';
-import { atWorkspaceEnd, byteTable, closeTables, doublesOver, f64Table, i32Table,
-    lastingI32Table, listOf, openTables, optionalTables, u8Table, wordTable }
+import { atWorkspaceEnd, byteTable, closeTables, doublesThere, doubleTable, fillWords, i32Table,
+    listOf, openTables, optionalTables, tablePlace, u8Table, wordsThere,
+    wordTable }
     from './workspace.js';
 import {
     atTables, codeRangesAt, deltaType, fixedAt, intoRange, mmuAt, offsetPast,
@@ -1340,6 +1341,8 @@ const FORM = 0, WIDTH = 1, ORIGIN = 2, NEXT = 3, SPAN = 4, LOCAL = 5;
 const LOW = 3, WORDS = 8;
 const READS_ONLY = 1 << 14;
 const ROWS = 32;
+/** The words of a bit for each byte of a page (`WindowPlan.cover`). */
+const COVERED = 4096 / 32;
 
 /** Rows of no region. @type {Int32Array} */
 const NO_ROWS = new Int32Array(0);
@@ -1405,17 +1408,17 @@ export class WindowPlan extends AccessSlots {
     /** @type {Words} */
     skips = NO_ROWS;
     count = 0;
-    /** @type {KeptList<Int32Array>} */
+    /** @type {KeptList<Words>} */
     rows = new KeptList();
-    /** @type {KeptList<Float64Array>} */
+    /** @type {KeptList<Words>} */
     offsets = new KeptList();
-    /** @type {KeptList<Float64Array>} */
+    /** @type {KeptList<Words>} */
     spans = new KeptList();
     /** Entry windows start with zero register deltas. Only original
-     * groups need these columns. @type {(Float64Array | undefined)[]} */
+     * groups need these columns. @type {(Words | undefined)[]} */
     deltas = [];
     spanCount = 0;
-    /** @type {Int32Array | undefined} */
+    /** @type {Words | undefined} */
     coverage = undefined;
 
     constructor(){
@@ -1493,9 +1496,9 @@ export class WindowPlan extends AccessSlots {
         const chunk = id >>> 5;
         if (chunk === this.rows.length)
         {
-            const words = lastingI32Table(ROWS * WORDS).fill(0);
-            this.rows.push(words);
-            this.offsets.push(doublesOver(words));
+            const at = tablePlace(ROWS * WORDS, true);
+            this.rows.push(wordsThere(at, ROWS * WORDS));
+            this.offsets.push(doublesThere(at, ROWS * WORDS / 2));
         }
         const form = (base + 1) | (index + 1) << 5 | scale << 10;
         this.set(id, FORM, form | (origin ? this.get(origin, FORM) & READS_ONLY : 0));
@@ -1504,7 +1507,7 @@ export class WindowPlan extends AccessSlots {
         if (PASSED[OF_BASE] !== 0 || PASSED[OF_INDEX] !== 0)
         {
             const moves = this.deltas[chunk]
-                ??= doublesOver(lastingI32Table(ROWS * 4).fill(0));
+                ??= doublesThere(tablePlace(ROWS * 4, true), ROWS * 2);
             moves[(id & 31) * 2] = PASSED[OF_BASE];
             moves[(id & 31) * 2 + 1] = PASSED[OF_INDEX];
         }
@@ -1564,13 +1567,12 @@ export class WindowPlan extends AccessSlots {
         }
         if (head || child)
         {
-            this.coverage ??= lastingI32Table(4096 / 32);
+            this.coverage ??= wordsThere(tablePlace(COVERED, true), COVERED);
         }
         const span = ++this.spanCount;
         if (span >>> 5 === this.spans.length)
         {
-            const words = lastingI32Table(6 * ROWS);
-            this.spans.push(doublesOver(words));
+            this.spans.push(doublesThere(tablePlace(6 * ROWS, true), 3 * ROWS));
         }
         const row = this.spans.items[span >>> 5];
         const at = (span & 31) * 3;
@@ -1582,7 +1584,7 @@ export class WindowPlan extends AccessSlots {
 
     /** A window covers at most one page's worth of bytes. One bitmap
      * gives all entries their exact union in address order.
-     * @param {Int32Array} bits @param {number} head @param {number} shift */
+     * @param {Words} bits @param {number} head @param {number} shift */
     cover(bits, head, shift){
         while (head)
         {
@@ -1775,7 +1777,13 @@ function newPlanner(){
     let regs = 0;
     /** @type {Ways | null} */
     let into = null;
-    let startOf = NO_ROWS, sym = NO_ROWS, buckets = NO_ROWS;
+    let startOf = NO_ROWS;
+    /** The registers' values kept for a branch, and the hash of the open windows, of `hashed`
+     * places, a power of two. @type {Words} */
+    let sym = NO_ROWS;
+    /** @type {Words} */
+    let buckets = NO_ROWS;
+    let hashed = 0;
     /** @type {Words} */
     let slots = NO_ROWS;
     /** @type {Words} */
@@ -1786,17 +1794,20 @@ function newPlanner(){
     /** @type {Words} */
     let extra = NO_ROWS;
     let forks = 0;
+    /** @type {Words} */
     let delta = NO_DOUBLES;
     /** @type {Values} */
     let values;
-    /** @type {KeptList<Int32Array>} */
+    /** @type {KeptList<Words>} */
     const scratch = new KeptList();
-    /** @type {KeptList<Float64Array>} */
+    /** @type {KeptList<Words>} */
     const offsets = new KeptList();
     let open = 0;
     // Alias rows live only down the current path. A split can still
     // extend a window opened above it through the old base.
+    /** @type {Words} */
     let aliases = NO_DOUBLES;
+    let aliasRoom = 0;
     let used = 0;
     // The block whose entry is planned, the first value its registers start with, and the
     // last window it was given.
@@ -1810,7 +1821,7 @@ function newPlanner(){
         scratch.items[g >>> 5][(g & 31) * FIELDS + field] = value;
     };
     /** @param {number} base @param {number} index @param {number} scale */
-    const hash = (base, index, scale)=>(base * 31 + index * 7 + scale) & (buckets.length - 1);
+    const hash = (base, index, scale)=>(base * 31 + index * 7 + scale) & (hashed - 1);
     /** @param {number} base @param {number} index @param {number} scale */
     const find = (base, index, scale)=>{
         for (let g = buckets[hash(base, index, scale)]; g; g = get(g, PREVIOUS))
@@ -1831,10 +1842,14 @@ function newPlanner(){
             {
                 if (values.sym[q] === values.sym[r])
                 {
-                    if (used === aliases.length)
+                    if (used === aliasRoom)
                     {
-                        const more = f64Table(Math.max(32, used * 2));
-                        more.set(aliases);
+                        aliasRoom = Math.max(32, used * 2);
+                        const more = doubleTable(aliasRoom);
+                        for (let k = 0; k < used; k++)
+                        {
+                            more[k] = aliases[k];
+                        }
                         aliases = more;
                     }
                     const own = values.next.n++;
@@ -1851,8 +1866,11 @@ function newPlanner(){
     };
     /** @param {number} row */
     const preserve = row=>{
-        sym.set(values.sym, row * regs);
-        delta.set(values.delta, row * regs);
+        for (let r = 0; r < regs; r++)
+        {
+            sym[row * regs + r] = values.sym[r];
+            delta[row * regs + r] = values.delta[r];
+        }
     };
     /** @param {number} row */
     const restore = row=>{
@@ -1972,9 +1990,9 @@ function newPlanner(){
                     g = reuse || ++open;
                     if (g >>> 5 === scratch.length)
                     {
-                        const words = i32Table(ROWS * FIELDS);
-                        scratch.push(words);
-                        offsets.push(doublesOver(words));
+                        const place = tablePlace(ROWS * FIELDS);
+                        scratch.push(wordsThere(place, ROWS * FIELDS));
+                        offsets.push(doublesThere(place, ROWS * FIELDS / 2));
                     }
                     const bucket = hash(b, j, scale);
                     set(g, BASE_SYM, b);
@@ -2330,18 +2348,18 @@ function newPlanner(){
         {
             least[t] = depth[t];
         }
-        sym = i32Table((forks + saves) * regs);
-        delta = f64Table(sym.length);
+        sym = wordTable((forks + saves) * regs);
+        delta = doubleTable((forks + saves) * regs);
         values = PLANNED.of(regs);
         // The slot holds the first membership until all entries have been
         // visited. Only a memory push or call has a second membership.
         extra = wordTable(first[count]);
-        buckets = i32Table(2 ** Math.ceil(Math.log2(Math.max(8, count * 2))));
+        hashed = 1 << 32 - Math.clz32(Math.max(8, count * 2) - 1);
+        buckets = wordTable(hashed);
         scratch.clear();
         offsets.clear();
         open = 0;
-        aliases = f64Table(0);
-        used = 0;
+        aliasRoom = used = 0;
         for (let t = 0; t < count; t++)
         {
             if (inherit[t] < 0)
@@ -2413,7 +2431,7 @@ function newPlanner(){
         }
         if (into && skips)
         {
-            plan.skips = lastingI32Table(2 * skips + 1);
+            plan.skips = wordsThere(tablePlace(2 * skips + 1, true), 2 * skips + 1);
             let at = 1;
             for (let t = 0; t < count; t++)
             {
@@ -3395,8 +3413,9 @@ export function emitGroupChecks(e, plan, block = -1, at = -1){
         }
         else if (stores)
         {
-            const coverage = /** @type {Int32Array} */ (plan.coverage);
-            plan.cover(coverage.fill(0), stores, -lo);
+            const coverage = /** @type {Words} */ (plan.coverage);
+            fillWords(coverage, 0, 0, COVERED);
+            plan.cover(coverage, stores, -lo);
             let first = true;
             for (let i = 0; i < width; i++)
             {

@@ -19,8 +19,15 @@ import { bufferReaching } from '@bottlify/cellar';
  * are kept. On 8 bytes they met one so seldom that views were three times the garbage. */
 const ALIGN = 128;
 
-/** The words the view of the shortest `wordTable` spans: what its alignment takes anyway. */
-const LEAST_WIDE = ALIGN / 4;
+/** The views from each place a table may start at to the range's end, met by the place alone:
+ * none is made once a thread has been at each. @type {(Int32Array | undefined)[]} */
+const openWords = [];
+/** @type {(Uint16Array | undefined)[]} */
+const openHalves = [];
+/** @type {(Uint8Array | undefined)[]} */
+const openBytes = [];
+/** @type {(Float64Array | undefined)[]} */
+const openDoubles = [];
 
 // A view can serve the same span again after its scope closes. Bound the number of headers
 // independently of the range size and drop them with it: a batch meets under a thousand spans,
@@ -32,8 +39,6 @@ const words = new Array(VIEWS);
 const bytes8 = new Array(VIEWS / 4);
 /** @type {(Float64Array | undefined)[]} */
 const doubles = new Array(VIEWS / 4);
-/** @type {(Uint16Array | undefined)[]} */
-const halves = new Array(VIEWS / 4);
 
 /**
  * @typedef {{ buffer: ArrayBufferLike, offset: number, bytes: number }} Range
@@ -120,7 +125,7 @@ export function placeWorkspace(at, offset, bytes, grow, give){
     base = offset;
     size = bytes;
     used = 0;
-    top = bytes;
+    top = wholeOf(bytes);
     growRange = grow;
     giveRange = give;
 }
@@ -240,7 +245,7 @@ export function closeTables(){
     high = 0;
     spent = 0;
     used = 0;
-    top = size;
+    top = wholeOf(size);
     if (outgrown.length)
     {
         for (const offset of outgrown.splice(0))
@@ -293,7 +298,7 @@ export function optionalTables(build, a, b, c){
             throw e;
         }
         used = range === epoch ? bottom : 0;
-        top = range === epoch ? end : size;
+        top = range === epoch ? end : wholeOf(size);
         return null;
     }
     finally
@@ -344,17 +349,44 @@ function take(bytes, lasting = false){
     base = range.offset;
     size = range.bytes;
     used = lasting ? 0 : whole;
-    top = lasting ? size - whole : size;
+    top = wholeOf(size) - (lasting ? whole : 0);
     return base + (lasting ? top : 0);
 }
 
+/** The bytes of a range tables are taken from: a lasting one starts where any may (`ALIGN`).
+ * @param {number} bytes */
+const wholeOf = bytes=>bytes & ~(ALIGN - 1);
+
 /** The views of a range this thread has left. */
 function dropViews(){
-    ranged = NO_CHUNK;
     words.fill(undefined);
     bytes8.fill(undefined);
     doubles.fill(undefined);
-    halves.fill(undefined);
+    openWords.length = openHalves.length = openBytes.length = openDoubles.length = 0;
+}
+
+/** The words from `at` to the range's end. @param {number} at */
+function wordsFrom(at){
+    return openWords[(at - base) / ALIGN] ??= new Int32Array(
+        /** @type {ArrayBufferLike} */ (buffer), at, size - (at - base) >>> 2);
+}
+
+/** @param {number} at */
+function halvesFrom(at){
+    return openHalves[(at - base) / ALIGN] ??= new Uint16Array(
+        /** @type {ArrayBufferLike} */ (buffer), at, size - (at - base) >>> 1);
+}
+
+/** @param {number} at */
+function bytesFrom(at){
+    return openBytes[(at - base) / ALIGN] ??= new Uint8Array(
+        /** @type {ArrayBufferLike} */ (buffer), at, size - (at - base));
+}
+
+/** @param {number} at */
+function doublesFrom(at){
+    return openDoubles[(at - base) / ALIGN] ??= new Float64Array(
+        /** @type {ArrayBufferLike} */ (buffer), at, size - (at - base) >>> 3);
 }
 
 /** Where a kept view of `length` elements at `at` lies among `kept` (a power of two): mixed, as
@@ -365,15 +397,6 @@ const slotOf = (at, length, kept)=>Math.imul((at - base) / ALIGN << 14 ^ length,
 
 /** @type {Int32Array} */
 const NO_CHUNK = new Int32Array(0);
-/** The whole of the range the tables are taken from now. */
-let ranged = NO_CHUNK;
-function rangeWords(){
-    if (ranged.buffer !== buffer || ranged.byteOffset !== base || ranged.length !== size >>> 2)
-    {
-        ranged = new Int32Array(/** @type {ArrayBufferLike} */ (buffer), base, size >>> 2);
-    }
-    return ranged;
-}
 
 /** @param {number} at @param {number} length */
 function wordsAt(at, length){
@@ -387,13 +410,13 @@ function wordsAt(at, length){
     return view;
 }
 
-/** @type {((view: Int32Array, length: number) => Words) | null} */
+/** @type {((view: Words, length: number) => Words) | null} */
 let guard = null;
 
 /**
- * Has each `wordTable` handed out through `watch`, for a test that nothing reads or writes past
- * the words asked for: past them the view goes on into another table's. Null ends it.
- * @param {((view: Int32Array, length: number) => Words) | null} watch
+ * Has each table of `Words` handed out through `watch`, for a test that nothing reads or
+ * writes past the words asked for: past them the view goes on into another table's. Null ends it.
+ * @param {((view: Words, length: number) => Words) | null} watch
  */
 export function guardTables(watch){
     guard = watch;
@@ -402,19 +425,40 @@ export function guardTables(watch){
 /** A table read and written by number, and asked nothing else: what it is told by (`length`,
  * `fill`) is not its own. @typedef {{ [at: number]: number }} Words */
 
+/** A table as it is handed out.
+ * @param {Words} view @param {number} length @returns {Words} */
+const handed = (view, length)=>guard === null ? view : guard(view, length);
+
 /**
- * A table whose view may run on past its end, over a power of two of words. A kept view
- * is met by where it lies and its length, and lengths are a region's counts: in SQLite 974 of
- * them made a view anew at every other table, the most of what emitting left the collector.
+ * A table whose view runs on past its end: one view serves whatever length starts there.
+ * Lengths are a region's counts, and in SQLite 974 of them made a view anew at every other
+ * table, the most of what emitting left the collector.
  * @param {number} length @param {number} [value]  what each word begins as
  * @returns {Words}
  */
 export function wordTable(length, value = 0){
-    const at = take(length * 4);
-    const view = wordsAt(at, spanOf(at, length, 4, LEAST_WIDE));
-    view.fill(value, 0, length);
-    return guard === null ? view : guard(view, length);
+    return handed(wordsFrom(take(length * 4)).fill(value, 0, length), length);
 }
+
+/** `wordTable` of doubles. @param {number} length @returns {Words} */
+export function doubleTable(length){
+    return handed(doublesFrom(take(length * 8)).fill(0, 0, length), length);
+}
+
+/** Where a zeroed table of `length` words lies that is read both as words and as doubles
+ * (`wordsThere`, `doublesThere`): in its scope, or `lasting` (`lastingI32Table`).
+ * @param {number} length @param {boolean} [lasting] */
+export function tablePlace(length, lasting = false){
+    const at = take(length * 4, lasting);
+    wordsFrom(at).fill(0, 0, length);
+    return at;
+}
+
+/** @param {number} at @param {number} length  of words @returns {Words} */
+export const wordsThere = (at, length)=>handed(wordsFrom(at), length);
+
+/** @param {number} at @param {number} length  of doubles @returns {Words} */
+export const doublesThere = (at, length)=>handed(doublesFrom(at), length);
 
 /** A table's first `count` words as a list. @param {Words} table @param {number} count */
 export const listOf = (table, count)=>Array.from({ length: count }, (_, at)=>table[at]);
@@ -483,7 +527,7 @@ export class LastingWords {
         while (this.room < end)
         {
             const at = take(CHUNK * 4, true);
-            this.chunks[this.room >>> 8] = rangeWords();
+            this.chunks[this.room >>> 8] = wordsFrom(base);
             this.starts[this.room >>> 8] = (at - base) / 4;
             this.room += CHUNK;
         }
@@ -500,26 +544,9 @@ export class LastingWords {
     }
 }
 
-/** Elements the view of a table of `length` spans, `least` of them or a power of two, where
- * the range has them (`wordTable`).
- * @param {number} at @param {number} length @param {number} bytes  of one @param {number} least */
-function spanOf(at, length, bytes, least){
-    const wide = length <= least ? least : 1 << 32 - Math.clz32(length - 1);
-    return at + wide * bytes <= base + size ? wide : length;
-}
-
-/** A table of half words, its view as `wordTable`'s. @param {number} length @returns {Words} */
+/** `wordTable` of half words. @param {number} length @returns {Words} */
 export function u16Table(length){
-    const at = take(length * 2);
-    const span = spanOf(at, length, 2, ALIGN / 2);
-    const slot = slotOf(at, span, halves.length);
-    let view = halves[slot];
-    if (view === undefined || view.byteOffset !== at || view.length !== span)
-    {
-        view = new Uint16Array(/** @type {ArrayBufferLike} */ (buffer), at, span);
-        halves[slot] = view;
-    }
-    return view.fill(0, 0, length);
+    return handed(halvesFrom(take(length * 2)).fill(0, 0, length), length);
 }
 
 /** @param {number} at @param {number} length */
@@ -539,11 +566,10 @@ export function u8Table(length){
     return bytesAt(take(length), length).fill(0);
 }
 
-/** A table of bytes read and written by number alone, its view as `wordTable`'s.
- * @param {number} length @param {number} [value]  what each byte begins as @returns {Words} */
+/** `wordTable` of bytes. @param {number} length
+ * @param {number} [value]  what each byte begins as @returns {Words} */
 export function byteTable(length, value = 0){
-    const at = take(length);
-    return bytesAt(at, spanOf(at, length, 1, ALIGN)).fill(value, 0, length);
+    return handed(bytesFrom(take(length)).fill(value, 0, length), length);
 }
 
 /** @param {number} at @param {number} length */
@@ -567,9 +593,6 @@ export function f64Table(length){
 export function f64Room(length){
     return doublesAt(take(length * 8), length);
 }
-
-/** The doubles in a table of words just taken. @param {Int32Array} table */
-export const doublesOver = table=>doublesAt(table.byteOffset, table.length / 2);
 
 /**
  * The bytes a thread's workspace starts with: the most one translation took on the
