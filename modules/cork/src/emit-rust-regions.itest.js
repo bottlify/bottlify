@@ -18,20 +18,22 @@ import { rustEmitter } from './emit-rust-regions.js';
 import { emitFirstBy } from './emit/region.js';
 import { formRegion } from './region.js';
 import { emitBatch } from './runtime/emit-built.js';
-import { batchOptions, LEAST, memory, SETS } from './testing/emit-rust.fixture.js';
+import { batchOptions, BIT_TEST, LEAST, memory, SETS } from './testing/emit-rust.fixture.js';
 import { integerProgram } from './testing/integer-programs.js';
 import { placeTestWorkspace } from './testing/workspace.fixture.js';
 
 /** Regions a batch, as one of a loading program has. */
 const BATCH = 4;
 const SEEDS = 200;
+/** Programs with the x87's instructions among them. */
+const X87_SEEDS = 1500;
 
 before(placeTestWorkspace);
 
 /** The regions, formed once: emitting changes nothing of them. */
 function regionsOf(){
     const own = Array.from({ length: SEEDS }, (_, seed)=>({
-        code: integerProgram(seed + 1, undefined, seed % 2 / 3),
+        code: integerProgram(seed + 1, undefined, 0, seed % 2 / 3),
         at: 0x80000, entry: 0x80000 }));
     return [...corpus(32, 40, 40), ...own].map(({ code, at, entry })=>
         formRegion(address=>code[address - at] ?? 0xf4, entry));
@@ -74,3 +76,50 @@ SETS.forEach((set, which)=>{
         }
     });
 });
+
+test('seeded x87 programs, entered at any top under each precision: every one taken, the same',
+    ()=>{
+        // Exact x87 state and an interrupt word are the JavaScript's alone.
+        const sets = SETS.filter(({ precise, processors = 1 })=>!precise && processors === 1)
+            .map(batchOptions);
+        const precisions = /** @type {const} */ (['mixed', 'wide', 'narrow', 'narrow', undefined]);
+        const met = new Set();
+        const asked = Array.from({ length: X87_SEEDS }, (_, seed)=>{
+            const code = integerProgram(seed + 1, undefined, 0.3 + seed % 7 * 0.1,
+                seed % 3 * 0.1);
+            const region = formRegion(address=>code[address - 0x80000] ?? 0xf4, 0x80000);
+            region.blocks.forEach(({ instructions })=>instructions.forEach(({ op })=>
+                op[0] === 'f' && met.add(op)));
+            const { layout, features, options, job } = sets[seed % sets.length];
+            return (floats = seed % 4 > 0)=>{
+                const { module, rows, bodies } = emitBatch([{ region, ...job,
+                    copies: seed % 2 === 0, entryTop: (seed >> 1) % 8, checked: seed % 3 === 0,
+                    precision: precisions[seed % 5], floats }], layout, features, options);
+                return { module: Buffer.from(module), rows: structuredClone(rows), bodies };
+            };
+        });
+        emitFirstBy(null);
+        const wanted = asked.map(emit=>emit());
+        // Else the arithmetic in floats was asked for and never met: it needs a stack in order.
+        const inFloats = asked.filter((emit, seed)=>
+            !emit(false).module.equals(wanted[seed].module)).length;
+        assert.ok(inFloats > X87_SEEDS / 8, `${inFloats} programs compute in floats`);
+        const { emitter, told } = rustEmitter(memory, 1024);
+        emitFirstBy(emitter);
+        try
+        {
+            asked.forEach((emit, seed)=>{
+                const { module, rows, bodies } = emit();
+                assert.ok(module.equals(wanted[seed].module), `seed ${seed + 1}: the module`);
+                assert.deepEqual(rows, wanted[seed].rows, `seed ${seed + 1}: the rows`);
+                assert.deepEqual(bodies, wanted[seed].bodies, `seed ${seed + 1}: the bodies`);
+            });
+        }
+        finally
+        {
+            emitFirstBy(null);
+        }
+        assert.deepEqual([...told.why.keys()].filter(why=>why !== BIT_TEST), []);
+        assert.equal(told.taken.regions + (told.why.get(BIT_TEST) ?? 0), X87_SEEDS);
+        assert.ok(met.size >= 80, `${met.size} of the x87's operations met`);
+    });

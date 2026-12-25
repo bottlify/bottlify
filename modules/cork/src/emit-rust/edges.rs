@@ -9,7 +9,7 @@
 //! `emit/region.js`).
 
 use crate::arena::{Arena, Vek, T};
-use crate::form::{Block, Kind, Region, SITE};
+use crate::shape::{Block, Kind, Region, SITE};
 
 pub const JUMP: u8 = 1;
 pub const FLAGS: u8 = 2;
@@ -101,6 +101,10 @@ impl Returns {
             self.rows[at].1 = row;
         }
         self.rows.push((address, -1));
+    }
+
+    pub fn count(&self) -> usize {
+        self.rows.n
     }
 
     /// The first row of a block's list, by its place as formed.

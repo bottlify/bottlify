@@ -7,7 +7,7 @@
 //! memory - guest accesses as they are written (`emit/memory.js`): the page flags' test, a
 //! store into code, a frame's delta, the windows' and the streams' tests.
 
-use crate::body::{op, Access, EMPTY, I32, LOAD, LOAD_16U, LOAD_8U, STORE};
+use crate::body::{op, Access, EMPTY, F32, F64, I32, I64, LOAD, LOAD_16U, LOAD_8U, STORE};
 use crate::decode::{Ins, Operand, MEM};
 use crate::plan::{reads_only, LoopPlan, READS_ONLY};
 use crate::region::{exit, lazy, local, name, Emitter, MemPlan, Pushed, RANGE};
@@ -51,22 +51,34 @@ pub const STORE_ONLY: Options = Options { store: true, through: true };
 impl Emitter<'_> {
     pub fn load_guest(&mut self, access: Access, offset: u32) {
         if !self.cfg.flat {
-            self.framed(false, offset - self.cfg.ram_base);
+            self.framed(None, offset - self.cfg.ram_base);
         }
         self.b.at(access, offset);
     }
 
     pub fn store_guest(&mut self, access: Access, offset: u32) {
         if !self.cfg.flat {
-            self.framed(true, offset - self.cfg.ram_base);
+            let kind = match access.0 {
+                0x37 => I64,
+                0x38 => F32,
+                0x39 => F64,
+                _ => I32,
+            };
+            self.framed(Some(kind), offset - self.cfg.ram_base);
         }
         self.b.at(access, offset);
     }
 
-    /// Adds the frame's delta to the address on the stack, under the value to store (`above`).
-    fn framed(&mut self, above: bool, displacement: u32) {
-        let (lifted, count) = if above && self.armed >= 0 { self.b.lift() } else { ([0; 6], 0) };
-        let top = if above && count == 0 { Some(self.lazy(lazy::SCRATCH)) } else { None };
+    /// Adds the frame's delta to the address on the stack, under the value to store of the type
+    /// `above`.
+    fn framed(&mut self, above: Option<u8>, displacement: u32) {
+        let (lifted, count) = if above.is_some() && self.armed >= 0 { self.b.lift() } else { ([0; 6], 0) };
+        let top = above.filter(|_| count == 0).map(|kind| self.lazy(match kind {
+            I64 => lazy::SCRATCH_I64,
+            F32 => lazy::SCRATCH_F32,
+            F64 => lazy::SCRATCH_F64,
+            _ => lazy::SCRATCH,
+        }));
         if let Some(top) = top {
             self.b.set(top);
         }
@@ -86,6 +98,16 @@ impl Emitter<'_> {
             self.b.get(top);
         }
         self.b.raw(&lifted[..count]);
+    }
+
+    /// The guest address on the stack made the place in the memory a helper is given.
+    pub fn placed_address(&mut self) {
+        if !self.cfg.flat {
+            self.framed(None, 0);
+        }
+        if self.cfg.ram_base != 0 {
+            self.b.i32(self.cfg.ram_base as i32).op(op::ADD);
+        }
     }
 
     /// The address on the stack as its frame's place in the table.

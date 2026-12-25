@@ -20,7 +20,7 @@ import { formRegion, formedWith } from './region.js';
 import { relinkBatch, relinkJob } from './runtime/emit-built.js';
 import { formOptionsOf } from './runtime/form-options.js';
 import { DEFAULTS } from './runtime/settings.js';
-import { ALONE, batchOptions, LEAST, memory } from './testing/emit-rust.fixture.js';
+import { ALONE, batchOptions, BIT_TEST, LEAST, memory } from './testing/emit-rust.fixture.js';
 import { HOST_PORT, hostedProgram } from './testing/integer-programs.js';
 import { random } from './testing/sequences.js';
 import { placeTestWorkspace } from './testing/workspace.fixture.js';
@@ -28,8 +28,6 @@ import { placeTestWorkspace } from './testing/workspace.fixture.js';
 /** A page of the guest's. */
 const FRAME = 4096;
 const HOSTED = 60;
-/** The one form of the seeded programs it leaves: a bit tested for a branch. */
-const BIT_TEST = 'form: bt';
 
 before(placeTestWorkspace);
 

@@ -14,7 +14,9 @@ and the JavaScript emits it.
 | `body.rs` | a function's bytes, with the peepholes of `Body` in `wasm/encoder.js` |
 | `config.rs` | what a module is emitted under: the options and the addresses, as words |
 | `decode.rs`, `tables.rs` | the decoder; its tables are generated from `decode/table.js` |
-| `form.rs`, `edges.rs` | a region as told or formed, copies of callees, edges and loops |
+| `shape.rs` | what a region is: its blocks, ways out and tables |
+| `form.rs`, `told.rs` | a region formed here; one as words, told by JavaScript or to it |
+| `sites.rs`, `edges.rs` | copies of callees for the loops that call them, edges and loops |
 | `plan.rs`, `memory.rs` | which accesses are tested together, and an access |
 | `region.rs` | the function around the instructions: entries, exits, state, calls |
 | `integer.rs`, `rest.rs`, `flags.rs` | the integer instructions, and those written less often |
@@ -40,6 +42,8 @@ are committed: after a merge, build again rather than merge them.
 ## The gates
 
 - `emit-rust.itest.js`: whole modules, the corpus and seeded integer programs.
+- `emit-rust-forming.itest.js`: forming alone, the corpus and seeded programs, whatever the
+  operations: blocks, ways out, tables, hash, pages and the bytes read.
 - `emit-rust-regions.itest.js`: batches as a translator emits them, under each option set;
   `emit-rust-relinks.itest.js`: regions formed there again, with calls predicted and hosted.
 - `tools/checks/emit-digest.mjs --rust --check`: the kept digest with the Rust asked first, and

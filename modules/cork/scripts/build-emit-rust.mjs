@@ -43,6 +43,16 @@ const LAYERS = {
     rest: ['setcc', 'cmovcc', 'cdq', 'cwde', 'leave', 'mul', 'div', 'idiv', 'rol', 'ror', 'shld',
         'shrd', 'bsf', 'bsr', 'bt', 'bts', 'btr', 'btc', 'bswap', 'xchg', 'cmpxchg', 'xadd', 'cld',
         'std', 'rdtsc'],
+    x87: ['fld', 'fild', 'fld1', 'fldz', 'fldpi', 'fldl2e', 'fldln2', 'fldlg2', 'fldl2t', 'fst',
+        'fstp', 'fist', 'fistp', 'fisttp', 'fbstp', 'fbld', 'fxch', 'ffree', 'ffreep', 'fincstp',
+        'fdecstp', 'fchs', 'fabs', 'fsqrt', 'frndint', 'fscale', 'fxtract', 'fsin', 'fcos',
+        'fsincos', 'fptan', 'fpatan', 'f2xm1', 'fyl2x', 'fyl2xp1', 'fprem', 'fprem1', 'fadd',
+        'fsub', 'fsubr', 'fmul', 'fdiv', 'fdivr', 'faddp', 'fsubp', 'fsubrp', 'fmulp', 'fdivp',
+        'fdivrp', 'fiadd', 'fisub', 'fisubr', 'fimul', 'fidiv', 'fidivr', 'fcom', 'fcomp',
+        'fcompp', 'fucom', 'fucomp', 'fucompp', 'ftst', 'ficom', 'ficomp', 'fcomi', 'fcomip',
+        'fucomi', 'fucomip', 'fcmovb', 'fcmove', 'fcmovbe', 'fcmovu', 'fcmovnb', 'fcmovne',
+        'fcmovnbe', 'fcmovnu', 'fxam', 'fwait', 'fnop', 'fnclex', 'fninit', 'fldcw', 'fnstsw',
+        'fnstcw', 'fnstenv', 'fnsave', 'fldenv', 'frstor'],
 };
 export const MINE = Object.values(LAYERS).flat();
 /** Those the decoder names for the flow of a leaf it only looks through. */

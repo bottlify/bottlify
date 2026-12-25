@@ -10,7 +10,7 @@
 use crate::body::{op, EMPTY, LOAD, LOAD_16U, LOAD_8U, STORE, STORE_16, STORE_8};
 use crate::decode::{Ins, Operand, ARITH_FLAGS, CF, IMM, MEM, OF, REG, REL};
 use crate::flags::{self, width_code, MASKS, SIGN_BITS};
-use crate::form::Block;
+use crate::shape::Block;
 use crate::memory::{PLAIN, STORE_ONLY, THROUGH};
 use crate::region::{call_stack, exit, local, name, Emitter, MemPlan, Pushed, FS_BASE};
 use crate::tables::*;
@@ -178,6 +178,7 @@ impl Emitter<'_> {
                 self.mask(one.size);
                 self.finish_write(dst, offset, false);
             }
+            op if X87.contains(&op) => self.emit_x87(live),
             other if other == IMUL || REST.contains(&other) => self.rest(&one, live),
             other => self.nope(crate::Why::Operation, other as u32),
         }
@@ -359,7 +360,7 @@ impl Emitter<'_> {
     }
 
     /// Stores the value pushed to a register: `exact` where it has no bits past the size.
-    fn write_reg(&mut self, &Operand { reg, size, high, .. }: &Operand, exact: bool) {
+    pub fn write_reg(&mut self, &Operand { reg, size, high, .. }: &Operand, exact: bool) {
         if size == 1 && !high && self.owing {
             if !exact {
                 self.b.i32(0xff).op(op::AND);

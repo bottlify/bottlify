@@ -63,7 +63,7 @@ export function createRustEmitter(memory, at, module = compileRustEmitter(), roo
     exports.__wasm_apply_data_relocs();
     exports.place(stack + STACK, room - BEFORE);
     const bytes = new Uint8Array(buffer);
-    const words = new Uint32Array(buffer, exports.answer_at(), 34);
+    const words = new Uint32Array(buffer, exports.answer_at(), 39);
     return {
         /** The answer's words (`Answer`). */
         words,

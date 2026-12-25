@@ -5,13 +5,32 @@
  */
 
 /**
- * Seeded 32-bit programs of integer instructions alone: random operands and
- * addresses, forward and backward branches between instructions, calls and
- * returns. The gate of an emitter that carries only the integer part of the
- * translator, which the mixed pool of `sequences.js` seldom reaches.
+ * Seeded 32-bit programs of integer instructions alone, or with the x87's among them: random
+ * operands and addresses, forward and backward branches between instructions, calls and
+ * returns. The gate of an emitter that carries only part of the translator, which the mixed
+ * pool of `sequences.js` seldom reaches.
  */
 
+import { X87 } from '../decode/table.js';
 import { HALT, random } from './sequences.js';
+
+/** The environment's and the whole state's: no part of what an emitter carries at first. */
+const ENVIRONMENT = new Set(['fnstenv', 'fldenv', 'fnsave', 'frstor', 'fbld']);
+/** Every other x87 instruction: its first byte, and its second or the row of its memory form.
+ * @type {{ op: string, escape: number, second: number, memory: boolean }[]} */
+const FORMS = X87.flatMap(({ mem, reg }, k)=>[
+    ...mem.map((entry, row)=>({ entry, second: row, memory: true })),
+    ...Object.entries(reg).map(([second, entry])=>({ entry, second: Number(second),
+        memory: false })),
+].flatMap(({ entry, ...form })=>(entry && !ENVIRONMENT.has(entry.op)
+    ? [{ op: entry.op, escape: 0xd8 + k, ...form }] : [])));
+const FORM_OPS = [...new Set(FORMS.map(({ op })=>op))];
+/** The values a program's expressions keep on the stack from one to another. */
+const HELD = 2;
+/** What compiled code is mostly made of: else a stack of eight is seldom anything but wrong. */
+const COMMON = ['fld', 'fld', 'fld', 'fild', 'fldz', 'fld1', 'fstp', 'fstp', 'fst', 'fistp', 'fxch',
+    'fmul', 'fadd', 'fsub', 'faddp', 'fmulp', 'fsubrp', 'fdivp', 'fcomp', 'fcomi', 'fnstsw',
+    'fldcw', 'fchs'];
 
 const ALU = [0, 1, 2, 3, 4, 5, 6, 7];
 
@@ -23,10 +42,11 @@ const dword = value=>[value & 0xff, value >>> 8 & 0xff, value >>> 16 & 0xff, val
  *
  * @param {number} seed
  * @param {number} [length]  its instructions, chosen by the seed where not given
- * @param {number} [rest]  the share of them compilers write less often
+ * @param {number} [x87]  the share of them that are the x87's
+ * @param {number} [rest]  and that compilers write less often
  * @returns {Uint8Array}
  */
-export function integerProgram(seed, length, rest = 0){
+export function integerProgram(seed, length, x87 = 0, rest = 0){
     const next = random(seed);
     /** @param {number} n */
     const below = n=>Math.floor(next() * n);
@@ -88,11 +108,59 @@ export function integerProgram(seed, length, rest = 0){
         ];
         return kinds[below(kinds.length)]();
     };
+    /** An x87 instruction, each operation as likely as another past the common ones. */
+    const x87Item = ()=>{
+        const from = next() < 0.6 ? COMMON : FORM_OPS;
+        const op = from[below(from.length)];
+        const forms = FORMS.filter(form=>form.op === op);
+        const inMemory = forms.filter(form=>form.memory);
+        const among = inMemory.length > 0 && next() < 0.6 ? inMemory : forms;
+        const { escape, second, memory: held } = among[below(among.length)];
+        return [escape, ...held ? memory(second) : [second]];
+    };
+    /** x87 code that leaves the stack as deep as it was, past `HELD` values under it, as an
+     * expression's is: floats loaded, moved, computed and stored. */
+    const expression = ()=>{
+        const out = [];
+        let deep = HELD;
+        const inside = ()=>below(deep);
+        for (let left = 2 + below(8); left > 0 || deep > HELD; left--)
+        {
+            const closing = left <= 0;
+            const operation = below(8);
+            // The fields 2 and 3 are the compares.
+            const row = operation === 2 || operation === 3 ? 1 : operation;
+            const free = deep > HELD ? 11 : next() < 0.5 ? 1 : 8;
+            switch (closing || deep > 6 ? 8 + below(3) : below(free))
+            {
+                case 0: case 1: out.push(0xd9, ...memory(0)); deep++; break;
+                case 2: out.push(0xd9, next() < 0.5 ? 0xe8 : 0xee); deep++; break;
+                case 3: out.push(0xd9, 0xc0 | inside()); deep++; break;
+                case 4: out.push(0xd8, 0xc0 | row << 3 | inside()); break;
+                case 5: out.push(0xdc, 0xc0 | row << 3 | inside()); break;
+                case 6: out.push(0xd8, ...memory(row)); break;
+                case 7: out.push(...[[0xd9, 0xe0], [0xd9, 0xe1], [0xd9, 0xfa],
+                    [0xd9, 0xc8 | inside()], [0xdd, 0xd0 | inside()], [0xd9, ...memory(2)],
+                ][below(6)]); break;
+                case 8: out.push(0xd9, ...memory(3)); deep--; break;
+                default: out.push(...deep > 1 && next() < 0.8
+                    ? [0xde, 0xc0 | row << 3 | 1 + below(deep - 1)] : [0xdd, 0xd8]); deep--;
+            }
+        }
+        return out;
+    };
     /** @type {(number[] | { cc: number, to: number, near: boolean })[]} */
-    const items = [];
+    const items = x87 > 0 && next() < 0.6
+        ? [Array.from({ length: HELD }, ()=>[0xd9, ...memory(0)]).flat()] : [];
+    const expressions = items.length > 0 ? 0.8 : 0.2;
     const count = length ?? 3 + below(next() < 0.2 ? 60 : 18);
     for (let i = 0; i < count; i++)
     {
+        if (x87 > 0 && next() < x87)
+        {
+            items.push(next() < expressions ? expression() : x87Item());
+            continue;
+        }
         const wide = next() < 0.8 ? 1 : 0;
         const prefix = wide && next() < 0.08 ? [0x66] : [];
         if (rest > 0 && next() < rest)
@@ -171,7 +239,7 @@ export function hostedProgram(seed, base){
     const pieces = 2 + below(4);
     for (let k = 0; k < pieces; k++)
     {
-        const piece = integerProgram(below(2 ** 31), 1 + below(12), 0.3).slice(0, -1);
+        const piece = integerProgram(below(2 ** 31), 1 + below(12), 0, 0.3).slice(0, -1);
         if (piece[piece.length - 1] === 0xc3)
         {
             piece[piece.length - 1] = 0x90;

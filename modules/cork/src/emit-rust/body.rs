@@ -452,4 +452,20 @@ impl Body {
         }
         self.byte(rest as u8 & 0x7f)
     }
+
+    /// An `i64.const` of any value.
+    pub fn long(&mut self, value: i64) -> &mut Self {
+        match i32::try_from(value) {
+            Ok(value) => self.i64(value),
+            _ => self.i64_parts(value as i32, (value >> 32) as i32),
+        }
+    }
+
+    pub fn f32(&mut self, value: f32) -> &mut Self {
+        self.byte(0x43).raw(&value.to_bits().to_le_bytes())
+    }
+
+    pub fn f64(&mut self, value: f64) -> &mut Self {
+        self.byte(0x44).raw(&value.to_bits().to_le_bytes())
+    }
 }

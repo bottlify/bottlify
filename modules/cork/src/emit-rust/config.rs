@@ -8,9 +8,10 @@
 //! the guest's memory and the state, and the functions it calls. JavaScript writes the words.
 
 use crate::module::IMPORTED;
+use crate::x87::math;
 
 /// The words, in the order `emit-rust-regions.js` writes them.
-pub const WORDS: usize = 25;
+pub const WORDS: usize = 38;
 
 #[derive(Clone, Copy)]
 pub struct Config {
@@ -64,6 +65,24 @@ pub struct Config {
     /// Locked instructions are the host's atomics.
     pub atomic: bool,
     pub first: u32,
+    /// The x87 stack's top at the entry, and whether an entry's shape is checked as it runs.
+    pub entry_top: u32,
+    pub checked: bool,
+    /// Compiled for the wide precision controls, or for single.
+    pub wide: bool,
+    pub narrow: bool,
+    /// Single, its arithmetic in floats.
+    pub floats: bool,
+    /// The host's own NaN is positive, where the processor's is not.
+    pub signs_nan: bool,
+    /// The functions x87 code calls: the conversions, the rounding, the remainder, and the
+    /// transcendentals by their place in `x87::math`.
+    pub f80_to_f64: u32,
+    pub f64_to_f80: u32,
+    pub f64_to_bcd: u32,
+    pub x87_round: u32,
+    pub remainder: u32,
+    pub math: [u32; math::COUNT],
 }
 
 const TABLES: u32 = 65536;
@@ -80,8 +99,10 @@ impl Config {
             run_top: 0, state_global: 0, tables_global: 0, shut: 1, entered: 0,
             materialise: 9, code_hit: 13,
             span_hit: 17, window_hit: 18, transfer: 0, guest_call: 0, sampled_call: 0,
-            profile: 0, trap_port: 0, trap: 0, rdtsc: 0,
-            atomic: false, first: IMPORTED,
+            profile: 0, trap_port: 0, trap: 0, rdtsc: 0, atomic: false,
+            first: IMPORTED, entry_top: 0, checked: true, wide: false,
+            narrow: false, floats: false, signs_nan: false, f80_to_f64: 0, f64_to_f80: 0, f64_to_bcd: 0,
+            x87_round: 0, remainder: 0, math: [0; math::COUNT],
         }
     }
 
@@ -97,8 +118,12 @@ impl Config {
             code_hit: words[12], span_hit: words[13], window_hit: words[14],
             transfer: words[15], guest_call: words[16], first: words[17],
             shut: words[18] as i32, entered: words[19], sampled_call: words[20],
-            profile: words[21], trap_port: words[22], trap: words[23],
-            rdtsc: words[24], atomic: flag(8),
+            profile: words[21], entry_top: words[22], checked: flag(8), wide: flag(9),
+            narrow: flag(10), signs_nan: flag(11), floats: flag(12),
+            f80_to_f64: words[23], f64_to_f80: words[24],
+            f64_to_bcd: words[25], x87_round: words[26], remainder: words[27],
+            math: core::array::from_fn(|k| words[28 + k]),
+            trap_port: words[35], trap: words[36], rdtsc: words[37], atomic: flag(13),
         }
     }
 

@@ -17,6 +17,8 @@ import { flatLayout, inRun, ownLayout, PAGE, placedLayout, sharedLayout }
 const RAM = 16 << 20;
 /** Of the regions of an option set, the share the Rust is known to take. */
 export const LEAST = 0.3;
+/** The one form of the seeded programs it leaves: a bit tested, maybe for a branch. */
+export const BIT_TEST = 'form: bt';
 
 /** A process of one executor, as a game's: placed, its state in its own range. */
 export const ALONE = [0, FrameFallback.TABLE, FrameFallback.STACK, FrameFallback.FIXED]
