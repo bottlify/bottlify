@@ -3587,6 +3587,18 @@ two; and a run on XP still finds them. A folder inside another linked one has no
 so a walk of either tree meets a file once; one of the whole disk that does not skip reparse
 points meets it twice. `GetFinalPathNameByHandle` answers the old name. *2026-12-25.*
 
+**A361. Temporary: a pass of more than 480 draws by index is ended and begun again where the browser
+forgets its stencil reference.** Safari 26.6.2 (M1) begins such a pass anew by itself, near its 511th
+draw by indices just written, and gives the reference to neither that draw nor those after it, even
+one set right before it (`tools/run/webkit-probe/stencil-reference.html`: 300 frames of 300). One lamp
+of Doom 3 stood dark by it. The backend's pass does it first and carries all its state over
+(`Pass.beginAgain`); a reference of 0 is what a new pass has, so a pass without a stencil is left
+whole. Draws by indices that stand are counted too: Safari turned at them in one frame of 300, and
+which it has seen before is not ours to know. No browser is named: the first such pass asks the device
+(`internal/long-pass.js`), passes are short until it has answered, and the report says what it said. A
+pass that throws its depth away is left whole the first time, and stored after. To be removed, with
+the question, once no Safari we support answers `forgotten`. *2026-12-25.*
+
 **A362. DXT1, DXT3 and DXT5 are kept as ASTC 4x4 on a card with no BC, though alpha loses by it.**
 Such a card, an iPhone's, had DXT3 and DXT5 as RGBA8, and Direct3D DXT1 as well: 293 MB of textures
 in Doom 3's level against 98 on a Mac, reckoned from the texels by format, and a tab there is ended

@@ -2140,6 +2140,10 @@ export function createGraphicsModule(){
                         workerHeld: worker?.gpuMemory?.roomsHeld ?? null,
                         // What it asked in one piece over 1 MiB; this thread's are the cache's.
                         workerLargeRooms: worker?.gpuMemory?.largeRooms ?? null,
+                        // Whether the device that draws keeps a long pass whole (A361).
+                        longPass: worker
+                            ? worker.gpuMemory?.longPass ?? 'not said: the worker has not answered'
+                            : backend?.longPass ?? null,
                         // State the program set in the guest, and the calls that never
                         // crossed: the saving is a number here, not a belief.
                         shadow: instance.seam.shadow(),
