@@ -498,6 +498,34 @@ class StandingRegion {
     }
 }
 
+/** Nothing of a region is held once it is hashed. @type {{ start: number, bytes: Uint8Array }[]} */
+const NO_SOURCES = [];
+/** What `copied` reads by, of the region asked about last: a function made for each region was
+ * garbage at every one. One at a time, as the hash itself is (`startLanes`). The span read last is tried first: a hash reads one in a run.
+ * @type {{ sources: { start: number, bytes: Uint8Array }[],
+ *     last: { start: number, bytes: Uint8Array } | undefined,
+ *     read: (address: number) => number }} */
+const copies = { sources: NO_SOURCES, last: undefined, read: ()=>0 };
+
+/** A byte of the copies, or of memory where none has it. @param {number} address */
+function copied(address){
+    const { last, sources } = copies;
+    if (last !== undefined && address >= last.start && address < last.start + last.bytes.length)
+    {
+        return last.bytes[address - last.start];
+    }
+    for (let i = 0; i < sources.length; i++)
+    {
+        const source = sources[i];
+        if (address >= source.start && address < source.start + source.bytes.length)
+        {
+            copies.last = source;
+            return source.bytes[address - source.start];
+        }
+    }
+    return copies.read(address);
+}
+
 /**
  * The region a record's summary stands for, as the bytes are now: null when
  * a page it was formed on may no longer hold code here, a page forming read
@@ -536,24 +564,13 @@ export function regionOfSummary(entry, hash, summary, { read, bytesOf, formable,
         sources.push({ start, bytes: now.slice() });
     }
     // The hash is taken over the copies: what is kept as read is what was hashed.
-    // The span read last, tried first: the hash reads a span's bytes in a run.
-    let last = sources[0];
-    const copied = (/** @type {number} */ address)=>{
-        if (last !== undefined && address >= last.start && address < last.start + last.bytes.length)
-        {
-            return last.bytes[address - last.start];
-        }
-        for (const source of sources)
-        {
-            if (address >= source.start && address < source.start + source.bytes.length)
-            {
-                last = source;
-                return source.bytes[address - source.start];
-            }
-        }
-        return read(address);
-    };
-    if (hashOfWords(copied, summary, 0, HEADER) !== hash)
+    copies.sources = sources;
+    copies.last = sources[0];
+    copies.read = read;
+    const hashed = hashOfWords(copied, summary, 0, HEADER);
+    copies.sources = NO_SOURCES;
+    copies.last = undefined;
+    if (hashed !== hash)
     {
         return null;
     }
