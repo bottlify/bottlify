@@ -98,13 +98,14 @@ export function mappedImports(mapped){
  *
  * @param {Mapped} mapped
  * @param {import('./pe.js').ImportedDll[]} [imports]
- * @returns {{ rva: number, value: number }[]}  the slot's low dword, which the
+ * @returns {{ rva: number, value: number }[]}  each dword of the slots, which the
  *     unbound view of the PEB and IAT restores
  */
 export function importSlots(mapped, imports = mappedImports(mapped)){
     const { guest, at } = spaceOf(mapped);
-    return imports.flatMap(({ entries })=>entries.map(({ iatRva })=>
-        ({ rva: iatRva, value: guest.u32(at + iatRva) })));
+    const dwords = mapped.image.bits === 64 ? [0, 4] : [0];
+    return imports.flatMap(({ entries })=>entries.flatMap(({ iatRva })=>dwords.map(offset=>
+        ({ rva: iatRva + offset, value: guest.u32(at + iatRva + offset) }))));
 }
 
 /**

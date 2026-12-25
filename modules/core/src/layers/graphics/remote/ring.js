@@ -688,7 +688,8 @@ export const GATHER_LOOK_MS = 10;
  * The reading side of a ring. `take` is handed each record's kind, buffer, place,
  * length, number and time; a record in parts whole, gathered in a place of `run`'s
  * memory placed at the first, anew when one outgrows it, given back at `close`. `take`
- * answers false to keep the record past its call, until `resume`.
+ * answers false to keep the record past its call, until `resume`. One whose handling may wait for
+ * what comes after it lets the record go first (`letGo`).
  *
  * @param {import('@bottlify/cellar').RingMemory} memory
  * @param {(kind: number, buffer: ArrayBufferLike, start: number, length: number,
@@ -837,6 +838,7 @@ export function openRingIn(memory, take, run = null, identity = run?.identity){
             const read = bytes === ring.bytes ? words : gatheredWords;
             const kind = read.getUint32(tail, true);
             let taken;
+            let mine;
             taking = true;
             try
             {
@@ -845,6 +847,7 @@ export function openRingIn(memory, take, run = null, identity = run?.identity){
             }
             finally
             {
+                mine = taking;
                 taking = false;
             }
             if (gone)
@@ -857,9 +860,20 @@ export function openRingIn(memory, take, run = null, identity = run?.identity){
                 heldBatch = kind === KIND.BATCH;
                 break;
             }
-            ring.release();
+            if (mine)
+            {
+                ring.release();
+            }
         }
         return count;
+    };
+    /** `take` has all it needs of its record: it leaves the ring now, and those after it may come. */
+    const letGo = ()=>{
+        if (taking && !gone)
+        {
+            taking = false;
+            ring.release();
+        }
     };
 
     /**
@@ -915,6 +929,7 @@ export function openRingIn(memory, take, run = null, identity = run?.identity){
 
     return {
         drain,
+        letGo,
         released,
         /** Whether a record is being taken now: no other can be until it was. */
         taking: ()=>taking,

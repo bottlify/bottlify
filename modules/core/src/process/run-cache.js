@@ -1105,8 +1105,10 @@ function releaseOwner(keeper, prefix, held, { onTail, quiet }){
  *
  * @param {{ shared: import('@bottlify/cellar').SharedIndex, pageFile?: boolean }} joined
  * @param {import('@bottlify/cellar').Link} link
+ * @param {import('@bottlify/cellar').Pages} [pages]  the run's account, whose programs' frames are
+ *     asked for room that must be had
  */
-export function remoteCache(joined, link){
+export function remoteCache(joined, link, pages){
     const client = openKeeperClient(linkCarrier(link));
     /** @param {string} name */
     const prefixOf = name=>{
@@ -1118,7 +1120,7 @@ export function remoteCache(joined, link){
         return prefix;
     };
     return {
-        reader: createReader({ shared: joined.shared, keeper: client.keeper }),
+        reader: createReader({ shared: joined.shared, keeper: client.keeper, pages }),
         /** Room in the run's account, made by its keeper across the link. */
         room: client.room,
         /**

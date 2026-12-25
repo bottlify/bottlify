@@ -76,7 +76,8 @@ const DEBUG_EVENT_LAYOUT = struct([['code', 'u32'], ['processId', 'u32'], ['thre
         [['unloaded', 'ptr']],
         [['string', 'ptr'], ['stringUnicode', 'u16'], ['stringLength', 'u16']],
     ])]]);
-const STATE_CHANGE_LAYOUT = struct([['code', 'u32'], ['processId', 'ptr'], ['threadId', 'ptr'],
+const STATE_CHANGE_LAYOUT = struct([['code', 'u32'],
+    ['processId', 'handle'], ['threadId', 'handle'],
     [null, union([
         [[null, EXCEPTION_RECORD], ['firstChance', 'u32']],
         [['threadHandle', 'handle'], ['threadKey', 'u32'], ['threadStart', 'ptr']],
@@ -89,7 +90,7 @@ const STATE_CHANGE_LAYOUT = struct([['code', 'u32'], ['processId', 'ptr'], ['thr
         [['unloaded', 'ptr']],
     ])]]);
 /** CLIENT_ID (ntdef.h). */
-const CLIENT_ID = struct([['process', 'ptr'], ['thread', 'ptr']]);
+const CLIENT_ID = struct([['process', 'handle'], ['thread', 'handle']]);
 
 /** DBG_STATE (ntdbg.h). */
 const DBG_STATE = /** @type {const} */ ({
@@ -1151,21 +1152,27 @@ export function createDebuggerFunctions(host){
                     /**
                      * The state change as the DEBUG_EVENT WaitForDebugEvent
                      * answers (`convertStateChange`); a state that is no event
-                     * is unsuccessful.
+                     * is unsuccessful, and whose it is is written all the same.
                      */
                     DbgUiConvertStateChangeStructure: {
                         sig: 'NTSTATUS DbgUiConvertStateChangeStructure( '
                             + 'PDBGUI_WAIT_STATE_CHANGE StateChange, LPDEBUG_EVENT DebugEvent)',
                         /** @param {number[]} args */
                         handler: ([state, out])=>{
-                            const event = convertStateChange(guest, wholeAddress(state),
-                                guest.pointerSize);
-                            if (!event)
+                            const at = wholeAddress(state);
+                            const event = convertStateChange(guest, at, guest.pointerSize);
+                            if (event)
                             {
-                                return STATUS_UNSUCCESSFUL;
+                                guest.setBytes(wholeAddress(out), event);
+                                return STATUS_SUCCESS;
                             }
-                            guest.setBytes(wholeAddress(out), event);
-                            return STATUS_SUCCESS;
+                            for (const name of ['processId', 'threadId'])
+                            {
+                                writeField(guest, wholeAddress(out),
+                                    DEBUG_EVENT_LAYOUT.at(guest.pointerSize), name, read(guest,
+                                        at, STATE_CHANGE_LAYOUT.at(guest.pointerSize), name));
+                            }
+                            return STATUS_UNSUCCESSFUL;
                         },
                     },
                 },

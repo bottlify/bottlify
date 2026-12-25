@@ -15,8 +15,9 @@ import { describeBatchRooms, describeBuffers, describeCauses, describeFrames, de
     describeMappings, describeMemoryRoad, describeSoundTaken,
     describeModuleLives, describeNoRoom, describePageFile, describeProcesses, describeReturns,
     describeRunCache, describeRunPlaces, describeBottle, describeEntryHash,
+    describePaging,
     describeWatchedLeft, describeSpoiled, describeStart, describeStoreModules, describeStoresOnCode,
-    describeTabMemory, describeTogether, describeWriteWatch, liveWriteWatch,
+    describeStretches, describeTabMemory, describeTogether, describeWriteWatch, liveWriteWatch,
     describeOpenings, describeTakenOff, takenOff,
     parseWriteWatches } from './run-report.mjs';
 
@@ -606,10 +607,36 @@ test('who holds the bottle, by kind, the most first', ()=>{
         + ' part');
 });
 
+test('what a program has past its RAM is said with how fast it comes back from the disk', ()=>{
+    const guestMemory = { given: 333 * MIB, limit: 768 * MIB, ceiling: 256 * MIB, refused: 0,
+        roomsRefused: 1 };
+    const frames = { onDisk: 1478, pagesOut: 17326, pagesIn: 15848 };
+    const cpu = (/** @type {any} */ metrics)=>[{ name: 'log', metrics: {} },
+        { name: 'cpu', metrics }];
+    assert.equal(describePaging(cpu({ guestMemory, frames, machineMemory: { refused: 2 } }), 10),
+        'given 333 MB of a limit of 768 MB: 77 MB past the RAM of 256 MB; 92 MB on the disk now,'
+        + ' 17326 pages of 64 KB put out and 15848 brought back (1585 a second), 3 gifts refused');
+    const roomy = { ...guestMemory, given: 90 * MIB };
+    assert.match(describePaging(cpu({ guestMemory: roomy, frames }), 0),
+        /: 0 MB past the RAM .*\(not timed\)/);
+    for (const none of [null, [], cpu({}), cpu({ guestMemory }), cpu({ frames })])
+    {
+        assert.equal(describePaging(none, 10), 'given past the RAM: not measured');
+    }
+});
+
 test('the entry hash is said full, aloud, once entries are left to the host', ()=>{
     assert.equal(describeEntryHash(null), 'entry hash: not measured');
     assert.equal(describeEntryHash({ entries: 65536, entriesAll: 65540, hashSlots: 1 << 18 }),
         'entry hash: 65536 of 262144 slots live (25 %)');
     assert.match(describeEntryHash({ entries: 196608, entriesAll: 200000, hashSlots: 1 << 18 }),
         /^!!! THE ENTRY HASH IS FULL: 196608 of 262144 .*3392 entries reached through the host/);
+});
+
+test('a stretch not translated is told with what came before it, and none is said so', ()=>{
+    assert.deepEqual(describeStretches({ stretches: [{ at: 1000, ms: 300, interpreted: 9, eip: 0x40,
+        events: ['-10 relink begins, 3 regions'] }] }), ['not translated for 300 ms at 1000: 9'
+        + ' instructions, at 0x40; ms from its start: -10 relink begins, 3 regions']);
+    assert.match(describeStretches({ stretches: [] })[0], /none of 100 ms/);
+    assert.match(describeStretches({})[0], /not measured/);
 });

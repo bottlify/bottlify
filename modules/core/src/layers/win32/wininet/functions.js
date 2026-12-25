@@ -29,6 +29,7 @@
 import { URL_COMPONENTS as URL_COMPONENTS_LAYOUT, buildUrl, crackUrl, createUrl, defaultPort,
     schemeNumber } from './url.js';
 import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
+import { liesIn } from '../../../system/buffer-now.js';
 import { roomDenied } from '../../../system/byte-range.js';
 import { OwnedBytes } from '../common/owned-bytes.js';
 import { createCookieJar } from './cookies.js';
@@ -820,7 +821,7 @@ export function createWininetFunctions(host){
             // response then owns it until replaced or closed.
             const reply = response.body;
             request.state.responseFile = file?.run && body && reply
-                && body.buffer === reply.buffer
+                && liesIn(reply, body.buffer)
                 && reply.byteOffset < body.byteOffset + body.length
                 && body.byteOffset < reply.byteOffset + reply.length ? file : null;
             request.state.responseFile?.attach();

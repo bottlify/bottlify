@@ -91,6 +91,10 @@ import {
 import { VIDEO_ADAPTER_NAME } from '../../win32/devices.js';
 import { playPieces } from './commands.js';
 
+/** The words of `GL_BOUND` by their places among them, the first at 0. */
+const BOUND = /** @type {typeof GL_BOUND} */ (Object.freeze(Object.fromEntries(
+    Object.entries(GL_BOUND).map(([name, at])=>[name, (at - GL_BOUND.ACTIVE_UNIT) / 4]))));
+
 /**
  * What this implementation answers glGetString with, but for the versions,
  * which are the context's (`version.js`): what its core entry points
@@ -844,26 +848,24 @@ export function createGlContext(options = {}){
         side: {},
     };
 
-    const bound = new Uint32Array((GL_BOUND.END - GL_BOUND.ACTIVE_UNIT) / 4);
-    /** @param {number} at  of `GL_BOUND` */
-    const boundAt = at=>(at - GL_BOUND.ACTIVE_UNIT) >> 2;
+    const bound = new Uint32Array(BOUND.END);
     /** The calls of a run this context leaves to its twin (`PASSED`), null for none. */
     let passed = /** @type {Uint8Array | null} */ (null);
     const boundWords = ()=>{
         const { matrices, side } = kernel;
-        bound[boundAt(GL_BOUND.ACTIVE_UNIT)] = side.activeUnit();
-        bound[boundAt(GL_BOUND.VERTEX_PROGRAM)] = side.programs.bindings.get(
+        bound[BOUND.ACTIVE_UNIT] = side.activeUnit();
+        bound[BOUND.VERTEX_PROGRAM] = side.programs.bindings.get(
             GL.VERTEX_PROGRAM_ARB);
-        bound[boundAt(GL_BOUND.FRAGMENT_PROGRAM)] = side.programs.bindings.get(
+        bound[BOUND.FRAGMENT_PROGRAM] = side.programs.bindings.get(
             GL.FRAGMENT_PROGRAM_ARB);
-        bound[boundAt(GL_BOUND.MATRIX_MODE)] = matrixMode;
-        bound[boundAt(GL_BOUND.MODELVIEW_DEPTH)] = matrices.modelview.depth;
-        bound[boundAt(GL_BOUND.PROJECTION_DEPTH)] = matrices.projection.depth;
+        bound[BOUND.MATRIX_MODE] = matrixMode;
+        bound[BOUND.MODELVIEW_DEPTH] = matrices.modelview.depth;
+        bound[BOUND.PROJECTION_DEPTH] = matrices.projection.depth;
         for (let unit = 0; unit < GL_UNITS; unit++)
         {
-            bound[boundAt(GL_BOUND.TEXTURE_DEPTHS) + unit] = matrices.texture[unit]?.depth ?? 0;
+            bound[BOUND.TEXTURE_DEPTHS + unit] = matrices.texture[unit]?.depth ?? 0;
             side.unitTextures(unit, bound,
-                boundAt(GL_BOUND.TEXTURES) + unit * GL_UNIT_WORDS);
+                BOUND.TEXTURES + unit * GL_UNIT_WORDS);
         }
         return bound;
     };
@@ -899,15 +901,15 @@ export function createGlContext(options = {}){
             const from = first + (GL_BOUND.ACTIVE_UNIT - GL_BLOCK.ARRAY_BUFFER) / 4;
             side.takeArrays(words, first, pointers);
             side.programs.bindings.set(GL.VERTEX_PROGRAM_ARB,
-                words[from + boundAt(GL_BOUND.VERTEX_PROGRAM)] >>> 0);
+                words[from + BOUND.VERTEX_PROGRAM] >>> 0);
             side.programs.bindings.set(GL.FRAGMENT_PROGRAM_ARB,
-                words[from + boundAt(GL_BOUND.FRAGMENT_PROGRAM)] >>> 0);
+                words[from + BOUND.FRAGMENT_PROGRAM] >>> 0);
             for (let unit = 0; unit < GL_UNITS; unit++)
             {
                 side.bindUnit(unit, words,
-                    from + boundAt(GL_BOUND.TEXTURES) + unit * GL_UNIT_WORDS);
+                    from + BOUND.TEXTURES + unit * GL_UNIT_WORDS);
             }
-            side.selectUnit(words[from + boundAt(GL_BOUND.ACTIVE_UNIT)]);
+            side.selectUnit(words[from + BOUND.ACTIVE_UNIT]);
         },
         /** The error glGetError would answer, left as it is. */
         get errorFlag(){

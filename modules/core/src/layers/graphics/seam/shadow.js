@@ -3306,7 +3306,7 @@ function copiedBytes(shape, a, pointer, bytes){
     if (count)
     {
         const n = a[count.arg];
-        return n === 0 || n > count.most ? null : (n << count.shift) >>> 0;
+        return n === 0 || n > count.most ? null : (n * (count.times ?? 1) << count.shift) >>> 0;
     }
     return pointer >= 0 ? bytes : RECT_BYTES * (shape.rects?.length ?? 0);
 }

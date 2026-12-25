@@ -43,7 +43,7 @@ import * as kernel32InGuest from './kernel32/inguest.js';
 import { COMPILED as KERNEL32_COMPILED } from './kernel32/inguest.calls.js';
 import {
     ENVIRONMENT_NOW, EXPAND_ENVIRONMENT, createEnvironmentFunctions, createUserenvFunctions,
-    defaultEnvironment, machineArchitecture, sessionEnvironment,
+    defaultEnvironment, sessionEnvironment, variablesOfWidth,
 } from './kernel32/environment.js';
 import { createThreadPool } from './kernel32/pool.js';
 import { DEBUG_ATTACH, DEBUG_BREAK, loadedModules, serveCall } from './kernel32/cross-process.js';
@@ -95,8 +95,8 @@ import { createMessageQueue } from './user32/messages.js';
 import { KEY_OF_HANDLE, createRegistryFunctions } from './advapi32/functions.js';
 import { KEY_SECURITY, RECORD_SECURITY } from './advapi32/named-security.js';
 import {
-    ADMINISTRATORS_SID, DESCRIPTOR_RIGHTS, PRIVILEGE_STATE, USER_SID_TEXT, RECORD_OBJECT_SECURITY,
-    accountNamed, createTokenFunctions, isTokenMember,
+    ADMINISTRATORS_SID, DESCRIPTOR_RIGHTS, PRIVILEGE_STATE, RECORD_OBJECT_SECURITY, accountNamed,
+    createTokenFunctions, isTokenMember,
 } from './advapi32/tokens.js';
 import { SERVICE_BY_NAME, SERVICE_SECURITY, createServiceFunctions } from './advapi32/services.js';
 import { userLayouts, writeWindowClass } from './user32/structs.js';
@@ -584,28 +584,31 @@ export function createWin32Module(){
             // system folder, unless the calling thread turned that off. The
             // installer's own work is the 64-bit Windows Installer service's
             // and is never redirected (`unredirected`).
-            /** @type {WeakSet<object>} */
-            const redirectionOff = new WeakSet();
-            /** @param {boolean} off */
-            const setRedirectionOff = off=>{
-                const thread = kernel.currentThread();
-                if (thread)
-                {
-                    (off ? redirectionOff.add(thread) : redirectionOff.delete(thread));
-                }
-            };
+            /**
+             * The word each thread turned it off by; none where it is on.
+             *
+             * @type {WeakMap<object, number>}
+             */
+            const redirectionOff = new WeakMap();
             const fsRedirection = {
                 disabled: ()=>{
                     const thread = kernel.currentThread();
-                    return Boolean(thread) && redirectionOff.has(thread);
+                    return thread ? redirectionOff.get(thread) ?? 0 : 0;
                 },
-                set: setRedirectionOff,
+                /** @param {number} off */
+                set: off=>{
+                    const thread = kernel.currentThread();
+                    if (thread)
+                    {
+                        redirectionOff.set(thread, off);
+                    }
+                },
             };
             if (machine64 && pointerSize === 4)
             {
                 const view = wow64View(folders.Windows);
                 filesystem.redirect((/** @type {string} */ drive,
-                    /** @type {string[]} */ components)=>(fsRedirection.disabled() ? null
+                    /** @type {string[]} */ components)=>(fsRedirection.disabled() !== 0 ? null
                     : view(drive, components)));
             }
             /**
@@ -743,7 +746,7 @@ export function createWin32Module(){
                     environmentValues(HKEY_LOCAL_MACHINE, MACHINE_ENVIRONMENT),
                     environmentValues(HKEY_CURRENT_USER, 'Environment')),
                 ...config?.steam?.appId ? steamLaunchEnvironment(config.steam.appId) : {} }
-                : says64 ? machineArchitecture(config.environment, ownWidth)
+                : says64 ? variablesOfWidth(config.environment, ownWidth)
                     : config.environment);
 
             // What the run's processes share, as one Windows does: handed in
@@ -5667,7 +5670,7 @@ export function createWin32Module(){
 
                 // The Windows Installer: packages read where they lie and
                 // installed from their own tables, in this process.
-                'MSI.dll': ({ createMsiFunctions })=>createMsiFunctions({
+                'MSI.dll': ({ createMsiFunctions, engineMachine })=>createMsiFunctions({
                     guest,
                     /** @param {number} bytes */
                     allocate: bytes=>heap.allocate(bytes),
@@ -5723,17 +5726,11 @@ export function createWin32Module(){
                         close: thread=>libraries['KERNEL32.dll'].CloseHandle.handler([thread]),
                     },
                     machine: ()=>({
-                        windows,
-                        amd64: machine64,
-                        computerName: COMPUTER_NAME,
-                        userName: USER_NAME,
-                        userSid: USER_SID_TEXT,
-                        language: 0x0409,
-                        screenWidth: config?.screen?.width ?? 1024,
-                        screenHeight: config?.screen?.height ?? 768,
-                        colorBits: config?.screen?.bitsPerPixel ?? 32,
+                        ...engineMachine(windows, machine64),
+                        ...config?.screen ? { screenWidth: config.screen.width,
+                            screenHeight: config.screen.height,
+                            colorBits: config.screen.bitsPerPixel ?? 32 } : {},
                         memoryMegabytes: Math.floor(lowArena.size / (1024 * 1024)),
-                        tempFolder: 'C:\\WINDOWS\\TEMP\\',
                         environment: (/** @type {string} */ name)=>{
                             const variables = startingEnvironment();
                             const key = Object.keys(variables)
@@ -6874,6 +6871,7 @@ export function createWin32Module(){
                 /** @param {number} address */
                 free: address=>heap.free(address),
                 guest,
+                machine64,
                 /** @param {string} layer */
                 need: layer=>config?.onLayerNeeded?.(layer),
                 // Only the server started by the installation can join its link once.
@@ -7329,8 +7327,11 @@ export function createWin32Module(){
             // what is newer than it (VirtualAlloc2): a program that loads it
             // by name and asks it for a function -- an allocator looking for
             // VirtualAlloc2 -- finds kernel32's entries, one implementation
-            // under the two names.
-            lazyLibraries.define('KERNELBASE.dll', ()=>libraries['KERNEL32.dll']);
+            // under the two names. It came with Windows 7.
+            if (windowsNumber(windows) >= 6.1)
+            {
+                lazyLibraries.define('KERNELBASE.dll', ()=>libraries['KERNEL32.dll']);
+            }
 
             // advapi32 exports the walk over the registry's time zones, which
             // Windows keeps beside the zone rules in kernelbase: one entry.

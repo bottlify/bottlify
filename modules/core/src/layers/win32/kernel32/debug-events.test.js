@@ -68,7 +68,7 @@ function debuggerOf(children, extra = {}, table = new Map()){
     let slot = 0;
     const side = createDebuggerFunctions({
         kernel,
-        guest: guestOver(bytes),
+        guest: guestOver(bytes, extra.pointerSize ?? 4),
         threadDebugObject: { get: ()=>slot, set: handle=>{
             slot = handle;
         } },
@@ -505,4 +505,21 @@ test('the native wait hands out the state change DbgUi converts to the event', a
     side.deliver(debuggee, { code: DEBUG_EVENT.UNLOAD_DLL, threadId: 0x304, base: 0x10000000 });
     assert.deepEqual(woken.at(-1), [thread, 0], 'STATUS_SUCCESS');
     assert.deepEqual([u32(0x300), u32(0x30c)], [10, 0x10000000], 'DbgUnloadDllStateChange');
+});
+
+test('a state change\'s ids are the low dwords of its handles, written for no event too', ()=>{
+    // Wine's ntdll info.c, test_debug_object: 0xdd in every byte.
+    for (const pointerSize of /** @type {const} */ ([4, 8]))
+    {
+        const { fns, u32, view } = debuggerOf([], { pointerSize });
+        const { DbgUiConvertStateChangeStructure: convert } = fns.DebugSetProcessKillOnExit.natives;
+        for (const [state, answer] of [[0, 0xc0000001], [5, 0], [3, 0], [11, 0xc0000001]])
+        {
+            new Uint8Array(view.buffer).fill(0xdd, 0x300, 0x400).fill(0xcc, 0x400, 0x500);
+            view.setUint32(0x300, state, true);
+            assert.equal(convert.handler([0x300, 0x400]) >>> 0, answer);
+            assert.deepEqual([u32(0x404), u32(0x408)], [0xdddddddd, 0xdddddddd],
+                `state ${state}, ${pointerSize * 8} bits`);
+        }
+    }
 });

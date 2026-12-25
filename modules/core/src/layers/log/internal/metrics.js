@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-import { NoRoom, createTableMemory, openTable, tableBytes } from '@bottlify/cellar';
+import { createTableMemory, openTable, tableBytes } from '@bottlify/cellar';
 import { heldTable } from './metric-names.js';
 
 /**
@@ -32,7 +32,7 @@ import { heldTable } from './metric-names.js';
  * registry's, grown in place by each table (`run.grow`): a place per table would
  * spend the run's few runs of pages on a few hundred bytes each, and a place
  * made large ahead would hold room no table asked for. Where the place cannot
- * grow (`NoRoom` `'after'`), the table starts the next place, and the tables
+ * grow (`growIfRoom`), the table starts the next place, and the tables
  * after it grow that one. `dispose` gives them all back with the process; a
  * table read after it reads memory that is someone else's.
  *
@@ -74,7 +74,7 @@ import { heldTable } from './metric-names.js';
 
 /**
  * @param {{ memory: WebAssembly.Memory | SharedArrayBuffer, place: (bytes: number) => number,
- *     grow: (at: number, bytes: number) => number,
+ *     growIfRoom: (at: number, bytes: number) => number,
  *     give: (at: number) => void }} run  where the tables lie
  * @param {(detail: string) => void} [refused]  told once a cell, a figure its table refused
  *     (past 2^53, not a number): the cell keeps what it had and the writer goes on, as a
@@ -103,21 +103,11 @@ export function createMetrics(run, refused = ()=>{}){
 
     /** @param {number} bytes @returns {number} where a table of that many bytes lies */
     const carve = bytes=>{
-        if (last >= 0)
+        if (last >= 0 && run.growIfRoom(last, used + bytes) >= 0)
         {
-            try
-            {
-                run.grow(last, used + bytes);
-                const at = last + used;
-                used += bytes;
-                return at;
-            }
-            catch (e){
-                if (!(e instanceof NoRoom && e.reason === 'after'))
-                {
-                    throw e;
-                }
-            }
+            const at = last + used;
+            used += bytes;
+            return at;
         }
         last = run.place(bytes);
         places.push(last);

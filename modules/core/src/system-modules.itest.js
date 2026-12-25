@@ -21,6 +21,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp, spaceAbove } from './app.js';
 import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
+import { at as addressOf, held as heldBy, widthProgram } from '../../../tools/fixtures/width-program.mjs';
 
 
 /** Windows' allocation granularity, at which every image is placed. */
@@ -148,6 +149,75 @@ function writtenModules(app){
     return (/** @type {string[]} */ (memory?.metrics?.layout ?? [])).map(line=>
         /^(.*) 0x[0-9a-f]+\+0x[0-9a-f]+ \S+$/.exec(line)?.[1] ?? '')
         .filter(name=>/\.dll$/i.test(name));
+}
+
+for (const [windows, bits, there] of /** @type {const} */ ([
+    ['winxp', 32, false], ['win7', 32, true], ['win7', 64, true], ['win10', 64, true]]))
+{
+    test(`kernelbase is loaded ${there ? 'with kernel32' : 'in no process'}: ${windows}, ${bits}`
+        + ' bits', { timeout: 60000 }, async t=>{
+        const program = widthProgram(bits, {
+            imports: { 'KERNEL32.dll': ['GetModuleHandleA', 'GetProcAddress', 'ExitProcess'] },
+            data: { module: 8, none: 8, found: 8 },
+            text: { base: 'kernelbase.dll', output: 'OutputDebugStringA' },
+        }, w=>{
+            w.call('GetModuleHandleA', [addressOf('base')]);
+            w.keep('module');
+            w.foldSame('module', 'none');
+            w.call('GetProcAddress', [heldBy('module'), addressOf('output')]);
+            w.keep('found');
+            w.foldSame('found', 'none');
+            w.exit();
+        });
+        const app = await createApp({ executable: program, windows });
+        t.after(()=>app.dispose());
+        // Each word against zero: 31 and 1 where neither is there.
+        assert.equal(await app.run({ timeoutMs: 50000 }), there ? 0 : 32);
+        assert.equal(writtenModules(app).includes('KERNELBASE.dll'), there);
+    });
+}
+
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test(`EnumProcessModules names the program first, then in the order of loading (${bits} bits)`,
+        { timeout: 60000 }, async t=>{
+            const COUNT = 5;
+            const program = widthProgram(bits, {
+                imports: { 'KERNEL32.dll': ['GetCurrentProcess', 'K32EnumProcessModules',
+                    'K32GetModuleBaseNameA', 'GetStdHandle', 'WriteFile', 'ExitProcess'],
+                'USER32.dll': ['GetDesktopWindow'] },
+                data: { list: 0x200, needed: 8, name: 0x40, one: 8, output: 8, length: 8,
+                    process: 8, space: [0x20] },
+            }, w=>{
+                w.call('GetCurrentProcess');
+                w.keep('process');
+                w.call('K32EnumProcessModules', [heldBy('process'), addressOf('list'), 0x200,
+                    addressOf('needed')]);
+                w.call('GetStdHandle', [0xfffffff5]);
+                w.keep('output');
+                for (let index = 0; index < COUNT; index++)
+                {
+                    w.copy('list', index * bits / 8, 'one');
+                    w.call('K32GetModuleBaseNameA', [heldBy('process'), heldBy('one'),
+                        addressOf('name'), 0x40]);
+                    w.keep('length');
+                    w.call('WriteFile', [heldBy('output'), addressOf('name'), heldBy('length'),
+                        addressOf('needed'), 0]);
+                    w.call('WriteFile', [heldBy('output'), addressOf('space'), 1,
+                        addressOf('needed'), 0]);
+                }
+                w.exit();
+            });
+            const app = await createApp({ executable: program, windows: 'win7' });
+            t.after(()=>app.dispose());
+            let written = '';
+            app.attachLog((/** @type {number} */ _handle, /** @type {string} */ text)=>{
+                written += text;
+            });
+            await app.run({ timeoutMs: 50000 });
+            assert.equal(written.trim().toLowerCase(),
+                'app.exe ntdll.dll kernel32.dll kernelbase.dll user32.dll');
+        });
 }
 
 test('a module whose code holds another\'s addresses places that one with it, and only then',
