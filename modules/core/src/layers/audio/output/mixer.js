@@ -4,7 +4,8 @@
  * See LICENSE for details
  */
 
-import { bufferReaching, spansBytes } from '@bottlify/cellar';
+import { bufferReaching } from '@bottlify/cellar';
+import { roomDenied } from '../../../system/byte-range.js';
 import { reservedOf } from '../../../system/reserved.js';
 import {
     PCM_MASK, SLOT_BYTES,
@@ -15,7 +16,7 @@ import {
     TABLE_BYTES, DEVICE_LEAD_MS, STATE_OPEN, STATE_CLOSED, GAIN_SCALE,
     BLOCKS, STARVED_BLOCKS, STARVED_FRAMES,
     FLOAT_SAMPLES, sampleBytes, tableViews, createTable, writerOf,
-    WHOLE,
+    WHOLE, ARENA_STEP, ARENA_UNIT, RINGS_BYTES, RINGS_STEP, RING_BYTES, layRing, ringIn,
 } from './mix.js';
 import { copyOf } from '../../../system/seqlock-copy.js';
 
@@ -27,9 +28,9 @@ import { copyOf } from '../../../system/seqlock-copy.js';
  * them together. There is exactly one device underneath, so the adding happens
  * here.
  *
- * The engine writes every source's raw guest PCM into its own ring inside one
- * shared "track table"; converting and mixing happen on the audio thread, in
- * `worklet.js`, which reads the same table in place.
+ * The engine writes every source's raw guest PCM into a span of its own, a ring or
+ * a mirror, and says what it is in one shared "track table"; converting and mixing
+ * happen on the audio thread, in `worklet.js`, which reads both in place.
  */
 
 /** The number after `number` of a command a slot's words give, never 0. @param {number} number */
@@ -94,15 +95,14 @@ export const sampleCodeOf = format=>format.bitsPerSample | (format.float ? FLOAT
  * run it was placed in and what gives it back once the output closes.
  *
  * @typedef {{ table: Uint8Array, release?: () => void, run?: Run,
- *     arena?: { at: number, start: number, bytes: number } }} SoundMemory
- *     what crosses to a worker is `{ table }`; `arena`, where made, is where its arena's
- *     spans lie, their first byte and their length, which the table names once laid out
+ *     arenas?: { arenaAt: number, ringsAt: number } }} SoundMemory
+ *     what crosses to a worker is `{ table }`; `arenas`, where made, is where its arenas'
+ *     spans lie, which the table names once laid out
  */
 
 /**
- * A new output's memory, placed in the run's memory for its life: the table and
- * its arena's spans (`run.spans`), the table a view whose buffer reaches both, so
- * the device finds the arena from the table alone. Null where the run has no room.
+ * A new output's memory, placed in the run's memory for its life: the table and the
+ * first step of each of its arenas (`run.spans`). Null where the run has no room.
  *
  * @param {Run | undefined} run
  * @returns {SoundMemory | null}
@@ -119,37 +119,37 @@ export function outputMemory(run){
             return place();
         }
         catch (e){
-            if (e instanceof RangeError)
+            if (roomDenied(e))
             {
                 return -1;
             }
             throw e;
         }
     };
-    const arenaBytes = reservedOf(run);
-    const arenaAt = roomFor(()=>run.spans(arenaBytes).memory.at);
-    if (arenaAt < 0)
+    const name = 'sound';
+    const places = [
+        ()=>run.spans(ARENA_STEP, { most: reservedOf(run), name }).memory.at,
+        ()=>run.spans(RINGS_STEP, { most: RINGS_BYTES, name }).memory.at,
+        ()=>run.place(TABLE_BYTES, { name }),
+    ];
+    /** @type {number[]} */
+    const placed = [];
+    // The arenas first: a span another thread still holds keeps one, and says so.
+    const release = ()=>placed.forEach(at=>run.give(at));
+    for (const place of places)
     {
-        return null;
+        const at = roomFor(place);
+        if (at < 0)
+        {
+            release();
+            return null;
+        }
+        placed.push(at);
     }
-    const tableAt = roomFor(()=>run.place(TABLE_BYTES));
-    if (tableAt < 0)
-    {
-        run.give(arenaAt);
-        return null;
-    }
-    // The spans' first byte, past their head.
-    const start = arenaAt + spansBytes({ bytes: arenaBytes }) - arenaBytes;
-    const end = Math.max(tableAt + TABLE_BYTES, start + arenaBytes);
-    const table = new Uint8Array(bufferReaching(run.memory, end), tableAt, TABLE_BYTES);
-    return {
-        table, run, arena: { at: arenaAt, start, bytes: arenaBytes },
-        release(){
-            // The arena first: a span another thread still holds keeps it, and says so.
-            run.give(arenaAt);
-            run.give(tableAt);
-        },
-    };
+    const [arenaAt, ringsAt, tableAt] = placed;
+    const table = new Uint8Array(bufferReaching(run.memory, tableAt + TABLE_BYTES), tableAt,
+        TABLE_BYTES);
+    return { table, run, arenas: { arenaAt, ringsAt }, release };
 }
 
 /**
@@ -187,9 +187,9 @@ export function createMixer(options){
 }
 
 /**
- * The shared-table backend: the engine writes raw guest PCM into a per-track
- * ring inside one `SharedArrayBuffer`, and does no converting or mixing at
- * all -- `worklet.js` does both, on the audio thread, from the same table.
+ * The shared-table backend: the engine writes raw guest PCM into a ring a track,
+ * in the run's memory, and does no converting or mixing at all - `worklet.js`
+ * does both, on the audio thread.
  *
  * @param {Object} options
  * @param {number} [options.sampleRate]
@@ -216,7 +216,7 @@ function createSharedMixer(options){
     }
     if (!run)
     {
-        throw new TypeError('a mixer is given the run\'s memory its arena\'s spans are opened in');
+        throw new TypeError('a mixer is given the run\'s memory its arenas\' spans are opened in');
     }
     const table = kept.table;
     /** What lets the memory go, where this mixer's output was made over it (`release`). */
@@ -224,14 +224,17 @@ function createSharedMixer(options){
     if (isFresh)
     {
         // Memory placed for it may hold what was there before: the table's words
-        // and rings are laid out anew, and the arena's place written among them.
-        createTable(table, sampleRate, kept.arena ?? { at: 0, start: 0, bytes: 0 },
+        // are laid out anew, and the arenas' places written among them.
+        createTable(table, sampleRate, kept.arenas ?? { arenaAt: 0, ringsAt: 0 },
             run.identity.id);
     }
     const views = tableViews(table);
-    const { arena, arenaAt, arenaStart, maker } = views;
-    /** The arena's spans, this thread's opening: a voice's mirror is a span of them. */
-    const spans = run.spansAt(arenaAt);
+    const { arenaAt, ringsAt, maker } = views;
+    /** This thread's openings of the arenas: a voice's mirror is a span of one, a queue's ring of
+     * the other. */
+    const mirrors = run.spansAt(arenaAt);
+    const rings = run.spansAt(ringsAt);
+    const ram = run.memory;
     const me = run.identity.id;
     /** @param {number} id */
     const live = id=>run.identity.identities.live(id);
@@ -240,11 +243,11 @@ function createSharedMixer(options){
     /** Whose claims this mixer's are: a process beside another leaves the other's alone. */
     const owner = beside ? OWNER_BESIDE : OWNER_RUN;
     /**
-     * Each slot as the engine sees it: the device's words and the ring. A
+     * Each slot as the engine sees it: the device's words. A
      * mixer that claims a slot writes its words until the device releases it.
      */
-    const slots = views.slots.map(({ engine, device, ring, pcm })=>({
-        engine, words: copyOf(engine), device: copyOf(device), ring, pcm,
+    const slots = views.slots.map(({ engine, device })=>({
+        engine, words: copyOf(engine), device: copyOf(device),
     }));
     /** @typedef {typeof slots[number]} EngineSlot */
     /**
@@ -261,11 +264,13 @@ function createSharedMixer(options){
      * an open: the numbers the slot gave before go on from where they were.
      *
      * @param {EngineSlot} slot @param {number} kind @param {number} claim
+     * @param {number} at  where its span lies (`placeSpan`)
      */
-    const takeSlot = (slot, kind, claim)=>{
+    const takeSlot = (slot, kind, claim, at)=>{
         const writer = writerOf(slot.engine);
         const { words } = writer;
         words[KIND] = kind;
+        words[BASE] = at / ARENA_UNIT;
         words[GAIN] = GAIN_SCALE;
         words[LEFT_CUT] = 0;
         words[RIGHT_CUT] = 0;
@@ -274,7 +279,7 @@ function createSharedMixer(options){
         words[STREAM] = 0;
         words[FRESH] = 0;
         words[LOOPING] = 0;
-        words[DROP_TO] = slot.ring.written();
+        words[DROP_TO] = 0;
         words[GENERATION]++;
         words[OPENING] = claim;
         words[PLACER] = me;
@@ -282,7 +287,23 @@ function createSharedMixer(options){
         return writer;
     };
     /**
-     * Lets the slot go: the device empties it and frees it at its next block.
+     * A span of `arena` for a slot of this mixer's, -1 where there is no room. Lent to the
+     * table's maker: a gone of this thread then leaves it placed until the maker has closed its
+     * slot and the device freed it.
+     *
+     * @param {typeof mirrors} arena @param {number} bytes
+     */
+    const placeSpan = (arena, bytes)=>{
+        // A grain at the least: a smaller one is packed with others, and lent to no one.
+        const at = arena.placeIfRoom(Math.max(bytes, ARENA_UNIT));
+        if (at >= 0 && maker !== me && live(maker))
+        {
+            arena.lend(at, maker);
+        }
+        return at;
+    };
+    /**
+     * Lets the slot go: the device frees it at its next block.
      *
      * @param {ReturnType<typeof writerOf>} writer
      */
@@ -332,13 +353,13 @@ function createSharedMixer(options){
 
     /**
      * What the table's slots need of the engine, on whatever thread a mixer of
-     * it runs: a voice's slot the device has freed has its claim released and
-     * its mirror given back, by whichever mixer releases the claim - never
-     * before, as the device may still be reading it. While the device has begun
-     * no block it reads none, and every closed slot is freed here, or a program
-     * would run out of them before the page's first click. On the table's maker, a
-     * slot left open by a thread said gone is closed, so its mirror, lent to
-     * the maker and not given back by the gone, goes the same way.
+     * it runs: a slot the device has freed has its claim released and its span
+     * given back, by whichever mixer releases the claim - never before, as the
+     * device may still be reading it. While the device has begun no block it
+     * reads none, and every closed slot is freed here, or a program would run out
+     * of them before the page's first click. On the table's maker, a slot left
+     * open by a thread said gone is closed, so its span, lent to the maker and
+     * not given back by the gone, goes the same way.
      */
     const settle = ()=>{
         awaited = false;
@@ -358,24 +379,25 @@ function createSharedMixer(options){
                     closeLeft(slot, claim);
                 }
             }
-            else if (claim !== 0 && (words[KIND] === KIND_DMA || unread))
+            else if (claim !== 0)
             {
                 if (!unread && slots[slot].device.look()[FREED] !== claim)
                 {
                     awaited = true;
                 }
-                else if (claims.release(claim) && words[KIND] === KIND_DMA)
+                else if (claims.release(claim) && words[BASE] !== 0)
                 {
-                    spans.give(arenaStart + words[BASE]);
+                    // None where the write of a thread gone was cut and closed for it.
+                    (words[KIND] === KIND_QUEUE ? rings : mirrors).give(words[BASE] * ARENA_UNIT);
                 }
             }
         }
     };
-    /** Whether a voice closed is not freed by the device yet; and when `settle` last ran. */
+    /** Whether a slot closed is not freed by the device yet; and when `settle` last ran. */
     let awaited = false;
     let settledAt = -Infinity;
     /**
-     * `settle` where a voice waits for it, else every `SETTLE_MS`, for what other threads left:
+     * `settle` where a slot waits for it, else every `SETTLE_MS`, for what other threads left:
      * the sound is pumped up to a thousand times a second, and each look was at every slot.
      */
     const settleDue = ()=>{
@@ -436,10 +458,8 @@ function createSharedMixer(options){
     let refusedVoices = 0;
     let pumps = 0;
     let idlePumps = 0;
-    const arenaFree = ()=>{
-        const { bytes, usedBytes } = spans.figures();
-        return bytes - usedBytes;
-    };
+    /** The bytes the mirrors may take yet, of the bottle's share. */
+    const arenaFree = ()=>reservedOf(run) - mirrors.figures().usedBytes;
 
     const capacityFrames = Math.round(sampleRate / 5);
 
@@ -491,7 +511,7 @@ function createSharedMixer(options){
                 return null;
             }
             const claimed = claimSlot();
-            const placed = claimed ? spans.placeIfRoom(format.bytes) : -1;
+            const placed = claimed ? placeSpan(mirrors, format.bytes) : -1;
             if (!claimed || placed === -1)
             {
                 if (claimed)
@@ -501,19 +521,13 @@ function createSharedMixer(options){
                 refusedVoices++;
                 return null;
             }
-            // Lent to the table's maker: a gone of this thread then leaves it
-            // placed until the maker has closed its slot and the device freed it.
-            if (maker !== me && live(maker))
-            {
-                spans.lend(placed, maker);
-            }
             const { slot } = claimed;
             const { device } = slots[slot];
-            const writer = takeSlot(slots[slot], KIND_DMA, claimed.claim);
+            const writer = takeSlot(slots[slot], KIND_DMA, claimed.claim, placed);
             const { words } = writer;
-            /** The mirror's first byte in the arena, which the device reads it from. */
-            const mirror = placed - arenaStart;
-            words[BASE] = mirror;
+            /** The mirror, which the device reads where it lies. */
+            const mirror = new Uint8Array(bufferReaching(ram, placed + format.bytes), placed,
+                format.bytes);
             words[LENGTH] = format.bytes;
             words[RATE] = format.sampleRate;
             words[CHANNELS] = format.channels;
@@ -548,7 +562,7 @@ function createSharedMixer(options){
                     const count = Math.min(length, format.bytes - offset);
                     if (count > 0)
                     {
-                        produce(source, count, arena, mirror + offset);
+                        produce(source, count, mirror, offset);
                     }
                 },
                 /**
@@ -794,16 +808,18 @@ function createSharedMixer(options){
     };
 
     /**
-     * A track's place in the table: a slot's ring, which the device plays from.
+     * A track's place in the table: a slot and its ring, which the device plays from.
      *
      * @param {PcmFormat} format @param {number} slot
-     * @param {EngineSlot} view @param {number} claim
+     * @param {EngineSlot} view @param {number} claim @param {number} ringAt
      */
-    function createSlotTrack(format, slot, view, claim){
-        const { pcm, ring, device } = view;
+    function createSlotTrack(format, slot, view, claim, ringAt){
+        const { device } = view;
+        layRing(ram, ringAt);
+        const { ring, pcm } = ringIn(ram, ringAt);
         const bytesPerSample = sampleBytes(sampleCodeOf(format));
         const stride = bytesPerSample * format.channels;
-        const writer = takeSlot(view, KIND_QUEUE, claim);
+        const writer = takeSlot(view, KIND_QUEUE, claim, ringAt);
         const { words } = writer;
         words[RATE] = format.sampleRate;
         words[CHANNELS] = format.channels;
@@ -812,9 +828,9 @@ function createSharedMixer(options){
         writer.publish();
 
         // What played() and playedBytes() report starts at the open and again
-        // at a reset; the ring's counts and MIXED_FRAMES go on over the slot's
-        // whole life, so the bases below are subtracted back off.
-        let bytesBase = ring.written();
+        // at a reset; the ring's counts go on from there, and MIXED_FRAMES over the
+        // slot's whole life, so the bases below are subtracted back off.
+        let bytesBase = 0;
         let framesBase = device.look()[MIXED_FRAMES];
         /** What `playedBytes()` last told, held so it never goes back. */
         let told = 0;
@@ -1000,8 +1016,8 @@ function createSharedMixer(options){
 
             /**
              * Closes the slot; the audio thread frees it (`FREED`) once it
-             * has seen the close and emptied the ring, so the engine can never
-             * reuse a slot the reader has not caught up on.
+             * has seen the close, so the engine can never reuse a slot or a ring
+             * the reader has not caught up on.
              */
             close(){
                 closeSlot(writer);
@@ -1060,12 +1076,16 @@ function createSharedMixer(options){
         };
         const claimSeat = ()=>{
             const claimed = claimSlot();
-            if (!claimed)
+            const at = claimed ? placeSpan(rings, RING_BYTES) : -1;
+            if (!claimed || at < 0)
             {
+                claimed && claims.release(claimed.claim);
+                saySilent(claimed ? 'the run has no room for its ring'
+                    : 'every slot of the output is held');
                 return null;
             }
             const taken = createSlotTrack(track.format, claimed.slot, slots[claimed.slot],
-                claimed.claim);
+                claimed.claim, at);
             taken.gain = gain;
             taken.balance = balance;
             taken.paused = paused;
@@ -1246,7 +1266,6 @@ function createSharedMixer(options){
         if (!seat)
         {
             fallbackTracks++;
-            saySilent('every slot of the output is held');
         }
         silent = seat === null;
         return track;

@@ -86,7 +86,7 @@ import { describeNeed, describeWakes,
     describeCauses, describeHeldTwice, describeLinks, describeMade, describeModuleLives,
     describePageFile, describeProcesses, describeRelinkTook, describeRelinkWave,
     describeRelinked, describeReturns, describeRunCache, describeRunPlaces, describeBottle,
-    describeEntryHash,
+    describeEntryHash, describePaging,
     describeWatchedLeft,
     describeShare, describeStoreModules,
     describeCodeDrops, describeCodeMarks, describeStart,
@@ -1675,6 +1675,7 @@ function describe(result, context, calls, symbols){
     say(`  ${describeRunCache(result.runCache)}`);
     say(`  ${describeBottle(result.runPlaces, result.runCache)}`);
     say(`  ${describeRunPlaces(result.runPlaces)}`);
+    say(`  ${describePaging(result.layers, result.elapsedMs / 1000)}`);
     result.watchedLeft && say(`  ${describeWatchedLeft(result.watchedLeft)}`);
     say(`  ${describeStoreModules(result.storeModules)}`);
     say(`  machine memory: ${result.machineMemory ? JSON.stringify(result.machineMemory)

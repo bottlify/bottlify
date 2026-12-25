@@ -59,18 +59,19 @@
  *           it attaches to the same compiled module and linear memory rather
  *           than instantiate the binary again. Set by `createApp` on a rebuilt
  *           machine and not something a caller supplies.
- * @property {number} [memorySize]   Guest RAM in bytes. Cellar backs it in whole frames.
+ * @property {number} [memorySize]   Guest RAM in bytes. Cellar backs it in whole frames. What the
+ *           program is given past it lies in the page file.
  * @property {number} [machineMemory]
- *           The machine's memory in bytes: what lies in the guest's memory, every
- *           process of the run together, as Windows' processes share its RAM - the
- *           guests' memories and the run's cache's segments. A process's frames are
+ *           The machine's memory in bytes: what every process of the run is given
+ *           together, in memory and in the page file, as Windows' processes share its
+ *           commit limit, and the run's cache's segments. A process's frames are
  *           given only within it; a frame past it has the run's cache let
  *           cold bodies go first, and where that makes no room is the guest's
  *           allocation refused, said as a loss; a process asked for while it is
  *           full waits for others to end. It is the limit of the machine's account
  *           (`createRunAccount`); the engine's own parts and the translator's
- *           modules take nothing of it (`tabMemory`). Unset, the bottle's
- *           `memorySize`.
+ *           modules take nothing of it (`tabMemory`). Unset, the RAM
+ *           and the page file.
  * @property {number} [tabMemory]
  *           The tab's memory in bytes: what the shell holds outside the guest's
  *           memory - the engine's own parts and the translator's modules, which let
@@ -192,9 +193,10 @@
  *     Windows 10 tells a program whose manifest does not declare it 6.2, as
  *     the real one does. `auto`: the Windows the program was made for, chosen
  *     once for the whole run from its image (`windowsFor`): the newest its
- *     manifest names, else its PE header's, 10 for one importing a library
- *     only 8 and later have, at least 7 for a 64-bit one; a `windows` event
- *     says which and why. Default `winxp`; any other name is refused.
+ *     manifest names, else its PE header's, raised to one that has all it
+ *     imports, XP for one that asks for nothing later, at least 7 for a 64-bit
+ *     one; a `windows` event and the report say which and why. Default `auto`;
+ *     any other name is refused.
  * @property {'x86' | 'amd64'} [machine]
  *     Whether the machine is a 32-bit or a 64-bit Windows. On a 64-bit one a
  *     32-bit process runs under WOW64 (IsWow64Process, GetNativeSystemInfo,

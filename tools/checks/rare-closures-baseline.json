@@ -97,7 +97,6 @@
   "checkFrames",
   "codeBlockRuntime",
   "faultIn",
-  "pinRange",
   "sectionOf",
   "shareFrames",
   "sourceRange",

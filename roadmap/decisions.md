@@ -256,6 +256,13 @@ written before 7 existed may not recognise 7 or 10. *2026-09-26, the commit addi
 `SysWOW64` are there. What is above of a 32-bit system holds for a 32-bit machine. The volume
 still answers no short names, so the temporary directory stays. *2026-12-23.*
 
+*Reconsidered:* what a run that names none gets is no longer XP but the Windows its program was made
+for (`windows: 'auto'`): its manifest's or its header's, raised to one with every library and
+function it imports. A program that asks for nothing later gets XP, as before. Since A346 a function
+XP has not is refused on it, so XP for all would stop programs that ran. One bottle's programs may
+run on different ones by this, whose profile folders differ; a bottle that keeps its user's files in
+XP's names `winxp`. *2026-12-25.*
+
 **A32. `CoGetDefaultContext` answers only for an apartment the caller can name.** For
 `APTTYPE_CURRENT`, or the type of the apartment the calling thread is in, it hands out that
 apartment's context; for `APTTYPE_MTA` it hands out the multithreaded apartment's context while
@@ -1481,9 +1488,9 @@ one over 15 ms in 7; none in 12 since. A DirectSound voice is read straight from
 keeps its own cursor (its write cursor 30 ms ahead).
 *2026-11-20.*
 
-### A0 (ONE2). The bottle is the RAM: the run account's limit and the commit limit
+### A0 (ONE2). The bottle is the RAM, and the commit limit is the RAM and the page file
 
-What the program is given past the bottle's RAM (`memorySize`) in bytes is refused as Windows refuses a commit past RAM + page file (`ERROR_COMMITMENT_LIMIT`, 1455; STATUS_COMMITMENT_LIMIT, 0xC000012D in ntdll); the run account limits at `machineMemory`, else `memorySize`. The guest memory's `maximum` is the window the RAM needs: the heap's start, the RAM past it and the engine's ranges, in a power of two (bounding addresses by the RAM alone left the heap, which starts at 192 MiB with the executors' range cut out of it, under 700 MiB of addresses in a 1 GiB bottle). No larger: an iPhone's Safari granted a 2 GiB reservation and then refused a 16 MiB cache segment. Halved where the browser grants less. The commit limit is the RAM and the run's page file (the run's memory's `limit`), the RAM alone where the run has no disk for one; a `machineMemory` past it is that limit, said once as a divergence, as a Windows whose page file the disk cannot hold boots with a smaller one and says so (2026-12-13: an account of 1.25 GiB over a 512 MiB bottle with no disk promised pages nobody had).
+A program is given what `GlobalMemoryStatusEx` tells it: the bottle's RAM (`memorySize`) and the run's page file, and a gift past both is refused as Windows refuses one (`ERROR_COMMITMENT_LIMIT`, 1455; STATUS_COMMITMENT_LIMIT, 0xC000012D in ntdll). The RAM is the hard limit of what is held in memory, the size of the tab; what is asked past it lies on the disk. The run account limits at that commit limit, or at `machineMemory` where it is named. Until 2026-12-25 both limits were the RAM alone while the program was told of a page file twice as large, so it was refused what it had been promised: a program of 260 MiB in a bottle of 256 got nothing, and Doom 3 there had 241 MB as it ended by an access violation. The price: in node 24, 330 MiB read scattered in 256 took 3.9 s for 2.0 in 1 GiB (one run each, other tests beside). The guest memory's `maximum` is the window the RAM needs: the heap's start, the RAM past it and the engine's ranges, in a power of two (bounding addresses by the RAM alone left the heap, which starts at 192 MiB with the executors' range cut out of it, under 700 MiB of addresses in a 1 GiB bottle). No larger: an iPhone's Safari granted a 2 GiB reservation and then refused a 16 MiB cache segment. Halved where the browser grants less. The commit limit is the RAM and the run's page file (the run's memory's `limit`), the RAM alone where the run has no disk for one; a `machineMemory` past it is that limit, said once as a divergence, as a Windows whose page file the disk cannot hold boots with a smaller one and says so (2026-12-13: an account of 1.25 GiB over a 512 MiB bottle with no disk promised pages nobody had).
 
 A0 clarification, *2026-12-17*: the engine's code span (4 MiB) and process startup span (1 MiB) are reserved address ranges whose blocks are backed as the engine hands them out (`asTaken`), not charged to the RAM whole; charging them whole kept a program that only calls `ExitProcess` from starting in a 32 MiB bottle.
 
@@ -2884,7 +2891,8 @@ build. *2026-11-22.*
 
 **A287. The memory asked for is the program's RAM, a limit; its address space is Windows's.**
 `memorySize` bounds what a process is given in all - images, stacks, the heap up to the highest
-address it handed out - and a gift past it is refused at the commit limit; it is what
+address it handed out - held in memory, and what is given past it lies in the page file, up to the
+commit limit (A0, 2026-12-25; before, a gift past the RAM was refused); it is what
 GlobalMemoryStatusEx calls physical memory. It no longer sizes the address space: a program gets
 2 GiB, and one linked large-address-aware 4 GiB under WOW64 or 3 GiB on a 32-bit Windows, which is
 taken as started with /3GB whatever its RAM (a launcher refuses its game without addresses past
@@ -3483,7 +3491,7 @@ IDirectDraw7 hands out no IDirect3D7 and refuses a texture with E_NOINTERFACE (W
 answered draws, where on Windows it would have taken another way or stopped. Of Wine's checks at
 64 bits these stay failed: ddraw7.c 6354, 7792, 8456, 9614, 10530, 11134 and 13424. *2026-12-24.*
 
-**A340. In JavaScriptCore a bottle under 640 MiB reads memory by the frame table.** One run, faster
+**A340. In JavaScriptCore a bottle reads memory by the frame table.** One run, faster
 in V8, is slower there where memory is short. Doom 3 in 512 MiB (Safari 26.6.2, M1, one executor,
 two runs each by turns): 28.8 and 30.9 frames a second in one run, 50.4 and 40.6 by the table; the
 tab 2,799 and 2,787 MB against 2,415 and 2,462, its peaks 3,248 and 3,954 against 2,939 and 2,762;
@@ -3494,7 +3502,13 @@ out), but that its length puts the engine's collections off is refuted (WebKitGT
 frame rates are in doubt: the Mac has 8 GB, and that evening Safari's graphics process held 3,192 MB
 with no program open, 12.3 of 13.3 GB of swap were in use and 1.5 to 2.0 GB of the tab were swapped
 out. The 350 MB stand. To be measured again after a restart of Safari, before this is kept for
-speed. *2026-12-24.*
+speed. *2026-12-24.* Of any size since 2026-12-25, not under 640 MiB alone: Call of Duty 4 in 1 GiB
+(WebKitGTK 2.52.6, one run an arm, the tab in its seventh minute) held 3,796 MB in one run and near
+1,950, at rest, by the table (both 898f24f18; 7.6 and 6.0 frames a second); on a later build 3,717
+in one run grown as used, and 3,166 with the memory made whole at once. The three in one run grew by
+some 300 MB a minute to the end, one heap not collected after the 150th second. With places the
+cache's next range lies at the far end: the memory went from 536 to 997 MB in one step in the 20th
+second, every page of it written.
 
 **A341. In JavaScriptCore a bottle is 512 MiB unless the page asks for more; elsewhere 1 GiB.** Safari
 pays for a memory's length and not for what of it is written: with 1 GiB Doom 3's tab held 2,791 MB in
@@ -3533,3 +3547,29 @@ error in the journal and the report, and a caller that wanted a double reads wha
 It stands in for the names those runtimes still lack (361 of ucrtbase's 2547 on 2026-12-25). To be
 removed, and the process stopped as for the other libraries, once they are written and the reports
 of the games on the stand show no such loss. *2026-12-25.*
+
+**A346. A name is found from the Windows that brought it on, and an unsure one on all.** The
+releases are learn.microsoft.com's, a function at a time (`common/exports-since.js`). That page
+often names Vista for what XP had (GetScrollInfo), so a Vista date is taken only where nothing says
+otherwise, and what is unsure or not looked up is given to every Windows and counted by
+`check-export-releases.mjs`: a name found too early sends a program down a road we have, one
+withheld wrongly stops it. The Wow64 calls stay on XP, whose 64-bit edition had them. No regression: run as XP, five of Wine's
+tests end earlier than before, as they would there - advapi32:registry, iphlpapi:iphlpapi and
+shlwapi:string import Vista's functions by name, kernel32:process and kernel32:locale call what
+GetProcAddress did not find. The engine's own libraries reach such a function still
+(`ownAddressOf`): Visual C++ 2013's threads run on XP, over locks XP has no name for. A program whose static imports name one is not started
+(STATUS_ENTRYPOINT_NOT_FOUND), and a library that does is not loaded (ERROR_PROC_NOT_FOUND), so
+that who asked goes on without it. *2026-12-25.*
+
+**A347. A bottle's Windows is the bottle's, and a move to a later one leaves its files in place.** As a
+machine has one Windows whatever runs on it, so a bottle: the one its first program was made for,
+kept with its saved registry (`windows`; for one saved before that, the version the registry
+names). A program that does not start on it - an import it has not, 64 bits before 7 - raises it,
+and nothing lowers it; the header's version alone does not raise it. A run that names a Windows
+gets that one. Vista moved the user's folders from `Documents and Settings` to `Users`; an upgrade
+of Windows moves the files and leaves junctions under the old names. Here the files stay and the
+new names are the junctions (`process/profile-links.js`): moving one from a bundle or a saved
+session reads it whole, over the network it may be, and stopped half way parts a user's saves in
+two; and a run on XP still finds them. A folder inside another linked one has no link of its own,
+so a walk of either tree meets a file once; one of the whole disk that does not skip reparse
+points meets it twice. `GetFinalPathNameByHandle` answers the old name. *2026-12-25.*

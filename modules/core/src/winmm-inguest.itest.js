@@ -159,6 +159,7 @@ function buildClockExe(){
  */
 async function run(){
     const app = await createApp({
+        windows: 'auto',
         executable: buildClockExe(),
     });
     try

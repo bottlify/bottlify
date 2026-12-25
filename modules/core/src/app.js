@@ -30,7 +30,7 @@ import {
 import { connectGraphicsWorker, lendBackend } from './layers/graphics/remote/connect.js';
 import { requireGraphicsWorker } from './host/graphics-worker.js';
 import {
-    DIR_EXPORT, imageKind, parsePe, readGuestExports, readImports,
+    DIR_EXPORT, imageKind, parsePe, readGuestExports,
 } from './layers/loader/internal/pe.js';
 import { planDependencies } from './layers/loader/internal/dependencies.js';
 import { WINDOWS_LIBRARIES } from './layers/loader/internal/windows-libraries.js';
@@ -46,9 +46,14 @@ import { listedFrom, markGuest, noteBuffer, runBuffers, watchBuffers, watchingBu
     from './system/buffers.js';
 import { KUSER, SHARED_USER_DATA, createSharedUserData, sharedPageAt }
     from './layers/win32/kernel32/shared-data.js';
-import { windowsFor, windowsVersion } from './layers/win32/kernel32/versions.js';
+import { exportSince } from './layers/win32/common/exports-since.js';
+import { DEFAULT_WINDOWS, windowsNumber, windowsVersion }
+    from './layers/win32/kernel32/versions.js';
 import { graphicsChoice } from './layers/graphics/choice.js';
 
+import { savedWindows } from './layers/win32/advapi32/registry.js';
+import { normaliseSession, resolveStorage } from './storage.js';
+import { programWindows } from './windows.js';
 import { announceSteamClient } from './layers/win32/steamclient/client.js';
 import { synthesiseProcessInit, synthesiseStartRefused } from './layers/loader/internal/init.js';
 import {
@@ -93,7 +98,6 @@ import { createRunAccount } from './layers/cache/account.js';
 import { cacheSpace, ownedSpace } from './layers/cache/module.js';
 import { processesBeside } from './process/beside.js';
 import { processMemories } from './process/memories.js';
-import { compatibilityOf } from './process/image-resources.js';
 import { processSound } from './process/sound.js';
 import { classServers } from './process/servers.js';
 import { CLOCK_CREDIT_CAP_MS } from './system/guest-time.js';
@@ -1141,7 +1145,7 @@ export async function mapShippedLibraries(options){
     const shipped = shippedLibraryReader(filesystem, blocks, imagePath,
         (name, wanted)=>isSystem(name) && (options.covers?.(name, wanted) ?? true),
         { currentDirectory: options.currentDirectory, path: options.path });
-    const { order, missing, absent, system } = await planDependencies({
+    const { order, missing, absent, later, system } = await planDependencies({
         entry: executable,
         entryName: imagePath.slice(
             Math.max(imagePath.lastIndexOf('\\'), imagePath.lastIndexOf('/')) + 1),
@@ -1149,6 +1153,8 @@ export async function mapShippedLibraries(options){
         isKnownDll,
         isWindowsLibrary: (/** @type {string} */ name)=>isWindowsLibrary(name,
             options.windows, bits),
+        isLater: (library, name)=>options.windows !== undefined
+            && exportSince(library, name) > windowsNumber(options.windows),
         // A file the program brought is read from beside it; a file it did not
         // bring is looked for in the system directories the engine fills, which
         // is where the runtime a title links against actually lives. Only when
@@ -1179,7 +1185,14 @@ export async function mapShippedLibraries(options){
         // A library the program was meant to bring, found nowhere: Windows does
         // not start it, and the start is refused (`options.onAbsent`).
         events.emit('libraries-not-found', { names: absent, program: imagePath });
-        options.onAbsent?.(absent);
+        options.onAbsent?.(STATUS.DLL_NOT_FOUND);
+    }
+    else if (later.length > 0)
+    {
+        // No Windows this old has the function: it does not start the program either.
+        events.emit('functions-not-found', { names: later, program: imagePath,
+            windows: options.windows.name });
+        options.onAbsent?.(STATUS.ENTRYPOINT_NOT_FOUND);
     }
 
     let next = options.base;
@@ -2647,6 +2660,8 @@ async function buildApp(options){
     /** @type {any} */ (win32).runtimeHeap?.();
     const systemModules = createSystemModules({
         loader, bridge, cpu, long, ordinalsOf, librarySpace, placeLibrary,
+        offers: (library, name)=>exportSince(library, name)
+            <= windowsNumber(windowsVersion(options.windows)),
         atomicCode: (address, length)=>core.api('kernel').atomicCode(address, length),
         start: MODULE_BASE + ENGINE_CODE_BYTES,
         clientFiles: options.win32?.steam?.clientFiles,
@@ -2808,19 +2823,18 @@ async function buildApp(options){
     // base. And they are bound after the program is mapped and known by name,
     // because a library may import from the program that loads it.
     /**
-     * The static imports found nowhere: the process is created and ends in its
-     * first thread with STATUS_DLL_NOT_FOUND, before anything of it runs.
-     * @type {string[]}
+     * The status of a start refused for a static import found nowhere: the process is
+     * created and ends in its first thread with it, before anything of it runs. 0 for none.
      */
-    let refusedLibraries = [];
+    let startRefused = 0;
     /** Those the engine answers. @type {string[]} */
     let ownLibraries = [];
     const shipped = await mapShippedLibraries({
         onSystem: (/** @type {string[]} */ names)=>{
             ownLibraries = names;
         },
-        onAbsent: (/** @type {string[]} */ names)=>{
-            refusedLibraries = names;
+        onAbsent: (/** @type {number} */ status)=>{
+            startRefused = status;
         },
         executable: options.executable,
         bits: processBits,
@@ -3149,12 +3163,11 @@ async function buildApp(options){
     // only creates a boundary two allocations can land on either side of.
     const exitProcess = kernel32?.addressOf('ExitProcess') ?? 0;
     let start = image.entryPoint;
-    if (refusedLibraries.length > 0 && exitProcess !== 0)
+    if (startRefused !== 0 && exitProcess !== 0)
     {
         // Nothing of the program runs, no library is attached: the first
         // thread's one act is the loader's refusal, as on Windows (A256).
-        const refusal = synthesiseStartRefused({ exitProcess, status: STATUS.DLL_NOT_FOUND,
-            long });
+        const refusal = synthesiseStartRefused({ exitProcess, status: startRefused, long });
         start = allocateFromHeap(refusal.length);
         memory.writeBytes(start, refusal);
         attachOrder.length = 0;
@@ -3723,20 +3736,18 @@ const GUEST_SPACE = 2 ** 31;
  * keeps it for what never moves, as the translator's tables. */
 const HOMES_AT = 128 << 20;
 
-/** The least bottle in one run where the engine pays for a memory's length: with Doom 3 in 512 MiB
- * Safari showed 30 frames a second so, and 45 by the table (`roadmap/decisions.md` A340). */
-const LENGTH_FROM = 640 << 20;
-
 /**
  * How many bytes of a 32-bit process's memory a bottle of `hot` bytes is asked to give each a
  * place of its own, so code finds it by a constant (`flatSpace`): all a program addresses, or
  * none. The places are the bottle's RAM, allocations begin at `HEAP_FLOOR`, and places for a part
  * of a program are worth nothing: a region whose accesses go both ways reads the table for all.
+ * None either where the engine writes every page a memory grows by and counts each buffer of it
+ * whole: places make a memory long (`roadmap/decisions.md` A340).
  *
  * @param {number} hot @param {boolean} [byLength]  the engine pays for a memory's length
  */
 export function flatBytesOf(hot, byLength = runsJavaScriptCore()){
-    if (byLength && hot < LENGTH_FROM)
+    if (byLength)
     {
         return 0;
     }
@@ -3765,7 +3776,9 @@ export async function runMemoryOf(options){
     // Ask for no backing there, without opening the store a second time.
     const spec = options.pageFile ?? 'local';
     const disk = spec === 'local' ? hasOriginRoot() : spec !== false && Boolean(spec.root);
-    const window = options.cork?.config?.flatSpace === false ? 0 : flatBytesOf(hot);
+    // Named, it is had on any engine.
+    const flat = options.cork?.config?.flatSpace;
+    const window = flat === false ? 0 : flatBytesOf(hot, flat === true ? false : undefined);
     const run = await createMemory({ memory: { hot, window }, threads: RUN_THREADS,
         diskRoom: disk ? undefined : 0, watchLeft: options.watchLeft === true });
     markGuest(noteBuffer({ layer: 'cpu', purpose: 'guest memory', kind: 'guest' }, run.memory));
@@ -3821,21 +3834,28 @@ function programImage(executable){
 }
 
 /**
- * The Windows `windows: 'auto'` runs a program on (`windowsFor`): read from its
- * image, its manifest, its imports and its header; an image that is no PE (an
- * MS-DOS or 16-bit program) names none, and runs on the default.
+ * What the run's store holds, read before the machine is built, since the bottle's Windows is
+ * in it; the store then hands that same reading to who lays the volume.
  *
- * @param {Uint8Array | import('./layers/loader/internal/pe.js').FileBytes} executable
- * @returns {ReturnType<typeof windowsFor>}
+ * @param {AppOptions} options
+ * @returns {Promise<{ storage: any,
+ *     bottle: import('./layers/win32/kernel32/versions.js').WindowsName | null }>}
+ *     `bottle`: for one saved before a bottle kept its Windows, the one its registry was of;
+ *     null for one with no registry saved.
  */
-function autoWindows(executable){
-    if (imageKind(executable)?.kind !== 'pe')
-    {
-        return windowsFor({ compatibility: {}, imports: [], bits: null });
-    }
-    const image = parsePe(executable, { wide: true });
-    return windowsFor({ compatibility: compatibilityOf(executable),
-        imports: readImports(executable, image).map(table=>table.dll), bits: image.bits });
+async function bottleOf(options){
+    const storage = resolveStorage(options.storage, options.id ?? 'session');
+    /** @type {any} */
+    let held = await storage.load();
+    const { registry } = normaliseSession(held);
+    const load = async()=>{
+        const session = held ?? await storage.load();
+        held = null;
+        return session;
+    };
+    return { storage: { ...storage, load },
+        bottle: registry ? registry.windows ?? savedWindows(registry) ?? DEFAULT_WINDOWS
+            : null };
 }
 
 /**
@@ -3900,13 +3920,17 @@ function askAhead(options){
  * @returns {Promise<any>}
  */
 async function startApp(options, onFailure){
-    // `auto`: the Windows the program was made for, chosen once for the whole
-    // run, so a process it starts runs on the same one.
-    const chosenWindows = options.windows === 'auto' ? autoWindows(options.executable) : null;
-    if (chosenWindows)
+    // The Windows the program was made for where the run names none, chosen once for
+    // the whole run, so a process it starts runs on the same one.
+    /** @type {{ windows: any, because: string, raised?: string }} */
+    let chosenWindows = { windows: options.windows, because: 'the run names it' };
+    if ((options.windows ?? 'auto') === 'auto')
     {
-        options = { ...options, windows: chosenWindows.windows };
+        const { storage, bottle } = await bottleOf(options);
+        options = { ...options, storage };
+        chosenWindows = programWindows(options.executable, bottle);
     }
+    options = { ...options, windows: chosenWindows.windows };
     // Refused before anything is built: a machine made to the wrong Windows
     // fails later somewhere that says nothing about why.
     windowsVersion(options.windows);
@@ -4001,7 +4025,7 @@ async function startApp(options, onFailure){
         // A cache in the guest's memory has no budget of its own: the bottle bounds it
         // with the guest, and the guest's need lets its cold bodies go.
         const inGuest = !options.system;
-        const asked = options.machineMemory ?? options.memorySize ?? defaultMemorySize();
+        const asked = options.machineMemory ?? run.limit;
         if (asked > run.limit)
         {
             machineSaid = `machineMemory of ${asked / 2 ** 20} MiB is past the commit limit,`
@@ -4053,11 +4077,18 @@ async function startApp(options, onFailure){
         drawingLink.said = (/** @type {string} */ detail)=>
             events.emit('loss', { api: 'graphics', detail });
     }
-    // The Windows `auto` chose, and why: what the program was made for.
-    if (chosenWindows)
-    {
-        events.emit('windows', chosenWindows);
-    }
+    // The Windows of the run, and why this one.
+    events.emit('windows', chosenWindows);
+    /** What of a user's folders is not where this Windows has it (`profile-links.js`).
+     * @type {string[]} */
+    const folders = [];
+    // Watched, not subscribed to: what is said before the page listens is kept for it.
+    events.onAny((/** @type {string} */ name, /** @type {any} */ payload)=>{
+        if (name === 'divergence' && payload?.api === 'profile')
+        {
+            folders.push(payload.detail);
+        }
+    });
     /** @type {any[]} */
     const requested = [];
 
@@ -5048,7 +5079,8 @@ async function startApp(options, onFailure){
          * them: this one's, the graphics worker's, each process worker's.
          */
         async report(){
-            const made = await current.report();
+            const made = { ...await current.report(), windows: { ...chosenWindows,
+                ...folders.length > 0 ? { folders } : {} } };
             if (!watchingBuffers())
             {
                 return made;

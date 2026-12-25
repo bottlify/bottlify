@@ -11,6 +11,7 @@ import { grainsOf, NoRoom } from '@bottlify/cellar';
 import { createTexelStore } from './texel-store.js';
 import { openRunCache } from '../../../process/run-cache.js';
 import { channelSpace } from '../../cache/module.js';
+import { liesIn } from '../../../system/buffer-now.js';
 
 /** A body of a few grains, placed alone. */
 const KEPT_FROM = 4 * grainsOf(1);
@@ -241,7 +242,7 @@ test('a channel fill uses run memory until grant, drop, take, clear or a failed 
         const length = KEPT_FROM;
         /** @param {Uint8Array} into */
         const write = into=>{
-            assert.equal(into.buffer, run.memory.buffer);
+            assert.ok(liesIn(into, run.memory));
             into.fill(42);
         };
         assert.throws(()=>store.fill('failed', length, ()=>{ throw new Error('stop'); }), /stop/);

@@ -161,8 +161,8 @@ export async function layerConfig(deps){
             // The run's memory (`runMemoryOf`): in a space, its frames and tables pages of it,
             // beside the run's cache; another executor is attached by it.
             run: options.run,
-            // What the program may be given of it: its RAM (`AppOptions.memorySize`).
-            ramLimit,
+            // What the program may be given: the RAM and the page file, as it is told.
+            commitLimit: options.run?.limit,
             ...(options.memoryBudget ? { memoryBudget: options.memoryBudget,
                 startup: options.buildingProcess, memoryHolder: options.memoryHolder }
                 : {}),
@@ -957,6 +957,11 @@ export async function layerConfig(deps){
             fpu: {
                 /** @param {number} value */
                 setResult: value=>core().api('cpu').fpu.setResult(value),
+                // By a double's two words: a NaN's bits, which Safari loses in a number.
+                /** @param {number} low @param {number} high */
+                setWords: (low, high)=>core().api('cpu').fpu.setWords(low, high),
+                /** @param {number} index */
+                getWords: index=>core().api('cpu').fpu.getWords(index),
                 /** @param {number} index */
                 get: index=>core().api('cpu').fpu.get(index),
                 pop: ()=>core().api('cpu').fpu.pop(),
@@ -1076,7 +1081,7 @@ export async function layerConfig(deps){
                  */
                 exportOf: (module, name, ordinal)=>exportOf()(module, name, ordinal,
                     (/** @type {string} */ library, /** @type {any} */ from)=>deps
-                        .loadLibraryAtRuntime()(library, 0, kernel().currentThread(),
+                        .loadLibraryAtRuntime()(library, 0, undefined,
                             from.base ?? 0)),
                 /** @param {string} name @param {any} thread */
                 loadError: (name, thread)=>loadErrors()(thread)

@@ -33,7 +33,9 @@
  * maker's name says it could not measure.
  *
  * A small site shows in some windows and not in others, by V8's sampling: what eight of ten
- * runs had is on the list, so that a rare steady reading of it accuses nobody.
+ * runs had is on the list, so that a rare steady reading of it accuses nobody. One that fewer
+ * had - a region formed late, a frame weighed in one run and not the next - is listed under
+ * `sometimes`: it may make what it is listed with, and nothing.
  *
  * An unlisted site that most windows have, in too few samples to tell a step's from chance, is in
  * doubt: the program is run with longer windows, up to `LONGER`'s last, until it is clear whether
@@ -41,7 +43,8 @@
  * it too. One not decided fails. What stops as V8 warms up is cleared so: a longer window sees it.
  *
  * The list only shrinks: `--write` lowers a site or takes it off, by the median of five runs,
- * and never adds one. `--anew` makes it anew by five runs, for a merge of others' code.
+ * and never adds one. `--anew` makes it anew by the largest of five runs, for a merge of others'
+ * code: a site that moves by half between runs is not accused by the next.
  * The amounts are held loosely, as the turns a machine idles through a step vary, and what a
  * run is accused of has to stand in a second one.
  *
@@ -121,7 +124,7 @@ const GONE = 100;
 const NUMBERS = 'bytes of boxed numbers';
 const GONE_SAID = 'take it off (--write)';
 /** Words of one of the objects a run makes on purpose: three of its own and four fields. */
-const KNOWN_WORDS = 7;
+export const KNOWN_WORDS = 7;
 /** The windows of a run. */
 export const WINDOWS = 3;
 /** Bytes between two samples, at which a boxed number is told from an object. */
@@ -130,14 +133,13 @@ export const INTERVAL = 1064;
 /**
  * Whether a window found what was made in it on purpose, to within a half: read under another
  * name - its maker inlined - or not at all, no site of the window can be trusted.
- * @param {number} seen  bytes under the maker's name @param {number} made  objects
- * @param {number} [word]  bytes of V8's: four in a browser, whose pointers are compressed
+ * @param {number} seen  objects the samples stand for @param {number} made
  */
-export const seesWhatItMade = (seen, made, word = 8)=>made > 0
-    && Math.abs(seen / (made * KNOWN_WORDS * word) - 1) < 0.5;
+export const seesWhatItMade = (seen, made)=>made > 0 && Math.abs(seen / made - 1) < 0.5;
 
 /**
- * @typedef {{ sites: Record<string, number>, numbers: number, waits?: number,
+ * @typedef {{ sites: Record<string, number>, sometimes?: Record<string, number>,
+ *     numbers: number, waits?: number,
  *     numbersWaits?: number }} Listed  bytes a step, and the engine's waits a step they were
  *     read at: the sites' in the one pass, the numbers' in the other
  * @typedef {{ bytes: number, line: number, steady: boolean, everywhere?: boolean,
@@ -240,7 +242,7 @@ export function judge(measured, listed){
                 sleeping += steady ? bytes : 0;
                 continue;
             }
-            const allowed = list.sites[site];
+            const allowed = list.sites[site] ?? list.sometimes?.[site];
             if (steady && allowed === undefined)
             {
                 found.push(unlisted(thread, site, { bytes, line }));
@@ -319,7 +321,8 @@ export const agreed = (one, other)=>Object.fromEntries(Object.entries(one)
  */
 export const doubted = (measured, listed)=>Object.entries(measured).flatMap(([thread, { sites }])=>
     [...sites].filter(([site, { steady, often }])=>often && !steady && listed[thread]
-        && listed[thread].sites[site] === undefined && !WAITED.test(site))
+        && listed[thread].sites[site] === undefined
+        && listed[thread].sometimes?.[site] === undefined && !WAITED.test(site))
         .map(([site, made])=>({ thread, site, made })));
 
 /**
@@ -420,6 +423,9 @@ const waitsOf = ({ waits, numbersWaits })=>({
     ...waits ? { waits: Number(shown(waits)) } : {},
     ...numbersWaits ? { numbersWaits: Number(shown(numbersWaits)) } : {} });
 
+/** A list's `sometimes`, of a thread that has any. @param {[string, number][]} sites */
+const sometimesOf = sites=>(sites.length > 0 ? { sometimes: Object.fromEntries(sites) } : {});
+
 /**
  * The list with what is gone taken off and what fell lowered; nothing added, nothing raised.
  * @param {Record<string, Measured>} measured @param {Record<string, Listed>} listed
@@ -440,6 +446,8 @@ export function shrink(measured, listed){
                         Math.max(GROWN * made.bytes, GONE * now.grain)
                         ? Number(shown(made.bytes)) : bytes];
                 })),
+            ...sometimesOf(Object.entries(list.sometimes ?? {})
+                .filter(([site])=>now.sites.has(site))),
             numbers: list.numbers > GROWN * now.numbers ? Number(shown(now.numbers))
                 : list.numbers,
             ...waitsOf(list) }];
@@ -447,25 +455,33 @@ export function shrink(measured, listed){
 }
 
 /**
- * The list made anew (`--anew`): what most of several runs have, a site at the median of those
- * that have it. A merge brings others' code, whose garbage was no part of the list before;
- * from the new one on it only shrinks again.
+ * The list made anew (`--anew`): what most of several runs have, each at the largest of them, and
+ * beside it what fewer have in most of their windows (`sometimes`). A run past what a site may
+ * grow by was a burst of its own, and the median stands. A merge brings others'
+ * code, whose garbage was no part of the list before; from the new one on it only shrinks again.
  * @param {Record<string, Measured>[]} runs @returns {Record<string, Listed>}
  */
 export function anew(runs){
     return Object.fromEntries(Object.entries(medianOf(runs)).map(([thread, made])=>{
-        const { sites, numbers } = made;
-        const kept = [...sites.keys()].map(site=>{
+        const { sites } = made;
+        const all = [...sites.keys()].map(site=>{
             const seen = runs.filter(run=>run[thread].sites.has(site));
             const read = seen.map(run=>/** @type {Made} */ (run[thread].sites.get(site)).bytes)
                 .filter(bytes=>bytes > 0).sort((a, b)=>a - b);
-            return { site, often: seen.length >= runs.length * MOST,
-                bytes: read[read.length >> 1] ?? 0 };
-        }).filter(({ often, bytes })=>often && bytes > 0)
-            .sort((a, b)=>(a.site < b.site ? -1 : 1));
-        return [thread, { sites: Object.fromEntries(kept.map(({ site, bytes })=>
-            [site, Number(shown(bytes))])), numbers: Number(shown(numbers)),
-        ...waitsOf(made) }];
+            const [middle, largest] = [read[read.length >> 1] ?? 0, read.at(-1) ?? 0];
+            return { site, most: seen.length >= runs.length * MOST,
+                told: seen.some(run=>{
+                    const { steady, often } = /** @type {Made} */ (run[thread].sites.get(site));
+                    return steady || often;
+                }), bytes: largest > GROWN * middle ? middle : largest };
+        }).filter(({ bytes })=>bytes > 0).sort((a, b)=>(a.site < b.site ? -1 : 1));
+        const listed = (/** @type {typeof all} */ some)=>some.map(({ site, bytes })=>
+            /** @type {[string, number]} */ ([site, Number(shown(bytes))]));
+        return [thread, { sites: Object.fromEntries(listed(all.filter(({ most })=>most))),
+            ...sometimesOf(listed(all.filter(({ site, most, told })=>
+                !most && told && !WAITED.test(site)))),
+            numbers: Number(shown(Math.max(...runs.map(run=>run[thread].numbers)))),
+            ...waitsOf(made) }];
     }));
 }
 
@@ -475,7 +491,8 @@ export function anew(runs){
  */
 export function refuseOutside(scenarios){
     const outside = Object.values(scenarios).flatMap(threads=>Object.values(threads))
-        .flatMap(({ sites })=>Object.keys(sites)).filter(site=>/ (\.\.\/|\/)/.test(site));
+        .flatMap(({ sites, sometimes })=>Object.keys({ ...sites, ...sometimes }))
+        .filter(site=>/ (\.\.\/|\/)/.test(site));
     if (outside.length > 0)
     {
         throw new Error(`the list is not written, it would name this machine's folders: ${
