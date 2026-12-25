@@ -2815,7 +2815,7 @@ function storeTop(cx, dst){
     noteStore(e, dst.size);
     if (e.context.precise === true)
     {
-        storePrecise(e, dst, ()=>pushTop(cx));
+        storeTopPrecise(cx, dst);
         return;
     }
     if (dst.size === 10)
@@ -2829,6 +2829,9 @@ function storeTop(cx, dst){
     pushTop(cx);
     storeValue(e, dst, offset);
 }
+
+/** Of a precise module alone, its closure with it. @param {X87Context} cx @param {Operand} dst */
+const storeTopPrecise = (cx, dst)=>storePrecise(cx.e, dst, ()=>pushTop(cx));
 
 /** @param {X87Context} cx */
 function pushTop(cx){
