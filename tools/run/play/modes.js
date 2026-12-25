@@ -50,3 +50,19 @@ export function modeOf(name){
     }
     return { name: key, ...mode };
 }
+
+/**
+ * `AppOptions.cache.hotMost` from MiB by space, as a person writes it: `{"blocks":16}`.
+ *
+ * @param {Record<string, number>} mib
+ * @returns {Record<string, number>}
+ */
+export function hotBytesOf(mib){
+    return Object.fromEntries(Object.entries(mib).map(([space, most])=>{
+        if (!(most > 0))
+        {
+            throw new Error(`the most of ${space} in memory is not a number of MiB: ${most}`);
+        }
+        return [space, most * 1048576];
+    }));
+}

@@ -1539,7 +1539,13 @@ export class WindowPlan extends AccessSlots {
         return mask;
     }
 
-    /** @param {number} id */
+    /**
+     * Whether a window goes unlooked at with loose stacks: one off esp. A block's entry window
+     * is off the register that carried esp to it, which holds anything where the block is
+     * entered otherwise: that one is looked at.
+     *
+     * @param {number} id
+     */
     looseStack(id){
         return (this.get(id, FORM) & 1023) === 5
             && (this.get(this.get(id, ORIGIN), FORM) & 1023) === 5;

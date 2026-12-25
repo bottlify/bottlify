@@ -27,6 +27,7 @@
  * and page arithmetic) is handed in by `module.js`, which loaded it by URL.
  */
 
+import { entrySlotsOf } from './entry-slots.js';
 import { liesIn } from '../../../system/buffer-now.js';
 import { CLOCK_CREDIT_CAP_MS, countForward, MACHINE_MS, UPTIME_MS } from '../../../system/guest-time.js';
 import { writeMade } from '../../../system/port.js';
@@ -739,7 +740,7 @@ export function createCorkHost(config){
     // The guest RAM is the whole memorySize; the tables and the state block are
     // memory of cork's own beside it, not carved out of the guest's. `own` is
     // the first executor's layout.
-    // The entry hash's slots are the engine's own unless the config names a size.
+    // The entry hash's slots are the bottle's (`entrySlotsOf`) unless the config names a size.
     // Guest RAM from the memory's start: a Windows program maps nothing in its
     // first 64 KiB, where the state page lies instead (`ownLayout`), and RAM
     // addressed from 0 is shorter code on arm64. An engine whose layout has no
@@ -754,7 +755,8 @@ export function createCorkHost(config){
             runMemory).address, entryBytes: runMemory?.entryBytes } : {}),
         ...(long ? { bits } : {}),
         ...(long && spaced ? { space, codeBase } : {}),
-        ...(corkConfig?.hashSlots ? { hashSlots: corkConfig.hashSlots } : {}) };
+        ...(corkConfig?.hashSlots ? { hashSlots: corkConfig.hashSlots }
+            : runMemory ? { hashSlots: entrySlotsOf(runMemory) } : {}) };
     // Long mode's RAM reaches the whole 4 GiB only in a space: a memory of its own keeps
     // the window's last page from it (`longLayout`).
     if (long && !spaced && memorySize > 2 ** 32 - 4096)
@@ -874,13 +876,16 @@ export function createCorkHost(config){
                     + ` tables: ${/** @type {Error} */ (e).message}`), { code: 'MACHINE_MEMORY' });
             }
             stateAt = run.page * 65536;
-            // Placed: the frames keep their head in it, and never take it for a frame.
-            spacePages.placed(run.page, slotBytes / 65536);
-            // Frames another held once: the tables are zero as a runtime starts on them.
-            if (run.given.length > 0)
+            // Placed: the frames keep their head in it, and never take it for a frame. By a name,
+            // so a report says whose they are and no one asks the cache to move from them.
+            spacePages.placed(run.page, slotBytes / 65536, spacePages.named('tables'));
+            // The tables are zero as a runtime starts on them. Only the pages another held need
+            // clearing: one written is memory the tab pays for, used or not.
+            const bytes = new Uint8Array(reaching(
+                /** @type {WebAssembly.Memory} */ (spaceMemory), stateAt + slotBytes));
+            for (const page of run.given)
             {
-                new Uint8Array(reaching(/** @type {WebAssembly.Memory} */ (spaceMemory),
-                    stateAt + slotBytes), stateAt, slotBytes).fill(0);
+                bytes.fill(0, page * 65536, (page + 1) * 65536);
             }
         }
         else if (slotAt === undefined)
