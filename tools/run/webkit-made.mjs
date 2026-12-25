@@ -13,13 +13,15 @@
  *     what webkit-holds.mjs needs, and a build with names: BOTTLIFY_READABLE=1 npm run build
  *     node tools/run/webkit-made.mjs <program.exe | bundle-id> --symbols DIR [--seconds 240]
  *         [--windows 60-95,180-235] [--args '...'] [--dist DIR] [--memory MB] [--cork JSON]
- *         [--top 30] [--rows FILE]
+ *         [--names DIR] [--top 30] [--rows FILE]
  *
  * A heap is told as a free list runs out, some KB at a time, so a row is laid to who ran it out:
  * sums hold, a line of a few rows may not. `--rows` writes all of them as JSON.
  *
  * With names, `x => ({ x })` in a function makes JavaScriptCore create `arguments` at each call,
- * which minified code does not: what stands under such a function is the build's and not ours.
+ * which minified code does not: what stands under such a function is the build's and not ours. So
+ * the player's build is the one to judge by: `--names` is the same tree built once more with its
+ * source maps (BOTTLIFY_SOURCE_MAPS=1), and its functions are told by their file and line.
  */
 
 import { execFileSync } from 'node:child_process';
@@ -30,6 +32,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { REPO_ROOT, bundleDir, isMain, number, option } from '../lib/common.mjs';
 import { jitNames } from '../lib/jit-names.mjs';
+import { sourceNames } from '../lib/source-names.mjs';
 import { placementOf } from '../../modules/installer/src/prefix.js';
 import { ensureEntry } from './play.mjs';
 import { namesOf } from './webkit-holds.mjs';
@@ -101,8 +104,9 @@ const KINDS = [['scope', /LexicalEnvironment|createActivation/], ['function', /J
  * there is none, the engine's own entry, as code run by the interpreter has no name.
  *
  * @param {string[]} frames  names, machine code's as `js> DFG: cross#C0yvTU`
+ * @param {Map<string, string>} [sources]  our functions by the hash in it (`sourceNames`)
  */
-export function placeOf(frames){
+export function placeOf(frames, sources){
     // A buffer that is there already and gets one more wrapper tells its whole length anew, the
     // program's memory at each `memory.buffer` too, and takes nothing.
     const counted = frames.slice(0, 24);
@@ -111,7 +115,8 @@ export function placeOf(frames){
         || counted.some(name=>name.includes('Memory::growShared'));
     const near = frames.slice(0, 14).join('|');
     const ours = frames.filter(name=>/^js> (Baseline|DFG|FTL): /.test(name)).map(name=>
-        name.replace(/^js> \w+: /, '').replace(/#.*/, '') || '(no name)');
+        sources?.get(/#(\w{6})/.exec(name)?.[1] ?? '')
+            ?? (name.replace(/^js> \w+: /, '').replace(/#.*/, '') || '(no name)'));
     return { kind: again ? 'a count alone'
         : KINDS.find(([, kind])=>kind.test(near))?.[0] ?? 'other',
     place: ours.slice(0, 3).join(' < ') || `(not compiled yet: ${
@@ -123,8 +128,9 @@ export function placeOf(frames){
  *
  * @param {number} pid @param {string} directory  where the ledger and the JITDump lie
  * @param {string | null} symbols
+ * @param {Map<string, string>} [sources]  `placeOf`'s
  */
-export function readRows(pid, directory, symbols){
+export function readRows(pid, directory, symbols, sources){
     const file = join(directory, `made-${pid}`);
     const rows = readMade(existsSync(file) ? readFileSync(file) : Buffer.alloc(0));
     const dumps = readdirSync(directory).filter(name=>name.endsWith('.dump'))
@@ -136,7 +142,7 @@ export function readRows(pid, directory, symbols){
         const known = /** @type {string[]} */ (names.get(address));
         return known[0] === '[machine code]' ? [`js> ${jit(address - 1, row.ns) ?? known[0]}`]
             : known;
-    })) }));
+    }), sources) }));
 }
 
 if (isMain(import.meta.url))
@@ -158,6 +164,8 @@ if (isMain(import.meta.url))
     const directory = mkdtempSync(join(tmpdir(), 'webkit-made-'));
     try
     {
+        const names = option(argv, '--names');
+        const sources = names ? sourceNames(resolve(names), resolve(names, '../../..')) : undefined;
         Object.assign(process.env, { LD_PRELOAD: buildMadeLedger(directory), MADE_LEDGER: directory,
             MADE_LEDGER_ONLY: 'WebKitWebProcess', JSC_useJITDump: '1',
             JSC_jitDumpDirectory: directory });
@@ -169,7 +177,7 @@ if (isMain(import.meta.url))
                 readFileSync(join(bundleDir(named), 'manifest.json'), 'utf8'))) },
         args: option(argv, '--args', '') ?? '', memory: number(argv, '--memory', 512),
         executors: 1, cork: JSON.parse(/** @type {string} */ (option(argv, '--cork', '{}'))),
-        seconds, every: 5, gc: false, atEnd: pid=>readRows(pid, directory, symbols) });
+        seconds, every: 5, gc: false, atEnd: pid=>readRows(pid, directory, symbols, sources) });
         /** @type {ReturnType<typeof readRows>} */
         const rows = run.atEnd;
         const file = option(argv, '--rows');

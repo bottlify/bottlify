@@ -193,6 +193,10 @@ const DIAGNOSTICS_OFF = keepDiagnostics ? {} : { 'import.meta.BOTTLIFY_DIAGNOSTI
 // profile of a run then names the engine's own functions rather than the
 // minifier's letters. Only for measuring; what ships is minified.
 const readable = process.argv.includes('--readable') || process.env.BOTTLIFY_READABLE === '1';
+// BOTTLIFY_SOURCE_MAPS=1 puts each file's map into it, for a tool that names the functions of
+// the same tree's shipped build (`tools/lib/source-names.mjs`); never to be served or packed.
+const maps = process.env.BOTTLIFY_SOURCE_MAPS === '1'
+    ? { sourcemap: /** @type {const} */ ('inline'), sourcesContent: false } : { sourcemap: false };
 if (keepDiagnostics)
 {
     console.log('diagnostics: kept in the bundle');
@@ -212,7 +216,7 @@ const ENGINE_BUILD = {
     // hand the source back: the source is in the repository for whoever has
     // it, and the package is the built thing.
     minify: !readable,
-    sourcemap: false,
+    ...maps,
     // The built module's own directory holds the translator (below), so the
     // engine finds it without being told.
     define: {
@@ -271,7 +275,7 @@ await build({
     target: ['es2022'],
     external: ['node:worker_threads', 'node:zlib'],
     minify: !readable,
-    sourcemap: false,
+    ...maps,
     define: DIAGNOSTICS_OFF,
     outdir: join(DIST, 'cork'),
     entryNames: '[name]',

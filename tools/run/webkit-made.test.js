@@ -79,6 +79,8 @@ test('a place is the three nearest functions of ours, a kind what the engine was
         'JSC::JSArrayIterator::createWithInitialValues', 'js> DFG: walk#C1', 'js> FTL: #D2',
         'JSC::x', 'js> Baseline: run#E3', 'js> Baseline: far#F4']),
     { kind: 'iterator', place: 'walk < (no name) < run' });
+    assert.equal(placeOf(['js> DFG: e#aB3dE6', 'js> FTL: t#aB3dE7'], new Map([['aB3dE6',
+        'walk modules/one.js:3']])).place, 'walk modules/one.js:3 < t', 'a letter by its source');
     assert.deepEqual(placeOf(['JSC::JSFinalObject::create', 'operationNewObject (x.cpp:1)']),
         { kind: 'object', place: '(not compiled yet: operationNewObject)' });
     assert.equal(placeOf(['JSC::Heap::addReference',

@@ -48,6 +48,7 @@
     "ui": "npm --prefix ../bottlify-ui start"
   },
   "devDependencies": {
+    "acorn": "^8.18.0",
     "@eslint/js": "^10.0.1",
     "@types/node": "^22.10.0",
     "esbuild": "^0.25.0",
