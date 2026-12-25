@@ -182,6 +182,7 @@
     "src/system/guid.js",
     "src/system/hash.js",
     "src/system/layout.js",
+    "src/system/once.js",
     "src/system/opfs-file.js",
     "src/system/owned-bytes.js",
     "src/system/port.js",
