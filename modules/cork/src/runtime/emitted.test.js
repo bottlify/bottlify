@@ -320,6 +320,8 @@ const EMITTED = {
     273: '7c0b93d7eff5d06f',
     // The two together: 269's code, with 273's look.
     274: 'a5c8b2fe1475b8a6',
+    // A `ret` past the code's 4 GiB is the instruction's rare case, not one that leaves first.
+    275: 'ee92e77f95a933fe',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

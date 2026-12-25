@@ -1848,7 +1848,7 @@ function returnLong(e, instruction){
     // its other code block, the return made and a far exit there.
     openBeyond(e, Local.t64b);
     e.exitBefore(instruction.eip, e.layout.codeBase === undefined ? Exit.FAULT
-        : Exit.UNTRANSLATED, e.layout.codeBase === undefined ? 13 : 0);
+        : Exit.UNTRANSLATED, e.layout.codeBase === undefined ? 13 : RARE);
     if (closeBeyond(e))
     {
         addStack(e, popped);
