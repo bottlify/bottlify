@@ -594,6 +594,11 @@ export function installTextureCalls(context, kernel){
      * @param {import('./objects.js').DirtyRect | null} rect
      */
     const markDirty = (texture, key, rect)=>{
+        if (!kernel.keepTexels)
+        {
+            // Its twin marks and sends them; here nothing would ever take the marks away.
+            return;
+        }
         markLevelDirty(texture, key, rect);
         kernel.levelsGiven?.(texture, isAlive);
     };
