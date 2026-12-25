@@ -34,11 +34,9 @@ import { knownOnly, looseAsked } from './asked.js';
  *     layout: import('../../../core/src/layers/cpu/engine.js').StateLayout,
  *     precise?: boolean, leafCalls?: boolean, looseStacks?: boolean,
  *     callTargets?: Map<number, number[]>, inside?: boolean, stackRun?: boolean }} settings
- *     stackRun: a thread's stack is named, on unless given; with none a region is made as one
- *     whose esp left its stack, which `stats` counts apart (`rebased`);
- *     looseStacks: with precise false, the stack untested, as the runtime emits it until code
- *     lies on a stack; callTargets: each indirect call's predicted callees, by its address;
- *     inside: an address a region has a label for is entered there, as the runtime does
+ *     stackRun: a thread's stack is named, on unless given (`stats.rebased` counts those without);
+ *     looseStacks: with precise false, the stack untested; callTargets: each indirect call's
+ *     predicted callees, by its address; inside: a region is entered at any label it has
  */
 export function createSharedRunner64({ memory, layout, precise = true, leafCalls = true,
     looseStacks = false, callTargets = undefined, inside = false, stackRun = true, ...unknown })
