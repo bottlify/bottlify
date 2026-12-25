@@ -3944,9 +3944,29 @@ export function createRenderer(options){
      * its set goes to, and the counts it holds a part of. Null in a frame
      * that counts nothing.
      *
-     * @type {{ slots: any[], areas: number[], touched: Set<any> } | null}
+     * @type {ReturnType<typeof countedFrame> | null}
      */
     let frameOcclusion = null;
+    /** Which count each slot of a frame goes to and the pixels its draw could reach, `used` of
+     *  them; and the counts it holds a part of, once each, `touching` of them. */
+    const countedFrame = ()=>({ slots: /** @type {any[]} */ ([]), areas: /** @type {number[]} */ ([]),
+        used: 0, touched: /** @type {any[]} */ ([]), touching: 0 });
+    /** Those whose counts are back, for the frames to come. @type {ReturnType<typeof countedFrame>[]} */
+    const countedFrames = [];
+    /** @param {ReturnType<typeof countedFrame>} frame  its counts told, or none in it */
+    const doneCounting = frame=>{
+        for (let slot = 0; slot < frame.used; slot++)
+        {
+            frame.slots[slot] = null;
+        }
+        for (let index = 0; index < frame.touching; index++)
+        {
+            frame.touched[index].countedIn = null;
+            frame.touched[index] = null;
+        }
+        frame.used = frame.touching = 0;
+        countedFrames.push(frame);
+    };
     /**
      * The pixels a draw can touch where replay stands: its target's, narrowed by the
      * viewport and then the scissor (which is recorded cut to the viewport).
@@ -3977,16 +3997,19 @@ export function createRenderer(options){
         {
             options.storeCount?.(count.guest.block, count.guest.measurement, count.total);
         }
-        count.resolve(count.total);
+        count.resolve?.(count.total);
         options.occlusionCounted?.();
         if (count.endedAt !== null && count.replayedAt !== null)
         {
-            const origin = typeof performance === 'undefined' ? 0 : performance.timeOrigin;
-            occlusionTrace.push([origin + count.endedAt, origin + count.replayedAt,
-                origin + clock()]);
-            if (occlusionTrace.length > 64)
+            if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
             {
-                occlusionTrace.shift();
+                const origin = typeof performance === 'undefined' ? 0 : performance.timeOrigin;
+                occlusionTrace.push([origin + count.endedAt, origin + count.replayedAt,
+                    origin + clock()]);
+                if (occlusionTrace.length > 64)
+                {
+                    occlusionTrace.shift();
+                }
             }
             const toReplay = count.replayedAt - count.endedAt;
             const gpu = clock() - count.replayedAt;
@@ -3999,13 +4022,16 @@ export function createRenderer(options){
     };
     /** @returns {any} a count a BEGIN, or an END with no BEGIN, starts */
     const occlusionCount = ()=>{
-        /** @type {any} */
-        const count = { total: 0, outstanding: 0, ended: false, value: null, recording: null,
-            endedAt: null, replayedAt: null };
-        count.settled = new Promise(resolve=>{
+        return { total: 0, outstanding: 0, ended: false, value: null, recording: null,
+            endedAt: null, replayedAt: null, countedIn: null, settled: null, resolve: null };
+    };
+    /** When a count is there, for a program that waits for it: made for one that asks.
+     * @param {any} count */
+    const whenSettled = count=>{
+        count.settled ??= new Promise(resolve=>{
             count.resolve = resolve;
         });
-        return count;
+        return count.settled;
     };
     /** @type {Map<string, any>} one blank texture per dimension a binding may want */
     const placeholders = new Map();
@@ -7481,7 +7507,7 @@ export function createRenderer(options){
         const extra = extraSurfacesOf(model, target);
         const pass = { kind: 'pass', target, depth, extra, clearColor, clearDepth, clearStencil,
             clear: clearColor !== undefined, clearValue: clearColor,
-            depthStencilAttachment: undefined, readsDepth: false,
+            depthStencilAttachment: undefined, readsDepth: false, occlusion: false,
             targetId: liveDump ? textures.get(model.renderTarget)?.id ?? '' : undefined };
         frame.commands.push(pass);
         frame.pass = pass;
@@ -9447,9 +9473,11 @@ export function createRenderer(options){
         pass.endOcclusionQuery();
         occlusion.slots[slot] = countingQuery;
         occlusion.areas[slot] = drawArea;
-        if (!occlusion.touched.has(countingQuery))
+        occlusion.used = slot + 1;
+        if (countingQuery.countedIn !== occlusion)
         {
-            occlusion.touched.add(countingQuery);
+            countingQuery.countedIn = occlusion;
+            occlusion.touched[occlusion.touching++] = countingQuery;
             countingQuery.outstanding++;
         }
     };
@@ -11934,7 +11962,7 @@ export function createRenderer(options){
             {
                 this.submit();
             }
-            return { state: 'pending', settled: count.settled };
+            return { state: 'pending', settled: whenSettled(count) };
         },
 
         /** @returns {Promise<void>} settled when this frame has been submitted */
@@ -12962,24 +12990,28 @@ export function createRenderer(options){
      * next frame replays meanwhile, and a count is settled once every frame it counted in has.
      *
      * @param {() => Promise<number[]>} counted
-     * @param {{ slots: any[], areas: number[], touched: Set<any> }} occlusion
+     * @param {ReturnType<typeof countedFrame>} occlusion
      */
-    function countLater(counted, { slots, areas, touched }){
+    function countLater(counted, occlusion){
         counted().then(samples=>{
-            samples.forEach((value, slot)=>{
-                if (slots[slot])
-                {
-                    slots[slot].total += countedSamples(value, areas[slot] ?? 0);
-                }
-            });
-            for (const count of touched)
+            for (let slot = 0; slot < samples.length; slot++)
             {
+                if (occlusion.slots[slot])
+                {
+                    occlusion.slots[slot].total += countedSamples(samples[slot],
+                        occlusion.areas[slot]);
+                }
+            }
+            for (let index = 0; index < occlusion.touching; index++)
+            {
+                const count = occlusion.touched[index];
                 count.outstanding--;
                 if (count.ended && count.outstanding === 0)
                 {
                     settleOcclusion(count);
                 }
             }
+            doneCounting(occlusion);
         }).catch(failure);
     }
 
@@ -13143,8 +13175,7 @@ export function createRenderer(options){
         // and then every pass of it can: a BEGIN may land in any of them.
         const counts = again === null && (countingQuery !== null
             || recorded.occlusion);
-        /** @type {{ slots: any[], areas: number[], touched: Set<any> } | null} */
-        const occlusion = counts ? { slots: [], areas: [], touched: new Set() } : null;
+        const occlusion = counts ? countedFrames.pop() ?? countedFrame() : null;
         frameOcclusion = occlusion;
         /** @type {(() => Promise<number[]>) | null} */
         let counted = null;
@@ -13158,7 +13189,7 @@ export function createRenderer(options){
         {
             replayInto(frame, recorded, surface,
                 again?.cut ?? -1);
-            if (occlusion && occlusion.touched.size > 0)
+            if (occlusion && occlusion.touching > 0)
             {
                 counted = frame.occlusionResults();
             }
@@ -13238,6 +13269,10 @@ export function createRenderer(options){
         if (counted && occlusion)
         {
             countLater(counted, occlusion);
+        }
+        else if (occlusion)
+        {
+            doneCounting(occlusion);
         }
         return read && checks ? readChecks(recorded, checks, read, shot) : shot?.();
     }
@@ -13357,9 +13392,8 @@ export function createRenderer(options){
      * @param {any} frame @param {any} descriptor
      */
     function countingPass(frame, descriptor){
-        return frame.beginPass(frameOcclusion
-            ? { ...descriptor, occlusion: true }
-            : descriptor);
+        descriptor.occlusion = frameOcclusion !== null;
+        return frame.beginPass(descriptor);
     }
 
     /**
