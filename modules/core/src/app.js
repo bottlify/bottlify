@@ -101,6 +101,7 @@ import { processMemories } from './process/memories.js';
 import { processSound } from './process/sound.js';
 import { classServers } from './process/servers.js';
 import { CLOCK_CREDIT_CAP_MS } from './system/guest-time.js';
+import { HOST_MS, hostNow, readHost } from './system/host-clock.js';
 import { IDLE_LOOK_MS, parkedCallers, runDeadlines } from './process/run-waits.js';
 import {
     ENGINE_CODE_BYTES, FIRST_PROCESS_ID, LONG_SPACE, STOPPED_CODE, isVirtual,
@@ -236,7 +237,15 @@ export const PENDING_YIELD_MS = 1;
  *     nothing the wait was there for.
  */
 export function pacedYield({ macrotask, now, intervalMs, signalled = ()=>false, counts }){
-    let rested = now();
+    // When the loop last came back, and the clock as it is read: by cells, as a fraction kept in
+    // a variable or handed back is an object made at every turn.
+    const cells = new Float64Array([now(), 0]);
+    const readClock = now === hostNow ? ()=>{
+        readHost();
+        cells[1] = HOST_MS[0];
+    } : ()=>{
+        cells[1] = now();
+    };
     let back = false;
     /** @param {YieldPending} pending */
     const trip = pending=>{
@@ -244,7 +253,16 @@ export function pacedYield({ macrotask, now, intervalMs, signalled = ()=>false, 
         // nothing; while other threads run it waits out PENDING_YIELD_MS, since a
         // trip a turn behind a loader running beside a thread parked on
         // Present was the largest host phase of a run (2.46 M trips in 1500 s).
-        const since = now() - rested;
+        if (now === hostNow)
+        {
+            // As the turn began, which is as good: the loop reads it there.
+            cells[1] = HOST_MS[0];
+        }
+        else
+        {
+            readClock();
+        }
+        const since = cells[1] - cells[0];
         const spun = pending.spun > 0 && !back;
         const look = spun || since >= PENDING_YIELD_MS && !back;
         back = false;
@@ -265,7 +283,8 @@ export function pacedYield({ macrotask, now, intervalMs, signalled = ()=>false, 
         return macrotask();
     };
     const resumed = ()=>{
-        rested = now();
+        readClock();
+        cells[0] = cells[1];
     };
     const waited = ()=>{
         back = true;
@@ -319,7 +338,7 @@ export function napOn(bell){
  * @returns {RunPacing}
  */
 export function pagePacing({ macrotask, hidden, lookMs = IDLE_LOOK_MS, yieldMs = PAGE_YIELD_MS,
-    now = ()=>performance.now(), signalled, nap = null, inbound })
+    now = hostNow, signalled, nap = null, inbound })
 {
     /** Turns kept on the thread and trips to the event loop, by why. @type {Record<string, number>} */
     const counts = {};

@@ -12,6 +12,7 @@
 
 import { bufferReaching } from '@bottlify/cellar';
 import { PAGE_YIELD_MS, pagePacing } from '../app.js';
+import { hostNow } from '../system/host-clock.js';
 import { ringPacing } from './ring-pacing.js';
 
 /**
@@ -39,7 +40,7 @@ export const WORKER_YIELD_MS = 4;
  * @returns {Pick<AppOptions, 'pacing' | 'cork'>}  what the run is given
  */
 export function enginePacing({ run, link, turn, concurrency = 1, threaded, hidden,
-    now = ()=>performance.now(), cork })
+    now = hostNow, cork })
 {
     const yieldMs = threaded ? WORKER_YIELD_MS : PAGE_YIELD_MS;
     if (concurrency <= 1)

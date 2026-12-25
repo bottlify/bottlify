@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createMessageQueue } from '../layers/win32/user32/messages.js';
-import { dueEvery, runDeadlines } from './run-waits.js';
+import { runDeadlines } from './run-waits.js';
 
 /** The machine's deadlines over the window half's own queue, at a time the test sets. */
 function machine(){
@@ -54,17 +54,4 @@ test('the soonest of a thread\'s wait, a timer and a device\'s look bounds a wai
     assert.equal(nextDeadlineMs(), 10, 'a device is looked at every 10 ms');
     idlers.asking = 0;
     assert.equal(nextDeadlineMs(), 10);
-});
-
-test('what is due every so often is due at once, and then by the clock it is given', ()=>{
-    let at = 5;
-    const due = dueEvery(1, ()=>at);
-    assert.equal(due(), true);
-    assert.equal(due(), false);
-    at = 5.9;
-    assert.equal(due(), false);
-    at = 6;
-    assert.equal(due(), true, 'from the time it was, not from the last ask');
-    at = 6.5;
-    assert.equal(due(), false);
 });

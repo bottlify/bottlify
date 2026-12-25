@@ -32,7 +32,8 @@
  *                                  [--file HOST=GUEST] [--save-files] [--session opfs]
  *                                  [--user-data-dir DIR] [--port N] [--store local] [--quota MB]
  *                                  [--prefetch]
- *                                  [--cpu-profile SECONDS] [--heap-profile [old]] [--as-shipped]
+ *                                  [--cpu-profile SECONDS] [--heap-profile [old] [--heap-only]]
+ *                                  [--as-shipped]
  *                                  [--profile-load]  (the window ends as the load does)
  *                                  [--copies] [--copies-from SECONDS] [--copies-same]
  *                                  [--heap-walk [SECONDS]]
@@ -449,6 +450,7 @@ function parse(argv){
         // native code that holds it, sampled from the page's load (`native-heap.mjs`); its
         // frames have names in the Electron build of tools/run/electron-sym.mjs.
         nativeHeap: number('--native-heap', 0),
+        heapOnly: argv.includes('--heap-only'),
         heapProfile: argv.includes('--heap-profile')
             ? argv[argv.indexOf('--heap-profile') + 1] === 'old' ? 'old' : 'all'
             : null,
@@ -2902,7 +2904,8 @@ export async function game(options){
             pressure: options.memoryPressure };
         /** @type {Awaited<ReturnType<typeof profileWorkers>> | null} */
         const profiler = options.cpuProfile > 0 && options.worker
-            ? await profileWorkers(cdp, sessionId, { heap: options.heapProfile }) : null;
+            ? await profileWorkers(cdp, sessionId, { heap: options.heapProfile,
+                cpu: !options.heapOnly }) : null;
         const copies = options.copies
             ? await watchCopies(cdp, sessionId, { allocations: options.allocations,
                 same: options.copiesSame }) : null;

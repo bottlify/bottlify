@@ -18,8 +18,9 @@ import { buffersTable } from '../system/buffers.js';
 import { toBase64 } from '../system/base64.js';
 import { captureTrace, formatTrace } from '../trace.js';
 import {
-    IDLE_LOOK_MS, SOUND_PUMP_MS, answerSoon, answeringWhile, dueEvery, idleWait,
+    IDLE_LOOK_MS, SOUND_PUMP_MS, answerSoon, answeringWhile, idleWait,
 } from './run-waits.js';
+import { HOST_MS, hostNow, readHost } from '../system/host-clock.js';
 import { ROUND, idleRounds, reasonOf } from './idle-rounds.js';
 
 /** What `run` rejects with once it was stopped: no failure, so no trace and no event. */
@@ -220,11 +221,26 @@ export function processController(deps){
         async run({ maxTurns = Infinity, timeoutMs = null } = {}){
             stopAsked.value = false;
             let worked = 0;
-            const startedAt = performance.now();
+            /** When the run began and the sound was last pumped, and the clock as read: cells, as a
+             * fraction in a variable of this function is an object each time it moves. */
+            const times = new Float64Array([performance.now(), -Infinity, 0]);
+            const [BEGAN, PUMPED, AT] = [0, 1, 2];
+            const readClock = pacing.now === undefined || pacing.now === hostNow ? ()=>{
+                times[AT] = HOST_MS[0];
+            } : ()=>{
+                times[AT] = pacing.now();
+            };
             // Read at the top of a turn, where a bounded wait has just
             // returned: a machine sleeping between looks overruns by one
             // look at most.
-            const expired = ()=>timeoutMs !== null && performance.now() - startedAt >= timeoutMs;
+            const expired = ()=>{
+                if (timeoutMs === null)
+                {
+                    return false;
+                }
+                readHost();
+                return HOST_MS[0] - times[BEGAN] >= timeoutMs;
+            };
             // How many turns in a row have retired nothing. This is what tells
             // a machine waiting on its own next instruction from one waiting on
             // the host, which are the same shape from here and want opposite
@@ -239,7 +255,6 @@ export function processController(deps){
              * @type {number | null}
              */
             let othersRung = null;
-            const pumpDue = dueEvery(SOUND_PUMP_MS, pacing.now ?? (()=>performance.now()));
             const noteLook = ()=>{
                 idlers.looked[0] = clock.virtualTime();
             };
@@ -252,7 +267,7 @@ export function processController(deps){
             const wakes = [];
             const until = { timer: false, sleep: false, deadlineMs: /** @type {number | null} */ (null),
                 wakes };
-            const idle = { ...pending, others: false, ready: false };
+            const idle = { ...pending, others: false, ready: false, runnable: false };
             const guest = { instructions: 0 };
             /** What the wait under way was handed to end it, by its reason (`idle-rounds.js`).
              * @type {number} */
@@ -310,7 +325,10 @@ export function processController(deps){
                     // pump, the cursors, the polls -- is the program's time as
                     // much as the slice was, and it is credited before the
                     // sound is pumped so that a cursor read there is current.
-                    creditClock();
+                    // The clock is read here, as a slice begins and as it ends, and no more:
+                    // each read is an object, and a turn asked nine times.
+                    readHost();
+                    creditClock(undefined, false);
 
                     // So that a host function suspended on a guest callback goes on
                     // between turns. Only while a call is suspended: an await is some
@@ -343,11 +361,16 @@ export function processController(deps){
                     // for a deadline can turn tens of thousands of times a second.
                     // Pumping a full ring each turn took 8 % of a game's thread.
                     const sound = soundOutput();
-                    if (sound && pumpDue())
+                    if (sound)
                     {
-                        journal.begin('pump', journal.PhaseKind.HOST);
-                        sound.pump();
-                        journal.end('pump');
+                        readClock();
+                        if (times[AT] - times[PUMPED] >= SOUND_PUMP_MS)
+                        {
+                            times[PUMPED] = times[AT];
+                            journal.begin('pump', journal.PhaseKind.HOST);
+                            sound.pump();
+                            journal.end('pump');
+                        }
                     }
                     if (turnYield)
                     {
@@ -449,7 +472,8 @@ export function processController(deps){
                     // What came by now - an answer in the yield, a message a caller found -
                     // rang before the wait: its thread is ready, and nothing would end the
                     // wait but the look. Not twice running for one that then ran nothing.
-                    idle.ready = spun > 0 && !idle.ready && kernel.threadReady();
+                    idle.runnable = kernel.threadReady();
+                    idle.ready = spun > 0 && !idle.ready && idle.runnable;
                     const wait = idleWait(idle);
                     if (wait)
                     {
@@ -504,7 +528,8 @@ export function processController(deps){
                         until.timer = wait.timer;
                         until.sleep = wait.timer;
                         until.deadlineMs = nextDeadlineMs();
-                        rounds.waited(reasonOf(await pacing.wait(until), until.deadlineMs, wake));
+                        rounds.waited(reasonOf(await pacing.wait(until), until.deadlineMs, wake,
+                            wait.timer));
                         // This time passed for the guest too, and it is the only
                         // time nothing credits. A thread suspended on a host call
                         // is parked on `hlt` and still counts as runnable, so the
@@ -644,7 +669,8 @@ export function processController(deps){
                     // its own work took, and on a machine this slow that really is
                     // the wall time. A slow machine is a slow machine; a machine
                     // where no time passes is a broken one.
-                    creditClock();
+                    // Its mirrors in the guest's memory hear of it as the next turn begins.
+                    creditClock(undefined, !step.ran, false);
 
                     if (step.ran)
                     {

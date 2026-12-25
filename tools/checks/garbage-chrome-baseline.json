@@ -990,6 +990,7 @@
      "(anonymous) modules/core/src/layers/win32/kernel32/vfs.js": 50.3,
      "allocate modules/core/src/layers/win32/kernel32/guest-heap.js": 11.4,
      "backRange modules/core/src/layers/cpu/internal/cork-host.js": 19.7,
+     "byBackslashes modules/core/src/layers/win32/kernel32/path-text.js": 104,
      "close modules/core/src/layers/filesystem/internal/handles.js": 43.1,
      "compacted modules/core/src/layers/win32/kernel32/heap.js": 0.0738,
      "deviceName modules/core/src/layers/filesystem/internal/paths.js": 97,

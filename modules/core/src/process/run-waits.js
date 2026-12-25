@@ -190,25 +190,6 @@ export function answeringWhile(bell, answer){
 const ANSWERING_LOOK_MS = 2;
 
 /**
- * Consecutive turns retiring no guest instruction at all before the run loop
- * stops spinning on the event loop and waits on a timer instead.
- *
- * Both waits are needed and neither will do alone. A machine whose threads are
- * running while one of its calls is parked has to come back at once, because
- * the turn after this one is real work -- and a zero timeout is clamped to four
- * milliseconds, and to more once they nest, which is that much wall clock per
- * turn for nothing. A machine where nothing ran at all has nothing to come back
- * to: only the host can change its mind, and spinning until it does burns a
- * processor to arrive no sooner while starving the very I/O it is waiting on.
- *
- * So the loop spins while the guest is still getting work done and backs off
- * once it stops. The count is small because of which way it is worse to be
- * wrong: a few spare turns cost microseconds and one turn too many on a timer
- * costs milliseconds.
- */
-const IDLE_SPINS_BEFORE_TIMER = 4;
-
-/**
  * How long the run loop sleeps between looks when nothing can run, unless
  * something wakes it sooner.
  *
@@ -236,26 +217,6 @@ export const IDLE_LOOK_MS = 4;
 export const SOUND_PUMP_MS = 1;
 
 /**
- * Whether `everyMs` has passed since the last time it had, asked at each turn. Apart from the
- * loop, which is suspended at every await: a fraction it holds is a number made each time.
- *
- * @param {number} everyMs @param {() => number} now
- * @returns {() => boolean}
- */
-export function dueEvery(everyMs, now){
-    const last = Float64Array.of(-Infinity);
-    return ()=>{
-        const at = now();
-        if (at - last[0] < everyMs)
-        {
-            return false;
-        }
-        last[0] = at;
-        return true;
-    };
-}
-
-/**
  * What the run loop is waiting on when it cannot go straight on, and how.
  *
  * A range request, a message queue with nothing in it, and some other host call
@@ -269,12 +230,15 @@ export function dueEvery(everyMs, now){
  * @param {number} state.suspended  Host calls suspended on the host, the
  *     callers parked on the guest's own queue left out.
  * @param {number} state.spun       Turns in a row that retired no instruction.
+ * @param {boolean} [state.runnable]  A thread can run now.
  * @param {boolean} [state.others]  The process's other executors still run its
  *     threads, the last turn having left without waiting for them.
- * @param {boolean} [state.ready]  A thread can run now, and the last turn did not have it.
+ * @param {boolean} [state.ready]  One can, and the last turn did not have it.
  * @returns {{ phase: string, timer: boolean } | null} null to go straight on.
  */
-export function idleWait({ fetching, idlers, suspended, spun, others = false, ready = false }){
+export function idleWait({ fetching, idlers, suspended, spun, others = false, ready = false,
+    runnable = false })
+{
     if (ready || idlers === 0 && suspended === 0)
     {
         return null;
@@ -286,10 +250,12 @@ export function idleWait({ fetching, idlers, suspended, spun, others = false, re
     {
         return null;
     }
-    // A turn the others ran retired nothing here and still resets the count:
-    // with a call waiting on the host, the loop would come straight back for
-    // as long as they run. Their bell ends the wait as the answer does.
-    const timer = spun >= IDLE_SPINS_BEFORE_TIMER || others && suspended > 0;
+    // With a thread to run the next turn is work, and the host is only given the event loop on
+    // the way. With none, or one that retired nothing, the loop sleeps at once: whatever it
+    // waits for ends the sleep itself - the answer, the bytes, the others' bell, the run's.
+    // A turn the others ran retired nothing here and does not count as spun: with a call
+    // waiting on the host, it is their bell that is waited for, or the answer.
+    const timer = !runnable || spun > 0 || others && suspended > 0;
     const on = fetching > 0 ? 0 : idlers > 0 ? 2 : 4;
     return IDLE_WAITS[on + (timer ? 1 : 0)];
 }
