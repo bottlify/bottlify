@@ -15,6 +15,7 @@ import assert from 'node:assert/strict';
 import { blockState, interpret } from '../interp.js';
 import { blockState64, interpret64 } from '../interp64.js';
 import { createCorkRuntime } from '../runtime/runtime.js';
+import { memoryTranslationStore } from '../runtime/cache.js';
 import { ownLayout, pagesFor, tablesSize } from '../runtime/layout.js';
 
 const [CODE, FAR, PUSHES, DATA, HLT] = [0x1000, 0x1100, 0x1200, 0x2000, 0xf4];
@@ -45,13 +46,13 @@ const absolute = (long, [op, modrm], a)=>(long ? [op, modrm - 1, 0x25, ...at(a)]
 /**
  * H: dec ecx; jz done; call FAR; the body; jmp H; done: fst dword [DATA]; hlt
  *
- * @param {boolean} long @param {number[]} body
+ * @param {boolean} long @param {number[]} body @param {number[]} [end]  for the `fst`
  */
-function loop(long, body){
+function loop(long, body, end = absolute(long, [0xd9, 0x15], DATA)){
     const call = absolute(long, [0xff, 0x15], DATA + 16);
     const code = [0xff, 0xc9, 0x74, call.length + body.length + 2, ...call, ...body, 0xeb, BACK];
     return [...code.map((byte, k)=>(byte === BACK ? 255 - k : byte)),
-        ...absolute(long, [0xd9, 0x15], DATA), HLT];
+        ...end, HLT];
 }
 
 /**
@@ -59,8 +60,10 @@ function loop(long, body){
  *
  * @param {boolean} long @param {number[]} code
  * @param {boolean} translated  else on the interpreter alone
+ * @param {{ first?: number, store?: any }} [how]  the x87 top it begins at, and where its
+ *     translations are kept
  */
-async function leaves(long, code, translated){
+async function leaves(long, code, translated, { first = 0, store } = {}){
     const layout = ownLayout({ ramSize: 1 << 20, hashSlots: 1 << 16, bits: long ? 64 : 32 });
     const memory = new WebAssembly.Memory({ initial: pagesFor(layout, tablesSize(layout)) });
     const view = new DataView(memory.buffer);
@@ -72,6 +75,7 @@ async function leaves(long, code, translated){
     view.setUint32(layout.ramBase + DATA + 16, FAR, true);
     view.setUint32(layout.ramBase + DATA + 24, PUSHES, true);
     view.setUint8(layout.x87Empty, 0x80);
+    view.setUint8(layout.x87Top, first);
     view.setUint16(layout.x87Control, 0x37f, true);
     for (let k = 0; k < 7; k++)
     {
@@ -84,15 +88,20 @@ async function leaves(long, code, translated){
     const eip = ()=>view.getUint32(layout.eip, true);
     const top = ()=>view.getUint8(layout.x87Top);
     const runtime = createCorkRuntime({ memory, layout, read: address=>ram[address],
-        config: { callReturn: true, leafCalls: false, checkTransfers: true },
+        config: { callReturn: true, leafCalls: false, checkTransfers: true,
+            ...store && { store, bundleId: 'test' } },
         imports: { trap: ()=>0, rdtsc: ()=>0 } });
     if (translated)
     {
         // The same regions at another top beside them, in the module: no answer to which jumped.
-        runtime.noteHot(CODE, 2);
-        runtime.noteHot(CODE, 0);
+        runtime.noteHot(CODE, first + 2 & 7);
+        runtime.noteHot(CODE, first);
         runtime.noteHot(PUSHES, 0);
-        await runtime.translatePending();
+        for (let turns = 0; turns < 8; turns++)
+        {
+            await runtime.translatePending();
+            await new Promise(resolve=>setTimeout(resolve, 0));
+        }
     }
     const state = /** @type {any} */ (long ? blockState64 : blockState)({ memory, layout });
     let entered = 0;
@@ -116,7 +125,9 @@ async function leaves(long, code, translated){
         }
         state.syncOut();
     }
-    return { entered, checks: runtime.diagnostics().transferChecks, answer: {
+    const { transferChecks: checks, cacheHits } = runtime.diagnostics();
+    await runtime.flush?.();
+    return { entered, checks, cacheHits, answer: {
         stored: view.getFloat32(layout.ramBase + DATA, true), top: top(),
         empty: view.getUint8(layout.x87Empty), ecx: view.getUint32(register(1), true),
         edx: view.getUint32(register(2), true) } };
@@ -136,4 +147,23 @@ for (const long of [false, true])
             assert.ok((translated.checks?.checked.back ?? 0) > 0, 'back past the entry table');
         });
     }
+}
+
+for (const long of [false, true])
+{
+    test(`back to the head of a loop with no x87, stored by a run at another top, ${long ? 64 : 32
+    } bits`, async()=>{
+        const store = memoryTranslationStore();
+        const code = loop(long, [0x83, 0xf9, 5, 0x75, BACK], []); // cmp ecx, 5; jne H
+        for (const first of [3, 6])
+        {
+            const { answer } = await leaves(long, code, false, { first });
+            const { answer: found, checks, cacheHits } = await leaves(long, code, true,
+                { first, store });
+            assert.deepEqual(found, answer);
+            assert.deepEqual(checks?.first, []);
+            assert.ok((checks?.checked.back ?? 0) > 0, 'back past the entry table');
+            assert.equal((cacheHits ?? 0) > 0, first === 6, 'the second of what the first stored');
+        }
+    });
 }
