@@ -207,6 +207,8 @@ export function createDiagnostics(state){
     const CALL_SITES_CAP = 16384;
     const counts = {
         modules: 0, invalidations: 0, volatilePages: 0, dropped: 0, moduleBytes: 0,
+        // Bytes of modules taken ready, another executor's relinks left out.
+        readyBytes: 0,
         // Stores into code that changed none of the bytes a region on the page was made from.
         storesKept: 0,
         // Indirect call sites whose samples came due (`callTargets`), and why

@@ -1026,7 +1026,7 @@ export function createPublish(state, onPublished){
             batch.instances.set(source, made);
             if (made !== null)
             {
-                noteTaken(made);
+                noteTaken(made, relinked);
             }
             if (made !== null && (typeof source === 'string' || source instanceof Cut))
             {
@@ -1144,7 +1144,7 @@ export function createPublish(state, onPublished){
                 instance = instantiate(bytes, undefined, key) ?? undefined;
                 if (instance !== undefined)
                 {
-                    noteTaken(instance);
+                    noteTaken(instance, one.cached.linked === true);
                 }
                 if (instance !== undefined && cut)
                 {

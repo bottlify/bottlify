@@ -3450,8 +3450,13 @@ until one is worth opening; `cpu.eager` opens all as before, and the most stays 
 that spins without a call into the host cannot be told from one that computes: it may have one
 opened for nothing, and the report names it. It asked at first for three seconds running of a third
 each, and forgot all at the first below: one game's burst at its start, two to five seconds long,
-opened one at 7 s in one start and none till 48 s in another. What an opening costs is measured, on
-two games; the fade is chosen. *2026-12-25.*
+opened one at 7 s in one start and none till 48 s in another. What was lost does not tell a load
+from play: one game lost a quarter of each second in both, and by that alone one opened in the
+middle of every load. The code made does: ten seconds of two games' loads made 5 % and more of all
+made by then, of their play under 2 %, relinks left out; and code taken ready is none of it, or a
+second start would wait as the first. So one waits for that to fall under 4 %, two minutes at most,
+for a program that never stops making code. What an opening costs is measured, on two games; the
+fade and the two minutes are chosen. *2026-12-25.*
 
 **A329. User-mode scheduling is there in a 64-bit process and refuses.** Windows 7 to 10 on x64
 have kernel32's thirteen UMS functions. The engine does not let a program switch its own threads,

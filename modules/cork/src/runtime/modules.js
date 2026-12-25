@@ -813,8 +813,12 @@ export function createModules(state){
         get takenBytes(){ return takenBytes - elsewhere.taken; },
         get elsewhereBytes(){ return elsewhere.bytes; },
         /** An instance of a module read from the store or another runtime.
-         * @param {WebAssembly.Instance} instance */
-        noteTaken: instance=>taken.add(instance),
+         * @param {WebAssembly.Instance} instance
+         * @param {boolean} relinked  another executor's relink: old code again */
+        noteTaken(instance, relinked){
+            taken.add(instance);
+            counts.readyBytes += relinked ? 0 : instanceBytes.get(instance) ?? 0;
+        },
         compiledBytes,
         sharedModules,
         goneRegions,
