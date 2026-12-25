@@ -777,10 +777,11 @@ test('the flag liveness over a region is the walk of every instruction to a fixe
                 for (const precise of [false, true])
                 {
                     const plan = planFlags(blocks, edges, startOf, precise);
+                    const after = listOf(plan.after, startOf[blocks.length]);
                     assert.deepEqual({ liveIn: listOf(plan.liveIn, blocks.length),
                         out: listOf(plan.out, blocks.length),
-                        after: Array.from(plan.after, flags=>flags & 0x7fff),
-                        live: Array.from(plan.after, flags=>flags >>> 15) },
+                        after: after.map(flags=>flags & 0x7fff),
+                        live: after.map(flags=>flags >>> 15) },
                     walked(blocks, precise));
                 }
             }
