@@ -35,6 +35,7 @@
  */
 
 import { decodeJpeg, readJpegHeader } from './jpeg.js';
+import { wholeAddress } from '../../../system/address.js';
 import { utf8 } from '../../../system/text.js';
 
 const OFFSET = {
@@ -368,28 +369,28 @@ export function createIjlLibrary({ guest, allocate, warn }){
         ijlInit: {
             sig: 'IJLERR ijlInit(JPEG_CORE_PROPERTIES* jcprops)',
             handler: ([props])=>{
-                if (props === 0)
+                if ((props >>> 0) === 0)
                 {
                     return IJL.INVALID_JPEG_PROPERTIES;
                 }
                 // The DIB and JPEG halves start empty and the quality at the
                 // library's default; a caller reads back what it did not set.
-                guest().fill(props, 0, OFFSET.jquality + 4);
-                guest().set32(props + OFFSET.jquality, 75);
-                open.set(props, { header: null });
+                guest().fill(wholeAddress(props), 0, OFFSET.jquality + 4);
+                guest().set32(wholeAddress(props) + OFFSET.jquality, 75);
+                open.set(wholeAddress(props), { header: null });
                 return IJL.OK;
             },
         },
         ijlFree: {
             sig: 'IJLERR ijlFree(JPEG_CORE_PROPERTIES* jcprops)',
             handler: ([props])=>{
-                open.delete(props);
+                open.delete(wholeAddress(props));
                 return IJL.OK;
             },
         },
         ijlRead: {
             sig: 'IJLERR ijlRead(JPEG_CORE_PROPERTIES* jcprops, IJLIOTYPE iotype)',
-            handler: ([props, iotype])=>read(props, iotype | 0),
+            handler: ([props, iotype])=>read(wholeAddress(props), iotype | 0),
         },
         ijlWrite: {
             sig: 'IJLERR ijlWrite(JPEG_CORE_PROPERTIES* jcprops, IJLIOTYPE iotype)',

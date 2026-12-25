@@ -12,6 +12,7 @@ import { fakeHandles, fakeMemory, fakeVolume } from './harness.test.js';
 import { guestWindow } from './guest-window.fixture.js';
 import { heapGuest } from '../common/guest.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
+import { liesIn } from '../../../system/buffer-now.js';
 
 const O_RDONLY = 0x0000;
 const O_WRONLY = 0x0001;
@@ -829,7 +830,7 @@ test('without a handle table the two are not exported', ()=>{
 test('every entry is cdecl with the argument count it reads', ()=>{
     const { fns } = build();
     const expected = {
-        _open: 8, _close: 4, _read: 12, _write: 12, _lseek: 12, _fstat: 8, _stat: 8,
+        _open: 12, _close: 4, _read: 12, _write: 12, _lseek: 12, _fstat: 8, _stat: 8,
         _setmode: 8, _tell: 4, _eof: 4, _filelength: 4,
     };
     for (const [name, argBytes] of Object.entries(expected))
@@ -1032,7 +1033,7 @@ test('_wopen, _sopen and _wsopen open as _open does, the share flag ignored', ()
         0x40, 0x180]), 5);
     assert.ok('C:\\game\\new.bin' in files.files && 'C:\\game\\new2.bin' in files.files);
     assert.deepEqual([argBytesOf(fns._wopen), argBytesOf(fns._sopen), argBytesOf(fns._wsopen)],
-        [8, 12, 12]);
+        [12, 16, 16]);
     assert.equal(fns._wopen.handler([memory.putWide('C:\\game\\none.bin'), O_RDONLY, 0]), -1);
     assert.deepEqual(errno, [ENOENT]);
 });
@@ -1377,7 +1378,7 @@ test('a stream consumes its Cellar window directly and a pending fill cannot out
         const fd = fns._open.handler([memory.put('C:\\game\\a.txt'), O_RDONLY | O_BINARY, 0]);
         const descriptor = /** @type {any} */ (descriptors.get(fd));
         const first = await descriptors.pull(descriptor, 64, true);
-        assert.equal(first.buffer, run.memory.buffer);
+        assert.ok(liesIn(first, run.memory));
         assert.equal(run.count(), 1);
         const second = await descriptors.pull(descriptor, 64, true);
         assert.equal(String.fromCharCode(...second), 'second line\n');

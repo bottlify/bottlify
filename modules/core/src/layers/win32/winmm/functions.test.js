@@ -6,7 +6,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { soundMemory } from '../../audio/output/sound.fixture.js';
+import { setFlagsFromString } from 'node:v8';
+import { playedIn, ringOf, soundMemory } from '../../audio/output/sound.fixture.js';
 import { bytesMadeIn } from '../../graphics/opengl/allocation-by-file.fixture.js';
 import { guestOver } from '../common/guest.fixture.js';
 import { createWinmmFunctions } from './functions.js';
@@ -109,7 +110,7 @@ const WHDR_INQUEUE = 16;
  */
 async function deviceOf(mixer){
     const mix = await import('../../audio/output/mix.js');
-    const played = mix.playedTable(mixer.table);
+    const played = playedIn(mixer.table);
     return {
         /** @param {number} frames */
         read(frames){
@@ -553,6 +554,36 @@ test('a turn with no device open, or one with nothing queued, makes nothing', as
     }
 });
 
+test('a notice told at once makes nothing to wait by', async t=>{
+    // As a program that plays has it, some hundred notices a second: run ten thousand at a time
+    // `tell` is compiled at once, and V8's last compiler leaves out what it need not make.
+    setFlagsFromString('--no-opt');
+    setFlagsFromString('--no-maglev');
+    t.after(()=>{
+        setFlagsFromString('--opt');
+        setFlagsFromString('--maglev');
+    });
+    const TURNS = 2000;
+    const m = machine();
+    let told = 0;
+    m.host.notify = ()=>{
+        told++;
+    };
+    const device = opened(m, CALLBACK_EVENT, 0x88);
+    const at = header(m, device, 0x300, BYTES_PER_SECOND / 100);
+    let rounds = 0;
+    const made = await bytesMadeIn('winmm/functions.js', ()=>{
+        for (let turn = 0; turn < TURNS; turn++, rounds++)
+        {
+            m.winmm.waveOutWrite.handler([device, at, 32]);
+            m.tick(11);
+            m.pulse();
+        }
+    }, { named: ['flush', 'tell'] });
+    assert.ok(told >= rounds, `${told} buffers told of in ${rounds} rounds`);
+    assert.ok(made / TURNS < 16, `${made / TURNS} bytes a notice`);
+});
+
 test('a turn of a device that plays and owes nothing makes nothing', async()=>{
     const TURNS = 10_000;
     const { createMixer } = await import('../../audio/output/mixer.js');
@@ -829,10 +860,9 @@ test('a callback nobody can deliver is reported as owed, not as delivered', ()=>
 
 test('waveOut expands mu-law across the last byte in a mixer slot', async()=>{
     const { createMixer } = await import('../../audio/output/mixer.js');
-    const { tableViews } = await import('../../audio/output/mix.js');
     const mixer = createMixer({ made: soundMemory() });
     const track = mixer.open({ sampleRate: 48000, channels: 1, bitsPerSample: 16 });
-    const { pcm, ring } = tableViews(mixer.table).slots[track.slot];
+    const { pcm, ring } = ringOf(mixer.table, track.slot);
     const end = pcm.length - 1;
     track.write(new Uint8Array(end));
     ring.consume(end);
@@ -1614,12 +1644,12 @@ for (const [why, held] of /** @type {const} */ ([['every slot of the output held
 {
     test(`waveOut gives back a second of buffers in a second, ${why}`, async()=>{
         const { createMixer } = await import('../../audio/output/mixer.js');
-        const { SLOTS, mixBlock, playedTable } = await import('../../audio/output/mix.js');
+        const { SLOTS, mixBlock } = await import('../../audio/output/mix.js');
         const memory = new Uint8Array(0x10000);
         let clock = 0;
         const guest = guestOver(memory);
         const mixer = createMixer({ made: soundMemory(), sampleRate: 48000, now: ()=>clock });
-        const played = playedTable(mixer.table);
+        const played = playedIn(mixer.table);
         Array.from({ length: held ? SLOTS : 0 }, ()=>mixer.open({ sampleRate: 48000,
             channels: 2, bitsPerSample: 16 }));
         const wave = /** @type {any} */ (createWinmmFunctions({ guest, now: ()=>clock,

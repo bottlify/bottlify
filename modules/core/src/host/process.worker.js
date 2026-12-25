@@ -179,7 +179,7 @@ export async function serveProcess(start, here, handlers, link, built, loans){
     {
         throw new Error('a process in a worker of its own is started without the run\'s cache');
     }
-    const cacheOwners = remoteCache(cache, link);
+    const cacheOwners = remoteCache(cache, link, here.pages);
     // Its tables are placed before it has a space: room for them is made by this thread, as
     // those that hold the RAM may all sleep, its parent among them.
     await here.givesRoom(cacheOwners.pageFile);

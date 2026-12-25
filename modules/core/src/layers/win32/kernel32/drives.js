@@ -393,7 +393,7 @@ export function createDriveFunctions(host){
             + 'LPDWORD lpTotalNumberOfClusters)',
         /** @param {number[]} args */
         handler: ([path, sectorsPerCluster, bytesPerSector, freeClusters, totalClusters])=>{
-            const root = rootOf(path === 0 ? null : readPath(path));
+            const root = rootOf(path === 0 ? null : readPath(wholeAddress(path)));
             if (root === null || !known(root))
             {
                 host.setLastError(ERROR_PATH_NOT_FOUND);
@@ -402,17 +402,17 @@ export function createDriveFunctions(host){
             const disc = discAt(root);
             if (disc)
             {
-                writeDwordIf(sectorsPerCluster, 1);
-                writeDwordIf(bytesPerSector, DISC_SECTOR);
-                writeDwordIf(freeClusters, 0);
-                writeDwordIf(totalClusters,
+                writeDwordIf(wholeAddress(sectorsPerCluster), 1);
+                writeDwordIf(wholeAddress(bytesPerSector), DISC_SECTOR);
+                writeDwordIf(wholeAddress(freeClusters), 0);
+                writeDwordIf(wholeAddress(totalClusters),
                     Math.ceil((disc.size ?? 0) / DISC_SECTOR));
                 return 1;
             }
-            writeDwordIf(sectorsPerCluster, SECTORS_PER_CLUSTER);
-            writeDwordIf(bytesPerSector, BYTES_PER_SECTOR);
-            writeDwordIf(freeClusters, FREE_CLUSTERS);
-            writeDwordIf(totalClusters, TOTAL_CLUSTERS);
+            writeDwordIf(wholeAddress(sectorsPerCluster), SECTORS_PER_CLUSTER);
+            writeDwordIf(wholeAddress(bytesPerSector), BYTES_PER_SECTOR);
+            writeDwordIf(wholeAddress(freeClusters), FREE_CLUSTERS);
+            writeDwordIf(wholeAddress(totalClusters), TOTAL_CLUSTERS);
             return 1;
         },
     });
@@ -453,7 +453,7 @@ export function createDriveFunctions(host){
             + 'PULARGE_INTEGER lpTotalNumberOfBytes, PULARGE_INTEGER lpTotalNumberOfFreeBytes)',
         /** @param {number[]} args */
         handler: ([path, available, total, free])=>{
-            const { root, error } = folderAt(path === 0 ? null : readPath(path));
+            const { root, error } = folderAt(path === 0 ? null : readPath(wholeAddress(path)));
             if (error !== 0)
             {
                 host.setLastError(error);
@@ -468,9 +468,9 @@ export function createDriveFunctions(host){
                 }
             };
             const disc = discAt(root);
-            writeQwordIf(available, disc ? 0 : FREE_BYTES);
-            writeQwordIf(total, disc ? disc.size ?? 0 : VOLUME_BYTES);
-            writeQwordIf(free, disc ? 0 : FREE_BYTES);
+            writeQwordIf(wholeAddress(available), disc ? 0 : FREE_BYTES);
+            writeQwordIf(wholeAddress(total), disc ? disc.size ?? 0 : VOLUME_BYTES);
+            writeQwordIf(wholeAddress(free), disc ? 0 : FREE_BYTES);
             return 1;
         },
     });
@@ -584,11 +584,11 @@ export function createDriveFunctions(host){
      * @param {boolean} wide
      */
     const fits = (buffer, room, text, wide)=>{
-        if (buffer === 0 || text.length + 1 > room)
+        if ((buffer >>> 0) === 0 || text.length + 1 > (room >>> 0))
         {
             return false;
         }
-        guest.setText(buffer, text, wide);
+        guest.setText(wholeAddress(buffer), text, wide);
         return true;
     };
 
@@ -609,14 +609,14 @@ export function createDriveFunctions(host){
             sig: 'BOOL DefineDosDevice(DWORD dwFlags, LPCTSTR lpDeviceName, LPCTSTR lpTargetPath)',
             /** @param {number[]} args */
             handler: ([flags, name, target])=>{
-                if (name === 0)
+                if (wholeAddress(name) === 0)
                 {
                     host.setLastError(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                const device = read(name);
+                const device = read(wholeAddress(name));
                 const key = device.toLowerCase();
-                const given = target === 0 ? null : read(target);
+                const given = wholeAddress(target) === 0 ? null : read(wholeAddress(target));
                 const path = given === null || (flags & DDD_RAW_TARGET_PATH) !== 0
                     ? given : `\\??\\${given.replace(/\//g, '\\')}`;
                 if ((flags & DDD_REMOVE_DEFINITION) !== 0)
@@ -676,7 +676,7 @@ export function createDriveFunctions(host){
                 + 'DWORD cchBufferLength)',
             /** @param {number[]} args */
             handler: ([handle, buffer, room])=>{
-                const rest = volumeFinds.get(handle);
+                const rest = volumeFinds.get(handle >>> 0);
                 if (rest === undefined)
                 {
                     host.setLastError(ERROR_INVALID_PARAMETER);
@@ -708,12 +708,12 @@ export function createDriveFunctions(host){
                 + 'LPTSTR lpszVolumeName, DWORD cchBufferLength)',
             /** @param {number[]} args */
             handler: ([point, buffer, room])=>{
-                if (room < VOLUME_NAME_LENGTH + 1)
+                if ((room >>> 0) < VOLUME_NAME_LENGTH + 1)
                 {
                     host.setLastError(ERROR_FILENAME_EXCED_RANGE);
                     return 0;
                 }
-                const text = point === 0 ? '' : read(point).replace(/\//g, '\\');
+                const text = wholeAddress(point) === 0 ? '' : read(wholeAddress(point)).replace(/\//g, '\\');
                 if (!text.endsWith('\\'))
                 {
                     host.setLastError(ERROR_INVALID_NAME);
@@ -756,8 +756,8 @@ export function createDriveFunctions(host){
                 + 'DWORD cchBufferLength)',
             /** @param {number[]} args */
             handler: ([name, buffer, room])=>{
-                const text = name === 0 ? '' : read(name);
-                if (text === '' || buffer === 0 || room === 0)
+                const text = wholeAddress(name) === 0 ? '' : read(wholeAddress(name));
+                if (text === '' || wholeAddress(buffer) === 0 || (room >>> 0) === 0)
                 {
                     host.setLastError(ERROR_INVALID_PARAMETER);
                     return 0;
@@ -769,14 +769,14 @@ export function createDriveFunctions(host){
                     return 0;
                 }
                 const path = found.path;
-                const answer = room >= path.length + 1 ? path
-                    : room === path.length ? path.slice(0, -1) : null;
+                const answer = (room >>> 0) >= path.length + 1 ? path
+                    : (room >>> 0) === path.length ? path.slice(0, -1) : null;
                 if (answer === null)
                 {
                     host.setLastError(ERROR_FILENAME_EXCED_RANGE);
                     return 0;
                 }
-                guest.setText(buffer, answer, wide);
+                guest.setText(wholeAddress(buffer), answer, wide);
                 return 1;
             },
         },
@@ -790,7 +790,7 @@ export function createDriveFunctions(host){
                 + 'LPTCH lpszVolumePathNames, DWORD cchBufferLength, PDWORD lpcchReturnLength)',
             /** @param {number[]} args */
             handler: ([name, buffer, room, needed])=>{
-                const text = name === 0 ? '' : read(name);
+                const text = wholeAddress(name) === 0 ? '' : read(wholeAddress(name));
                 if (!/^\\\\\?\\Volume\{[0-9a-f-]{36}\}\\$/i.test(text))
                 {
                     host.setLastError(ERROR_INVALID_NAME);
@@ -803,13 +803,13 @@ export function createDriveFunctions(host){
                     return 0;
                 }
                 const list = `${letter}:\\\0\0`;
-                writeDwordIf(needed, list.length);
-                if (buffer === 0 || room < list.length)
+                writeDwordIf(wholeAddress(needed), list.length);
+                if (wholeAddress(buffer) === 0 || (room >>> 0) < list.length)
                 {
                     host.setLastError(ERROR_MORE_DATA);
                     return 0;
                 }
-                guest.setText(buffer, list.slice(0, -1), wide);
+                guest.setText(wholeAddress(buffer), list.slice(0, -1), wide);
                 return 1;
             },
         },
@@ -899,7 +899,7 @@ export function createDriveFunctions(host){
     const isPipeHandle = handle=>{
         try
         {
-            return host.handles?.resolve(handle, 'pipe') != null;
+            return host.handles?.resolve(handle >>> 0, 'pipe') != null;
         }
         catch {
             return false;
@@ -916,7 +916,7 @@ export function createDriveFunctions(host){
         {
             try
             {
-                const path = host.handles?.resolve(handle, kind)?.path;
+                const path = host.handles?.resolve(handle >>> 0, kind)?.path;
                 if (typeof path === 'string' && /^[A-Za-z]:/.test(path))
                 {
                     return `${path[0].toUpperCase()}:\\`;
@@ -1016,10 +1016,10 @@ export function createDriveFunctions(host){
         handler: ([handle, block, out, length, kind])=>{
             /** @param {number} status @param {number} information */
             const report = (status, information)=>{
-                if (block !== 0)
+                if ((block >>> 0) !== 0)
                 {
                     overlappedResult(writeDwordIf, overlappedLayout(host.pointerSize),
-                        block, status, information);
+                        wholeAddress(block), status, information);
                 }
                 return status;
             };
@@ -1040,12 +1040,12 @@ export function createDriveFunctions(host){
                     `information class ${kind >>> 0} is not kept`);
                 return STATUS_INVALID_INFO_CLASS;
             }
-            if (length < found.fixed)
+            if ((length >>> 0) < found.fixed)
             {
                 return STATUS_INFO_LENGTH_MISMATCH;
             }
-            const stored = found.bytes.subarray(0, Math.min(found.bytes.length, length));
-            guest.setBytes(out, stored);
+            const stored = found.bytes.subarray(0, Math.min(found.bytes.length, length >>> 0));
+            guest.setBytes(wholeAddress(out), stored);
             return report(stored.length < found.bytes.length ? STATUS_BUFFER_OVERFLOW : 0,
                 stored.length);
         },
@@ -1066,15 +1066,15 @@ export function createDriveFunctions(host){
                 host.setLastError(ERROR_INVALID_PARAMETER);
                 return 0;
             }
-            const room = guest.u32(size);
+            const room = guest.u32(wholeAddress(size));
             if (buffer === 0 || COMPUTER_NAME.length + 1 > room)
             {
-                guest.set32(size, COMPUTER_NAME.length + 1);
+                guest.set32(wholeAddress(size), COMPUTER_NAME.length + 1);
                 host.setLastError(ERROR_BUFFER_OVERFLOW);
                 return 0;
             }
-            guest.setText(buffer, COMPUTER_NAME, wide);
-            guest.set32(size, COMPUTER_NAME.length);
+            guest.setText(wholeAddress(buffer), COMPUTER_NAME, wide);
+            guest.set32(wholeAddress(size), COMPUTER_NAME.length);
             return 1;
         },
     });
@@ -1094,21 +1094,21 @@ export function createDriveFunctions(host){
         /** @param {number[]} args */
         handler: ([type, buffer, size])=>{
             const format = type >>> 0;
-            if (format > 7 || size === 0)
+            if (format > 7 || (size >>> 0) === 0)
             {
                 host.setLastError(ERROR_INVALID_PARAMETER);
                 return 0;
             }
             const name = (format & 3) === 2 ? '' : COMPUTER_NAME;
-            const room = guest.u32(size);
-            if (buffer === 0 || name.length + 1 > room)
+            const room = guest.u32(wholeAddress(size));
+            if ((buffer >>> 0) === 0 || name.length + 1 > room)
             {
-                guest.set32(size, name.length + 1);
+                guest.set32(wholeAddress(size), name.length + 1);
                 host.setLastError(ERROR_MORE_DATA);
                 return 0;
             }
-            guest.setText(buffer, name, wide);
-            guest.set32(size, name.length);
+            guest.setText(wholeAddress(buffer), name, wide);
+            guest.set32(wholeAddress(size), name.length);
             return 1;
         },
     });
@@ -1133,7 +1133,7 @@ export function createDriveFunctions(host){
         handler: ([name, target, max])=>{
             let list;
             const defined = name === 0 ? undefined
-                : devices.get(readName(name).toLowerCase());
+                : devices.get(readName(wholeAddress(name)).toLowerCase());
             if (name === 0)
             {
                 list = [...letters().map(letter=>`${letter}:`),
@@ -1148,7 +1148,7 @@ export function createDriveFunctions(host){
             }
             else
             {
-                const found = /^([A-Za-z]):$/.exec(readName(name));
+                const found = /^([A-Za-z]):$/.exec(readName(wholeAddress(name)));
                 const letter = found ? found[1].toUpperCase() : null;
                 if (letter === null || !letters().includes(letter))
                 {
@@ -1158,12 +1158,12 @@ export function createDriveFunctions(host){
                 list = `${deviceOf(letter)}\0`;
             }
             list += '\0';
-            if (target === 0 || list.length > max)
+            if (target === 0 || list.length > (max >>> 0))
             {
                 host.setLastError(ERROR_INSUFFICIENT_BUFFER);
                 return 0;
             }
-            guest.setText(target, list.slice(0, -1), wide);
+            guest.setText(wholeAddress(target), list.slice(0, -1), wide);
             return list.length;
         },
     });
@@ -1184,11 +1184,11 @@ export function createDriveFunctions(host){
         handler: ([size, buffer])=>{
             const block = letters().map(letter=>`${letter}:\\\0`).join('');
             const needed = block.length + 1;
-            if (buffer === 0 || needed > size)
+            if (buffer === 0 || needed > (size >>> 0))
             {
                 return needed;
             }
-            guest.setText(buffer, block, wide);
+            guest.setText(wholeAddress(buffer), block, wide);
             return block.length;
         },
     });
@@ -1246,7 +1246,7 @@ export function createDriveFunctions(host){
             sig: 'BOOL FindVolumeClose(HANDLE hFindVolume)',
             /** @param {number[]} args */
             handler: ([handle])=>{
-                if (!volumeFinds.delete(handle))
+                if (!volumeFinds.delete(handle >>> 0))
                 {
                     host.setLastError(ERROR_INVALID_PARAMETER);
                     return 0;
@@ -1286,14 +1286,14 @@ export function createDriveFunctions(host){
             sig: 'UINT GetDriveTypeA(LPCSTR lpRootPathName)',
             /** @param {number[]} args */
             handler: ([path])=>driveType(
-                path === 0 ? null : guest.cstr(path, WHOLE_NAME)),
+                path === 0 ? null : guest.cstr(wholeAddress(path), WHOLE_NAME)),
         },
 
         GetDriveTypeW: {
             sig: 'UINT GetDriveTypeW(LPCWSTR lpRootPathName)',
             /** @param {number[]} args */
             handler: ([path])=>driveType(
-                path === 0 ? null : guest.wstr(path, WHOLE_NAME * 2)),
+                path === 0 ? null : guest.wstr(wholeAddress(path), WHOLE_NAME * 2)),
         },
 
         GetDiskFreeSpaceA: diskFreeSpace(address=>guest.cstr(address, WHOLE_NAME)),
@@ -1358,9 +1358,9 @@ export function createDriveFunctions(host){
                     }
                     guest.setText(wholeAddress(buffer), text, true);
                 }
-                writeDwordIf(serial, facts.serial);
-                writeDwordIf(componentLength, facts.component);
-                writeDwordIf(flags, facts.flags);
+                writeDwordIf(wholeAddress(serial), facts.serial);
+                writeDwordIf(wholeAddress(componentLength), facts.component);
+                writeDwordIf(wholeAddress(flags), facts.flags);
                 return 1;
             },
             natives: { NtQueryVolumeInformationFile: queryVolumeInformation },
@@ -1374,7 +1374,7 @@ export function createDriveFunctions(host){
             sig: 'BOOL SetVolumeLabelA(LPCSTR lpRootPathName, LPCSTR lpVolumeName)',
             /** @param {number[]} args */
             handler: ([path, name])=>{
-                const root = path === 0 ? '' : guest.cstr(path, WHOLE_NAME);
+                const root = path === 0 ? '' : guest.cstr(wholeAddress(path), WHOLE_NAME);
                 const letter = letterOf(root);
                 if (letter === null || !known(root))
                 {
@@ -1386,7 +1386,7 @@ export function createDriveFunctions(host){
                     host.setLastError(ERROR_WRITE_PROTECT);
                     return 0;
                 }
-                labels.set(letter, name === 0 ? '' : guest.cstr(name,
+                labels.set(letter, name === 0 ? '' : guest.cstr(wholeAddress(name),
                     WHOLE_NAME));
                 return 1;
             },

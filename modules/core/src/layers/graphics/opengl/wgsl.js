@@ -287,25 +287,28 @@ const COLOUR_MATERIAL_BIT = Object.freeze({ ambient: 1, diffuse: 2, specular: 4,
  * lighting that change its text. Null when the draw is unlit.
  *
  * @param {import('./pipeline.js').SceneLighting | null} lighting
+ * @param {LightingState} [into]  the record filled: a draw's own, kept
  * @returns {LightingState | null}
  */
-export function lightingStateOf(lighting){
+export function lightingStateOf(lighting, into = { lights: 0, localViewer: false,
+    normalise: false, separateSpecular: false, colourMaterial: 0 })
+{
     if (!lighting)
     {
         return null;
     }
     let colourMaterial = 0;
-    for (const property of lighting.colourMaterial ?? [])
+    for (let k = 0; k < (lighting.colourMaterial?.length ?? 0); k++)
     {
-        colourMaterial |= COLOUR_MATERIAL_BIT[property];
+        colourMaterial |= COLOUR_MATERIAL_BIT[
+            /** @type {NonNullable<typeof lighting.colourMaterial>} */ (lighting.colourMaterial)[k]];
     }
-    return {
-        lights: Math.min(lighting.lights.length, LIGHTS),
-        localViewer: lighting.model.localViewer,
-        normalise: lighting.normalise,
-        separateSpecular: lighting.model.separateSpecular,
-        colourMaterial,
-    };
+    into.lights = Math.min(lighting.lights.length, LIGHTS);
+    into.localViewer = lighting.model.localViewer;
+    into.normalise = lighting.normalise;
+    into.separateSpecular = lighting.model.separateSpecular;
+    into.colourMaterial = colourMaterial;
+    return into;
 }
 
 /**
@@ -709,6 +712,37 @@ function sameCombine(a, b){
         && sameItems(a.operandAlpha, b.operandAlpha);
 }
 
+/** Whether two blendings print the same. @param {any} a @param {any} b */
+const sameBlend = (a, b)=>a === b || (!!a && !!b && a.src === b.src && a.dst === b.dst
+    && a.srcAlpha === b.srcAlpha && a.dstAlpha === b.dstAlpha
+    && a.equation === b.equation && a.equationAlpha === b.equationAlpha);
+
+/**
+ * Whether two lists of targets print the same in `drawKey`.
+ *
+ * @param {DrawState['targets']} a @param {DrawState['targets']} b
+ */
+function sameTargets(a, b){
+    if (a === b || !a || !b)
+    {
+        return !a === !b;
+    }
+    if (a.length !== b.length)
+    {
+        return false;
+    }
+    for (let k = 0; k < a.length; k++)
+    {
+        const x = a[k];
+        const y = b[k];
+        if (x.format !== y.format || x.mask !== y.mask || !sameBlend(x.blend, y.blend))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
 /**
  * Whether two states have the same `drawKey`, without building either: every
  * value the key prints, compared as it is printed or more strictly, so a true
@@ -770,15 +804,8 @@ export function sameKeyInputs(a, b){
     {
         return false;
     }
-    const ba = a.blend;
-    const bb = b.blend;
-    if (ba !== bb && (!ba || !bb || ba.src !== bb.src || ba.dst !== bb.dst
-        || ba.srcAlpha !== bb.srcAlpha || ba.dstAlpha !== bb.dstAlpha
-        || ba.equation !== bb.equation || ba.equationAlpha !== bb.equationAlpha))
-    {
-        return false;
-    }
-    if (targetsKey(a.targets) !== targetsKey(b.targets) || (a.glsl?.id ?? 0) !== (b.glsl?.id ?? 0)
+    if (!sameBlend(a.blend, b.blend) || !sameTargets(a.targets, b.targets)
+        || (a.glsl?.id ?? 0) !== (b.glsl?.id ?? 0)
         || (a.glsl?.subroutines?.key ?? '') !== (b.glsl?.subroutines?.key ?? '')
         || !a.twoSide !== !b.twoSide || !a.fogCoordinate !== !b.fogCoordinate)
     {

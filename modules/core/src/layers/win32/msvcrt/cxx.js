@@ -3,7 +3,7 @@
  * Licensed under the Mozilla Public License, version 2.0
  * See LICENSE for details
  */
-
+import { wholeAddress } from '../common/pointers.js';
 import { longName } from './classes.js';
 
 /**
@@ -115,7 +115,7 @@ export function createCxxFunctions(host){
             sig: 'void *__RTCastToVoid(void *object)',
             convention: 'cdecl',
             /** @param {number[]} args */
-            handler: ([object])=>(object === 0
+            handler: ([object])=>(wholeAddress(object) === 0
                 ? 0
                 : object - i32(locatorOf(object) + LOCATOR.OFFSET)),
         },
@@ -124,7 +124,7 @@ export function createCxxFunctions(host){
             sig: 'void *__RTtypeid(void *object)',
             convention: 'cdecl',
             /** @param {number[]} args */
-            handler: ([object])=>(object === 0
+            handler: ([object])=>(wholeAddress(object) === 0
                 ? 0
                 : typeOf(locatorOf(object))),
         },
@@ -155,7 +155,7 @@ export function createCxxFunctions(host){
             convention: 'thiscall',
             argBytes: 4,
             /** @param {number[]} args */
-            handler: ([self])=>self + typeName,
+            handler: ([self])=>wholeAddress(self) + typeName,
         },
     };
     // raw_name again under the name a 64-bit program imports.

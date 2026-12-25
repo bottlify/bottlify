@@ -70,14 +70,15 @@ export function createAtomFunctions(host){
      * @returns {{ integer: number } | { text: string } | null}
      */
     const nameOf = (pointer, wide = false)=>{
-        if (pointer < MAX_INTEGER_ATOM)
+        const raw = wholeAddress(pointer);
+        if (raw < MAX_INTEGER_ATOM)
         {
-            return integerName(pointer);
+            return integerName(raw);
         }
         // One character past the longest name, which the reader cuts a
         // longer one to: a name that reaches it is too long.
-        const text = wide ? guest.wstr(pointer, (MAX_ATOM_NAME + 1) * 2) ?? ''
-            : guest.cstr(pointer, MAX_ATOM_NAME + 1);
+        const text = wide ? guest.wstr(raw, (MAX_ATOM_NAME + 1) * 2) ?? ''
+            : guest.cstr(raw, MAX_ATOM_NAME + 1);
         if (text.length > MAX_ATOM_NAME)
         {
             host.setLastError?.(ERROR_INVALID_PARAMETER);
@@ -141,15 +142,16 @@ export function createAtomFunctions(host){
 
     /** @param {number} atom @returns {number} zero on success, the atom on failure */
     const remove = atom=>{
-        if (atom < FIRST_ATOM)
+        const value = wholeAddress(atom);
+        if (value < FIRST_ATOM)
         {
             // An integer atom is not reference counted and cannot be deleted.
             return 0;
         }
-        const text = byAtom.get(atom);
+        const text = byAtom.get(value);
         if (text === undefined)
         {
-            return atom;
+            return value;
         }
         const key = foldName(text);
         const entry = /** @type {{ atom: number, count: number }} */ (byName.get(key));
@@ -157,7 +159,7 @@ export function createAtomFunctions(host){
         if (entry.count <= 0)
         {
             byName.delete(key);
-            byAtom.delete(atom);
+            byAtom.delete(value);
         }
         return 0;
     };

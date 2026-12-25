@@ -11,6 +11,7 @@ import { createMemory } from '@bottlify/cellar';
 
 import { openRunCache } from './run-cache.js';
 import { givenPages } from './given-pages.js';
+import { bytesAllocatedBy } from '../layers/graphics/opengl/allocation.fixture.js';
 
 const MIB = 1 << 20;
 const PAGE = 65536;
@@ -57,10 +58,12 @@ test('on the timer the pages are walked only as 8 MiB more were given', ()=>{
     let walks = 0;
     const seen = givenPages({ first: 4, count: 1,
         figures: ()=>/** @type {any} */ ({ touched, touchedFree: 0 }),
-        holderOf: ()=>{
+        holders: ()=>{
             walks++;
-            return { by: 'frames', id: 1 };
-        } });
+            return { free: 0, frames: touched, placed: touched, marks: new Map(),
+                taken: new Map() };
+        },
+        holderOf: ()=>({ by: 'frames', id: 1 }) });
     for (const [now, walked] of [[127, 0], [128, 1], [255, 1], [256, 2]])
     {
         touched = now;
@@ -71,3 +74,46 @@ test('on the timer the pages are walked only as 8 MiB more were given', ()=>{
     assert.equal(seen.look().most.atBytes, 257 * PAGE);
     assert.equal(walks, 3);
 });
+
+test('a walk of the pages makes nothing for a page, and says of each what the page itself does',
+    async()=>{
+        const memory = await createMemory({ memory: { hot: 32 * MIB, limit: 256 * MIB },
+            threads: 4 });
+        const { pages } = memory;
+        const run = await openRunCache({ memory: memory.arena, pages, sweepMs: Infinity });
+        try
+        {
+            for (let n = 0; n < 12; n++)
+            {
+                assert.ok(run.reader.put(`reads/${n}`, new Uint8Array(MIB)));
+            }
+            const seen = givenPages(pages);
+            const { most } = seen.look();
+            const by = { free: 0, taken: 0, frames: 0, cache: 0, placed: 0 };
+            for (let page = pages.first; page < pages.first + pages.count; page++)
+            {
+                by[pages.holderOf(page).by] += PAGE;
+            }
+            const { frames, cache, placed, taken } = most;
+            assert.deepEqual({ frames, cache, placed, taken }, { frames: by.frames,
+                cache: by.cache, placed: by.placed, taken: by.taken });
+            let touched = pages.figures().touched;
+            const grown = givenPages({ first: pages.first, count: pages.count,
+                holders: pages.holders, holderOf: pages.holderOf,
+                figures: ()=>({ ...pages.figures(), touched: touched += 128 }) });
+            const WALKS = 32;
+            const made = await bytesAllocatedBy(()=>{
+                for (let walk = 0; walk < WALKS; walk++)
+                {
+                    grown.sweep();
+                }
+            }, { interval: 1024 });
+            // A record made for each page was 22 KB a walk of these.
+            assert.ok(made / WALKS < 8 * 1024, `${made / WALKS} bytes a walk`);
+        }
+        finally
+        {
+            run.close();
+            memory.close();
+        }
+    });

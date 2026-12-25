@@ -150,7 +150,7 @@ export function createDataBlockFunctions(host){
                 break;
             }
             const block = guest.u32(at + 4) === CONTAINER ? at + HEADER : at;
-            if (guest.u32(block + 4) === signature)
+            if (guest.u32(block + 4) === (signature >>> 0))
             {
                 return { at, block, size };
             }
@@ -276,7 +276,7 @@ export function createDataBlockFunctions(host){
     const stringFromGuid = wide=>({
         /** @param {number[]} args */
         handler: ([guid, buffer, room])=>{
-            if (guid === 0 || buffer === 0 || room < 39)
+            if ((guid >>> 0) === 0 || (buffer >>> 0) === 0 || (room | 0) < 39)
             {
                 return E_FAIL;
             }
@@ -294,7 +294,7 @@ export function createDataBlockFunctions(host){
             sig: 'BOOL SHAddDataBlock(LPDBLIST *lppList, const DATABLOCK_HEADER *lpNewItem)',
             /** @param {number[]} args */
             handler: ([slot, item])=>{
-                if (slot === 0 || item === 0)
+                if (wholeAddress(slot) === 0 || wholeAddress(item) === 0)
                 {
                     return 0;
                 }
@@ -303,7 +303,7 @@ export function createDataBlockFunctions(host){
                 {
                     return 0;
                 }
-                return replaceList(slot, item, size) ? 1 : 0;
+                return replaceList(slot, wholeAddress(item), size) ? 1 : 0;
             },
         },
 
@@ -311,7 +311,7 @@ export function createDataBlockFunctions(host){
             sig: 'BOOL SHRemoveDataBlock(LPDBLIST *lppList, DWORD dwSignature)',
             /** @param {number[]} args */
             handler: ([slot, signature])=>{
-                if (slot === 0)
+                if (wholeAddress(slot) === 0)
                 {
                     return 0;
                 }
@@ -328,11 +328,11 @@ export function createDataBlockFunctions(host){
             sig: 'DATABLOCK_HEADER *SHFindDataBlock(LPDBLIST lpList, DWORD dwSignature)',
             /** @param {number[]} args */
             handler: ([list, signature])=>{
-                if (list === 0)
+                if (wholeAddress(list) === 0)
                 {
                     return 0;
                 }
-                return findEntry(list, signature)?.block ?? 0;
+                return findEntry(wholeAddress(list), signature)?.block ?? 0;
             },
         },
 
@@ -340,7 +340,7 @@ export function createDataBlockFunctions(host){
             sig: 'void SHFreeDataBlockList(LPDBLIST lpList)',
             /** @param {number[]} args */
             handler: ([list])=>{
-                if (list !== 0)
+                if (wholeAddress(list) !== 0)
                 {
                     kernel32('LocalFree', [list]);
                 }
@@ -357,15 +357,16 @@ export function createDataBlockFunctions(host){
             sig: 'HRESULT SHWriteDataBlockList(IStream *lpStream, LPDBLIST lpList)',
             /** @param {number[]} args */
             handler: ([stream, list])=>{
-                if (stream === 0)
+                if (wholeAddress(stream) === 0)
                 {
                     return E_INVALIDARG;
                 }
                 // Write can call back into the program. Keep the original boundaries
                 // without retaining views or materialising each block in JavaScript.
+                const base = wholeAddress(list);
                 /** @type {number[]} */
                 const sizes = [];
-                for (let at = list; at;)
+                for (let at = base; at;)
                 {
                     const size = guest.u32(at);
                     if (size < HEADER)
@@ -376,7 +377,7 @@ export function createDataBlockFunctions(host){
                     at += size;
                 }
                 return withScratch(8, function* (count){
-                    let cursor = list;
+                    let cursor = base;
                     for (let i = 0; i <= sizes.length; i++)
                     {
                         const at = i === sizes.length ? count + 4 : cursor;
@@ -406,7 +407,7 @@ export function createDataBlockFunctions(host){
             sig: 'HRESULT SHReadDataBlockList(IStream *lpStream, LPDBLIST *lppList)',
             /** @param {number[]} args */
             handler: ([stream, slot])=>{
-                if (stream === 0 || slot === 0)
+                if (wholeAddress(stream) === 0 || wholeAddress(slot) === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -472,7 +473,7 @@ export function createDataBlockFunctions(host){
             sig: 'BOOL SHIsEmptyStream(IStream *lpStream)',
             /** @param {number[]} args */
             handler: ([stream])=>{
-                if (stream === 0)
+                if (wholeAddress(stream) === 0)
                 {
                     return 0;
                 }
@@ -498,7 +499,7 @@ export function createDataBlockFunctions(host){
             sig: 'HRESULT IStream_Read(IStream *pstm, void *pv, ULONG cb)',
             /** @param {number[]} args */
             handler: ([stream, buffer, size])=>withScratch(4, function* (count){
-                return yield* readExactly(stream, buffer, size, count);
+                return yield* readExactly(stream, buffer, size >>> 0, count);
             }),
         },
 
@@ -508,7 +509,7 @@ export function createDataBlockFunctions(host){
             /** @param {number[]} args */
             handler: ([stream, buffer, size])=>withScratch(4, function* (count){
                 const status = yield* method(stream, WRITE, buffer, size, count);
-                return status < 0 ? status : guest.u32(count) === size ? S_OK : E_FAIL;
+                return status < 0 ? status : guest.u32(count) === (size >>> 0) ? S_OK : E_FAIL;
             }),
         },
 
@@ -527,7 +528,7 @@ export function createDataBlockFunctions(host){
             /** @param {number[]} args */
             handler: ([stream, out])=>withScratch(STATSTG.SIZE_OF, function* (at){
                 const status = yield* method(stream, STAT, at, STATFLAG_NONAME);
-                if (status >= 0 && out !== 0)
+                if (status >= 0 && wholeAddress(out) !== 0)
                 {
                     guest.copy(out, at + STATSTG.SIZE, 8);
                 }

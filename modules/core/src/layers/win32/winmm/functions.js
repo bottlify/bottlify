@@ -41,7 +41,7 @@ import { paired } from '../common/text.js';
 import { createMciCalls } from './mci-calls.js';
 import { createMciVideo } from './mci-video.js';
 import { createMciWave } from './mci-wave.js';
-import { lowDword, wholeAddress } from '../common/pointers.js';
+import { forwarded, lowDword, pointerArg, wholeAddress } from '../common/pointers.js';
 import { bufferPort, guestFields, verifyGuestRange } from '../../../system/port.js';
 import { namesOf, partsOf } from '../../../system/signature.js';
 import { struct } from '../../../system/layout.js';
@@ -515,7 +515,7 @@ export function createWinmmFunctions(host){
         fields.set32(layout.dwFormats, WAVE_FORMATS);
         fields.set8(layout.wChannels, 2);
         fields.set32(layout.dwSupport, WAVE_SUPPORT);
-        guest.setBytes(caps, bytes.subarray(0, Math.min(size, layout.size)));
+        guest.setBytes(caps, bytes.subarray(0, Math.min(size >>> 0, layout.size)));
         return MMSYSERR_NOERROR;
     };
 
@@ -530,25 +530,25 @@ export function createWinmmFunctions(host){
         sig: `MMRESULT ${name}(MMRESULT mmrError, LPTSTR pszText, UINT cchText)`,
         /** @type {import('../common/text.js').PairedHandler} */
         handler: ([error, buffer, room], text)=>{
-            const said = texts.get(error);
+            const said = texts.get(error >>> 0);
             if (said === undefined)
             {
                 return MMSYSERR_BADERRNUM;
             }
-            if (room !== 0 && !buffer)
+            if ((room >>> 0) !== 0 && !buffer)
             {
                 return MMSYSERR_INVALPARAM;
             }
             if (buffer)
             {
-                text.write(buffer, said, room);
+                text.write(buffer, said, room >>> 0);
             }
             return MMSYSERR_NOERROR;
         },
     });
 
     /** @param {number} handle */
-    const deviceOf = handle=>devices.get(handle) ?? null;
+    const deviceOf = handle=>devices.get(handle >>> 0) ?? null;
 
     /** @param {number} header @returns {number} */
     const flagsOf = header=>guest.u32(header + WAVEHDR.dwFlags);
@@ -616,8 +616,30 @@ export function createWinmmFunctions(host){
         ? tell(host.notify, device, result, canRunGuest) : result);
 
     /**
-     * `flush` where a notice is owed: apart, since what a wait in it keeps is made as it
-     * begins, 142 bytes a turn of a device that played and owed none.
+     * The rest of a device's notices, once the one that waits is answered: apart, as what a
+     * wait keeps would be made at each notice of `tell`, and most are told at once.
+     *
+     * @param {Promise<unknown>} answer @param {NonNullable<WinmmHost['notify']>} notify
+     * @param {WaveOut} device @param {number} result @param {any} asked
+     */
+    const tellOn = async(answer, notify, device, result, asked)=>{
+        try
+        {
+            await answer;
+            for (let more = device.pending.shift(); more; more = device.pending.shift())
+            {
+                await notify(more, asked);
+            }
+        }
+        finally
+        {
+            device.delivering = false;
+        }
+        return result;
+    };
+
+    /**
+     * `flush` where a notice is owed: apart, as a turn of a device that plays mostly owes none.
      *
      * @param {NonNullable<WinmmHost['notify']>} notify
      * @param {WaveOut} device @param {number} result @param {boolean} canRunGuest
@@ -644,22 +666,7 @@ export function createWinmmFunctions(host){
             const answer = notify(next, asked);
             if (typeof (/** @type {any} */ (answer))?.then === 'function')
             {
-                return (async()=>{
-                    try
-                    {
-                        await answer;
-                        for (let more = device.pending.shift(); more;
-                            more = device.pending.shift())
-                        {
-                            await notify(more, asked);
-                        }
-                    }
-                    finally
-                    {
-                        device.delivering = false;
-                    }
-                    return result;
-                })();
+                return tellOn(/** @type {any} */ (answer), notify, device, result, asked);
             }
         }
     };
@@ -1026,14 +1033,14 @@ export function createWinmmFunctions(host){
             /** @param {number[]} args */
             handler: args=>{
                 const [delay, , proc, , flags] = args;
-                return host.timers?.set(delay >>> 0, wholeAddress(proc), args[3],
+                return host.timers?.set(delay >>> 0, wholeAddress(proc), forwarded(args, 3),
                     flags >>> 0) ?? 0;
             },
         },
         timeKillEvent: {
             sig: 'MMRESULT timeKillEvent(UINT uTimerID)',
             /** @param {number[]} args */
-            handler: ([id])=>(host.timers ? host.timers.kill(id) : MMSYSERR_INVALPARAM),
+            handler: ([id])=>(host.timers ? host.timers.kill(id >>> 0) : MMSYSERR_INVALPARAM),
         },
         timeEndPeriod: { sig: 'MMRESULT timeEndPeriod(UINT uPeriod)', handler: endPeriod },
 
@@ -1041,7 +1048,7 @@ export function createWinmmFunctions(host){
             sig: 'MMRESULT timeGetSystemTime(LPMMTIME pmmt, UINT cbmmt)',
             /** @param {number[]} args */
             handler: ([time, size])=>{
-                if (size < 8)
+                if ((size >>> 0) < 8)
                 {
                     return MMSYSERR_INVALPARAM;
                 }
@@ -1058,7 +1065,7 @@ export function createWinmmFunctions(host){
             sig: 'MMRESULT timeGetDevCaps(LPTIMECAPS ptc, UINT cbtc)',
             /** @param {number[]} args */
             handler: ([caps, size])=>{
-                if (!caps || size < 8)
+                if (!caps || (size >>> 0) < 8)
                 {
                     return TIMERR_NOCANDO;
                 }
@@ -1101,7 +1108,7 @@ export function createWinmmFunctions(host){
                 {
                     return target;
                 }
-                volume = level;
+                volume = level >>> 0;
                 for (const device of devices.values())
                 {
                     if (device.track)
@@ -1135,7 +1142,7 @@ export function createWinmmFunctions(host){
                     {
                         return MMSYSERR_BADDEVICEID;
                     }
-                    if (caps < NEVER_MAPPED)
+                    if (wholeAddress(caps) < NEVER_MAPPED)
                     {
                         return MMSYSERR_INVALPARAM;
                     }
@@ -1163,13 +1170,13 @@ export function createWinmmFunctions(host){
                 text: true,
                 bare: 'A',
                 sig: 'BOOL PlaySound(LPCTSTR pszSound, HMODULE hmod, DWORD fdwSound)',
-                handler: ([sound, module, flags], text)=>playSound(sound, module, flags,
+                handler: ([sound, module, flags], text)=>playSound(sound, module, flags >>> 0,
                     text),
             },
             sndPlaySound: {
                 text: true,
                 sig: 'BOOL sndPlaySound(LPCTSTR pszSound, UINT fuSound)',
-                handler: ([sound, flags], text)=>playSound(sound, 0, flags, text),
+                handler: ([sound, flags], text)=>playSound(sound, 0, flags >>> 0, text),
             },
         }),
 
@@ -1186,7 +1193,7 @@ export function createWinmmFunctions(host){
             handler: ([hwo, message, first, second])=>{
                 const target = volumeTarget(hwo);
                 return target !== MMSYSERR_NOERROR
-                    ? target : driverMessage(message, wholeAddress(Number(first)),
+                    ? target : driverMessage(message >>> 0, wholeAddress(Number(first)),
                         wholeAddress(Number(second)), 0);
             },
         },
@@ -1214,7 +1221,7 @@ export function createWinmmFunctions(host){
          */
         waveOutGetPosition: onDevice('MMRESULT waveOutGetPosition(HWAVEOUT hwo, LPMMTIME pmmt, '
             + 'UINT cbmmt)', (device, [, time, size])=>{
-            if (size < MMTIME_SIZE)
+            if ((size >>> 0) < MMTIME_SIZE)
             {
                 return MMSYSERR_ERROR;
             }
@@ -1299,8 +1306,8 @@ export function createWinmmFunctions(host){
                     openedAs: id,
                     bytesPerSecond,
                     callbackKind: (flags >>> 0) & CALLBACK_TYPEMASK,
-                    callbackTarget: args[3],
-                    callbackInstance: args[4],
+                    callbackTarget: pointerArg(args, 3),
+                    callbackInstance: forwarded(args, 4),
                     queue: [],
                     playedBytes: 0,
                     position: 0,
@@ -1345,7 +1352,7 @@ export function createWinmmFunctions(host){
                 {
                     return MMSYSERR_INVALHANDLE;
                 }
-                if (size < WAVEHDR.SIZE)
+                if ((size >>> 0) < WAVEHDR.SIZE)
                 {
                     return MMSYSERR_INVALPARAM;
                 }
@@ -1489,7 +1496,7 @@ export function createWinmmFunctions(host){
                 return WAVERR_STILLPLAYING;
             }
             device.track?.close();
-            devices.delete(handle);
+            devices.delete(handle >>> 0);
             notice(device, MM_WOM_CLOSE, 0);
             return MMSYSERR_NOERROR;
         }),
@@ -1523,7 +1530,7 @@ export function createWinmmFunctions(host){
             handler: ([hwi, message, first, second])=>((hwi | 0) === -1
                 && (message === DRVM_MAPPER_PREFERRED_GET
                     || message === DRVM_MAPPER_CONSOLEVOICECOM_GET)
-                ? driverMessage(message, wholeAddress(Number(first)),
+                ? driverMessage(message >>> 0, wholeAddress(Number(first)),
                     wholeAddress(Number(second)), -1)
                 : MMSYSERR_BADDEVICEID),
         },

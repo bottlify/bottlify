@@ -424,7 +424,7 @@ export function createFciFunctions(host){
 
     /** @param {number} handle */
     const contextOf = handle=>{
-        const found = contexts.get(handle);
+        const found = contexts.get(handle >>> 0);
         return found && !found.flushing ? found : null;
     };
 
@@ -454,9 +454,9 @@ export function createFciFunctions(host){
                 }
                 guest.copy(copy, ccab, CCAB.SIZE);
                 const handle = next++;
-                contexts.set(handle, { erf, placed,
+                contexts.set(handle, { erf: erf, placed: placed,
                     open: open,
-                    read: read, write,
+                    read: read, write: write,
                     close: close, ccab: copy,
                     pv: pv, folders: [], folder: null, blocks: [] });
                 fail(erf, FCIERR.NONE);
@@ -482,7 +482,7 @@ export function createFciFunctions(host){
                 {
                     return 0;
                 }
-                const compression = compress & 0xf;
+                const compression = (compress >>> 0) & 0xf;
                 if (compression !== COMPRESSION.NONE && compression !== COMPRESSION.MSZIP)
                 {
                     host.divergence?.('FCIAddFile', 'only uncompressed and MSZIP folders are '
@@ -620,7 +620,7 @@ export function createFciFunctions(host){
                 }
                 host.free(context.ccab);
                 releaseFiles(context);
-                contexts.delete(handle);
+                contexts.delete(handle >>> 0);
                 return 1;
             },
         },

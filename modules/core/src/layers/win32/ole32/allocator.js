@@ -75,7 +75,7 @@ export function createTaskAllocator({ heap, registry, vtables, guest }){
             methods: [
                 { sig: 'LPVOID Alloc(SIZE_T cb)',
                     name: 'Alloc',
-                    invoke: (object, [bytes])=>heap.allocate(bytes) },
+                    invoke: (object, [bytes])=>heap.allocate(bytes >>> 0) },
                 { sig: 'LPVOID Realloc(void *pv, SIZE_T cb)',
                     name: 'Realloc',
                     invoke: (object, [pointer, size])=>reallocate(heap, guest, pointer, size) },

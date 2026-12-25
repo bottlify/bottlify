@@ -460,7 +460,7 @@ export function createTextFunctions(kit, deps){
                 return ObjectBusy;
             }
             const call = resolve(g, string, length, fontAt, rect, formatAt);
-            if (!call || !out || count < call.format.ranges.length)
+            if (!call || !out || (count | 0) < call.format.ranges.length)
             {
                 return InvalidParameter;
             }
@@ -504,7 +504,7 @@ export function createTextFunctions(kit, deps){
             const font = fonts.font(fontAt);
             const brush = brushes.get(brushAt);
             if (!graphics.isGraphics(g) || !text || !font || !brush
-            || !positions || length === 0)
+            || !positions || (length | 0) === 0)
             {
                 return InvalidParameter;
             }
@@ -538,7 +538,7 @@ export function createTextFunctions(kit, deps){
             }
             const font = fonts.font(fontAt);
             if (!graphics.isGraphics(g) || !text || !font || !positions
-            || !bounds || length === 0)
+            || !bounds || (length | 0) === 0)
             {
                 return InvalidParameter;
             }

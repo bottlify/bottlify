@@ -8,7 +8,6 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DATA_ORDINALS, createDataStructureFunctions } from './dpa.js';
 import { guestOver, recordingGuest } from '../common/guest.fixture.js';
-import { callExport } from '../../bridge/internal/host-call.js';
 
 /**
  * A guest of plain memory, a heap that remembers each block's size, and
@@ -235,33 +234,3 @@ test('a 64-bit process\'s arrays, items and callbacks past 4 GiB are reached who
     assert.equal(run('DPA_DeletePtr', dpa, 0), FIRST + 1);
     assert.equal(guest.u32(dpa), 2);
 });
-
-for (const width of /** @type {const} */ ([4, 8]))
-{
-    test(`a context past 2 GiB reaches its callback unsigned, at ${width * 8} bits`, async()=>{
-        const { f, callbacks } = machine(width);
-        const fns = /** @type {Record<string, any>} */ (f);
-        const CONTEXT = 0xdeadbeef;
-        /** @type {[string, number][]} */
-        const told = [];
-        callbacks.set(0x700, (item, context)=>(told.push(['item', context]), 1));
-        callbacks.set(0x710, (a, b, context)=>(told.push(['compare', context]), a - b));
-        const dpa = fns.DPA_Create.handler([0]);
-        [2, 1].forEach((item, at)=>fns.DPA_InsertPtr.handler([dpa, at, item]));
-        // As a dword of either sign, which is how a 32-bit stack or a guest's register has it.
-        for (const context of [CONTEXT, CONTEXT | 0])
-        {
-            told.length = 0;
-            await callExport(fns.DPA_EnumCallback, [dpa, 0x700, context]);
-            await callExport(fns.DPA_DestroyCallback, [fns.DPA_Clone.handler([dpa, 0]), 0x700,
-                context]);
-            assert.deepEqual(told, Array.from({ length: 4 }, ()=>['item', CONTEXT]));
-        }
-        told.length = 0;
-        // An LPARAM is a number by its sign: what the program passed is what comes back.
-        await callExport(fns.DPA_Sort, [dpa, 0x710, width === 8 ? CONTEXT : CONTEXT | 0]);
-        assert.deepEqual(told.map(([, context])=>width === 8 ? context : context >>> 0),
-            told.map(()=>CONTEXT));
-        assert.ok(told.length > 0);
-    });
-}

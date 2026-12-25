@@ -44,17 +44,12 @@ every 15 s for 180 s.
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-24 | an OpenGL ring's lists of indices under 2 KB go with their draw's record each time, none looked for among those the worker keeps | Doom 3, NVIDIA L4, real Chrome, three runs a side by turns, f21755216 against a04cf5b36, a whole level: 26.28 26.42 26.10 -> 27.97 27.20 27.31 frames a second; the worker's own time the same | some 90 KiB a frame more to the graphics worker; `gl-ring-draws.mjs` at 100 indices sends 1010 bytes a draw where it sent 649 | taken | a program whose lists are mostly just under 2 KB |
 
-## Storage and memory
-
-| Date | Idea | Gain | Cost | Status | Settled by / revisit when |
-| --- | --- | --- | --- | --- | --- |
-| 2026-12-24 | a space of the run's cache keeps the whole names asked lately, 256 in each of two generations, not up to 65,536 (1c6e56fee) | 30,000 names read once leave 11 KB, not 2.5 MB (node 24.24, a synthetic space over Cellar 83726e2, one run); Doom 3's two threads held about 1,970 and 2,050 names, each asked once | a thread that goes round 256 names or more pays 125 to 150 ns more a hit: 400 names in turn 329 to 337 ns against 193, 3 runs | taken | a space found that does so in a program |
-
 ## Win32
 
 | Date | Idea | Gain | Cost | Status | Settled by / revisit when |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-24 | user32's GetCursorPos, ShowCursor, GetForegroundWindow and an empty queue's PeekMessage answered in the guest from words the host keeps (`win32.userWords`) | GetCursorPos 1158 -> 14 ns, ShowCursor 346 -> 42 ns (`host-call-bench`, node 24); Call of Duty 4 on e00027e: calls into the host in 80 s 147,460 -> 124,574 | the same runs, words / none, two pairs, the second in the other order: 24.4 / 28.5 and 28.4 / 30.5 fps; waits blocked at a mutex 6,285 / 3,669 and 6,108 / 4,137 | open, off by default | why threads meet at that mutex more: the kernel's `contended` of a game run, then one word at a time (`userWords: ['ShowCursor']`) |
+| 2026-12-25 | a bundle's lists read by number (`scripts/lists-by-number.mjs`): every argument list, `const [a, b] =` and `for (const x of)` | until V8 compiles a function, three arguments taken apart 168 -> 0 bytes, a loop over five 288 -> 0, a pair 208 -> 0; a 24 MB `load-garbage` 146.7 -> 137.7 MB on the engine to start, 13.5 -> 10.5 on the translator (node 24, one run each) | `core/dist` 15.29 -> 15.87 MB, 4.99 -> 5.13 MB packed; the build 32 -> 36-49 s | on | frame rate on the stand; where it shows, loops over what is never a list left as they are |
 
 Call of Duty 4: bog_a, 240 s, two executors, two runs an arm, by the session that runs the games;
 browser, GPU, driver and power plan: not recorded here.

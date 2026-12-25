@@ -204,12 +204,12 @@ export function createThemeFunctions(host){
         {
             return E_POINTER;
         }
-        if (fontId === TMT_ICONTITLEFONT)
+        if ((fontId | 0) === TMT_ICONTITLEFONT)
         {
             return user32('SystemParametersInfoW',
                 [SPI_GETICONTITLELOGFONT, LOGFONTW_SIZE, out, 0]) !== 0 ? S_OK : E_FAIL;
         }
-        const offset = NONCLIENT_FONTS.get(fontId);
+        const offset = NONCLIENT_FONTS.get(fontId | 0);
         if (offset === undefined)
         {
             return E_INVALIDARG;
@@ -233,7 +233,7 @@ export function createThemeFunctions(host){
      * @param {number} boolId
      */
     const systemBool = boolId=>{
-        if (boolId !== TMT_FLATMENUS)
+        if ((boolId | 0) !== TMT_FLATMENUS)
         {
             return 0;
         }
@@ -257,18 +257,18 @@ export function createThemeFunctions(host){
         {
             return E_HANDLE;
         }
-        const parent = user32('GetAncestor', [hwnd, GA_PARENT]) >>> 0;
+        const parent = user32('GetAncestor', [hwnd >>> 0, GA_PARENT]) >>> 0;
         if (parent === 0 || parent === user32('GetDesktopWindow', []) >>> 0)
         {
             return S_OK;
         }
         const placed = withScratch(16, at=>{
             guest.fill(at, 0, 16);
-            user32('MapWindowPoints', [hwnd, parent, at, 1]);
+            user32('MapWindowPoints', [hwnd >>> 0, parent, at, 1]);
             const [x, y] = [guest.i32(at), guest.i32(at + 4)];
             if (!rect)
             {
-                user32('GetClientRect', [hwnd, at]);
+                user32('GetClientRect', [hwnd >>> 0, at]);
             }
             const [left, top, right, bottom] = rectAt(guest, rect || at);
             return { x, y, area: [left, top, right, bottom] };
@@ -277,18 +277,18 @@ export function createThemeFunctions(host){
         {
             return E_OUTOFMEMORY;
         }
-        const saved = gdi32('SaveDC', [hdc]);
-        gdi32('IntersectClipRect', [hdc, ...placed.area]);
-        gdi32('OffsetViewportOrgEx', [hdc, -placed.x, -placed.y, 0]);
+        const saved = gdi32('SaveDC', [hdc >>> 0]);
+        gdi32('IntersectClipRect', [hdc >>> 0, ...placed.area]);
+        gdi32('OffsetViewportOrgEx', [hdc >>> 0, -placed.x, -placed.y, 0]);
         const restore = ()=>{
             if (saved !== 0)
             {
-                gdi32('RestoreDC', [hdc, saved]);
+                gdi32('RestoreDC', [hdc >>> 0, saved]);
             }
         };
         /** @param {number} message @param {number} lParam */
         const send = (message, lParam)=>
-            user32('SendMessageW', [parent, message, hdc, lParam]);
+            user32('SendMessageW', [parent, message, hdc >>> 0, lParam]);
         /** @type {any} */
         let painted;
         try
@@ -499,7 +499,7 @@ export function createThemeFunctions(host){
         GetThemeSysColor: {
             sig: 'COLORREF GetThemeSysColor(HTHEME hTheme, int iColorId)',
             /** @param {number[]} args */
-            handler: ([theme, colorId])=>(theme === 0
+            handler: ([theme, colorId])=>((theme >>> 0) === 0
                 ? user32('GetSysColor', [colorId]) : noThemeValue()),
         },
 
@@ -510,7 +510,7 @@ export function createThemeFunctions(host){
         GetThemeSysColorBrush: {
             sig: 'HBRUSH GetThemeSysColorBrush(HTHEME hTheme, int iColorId)',
             /** @param {number[]} args */
-            handler: ([theme, colorId])=>(theme === 0
+            handler: ([theme, colorId])=>((theme >>> 0) === 0
                 ? user32('GetSysColorBrush', [colorId]) : noThemeValue()),
         },
 
@@ -518,21 +518,21 @@ export function createThemeFunctions(host){
         GetThemeSysSize: {
             sig: 'int GetThemeSysSize(HTHEME hTheme, int iSizeId)',
             /** @param {number[]} args */
-            handler: ([theme, sizeId])=>(theme === 0
+            handler: ([theme, sizeId])=>((theme >>> 0) === 0
                 ? user32('GetSystemMetrics', [sizeId]) : noThemeValue()),
         },
 
         GetThemeSysBool: {
             sig: 'BOOL GetThemeSysBool(HTHEME hTheme, int iBoolId)',
             /** @param {number[]} args */
-            handler: ([theme, boolId])=>(theme === 0
+            handler: ([theme, boolId])=>((theme >>> 0) === 0
                 ? systemBool(boolId) : noThemeValue()),
         },
 
         GetThemeSysFont: {
             sig: 'HRESULT GetThemeSysFont(HTHEME hTheme, int iFontId, LOGFONTW *plf)',
             /** @param {number[]} args */
-            handler: ([theme, fontId, out])=>(theme === 0
+            handler: ([theme, fontId, out])=>((theme >>> 0) === 0
                 ? systemFont(fontId, out) : E_HANDLE),
         },
 
@@ -605,7 +605,7 @@ export function createThemeFunctions(host){
                 {
                     return E_HANDLE;
                 }
-                return after(user32('SendMessageW', [hwnd, WM_THEMECHANGED, 0, 0]),
+                return after(user32('SendMessageW', [hwnd >>> 0, WM_THEMECHANGED, 0, 0]),
                     ()=>S_OK);
             },
         },
@@ -644,7 +644,7 @@ export function createThemeFunctions(host){
             sig: 'void SetThemeAppProperties(DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([flags])=>{
-                appProperties = flags;
+                appProperties = flags >>> 0;
                 return 0;
             },
         },
@@ -689,7 +689,7 @@ function win7Functions(host, gdi32, isWindow){
     const { guest } = host;
     const PARAMS = BP_PAINTPARAMS.at(guest.pointerSize);
     /** @param {number} handle */
-    const bufferOf = handle=>buffers.get(handle);
+    const bufferOf = handle=>buffers.get(handle >>> 0);
 
     /**
      * Changes each pixel of a 32-bit buffer within a rectangle of the target's
@@ -751,7 +751,7 @@ function win7Functions(host, gdi32, isWindow){
                 + 'BP_BUFFERFORMAT dwFormat, BP_PAINTPARAMS *pPaintParams, HDC *phdc)',
             /** @param {number[]} args */
             handler: ([target, rect, format, params, dcOut])=>{
-                if (target === 0 || !rect
+                if ((target >>> 0) === 0 || !rect
                     || (format >>> 0) > BPBF_TOPDOWNMONODIB)
                 {
                     return 0;
@@ -783,7 +783,7 @@ function win7Functions(host, gdi32, isWindow){
                     guest.set32s(info, [40, right - left,
                         (format >>> 0) === BPBF_TOPDOWNDIB || mono ? top - bottom : bottom - top,
                         (mono ? 1 : 32) << 16 | 1, 0, 0, 0, 0, 0, 0, 0, 0xffffff, 0]);
-                    const dc = gdi32('CreateCompatibleDC', [target]) >>> 0;
+                    const dc = gdi32('CreateCompatibleDC', [target >>> 0]) >>> 0;
                     const bitmap = dc === 0 ? 0
                         : gdi32('CreateDIBSection', [dc, info, 0, info + request.bits, 0]) >>> 0;
                     if (bitmap === 0)
@@ -797,7 +797,7 @@ function win7Functions(host, gdi32, isWindow){
                     const previous = gdi32('SelectObject', [dc, bitmap]) >>> 0;
                     gdi32('SetViewportOrgEx', [dc, -left | 0, -top | 0, 0]);
                     const handle = nextBuffer++;
-                    buffers.set(handle, { target, rect: box, dc, bitmap, previous,
+                    buffers.set(handle, { target: target >>> 0, rect: box, dc, bitmap, previous,
                         bits: guest.ptr(info + request.bits), format: format >>> 0, blend });
                     if (dcOut !== 0)
                     {
@@ -825,7 +825,7 @@ function win7Functions(host, gdi32, isWindow){
                 {
                     return E_INVALIDARG;
                 }
-                buffers.delete(handle);
+                buffers.delete(handle >>> 0);
                 const [left, top, right, bottom] = buffer.rect;
                 const [width, height] = [right - left, bottom - top];
                 const free = ()=>{

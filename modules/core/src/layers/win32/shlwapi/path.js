@@ -368,8 +368,6 @@ const strippedRoot = path=>{
  * @property {{ stat(path: string): { exists: boolean, isDirectory: boolean } | null }} [files]
  * @property {(path: string) => string} [fullPath]
  * @property {(code: number) => void} [setLastError]
- * @property {(spec: any, args: number[]) => any} [callExport]  An export called as a program
- *           calls it, its answer read by its signature (the bridge's); given with `library`.
  * @property {(library: string) => Record<string, { handler: (args: number[]) => any }> | undefined}
  *     [library]  kernel32, for the search PathSearchAndQualify makes.
  * @property {(bytes: number) => number} [allocate]
@@ -514,7 +512,7 @@ export function createPathFunctions(host, { A, W }){
     const environment = ()=>{
         const kernel32 = host.library?.('KERNEL32.dll');
         const block = kernel32
-            ? /** @type {number} */ wholeAddress(kernel32.GetEnvironmentStringsW?.handler([])) : 0;
+            ? /** @type {number} */ (kernel32.GetEnvironmentStringsW?.handler([])) >>> 0 : 0;
         if (!block || !kernel32)
         {
             return null;
@@ -546,7 +544,7 @@ export function createPathFunctions(host, { A, W }){
      *
      * @param {number} address
      */
-    const countAt = address=>(address === 0
+    const countAt = address=>((address >>> 0) === 0
         ? null : guest.u32(address));
 
     /**
@@ -583,7 +581,7 @@ export function createPathFunctions(host, { A, W }){
      */
     const kernel32 = (name, args)=>{
         const entry = host.library?.('KERNEL32.dll')?.[name];
-        return entry ? /** @type {any} */ (host).callExport(entry, args) : null;
+        return entry ? /** @type {number} */ (entry.handler(args)) >>> 0 : null;
     };
 
     return {
@@ -636,7 +634,7 @@ export function createPathFunctions(host, { A, W }){
             {
                 return 0;
             }
-            const end = pointer + path.length * width.unit;
+            const end = (pointer >>> 0) + path.length * width.unit;
             if (path === '' || path.endsWith('\\'))
             {
                 return end;
@@ -656,7 +654,7 @@ export function createPathFunctions(host, { A, W }){
             {
                 return 0;
             }
-            const last = pointer + Math.max(path.length - 1, 0) * width.unit;
+            const last = (pointer >>> 0) + Math.max(path.length - 1, 0) * width.unit;
             if (path.endsWith('\\') && !isRoot(path))
             {
                 guest.setBytes(last, width.sz(''));
@@ -674,7 +672,7 @@ export function createPathFunctions(host, { A, W }){
         ...both('BOOL PathCanonicalize(LPSTR pszBuf, LPCSTR pszPath)',
             (width, [destination, source])=>{
                 const path = width.read(source);
-                if (path === null || destination === 0)
+                if (path === null || (destination >>> 0) === 0)
                 {
                     host.setLastError?.(ERROR_INVALID_PARAMETER);
                     return 0;
@@ -698,7 +696,7 @@ export function createPathFunctions(host, { A, W }){
             const text = width.read(url);
             const room = countAt(count);
             const path = text === null ? null : pathFromFileUrl(text, width.char);
-            if (path === null || room === null || buffer === 0)
+            if (path === null || room === null || (buffer >>> 0) === 0)
             {
                 return E_INVALIDARG;
             }
@@ -723,7 +721,7 @@ export function createPathFunctions(host, { A, W }){
             (width, [pointer, buffer, room])=>{
                 const path = width.read(pointer);
                 const variables = environment();
-                if (path === null || buffer === 0 || !variables)
+                if (path === null || (buffer >>> 0) === 0 || !variables)
                 {
                     return 0;
                 }
@@ -744,7 +742,7 @@ export function createPathFunctions(host, { A, W }){
                     return 0;
                 }
                 const text = `%${best.name}%${path.slice(best.value.length)}`;
-                if (text.length + 1 > room)
+                if (text.length + 1 > (room >>> 0))
                 {
                     return 0;
                 }
@@ -759,7 +757,7 @@ export function createPathFunctions(host, { A, W }){
             handler: (/** @type {number[]} */ [url, out])=>{
                 const text = W.read(url);
                 const path = text === null ? null : pathFromFileUrl(text, W.char);
-                if (path === null || out === 0)
+                if (path === null || wholeAddress(out) === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -806,8 +804,8 @@ export function createPathFunctions(host, { A, W }){
          */
         ...both('LPSTR PathGetArgs(LPCSTR pszPath)', (width, [pointer])=>{
             const path = width.read(pointer);
-            return path === null ? pointer
-                : pointer + argumentsAt(path) * width.unit;
+            return path === null ? pointer >>> 0
+                : (pointer >>> 0) + argumentsAt(path) * width.unit;
         }),
 
         /**
@@ -905,11 +903,11 @@ export function createPathFunctions(host, { A, W }){
         ...both('BOOL PathCompactPathEx(LPSTR pszOut, LPCSTR pszSrc, UINT cchMax, DWORD dwFlags)',
             (width, [out, source, max, flags])=>{
                 const path = width.read(source);
-                if (out === 0 || path === null || max === 0 || flags !== 0)
+                if ((out >>> 0) === 0 || path === null || (max >>> 0) === 0 || flags !== 0)
                 {
                     return 0;
                 }
-                write(out, width, compactPath(path, max - 1, text=>text.length));
+                write(out, width, compactPath(path, (max >>> 0) - 1, text=>text.length));
                 return 1;
             }),
 
@@ -953,11 +951,11 @@ export function createPathFunctions(host, { A, W }){
          * leaves it alone. The buffer either way.
          */
         ...both('LPSTR PathBuildRoot(LPSTR pszRoot, int iDrive)', (width, [pointer, drive])=>{
-            if (pointer !== 0 && drive >= 0 && drive < 26)
+            if ((pointer >>> 0) !== 0 && (drive | 0) >= 0 && (drive | 0) < 26)
             {
-                write(pointer, width, `${String.fromCharCode(0x41 + drive)}:\\`);
+                write(pointer, width, `${String.fromCharCode(0x41 + (drive | 0))}:\\`);
             }
-            return pointer;
+            return wholeAddress(pointer);
         }),
 
         /**
@@ -985,7 +983,7 @@ export function createPathFunctions(host, { A, W }){
                 const one = width.read(first);
                 const two = width.read(second);
                 const length = one === null || two === null ? 0 : commonPrefixLength(one, two);
-                if (out !== 0 && one !== null && two !== null)
+                if ((out >>> 0) !== 0 && one !== null && two !== null)
                 {
                     write(out, width, one.slice(0, length));
                 }
@@ -1001,7 +999,7 @@ export function createPathFunctions(host, { A, W }){
         (width, [out, from, fromAttributes, to, toAttributes])=>{
             const start = width.read(from);
             const end = width.read(to);
-            if (out === 0 || start === null || end === null)
+            if ((out >>> 0) === 0 || start === null || end === null)
             {
                 return 0;
             }
@@ -1063,21 +1061,21 @@ export function createPathFunctions(host, { A, W }){
         ...both('BOOL PathSearchAndQualify(LPCSTR pszPath, LPSTR pszBuf, UINT cchBuf)',
             (width, [pointer, buffer, room])=>{
                 const suffix = width.wide ? 'W' : 'A';
-                if (width.read(pointer) === null || buffer === 0)
+                if (width.read(pointer) === null || (buffer >>> 0) === 0)
                 {
                     return 0;
                 }
                 const found = kernel32(`SearchPath${suffix}`, [0, pointer, 0, room, buffer, 0]);
                 const written = found !== null && found !== 0 ? found
                     : kernel32(`GetFullPathName${suffix}`, [pointer, room, buffer, 0]);
-                return written !== null && written > 0 && written < room ? 1 : 0;
+                return written !== null && written > 0 && written < (room >>> 0) ? 1 : 0;
             }),
 
         /** Just past its root, or NULL. */
         ...both('LPSTR PathSkipRoot(LPCSTR pszPath)', (width, [pointer])=>{
             const path = width.read(pointer);
             const past = path === null ? null : skipRoot(path);
-            return past === null ? 0 : pointer + past * width.unit;
+            return past === null ? 0 : (pointer >>> 0) + past * width.unit;
         }),
 
         /**
@@ -1088,7 +1086,7 @@ export function createPathFunctions(host, { A, W }){
         ...both('BOOL PathFileExistsDefExt(LPSTR lpszPath, DWORD dwWhich)',
             (width, [pointer, which])=>{
                 const path = width.read(pointer);
-                return path === null ? 0 : withDefaultExtension(width, pointer, path, which)
+                return path === null ? 0 : withDefaultExtension(width, pointer, path, which >>> 0)
                     ? 1 : 0;
             }),
 
@@ -1099,7 +1097,7 @@ export function createPathFunctions(host, { A, W }){
          */
         ...both('BOOL PathFindOnPathEx(LPSTR lpszFile, LPCSTR *lppszOtherDirs, DWORD dwWhich)',
             (width, [pointer, others, which])=>
-                findOnPath(width, pointer, others, which)),
+                findOnPath(width, pointer, others, which >>> 0)),
         ...both('BOOL PathFindOnPath(LPSTR lpszFile, LPCSTR *lppszOtherDirs)',
             (width, [pointer, others])=>
                 findOnPath(width, pointer, others, 0)),
@@ -1113,7 +1111,7 @@ export function createPathFunctions(host, { A, W }){
                 const attributes = width.read(pointer) === null ? null
                     : kernel32(`GetFileAttributes${width.wide ? 'W' : 'A'}`, [pointer]);
                 const answer = attributes ?? INVALID_FILE_ATTRIBUTES;
-                if (out !== 0)
+                if ((out >>> 0) !== 0)
                 {
                     guest.set32(out, answer);
                 }
@@ -1126,8 +1124,8 @@ export function createPathFunctions(host, { A, W }){
             /** @param {number[]} args */
             handler: ([pointer])=>{
                 const path = A.read(pointer);
-                return path !== null && path.startsWith('//') ? pointer + 2
-                    : pointer;
+                return path !== null && path.startsWith('//') ? wholeAddress(pointer) + 2
+                    : wholeAddress(pointer);
             },
         },
 
@@ -1159,7 +1157,7 @@ export function createPathFunctions(host, { A, W }){
                 return 0;
             }
             const cut = path.indexOf('\\');
-            return pointer + (cut < 0 ? path.length : cut + 1) * width.unit;
+            return (pointer >>> 0) + (cut < 0 ? path.length : cut + 1) * width.unit;
         }),
 
         /**
@@ -1169,11 +1167,11 @@ export function createPathFunctions(host, { A, W }){
         ...both('LPCSTR PathFindSuffixArray(LPCSTR lpszSuffix, LPCSTR *lppszArray, int dwCount)',
             (width, [pointer, list, count])=>{
                 const path = width.read(pointer);
-                if (path === null || list === 0)
+                if (path === null || (list >>> 0) === 0)
                 {
                     return 0;
                 }
-                for (let at = 0; at < count; at++)
+                for (let at = 0; at < (count | 0); at++)
                 {
                     const entry = guest.ptr(list + at * guest.pointerSize);
                     const suffix = width.read(entry);
@@ -1267,7 +1265,7 @@ export function createPathFunctions(host, { A, W }){
             (width, [pointer, given])=>{
                 const path = width.read(pointer);
                 const attributes = path ? kernel32(`GetFileAttributes${width.wide ? 'W' : 'A'}`,
-                    [pointer]) ?? INVALID_FILE_ATTRIBUTES : given;
+                    [pointer]) ?? INVALID_FILE_ATTRIBUTES : given >>> 0;
                 return attributes !== INVALID_FILE_ATTRIBUTES
                 && (attributes & FILE_ATTRIBUTE_DIRECTORY) !== 0
                 && (attributes & (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_SYSTEM)) !== 0 ? 1 : 0;

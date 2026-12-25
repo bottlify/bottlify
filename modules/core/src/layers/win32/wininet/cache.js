@@ -48,7 +48,7 @@ export function createCacheFunctions(host){
             ...refusal,
             /** @param {number[]} args */
             handler: ([url])=>{
-                if (url === 0)
+                if ((url >>> 0) === 0)
                 {
                     host.setLastError(ERROR_INVALID_PARAMETER);
                     return 0;
@@ -70,7 +70,7 @@ export function createCacheFunctions(host){
             ...missing,
             /** @param {number[]} args */
             handler: args=>{
-                if (args[4] !== 0)
+                if ((args[4] >>> 0) !== 0)
                 {
                     host.setLastError(ERROR_INVALID_PARAMETER);
                     return 0;
@@ -100,12 +100,12 @@ export function createCacheFunctions(host){
             ...full,
             /** @param {number[]} args */
             handler: ([url, localFile])=>{
-                if (url === 0)
+                if ((url >>> 0) === 0)
                 {
                     host.setLastError(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                return localFile !== 0 ? notOurs.handler() : full.handler();
+                return (localFile >>> 0) !== 0 ? notOurs.handler() : full.handler();
             },
         };
     };

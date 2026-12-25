@@ -5,6 +5,7 @@
  */
 
 import { struct } from '../../../system/layout.js';
+import { wholeAddress } from '../common/pointers.js';
 
 /**
  * netapi32's NetBIOS, tapi32 and SensApi -- the libraries a program links to
@@ -99,7 +100,7 @@ export function createTelephonyFunctions(host){
     const device = sig=>({
         sig,
         /** @param {number[]} args */
-        handler: (/** @type {number[]} */ [app])=>apps.has(app)
+        handler: (/** @type {number[]} */ [app])=>apps.has(app >>> 0)
             ? LINEERR_BADDEVICEID : LINEERR_INVALAPPHANDLE,
     });
 
@@ -124,7 +125,7 @@ export function createTelephonyFunctions(host){
         lineShutdown: {
             sig: 'LONG lineShutdown(HLINEAPP hLineApp)',
             /** @param {number[]} args */
-            handler: ([app])=>apps.delete(app) ? 0 : LINEERR_INVALAPPHANDLE,
+            handler: ([app])=>apps.delete(app >>> 0) ? 0 : LINEERR_INVALAPPHANDLE,
         },
         lineNegotiateAPIVersion: device('LONG lineNegotiateAPIVersion(HLINEAPP hLineApp, '
             + 'DWORD dwDeviceID, DWORD dwAPILowVersion, DWORD dwAPIHighVersion, '
@@ -173,7 +174,7 @@ export function createSensFunctions(host){
         sig,
         /** @param {number[]} args */
         handler: ([destination])=>{
-            host.setLastError?.(destination === 0 ? ERROR_INVALID_PARAMETER : 0);
+            host.setLastError?.(wholeAddress(destination) === 0 ? ERROR_INVALID_PARAMETER : 0);
             return 0;
         },
     });

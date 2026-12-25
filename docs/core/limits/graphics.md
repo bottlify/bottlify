@@ -24,14 +24,11 @@
   of one and two channels) is written as its texture's bytes in a buffer, copied there before the
   pass and back after it: slower, and a texel narrower than four bytes is set by two atomics. An indirect draw whose
   arguments a shader wrote draws nothing if its first instance is not zero, unless the device
-  has `indirect-first-instance`. A constant
-  buffer offset (`*SetConstantBuffers1`) is ignored and the whole buffer bound
-  (`ConstantBufferOffsetting` is false); a logic operation in a blend state and a forced sample
+  has `indirect-first-instance`. A logic operation in a blend state and a forced sample
   count in a rasterizer state are refused; `ClearView` of rectangles is not made. A texture past
   the GPU device's own limits (texels a side, array layers: from 8192 and 256 on WebGPU, 16384
   and 2048 in Direct3D 11) is made and kept in memory but never drawn with or into, and said
   once as a loss.
-- Vulkan serves 32-bit programs: its structures are read as a 32-bit process lays them out.
 - Vulkan draws on the engine thread, on a GPU device made at the program's `vkCreateDevice`, and
   has none in a process in a worker of its own (`concurrency` 2 or 4), where that call fails;
   Direct3D 7, 8, 9, 10, 11 and OpenGL in the graphics worker.
@@ -151,6 +148,12 @@
 - DXT textures are decoded on the CPU where the GPU has no `texture-compression-bc`, or
   `graphics.compressedTextures` is false.
 - Shaders and pipelines are cached in memory only; every run builds them again.
+- A shared handle is opened, by any device of the process, for a texture of two dimensions or a
+  render target. Direct3D 9Ex makes a cube, a volume, a depth surface, a plain surface and a
+  vertex buffer shared too, and writes their handles, but opens none of those, and says so. Between
+  Direct3D 9Ex and Direct3D 10 or 11 the format is A8R8G8B8, X8R8G8B8 or A16B16G16R16F. What one
+  device drew the other sees once the first flushed it, as on Windows. A handle is not known to
+  another process.
 - Direct3D 9 claims vertex and pixel shader model 3.0. A draw from a stream whose offset, past
   its whole vertices, is not a multiple of four bytes is refused (WebGPU binds a vertex buffer
   only at such offsets). What WebGPU lacks, the shader makes up, at a cost only to the draws that

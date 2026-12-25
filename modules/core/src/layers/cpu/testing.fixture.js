@@ -62,3 +62,10 @@ export function testPageFile(){
         drop: (/** @type {string} */ name)=>out.delete(name),
     };
 }
+
+/**
+ * Losses that are the program's: a translation the run's cache had no room to keep is not, said by
+ * the process's own store (`cork`) or for another executor (`cpu`, `store-relay.js`).
+ */
+export const ownLosses = (/** @type {string[]} */ losses)=>losses.filter(one=>
+    !/^(?:cork|cpu): the translation store/.test(one));

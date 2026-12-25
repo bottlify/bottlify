@@ -28,6 +28,7 @@ import { COMPILED } from './inguest.calls.js';
 import { cdecl } from './cdecl.js';
 import { byteText } from './format.js';
 import { createMultiByteHandlers, createMultiBytePage } from './mbcs.js';
+import { wholeAddress } from '../common/pointers.js';
 import { utf16, utf16z } from '../common/utf16.js';
 import {
     SHIFT_JIS, jisToShiftJis, shiftJisToJis, toHiragana, toKatakana, isKatakana, toFullWidth,
@@ -150,7 +151,7 @@ export function createWideFunctions(host){
         convention: 'cdecl',
         /** @param {number[]} args */
         handler: ([string])=>{
-            if (string === 0)
+            if (wholeAddress(string) === 0)
             {
                 host.errno?.(EINVAL);
                 return 0;
@@ -180,10 +181,11 @@ export function createWideFunctions(host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([destination, source, count])=>{
-                const text = guest.wstr(source, Math.min(count, MAX_WIDE) * 2);
+                const length = count >>> 0;
+                const text = guest.wstr(source, Math.min(length, MAX_WIDE) * 2);
                 // Padded to the full count and unterminated when it truncates,
                 // exactly as the narrow strncpy does.
-                putUnits(destination, text.padEnd(count, '\0'), false);
+                putUnits(destination, text.padEnd(length, '\0'), false);
                 return destination;
             },
         },
@@ -199,15 +201,16 @@ export function createWideFunctions(host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([destination, source, count])=>{
-                if (source === 0 || (destination === 0 && count !== 0))
+                const room = count >>> 0;
+                if (wholeAddress(source) === 0 || (wholeAddress(destination) === 0 && room !== 0))
                 {
                     host.errno?.(EINVAL);
                     return 0x7fffffff;
                 }
                 const text = guest.wstr(source, MAX_WIDE * 2);
-                if (count !== 0)
+                if (room !== 0)
                 {
-                    putUnits(destination, `${text}\0`.slice(0, count), false);
+                    putUnits(destination, `${text}\0`.slice(0, room), false);
                 }
                 return text.length;
             },
@@ -223,7 +226,7 @@ export function createWideFunctions(host){
                 convention: 'cdecl',
                 /** @param {number[]} args */
                 handler: ([text])=>{
-                    if (text === 0)
+                    if (wholeAddress(text) === 0)
                     {
                         return 0;
                     }
@@ -310,9 +313,9 @@ export function createWideFunctions(host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([string, delimiters])=>{
-                if (string !== 0)
+                if (wholeAddress(string) !== 0)
                 {
-                    wideTokenAt = string;
+                    wideTokenAt = wholeAddress(string);
                 }
                 if (wideTokenAt === 0)
                 {
@@ -383,21 +386,21 @@ export function createWideFunctions(host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([destination, source, count])=>{
-                if (source === 0)
+                if (wholeAddress(source) === 0)
                 {
                     host.errno?.(EINVAL);
                     return -1;
                 }
                 const text = narrowUnits(source);
-                if (destination === 0)
+                if (wholeAddress(destination) === 0)
                 {
                     return text.length;
                 }
-                const written = text.slice(0, count);
+                const written = text.slice(0, count >>> 0);
                 // The terminator is written only when it fits within the count,
                 // which is the trap in this function: a full buffer comes back
                 // unterminated and the caller must terminate it itself.
-                putUnits(destination, written, written.length < count);
+                putUnits(destination, written, written.length < (count >>> 0));
                 return written.length;
             },
         },
@@ -414,20 +417,20 @@ export function createWideFunctions(host){
             /** @param {number[]} args */
             handler: ([destination, source, count])=>{
                 const text = guest.wstr(source, MAX_WIDE * 2);
-                const converted = destination === 0 ? text : text.slice(0,
-                    count);
+                const converted = wholeAddress(destination) === 0 ? text : text.slice(0,
+                    count >>> 0);
                 if (/[^\0-\xff]/.test(converted))
                 {
                     host.errno?.(EILSEQ);
                     return -1;
                 }
-                if (destination === 0)
+                if (wholeAddress(destination) === 0)
                 {
                     return text.length;
                 }
                 // Terminated, as mbstowcs is, only when the text ends within
                 // the count: a buffer the text fills is left unterminated.
-                putNarrowed(destination, converted, converted.length < count);
+                putNarrowed(destination, converted, converted.length < (count >>> 0));
                 return converted.length;
             },
         },
@@ -441,7 +444,7 @@ export function createWideFunctions(host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([destination, unit])=>{
-                if (destination === 0)
+                if (wholeAddress(destination) === 0)
                 {
                     // Asking whether the encoding is stateful. It is not.
                     return 0;
@@ -467,16 +470,16 @@ export function createWideFunctions(host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([destination, source, count])=>{
-                if (source === 0)
+                if (wholeAddress(source) === 0)
                 {
                     return 0;
                 }
-                if (count === 0)
+                if ((count >>> 0) === 0)
                 {
                     return -2;
                 }
                 const byte = guest.u8(source);
-                if (destination !== 0)
+                if (wholeAddress(destination) !== 0)
                 {
                     guest.set16(destination, byte);
                 }
@@ -489,11 +492,11 @@ export function createWideFunctions(host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([source, count])=>{
-                if (source === 0)
+                if (wholeAddress(source) === 0)
                 {
                     return 0;
                 }
-                if (count === 0)
+                if ((count >>> 0) === 0)
                 {
                     return -2;
                 }
@@ -511,7 +514,7 @@ export function createWideFunctions(host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([destination, unit])=>{
-                if (destination === 0)
+                if (wholeAddress(destination) === 0)
                 {
                     return 1;
                 }
@@ -539,12 +542,13 @@ export function createWideFunctions(host){
             handler: ([destination, from, count])=>{
                 const source = guest.ptr(from);
                 const text = narrowUnits(source);
-                if (destination === 0)
+                if (wholeAddress(destination) === 0)
                 {
                     return text.length;
                 }
-                const converted = text.slice(0, count);
-                const ended = converted.length < count;
+                const room = count >>> 0;
+                const converted = text.slice(0, room);
+                const ended = converted.length < room;
                 putUnits(destination, converted, ended);
                 guest.setPtr(from, ended ? 0 : source + converted.length);
                 return converted.length;
@@ -564,12 +568,12 @@ export function createWideFunctions(host){
             handler: ([destination, from, count])=>{
                 const source = guest.ptr(from);
                 const text = guest.wstr(source, MAX_WIDE * 2);
-                const room = destination === 0 ? text.length + 1 : count;
+                const room = wholeAddress(destination) === 0 ? text.length + 1 : count >>> 0;
                 const converted = text.slice(0, room);
                 const refused = converted.search(/[^\0-\xff]/);
                 if (refused >= 0)
                 {
-                    if (destination !== 0)
+                    if (wholeAddress(destination) !== 0)
                     {
                         putNarrowed(destination, converted.slice(0, refused), false);
                         guest.setPtr(from, source + refused * 2);
@@ -577,7 +581,7 @@ export function createWideFunctions(host){
                     host.errno?.(EILSEQ);
                     return -1;
                 }
-                if (destination === 0)
+                if (wholeAddress(destination) === 0)
                 {
                     return text.length;
                 }
@@ -593,12 +597,12 @@ export function createWideFunctions(host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([destination, source, count])=>{
-                if (source === 0 || count === 0)
+                if (wholeAddress(source) === 0 || (count >>> 0) === 0)
                 {
                     return 0;
                 }
                 const byte = guest.u8(source);
-                if (destination !== 0)
+                if (wholeAddress(destination) !== 0)
                 {
                     guest.set16(destination, byte);
                 }
@@ -748,8 +752,8 @@ export function createMultiByteFunctions(narrow, host){
         sig,
         convention: 'cdecl',
         /** @param {number[]} args */
-        handler: ([code])=>(page.page() === SHIFT_JIS ? convert(code)
-            : otherwise ?? code),
+        handler: ([code])=>(page.page() === SHIFT_JIS ? convert(code >>> 0)
+            : otherwise ?? code >>> 0),
     });
 
     /** Rewrites the table a program reads, where the runtime's export of it was placed. */
@@ -873,11 +877,11 @@ export function createMultiByteFunctions(narrow, host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([text, count])=>{
-                if (text === 0)
+                if (wholeAddress(text) === 0)
                 {
                     return 0;
                 }
-                if (count === 0)
+                if ((count >>> 0) === 0)
                 {
                     return -1;
                 }

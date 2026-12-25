@@ -490,7 +490,7 @@ export function createConversionFunctions(host, { inGuest: guestCode = true } = 
      * @param {number} pointer @param {number} value
      */
     const intThrough = (pointer, value)=>{
-        if (pointer !== 0)
+        if (wholeAddress(pointer) !== 0)
         {
             guest.set32(pointer, value);
         }
@@ -542,8 +542,8 @@ export function createConversionFunctions(host, { inGuest: guestCode = true } = 
         /** @param {number[]} args */
         handler: ([string, end, base])=>{
             const scanned = wide
-                ? scanWideInteger(guest.wstr(string, MAX_WIDE), base, isSpace)
-                : scanInteger(guest.cstr(string, MAX_STRING), base);
+                ? scanWideInteger(guest.wstr(string, MAX_WIDE), base | 0, isSpace)
+                : scanInteger(guest.cstr(string, MAX_STRING), base | 0);
             // Nothing converted: the end pointer goes back to the start, so a
             // caller comparing it against the input sees no progress.
             writeEnd(end, scanned ? string + scanned.end * (wide ? 2 : 1) : string);
@@ -620,7 +620,7 @@ export function createConversionFunctions(host, { inGuest: guestCode = true } = 
         /** @param {number[]} args */
         handler: args=>{
             const buffer = args[valueSlots];
-            const radix = args[valueSlots + 1];
+            const radix = args[valueSlots + 1] | 0;
             if (radix < 2 || radix > 36)
             {
                 return 0;
@@ -677,7 +677,7 @@ export function createConversionFunctions(host, { inGuest: guestCode = true } = 
         handler: args=>{
             const { digits, point, negative } = cvtDigits(
                 { value: doubleArg(args, 0), low: args[0] >>> 0, high: args[1] >>> 0 },
-                args[2], fixed);
+                args[2] | 0, fixed);
             const buffer = cvtBuffer();
             intThrough(args[3], point);
             intThrough(args[4], negative ? 1 : 0);
@@ -692,7 +692,7 @@ export function createConversionFunctions(host, { inGuest: guestCode = true } = 
      * @param {number} value @param {number} text
      */
     const toDouble = (value, text)=>{
-        const scanned = text === 0 ? null
+        const scanned = wholeAddress(text) === 0 ? null
             : scanDecimal(guest.cstr(text, MAX_STRING));
         const number = scanned ? scanned.value : 0;
         guest.setF64(value, number);
@@ -748,17 +748,17 @@ export function createConversionFunctions(host, { inGuest: guestCode = true } = 
         convention: 'cdecl',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [buffer, size, low, high, count, point, sign])=>{
-            if (buffer === 0 || size === 0 || point === 0
-                || sign === 0)
+            if (wholeAddress(buffer) === 0 || (size >>> 0) === 0 || wholeAddress(point) === 0
+                || wholeAddress(sign) === 0)
             {
                 host.errno?.(EINVAL);
                 return EINVAL;
             }
             const answer = cvtDigits({ value: doubleArg([low, high], 0), low: low >>> 0,
-                high: high >>> 0 }, count, fixed);
+                high: high >>> 0 }, count | 0, fixed);
             intThrough(point, answer.point);
             intThrough(sign, answer.negative ? 1 : 0);
-            if (answer.digits.length + 1 > size)
+            if (answer.digits.length + 1 > (size >>> 0))
             {
                 guest.writeAnsi(buffer, '');
                 host.errno?.(ERANGE);
@@ -836,7 +836,7 @@ export function createConversionFunctions(host, { inGuest: guestCode = true } = 
                 const { bytes, end: read, status } = decimalToExtended(
                     guest.cstr(text, MAX_STRING));
                 guest.setBytes(value, bytes);
-                writeEnd(end, text + read);
+                writeEnd(end, wholeAddress(text) + read);
                 return status;
             },
         },
@@ -1008,7 +1008,7 @@ export function createConversionFunctions(host, { inGuest: guestCode = true } = 
             /** @param {number[]} args */
             handler: args=>{
                 const buffer = args[3];
-                if (args[2] < 0)
+                if ((args[2] | 0) < 0)
                 {
                     host.errno?.(ERANGE);
                     return 0;
@@ -1018,7 +1018,7 @@ export function createConversionFunctions(host, { inGuest: guestCode = true } = 
                     host.errno?.(EINVAL);
                     return 0;
                 }
-                guest.writeAnsi(buffer, gcvtText(args, args[2]));
+                guest.writeAnsi(buffer, gcvtText(args, args[2] | 0));
                 return buffer;
             },
         },
@@ -1032,13 +1032,13 @@ export function createConversionFunctions(host, { inGuest: guestCode = true } = 
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([buffer, size, low, high, digits])=>{
-                if (buffer === 0 || size === 0 || digits < 0)
+                if (wholeAddress(buffer) === 0 || (size >>> 0) === 0 || (digits | 0) < 0)
                 {
                     host.errno?.(EINVAL);
                     return EINVAL;
                 }
-                const text = gcvtText([low, high], digits);
-                if (digits >= size || text.length + 1 > size)
+                const text = gcvtText([low, high], digits | 0);
+                if ((digits | 0) >= (size >>> 0) || text.length + 1 > (size >>> 0))
                 {
                     guest.writeAnsi(buffer, '');
                     host.errno?.(ERANGE);

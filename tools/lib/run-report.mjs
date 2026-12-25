@@ -716,6 +716,29 @@ export function describeBottle(places, cache){
 }
 
 /**
+ * What the program was given past its RAM, how much of it lies on the disk and how fast it comes
+ * back: a game that drowns in its page file is told by the pages a second.
+ *
+ * @param {any[] | null | undefined} layers  the report's tables, the cpu's among them
+ * @param {number} seconds  the program ran
+ */
+export function describePaging(layers, seconds){
+    const { guestMemory: memory, frames, machineMemory }
+        = layers?.find(({ name })=>name === 'cpu')?.metrics ?? {};
+    if (typeof memory?.given !== 'number' || typeof frames?.pagesIn !== 'number')
+    {
+        return 'given past the RAM: not measured';
+    }
+    const mb = (/** @type {number} */ bytes)=>`${(bytes / 2 ** 20).toFixed(0)} MB`;
+    const past = Math.max(0, memory.given - memory.ceiling);
+    const rate = seconds > 0 ? `${(frames.pagesIn / seconds).toFixed(0)} a second` : 'not timed';
+    return `given ${mb(memory.given)} of a limit of ${mb(memory.limit)}: ${mb(past)} past the RAM`
+        + ` of ${mb(memory.ceiling)}; ${mb(frames.onDisk * 65536)} on the disk now, ${
+            frames.pagesOut} pages of 64 KB put out and ${frames.pagesIn} brought back (${rate}),`
+        + ` ${memory.refused + memory.roomsRefused + (machineMemory?.refused ?? 0)} gifts refused`;
+}
+
+/**
  * What the run's memory holds beside the cache and the programs' frames (`runPlaces`).
  *
  * @param {any} places

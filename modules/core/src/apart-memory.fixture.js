@@ -46,8 +46,9 @@ export async function apartMemory({ engine, bits = 32, base = 0x40000000, frames
         space: long ? 2 ** 33 : 2 ** 31, executors, ...long ? { bits: /** @type {64} */ (64) } : {},
         // One run of pages lays every frame beside the next: the frames table does not.
         cork: { sliceMs: Infinity, hashSlots: 1 << 16, flatSpace: false } });
-    // Backed in any order they would lie side by side, each at a place of its own.
-    for (let frame = 1; frame < frames; frame += 2)
+    // Cellar lays a space's frames in rows, whatever the order they come in: each is moved from
+    // beside the one before it.
+    for (let frame = 1; frame < frames; frame++)
     {
         backDisjoint(host, base + frame * FRAME);
     }

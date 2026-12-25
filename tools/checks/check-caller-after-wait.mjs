@@ -7,10 +7,9 @@
 /**
  * A call that has waited does not ask whose it is. After an `await`, or in what is handed to
  * `then`, the thread on the processor is another or none, so `currentThread()`, `callerThread()`
- * and another function's `handler(...)` or `callExport(spec, args)`, which ask them, answer for
- * the wrong one: LdrLoadDll's second folder ran a library's DllMain on a stranger's stack. The
- * thread is taken before the wait and handed on (`callExport`'s third argument), or what follows
- * is `afterWait`'s (`win32/after-wait.js`).
+ * and another function's `handler(...)`, which asks them, answer for the wrong one: LdrLoadDll's
+ * second folder ran a library's DllMain on a stranger's stack. The thread is taken before the
+ * wait and handed on, or what follows is `afterWait`'s (`win32/after-wait.js`).
  *
  * Followed through the functions of the same file that the code after the wait calls. What is
  * there already is in `caller-after-wait-baseline.json`, by file and function, and only shrinks.
@@ -34,11 +33,6 @@ const ASKS = new Set(['currentThread', 'callerThread']);
 /** What names the caller for the function it is handed. */
 const NAMES_CALLER = 'answering';
 const CONTINUES = new Set(['then', 'catch', 'finally']);
-
-/** Whether a call runs another export for whoever is on the processor. @param {any} call */
-const forWhoever = call=>call.callee.type === 'MemberExpression'
-    && (calledName(call) === 'handler'
-        || calledName(call) === 'callExport' && call.arguments.length < 3);
 
 /** @param {any} node @returns {any[]} */
 const childrenOf = node=>Object.entries(node).filter(([key])=>key !== 'parent')
@@ -99,7 +93,7 @@ export function askedAfterWait(text){
             {
                 return;
             }
-            if (ASKS.has(what) || forWhoever(node))
+            if (ASKS.has(what) || what === 'handler' && node.callee.type === 'MemberExpression')
             {
                 found.set(`${node.range}`, { line: node.loc.start.line, what, within: nameOf(fn) });
             }

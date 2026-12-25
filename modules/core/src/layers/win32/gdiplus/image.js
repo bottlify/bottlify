@@ -1359,17 +1359,17 @@ export function createImageFunctions(kit, host){
         GdipCreateBitmapFromScan0: fn('Status GdipCreateBitmapFromScan0(INT width, INT height, '
             + 'INT stride, PixelFormat format, BYTE *scan0, GpBitmap **bitmap)',
         ([width, height, stride, format, scan0, out])=>{
-            if (!out || (scan0 !== 0 && stride === 0))
+            if (!out || (scan0 !== 0 && (stride | 0) === 0))
             {
                 return InvalidParameter;
             }
-            if (width <= 0 || height <= 0 || !WIC_NAME.has(format >>> 0)
-            || (scan0 !== 0 && stride % 4 !== 0))
+            if ((width | 0) <= 0 || (height | 0) <= 0 || !WIC_NAME.has(format >>> 0)
+            || (scan0 !== 0 && (stride | 0) % 4 !== 0))
             {
                 guest.setPtr(out, 0);
                 return InvalidParameter;
             }
-            const image = makeBitmap(width, height, format >>> 0, stride, scan0);
+            const image = makeBitmap(width | 0, height | 0, format >>> 0, stride, scan0);
             return image ? publish(image, out) : OutOfMemory;
         }),
         /**
@@ -1838,34 +1838,34 @@ export function createImageFunctions(kit, host){
             {
                 return InvalidParameter;
             }
-            if (type === 0)
+            if ((type | 0) === 0)
             {
                 return Ok;
             }
-            if (type === 1)
+            if ((type | 0) === 1)
             {
                 const image = get(bitmap);
                 if (!image)
                 {
                     return InvalidParameter;
                 }
-                if (guest.u32(palette + 4) < (optimal >>> 0) || optimal <= 0)
+                if (guest.u32(palette + 4) < (optimal >>> 0) || (optimal | 0) <= 0)
                 {
                     return GenericError;
                 }
                 const colours = medianCut(readBgra(image, 0, 0, image.width, image.height),
-                    optimal, transparent !== 0, true);
+                    optimal | 0, transparent !== 0, true);
                 guest.set32(palette, 0);
                 guest.set32(palette + 4, colours.length);
                 guest.set32s(palette + 8, colours);
                 return Ok;
             }
-            const colours = predefinedPalette(type, transparent !== 0);
-            if (!colours || type > 9)
+            const colours = predefinedPalette(type | 0, transparent !== 0);
+            if (!colours || (type | 0) > 9)
             {
                 return InvalidParameter;
             }
-            guest.set32(palette, type << 8);
+            guest.set32(palette, (type | 0) << 8);
             guest.set32(palette + 4, colours.length);
             guest.set32s(palette + 8, colours);
             return Ok;

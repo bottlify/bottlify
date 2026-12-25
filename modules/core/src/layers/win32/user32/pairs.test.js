@@ -482,15 +482,9 @@ const CASES = {
             assert.equal(s.call(base, 0, target, 1), 0);
             return answer;
         }])),
-    ...Object.fromEntries(['wsprintf', 'wvsprintf'].map(base=>[base,
-        formatted((s, out, format, text)=>{
-            // What was pushed for the `...`, or a va_list: a slot each.
-            const width = s.guest.pointerSize;
-            const list = s.buffer(2 * width);
-            s.guest.setPtr(list, text);
-            s.guest.setPtr(list + width, 7);
-            return s.call(base, out, format, list);
-        })])),
+    wsprintf: formatted((s, out, format, text)=>s.call('wsprintf', out, format, text, 7)),
+    wvsprintf: formatted((s, out, format, text)=>
+        s.call('wvsprintf', out, format, s.pointers([text, 7]))),
 
     SetProp: property('SetProp'),
     GetProp: property('GetProp'),

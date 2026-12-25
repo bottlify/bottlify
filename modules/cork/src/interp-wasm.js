@@ -32,8 +32,10 @@
  * by its offset in the code block, as the translator knows it.
  */
 
+import { bufferReaching } from '@bottlify/cellar';
 import { eflagsOf } from './emit/flags.js';
-import { Tables, codeRangesAt, mmuAt, pageFlagsAt } from './runtime/layout.js';
+import { atan2 } from './host-math.js';
+import { Tables, codeRangesAt, mmuAt, pageFlagsAt, stateBlockSize } from './runtime/layout.js';
 import { withSharedMemoryImport } from './wasm/shared-import.js';
 
 /** How a run of the tier ended. `interp-wasm.c` has the same numbers. */
@@ -75,7 +77,7 @@ export const WASM_INTERPRETER_STACK = 8192;
 /** The transcendentals the module imports: the host's, as the JavaScript
  * interpreter's and translated code's are, so every tier computes the same. */
 const HOST_MATH = Object.freeze({
-    sin: Math.sin, cos: Math.cos, tan: Math.tan, atan2: Math.atan2, expm1: Math.expm1,
+    sin: Math.sin, cos: Math.cos, tan: Math.tan, atan2, expm1: Math.expm1,
     log2: Math.log2, log1p: Math.log1p,
 });
 
@@ -285,8 +287,10 @@ export function createWasmInterpreter({ memory, layout, area, statics, hotThresh
         run = /** @type {(budget: number) => number} */ (exports.run);
         return run;
     };
-    const view = new DataView(memory.buffer);
-    const starts = new Uint32Array(memory.buffer, area + HOT_SLOTS, RING_STARTS);
+    const buffer = bufferReaching(memory, Math.max(area + WASM_INTERPRETER_AREA,
+        layout.regs + stateBlockSize(layout)));
+    const view = new DataView(buffer);
+    const starts = new Uint32Array(buffer, area + HOT_SLOTS, RING_STARTS);
     const index = area + HOT_SLOTS + RING_STARTS * 4;
     return {
         run(budget){
@@ -307,7 +311,7 @@ export function createWasmInterpreter({ memory, layout, area, statics, hotThresh
             return /** @type {(budget: number) => number} */ (enter);
         },
         entered: ()=>view.getUint32(index + 4, true),
-        hotCounts: new Uint8Array(memory.buffer, area, HOT_SLOTS),
+        hotCounts: new Uint8Array(buffer, area, HOT_SLOTS),
         starts,
         startIndex: ()=>view.getUint32(index, true),
         setStartIndex(value){

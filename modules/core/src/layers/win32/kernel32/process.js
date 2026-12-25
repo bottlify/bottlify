@@ -921,30 +921,31 @@ export function createProcessFunctions(host){
             const PIN = 1;
             const UNCHANGED_REFCOUNT = 2;
             const FROM_ADDRESS = 4;
+            const asked = flags >>> 0;
             const both = PIN | UNCHANGED_REFCOUNT;
-            if (out === 0 || (flags & both) === both
-                || (flags & ~(both | FROM_ADDRESS)) !== 0)
+            if ((out >>> 0) === 0 || (asked & both) === both
+                || (asked & ~(both | FROM_ADDRESS)) !== 0)
             {
                 // Refused with somewhere to say it, it says no module.
-                if (out !== 0)
+                if (wholeAddress(out) !== 0)
                 {
-                    guest.setPtr(out, 0);
+                    guest.setPtr(wholeAddress(out), 0);
                 }
                 setError(ERROR_INVALID_PARAMETER);
                 return 0;
             }
-            const base = (flags & FROM_ADDRESS) !== 0
+            const base = (asked & FROM_ADDRESS) !== 0
                 ? host.moduleContaining?.(name) ?? 0
-                : host.moduleHandle(name === 0 ? null : read(name));
-            guest.setPtr(out, base);
+                : host.moduleHandle((name >>> 0) === 0 ? null : read(wholeAddress(name)));
+            guest.setPtr(wholeAddress(out), base);
             if (base === 0)
             {
                 setError(ERROR_MOD_NOT_FOUND);
                 return 0;
             }
-            if ((flags & UNCHANGED_REFCOUNT) === 0)
+            if ((asked & UNCHANGED_REFCOUNT) === 0)
             {
-                host.holdModule?.(base, (flags & PIN) !== 0);
+                host.holdModule?.(base, (asked & PIN) !== 0);
             }
             return 1;
         },
@@ -1328,12 +1329,13 @@ export function createProcessFunctions(host){
      * @param {number[]} args @param {boolean} wide
      */
     const verify = ([pointer, typeMask, maskLow, maskHigh], wide)=>{
-        const extended = pointer + (wide ? OSVERSIONINFO_W : OSVERSIONINFO_A).EXTENDED;
+        const at = wholeAddress(pointer);
+        const extended = at + (wide ? OSVERSIONINFO_W : OSVERSIONINFO_A).EXTENDED;
         const answer = verifyVersion(told, {
-            major: guest.u32(pointer + 4),
-            minor: guest.u32(pointer + 8),
-            build: guest.u32(pointer + 12),
-            platformId: guest.u32(pointer + 16),
+            major: guest.u32(at + 4),
+            minor: guest.u32(at + 8),
+            build: guest.u32(at + 12),
+            platformId: guest.u32(at + 16),
             servicePackMajor: guest.u16(extended),
             servicePackMinor: guest.u16(extended + 2),
             suiteMask: guest.u16(extended + 4),
@@ -1399,8 +1401,8 @@ export function createProcessFunctions(host){
                 /** @param {number} at @param {bigint} value */
                 const write = (at, value)=>(long ? guest.set64(at, value)
                     : guest.set32(at, Number(value)));
-                write(low, read(teb + blocks.teb.DEALLOCATION_STACK));
-                write(high, read(teb + blocks.teb.STACK_BASE));
+                write(wholeAddress(low), read(teb + blocks.teb.DEALLOCATION_STACK));
+                write(wholeAddress(high), read(teb + blocks.teb.STACK_BASE));
                 return 0;
             },
         },
@@ -1428,7 +1430,7 @@ export function createProcessFunctions(host){
             sig: 'DWORD GetProcessVersion(DWORD ProcessId)',
             /** @param {number[]} args */
             handler: ([id])=>{
-                if (id !== 0 && id !== ((host.processId ?? 0x1000) >>> 0))
+                if ((id >>> 0) !== 0 && (id >>> 0) !== ((host.processId ?? 0x1000) >>> 0))
                 {
                     setError(ERROR_INVALID_PARAMETER);
                     return 0;
@@ -1445,7 +1447,7 @@ export function createProcessFunctions(host){
             /** @param {number[]} args */
             handler: ([pointer])=>moduleHandleOf(pointer === 0
                 ? null
-                : guest.cstr(pointer, WHOLE_NAME)),
+                : guest.cstr(wholeAddress(pointer), WHOLE_NAME)),
         },
 
         GetModuleHandleW: {
@@ -1453,7 +1455,7 @@ export function createProcessFunctions(host){
             /** @param {number[]} args */
             handler: ([pointer])=>moduleHandleOf(pointer === 0
                 ? null
-                : guest.wstr(pointer, WHOLE_NAME * 2) ?? ''),
+                : guest.wstr(wholeAddress(pointer), WHOLE_NAME * 2) ?? ''),
         },
 
         GetModuleHandleExA: moduleHandleEx(pointer=>guest.cstr(pointer, WHOLE_NAME)),
@@ -1469,15 +1471,16 @@ export function createProcessFunctions(host){
             sig: 'BOOL GetSystemPowerStatus(LPSYSTEM_POWER_STATUS lpSystemPowerStatus)',
             /** @param {number[]} args */
             handler: ([status])=>{
-                if (status === 0)
+                if (wholeAddress(status) === 0)
                 {
                     setError(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
                 // On mains, no battery, its charge and times unknown.
-                guest.set32(status, 1 | 128 << 8 | 255 << 16);
-                guest.set32(status + 4, 0xffffffff);
-                guest.set32(status + 8, 0xffffffff);
+                const at = wholeAddress(status);
+                guest.set32(at, 1 | 128 << 8 | 255 << 16);
+                guest.set32(at + 4, 0xffffffff);
+                guest.set32(at + 8, 0xffffffff);
                 return 1;
             },
         },
@@ -1506,12 +1509,12 @@ export function createProcessFunctions(host){
             /** @param {number[]} args */
             handler: ([major, , , , out])=>{
                 const PRODUCT_UNDEFINED = 0;
-                if (out === 0)
+                if (wholeAddress(out) === 0)
                 {
                     return 0;
                 }
-                const known = major >= 6 && told.edition !== undefined;
-                guest.set32(out, known ? told.edition ?? 0 : PRODUCT_UNDEFINED);
+                const known = (major >>> 0) >= 6 && told.edition !== undefined;
+                guest.set32(wholeAddress(out), known ? told.edition ?? 0 : PRODUCT_UNDEFINED);
                 return known ? 1 : 0;
             },
         },
@@ -1519,13 +1522,13 @@ export function createProcessFunctions(host){
         GetVersionExA: {
             sig: 'BOOL GetVersionExA(LPOSVERSIONINFOA lpVersionInformation)',
             /** @param {number[]} args */
-            handler: ([pointer])=>versionEx(pointer, false),
+            handler: ([pointer])=>versionEx(wholeAddress(pointer), false),
         },
 
         GetVersionExW: {
             sig: 'BOOL GetVersionExW(LPOSVERSIONINFOW lpVersionInformation)',
             /** @param {number[]} args */
-            handler: ([pointer])=>versionEx(pointer, true),
+            handler: ([pointer])=>versionEx(wholeAddress(pointer), true),
         },
 
         VerifyVersionInfoA: {
@@ -1587,7 +1590,7 @@ export function createProcessFunctions(host){
             handler: ([pointer])=>{
                 const units = (BigInt(Math.floor(wallNow())) + FILETIME_EPOCH_MS)
                     * 10_000n;
-                guest.set64(pointer, units);
+                guest.set64(wholeAddress(pointer), units);
                 return 0;
             },
         },
@@ -1603,7 +1606,7 @@ export function createProcessFunctions(host){
             sig: 'VOID GetSystemTimePreciseAsFileTime(LPFILETIME lpSystemTimeAsFileTime)',
             /** @param {number[]} args */
             handler: ([pointer])=>{
-                guest.set64(pointer, BigInt(Math.floor(wallNow() * 10_000))
+                guest.set64(wholeAddress(pointer), BigInt(Math.floor(wallNow() * 10_000))
                     + FILETIME_EPOCH_MS * 10_000n);
                 return 0;
             },
@@ -1623,7 +1626,7 @@ export function createProcessFunctions(host){
                 for (const [pointer, value] of [[adjustment, 10000], [increment, 10000],
                     [disabled, 1]])
                 {
-                    if (pointer !== 0)
+                    if ((pointer >>> 0) !== 0)
                     {
                         guest.set32(wholeAddress(pointer), value);
                     }
@@ -1636,7 +1639,7 @@ export function createProcessFunctions(host){
             sig: 'BOOL QueryPerformanceCounter(LARGE_INTEGER *lpPerformanceCount)',
             /** @param {number[]} args */
             handler: ([pointer])=>{
-                guest.set64(pointer, nextCount());
+                guest.set64(wholeAddress(pointer), nextCount());
                 return 1;
             },
             ...clockGuest('counter'),
@@ -1653,12 +1656,12 @@ export function createProcessFunctions(host){
             sig: 'BOOL QueryUnbiasedInterruptTime(PULONGLONG)',
             /** @param {number[]} args */
             handler: ([pointer])=>{
-                if (pointer === 0)
+                if (wholeAddress(pointer) === 0)
                 {
                     setError(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                guest.set64(pointer, BigInt(Math.floor(timeNow())) * 10_000n);
+                guest.set64(wholeAddress(pointer), BigInt(Math.floor(timeNow())) * 10_000n);
                 return 1;
             },
         },
@@ -1667,9 +1670,9 @@ export function createProcessFunctions(host){
                 + 'PULONGLONG lpUnbiasedInterruptTimePrecise)',
             /** @param {number[]} args */
             handler: ([pointer])=>{
-                if (pointer !== 0)
+                if ((pointer >>> 0) !== 0)
                 {
-                    guest.set64(pointer, BigInt(Math.floor(timeNow() * 10_000)));
+                    guest.set64(wholeAddress(pointer), BigInt(Math.floor(timeNow() * 10_000)));
                 }
                 return 0;
             },
@@ -1679,7 +1682,7 @@ export function createProcessFunctions(host){
             sig: 'BOOL QueryPerformanceFrequency(LARGE_INTEGER *lpFrequency)',
             /** @param {number[]} args */
             handler: ([pointer])=>{
-                guest.set64(pointer, BigInt(performanceFrequency));
+                guest.set64(wholeAddress(pointer), BigInt(performanceFrequency));
                 return 1;
             },
             ...clockGuest('frequency'),
@@ -1699,11 +1702,12 @@ export function createProcessFunctions(host){
                 // Object(h, 0) then Sleep(0), round and round -- spun out its
                 // whole turn while the thread it waited for stood in the queue:
                 // millions of calls a second, and a world loading at a crawl.
-                if (milliseconds === 0)
+                const wait = wholeAddress(milliseconds);
+                if (wait === 0)
                 {
                     return host.yieldTurn?.() ? host.park() : 0;
                 }
-                host.sleep(milliseconds);
+                host.sleep(wait);
                 return host.park();
             },
             ...host.allocate && host.readyWord
@@ -1760,12 +1764,12 @@ export function createProcessFunctions(host){
             sig: 'BOOL GetProcessPriorityBoost(HANDLE hProcess, PBOOL pDisablePriorityBoost)',
             /** @param {number[]} args */
             handler: ([, out])=>{
-                if (out === 0)
+                if (wholeAddress(out) === 0)
                 {
                     setError(ERROR_NOACCESS);
                     return 0;
                 }
-                guest.set32(out, priorityBoostDisabled ? 1 : 0);
+                guest.set32(wholeAddress(out), priorityBoostDisabled ? 1 : 0);
                 return 1;
             },
         },
@@ -1781,13 +1785,13 @@ export function createProcessFunctions(host){
             /** @param {number[]} args */
             handler: ([, processMask, systemMask])=>{
                 // DWORD_PTRs: a quadword each in a 64-bit process.
-                if (processMask !== 0)
+                if (wholeAddress(processMask) !== 0)
                 {
-                    guest.setPtr(processMask, processors.processMask());
+                    guest.setPtr(wholeAddress(processMask), processors.processMask());
                 }
-                if (systemMask !== 0)
+                if (wholeAddress(systemMask) !== 0)
                 {
-                    guest.setPtr(systemMask, processors.systemMask());
+                    guest.setPtr(wholeAddress(systemMask), processors.systemMask());
                 }
                 return 1;
             },
@@ -1870,13 +1874,13 @@ export function createProcessFunctions(host){
             sig: 'BOOL SetProcessShutdownParameters(DWORD dwLevel, DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([level, flags])=>{
-                if (level > SHUTDOWN_HIGHEST_LEVEL || (flags & ~SHUTDOWN_NORETRY) !== 0)
+                if ((level >>> 0) > SHUTDOWN_HIGHEST_LEVEL || (flags & ~SHUTDOWN_NORETRY) !== 0)
                 {
                     setError(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                shutdown.level = level;
-                shutdown.flags = flags;
+                shutdown.level = level >>> 0;
+                shutdown.flags = flags >>> 0;
                 return 1;
             },
         },
@@ -1889,13 +1893,13 @@ export function createProcessFunctions(host){
             sig: 'HRESULT RegisterApplicationRestart(PCWSTR pwzCommandline, DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([line, flags])=>{
-                const text = line === 0 ? ''
-                    : guest.wstr(line, (RESTART_LONGEST_LINE + 1) * 2);
+                const text = wholeAddress(line) === 0 ? ''
+                    : guest.wstr(wholeAddress(line), (RESTART_LONGEST_LINE + 1) * 2);
                 if (text.length > RESTART_LONGEST_LINE || (flags & ~RESTART_FLAGS) !== 0)
                 {
                     return E_INVALIDARG;
                 }
-                restart = { line: text, flags };
+                restart = { line: text, flags: flags >>> 0 };
                 return 0;
             },
         },
@@ -1911,7 +1915,7 @@ export function createProcessFunctions(host){
                 + 'PDWORD pcchSize, PDWORD pdwFlags)',
             /** @param {number[]} args */
             handler: ([, out, size, flags])=>{
-                if (size === 0)
+                if (wholeAddress(size) === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -1919,20 +1923,20 @@ export function createProcessFunctions(host){
                 {
                     return HRESULT_NOT_FOUND;
                 }
-                const room = guest.u32(size);
+                const room = guest.u32(wholeAddress(size));
                 const needed = restart.line.length + 1;
-                guest.set32(size, needed);
-                if (out !== 0)
+                guest.set32(wholeAddress(size), needed);
+                if (wholeAddress(out) !== 0)
                 {
                     if (room < needed)
                     {
                         return HRESULT_INSUFFICIENT_BUFFER;
                     }
-                    guest.setText(out, restart.line, true, room);
+                    guest.setText(wholeAddress(out), restart.line, true, room);
                 }
-                if (flags !== 0)
+                if (wholeAddress(flags) !== 0)
                 {
-                    guest.set32(flags, restart.flags);
+                    guest.set32(wholeAddress(flags), restart.flags);
                 }
                 return 0;
             },
@@ -1942,13 +1946,13 @@ export function createProcessFunctions(host){
             sig: 'BOOL GetProcessShutdownParameters(LPDWORD lpdwLevel, LPDWORD lpdwFlags)',
             /** @param {number[]} args */
             handler: ([level, flags])=>{
-                if (level === 0 || flags === 0)
+                if (wholeAddress(level) === 0 || wholeAddress(flags) === 0)
                 {
                     setError(ERROR_NOACCESS);
                     return 0;
                 }
-                guest.set32(level, shutdown.level);
-                guest.set32(flags, shutdown.flags);
+                guest.set32(wholeAddress(level), shutdown.level);
+                guest.set32(wholeAddress(flags), shutdown.flags);
                 return 1;
             },
         },
@@ -1962,13 +1966,13 @@ export function createProcessFunctions(host){
                 + 'PSIZE_T lpMinimumWorkingSetSize, PSIZE_T lpMaximumWorkingSetSize)',
             /** @param {number[]} args */
             handler: ([, minimum, maximum])=>{
-                if (minimum !== 0)
+                if (wholeAddress(minimum) !== 0)
                 {
-                    guest.setPtr(minimum, 50 * 4096);
+                    guest.setPtr(wholeAddress(minimum), 50 * 4096);
                 }
-                if (maximum !== 0)
+                if (wholeAddress(maximum) !== 0)
                 {
-                    guest.setPtr(maximum, 345 * 4096);
+                    guest.setPtr(wholeAddress(maximum), 345 * 4096);
                 }
                 return 1;
             },
@@ -2003,12 +2007,12 @@ export function createProcessFunctions(host){
             sig: 'BOOL TlsFree(DWORD dwTlsIndex)',
             /** @param {number[]} args */
             handler: ([index])=>{
-                if (!validSlot(index))
+                if (!validSlot(index >>> 0))
                 {
                     setError(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                slots[index] = null;
+                slots[index >>> 0] = null;
                 // The slot reads as zero in every thread from now on, as it
                 // does on Windows, and the guest-side read has no generation
                 // to compare: every block is cleared.
@@ -2024,7 +2028,8 @@ export function createProcessFunctions(host){
             sig: 'LPVOID TlsGetValue(DWORD dwTlsIndex)',
             /** @param {number[]} args */
             handler: ([index])=>{
-                if (!validSlot(index))
+                const slot = index >>> 0;
+                if (!validSlot(slot))
                 {
                     setError(ERROR_INVALID_PARAMETER);
                     return 0;
@@ -2033,13 +2038,13 @@ export function createProcessFunctions(host){
                 // failure, so success clears the error -- which is what makes
                 // the documented "check GetLastError" idiom work at all.
                 setError(ERROR_SUCCESS);
-                const block = blockFor(index);
+                const block = blockFor(slot);
                 if (block !== 0)
                 {
-                    return guest.u32(block + index * width.size);
+                    return guest.u32(block + slot * width.size);
                 }
-                const entry = stateOf().tls.get(index);
-                return entry && entry.generation === slots[index] ? entry.value : 0;
+                const entry = stateOf().tls.get(slot);
+                return entry && entry.generation === slots[slot] ? entry.value : 0;
             },
             /** @param {import('./sync.js').GuestBuilder} builder */
             guest: builder=>placed(builder).tlsGetValue,
@@ -2049,20 +2054,21 @@ export function createProcessFunctions(host){
             sig: 'BOOL TlsSetValue(DWORD dwTlsIndex, LPVOID lpTlsValue)',
             /** @param {number[]} args */
             handler: ([index, value])=>{
-                if (!validSlot(index))
+                const slot = index >>> 0;
+                if (!validSlot(slot))
                 {
                     setError(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                const block = blockFor(index);
+                const block = blockFor(slot);
                 if (block !== 0)
                 {
-                    guest.setPtr(block + index * width.size, value);
+                    guest.setPtr(block + slot * width.size, value);
                     return 1;
                 }
-                stateOf().tls.set(index, {
-                    generation: /** @type {number} */ (slots[index]),
-                    value: value,
+                stateOf().tls.set(slot, {
+                    generation: /** @type {number} */ (slots[slot]),
+                    value: wholeAddress(value),
                 });
                 return 1;
             },

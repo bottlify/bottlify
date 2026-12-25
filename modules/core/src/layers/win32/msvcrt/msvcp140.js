@@ -64,7 +64,7 @@ export function createMsvcp140Functions(crt, host){
 
     /** 0 for one `std::errc` has none for. */
     table['?_Winerror_map@std@@YAHH@Z'] = { ...cdecl('int _Winerror_map(int code)',
-        ([code])=>errnoOf(code)), noRoom: 0 };
+        ([code])=>errnoOf(code | 0)), noRoom: 0 };
     table['?_Throw_Cpp_error@std@@YAXH@Z'] = cdecl('void _Throw_Cpp_error(int code)',
         ([code])=>raiseSystem(CPP_ERRORS[code] ?? CPP_ERRORS[1]));
     table['?_Throw_C_error@std@@YAXH@Z'] = cdecl('void _Throw_C_error(int code)', ([code])=>{

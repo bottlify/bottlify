@@ -26,7 +26,7 @@ flowchart TB
     DM["DirectMusic: tracks"]
     MX["Mixer<br/>output/mixer.js"]
   end
-  TB["<b>Run's memory</b><br/>voice table, 4 MiB:<br/>64 slots, each two seqlocks<br/>and a 64 KiB byte ring;<br/>copy arena, 4 to 16 MiB of Cellar spans"]
+  TB["<b>Run's memory</b><br/>voice table, 64 slots,<br/>each two seqlocks;<br/>two arenas of Cellar spans:<br/>voices' copies, queues' rings"]
   RD["<b>AudioWorklet</b><br/>reads on its own clock,<br/>resamples, mixes<br/>output/mix.js"]
   DS --> DB
   WO --> WM
@@ -51,10 +51,12 @@ flowchart TB
   PCM from a borrowed file is retained once. MPEG decodes directly into its final range.
   Unloading drops the segment's hold. A queued or playing voice keeps its own until it stops.
 - **The output's memory** is the run's memory (Cellar), placed for as long as the output stands
-  (`outputMemory`): the table, 4 MiB (`run.place`), and its arena, 4 to 16 MiB of Cellar spans by the bottle's RAM (`reservedOf`) in a run
-  of their own (`run.spans`), whose place the table's words name. The engine writes both and the
+  (`outputMemory`): the table, under 32 KiB (`run.place`), and two arenas of Cellar spans that grow by
+  steps and give an emptied one back (`run.spans`), whose places the table's words name: the copies
+  of buffers, by 1 MiB to 4 to 16 at the most, by the bottle's RAM (`reservedOf`), and the queues'
+  rings, by 512 KiB, with room for one in every slot. The engine writes them and the
   AudioWorklet reads them in place; the page, a rebuilt machine and a process in a worker are
-  handed the table (`{ table }`, a view of that memory whose buffer reaches the arena too). A
+  handed the table (`{ table }`). A
   process that runs beside another with an output of its own gives its output back as it goes; the
   run's own output, where the page hands it none, is placed the same way by the run's system.
   It is made at the program's first sound device - DirectSoundCreate,
@@ -64,21 +66,21 @@ flowchart TB
   Windows does without one (DSERR_NODRIVER, MMSYSERR_NODRIVER, AUDCLNT_E_DEVICE_INVALIDATED), said
   once. A process in a worker is handed the table as memory, so its parent's output is made as it
   starts.
-- **A slot** is three Cellar primitives, each with one writer: the engine's words, a seqlock the
+- **A slot** is two Cellar primitives and a span, each with one writer: the engine's words, a seqlock the
   engine writes and the AudioWorklet copies whole (`KIND`, `RATE`, `CHANNELS`, `BITS`, `GAIN`, the
-  left and right cut, `LOOPING`, a voice's place in the arena, and the commands); the device's
+  left and right cut, `LOOPING`, the span's place, and the commands); the device's
   words, a seqlock only the AudioWorklet writes (`POSITION`, `LAPS`, `ENDS`, `MIXED_FRAMES`,
-  `HELD`); and a byte ring of PCM the engine writes and the AudioWorklet consumes, for a queue. A
+  `HELD`); and a voice's copy of its buffer in the one arena, or in the other a queue's byte ring of
+  64 KiB of PCM, which the engine writes and the AudioWorklet consumes. A
   format changed while the device reads is never mixed half old and half new. What either side
   once cleared in a shared word is a numbered command: `Play` gives `PLAY` a number of its own and
   the device answers the end of a one-shot with that number (`ENDED`); a cursor move is `SEEK`
   answered by `SOUGHT`; a stream is `STREAM` answered by `GAVE_UP`; a close is answered by `FREED`.
   Which slots are held is a Cellar table of slots: a mixer on any thread - a process in a worker
-  of its own plays on the run's table - claims a free one, and the device releases the claim once
-  it has emptied the closed slot. A voice's copy of the buffer is a span of the arena, placed by
+  of its own plays on the run's table - claims a free one. The span is placed by
   the mixer of the process that plays it on whatever thread it runs (`spans.placeIfRoom`). It goes
-  back only once the AudioWorklet has freed the voice's slot: the device keeps a voice's claim, and
-  the mixer that releases it (`settle`, each turn and before a claim) gives the span back, so no
+  back only once the AudioWorklet has said the closed slot freed: the mixer that releases
+  the claim then (`settle`, each turn and before a claim) gives the span back, so no
   span is placed again while a slot still reads it. A process replaced closes the slots still its
   own. A span placed on another thread than the table's maker's is lent to the maker, so the run's
   repair of a thread said gone - a process's worker that died - leaves it placed; the maker closes
@@ -125,11 +127,19 @@ flowchart TB
   the adapter has taken all of it.
 - **Sound nobody hears plays by the clock** (`createTrack`, `output/mixer.js`), whichever API made
   it: a track there is no slot for, and every track while the AudioWorklet takes no block for half
-  a second of the host's clock, as on a page before its first click. It takes room and gives it back at its own rate,
+  a second of the host's clock, as on a page before its first click. A looping DirectSound buffer
+  waits 150 ms for one that never took a block, as games pace themselves by its cursor; what is
+  queued or plays once waits the half second, to be heard from its start. It takes room and gives
+  it back at its own rate,
   so a program that writes as room comes neither stands nor races; it is told as a loss, once for
   each reason. A track takes a slot as soon as one is free, and once the AudioWorklet runs is heard
   from where it has come to. A closed slot is the AudioWorklet's to free, once it has begun its
-  first block; the report's `slotsHeld` counts those not free, closed ones among them.
+  first block; the report's `slotsHeld` counts those not free, closed ones among them. A
+  device that played and stops is not told from one between two bursts any sooner: each such stop
+  holds a program's cursor for that half second. The short wait has a price: of a looping tone of
+  a second whose device begins 400 ms late, 708 ms are heard. A page that opens its speaker in the
+  click begins far sooner, in at most 23 ms in Chrome and 38 in WebKitGTK (24 and 10 runs, Linux,
+  no sound card).
 - **WASAPI** shared-mode streams hand what `ReleaseBuffer` released to their track at once; the
   padding is what the adapter has not taken yet. An event-driven stream's event is set when the
   program has a period's room, looked at twice a period by a timer the kernel's clock fires on the

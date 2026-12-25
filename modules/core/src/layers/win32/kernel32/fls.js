@@ -289,7 +289,7 @@ export function createFiberLocalStorage(host){
                             host.setLastError(ERROR_NOT_ENOUGH_MEMORY);
                             return FLS_OUT_OF_INDEXES;
                         }
-                        allocated.set(index, callback);
+                        allocated.set(index, wholeAddress(callback));
                         // A new index reads as nothing in every fiber, whatever
                         // was left at it.
                         for (const block of blocks)
@@ -308,7 +308,8 @@ export function createFiberLocalStorage(host){
             sig: 'BOOL FlsFree(DWORD dwFlsIndex)',
             /** @param {number[]} args */
             handler: ([index])=>{
-                if (!allocated.has(index))
+                const at = index >>> 0;
+                if (!allocated.has(at))
                 {
                     host.setLastError(ERROR_INVALID_PARAMETER);
                     return 0;
@@ -317,9 +318,9 @@ export function createFiberLocalStorage(host){
                 return (async()=>{
                     for (const block of [...blocks])
                     {
-                        await callBack(block, [index], call);
+                        await callBack(block, [at], call);
                     }
-                    allocated.delete(index);
+                    allocated.delete(at);
                     return 1;
                 })();
             },
@@ -329,14 +330,15 @@ export function createFiberLocalStorage(host){
             sig: 'PVOID FlsGetValue(DWORD dwFlsIndex)',
             /** @param {number[]} args */
             handler: ([index])=>{
+                const at = index >>> 0;
                 const block = current();
-                if (!inRange(index) || block === 0)
+                if (!inRange(at) || block === 0)
                 {
                     host.setLastError(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
                 host.setLastError(ERROR_SUCCESS);
-                return guest.ptr(block + slot(index));
+                return guest.ptr(block + slot(at));
             },
         },
 
@@ -344,7 +346,8 @@ export function createFiberLocalStorage(host){
             sig: 'BOOL FlsSetValue(DWORD dwFlsIndex, PVOID lpFlsData)',
             /** @param {number[]} args */
             handler: ([index, value])=>{
-                if (!inRange(index))
+                const at = index >>> 0;
+                if (!inRange(at))
                 {
                     host.setLastError(ERROR_INVALID_PARAMETER);
                     return 0;
@@ -355,7 +358,7 @@ export function createFiberLocalStorage(host){
                     host.setLastError(ERROR_NOT_ENOUGH_MEMORY);
                     return 0;
                 }
-                guest.setPtr(block + slot(index), value);
+                guest.setPtr(block + slot(at), value);
                 return 1;
             },
         },

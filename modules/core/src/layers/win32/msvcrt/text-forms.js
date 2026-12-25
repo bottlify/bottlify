@@ -10,10 +10,11 @@
  * answers over its limits is as a 2013 runtime of Microsoft's does (`textforms.c`).
  */
 
+import { wholeAddress } from '../common/pointers.js';
 import { EINVAL, ENOMEM, ERANGE } from './globals.js';
-import { cdecl } from './cdecl.js';
+import { cdecl, variadic, VARIADIC_SLOTS } from './cdecl.js';
 import { formatHolds, MAX_STRING } from './format.js';
-import { pointersOf, runScan, SCAN_EOF } from './scan.js';
+import { runScan, SCAN_EOF } from './scan.js';
 
 const NAME = /^_*(v?)(sn|sc|[fsc]?)(w?)(printf|scanf)(?:_([spc]))?(_l)?$/;
 
@@ -66,7 +67,7 @@ export const FORMS_2013 = names(`
  * A FILE's text written and scanned, the standard one's by null.
  *
  * @typedef {{ write: (file: number | null, characters: Text, text: () => string) => number,
- *     scan: (file: number | null, format: string, list: number,
+ *     scan: (file: number | null, format: string, nextPointer: (index: number) => number,
  *         how: { wide: boolean, secure: boolean, tooLong: () => void }) =>
  *         number | Promise<number> }} Streams
  */
@@ -96,11 +97,11 @@ export function createTextForms(host){
     };
 
     /** @param {number} buffer @param {string} text @param {Text} characters */
-    const put = (buffer, text, characters)=>guest.setBytes(buffer,
+    const put = (buffer, text, characters)=>guest.setBytes(wholeAddress(buffer),
         characters.encode(text));
 
     /** @param {number} buffer @param {Text} characters */
-    const empty = (buffer, { unit })=>guest.fill(buffer, 0, unit);
+    const empty = (buffer, { unit })=>guest.fill(wholeAddress(buffer), 0, unit);
 
     /**
      * The buffer's printers by how strict they are. A text that does not fit: `_s` empties the
@@ -158,27 +159,33 @@ export function createTextForms(host){
     /**
      * A format's text, made when it is asked for.
      *
-     * @param {number} format @param {number} list @param {Text} characters
+     * @param {number} format @param {() => number[]} values @param {Text} characters
      * @param {boolean} positional
      */
-    const textOf = (format, list, characters, positional)=>()=>
-        host.text(format, host.values(list), characters, positional);
+    const textOf = (format, values, characters, positional)=>()=>
+        host.text(format, values(), characters, positional);
+
+    /** The pointers of a scan, one after another. @param {(index: number) => number} pointer */
+    const inTurn = pointer=>{
+        let taken = 0;
+        return ()=>pointer(taken++);
+    };
 
     /**
      * @param {string} to @param {Text} characters @param {string} how @param {boolean} emptied
      * @param {number} year
-     * @returns {(args: number[], list: number) => number}
+     * @returns {(args: number[], values: () => number[]) => number}
      */
-    const printer = (to, characters, how, emptied, year)=>(args, list)=>{
+    const printer = (to, characters, how, emptied, year)=>(args, values)=>{
         const format = args[args.length - 1];
         const strict = how === 's' || how === 'p';
         const toBuffer = to === 's' || to === 'sn';
         const [buffer] = args;
         const sized = to === 'sn' || (toBuffer && how !== '');
-        const room = sized ? args[1] : TRUNCATE;
-        const count = to === 'sn' && how === 's' ? args[2] : room;
-        const nowhere = toBuffer && buffer === 0;
-        if (format === 0)
+        const room = sized ? args[1] >>> 0 : TRUNCATE;
+        const count = to === 'sn' && how === 's' ? args[2] >>> 0 : room;
+        const nowhere = toBuffer && wholeAddress(buffer) === 0;
+        if (wholeAddress(format) === 0)
         {
             return refuse();
         }
@@ -198,7 +205,7 @@ export function createTextForms(host){
             }
             return refuse();
         }
-        const text = textOf(format, list, characters, how === 'p');
+        const text = textOf(format, values, characters, how === 'p');
         if (to === '' || to === 'f')
         {
             return host.streams()?.write(to === 'f' ? buffer : null, characters, text) ?? -1;
@@ -226,12 +233,12 @@ export function createTextForms(host){
 
     /**
      * @param {string} from @param {Text} characters @param {boolean} secure @param {number} year
-     * @returns {(args: number[], list: number) => number | Promise<number>}
+     * @returns {(args: number[], pointer: (index: number) => number) => number | Promise<number>}
      */
-    const scanner = (from, characters, secure, year)=>(args, list)=>{
+    const scanner = (from, characters, secure, year)=>(args, pointer)=>{
         const format = args[args.length - 1];
         const ofStream = from === '' || from === 'f';
-        if (format === 0 || (!ofStream && args[0] === 0))
+        if (wholeAddress(format) === 0 || (!ofStream && wholeAddress(args[0]) === 0))
         {
             return refuse();
         }
@@ -239,14 +246,25 @@ export function createTextForms(host){
         if (ofStream)
         {
             return host.streams()?.scan(from === 'f' ? args[0] : null,
-                characters.read(format, MAX_STRING), list, how) ?? SCAN_EOF;
+                characters.read(format, MAX_STRING), pointer, how) ?? SCAN_EOF;
         }
         const input = characters.read(args[0], MAX_STRING);
-        const assigned = runScan(from === 'sn' ? input.slice(0, args[1]) : input,
-            characters.read(format, MAX_STRING), pointersOf(guest, list), host.store,
+        const assigned = runScan(from === 'sn' ? input.slice(0, args[1] >>> 0) : input,
+            characters.read(format, MAX_STRING), inTurn(pointer), host.store,
             { ...how, pointerBytes: guest.pointerSize });
         return characters.wide && year < 2005 && assigned === SCAN_EOF ? 0 : assigned;
     };
+
+    /**
+     * A list as a call's own arguments: no more of its pointers than a call has.
+     *
+     * @param {number} list @returns {import('./cdecl.js').Rest}
+     */
+    const listed = list=>({
+        slots: ()=>host.values(list),
+        pointer: index=>(index < VARIADIC_SLOTS
+            ? guest.ptr(wholeAddress(list) + index * guest.pointerSize) : 0),
+    });
 
     /** @param {string} name @param {number} year */
     const form = (name, year)=>{
@@ -271,9 +289,11 @@ export function createTextForms(host){
             v ? 'va_list args' : '...'].join(', ')})`;
         const print = printer(at, characters, how, v === '' && !locale, year);
         const scan = scanner(at, characters, how === 's', year);
-        const run = prints ? print : scan;
-        return { ...cdecl(sig, args=>run(args.slice(0, fixed), args[args.length - 1])),
-            noRoom: -1 };
+        /** @param {number[]} args @param {import('./cdecl.js').Rest} rest */
+        const run = (args, rest)=>(prints ? print(args.slice(0, fixed), rest.slots)
+            : scan(args.slice(0, fixed), rest.pointer));
+        return { ...v ? cdecl(sig, args=>run(args, listed(args[args.length - 1])))
+            : variadic(sig, run), noRoom: -1 };
     };
 
     return (wanted, year = 0)=>/** @type {any} */ (Object.fromEntries(wanted.map(

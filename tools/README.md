@@ -483,12 +483,12 @@ ok   vc80-crt: LoadLibrary, no manifest at all; the runtime beside the program -
 
 From `node tools/run/vcredist-matrix.mjs --fetch (21 rows, 0 DIFF)`. A row a runtime and a deployment layout: what Windows does and what the engine did; DIFF marks a row where they part, "by decision" one the engine answers itself on purpose.
 
-### What does a phone's browser keep, which wasm tail call takes its page down, do draws go wrong as the buffers they read are written about their submit, what does a wasm memory's length cost beside what is written in it, and is a function with v128 locals compiled at its first call?
+### What does a phone's browser keep, which wasm tail call takes its page down, do draws go wrong as the buffers they read are written about their submit, what does a wasm memory's length cost beside what is written in it, and what does its graphics process keep of objects let go of?
 
-[`run/webkit-probe/tail-calls.html`](run/webkit-probe/tail-calls.html): `open tools/run/webkit-probe/tail-calls.html, storage.html, buffer-order.html, index-order.html, memory-length.html or simd-locals.html from the launcher on the phone; the last two open as files too`
+[`run/webkit-probe/tail-calls.html`](run/webkit-probe/tail-calls.html): `open tools/run/webkit-probe/tail-calls.html, storage.html, buffer-order.html, index-order.html, memory-length.html or gpu-held.html from the launcher on the phone; memory-length.html opens as a file too`
 
 Needs the shared browser, a GPU or a phone: no sample yet from this
-machine's data. Run `open tools/run/webkit-probe/tail-calls.html, storage.html, buffer-order.html, index-order.html, memory-length.html or simd-locals.html from the launcher on the phone; the last two open as files too` and put what it prints here.
+machine's data. Run `open tools/run/webkit-probe/tail-calls.html, storage.html, buffer-order.html, index-order.html, memory-length.html or gpu-held.html from the launcher on the phone; memory-length.html opens as a file too` and put what it prints here.
 
 ### Is the guest's code more than 4 % faster or slower with one tree than with another, in a game, on a machine whose own speed drifts (a cloud one)? Less than that, the engine's own part of a frame and the card's time it does not tell.
 
@@ -1098,6 +1098,19 @@ From `stretch-play.mjs frames9.stretch --ways, a Direct3D 9 program of our own (
 
 From `stretch-trim.mjs of 2004 M instructions of the Call of Duty 4 demo's bog_a, 78 frames, recorded in headless Chrome over the fake GPU, node 24.24.0, 4 cores, 2026-12-23`. The record was 417 MB: all the guest held at the stretch's start. What is kept are the pages its program reads or writes in it; the journal is whole. The crossings are those of the last of four plays, the kept file's own, held to its record: a page missed would end it in `not measured`. The sums of the memory are of the kept pages from here on, so a trimmed record is checked against itself, not against the run. The translator also reads code the program never runs, and a page of it is zeros here: compare trimmed with trimmed. The tools that play a stretch read the .zst as it is. It holds a game's own code and data: never into the repository, only its hash.
 
+### What do a program's own translated modules cost a tab, by who holds it: V8's malloc, its machine code, its heaps?
+
+[`translator/module-owners.mjs`](translator/module-owners.mjs): `node tools/translator/module-owners.mjs <seed file from tools/run/game.mjs --export-translations> [--every N]`
+
+```
+126 modules, 14.7 MB of wasm; what they add, in MB and in times their bytes:
+  held, nothing compiled: 22.4 (1.53x); malloc 19.0 (1.29x), malloc's free room 1.2 (0.08x), machine code 0.5 (0.04x), V8 heaps 0.0 (0.00x)
+  every function by the baseline compiler: 83.5 (5.68x); malloc 30.9 (2.10x), malloc's free room 7.3 (0.50x), machine code 43.5 (2.96x), V8 heaps 0.0 (0.00x)
+  every function by the optimising compiler: 194.6 (13.24x); malloc 45.9 (3.12x), malloc's free room 38.6 (2.63x), machine code 67.4 (4.59x), V8 heaps 0.0 (0.00x)
+```
+
+From `--every 8 of the seed of 90 s of System Shock's demo (Direct3D 11, fake GPU), Chrome 159 headless, 4-core Linux VM, 2026-12-24`. The first line is the floor: V8 copies a module's bytes and writes down what is in it before anything runs. The others are every function compiled once, by one compiler; a run holds the floor for every module and, for what it entered, the second and for its hot functions the third as well. Times their bytes is what a byte of wasm less would save.
+
 ### How much resident memory does a translated module cost past its bytes, compiled lazily, by the baseline compiler or by the optimising one?
 
 [`translator/module-memory.mjs`](translator/module-memory.mjs): `node --expose-gc [--no-wasm-lazy-compilation --no-wasm-tier-up | --no-wasm-lazy-compilation --no-liftoff] tools/translator/module-memory.mjs [--regions N]`
@@ -1506,6 +1519,16 @@ From `import-audit.mjs bundles/3dmark03/bundle.btl --dynamic --specs dbg/wine-sp
 
 From `make-btl.mjs tree 3dmark03 2; make-btl.mjs zip list to_install/3dmark11/3dmark11.zip --depth=1`. tree: bytes and files under each folder to a depth, largest first, so a setup's leftovers stand out; zip list the same for an archive before unpacking it.
 
+### Do our stdcall entries pop the bytes Windows' do?
+
+[`checks/arg-bytes-audit.mjs`](checks/arg-bytes-audit.mjs): `node tools/checks/arg-bytes-audit.mjs <Wine spec directory> [--all]`
+
+```
+2641 stdcall entries checked, 0 pop a different number of bytes
+```
+
+From `arg-bytes-audit.mjs dbg/wine-specs`. Every stdcall entry of the win32 layer against its Wine spec; a line per entry that pops another number of bytes, each one a caller's stack moved a call at a time. Run by hand: the specs are fetched once (import-audit --fetch-specs) and not kept in the repository.
+
 ### How much source does each thread of a run load and parse - modules, bytes, and what V8 and Blink hold of their text (two bytes a character for a file with any character above U+00FF)?
 
 [`checks/loaded-source.mjs`](checks/loaded-source.mjs): `node tools/checks/loaded-source.mjs [--files] [--lazy] [entry[+entry...] ...]`
@@ -1536,16 +1559,16 @@ declarations: 0 exports missing, 0 added, 1682 fields differ
 
 From `diff-declarations.mjs diff old.json new.json --limit 3 (the tree before and after W2 moved the signatures into the specs; every difference is a field the old table did not declare)`. The first line is the proof: no export missing or added. Each line after it is one field of one export that differs, before -> after; "undefined -> [..]" is a declaration the new tree has and the old did not. A field that is lost (a value -> undefined) is a regression.
 
-### Do two checkouts' win32 handlers, or their COM methods, do the same for the same calls, each through its own decode of the arguments?
+### Do two checkouts' win32 handlers do the same for the same calls, each through its own decode of the arguments?
 
-[`checks/diff-handlers.mjs`](checks/diff-handlers.mjs): `node tools/checks/diff-handlers.mjs <old checkout> [--new CHECKOUT] [--bits 32|64] [--only REGEXP] [--calls N] [--seed N] [--methods] [--exact]`
+[`checks/diff-handlers.mjs`](checks/diff-handlers.mjs): `node tools/checks/diff-handlers.mjs <old checkout> [--bits 32|64] [--only REGEXP] [--calls N] [--seed N]`
 
 ```
-win32/ieframe/browser.js!put_Silent#1: , made given (32769) .state.flags.Silent = boolean0 was, , made given (4294934529) .state.flags.Silent = boolean0 is: 7ffe8000 bb1d3de:8001
-diff-handlers: 2084 methods at 64 bits, 12 calls each: 20 differ, 5 not steady (graphics/seam/vtables.js!GetDDInterface#1), 5 did not come back (graphics/seam/vtables.js!OMSetRenderTargets#1)
+KERNEL32.dll!DeleteAtom: ffffffff was, ffff is: ffffffff:ffffffff ffff
+diff-handlers: 9414 handlers at 32 bits, 8 calls each: 1 differ, 1 not steady (msvcrt.dll!rand_s), 1 did not come back (msvcrt.dll!_memicmp_l)
 ```
 
-From `diff-handlers.mjs <00b0e8f80> --new <c4d6ed763> --methods, the declarations against the tree before them, 2026-12-24, lines cut`. A line for each that differs: what it answered in the old tree and in the new, with --methods what it was handed and did to its object, whether the memory it wrote differs, and the slots it was given (high:low). Here a VARIANT_BOOL of 0x8001 came as it stood and now comes by its sign; the method did the same. With --exact the slots hold what a compiler leaves, so what still differs is not a slot's leftover. Not steady: two calls of the old tree differ by themselves. Did not come back: stopped after eight seconds, and not compared.
+From `diff-handlers.mjs <97b349e> --bits 32 --calls 8, the bridge's decode by kind at both widths against the tree before it, 2026-12-23`. A line for each function that differs: what it answered in the old tree and in the new, whether the memory it wrote differs, and the slots it was given (high:low). Here DeleteAtom, handed an ATOM with ones above it, answers the sixteen bits. Not steady: two calls of the old tree differ by themselves. Did not come back: stopped after eight seconds, and not compared.
 
 ### What code does nothing reach: files no entry point runs, files only types or only tests reach, exports nobody takes?
 
@@ -1684,7 +1707,8 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`checks/check-run-links.mjs`](checks/check-run-links.mjs) - Every Cellar link core opens goes through linkSide (`npm run check:boundaries`)
 - [`checks/check-lock-release.mjs`](checks/check-lock-release.mjs) - A locked word is not released by a plain store (`npm run check:boundaries`)
 - [`checks/check-frame-writes.mjs`](checks/check-frame-writes.mjs) - Every write of the frame table is told to the runtime (flat addressing holds) (`npm run check:boundaries`)
-- [`checks/check-struct-tables.mjs`](checks/check-struct-tables.mjs) - no structure's offsets are written down by hand past the baseline: a table of them, or guest memory read at an address and a number (`node tools/checks/check-struct-tables.mjs [--write] [--list [part of a path]]`)
+- [`checks/check-overlapped-layout.mjs`](checks/check-overlapped-layout.mjs) - OVERLAPPED's offsets are written in one file (`npm run check:boundaries`)
+- [`checks/check-struct-tables.mjs`](checks/check-struct-tables.mjs) - no structure's offsets are written down by hand past the baseline (`node tools/checks/check-struct-tables.mjs [--write] [--list]`)
 - [`checks/check-text-pairs.mjs`](checks/check-text-pairs.mjs) - no A function and its W twin are written apart past the baseline (`node tools/checks/check-text-pairs.mjs [--write] [--list [library]]`)
 - [`checks/check-control-structs.mjs`](checks/check-control-structs.mjs) - no common control reads a structure in guest memory by a number past the baseline (`node tools/checks/check-control-structs.mjs [--list]`)
 - [`checks/check-source-characters.mjs`](checks/check-source-characters.mjs) - Does a module's source file hold a character above U+00FF, which makes V8 keep the whole file at two bytes a character in each thread? (`node tools/checks/check-source-characters.mjs`)
@@ -1699,8 +1723,10 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`checks/check-module-registries.mjs`](checks/check-module-registries.mjs) - No FinalizationRegistry at a module's top level, holding runs past their end (`npm run check:boundaries`)
 - [`checks/check-volume-spread.mjs`](checks/check-volume-spread.mjs) - No volume is copied by object spread (`npm run check:boundaries`)
 - [`checks/check-wall-bounds.mjs`](checks/check-wall-bounds.mjs) - No test bounds a wall-clock time (`npm run check:boundaries`)
-- [`checks/check-wide-limits.mjs`](checks/check-wide-limits.mjs) - A UTF-16 string read with the width named is given its limit in bytes, by the guest's present readers (`npm run check:boundaries`)
+- [`checks/check-wide-limits.mjs`](checks/check-wide-limits.mjs) - A UTF-16 read's limit is in bytes (`npm run check:boundaries`)
+- [`checks/check-buffer-identity.mjs`](checks/check-buffer-identity.mjs) - Whether two views are of one memory is asked of the memory, not told by their buffers, of which a shared memory that grew has several (`npm run check:boundaries`)
 - [`checks/check-buffer-words.mjs`](checks/check-buffer-words.mjs) - No buffer's length is cut to 32 bits, where a memory of 4 GiB has none (`npm run check:boundaries`)
+- [`checks/check-wide-arguments.mjs`](checks/check-wide-arguments.mjs) - A host function or COM method taking a 64-bit, floating or wide structure argument by value says so to the bridge, for an x86-64 caller, and keeps an address the bridge hands it whole (`npm run check:boundaries`)
 - [`checks/check-pointer-writes.mjs`](checks/check-pointer-writes.mjs) - Every guest pointer is read and written whole by the memory layer's reader and writer (or win32's guest ptr/setPtr), never as a dword and a zero made by hand (`npm run check:boundaries`)
 - [`checks/check-method-signatures.mjs`](checks/check-method-signatures.mjs) - Every COM method is declared by its signature, which names the addresses it is handed whole; what is not yet is a baseline that only shrinks (`npm run check:boundaries`)
 - [`checks/check-signatures.mjs`](checks/check-signatures.mjs) - How many exports have no signature, name a type of no kind, take their variadic arguments by hand, or patch a parameter's width; each number only falls (--list says which) (`node tools/checks/check-signatures.mjs [--write] [--list [library]]`)
@@ -1721,6 +1747,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`generators/mp3-fixtures.mjs`](generators/mp3-fixtures.mjs) - Rewrite the reference samples the MPEG layer III decoder is held to (minimp3 from git history) (`node tools/generators/mp3-fixtures.mjs --reference <dir>/minimp3.js`)
 - [`generators/films.mjs`](generators/films.mjs) - Rewrite the films the video decoder is held to, and what the reference build decodes them to (ffmpeg) (`node tools/generators/films.mjs --reference <checkout> --wasm <video-decoder.wasm>`)
 - [`generators/x64-decode-fixture.mjs`](generators/x64-decode-fixture.mjs) - Rewrite the 64-bit decoder's reference from compiled code (`node tools/generators/x64-decode-fixture.mjs`)
+- [`generators/sign-specs.mjs`](generators/sign-specs.mjs) - Move each signature comment over a host function into its spec as sig, and take out the fields the signature derives (--table <module> gives the specs an old table of address arguments knew by name theirs) (`node tools/generators/sign-specs.mjs [--write] [--table <module>] [path...]`)
 - [`generators/bc-corpus.mjs`](generators/bc-corpus.mjs) - Rewrite the BC6H/BC7 decoder corpus (`node tools/generators/bc-corpus.mjs`)
 - [`generators/tess-corpus.mjs`](generators/tess-corpus.mjs) - Rewrite the tessellator's corpus from Microsoft's reference tessellator (`node tools/generators/tess-corpus.mjs`)
 - [`generators/gl-registry.mjs`](generators/gl-registry.mjs) - Rewrite OpenGL's command sizes from Khronos' gl.xml (`node tools/generators/gl-registry.mjs`)
@@ -1779,12 +1806,14 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`lib/canvas-texture.mjs`](lib/canvas-texture.mjs) - A canvas for a browser whose software GPU loses the device once one is shown: a plain texture in its place (`import { CANVAS_ON_TEXTURE } from '../lib/canvas-texture.mjs'`)
 - [`lib/cdp.mjs`](lib/cdp.mjs) - A Chrome DevTools Protocol client
 - [`lib/browser.mjs`](lib/browser.mjs) - Find and launch a Chromium with a GPU and a CDP endpoint
+- [`lib/shipped-script.mjs`](lib/shipped-script.mjs) - A source of ours as a shipped bundle has it, for a harness that runs the sources
 - [`lib/server.mjs`](lib/server.mjs) - A static server for the pages, the sources and a bundle
 - [`lib/connect.mjs`](lib/connect.mjs) - Attach to the shared browser and the launcher tab, for live.mjs
 - [`lib/profile.mjs`](lib/profile.mjs) - Sample the engine's workers and fold a CPU profile, for game.mjs and frames.mjs
 - [`lib/copy-probe.mjs`](lib/copy-probe.mjs) - Which lines copy the guest's memory into buffers of their own, which make buffers at all, and which send a message by structured clone, by bytes and count, and by the frame in a window of play, for game.mjs --copies, --copies-from and --allocations
 - [`lib/indices-past.mjs`](lib/indices-past.mjs) - How many draws by index of a capture reach past their vertices, and how many good ones Safari drops after them (`graphics-replay.mjs --indices`)
 - [`lib/gpu-trace.mjs`](lib/gpu-trace.mjs) - What the browser's GPU process did over some seconds, by thread and by Dawn's names, and its main thread's longest tasks (`game.mjs --gpu-trace FROM,TO`)
+- [`lib/submit-bytes.mjs`](lib/submit-bytes.mjs) - How many bytes of uploads does each submit of a capture carry, and so what does a load hold at once (`graphics-replay.mjs --submits`)
 - [`lib/tab-account.mjs`](lib/tab-account.mjs) - Put a tab's whole memory in one table that adds up to its footprint: the bottle by who has room in it, both threads' heaps by section, the unnamed rest last
 - [`lib/take-tab.mjs`](lib/take-tab.mjs) - Take that table from a run going on (`game.mjs --tab S`)
 - [`lib/memory-dump.mjs`](lib/memory-dump.mjs) - What each browser process holds by allocator (malloc, PartitionAlloc, V8 by isolate, Blink GC, the GPU's) and, on macOS, by page tag, span and owner (regions with vmmap's protections), the page's isolates measured in play and collected, for game.mjs --memory-dump and its /memory order
@@ -1808,6 +1837,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`fixtures/width-program.mjs`](fixtures/width-program.mjs) - Build a seeded program of either width whose every answer folds, in order, into its exit code, and run it counting the calls that crossed (`call-program.mjs` is for what the system hands a program's own routines)
 - [`fixtures/once-programs.mjs`](fixtures/once-programs.mjs) - Programs that show one picture through one drawing API (OpenGL, Direct3D 7, 8, 9, 11, DirectDraw 7) in a window that owes a paint, then sleep, or let the API go and draw there with GDI
 - [`fixtures/vulkan-program.mjs`](fixtures/vulkan-program.mjs) - A Vulkan program from its instance to the shown frame: a swapchain, a render pass that clears to each colour in turn, the last left standing
+- [`fixtures/ddraw-frames-program.mjs`](fixtures/ddraw-frames-program.mjs) - A program that draws as a 2D game of DirectDraw's does, a fill, sprites through a colour key, a lock and a copy to its window for ever, and one whose Direct3D 7 device draws there, for the garbage gate
 - [`fixtures/gdi-frames-program.mjs`](fixtures/gdi-frames-program.mjs) - A program that draws as a 2D game does, a whole picture put on its window by SetDIBitsToDevice for ever, for the garbage gate
 - [`fixtures/tone-program.mjs`](fixtures/tone-program.mjs) - Programs that play a tone of a known pitch and length through WASAPI, waveOut and DirectSound, for the sound delivery test
 - [`fixtures/still-programs.mjs`](fixtures/still-programs.mjs) - Programs that show a few frames and leave the last standing, each with the pixels it has: Direct3D 8, OpenGL, Vulkan, a GDI window from a worker of the program's own and one over a device's picture, one that ends
@@ -1815,6 +1845,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`fixtures/managed-exe.mjs`](fixtures/managed-exe.mjs) - A managed (.NET) program image for the packages' tests
 - [`fixtures/d3d9-program.mjs`](fixtures/d3d9-program.mjs) - A Direct3D 9 test program
 - [`fixtures/d3d9-frames-program.mjs`](fixtures/d3d9-frames-program.mjs) - A Direct3D 9 program shaped like a game's frame: draws, a waited occlusion query and a present a frame, for measuring the graphics worker's transport (`node tools/fixtures/d3d9-frames-program.mjs OUT.exe [FRAMES] [DRAWS] [QUERIES] [immediate]`)
+- [`fixtures/graphics-wait-program.mjs`](fixtures/graphics-wait-program.mjs) - A Direct3D 9 program that lends the graphics worker more than its stash holds, beside a thread of priority 15 that wakes every 20 ms, for what a stall of the worker holds up (`graphicsWaitProgram({ by: 'stores' | 'updates', rounds }) (imported by modules/core/src/graphics-wait.itest.js)`)
 - [`fixtures/d3d9-scene-program.mjs`](fixtures/d3d9-scene-program.mjs) - A Direct3D 9 program shaped like a game's scene: draws by shader out of dynamic and managed buffers, textures with levels of detail, constants, a blend by a colour, a stencil, a scissor and an occlusion query, in a pass into a texture and one onto the screen, for what the graphics worker allocates a frame (`node tools/fixtures/d3d9-scene-program.mjs OUT.exe [FRAMES] [DRAWS] [RESERVE_MB]`)
 - [`fixtures/d3d11-frames-program.mjs`](fixtures/d3d11-frames-program.mjs) - A Direct3D 11 program of either width shaped like a game's frame: draws that map and update constants, polled occlusion queries, the pipeline read back by the getters and a present a frame, for counting what each of its calls costs in crossings (`node tools/fixtures/d3d11-frames-program.mjs OUT.exe [FRAMES] [DRAWS] [QUERIES] [SAVES] [64]`)
 - [`fixtures/d3d8-frames-program.mjs`](fixtures/d3d8-frames-program.mjs) - A Direct3D 8 program shaped like a game's frame: a dynamic vertex buffer filled, transforms, states, textures and draws from a buffer and from memory, then a present (`node tools/fixtures/d3d8-frames-program.mjs OUT.exe [FRAMES] [DRAWS]`)

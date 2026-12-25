@@ -190,7 +190,7 @@ export function createDirectoryNatives(host){
                 + 'PULONG ReturnLength)',
             /** @param {number[]} args */
             handler: ([handle, buffer, length, single, restart, context, returned])=>{
-                const kind = kernel.handles.typeOf(handle);
+                const kind = kernel.handles.typeOf(handle >>> 0);
                 if (kind === null)
                 {
                     return STATUS.INVALID_HANDLE;
@@ -199,12 +199,13 @@ export function createDirectoryNatives(host){
                 {
                     return STATUS.OBJECT_TYPE_MISMATCH;
                 }
-                if (context === 0)
+                if (wholeAddress(context) === 0)
                 {
                     return STATUS.ACCESS_VIOLATION;
                 }
-                const { path } = kernel.handles.resolve(handle);
+                const { path } = kernel.handles.resolve(handle >>> 0);
                 const start = (restart & 0xff) !== 0 ? 0 : guest.u32(context);
+                const room = length >>> 0;
                 const one = (single & 0xff) !== 0;
                 let size = entryBytes;
                 let taken = 0;
@@ -219,7 +220,7 @@ export function createDirectoryNatives(host){
                         return false;
                     }
                     const next = size + entryBytes + (name.length + type.length + 2) * 2;
-                    if (next > length)
+                    if (next > room)
                     {
                         needed = next;
                         return !one && taken === 0;
@@ -230,20 +231,21 @@ export function createDirectoryNatives(host){
                 });
                 if (seen === 1 && taken === 0)
                 {
-                    if (returned !== 0)
+                    if (wholeAddress(returned) !== 0)
                     {
                         guest.set32(returned, needed);
                     }
                     return STATUS_BUFFER_TOO_SMALL;
                 }
-                if (length >= entryBytes)
+                if (room >= entryBytes)
                 {
-                    const stop = buffer + taken * entryBytes;
+                    const base = wholeAddress(buffer);
+                    const stop = base + taken * entryBytes;
                     if (taken > 0)
                     {
                         // The same live table, synchronously, with the text
                         // starting immediately after the final empty record.
-                        let header = buffer;
+                        let header = base;
                         let text = stop + entryBytes;
                         namedObjects.visit(path, TYPE_NAMES, start, (name, type)=>{
                             text = directoryField(header, text, name);
@@ -258,7 +260,7 @@ export function createDirectoryNatives(host){
                 {
                     guest.set32(context, start + taken);
                 }
-                if (returned !== 0)
+                if (wholeAddress(returned) !== 0)
                 {
                     guest.set32(returned, size);
                 }
@@ -276,11 +278,11 @@ export function createDirectoryNatives(host){
                 + 'PUNICODE_STRING LinkTarget)',
             /** @param {number[]} args */
             handler: ([out, access, attributes, target])=>{
-                if (out === 0 || target === 0)
+                if (wholeAddress(out) === 0 || wholeAddress(target) === 0)
                 {
                     return STATUS.ACCESS_VIOLATION;
                 }
-                const text = readObjectName(guest, target);
+                const text = readObjectName(guest, wholeAddress(target));
                 if (typeof text === 'number')
                 {
                     return text;
@@ -310,7 +312,7 @@ export function createDirectoryNatives(host){
                 + 'PULONG ReturnedLength)',
             /** @param {number[]} args */
             handler: ([handle, string, returned])=>{
-                const kind = kernel.handles.typeOf(handle);
+                const kind = kernel.handles.typeOf(handle >>> 0);
                 if (kind === null)
                 {
                     return STATUS.INVALID_HANDLE;
@@ -319,19 +321,19 @@ export function createDirectoryNatives(host){
                 {
                     return STATUS.OBJECT_TYPE_MISMATCH;
                 }
-                const { target } = kernel.handles.resolve(handle);
+                const { target } = kernel.handles.resolve(handle >>> 0);
                 const needed = target.length * 2 + 2;
-                if (returned !== 0)
+                if (wholeAddress(returned) !== 0)
                 {
                     guest.set32(returned, needed);
                 }
-                const room = guest.u32(string) >>> 16;
+                const room = guest.u32(wholeAddress(string)) >>> 16;
                 if (room < needed)
                 {
                     return STATUS_BUFFER_TOO_SMALL;
                 }
-                guest.writeWide(guest.ptr(string + width), target);
-                guest.set16(string, needed - 2);
+                guest.writeWide(guest.ptr(wholeAddress(string) + width), target);
+                guest.set16(wholeAddress(string), needed - 2);
                 return STATUS.SUCCESS;
             },
         },

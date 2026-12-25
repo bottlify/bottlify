@@ -26,6 +26,7 @@ import { GUID, POINT as POINT_LAYOUT, RECT as RECT_LAYOUT, fieldOf, highOf, stru
     from '../../../system/layout.js';
 import { wholeAddress } from '../../../system/address.js';
 import { COLORKEY } from '../ddraw/structs.js';
+import { wholeViews } from '../../../system/whole-views.js';
 
 /** @typedef {import('../../../system/layout.js').Declared} Declared */
 
@@ -260,14 +261,11 @@ export const DDCAPS_SIZES = Object.freeze([0x13c, 0x16c, 0x17c]);
 const VIEWED_WORDS = 2 ** 30;
 
 /**
- * The buffer the readers below last read from - guest memory, one buffer
- * for all of them - seen as floats, signed and unsigned dwords, made once a
- * buffer: a read slices its values out where they lie, with nothing staged.
- *
- * @type {{ buffer: ArrayBufferLike | null, views: [Float32Array, Int32Array, Uint32Array] }}
+ * Guest memory as the readers below see it, floats, signed and unsigned dwords: a read slices its
+ * values out where they lie, with nothing staged.
  */
-const over = { buffer: null,
-    views: [new Float32Array(0), new Int32Array(0), new Uint32Array(0)] };
+const OVER = Object.freeze([wholeViews(Float32Array, VIEWED_WORDS),
+    wholeViews(Int32Array, VIEWED_WORDS), wholeViews(Uint32Array, VIEWED_WORDS)]);
 
 /**
  * `count` values of `Type` out of `bytes`, in an array of their own, zero
@@ -279,7 +277,7 @@ const over = { buffer: null,
  * V8's heap and costs several times the copy - rare enough to pay.
  *
  * @template {Float32ArrayConstructor | Int32ArrayConstructor | Uint32ArrayConstructor} T
- * @param {T} Type @param {0 | 1 | 2} kind  its view's index in `over`
+ * @param {T} Type @param {0 | 1 | 2} kind  its view's index in `OVER`
  * @param {Uint8Array} bytes @param {number} count
  * @returns {InstanceType<T>}
  */
@@ -296,14 +294,7 @@ function decoded(Type, kind, bytes, count){
     const from = bytes.byteOffset / 4;
     if (bytes.length === length && Number.isInteger(from) && from + count <= VIEWED_WORDS)
     {
-        if (over.buffer !== bytes.buffer)
-        {
-            const words = Math.min(Math.floor(bytes.buffer.byteLength / 4), VIEWED_WORDS);
-            over.buffer = bytes.buffer;
-            over.views = [new Float32Array(bytes.buffer, 0, words),
-                new Int32Array(bytes.buffer, 0, words), new Uint32Array(bytes.buffer, 0, words)];
-        }
-        return /** @type {InstanceType<T>} */ (over.views[kind].slice(from, from + count));
+        return /** @type {InstanceType<T>} */ (OVER[kind](bytes.buffer).slice(from, from + count));
     }
     const out = new Type(count);
     new Uint8Array(out.buffer).set(bytes);
@@ -590,19 +581,21 @@ function putColour(floats, at, colour){
  */
 const fieldOrders = new WeakMap();
 
+/** @type {string[]} */
+const NO_FIELDS = [];
+
 /** @param {Record<string, number>} layout */
-function fieldOrder(layout){
-    let known = fieldOrders.get(layout);
-    if (!known)
-    {
-        /** @type {[string, number][]} */
-        const order = Object.entries(layout).filter(([name])=>name !== 'SIZE');
-        order.sort((a, b)=>a[1] - b[1]);
-        const shared = order.some(([, offset], i)=>i > 0 && order[i - 1][1] + 4 > offset);
-        const pointers = order.map(([name])=>name).filter(name=>wideKind(layout, name) === 'ptr');
-        known = { order, shared, pointers: pointers.length > 0 ? pointers : null };
-        fieldOrders.set(layout, known);
-    }
+const fieldOrder = layout=>fieldOrders.get(layout) ?? orderFields(layout);
+
+/** Apart from the look each structure makes. @param {Record<string, number>} layout */
+function orderFields(layout){
+    /** @type {[string, number][]} */
+    const order = Object.entries(layout).filter(([name])=>name !== 'SIZE');
+    order.sort((a, b)=>a[1] - b[1]);
+    const shared = order.some(([, offset], i)=>i > 0 && order[i - 1][1] + 4 > offset);
+    const pointers = order.map(([name])=>name).filter(name=>wideKind(layout, name) === 'ptr');
+    const known = { order, shared, pointers: pointers.length > 0 ? pointers : null };
+    fieldOrders.set(layout, known);
     return known;
 }
 
@@ -778,7 +771,7 @@ export function createFields(memory){
          * @param {string[]} [floats]  Fields to read as floats rather than dwords.
          * @returns {Record<string, number>}
          */
-        readStruct(address, layout, floats = []){
+        readStruct(address, layout, floats = NO_FIELDS){
             /** @type {Record<string, number>} */
             const out = {};
             const { order, pointers } = fieldOrder(layout);
@@ -886,3 +879,11 @@ export function createFields(memory){
         return scratch.getFloat32(0, true);
     }
 }
+
+/**
+ * What a map gave: the address handed out, and the distance between its rows and its slices.
+ *
+ * @typedef {{ hr: number, address: number, rowPitch: number, depthPitch: number }} Mapped
+ * @typedef {(mapped: Mapped, out: number, resource: any) => number} MapAnswer  writes it where
+ *     the program asked, and answers the call
+ */

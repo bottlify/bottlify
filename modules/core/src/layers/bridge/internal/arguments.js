@@ -8,7 +8,7 @@
  * A call's arguments decoded by their declared kind, one parameter at a time, into what every
  * handler takes: the dwords of the 32-bit signature (`args`), each the value its type says -
  * an address, a DWORD and a handle unsigned, a WORD its sixteen bits, an int by its sign -
- * whichever width called.
+ * whichever width called, and a 64-bit caller's high dwords beside them (`args.high`).
  *
  * A function's declaration says what its arguments are (`shapeOf`, system/signature.js);
  * `argumentPlan` turns it into one kind per slot once, at registration. `valueOf` is the one
@@ -43,8 +43,6 @@ export const ArgumentKind = Object.freeze({
     I16: 11,
     U8: 12,
     I8: 13,
-    /** What a caller passed past a variadic's declared arguments: the address of the first. */
-    LIST: 14,
 });
 
 /** A dword's kinds as a declaration names them (`Shape.dwords`). */
@@ -67,7 +65,7 @@ const DWORD_KINDS = Object.freeze({ u32: ArgumentKind.U32, handle: ArgumentKind.
  * @typedef {{ quadwords?: number[] | null, floats?: Record<number, 'f32' | 'f64'> | null,
  *     structs?: Record<number, number> | null, addresses?: number[] | null,
  *     sizes?: number[] | null, numbers?: Record<number, 'iptr' | 'uptr'> | null,
- *     dwords?: Record<number, keyof typeof DWORD_KINDS> | null, list?: boolean }} Declared
+ *     dwords?: Record<number, keyof typeof DWORD_KINDS> | null }} Declared
  */
 
 /**
@@ -81,13 +79,13 @@ const AS_THEY_STAND = new Set([ArgumentKind.WORD, ArgumentKind.QUAD, ArgumentKin
 /**
  * The slots of a signature of `count` dwords, by what it declares: a
  * quadword or a double one slot of two dwords, a structure one slot holding a
- * pointer to it, any other dword a slot of its own, a variadic's list one more past them.
+ * pointer to it, any other dword a slot of its own.
  *
  * @param {number} count @param {Declared} declared
  * @returns {ArgumentPlan}
  */
 export function argumentPlan(count, declared){
-    const { quadwords, floats, structs, addresses, sizes, numbers, dwords, list } = declared;
+    const { quadwords, floats, structs, addresses, sizes, numbers, dwords } = declared;
     /** @type {number[][]} */
     const slots = [];
     for (let word = 0; word < count;)
@@ -107,17 +105,13 @@ export function argumentPlan(count, declared){
         slots.push([kind, word, words]);
         word += words;
     }
-    if (list)
-    {
-        slots.push([ArgumentKind.LIST, count, 1]);
-    }
     const typed = slots.flatMap(([kind], slot)=>(AS_THEY_STAND.has(kind) ? [] : [slot]));
     return {
         typed: typed.length > 0 ? Uint8Array.from(typed) : null,
         kinds: Uint8Array.from(slots, slot=>slot[0]),
         word: Uint16Array.from(slots, slot=>slot[1]),
         words: Uint8Array.from(slots, slot=>slot[2]),
-        count: list ? count + 1 : count,
+        count,
     };
 }
 
@@ -161,7 +155,6 @@ function valueOf(kind, low, high){
     switch (kind)
     {
         case ArgumentKind.PTR:
-        case ArgumentKind.LIST:
             return addressOf(low, high);
         case ArgumentKind.U32:
             return low >>> 0;
@@ -212,64 +205,28 @@ export function typedArguments(plan, args, high){
 }
 
 /**
- * The arguments of a call the host makes, each the value its kind says of one the caller holds
- * whole or as a dword of either sign; one no kind is declared for, or a bigint, as it is given.
- *
- * @param {ArgumentPlan} plan @param {(number | bigint)[]} values
- * @returns {any[]}
- */
-export function wholeArguments({ kinds, word }, values){
-    const args = values.slice();
-    for (let slot = 0; slot < kinds.length; slot++)
-    {
-        const at = word[slot];
-        const value = args[at];
-        const kind = kinds[slot];
-        if (typeof value === 'number' && !AS_THEY_STAND.has(kind))
-        {
-            args[at] = valueOf(kind, value, Math.floor(value / 2 ** 32) >>> 0);
-        }
-    }
-    return args;
-}
-
-/**
  * Reads an x86-64 call's arguments as the x64 convention passes them - the
  * first four slots in RCX, RDX (kept in R11), R8 and R9, a float among them in
  * its XMM register, the rest on the stack past the return address and the 32
- * bytes of home space - each slot by its kind (`argumentPlan`), into `args`.
+ * bytes of home space - each slot by its kind (`argumentPlan`), into `args`
+ * and its high dwords into `high`. An XMM register and a structure's copy
+ * leave `high` as it was: they have no general register's high half.
  *
  * @param {ArgumentPlan} plan
  * @param {{ readRegHalf(name: string, high: boolean): number,
  *     readXmm(index: number): ArrayLike<number> }} cpu
- * @param {{ readU32(address: number): number,
- *     writeU32(address: number, value: number): void }} memory
+ * @param {{ readU32(address: number): number }} memory
  * @param {number} rsp  the trap's RSP, its return address there
- * @param {(number | bigint)[]} args
+ * @param {(number | bigint)[]} args @param {number[]} high
  */
-export function readLongArguments(plan, cpu, memory, rsp, args){
+export function readLongArguments(plan, cpu, memory, rsp, args, high){
     const { kinds, word: first, words: sizes, count } = plan;
     for (let slot = 0; slot < kinds.length; slot++)
     {
         const kind = kinds[slot];
         const word = first[slot];
         const words = sizes[slot];
-        const stack = rsp + 8 + slot * 8;
-        if (kind === ArgumentKind.LIST)
-        {
-            // The caller leaves room for the four, and "the callee is responsible for dumping the
-            // register parameters into their shadow space if needed" (Microsoft, x64 calling
-            // convention): with them there, the slots lie in a row.
-            for (let home = slot; home < REGISTERS.length; home++)
-            {
-                memory.writeU32(rsp + 8 + home * 8,
-                    cpu.readRegHalf(REGISTERS[home], false) >>> 0);
-                memory.writeU32(rsp + 12 + home * 8,
-                    cpu.readRegHalf(REGISTERS[home], true) >>> 0);
-            }
-            args[word] = stack;
-            continue;
-        }
+        const stack = rsp + 8 + 0x20 + (slot - 4) * 8;
         if (kind === ArgumentKind.STRUCT)
         {
             // The caller's copy, wherever its address is: a stack lies below
@@ -306,6 +263,7 @@ export function readLongArguments(plan, cpu, memory, rsp, args){
             low = memory.readU32(stack) | 0;
             upper = memory.readU32(stack + 4) >>> 0;
         }
+        high[word] = upper;
         args[word] = valueOf(kind, low, upper);
         if (words === 2 && word + 1 < count)
         {

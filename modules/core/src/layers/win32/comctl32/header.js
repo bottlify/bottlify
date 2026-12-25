@@ -36,7 +36,7 @@ import { CCM_GETVERSION, CCM_SETVERSION, answerVersion } from './version.js';
 import {
     EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY, EVENT_OBJECT_REORDER, CHILDID_SELF, raiseEvent,
 } from './winevents.js';
-import { wholeAddress } from '../common/pointers.js';
+import { messageAddress, wholeAddress } from '../common/pointers.js';
 
 /** The class name a program creates the control by. */
 export const HEADER_CLASS = 'SysHeader32';
@@ -442,7 +442,7 @@ export function createHeaderProcedure(host, tk){
     return (record, message, thread)=>{
         const held = state(record);
         const { wParam } = message;
-        const lParam = message.lParam;
+        const lParam = messageAddress(message);
         switch (message.message)
         {
             case WM_CREATE: {

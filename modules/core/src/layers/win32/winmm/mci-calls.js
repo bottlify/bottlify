@@ -453,12 +453,12 @@ export function createMciCalls({ guest, drivers, post, divergence }){
             text: true,
             sig: 'BOOL mciGetErrorString(MCIERROR mcierr, LPTSTR pszText, UINT cchText)',
             handler: ([error, buffer, room], text)=>{
-                const said = MCI_ERROR_TEXT.get(error);
+                const said = MCI_ERROR_TEXT.get(error >>> 0);
                 if (said === undefined || !buffer)
                 {
                     return 0;
                 }
-                text.write(buffer, said, room);
+                text.write(buffer, said, room >>> 0);
                 return 1;
             },
         },

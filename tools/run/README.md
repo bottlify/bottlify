@@ -222,6 +222,11 @@ engine's own cabinet and installer-database readers; without them every row is "
 The report is `to_install/vcredist/matrix/report.md`, or `--out DIR`. Run it after any change to
 activation contexts, the loader's search or a runtime the engine answers itself.
 
+`tools/checks/arg-bytes-audit.mjs <spec directory>` checks the bytes every stdcall
+entry of the win32 layer pops against Wine's export spec files kept locally:
+one argument too many moves the caller's stack a call at a time, and the
+program returns to nowhere far from the call that did it.
+
 ## [`frames.mjs`](frames.mjs): where a frame's time goes
 
 The whole-run scenario is the wrong question for a frame rate: a run is
@@ -600,6 +605,16 @@ so a missing draw in any other row is the browser's. Safari 26.6.2 is WRONG in d
 mesh written over a smaller one's indices after it is encoded, and right in e2, the same written
 before; Chrome 159 is right in all. The engine writes before it encodes for that (A331), and may
 stop once Safari is right in e.
+
+## `../webkit-probe/gpu-held.html`: what does a browser's graphics process keep of objects let go of
+
+One file, opened as it is or served. A button makes many WebGPU objects of one kind and lets go of
+them, by `destroy()` or by forgetting them. The page cannot read the graphics process: read it from
+outside before a step, after it, after `end` (the device destroyed, the canvas unconfigured) and
+after the tab is closed. By address, `?do=groups` runs one step and stands still, its state in the
+title and in `window.answer`; `&times=5` repeats it, `&worker=1` runs it in a worker, `&end=1` ends
+with `end`. A step whose memory grows with `times` and does not come back is kept by the browser.
+Chrome 159 on SwiftShader: at most 330 MB in any step, and back where it began after `end`.
 
 ## `../webkit-probe/storage.html`: what the origin keeps in a browser with no devtools
 

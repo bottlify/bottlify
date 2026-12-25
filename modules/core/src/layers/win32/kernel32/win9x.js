@@ -27,6 +27,7 @@
  */
 
 import { createRefusals } from '../common/refusal.js';
+import { wholeAddress } from '../common/pointers.js';
 import { imm32 } from '../../../system/x86.js';
 
 const ERROR_INVALID_HANDLE = 6;
@@ -221,20 +222,20 @@ export function createWin9xFunctions(host){
         MapLS: {
             ...mapLS,
             /** @param {number[]} args */
-            handler: ([pointer])=>((pointer & SELECTOR_MASK) === 0
-                ? pointer : mapLS.handler()),
+            handler: ([pointer])=>((wholeAddress(pointer) & SELECTOR_MASK) === 0
+                ? wholeAddress(pointer) : mapLS.handler()),
         },
         MapSL: {
             ...mapSL,
             /** @param {number[]} args */
-            handler: ([pointer])=>((pointer & SELECTOR_MASK) === 0
-                ? pointer : mapSL.handler()),
+            handler: ([pointer])=>(((pointer >>> 0) & SELECTOR_MASK) === 0
+                ? pointer >>> 0 : mapSL.handler()),
         },
         MapSLFix: {
             ...mapSLFix,
             /** @param {number[]} args */
-            handler: ([pointer])=>((pointer & SELECTOR_MASK) === 0
-                ? pointer : mapSLFix.handler()),
+            handler: ([pointer])=>(((pointer >>> 0) & SELECTOR_MASK) === 0
+                ? pointer >>> 0 : mapSLFix.handler()),
         },
         /** Nothing was mapped, so nothing is freed. */
         UnMapLS: { sig: 'VOID UnMapLS(SEGPTR sptr)', handler: ()=>0 },
@@ -288,12 +289,12 @@ export function createWin9xFunctions(host){
             sig: 'HANDLE ConvertToGlobalHandle(HANDLE hSrc)',
             /** @param {number[]} args */
             handler: ([handle])=>{
-                if (!isHandle(handle))
+                if (!isHandle(handle >>> 0))
                 {
                     host.setLastError(ERROR_INVALID_HANDLE);
                     return 0;
                 }
-                return handle;
+                return wholeAddress(handle);
             },
         },
 

@@ -93,9 +93,9 @@ export function createMsvcr80Functions(crt, host){
         convention: 'cdecl',
         /** @param {number[]} args */
         handler: ([text, delimiters, context])=>{
-            const start = context === 0 ? 0
-                : text || guest.ptr(context);
-            if (delimiters === 0 || start === 0)
+            const start = wholeAddress(context) === 0 ? 0
+                : wholeAddress(text) || guest.ptr(context);
+            if (wholeAddress(delimiters) === 0 || start === 0)
             {
                 fail(EINVAL);
                 return 0;
@@ -103,7 +103,7 @@ export function createMsvcr80Functions(crt, host){
             /** @param {number} address */
             const read = address=>(unit === 1 ? guest.u8(address) : guest.u16(address));
             const set = new Set();
-            for (let at = delimiters; read(at) !== 0; at += unit)
+            for (let at = wholeAddress(delimiters); read(at) !== 0; at += unit)
             {
                 set.add(read(at));
             }
@@ -143,12 +143,12 @@ export function createMsvcr80Functions(crt, host){
         convention: 'cdecl',
         /** @param {number[]} args */
         handler: ([out, path, flags, share, mode])=>{
-            if (out === 0)
+            if (wholeAddress(out) === 0)
             {
                 return fail(EINVAL);
             }
             guest.set32(out, -1);
-            if (path === 0)
+            if (wholeAddress(path) === 0)
             {
                 return fail(EINVAL);
             }
@@ -198,15 +198,16 @@ export function createMsvcr80Functions(crt, host){
             /** @param {number[]} args */
             handler: ([type])=>{
                 const before = threadLocale;
-                if (type === 1 || type === 2)
+                const asked = type | 0;
+                if (asked === 1 || asked === 2)
                 {
-                    threadLocale = type;
+                    threadLocale = asked;
                 }
-                else if (type === -1)
+                else if (asked === -1)
                 {
                     threadLocale = 2;
                 }
-                else if (type !== 0)
+                else if (asked !== 0)
                 {
                     return -1;
                 }
@@ -221,7 +222,7 @@ export function createMsvcr80Functions(crt, host){
             /** @param {number[]} args */
             handler: ([handler])=>{
                 const before = purecallHandler;
-                purecallHandler = handler;
+                purecallHandler = wholeAddress(handler);
                 return before;
             },
         },
@@ -235,7 +236,7 @@ export function createMsvcr80Functions(crt, host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([file, name, mode])=>{
-                if (file === 0)
+                if (wholeAddress(file) === 0)
                 {
                     return fail(EINVAL);
                 }

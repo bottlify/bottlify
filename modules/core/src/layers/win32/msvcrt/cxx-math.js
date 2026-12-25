@@ -10,6 +10,7 @@
  * factor, which stay finite where the product does. Neither sets errno.
  */
 
+import { wholeAddress } from '../common/pointers.js';
 import { cdecl } from './cdecl.js';
 import { doubleArg, readSingle, returningDouble, returningSingle } from './float.js';
 
@@ -113,7 +114,7 @@ export function createCxxMathFunctions(crt, { guest, fpu }){
     /** A number behind a pointer changed, and its new class; one with nothing to scale stays. */
     const inPlace = (/** @type {string} */ sig, /** @type {boolean} */ single,
         /** @type {(x: number, args: number[]) => number} */ change)=>({ ...cdecl(sig, args=>{
-        const [at] = args;
+        const at = wholeAddress(args[0]);
         const was = single ? guest.f32(at) : guest.f64(at);
         const x = change(was, args);
         const now = single ? Math.fround(x) : x;
@@ -127,20 +128,20 @@ export function createCxxMathFunctions(crt, { guest, fpu }){
     /** A long double is a double in Visual C++, but for the exponents `_LExp` takes. */
     const exp = (/** @type {number} */ largest)=>inPlace(
         'short _Exp(double *x, double y, long power)', false,
-        (x, args)=>expScaled(x, doubleArg(args, 1), args[3], largest));
+        (x, args)=>expScaled(x, doubleArg(args, 1), args[3] | 0, largest));
 
     /** @type {Record<string, any>} */
     const table = {
         _Dtest: crt._dtest,
         _FDtest: crt._fdtest,
         _Dscale: inPlace('short _Dscale(double *x, long power)', false,
-            (x, args)=>scaled(x, args[1])),
+            (x, args)=>scaled(x, args[1] | 0)),
         _FDscale: inPlace('short _FDscale(float *x, long power)', true,
-            (x, args)=>scaled(x, args[1])),
+            (x, args)=>scaled(x, args[1] | 0)),
         _Exp: exp(LARGEST),
         _LExp: exp(LARGEST_LONG),
         _FExp: inPlace('short _FExp(float *x, float y, long power)', true,
-            (x, args)=>expScaled(x, readSingle(args, 1), args[2], LARGEST_SINGLE)),
+            (x, args)=>expScaled(x, readSingle(args, 1), args[2] | 0, LARGEST_SINGLE)),
     };
     for (const name of ['Sinh', 'Cosh'])
     {

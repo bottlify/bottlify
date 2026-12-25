@@ -13,6 +13,7 @@
  */
 
 import { EINVAL } from './globals.js';
+import { wholeAddress } from '../common/pointers.js';
 
 /**
  * @typedef {Object} ErrorHost
@@ -72,7 +73,7 @@ export function createErrorFunctions(host){
         convention: /** @type {'cdecl'} */ ('cdecl'),
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [pointer])=>{
-            if (pointer === 0)
+            if (wholeAddress(pointer) === 0)
             {
                 return EINVAL;
             }
@@ -91,7 +92,7 @@ export function createErrorFunctions(host){
         convention: /** @type {'cdecl'} */ ('cdecl'),
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [value])=>{
-            write(value);
+            write(value | 0);
             return 0;
         },
     });
@@ -113,7 +114,7 @@ export function createErrorFunctions(host){
                 }
                 if (messageBuffer !== 0)
                 {
-                    guest.writeAnsi(messageBuffer, messageOf(code));
+                    guest.writeAnsi(messageBuffer, messageOf(code | 0));
                 }
                 return messageBuffer;
             },
@@ -128,12 +129,13 @@ export function createErrorFunctions(host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([buffer, size, code])=>{
-                if (buffer === 0 || size === 0)
+                const room = size >>> 0;
+                if (wholeAddress(buffer) === 0 || room === 0)
                 {
                     host.setErrno(EINVAL);
                     return EINVAL;
                 }
-                guest.writeAnsi(buffer, messageOf(code).slice(0, size - 1));
+                guest.writeAnsi(buffer, messageOf(code | 0).slice(0, room - 1));
                 return 0;
             },
         },

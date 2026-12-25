@@ -1212,8 +1212,8 @@ export function createSoundBuffer({
             }
         },
         /**
-         * Takes the buffer back from the sound device, the cursor kept where
-         * the device left it, and answers the voice for its owner to close.
+         * Takes the buffer back from the sound device, a stream's cursor kept where
+         * the program was shown it, and answers the voice for its owner to close.
          * A voice is what plays now, as a sound card's are: a buffer that is
          * not playing needs none, and the next Play attaches one again.
          */
@@ -1225,6 +1225,10 @@ export function createSoundBuffer({
             const { voice } = device;
             // From here by the clock, where it plays on.
             anchorByte = playCursor();
+            if (playing && looping)
+            {
+                anchorByte = alignDown(devicePosition());
+            }
             anchorMs = now();
             heldFrames += voice.held;
             device = null;

@@ -75,13 +75,16 @@ export function graphicsThread(open, look, card){
  *
  * @param {Uint8Array} executable @param {Uint8Array[]} [look] @param {number} [draws]
  * @param {object} [options]  the app's, beside them
+ * @param {Uint8Array[]} [never]  bytes the device should not be given: which of them it was, in
+ *     `given`
  */
-export async function runInGraphicsThread(executable, look, draws = 0, options = {}){
+export async function runInGraphicsThread(executable, look, draws = 0, options = {}, never = []){
     const gpu = createFakeDevice();
     const gpuDevice = /** @type {any} */ (gpu.device);
     gpuDevice.features = new Set();
     gpuDevice.createSampler = (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor });
-    const { thread, saw, openWorker } = graphicsThread({ frames: 'none' }, look);
+    const { thread, saw, openWorker } = graphicsThread({ frames: 'none' },
+        look && [...look, ...never]);
     try
     {
         const app = await createApp({ ...options, executable, device: { device: gpu.device,
@@ -102,13 +105,15 @@ export async function runInGraphicsThread(executable, look, draws = 0, options =
             layer.name === 'graphics')?.metrics;
         await app.dispose();
         let given = look ? await saw() : { seen: [], draws: 0 };
-        for (let tries = 0; (given.draws < draws || given.seen.includes(false)) && tries < 1000;
+        for (let tries = 0; (given.draws < draws
+            || given.seen.slice(0, look?.length).includes(false)) && tries < 1000;
             tries++)
         {
             await setTimeout(20);
             given = await saw();
         }
-        return { code, text: output.join(''), divergences, graphics, ...given };
+        return { code, text: output.join(''), divergences, graphics, draws: given.draws,
+            seen: given.seen.slice(0, look?.length), given: given.seen.slice(look?.length) };
     }
     finally
     {

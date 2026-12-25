@@ -40,12 +40,3 @@ test('a caller taken before the wait, or named after it, is right', ()=>{
         return host.call(thread);
     };`), []);
 });
-
-test('an export called through the bridge asks too, unless the thread is given', ()=>{
-    assert.deepEqual(places(`const f = async(bridge, spec, thread)=>{
-        const named = args=>bridge.callExport(spec, args);
-        await bridge.read();
-        named([1]);
-        return bridge.callExport(spec, [1], thread);
-    };`), ['2 callExport']);
-});

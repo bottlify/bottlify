@@ -24,6 +24,7 @@
  */
 
 import { STATUS } from './status.js';
+import { wholeAddress } from '../common/pointers.js';
 
 /** The first word of a table, as Windows writes it: 'Atom'. */
 const SIGNATURE = 0x6d6f7441;
@@ -97,20 +98,20 @@ export function createAtomTableFunctions(host){
     const global = new Map();
 
     /** @param {number} pointer */
-    const tableAt = pointer=>tables.get(pointer) ?? null;
+    const tableAt = pointer=>tables.get(pointer >>> 0) ?? null;
 
     /** @param {number} at @param {number} atom */
     const putAtom = (at, atom)=>{
         if (at !== 0)
         {
-            guest.set16(at, atom);
+            guest.set16(wholeAddress(at), atom);
         }
     };
 
     /** @param {number} pointer @returns {ReturnType<typeof parseAtomName>} */
     const nameAt = pointer=>{
-        return parseAtomName(pointer < 0x10000 ? pointer
-            : host.guest.wstr(pointer, MAX_READ_BYTES));
+        const raw = wholeAddress(pointer);
+        return parseAtomName(raw < 0x10000 ? raw : host.guest.wstr(raw, MAX_READ_BYTES));
     };
 
     /** @param {Table} table @param {string} name */
@@ -235,7 +236,7 @@ export function createAtomTableFunctions(host){
                 }
                 guest.set32(block, SIGNATURE);
                 tables.set(block, new Map());
-                guest.setPtr(out, block);
+                guest.setPtr(wholeAddress(out), block);
                 return STATUS.SUCCESS;
             },
         },
@@ -248,8 +249,8 @@ export function createAtomTableFunctions(host){
                 {
                     return STATUS.INVALID_PARAMETER;
                 }
-                tables.delete(table);
-                host.free(table);
+                tables.delete(wholeAddress(table));
+                host.free(wholeAddress(table));
                 return STATUS.SUCCESS;
             },
         },
@@ -368,11 +369,11 @@ export function createAtomTableFunctions(host){
                 }
                 if (refCount !== 0)
                 {
-                    guest.set32(refCount, /** @type {number} */ (found.references));
+                    guest.set32(wholeAddress(refCount), /** @type {number} */ (found.references));
                 }
                 if (pinCount !== 0)
                 {
-                    guest.set32(pinCount, found.pinned ? 1 : 0);
+                    guest.set32(wholeAddress(pinCount), found.pinned ? 1 : 0);
                 }
                 if (name === 0 || nameLength === 0)
                 {
@@ -381,12 +382,12 @@ export function createAtomTableFunctions(host){
                 const room = guest.u32(nameLength);
                 if (room < 2)
                 {
-                    guest.set32(nameLength, found.name.length * 2);
+                    guest.set32(wholeAddress(nameLength), found.name.length * 2);
                     return STATUS.BUFFER_TOO_SMALL;
                 }
                 const text = found.name.slice(0, Math.floor(room / 2) - 1);
-                guest.setText(name, text, true);
-                guest.set32(nameLength, text.length * 2);
+                guest.setText(wholeAddress(name), text, true);
+                guest.set32(wholeAddress(nameLength), text.length * 2);
                 return STATUS.SUCCESS;
             },
         },
@@ -443,24 +444,26 @@ export function createAtomTableFunctions(host){
                 {
                     return found.status;
                 }
-                if (length < BASIC_NAME_AT)
+                const size = length >>> 0;
+                if (size < BASIC_NAME_AT)
                 {
                     return STATUS.INFO_LENGTH_MISMATCH;
                 }
-                guest.fill(buffer, 0, BASIC_NAME_AT);
-                guest.set16(buffer, /** @type {number} */ (found.references));
-                guest.set16(buffer + 2, found.pinned ? 1 : 0);
-                guest.set16(buffer + 4, found.name.length * 2);
-                if (length <= BASIC_SIZE)
+                const at = wholeAddress(buffer);
+                guest.fill(at, 0, BASIC_NAME_AT);
+                guest.set16(at, /** @type {number} */ (found.references));
+                guest.set16(at + 2, found.pinned ? 1 : 0);
+                guest.set16(at + 4, found.name.length * 2);
+                if (size <= BASIC_SIZE)
                 {
                     return STATUS.BUFFER_TOO_SMALL;
                 }
-                const text = found.name.slice(0, Math.floor((length - BASIC_NAME_AT) / 2) - 1);
+                const text = found.name.slice(0, Math.floor((size - BASIC_NAME_AT) / 2) - 1);
                 guest.setText((buffer + BASIC_NAME_AT) >>> 0, text, true);
                 guest.set16((buffer + 4) >>> 0, text.length * 2);
                 if (returned !== 0)
                 {
-                    guest.set32(returned, BASIC_NAME_AT + (text.length + 1) * 2);
+                    guest.set32(wholeAddress(returned), BASIC_NAME_AT + (text.length + 1) * 2);
                 }
                 return STATUS.SUCCESS;
             },
@@ -478,7 +481,7 @@ export function createAtomTableFunctions(host){
         {
             return { status: STATUS.INVALID_PARAMETER };
         }
-        const text = guest.text(pointer, true, Math.min(length,
+        const text = guest.text(wholeAddress(pointer), true, Math.min(length >>> 0,
             MAX_READ_BYTES), true);
         return parseAtomName(text);
     }

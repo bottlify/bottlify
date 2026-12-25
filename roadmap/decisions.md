@@ -636,14 +636,16 @@ from memory -- no time, no size, an empty path -- and GetFontFileData has no byt
 names the face's file and reads it. GetFontRealizationInfo and GdiRealizationInfo answer the DC's
 font by its handle as the instance id. *2026-10-27, `90ecc574`.*
 
-**A63. A message's WPARAM and LPARAM are kept whole, and a value no number holds is its dword to
-the host's own controls.** The queue, a send, a post, a hook and a MSG hold the two as numbers: a
-WPARAM (UINT_PTR) unsigned, an LPARAM (LONG_PTR) by its sign, the dwords unsigned in a 32-bit
-process. A program's procedure is handed what was sent, and the sender what the procedure
-answered, all 64 bits of either. A quadword past 2^53 - a program's own value, no pointer or
-handle of ours - is kept as a bigint beside its low dword, and a control on this side (a list box,
-DefWindowProc) reckons with the dword: Windows' own would read such a wParam as an index it
-refuses. *2026-10-29, where the two were dwords; revisited 2026-12-23.*
+**A63. A 64-bit process's window messages carry 32-bit WPARAM and LPARAM values.** The
+message queue and every handler that sends, posts or answers a message keep its parameters as
+the dwords a 32-bit process has; at 64 bits a value is widened as its type widens a 32-bit one,
+a WPARAM (UINT_PTR) zero-extended and an LPARAM (LONG_PTR) sign-extended, when it reaches a
+window procedure, a hook procedure (and the next one through CallNextHookEx) or a MSG, and an
+LRESULT is sign-extended into RAX, a late one included. Every
+pointer and handle the engine hands out lies below 2 GiB, so a pointer in either parameter
+reaches the procedure whole and -1 is -1; a value that needs the high half of a quadword loses
+it. Carrying quadwords through the queue would change every handler that reads a message;
+revisit when a program is found that passes one. *2026-10-29.*
 
 *Reconsidered:* the condition came with the space past 4 GiB, where a program's own image and
 data lie. The dwords are kept, and what a 64-bit caller passed that they do not say rides beside
@@ -1486,9 +1488,9 @@ one over 15 ms in 7; none in 12 since. A DirectSound voice is read straight from
 keeps its own cursor (its write cursor 30 ms ahead).
 *2026-11-20.*
 
-### A0 (ONE2). The bottle is the RAM: the run account's limit and the commit limit
+### A0 (ONE2). The bottle is the RAM, and the commit limit is the RAM and the page file
 
-What the program is given past the bottle's RAM (`memorySize`) in bytes is refused as Windows refuses a commit past RAM + page file (`ERROR_COMMITMENT_LIMIT`, 1455; STATUS_COMMITMENT_LIMIT, 0xC000012D in ntdll); the run account limits at `machineMemory`, else `memorySize`. The guest memory's `maximum` is the window the RAM needs: the heap's start, the RAM past it and the engine's ranges, in a power of two (bounding addresses by the RAM alone left the heap, which starts at 192 MiB with the executors' range cut out of it, under 700 MiB of addresses in a 1 GiB bottle). No larger: an iPhone's Safari granted a 2 GiB reservation and then refused a 16 MiB cache segment. Halved where the browser grants less. The commit limit is the RAM and the run's page file (the run's memory's `limit`), the RAM alone where the run has no disk for one; a `machineMemory` past it is that limit, said once as a divergence, as a Windows whose page file the disk cannot hold boots with a smaller one and says so (2026-12-13: an account of 1.25 GiB over a 512 MiB bottle with no disk promised pages nobody had).
+A program is given what `GlobalMemoryStatusEx` tells it: the bottle's RAM (`memorySize`) and the run's page file, and a gift past both is refused as Windows refuses one (`ERROR_COMMITMENT_LIMIT`, 1455; STATUS_COMMITMENT_LIMIT, 0xC000012D in ntdll). The RAM is the hard limit of what is held in memory, the size of the tab; what is asked past it lies on the disk. The run account limits at that commit limit, or at `machineMemory` where it is named. Until 2026-12-25 both limits were the RAM alone while the program was told of a page file twice as large, so it was refused what it had been promised: a program of 260 MiB in a bottle of 256 got nothing, and Doom 3 there had 241 MB as it ended by an access violation. The price: in node 24, 330 MiB read scattered in 256 took 3.9 s for 2.0 in 1 GiB (one run each, other tests beside). The guest memory's `maximum` is the window the RAM needs: the heap's start, the RAM past it and the engine's ranges, in a power of two (bounding addresses by the RAM alone left the heap, which starts at 192 MiB with the executors' range cut out of it, under 700 MiB of addresses in a 1 GiB bottle). No larger: an iPhone's Safari granted a 2 GiB reservation and then refused a 16 MiB cache segment. Halved where the browser grants less. The commit limit is the RAM and the run's page file (the run's memory's `limit`), the RAM alone where the run has no disk for one; a `machineMemory` past it is that limit, said once as a divergence, as a Windows whose page file the disk cannot hold boots with a smaller one and says so (2026-12-13: an account of 1.25 GiB over a 512 MiB bottle with no disk promised pages nobody had).
 
 A0 clarification, *2026-12-17*: the engine's code span (4 MiB) and process startup span (1 MiB) are reserved address ranges whose blocks are backed as the engine hands them out (`asTaken`), not charged to the RAM whole; charging them whole kept a program that only calls `ExitProcess` from starting in a 32 MiB bottle.
 
@@ -2762,7 +2764,8 @@ movs and runs on one executor only on such a host.
 **A278. A 64-bit handler's `size_t` / `SIZE_T` result is sign-extended into RAX.** Handlers answer
 in dwords, and the C runtime's sizes carry their errors as `(size_t)-1` and `(size_t)-2` (mbrtowc's
 INCOMPLETE, wcstombs' failure): only a sign-extension makes those the quadword a 64-bit caller
-compares against. So a size is no address to the bridge. The cost: a host size of 2 GiB or more comes back wrong unless its
+compares against. So a size is no address to the bridge (`check-wide-arguments.mjs` refuses
+`returns: 'pointer'` over one). The cost: a host size of 2 GiB or more comes back wrong unless its
 handler answers a quadword. Pointer-sized integers (`ULONG_PTR`, `UINT_PTR`, `DWORD_PTR`,
 `uintptr_t`, `WPARAM`) are decided by meaning: GetClassLongPtr's value may be an address and is
 declared one. A function that has guest code is the exception, because its code answers too: its
@@ -2888,7 +2891,8 @@ build. *2026-11-22.*
 
 **A287. The memory asked for is the program's RAM, a limit; its address space is Windows's.**
 `memorySize` bounds what a process is given in all - images, stacks, the heap up to the highest
-address it handed out - and a gift past it is refused at the commit limit; it is what
+address it handed out - held in memory, and what is given past it lies in the page file, up to the
+commit limit (A0, 2026-12-25; before, a gift past the RAM was refused); it is what
 GlobalMemoryStatusEx calls physical memory. It no longer sizes the address space: a program gets
 2 GiB, and one linked large-address-aware 4 GiB under WOW64 or 3 GiB on a 32-bit Windows, which is
 taken as started with /3GB whatever its RAM (a launcher refuses its game without addresses past
@@ -2982,16 +2986,14 @@ read. The answer follows the same table: RAX takes a dword answer zero-extended 
 a kind no dword answer places (a float, a quadword, a misspelling) is refused when the function is
 registered, where a misspelt `'ptr'` used to be sign-extended. What did not change: every value
 is the one it was (the gate, `arguments.test.js`, holds the new decode to the old on seeded
-registers and stacks), and the size's cost of A278 stands. A handler still takes dwords; handing it one value per parameter is the
+registers and stacks), the size's cost of A278 stands, and A63's queue still carries a message's
+parameters as dwords. A handler still takes dwords; handing it one value per parameter is the
 next step of the same card, and changes every handler that reads a wide argument.
 *2026-11-30.* *Revisited 2026-12-23:* the
 kinds are read at 32 bits too, and say all there is: an address, a DWORD and a handle reach a
 handler unsigned, a WORD as its sixteen bits, where each handler made them so at every use. A
 function with no public prototype keeps a count of bytes, and a 64-bit program's call to it is a
 divergence. No signature is guessed: a prototype is the documented one or the decorated name's.
-What a caller passes for `...` is one more argument, the address of the first, so a variadic
-function is its `va_list` form's handler; on x86-64 the bridge puts the registers in the home
-space the callee owns, as compiled code does.
 
 **A294. Withdrawn: the translator's modules held half the machine's memory at most.** A ceiling on
 the account's `translation` kind (`translationShare`, half of `machineMemory`) kept Doom 3's
@@ -3489,7 +3491,7 @@ IDirectDraw7 hands out no IDirect3D7 and refuses a texture with E_NOINTERFACE (W
 answered draws, where on Windows it would have taken another way or stopped. Of Wine's checks at
 64 bits these stay failed: ddraw7.c 6354, 7792, 8456, 9614, 10530, 11134 and 13424. *2026-12-24.*
 
-**A340. In JavaScriptCore a bottle under 640 MiB reads memory by the frame table.** One run, faster
+**A340. In JavaScriptCore a bottle reads memory by the frame table.** One run, faster
 in V8, is slower there where memory is short. Doom 3 in 512 MiB (Safari 26.6.2, M1, one executor,
 two runs each by turns): 28.8 and 30.9 frames a second in one run, 50.4 and 40.6 by the table; the
 tab 2,799 and 2,787 MB against 2,415 and 2,462, its peaks 3,248 and 3,954 against 2,939 and 2,762;
@@ -3500,7 +3502,13 @@ out), but that its length puts the engine's collections off is refuted (WebKitGT
 frame rates are in doubt: the Mac has 8 GB, and that evening Safari's graphics process held 3,192 MB
 with no program open, 12.3 of 13.3 GB of swap were in use and 1.5 to 2.0 GB of the tab were swapped
 out. The 350 MB stand. To be measured again after a restart of Safari, before this is kept for
-speed. *2026-12-24.*
+speed. *2026-12-24.* Of any size since 2026-12-25, not under 640 MiB alone: Call of Duty 4 in 1 GiB
+(WebKitGTK 2.52.6, one run an arm, the tab in its seventh minute) held 3,796 MB in one run and near
+1,950, at rest, by the table (both 898f24f18; 7.6 and 6.0 frames a second); on a later build 3,717
+in one run grown as used, and 3,166 with the memory made whole at once. The three in one run grew by
+some 300 MB a minute to the end, one heap not collected after the 150th second. With places the
+cache's next range lies at the far end: the memory went from 536 to 997 MB in one step in the 20th
+second, every page of it written.
 
 **A341. In JavaScriptCore a bottle is 512 MiB unless the page asks for more; elsewhere 1 GiB.** Safari
 pays for a memory's length and not for what of it is written: with 1 GiB Doom 3's tab held 2,791 MB in

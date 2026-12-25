@@ -239,6 +239,14 @@ export const EXECUTORS_WAIT_MS = 4;
 const DEADLINE_SLICE = 1000;
 
 /**
+ * The longest a turn of cheap calls into the host lasts, host ms, alone on the machine or not:
+ * what the page sends, a file's bytes and the browser's timers are taken between turns. A turn
+ * is counted in instructions, and a program that asks for messages round and round retires a
+ * dozen a call: ten quanta of them lasted 180 ms, and a key was heard as late.
+ */
+const HOST_LOOK_MS = 4;
+
+/**
  * Crossings into the host inside one slice between two looks at the turn's
  * length (`turnOver`) and two moves of the guest's clock (`refreshClock`).
  * The clock is otherwise moved between slices, and a program that waited for its
@@ -2371,8 +2379,8 @@ export function createScheduler(options){
 
     /**
      * Whether the slice running here has had its turn's time and a ready thread would be
-     * chosen before its own, or a deadline has come, as a timer's interrupt ends one; the
-     * one turn a boost lasts without `boostMs` is left whole.
+     * chosen before its own, or a deadline has come, as a timer's interrupt ends one, or the
+     * host is due its look; the one turn a boost lasts without `boostMs` is left whole.
      * Windows counts a quantum in time: counted in instructions, a thread polling a mutex
      * held the processor a hundred times longer than the mutex's owner.
      */
@@ -2386,9 +2394,14 @@ export function createScheduler(options){
         {
             return true;
         }
-        if (wall() - times[BEGAN] < turnMs)
+        const held = wall() - times[BEGAN];
+        if (held < turnMs)
         {
             return false;
+        }
+        if (held >= HOST_LOOK_MS)
+        {
+            return true;
         }
         const mine = current === raised ? RAISED : queue.level(current);
         const { taking } = queue;
@@ -2453,6 +2466,9 @@ export function createScheduler(options){
     };
     /** What `answerExecutors` answers: one record, read by its caller at once. */
     const answeredTurn = { ran: /** @type {any} */ (null), instructions: 0 };
+    /** What runs the answer to another executor's thread as that thread's (`answerCrossingsBy`).
+     * @type {(thread: any, reply: () => void) => void} */
+    let crossingAs = (_thread, reply)=>reply();
     /** The placement whose crossing `answerCrossing` answers. @type {any} */
     let answeringOn = null;
     /** The thread and slice the processor had while another's crossing is answered. */
@@ -2496,7 +2512,7 @@ export function createScheduler(options){
         inSlice = true;
         try
         {
-            reply();
+            crossingAs(on.thread, reply);
         }
         finally
         {
@@ -3793,6 +3809,11 @@ export function createScheduler(options){
             }
             const eip = thread === current ? cpu.eip() : thread.context?.eip;
             return eip !== undefined && !insideAtomic(eip >>> 0);
+        },
+
+        /** Who runs the answers to the other executors' threads. @param {typeof crossingAs} run */
+        answerCrossingsBy(run){
+            crossingAs = run;
         },
 
         /**

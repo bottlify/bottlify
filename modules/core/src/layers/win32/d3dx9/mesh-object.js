@@ -73,6 +73,9 @@ function vertexBufferOf(options){
     return { usage, pool };
 }
 
+/** 1 as a float's bits. */
+const ONE_BITS = 0x3f800000;
+
 /**
  * One vertex's elements in another declaration's layout: each element of
  * `to` from the element of `from` with the same usage and index.
@@ -109,9 +112,10 @@ export function vertexConverter(from, to){
             steps.push((source, target, src, dst)=>{
                 for (let k = 0; k < want; k++)
                 {
-                    const value = k < have ? source.getFloat32(src + a + k * 4, true)
-                        : k === 3 ? 1 : 0;
-                    target.setFloat32(dst + b + k * 4, value, true);
+                    // Copied as a word: a NaN's bits do not outlive a number.
+                    const word = k < have ? source.getUint32(src + a + k * 4, true)
+                        : k === 3 ? ONE_BITS : 0;
+                    target.setUint32(dst + b + k * 4, word, true);
                 }
             });
         }
@@ -837,7 +841,7 @@ export function createMeshObjects(host, buffers){
         { sig: 'DWORD GetFVF()', name: 'GetFVF', invoke: object=>object.state.fvf },
         { sig: 'HRESULT GetDeclaration(D3DVERTEXELEMENT9 Declaration[MAX_FVF_DECL_SIZE])',
             name: 'GetDeclaration', invoke: (object, [out])=>{
-                if (out === 0)
+                if (wholeAddress(out) === 0)
                 {
                     return D3DERR_INVALIDCALL;
                 }
@@ -913,7 +917,7 @@ export function createMeshObjects(host, buffers){
               + 'DWORD *pAttribTableSize)',
         name: 'GetAttributeTable', invoke: (object, [table, size])=>{
             const ranges = object.state.table;
-            if (table !== 0)
+            if (wholeAddress(table) !== 0)
             {
                 writeRecords(guest, table, ranges.length * 20, (chunk, offset)=>{
                     const out = new DataView(chunk.buffer, chunk.byteOffset, chunk.length);
@@ -928,7 +932,7 @@ export function createMeshObjects(host, buffers){
                     }
                 }, 20);
             }
-            if (size !== 0)
+            if (wholeAddress(size) !== 0)
             {
                 guest.set32(size, ranges.length);
             }
@@ -1017,7 +1021,7 @@ export function createMeshObjects(host, buffers){
     const MESH_METHODS = [
         { sig: 'HRESULT LockAttributeBuffer(DWORD Flags, DWORD **ppData)',
             name: 'LockAttributeBuffer', invoke: (object, [, out])=>{
-                if (out === 0)
+                if (wholeAddress(out) === 0)
                 {
                     return D3DERR_INVALIDCALL;
                 }
@@ -1077,11 +1081,12 @@ export function createMeshObjects(host, buffers){
         { sig: 'HRESULT SetAttributeTable(const D3DXATTRIBUTERANGE *pAttribTable, '
               + 'DWORD cAttribTableSize)',
         name: 'SetAttributeTable', invoke: (object, [table, size])=>{
-            if (table === 0 && size > 0)
+            const count = size >>> 0;
+            if (wholeAddress(table) === 0 && count > 0)
             {
                 return D3DERR_INVALIDCALL;
             }
-            object.state.table = Array.from({ length: size }, (_, i)=>{
+            object.state.table = Array.from({ length: count }, (_, i)=>{
                 const at = table + i * 20;
                 return { id: guest.u32(at), faceStart: guest.u32(at + 4),
                     faceCount: guest.u32(at + 8), vertexStart: guest.u32(at + 12),
@@ -1105,20 +1110,20 @@ export function createMeshObjects(host, buffers){
      * @returns {number | Promise<number>}
      */
     const createMesh = ([faces, vertices, options, , device, out], elements, fvf)=>{
-        if (out !== 0)
+        if (wholeAddress(out) !== 0)
         {
             guest.setPtr(out, 0);
         }
-        if (out === 0 || device === 0 || faces === 0
-            || vertices === 0 || !elements || declVertexSize(elements, 0) === 0
-            || (!(options & D3DXMESH_32BIT) && vertices > 0x10000)
+        if (wholeAddress(out) === 0 || wholeAddress(device) === 0 || (faces >>> 0) === 0
+            || (vertices >>> 0) === 0 || !elements || declVertexSize(elements, 0) === 0
+            || (!(options & D3DXMESH_32BIT) && (vertices >>> 0) > 0x10000)
             || !host.callGuest || !host.heap || !host.vtables)
         {
             return D3DERR_INVALIDCALL;
         }
         const thread = host.currentThread?.();
-        return Promise.resolve().then(()=>make({ device, faces,
-            vertices: vertices, options, elements, fvf }, thread))
+        return Promise.resolve().then(()=>make({ device: wholeAddress(device), faces: faces >>> 0,
+            vertices: vertices >>> 0, options: options >>> 0, elements, fvf }, thread))
             .then(made=>{
                 if (made.answer === D3D_OK)
                 {
@@ -1139,7 +1144,7 @@ export function createMeshObjects(host, buffers){
                     + 'LPD3DXMESH *ppMesh)',
                 /** @param {number[]} args */
                 handler: args=>{
-                    const elements = args[3] === 0 ? null
+                    const elements = wholeAddress(args[3]) === 0 ? null
                         : readDeclaration(guest, args[3]);
                     return createMesh(args, elements, elements ? fvfFromDeclarator(elements) ?? 0
                         : 0);
@@ -1150,7 +1155,7 @@ export function createMeshObjects(host, buffers){
                     + 'DWORD Options, DWORD FVF, LPDIRECT3DDEVICE9 pD3DDevice, '
                     + 'LPD3DXMESH *ppMesh)',
                 /** @param {number[]} args */
-                handler: args=>createMesh(args, declaratorFromFvf(args[3]), args[3]),
+                handler: args=>createMesh(args, declaratorFromFvf(args[3] >>> 0), args[3] >>> 0),
             },
         },
     };

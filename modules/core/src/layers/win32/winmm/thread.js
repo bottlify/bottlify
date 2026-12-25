@@ -23,7 +23,7 @@
  * of its own: a filter graph feeding a renderer the program wrote is one.
  */
 
-import { JOB_TRAP, RAN, RUN, jobLoopCode, writeJob } from '../common/job-loop.js';
+import { JOB_TRAP_BYTES, RAN, RUN, jobLoopCode, writeJob } from '../common/job-loop.js';
 
 /**
  * The widest routine's arguments, IPin::NewSegment's: in an i386 process the pin, two
@@ -89,12 +89,12 @@ export function createNoticeThread(deps){
      * @param {number[]} args
      */
     const fetch = ([at, last, answer])=>{
-        record = at;
+        record = at >>> 0;
         if (last === RAN)
         {
             const finished = running;
             running = null;
-            finished?.done?.(answer);
+            finished?.done?.(answer >>> 0);
         }
         if (queue.length > 0)
         {
@@ -107,7 +107,7 @@ export function createNoticeThread(deps){
     };
 
     const start = ()=>{
-        const stub = deps.register(trap, { sig: JOB_TRAP, handler: fetch });
+        const stub = deps.register(trap, { argBytes: JOB_TRAP_BYTES, handler: fetch });
         const code = jobLoopCode(stub, ARGUMENTS, deps.guest.pointerSize);
         const entry = deps.allocate(code.length);
         deps.guest.setBytes(entry, code);

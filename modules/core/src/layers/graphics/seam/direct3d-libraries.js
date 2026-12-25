@@ -232,7 +232,7 @@ export function createDirect3DLibraries(services){
     const ddraw = once(()=>createDirectDrawSeam({
         publisher, memory, screen, gdi, present, flipQueued, callGuest, currentThread, scratch,
         scratches, privateHeap,
-        aroundCall: call=>d3d7().aroundDevices(call),
+        aroundCall: (call, target, args)=>d3d7().aroundDevices(call, target, args),
         now, schedule, refresh,
         extraInterfaces: [d3d7().interface, ...d3dLegacy().interfaces],
         extraSurfaceInterfaces: d3dLegacy().surfaceInterfaces,
@@ -355,7 +355,7 @@ export function createDirect3DLibraries(services){
                     sig: 'HRESULT ValidatePixelShader(const DWORD *code, const D3DCAPS8 *caps, '
                         + 'BOOL errorReturn, char **errors)',
                     /** @param {number[]} args */
-                    handler: ([code, caps, errorReturn, errors])=>(code === 0
+                    handler: ([code, caps, errorReturn, errors])=>((code >>> 0) === 0
                         ? E_FAIL
                         : validated(
                             shaderFault(code, caps, 0, {
@@ -573,12 +573,13 @@ export function createDirect3DLibraries(services){
                             return DDERR_INVALIDPARAMS;
                         }
                         const object = graphics.create('ddraw', ddraw().rootOptions(7));
-                        const made = object.createClipper(flags, { outer });
+                        const made = object.createClipper(flags >>> 0,
+                            { outer: wholeAddress(outer) });
                         if (made.hr !== DD_OK)
                         {
                             return made.hr;
                         }
-                        memory.guest.setPtr(out, publisher.publish(
+                        memory.guest.setPtr(wholeAddress(out), publisher.publish(
                             made.clipper, ddraw().interfaces.clipper, IID_IDirectDrawClipper));
                         return DD_OK;
                     },

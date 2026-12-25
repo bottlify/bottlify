@@ -674,6 +674,15 @@ export function createDirectSound({
      * @type {Set<any>}
      */
     const awake = new Set();
+    /**
+     * Apart from the call: what its function keeps would be made at each call that waits not.
+     *
+     * @param {Promise<number>} answer @param {any} buffer
+     */
+    const answeredLate = (answer, buffer)=>answer.then(value=>{
+        rows.answered(buffer);
+        return value;
+    });
     /** @param {Record<string, Function>} methods  methods whose target is a buffer */
     const waking = methods=>Object.fromEntries(Object.entries(methods).map(([name, method])=>
         [name, (/** @type {any} */ buffer, /** @type {number[]} */ args)=>{
@@ -682,10 +691,7 @@ export function createDirectSound({
             const answer = method(buffer, args);
             if (answer instanceof Promise)
             {
-                return answer.then(value=>{
-                    rows.answered(buffer);
-                    return value;
-                });
+                return answeredLate(answer, buffer);
             }
             rows.answered(buffer);
             return answer;
@@ -2234,8 +2240,8 @@ export function createDirectSound({
         const guid = reserve('device guid', DEVICE_GUID.length);
         guest.setBytes(guid, DEVICE_GUID);
         return callEach(callback, [
-            [0, stringForGuest('Primary Sound Driver', wide), blank, context],
-            [guid, stringForGuest(SOUND_ADAPTER_NAME, wide), blank, context],
+            [0, stringForGuest('Primary Sound Driver', wide), blank, wholeAddress(context)],
+            [guid, stringForGuest(SOUND_ADAPTER_NAME, wide), blank, wholeAddress(context)],
         ]);
     };
 
@@ -2468,7 +2474,7 @@ export function createDirectSound({
                         {
                             return DSERR_INVALIDPARAM;
                         }
-                        const asked = guidAt(source);
+                        const asked = guidAt(wholeAddress(source));
                         if (DEFAULT_CAPTURE_IDS.includes(asked))
                         {
                             return DSERR_NODRIVER;
@@ -2477,7 +2483,7 @@ export function createDirectSound({
                         {
                             return DSERR_INVALIDPARAM;
                         }
-                        guest.setBytes(dest, DEVICE_GUID);
+                        guest.setBytes(wholeAddress(dest), DEVICE_GUID);
                         return DS_OK;
                     },
                 },
@@ -2548,13 +2554,13 @@ export function createDirectSound({
                             return DSERR_INVALIDPARAM;
                         }
                         answerPtr(out, 0);
-                        const asked = clsid === 0 ? '' : guidAt(clsid);
+                        const asked = clsid === 0 ? '' : guidAt(wholeAddress(clsid));
                         const kind = CLASS_KINDS.get(asked);
                         if (!kind)
                         {
                             return CLASS_E_CLASSNOTAVAILABLE;
                         }
-                        const wanted = iid === 0 ? '' : guidAt(iid);
+                        const wanted = iid === 0 ? '' : guidAt(wholeAddress(iid));
                         if (wanted !== IID_IClassFactory && wanted !== IID_IUNKNOWN)
                         {
                             return E_NOINTERFACE;

@@ -355,8 +355,8 @@
    "path": "tools/run/webkit-probe/tail-calls.html",
    "category": "run",
    "browser": true,
-   "question": "What does a phone's browser keep, which wasm tail call takes its page down, do draws go wrong as the buffers they read are written about their submit, what does a wasm memory's length cost beside what is written in it, and is a function with v128 locals compiled at its first call?",
-   "command": "open tools/run/webkit-probe/tail-calls.html, storage.html, buffer-order.html, index-order.html, memory-length.html or simd-locals.html from the launcher on the phone; the last two open as files too",
+   "question": "What does a phone's browser keep, which wasm tail call takes its page down, do draws go wrong as the buffers they read are written about their submit, what does a wasm memory's length cost beside what is written in it, and what does its graphics process keep of objects let go of?",
+   "command": "open tools/run/webkit-probe/tail-calls.html, storage.html, buffer-order.html, index-order.html, memory-length.html or gpu-held.html from the launcher on the phone; memory-length.html opens as a file too",
    "tests": [],
    "parts": [
     "tools/run/webkit-probe/"
@@ -742,6 +742,20 @@
    "kind": "generator"
   },
   {
+   "path": "tools/translator/module-owners.mjs",
+   "category": "translator",
+   "browser": true,
+   "question": "What do a program's own translated modules cost a tab, by who holds it: V8's malloc, its machine code, its heaps?",
+   "command": "node tools/translator/module-owners.mjs <seed file from tools/run/game.mjs --export-translations> [--every N]",
+   "tests": [
+    "tools/translator/module-owners.test.js"
+   ],
+   "sample": "126 modules, 14.7 MB of wasm; what they add, in MB and in times their bytes:\n  held, nothing compiled: 22.4 (1.53x); malloc 19.0 (1.29x), malloc's free room 1.2 (0.08x), machine code 0.5 (0.04x), V8 heaps 0.0 (0.00x)\n  every function by the baseline compiler: 83.5 (5.68x); malloc 30.9 (2.10x), malloc's free room 7.3 (0.50x), machine code 43.5 (2.96x), V8 heaps 0.0 (0.00x)\n  every function by the optimising compiler: 194.6 (13.24x); malloc 45.9 (3.12x), malloc's free room 38.6 (2.63x), machine code 67.4 (4.59x), V8 heaps 0.0 (0.00x)",
+   "source": "--every 8 of the seed of 90 s of System Shock's demo (Direct3D 11, fake GPU), Chrome 159 headless, 4-core Linux VM, 2026-12-24",
+   "read": "The first line is the floor: V8 copies a module's bytes and writes down what is in it before anything runs. The others are every function compiled once, by one compiler; a run holds the floor for every module and, for what it entered, the second and for its hot functions the third as well. Times their bytes is what a byte of wasm less would save.",
+   "kind": "instrument"
+  },
+  {
    "path": "tools/translator/module-memory.mjs",
    "category": "translator",
    "browser": false,
@@ -1059,6 +1073,18 @@
    "kind": "instrument"
   },
   {
+   "path": "tools/checks/arg-bytes-audit.mjs",
+   "category": "checks",
+   "browser": false,
+   "question": "Do our stdcall entries pop the bytes Windows' do?",
+   "command": "node tools/checks/arg-bytes-audit.mjs <Wine spec directory> [--all]",
+   "tests": [],
+   "sample": "2641 stdcall entries checked, 0 pop a different number of bytes",
+   "source": "arg-bytes-audit.mjs dbg/wine-specs",
+   "read": "Every stdcall entry of the win32 layer against its Wine spec; a line per entry that pops another number of bytes, each one a caller's stack moved a call at a time. Run by hand: the specs are fetched once (import-audit --fetch-specs) and not kept in the repository.",
+   "kind": "instrument"
+  },
+  {
    "path": "tools/checks/loaded-source.mjs",
    "category": "checks",
    "browser": false,
@@ -1088,18 +1114,13 @@
    "path": "tools/checks/diff-handlers.mjs",
    "category": "checks",
    "browser": false,
-   "question": "Do two checkouts' win32 handlers, or their COM methods, do the same for the same calls, each through its own decode of the arguments?",
-   "command": "node tools/checks/diff-handlers.mjs <old checkout> [--new CHECKOUT] [--bits 32|64] [--only REGEXP] [--calls N] [--seed N] [--methods] [--exact]",
-   "tests": [
-    "tools/checks/method-tables.test.js"
-   ],
-   "sample": "win32/ieframe/browser.js!put_Silent#1: , made given (32769) .state.flags.Silent = boolean0 was, , made given (4294934529) .state.flags.Silent = boolean0 is: 7ffe8000 bb1d3de:8001\ndiff-handlers: 2084 methods at 64 bits, 12 calls each: 20 differ, 5 not steady (graphics/seam/vtables.js!GetDDInterface#1), 5 did not come back (graphics/seam/vtables.js!OMSetRenderTargets#1)",
-   "source": "diff-handlers.mjs <00b0e8f80> --new <c4d6ed763> --methods, the declarations against the tree before them, 2026-12-24, lines cut",
-   "read": "A line for each that differs: what it answered in the old tree and in the new, with --methods what it was handed and did to its object, whether the memory it wrote differs, and the slots it was given (high:low). Here a VARIANT_BOOL of 0x8001 came as it stood and now comes by its sign; the method did the same. With --exact the slots hold what a compiler leaves, so what still differs is not a slot's leftover. Not steady: two calls of the old tree differ by themselves. Did not come back: stopped after eight seconds, and not compared.",
-   "kind": "instrument",
-   "parts": [
-    "tools/checks/method-tables.mjs"
-   ]
+   "question": "Do two checkouts' win32 handlers do the same for the same calls, each through its own decode of the arguments?",
+   "command": "node tools/checks/diff-handlers.mjs <old checkout> [--bits 32|64] [--only REGEXP] [--calls N] [--seed N]",
+   "tests": [],
+   "sample": "KERNEL32.dll!DeleteAtom: ffffffff was, ffff is: ffffffff:ffffffff ffff\ndiff-handlers: 9414 handlers at 32 bits, 8 calls each: 1 differ, 1 not steady (msvcrt.dll!rand_s), 1 did not come back (msvcrt.dll!_memicmp_l)",
+   "source": "diff-handlers.mjs <97b349e> --bits 32 --calls 8, the bridge's decode by kind at both widths against the tree before it, 2026-12-23",
+   "read": "A line for each function that differs: what it answered in the old tree and in the new, whether the memory it wrote differs, and the slots it was given (high:low). Here DeleteAtom, handed an ATOM with ones above it, answers the sixteen bits. Not steady: two calls of the old tree differ by themselves. Did not come back: stopped after eight seconds, and not compared.",
+   "kind": "instrument"
   },
   {
    "path": "tools/checks/unused-code.mjs",
@@ -1740,7 +1761,6 @@
    "command": "node tools/checks/check-wide-addresses.mjs [--list] [--high 0x90100000] [--known FILE] [--write-known] [--trace]",
    "tests": [
     "tools/checks/check-wide-addresses.test.js",
-    "tools/checks/wide-structures.test.js",
     "tools/checks/whole-sizes.test.js",
     "tools/checks/exports-register.test.js"
    ],
@@ -1846,15 +1866,22 @@
    "tests": []
   },
   {
+   "path": "tools/checks/check-overlapped-layout.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "OVERLAPPED's offsets are written in one file",
+   "command": "npm run check:boundaries",
+   "tests": []
+  },
+  {
    "path": "tools/checks/check-struct-tables.mjs",
    "category": "checks",
    "kind": "check",
    "browser": false,
-   "question": "no structure's offsets are written down by hand past the baseline: a table of them, or guest memory read at an address and a number",
-   "command": "node tools/checks/check-struct-tables.mjs [--write] [--list [part of a path]]",
-   "tests": [
-    "tools/checks/check-struct-tables.test.js"
-   ],
+   "question": "no structure's offsets are written down by hand past the baseline",
+   "command": "node tools/checks/check-struct-tables.mjs [--write] [--list]",
+   "tests": [],
    "parts": [
     "tools/checks/struct-tables-baseline.json"
    ]
@@ -2021,10 +2048,21 @@
    "category": "checks",
    "kind": "check",
    "browser": false,
-   "question": "A UTF-16 string read with the width named is given its limit in bytes, by the guest's present readers",
+   "question": "A UTF-16 read's limit is in bytes",
    "command": "npm run check:boundaries",
    "tests": [
     "tools/checks/check-wide-limits.test.js"
+   ]
+  },
+  {
+   "path": "tools/checks/check-buffer-identity.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "Whether two views are of one memory is asked of the memory, not told by their buffers, of which a shared memory that grew has several",
+   "command": "npm run check:boundaries",
+   "tests": [
+    "tools/checks/check-buffer-identity.test.js"
    ]
   },
   {
@@ -2036,6 +2074,17 @@
    "command": "npm run check:boundaries",
    "tests": [
     "tools/checks/check-buffer-words.test.js"
+   ]
+  },
+  {
+   "path": "tools/checks/check-wide-arguments.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "A host function or COM method taking a 64-bit, floating or wide structure argument by value says so to the bridge, for an x86-64 caller, and keeps an address the bridge hands it whole",
+   "command": "npm run check:boundaries",
+   "tests": [
+    "tools/checks/check-wide-arguments.test.js"
    ]
   },
   {
@@ -2257,6 +2306,17 @@
    "tests": [],
    "parts": [
     "tools/generators/x64-edges.s"
+   ]
+  },
+  {
+   "path": "tools/generators/sign-specs.mjs",
+   "category": "generators",
+   "kind": "generator",
+   "browser": false,
+   "question": "Move each signature comment over a host function into its spec as sig, and take out the fields the signature derives (--table <module> gives the specs an old table of address arguments knew by name theirs)",
+   "command": "node tools/generators/sign-specs.mjs [--write] [--table <module>] [path...]",
+   "tests": [
+    "tools/generators/sign-specs.test.js"
    ]
   },
   {
@@ -2700,6 +2760,17 @@
    ]
   },
   {
+   "path": "tools/lib/shipped-script.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "A source of ours as a shipped bundle has it, for a harness that runs the sources",
+   "command": "",
+   "tests": [
+    "tools/lib/shipped-script.test.js"
+   ]
+  },
+  {
    "path": "tools/lib/server.mjs",
    "category": "lib",
    "kind": "library",
@@ -2764,6 +2835,17 @@
    "command": "",
    "tests": [
     "tools/lib/gpu-trace.test.js"
+   ]
+  },
+  {
+   "path": "tools/lib/submit-bytes.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "How many bytes of uploads does each submit of a capture carry, and so what does a load hold at once (`graphics-replay.mjs --submits`)",
+   "command": "",
+   "tests": [
+    "tools/lib/submit-bytes.test.js"
    ]
   },
   {
@@ -2979,6 +3061,15 @@
    "tests": []
   },
   {
+   "path": "tools/fixtures/ddraw-frames-program.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "A program that draws as a 2D game of DirectDraw's does, a fill, sprites through a colour key, a lock and a copy to its window for ever, and one whose Direct3D 7 device draws there, for the garbage gate",
+   "command": "",
+   "tests": []
+  },
+  {
    "path": "tools/fixtures/gdi-frames-program.mjs",
    "category": "fixtures",
    "kind": "fixture",
@@ -3039,6 +3130,15 @@
    "browser": false,
    "question": "A Direct3D 9 program shaped like a game's frame: draws, a waited occlusion query and a present a frame, for measuring the graphics worker's transport",
    "command": "node tools/fixtures/d3d9-frames-program.mjs OUT.exe [FRAMES] [DRAWS] [QUERIES] [immediate]",
+   "tests": []
+  },
+  {
+   "path": "tools/fixtures/graphics-wait-program.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "A Direct3D 9 program that lends the graphics worker more than its stash holds, beside a thread of priority 15 that wakes every 20 ms, for what a stall of the worker holds up",
+   "command": "graphicsWaitProgram({ by: 'stores' | 'updates', rounds }) (imported by modules/core/src/graphics-wait.itest.js)",
    "tests": []
   },
   {

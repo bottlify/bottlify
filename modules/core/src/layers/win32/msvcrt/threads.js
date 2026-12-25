@@ -20,6 +20,7 @@
  * handle open, as on Windows, where the caller may wait on it and close it.
  */
 
+import { wholeAddress } from '../common/pointers.js';
 import { cdecl } from './cdecl.js';
 
 /**
@@ -165,15 +166,15 @@ export function createThreadFunctions(seam){
                 if (block === 0 || !runtime)
                 {
                     const handle = seam.start({
-                        entry: routine, stackSize,
-                        parameter: argument, threadIdOut: 0, flags: 0,
+                        entry: wholeAddress(routine), stackSize: stackSize >>> 0,
+                        parameter: wholeAddress(argument), threadIdOut: 0, flags: 0,
                     });
                     return handle === 0 ? -1 : handle;
                 }
                 runtime.guest.setPtr(block + BLOCK.ROUTINE, routine);
                 runtime.guest.setPtr(block + BLOCK.ARGUMENT, argument);
                 const handle = seam.start({
-                    entry, stackSize, parameter: block,
+                    entry, stackSize: stackSize >>> 0, parameter: block,
                     threadIdOut: block + BLOCK.ID, flags: 0,
                 });
                 if (handle === 0)
@@ -198,9 +199,9 @@ export function createThreadFunctions(seam){
                 + 'unsigned *threadId)',
             ([, stackSize, routine, argument, flags, threadIdOut])=>
                 seam.start({
-                    entry: routine, stackSize,
-                    parameter: argument, threadIdOut,
-                    flags: flags,
+                    entry: wholeAddress(routine), stackSize: stackSize >>> 0,
+                    parameter: wholeAddress(argument), threadIdOut: wholeAddress(threadIdOut),
+                    flags: flags >>> 0,
                 })), returns: 'pointer' },
 
         /** Ends the thread, closing its handle when `_beginthread` made it. */
@@ -212,7 +213,7 @@ export function createThreadFunctions(seam){
         /** Ends the thread with the code; the handle stays open, whoever made it. */
         _endthreadex: cdecl('void _endthreadex(unsigned code)', ([code])=>{
             release(false);
-            return seam.exit(code);
+            return seam.exit(code >>> 0);
         }),
 
         /**
@@ -225,7 +226,7 @@ export function createThreadFunctions(seam){
         ...(seam.sleep
             ? {
                 _sleep: cdecl('void _sleep(unsigned long milliseconds)', ([milliseconds])=>
-                    /** @type {(ms: number) => any} */ (seam.sleep)(milliseconds || 1)),
+                    /** @type {(ms: number) => any} */ (seam.sleep)((milliseconds >>> 0) || 1)),
             }
             : {}),
     };

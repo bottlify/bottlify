@@ -51,11 +51,12 @@ const MAP_WRITE_NO_OVERWRITE = 5;
 /**
  * @typedef {Object} RingMemory
  * @property {() => number} [pumpMemory]  answer page requests of a lock holder
+ * @property {import('../remote/read-back.js').Outside} [outsideFrames]  the memory layer's
  * @property {import('../../../system/port.js').Port} guest
+ * @property {(address: number, length: number) => void} [unpinRun]  lets go of one placed
  * @property {(address: number, length: number) => number} [placedRun]  where a span
  *     lies whole in the shared RAM, or -1 (the frame table's place)
- * @property {() => Uint8Array | null} [sharedMemory]  the RAM over shared memory, byte 0 at
- *     address 0: the ring read where it lies
+ * @property {() => Uint8Array | null} [sharedMemory]  the RAM the ring is read in, from address 0
  */
 
 /**
@@ -81,7 +82,7 @@ const MAP_WRITE_NO_OVERWRITE = 5;
  * @param {(pointer: number) => any} deps.objectAt  what a pointer the guest passed is
  * @param {(detail: string) => void} deps.refuse
  * @param {number} [deps.ringBytes]
- * @returns {{ address: () => number, slow: (raised: boolean) => void, sync: () => void,
+ * @returns {{ address: () => number, slow: (raised: boolean) => void, sync: () => number,
  *     taken: () => number, counters: () => RingCounters,
  *     attachBuffer: (buffer: any, mapped: boolean) => number,
  *     hostMap: (buffer: any, type: number) => void,
@@ -132,6 +133,7 @@ export function createDeviceRing(deps){
         bytes: ringBytes,
         guest: guest,
         shared: memory.sharedMemory, placedRun: memory.placedRun,
+        unpinRun: memory.unpinRun,
         take: records=>device.commands(records,
             D3D10_COMMANDS.commandObjects(records, objectAt, noteUnmap, runObjects)),
         refuse,
@@ -202,7 +204,7 @@ export function createDeviceRing(deps){
     // The device's lock, taken for the host while it reads the ring: a
     // routine on another executor may be writing a record.
     const { hold, letGo } = deviceLock(guest, ()=>(closed ? 0 : block + SHADOW.HELD), refuse,
-        memory.pumpMemory);
+        memory.pumpMemory, memory.outsideFrames);
     return {
         address: ()=>block,
         /**
@@ -367,10 +369,11 @@ export function createDeviceRing(deps){
             }
             return true;
         },
+        /** The guest's records made; how many milliseconds it took. @returns {number} */
         sync(){
             if (closed)
             {
-                return;
+                return 0;
             }
             const from = performance.now();
             const outer = !taking;
@@ -387,12 +390,15 @@ export function createDeviceRing(deps){
                 closed = over && outer;
                 letGo();
                 counted.syncs++;
-                counted.syncMs += performance.now() - from;
             }
+            const spent = performance.now() - from;
+            counted.syncMs += spent;
             if (closed)
             {
+                reader.close();
                 spans.splice(0).forEach(span=>deps.free?.(span));
             }
+            return spent;
         },
         /**
          * The device's last reference went: the ring is played to its end and its memory goes

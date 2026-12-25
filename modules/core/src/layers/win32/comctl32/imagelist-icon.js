@@ -35,7 +35,7 @@ export function createImageListIcons(host, lists){
                         'no window manager to make an icon with');
                     return 0;
                 }
-                const planes = lists.iconPlanes(handle, index, { allocate, release });
+                const planes = lists.iconPlanes(handle >>> 0, index | 0, { allocate, release });
                 if (!planes)
                 {
                     return 0;
