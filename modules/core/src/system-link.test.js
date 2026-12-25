@@ -21,6 +21,7 @@ import { createWindowDirectory } from './layers/win32/user32/directory.js';
 import { createWindowManager } from './layers/win32/user32/manager.js';
 import { testDirectory } from './layers/win32/user32/directory.fixture.js';
 import { liesIn } from './system/buffer-now.js';
+import { Walked } from './system/walked.js';
 
 test('a process across a link writes the run\'s registry, takes the run\'s ids, and finds the'
     + ' windows of a process here', { timeout: 30000 }, async()=>{
@@ -45,7 +46,7 @@ test('a process across a link writes the run\'s registry, takes the run\'s ids, 
         registry: createRegistryService(createHive()),
         ids: { thread: 1, process: 0x2008 },
         volume: { drives: new Map(), volumes: new Map(), writables: new Map(),
-            watchers: new Set() },
+            watchers: new Walked() },
         windows,
         fileSecurity: new Map(),
     };
@@ -133,7 +134,7 @@ test('what a process across a link lays as the machine\'s is furnished and annou
             registry: createRegistryService(createHive()),
             ids: { thread: 1, process: 0x2008 },
             volume: { drives: new Map(), volumes: new Map(), writables: new Map(),
-                watchers: new Set() },
+                watchers: new Walked() },
             windows: testDirectory(),
             fileSecurity: new Map(),
         };
@@ -169,7 +170,7 @@ test('the descriptors a process across a link sets on a file are the run\'s, rea
             registry: createRegistryService(createHive()),
             ids: { thread: 1, process: 0x2008 },
             volume: { drives: new Map(), volumes: new Map(), writables: new Map(),
-                watchers: new Set() },
+                watchers: new Walked() },
             windows: testDirectory(),
             fileSecurity: new Map(),
         };
@@ -194,7 +195,7 @@ test('two processes on one link (a child beside its parent in a worker) each ans
         registry: createRegistryService(createHive()),
         ids: { thread: 1, process: 0x2008 },
         volume: { drives: new Map(), volumes: new Map(), writables: new Map(),
-            watchers: new Set() },
+            watchers: new Walked() },
         windows,
         fileSecurity: new Map(),
     };
@@ -237,7 +238,7 @@ test('the run keeps which processes answer for their windows across a link, to d
         registry: createRegistryService(createHive()),
         ids: { thread: 1, process: 0x2008 },
         volume: { drives: new Map(), volumes: new Map(), writables: new Map(),
-            watchers: new Set() },
+            watchers: new Walked() },
         windows,
         fileSecurity: new Map(),
     };
@@ -294,7 +295,7 @@ test('a process across a link waits for a block of the run\'s bundle where it st
         registry: createRegistryService(createHive()),
         ids: { thread: 1, process: 0x2008 },
         volume: { drives: new Map(), volumes: new Map(), writables: new Map(),
-            watchers: new Set() },
+            watchers: new Walked() },
         windows: testDirectory(),
         fileSecurity: new Map(),
         bundle: {

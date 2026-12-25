@@ -37,8 +37,9 @@ const layoutOf = pointer=>({ NAME: pointer, DO_FREE: 2 * pointer,
 /**
  * A member's name as a 64-bit compiler decorates it: the member's access and
  * `this` (`QAE` to `QEAA`, `QBE` to `QEBA`, and the virtual and private ones
- * alike), then every pointer and reference after it with the `E` of `__ptr64`.
- * Only this file's own names go through it; `classes.test.js` holds the ones a
+ * alike), then every pointer and reference after it with the `E` of `__ptr64`;
+ * a function's of no class alike, its types' names and array bounds passed over.
+ * Only the runtime's own names go through it; `classes.test.js` holds the ones a
  * 64-bit program was seen to import.
  *
  * @param {string} name
@@ -47,11 +48,13 @@ export function longName(name){
     const member = /@@([QUA])([AB])E/.exec(name);
     if (!member)
     {
-        return name;
+        return name.replace(/(?<=@@YA).*/, types=>types.replace(
+            /(?:[UVT]|W4)(?:[A-Za-z_]\w*@|\d)+@|Y0[A-P]+@|\?A|_[A-Z]|([PA])([AB])/g,
+            (whole, kind, access)=>(kind ? `${kind}E${access}` : whole)));
     }
     const rest = name.slice(member.index + member[0].length)
         .replace(/P([AB])Q([AB])/g, 'PE$1QE$2').replace(/A([AB])Q([AB])/g, 'AE$1QE$2')
-        .replace(/(?<!E)([PA])([AB])([DXV])/g, '$1E$2$3');
+        .replace(/(?<!E)([PA])([AB])([DUVX])/g, '$1E$2$3');
     return `${name.slice(0, member.index)}@@${member[1]}E${member[2]}A${rest}`;
 }
 

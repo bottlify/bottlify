@@ -70,11 +70,10 @@ for (const { name, versions } of [{ name: 'devices', versions: [8, 9] },
                 (versions.length + 1) * ROUNDS / 2);
             assert.equal(code, 0, text);
             assert.deepEqual(divergences, []);
-            // Some lay where one before them had, or nothing here was at stake. How many is not
-            // the engine's to promise: a device's memory goes back once what was sent of it is
-            // played, so a worker behind leaves more of them places of their own.
-            assert.ok(Number(/places (\d+)/.exec(text)?.[1]) < (versions.length + 1) * ROUNDS,
-                text);
             assert.deepEqual(sent.filter((_, at)=>!seen[at]).map(({ what })=>what), []);
+            // Devices lay where one before them had, or the pictures prove nothing. How many
+            // depends on how far the worker is behind: 18 to 37 places seen for the 72.
+            const places = Number(/places (\d+)/.exec(text)?.[1]);
+            assert.ok(places < (versions.length + 1) * ROUNDS * 3 / 4, text);
         });
 }

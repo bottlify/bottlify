@@ -876,6 +876,8 @@ export function withSystemLibraries(real, libraries, where = {}){
         return real;
     }
     const system = foldName(SYSTEM_DIRECTORY);
+    /** @param {string} name  folded @returns {string | null} */
+    const libraryNamed = name=>libraries().find(each=>foldName(each) === name) ?? null;
     /** @param {string} path @returns {string | null} the library's own spelling */
     const libraryAt = path=>{
         const cut = path.lastIndexOf('\\');
@@ -888,8 +890,7 @@ export function withSystemLibraries(real, libraries, where = {}){
         {
             return null;
         }
-        const name = foldName(path.slice(cut + 1));
-        return libraries().find(each=>foldName(each) === name) ?? null;
+        return libraryNamed(foldName(path.slice(cut + 1)));
     };
     /**
      * The program this build runs in place of a system one there (`SYSTEM_PROGRAMS`):
@@ -1482,15 +1483,17 @@ export function createFileFunctions(host){
         /** @type {string[]} */
         const parts = [];
         const pieces = rooted.slice(root.length).split('\\');
-        pieces.forEach((part, index)=>{
+        for (let index = 0; index < pieces.length; index++)
+        {
+            const part = pieces[index];
             if (part === '' || part === '.')
             {
-                return;
+                continue;
             }
             if (part === '..')
             {
                 parts.pop();
-                return;
+                continue;
             }
             // A name cannot end in a dot or a space: the last one's are
             // dropped (`file.txt. ` is `file.txt`, and a name of nothing else
@@ -1504,7 +1507,7 @@ export function createFileFunctions(host){
             {
                 parts.push(kept);
             }
-        });
+        }
         return root + parts.join('\\');
     }
 
@@ -3039,7 +3042,7 @@ export function createFileFunctions(host){
 
     const getCurrentDirectory = bothForms('DWORD GetCurrentDirectory(DWORD nBufferLength, '
         + 'LPSTR lpBuffer)', ([size, buffer], text)=>
-        text.write(buffer >>> 0, size, files.currentDirectory()));
+        text.write(wholeAddress(buffer), size, files.currentDirectory()));
 
     const getFullPathName = oneName('DWORD GetFullPathName(LPCSTR, DWORD, LPSTR, '
         + 'LPSTR *lpFilePart)', ([name, size, buffer, filePart], text)=>{
@@ -3965,7 +3968,8 @@ export function createFileFunctions(host){
     const QWORD_END = 1n << 64n;
 
     /** A 64-bit quantity from its two halves. @param {number} lowPart @param {number} highPart */
-    const pack64 = (lowPart, highPart)=>(BigInt(highPart >>> 0) << 32n) | BigInt(lowPart >>> 0);
+    const pack64 = (lowPart, highPart)=>(highPart === 0 ? BigInt(lowPart >>> 0)
+        : (BigInt(highPart >>> 0) << 32n) | BigInt(lowPart >>> 0));
 
     /**
      * Whether a lock asked for over `start` and `length` collides with one
@@ -4008,15 +4012,18 @@ export function createFileFunctions(host){
             return ERROR_INVALID_PARAMETER;
         }
         const key = foldName(file.path);
-        const held = locks.get(key) ?? [];
-        const collides = held.some(lock=>overlaps(start, length, lock.start, lock.length)
-            && (exclusive || (lock.exclusive && lock.handle !== handle)));
-        if (collides)
+        const held = locks.get(key);
+        for (let at = 0; at < (held?.length ?? 0); at++)
         {
-            return ERROR_LOCK_VIOLATION;
+            const lock = /** @type {NonNullable<typeof held>} */ (held)[at];
+            if (overlaps(start, length, lock.start, lock.length)
+                && (exclusive || (lock.exclusive && lock.handle !== handle)))
+            {
+                return ERROR_LOCK_VIOLATION;
+            }
         }
-        held.push({ handle, start, length, exclusive });
-        locks.set(key, held);
+        const lock = { handle, start, length, exclusive };
+        held ? held.push(lock) : locks.set(key, [lock]);
         return ERROR_SUCCESS;
     };
 
@@ -4033,19 +4040,27 @@ export function createFileFunctions(host){
         {
             return ERROR_INVALID_HANDLE;
         }
-        const held = locks.get(foldName(file.path)) ?? [];
-        const same = (/** @type {{ handle: number, start: bigint, length: bigint }} */ lock)=>
-            lock.handle === handle && lock.start === start && lock.length === length;
-        let at = held.findIndex(lock=>same(lock) && lock.exclusive);
-        if (at < 0)
+        const held = locks.get(foldName(file.path));
+        let found = -1;
+        for (let at = 0; at < (held?.length ?? 0); at++)
         {
-            at = held.findIndex(same);
+            const lock = /** @type {NonNullable<typeof held>} */ (held)[at];
+            if (lock.handle === handle && lock.start === start && lock.length === length
+                && (lock.exclusive || found < 0))
+            {
+                found = at;
+                if (lock.exclusive)
+                {
+                    break;
+                }
+            }
         }
-        if (at < 0)
+        if (held === undefined || found < 0)
         {
             return ERROR_NOT_LOCKED;
         }
-        held.splice(at, 1);
+        held.copyWithin(found, found + 1);
+        held.length--;
         return ERROR_SUCCESS;
     };
 
@@ -6167,8 +6182,9 @@ export function createFileFunctions(host){
                 {
                     return fail(ERROR_INVALID_HANDLE);
                 }
-                for (const stream of streams)
+                for (let index = 0; index < streams.length; index++)
                 {
+                    const stream = streams[index];
                     const answer = stream.read(handle, buffer, length, read, false, overlapped);
                     if (answer !== null)
                     {
@@ -6241,8 +6257,9 @@ export function createFileFunctions(host){
                     writeDwordIf(wholeAddress(written), count);
                     return 1;
                 }
-                for (const stream of streams)
+                for (let index = 0; index < streams.length; index++)
                 {
+                    const stream = streams[index];
                     const answer = stream.write(handle, buffer, length, written, false,
                         overlapped);
                     if (answer !== null)
@@ -6381,8 +6398,9 @@ export function createFileFunctions(host){
                 const pointer = wholeAddress(overlapped);
                 // A stream that keeps its own operations (a pipe end) queues
                 // the routine when its operation ends.
-                for (const stream of streams)
+                for (let index = 0; index < streams.length; index++)
                 {
+                    const stream = streams[index];
                     const answer = pointer === 0 || !host.queueApc ? null
                         : stream.readEx?.(handle, buffer, length, pointer,
                             wholeAddress(routine)) ?? null;
@@ -6447,8 +6465,9 @@ export function createFileFunctions(host){
             /** @param {number[]} args */
             handler: ([handle, buffer, length, overlapped, routine])=>{
                 const pointer = wholeAddress(overlapped);
-                for (const stream of streams)
+                for (let index = 0; index < streams.length; index++)
                 {
+                    const stream = streams[index];
                     const answer = pointer === 0 || !host.queueApc ? null
                         : stream.writeEx?.(handle, buffer, length, pointer,
                             wholeAddress(routine)) ?? null;

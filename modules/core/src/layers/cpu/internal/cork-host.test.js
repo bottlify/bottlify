@@ -719,14 +719,17 @@ for (const [tier, cork] of /** @type {[string, any][]} */ ([
 // A range that grows (a heap's commit after commit, a stack, an image's sections) goes on in
 // the RAM's frames after its own where they are free: a span over its frames is one run,
 // read and written in place, not frames apart a reader joins into a copy.
-test('a space grows a range into the frames of the RAM after its own where they are free,'
-    + ' not into a hole below them, and into a run of its own where they are not', async()=>{
+test('a space grows a range into a frame given back before one never touched, else into the frames'
+    + ' of the RAM after its own, and into a run of its own where they are not free', async()=>{
     const h = spaceHost({ run: await spaceRun() });
-    // A frame below the range, given back: the lowest free frame is a hole under it.
     assert.equal(h.back(0x30000000, 0x30010000), true);
-    assert.equal(h.back(0x40000000, 0x40020000), true);
+    assert.equal(h.back(0x40000000, 0x40010000), true);
+    const hole = h.placed(0x30000000);
     h.unback(0x30000000, 0x30010000);
-    assert.equal(h.back(0x40020000, 0x40030000), true);
+    // What was touched is the machine's for good: it is used again first.
+    assert.equal(h.back(0x60000000, 0x60010000), true);
+    assert.equal(h.placed(0x60000000), hole);
+    assert.equal(h.back(0x40010000, 0x40030000), true);
     assert.equal(h.placed(0x40020000), h.placed(0x40000000) + 0x20000, 'after its own');
     const run = h.contiguousPhysical(0x4000ffff, 0x10002);
     assert.equal(run.length, 0x10002);
@@ -3482,6 +3485,15 @@ test('long mode retries even a low address by its page fault when its frame is a
         assert.ok(h.halted());
         assert.equal(h.fault(), null);
         assert.equal(h.readReg64('rax'), 0x5an);
+        for (const whole of [0x8000000180000002n, 0x7fffffff00000001n, 0xffffffffffffffffn])
+        {
+            h.writeReg64('r11', whole);
+            assert.equal(BigInt(h.readRegHalf('r11', true) >>> 0) << 32n
+                | BigInt(h.readRegHalf('r11', false) >>> 0), whole);
+            h.writeRegHalves('r12', h.readRegHalf('r11', false), h.readRegHalf('r11', true));
+            assert.equal(h.readReg64('r12'), whole);
+        }
+        assert.throws(()=>h.readRegHalf('r16', true), /Unknown register/);
         assert.equal(faults, 1, 'the host reopened the faulting address before retrying');
     });
 
