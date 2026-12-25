@@ -48,6 +48,7 @@ import { openSync } from './system/opfs-file.js';
  * What the first read waits for, and how soon a read is to be over for the next to wait for
  * twice as much. A stream says nothing of bytes a read still waits with, and a range none
  * arrived of for `retry.stallMs` is stopped: a slow line is heard piece by piece.
+ * One that fails to a crawl under a full read may still be stopped, and is asked for again.
  */
 const FIRST_BYTES = 4 << 10;
 const SOON_MS = 250;
