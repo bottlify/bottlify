@@ -83,8 +83,9 @@ export function exportsAt(wasm, at){
     });
 }
 
-/** The functions a module imports. @param {Uint8Array} wasm @param {number} at */
-export function importedAt(wasm, at){
+/** How many functions a module imports. @param {Uint8Array} wasm @param {number} at
+ * @param {string[]} [fields]  their names go after what is in it */
+export function importedAt(wasm, at, fields){
     const bytes = new Bytes(wasm, at);
     const limits = ()=>{
         const flags = bytes.number();
@@ -98,10 +99,15 @@ export function importedAt(wasm, at){
     for (let count = bytes.number(); count > 0; count--)
     {
         bytes.skip();
+        const field = bytes.at;
         bytes.skip();
         const kind = wasm[bytes.at++];
         if (kind === FUNCTION)
         {
+            const past = bytes.at;
+            bytes.at = field;
+            fields?.push(bytes.text());
+            bytes.at = past;
             bytes.number();
             functions++;
         }

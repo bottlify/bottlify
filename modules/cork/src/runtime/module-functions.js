@@ -22,7 +22,7 @@ Object.freeze(NONE);
  * @param {Int32Array<ArrayBuffer>} column @param {number} length */
 const longer = (column, length)=>(column.length >= length ? column : new Int32Array(2 * length));
 
-/** Where a region's two functions name each other, as `functionReferences` answers it, filled
+/** The functions a function names, as `functionReferences` answers them, filled
  * from its start. @type {number[]} */
 const named = [];
 
@@ -35,6 +35,10 @@ export class ModuleFunctions {
         /** @type {Uint8Array} */
         this.wasm = new Uint8Array(0);
         this.imported = 0;
+        /** The functions it imports, by name. @type {string[]} */
+        this.fields = [];
+        /** Where each of them is in the module the functions go to. @type {number[]} */
+        this.to = [];
         this.count = 0;
         /** By function: its type, where its code starts with its length, and its hints; -1. */
         this.types = new Int32Array(0);
@@ -52,14 +56,15 @@ export class ModuleFunctions {
      * @returns {boolean}  whether it is a module of functions */
     open(wasm){
         this.wasm = wasm;
-        this.count = this.regions = this.imported = 0;
+        this.count = this.regions = this.imported = this.fields.length = 0;
         const sections = sectionsOf(wasm);
         for (const { id, from } of sections)
         {
             const bytes = new Bytes(wasm, from);
             if (id === IMPORTS)
             {
-                this.imported = importedAt(wasm, from);
+                importedAt(wasm, from, this.fields);
+                this.imported = this.fields.length;
             }
             else if (id === FUNCTIONS)
             {
@@ -146,8 +151,10 @@ export class ModuleFunctions {
 
     /**
      * Puts region `region`'s functions into `m` after its others: each whole, its locals'
-     * declarations with its code, as the module has them. Two name each other by index, which is
-     * written for where they land, the hints past it moved by the bytes it grew or shrank.
+     * declarations with its code, as the module has them, the functions they name written as
+     * `m` counts them. A module holds only the imports it calls (`Sections.keepCalled`), so one is
+     * found by its name, a function every module has first (the transfer) by its place after
+     * them; the hints past an index are moved by the bytes it grew or shrank.
      *
      * @param {import('../wasm/encoder.js').ModuleBuilder} m @param {number} region
      * @returns {number}  the region's own function in `m`, its copies' the one after; -1 for no
@@ -162,11 +169,20 @@ export class ModuleFunctions {
         const { wasm, imported } = this;
         const end = this.ends[region];
         const own = m.importedFunctions + m.functions.length;
+        this.to.length = 0;
+        for (const field of this.fields)
+        {
+            const index = m.functionFields.indexOf(field);
+            if (index < 0)
+            {
+                return -1;
+            }
+            this.to.push(index);
+        }
         // Asked of both before either is put, so a refusal leaves the module as it was.
-        const several = end - first > 1;
         for (let index = first; index < end; index++)
         {
-            if (several && this.referencesOf(index - imported) < 0)
+            if (this.referencesOf(index - imported) < 0)
             {
                 return -1;
             }
@@ -176,14 +192,16 @@ export class ModuleFunctions {
             const at = index - imported;
             const code = new Bytes(wasm, this.codes[at]);
             const length = code.number();
-            const from = code.at;
             const hints = this.hintsOf(at);
-            let whole = wasm.subarray(from, from + length);
-            if (several)
+            const count = this.referencesOf(at);
+            for (let k = 2; k < 3 * count; k += 3)
             {
-                const count = this.referencesOf(at);
-                whole = this.renumbered(from, length, count, hints, first, end, own - first);
+                const called = named[k];
+                named[k] = called < imported ? this.to[called]
+                    : called >= first && called < end ? called - first + own
+                        : called - imported + m.importedFunctions;
             }
+            const whole = this.renumbered(code.at, length, count, hints);
             m.whole(this.types[at], whole, hints);
         }
         return own;
@@ -220,12 +238,11 @@ export class ModuleFunctions {
     }
 
     /**
-     * A function of `[first, end)` with the indices it names of them moved by `moved`, and its
-     * hints with it.
+     * A function with the indices it names written as `named` has them, and its hints moved.
      * @param {number} from @param {number} length @param {number} count  of `named`
-     * @param {number[]} hints @param {number} first @param {number} end @param {number} moved
+     * @param {number[]} hints
      */
-    renumbered(from, length, count, hints, first, end, moved){
+    renumbered(from, length, count, hints){
         const { wasm } = this;
         if (this.scratch.length < length + 4 * count)
         {
@@ -238,11 +255,7 @@ export class ModuleFunctions {
         let hint = 0;
         for (let k = 0; k < count; k++)
         {
-            const at = named[3 * k], width = named[3 * k + 1], index = named[3 * k + 2];
-            if (index < first || index >= end)
-            {
-                continue;
-            }
+            const at = named[3 * k], width = named[3 * k + 1];
             for (; read < at; read++)
             {
                 scratch[out++] = wasm[read];
@@ -252,7 +265,7 @@ export class ModuleFunctions {
                 hints[hint] += grown;
             }
             const before = out;
-            let rest = index + moved;
+            let rest = named[3 * k + 2];
             for (; rest >= 128; rest >>>= 7)
             {
                 scratch[out++] = rest & 127 | 128;

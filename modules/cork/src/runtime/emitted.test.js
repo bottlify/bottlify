@@ -320,6 +320,8 @@ const EMITTED = {
     270: '3186422fa811c93b',
     // An address an instruction computes itself is not the one prepared before it.
     271: 'de9d5462fd82a35b',
+    // A module imports the functions it calls and no other.
+    272: '10164029d1090ca7',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

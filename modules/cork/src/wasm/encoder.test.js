@@ -198,7 +198,7 @@ test('a named function is in the name section a profiler reads', ()=>{
 test('a hinted branch past an import names its function by index and its offset in the body', ()=>{
     const m = new ModuleBuilder();
     const type = m.type({ params: [ValType.i32], results: [ValType.i32] });
-    m.importFunction('env', 'ignored', type);
+    m.exportFunction('again', m.importFunction('env', 'ignored', type));
     // f(x) = x ? 2 : 3, the if hinted unlikely; a register load put in ahead
     // of it afterwards, as the region emitter's deferred loads are.
     const source = new Body().localGet(0).unlikely().if(ValType.i32).i32const(2).else().i32const(3)
@@ -222,6 +222,29 @@ test('a hinted branch past an import names its function by index and its offset 
         { env: { ignored: ()=>0 } }).exports);
     assert.equal(f(1), 2);
     assert.equal(f(0), 3);
+});
+
+test('a module imports the functions it calls, exports or puts in its table, and no other', ()=>{
+    const m = new ModuleBuilder();
+    const type = m.type({ params: [ValType.i32], results: [ValType.i32] });
+    const fields = ['a', 'b', 'c', 'd', 'e', 'f'];
+    const [, b, , d, e, f] = fields.map(field=>m.importFunction('env', field, type));
+    m.table(1);
+    const after = m.reserveFunction(type);
+    // g(x) = d(after(x)), after(x) = b(x) + 1.
+    m.function(type, [], new Body().localGet(0).call(after).call(d), { exportAs: 'g' });
+    m.function(type, [], new Body().localGet(0).call(b).i32const(1).op(0x6a), { at: after });
+    m.exportFunction('e', e);
+    m.element(0, [f]);
+    m.exportTable('table');
+    const module = new WebAssembly.Module(m.toBytes());
+    assert.deepEqual(WebAssembly.Module.imports(module).map(({ name })=>name),
+        ['b', 'd', 'e', 'f']);
+    const env = Object.fromEntries(fields.map((field, i)=>[field,
+        (/** @type {number} */ x)=>x * 10 + i]));
+    const { g, e: again, table } = /** @type {any} */ (
+        new WebAssembly.Instance(module, { env }).exports);
+    assert.deepEqual([g(2), again(2), table.get(0)(2)], [(21 + 1) * 10 + 3, 24, 25]);
 });
 
 test('a branch marked unlikely is named in the branch-hint section, at its offset past the locals',
@@ -946,6 +969,7 @@ function randomModule(seed, prepared = false){
 
 // The digest of the modules the encoder made when every body was copied into one buffer
 // that doubled as it grew: the layout of the bodies' buffers changes no byte of a module.
+// Made again when a module began to leave out the imports it does not call.
 test('a module\'s bytes are what they were before the bodies\' buffer changed', async()=>{
     const { createHash } = await import('node:crypto');
     const hash = createHash('sha256');
@@ -957,7 +981,7 @@ test('a module\'s bytes are what they were before the bodies\' buffer changed', 
     }
     hash.update(batchModule(3, 60).toBytes(128));
     assert.equal(hash.digest('hex'),
-        'e2f25b396cd6508373c2402c9de93cc00c3ecfc69df4ebfc398c185511e4f4f1');
+        'a393f372e56cc9e87058eb8f6e9bd902e01b9450d602ac2625c3a2cb64db43dd');
 });
 
 test('a layout keeps its bytes through chunk growth and other functions until encoding', ()=>{
