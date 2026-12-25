@@ -52,7 +52,8 @@ import {
 import {
     SHADER_KIND, SYSTEM_VALUE, declaresBufferViews, readDxbc, parseShaderOfKind,
 } from './dxbc.js';
-import { createSharing } from './sharing.js';
+import { createShares } from '../internal/sharing.js';
+import { d3dFormatOf } from './sharing.js';
 import { isSixteenBit } from './blocks.js';
 import { createFactory } from './dxgi.js';
 import {
@@ -82,6 +83,26 @@ import {
  * @typedef {import('./render.js').StageBindings} StageBindings
  * @typedef {import('./render.js').PipelineSnapshot} PipelineSnapshot
  */
+
+/**
+ * Whether two resources are of one extent. A compressed one and an uncompressed one are when the
+ * one has as many blocks as the other has texels.
+ *
+ * @param {any} one @param {any} other
+ */
+const sameExtent = (one, other)=>{
+    const edge = FORMAT_INFO[one.Format]?.blockEdge ?? 1;
+    const otherEdge = FORMAT_INFO[other.Format]?.blockEdge ?? 1;
+    return one.ByteWidth === other.ByteWidth && one.Depth === other.Depth
+        && one.MipLevels === other.MipLevels && one.ArraySize === other.ArraySize
+        && (one.Width === undefined ? other.Width === undefined
+            : Math.ceil(one.Width / edge) === Math.ceil(other.Width / otherEdge))
+        && (one.Height === undefined ? other.Height === undefined
+            : Math.ceil(one.Height / edge) === Math.ceil(other.Height / otherEdge));
+};
+
+/** What `subresourceExtent` answers in. */
+const EXTENT = { width: 0, height: 1, depth: 1 };
 
 /** D3D10_FORMAT_SUPPORT bits, the ones this device can claim. */
 const FORMAT_SUPPORT = Object.freeze({
@@ -154,8 +175,8 @@ const PREDICATE_QUERIES = new Set([
  * @property {() => void} [occlusionCounted]  told whenever an occlusion count is known
  * @property {import('./render.js').GuestStorage} [guest]  Guest memory for the bytes of
  *     the resources a program maps, which a map then hands out as they are.
- * @property {ReturnType<typeof createSharing>} [sharing]  The shared resources of every
- *     device made with the same options (`sharing.js`).
+ * @property {import('../internal/sharing.js').Sharing} [sharing]  The shared resources of
+ *     the process, as the root these devices are of makes and opens them.
  */
 
 /**
@@ -171,9 +192,9 @@ const PREDICATE_QUERIES = new Set([
 
 /**
  * The devices made with one options object, as a root makes all of its own,
- * share their shared resources.
+ * share their shared resources, where the root was not given a process's.
  *
- * @type {WeakMap<object, ReturnType<typeof createSharing>>}
+ * @type {WeakMap<object, import('../internal/sharing.js').Sharing>}
  */
 const SHARINGS = new WeakMap();
 
@@ -186,7 +207,7 @@ function sharingOf(options){
     let sharing = SHARINGS.get(options);
     if (!sharing)
     {
-        sharing = createSharing();
+        sharing = createShares().of(0, options.backend);
         SHARINGS.set(options, sharing);
     }
     return sharing;
@@ -649,8 +670,10 @@ function featureSupport(feature, input, level, device){
             return bytesOf([format, 0]);
         case 4: // D3D10_X_HARDWARE_OPTIONS: compute at shader model 4
             return bytesOf([0]);
-        case 5: { // D3D11_OPTIONS: of 11.1's fourteen, the extended doubles, exact as the rest
+        case 5: { // D3D11_OPTIONS: of 11.1's fourteen, a constant buffer bound in part and
+            // mapped without overwriting, and the extended doubles, exact as the rest
             const options = new Uint8Array(14 * 4);
+            options[7 * 4] = options[8 * 4] = 1;
             options[12 * 4] = level >= 0xb000 ? 1 : 0;
             return options;
         }
@@ -784,8 +807,10 @@ function createDevice(options = {}){
     // a headless build as under a GPU.
     const textureOptions = { compressed: options.compressedTextures ?? false,
         formatsTier1: options.formatsTier1, rg11b10Renderable: options.rg11b10Renderable };
+    const sharing = sharingOf(options);
     const renderer = createRenderer({
         backend: options.backend ?? null,
+        sharing,
         createSampler: options.createSampler ?? (()=>null),
         divergence: options.divergence,
         occlusionCounted: options.occlusionCounted,
@@ -841,7 +866,6 @@ function createDevice(options = {}){
     // program's last reference, and nothing else (test_state_refcounting).
     const state = createPipelineState({ diverge, keepsBound: d3d11, keepsRasterizer: true });
     const featureLevel = options.featureLevel ?? D3D_FEATURE_LEVEL.LEVEL_10_0;
-    const sharing = options.sharing ?? createSharing();
     /** The newest shader model the device takes, as 0xMm (`dxbc.js`). */
     const shaderModel = !d3d11 ? 0x40
         : featureLevel >= D3D_FEATURE_LEVEL.LEVEL_11_0 ? 0x50
@@ -1015,9 +1039,15 @@ function createDevice(options = {}){
         }
         if (keyed || (resolved.MiscFlags & D3D10_RESOURCE_MISC.SHARED) !== 0)
         {
-            made.share = sharing.share(made, renderer.shareBacking(made), { keyed,
+            const backing = renderer.shareBacking(made);
+            // One texture of two dimensions, which alone Direct3D 9 opens too.
+            const plain = dimension === D3D10_RESOURCE_DIMENSION.TEXTURE2D
+                && resolved.ArraySize === 1 && resolved.SampleDesc.Count === 1;
+            made.share = sharing.share(made, { keyed, backing, desc: plain ? resolved : null,
+                format: plain ? d3dFormatOf(resolved.Format) : 0,
                 nt: ((resolved.MiscFlags11 ?? 0) & D3D11_RESOURCE_MISC.SHARED_NTHANDLE) !== 0,
                 interfaces: keyed ? [...interfaces, IID.IDXGIKeyedMutex] : interfaces });
+            sharing.use(made.share, backing.texture);
         }
         return S_OK;
     };
@@ -1051,11 +1081,21 @@ function createDevice(options = {}){
         {
             return E_INVALIDARG;
         }
-        const source = share.resource;
+        const { backing } = share;
+        if (!backing && !share.desc)
+        {
+            diverge('a texture Direct3D 9 made shared is of a format or a kind that is not opened'
+                + ' here');
+            return E_INVALIDARG;
+        }
+        const dimension = backing ? share.resource.dimension
+            : D3D10_RESOURCE_DIMENSION.TEXTURE2D;
+        const desc = backing ? share.resource.desc : share.desc;
         const opened = createResource({
-            dimension: source.dimension,
-            desc: source.desc,
-            interfaces: share.interfaces,
+            dimension,
+            desc,
+            interfaces: share.interfaces ?? elevenOnly(desc, textureInterfaces(desc,
+                IID.ID3D10Texture2D, dimension)),
             retainDevice,
             releaseDevice,
             device: deviceHandle,
@@ -1064,7 +1104,14 @@ function createDevice(options = {}){
         });
         sharing.hold(share);
         opened.share = share;
-        renderer.adoptBacking(opened, share.backing);
+        if (backing)
+        {
+            renderer.adoptBacking(opened, backing);
+        }
+        else
+        {
+            renderer.resourceCreated(opened, null);
+        }
         out.resource = opened;
         return S_OK;
     };
@@ -1293,9 +1340,35 @@ function createDevice(options = {}){
         renderer.draw(bound, request);
     };
 
+    /** What a direct draw asks, filled again by each. */
+    const directDraw = { vertexCount: 0, startVertex: 0,
+        indexCount: /** @type {number | undefined} */ (undefined), startIndex: 0, baseVertex: 0,
+        instanceCount: /** @type {number | undefined} */ (undefined), startInstance: 0 };
+    /**
+     * A direct draw. The passes before one through a tessellator or a geometry shader may read
+     * what it asked after it returns, and are given their own.
+     *
+     * @param {number} vertexCount @param {number} startVertex
+     * @param {number | undefined} indexCount @param {number} startIndex @param {number} baseVertex
+     * @param {number} [instanceCount] @param {number} [startInstance]
+     */
+    const drawDirect = (vertexCount, startVertex, indexCount, startIndex, baseVertex, instanceCount,
+        startInstance = 0)=>
+    {
+        directDraw.vertexCount = vertexCount;
+        directDraw.startVertex = startVertex;
+        directDraw.indexCount = indexCount;
+        directDraw.startIndex = startIndex;
+        directDraw.baseVertex = baseVertex;
+        directDraw.instanceCount = instanceCount;
+        directDraw.startInstance = startInstance;
+        const { gs, hs, ds } = state.pipeline.stages;
+        draw(gs.shader || hs.shader || ds.shader ? { ...directDraw } : directDraw);
+    };
+
     /**
      * A subresource's size in texels (a buffer's in bytes), or null for one
-     * the resource does not have.
+     * the resource does not have; read before the next is asked for.
      *
      * @param {any} resource @param {number} subresource
      * @returns {{ width: number, height: number, depth: number } | null}
@@ -1304,7 +1377,9 @@ function createDevice(options = {}){
         const desc = resource.desc;
         if (resource.dimension === D3D10_RESOURCE_DIMENSION.BUFFER)
         {
-            return subresource === 0 ? { width: desc.ByteWidth, height: 1, depth: 1 } : null;
+            EXTENT.width = desc.ByteWidth;
+            EXTENT.height = EXTENT.depth = 1;
+            return subresource === 0 ? EXTENT : null;
         }
         const levels = desc.MipLevels;
         if (subresource >= levels * (desc.ArraySize ?? 1))
@@ -1312,13 +1387,12 @@ function createDevice(options = {}){
             return null;
         }
         const level = subresource % levels;
-        /** @param {number} size */
-        const at = size=>Math.max(1, size >>> level);
-        return {
-            width: at(desc.Width),
-            height: resource.dimension === D3D10_RESOURCE_DIMENSION.TEXTURE1D ? 1 : at(desc.Height),
-            depth: resource.dimension === D3D10_RESOURCE_DIMENSION.TEXTURE3D ? at(desc.Depth) : 1,
-        };
+        EXTENT.width = Math.max(1, desc.Width >>> level);
+        EXTENT.height = resource.dimension === D3D10_RESOURCE_DIMENSION.TEXTURE1D ? 1
+            : Math.max(1, desc.Height >>> level);
+        EXTENT.depth = resource.dimension === D3D10_RESOURCE_DIMENSION.TEXTURE3D
+            ? Math.max(1, desc.Depth >>> level) : 1;
+        return EXTENT;
     };
 
     /**
@@ -2019,12 +2093,12 @@ function createDevice(options = {}){
 
         /** @param {number} vertexCount @param {number} startVertex */
         Draw(vertexCount, startVertex){
-            draw({ vertexCount, startVertex });
+            drawDirect(vertexCount, startVertex, undefined, 0, 0);
         },
 
         /** @param {number} indexCount @param {number} startIndex @param {number} baseVertex */
         DrawIndexed(indexCount, startIndex, baseVertex){
-            draw({ vertexCount: 0, startVertex: 0, indexCount, startIndex, baseVertex });
+            drawDirect(0, 0, indexCount, startIndex, baseVertex);
         },
 
         /**
@@ -2032,7 +2106,7 @@ function createDevice(options = {}){
          * @param {number} startVertex @param {number} startInstance
          */
         DrawInstanced(vertexCount, instanceCount, startVertex, startInstance){
-            draw({ vertexCount, startVertex, instanceCount, startInstance });
+            drawDirect(vertexCount, startVertex, undefined, 0, 0, instanceCount, startInstance);
         },
 
         /**
@@ -2040,8 +2114,7 @@ function createDevice(options = {}){
          * @param {number} baseVertex @param {number} startInstance
          */
         DrawIndexedInstanced(indexCount, instanceCount, startIndex, baseVertex, startInstance){
-            draw({ vertexCount: 0, startVertex: 0, indexCount, startIndex, baseVertex,
-                instanceCount, startInstance });
+            drawDirect(0, 0, indexCount, startIndex, baseVertex, instanceCount, startInstance);
         },
 
         /** A draw of what stream output last left in the buffer at the first vertex slot. */
@@ -2323,15 +2396,7 @@ function createDevice(options = {}){
             {
                 return;
             }
-            // A compressed resource and an uncompressed one are of one extent
-            // when they have as many blocks as the other has texels.
-            const edge = (/** @type {any} */ desc)=>FORMAT_INFO[desc.Format]?.blockEdge ?? 1;
-            const extent = ['ByteWidth', 'Width', 'Height', 'Depth', 'MipLevels', 'ArraySize'];
-            /** @param {any} desc @param {string} field */
-            const measure = (desc, field)=>((field === 'Width' || field === 'Height')
-                && desc[field] !== undefined ? Math.ceil(desc[field] / edge(desc)) : desc[field]);
-            if (extent.some(field=>measure(destination.desc, field)
-                !== measure(source.desc, field)))
+            if (!sameExtent(destination.desc, source.desc))
             {
                 diverge('CopyResource between resources of different extents is ignored');
                 return;

@@ -734,6 +734,7 @@ export function createGlContext(options = {}){
         states,
         scalar,
         taken: ()=>!compiling && !core,
+        listing: ()=>compiling !== null,
         plain,
         diverge,
         lose,
