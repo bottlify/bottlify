@@ -38,6 +38,7 @@ import { createFtpFunctions } from './ftp.js';
 import { numberAt } from '../common/pointers.js';
 import { createRefusals } from '../common/refusal.js';
 import { struct } from '../../../system/layout.js';
+import { afterWait } from '../after-wait.js';
 
 const ERROR_SUCCESS = 0;
 const ERROR_INVALID_HANDLE = 6;
@@ -363,6 +364,8 @@ const FALSE = 0;
 
 /**
  * @typedef {Object} WininetHost
+ * @property {() => any} [callerThread]  With `answering`, the bridge's: `afterWait`'s.
+ * @property {<T>(thread: any, work: () => T) => T} [answering]
  * @property {import('../common/guest.js').Guest} guest
  * @property {(code: number) => void} setLastError
  * @property {((api: string, detail: string, kind?: string) => void) | undefined} [divergence]
@@ -413,6 +416,7 @@ function parseHeaders(text){
  * @param {WininetHost} host
  */
 export function createWininetFunctions(host){
+    const andThen = afterWait(host);
     const { guest } = host;
     const URL_COMPONENTS = URL_COMPONENTS_LAYOUT.at(guest.pointerSize);
     const BUFFERS = INTERNET_BUFFERS.at(guest.pointerSize);
@@ -791,7 +795,7 @@ export function createWininetFunctions(host){
         catch {
             return deliveryFailed();
         }
-        return delivery.then(response=>{
+        return andThen(delivery, response=>{
             // The handle may have been closed while this was in flight,
             // in which case there is nothing left to deliver it to.
             if (!handles.has(handle >>> 0) || file?.run?.scope?.closed)
@@ -914,7 +918,7 @@ export function createWininetFunctions(host){
         };
         const sent = send(handle, /** @type {WininetHandle} */ (resolve(handle, 'request')),
             headerText, null);
-        return sent instanceof Promise ? sent.then(answer) : answer(sent);
+        return andThen(sent, answer);
     };
 
     /**

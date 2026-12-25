@@ -54,6 +54,7 @@ import { allows, mappedAccess } from './access.js';
 import { wholeAddress } from '../common/pointers.js';
 import { readSecurityAttributes } from '../common/security-attributes.js';
 import { foldName } from '../../../system/text.js';
+import { afterWait } from '../after-wait.js';
 
 const ERROR_SUCCESS = 0;
 const ERROR_FILE_NOT_FOUND = 2;
@@ -248,6 +249,8 @@ const DEVICE_CONTROLS = new Map([
  * What a process gives the pipes to finish its operations with.
  *
  * @typedef {Object} PipeHost
+ * @property {() => any} [callerThread]  With `answering`, the bridge's: `afterWait`'s.
+ * @property {<T>(thread: any, work: () => T) => T} [answering]
  * @property {Pick<import('@bottlify/cellar').MemoryHandle, 'place' | 'give' | 'memory'>} run
  * @property {number} [pointerSize]  8 in a 64-bit process, whose OVERLAPPED is
  *     laid out wider (`overlappedLayout`); absent, 4.
@@ -660,6 +663,7 @@ function firstListener(pipe){
 
 /** @param {PipeHost} host */
 export function createNamedPipes(host){
+    const andThen = afterWait(host);
     const { guest } = host;
     const layout = overlappedLayout(host.pointerSize);
     const { kernel } = host;
@@ -2478,8 +2482,7 @@ export function createNamedPipes(host){
             host.setLastErrorFor(thread, toDosError(answer.status));
             return 0;
         };
-        return later ? /** @type {Promise<AcrossAnswer>} */ (got).then(answered)
-            : answered(now);
+        return andThen(got, answered);
     };
 
     /**
@@ -3020,7 +3023,7 @@ export function createNamedPipes(host){
                 : toDosError(status));
             return status === STATUS.SUCCESS ? 1 : 0;
         };
-        const later = /** @type {Promise<AcrossAnswer>} */ (got).then(answered);
+        const later = andThen(got, answered);
         if (!tell)
         {
             return later;

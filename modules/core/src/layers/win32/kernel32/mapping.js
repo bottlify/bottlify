@@ -25,6 +25,7 @@ import { sectionProtection } from './image-protection.js';
 import { askChild } from './cross-process.js';
 import { PROCESS_VM_OPERATION } from './process-target.js';
 import { sizeOf, wholeAddress } from '../common/pointers.js';
+import { afterWait } from '../after-wait.js';
 
 /**
  * How far a name a program hands these is read: whole, as Windows reads it, up to
@@ -485,6 +486,8 @@ const pageRound = bytes=>Math.ceil(bytes / PAGE_SIZE) * PAGE_SIZE;
 
 /**
  * @typedef {Object} MappingHost
+ * @property {() => any} [callerThread]  With `answering`, the bridge's: `afterWait`'s.
+ * @property {<T>(thread: any, work: () => T) => T} [answering]
  * @property {() => 'missing' | 'held' | 'enabled'} [globalPrivilege]
  *           How the calling thread's token has SeCreateGlobalPrivilege.
  * @property {import('../../../system/byte-range.js').ByteRun} [run]
@@ -615,6 +618,7 @@ export function imageRefusal(kind, machine64){
  * @param {MappingHost} host
  */
 export function createMappingFunctions(host){
+    const andThen = afterWait(host);
     const { guest } = host;
     // Without one of these every view would be read whole and nothing would say so.
     for (const [name, given] of Object.entries({ mapFile: host.mapFile, back: host.back,
@@ -849,7 +853,7 @@ export function createMappingFunctions(host){
         const grown = lengthSet(()=>host.files.grow?.(made.node, made.size),
             why=>host.divergence?.('NtCreateSection',
                 `a file not made ${made.size} bytes long: ${why}`, 'loss'));
-        return typeof grown === 'number' ? answer(grown) : grown.then(answer);
+        return andThen(grown, answer);
     };
 
     /**
@@ -1671,7 +1675,7 @@ export function createMappingFunctions(host){
                     metrics.waited++;
                 }
                 const arriving = /** @type {Promise<number>} */ (reading);
-                return /** @type {any} */ (arriving.then(n=>deliver(n, owner), reason=>{
+                return andThen(arriving, n=>deliver(n, owner), reason=>{
                     const why = /** @type {any} */ (reason)?.message ?? String(reason);
                     host.divergence?.('MapViewOfFile',
                         `${wanted} bytes at ${offset} of the file did not arrive: ${why}`, 'loss');
@@ -1683,7 +1687,7 @@ export function createMappingFunctions(host){
                         metrics.failed++;
                     }
                     return 0;
-                }));
+                });
             },
         },
 

@@ -879,8 +879,8 @@ export function createWinsockFunctions(host){
     const selectSoon = (args, milliseconds)=>{
         const [read, write, except] = [selected.read.slice(), selected.write.slice(),
             selected.except.slice()];
-        return registry.anyReadySoon(read, write, milliseconds)
-            .then(()=>writeReady(args, registry.poll(read, write, except)));
+        return andThen(registry.anyReadySoon(read, write, milliseconds),
+            ()=>writeReady(args, registry.poll(read, write, except)));
     };
 
     /**
@@ -2408,7 +2408,7 @@ export function createWinsockFunctions(host){
                 {
                     return fail(WSAHOST_NOT_FOUND, 0);
                 }
-                return asked.then((/** @type {number[]} */ found)=>found.length === 0
+                return andThen(asked, (/** @type {number[]} */ found)=>found.length === 0
                     ? fail(WSAHOST_NOT_FOUND, 0)
                     : writeHostent(name, found[0]));
             },
@@ -3185,7 +3185,7 @@ export function createWinsockFunctions(host){
                 {
                     return eai(WSAHOST_NOT_FOUND);
                 }
-                return asked.then((/** @type {number[]} */ found)=>(found.length === 0
+                return andThen(asked, (/** @type {number[]} */ found)=>(found.length === 0
                     ? eai(WSAHOST_NOT_FOUND) : reply(found, name)));
             },
         },

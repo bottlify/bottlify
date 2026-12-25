@@ -17,6 +17,7 @@ import { answeringQuad, cdecl } from './cdecl.js';
 import { codeWith, guestExport } from './guest-code.js';
 import { COMPILED } from './inguest-files.calls.js';
 import { APP, ATE, IN, NOCREATE, NOREPLACE, OUT, fopenModeOf } from './openmode.js';
+import { asCaller } from '../after-wait.js';
 
 /** file_type's. A link is told as what it says it is, never as a link. */
 const STATUS_UNKNOWN = 0;
@@ -145,17 +146,18 @@ export function createCxxFileFunctions(crt, host, named){
             `int _Equivalent(${text}one, ${text}other)`, async names=>{
                 /** @type {(string | null)[]} */
                 const found = [];
+                const as = asCaller(host);
                 for (const name of names)
                 {
-                    const handle = await ask('CreateFile', name, 0, SHARE_ALL, 0, OPEN_EXISTING,
-                        0, 0) >>> 0;
+                    const handle = await as(()=>ask('CreateFile', name, 0, SHARE_ALL, 0,
+                        OPEN_EXISTING, 0, 0)) >>> 0;
                     found.push(handle === INVALID_HANDLE ? null
-                        : borrowing(FILE_INFORMATION_SIZE, at=>{
+                        : as(()=>borrowing(FILE_INFORMATION_SIZE, at=>{
                             const told = kernel32().GetFileInformationByHandle.handler(
                                 [handle, at]);
                             kernel32().CloseHandle.handler([handle]);
                             return told ? identity(at) : null;
-                        }, null));
+                        }, null)));
                 }
                 return found[0] === found[1] ? found[0] === null ? -1 : 1 : 0;
             }), noRoom: -1 };

@@ -40,6 +40,7 @@ import { wholeAddress } from '../common/pointers.js';
 import { formatGuid, guidBytes } from '../../../system/guid.js';
 import { utf16z } from '../common/utf16.js';
 import { partsOf } from '../../../system/signature.js';
+import { afterWait, asCaller } from '../after-wait.js';
 
 /**
  * setupapi - INF files, cabinets and file queues: how an installer that
@@ -336,6 +337,7 @@ const SOURCE_MEDIA_SIZE = 24;
  * @typedef {import('../kernel32/files.js').FileSystem} FileSystem
  *
  * @typedef {Object} SetupapiHost
+ * @property {<T>(thread: any, work: () => T) => T} [answering]
  * @property {import('../common/guest.js').Guest} guest  its width the process's, whose
  *     enumeration structures are larger at 64 bits (`setupLayouts`)
  * @property {(code: number) => void} setLastError
@@ -393,6 +395,7 @@ const joinPath = (...parts)=>parts.filter(part=>part !== '').reduce((path, part)
  * @returns {Record<string, { sig: string, handler: (...args: any[]) => any }>}
  */
 export function createSetupapiFunctions(host){
+    const andThen = afterWait(host);
     const { guest } = host;
     const { optionalText } = guest;
     const sizes = setupLayouts(guest.pointerSize);
@@ -539,7 +542,7 @@ export function createSetupapiFunctions(host){
                 reader?.push(bytes);
                 take(bytes);
             }) : expanded(host.files, input, size));
-        return poured instanceof Promise ? poured.then(answer) : answer(poured);
+        return andThen(poured, answer);
     };
 
     /** @param {string | null} from @param {string | null} to @param {boolean} raw */
@@ -761,12 +764,12 @@ export function createSetupapiFunctions(host){
                             true);
                         if (copied instanceof Promise)
                         {
-                            return copied.then(()=>answer(target, code));
+                            return andThen(copied, ()=>answer(target, code));
                         }
                     }
                     return answer(target, code);
                 };
-                return typeof written === 'number' ? finish(written) : written.then(finish);
+                return andThen(written, finish);
             };
             if (!oem.some(entry=>!entry.isDirectory && entry.size === size))
             {
@@ -802,7 +805,7 @@ export function createSetupapiFunctions(host){
                 };
                 return next();
             };
-            return original instanceof Promise ? original.then(compare) : compare(original);
+            return andThen(original, compare);
         }) ?? absent();
 
     /**
@@ -829,7 +832,7 @@ export function createSetupapiFunctions(host){
                 list: [...result.inf.sections.values()],
                 ids: new Map() } };
         };
-        return document instanceof Promise ? document.then(parse) : parse(document);
+        return andThen(document, parse);
     };
 
     /**
@@ -3098,7 +3101,7 @@ export function createSetupapiFunctions(host){
             host.setLastErrorFor(thread, result);
             return result === ERROR_SUCCESS ? 1 : 0;
         };
-        return typeof code === 'number' ? finish(code) : code.then(finish);
+        return andThen(code, finish);
     };
 
     /**
@@ -3735,7 +3738,7 @@ export function createSetupapiFunctions(host){
             {
                 return ERROR_INVALID_PARAMETER;
             }
-            return compressionAt(pathOf(source)).then(what=>{
+            return andThen(compressionAt(pathOf(source)), what=>{
                 if (what === null)
                 {
                     return ERROR_FILE_NOT_FOUND;
@@ -3778,7 +3781,7 @@ export function createSetupapiFunctions(host){
             {
                 return fail(ERROR_INVALID_PARAMETER);
             }
-            return compressionAt(pathOf(source)).then(what=>{
+            return andThen(compressionAt(pathOf(source)), what=>{
                 if (what === null)
                 {
                     return fail(ERROR_FILE_NOT_FOUND);
@@ -4691,6 +4694,7 @@ export function createSetupapiFunctions(host){
             }
             const thread = host.callerThread();
             return (async()=>{
+                const as = asCaller(host);
                 /** @type {string[]} */
                 const names = [];
                 for (const entry of stat ? host.files.list(directory, '*.inf') : [])
@@ -4709,7 +4713,7 @@ export function createSetupapiFunctions(host){
                     }
                 }
                 const list = names.map(name=>`${name}\0`).join('');
-                if (!answerText(list, buffer, size, required, wide))
+                if (!as(()=>answerText(list, buffer, size, required, wide)))
                 {
                     return 0;
                 }
@@ -4794,7 +4798,7 @@ export function createSetupapiFunctions(host){
                 }
                 return code === ERROR_SUCCESS ? 1 : 0;
             };
-            return typeof done === 'number' ? answer(done) : done.then(answer);
+            return andThen(done, answer);
         }),
 
         /**
@@ -5003,6 +5007,7 @@ export function createSetupapiFunctions(host){
         ...bothWidths('BOOL SetupDiGetINFClass(PCSTR InfName, LPGUID ClassGuid, PSTR ClassName, '
             + 'DWORD ClassNameSize, PDWORD RequiredSize)',
         wide=>(/** @type {number[]} */ [namePointer, guidOut, buffer, size, required])=>{
+            const as = asCaller(host);
             const name = optionalText(namePointer, wide);
             if (name === null)
             {
@@ -5055,8 +5060,8 @@ export function createSetupapiFunctions(host){
                     guid = found.guid;
                 }
                 guest.setGuid(guidOut, guid);
-                if (!answerText(className ?? found?.name ?? '', buffer, size, required,
-                    wide))
+                if (!as(()=>answerText(className ?? found?.name ?? '', buffer, size, required,
+                    wide)))
                 {
                     host.setLastErrorFor(thread, ERROR_INSUFFICIENT_BUFFER);
                     return 0;

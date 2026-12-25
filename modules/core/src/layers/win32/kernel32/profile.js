@@ -41,6 +41,7 @@ import { wholeAddress } from '../common/pointers.js';
 import { decoderFor, utf8 } from '../../../system/text.js';
 import { ERROR_DISK_FULL, NO_ROOM, withBytes } from './vfs.js';
 import { saveFile } from '../common/save-file.js';
+import { afterWait } from '../after-wait.js';
 
 /** Where a profile file with no directory of its own is. */
 const WINDOWS_DIRECTORY = 'C:\\WINDOWS';
@@ -52,6 +53,8 @@ const MAX_VALUE = 0x10000;
 
 /**
  * @typedef {Object} ProfileHost
+ * @property {() => any} [callerThread]  With `answering`, the bridge's: `afterWait`'s.
+ * @property {<T>(thread: any, work: () => T) => T} [answering]
  * @property {import('../common/guest.js').Guest} guest
  * @property {import('./files.js').FileSystem} files
  * @property {import('./vfs.js').ProgramMemory['heap']} heap  Where a file in pieces is
@@ -182,6 +185,7 @@ const encodeIn = (encoding, text)=>{
  * @param {ProfileHost} host
  */
 export function createProfileFunctions(host){
+    const andThen = afterWait(host);
     const { guest } = host;
     const { files } = host;
     const mapping = host.registry ? createIniMapping(host.registry) : null;
@@ -323,14 +327,10 @@ export function createProfileFunctions(host){
             return null;
         };
         const parsed = withBytes(files, host, node, 0, entry.size, parse);
-        if (parsed instanceof Promise)
-        {
-            return parsed.then(done, e=>{
-                files.close(node);
-                throw e;
-            });
-        }
-        return done(parsed);
+        return andThen(parsed, done, e=>{
+            files.close(node);
+            throw e;
+        });
     };
 
     /** @param {string} path @param {ProfileLine[]} lines */
@@ -362,8 +362,7 @@ export function createProfileFunctions(host){
         {
             return refused();
         }
-        return loaded instanceof Promise
-            ? loaded.then(lines=>(lines === null ? refused() : answer(lines))) : answer(loaded);
+        return andThen(loaded, lines=>(lines === null ? refused() : answer(lines)));
     };
 
     /**

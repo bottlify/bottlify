@@ -62,6 +62,7 @@ import { readSecurityAttributes } from '../common/security-attributes.js';
 import { ROOM_TRIES, roomDenied } from '../../../system/byte-range.js';
 import { foldName, sameName } from '../../../system/text.js';
 import { struct } from '../../../system/layout.js';
+import { afterWait, asCaller } from '../after-wait.js';
 
 /** @param {string} text @param {number} offset @param {Uint8Array} part */
 function appendOem(text, offset, part){
@@ -681,6 +682,8 @@ const FILE_OBJECTS = new Set(['file', 'directory', 'pipe-read', 'pipe-write', 'p
 
 /**
  * @typedef {Object} FileHost
+ * @property {() => any} [callerThread]  With `answering`, the bridge's: `afterWait`'s.
+ * @property {<T>(thread: any, work: () => T) => T} [answering]
  * @property {import('./process-memory.js').PageState} [pageState]  VirtualQuery's answer for a
  *     page; absent, only a null buffer of a transfer is refused.
  * @property {number} [pointerSize]  8 in a 64-bit process, whose OVERLAPPED is
@@ -1155,6 +1158,7 @@ export const CLOSE_HANDLE = Symbol('closeHandle');
  * @param {FileHost} host
  */
 export function createFileFunctions(host){
+    const andThen = afterWait(host);
     const { guest } = host;
     const layout = overlappedLayout(host.pointerSize);
     /**
@@ -2102,7 +2106,7 @@ export function createFileFunctions(host){
             follow(source, destination);
             return 0;
         };
-        return typeof moved === 'boolean' ? answer(moved) : moved.then(answer);
+        return andThen(moved, answer);
     };
 
     /**
@@ -2114,7 +2118,7 @@ export function createFileFunctions(host){
         const error = moveError(source, destination, replace);
         /** @param {number} code */
         const answer = code=>(code === 0 ? 1 : fail(code));
-        return typeof error === 'number' ? answer(error) : error.then(answer);
+        return andThen(error, answer);
     };
 
     /**
@@ -2694,7 +2698,7 @@ export function createFileFunctions(host){
         const after = (said, from, parked)=>{
             if (said instanceof Promise)
             {
-                return said.then(answered=>after(answered, from, true));
+                return andThen(said, answered=>after(answered, from, true));
             }
             if (said !== null)
             {
@@ -2735,7 +2739,7 @@ export function createFileFunctions(host){
                     });
                 if (typeof (/** @type {any} */ (reading))?.then === 'function')
                 {
-                    return /** @type {Promise<number>} */ (reading).then(()=>{
+                    return andThen(reading, ()=>{
                         if (full)
                         {
                             return refused(at, true, asked);
@@ -4122,7 +4126,7 @@ export function createFileFunctions(host){
      */
     const readParked = (reading, handle, file, at, length, moved, pointer)=>{
         const owner = host.currentThread?.() ?? null;
-        return reading.then(count=>transferred(handle, file, at, count, moved, pointer,
+        return andThen(reading, count=>transferred(handle, file, at, count, moved, pointer,
             count === 0 && length !== 0), e=>unread(owner, file, at, length, e));
     };
 
@@ -4134,7 +4138,7 @@ export function createFileFunctions(host){
      */
     const writeParked = (stored, handle, file, at, moved, pointer)=>{
         const owner = host.currentThread?.() ?? null;
-        return stored.then(count=>transferred(handle, file, at, count, moved, pointer), e=>{
+        return andThen(stored, count=>transferred(handle, file, at, count, moved, pointer), e=>{
             host.setLastErrorFor?.(owner, diskFull(e) ? ERROR_DISK_FULL : ERROR_IO_DEVICE);
             return 0;
         });
@@ -5371,7 +5375,7 @@ export function createFileFunctions(host){
                     ? code.status
                     : code === 0 ? STATUS_SUCCESS : NATIVE_FAILURES[code] ?? STATUS_UNSUCCESSFUL,
                 0);
-                return error instanceof Promise ? error.then(answer) : answer(error);
+                return andThen(error, answer);
             },
         },
 
@@ -5824,7 +5828,7 @@ export function createFileFunctions(host){
                     }
                     return code;
                 };
-                return typeof moved === 'number' ? settle(moved) : moved.then(settle);
+                return andThen(moved, settle);
             }
             default:
                 // FileIoPriorityHintInfo: a hint with nothing to prioritise.
@@ -5949,7 +5953,7 @@ export function createFileFunctions(host){
         /** @param {InformationError} code */
         const answer = code=>(typeof code !== 'number' ? fail(code.error)
             : code === 0 ? 1 : fail(code));
-        return error instanceof Promise ? error.then(answer) : answer(error);
+        return andThen(error, answer);
     };
 
     /**
@@ -5962,6 +5966,7 @@ export function createFileFunctions(host){
      * @param {number} name @param {number} out @param {TextForm} text
      */
     const binaryType = async(name, out, text)=>{
+        const as = asCaller(host);
         const path = text.path(name);
         const entry = files.stat(path);
         if (!entry?.exists || entry.isDirectory)
@@ -6044,7 +6049,7 @@ export function createFileFunctions(host){
         }
         if (kind === null)
         {
-            return fail(ERROR_BAD_EXE_FORMAT);
+            return as(()=>fail(ERROR_BAD_EXE_FORMAT));
         }
         writeDwordIf(wholeAddress(out), kind);
         return 1;
@@ -6350,9 +6355,7 @@ export function createFileFunctions(host){
                 });
                 const reading = files.readInto(file.node,
                     ports.offsetOf(wholeAddress(overlapped)), length >>> 0, put);
-                return typeof (/** @type {any} */ (reading))?.then === 'function'
-                    ? /** @type {Promise<number>} */ (reading).then(deliver)
-                    : deliver(/** @type {number} */ (reading));
+                return andThen(reading, deliver);
             },
         },
 
@@ -6424,7 +6427,7 @@ export function createFileFunctions(host){
                 {
                     return deliver(/** @type {any} */ (reading));
                 }
-                return /** @type {any} */ (reading).then(deliver, ()=>{
+                return andThen(reading, deliver, ()=>{
                     host.setLastErrorFor?.(thread, ERROR_IO_DEVICE);
                     return 0;
                 });
@@ -6998,9 +7001,7 @@ export function createFileFunctions(host){
                     host.setLastError(ERROR_SUCCESS);
                     return read;
                 };
-                return typeof (/** @type {any} */ (reading))?.then === 'function'
-                    ? /** @type {any} */ (reading).then(deliver)
-                    : deliver(/** @type {any} */ (reading));
+                return andThen(reading, deliver);
             },
         },
 
@@ -7031,10 +7032,10 @@ export function createFileFunctions(host){
                 }
                 const owner = host.currentThread?.() ?? null;
                 const parked = /** @type {Promise<number>} */ (stored);
-                return /** @type {any} */ (parked.then(deliver, e=>{
+                return andThen(parked, deliver, e=>{
                     host.setLastErrorFor?.(owner, diskFull(e) ? ERROR_DISK_FULL : ERROR_IO_DEVICE);
                     return HFILE_ERROR;
-                }));
+                });
             },
         },
 
