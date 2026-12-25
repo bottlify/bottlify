@@ -24,8 +24,9 @@ import { ANY_TOP, keyOf } from './entries.js';
 import { formOf } from './held-rows.js';
 import { PageFlag } from './pages.js';
 import { RELAXED_READS, REFUSALS, UNSUPPORTED, addCounted, anyOk, relaxedX87Reads, rowAt,
-    rowMessage, rowOk } from './batch-rows.js';
+    okCount, rowMessage, rowOk } from './batch-rows.js';
 import { packWords } from './cache.js';
+import { NamedModules } from './named-modules.js';
 import { CLOSED, CUT, ENTRY_TOP, FLAGS, LABELS, LINKED, exportOf, listHas, placeOf }
     from './record-words.js';
 import { SUMMARY_PARTS, crtOf, emptyAt, outside, summaryOf, throughStack } from './summary.js';
@@ -112,6 +113,7 @@ export function createPublish(state, onPublished){
     /** The records of this relink's regions on their way to the store, for the other
      * executors to take once there (`relinksStored`). @type {Promise<void>[]} */
     const relinkPuts = [];
+    const namedModules = new NamedModules();
     // What the translated code had retired when the last of them was published: a
     // relink waits until none has come for a while (`relinkQuiet`).
     let modulePublishedAt = 0;
@@ -653,6 +655,7 @@ export function createPublish(state, onPublished){
         const key = moduleKey(store, batch);
         const instance = instantiate(compiled ?? batch.module, batch.module.length, key);
         moduleLive(instance, key, true);
+        key !== undefined && namedModules.made(key, okCount(rows));
         let published = 0;
         /** @type {Waiting[] | null} */
         const waiting = later && instance !== null ? [] : null;
@@ -687,6 +690,27 @@ export function createPublish(state, onPublished){
         }
         return published + here;
     };
+
+    /**
+     * How many regions the module a running region's record names has, 0 where that is not
+     * known: one cut to some of its regions says nothing of the stored one's.
+     * @param {RegionRecord} record
+     */
+    const regionsBeside = ({ moduleKey: from, held })=>(from === undefined || held === undefined
+        || rt.keyOfInstance(held.instance) !== from ? 0 : held.functions);
+    /** A stored record names a module no more, which goes with the last that did.
+     * @param {string | undefined} from @param {number} regionsIn  as `regionsBeside` says
+     * @param {any} store */
+    const nameGone = (from, regionsIn, store)=>{
+        if (from !== undefined && regionsIn > 0 && namedModules.left(from, regionsIn))
+        {
+            counts.modulesDropped++;
+            store?.dropModule?.(from);
+        }
+    };
+    /** The record of a running region is forgotten (`flushStore`).
+     * @param {RegionRecord} record @param {any} store */
+    const forgotten = (record, store)=>nameGone(record.moduleKey, regionsBeside(record), store);
 
     /**
      * A region made here or on a worker goes to the store: with its publication, as a batch of
@@ -758,6 +782,7 @@ export function createPublish(state, onPublished){
             return;
         }
         moduleLive(instance, key, false);
+        key !== undefined && namedModules.made(key, okCount(rows));
         const relink = { store, key, options: batch.options };
         // A region left on its old module until it is moved runs the same
         // code there: each moves on its own.
@@ -836,6 +861,9 @@ export function createPublish(state, onPublished){
         {
             return;
         }
+        const from = record.moduleKey;
+        const regionsIn = from === key ? 0 : regionsBeside(record);
+        const left = ()=>nameGone(from, regionsIn, store ?? rt.storeHere());
         bindFunction(record, instance, exportOf(words, at));
         rt.transferChecks?.relink(record, words, at);
         joinHeld(record, instance);
@@ -847,6 +875,7 @@ export function createPublish(state, onPublished){
         if (store === null && key !== undefined)
         {
             counts.adopted++;
+            left();
         }
         if (store !== null)
         {
@@ -859,7 +888,7 @@ export function createPublish(state, onPublished){
             // Read before the record is put over.
             const summary = rt.summaryKept(one);
             const put = (summary instanceof Promise ? summary.then(again) : again(summary))
-                .catch(()=>{});
+                .then(left, ()=>{});
             if (codeShared !== null)
             {
                 relinkPuts.push(put);
@@ -1254,5 +1283,6 @@ export function createPublish(state, onPublished){
         compileOn,
         publishOn,
         finishBatch,
+        forgotten,
     };
 }

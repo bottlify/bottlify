@@ -581,6 +581,8 @@ export function engineContractProblem(engineModule, url){
  *     `RecordFrames.pieceKeys`, which whoever reads it reads after it. A map a run adds to
  *     (cork's blocks) is written by its additions, not whole at each. The bytes are the
  *     store's from the call on, as `put`'s are. Optional.
+ * @property {(key: string) => void} [dropModule]  Lets a batch's module go, which no record
+ *     names any more. Optional: it stays until its room is wanted.
  * @property {(key: string) => void} [touch]  Counts a record as used without reading it (a
  *     module whose instance the run holds already). Optional.
  * @property {() => any} [heldModules]  The compiled modules it keeps alive (`withHeldModules`).

@@ -222,6 +222,10 @@ export function answerStoreAsks({ store, space, failed }){
             touch(key){
                 store?.touch?.(key);
             },
+            /** @param {string} key */
+            dropModule(key){
+                store?.dropModule?.(key);
+            },
         },
     };
 }
@@ -346,6 +350,7 @@ export function storeClient({ call, tell }, frames){
             return Promise.resolve();
         },
         touch: key=>tell('touch', [key]),
+        dropModule: key=>tell('dropModule', [key]),
     };
 
     return {
