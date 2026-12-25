@@ -276,14 +276,23 @@ export function pacedYield({ macrotask, now, intervalMs, signalled = ()=>false, 
  * @returns {import('./app-options.js').Nap}
  */
 export function napOn(bell){
+    /**
+     * One that `watch.clear` ends. Apart, as its closure is an object made at every call of the
+     * function it is in.
+     *
+     * @param {number} ms @param {{ clear?: () => void }} watch
+     */
+    const watchedNap = (ms, watch)=>{
+        const quit = { asleep: false, ended: false };
+        watch.clear = ()=>bell.quit(quit);
+        return bell.waitAsync(bell.seen(), ms, quit);
+    };
     return (ms, watch)=>{
         if (!watch)
         {
             return bell.waitAsync(bell.seen(), ms);
         }
-        const quit = { asleep: false, ended: false };
-        watch.clear = ()=>bell.quit(quit);
-        return bell.waitAsync(bell.seen(), ms, quit);
+        return watchedNap(ms, watch);
     };
 }
 
@@ -316,6 +325,31 @@ export function pagePacing({ macrotask, hidden, lookMs = IDLE_LOOK_MS, yieldMs =
     // second, whose garbage held 356 MB of a worker's heap in Chromium and more
     // where JavaScriptCore lets it grow.
     const paced = pacedYield({ macrotask, now, intervalMs: yieldMs, signalled, counts });
+    /**
+     * A look at the devices after `limit`, or as one of `wakes` comes. Apart from `wait`, as what
+     * its closures hold is an object made at every call of the function they are in, and the
+     * wait on the link, which a worker's always is, needs none.
+     *
+     * @param {number} limit @param {Promise<unknown>[]} wakes
+     */
+    const lookAfter = (limit, wakes)=>{
+        // Bound the gap between guest device updates even without input.
+        /** @type {{ clear?: () => void } | undefined} */
+        const watch = wakes.length ? {} : undefined;
+        const look = timedWait({
+            hidden,
+            macrotask,
+            timer: ()=>nap ? nap(limit, watch) : /** @type {Promise<void>} */(new Promise(resolve=>{
+                const deadline = timerAt(deadlineOf(limit), resolve);
+                if (watch)
+                {
+                    watch.clear = deadline.clear;
+                }
+            })),
+        });
+        return watch ? waitForWake(look, wakes).finally(()=>watch.clear?.())
+            : look;
+    };
     return {
         counts: ()=>({ ...counts }),
         now,
@@ -343,22 +377,7 @@ export function pagePacing({ macrotask, hidden, lookMs = IDLE_LOOK_MS, yieldMs =
                 }
                 return macrotask();
             }
-            // Bound the gap between guest device updates even without input.
-            /** @type {{ clear?: () => void } | undefined} */
-            const watch = wakes.length ? {} : undefined;
-            const look = timedWait({
-                hidden,
-                macrotask,
-                timer: ()=>nap ? nap(limit, watch) : /** @type {Promise<void>} */(new Promise(resolve=>{
-                    const deadline = timerAt(deadlineOf(limit), resolve);
-                    if (watch)
-                    {
-                        watch.clear = deadline.clear;
-                    }
-                })),
-            });
-            return watch ? waitForWake(look, wakes).finally(()=>watch.clear?.())
-                : look;
+            return lookAfter(limit, wakes);
         },
     };
 }
