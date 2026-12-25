@@ -1,0 +1,64 @@
+== ta1 batches 1172 relink 75 regions asked 8009 size median 2.0 mean 6.83 ones 503 over 16 156
+   own at once most 255 modules 26.9 MB at 106 s; made in all 1247, 74.0 MB; big drops 12
+      0 s own    0   0.0 MB | made    1   0.0 MB | held    0 regions 0
+      8 s own   22   0.5 MB | made  212   9.8 MB | held  188 regions 928
+     16 s own   64   4.1 MB | made  377  17.8 MB | held  279 regions 1054
+     24 s own   16   0.9 MB | made  558  30.6 MB | held  342 regions 1670
+     32 s own   70   4.2 MB | made  727  37.2 MB | held  380 regions 1699
+     40 s own  115   8.3 MB | made  845  49.0 MB | held  450 regions 2485
+     48 s own  171  11.2 MB | made 1032  56.9 MB | held  542 regions 2825
+     56 s own  143  14.0 MB | made 1084  60.4 MB | held  480 regions 2825
+     64 s own  156  14.8 MB | made 1113  61.4 MB | held  383 regions 2731
+     72 s own  195  15.5 MB | made 1165  62.3 MB | held  354 regions 2533
+     80 s own  219  19.2 MB | made 1196  66.2 MB | held  344 regions 2532
+     88 s own  238  23.4 MB | made 1215  70.7 MB | held  289 regions 2528
+     96 s own  245  25.5 MB | made 1230  72.6 MB | held  223 regions 2523
+    104 s own  255  26.9 MB | made 1242  73.9 MB | held  115 regions 2512
+== ta2 batches 1171 relink 73 regions asked 7939 size median 2 mean 6.78 ones 510 over 16 151
+   own at once most 217 modules 22.3 MB at 90 s; made in all 1244, 73.3 MB; big drops 18
+      0 s own    0   0.0 MB | made    1   0.0 MB | held    0 regions 0
+      8 s own   23   1.0 MB | made  264  12.2 MB | held  218 regions 793
+     16 s own   66   5.5 MB | made  482  26.2 MB | held  368 regions 1492
+     24 s own   44   3.6 MB | made  694  37.3 MB | held  414 regions 1863
+     32 s own  118   6.3 MB | made  902  50.6 MB | held  545 regions 2871
+     40 s own  149   8.9 MB | made 1023  55.5 MB | held  620 regions 2645
+     48 s own  133  11.0 MB | made 1093  59.0 MB | held  494 regions 2413
+     56 s own  160  14.4 MB | made 1126  62.5 MB | held  407 regions 2287
+     64 s own  174  17.2 MB | made 1152  66.1 MB | held  360 regions 2254
+     72 s own  182  20.4 MB | made 1168  68.9 MB | held  285 regions 2257
+     80 s own  191  21.2 MB | made 1180  69.7 MB | held  254 regions 2252
+     88 s own  208  22.3 MB | made 1200  70.8 MB | held  197 regions 2247
+     96 s own   17   1.9 MB | made 1232  72.8 MB | held  129 regions 2229
+    104 s own    0   0.0 MB | made 1242  73.3 MB | held   87 regions 2240
+== tb1 batches 1016 relink 69 regions asked 8104 size median 2.0 mean 7.98 ones 422 over 16 163
+   own at once most 227 modules 24.1 MB at 88 s; made in all 1085, 71.0 MB; big drops 9
+      0 s own    0   0.0 MB | made    1   0.0 MB | held    0 regions 0
+      8 s own   25   1.5 MB | made  128   7.9 MB | held  114 regions 741
+     16 s own   19   1.0 MB | made  303  15.0 MB | held  241 regions 919
+     24 s own   35   3.6 MB | made  438  26.7 MB | held  324 regions 1505
+     32 s own  113   7.7 MB | made  587  35.0 MB | held  353 regions 1816
+     40 s own   92  10.5 MB | made  678  40.9 MB | held  330 regions 2085
+     48 s own  128  10.2 MB | made  797  51.5 MB | held  443 regions 2985
+     56 s own  139  10.7 MB | made  898  53.9 MB | held  500 regions 2639
+     64 s own  183  14.5 MB | made  942  57.7 MB | held  410 regions 2403
+     72 s own  203  17.6 MB | made 1000  61.1 MB | held  400 regions 2397
+     80 s own  219  21.1 MB | made 1027  65.2 MB | held  347 regions 2266
+     88 s own  227  24.1 MB | made 1041  67.7 MB | held  290 regions 2256
+     96 s own   13   1.4 MB | made 1058  69.6 MB | held  218 regions 2255
+    104 s own   26   2.5 MB | made 1077  70.6 MB | held  163 regions 2252
+== tb2 batches 1062 relink 71 regions asked 8114 size median 2.0 mean 7.64 ones 427 over 16 154
+   own at once most 154 modules 18.1 MB at 105 s; made in all 1133, 72.7 MB; big drops 17
+      0 s own    0   0.0 MB | made    1   0.0 MB | held    0 regions 0
+      8 s own   13   0.6 MB | made  242  12.0 MB | held  197 regions 743
+     16 s own   15   1.4 MB | made  437  25.4 MB | held  342 regions 1471
+     24 s own   47   4.4 MB | made  625  37.1 MB | held  392 regions 1878
+     32 s own  104   7.9 MB | made  772  50.7 MB | held  443 regions 2851
+     40 s own   30   0.4 MB | made  923  54.2 MB | held  559 regions 3030
+     48 s own  101   4.2 MB | made  994  58.0 MB | held  443 regions 2420
+     56 s own  126   7.7 MB | made 1019  61.5 MB | held  385 regions 2300
+     64 s own  144  11.0 MB | made 1037  64.9 MB | held  353 regions 2271
+     72 s own  162  13.7 MB | made 1055  67.8 MB | held  307 regions 2265
+     80 s own  127  15.3 MB | made 1081  69.7 MB | held  255 regions 2230
+     88 s own  142  16.2 MB | made 1107  70.9 MB | held  246 regions 2216
+     96 s own  149  17.7 MB | made 1116  72.3 MB | held  134 regions 2212
+    104 s own  153  18.1 MB | made 1126  72.7 MB | held  141 regions 2219

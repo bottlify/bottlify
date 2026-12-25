@@ -1,0 +1,29 @@
+diff --git a/modules/cork/src/runtime/translating.js b/modules/cork/src/runtime/translating.js
+index 5c01a9374..c5cfe62ed 100644
+--- a/modules/cork/src/runtime/translating.js
++++ b/modules/cork/src/runtime/translating.js
+@@ -310,7 +310,11 @@ function connection(emitting, send, loan = null){
+             // and encoding are `emitMs` and `encodeMs`).
+             const compileMs = packAt - compileAt;
+             const packMs = started + busyMs - packAt;
+-            send({ id, record, compiled, compileError, ...ahead, ...waits, busyMs, compileMs,
++            const sent = globalThis.__sent ??= { list: [], made: 0, madeBytes: 0 };
++            let sentAlive = 0, sentBytes = 0;
++            sent.list = sent.list.filter(one=>{ if (one.ref.deref() === undefined) return false; sentAlive++; sentBytes += one.bytes; return true; });
++            if (compiled !== null) { sent.list.push({ ref: new WeakRef(compiled), bytes: batch.module.length }); sent.made++; sent.madeBytes += batch.module.length; }
++            send({ sentAlive: [sentAlive, sentBytes, sent.made, sent.madeBytes], id, record, compiled, compileError, ...ahead, ...waits, busyMs, compileMs,
+                 packMs, ...formed === null ? {}
+                     : { formed: { rows: writeFirsts(formed.firsts), stops: formed.stops } },
+                 ...rust === null ? {} : { emitters: rust.take() },
+diff --git a/modules/cork/src/runtime/translators.js b/modules/cork/src/runtime/translators.js
+index 8ac2692cb..705216538 100644
+--- a/modules/cork/src/runtime/translators.js
++++ b/modules/cork/src/runtime/translators.js
+@@ -387,6 +387,7 @@ export function createTranslators(state){
+             return;
+         }
+         translator.pending = null;
++        (globalThis.__alive ??= []).push([Math.round(performance.now()), pending.relink ? 1 : 0, (pending.relink ?? pending.metas ?? []).length, ...data.sentAlive ?? [], rt.heldModules.size, rt.regions.size]);
+         batchRooms.answered(pending.room, (pending.relink ?? pending.metas ?? [0]).length,
+             data.made);
+         // The regions cover their blocks until they are published.
