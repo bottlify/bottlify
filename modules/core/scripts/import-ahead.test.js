@@ -22,20 +22,21 @@ const LATER = /import\("\.\/([^"]+)"\)/g;
 /** A lazy import with its files, as built: the files, and the module's own. */
 const ASKING = /importAhead\((\{"32":[^}]*\}), \(\) => import\("\.\/([^"]+)"\)\)/g;
 
-/** A family's files, by name. @param {string} name @param {...string} entries */
-const built = (name, ...entries)=>buildFamily({ name, entries: entries.map(path=>
-    fileURLToPath(new URL(`../src/${path}`, import.meta.url))), options: {
+/** A family's files, by name. @param {string} name @param {Record<string, string>} layers */
+const built = (name, layers)=>buildFamily({ name, layers: Object.fromEntries(
+    Object.entries(layers).map(([layer, path])=>
+        [layer, [fileURLToPath(new URL(`../src/${path}`, import.meta.url))]])), options: {
     plugins: [importsAhead()], bundle: true, format: 'esm', external: ['node:*'] } });
-const program = await built('core-program', 'host/process.worker.js');
+const program = await built('core', { engine: 'host/engine.worker.js',
+    program: 'host/process.worker.js' });
 
 for (const [thread, texts, entry, least, inSeveral] of /** @type {const} */ ([
     ['a process\'s worker', program, 'process.worker.js', 90, 50],
-    ['the engine\'s worker', await built('core-page', 'host/engine.worker.js'),
-        'engine.worker.js', 1, 1],
-    ['the graphics worker', await built('core-graphics', 'host/graphics.worker.js'),
+    ['the engine\'s worker', program, 'engine.worker.js', 1, 1],
+    ['the graphics worker', await built('core-graphics', { worker: 'host/graphics.worker.js' }),
         'graphics.worker.js', 3, 1]]))
 {
-    test(`in ${thread} a lazy import names every file it would find, and none it has`, ()=>{
+    test(`in ${thread} a lazy import names every file it would find`, ()=>{
         const named = (/** @type {string} */ file, /** @type {RegExp} */ how)=>
             [...texts.get(file)?.matchAll(how) ?? []].map(([, one])=>one);
         /** All a browser fetches for some files, by reading them. @param {string[]} start */
@@ -48,7 +49,13 @@ for (const [thread, texts, entry, least, inSeveral] of /** @type {const} */ ([
             return all;
         };
         const here = fetched([entry]);
-        const asked = [...here].flatMap(file=>[...texts.get(file)?.matchAll(ASKING) ?? []]);
+        const all = [...texts.keys()].filter(file=>file.endsWith('.worker.js')).map(file=>
+            fetched([file]));
+        const asked = [...here].flatMap(file=>[...texts.get(file)?.matchAll(ASKING) ?? []])
+            // A process's worker has the machine's layers and says so (`haveMachine`).
+            .filter(([, , module])=>entry !== 'process.worker.js' || !module.includes('machine'))
+            // The drawing APIs are asked for by a machine's graphics, once that is loaded.
+            .filter(([, , module])=>entry !== 'engine.worker.js' || !module.includes('-parts-'));
         assert.ok(asked.length >= least, `${asked.length} imports`);
         let several = 0;
         for (const [, files, module] of asked)
@@ -60,8 +67,14 @@ for (const [thread, texts, entry, least, inSeveral] of /** @type {const} */ ([
                 const found = fetched([module]);
                 const guest = [...found].filter(file=>!here.has(file)).flatMap(file=>
                     named(file, LATER).filter(one=>width.test(one)));
-                assert.deepEqual([...new Set([...found, ...fetched(guest)])]
-                    .filter(file=>!here.has(file)).sort(), names.sort(), `${module} at ${bits}`);
+                const wanted = [...found, ...fetched(guest)].filter(file=>!here.has(file));
+                assert.deepEqual(wanted.filter(file=>!names.includes(file)), [],
+                    `${module} at ${bits}: all it would find is named`);
+                assert.deepEqual(names.filter(file=>!wanted.includes(file) && !here.has(file)
+                    && ![...here].some(own=>named(own, LATER).includes(file))), [],
+                `${module} at ${bits}: and nothing that is no use to it`);
+                assert.ok(!names.some(file=>all.every(has=>has.has(file))),
+                    `${module} at ${bits}: what every worker has from its start is not named`);
                 several += names.length > 1 ? 1 : 0;
             }
         }
@@ -78,7 +91,7 @@ test('every library\'s code is imported with its files', ()=>{
     {
         for (const [, module] of String(code).matchAll(/import\('\.\/([^']+)\.js'\)/g))
         {
-            const called = `core-program-${module.split('/').slice(-2).join('-')}-`;
+            const called = `core-${module.split('/').slice(-2).join('-')}-`;
             const one = asked.find(file=>file.startsWith(called));
             // One every process has from its start is in the family's file, and in none beside.
             assert.ok(one ? program.has(one) : ![...program.keys()].some(file=>

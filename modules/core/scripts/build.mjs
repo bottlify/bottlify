@@ -232,27 +232,32 @@ await removeChunks(DIST);
  * Builds families into a folder.
  *
  * @param {string} dir @param {string} from  the entries' folder
- * @param {import('esbuild').BuildOptions} options @param {Record<string, string[]>} families
+ * @param {import('esbuild').BuildOptions} options
+ * @param {Record<string, Record<string, string[]>>} families  by name, each its layers' entries
  */
 const writeFamilies = async(dir, from, options, families)=>{
-    for (const [name, entries] of Object.entries(families))
+    for (const [name, layers] of Object.entries(families))
     {
-        for (const [file, text] of await buildFamily({ name, options,
-            entries: entries.map(at=>join(from, at)) }))
+        for (const [file, text] of await buildFamily({ name, options, layers: Object.fromEntries(
+            Object.entries(layers).map(([layer, entries])=>
+                [layer, entries.map(at=>join(from, at))])) }))
         {
             await writeFile(join(dir, file), text);
         }
     }
 };
 await writeFamilies(DIST, SRC, ENGINE_BUILD, {
-    // A page that runs its program itself, and the thread a run's processes have in common.
-    'core-page': ['index.js', 'host/engine.worker.js'],
-    // The program's thread and a child process's: the same layers.
-    'core-program': ['host/program.engine.worker.js', 'host/process.worker.js'],
-    'core-graphics': ['host/graphics.worker.js'],
-    'core-executor': ['layers/cpu/internal/executor.worker.js'],
-    'core-log': ['host/log.worker.js'],
-    'core-unpacker': ['process/unpacker.worker.js'],
+    core: {
+        page: ['index.js'],
+        // The thread a run's processes have in common.
+        engine: ['host/engine.worker.js'],
+        // A program's own thread and a child process's: a machine's layers and libraries.
+        program: ['host/program.engine.worker.js', 'host/process.worker.js'],
+    },
+    'core-graphics': { worker: ['host/graphics.worker.js'] },
+    'core-executor': { worker: ['layers/cpu/internal/executor.worker.js'] },
+    'core-log': { worker: ['host/log.worker.js'] },
+    'core-unpacker': { worker: ['process/unpacker.worker.js'] },
 });
 // The package's entry by the name its exports map gives it.
 await rename(join(DIST, 'index.js'), join(DIST, 'core.js'));
@@ -270,7 +275,8 @@ await writeFamilies(join(DIST, 'cork'), CORK_SRC, {
     minify: !readable,
     sourcemap: false,
     define: DIAGNOSTICS_OFF,
-}, { 'cork-engine': ['index.js'], 'cork-translator': ['runtime/translator.worker.js'] });
+}, { 'cork-engine': { page: ['index.js'] },
+    'cork-translator': { worker: ['runtime/translator.worker.js'] } });
 const vendored = await copyVendor();
 // The audio worklet runs on the browser's audio thread, loaded by URL rather
 // than imported, so it ships as a file of its own beside the module: bundled

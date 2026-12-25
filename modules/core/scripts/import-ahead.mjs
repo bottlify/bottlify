@@ -54,7 +54,7 @@ export function importsAhead(){
  * The files behind the import of one module: what its chunk imports, all the way, and the
  * guest code it declares, less what every worker of the family has from its start.
  *
- * @param {import('esbuild').Metafile} metafile  of the family's later files (`families.mjs`)
+ * @param {Pick<import('esbuild').Metafile, 'outputs'>} metafile  of a family (`families.mjs`)
  * @param {string} module  from `src/`
  * @param {string[]} workers  the workers' own files among the outputs
  * @param {(output: string) => string} renamed  a file's name in the end
@@ -66,9 +66,9 @@ export function chunksBehind({ outputs }, module, workers, renamed){
         const all = new Set([start]);
         for (const output of all)
         {
-            for (const { path, kind, external } of outputs[output].imports)
+            for (const { path, kind } of outputs[output].imports)
             {
-                if (kind === 'import-statement' && !external)
+                if (kind === 'import-statement' && Object.hasOwn(outputs, path))
                 {
                     all.add(path);
                 }
