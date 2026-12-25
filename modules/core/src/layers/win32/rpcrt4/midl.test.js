@@ -58,13 +58,13 @@ function process(table, name){
         free: (/** @type {number} */ at)=>{
             live.delete(at);
         },
-        call: async(/** @type {number} */ entry, /** @type {number[]} */ args)=>{
+        call: async(/** @type {number} */ entry, /** @type {any[]} */ args)=>{
             const routine = routines.get(entry);
             assert.ok(routine, `no guest routine at 0x${entry.toString(16)}`);
             return routine(args);
         },
         // What the production one answers when a routine raised.
-        guardedCall: (/** @type {number} */ entry, /** @type {number[]} */ args)=>
+        guardedCall: (/** @type {number} */ entry, /** @type {any[]} */ args)=>
             host.call(entry, args),
         callerThread: ()=>thread,
         raise: (/** @type {number} */ code)=>({ raised: code }),

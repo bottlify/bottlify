@@ -250,14 +250,10 @@ export function createGraphicsFunctions(kit, deps){
             {
                 gdi32('BitBlt', [memory, 0, 0, width, height, hdc, box.left, box.top, SRCCOPY]);
                 // A shader reads its own sources. Only its destination and the
-                // corresponding coverage and clip indices change between bands.
-                editRecords(guest, made.bits, width * height * 4, (pixels, offset)=>{
-                    for (let i = 3; i < pixels.length; i += 4)
-                    {
-                        pixels[i] = 255;
-                    }
-                    edit(pixels, offset / 4);
-                }, 4);
+                // corresponding coverage and clip indices change between bands. What is
+                // not drawn goes back as it came, its fourth byte too (`opaque`).
+                editRecords(guest, made.bits, width * height * 4,
+                    (pixels, offset)=>edit(pixels, offset / 4), 4);
                 gdi32('BitBlt', [hdc, box.left, box.top, width, height, memory, 0, 0, SRCCOPY]);
             }
             finally

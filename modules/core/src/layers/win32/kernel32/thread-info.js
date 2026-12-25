@@ -348,7 +348,7 @@ export function createThreadInfoFunctions(host){
     const setAffinity = (thread, mask, result)=>{
         if (mask === 0)
         {
-            delete thread.affinityMask;
+            thread.affinityMask = undefined;
         }
         else
         {

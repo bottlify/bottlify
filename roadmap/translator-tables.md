@@ -1,6 +1,6 @@
 # The translator without garbage
 
-A plan, 2026-12-25; steps 1 and 2 have begun, the rest has no code. A number marked *expected* was
+A plan, 2026-12-25; step 1 and most of step 2 are done, the rest has no code. A number marked *expected* was
 not measured.
 
 **The aim.** Translating leaves nothing for the collector of either engine: at most 5 bytes an
@@ -34,10 +34,11 @@ lowered to what it came to.
 
 1. **Numbers and shapes** (done, not yet landed). Addresses are small integers from the entry on; a
    block's exit has all its fields from its making; a jump through a fixed slot looks for no table.
-2. **What forming leaves** (`region.js`). The pages read, asked and owned, the bytes read, the blocks'
-   starts and the stops become columns of the workspace in place of three sets, two lists and a buffer
-   a region. `summaryOf` writes the region's words straight from them. *Expected*: 51 to 58 bytes an
-   instruction to some 20.
+2. **What forming leaves** (`region.js`, `first-batch.js`; done for a translator's first forming, not
+   yet landed). A region read before the next one is formed (`once`) is made in one room: its pages, the
+   bytes read, its starts and marks are columns used again. A batch whole, bytes a region in
+   JavaScriptCore: SQLite 32-bit 13 143 to 4 581, 64-bit 12 983 to 3 947. Left: the regions formed on
+   the program's own thread, which are kept until they are published.
 3. **Blocks as rows.** Start, end, where its instructions begin and how many, the kind of its end,
    where it goes, its flags; targets in one column for the region. The emitter reads them through
    functions of the row's number, so it changes a file at a time.
@@ -68,7 +69,6 @@ What the collector costs goes with the objects, in either language. The machine 
 JavaScript would shrink as well; in a WebKit tab it was a quarter of all machine code (47 of 191 MB,
 Doom 3, one run).
 
-So the question is asked again after step 5, by one trial: decoding and forming over the same tables
-in C, as the interpreter is built (`interp-wasm.c`), against the JavaScript at the same step, in both
-engines. It is taken if a region's translation is shorter by a tenth or the tab smaller by more than
-the module adds.
+So JavaScript stays while the garbage goes, and no stage is written twice to find out. The tables are
+laid out so that code in wasm could read them as they are: should a stage move later, it is that stage
+alone, by its own measurement in both engines.

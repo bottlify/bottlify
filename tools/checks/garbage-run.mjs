@@ -22,6 +22,7 @@ import { openEngineEnd, placePageLink } from '../../modules/core/src/host/page-l
 import { createFakeDevice }
     from '../../modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js';
 import { FILE_CALLS } from '../fixtures/file-rounds-program.mjs';
+import { LOAD_CALLS } from '../fixtures/load-rounds-program.mjs';
 import { INPUT_CALLS } from '../fixtures/input-program.mjs';
 import { RATE } from '../fixtures/tone-program.mjs';
 import { ENDLESS } from '../lib/endless-programs.mjs';
@@ -51,10 +52,11 @@ const pictures = (/** @type {any} */ app)=>metricsOf(app, 'graphics').presenter.
  * @type {Record<string, (app: any) => number>}
  */
 const STEPS = { threads: hostCalls, input: app=>hostCalls(app) / INPUT_CALLS,
-    files: app=>hostCalls(app) / FILE_CALLS, sound: turns,
-    'sound-heard': turns, 'sound-voices': turns, 'sound-waves': turns, 'sound-stream': turns,
-    gdi: pictures, 'gdi-depths': pictures, gl: frames, 'gl-lists': frames, d3d8: frames,
-    d3d9: frames, 'gl-high': frames, 'd3d8-high': frames, 'd3d9-high': frames, d3d11: frames };
+    files: app=>hostCalls(app) / FILE_CALLS, load: app=>hostCalls(app) / LOAD_CALLS, sound: turns,
+    'sound-heard': turns, 'sound-voices': turns, 'sound-waves': turns, play: turns,
+    'sound-stream': turns, gdi: pictures, 'gdi-depths': pictures, gl: frames,
+    'gl-lists': frames, d3d8: frames, d3d9: frames, 'gl-high': frames, 'd3d8-high': frames,
+    'd3d9-high': frames, d3d11: frames };
 
 /** A thread by what it does. @param {string} name */
 const kindOf = name=>(name === MAIN ? 'engine' : name.startsWith('executor') ? 'executor'
@@ -109,8 +111,8 @@ const app = await createApp({ executable: scenario.program(), imagePath: 'C:\\st
     ...(scenario.windows ? { windows: /** @type {any} */ (scenario.windows) } : {}),
     ...(scenario.heard ? { audio: { drained: true, sampleRate: RATE } } : {}),
     ...(scenario.cores ? { cpu: { cores: scenario.cores,
-        // One with no thread is closed after some 20 s, which the longest windows live to see.
-        executorIdleMs: 2 ** 31 - 1 }, cork: { config: { workerUrl:
+        // One not needed is closed after some 30 s, which the longest windows live to see.
+        executorNeed: { closeAfter: Infinity } }, cork: { config: { workerUrl:
         new URL('../../modules/cork/src/runtime/translator.worker.js', import.meta.url).href } } }
         : {}),
     device: { device: gpu.device, queue: gpu.queue, screen: gpu.screen, canvas: gpu.canvas,

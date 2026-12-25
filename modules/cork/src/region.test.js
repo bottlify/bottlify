@@ -778,3 +778,18 @@ test('nested and failed formation leave the outer tables and owned results intac
     assert.ok(nested);
     assert.deepEqual(actual, expected);
 });
+
+test('what is asked of a region in the last one\'s room is not the last one\'s answer', ()=>{
+    // call leaf; ret; the leaf a ret at one place or the other: as many blocks, other returns.
+    const codeOf = (/** @type {number} */ gap)=>[...Array(gap).fill(0x40), 0xe8, 2, 0, 0, 0,
+        0x90, 0xc3, 0x41, 0xc3];
+    const workspace = new DecodeWorkspace();
+    for (const gap of [1, 5, 2, 7])
+    {
+        const code = codeOf(gap);
+        const read = (/** @type {number} */ at)=>code[at] ?? 0xcc;
+        const kept = [...inlineReturns(formRegion(read, 0))];
+        assert.equal(kept.length, 1);
+        assert.deepEqual([...inlineReturns(formRegion(read, 0, { workspace, once: true }))], kept);
+    }
+});

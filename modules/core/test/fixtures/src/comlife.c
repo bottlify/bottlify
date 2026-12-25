@@ -16,7 +16,8 @@
  * server saw: on the first call, inside it, the call context and the client's
  * security; the second fails, saying why through SetErrorInfo, which the
  * client reads; on the third, whether it could disconnect itself. A fourth
- * call through the same proxy then finds the object gone.
+ * call through the same proxy then finds the object gone. A second server ends
+ * inside a call, which fails, and a call after that finds no server.
  */
 
 #include "rt.h"
@@ -37,6 +38,7 @@ __declspec(dllimport) char *__stdcall GetCommandLineA(void);
 __declspec(dllimport) void *__stdcall CreateEventA(void *security, int manual, int initial,
     const char *name);
 __declspec(dllimport) int __stdcall SetEvent(void *event);
+__declspec(dllimport) unsigned __stdcall WaitForSingleObject(void *handle, unsigned ms);
 __declspec(dllimport) unsigned __stdcall GetCurrentThreadId(void);
 __declspec(dllimport) long __stdcall RegCreateKeyExA(void *key, const char *path, unsigned reserved,
     char *className, unsigned options, unsigned access, void *security, void **result,
@@ -89,6 +91,9 @@ __declspec(dllimport) int __stdcall PeekMessageA(MSG *message, void *window, uns
 #define RPC_E_CALL_COMPLETE ((long)0x80010117)
 #define RPC_E_DISCONNECTED ((long)0x80010108)
 #define RPC_E_NO_SYNC ((long)0x80010120)
+/* HRESULT_FROM_WIN32 of RPC_S_CALL_FAILED and of RPC_S_SERVER_UNAVAILABLE. */
+#define CALL_FAILED ((long)0x800706be)
+#define SERVER_UNAVAILABLE ((long)0x800706ba)
 #define RPC_S_CALLPENDING ((long)0x80010115)
 #define CLSCTX_LOCAL_SERVER 4
 #define REGCLS_MULTIPLEUSE 1
@@ -136,6 +141,8 @@ static int same(const GUID *a, const GUID *b)
 #define SAW_ALL 31
 
 static void *done;
+/* Set by the client once it has asked for the object that went: till then its server stays. */
+static const char asked[] = "comlife.asked";
 static unsigned references;
 static unsigned calls;
 
@@ -206,8 +213,17 @@ static long __stdcall GetTypeInfoCount(Object *self, unsigned *answer)
     *answer = CoDisconnectObject(self, 0) == S_OK;
     return S_OK;
 }
+/* The process ends in the middle of its client's call. */
+static long __stdcall GetTypeInfo(Object *self, unsigned index, unsigned locale, void **info)
+{
+    (void)self; (void)index; (void)locale;
+    *info = 0;
+    ExitProcess(3);
+    return S_OK;
+}
 static const Vtbl objectVtbl = {
-    ObjectQueryInterface, ObjectAddRef, ObjectRelease, { (void *)GetTypeInfoCount },
+    ObjectQueryInterface, ObjectAddRef, ObjectRelease,
+    { (void *)GetTypeInfoCount, (void *)GetTypeInfo },
 };
 static Object object = { &objectVtbl };
 
@@ -277,6 +293,7 @@ static int serve(void)
     check("server: the wait ended on its event once the last object went",
         waited == S_OK && index == 0);
     CoRevokeClassObject(cookie);
+    WaitForSingleObject(CreateEventA(0, 1, 0, asked), 30000);
     CoUninitialize();
     return 0;
 }
@@ -382,7 +399,24 @@ static int use(void)
         unsigned disconnected = 0;
         check("client: the server disconnected the object",
             count(served, &disconnected) == S_OK && disconnected == 1);
+        void *event = CreateEventA(0, 1, 0, asked);
         check("client: and the proxy finds it gone", count(served, &saw) == RPC_E_DISCONNECTED);
+        SetEvent(event);
+        served->vtbl->Release(served);
+    }
+
+    served = 0;
+    check("client: an instance from a server started anew", CoCreateInstance(&CLSID_Served, 0,
+        CLSCTX_LOCAL_SERVER, &IID_IDispatch, (void **)&served) == S_OK && served);
+    if (served)
+    {
+        void *type = 0;
+        unsigned saw = 0;
+        long ended = ((long(__stdcall *)(Object *, unsigned, unsigned, void **))
+            served->vtbl->methods[1])(served, 0, 0, &type);
+        check("client: a call its server ended inside has failed", ended == CALL_FAILED);
+        check("client: the next finds no server", ((long(__stdcall *)(Object *, unsigned *))
+            served->vtbl->methods[0])(served, &saw) == SERVER_UNAVAILABLE);
         served->vtbl->Release(served);
     }
     CoUninitialize();

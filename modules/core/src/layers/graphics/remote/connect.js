@@ -29,7 +29,8 @@ import { framePresenter } from './pictures.js';
  *
  * @typedef {{ memory: WebAssembly.Memory, identity: import('@bottlify/cellar').Identity,
  *     place: (bytes: number) => number, give: (at: number) => void,
- *     entryBytes?: number }} RunMemory  `entryBytes`: a frame table's entries over it, 4 or 8
+ *     entryBytes?: number,
+ *     hot: number }} RunMemory  `entryBytes`: a frame table's entries over it, 4 or 8
  */
 
 /**
@@ -121,7 +122,9 @@ function plainOf(services){
  *     through the ring (built in place, spilled, copied in, as parts, waiting for room);
  *     `calls`: the
  *     methods whose records fill the batches, the heaviest first
- * @property {() => Promise<void>} answered
+ * @property {() => boolean} takeBack
+ *     blocks the program let go of and the worker still reads, waited for: whether one came back
+ * @property {(deadline?: number) => Promise<void>} answered
  *     settles once every root's played device has answered the diagnostics asked of it so
  *     far, or stopped
  * @property {() => Promise<void>} dispose
@@ -856,6 +859,7 @@ export function connectGraphicsWorker(options){
                             holdPages: lending ? holdPages : undefined }, sender);
             }
         },
+        takeBack: ()=>senders.map(sender=>sender.takeBack()).includes(true),
         /** @param {number} [deadline] */
         answered: deadline=>Promise.all(senders.map(sender=>sender.answered(deadline)))
             .then(()=>{}),

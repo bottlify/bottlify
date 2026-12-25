@@ -74,7 +74,7 @@ test('DC painting keeps the clip and alpha across a mid-row band and restores th
     };
     assert.equal(m.call('GdipFillRectangleI', [graphics, brush, 0, 0, width, height]), Ok);
     assert.equal(bands, 2);
-    assert.equal(m.u32(end - width * 4), 0xff555555);
+    assert.equal(m.u32(end - width * 4), 0x55555555, 'under the clip, its fourth byte too');
     assert.equal(m.u32(end - width * 4 + 4), 0xff112233);
     assert.equal(m.u32(end - 4), 0xff112233);
     assert.equal(m.u32(end), 0x55555555);

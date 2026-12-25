@@ -25,7 +25,7 @@ import { createDirect3D9 } from './device.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
 import { FVF } from '../webgpu/internal/vertexformat.js';
-import { createScratches } from '../../cache/scratch.js';
+import { RESERVE_BYTES, createScratches } from '../../cache/scratch.js';
 import { deviceRooms, testCache, testScratch } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 
@@ -329,4 +329,62 @@ test('a texture written every frame grows its rooms once, held in the run\'s cac
     assert.equal(figures.heldBytes, 2 * 256 * 256 * 4, 'a level of four bytes a texel each');
     assert.equal(cache.keeper.under('scratch/').hotBytes, figures.heldBytes,
         'in the run\'s budget');
+});
+
+test('a level larger than any room a full cache has goes up in bands of whole rows, the same as'
+    + ' in one piece', ()=>{
+    const [WIDE, STRIP, STRIPS] = [1024, 64, 16];
+    /**
+     * The GPU's bytes of a texture as tall as `strips`, each filled with its own bytes, and the
+     * largest room asked for on the way.
+     *
+     * @param {number} format @param {number[]} strips @param {boolean} split
+     */
+    const uploaded = (format, strips, split)=>{
+        let most = 0;
+        const { gpu, ram, device } = deviceWith(()=>({ ...FRESH, bytes: length=>{
+            most = Math.max(most, length);
+            return new Uint8Array(length);
+        } }), split);
+        /** @type {any} */
+        const out = {};
+        ok(device.CreateTexture(WIDE, STRIP * strips.length, 1, 0, format, D3DPOOL.MANAGED, out));
+        const { texture } = out;
+        ok(texture.LockRect(0, out, null, 0));
+        const bytes = out.Pitch * STRIP / (BLOCKS(format) ? 4 : 1);
+        strips.forEach((strip, at)=>{
+            const next = random(strip + 1);
+            const from = out.pBits - RAM_BASE + at * bytes;
+            ram.subarray(from, from + bytes).forEach((_, k, part)=>{
+                part[k] = next();
+            });
+        });
+        ok(texture.UnlockRect(0));
+        ok(device.SetTexture(0, texture));
+        ok(device.BeginScene());
+        ok(device.DrawIndexedPrimitive(D3DPT.TRIANGLELIST, 0, 0, 4, 0, 2));
+        const writes = gpu.of('writeTexture').filter((/** @type {any} */ call)=>
+            (call.size.width ?? call.size[0]) === WIDE);
+        // From the top down, each beginning where the one before ended.
+        const bytesFrom = writes.map((/** @type {any} */ call)=>call.destination.origin?.y ?? 0);
+        const tall = writes.map((/** @type {any} */ call)=>call.size.height ?? call.size[1]);
+        bytesFrom.forEach((/** @type {number} */ top, /** @type {number} */ k)=>
+            assert.equal(top, k === 0 ? 0 : bytesFrom[k - 1] + tall[k - 1]));
+        return { most, writes: writes.length,
+            bytes: Buffer.concat(writes.map((/** @type {any} */ call)=>call.bytes)) };
+    };
+    const strips = Array.from({ length: STRIPS }, (_, k)=>k);
+    for (const format of [D3DFMT.DXT1, D3DFMT.DXT5, D3DFMT.R5G6B5, D3DFMT.A8R8G8B8])
+    {
+        for (const split of [false, true])
+        {
+            const { most, writes, bytes } = uploaded(format, strips, split);
+            const what = `format ${format}${split ? ' in split memory' : ''}`;
+            const direct = format === D3DFMT.A8R8G8B8 && !split;
+            assert.ok(most <= RESERVE_BYTES, `${what}: a room of ${most}`);
+            assert.equal(writes, direct ? 1 : 4, what);
+            const apart = strips.map(strip=>uploaded(format, [strip], split).bytes);
+            assert.ok(Buffer.concat(apart).equals(bytes), what);
+        }
+    }
 });
