@@ -142,6 +142,8 @@ export function createPublish(state, onPublished){
     /** @param {import('./summary.js').RegionSummary} summary */
     const markCode = summary=>eachPiece(summary, 0, SUMMARY_PARTS, markPiece);
 
+    /** The entries of the region being published, as they are made. @type {number[]} */
+    const slotsNow = [];
     /**
      * Stamps a built or stored region and publishes every block start as an
      * entry: its function out of the instance of the module that holds it.
@@ -319,6 +321,7 @@ export function createPublish(state, onPublished){
             }
         }
         const fn = bindFunction(record, instance, exportOf(words, at));
+        let kept = 0;
         for (let i = labels; i < labelsEnd; i += 2)
         {
             const start = words[i];
@@ -361,11 +364,13 @@ export function createPublish(state, onPublished){
             const owner = recordOf.get(slot);
             if (entries.fnOf(slot) === fn && (owner === undefined || !regions.has(owner)))
             {
-                record.slots.push(slot);
+                slotsNow[kept++] = slot;
                 recordOf.set(slot, record);
                 entries.hold(slot, record.facts);
             }
         }
+        // At its length: an array grown by a push has room for seventeen.
+        record.slots = slotsNow.slice(0, kept);
         onPublished?.(words, labels, labelsEnd);
         // A cut block start has no entry here: an address the runtime must
         // answer for with a region of its own at the machine's top, so a miss
