@@ -27,7 +27,7 @@ import { displayThere } from './layers/graphics/remote/screen-there.js';
 import {
     baseOf, compositionPlan, visibleProcess,
 } from './layers/graphics/webgpu/internal/compose.js';
-import { connectGraphicsWorker, lendBackend } from './layers/graphics/remote/connect.js';
+import { lendBackend } from './layers/graphics/remote/connect.js';
 import { requireGraphicsWorker } from './host/graphics-worker.js';
 import {
     DIR_EXPORT, imageKind, parsePe, readGuestExports,
@@ -106,7 +106,7 @@ import {
     ENGINE_CODE_BYTES, FIRST_PROCESS_ID, LONG_SPACE, STOPPED_CODE, isVirtual,
 } from './process/process-layout.js';
 import {
-    buildSystemHost, corkArtifacts, engineVersion, inputRecipient, journalEvents,
+    corkArtifacts, engineVersion, inputRecipient, journalEvents,
     recordFramesOf,
 } from './process/system-host.js';
 import { furnishVolume, openSession } from './process/session.js';
@@ -3935,10 +3935,7 @@ async function startApp(options, onFailure){
     // fails later somewhere that says nothing about why.
     windowsVersion(options.windows);
     refuseNoSpace(options);
-    if (options.system || (options.concurrency ?? 1) <= 1)
-    {
-        askAhead(options);
-    }
+    askAhead(options);
     // Settled once, here, so every process the run makes is built in it.
     options = withConcurrency(withCpuSetup(options));
     options = { ...options, processId: options.processId
@@ -4473,14 +4470,6 @@ async function startApp(options, onFailure){
     let runOptionsNow;
     /** The machines of the run not yet retired. @type {Set<any>} */
     const standing = new Set();
-    /** Whether the run's processes run at once, each beside its parent (`concurrency.js`). */
-    const processesAtOnce = (options.concurrency ?? 1) > 1;
-    /**
-     * Whether every process of the run stands in a worker of its own, its
-     * first one too: where processes run at once, this thread is the
-     * system alone and runs no program (`buildSystemHost`).
-     */
-    const rootAcross = processesAtOnce && !options.system;
     /** The number of the program the run began with. */
     const programId = options.processId ?? FIRST_PROCESS_ID;
     /** @type {import('./layers/win32/ole32/remote.js').ClassTableHooks} */
@@ -4490,6 +4479,11 @@ async function startApp(options, onFailure){
             if (!parent)
             {
                 return null;
+            }
+            const apart = serverAcross(request);
+            if (apart)
+            {
+                return apart;
             }
             const exited = startServer(parent, request);
             servers.add(exited);
@@ -4614,32 +4608,10 @@ async function startApp(options, onFailure){
     };
 
     /** @type {any} */
-    /** The system libraries the run's own program knew, once it is over. @type {{ value: string[] }} */
-    const rootLibraries = { value: [] };
-    let current = rootAcross
-        ? await buildSystemHost({ options, events, system, soundOpened, translationStore,
-            now: journalClock, reader: runCache?.reader ?? null,
-            home: /** @type {NonNullable<typeof runCache>} */ (runCache),
-            across: ()=>[...standingAcross], libraries: ()=>rootLibraries.value })
-        : await build();
-    // A machine built here lies in memory, its image read from there from now
-    // on; one built in a worker was handed the file once (`runRoot`). The run
-    // holds no file of its program (decision A13).
-    if (!rootAcross)
-    {
-        /** @type {any} */ (options).executable = undefined;
-    }
-    // What every process's devices present comes back from the run's
-    // graphics worker to the machine that opened it; where no process stands
-    // on this thread, the system takes those frames to the run's presenter.
-    const shownHere = rootAcross && presenter && options.device?.worker
-        && (options.device.shows || options.device.device)
-        ? connectGraphicsWorker({ worker: options.device.worker, link: options.device.link,
-            device: options.device.device,
-            ...options.device.shows ? {} : { presentTo: (/** @type {any} */ frame)=>
-                presenter.show(frame) },
-            uploadLayer: presenter.uploadLayer, run })
-        : null;
+    let current = await build();
+    // Its image lies in the machine's memory and is read from there: the run holds no file
+    // of its program (decision A13).
+    /** @type {any} */ (options).executable = undefined;
     // The first process's journal is the run's: every process built after it,
     // beside it or in its place, writes there, and a reader of the facade's
     // log sees them all in one order on one clock.
@@ -4770,7 +4742,7 @@ async function startApp(options, onFailure){
      * beside it, in its worker: the run's processes are counted by the run.
      */
     const inWorker = ()=>!options.system
-        && across.value < (options.concurrency ?? 1) - (rootAcross ? 0 : 1);
+        && across.value < (options.concurrency ?? 1) - 1;
     /**
      * The children standing in workers of their own, each with the way its
      * diagnostics are asked for across its link, and those of every process
@@ -5034,7 +5006,7 @@ async function startApp(options, onFailure){
         across, besides, bindLogLevels, build, claimHolder, classTable, dropHolder, endServices,
         events, facade, inWorker, processGone, sharedSound, lentConfig, mainLine,
         mediaInstance, names, newProcessIds, noteLogSequence, noticeExit, options, ownSound,
-        presenter, replayLogLevels, retire, rootAcross, rootLibraries,
+        presenter, replayLogLevels, retire,
         routedInput, runDesktop, runMachine, runWindows, serverImage, servers, servicesAcross,
         serving, standing, standingAcross, standingBeside, starting, system,
         translationPool, translationStore, runCache,
@@ -5046,7 +5018,7 @@ async function startApp(options, onFailure){
         runOptionsNow: ()=>runOptionsNow,
     });
     const {
-        askBeside, noteMachines, reachable, runProcesses, runRoot, stand, startBeside,
+        askBeside, noteMachines, reachable, runProcesses, serverAcross, stand, startBeside,
         terminateBeside,
     } = processesBesideParts;
 
@@ -5170,7 +5142,7 @@ async function startApp(options, onFailure){
          *     journal?: { time: number, text: string }[] }[]>}
          */
         async standing({ journal = 0 } = {}){
-            const machines = new Set([...rootAcross ? [] : [current], ...processes.values()]);
+            const machines = new Set([current, ...processes.values()]);
             return Promise.all([
                 ...[...machines].map(async made=>({
                     image: images.get(made) || imagePath,
@@ -5201,11 +5173,17 @@ async function startApp(options, onFailure){
          */
         async run(runOptions){
             runOptionsNow = runOptions;
+            if (inWorker())
+            {
+                // A child in a worker is handed the output as memory: placed while there is
+                // room, as a program may fill the bottle before it starts one.
+                sharedSound(current);
+            }
             const asked = stopAsked = { value: false };
             const time = holdTime(runOptions?.timeoutMs);
             try
             {
-                const code = await (rootAcross ? runRoot() : runProcesses(runOptions));
+                const code = await runProcesses(runOptions);
                 if (time.failure !== null)
                 {
                     throw time.failure;
@@ -5276,7 +5254,6 @@ async function startApp(options, onFailure){
                 ()=>joinedRooms?.close(),
                 ()=>(runStoreSpec === 'local' ? translationStore?.close?.() : undefined),
                 ()=>runCache?.close(),
-                ()=>shownHere?.dispose(),
                 ()=>presenter?.dispose?.(),
                 ()=>translationPool?.dispose(),
                 runOver,

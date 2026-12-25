@@ -351,10 +351,10 @@ const tool = ()=>buildExe({
 const PLACEMENTS = [
     { where: 'both on the engine\'s thread', concurrency: 1, waiting: false,
         workers: [false] },
-    { where: 'each in a worker of its own', concurrency: 2, waiting: false,
-        workers: [true, true] },
+    { where: 'the child in a worker of its own', concurrency: 2, waiting: false,
+        workers: [true] },
     { where: 'the child beside its parent, in the parent\'s worker', concurrency: 2,
-        waiting: true, workers: [true, true, false] },
+        waiting: true, workers: [true, false] },
 ];
 
 /**
