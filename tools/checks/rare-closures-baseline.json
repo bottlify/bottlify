@@ -2037,8 +2037,7 @@
   "adopt",
   "bringBack",
   "formedAnew",
-  "relinkChunk",
-  "relinkStep"
+  "relinkChunk"
  ],
  "modules/cork/src/runtime/shared-modules.js": [
   "set"
