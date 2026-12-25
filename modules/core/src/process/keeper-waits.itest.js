@@ -90,7 +90,7 @@ test('a write into pages a lend holds, on the keeper\'s thread, answers the work
     const lost = [];
     const pages = createPageHolds({ close: ()=>true, open: ()=>{},
         lost: detail=>lost.push(detail) });
-    const lender = createLender({ lending: over.lending, identity: over.run.identity,
+    const lender = createLender({ lending: over.lending, run: over.run,
         ramAt: over.ram.byteOffset, ramBytes: over.ram.length, lost: detail=>lost.push(detail) });
     const lent = new NumberList();
     createLocker({ lender, pages }).lendWhole(0x10000, 64 << 10, undefined, lent);
@@ -116,7 +116,7 @@ test('a lent range claimed on the keeper\'s thread while the worker reads it ans
     + 'worker\'s keeper request meanwhile', { timeout: 60_000 }, async()=>{
     const run = await openRunCache({ budget: 64 << 20 });
     const over = await lendingOver(1 << 20);
-    const lender = createLender({ lending: over.lending, identity: over.run.identity,
+    const lender = createLender({ lending: over.lending, run: over.run,
         ramAt: over.ram.byteOffset, ramBytes: over.ram.length, lost: detail=>assert.fail(detail) });
     const slot = lender.lend(0, 64 << 10);
     assert.ok(slot >= 0);

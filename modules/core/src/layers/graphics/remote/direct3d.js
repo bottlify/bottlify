@@ -249,8 +249,8 @@ export function playedAtOnce(played, { lent, calls }){
         });
         taking = false;
         return given;
-    }, null, lent.identity);
-    const out = openRingOut(calls, { identity: lent.identity, whileFull: ()=>{
+    }, null, lent.run.identity);
+    const out = openRingOut(calls, { identity: lent.run.identity, whileFull: ()=>{
         into.drain();
     } });
     const { writer } = out;

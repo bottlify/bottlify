@@ -28,8 +28,9 @@ import { framePresenter } from './pictures.js';
  * The run's memory as this thread opened it (Cellar's `createMemory` or `openMemory`).
  *
  * @typedef {{ memory: WebAssembly.Memory, identity: import('@bottlify/cellar').Identity,
- *     place: (bytes: number) => number, give: (at: number) => void,
- *     entryBytes?: number,
+ *     place: (bytes: number, options?: { wait?: boolean, name?: string }) => number,
+ *     give: (at: number) => void, step: (at: number, bytes: number) => number,
+ *     giveStep: (at: number, step: number) => void, entryBytes?: number,
  *     hot: number }} RunMemory  `entryBytes`: a frame table's entries over it, 4 or 8
  */
 
@@ -653,7 +654,7 @@ export function connectGraphicsWorker(options){
     const readBack = { sent: 0, shared: 0 };
     /**
      * The roots the program let go of whose played side is still catching up, each with its
-     * end. One the program has makes 19 MB of the run's memory its own (`placeRings`,
+     * end. One the program has makes some 3 MB of the run's memory its own and more (`placeRings`,
      * `placeLending`), so it ends as it is let go of, not with the process.
      *
      * @type {Map<ReturnType<typeof createSender>, Promise<void>>}
@@ -835,7 +836,7 @@ export function connectGraphicsWorker(options){
                 outside: outsideFrames,
                 keepFrames,
                 lending: lending
-                    ? { lending, identity: run.identity, ...tableShape,
+                    ? { lending, run, ...tableShape,
                         ramAt: /** @type {Uint8Array} */ (memory).byteOffset }
                     : null,
             });
