@@ -32,8 +32,7 @@ const LABEL = Object.freeze({ label: 'uploads' });
 
 /** @typedef {{ buffer: any, bytes: Uint8Array, words: Uint32Array, mapped: boolean }} Staging */
 /**
- * A copy kept till its buffer is unmapped, or, with `columns`, the pass that makes blocks of
- * texels (`block-encoder.js`) before the copy after it.
+ * A copy kept till its buffer is unmapped, or, with `columns`, a pass that makes blocks of texels.
  *
  * @typedef {{ columns: number, rows: number, blocks: any,
  *     source: { buffer: any, offset: number, bytesPerRow: number, rowsPerImage: number },
@@ -52,8 +51,7 @@ const emptyKept = ()=>({ columns: 0, rows: 0, blocks: null,
  * @param {Object} options
  * @param {any} options.device
  * @param {import('./device-answers.js').Asks} [options.ends]  each end asked for, counted
- * @param {any} options.queue  without `onSubmittedWorkDone` nothing waits
- * @param {number} [options.atMost]
+ * @param {any} options.queue @param {number} [options.atMost]
  * @param {number} [options.usage]  the staging buffers' @param {number} [options.blocksUsage]
  * @param {() => void} [options.onLetGo]  the buffers written since the last submit go
  * @param {ReturnType<typeof import('./block-encoder.js').createBlockEncoder>['encode']}
