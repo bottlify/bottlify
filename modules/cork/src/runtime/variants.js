@@ -271,6 +271,7 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
         }
         readsChecked = true;
         counts.readSwitches++;
+        counts.readSwitchesBy.faulted.switched++;
         codeShared?.raise(SharedSwitch.READS_CHECKED);
         dropWrapped();
     };
@@ -349,7 +350,12 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
             return;
         }
         holed = false;
-        if (!mapped && counts.runHoled === 0)
+        const { holed: gone } = counts.readSwitchesBy;
+        if (gone.switched > 0)
+        {
+            gone.returned++;
+        }
+        else if (!mapped)
         {
             dropWhere(record=>!readsChecked && !record.wrapped || record.loose !== loose);
         }
@@ -364,7 +370,7 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
         if (!mapped)
         {
             counts.readSwitches++;
-            counts.runHoled++;
+            counts.readSwitchesBy.holed.switched++;
             dropWhere(record=>record.wrapped === true || record.loose === true);
         }
     };

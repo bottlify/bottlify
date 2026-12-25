@@ -1809,7 +1809,8 @@ test('code made once every page of a space\'s run has come back tests none, what
     await turn();
     assert.deepEqual(from(0x2240000).eax, h.readU32(0x2240000));
     assert.equal(state(), 1, 'a second time it stays');
-    assert.equal(h.corkDiagnostics().runHoled, 2);
+    assert.deepEqual(h.corkDiagnostics().readSwitchesBy, { faulted: { switched: 0, returned: 0 },
+        holed: { switched: 2, returned: 1 } });
 });
 
 test('a run that put a page out for want of RAM has its reads tested to the end', async()=>{
@@ -1831,7 +1832,7 @@ test('a run that put a page out for want of RAM has its reads tested to the end'
     await new Promise(resolve=>setTimeout(resolve, 1100));
     assert.deepEqual(from(0x410000), { eax: 7 });
     assert.equal(state(), 1);
-    assert.equal(h.corkDiagnostics().runHoled, 1);
+    assert.deepEqual(h.corkDiagnostics().readSwitchesBy.holed, { switched: 1, returned: 0 });
 });
 
 test('a read past what a space\'s run holds is made by the table, and by code once it holds more',
