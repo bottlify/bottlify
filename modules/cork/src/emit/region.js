@@ -3112,10 +3112,15 @@ export class RegionEmitter extends Reused {
             this.planCounts();
         }
         this.ranges = this.kept.ranges;
+        this.open('lost', EMPTY);
         this.emitRange(0, blocks.length - 1, false);
-        // Falling out of the last block cannot happen: every block ends with
-        // explicit control. If it did, the dispatch would loop on the same
-        // label forever, so leave instead.
+        this.close(); // lost
+        // Neither a label the function is not entered with nor falling out of the last block,
+        // which ends with explicit control, can happen: said aloud if it did, by the region's
+        // address (`runSlice` of the host reads it), not run as another block. Only a way out
+        // before the dispatch (`exitFrameEntry`) takes such a label for the region's start.
+        atState(this.context, b).i32const(guestOf(this.region.entry))
+            .storeAt('i32', this.layout.eip);
         b.unreachable();
         this.close(); // dispatch
         if (!this.dispatchedAgain)
@@ -6074,7 +6079,7 @@ export class RegionEmitter extends Reused {
             openTables();
             try
             {
-                b.brTable(this.dispatchTable(items), 0);
+                b.brTable(this.dispatchTable(items), this.depthOf('lost'));
             }
             finally
             {
@@ -6126,39 +6131,37 @@ export class RegionEmitter extends Reused {
     /**
      * The function's dispatch over its labels: a block's own label to the item
      * holding it, past its entry test to the block, a copy's to the copy; in the
-     * copies' function the copies' alone. As long as the last label it is entered with.
+     * copies' function the copies' alone. Any other is lost: the run stops at it.
      *
      * @param {ArrayLike<number>} items  three numbers an item (`ranges`)
      */
     dispatchTable(items){
         const n = this.region.blocks.length;
         const { copies } = this;
-        if (this.copyFunction)
-        {
-            const table = i32Table(2 * n + copies.length);
-            for (let i = 0; i < copies.length; i++)
-            {
-                table[2 * n + i] = this.depthOf(
-                    controlName(this.entryTested(copies[i]) ? 'q' : 'c', copies[i]));
-            }
-            return table;
-        }
-        let past = n;
-        for (let t = 0; t < n; t++)
+        let past = this.copyFunction ? 2 * n + copies.length : n;
+        for (let t = 0; t < n && !this.copyFunction; t++)
         {
             past = this.entered(t) && this.entryTested(t) ? n + t + 1 : past;
         }
-        // A label nobody comes with, among the others, goes with its block's: sent elsewhere it
-        // is one more way into there, which V8 lays out and moves values for.
-        const table = i32Table(past);
-        for (let k = 0; k < items.length; k += 3)
+        const table = i32Table(past).fill(this.depthOf('lost'));
+        for (let i = 0; i < copies.length && this.copyFunction; i++)
+        {
+            table[2 * n + i] = this.depthOf(
+                controlName(this.entryTested(copies[i]) ? 'q' : 'c', copies[i]));
+        }
+        for (let k = 0; k < items.length && !this.copyFunction; k += 3)
         {
             const start = items[k];
             const depth = this.depthOf(controlName('b', start));
             for (let t = start; t <= items[k + 1]; t++)
             {
+                if (!this.entered(t))
+                {
+                    continue;
+                }
                 table[t] = this.entryTested(t) && t === start && items[k + 2] !== ITEM_LOOP
                     ? this.depthOf(controlName('p', t)) : depth;
+                // Past a test the block has not is the block: V8 moves less than for a trap there.
                 if (n + t < past)
                 {
                     table[n + t] = depth;

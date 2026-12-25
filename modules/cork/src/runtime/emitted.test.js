@@ -337,6 +337,8 @@ const EMITTED = {
     283: '2e6d50784a96c30b',
     // A region's function reads each place its instance is given once.
     291: '684d6296a525ccd1',
+    // A label a function is not entered with stops the run.
+    292: '30bbc5fa4c71d21b',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

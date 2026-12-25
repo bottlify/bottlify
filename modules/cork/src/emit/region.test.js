@@ -1113,6 +1113,45 @@ test('copies using the region plan match copies planned afresh at both widths', 
     }
 });
 
+test('a label a function is not entered with stops the run, and starts no block', ()=>{
+    // mov ecx, 5; L: test cl, 1; jz M; inc edx; M: dec ecx; jnz L; mov eax, 42; hlt
+    const program = [0xb9, 5, 0, 0, 0, 0xf6, 0xc1, 0x01, 0x74, 0x01, 0x42, 0x49, 0x75, 0xf7,
+        0xb8, 42, 0, 0, 0, 0xf4];
+    const m = createTestMachine();
+    m.write(CODE, program);
+    const unit = m.translate(CODE);
+    const labels = /** @type {number[]} */ (unit.translation.labels);
+    const given = [...labels];
+    const known = new Set(given.filter((_, i)=>i % 2 === 1));
+    const blocks = given.length / 2;
+    const copies = [...known].filter(label=>label >= 2 * blocks).length;
+    assert.ok(copies > 0, `${[...known]}`);
+    /** @param {number} label */
+    const enter = label=>{
+        labels[1] = label;
+        m.setReg('ecx', 0);
+        m.setReg('eax', 0);
+        return unit.run(CODE, 1000);
+    };
+    assert.equal(enter(given[1]).kind, Exit.HALT);
+    let stopped = 0;
+    // The blocks inside the loop by their own labels, and past all. A label past a block's test
+    // is that block's, whether it has one.
+    for (let label = 0; label < 2 * blocks + copies + 3; label++)
+    {
+        if (!known.has(label) && !known.has(label - blocks))
+        {
+            assert.equal(enter(given[1]).kind, Exit.HALT);
+            assert.equal(m.eip(), CODE + program.length);
+            assert.throws(()=>enter(label), WebAssembly.RuntimeError, `label ${label}`);
+            assert.equal(m.eip(), CODE, 'the region says which it was');
+            assert.equal(m.reg('eax'), 0, `label ${label}`);
+            stopped++;
+        }
+    }
+    assert.ok(stopped > blocks, `${stopped}`);
+});
+
 test('a function\'s tables have targets for the labels it is entered with, and no others', ()=>{
     // mov ecx, 5; L: ten of `test cl, 1; jz +1; inc edx`; dec ecx; jnz L; hlt
     const program = [0xb9, 5, 0, 0, 0,

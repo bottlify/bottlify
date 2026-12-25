@@ -371,3 +371,18 @@ test('a native stack spent under a slice is told with who spent it', async t=>{
     assert.equal(api.fault()?.name, 'host stack exhausted');
     assert.match(api.fault().detail, /callsItself/);
 });
+
+test('a trap of the wasm under a slice is told with where the guest was', async t=>{
+    const { api } = await booted(new Uint8Array(), GUEST_CODE);
+    t.after(()=>cpuModule.dispose());
+    const { address } = api.registerTrap('test!traps', 0);
+    api.writePhysical(address & ~0xfff, api.thunkImage());
+    // mov eax, address; call eax
+    api.writePhysical(GUEST_CODE, new Uint8Array([0xb8, ...u32(address), 0xff, 0xd0]));
+    api.onTrap(()=>{
+        throw new WebAssembly.RuntimeError('unreachable');
+    });
+    assert.throws(()=>api.runSlice(1000), error=>error instanceof WebAssembly.RuntimeError
+        && /unreachable, in translated code: the guest was last at 0x[1-9a-f]/.test(error.message)
+        && /** @type {string} */ (error.stack).includes(error.message));
+});
