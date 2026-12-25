@@ -251,7 +251,7 @@ test('an owner that leaves bodies past what it held, or goes without letting go,
             const memory = await createMemory({ memory: { hot: 4 << 20 } });
             const said = await inWorker(`
                 const here = openMemory(memory);
-                const space = channelSpace(joined, channels[0], here.identity);
+                const space = channelSpace(joined, channels[0], { identity: here.identity });
                 space.put('a', new Uint8Array(10));
                 space.put('b', new Uint8Array(20));
                 post({ prefix: space.prefix, id: here.identity.id });`,
