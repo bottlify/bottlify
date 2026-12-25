@@ -1,0 +1,652 @@
+{
+ "modules/core/src/app.js": [
+  "a large literal: SYSTEM_IMPORTS"
+ ],
+ "modules/core/src/host/engine.worker.js": [
+  "a call for its effect: serveEngine"
+ ],
+ "modules/core/src/host/graphics.worker.js": [
+  "a call for its effect: joinGraphics"
+ ],
+ "modules/core/src/host/log.worker.js": [
+  "a call for its effect: serveKeeper"
+ ],
+ "modules/core/src/host/process.worker.js": [
+  "a call for its effect: haveMachine"
+ ],
+ "modules/core/src/host/program.engine.worker.js": [
+  "a call for its effect: haveMachine"
+ ],
+ "modules/core/src/layers/audio/asi/layer3-tables.js": [
+  "a large literal: BANDS_LONG",
+  "a large literal: BANDS_SHORT",
+  "a large literal: HUFFMAN_CODES",
+  "a large literal: WINDOW"
+ ],
+ "modules/core/src/layers/audio/dsound/effects.js": [
+  "a large literal: I3DL2_PRESETS"
+ ],
+ "modules/core/src/layers/audio/output/worklet.js": [
+  "a call for its effect: registerProcessor"
+ ],
+ "modules/core/src/layers/bridge/internal/vtable.js": [
+  "a large literal: COUNT_CODE",
+  "a large literal: COUNT_CODE_64"
+ ],
+ "modules/core/src/layers/cpu/module.js": [
+  "a call for its effect: the module",
+  "a call for its effect: the module"
+ ],
+ "modules/core/src/layers/graphics/d3d10/constants.js": [
+  "a large literal: FORMAT_INFO",
+  "a large literal: IID"
+ ],
+ "modules/core/src/layers/graphics/d3d10/effect-states.js": [
+  "a large literal: STATE_PROPERTY"
+ ],
+ "modules/core/src/layers/graphics/d3d10/sm4.js": [
+  "a large literal: OPCODE"
+ ],
+ "modules/core/src/layers/graphics/d3d10/validity.js": [
+  "a large literal: RESOURCE_ACCESS"
+ ],
+ "modules/core/src/layers/graphics/d3d8/commands.js": [
+  "a buffer: scratch",
+  "a large literal: SHARED_COMMANDS"
+ ],
+ "modules/core/src/layers/graphics/d3d8/stagestates.js": [
+  "a large literal: DEFAULT_STAGE_STATES"
+ ],
+ "modules/core/src/layers/graphics/d3d9/commands.js": [
+  "a large literal: set"
+ ],
+ "modules/core/src/layers/graphics/d3d9/constants.js": [
+  "a large literal: D3DRS",
+  "a large literal: FORMAT_INFO"
+ ],
+ "modules/core/src/layers/graphics/d3d9/interfaces.js": [
+  "a large literal: IDIRECT3DDEVICE9_SLOTS"
+ ],
+ "modules/core/src/layers/graphics/d3d9/renderstates.js": [
+  "a large literal: DEFAULT_RENDER_STATES"
+ ],
+ "modules/core/src/layers/graphics/d3d9/shader.js": [
+  "a large literal: OPCODE_INFO"
+ ],
+ "modules/core/src/layers/graphics/d3d9/validity.js": [
+  "a large literal: RESOURCE_VALIDITY"
+ ],
+ "modules/core/src/layers/graphics/d3dcompiler/fx-compile.js": [
+  "a large literal: FIELDS"
+ ],
+ "modules/core/src/layers/graphics/gdi/glyphs.js": [
+  "a call for its effect: maskGlyphs",
+  "a large literal: PICTURES"
+ ],
+ "modules/core/src/layers/graphics/gdi/words.js": [
+  "a buffer: known",
+  "a buffer: known",
+  "a buffer: known"
+ ],
+ "modules/core/src/layers/graphics/glu/inguest.calls.js": [
+  "a large literal: FUNCTIONS"
+ ],
+ "modules/core/src/layers/graphics/internal/span-words.js": [
+  "a call for its effect: atRunsEnd"
+ ],
+ "modules/core/src/layers/graphics/opengl/arrays.js": [
+  "a large literal: INTERLEAVED_LAYOUTS"
+ ],
+ "modules/core/src/layers/graphics/opengl/attributes.js": [
+  "a large literal: NOT_SAVED",
+  "a large literal: SERVER_GROUPS"
+ ],
+ "modules/core/src/layers/graphics/opengl/commands.js": [
+  "a call for its effect: addCoordinates",
+  "a call for its effect: addProofs",
+  "a call for its effect: addUniforms",
+  "a call for its effect: indexElements",
+  "a call for its effect: markWriting",
+  "a call for its effect: the module",
+  "a large literal: TABLE"
+ ],
+ "modules/core/src/layers/graphics/opengl/constants.js": [
+  "a large literal: GL"
+ ],
+ "modules/core/src/layers/graphics/opengl/context-arrays.js": [
+  "a buffer: ZEROS",
+  "a call for its effect: listDrawArrays",
+  "a large literal: ARRAYS"
+ ],
+ "modules/core/src/layers/graphics/opengl/context.js": [
+  "a large literal: NOT_COMPILABLE"
+ ],
+ "modules/core/src/layers/graphics/opengl/doubts.js": [
+  "a call for its effect: nameSlots"
+ ],
+ "modules/core/src/layers/graphics/opengl/exports.js": [
+  "a large literal: CORE_WORDS"
+ ],
+ "modules/core/src/layers/graphics/opengl/extensions.js": [
+  "a large literal: BASE_EXTENSION_WORDS",
+  "a large literal: GL_EXTENSIONS",
+  "a large literal: VERSION_FUNCTIONS"
+ ],
+ "modules/core/src/layers/graphics/opengl/formats.js": [
+  "a call for its effect: the module",
+  "a large literal: LIST",
+  "a large literal: TEX"
+ ],
+ "modules/core/src/layers/graphics/opengl/glsl-builtins.js": [
+  "a call for its effect: add",
+  "a call for its effect: add",
+  "a call for its effect: addComponentwise",
+  "a call for its effect: addDerivedMatrices",
+  "a call for its effect: addMatrices",
+  "a call for its effect: addRelations",
+  "a call for its effect: lookup",
+  "a call for its effect: lookup",
+  "a call for its effect: lookup",
+  "a call for its effect: lookup",
+  "a call for its effect: lookup",
+  "a call for its effect: lookup",
+  "a call for its effect: lookup",
+  "a call for its effect: lookup",
+  "a call for its effect: lookup",
+  "a call for its effect: lookup",
+  "a call for its effect: lookup",
+  "a large literal: BUILTIN_STRUCTS",
+  "a large literal: COMMON"
+ ],
+ "modules/core/src/layers/graphics/opengl/glsl-catalog.js": [
+  "a large literal: GLSL_CATALOG"
+ ],
+ "modules/core/src/layers/graphics/opengl/glsl-library.js": [
+  "a large literal: SINCE"
+ ],
+ "modules/core/src/layers/graphics/opengl/glsl-types.js": [
+  "a call for its effect: defineOpaque",
+  "a call for its effect: defineShadows",
+  "a call for its effect: defineVectors"
+ ],
+ "modules/core/src/layers/graphics/opengl/glsl-versions.js": [
+  "a large literal: GLSL_EXTENSIONS"
+ ],
+ "modules/core/src/layers/graphics/opengl/pixelformat.js": [
+  "a large literal: ARB_MATCH"
+ ],
+ "modules/core/src/layers/graphics/opengl/proofs.js": [
+  "a call for its effect: addFamilies",
+  "a large literal: PROOFS"
+ ],
+ "modules/core/src/layers/graphics/opengl/registry.js": [
+  "a large literal: GL_EXTENSION_COMMANDS",
+  "a large literal: GL_SIGNATURES"
+ ],
+ "modules/core/src/layers/graphics/opengl/spirv-glsl.js": [
+  "a large literal: STD450"
+ ],
+ "modules/core/src/layers/graphics/opengl/spirv-module.js": [
+  "a large literal: Op"
+ ],
+ "modules/core/src/layers/graphics/opengl/state.js": [
+  "a large literal: DEFAULT_ENABLES",
+  "a large literal: DEFAULT_STATE"
+ ],
+ "modules/core/src/layers/graphics/opengl/texture-transfer.js": [
+  "a large literal: PACKED"
+ ],
+ "modules/core/src/layers/graphics/opengl/texture.js": [
+  "a large literal: PACKED_TYPES"
+ ],
+ "modules/core/src/layers/graphics/seam/d3d10-effect.js": [
+  "a large literal: EFFECT_VARIABLE_INTERFACES"
+ ],
+ "modules/core/src/layers/graphics/seam/d3d10-inguest.calls.js": [
+  "a large literal: FUNCTIONS"
+ ],
+ "modules/core/src/layers/graphics/seam/d3d11.js": [
+  "a large literal: ID3D11DEVICECONTEXT_SLOTS"
+ ],
+ "modules/core/src/layers/graphics/seam/routines/command.js": [
+  "a large literal: DRAWABLE_MIRRORS",
+  "a large literal: GL_MIRRORS",
+  "a large literal: STRETCH_SURFACES"
+ ],
+ "modules/core/src/layers/graphics/vulkan/commands.js": [
+  "a large literal: COMMANDS"
+ ],
+ "modules/core/src/layers/graphics/vulkan/physical.js": [
+  "a large literal: LIMITS"
+ ],
+ "modules/core/src/layers/graphics/vulkan/structs.js": [
+  "a large literal: VkPhysicalDeviceLimits"
+ ],
+ "modules/core/src/layers/graphics/webgpu/internal/presenter.js": [
+  "a call for its effect: atRunsEnd"
+ ],
+ "modules/core/src/layers/input/dinput/devices.js": [
+  "a large literal: KEY_NAMES",
+  "a sort: KEYBOARD_OBJECTS"
+ ],
+ "modules/core/src/layers/kernel/internal/sync.js": [
+  "a sort: WAIT_KINDS"
+ ],
+ "modules/core/src/layers/loader/internal/windows-libraries.js": [
+  "a large literal: WINDOWS_LIBRARIES"
+ ],
+ "modules/core/src/layers/media/internal/jpeg.js": [
+  "a call for its effect: fillCosines"
+ ],
+ "modules/core/src/layers/win32/advapi32/functions.js": [
+  "a buffer: HIVE_SCRATCH"
+ ],
+ "modules/core/src/layers/win32/advapi32/registry.js": [
+  "a large literal: BUILT_IN_SERVICES"
+ ],
+ "modules/core/src/layers/win32/advapi32/tokens.js": [
+  "a large literal: PRIVILEGES",
+  "a large literal: SDDL_SIDS"
+ ],
+ "modules/core/src/layers/win32/cabinet/lzx.js": [
+  "a call for its effect: fillSlots"
+ ],
+ "modules/core/src/layers/win32/comctl32/imagelist.js": [
+  "a large literal: DEFAULT_COLORS_8"
+ ],
+ "modules/core/src/layers/win32/comctl32/pager.js": [
+  "a large literal: TEXT_NOTIFICATIONS"
+ ],
+ "modules/core/src/layers/win32/common/known-folders.js": [
+  "a large literal: COMMON",
+  "a large literal: FIXED",
+  "a large literal: USER",
+  "a large literal: VIRTUAL"
+ ],
+ "modules/core/src/layers/win32/common/text.js": [
+  "a buffer: scratch"
+ ],
+ "modules/core/src/layers/win32/crypt32/names.js": [
+  "a call for its effect: the module"
+ ],
+ "modules/core/src/layers/win32/crypto/aes.js": [
+  "a call for its effect: fillBoxes"
+ ],
+ "modules/core/src/layers/win32/crypto/digest.js": [
+  "a call for its effect: fillSines"
+ ],
+ "modules/core/src/layers/win32/d3dx10/image10.js": [
+  "a large literal: MASKED_FORMATS"
+ ],
+ "modules/core/src/layers/win32/d3dx10/texels.js": [
+  "a large literal: LAYOUTS"
+ ],
+ "modules/core/src/layers/win32/d3dx9/effect-binary.js": [
+  "a large literal: STATE_NAMES"
+ ],
+ "modules/core/src/layers/win32/d3dx9/effect-commit.calls.js": [
+  "a large literal: FUNCTIONS"
+ ],
+ "modules/core/src/layers/win32/d3dx9/effect-model.js": [
+  "a large literal: ENUMS",
+  "a large literal: RENDER_STATES",
+  "a large literal: STATES"
+ ],
+ "modules/core/src/layers/win32/d3dx9/effect-setters.calls.js": [
+  "a large literal: FUNCTIONS"
+ ],
+ "modules/core/src/layers/win32/d3dx9/hlsl-encode.js": [
+  "a large literal: OPCODES"
+ ],
+ "modules/core/src/layers/win32/d3dx9/hlsl-intrinsics.js": [
+  "a call for its effect: addComponentwise",
+  "a call for its effect: addLookups",
+  "a call for its effect: bitFunction",
+  "a call for its effect: bitFunction",
+  "a call for its effect: bitFunction",
+  "a call for its effect: bitFunction",
+  "a call for its effect: bitFunction",
+  "a call for its effect: bitFunction",
+  "a call for its effect: bitFunction",
+  "a call for its effect: bitFunction",
+  "a call for its effect: bitFunction",
+  "a call for its effect: the module",
+  "a call for its effect: the module",
+  "a call for its effect: the module",
+  "a call for its effect: the module",
+  "a call for its effect: the module",
+  "a call for its effect: the module",
+  "a call for its effect: the module",
+  "a call for its effect: the module",
+  "a call for its effect: the module",
+  "a call for its effect: the module",
+  "a call for its effect: the module",
+  "a call for its effect: the module",
+  "a call for its effect: the module",
+  "a call for its effect: the module",
+  "a call for its effect: the module",
+  "a call for its effect: vectorFunction",
+  "a call for its effect: vectorFunction",
+  "a call for its effect: vectorFunction",
+  "a call for its effect: vectorFunction",
+  "a call for its effect: vectorFunction",
+  "a call for its effect: vectorFunction",
+  "a large literal: LANE"
+ ],
+ "modules/core/src/layers/win32/d3dx9/hlsl-parser.js": [
+  "a large literal: OBJECT_TYPES"
+ ],
+ "modules/core/src/layers/win32/d3dx9/inguest-matrix.calls.js": [
+  "a large literal: FUNCTIONS"
+ ],
+ "modules/core/src/layers/win32/d3dx9/inguest-quaternion.calls.js": [
+  "a large literal: FUNCTIONS"
+ ],
+ "modules/core/src/layers/win32/d3dx9/inguest-vector.calls.js": [
+  "a large literal: FUNCTIONS"
+ ],
+ "modules/core/src/layers/win32/d3dx9/inguest.calls.js": [
+  "a large literal: FUNCTIONS"
+ ],
+ "modules/core/src/layers/win32/d3dx9/save-texture.js": [
+  "a large literal: MASKS"
+ ],
+ "modules/core/src/layers/win32/d3dx9/shader-asm.js": [
+  "a call for its effect: indexForms",
+  "a call for its effect: indexVersions",
+  "a large literal: FORM_ROWS"
+ ],
+ "modules/core/src/layers/win32/d3dx9/texture-tools.js": [
+  "a large literal: FORMAT_BITS"
+ ],
+ "modules/core/src/layers/win32/dwrite/fonts.js": [
+  "a large literal: LOCALES"
+ ],
+ "modules/core/src/layers/win32/dwrite/text.js": [
+  "a large literal: SCRIPT_RANGES"
+ ],
+ "modules/core/src/layers/win32/gdi32/faces.js": [
+  "a large literal: RASTER_FACES"
+ ],
+ "modules/core/src/layers/win32/gdiplus/image.js": [
+  "a call for its effect: indexFormats"
+ ],
+ "modules/core/src/layers/win32/gdiplus/raster.js": [
+  "a large literal: HATCHES"
+ ],
+ "modules/core/src/layers/win32/ieframe/layout.js": [
+  "a large literal: INTERFACES"
+ ],
+ "modules/core/src/layers/win32/iphlpapi/functions.js": [
+  "a large literal: ADAPTER_ADDRESSES"
+ ],
+ "modules/core/src/layers/win32/kernel32/languages.js": [
+  "a large literal: LANGUAGE_NAMES",
+  "a large literal: LOCALE_TAGS"
+ ],
+ "modules/core/src/layers/win32/kernel32/lcmap.js": [
+  "a call for its effect: pairHalfwidth"
+ ],
+ "modules/core/src/layers/win32/kernel32/locale-data.js": [
+  "a large literal: LCTYPE"
+ ],
+ "modules/core/src/layers/win32/kernel32/locale.js": [
+  "a large literal: CP437_HIGH"
+ ],
+ "modules/core/src/layers/win32/kernel32/sync-guest.calls.js": [
+  "a large literal: FUNCTIONS"
+ ],
+ "modules/core/src/layers/win32/kernel32/system-messages.js": [
+  "a large literal: SYSTEM_MESSAGES"
+ ],
+ "modules/core/src/layers/win32/kernel32/system.js": [
+  "a large literal: MULDIV_CODE",
+  "a large literal: MULDIV_LONG_CODE"
+ ],
+ "modules/core/src/layers/win32/kernel32/utf7.js": [
+  "a call for its effect: fillDigits",
+  "a call for its effect: markDirect"
+ ],
+ "modules/core/src/layers/win32/library-code.js": [
+  "a large literal: OWN_CODE"
+ ],
+ "modules/core/src/layers/win32/mfplat/formats.js": [
+  "a large literal: LAYOUTS"
+ ],
+ "modules/core/src/layers/win32/mscoree/functions.js": [
+  "a large literal: MSCOREE_FORWARDS"
+ ],
+ "modules/core/src/layers/win32/msi/ordinals.js": [
+  "a large literal: MSI_ORDINALS"
+ ],
+ "modules/core/src/layers/win32/msvcrt/convert.js": [
+  "a call for its effect: markDecimal"
+ ],
+ "modules/core/src/layers/win32/msvcrt/cxx-errors.js": [
+  "a large literal: GENERIC_ERRORS",
+  "a large literal: WINDOWS_ERRORS"
+ ],
+ "modules/core/src/layers/win32/msvcrt/inguest-bits.calls.js": [
+  "a large literal: FUNCTIONS"
+ ],
+ "modules/core/src/layers/win32/msvcrt/inguest-float.calls.js": [
+  "a large literal: FUNCTIONS"
+ ],
+ "modules/core/src/layers/win32/msvcrt/inguest-int64.calls.js": [
+  "a large literal: FUNCTIONS"
+ ],
+ "modules/core/src/layers/win32/msvcrt/inguest-math.calls.js": [
+  "a large literal: FUNCTIONS"
+ ],
+ "modules/core/src/layers/win32/msvcrt/inguest-print.calls.js": [
+  "a large literal: FUNCTIONS"
+ ],
+ "modules/core/src/layers/win32/msvcrt/inguest-string.calls.js": [
+  "a large literal: FUNCTIONS"
+ ],
+ "modules/core/src/layers/win32/msvcrt/inguest-threads.calls.js": [
+  "a large literal: FUNCTIONS"
+ ],
+ "modules/core/src/layers/win32/msvcrt/inguest.calls.js": [
+  "a large literal: FUNCTIONS"
+ ],
+ "modules/core/src/layers/win32/ntdll/status-windows.js": [
+  "a large literal: WINDOWS_STATUS_ERRORS"
+ ],
+ "modules/core/src/layers/win32/ntdll/status.js": [
+  "a large literal: TO_DOS_ERROR"
+ ],
+ "modules/core/src/layers/win32/ole32/wbem.js": [
+  "a large literal: WBEM_SCHEMAS"
+ ],
+ "modules/core/src/layers/win32/oleaut32/functions.js": [
+  "a large literal: OLEAUT32_ORDINALS"
+ ],
+ "modules/core/src/layers/win32/oleaut32/stdole.js": [
+  "a large literal: IFONT_METHODS",
+  "a large literal: IPICTURE_METHODS",
+  "a large literal: TYPES"
+ ],
+ "modules/core/src/layers/win32/quartz/registrations.js": [
+  "a large literal: WINDOWS_REGISTRATIONS"
+ ],
+ "modules/core/src/layers/win32/rpcrt4/layouts.js": [
+  "a large literal: STUB_MESSAGE"
+ ],
+ "modules/core/src/layers/win32/setupapi/properties.js": [
+  "a large literal: PROPERTIES"
+ ],
+ "modules/core/src/layers/win32/shlwapi/forwards.js": [
+  "a large literal: WRAPPERS"
+ ],
+ "modules/core/src/layers/win32/shlwapi/ordinals.js": [
+  "a large literal: SHLWAPI_NAMED_ORDINALS"
+ ],
+ "modules/core/src/layers/win32/steamclient/interfaces.js": [
+  "a large literal: INTERFACES"
+ ],
+ "modules/core/src/layers/win32/uiautomationcore/ids.js": [
+  "a large literal: UIA_IDS"
+ ],
+ "modules/core/src/layers/win32/user32/keys.js": [
+  "a call for its effect: indexKeys",
+  "a large literal: LAYOUT",
+  "a large literal: TABLE"
+ ],
+ "modules/core/src/layers/win32/user32/system.js": [
+  "a large literal: KEY_NAMES",
+  "a large literal: SPI_NUMBERS",
+  "a large literal: SPI_PLACES"
+ ],
+ "modules/core/src/layers/win32/vbscript/errors.js": [
+  "a large literal: MESSAGES"
+ ],
+ "modules/core/src/layers/win32/vbscript/values.js": [
+  "a call for its effect: makeSmall"
+ ],
+ "modules/core/src/layers/win32/windowscodecs/formats.js": [
+  "a large literal: FORMATS"
+ ],
+ "modules/core/src/layers/win32/windowscodecs/frames.js": [
+  "a large literal: CONTAINERS"
+ ],
+ "modules/core/src/layers/win32/windowscodecs/functions.js": [
+  "a large literal: PROXIES"
+ ],
+ "modules/core/src/layers/win32/windowscodecs/layout.js": [
+  "a large literal: GUID",
+  "a large literal: INTERFACES"
+ ],
+ "modules/core/src/layers/win32/wininet/functions.js": [
+  "a large literal: QUERY_HEADERS"
+ ],
+ "modules/core/src/layers/win32/winmm/mci-calls.js": [
+  "a large literal: MCI_ERROR_TEXT"
+ ],
+ "modules/core/src/layers/win32/wsock32/functions.js": [
+  "a large literal: SERVICES"
+ ],
+ "modules/core/src/process/library-sizes.js": [
+  "a large literal: LIBRARY_SIZES"
+ ],
+ "modules/core/src/steam/qr.js": [
+  "a call for its effect: fillField"
+ ],
+ "modules/core/src/system/signature.js": [
+  "a large literal: ENUMS",
+  "a large literal: KIND_TYPES"
+ ],
+ "modules/cork/src/crt-dictionary.js": [
+  "a large literal: ACOS",
+  "a large literal: ASIN",
+  "a large literal: ATAN",
+  "a large literal: CRT_DICTIONARY"
+ ],
+ "modules/cork/src/decode/table.js": [
+  "a call for its effect: addByRegister",
+  "a call for its effect: addByteSwaps",
+  "a call for its effect: addConditional",
+  "a call for its effect: addExchanges",
+  "a call for its effect: addHints",
+  "a call for its effect: addImmediateMoves",
+  "a call for its effect: addShortJumps",
+  "a call for its effect: packedArith",
+  "a call for its effect: packedArith",
+  "a call for its effect: packedArith",
+  "a call for its effect: packedArith",
+  "a call for its effect: packedArith",
+  "a call for its effect: packedArith",
+  "a call for its effect: run",
+  "a call for its effect: run",
+  "a call for its effect: run",
+  "a call for its effect: run",
+  "a call for its effect: run",
+  "a call for its effect: run",
+  "a call for its effect: run",
+  "a call for its effect: run",
+  "a call for its effect: run",
+  "a call for its effect: run",
+  "a call for its effect: run",
+  "a call for its effect: run",
+  "a call for its effect: run",
+  "a call for its effect: run",
+  "a call for its effect: run",
+  "a call for its effect: run",
+  "a call for its effect: run",
+  "a call for its effect: run",
+  "a call for its effect: run",
+  "a call for its effect: run",
+  "a call for its effect: run",
+  "a call for its effect: run",
+  "a call for its effect: run",
+  "a call for its effect: run",
+  "a call for its effect: run",
+  "a call for its effect: run",
+  "a call for its effect: run",
+  "a call for its effect: run",
+  "a call for its effect: the module",
+  "a call for its effect: the module",
+  "a call for its effect: the module",
+  "a call for its effect: the module",
+  "a call for its effect: the module",
+  "a call for its effect: the module",
+  "a call for its effect: the module",
+  "a call for its effect: the module",
+  "a call for its effect: the module",
+  "a call for its effect: the module",
+  "a large literal: FLAG_CLASSES",
+  "a large literal: the module"
+ ],
+ "modules/cork/src/emit/memory.js": [
+  "a call for its effect: atWorkspaceEnd"
+ ],
+ "modules/cork/src/helpers.js": [
+  "a large literal: CRT_EFFECTS"
+ ],
+ "modules/cork/src/interp-wasm-m64.bytes.js": [
+  "a large literal: MODULE_BASE64"
+ ],
+ "modules/cork/src/interp-wasm-space-m64.bytes.js": [
+  "a large literal: MODULE_BASE64"
+ ],
+ "modules/cork/src/interp-wasm-space.bytes.js": [
+  "a large literal: MODULE_BASE64"
+ ],
+ "modules/cork/src/interp-wasm.bytes.js": [
+  "a large literal: MODULE_BASE64"
+ ],
+ "modules/cork/src/interp-wasm64.bytes.js": [
+  "a large literal: MODULE_BASE64"
+ ],
+ "modules/cork/src/region.js": [
+  "a call for its effect: atWorkspaceEnd"
+ ],
+ "modules/cork/src/runtime/batch-record.js": [
+  "a call for its effect: the module"
+ ],
+ "modules/cork/src/runtime/held-reader.js": [
+  "a call for its effect: atWorkspaceEnd"
+ ],
+ "modules/cork/src/runtime/module-functions.js": [
+  "a call for its effect: the module"
+ ],
+ "modules/cork/src/runtime/record-frame.js": [
+  "a call for its effect: the module",
+  "a call for its effect: the module"
+ ],
+ "modules/cork/src/runtime/settings.js": [
+  "a large literal: SETTINGS"
+ ],
+ "modules/cork/src/runtime/stored-functions.js": [
+  "a call for its effect: atWorkspaceEnd"
+ ],
+ "modules/cork/src/wasm/encoder.js": [
+  "a call for its effect: the module"
+ ],
+ "modules/cork/src/wasm/local-set.js": [
+  "a call for its effect: atWorkspaceEnd"
+ ],
+ "modules/cork/src/wasm/simd.js": [
+  "a large literal: SIMD"
+ ]
+}

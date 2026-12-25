@@ -1353,6 +1353,20 @@
    ]
   },
   {
+   "path": "tools/checks/check-load-work.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "No module makes a table as it loads that few programs ask for: a loop, a sort, a large literal or buffer outside any function",
+   "command": "node tools/checks/check-load-work.mjs [--write | --anew] [--list]",
+   "tests": [
+    "tools/checks/check-load-work.test.js"
+   ],
+   "parts": [
+    "tools/checks/load-work-baseline.json"
+   ]
+  },
+  {
    "path": "tools/checks/check-rare-closures.mjs",
    "category": "checks",
    "kind": "check",

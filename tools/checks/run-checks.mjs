@@ -87,6 +87,7 @@ export const CHECKS = [
     'tools/checks/check-text-pairs.mjs',
     'tools/checks/check-top-loops.mjs',
     'tools/checks/check-rare-closures.mjs',
+    'tools/checks/check-load-work.mjs',
     'tools/checks/check-volume-spread.mjs',
     'tools/checks/check-wall-bounds.mjs',
     'tools/checks/check-wide-arguments.mjs',
