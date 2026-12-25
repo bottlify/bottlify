@@ -54,8 +54,8 @@ const MOST_FRAMES = 1_000_000;
  *     ticksPerMs?: number, now: () => number, allocate: (bytes: number) => number,
  *     free?: (at: number) => void, allocateCode?: (bytes: number) => number,
  *     compareExchangeU32?: (at: number, expected: number, value: number) => number }} RowsHost
- *     `ticksPerMs`: counts of the time-stamp counter a millisecond of `now`; without it every
- *     call is the host's
+ *     `ticksPerMs`: counts a millisecond of the counter the guest reads itself, the clock a
+ *     buffer's line says its time by (`cursorLine`); without it every call is the host's
  */
 
 /** @param {RowsHost} host */
@@ -130,7 +130,7 @@ export function createBufferRows(host){
     };
 
     /** What a buffer says of its cursors, filled in place (`cursorLine`). */
-    const line = new Float64Array(6);
+    const line = new Float64Array(7);
 
     /** @param {number} at @param {any} buffer */
     const write = (at, buffer)=>{
@@ -143,14 +143,16 @@ export function createBufferRows(host){
             | (host.locksInGuest?.(buffer) ? LOCKS : 0));
         if (answers)
         {
-            guest.set32(at + ROW.AT, Math.floor(now() * ticksPerMs) >>> 0);
+            // The counter at the buffer's own look, which the line is reckoned from.
+            guest.set32(at + ROW.AT, Math.floor(line[6] * ticksPerMs) >>> 0);
             guest.set32(at + ROW.PLAY, line[0]);
             guest.set32(at + ROW.WRITE, line[1]);
             guest.set32(at + ROW.FLOOR, line[2]);
             guest.set32(at + ROW.CARRIED, line[3]);
             guest.set32(at + ROW.CEILING, line[4]);
-            // Frames of 65536 parts for 4096 counts of the clock.
-            guest.set32(at + ROW.RATE, Math.round(line[5] / (ticksPerMs * 1000) * 4096 * 65536));
+            // Frames of 65536 parts for 4096 counts of the clock, never more than there are: a
+            // reader ahead of the host by one is shown it going back.
+            guest.set32(at + ROW.RATE, Math.floor(line[5] / (ticksPerMs * 1000) * 4096 * 65536));
             guest.set32(at + ROW.FRAME, buffer.format.blockAlign);
         }
         exchange(at + ROW.TURN, turn + 1, turn + 2);

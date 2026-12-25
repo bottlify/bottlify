@@ -16,7 +16,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createApp } from './app.js';
 
-for (const [name, checks] of /** @type {[string, number][]} */ ([['vc2013', 15], ['vc2013_64', 16]]))
+for (const [name, checks] of /** @type {[string, number][]} */ ([['vc2013', 18], ['vc2013_64', 19]]))
 {
     test(`${name}: a program of Visual C++ 2013's runs on the engine's runtime`,
         { timeout: 120000 }, async t=>{

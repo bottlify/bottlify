@@ -191,25 +191,31 @@ test('the base is the foreground window\'s process, else the topmost visible win
     assert.equal(baseOf(windows, layers, null), 1);
 });
 
+/** Two processes on one screen, the first's window showing. */
+const twoProcesses = ()=>{
+    const gpu = createFakeDevice();
+    const rect = { left: 0, top: 0, right: 4, bottom: 4 };
+    const windows = [{ processId: 1, rect, visible: true },
+        { processId: 2, rect, visible: false }];
+    const presenter = createPresenter({
+        scratches: testScratch,
+        device: gpu.device, queue: gpu.queue, screen: gpu.screen, canvas: gpu.canvas,
+        now: ()=>0, windows: ()=>windows, foreground: ()=>null,
+    });
+    /** @param {number} source @param {number} value */
+    const present = (source, value)=>{
+        const texture = gpu.device.createTexture({ size: { width: 4, height: 4 },
+            format: 'bgra8unorm', usage: 0x01 | 0x02 | 0x04 });
+        texture.bytes.fill(value);
+        presenter.show({ surface: { texture, width: 4, height: 4, format: 'bgra8unorm' },
+            frameIndex: 0, source });
+    };
+    return { gpu, windows, presenter, present };
+};
+
 test('a frame of a process with no window showing is kept, not shown over the one that has',
     ()=>{
-        const gpu = createFakeDevice();
-        const rect = { left: 0, top: 0, right: 4, bottom: 4 };
-        const windows = [{ processId: 1, rect, visible: true },
-            { processId: 2, rect, visible: false }];
-        const presenter = createPresenter({
-            scratches: testScratch,
-            device: gpu.device, queue: gpu.queue, screen: gpu.screen, canvas: gpu.canvas,
-            now: ()=>0, windows: ()=>windows, foreground: ()=>null,
-        });
-        /** @param {number} source @param {number} value */
-        const present = (source, value)=>{
-            const texture = gpu.device.createTexture({ size: { width: 4, height: 4 },
-                format: 'bgra8unorm', usage: 0x01 | 0x02 | 0x04 });
-            texture.bytes.fill(value);
-            presenter.show({ surface: { texture, width: 4, height: 4, format: 'bgra8unorm' },
-                frameIndex: 0, source });
-        };
+        const { gpu, windows, presenter, present } = twoProcesses();
         present(1, 0x11);
         present(2, 0x22);
         assert.equal(gpu.screen.getCurrentTexture().bytes[0], 0x11, 'the showing process\'s');
@@ -220,6 +226,27 @@ test('a frame of a process with no window showing is kept, not shown over the on
         assert.equal(gpu.screen.getCurrentTexture().bytes[0], 0x33,
             'none showing: the newest frame, as before');
     });
+
+test('a picture sent back is not shown over what its process showed after it', ()=>{
+    const { gpu, presenter, present } = twoProcesses();
+    present(1, 0x11);
+    const before = performance.timeOrigin + performance.now();
+    present(1, 0x22);
+    const { device } = gpu;
+    let uploads = 0;
+    /** Sent back by the graphics worker, presented by the program at that time. @param {number} [at] */
+    const back = at=>presenter.uploadLayer(device, 1, { source: 1, at }, (/** @type {any} */ was)=>{
+        uploads++;
+        return was;
+    });
+    const { unshown } = presenter.diagnostics();
+    assert.equal(back(before - 1), null, 'it stays as it is');
+    assert.deepEqual([uploads, presenter.diagnostics().unshown], [0, unshown + 1]);
+    back(performance.timeOrigin + performance.now());
+    back();
+    assert.equal(uploads, 2, 'a later one, and one that does not say');
+    assert.equal(back(before - 1), null);
+});
 
 test('one visible process needs no per-frame window list', async t=>{
     const rect = { left: 0, top: 0, right: 4, bottom: 4 };

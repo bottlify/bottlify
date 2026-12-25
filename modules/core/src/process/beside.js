@@ -225,8 +225,8 @@ export function processesBeside(deps){
      */
     const listedAcross = request=>({ kind: 'process', id: request.id,
         threadId: request.threadId ?? request.id + 1, imagePath: request.imagePath ?? '',
-        commandLine: request.commandLine ?? '', suspended: false, started: true,
-        completed: false, exitCode: STILL_ACTIVE,
+        commandLine: request.commandLine ?? '', parentId: request.parentId ?? 0,
+        suspended: false, started: true, completed: false, exitCode: STILL_ACTIVE,
         exited: processEvents.createEvent({ runOwned: true, manualReset: true, signalled: false,
             name: `process ${request.id}` }) });
 
@@ -562,6 +562,7 @@ export function processesBeside(deps){
                     // read where the run keeps them.
                     windowCells: system.windows?.cells ?? null,
                     objectNames: joinNames(),
+                    processes: system.processDirectory?.join() ?? null,
                     cache: { shared: joined.shared, pageFile: joined.pageFile },
                     // Where the run's store keeps its records in that cache, if it does.
                     records: sharedRecords(translationStore, joined) ?? null,
@@ -677,8 +678,8 @@ export function processesBeside(deps){
                 ()=>{
                     if (listed)
                     {
-                        listed.completed = true;
                         listed.exitCode = (ended ?? -1) >>> 0;
+                        listed.completed = true;
                         processEvents.setEvent(listed.exited);
                     }
                 },
@@ -1455,7 +1456,7 @@ const SYSTEM_OPTIONS = new Set(['system', 'relay', 'pacing', 'device', 'bundle',
  * asks its devices to write down or leave out (`layers/graphics/module.js` `knobs`).
  */
 const DEVICE_KNOBS = ['dumpDraws', 'dumpEvery', 'maxDraws', 'skipTexture', 'probeTexture',
-    'keepImages', 'digestTexels', 'fog', 'mips', 'nanProbe'];
+    'keepImages', 'digestTexels', 'fog', 'mips', 'nanProbe', 'verifyBlock'];
 
 /**
  * A value as it crosses to another thread's start: data -- numbers, strings,

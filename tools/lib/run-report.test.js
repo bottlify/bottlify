@@ -6,13 +6,14 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { describeBatchRooms, describeBuffers, describeFrames, describeRun, describeRelinkTook,
-    describeRelinkWave,
+import { describeBatchRooms, describeBuffers, describeCauses, describeFrames,
+    describeRun, describeRelinkTook, describeRelinkWave,
     describeRelinked,
     describeShare,
     describeLinks,
     describeCodeDrops, describeCodeMarks, describeFootprint, describeHeldTwice,
     describeMade, describeMappings,
+    describeMemoryRoad,
     describeModuleLives, describeNoRoom, describePageFile, describeProcesses, describeReturns,
     describeRunCache, describeRunPlaces,
     describeSpoiled, describeStart, describeStoreModules, describeStoresOnCode,
@@ -284,6 +285,15 @@ test('what a run went on making is a line a minute, and what each reason met mor
         'minute 4: calls 1 (1 KB of code)', 'most often calls: 401000 x5, 402000 x2']);
 });
 
+test('the held regions are told by why they were made, those never entered first', ()=>{
+    assert.deepEqual(describeCauses({ byCause: {
+        'new, asked for': { regions: 9, bytes: 4 << 20, never: 1, neverBytes: 1 << 19 },
+        'new, taken along': { regions: 5, bytes: 3 << 20, never: 4, neverBytes: 2 << 20 } } }),
+    ['new, taken along: 5 held, 3.0 MiB; never entered 4, 2.0 MiB',
+        'new, asked for: 9 held, 4.0 MiB; never entered 1, 0.5 MiB']);
+    assert.deepEqual(describeCauses({}), ['not measured']);
+});
+
 test('the regions brought back are told by how long they were gone', ()=>{
     assert.equal(describeReturns(undefined), 'not measured');
     const none = { regions: 0, afterSeconds: { 10: 0, 30: 0, more: 0 },
@@ -457,4 +467,13 @@ test('what the run\'s memory holds beside the cache, in how many places, the lon
         { bytes: 20 * MIB, touched: 4 * MIB }, { bytes: 65536, touched: 65536 }] }),
     'placed in the run\'s memory: 30.0 MB, 5.0 MB of it touched, in 2666 places of whole pages;'
         + ' the longest 20.0 MB (4.0 MB), 0.1 MB (0.1 MB)');
+});
+
+test('a run on the slow road to its memory is said loudly, and one that does not say so too', ()=>{
+    assert.equal(describeMemoryRoad({ oneRun: true }), 'memory: oneRun true, read at a constant');
+    const slow = describeMemoryRoad({ oneRun: false, noRunFor: 'the bottle has too few places' });
+    assert.match(slow, /^!!! oneRun: false, THE SLOW ROAD: .*the bottle has too few places/);
+    assert.match(slow, /under 512 MB/);
+    assert.equal(describeMemoryRoad({}), 'memory: oneRun not measured');
+    assert.equal(describeMemoryRoad(null), 'memory: oneRun not measured');
 });

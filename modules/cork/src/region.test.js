@@ -757,7 +757,9 @@ test('worker blocks and exits are borrowed across jobs, including split tails', 
         assert.ok(exits.has(block.exit));
     }
     const last = formRegion(read, 4, { workspace });
-    assert.deepEqual(last.blocks[0].exit, { kind: 'ret', targets: [], next: 5, backEdge: false });
+    assert.deepEqual({ ...last.blocks[0].exit }, { kind: 'ret', targets: [], next: 5,
+        backEdge: false, refusal: undefined, table: undefined, predicted: undefined,
+        apart: undefined, quiet: undefined, cold: undefined });
 });
 
 test('nested and failed formation leave the outer tables and owned results intact', ()=>{

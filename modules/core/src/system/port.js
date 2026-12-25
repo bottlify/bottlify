@@ -84,7 +84,7 @@ import { lowDword } from './address.js';
  * @property {(address: number, value: number, length: number) => void} fillBytes
  * @property {(to: number, from: number, length: number, checked?: boolean) => void} [copyBytes]
  *     memmove in place, optionally checking both spans first.
- * @property {(address: number, count: number, into: Float32Array | number[]) => void}
+ * @property {(address: number, count: number, into: number[]) => void}
  *     [readF32sInto]  the memory layer's floats read with one check of their span
  * @property {(address: number, length: number, into: Uint8Array, at: number) => number}
  *     [readInto]  Copy the full span into `into` at `at` and return its length.
@@ -113,12 +113,11 @@ import { lowDword } from './address.js';
  * @property {(address: number) => bigint} i64
  * @property {(address: number) => number} f32
  * @property {(address: number) => number} f64
- * @property {<T extends Float32Array | number[]>(address: number, count: number, into: T)
- *     => T} f32s
- *     `count` floats decoded into `into` from its start, which is answered: a
- *     fixed-count vector (a matrix, a shader constant) a hot handler reads
- *     into a scratch of its own, its span checked once where the memory
- *     layer can, at a third of the cost of a float at a time.
+ * @property {(address: number, count: number, into: number[]) => number[]} f32s
+ *     `count` floats as numbers to compute with, into `into` from its start, which is
+ *     answered; the span is checked once where the memory layer can. Floats only kept or
+ *     handed on are read by `i32s` into an Int32Array over them: JavaScriptCore keeps no
+ *     bits of a NaN that became a number.
  * @property {<T extends Int32Array | number[]>(address: number, count: number, into: T)
  *     => T} i32s
  *     `count` dwords, signed, into `into` from its start, which is answered: a
@@ -517,7 +516,7 @@ const unseen = ()=>{};
  * @returns {PortMemory}
  */
 export function observed(port, { read = unseen, writing = unseen, wrote = unseen }){
-    const { readInto } = port;
+    const { readInto, assertRange } = port;
     /** @type {Port['setBytes']} */
     const store = (address, bytes, from = 0, length = bytes.length - from)=>{
         writing(address, length);
@@ -576,6 +575,14 @@ export function observed(port, { read = unseen, writing = unseen, wrote = unseen
             read(address, length);
             return port.view(address, length);
         },
+        // Whoever checks a range it does not copy has another side read it (`verifyGuestRange`).
+        assert: assertRange && ((address, length, mode)=>{
+            if (mode !== 'write')
+            {
+                read(address, length);
+            }
+            assertRange(address, length, mode);
+        }),
         writeBytes: store,
         writeFrom: store,
         writeInto: (address, length, make, preserve)=>{

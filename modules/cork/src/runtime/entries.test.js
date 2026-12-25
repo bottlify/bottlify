@@ -240,6 +240,34 @@ test('the hash is cleared at the start unless it is known zero, and then left un
     }
 });
 
+for (const [when, end] of /** @type {const} */ ([
+    ['released', (/** @type {any} */ entries)=>entries.release()],
+    ['said gone from the run', (/** @type {any} */ _, /** @type {any} */ thread)=>{
+        thread.gone = true;
+    }],
+]))
+{
+    test(`a runtime ${when} writes nothing into the hash, which is another's by then`, async()=>{
+        const run = await createMemory({ memory: { hot: 32 << 20 } });
+        const memory = new WebAssembly.Memory({ initial: 1 });
+        const shift = 32 - 8;
+        const thread = { gone: false };
+        const seen = { __proto__: run, identity: { fenced: ()=>thread.gone } };
+        const entries = createEntries({ memory, hashBase: 0, shift,
+            run: /** @type {any} */ (seen) });
+        const indexes = Array.from({ length: 100 }, (_, i)=>entries.add(0x1000 + i, ()=>0, i,
+            undefined, i));
+        end(entries, thread);
+        const next = new Uint8Array(memory.buffer).fill(0x5a);
+        entries.add(0x2000, ()=>0, 0, undefined, 200);
+        entries.retable(indexes[0], ()=>0, 201);
+        // Enough taken out for the hash to be made anew.
+        indexes.forEach(index=>entries.remove(index));
+        assert.ok(next.every(byte=>byte === 0x5a));
+        run.close();
+    });
+}
+
 test('a hash written over with no slot left free fails the insert rather than probe for ever', ()=>{
     // The hash lies in the guest's own space under a growing memory: a store that
     // reached it (a stack walking off its end) leaves keys the map never put

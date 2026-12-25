@@ -53,6 +53,7 @@
   "core/src/layers/graphics/remote/screen-there.js",
   "core/src/layers/graphics/remote/shown.js",
   "core/src/layers/graphics/remote/wire.js",
+  "core/src/layers/graphics/remote/worker-watch.js",
   "core/src/layers/graphics/remote/write-stamps.js",
   "core/src/layers/graphics/webgpu/features.js",
   "core/src/layers/graphics/webgpu/internal/compose.js",
@@ -213,7 +214,9 @@
   "core/src/layers/graphics/internal/buffer-words.js",
   "core/src/layers/graphics/internal/guest-records.js",
   "core/src/layers/graphics/internal/guest-span.js",
+  "core/src/layers/graphics/internal/held-by.js",
   "core/src/layers/graphics/internal/index-bounds.js",
+  "core/src/layers/graphics/internal/lost-rooms.js",
   "core/src/layers/graphics/internal/number-list.js",
   "core/src/layers/graphics/internal/sized-list.js",
   "core/src/layers/graphics/internal/span-words.js",
@@ -228,6 +231,7 @@
   "core/src/layers/graphics/remote/screen-there.js",
   "core/src/layers/graphics/remote/shown.js",
   "core/src/layers/graphics/remote/wire.js",
+  "core/src/layers/graphics/remote/worker-watch.js",
   "core/src/layers/graphics/remote/write-stamps.js",
   "core/src/layers/graphics/seam/adapter.js",
   "core/src/layers/graphics/seam/block.js",
@@ -284,6 +288,7 @@
   "core/src/layers/graphics/remote/screen-here.js",
   "core/src/layers/graphics/remote/shown.js",
   "core/src/layers/graphics/remote/wire.js",
+  "core/src/layers/graphics/remote/worker-watch.js",
   "core/src/layers/graphics/remote/worker.js",
   "core/src/layers/graphics/remote/write-stamps.js",
   "core/src/layers/graphics/seam/block.js",
@@ -376,6 +381,7 @@
   "cork/src/runtime/first-batch.js",
   "cork/src/runtime/first-form.js",
   "cork/src/runtime/held-reader.js",
+  "cork/src/runtime/key-set.js",
   "cork/src/runtime/layout.js",
   "cork/src/runtime/live-bytes.js",
   "cork/src/runtime/module-bytes.js",
@@ -397,6 +403,7 @@
   "cork/src/wasm/calls.js",
   "cork/src/wasm/encoder.js",
   "cork/src/wasm/local-set.js",
-  "cork/src/wasm/simd.js"
+  "cork/src/wasm/simd.js",
+  "cork/src/whole.js"
  ]
 }

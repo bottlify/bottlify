@@ -194,6 +194,151 @@ test('a relink puts the regions entered lately in one module and the rest in sma
         }
     });
 
+test('a relink keeps what ran lately apart from what did not, which then goes for being cold',
+    async()=>{
+        let now = 0;
+        const m = machine({ batchRegions: 2, maxBatchRegions: 2, relinkAfter: 3, relinkCold: 2,
+            relinkQuiet: 1_000_000, enteredMs: 1000, coldMs: 2 }, ()=>now);
+        const LOOP = 0x2000, OLD = [0x4000, 0x5000], LATE = [0x6000, 0x7000];
+        // mov ecx, 50000; add eax, 1; sub ecx, 1; jnz; hlt
+        m.write(LOOP, [0xb9, ...le32(50_000), 0x83, 0xc0, 1, 0x83, 0xe9, 1, 0x75, 0xf8, 0xf4]);
+        [...OLD, ...LATE].forEach(at=>m.write(at, [0xf4]));
+        const run = (/** @type {number} */ at)=>
+            assert.equal(m.runtime.run(m.runtime.entryOf(at), 1_000_000).kind, 'halt');
+        // One of each in a module: a load's code, and what is met now and then.
+        for (const pair of [[LOOP], [OLD[0], LATE[0]], [OLD[1], LATE[1]]])
+        {
+            pair.forEach(at=>m.runtime.noteHot(at, 0, 64));
+            await until(m, ()=>pair.every(at=>m.runtime.entryOf(at) >= 0));
+        }
+        OLD.forEach(run);
+        for (let window = 0; window < 4; window++)
+        {
+            now += 1001;
+            await m.runtime.translatePending();
+        }
+        LATE.forEach(run);
+        for (let frame = 0; frame < 80; frame++)
+        {
+            run(LOOP);
+            if (diagnostics(m).relinks > 0)
+            {
+                LATE.forEach(run);
+            }
+            await m.runtime.translatePending();
+        }
+        assert.equal(diagnostics(m).relinks, 1);
+        assert.deepEqual([...LATE, ...OLD].map(at=>m.runtime.entryOf(at) >= 0),
+            [true, true, false, false]);
+    });
+
+test('a gathered module with many functions no region has is built again without them, and only it',
+    async t=>{
+        if (!probeFeatures().tailCalls)
+        {
+            t.skip(NO_TAIL_CALLS);
+            return;
+        }
+        const LOOP = 0x60000, FUNCTIONS = 60, WRITTEN = 24;
+        const at = (/** @type {number} */ k)=>0x4000 + (k << 12);
+        /** @type {number[]} */
+        const bytes = [];
+        for (const deadShare of [0, 0.25])
+        {
+            const m = machine({ store: memoryTranslationStore(), worker: true, relinkUnrun: true,
+                batchRegions: 8, maxBatchRegions: 8, relinkAfter: 1, relinkQuiet: 0,
+                deadShare });
+            try
+            {
+                // mov eax, k; hlt, each on a page of its own.
+                const all = Array.from({ length: FUNCTIONS }, (_, k)=>k);
+                all.forEach(k=>m.write(at(k), [0xb8, ...le32(k), 0xf4]));
+                await untilWorkerLoaded(m);
+                all.forEach(k=>m.runtime.noteHot(at(k), 0, 64));
+                const there = (/** @type {number} */ k)=>m.runtime.entryOf(at(k)) >= 0;
+                await until(m, ()=>all.every(there)
+                    && (diagnostics(m).relinked ?? 0) >= FUNCTIONS);
+                assert.equal(diagnostics(m).heldFunctions, FUNCTIONS);
+                for (const k of all.slice(0, WRITTEN))
+                {
+                    m.write(at(k), [0xb8, ...le32(k + 1), 0xf4]);
+                    m.runtime.codeWritten(at(k), 6);
+                }
+                assert.equal(diagnostics(m).heldFunctions, FUNCTIONS, 'their functions stay');
+                // mov ecx, n; L: dec ecx; jnz L; hlt: a look comes once in so much work.
+                m.write(LOOP, [0xb9, ...le32(5e7), 0x49, 0x75, 0xfd, 0xf4]);
+                m.runtime.noteHot(LOOP, 0, 64);
+                await until(m, ()=>m.runtime.entryOf(LOOP) >= 0);
+                m.runtime.run(m.runtime.entryOf(LOOP), 2e8);
+                for (let turns = 0; turns < 40; turns++)
+                {
+                    await m.runtime.translatePending();
+                    await turn();
+                }
+                const { lightened, heldFunctions, heldBytes } = diagnostics(m);
+                // Those written are translated again, in a module of their own.
+                assert.deepEqual(lightened, deadShare > 0
+                    ? { steps: 1, regions: FUNCTIONS - WRITTEN, dead: WRITTEN }
+                    : { steps: 0, regions: 0, dead: 0 });
+                assert.equal(heldFunctions, FUNCTIONS + 1 + (deadShare > 0 ? 0 : WRITTEN));
+                bytes.push(heldBytes);
+                for (const k of all.slice(WRITTEN))
+                {
+                    assert.equal(m.runtime.run(m.runtime.entryOf(at(k)), 100).kind, 'halt');
+                    assert.equal(m.reg(0), k);
+                }
+            }
+            finally
+            {
+                await m.runtime.flush();
+            }
+        }
+        assert.ok(bytes[1] < bytes[0], `${bytes} bytes held`);
+    });
+
+test('a relink lets go to the store what no entry ever reached, and it comes back when asked for',
+    async t=>{
+        if (!probeFeatures().tailCalls)
+        {
+            t.skip(NO_TAIL_CALLS);
+            return;
+        }
+        const LOOP = 0x2000, F = 0x3000, STUBS = [0x4000, 0x4010, 0x4020];
+        for (const relinkUnrun of [false, true])
+        {
+            const m = machine({ store: memoryTranslationStore(), leafCalls: false, worker: true,
+                batchRegions: 5, maxBatchRegions: 5, relinkAfter: 1, relinkQuiet: 1000,
+                relinkUnrun });
+            try
+            {
+                m.write(LOOP, [0xb9, ...le32(1000), ...call(LOOP + 5, F), 0x49, 0x75, 0xf8, 0xf4]);
+                m.write(F, [0x42, 0xc3]);
+                STUBS.forEach(at=>m.write(at, [0x42, 0xf4]));
+                await untilWorkerLoaded(m);
+                [LOOP, F, ...STUBS].forEach(at=>m.runtime.noteHot(at, 0, 64));
+                const there = (/** @type {number} */ at)=>m.runtime.entryOf(at) >= 0;
+                await until(m, ()=>[LOOP, F, ...STUBS].every(there));
+                m.setReg(4, 0x80000);
+                await runToHalt(m, LOOP);
+                await until(m, ()=>(diagnostics(m).relinked ?? 0) >= (relinkUnrun ? 5 : 2));
+                assert.deepEqual(STUBS.map(there), STUBS.map(()=>relinkUnrun));
+                assert.equal(diagnostics(m).unrunLetGo, relinkUnrun ? 0 : 3);
+                assert.ok(there(LOOP) && there(F));
+                const { cacheHits } = diagnostics(m);
+                m.runtime.noteHot(STUBS[1], 0, 64);
+                await until(m, ()=>there(STUBS[1]));
+                assert.equal(diagnostics(m).cacheHits, cacheHits + (relinkUnrun ? 0 : 1));
+                m.setReg(2, 0);
+                await runToHalt(m, STUBS[1]);
+                assert.equal(m.reg(2), 1);
+            }
+            finally
+            {
+                await m.runtime.flush();
+            }
+        }
+    });
+
 for (const bits of /** @type {const} */ ([32, 64]))
 {
     for (const visits of [1, 3])
@@ -356,6 +501,58 @@ async function thirdOverRoomForTwo(boundOf, bound){
     await m.runtime.flush();
     return { held, evictions, two };
 }
+
+test('what a relink let go unrun comes back with no caller formed later, but when it is come to',
+    async t=>{
+        if (!probeFeatures().tailCalls)
+        {
+            t.skip(NO_TAIL_CALLS);
+            return;
+        }
+        const LOOP = 0x2000, F = 0x3000, CALLER = 0x5000;
+        for (const worker of [false, true])
+        {
+            const m = machine({ store: memoryTranslationStore(), leafCalls: false, worker,
+                translators: worker ? 1 : 0, relinkAfter: 1, relinkQuiet: 1000 });
+            try
+            {
+                m.write(LOOP, [0xb9, ...le32(1000), 0x49, 0x75, 0xfd, 0xf4]);
+                // Too long to be formed into a caller.
+                m.write(F, [...new Array(3000).fill(0x42), 0xc3]);
+                // test eax, eax; jz past the call; call F; hlt
+                m.write(CALLER, [0x85, 0xc0, 0x74, 5, ...call(CALLER + 4, F), 0xf4]);
+                worker && await untilWorkerLoaded(m);
+                const there = (/** @type {number} */ at)=>m.runtime.entryOf(at) >= 0;
+                [LOOP, F].forEach(at=>m.runtime.noteHot(at, 0, 64));
+                await until(m, ()=>there(LOOP) && there(F));
+                m.setReg(4, 0x80000);
+                await runToHalt(m, LOOP);
+                await until(m, ()=>diagnostics(m).unrunLetGo === 1);
+                assert.equal(there(F), false);
+                m.runtime.noteHot(CALLER, 0, 64);
+                await until(m, ()=>there(CALLER));
+                for (let turns = 0; turns < 10; turns++)
+                {
+                    await m.runtime.translatePending();
+                    await turn();
+                }
+                assert.equal(there(F), false, 'not beside its caller');
+                m.runtime.noteHot(F, 0, 64);
+                await until(m, ()=>there(F));
+                // Come to once, it stays, though the next relink finds it unentered still.
+                const { relinks } = diagnostics(m);
+                m.setReg(4, 0x80000);
+                await runToHalt(m, LOOP);
+                await until(m, ()=>diagnostics(m).relinks > relinks);
+                assert.ok(there(F));
+                assert.equal(diagnostics(m).unrunLetGo, there(CALLER) ? 1 : 2);
+            }
+            finally
+            {
+                await m.runtime.flush();
+            }
+        }
+    });
 
 test('a runtime that ended still reports, though its regions\' facts are gone', async()=>{
     const m = machine({ batchRegions: 1, maxBatchRegions: 1, relinkAfter: 0, heldDigests: true,
@@ -553,7 +750,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
                 hold: (/** @type {string} */ key)=>stored.add(key),
                 retire: (/** @type {string} */ key)=>stored.delete(key) };
             const m = machine({ batchRegions: 1, maxBatchRegions: 1, relinkAfter: 4,
-                relinkQuiet: 0, store, bundleId: 'test', cacheBytes,
+                relinkQuiet: 0, relinkUnrun: true, store, bundleId: 'test', cacheBytes,
                 dispatch: true, crossTailCalls: false }, undefined, bits);
             t.after(()=>m.runtime.flush());
             for (const at of starts)

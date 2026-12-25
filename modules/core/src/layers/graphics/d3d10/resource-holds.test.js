@@ -425,9 +425,9 @@ test('a resource\'s held bytes go back to the cache with its last holder, withou
         assert.equal(now(), 0);
         // A view outlives the program's last reference to what it is of.
         const made = /** @type {any} */ ({});
-        assert.equal(device.CreateBuffer({ ByteWidth: 4096, Usage: D3D10_USAGE.DEFAULT,
-            BindFlags: D3D10_BIND.SHADER_RESOURCE, CPUAccessFlags: 0, MiscFlags: 0 },
-        { pSysMem: new Uint8Array(4096) }, made), S_OK);
+        assert.equal(device.CreateBuffer({ ByteWidth: 4096, Usage: D3D10_USAGE.DYNAMIC,
+            BindFlags: D3D10_BIND.SHADER_RESOURCE, CPUAccessFlags: D3D10_CPU_ACCESS.WRITE,
+            MiscFlags: 0 }, null, made), S_OK);
         const seen = /** @type {any} */ ({});
         assert.equal(device.CreateShaderResourceView(made.resource, { Format: DXGI_FORMAT.R32_FLOAT,
             ViewDimension: 1, FirstElement: 0, NumElements: 4 }, seen), S_OK);
@@ -462,7 +462,7 @@ test('a resource\'s held bytes go back to the cache with its last holder, withou
     /** @type {{ resource?: any }} */
     const out = {};
     device.CreateBuffer({ ByteWidth: 4096, Usage: D3D10_USAGE.DEFAULT,
-        BindFlags: D3D10_BIND.VERTEX_BUFFER, CPUAccessFlags: 0, MiscFlags: 0 },
+        BindFlags: D3D10_BIND.CONSTANT_BUFFER, CPUAccessFlags: 0, MiscFlags: 0 },
     { pSysMem: new Uint8Array(4096) }, out);
     assert.equal(cache.keeper.under('scratch/').bodies, 1);
     scratches.releaseAll();

@@ -139,8 +139,9 @@ export function createTranslators(state){
     };
     /** @param {number[] | undefined} keys */
     const uncoverKeys = keys=>{
-        for (const key of keys ?? [])
+        for (let k = 0; k < (keys?.length ?? 0); k++)
         {
+            const key = /** @type {number[]} */ (keys)[k];
             const held = (coveredOut.get(key) ?? 1) - 1;
             if (held === 0)
             {

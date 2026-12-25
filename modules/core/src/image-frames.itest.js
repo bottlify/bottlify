@@ -332,6 +332,138 @@ for (const seed of [2, 3])
     });
 }
 
+// A frame a program's own access touches while every page of the run is taken: the slice ends and
+// its thread waits, others running meanwhile; it goes on once a page came. One that never comes is
+// a loss said and the access's fault, not a wait for ever.
+for (const { comes, executor } of [{ comes: true, executor: 0 }, { comes: false, executor: 0 },
+    { comes: false, executor: 1 }])
+{
+    test(`a program's access that finds no page for its frame waits for one${comes ? ''
+        : ', not for ever'}, executor ${executor}`, async()=>{
+        const { file } = syntheticImage(3);
+        const base = 0x40000000;
+        const layout = imageLayout(parsePe(file, { wide: true }), base, file.length);
+        const run = await createMemory({ memory: { hot: RAM } });
+        /** @type {string[]} */
+        const losses = [];
+        const first = host({ run, cacheSpace: blocksOf(file, new Set()).cacheSpace, bits: 64,
+            space: 2 ** 34, onLoss: (/** @type {string} */ detail)=>losses.push(detail) });
+        const end = base + Math.ceil(layout.size / 0x10000) * 0x10000;
+        assert.equal(first.mapFile(base, end, { layout, place: { space: 'blocks', prefix: 'f/',
+            firstBlock: 0, blockSize: BLOCK, size: file.length } }, true), true);
+        assert.equal(first.back(0x20000, 0x30000), true, 'the code frame');
+        // mov eax, [base + 0x40]; hlt
+        first.writePhysical(0x20000, Uint8Array.of(0x8b, 0x04, 0x25, 0x40, 0, 0, 0x40, 0xf4));
+        first.writeReg64('rip', 0x20000n);
+        /** @type {number[]} */
+        const taken = [];
+        for (let bytes = RAM; bytes >= 0x10000;)
+        {
+            try
+            {
+                taken.push(run.place(bytes));
+            }
+            catch {
+                bytes /= 2;
+            }
+        }
+        const from = performance.now();
+        // An executor of its own thread has nothing else to run: it stands and waits.
+        const runs = executor === 0 ? first : host({ run, bits: 64, space: 2 ** 34,
+            cacheSpace: blocksOf(file, new Set()).cacheSpace, executor, slotAt: first.slotAt(),
+            onLoss: (/** @type {string} */ detail)=>losses.push(detail) });
+        runs.writeReg64('rip', 0x20000n);
+        let parked = 0;
+        while (!runs.halted() && runs.fault() === null && performance.now() - from < 60_000)
+        {
+            runs.runSlice(1000);
+            const coming = runs.frameComing();
+            if (coming !== null)
+            {
+                parked++;
+                if (comes && parked === 2)
+                {
+                    taken.forEach(at=>run.give(at));
+                }
+                await coming;
+            }
+        }
+        assert.ok(executor === 1 ? performance.now() - from >= 9000 : parked >= 2,
+            `it waited, parked ${parked} times`);
+        assert.equal(runs.fault() === null, comes);
+        assert.equal(losses.length, comes ? 0 : 1, losses.join('; '));
+        if (comes)
+        {
+            assert.equal(first.readReg32('eax'), new DataView(layOutWhole(file, base).buffer)
+                .getUint32(0x40, true), 'the image as it is laid out');
+        }
+        else
+        {
+            assert.match(losses[0], /no page|brought back/);
+        }
+    });
+}
+
+// The same on an executor of its own thread, which sleeps on the run's bell for pages: another
+// thread gives them back while it sleeps, after its wait began and for its first look alike.
+for (const after of [0, 300, 1500])
+{
+    test(`an executor that sleeps for a page is woken as another thread gives one, ${after} ms on`,
+        { timeout: 40_000 }, async()=>{
+            const { file } = syntheticImage(3);
+            const base = 0x40000000;
+            const layout = imageLayout(parsePe(file, { wide: true }), base, file.length);
+            const run = await createMemory({ memory: { hot: RAM } });
+            const shared = { bits: 64, space: 2 ** 34 };
+            const first = host({ ...shared, run,
+                cacheSpace: blocksOf(file, new Set()).cacheSpace });
+            const end = base + Math.ceil(layout.size / 0x10000) * 0x10000;
+            assert.equal(first.mapFile(base, end, { layout, place: { space: 'blocks', prefix: 'f/',
+                firstBlock: 0, blockSize: BLOCK, size: file.length } }, true), true);
+            assert.equal(first.back(0x20000, 0x30000), true, 'the code frame');
+            first.writePhysical(0x20000, Uint8Array.of(0x8b, 0x04, 0x25, 0x40, 0, 0, 0x40, 0xf4));
+            const said = new Int32Array(new SharedArrayBuffer(8));
+            const worker = new Worker(new URL('./image-short.worker.fixture.js', import.meta.url));
+            const threw = new Promise((_, reject)=>worker.once('error', reject));
+            threw.catch(()=>{});
+            // Its own tables are had before the pages are taken.
+            assert.notEqual(first.makeRoomFor(1), false);
+            /** @type {number[]} */
+            const taken = [];
+            try
+            {
+                await run.attach(worker, { extra: { said: said.buffer, file: file.slice().buffer,
+                    engineUrl: new URL('../../cork/src/index.js', import.meta.url).href,
+                    memory: first.wasmMemory(), config: { ...shared, executor: 1,
+                        slotAt: first.slotAt() } } });
+                const word = (/** @type {number} */ held)=>Promise.race([threw,
+                    /** @type {any} */ (Atomics).waitAsync(said, 0, held).value]);
+                for (let bytes = RAM; bytes >= 0x10000;)
+                {
+                    try
+                    {
+                        taken.push(run.place(bytes));
+                    }
+                    catch {
+                        bytes /= 2;
+                    }
+                }
+                await word(0);
+                await new Promise(resolve=>setTimeout(resolve, after));
+                assert.equal(Atomics.load(said, 0), 1, 'it waits');
+                taken.splice(0).forEach(at=>run.give(at));
+                await word(1);
+                assert.equal(Atomics.load(said, 0), 2, 'it went on');
+                assert.equal(Atomics.load(said, 1), new DataView(layOutWhole(file, base).buffer)
+                    .getInt32(0x40, true));
+            }
+            finally
+            {
+                await worker.terminate();
+            }
+        });
+}
+
 /**
  * `hostReadOfGoneBlocks(seed)` run on a thread of its own: its answer, or a failure where
  * it gave none in `ms` (the worker ended then).
