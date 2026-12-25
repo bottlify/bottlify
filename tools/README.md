@@ -396,6 +396,36 @@ no losses
 
 From `node tools/run/webkit-holds.mjs doom3 --symbols DIR --seconds 180 --dist <549f04d74's> --args '+set com_skipIntroVideos 1 +set r_fullscreen 0 +map game/demo_mc_underground' --places 1, the run of webkit.mjs's sample again, 2026-12-25`. Rows are what was asked for and is held at one moment, the process standing still; the first line's exact count checks the estimate, small pieces being drawn. The system's malloc keeps about as much again for itself, which is not in the table and not Safari's; the run goes slower for it, so compare tables with tables, never with webkit.mjs's megabytes. `a compile's own` holds much that stays after the compile (stack maps, exits): the allocation is told by who made it, not by who keeps it. The heap's cells are blocks, live cells and dead alike. Of the array buffers some are the stand-in card's. Two runs reach different places of the program: set the frames beside.
 
+### What garbage does our JavaScript make in WebKit, by thread and by the place in our code that makes it, over a stretch of a run?
+
+[`run/webkit-made.mjs`](run/webkit-made.mjs): `node tools/run/webkit-made.mjs <program.exe | bundle-id> --symbols DIR [--seconds 240] [--windows 60-95,180-235] [--args '...'] [--dist DIR] [--memory MB] [--cork JSON] [--top 30] [--rows FILE]`
+
+```
+Mozilla/5.0 (X11; Ubuntu; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15
+at 244 s, frame 2162; MB made in all, from 60 to 95 s, from 180 to 235 s, rows
+thread 6051: 786.0 MB; 15328 times a buffer that was there told its length again, last here
+  255.9   38.5   20.4    3284  butterfly      formAll < formBatch < (no name)
+   25.2    3.7    2.0    3403  array          (not compiled yet: no entry known)
+   14.3    0.7    0.1    1102  butterfly      _RegionEmitter < emitRegion < (no name)
+   12.7    0.5    0.3     116  typed array    take < encode < toBytes
+   10.5    0.6    0.1     969  butterfly      emit < emitRegion < (no name)
+    9.0    0.0    0.0     112  typed array    roomFor < (no name) < readHot
+    8.8    0.6    0.0     800  object         _RegionEmitter < emitRegion < (no name)
+    8.1    1.5    0.5     694  scope          emitForm < emitX87 < emitInstructions
+thread 6012: 1727.6 MB; 24660 times a buffer that was there told its length again, last here
+  496.3  334.8    0.0    3993  array          ask < read < read
+  461.4    1.3    0.0    3827  typed array    write < write < write
+   17.7    0.0    0.0      41  butterfly      missAt < run < runSliceInside
+   15.3    0.9    0.2     520  butterfly      cover < onWorkerResults < (no name)
+   11.4    0.6    0.1    1124  butterfly      applyBuilt < place < publishOn
+    9.9    0.0    0.0    6626  function       (not compiled yet: operationDefaultCall)
+    9.3    3.0    0.0     401  butterfly      askOf < finishBatch < formOn
+    8.3    0.0    0.8     408  butterfly      finishBatch < formOn < translateNow
+no losses
+```
+
+From `BOTTLIFY_READABLE=1 build of 898f24f18 with Cellar ea3a202, Doom 3's demo in its first level, --seconds 240 --windows 60-95,180-235, a bottle of 512 MB, WebKitGTK 2.52.6 on a 4-core Linux VM, 2026-12-25; the first eight rows of the first two threads kept`. The columns are MB made in the whole run and in each window asked, and how many times the heap was told. What is made is not what is held: a collection may have taken it since (webkit-heaps.mjs says what is there). `array`, `typed array` and `butterfly` are the bytes of arrays and properties, `object`, `scope` and `function` the cells. A heap is told as a free list runs out, some KB at a time, so sums hold and a line of a few rows may not. `a count alone` is a buffer told its length again as another view is made on it: no memory, but it brings the next collection nearer, so it stands apart and out of the sum. `(not compiled yet)` is made by code the engine still interprets, which has no name here. A build with names makes `arguments` where a minified one does not. The run goes slower for the ledger: compare tables with tables. It needs this very build of the engine, 2.52.6 for x86-64, and says so of another.
+
 ### How large is each worker's JavaScript heap in a WebKit tab, and what is alive in it, by class - without a switch and without asking the engine?
 
 [`run/webkit-heaps.mjs`](run/webkit-heaps.mjs): `node tools/run/webkit-heaps.mjs --pid N [--symbols FILE.debug] [--top 12]`
@@ -1767,6 +1797,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`lib/heap-snapshot.fixture.mjs`](lib/heap-snapshot.fixture.mjs) - A heap snapshot in V8's layout, of a list of nodes and edges, for the tests of what reads one
 - [`lib/machine-speed.mjs`](lib/machine-speed.mjs) - How fast the machine itself was while a run went on, a line in the reports of `game.mjs` and `webkit.mjs`: the same work each ten seconds beside it, loud where it did not cost the same, and the time stolen by other machines of the host.
 - [`lib/garbage-scene.mjs`](lib/garbage-scene.mjs) - An endless program of the garbage gate at work, the same in node and in a page's worker: the fake GPU, a mark of how far it is, and garbage made on purpose for the window to find.
+- [`lib/jit-names.mjs`](lib/jit-names.mjs) - Which function's machine code lay at an address at a moment, by the JITDump JavaScriptCore writes?
 - [`lib/thread-time.mjs`](lib/thread-time.mjs) - What a thread did with its time by its CPU profile: worked, waited in a spin, slept in a wait, by who asked for it, or was idle. In every profile's report; a wait under a name it does not know fails its test.
 - [`lib/threads-stand.mjs`](lib/threads-stand.mjs) - Where every thread of a page stands when no frame comes: the word it sleeps on, or the function it runs, told from outside, the engine asked nothing (`game.mjs --stands S`, off unless asked for: a look stops them)
 - [`lib/run-opening.mjs`](lib/run-opening.mjs) - When did a program finish loading and begin to play, by general signs, and how many frames a second came after? In the reports of `game.mjs` and `webkit.mjs`, whose averages leave the load out

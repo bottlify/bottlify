@@ -251,6 +251,23 @@
    "read": "Rows are what was asked for and is held at one moment, the process standing still; the first line's exact count checks the estimate, small pieces being drawn. The system's malloc keeps about as much again for itself, which is not in the table and not Safari's; the run goes slower for it, so compare tables with tables, never with webkit.mjs's megabytes. `a compile's own` holds much that stays after the compile (stack maps, exits): the allocation is told by who made it, not by who keeps it. The heap's cells are blocks, live cells and dead alike. Of the array buffers some are the stand-in card's. Two runs reach different places of the program: set the frames beside."
   },
   {
+   "path": "tools/run/webkit-made.mjs",
+   "category": "run",
+   "kind": "instrument",
+   "browser": false,
+   "question": "What garbage does our JavaScript make in WebKit, by thread and by the place in our code that makes it, over a stretch of a run?",
+   "command": "node tools/run/webkit-made.mjs <program.exe | bundle-id> --symbols DIR [--seconds 240] [--windows 60-95,180-235] [--args '...'] [--dist DIR] [--memory MB] [--cork JSON] [--top 30] [--rows FILE]",
+   "tests": [
+    "tools/run/webkit-made.test.js"
+   ],
+   "parts": [
+    "tools/run/made-ledger.c"
+   ],
+   "sample": "Mozilla/5.0 (X11; Ubuntu; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15\nat 244 s, frame 2162; MB made in all, from 60 to 95 s, from 180 to 235 s, rows\nthread 6051: 786.0 MB; 15328 times a buffer that was there told its length again, last here\n  255.9   38.5   20.4    3284  butterfly      formAll < formBatch < (no name)\n   25.2    3.7    2.0    3403  array          (not compiled yet: no entry known)\n   14.3    0.7    0.1    1102  butterfly      _RegionEmitter < emitRegion < (no name)\n   12.7    0.5    0.3     116  typed array    take < encode < toBytes\n   10.5    0.6    0.1     969  butterfly      emit < emitRegion < (no name)\n    9.0    0.0    0.0     112  typed array    roomFor < (no name) < readHot\n    8.8    0.6    0.0     800  object         _RegionEmitter < emitRegion < (no name)\n    8.1    1.5    0.5     694  scope          emitForm < emitX87 < emitInstructions\nthread 6012: 1727.6 MB; 24660 times a buffer that was there told its length again, last here\n  496.3  334.8    0.0    3993  array          ask < read < read\n  461.4    1.3    0.0    3827  typed array    write < write < write\n   17.7    0.0    0.0      41  butterfly      missAt < run < runSliceInside\n   15.3    0.9    0.2     520  butterfly      cover < onWorkerResults < (no name)\n   11.4    0.6    0.1    1124  butterfly      applyBuilt < place < publishOn\n    9.9    0.0    0.0    6626  function       (not compiled yet: operationDefaultCall)\n    9.3    3.0    0.0     401  butterfly      askOf < finishBatch < formOn\n    8.3    0.0    0.8     408  butterfly      finishBatch < formOn < translateNow\nno losses",
+   "source": "BOTTLIFY_READABLE=1 build of 898f24f18 with Cellar ea3a202, Doom 3's demo in its first level, --seconds 240 --windows 60-95,180-235, a bottle of 512 MB, WebKitGTK 2.52.6 on a 4-core Linux VM, 2026-12-25; the first eight rows of the first two threads kept",
+   "read": "The columns are MB made in the whole run and in each window asked, and how many times the heap was told. What is made is not what is held: a collection may have taken it since (webkit-heaps.mjs says what is there). `array`, `typed array` and `butterfly` are the bytes of arrays and properties, `object`, `scope` and `function` the cells. A heap is told as a free list runs out, some KB at a time, so sums hold and a line of a few rows may not. `a count alone` is a buffer told its length again as another view is made on it: no memory, but it brings the next collection nearer, so it stands apart and out of the sum. `(not compiled yet)` is made by code the engine still interprets, which has no name here. A build with names makes `arguments` where a minified one does not. The run goes slower for the ledger: compare tables with tables. It needs this very build of the engine, 2.52.6 for x86-64, and says so of another."
+  },
+  {
    "path": "tools/run/webkit-heaps.mjs",
    "category": "run",
    "kind": "instrument",
@@ -2461,6 +2478,16 @@
    "tests": [],
    "parts": [
     "tools/lib/garbage-scene.worker.mjs"
+   ]
+  },
+  {
+   "path": "tools/lib/jit-names.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "Which function's machine code lay at an address at a moment, by the JITDump JavaScriptCore writes?",
+   "tests": [
+    "tools/lib/jit-names.test.js"
    ]
   },
   {
