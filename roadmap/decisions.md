@@ -1780,7 +1780,9 @@ compares the arithmetic flags at a divide error only. *2026-10-26.*
 **An SSE operation on a NaN gives the NaN the host's engine gives.** Both translators compute
 float lanes in wasm and do not put the processor's choice of NaN back by hand: on an x86 host the
 engine's instruction is the processor's, which keeps the destination's NaN quietened, else the
-source's; only an invalid operation's NaN (0/0, inf - inf, the root of a negative) is made the
+source's - until the engine optimises: wasm leaves the choice open, and V8's optimised code may
+swap an addition's or a multiplication's operands and answer with the source's (`addsd`, `mulsd` of
+two NaNs, node 24, after some thousand calls; `x86-corpus.mjs` counts such answers apart); only an invalid operation's NaN (0/0, inf - inf, the root of a negative) is made the
 processor's default one, sign set, and only on a host whose own default NaN is positive, an arm64
 one. There a NaN operand's payload may come out as that host's rule chooses it. Modelling the
 processor's choice after every float operation cost the long-mode translator three vector
