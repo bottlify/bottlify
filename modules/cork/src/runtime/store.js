@@ -66,7 +66,8 @@ export function createStore(state){
      * @type {Map<string, number>}
      */
     const takenHere = new Map();
-    const { batchInstances, checkedAt, counts, formableFrom, precisionAt, precisionFlags,
+    const { batchInstances, checkedAt, counts, formableAt, formableFrom, precisionAt,
+        precisionFlags,
         precisionOf, refused, regions, sharedModule, stampOf, stubPage, trace,
         translatable } = rt;
     // The store is opened (a directory store reads its index) while the host
@@ -349,6 +350,28 @@ export function createStore(state){
         return formRegion(together.bytes.stable, eip, { ...formHere, translatable: formable,
             shared: sharing, ...baseOf === undefined ? {} : { baseOf }, ...formedWith(told) });
     };
+    /** What a summary's region is looked at over (`regionOfSummary`), and formed by when asked.
+     * @type {import('./summary.js').StandsOver} */
+    const standsOver = { read, now: read, copy: copiesCode, formable: formableAt, form: region=>{
+        counts.storedFormed += region.stored === true ? 1 : 0;
+        return formAt(region.entry, region);
+    } };
+    /** The region a summary stands for, as the bytes are now; null where they are others.
+     * @param {number} entry @param {string} hash
+     * @param {import('./summary.js').RegionSummary} summary @param {number[] | undefined} stops
+     * @param {[number, number][] | undefined} bases
+     * @param {[number, number[]][] | undefined} targets */
+    const standing = (entry, hash, summary, stops, bases, targets)=>{
+        standsOver.now = readsHere();
+        const region = regionOfSummary(entry, hash, summary, standsOver);
+        if (region !== null)
+        {
+            region.stops = stops;
+            region.bases = bases;
+            region.targets = targets;
+        }
+        return region;
+    };
     /**
      * A long-mode register's value as the guest holds it now, below 4 GiB, else null: the
      * base of a switch's table set before the loop the region is entered in, which the
@@ -513,25 +536,12 @@ export function createStore(state){
         {
             return null;
         }
-        const region = regionOfSummary(eip, record.shape.hash, summary, {
-            read, now: readsHere(), copy: copiesCode,
-            formable: formableFrom(eip),
-            form: ()=>{
-                counts.storedFormed++;
-                return formAt(eip, record.shape);
-            },
-        });
+        const { hash, stops, bases, targets } = record.shape;
+        const region = standing(eip, hash, summary, stops, bases, targets);
         if (region !== null)
         {
             counts.takenUnformed++;
-            if (record.shape.stops !== undefined)
-            {
-                region.stops = record.shape.stops;
-            }
-            if (record.shape.bases !== undefined)
-            {
-                region.bases = record.shape.bases;
-            }
+            region.stored = true;
         }
         return region;
     };
@@ -1667,6 +1677,7 @@ export function createStore(state){
         relinkedElsewhere,
         modulesElsewhere,
         formAt,
+        standing,
         formNew,
         formTogether,
         unrunHulls,
