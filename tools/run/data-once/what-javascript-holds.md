@@ -54,6 +54,15 @@ Lines: of code, without comments, tests and generated guest code. Calls: places 
 
 The page and the log's thread hold 2.9 and 3.6 MB more, which are in the sums by part.
 
+## The price of a script that is only loaded
+
+Measured on a bare page (WebKitGTK 2.52.6, four workers alike, two runs): importing eight large DLLs, 815 KB of text,
+cost 3.7 and 4.9 MB a worker, 4.6 to 6.1 MB for each MB of text, before any function of them is called. By that price
+the 10.1 MB of text in the table above come to some 46 to 62 MB, reckoned. It is NOT TO BE ADDED to the 420: the text
+held twice, the cells and the first bytecode are in both. It is what a part costs for being there, so a part that leaves
+JavaScript whole gives back its compiled code and this: win32's 2,959 KB some 13 to 18 MB, OpenGL's 2,100 some 9 to 13,
+the emitter's 1,448 some 7 to 9, each over all the threads that load it.
+
 ## What is wrong or missing in it
 
 - One function's code holds what was inlined into it, so a part pays for others' small functions: Cellar's and the
