@@ -217,6 +217,20 @@
    "read": "The rows are the page's process, resident, with the frames the program has shown. The last reading is taken apart by what its mappings are: WebKit's allocator names none, so what is not a file, machine code or the bottle goes by the mapping's size; the JavaScript heaps, wasm's own tables and the engine's notes on our code are all in it. Real modules cost 2.6 bytes of the tab a byte of wasm compiled and 7.5 once all of it had run. With --gc a heap is a thread: `alive` small and `made` small mean garbage is not what fills the tab, and pauses are the engine's own. The run asks our engine for nothing until its last reading is taken. Switches of the engine go by the environment (JSC_useDFGJIT=0, JSC_useOMGJIT=0; without JSC_useBBQJIT the modules do not compile). Not in it: WebGPU, the GPU's process, OPFS, and how macOS compresses pages. Two runs differ by some 150 MB, and by how far the program came: set the frames beside."
   },
   {
+   "path": "tools/run/webkit-heaps.mjs",
+   "category": "run",
+   "kind": "instrument",
+   "browser": false,
+   "question": "How large is each worker's JavaScript heap in a WebKit tab, and what is alive in it, by class - without a switch and without asking the engine?",
+   "command": "node tools/run/webkit-heaps.mjs --pid N [--symbols FILE.debug] [--top 12]",
+   "tests": [
+    "tools/run/webkit-heaps.test.js"
+   ],
+   "sample": "heap 7fb2fd684000  1405 blocks, 21.9 MB resident; alive: objects 14.3, their fields 1.2; not marked: objects 2.7; blocks with nothing told 0.2\n   3.3 MB   27142  FunctionExecutable\n   2.1 MB   23352  UnlinkedFunctionExecutable\n   1.6 MB    8701  JSCellButterfly\n   1.2 MB   24554  JSFinalObject\n   1.1 MB   24596  Structure\n   1.0 MB    4847  FunctionCodeBlock\n   1.0 MB    4548  UnlinkedFunctionCodeBlock\n   0.9 MB   28931  JSArrowFunction\nheap 7fb266cfc000  173 blocks, 2.7 MB resident; alive: objects 1.1, their fields 0.3; not marked: objects 0.2; blocks with nothing told 0.1\nheap 7fb282b99000  159 blocks, 2.3 MB resident; alive: objects 1.2, their fields 0.0; not marked: objects 0.2; blocks with nothing told 0.1\nheap 7fb2fd400000  128 blocks, 1.8 MB resident; alive: objects 0.8, their fields 0.1; not marked: objects 0.2; blocks with nothing told 0.1\nheap 7fb2fd6a4000  94 blocks, 1.4 MB resident; alive: objects 0.5, their fields 0.0; not marked: objects 0.2; blocks with nothing told 0.1",
+   "source": "window.exe idle 15 s in WebKitGTK 2.52.6, dev c898c71ff, Cellar 70ff01c5, minified, a bottle of 512 MB, one executor; --top 8, the classes of the first heap alone kept; 2026-12-25",
+   "read": "One heap a machine, a worker's or the page's, the largest first. Resident is what its blocks take; the difference to what is alive is room the engine keeps. Fields are arrays and properties, whose owner is not told. FunctionExecutable and UnlinkedFunctionExecutable are functions loaded, called or not; FunctionCodeBlock those called. The pid is the tab's (WebKitWebProcess); the symbols are the distribution's debug package of the same version (Ubuntu: ddebs.ubuntu.com, libjavascriptcoregtk-6.0-1-dbgsym). What lies outside the heaps - malloc, source text, wasm - is not here."
+  },
+  {
    "path": "tools/run/text-look.mjs",
    "category": "run",
    "browser": true,
@@ -782,8 +796,8 @@
    "source": "node tools/bench/turn-bench.mjs, Node 24.24.0, a 4-core VM with other work on it, 2026-12-24",
    "read": "Microseconds of the scheduler alone, two threads ready, a third blocked, the rest ended. A line that grows from left to right is a walk over every thread in a turn; the numbers are this machine's. --root measures another checkout.",
    "kind": "instrument"
-   },
-   {
+  },
+  {
    "path": "tools/bench/memory-road.mjs",
    "category": "bench",
    "browser": false,
@@ -2916,7 +2930,8 @@
    "question": "A program that reads a file by 4 KB into its heap and writes each piece to another, for ever",
    "command": "",
    "tests": []
-  },  {
+  },
+  {
    "path": "tools/fixtures/load-rounds-program.mjs",
    "category": "fixtures",
    "kind": "fixture",
