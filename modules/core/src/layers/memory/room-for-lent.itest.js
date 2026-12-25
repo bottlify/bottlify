@@ -136,6 +136,13 @@ test('and in the middle of a record, where nothing can be sent, what was lent is
             });
             assert.equal(host.readPhysical(AWAY, 1)[0], 7);
             assert.equal(sent, 0, 'half a call is never played');
+            const { roomCopies, roomCopiedLends, roomCopiedBytes } = lender.diagnostics();
+            assert.equal(roomCopies, 1);
+            assert.ok(roomCopiedLends > 0 && roomCopiedLends < lends.length);
+            assert.equal(roomCopiedBytes, roomCopiedLends * F);
+            lender.reader.send?.();
+            assert.equal(lender.diagnostics().roomCopiedLends, roomCopiedLends,
+                'another look copies nothing again');
             // The record ends, and the played side reads each lend, from where it lies by now.
             const memory = createInPlace({ borrower: createBorrower(lending,
                 address=>host.placed(address), openMemory(run.memory)), forward: ()=>{} });
