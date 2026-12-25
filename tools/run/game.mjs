@@ -94,7 +94,7 @@ import { describeNeed, describeWakes,
     describeMappings,
     describeMemoryRoad, describeSoundTaken, describeTabMemory,
     describeWriteWatch, describeTogether, describeOpenings, describeTakenOff, takenOff,
-    describeLongAnswers, describeReadSwitches, liveWriteWatch, parseWriteWatches } from '../lib/run-report.mjs';
+    describeLongAnswers, describeReadSwitches, liveWriteWatch, parseWriteWatches, untold } from '../lib/run-report.mjs';
 import { openBundle } from '../lib/btl.mjs';
 import { placementOf } from '../../modules/installer/src/prefix.js';
 import { windowsVersion } from '../../modules/core/src/layers/win32/kernel32/versions.js';
@@ -1476,9 +1476,11 @@ function describe(result, context, calls, symbols){
         const series = /** @type {any[]} */ (result.series ?? []);
         const half = series[Math.floor(series.length / 2)];
         say(`    ${describeTakenOff('the run', takenOff({ own, remotes: (executors.remotes ?? [])
-            .map((/** @type {any} */ one)=>({ index: one.index,
-                slicesMs: one.spent?.slicesMs ?? null,
-                answerWaitMs: one.spent?.answerWaitMs ?? null })) }))}`);
+            .map((/** @type {any} */ one)=>{
+                const spent = untold(one) === null ? one.spent : null;
+                return { index: one.index, slicesMs: spent?.slicesMs ?? null,
+                    answerWaitMs: spent?.answerWaitMs ?? null };
+            }) }))}`);
         if (series.length > 2)
         {
             // Its load and its play are not one figure.
@@ -1489,9 +1491,10 @@ function describe(result, context, calls, symbols){
         for (const one of executors.remotes ?? [])
         {
             const spent = one.spent;
-            if (!spent || one.retired === null)
+            const why = untold(one);
+            if (why !== null)
             {
-                say(`    e${one.index}: ${one.answer ?? 'not answered yet'}`);
+                say(`    e${one.index}: ${why}`);
                 continue;
             }
             if (one.unanswered)

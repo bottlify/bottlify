@@ -19,7 +19,7 @@ import { describeBatchRooms, describeBuffers, describeCauses, describeFrames, de
     describeWatchedLeft, describeSpoiled, describeStart, describeStoreModules, describeStoresOnCode,
     describeStretches, describeTabMemory, describeTogether, describeWriteWatch, liveWriteWatch,
     describeOpenings, describeTakenOff, takenOff,
-    parseWriteWatches } from './run-report.mjs';
+    parseWriteWatches, untold } from './run-report.mjs';
 
 const MIB = 1024 * 1024;
 
@@ -658,4 +658,16 @@ test('the switches of reads are told by reason with those that came back', ()=>{
         holed: { switched: 2, returned: 1 } } }),
     'reads gone over to tested: faulted 1, came back 0; holed 2, came back 1');
     assert.match(describeReadSwitches({}), /by reason not measured$/);
+});
+
+test('an executor whose last answer is of its first second is not measured, and not at zero', ()=>{
+    const unanswered = 'not answered yet: asked 5623 ms ago, a slice out on it';
+    const early = { spent: { wallMs: 1100 }, retired: 0, unanswered, answeredMsAgo: 130_600 };
+    assert.equal(untold(early), `not measured: its last report ${unanswered}; the one before is of`
+        + ' its first 1.1 s alone');
+    assert.equal(untold({ ...early, spent: { wallMs: 126_900 }, answeredMsAgo: 300 }), null,
+        'one a moment old is of the run');
+    assert.equal(untold({ spent: { wallMs: 126_900 }, retired: 0 }), null, 'as is one answered');
+    assert.equal(untold({ spent: null, retired: null, answer: 'not answered yet: x' }),
+        'not answered yet: x');
 });

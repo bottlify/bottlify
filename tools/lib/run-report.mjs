@@ -1208,3 +1208,22 @@ export function describeNoRoom(said, { memory, machine }){
             ? `--machine MB, all its processes and its cache together (now ${machine})`
             : `--memory MB, the RAM they all lie in (now ${ram})`}`;
 }
+
+/**
+ * Why an executor's figures say nothing of a run, null where they do. One in a slice as the run
+ * ended answers with the report before, which may be of its first second: its zeros were read
+ * as an executor that did nothing, where the game's own thread had run on it.
+ *
+ * @param {{ spent?: { wallMs: number } | null, retired?: number | null, answer?: string,
+ *     unanswered?: string, answeredMsAgo?: number }} one
+ * @returns {string | null}
+ */
+export function untold({ spent, retired, answer, unanswered, answeredMsAgo = 0 }){
+    if (!spent || retired === null || retired === undefined)
+    {
+        return answer ?? 'not answered yet';
+    }
+    return unanswered !== undefined && answeredMsAgo > spent.wallMs
+        ? `not measured: its last report ${unanswered}; the one before is of its first ${
+            (spent.wallMs / 1000).toFixed(1)} s alone` : null;
+}
