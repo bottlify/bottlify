@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { runWords } from './placed-words.js';
 import { tableViews } from './table-views.js';
 
 const F = 65536;
@@ -27,6 +28,8 @@ test('a memory has one set of views, made again only for a place past their end'
     views.doubles[3 * 8192 - 1] = 1;
     assert.equal(new Float64Array(memory.buffer)[3 * 8192 - 1], 1);
     assert.equal(views.signed.buffer, views.doubles.buffer, 'one buffer for all of them');
+    assert.equal(views.words.buffer, views.doubles.buffer);
+    assert.equal(runWords({ memory })(5), views.words, 'the words of a run are these');
     assert.throws(()=>views.reach(4 * F), RangeError);
     assert.equal(views.doubles[3 * 8192 - 1], 1, 'a refusal leaves them as they were');
     const other = new WebAssembly.Memory({ initial: 1, maximum: 8, shared: true });
