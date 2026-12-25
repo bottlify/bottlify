@@ -1522,7 +1522,7 @@ export function createThreadingFunctions(host){
             sig: 'BOOL CompareObjectHandles(HANDLE hFirstObjectHandle, HANDLE hSecondObjectHandle)',
             /** @param {number[]} args */
             handler: ([first, second])=>{
-                const [one, other] = [object(first >>> 0), object(second >>> 0)];
+                const [one, other] = [object(first), object(second)];
                 if (one && one === other)
                 {
                     return 1;

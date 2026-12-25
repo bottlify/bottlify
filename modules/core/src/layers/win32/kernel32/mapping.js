@@ -1216,7 +1216,9 @@ export function createMappingFunctions(host){
                 + 'ULONG AllocationAttributes, HANDLE FileHandle)',
             /** @param {number[]} args */
             handler: ([out, access, attributes, maximum, page, flags, file])=>{
-                if (wholeAddress(out) === 0)
+                const [outAt, namedAt, maximumAt] = [wholeAddress(out),
+                    wholeAddress(attributes), wholeAddress(maximum)];
+                if (outAt === 0)
                 {
                     return STATUS.ACCESS_VIOLATION;
                 }
@@ -1230,21 +1232,21 @@ export function createMappingFunctions(host){
                     return STATUS.ACCESS_DENIED;
                 }
                 // OBJECT_ATTRIBUTES.ObjectName, its third field of a pointer's width.
-                if (wholeAddress(attributes) !== 0
-                    && guest.ptr(wholeAddress(attributes) + 2 * (host.pointerSize ?? 4)) !== 0)
+                if (namedAt !== 0
+                    && guest.ptr(namedAt + 2 * (host.pointerSize ?? 4)) !== 0)
                 {
                     host.divergence?.('NtCreateSection',
                         'a named section is made without its name');
                 }
-                const size = wholeAddress(maximum) === 0 ? [0, 0]
-                    : [guest.u32(wholeAddress(maximum) + 4), guest.u32(wholeAddress(maximum))];
+                const size = maximumAt === 0 ? [0, 0]
+                    : [guest.u32(maximumAt + 4), guest.u32(maximumAt)];
                 return settle(makeSection(opened ? opened.node : null, page & PAGE_MASK,
                     flags || SEC_COMMIT, size[0], size[1]), made=>{
                     if ('status' in made)
                     {
                         return made.status;
                     }
-                    guest.setPtr(wholeAddress(out),
+                    guest.setPtr(outAt,
                         openSection(made, mappedAccess('mapping', access)));
                     return STATUS.SUCCESS;
                 });
