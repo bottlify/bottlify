@@ -1892,6 +1892,10 @@ function describe(result, context, calls, symbols){
             say(`      heaviest buffer kinds: ${gpuHeld.heaviestBufferKinds.join(', ') || 'none'}`);
             const kinds = gpuHeld.heaviestTextureKinds.join(', ') || 'none';
             say(`      heaviest texture kinds: ${kinds}`);
+            // The browser's graphics process holds its half of each until the collector comes.
+            say(`      with no destroy(), alive of made: ${gpuHeld.byCollector
+                ? Object.entries(gpuHeld.byCollector).map(([kind, one])=>
+                    `${kind} ${one.alive} of ${one.made}`).join(', ') : 'not measured'}`);
             // Those that waited say how many a load asked for in one go.
             say(`      shader modules: ${gpuHeld.shaders ? `${gpuHeld.shaders.builds} made,`
                 + ` ${gpuHeld.shaders.reused} asked for again, at most`
@@ -1903,6 +1907,13 @@ function describe(result, context, calls, symbols){
                 + ` generations; misses by what they met first: ${Object.entries(
                     groups.missedFor).map(([kind, count])=>`${kind} ${count}`).join(', ')
                     || 'none'}` : '      bind groups: not measured');
+            // A load shows no frame: its texels are memory until the GPU has taken them.
+            const under = gpuHeld.uploadsUnderWay;
+            say(under ? `      texture uploads under way: at most ${mb(under.mostFlying)} MB`
+                + ` submitted and not done, ${mb(under.mostLoose)} MB with no submit between;`
+                + ` ${under.submits} submits of their own, ${under.waits} waits for the GPU;`
+                + ` staging buffers at most ${mb(gpuHeld.holders?.staging?.peakBytes ?? NaN)} MB`
+                : '      texture uploads under way: not measured');
             // Copies through a view mean the run's memory was not opted into one buffer.
             const copies = gpuHeld.copies;
             say(copies ? `      copies past 64 bytes: ${copies.within} within one buffer,`

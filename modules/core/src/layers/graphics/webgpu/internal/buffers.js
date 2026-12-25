@@ -218,6 +218,9 @@ export function createCarries(device){
     };
 }
 
+/** No bytes: a buffer never locked, a lease not filled. */
+const EMPTY = new Uint8Array(0);
+
 /** The most bytes a lease is written, or a buffer read, one by one. */
 const MOVED_BY_ONE = 256;
 
@@ -228,7 +231,7 @@ const MOVED_BY_ONE = 256;
 class Lease {
     constructor(){
         /** @type {Uint8Array} */
-        this.bytes = new Uint8Array(0);
+        this.bytes = EMPTY;
         this.offset = 0;
         this.length = 0;
         this.flags = 0;
@@ -274,113 +277,106 @@ class Lease {
     }
 }
 
-/** Each dynamic buffer's number, which its diagnostics name it by beside a label others share. */
-let nextDynamicId = 1;
-
 /**
- * @param {Object} options
- * @param {import('../contract.js').GpuDeviceLike} options.device
- * @param {import('../contract.js').GpuQueueLike} options.queue
- * @param {number} options.size
- * @param {number} options.usage
- * @param {string} [options.label]
- * @param {number} [options.alignment]
- * @param {(label: string, bytes: number)=>void} [options.onUpload]
- * @param {(backing: Backing)=>void} [options.carry]  Takes the GPU copy a rename
+ * @typedef {Object} DynamicBufferOptions
+ * @property {import('../contract.js').GpuDeviceLike} device
+ * @property {import('../contract.js').GpuQueueLike} queue
+ * @property {number} size
+ * @property {number} usage
+ * @property {string} [label]
+ * @property {number} [alignment]
+ * @property {(label: string, bytes: number)=>void} [onUpload]
+ * @property {(backing: Backing)=>void} [carry]  Takes the GPU copy a rename
  *     that keeps the contents needs; without it, the whole buffer is resent.
- * @param {boolean} [options.keep]  False for a buffer whose draws read only
+ * @property {boolean} [keep]  False for a buffer whose draws read only
  *     what was written since its last DISCARD -- a renderer's own scratch
  *     ring: a rename then carries nothing over and resends nothing.
- * @param {import('../../../cache/scratch.js').Scratch} [options.room]  Where its
+ * @property {import('../../../cache/scratch.js').Scratch} [room]  Where its
  *     copy on the processor lies, in the run's cache: held at the first lock,
  *     zero; `NoRoom` thrown there where the cache has none. Not needed by a
  *     buffer with a `source` or `gpuOnly`.
- * @param {boolean} [options.gpuOnly]  A buffer with no shadow on the
+ * @property {boolean} [gpuOnly]  A buffer with no shadow on the
  *     processor. The GPU writes it, or a full upload replaces its bytes.
- * @param {()=>Uint8Array} [options.source]  The caller's own whole copy of the
+ * @property {()=>Uint8Array} [source]  The caller's own whole copy of the
  *     contents (an OpenGL buffer object's store), read where it lies: no
  *     shadow is kept, a lock's `data` is a view on it, and what an unlock names
  *     goes to the queue at once - the caller may change its copy after, and
  *     the queue keeps the bytes as they were at the unlock.
- * @param {() => number} [options.sourceSize]  The store's length when its room can be
+ * @property {() => number} [sourceSize]  The store's length when its room can be
  *     larger. A rename sends only the store, padded through its last word.
- * @param {{ frame: number, sameOver: number, sameOverBytes: number }} [options.copied]
+ * @property {{ frame: number, sameOver: number, sameOverBytes: number }} [copied]
  *     what a backend counts over its buffers that keep a copy: the bytes written into the
  *     copies this frame, and the writes, with their bytes, over what a draw not submitted
  *     reads that changed none of it
- * @param {{ presents: number, submits: number, aside: number }} [options.frames]  The frames
+ * @property {{ presents: number, submits: number, aside: number }} [frames]  The frames
  *     presented and submitted, counted once for every buffer of a backend; without
  *     it the buffer counts its own `markPresent` and `endFrame` calls.
- * @param {(buffer: any)=>void} [options.touched]  Told each time the buffer comes
+ * @property {(buffer: any)=>void} [touched]  Told each time the buffer comes
  *     to have work at the frame's end -- bytes to flush, a draw that read it, a
  *     backing retired: the frame's end then visits it, and not every buffer the
  *     run ever made.
- * @returns {any}
  */
-export function createDynamicBuffer(options){
-    const id = nextDynamicId++;
-    const alignment = options.alignment === undefined ? UPLOAD_ALIGNMENT : options.alignment;
-    const label = options.label === undefined ? 'buffer' : options.label;
-    // The shadow copy is padded so an outward-aligned upload of the tail cannot
-    // run past the allocation.
-    const capacity = Math.ceil(options.size / alignment) * alignment;
-    const source = options.source;
-    /** @type {Uint8Array} the copy on the processor, held from the first lock to the release */
-    let shadow = new Uint8Array(0);
-    const shadowed = ()=>{
-        if (shadow.length === 0 && capacity > 0)
-        {
-            if (!options.room)
-            {
-                throw new TypeError(`"${label}" is handed no room in the run cache for its bytes`);
-            }
-            shadow = options.room.bytes(capacity).fill(0);
-        }
-        return shadow;
-    };
-    const content = source ?? shadowed;
 
+/** Each dynamic buffer's number, which its diagnostics name it by beside a label others share. */
+let nextDynamicId = 1;
+
+/** The range a flush writes, filled again by each. */
+const flushed = { start: 0, end: 0 };
+
+/** The buffer a visit of guest runs puts bytes into, and where in it they begin.
+ * @type {DynamicBuffer | null} */
+let placing = null;
+let placedAt = 0;
+/** @param {Uint8Array} part @param {number} at @param {number} run @param {number} first */
+const place = (part, at, run, first)=>placing?.put(part, at, run, placedAt, first);
+
+/**
+ * A buffer the program writes and draws read. A class, its state in fields: a program has
+ * thousands, and as an object of functions each held some thirty of its own.
+ */
+class DynamicBuffer {
+    #options;
+    #alignment;
+    #capacity;
+    // The copy on the processor, held from the first lock to the release.
+    /** @type {Uint8Array} */
+    #shadow = EMPTY;
     // The device owns one backing per outstanding version. Renames
     // retire them in frame order, so only the oldest need be checked.
     /** @type {Backing[]} */
-    const retired = [];
+    #retired = [];
     // A backend's frames when it counts them for all its buffers, else this
     // buffer's own.
-    const frames = options.frames ?? { presents: 0, submits: 0, aside: 0 };
-    const own = options.frames === undefined;
-    /** @type {any} */
-    let self = null;
-    const touch = ()=>options.touched?.(self);
-    const copied = options.room ? options.copied : undefined;
-    let generation = 0;
-    let renames = 0;
-    /** Its writes, counted round 32 bits (`changes`). */
-    let changes = 0;
+    #frames;
+    #copied;
+    #generation = 0;
+    #renames = 0;
+    #changes = 0;
     // The submits counted at the last rename, and the spares given back.
-    let renamedAt = 0;
-    let sparesFreed = 0;
+    #renamedAt = 0;
+    #sparesFreed = 0;
     // Count trips to the GPU process separately from the bytes sent.
-    let writes = 0;
-    let written = 0;
-    let discards = 0;
-    let hazards = 0;
+    #writes = 0;
+    #written = 0;
+    #discards = 0;
+    #hazards = 0;
     // NOOVERWRITE locks over bytes a draw not yet submitted reads.
-    let overwrites = 0;
-    let lockedBytes = 0;
+    #overwrites = 0;
+    #lockedBytes = 0;
     // The bytes unlocks and rewrites named, each counted where it fell: against
     // `written`, how much the one span a flush sends adds between them.
-    let marked = 0;
-    let locks = 0;
-    let wholeLocks = 0;
-    let dirtyStart = -1;
-    let dirtyEnd = -1;
+    #marked = 0;
+    #locks = 0;
+    #wholeLocks = 0;
+    #dirtyStart = -1;
+    #dirtyEnd = -1;
     // The frame (counted in presents) of the last draw recorded to read the
     // live backing. Until that frame is submitted, a lock that would overwrite
     // bytes such a draw still reads has to rename; otherwise the write can go
     // into the backing in place. A frame number and not a flag: the frame a
     // submit ends is not always the one being recorded, which may have read
     // the backing already.
-    let readIn = -1;
+    #readIn = -1;
     // The byte ranges of the live backing that draws not yet submitted read,
     // each with the frame of its last reader: sorted, and merged where they
     // touch. NOOVERWRITE promises only that the bytes the GPU still reads are
@@ -389,91 +385,150 @@ export function createDynamicBuffer(options){
     // before. A program that wraps its ring with DISCARD, draws bytes it wrote
     // before the wrap and then reaches them again in the same frame relies on
     // that; a lock over such a range renames instead.
-    // The first `readCount` records are the ranges; the rest wait to be filled again.
+    // The first `#readCount` records are the ranges; the rest wait to be filled again.
     /** @type {{ start: number, end: number, frame: number }[]} */
-    const reads = [];
-    let readCount = 0;
+    #reads = [];
+    #readCount = 0;
     /** @type {any} */
-    let held = null;
-    /** The buffer's one lease (`BufferLock`), filled again by each lock. */
-    const lease = new Lease();
+    #held = null;
+    /** Its one lease (`BufferLock`), filled again by each lock: none before the first.
+     * @type {Lease | null} */
+    #lease = null;
+    /** @type {Backing} */
+    #live;
+    #exposed = false;
+    #id = nextDynamicId++;
+    /** Whether its backend's list of buffers touched this frame holds it (`touched`). */
+    touched = false;
+    /** @param {DynamicBufferOptions} options */
+    constructor(options){
+        this.#options = options;
+        this.size = options.size;
+        this.label = options.label ?? 'buffer';
+        this.#alignment = options.alignment ?? UPLOAD_ALIGNMENT;
+        // The shadow copy is padded so an outward-aligned upload of the tail cannot
+        // run past the allocation.
+        this.#capacity = Math.ceil(options.size / this.#alignment) * this.#alignment;
+        this.#frames = options.frames ?? { presents: 0, submits: 0, aside: 0 };
+        this.#copied = options.room ? options.copied : undefined;
+        this.#live = this.#allocate();
+    }
 
-    /** The record at `from` moved to `to`, those between a place back. @param {number} from @param {number} to */
-    const moveRead = (from, to)=>{
-        const moved = reads[from];
+    get #content(){
+        const { source } = this.#options;
+        return source ? source() : this.#shadowed();
+    }
+
+    #touch(){
+        this.#options.touched?.(this);
+    }
+
+    /** @returns {Backing} */
+    #allocate(){
+        const { device, usage, carry } = this.#options;
+        return {
+            gpu: device.createBuffer({
+                label: `${this.label}#${this.#generation++}`,
+                size: this.#capacity,
+                usage: carry ? usage | COPY_SRC : usage,
+            }),
+            at: -1, size: this.#capacity, from: null, next: null, start: 0, end: 0, more: null,
+        };
+    }
+
+    #shadowed(){
+        if (this.#shadow.length === 0 && this.#capacity > 0)
+        {
+            if (!this.#options.room)
+            {
+                throw new TypeError(`"${this.label}" is handed no room in the run cache for its`
+                    + ' bytes');
+            }
+            this.#shadow = this.#options.room.bytes(this.#capacity).fill(0);
+        }
+        return this.#shadow;
+    }
+
+    /**
+     * The record at `from` moved to `to`, those between a place back.
+     *
+     * @param {number} from @param {number} to
+     */
+    #moveRead(from, to){
+        const moved = this.#reads[from];
         const step = from < to ? 1 : -1;
         for (let at = from; at !== to; at += step)
         {
-            reads[at] = reads[at + step];
+            this.#reads[at] = this.#reads[at + step];
         }
-        reads[to] = moved;
-    };
+        this.#reads[to] = moved;
+    }
 
     /** @param {number} start @param {number} end */
-    const noteRead = (start, end)=>{
-        const frame = frames.presents;
+    #noteRead(start, end){
+        const frame = this.#frames.presents;
         // Draws mostly read ranges at or past the last one, so the search
         // starts from the end.
-        let at = readCount;
-        while (at > 0 && reads[at - 1].start > start)
+        let at = this.#readCount;
+        while (at > 0 && this.#reads[at - 1].start > start)
         {
             at--;
         }
-        if (at > 0 && reads[at - 1].end >= start)
+        if (at > 0 && this.#reads[at - 1].end >= start)
         {
             at--;
         }
-        else if (at === readCount || reads[at].start > end)
+        else if (at === this.#readCount || this.#reads[at].start > end)
         {
             // It touches no range: a record of its own, one let go before where there is one.
-            if (readCount === reads.length)
+            if (this.#readCount === this.#reads.length)
             {
-                reads.push({ start: 0, end: 0, frame: 0 });
+                this.#reads.push({ start: 0, end: 0, frame: 0 });
             }
-            moveRead(readCount++, at);
-            reads[at].start = start;
-            reads[at].end = end;
+            this.#moveRead(this.#readCount++, at);
+            this.#reads[at].start = start;
+            this.#reads[at].end = end;
         }
         // Into the first range it touches, in place, the others it reaches with it.
-        const merged = reads[at];
+        const merged = this.#reads[at];
         merged.start = Math.min(merged.start, start);
         merged.end = Math.max(merged.end, end);
         merged.frame = frame;
-        while (at + 1 < readCount && reads[at + 1].start <= merged.end)
+        while (at + 1 < this.#readCount && this.#reads[at + 1].start <= merged.end)
         {
-            merged.end = Math.max(merged.end, reads[at + 1].end);
-            moveRead(at + 1, --readCount);
+            merged.end = Math.max(merged.end, this.#reads[at + 1].end);
+            this.#moveRead(at + 1, --this.#readCount);
         }
-    };
+    }
 
     /** @param {number} start @param {number} end */
-    const readUnsubmitted = (start, end)=>{
-        for (let at = 0; at < readCount && reads[at].start < end; at++)
+    #readUnsubmitted(start, end){
+        for (let at = 0; at < this.#readCount && this.#reads[at].start < end; at++)
         {
-            if (reads[at].end > start && reads[at].frame >= frames.submits)
+            if (this.#reads[at].end > start && this.#reads[at].frame >= this.#frames.submits)
             {
                 return true;
             }
         }
         return false;
-    };
+    }
 
     /**
      * Whether `bytes` at `offset` are others than a draw not submitted yet reads there.
      *
      * @param {number} offset @param {Uint8Array} bytes
      */
-    const changesRead = (offset, bytes)=>{
+    #changesRead(offset, bytes){
         const end = offset + bytes.length;
-        for (let at = 0; at < readCount && reads[at].start < end; at++)
+        for (let at = 0; at < this.#readCount && this.#reads[at].start < end; at++)
         {
-            if (reads[at].frame < frames.submits)
+            if (this.#reads[at].frame < this.#frames.submits)
             {
                 continue;
             }
-            const now = content();
-            const to = Math.min(reads[at].end, end);
-            for (let k = Math.max(reads[at].start, offset); k < to; k++)
+            const now = this.#content;
+            const to = Math.min(this.#reads[at].end, end);
+            for (let k = Math.max(this.#reads[at].start, offset); k < to; k++)
             {
                 if (now[k] !== bytes[k - offset])
                 {
@@ -482,59 +537,123 @@ export function createDynamicBuffer(options){
             }
         }
         return false;
-    };
+    }
 
-    /** The live backing was written there: the next flush sends it. */
-    const rewritten = (/** @type {number} */ offset, /** @type {number} */ length)=>{
-        changes = (changes + 1) | 0;
-        marked += length;
-        if (copied)
+    /**
+     * The live backing was written there: the next flush sends it.
+     *
+     * @param {number} offset @param {number} length
+     */
+    #rewritten(offset, length){
+        this.#changes = (this.#changes + 1) | 0;
+        this.#marked += length;
+        if (this.#copied)
         {
-            copied.frame += length;
+            this.#copied.frame += length;
         }
-        dirtyStart = dirtyStart < 0 ? offset : Math.min(dirtyStart, offset);
-        dirtyEnd = Math.max(dirtyEnd, offset + length);
-        touch();
-    };
+        this.#dirtyStart = this.#dirtyStart < 0 ? offset : Math.min(this.#dirtyStart, offset);
+        this.#dirtyEnd = Math.max(this.#dirtyEnd, offset + length);
+        this.#touch();
+    }
 
-    /** @returns {Backing} */
-    const allocate = ()=>({
-        gpu: options.device.createBuffer({
-            label: `${label}#${generation++}`,
-            size: capacity,
-            usage: options.carry ? options.usage | COPY_SRC : options.usage,
-        }),
-        at: -1, size: capacity, from: null, next: null, start: 0, end: 0, more: null,
-    });
-    let live = allocate();
-    let exposed = false;
+    #rename(){
+        // Whatever is still dirty belongs to the generation being retired: draws
+        // already recorded read that buffer object, not the new one.
+        this.flush();
+        const old = this.#live;
+        old.at = this.#frames.presents;
+        this.#retired.push(old);
+        this.#frames.aside += this.size;
+        this.#touch();
+        // A draw recorded before a rename must still see its original
+        // backing until its frame has reached the queue.
+        const ready = this.#retired[0].at < this.#frames.submits ? this.#retired.shift() : null;
+        this.#live = ready ?? this.#allocate();
+        this.#renames++;
+        this.#renamedAt = this.#frames.submits;
+        // Nothing has read the replacement yet.
+        this.#readIn = -1;
+        this.#readCount = 0;
+        if (this.#options.keep === false)
+        {
+            return;
+        }
+        if (this.#options.carry)
+        {
+            // Before the first upload both backings read as zero.
+            // Once the device has seen one it may have written it itself.
+            if (this.#written === 0 && !this.#exposed)
+            {
+                return;
+            }
+            this.#live.from = old.gpu;
+            this.#live.start = this.#live.end = 0;
+            this.#live.more = this.#live.next = null;
+            this.#options.carry(this.#live);
+            return;
+        }
+        this.#dirtyStart = 0;
+        this.#dirtyEnd = this.#capacity;
+    }
 
-    /** Where in the buffer what `replace` puts there begins. */
-    let placed = 0;
-    /** @param {Uint8Array} part @param {number} at @param {number} run @param {number} first */
-    const upload = (part, at, run, first)=>{
-        options.queue.writeBuffer(live.gpu, placed + first * alignment, part, at, run);
-        writes++;
-    };
+    /** @param {number} offset @param {number} length @param {number} flags */
+    #begin(offset, length, flags){
+        const renamesBefore = this.#renames;
+        if (this.#held)
+        {
+            throw new Error(`Buffer "${this.label}" is already locked`);
+        }
+        if (!(length > 0) || offset < 0 || offset + length > this.size)
+        {
+            throw new Error(
+                `Lock of ${length} bytes at ${offset} is out of range for "${this.label}"`
+                + ` (${this.size} bytes)`);
+        }
+        if (flags & LockFlags.DISCARD)
+        {
+            this.#discards++;
+            this.#rename();
+        }
+        else if (flags & LockFlags.RENAME)
+        {
+            this.#rename();
+        }
+        else if (!(flags & LockFlags.NOOVERWRITE) && this.#readIn >= this.#frames.submits)
+        {
+            // The guest may overwrite bytes an unsubmitted draw still reads.
+            this.#hazards++;
+            this.#rename();
+        }
+        else if (this.#readCount > 0 && this.#readUnsubmitted(offset, offset + length))
+        {
+            this.#overwrites++;
+            this.#rename();
+        }
+        this.#locks++;
+        if (offset === 0 && length === this.size)
+        {
+            this.#wholeLocks++;
+        }
+        return this.#renames !== renamesBefore;
+    }
 
-    /** The range a flush writes, filled again by each. */
-    const flushed = { start: 0, end: 0 };
-    const flush = ()=>{
-        if (dirtyStart < 0)
+    flush(){
+        if (this.#dirtyStart < 0)
         {
             return 0;
         }
-        const range = alignOutward(dirtyStart, dirtyEnd, alignment, flushed);
-        let bytes = Math.min(range.end, capacity) - range.start;
-        const data = content();
+        const range = alignOutward(this.#dirtyStart, this.#dirtyEnd, this.#alignment, flushed);
+        let bytes = Math.min(range.end, this.#capacity) - range.start;
+        const data = this.#content;
         // Past a source's last whole word: its partial word from the padded
         // tail, and nothing beyond it, which no draw of the caller's reads.
         // A shadow still holds the previous draw's bytes when the caller has resized its store.
-        const length = source && options.sourceSize ? options.sourceSize() : data.length;
-        const whole = Math.min(range.start + bytes, length - length % alignment);
+        const { source, sourceSize } = this.#options;
+        const length = source && sourceSize ? sourceSize() : data.length;
+        const whole = Math.min(range.start + bytes, length - length % this.#alignment);
         if (whole > range.start)
         {
-            options.queue.writeBuffer(live.gpu, range.start, data, range.start,
+            this.#options.queue.writeBuffer(this.#live.gpu, range.start, data, range.start,
                 whole - range.start);
         }
         if (whole < range.start + bytes)
@@ -542,473 +661,407 @@ export function createDynamicBuffer(options){
             bytes = whole - range.start;
             if (length > whole)
             {
-                const padded = paddedTail(data, whole, alignment, length);
-                options.queue.writeBuffer(live.gpu, whole, padded, 0, alignment);
-                bytes += alignment;
+                const padded = paddedTail(data, whole, this.#alignment, length);
+                this.#options.queue.writeBuffer(this.#live.gpu, whole, padded, 0, this.#alignment);
+                bytes += this.#alignment;
             }
         }
-        writes++;
-        written += bytes;
-        if (live.from && bytes > 0)
+        this.#writes++;
+        this.#written += bytes;
+        if (this.#live.from && bytes > 0)
         {
-            wrote(live, range.start, range.start + bytes);
+            wrote(this.#live, range.start, range.start + bytes);
         }
-        dirtyStart = -1;
-        dirtyEnd = -1;
-        if (options.onUpload)
+        this.#dirtyStart = -1;
+        this.#dirtyEnd = -1;
+        if (this.#options.onUpload)
         {
-            options.onUpload(label, bytes);
+            this.#options.onUpload(this.label, bytes);
         }
         return bytes;
-    };
+    }
 
-    const rename = ()=>{
-        // Whatever is still dirty belongs to the generation being retired: draws
-        // already recorded read that buffer object, not the new one.
-        flush();
-        const old = live;
-        old.at = frames.presents;
-        retired.push(old);
-        frames.aside += options.size;
-        touch();
-        // A draw recorded before a rename must still see its original
-        // backing until its frame has reached the queue.
-        const ready = retired[0].at < frames.submits ? retired.shift() : null;
-        live = ready ?? allocate();
-        renames++;
-        renamedAt = frames.submits;
-        // Nothing has read the replacement yet.
-        readIn = -1;
-        readCount = 0;
-        if (options.keep === false)
+    /**
+     * A run of guest bytes into the live backing, `first` words past `base`: one of `replace`'s.
+     *
+     * @param {Uint8Array} part @param {number} at @param {number} run
+     * @param {number} base @param {number} first
+     */
+    put(part, at, run, base, first){
+        this.#options.queue.writeBuffer(this.#live.gpu, base + first * this.#alignment, part, at,
+            run);
+        this.#writes++;
+    }
+
+    get gpu(){
+        this.#exposed = true;
+        return this.#live.gpu;
+    }
+
+    /**
+     * Whether the frame's end has work for it: a retired backing waiting
+     * for its frame's submit to come back to the pool, or spares waiting
+     * to go back to the GPU.
+     */
+    get retiring(){
+        return this.#retired.length > 0;
+    }
+
+    /** Another number after every write: whether what was read of its bytes still stands. */
+    get changes(){
+        return this.#changes;
+    }
+
+    get renames(){
+        return this.#renames;
+    }
+
+    /** What it holds: the live backing's bytes, its copy on the processor, its spares. */
+    get held(){
+        return { capacity: this.#capacity, shadow: this.#shadow.length,
+            spares: this.#retired.length, sparesFreed: this.#sparesFreed };
+    }
+
+    /**
+     * @param {number} offset
+     * @param {number} length
+     * @param {number} flags
+     * @returns {import('../contract.js').BufferLock}
+     */
+    lock(offset, length, flags){
+        const renamed = this.#begin(offset, length, flags);
+        const lease = this.#lease ??= new Lease();
+        lease.fill(this.#content, offset, length, flags, renamed);
+        this.#held = lease;
+        return lease;
+    }
+
+    /**
+     * Before the bytes of a lock held are written: a draw made inside it keeps what it
+     * read, the backing renamed under it as for a lock taken now.
+     *
+     * @param {import('../contract.js').BufferLock} lock
+     */
+    writeOver(lock){
+        if (lock === this.#held && this.#readCount > 0
+            && this.#readUnsubmitted(lock.offset, lock.offset + lock.length))
         {
+            this.#overwrites++;
+            this.#rename();
+        }
+    }
+
+    /** Whether its copy on the processor has its room, asked for where it has none yet. */
+    roomed(){
+        try
+        {
+            return this.#shadowed().length === this.#capacity;
+        }
+        catch (e){
+            if (!refusedRoom(e))
+            {
+                throw e;
+            }
+            return false;
+        }
+    }
+
+    /** What it holds is no draw's to come: those recorded keep what they read. */
+    discard(){
+        this.#begin(0, this.size, LockFlags.DISCARD);
+        this.#touch();
+    }
+
+    /**
+     * Bytes put into a buffer with no shadow: `length` of `bytes` from `from`, at the word
+     * `at`. Of one that keeps its contents (`keep`) the last word is whole, or the buffer's
+     * own last; else nothing is said of what it holds past them. Each write reaches the queue
+     * before the frame is released, and an unsubmitted draw keeps its old backing.
+     *
+     * @param {import('../../internal/guest-span.js').ByteSource} bytes
+     * @param {number} [from] @param {number} [length] @param {number} [at]
+     * @param {number} [flags]  a lock's: by NOOVERWRITE only draws that read these bytes do
+     */
+    replace(bytes, from = 0, length = bytes.length - from, at = 0, flags = LockFlags.NONE){
+        if (!this.#options.gpuOnly)
+        {
+            throw new Error('Only a GPU-only buffer is replaced');
+        }
+        const end = at + length;
+        if (at % this.#alignment !== 0 || (this.#options.keep === false ? at !== 0
+            : end % this.#alignment !== 0 && end !== this.size))
+        {
+            throw new RangeError(`"${this.label}" is written from ${at} to ${end},`
+                + ' not whole words');
+        }
+        if (end > this.size || from + length > bytes.length)
+        {
+            throw new RangeError(`"${this.label}" is replaced by ${length} bytes from ${from} of`
+                + ` ${bytes.length}, more than the ${this.size} it has or the source`);
+        }
+        if (bytes instanceof GuestSpan)
+        {
+            verifyGuestRange(bytes.guest, bytes.address + from, length);
+        }
+        this.#begin(at, length, flags);
+        this.#lockedBytes += length;
+        this.#marked += length;
+        const whole = length - length % this.#alignment;
+        if (whole && bytes instanceof GuestSpan)
+        {
+            placing = this;
+            placedAt = at;
+            visitRecordRanges(bytes.guest.foldRuns, bytes.address + from,
+                whole / this.#alignment, this.#alignment, place);
+            placing = null;
+        }
+        else if (whole && bytes instanceof Uint8Array)
+        {
+            this.#options.queue.writeBuffer(this.#live.gpu, at, bytes, from, whole);
+            this.#writes++;
+        }
+        if (whole < length)
+        {
+            const padded = paddedTail(bytes, from + whole, this.#alignment, from + length);
+            this.#options.queue.writeBuffer(this.#live.gpu, at + whole, padded, 0, this.#alignment);
+            this.#writes++;
+        }
+        const sent = Math.ceil(length / this.#alignment) * this.#alignment;
+        this.#written += sent;
+        if (this.#live.from)
+        {
+            wrote(this.#live, at, at + sent);
+        }
+        this.#touch();
+        this.#options.onUpload?.(this.label, sent);
+    }
+
+    /**
+     * Whole words into the backing the draws recorded by now read, where they are to read
+     * them: what a frame that is done has brought, before the next is begun.
+     *
+     * @param {number} at @param {Uint8Array} bytes @param {number} length
+     */
+    land(at, bytes, length){
+        this.flush();
+        this.#options.queue.writeBuffer(this.#live.gpu, at, bytes, 0, length);
+        this.#writes++;
+        this.#written += length;
+        if (this.#live.from)
+        {
+            wrote(this.#live, at, at + length);
+        }
+        if (this.#shadow.length > 0)
+        {
+            this.#shadow.set(bytes.subarray(0, Math.min(length, this.#shadow.length - at)), at);
+        }
+    }
+
+    /**
+     * The lock's bytes travel at the next flush: all of them, or only
+     * [from, to) of them where the caller knows the rest is what the
+     * buffer already holds -- unless the lock renamed a backing nothing
+     * is carried into, whose other bytes are new and unwritten.
+     *
+     * @param {import('../contract.js').BufferLock} lock
+     * @param {number} [from] @param {number} [to]  within the lock
+     */
+    unlock(lock, from = 0, to = lock.length){
+        if (!this.#held || lock !== this.#held)
+        {
+            throw new Error(`Unlock of "${this.label}" without a matching lock`);
+        }
+        const narrowed = !(/** @type {any} */ (lock).renamed && this.#options.keep === false);
+        const start = lock.offset + (narrowed ? from : 0);
+        const end = lock.offset + (narrowed ? to : lock.length);
+        this.#lockedBytes += lock.length;
+        if (end > start)
+        {
+            this.#rewritten(start, end - start);
+        }
+        this.#held = null;
+        this.#touch();
+        if (this.#options.source)
+        {
+            this.flush();
+        }
+    }
+
+    /**
+     * Bytes a draw about to be recorded reads, put into the live backing: what the
+     * program stored in a lock it still holds, or after one. A draw not submitted yet
+     * that read other bytes there keeps its own, the backing renamed under it.
+     *
+     * @param {number} offset @param {Uint8Array} bytes
+     */
+    rewrite(offset, bytes){
+        if (this.#options.source)
+        {
+            throw new Error(`"${this.label}" reads its bytes from its source`);
+        }
+        if (this.#readCount > 0 && this.#changesRead(offset, bytes))
+        {
+            this.#overwrites++;
+            this.#rename();
+        }
+        else if (this.#copied && this.#readUnsubmitted(offset, offset + bytes.length))
+        {
+            this.#copied.sameOver++;
+            this.#copied.sameOverBytes += bytes.length;
+        }
+        this.#shadowed().set(bytes, offset);
+        this.#rewritten(offset, bytes.length);
+    }
+
+    /**
+     * `rewrite` of bytes that lie in memory, copied from there with no view of them made:
+     * where no draw not submitted yet reads there, so that nothing is compared.
+     *
+     * @param {number} offset @param {number} length
+     * @param {Pick<import('../../../../system/port.js').Port, 'snapshot'>} memory
+     * @param {number} address
+     * @returns {boolean}  whether they were taken
+     */
+    takeIn(offset, length, memory, address){
+        if (this.#options.source
+            || (this.#readCount > 0 && this.#readUnsubmitted(offset, offset + length)))
+        {
+            return false;
+        }
+        memory.snapshot(address, length, this.#shadowed(), offset);
+        this.#rewritten(offset, length);
+        return true;
+    }
+
+    /**
+     * The bytes as the buffer's draws read them: what the unlocks put
+     * in, not whatever the program wrote since. A draw the GPU cannot
+     * take as it is, rewritten on the CPU, reads them here.
+     *
+     * @param {number} offset @param {number} length
+     * @returns {Uint8Array}
+     */
+    bytes(offset, length){
+        return this.#content.subarray(offset, offset + length);
+    }
+
+    /**
+     * The same into `into` at `at`, bit for bit: byte by byte for the few of a constant
+     * buffer, as a view of each side is more made than moved.
+     *
+     * @param {number} length @param {Uint8Array} into @param {number} at
+     * @param {number} [from]  the first of its bytes
+     */
+    copyInto(length, into, at, from = 0){
+        const bytes = this.#content;
+        if (length > MOVED_BY_ONE)
+        {
+            into.set(bytes.subarray(from, from + length), at);
             return;
         }
-        if (options.carry)
+        for (let index = 0; index < length; index++)
         {
-            // Before the first upload both backings read as zero.
-            // Once the device has seen one it may have written it itself.
-            if (written === 0 && !exposed)
-            {
-                return;
-            }
-            live.from = old.gpu;
-            live.start = live.end = 0;
-            live.more = live.next = null;
-            options.carry(live);
-            return;
+            into[at + index] = bytes[from + index];
         }
-        dirtyStart = 0;
-        dirtyEnd = capacity;
-    };
+    }
 
-    /** @param {number} offset @param {number} length @param {number} flags */
-    const begin = (offset, length, flags)=>{
-        const renamesBefore = renames;
-        if (held)
+    /**
+     * A draw of the frame being recorded reads the live backing. A later
+     * lock with neither flag then has to rename instead of writing in
+     * place, because the bytes it overwrites are still observed by that
+     * draw at replay; given the bytes it reads, so does a NOOVERWRITE
+     * lock over them.
+     *
+     * @param {number} [start]
+     * @param {number} [end]
+     */
+    markRead(start, end){
+        if (this.#readIn !== this.#frames.presents)
         {
-            throw new Error(`Buffer "${label}" is already locked`);
+            this.#readIn = this.#frames.presents;
+            this.#touch();
         }
-        if (!(length > 0) || offset < 0 || offset + length > options.size)
+        if (start !== undefined && end !== undefined && end > start)
         {
-            throw new Error(
-                `Lock of ${length} bytes at ${offset} is out of range for "${label}"`
-                + ` (${options.size} bytes)`);
+            this.#noteRead(start, end);
         }
-        if (flags & LockFlags.DISCARD)
+    }
+
+    /** A rename from here on belongs to the next frame. */
+    markPresent(){
+        if (!this.#options.frames)
         {
-            discards++;
-            rename();
+            this.#frames.presents++;
         }
-        else if (flags & LockFlags.RENAME)
+    }
+
+    /**
+     * A recorded draw may still need each backing through its last frame.
+     * @returns {{ gpu: any, at: number }[]}
+     */
+    release(){
+        this.flush();
+        this.#options.room?.release();
+        this.#shadow = EMPTY;
+        this.#live.at = this.#frames.presents;
+        const backings = [this.#live, ...this.#retired];
+        this.#retired.length = 0;
+        return backings;
+    }
+
+    /** A frame was submitted; the backings its draws read are free now. */
+    endFrame(){
+        if (!this.#options.frames)
         {
-            rename();
+            this.#frames.submits++;
+            // A frame ended with no present marked was a cut all the same.
+            this.#frames.presents = Math.max(this.#frames.presents, this.#frames.submits);
         }
-        else if (!(flags & LockFlags.NOOVERWRITE) && readIn >= frames.submits)
+        const submits = this.#frames.submits;
+        // Kept in place: a list made again at each buffer's every frame was garbage.
+        let kept = 0;
+        for (let index = 0; index < this.#readCount; index++)
         {
-            // The guest may overwrite bytes an unsubmitted draw still reads.
-            hazards++;
-            rename();
+            if (this.#reads[index].frame >= submits)
+            {
+                const one = this.#reads[index];
+                this.#reads[index] = this.#reads[kept];
+                this.#reads[kept++] = one;
+            }
         }
-        else if (readCount > 0 && readUnsubmitted(offset, offset + length))
+        this.#readCount = kept;
+        if (submits - this.#renamedAt >= SPARE_FRAMES)
         {
-            overwrites++;
-            rename();
+            while (this.#retired.length && this.#retired[0].at < submits)
+            {
+                this.#retired.shift()?.gpu.destroy?.();
+                this.#sparesFreed++;
+            }
         }
-        locks++;
-        if (offset === 0 && length === options.size)
-        {
-            wholeLocks++;
-        }
-        return renames !== renamesBefore;
-    };
+    }
 
-    self = {
-        /** Whether its backend's list of buffers touched this frame holds it (`touched`). */
-        touched: false,
-        get gpu(){
-            exposed = true;
-            return live.gpu;
-        },
-        /**
-         * Whether the frame's end has work for it: a retired backing waiting
-         * for its frame's submit to come back to the pool, or spares waiting
-         * to go back to the GPU.
-         */
-        get retiring(){
-            return retired.length > 0;
-        },
-        /** Another number after every write: whether what was read of its bytes still stands. */
-        get changes(){
-            return changes;
-        },
-        get renames(){
-            return renames;
-        },
-        /** What it holds: the live backing's bytes, its copy on the processor, its spares. */
-        get held(){
-            return { capacity, shadow: shadow.length, spares: retired.length,
-                sparesFreed };
-        },
-        size: options.size,
-        label,
-
-        /**
-         * @param {number} offset
-         * @param {number} length
-         * @param {number} flags
-         * @returns {import('../contract.js').BufferLock}
-         */
-        lock(offset, length, flags){
-            const renamed = begin(offset, length, flags);
-            lease.fill(content(), offset, length, flags, renamed);
-            held = lease;
-            return held;
-        },
-
-        /** Whether its copy on the processor has its room, asked for where it has none yet. */
-        roomed(){
-            try
-            {
-                return shadowed().length === capacity;
-            }
-            catch (e){
-                if (!refusedRoom(e))
-                {
-                    throw e;
-                }
-                return false;
-            }
-        },
-
-        /** What it holds is no draw's to come: those recorded keep what they read. */
-        discard(){
-            begin(0, options.size, LockFlags.DISCARD);
-            touch();
-        },
-
-        /**
-         * Before the bytes of a lock held are written: a draw made inside it keeps what it
-         * read, the backing renamed under it as for a lock taken now.
-         *
-         * @param {import('../contract.js').BufferLock} lock
-         */
-        writeOver(lock){
-            if (lock === held && readCount > 0
-                && readUnsubmitted(lock.offset, lock.offset + lock.length))
-            {
-                overwrites++;
-                rename();
-            }
-        },
-
-        /**
-         * Bytes put into a buffer with no shadow: `length` of `bytes` from `from`, at the word
-         * `at`. Of one that keeps its contents (`keep`) the last word is whole, or the buffer's
-         * own last; else nothing is said of what it holds past them. Each write reaches the queue
-         * before the frame is released, and an unsubmitted draw keeps its old backing.
-         *
-         * @param {import('../../internal/guest-span.js').ByteSource} bytes
-         * @param {number} [from] @param {number} [length] @param {number} [at]
-         * @param {number} [flags]  a lock's: by NOOVERWRITE only draws that read these bytes do
-         */
-        replace(bytes, from = 0, length = bytes.length - from, at = 0, flags = LockFlags.NONE){
-            if (!options.gpuOnly)
-            {
-                throw new Error('Only a GPU-only buffer is replaced');
-            }
-            const end = at + length;
-            if (at % alignment !== 0 || (options.keep === false ? at !== 0
-                : end % alignment !== 0 && end !== options.size))
-            {
-                throw new RangeError(`"${label}" is written from ${at} to ${end}, not whole words`);
-            }
-            if (end > options.size || from + length > bytes.length)
-            {
-                throw new RangeError(`"${label}" is replaced by ${length} bytes from ${from} of`
-                    + ` ${bytes.length}, more than the ${options.size} it has or the source`);
-            }
-            if (bytes instanceof GuestSpan)
-            {
-                verifyGuestRange(bytes.guest, bytes.address + from, length);
-            }
-            begin(at, length, flags);
-            lockedBytes += length;
-            marked += length;
-            const whole = length - length % alignment;
-            if (whole && bytes instanceof GuestSpan)
-            {
-                placed = at;
-                visitRecordRanges(bytes.guest.foldRuns, bytes.address + from,
-                    whole / alignment, alignment, upload);
-            }
-            else if (whole && bytes instanceof Uint8Array)
-            {
-                options.queue.writeBuffer(live.gpu, at, bytes, from, whole);
-                writes++;
-            }
-            if (whole < length)
-            {
-                const padded = paddedTail(bytes, from + whole, alignment, from + length);
-                options.queue.writeBuffer(live.gpu, at + whole, padded, 0, alignment);
-                writes++;
-            }
-            const sent = Math.ceil(length / alignment) * alignment;
-            written += sent;
-            if (live.from)
-            {
-                wrote(live, at, at + sent);
-            }
-            touch();
-            options.onUpload?.(label, sent);
-        },
-
-        /**
-         * Whole words into the backing the draws recorded by now read, where they are to read
-         * them: what a frame that is done has brought, before the next is begun.
-         *
-         * @param {number} at @param {Uint8Array} bytes @param {number} length
-         */
-        land(at, bytes, length){
-            flush();
-            options.queue.writeBuffer(live.gpu, at, bytes, 0, length);
-            writes++;
-            written += length;
-            if (live.from)
-            {
-                wrote(live, at, at + length);
-            }
-            if (shadow.length > 0)
-            {
-                shadow.set(bytes.subarray(0, Math.min(length, shadow.length - at)), at);
-            }
-        },
-
-        /**
-         * The lock's bytes travel at the next flush: all of them, or only
-         * [from, to) of them where the caller knows the rest is what the
-         * buffer already holds -- unless the lock renamed a backing nothing
-         * is carried into, whose other bytes are new and unwritten.
-         *
-         * @param {import('../contract.js').BufferLock} lock
-         * @param {number} [from] @param {number} [to]  within the lock
-         */
-        unlock(lock, from = 0, to = lock.length){
-            if (!held || lock !== held)
-            {
-                throw new Error(`Unlock of "${label}" without a matching lock`);
-            }
-            const narrowed = !(/** @type {any} */ (lock).renamed && options.keep === false);
-            const start = lock.offset + (narrowed ? from : 0);
-            const end = lock.offset + (narrowed ? to : lock.length);
-            lockedBytes += lock.length;
-            if (end > start)
-            {
-                rewritten(start, end - start);
-            }
-            held = null;
-            touch();
-            if (source)
-            {
-                flush();
-            }
-        },
-
-        flush,
-
-        /**
-         * Bytes a draw about to be recorded reads, put into the live backing: what the
-         * program stored in a lock it still holds, or after one. A draw not submitted yet
-         * that read other bytes there keeps its own, the backing renamed under it.
-         *
-         * @param {number} offset @param {Uint8Array} bytes
-         */
-        rewrite(offset, bytes){
-            if (source)
-            {
-                throw new Error(`"${label}" reads its bytes from its source`);
-            }
-            if (readCount > 0 && changesRead(offset, bytes))
-            {
-                overwrites++;
-                rename();
-            }
-            else if (copied && readUnsubmitted(offset, offset + bytes.length))
-            {
-                copied.sameOver++;
-                copied.sameOverBytes += bytes.length;
-            }
-            shadowed().set(bytes, offset);
-            rewritten(offset, bytes.length);
-        },
-
-        /**
-         * `rewrite` of bytes that lie in memory, copied from there with no view of them made:
-         * where no draw not submitted yet reads there, so that nothing is compared.
-         *
-         * @param {number} offset @param {number} length
-         * @param {Pick<import('../../../../system/port.js').Port, 'snapshot'>} memory
-         * @param {number} address
-         * @returns {boolean}  whether they were taken
-         */
-        takeIn(offset, length, memory, address){
-            if (source || (readCount > 0 && readUnsubmitted(offset, offset + length)))
-            {
-                return false;
-            }
-            memory.snapshot(address, length, shadowed(), offset);
-            rewritten(offset, length);
-            return true;
-        },
-
-        /**
-         * The bytes as the buffer's draws read them: what the unlocks put
-         * in, not whatever the program wrote since. A draw the GPU cannot
-         * take as it is, rewritten on the CPU, reads them here.
-         *
-         * @param {number} offset @param {number} length
-         * @returns {Uint8Array}
-         */
-        bytes(offset, length){
-            return content().subarray(offset, offset + length);
-        },
-
-        /**
-         * The same into `into` at `at`, bit for bit: byte by byte for the few of a constant
-         * buffer, as a view of each side is more made than moved.
-         *
-         * @param {number} length @param {Uint8Array} into @param {number} at
-         * @param {number} [from]  the first of its bytes
-         */
-        copyInto(length, into, at, from = 0){
-            const bytes = content();
-            if (length > MOVED_BY_ONE)
-            {
-                into.set(bytes.subarray(from, from + length), at);
-                return;
-            }
-            for (let index = 0; index < length; index++)
-            {
-                into[at + index] = bytes[from + index];
-            }
-        },
-
-        /**
-         * A draw of the frame being recorded reads the live backing. A later
-         * lock with neither flag then has to rename instead of writing in
-         * place, because the bytes it overwrites are still observed by that
-         * draw at replay; given the bytes it reads, so does a NOOVERWRITE
-         * lock over them.
-         *
-         * @param {number} [start]
-         * @param {number} [end]
-         */
-        markRead(start, end){
-            if (readIn !== frames.presents)
-            {
-                readIn = frames.presents;
-                touch();
-            }
-            if (start !== undefined && end !== undefined && end > start)
-            {
-                noteRead(start, end);
-            }
-        },
-
-        /** A rename from here on belongs to the next frame. */
-        markPresent(){
-            if (own)
-            {
-                frames.presents++;
-            }
-        },
-
-        /**
-         * A recorded draw may still need each backing through its last frame.
-         * @returns {{ gpu: any, at: number }[]}
-         */
-        release(){
-            flush();
-            options.room?.release();
-            shadow = new Uint8Array(0);
-            live.at = frames.presents;
-            const backings = [live, ...retired];
-            retired.length = 0;
-            return backings;
-        },
-
-        /** A frame was submitted; the backings its draws read are free now. */
-        endFrame(){
-            if (own)
-            {
-                frames.submits++;
-                // A frame ended with no present marked was a cut all the same.
-                frames.presents = Math.max(frames.presents, frames.submits);
-            }
-            const submits = frames.submits;
-            // Kept in place: a list made again at each buffer's every frame was garbage.
-            let kept = 0;
-            for (let index = 0; index < readCount; index++)
-            {
-                if (reads[index].frame >= submits)
-                {
-                    const one = reads[index];
-                    reads[index] = reads[kept];
-                    reads[kept++] = one;
-                }
-            }
-            readCount = kept;
-            if (submits - renamedAt >= SPARE_FRAMES)
-            {
-                while (retired.length && retired[0].at < submits)
-                {
-                    retired.shift()?.gpu.destroy?.();
-                    sparesFreed++;
-                }
-            }
-        },
-
-        diagnostics(){
-            return {
-                id,
-                label,
-                size: options.size,
-                renames,
-                writes,
-                written,
-                discards,
-                hazards,
-                overwrites,
-                locked: lockedBytes,
-                marked,
-                locks,
-                wholeLocks,
-                pooled: retired.length,
-                capacity,
-                sparesFreed,
-                dirty: dirtyStart < 0 ? 0 : dirtyEnd - dirtyStart,
-            };
-        },
-    };
-    return self;
+    diagnostics(){
+        return {
+            id: this.#id,
+            label: this.label,
+            size: this.size,
+            renames: this.#renames,
+            writes: this.#writes,
+            written: this.#written,
+            discards: this.#discards,
+            hazards: this.#hazards,
+            overwrites: this.#overwrites,
+            locked: this.#lockedBytes,
+            marked: this.#marked,
+            locks: this.#locks,
+            wholeLocks: this.#wholeLocks,
+            pooled: this.#retired.length,
+            capacity: this.#capacity,
+            sparesFreed: this.#sparesFreed,
+            dirty: this.#dirtyStart < 0 ? 0 : this.#dirtyEnd - this.#dirtyStart,
+        };
+    }
 }
+
+/** @param {DynamicBufferOptions} options @returns {any} */
+export const createDynamicBuffer = options=>new DynamicBuffer(options);

@@ -1535,13 +1535,16 @@ test('a texture updated between two draws of a frame is written between them, an
         const bytes = queuedBytes(h, copy.source.buffer);
         for (let row = 0; row < length / pitch; row++)
         {
-            assert.ok(bytes.subarray(row * 256, row * 256 + pitch).every((/** @type {number} */ byte)=>byte === 2));
+            const at = (copy.source.offset ?? 0) + row * 256;
+            assert.ok(bytes.subarray(at, at + pitch)
+                .every((/** @type {number} */ byte)=>byte === 2));
         }
         assert.deepEqual(h.divergences, []);
-        // Once that frame is on the queue a write is behind it by itself.
+        // Once that frame is on the queue a write is behind it by itself: the queue's own, or
+        // blocks' one copy, which only a buffer can bring.
         const writes = h.gpu.of('copyBufferToTexture').length;
         update(3);
-        assert.equal(h.gpu.of('copyBufferToTexture').length, writes);
+        assert.equal(h.gpu.of('copyBufferToTexture').length, writes + (compressed ? 1 : 0));
     }
 });
 

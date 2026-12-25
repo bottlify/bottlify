@@ -16,6 +16,7 @@ import { createPipelineCache, pipelineDescriptor } from './internal/pipeline.js'
 import { generateFixedFunction } from './internal/fixedfunction.js';
 import { decodeFvf } from './internal/vertexformat.js';
 import { ObjectCache } from './internal/object-cache.js';
+import { createUploads } from './internal/uploads.js';
 import { Cuts, scopeOf } from './internal/scope.js';
 import {
     DEPTH_WRITE_SHADER, depthHasStencil, depthReadGrid, depthReadShader, depthReadValues,
@@ -435,6 +436,9 @@ export function createBackend(options){
         },
     });
 
+    /** One for every dynamic buffer. @param {string} label @param {number} bytes */
+    const bufferUploaded = (label, bytes)=>profiler.bufferUpload(label, bytes);
+
     /** Each dynamic buffer's owner, whose frames its backings are numbered by.
      * @type {Map<any, any>} */
     const dynamicBuffers = new Map();
@@ -534,8 +538,9 @@ export function createBackend(options){
         }
         return carries.finish();
     };
-    /** @type {any[]} */
-    const pendingCopies = [];
+    /** The texture uploads made between frames, and how many bytes of them are under way. */
+    const uploads = createUploads({ device, queue, atMost: options.uploadsAtMost,
+        usage: BufferUsage.COPY_SRC | BufferUsage.COPY_DST });
     /**
      * When each surface was last written, and when each frame was presented.
      *
@@ -599,24 +604,26 @@ export function createBackend(options){
     let depthReads;
 
     const uploadTexture = createTextureUploader({
-        device,
-        queue,
-        stagingUsage: BufferUsage.COPY_SRC | BufferUsage.COPY_DST,
-        onUpload: record=>profiler.textureUpload(record),
-        // A copy needs an encoder, and there is only ever the frame's. An upload
-        // issued while a frame is open joins it; one issued between frames waits
-        // for the next encoder rather than opening a second one. Either way the
-        // staging buffer the copy reads from is only safe to destroy once the
-        // frame that encoded the copy has been submitted, so it is tracked on
-        // that frame (`frame.stagingBuffers`) rather than here.
-        encodeCopy: (source, destination, size)=>{
+        queue: {
+            writeTexture(destination, data, layout, size){
+                uploads.ahead();
+                queue.writeTexture(destination, data, layout, size);
+            },
+        },
+        onUpload: record=>{
+            profiler.textureUpload(record);
+            uploads.handed(record.bytes, openFrame !== null && !openFrame.ended);
+        },
+        staging: uploads.staging,
+        // In a frame a copy keeps its place among the draws; between frames it goes ahead of
+        // the next.
+        encodeCopy: (source, destination, size, direct)=>{
             if (openFrame && !openFrame.ended)
             {
                 openFrame.encodeCopy(source, destination, size);
-                openFrame.stagingBuffers.push(source.buffer);
                 return;
             }
-            pendingCopies.push({ source, destination, size });
+            uploads.copy(source, destination, size, direct);
         },
     });
 
@@ -1200,15 +1207,7 @@ export function createBackend(options){
      * @param {any} texture
      */
     const destroyTexture = texture=>{
-        // Texels still waiting for the next frame's encoder go with it: a copy into a texture
-        // destroyed meanwhile has the whole frame refused.
-        for (let at = pendingCopies.length - 1; at >= 0; at--)
-        {
-            if (pendingCopies[at].destination.texture === texture)
-            {
-                pendingCopies.splice(at, 1)[0].source.buffer.destroy();
-            }
-        }
+        uploads.flush();
         texture.destroy();
         profiler.count('surfacesDestroyed');
     };
@@ -1707,6 +1706,7 @@ export function createBackend(options){
             profiler.phaseBegin('submit');
             if (!disposed)
             {
+                uploads.seal();
                 const commands = encoder.finish(FRAME_LABELS[frame.index % RING]);
                 const list = carried && carriedFirst ? twiceCarriedList
                     : carried || carriedFirst ? carriedList : oneList;
@@ -1723,6 +1723,7 @@ export function createBackend(options){
                 list[last] = commands;
                 queue.submit(list);
                 list.fill(null);
+                uploads.submitted();
             }
             timing?.settle();
             profiler.count('submits');
@@ -1905,8 +1906,7 @@ export function createBackend(options){
                 room: descriptor.gpuOnly || descriptor.source ? undefined
                     : options.scratches?.('webgpu/dynamic-buffer'),
                 ...descriptor,
-                onUpload: (/** @type {string} */ label, /** @type {number} */ bytes)=>
-                    profiler.bufferUpload(label, bytes),
+                onUpload: bufferUploaded,
                 carry: descriptor.keep === false ? undefined : carries.add,
                 frames: owner.frames,
                 copied,
@@ -1968,6 +1968,7 @@ export function createBackend(options){
          */
         ownerEnded(owner){
             owner.frames.abandon();
+            uploads.flush();
             for (const entry of dying)
             {
                 if (owner === entry.owner
@@ -2111,6 +2112,7 @@ export function createBackend(options){
             // proven against, and loses every draw of the buffer where they reach further.
             profiler.phaseBegin('uploads');
             settleCarried();
+            uploads.flush();
             carriedFirst = sendUploads();
             profiler.phaseEnd('uploads');
             encoder = device.createCommandEncoder(FRAME_LABELS[frameIndex % RING]);
@@ -2123,17 +2125,6 @@ export function createBackend(options){
             occlusionAsked = null;
             frame.index = frameIndex++;
             frame.ended = false;
-            // Copies issued between frames: encoded into this frame's encoder now, so it is
-            // this frame's submit that frees their staging buffers.
-            profiler.phaseBegin('uploads');
-            while (pendingCopies.length > 0)
-            {
-                const copy = pendingCopies.shift();
-                encoder.copyBufferToTexture(copy.source, copy.destination, copy.size);
-                stagingBuffers.push(copy.source.buffer);
-            }
-            profiler.phaseEnd('uploads');
-
             openFrame = frame;
             return frame;
         },
@@ -2158,6 +2149,10 @@ export function createBackend(options){
             return typeof queue.onSubmittedWorkDone === 'function'
                 ? queue.onSubmittedWorkDone() : null;
         },
+
+        /** Null, or what settles once the uploads under way are few enough to go on (`uploads.js`). */
+        uploadRoom: uploads.room,
+        uploadFigures: uploads.figures,
 
         lastPresented(){
             return lastPresented;
@@ -2222,7 +2217,7 @@ export function createBackend(options){
                 // is a cut no frame will replay, and every backing retired
                 // since is held for it.
                 unsubmittedCuts: frames.cuts.length,
-                pendingTextureCopies: pendingCopies.length,
+                pendingTextureCopies: uploads.waitingCopies(),
                 // Read against the page's own record of when it copied each
                 // frame: a write to a surface timed before that copy is the
                 // ordering violation, and it can be named frame by frame.
@@ -2248,11 +2243,7 @@ export function createBackend(options){
             // Staged between frames but never encoded: their buffers are not on
             // any frame's list, so dropping the queue without destroying them
             // first would leak one per queued copy.
-            for (const copy of pendingCopies)
-            {
-                copy.source.buffer.destroy();
-            }
-            pendingCopies.length = 0;
+            uploads.dispose();
             spareStaging?.buffer.destroy();
             spareStaging = null;
             caches.forEach(kept=>kept.clear());

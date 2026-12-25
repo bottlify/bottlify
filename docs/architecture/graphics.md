@@ -333,6 +333,13 @@ flowchart TB
   texture, a level read back after every step, and the run's cache holding nothing of a
   texture once it is gone. Texels written into a level are its own, held in
   the run's cache and let go of with it (`opengl/objects.js` `ownRgba`).
+- **A load's uploads go by the piece** (`webgpu/internal/uploads.js`). A browser keeps an upload's bytes until
+  the GPU has done the submit they go with, and a program that loads shows no frame to submit. So
+  uploads between frames are submitted 8 MB at a time, and the graphics thread plays no further
+  batch while more than 24 MB is submitted and not done; one texture larger than that still goes
+  whole. Block-compressed levels share staging buffers of up to 1 MB and one encoder, submitted ahead
+  of the next frame, of a texture's destruction, and of a direct write that would overtake
+  them. `game.mjs` prints the most that was under way.
 - **The Direct3D 8 and 9 command ring.** A program sets states, transforms and textures hundreds
   of times a frame and locks a buffer around every draw. Those setters and draws, a buffer's
   `Lock` and `Unlock`, and the getters of render states, transforms, texture stage states and
