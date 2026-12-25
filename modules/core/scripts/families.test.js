@@ -28,14 +28,16 @@ const SOURCES = {
         export const known = ()=>import('./state.js');`,
     'second.worker.js': `import './order.js'; import { count } from './state.js';
         count.n++; globalThis.said.push('second ' + count.n);`,
-    'order.js': 'import "./before.js"; globalThis.said.push("order");',
+    'meter.js': 'export const measure = ()=>"a measurement";',
+    'order.js': 'import "./before.js"; import "./meter.js"; globalThis.said.push("order");',
     'before.js': 'globalThis.said.push("before");',
     'first-only.js': 'globalThis.said.push("first only");',
     'state.js': `export * from './names.js'; export const count = { n: 0 };
         export default function named(){ return count.n; }`,
     'names.js': 'export const { a, b: [b] } = { a: 1, b: [2] }; export class Named {}',
     // A library that asks the worker's own modules for what it shares, and has one of its own.
-    'library.js': `import named, { count, a, b, Named } from './state.js'; import './shared.js';
+    'library.js': `import named, { count, a, b, Named } from './state.js';
+        import './shared.js'; import { measure } from './meter.js'; if (false) measure();
         count.n++; globalThis.said.push(['library', named(), a, b, Named.name].join(' '));
         export const next = ()=>import('./other.js');`,
     'other.js': `import './shared.js'; import * as state from './state.js';
@@ -49,9 +51,11 @@ test('each module runs once, where and when its source would', async()=>{
     {
         await Promise.all(Object.entries(SOURCES).map(([file, text])=>
             writeFile(join(dir, file), text)));
-        const files = await buildFamily({ name: 'core', options: { bundle: true, format: 'esm' },
-            layers: { page: [join(dir, 'page.js')],
-                both: ['first.worker.js', 'second.worker.js'].map(file=>join(dir, file)) } });
+        const files = await buildFamily({ name: 'core', options: { bundle: true, format: 'esm',
+            minifySyntax: true }, layers: { page: [join(dir, 'page.js')],
+            both: ['first.worker.js', 'second.worker.js'].map(file=>join(dir, file)) } });
+        assert.ok([...files.values()].every(text=>!text.includes('a measurement')),
+            'a name a file only mentions keeps no code');
         const out = await mkdtemp(join(dir, 'out-'));
         await writeFile(join(out, 'package.json'), '{ "type": "module" }');
         await Promise.all([...files].map(([file, text])=>writeFile(join(out, file), text)));

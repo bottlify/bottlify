@@ -22,6 +22,7 @@ import { readFile } from 'node:fs/promises';
 import { basename, dirname, relative, resolve, sep } from 'node:path';
 import { Parser } from 'acorn';
 import { build } from 'esbuild';
+import { analyze } from 'eslint-scope';
 import { chunksBehind, withChunks } from './import-ahead.mjs';
 
 /** What stands for a module of a layer, asked for from outside it. */
@@ -92,6 +93,36 @@ function exportsOf(path, resolved, known){
     })();
     known.set(path, names);
     return names;
+}
+
+/**
+ * A file without the imported names it does not read: esbuild keeps every name of another file it
+ * once met, and a name asked for keeps its code there, a measurement's a production build is to be
+ * without among it.
+ *
+ * @param {string} text
+ */
+export function withoutUnread(text){
+    const program = /** @type {any} */ (Parser.parse(text, { ecmaVersion: 'latest',
+        sourceType: 'module', ranges: true, locations: true }));
+    const scope = analyze(program, { ecmaVersion: 2024, sourceType: 'module' }).scopes
+        .find(one=>one.type === 'module');
+    let [result, from] = ['', 0];
+    for (const node of program.body.filter((/** @type {any} */ one)=>
+        one.type === 'ImportDeclaration' && one.specifiers.length > 0))
+    {
+        const read = node.specifiers.filter((/** @type {any} */ one)=>
+            (scope?.set.get(one.local.name)?.references.length ?? 1) > 0);
+        if (read.length < node.specifiers.length
+            && node.specifiers.every((/** @type {any} */ one)=>one.type === 'ImportSpecifier'))
+        {
+            const names = read.map((/** @type {any} */ one)=>text.slice(one.start, one.end)).join();
+            result += `${text.slice(from, node.start)}import${
+                names === '' ? '' : `{${names}}from`}${node.source.raw};`;
+            from = node.end;
+        }
+    }
+    return result + text.slice(from);
 }
 
 /**
@@ -217,7 +248,8 @@ export async function buildFamily({ name, layers, options }){
         chunkNames: `${name}-[name]-[hash]`,
         plugins: [turned(to=>(layerOf.has(to) ? null : 'itself')), ...options.plugins ?? []] });
     const { outputs } = second.metafile;
-    const files = second.outputFiles.map(({ path, text })=>({ from: basename(path), text }));
+    const files = second.outputFiles.map(({ path, text })=>({ from: basename(path),
+        text: withoutUnread(text) }));
     /** @param {string} to */
     const outputOf = to=>{
         const output = Object.keys(outputs).find(one=>outputs[one].entryPoint
@@ -238,7 +270,7 @@ export async function buildFamily({ name, layers, options }){
             return layerOf.get(path) === k
                 ? `export { ${what} as ${one} } from ${JSON.stringify(path)};\n` : [];
         });
-        const { outputFiles: [{ text }] } = await build({ ...quiet, stdin: { resolveDir: cwd,
+        const { outputFiles: [output] } = await build({ ...quiet, stdin: { resolveDir: cwd,
             contents: held[k].map(path=>
                 `import ${JSON.stringify(path)};\n`).concat(own).join('') },
         plugins: [turned((to, lazy)=>{
@@ -246,6 +278,7 @@ export async function buildFamily({ name, layers, options }){
             return at < k ? null
                 : at > k && lazy ? `./${basename(outputOf(to))}` : 'itself';
         }), ...options.plugins ?? []] });
+        const text = withoutUnread(output.text);
         files.push({ from: basename(places[k]), text });
         [...text.matchAll(NAME)].forEach(([one])=>wanted.add(one));
     }
