@@ -244,7 +244,6 @@
      "frameOf modules/core/src/layers/win32/user32/frame.js": 240,
      "freeTranslator modules/cork/src/runtime/translators.js": 80.8,
      "fresh modules/core/src/layers/graphics/gdi/screen.js": 11.6,
-     "gdiDrawing modules/core/src/layers/graphics/module.js": 986,
      "get cellar/src/table.js": 184,
      "handler modules/core/src/layers/win32/gdi32/drawing.js": 228,
      "handler modules/core/src/layers/win32/gdi32/functions.js": 42.3,
@@ -376,7 +375,6 @@
      "frameOf modules/core/src/layers/win32/user32/frame.js": 235,
      "freeTranslator modules/cork/src/runtime/translators.js": 91.8,
      "fromWord modules/core/src/layers/graphics/gdi/surface.js": 19.9,
-     "gdiDrawing modules/core/src/layers/graphics/module.js": 987,
      "get cellar/src/table.js": 184,
      "handler modules/core/src/layers/win32/gdi32/drawing.js": 235,
      "handler modules/core/src/layers/win32/gdi32/functions.js": 48.8,
@@ -491,13 +489,13 @@
    "graphics": {
     "sites": {
      "(no JS caller)": 471,
-     "allocate modules/core/src/layers/graphics/webgpu/internal/buffers.js": 10.5,
+     "#allocate modules/core/src/layers/graphics/webgpu/internal/buffers.js": 10.5,
      "follow modules/core/src/layers/graphics/webgpu/ledger.js": 13,
      "goOn modules/core/src/layers/graphics/remote/ring.js": 395,
      "holderOf modules/core/src/layers/graphics/webgpu/ledger.js": 21.5,
      "lookAsync cellar/src/bell.js": 43.8,
      "note modules/core/src/layers/graphics/webgpu/ledger.js": 10.4,
-     "rename modules/core/src/layers/graphics/webgpu/internal/buffers.js": 4.77,
+     "#rename modules/core/src/layers/graphics/webgpu/internal/buffers.js": 4.77,
      "sleepOver cellar/src/bell.js": 10.7,
      "sleptAsync cellar/src/bell.js": 15.6,
      "turn cellar/src/bell.js": 816,
@@ -536,7 +534,7 @@
    "graphics": {
     "sites": {
      "(no JS caller)": 320,
-     "allocate modules/core/src/layers/graphics/webgpu/internal/buffers.js": 2.48,
+     "#allocate modules/core/src/layers/graphics/webgpu/internal/buffers.js": 2.48,
      "beginPass modules/core/src/layers/graphics/d3d8/render.js": 169,
      "colorToFloats modules/core/src/layers/graphics/d3d8/render.js": 151,
      "endSleep cellar/src/bell.js": 2.65,
@@ -586,7 +584,7 @@
    "graphics": {
     "sites": {
      "(no JS caller)": 181,
-     "allocate modules/core/src/layers/graphics/webgpu/internal/buffers.js": 3.53,
+     "#allocate modules/core/src/layers/graphics/webgpu/internal/buffers.js": 3.53,
      "beginPass modules/core/src/layers/graphics/d3d8/render.js": 158,
      "colorToFloats modules/core/src/layers/graphics/d3d8/render.js": 151,
      "endSleep cellar/src/bell.js": 3.53,
@@ -599,7 +597,7 @@
      "note modules/core/src/layers/graphics/webgpu/ledger.js": 2.37,
      "over cellar/src/ring.js": 3.55,
      "present modules/core/src/layers/graphics/d3d8/render.js": 321,
-     "rename modules/core/src/layers/graphics/webgpu/internal/buffers.js": 2.99,
+     "#rename modules/core/src/layers/graphics/webgpu/internal/buffers.js": 2.99,
      "sleptAsync cellar/src/bell.js": 1.86,
      "turn cellar/src/bell.js": 275,
      "woken cellar/src/bell.js": 14.3
@@ -640,7 +638,7 @@
    "graphics": {
     "sites": {
      "(no JS caller)": 455,
-     "allocate modules/core/src/layers/graphics/webgpu/internal/buffers.js": 8.09,
+     "#allocate modules/core/src/layers/graphics/webgpu/internal/buffers.js": 8.09,
      "follow modules/core/src/layers/graphics/webgpu/ledger.js": 9.74,
      "forget modules/core/src/layers/graphics/opengl/level-spill.js": 2.55,
      "goOn modules/core/src/layers/graphics/remote/ring.js": 351,
@@ -648,7 +646,7 @@
      "lookAsync cellar/src/bell.js": 14.8,
      "note modules/core/src/layers/graphics/webgpu/ledger.js": 2.65,
      "present modules/core/src/layers/graphics/remote/channel.js": 44.2,
-     "rename modules/core/src/layers/graphics/webgpu/internal/buffers.js": 5.13,
+     "#rename modules/core/src/layers/graphics/webgpu/internal/buffers.js": 5.13,
      "sleepOver cellar/src/bell.js": 5.09,
      "sleptAsync cellar/src/bell.js": 8.79,
      "turn cellar/src/bell.js": 819,
@@ -694,11 +692,11 @@
     "sites": {
      "(no JS caller)": 24500,
      "Lease modules/core/src/layers/graphics/webgpu/internal/buffers.js": 62.4,
-     "allocate modules/core/src/layers/graphics/webgpu/internal/buffers.js": 73.3,
+     "#allocate modules/core/src/layers/graphics/webgpu/internal/buffers.js": 73.3,
      "beginFrame modules/core/src/layers/graphics/remote/worker.js": 29.2,
      "byBytes modules/core/src/layers/graphics/internal/index-bounds.js": 217,
      "createDynamicBuffer modules/core/src/layers/graphics/webgpu/backend.js": 120,
-     "createDynamicBuffer modules/core/src/layers/graphics/webgpu/internal/buffers.js": 1560,
+     "DynamicBuffer modules/core/src/layers/graphics/webgpu/internal/buffers.js": 22.1,
      "follow modules/core/src/layers/graphics/webgpu/ledger.js": 119,
      "goOn modules/core/src/layers/graphics/remote/ring.js": 2800,
      "holderOf modules/core/src/layers/graphics/webgpu/ledger.js": 23.5,
