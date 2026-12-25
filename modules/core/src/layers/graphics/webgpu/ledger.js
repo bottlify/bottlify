@@ -52,10 +52,11 @@ const CARRIES = 0x0001 | 0x0002 | 0x0004 | 0x0008 | 0x0200;
 
 /**
  * What makes an object WebGPU has no destroy() for, by its kind: the collector alone gives it
- * back, and the half a browser's graphics process holds with it.
+ * back, and the half a browser's graphics process holds with it. Not the encoders: one is made
+ * every frame, and counting it was a twentieth of what a frame leaves.
  */
-const COLLECTED = Object.freeze({ createBindGroup: 'bind group', createCommandEncoder: 'encoder',
-    createSampler: 'sampler', createBindGroupLayout: 'layout', createPipelineLayout: 'layout',
+const COLLECTED = Object.freeze({ createBindGroup: 'bind group', createSampler: 'sampler',
+    createBindGroupLayout: 'layout', createPipelineLayout: 'layout',
     createShaderModule: 'shader module', createRenderPipeline: 'pipeline',
     createRenderPipelineAsync: 'pipeline', createComputePipeline: 'pipeline',
     createComputePipelineAsync: 'pipeline' });

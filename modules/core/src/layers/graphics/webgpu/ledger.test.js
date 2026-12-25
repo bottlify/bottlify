@@ -217,7 +217,7 @@ test('what has no destroy() is counted as made, and as alive until the collector
         const collect = runInNewContext('gc');
         const device = Object.assign(bare(), {
             createTexture: ()=>({ destroy(){}, createView: ()=>({}) }),
-            createBindGroup: ()=>({}), createCommandEncoder: ()=>({}),
+            createBindGroup: ()=>({}),
             createRenderPipelineAsync: async()=>({}),
         });
         const ledger = trackDevice(device);
@@ -229,7 +229,7 @@ test('what has no destroy() is counted as made, and as alive until the collector
             for (let k = 0; k < 50; k++)
             {
                 const made = [device.createBindGroup({ layout: {}, entries: [] }),
-                    texture.createView(), device.createCommandEncoder()];
+                    texture.createView()];
                 if (k < 5)
                 {
                     kept.push(made);
@@ -238,8 +238,8 @@ test('what has no destroy() is counted as made, and as alive until the collector
         })();
         await device.createRenderPipelineAsync({ layout: {}, vertex: { module: {}, buffers: [] } });
         const now = ()=>ledger.diagnostics().byCollector;
-        assert.deepEqual([now()['bind group'].made, now().view.made, now().encoder.made,
-            now().pipeline.made], [50, 50, 50, 1]);
+        assert.deepEqual([now()['bind group'].made, now().view.made, now().pipeline.made],
+            [50, 50, 1]);
         for (let look = 0; look < 50 && now()['bind group'].alive > 5; look++)
         {
             collect();
