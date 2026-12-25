@@ -154,52 +154,96 @@ export const removal = (key, path)=>({ key, path, access: { read: false, write: 
  * @returns {Sharing}
  */
 export function createSharing(){
-    /** @type {Map<number, OpenTerms>} */
+    /**
+     * An open, and the file's one before it: a new open is settled against the file's own, not
+     * against every open of the volume.
+     *
+     * @typedef {{ key: string, path: string, access: AccessFlags, share: AccessFlags,
+     *     before: Open | undefined }} Open
+     */
+    /** @type {Map<number, Open>} */
     const opens = new Map();
+    /** The last open of each file that has one. @type {Map<string, Open>} */
+    const files = new Map();
     /** Every table of open files on the volume, told of its renames. */
     /** @type {Set<(move: FileMove) => void>} */
     const tables = new Set();
     let next = 1;
+    /** @param {Open} one */
+    const drop = one=>{
+        let after = files.get(one.key);
+        if (after === one)
+        {
+            one.before ? files.set(one.key, one.before) : files.delete(one.key);
+            return;
+        }
+        while (after && after.before !== one)
+        {
+            after = after.before;
+        }
+        if (after)
+        {
+            after.before = one.before;
+        }
+    };
     return {
         admit(terms){
-            if (!terms.inherited)
+            const { key, path, access, share } = terms;
+            const before = files.get(key);
+            for (let other = terms.inherited ? undefined : before; other; other = other.before)
             {
-                for (const other of opens.values())
+                const denied = holdsAccess(terms) && holdsAccess(other)
+                    && ((access.read && !other.share.read)
+                    || (access.write && !other.share.write)
+                    || (access.delete && !other.share.delete)
+                    || (other.access.read && !share.read)
+                    || (other.access.write && !share.write)
+                    || (other.access.delete && !share.delete));
+                if (denied)
                 {
-                    if (other.key !== terms.key)
-                    {
-                        continue;
-                    }
-                    const denied = holdsAccess(terms) && holdsAccess(other)
-                        && ((terms.access.read && !other.share.read)
-                        || (terms.access.write && !other.share.write)
-                        || (terms.access.delete && !other.share.delete)
-                        || (other.access.read && !terms.share.read)
-                        || (other.access.write && !terms.share.write)
-                        || (other.access.delete && !terms.share.delete));
-                    if (denied)
-                    {
-                        throw fsError(ErrorCode.SHARING_VIOLATION,
-                            `"${other.path}" is already open on incompatible terms`);
-                    }
+                    throw fsError(ErrorCode.SHARING_VIOLATION,
+                        `"${other.path}" is already open on incompatible terms`);
                 }
             }
             const token = next++;
-            opens.set(token, { key: terms.key, path: terms.path,
-                access: { ...terms.access }, share: { ...terms.share } });
+            const one = { key, path, access, share, before };
+            opens.set(token, one);
+            files.set(key, one);
             return token;
         },
         release(token){
-            opens.delete(token);
-        },
-        isOpen: key=>[...opens.values()].some(terms=>terms.key === key),
-        moved(move){
-            for (const terms of opens.values())
+            const one = opens.get(token);
+            if (one)
             {
-                if (terms.key === move.from)
+                opens.delete(token);
+                drop(one);
+            }
+        },
+        isOpen: key=>files.has(key),
+        moved(move){
+            const last = files.get(move.from);
+            if (last && move.from !== move.to)
+            {
+                files.delete(move.from);
+                let first = last;
+                for (;; first = first.before)
                 {
-                    terms.key = move.to;
-                    terms.path = move.path;
+                    first.key = move.to;
+                    first.path = move.path;
+                    if (!first.before)
+                    {
+                        break;
+                    }
+                }
+                // The name it takes may have opens of a file that went by it.
+                first.before = files.get(move.to);
+                files.set(move.to, last);
+            }
+            else if (last)
+            {
+                for (let one = /** @type {Open | undefined} */ (last); one; one = one.before)
+                {
+                    one.path = move.path;
                 }
             }
             for (const table of tables)
@@ -337,7 +381,7 @@ export function createFileTable({ sharing = createSharing(), onOpened = ()=>{} }
                 throw fsError(ErrorCode.WRITE_PROTECTED,
                     `"${components.join('\\')}" is on read-only media`);
             }
-            const existing = tree.stat(components);
+            const existing = tree.peek(components);
             if (existing?.directory)
             {
                 // CreateFile without FILE_FLAG_BACKUP_SEMANTICS cannot open a
@@ -352,11 +396,10 @@ export function createFileTable({ sharing = createSharing(), onOpened = ()=>{} }
             // A section rides on an open already admitted: its own terms are
             // recorded, not settled.
             const section = request.section ? SECTION_TERMS[request.section] : null;
+            const own = { read: !!access.read, write: !!access.write, delete: !!access.delete };
+            const shared = { read: !!share.read, write: !!share.write, delete: !!share.delete };
             const token = sharing.admit({ key, path: existing?.path ?? components.join('\\'),
-                ...section ?? {
-                    access: { read: !!access.read, write: !!access.write, delete: !!access.delete },
-                    share: { read: !!share.read, write: !!share.write, delete: !!share.delete },
-                },
+                access: section?.access ?? own, share: section?.share ?? shared,
                 inherited: section !== null || request.inherited === true });
             /** @type {any} */
             let entry;
@@ -389,8 +432,8 @@ export function createFileTable({ sharing = createSharing(), onOpened = ()=>{} }
                 path: entry.path,
                 components,
                 tree,
-                access: { read: !!access.read, write: !!access.write, delete: !!access.delete },
-                share: { read: !!share.read, write: !!share.write, delete: !!share.delete },
+                access: own,
+                share: shared,
                 position: 0,
                 closed: false,
                 token,

@@ -119,10 +119,8 @@
  "modules/core/src/layers/cpu/internal/cork-host.js": [
   "a list to set variables from",
   "an empty default of sourceRange",
-  "back",
   "checkFrames",
   "codeBlockRuntime",
-  "faultIn",
   "sectionOf",
   "shareFrames",
   "sourceRange",
@@ -2236,6 +2234,7 @@
   "send"
  ],
  "modules/core/src/process/unpacker.js": [
+  "an empty default of bring",
   "unpack"
  ],
  "modules/core/src/system/buffers.js": [
