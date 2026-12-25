@@ -490,6 +490,25 @@ From `node tools/run/vcredist-matrix.mjs --fetch (21 rows, 0 DIFF)`. A row a run
 Needs the shared browser, a GPU or a phone: no sample yet from this
 machine's data. Run `open tools/run/webkit-probe/tail-calls.html, storage.html, buffer-order.html, index-order.html, memory-length.html or simd-locals.html from the launcher on the phone; the last two open as files too` and put what it prints here.
 
+### Which of our functions does a settled program call hundreds of times a second, by V8's count of every call on the engine's thread?
+
+[`run/hot-functions.mjs`](run/hot-functions.mjs): `node tools/run/hot-functions.mjs [--program load,files] [--rate 500] [--seconds 3] [--top 5] [--write]`
+
+```
+load: 563 functions called, 390 at least 500 times a second
+     166340 modules/core/src/layers/cpu/internal/cork-host.js frameOf
+     122361 modules/core/src/system/address.js wholeAddress
+     106799 modules/core/src/layers/cpu/internal/cork-host.js hostAt
+files: 426 functions called, 269 at least 500 times a second
+     579090 modules/core/src/layers/cpu/internal/cork-host.js frameOf
+     490254 modules/core/src/system/keyed-rows.js get
+     324624 modules/core/src/system/address.js wholeAddress
+...
+1638 functions in 224 files
+```
+
+From `The default run with `--top 3` on dev c119cf6bc with the paths read by characters, Node 24.22 x64, 4 cores with tests running beside it, 2026-12-25; cut to its first programs and its last line`. A line is calls a second, the file and the function; one with no name goes by the named one it is in. The last line is what `--write` keeps in `checks/hot-functions.json`: every function called at least `--rate` times a second in one of the programs, which `checks/check-garbage-forms.mjs` holds to none of the forms that make garbage. The engine's thread alone is counted, all of the program run on it: an executor's, the translator's and the graphics worker's calls are not. A rate is the machine's, so a function near the limit comes and goes from run to run.
+
 ### At which quantum does a race between a program's threads show - every time, so it can be hunted?
 
 [`run/quantum-sweep.mjs`](run/quantum-sweep.mjs): `node tools/run/quantum-sweep.mjs <program.exe> [--args S] [--file HOST=GUEST]... | --game <bundle-id> --count REGEX [-- game.mjs flags]  [--quanta N,N,...] [--count REGEX]... [--jobs N]`
@@ -1582,7 +1601,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`checks/check-cache-fallbacks.mjs`](checks/check-cache-fallbacks.mjs) - No site keeps a store of its own beside the run's cache for no cache or no room, and no layer stands in for a missing one (`node tools/checks/check-cache-fallbacks.mjs`)
 - [`checks/check-thread-loads.mjs`](checks/check-thread-loads.mjs) - No thread of a run loads a module it did not: the engine's, a process's, an executor's, a translator's, the graphics worker's (`node tools/checks/check-thread-loads.mjs`)
 - [`checks/check-top-loops.mjs`](checks/check-top-loops.mjs) - No loop runs at the top level of a module we ship, where V8 would compile the whole file for it (`node tools/checks/check-top-loops.mjs`)
-- [`checks/check-rare-closures.mjs`](checks/check-rare-closures.mjs) - No function in a hot folder is given a scope at every call for a closure it makes only sometimes, nor changes two variables over by a list; what is there already only shrinks (`node tools/checks/check-rare-closures.mjs [--write | --anew] [--list]`)
+- [`checks/check-garbage-forms.mjs`](checks/check-garbage-forms.mjs) - Has a function called hundreds of times a second, by count, or one in a hot folder a form that makes an object for Safari's engine to collect: a closure's scope made at every call for one made only sometimes, a regular expression, a default object, a spread, a table walked by its entries or whose keys come and go? What is there already only shrinks (`node tools/checks/check-garbage-forms.mjs [--write | --anew] [--list]`)
 - [`checks/check-library-needs.mjs`](checks/check-library-needs.mjs) - Every library of the engine's another one calls at once is brought with it (`node tools/checks/check-library-needs.mjs`)
 - [`checks/check-required-calls.mjs`](checks/check-required-calls.mjs) - No layer calls a method of a layer it requires as if it might be missing (`node tools/checks/check-required-calls.mjs`)
 - [`checks/check-emit-options.mjs`](checks/check-emit-options.mjs) - Every emit option reaches the cache key (`npm run check:boundaries`)
@@ -1714,6 +1733,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`lib/device-lag.mjs`](lib/device-lag.mjs) - How far the device is behind the engine, for game.mjs
 - [`lib/run-report.mjs`](lib/run-report.mjs) - Which process a game report is of, the run's cache as its keeper stood, whence its relinks' functions came and how many of its modules are alive, for game.mjs
 - [`lib/frame-window.mjs`](lib/frame-window.mjs) - The frames a watched window holds, for frames.mjs
+- [`lib/function-names.mjs`](lib/function-names.mjs) - The name a function goes by in a list of ours, and a source's functions by where V8 says each begins
 - [`lib/png.mjs`](lib/png.mjs) - Pixels as a PNG - a frame opaque as the page shows it, a texture with its alpha - for game.mjs, install-watch.mjs and the live snapshot
 - [`lib/timeout-report.mjs`](lib/timeout-report.mjs) - What a run that did not answer leaves, for game.mjs and drive
 - [`lib/thread-window.mjs`](lib/thread-window.mjs) - A --series window by thread and executor, for game.mjs
