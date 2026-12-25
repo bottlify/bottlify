@@ -2805,7 +2805,7 @@
    "category": "fixtures",
    "kind": "fixture",
    "browser": false,
-   "question": "A program that draws as a 2D game of DirectDraw's does, a fill, sprites through a colour key, a lock and a copy to its window for ever, for the garbage gate",
+   "question": "A program that draws as a 2D game of DirectDraw's does, a fill, sprites through a colour key, a lock and a copy to its window for ever, and one whose Direct3D 7 device draws there, for the garbage gate",
    "command": "",
    "tests": []
   },

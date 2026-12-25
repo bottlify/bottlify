@@ -2471,9 +2471,11 @@ export function createRenderer(services){
      * end, after its read-backs, and before the next frame is begun.
      *
      * @param {any} destination  what it writes @param {any} source  what it reads
-     * @param {() => void} run @param {() => void} [ended]  after it, or where the frame was lost
+     * @param {() => void} run
+     * @param {{ release: () => void } | null} [room]  what it works in, let go of after it, or
+     *     where the frame was lost
      */
-    const behindFrame = (destination, source, run, ended = ()=>{})=>{
+    const behindFrame = (destination, source, run, room = null)=>{
         const to = backingOf(destination);
         const from = backingOf(source);
         // A map of the source after this may write what the copy has yet to read.
@@ -2500,7 +2502,7 @@ export function createRenderer(services){
                 finally
                 {
                     landing = false;
-                    ended();
+                    room?.release();
                     waits.forEach(waiting=>waiting.arrive());
                 }
             } });
@@ -2612,8 +2614,7 @@ export function createRenderer(services){
         {
             const room = holds('d3d10/passing', length, true);
             putBytes(room.bytes, 0, data, from, length);
-            mergeBehind(resource, resource, start, length, ()=>room.bytes,
-                ()=>room.release());
+            mergeBehind(resource, resource, start, length, ()=>room.bytes, room);
             return;
         }
         if (!fresh && gpuWritten(resource))
@@ -2631,9 +2632,10 @@ export function createRenderer(services){
      *
      * @param {any} destination @param {any} source  what `bytesOf` answers out of
      * @param {number} start @param {number} length
-     * @param {() => Uint8Array | null} bytesOf @param {() => void} [ended]  as `behindFrame`'s
+     * @param {() => Uint8Array | null} bytesOf
+     * @param {{ release: () => void } | null} [held]  `behindFrame`'s room
      */
-    const mergeBehind = (destination, source, start, length, bytesOf, ended)=>{
+    const mergeBehind = (destination, source, start, length, bytesOf, held)=>{
         const to = backingOf(destination);
         const first = start & ~3;
         const last = (start + length - 1) & ~3;
@@ -2670,7 +2672,7 @@ export function createRenderer(services){
             {
                 room.release();
             }
-        }, ended);
+        }, held);
     };
 
     /**
@@ -2781,12 +2783,10 @@ export function createRenderer(services){
             const bytesOf = ()=>(room ? room.bytes : from.bytes.subarray(left, left + size));
             if (to.gpu)
             {
-                mergeBehind(destination, source, offset, size, bytesOf,
-                    room ? ()=>room.release() : undefined);
+                mergeBehind(destination, source, offset, size, bytesOf, room);
                 return;
             }
-            behindFrame(destination, source, ()=>put(bytesOf(), 0),
-                room ? ()=>room.release() : undefined);
+            behindFrame(destination, source, ()=>put(bytesOf(), 0), room);
         });
     };
 
@@ -6240,7 +6240,7 @@ export function createRenderer(services){
             const room = holds('d3d10/passing', from.bytes.length, true);
             putBytes(room.bytes, 0, from.bytes);
             behindFrame(destination, source, ()=>copy({ ...from, bytes: room.bytes }),
-                ()=>room.release());
+                room);
         });
     };
 
