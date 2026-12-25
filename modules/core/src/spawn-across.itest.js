@@ -361,8 +361,7 @@ test('a child in a worker of its own sets the event its parent named, and the pa
         app.on('process-started', (/** @type {any} */ event)=>started.push(event.worker));
         assert.equal((await app.run({ timeoutMs: 120_000 })) >>> 0, 0x105,
             'woken by the event the child set across the link, then by its exit with 5');
-        assert.deepEqual(started, [true, true],
-            'the program and its child ran in workers of their own');
+        assert.deepEqual(started, [true], 'the child ran in a worker of its own');
     });
 
 /**

@@ -20,7 +20,7 @@ import {
     PAGE_YIELD_MS, PENDING_YIELD_MS, relocatablePrefix, jumpBytes, feedFilmSound,
     createFilmAudio, filmSoundOwed, heapSizeFor, spaceAbove, placeMainStack,
     stackReserveOf, shippedLibraryReader, areaOf, answeredByEngine, mapShippedLibraries, createApp,
-    runProcessId, runMemoryOf, flatBytesOf,
+    runProcessId, runMemoryOf, flatBytesOf, cacheFloorOf,
     withCpuSetup, withoutFaultingTailCalls, tailCallsFault, mobileOrSafari, automaticCores,
     translatorsBeside,
 } from './app.js';
@@ -1067,25 +1067,23 @@ test('a machine with nothing outstanding does not wait at all', ()=>{
         'having retired nothing is not on its own a reason to wait');
 });
 
-test('a machine still retiring instructions never waits on a timer', ()=>{
+test('a machine with a thread to run never sleeps on another\'s call', ()=>{
     // The measured cost of getting this wrong: a program in its own message
     // loop takes this branch on most turns while running perfectly well, and a
     // zero timeout is clamped to four milliseconds and more once they nest. It
     // was seventy-seven seconds of an eighty-nine second run -- larger than
     // every host call and all the emulation together.
-    for (const spun of [0, 1, 2, 3])
-    {
-        assert.equal(waitOn({ suspended: 1, spun }).timer, false,
-            `a turn that retired something ${spun} turns ago comes straight back`);
-    }
+    assert.equal(waitOn({ suspended: 1, runnable: true }).timer, false);
 });
 
-test('a machine that has stopped retiring anything backs off to a timer', ()=>{
+test('a machine with nothing to run sleeps at once, and so does one whose turn ran nothing', ()=>{
     // The other half, and it is not optional: spinning on the event loop while
     // only the host can make progress burns a processor to arrive no sooner,
     // and starves the very I/O being waited on. Measured: two million spins in
     // fifteen seconds retired a fifth of the instructions the timer did.
-    assert.equal(waitOn({ suspended: 1, spun: 64 }).timer, true);
+    // Four trips round the event loop before each sleep were four a file read.
+    assert.equal(waitOn({ suspended: 1 }).timer, true);
+    assert.equal(waitOn({ suspended: 1, spun: 1, runnable: true }).timer, true);
 });
 
 test('the wait is named for what is being waited on', ()=>{
@@ -1093,10 +1091,11 @@ test('the wait is named for what is being waited on', ()=>{
     // network, an empty message queue is the program having nothing to do, and
     // anything else is a host call that has not answered -- and a table that
     // calls all three the same thing cannot say which a run went into.
-    assert.equal(waitOn({ fetching: 1, suspended: 1 }).phase, 'idle-fetch');
-    assert.equal(waitOn({ idlers: 1, spun: 1 }).phase, 'idle-message');
-    assert.equal(waitOn({ suspended: 1 }).phase, 'idle-host');
-    assert.equal(waitOn({ fetching: 1, idlers: 3, suspended: 2 }).phase, 'idle-fetch',
+    const runnable = true;
+    assert.equal(waitOn({ fetching: 1, suspended: 1, runnable }).phase, 'idle-fetch');
+    assert.equal(waitOn({ idlers: 1, suspended: 1, runnable }).phase, 'idle-message');
+    assert.equal(waitOn({ suspended: 1, runnable }).phase, 'idle-host');
+    assert.equal(waitOn({ fetching: 1, idlers: 3, suspended: 2, runnable }).phase, 'idle-fetch',
         'a range request outranks the message queue: it is the one with a cost');
     assert.equal(waitOn({ suspended: 1, spun: 64 }).phase, 'idle-host-wait',
         'and the name says which of the two waits it took');
@@ -1121,10 +1120,9 @@ test("a caller parked on the guest's own queue is no wait while the guest still 
     // host, so a trip round the event loop for it every turn -- over a hundred
     // microseconds each on a page -- was paid behind every slice of copying.
     assert.equal(idleWait(busy({ idlers: 1 })), null);
-    assert.deepEqual(waitOn({ idlers: 1, spun: 1 }), { phase: 'idle-message', timer: false },
-        'once nothing ran, the queue is all there is and the loop comes straight back');
-    assert.equal(waitOn({ idlers: 1, spun: 64 }).timer, true, 'and then backs off');
-    assert.equal(waitOn({ idlers: 1, suspended: 1 }).phase, 'idle-message',
+    assert.deepEqual(waitOn({ idlers: 1, spun: 1 }), { phase: 'idle-message-wait', timer: true },
+        'once nothing ran, the queue is all there is');
+    assert.equal(waitOn({ idlers: 1, suspended: 1 }).phase, 'idle-message-wait',
         'a call on the host beside it is still waited for');
 });
 
@@ -2257,7 +2255,7 @@ test('an iPhone translates without wasm tail calls; phones and Safari run on one
     }
     const off = withoutFaultingTailCalls({ cork: { config: { worker: false } } }, true);
     assert.deepEqual(off.cork.config,
-        { crossTailCalls: false, dispatch: true, callDepth: 64, worker: false });
+        { crossTailCalls: false, callDepth: 64, worker: false });
     assert.equal(withoutFaultingTailCalls({ cork: { config: { crossTailCalls: true } } }, true)
         .cork.config.crossTailCalls, true, 'the caller\'s own setting wins');
     const options = {};
@@ -2634,6 +2632,14 @@ test('the run backs a non-power-of-two bottle by frames, including its tables an
             bottle.close();
         }
     });
+
+test('a bottle with a disk keeps a 64th of its RAM for the cache, 4 MiB at most', ()=>{
+    const MIB = 2 ** 20;
+    assert.deepEqual([64, 256, 512, 2048].map(hot=>cacheFloorOf(hot * MIB, true) / MIB),
+        [1, 4, 4, 4]);
+    assert.equal(cacheFloorOf(96 * MIB + 65536, true) % 65536, 0, 'whole pages');
+    assert.equal(cacheFloorOf(256 * MIB, false), 0, 'it would be taken from the program for good');
+});
 
 /** @param {number} value */
 const dword = value=>[0, 8, 16, 24].map(by=>value >>> by & 255);

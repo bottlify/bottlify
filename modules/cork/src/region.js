@@ -24,6 +24,9 @@ import { atWorkspaceEnd, openTables, closeTables, i32Room, i32Table, lastingI32T
 import { RUNTIME_HELPERS, helperAt, helperInstructions } from './helpers.js';
 import { FNV_OFFSET, POSITION_OFFSET } from './hash.js';
 import { decode, decodeScratch, DecodeWorkspace, isX87Opcode } from './decode/decoder.js';
+import { flagsWritten } from './decode/flag-word.js';
+import { KeptList } from './kept-list.js';
+import { LeafNotes, Numbers } from './leaf-notes.js';
 import { whole } from './whole.js';
 import { PageSet } from './page-set.js';
 import { switchTable64 } from './region-switch64.js';
@@ -126,6 +129,8 @@ import { IDENTITY, StackFold, stackEffect } from './emit/x87-stack.js';
  *                                       (`once`), in place of `sources`: what it was formed by
  * @property {{ words: Int32Array, count: number }} [spans]  and the bytes it read, each run's
  *                                       start and length
+ * @property {number} [forming]  of such a one, which forming it is of: its record is the next
+ *     one's too, so what is kept by a region asks this as well
  * @property {Map<string, number>} refused   opcode -> times a refusal cut a block
  * @property {[number, number][]} [bases]  the switch table bases forming took from `baseOf`,
  *                                       by register, which forming it again is told
@@ -404,7 +409,7 @@ function importSlot(call, wide = false, jump = false){
  *
  * @param {(address: number) => number} dword
  * @param {import('./decode/decoder.js').Instruction} call
- * @param {(target: number, calls: boolean) => List | number[] | Apart} leafOf
+ * @param {(target: number, calls: boolean) => List | Apart} leafOf
  * @param {boolean} wide
  * @returns {number | undefined} the target, if the slot predicts a leaf
  */
@@ -588,26 +593,51 @@ export function blockIndex(blocks){
             return kept;
         }
     }
+    if (indexed !== workspaceTranslation())
+    {
+        // Those of the translation before are of tables that are gone: used again.
+        indexed = workspaceTranslation();
+        indexes = 0;
+    }
     INDEXES_KEPT[0] = INDEXES_KEPT[1];
-    const index = new BlockIndex(blocks);
+    const index = (indexes < INDEXES.length ? INDEXES[indexes] : new BlockIndex()).over(blocks);
+    if (indexes < INDEXES_MOST)
+    {
+        INDEXES[indexes++] = index;
+    }
     INDEXES_KEPT[1] = index;
     return index;
 }
 
+/** The indexes made in the translation `indexed`, the first `indexes` of them.
+ * @type {BlockIndex[]} */
+const INDEXES = [];
+const INDEXES_MOST = 16;
+let indexes = 0;
+let indexed = -1;
+
 /** `blockIndex`'s last two. @type {(BlockIndex | null)[]} */
 const INDEXES_KEPT = [null, null];
-atWorkspaceEnd(()=>INDEXES_KEPT.fill(null));
+atWorkspaceEnd(()=>{
+    INDEXES_KEPT.fill(null);
+    INDEXES.length = indexes = 0;
+});
 
 /** What `blockIndex` answers: a block's place by its start, the last of equal starts. */
 export class BlockIndex {
+    /** @type {readonly Block[]} */
+    blocks = NO_BLOCKS;
+    translation = -1;
+    mask = 0;
+    /** The first block of each bucket + 1, then by block the next of its bucket + 1. */
+    rows = NO_ROWS;
+
     /** @param {readonly Block[]} blocks */
-    constructor(blocks){
+    over(blocks){
         this.blocks = blocks;
         this.translation = workspaceTranslation();
         const count = blocks.length;
-        /** @type {number} */
         this.mask = 2 ** Math.ceil(Math.log2(2 * count + 1)) - 1;
-        /** The first block of each bucket + 1, then by block the next of its bucket + 1. */
         this.rows = lastingI32Table(this.mask + 1 + count).fill(0);
         for (let i = 0; i < count; i++)
         {
@@ -615,6 +645,7 @@ export class BlockIndex {
             this.rows[this.mask + 1 + i] = this.rows[bucket];
             this.rows[bucket] = i + 1;
         }
+        return this;
     }
 
     /** A copy of a block (`sited`) differs from it past the low half alone.
@@ -797,10 +828,12 @@ export function sited(region, room = SITE_BLOCKS){
     }
 }
 
+/** @type {Block[]} */
+const NO_BLOCKS = [];
+
 /** What `sited` works with, in tables: a block is its index in the region. */
 class Siting {
-    /** @type {Block[]} */
-    blocks = [];
+    blocks = NO_BLOCKS;
     /** By start, a block's index. @type {BlockIndex | null} */
     index = null;
     /** By block, the calls still sharing the callee it starts. */
@@ -820,7 +853,7 @@ class Siting {
     copies = 0;
 
     release(){
-        this.blocks = [];
+        this.blocks = NO_BLOCKS;
         this.index = null;
         this.sharing = this.looped = this.bodies = this.row = this.work = this.above = NO_ROWS;
     }
@@ -1349,7 +1382,7 @@ function preserves(code, start, first, second){
  * and the table has m + 1 entries.
  *
  * @param {(address: number) => number} read @param {Block} block
- * @param {Block[]} blocks @param {Looks} looks
+ * @param {KeptList<Block>} blocks @param {Looks} looks
  * @param {number} [most]  entries a table may have
  * @returns {SwitchTable | null}
  */
@@ -1415,8 +1448,9 @@ function switchTable(read, block, blocks, looks, most = SWITCH_ENTRIES){
         return null;
     }
     const held = tested.kind === 'reg' ? index : tested.base;
-    for (const guard of blocks)
+    for (let k = 0; k < blocks.length; k++)
     {
+        const guard = blocks.items[k];
         const { kind, targets, next } = guard.exit;
         // Its records looked at only where its branch may bound the jump's index.
         if (kind !== 'jcc' || next !== block.start && targets[0] !== block.start)
@@ -1432,7 +1466,7 @@ function switchTable(read, block, blocks, looks, most = SWITCH_ENTRIES){
             continue;
         }
         let at = looked.length - 2;
-        while (at >= 0 && looked[at].flagsWritten === 0)
+        while (at >= 0 && flagsWritten(looked[at]) === 0)
         {
             at--;
         }
@@ -1457,22 +1491,7 @@ function switchTable(read, block, blocks, looks, most = SWITCH_ENTRIES){
     return null;
 }
 
-/**
- * What forming learns of bytes that stay as they are while several regions are
- * formed over them -- a batch on the engine thread, a relink over its copy of
- * the pages -- so each callee's leaf test is made once for all of them: a
- * loading phase's regions call the same small functions, and each region
- * tested every callee again.
- *
- * A leaf test's answer is kept with what the test read and where it asked
- * `translatable` (`reads`, `asked`): a region that takes the answer read and
- * asked the same, and says so -- its bytes read are what a worker forms it
- * again from and what tells whether it would be formed the same later
- * (`sources`), its pages asked what a worker answers alike.
- *
- * @typedef {{ leaves: Map<number, { leaf: Apart | number[], far: number[],
- *         reads: number[], asked: number[] }> }} FormShared
- */
+/** What regions formed over the same bytes share. @typedef {LeafNotes} FormShared */
 
 const NO_PAGES = new PageSet();
 /** @type {{ callTargets?: Map<number, number[]>, stops?: number[],
@@ -1613,16 +1632,6 @@ class List {
         }
         return false;
     }
-
-    /** Only answers shared across regions need their own copy. */
-    copy(){
-        const values = new Array(this.length);
-        for (let i = 0; i < this.length; i++)
-        {
-            values[i] = this.at(i);
-        }
-        return values;
-    }
 }
 
 /** A run of bytes read: where it starts, always below 4 GiB, and its length. */
@@ -1633,6 +1642,8 @@ class FormScratch {
     work = new List(LEAF_BLOCKS + 1);
     seen = new List(LEAF_BLOCKS);
     far = new List(4 * LEAF_BLOCKS);
+    /** The blocks of a leaf another region tested. */
+    told = new List(LEAF_BLOCKS);
     exit = new Exit(0);
     starts = NO_ROWS;
     marks = NO_MARKS;
@@ -1645,6 +1656,7 @@ class FormScratch {
         this.work.reset();
         this.seen.reset();
         this.far.reset();
+        this.told.reset();
         this.ends.length = 0;
         this.starts = this.spans = this.sorted = NO_ROWS;
         this.marks = NO_MARKS;
@@ -1673,6 +1685,23 @@ class Lent {
     spans = { words: new Int32Array(64), count: 0 };
     starts = new Int32Array(512);
     marks = new Uint16Array(512);
+    notes = new Notes(NO_ROWS, NO_MARKS);
+    /** @type {Region & Pick<import('./runtime/summary.js').SummedRegion, 'made' | 'madeTop'>} */
+    region = { entry: 0, blocks: this.blocks, entries: this.entries, bytes: 0, pages: this.pages,
+        reads: this.touched, formable: this.granted, tables: NO_TABLES, hash: '',
+        sources: undefined, refused: NO_REFUSED, spans: undefined, read: undefined,
+        stops: undefined, full: undefined, moved: undefined, bases: undefined, mode: undefined,
+        forming: 0, made: undefined, madeTop: undefined };
+
+    /** The notes of the region about to be formed, put where forming works (`keepNotes` after).
+     * @param {Int32Array} starts @param {Uint16Array} marks */
+    begin(starts, marks){
+        const { notes } = this;
+        notes.starts = starts;
+        notes.marks = marks;
+        notes.count = 0;
+        return notes;
+    }
 
     /** @param {Int32Array} words @param {number} count */
     keepSpans(words, count){
@@ -1718,31 +1747,47 @@ function cutAtStop(blocks, stops){
     return false;
 }
 
-/** What a region a worker borrows keeps past its code: nothing. */
-const NOTHING_KEPT = { entries: NO_TARGETS, pages: NO_PAGES };
+/** The regions formed in the records of others before them (`Region.forming`). */
+let formings = 0;
+
+/** Of a region that jumps through none. @type {SwitchTable[]} */
+const NO_TABLES = [];
 /** @type {Map<string, number>} */
 const NO_REFUSED = new Map();
 const ALWAYS = ()=>true;
 
 /** @param {number} length */
 function markTable(length){
-    const words = i32Room(Math.ceil(length / 2));
-    return new Uint16Array(words.buffer, words.byteOffset, length);
+    const { buffer, byteOffset } = i32Room(Math.ceil(length / 2));
+    if (marksMade.buffer !== buffer || marksMade.byteOffset !== byteOffset
+        || marksMade.length !== length)
+    {
+        marksMade = new Uint16Array(buffer, byteOffset, length);
+    }
+    return marksMade;
 }
+
+/** `markTable`'s last: the next region's lies in the same place for the most part. */
+let marksMade = NO_MARKS;
+atWorkspaceEnd(()=>{
+    marksMade = NO_MARKS;
+});
 
 /**
  * Notes a read of `[address, address + length)` in spans of two numbers each, in the order
  * met: the last one extended where the read meets it.
- * @param {number[]} into @param {number} address @param {number} length
+ * @param {Numbers} into @param {number} address @param {number} length
  */
 function extend(into, address, length){
     const at = into.length - 2;
-    if (at >= 0 && address >= into[at] && address <= into[at + 1])
+    const { values } = into;
+    if (at >= 0 && address >= values[at] && address <= values[at + 1])
     {
-        into[at + 1] = Math.max(into[at + 1], address + length);
+        values[at + 1] = Math.max(values[at + 1], address + length);
         return;
     }
-    into.push(address, address + length);
+    into.push(address);
+    into.push(address + length);
 }
 
 /**
@@ -1793,9 +1838,7 @@ export function formedWith({ targets, stops, bases, ran }){
 }
 
 /** @returns {FormShared} */
-export function formShared(){
-    return { leaves: new Map() };
-}
+export const formShared = ()=>new LeafNotes();
 
 /** What forming notes of each instruction of a block it keeps no records of: an x87 one. */
 export const MARK_X87 = 1;
@@ -2155,8 +2198,9 @@ function recordedBlocks(blocks, read, mode){
 /**
  * The bytes a region read (`sources`), as `read` answers: zeros past them.
  * @param {{ start: number, bytes: Uint8Array }[]} sources
+ * @param {(address: number) => number} [past]
  */
-function readOf(sources){
+export function readOf(sources, past = undefined){
     let [last] = sources;
     return (/** @type {number} */ address)=>{
         if (last === undefined || address < last.start || address >= last.start + last.bytes.length)
@@ -2170,7 +2214,7 @@ function readOf(sources){
             }
             if (k === sources.length)
             {
-                return 0;
+                return past === undefined ? 0 : past(address);
             }
             last = sources[k];
         }
@@ -2193,7 +2237,8 @@ export function withBlocks(region, blocks){
         pages: region.pages, reads: region.reads, formable: region.formable,
         tables: region.tables, hash: region.hash, sources: region.sources,
         refused: region.refused, bases: region.bases, stops: region.stops, mode: region.mode,
-        full: region.full, moved: region.moved, read: region.read, spans: region.spans };
+        full: region.full, moved: region.moved, read: region.read, spans: region.spans,
+        forming: region.forming };
 }
 
 /**
@@ -2346,7 +2391,7 @@ function newForming(){
     let coldReach = COLD_REACH;
     /** @type {{ blocks: number, bytes: number }} */
     let leafLimits = LEAF_LIMITS;
-    /** @type {FormShared['leaves'] | undefined} */
+    /** @type {FormShared | undefined} */
     let leaves;
 
     // The bases a switch's table was read through, kept with the region (`bases`).
@@ -2377,12 +2422,12 @@ function newForming(){
     /** @type {Lent | null} */
     let lent = null;
     /** What the leaf test being made reads and asks, for the regions that take its
-     * answer from `shared`; null outside one.
-     * @type {{ reads: number[], asked: number[] } | null} */
-    let noting = null;
+     * answer from `shared`, while one is made for them. */
+    const noted = { reads: new Numbers(), asked: new Numbers() };
+    let noting = false;
     /** @param {number} address */
     const translatable = address=>{
-        noting?.asked.push(address);
+        noting && noted.asked.push(address);
         const yes = (!wide || address >= 0 && address < 2 ** 32) && asked(address);
         if (yes && workspace === undefined)
         {
@@ -2421,9 +2466,9 @@ function newForming(){
             spans[spanCount + SPAN_LENGTH] = length;
             spanCount += SPAN;
         }
-        if (noting !== null)
+        if (noting)
         {
-            extend(noting.reads, address, length);
+            extend(noted.reads, address, length);
         }
     };
     /** @param {number} address */
@@ -2453,8 +2498,9 @@ function newForming(){
     const starts = new Starts();
     /** Block references are the emitter's interface. The rows hold their indices
      * plus one, in insertion order for overlapping code and switch guards.
-     * @type {Block[]} */
-    const blocks = [];
+     * @type {KeptList<Block>} */
+    const met = new KeptList();
+    const { items: blocks } = met;
     /** @param {number} address */
     const blockAt = address=>{
         const index = starts.rows[starts.find(address) + BLOCK];
@@ -2562,7 +2608,7 @@ function newForming(){
         for (let grown = true; grown;)
         {
             grown = false;
-            for (let k = 0; k < blocks.length; k++)
+            for (let k = 0; k < met.length; k++)
             {
                 const row = starts.flagsOf(blocks[k].start);
                 if ((rows[row] & (OWN | SEEN)) !== OWN)
@@ -2590,7 +2636,7 @@ function newForming(){
         for (let grown = true; grown;)
         {
             grown = false;
-            for (let k = 0; k < blocks.length; k++)
+            for (let k = 0; k < met.length; k++)
             {
                 const row = starts.flagsOf(blocks[k].start);
                 if ((rows[row] & (OWN | BACK)) !== OWN)
@@ -2619,7 +2665,7 @@ function newForming(){
                 return false;
             }
         }
-        for (let k = 0; k < blocks.length; k++)
+        for (let k = 0; k < met.length; k++)
         {
             if ((rows[starts.flagsOf(blocks[k].start)] & (OWN | BACK)) === OWN
                 && ran(blocks[k].start))
@@ -2628,7 +2674,7 @@ function newForming(){
             }
         }
         let leaving = 0;
-        for (let k = 0; k < blocks.length; k++)
+        for (let k = 0; k < met.length; k++)
         {
             const row = starts.flagsOf(blocks[k].start);
             if ((rows[row] & OWN) === 0 || blocks[k].exit.table !== undefined)
@@ -2651,7 +2697,7 @@ function newForming(){
         open = late = true;
         depth = 0;
         inPredicted = false;
-        for (let k = 0; k < blocks.length; k++)
+        for (let k = 0; k < met.length; k++)
         {
             if ((rows[starts.flagsOf(blocks[k].start)] & LEAVES) === 0)
             {
@@ -2712,7 +2758,7 @@ function newForming(){
     let first = 0;
     /** @param {number} eip @param {number} target */
     const hot = (eip, target)=>callTargets?.get(eip)?.includes(target) === true;
-    /** @param {number} target @param {boolean} calls @returns {List | number[] | Apart} */
+    /** @param {number} target @param {boolean} calls  @returns {List | Apart} good until the next */
     const leafOf = (target, calls)=>{
         if (stopped?.includes(target))
         {
@@ -2729,46 +2775,53 @@ function newForming(){
             return 'translated';
         }
         const key = target * 2 + (calls ? 1 : 0);
-        const shared = leaves?.get(key);
-        /** @type {List | number[] | Apart} */
+        const row = leaves === undefined ? -1 : leaves.find(key);
+        /** @type {List | Apart} */
         let leaf;
         let heats = false;
-        if (shared !== undefined)
+        if (leaves !== undefined && row >= 0)
         {
-            const { reads, asked: questions, far } = shared;
-            for (let k = 0; k < reads.length; k += 2)
+            const { rows: { values } } = leaves;
+            const blocksAt = leaves.from(row, 0), farAt = leaves.from(row, 1);
+            const readsAt = leaves.from(row, 2), askedAt = leaves.from(row, 3);
+            const past = leaves.from(row, 4);
+            for (let k = readsAt; k < askedAt; k += 2)
             {
-                const start = reads[k];
-                const end = reads[k + 1];
+                const start = values[k];
+                const end = values[k + 1];
                 noteRead(start, end - start);
                 if (workspace === undefined)
                 {
                     touched.addSpan(start, end);
                 }
             }
-            for (let k = 0; k < questions.length; k++)
+            for (let k = askedAt; k < past; k++)
             {
-                translatable(questions[k]);
+                translatable(values[k]);
             }
-            for (let k = 0; k < far.length && !heats; k += 2)
+            for (let k = farAt; k < readsAt && !heats; k += 2)
             {
-                heats = hot(far[k], far[k + 1]);
+                heats = hot(values[k], values[k + 1]);
             }
-            leaf = shared.leaf;
+            const reason = /** @type {Apart | null} */ (leaves.reasonAt(row));
+            leaf = reason ?? scratch.told;
+            scratch.told.length = 0;
+            for (let k = blocksAt; k < farAt; k++)
+            {
+                scratch.told.push(values[k]);
+            }
         }
         else
         {
             const far = scratch.far;
             far.length = 0;
-            noting = leaves ? { reads: [], asked: [] } : null;
+            noting = leaves !== undefined;
+            noted.reads.clear();
+            noted.asked.clear();
             leaf = isLeaf(scratch, glanceAt, target, translatable, calls, leafLimits,
                 translates, wide, coldReach, undefined, far);
-            if (noting && leaves)
-            {
-                leaves.set(key, { leaf: typeof leaf === 'string' ? leaf : leaf.copy(),
-                    far: far.copy(), reads: noting.reads, asked: noting.asked });
-                noting = null;
-            }
+            noting = false;
+            leaves?.keep(key, leaf, far, noted.reads, noted.asked);
             for (let k = 0; k < far.length && !heats; k += 2)
             {
                 heats = hot(far.at(k), far.at(k + 1));
@@ -2877,9 +2930,9 @@ function newForming(){
             block.instructions.length = written;
         }
         looks.start(block, source, mode);
-        return wide ? switchTable64(read, block, blocks, looks, switchEntries,
+        return wide ? switchTable64(read, block, met, looks, switchEntries,
             told === undefined ? undefined : baseOf)
-            : switchTable(read, block, blocks, looks, switchEntries);
+            : switchTable(read, block, met, looks, switchEntries);
     };
 
     /** Block indices in address order let `containing` find a block without a second lookup. */
@@ -2908,7 +2961,7 @@ function newForming(){
         const to = place(at);
         const sorted = scratch.sorted;
         sorted.copyWithin(to + 1, to, sortedCount++);
-        sorted[to] = blocks.length;
+        sorted[to] = met.length;
     };
     // Whether two blocks share a byte: a target inside an instruction another
     // block decoded, or an instruction running into a block after it. Until
@@ -2925,7 +2978,7 @@ function newForming(){
             const block = at < 0 ? undefined : blocks[scratch.sorted[at]];
             return block !== undefined && address < block.end ? block : null;
         }
-        for (let i = 0; i < blocks.length; i++)
+        for (let i = 0; i < met.length; i++)
         {
             const block = blocks[i];
             if (address >= block.start && address < block.end)
@@ -2942,7 +2995,7 @@ function newForming(){
     let slots;
     /** @param {number} start */
     const addBlock = start=>{
-        const index = blocks.length;
+        const index = met.length;
         const row = starts.row(start);
         starts.rows[row + BLOCK] = index + 1;
         addStart(start);
@@ -2972,7 +3025,7 @@ function newForming(){
                 }
             }
         }
-        blocks.push(block);
+        met.push(block);
         return block;
     };
 
@@ -3069,13 +3122,10 @@ function newForming(){
      * What a region's owner keeps of it past its code: its blocks' starts and the pages
      * its code is made of, noted as read too.
      * @param {Block[]} ordered @param {ReturnType<typeof helpersOf>} usedHelpers
-     * @param {SwitchTable[]} tables
+     * @param {SwitchTable[]} tables @param {number[]} entries @param {PageSet} pages
      */
-    const keptOf = (ordered, usedHelpers, tables)=>{
-        const pages = lent === null ? new PageSet() : lent.pages;
+    const keep = (ordered, usedHelpers, tables, entries, pages)=>{
         pages.clear();
-        /** @type {number[]} */
-        const entries = lent === null ? new Array(ordered.length) : lent.entries;
         entries.length = ordered.length;
         for (let i = 0; i < ordered.length; i++)
         {
@@ -3101,7 +3151,6 @@ function newForming(){
         {
             touched.add(pages.at(i));
         }
-        return { entries, pages };
     };
 
     /**
@@ -3142,7 +3191,7 @@ function newForming(){
         coldReach = reach;
         leafLimits = leafBlocks === LEAF_BLOCKS && leafBytes === LEAF_BYTES ? LEAF_LIMITS
             : { blocks: Math.min(leafBlocks, LEAF_BLOCKS), bytes: leafBytes };
-        leaves = shared?.leaves;
+        leaves = shared;
         based = undefined;
         starts.reset();
         pending = i32Table(3 * (2 * BLOCK_LIMIT + 1));
@@ -3172,9 +3221,10 @@ function newForming(){
             granted.clear();
             forgetReturns(lent.blocks);
         }
-        noting = null;
+        noting = false;
         spanCount = 0;
-        notes = records ? null : new Notes(scratch.starts, scratch.marks);
+        notes = records ? null : lent !== null ? lent.begin(scratch.starts, scratch.marks)
+            : new Notes(scratch.starts, scratch.marks);
         inPredicted = false;
         candidate = entry;
         depth = 0;
@@ -3187,11 +3237,11 @@ function newForming(){
         /** By opcode text, the instructions refused. @type {Map<string, number> | null} */
         let refused = null;
         /** The switch tables the region's jumps go through, read as data. @type {SwitchTable[]} */
-        const tables = [];
+        let tables = NO_TABLES;
 
         do {
             const start = whole(candidate);
-            /** @type {List | number[] | undefined} */
+            /** @type {List | undefined} */
             let leaf;
             if (calling)
             {
@@ -3247,7 +3297,7 @@ function newForming(){
             const bytesMost = maxBytes + (room ? room.bytes : maxBytes);
             // What counts against the caps and the room: a predicted callee's blocks all
             // of the region, the others' those that are not a predicted callee's.
-            const blocksNow = inPredicted ? blocks.length : blocks.length - predictedBlocks;
+            const blocksNow = inPredicted ? met.length : met.length - predictedBlocks;
             if (blocksNow >= blocksMost || !translatable(start)
                 || depth === 0 && start !== entry && stopped?.includes(start))
             {
@@ -3430,7 +3480,8 @@ function newForming(){
                     // The cases join the region in the table's order: a switch's
                     // jump becomes a branch among them.
                     exit.table = table;
-                    tables.push(table);
+                    tables = tables === NO_TABLES ? [table] : tables;
+                    tables.at(-1) === table || tables.push(table);
                     for (let i = 0; i < table.entries.length; i++)
                     {
                         const target = table.entries[i];
@@ -3514,7 +3565,7 @@ function newForming(){
             {
                 block.instructions.length = written;
             }
-        } while (blocks.length < BLOCK_LIMIT && (next() || goesOn() && next()));
+        } while (met.length < BLOCK_LIMIT && (next() || goesOn() && next()));
 
         // In address order, as their starts are kept: no copy of the blocks to sort.
         /** @type {Block[]} */
@@ -3563,17 +3614,35 @@ function newForming(){
         const hash = hashBlocks(read, ordered, tables, usedHelpers);
         const stopsKept = waiting.length + shut.length === 0 ? stopped
             : unionOf(stopped ?? NO_TARGETS, waiting, shut);
-        const kept = borrowed ? NOTHING_KEPT : keptOf(ordered, usedHelpers, tables);
+        const pages = borrowed ? NO_PAGES : lent === null ? new PageSet() : lent.pages;
+        /** @type {number[]} */
+        const entries = borrowed ? NO_TARGETS : lent === null ? new Array(ordered.length)
+            : lent.entries;
+        borrowed || keep(ordered, usedHelpers, tables, entries, pages);
         /** @type {Region} */
-        const region = { entry, blocks: ordered, entries: kept.entries, bytes, pages: kept.pages,
-            reads: touched, formable: granted, tables, hash, sources: undefined,
-            refused: refused ?? NO_REFUSED };
+        let region;
         if (lent === null)
         {
-            region.sources = sourcesOf();
+            region = { entry, blocks: ordered, entries, bytes, pages, reads: touched,
+                formable: granted, tables, hash, sources: sourcesOf(),
+                refused: refused ?? NO_REFUSED };
         }
         else
         {
+            ({ region } = lent);
+            region.forming = ++formings;
+            region.entry = entry;
+            region.entries = entries;
+            region.bytes = bytes;
+            region.pages = pages;
+            region.reads = touched;
+            region.formable = granted;
+            region.tables = tables;
+            region.hash = hash;
+            region.refused = refused ?? NO_REFUSED;
+            region.stops = region.full = region.moved = region.bases = region.mode = undefined;
+            // What was kept of the one before it (`summaryOf`).
+            lent.region.made = lent.region.madeTop = undefined;
             spanCount = mergeSpans(scratch.spans, spanCount);
             region.spans = lent.keepSpans(scratch.spans, spanCount);
             region.read = source;
@@ -3582,7 +3651,7 @@ function newForming(){
         {
             region.stops = stopsKept;
         }
-        const full = capped || blocks.length >= BLOCK_LIMIT;
+        const full = capped || met.length >= BLOCK_LIMIT;
         if (full)
         {
             region.full = true;
@@ -3610,8 +3679,9 @@ function newForming(){
         told = leaves = callTargets = translates = based = mode = undefined;
         touched = granted = NO_PAGES;
         lent = null;
-        notes = noting = null;
-        blocks.length = 0;
+        notes = null;
+        noting = false;
+        met.clear();
         starts.rows = NO_ROWS;
         scratch.reset();
         pending = NO_ROWS;
@@ -3980,6 +4050,24 @@ export function mixLanes(byte){
 export function laneText(at){
     return LANES[at].toString(16).padStart(4, '0') + LANES[at + 1].toString(16).padStart(4, '0');
 }
+
+/** Whether the lanes are those of a hash's text (`laneText` of the second, then the first): one
+ * compared for every region met is made no text for. @param {string} hash @returns {boolean} */
+export function lanesAre(hash){
+    for (let k = 0; k < 16; k++)
+    {
+        const digit = LANES[(k >> 2) + 2 & 3] >>> 12 - 4 * (k & 3) & 15;
+        if (hash.charCodeAt(k) !== (digit < 10 ? 48 : 87) + digit)
+        {
+            return false;
+        }
+    }
+    return hash.length === 16;
+}
+
+/** The lanes as one number, 52 bits of their 64: what a look is told from a later one by. */
+export const lanesNumber = ()=>((LANES[2] << 4 | LANES[0] >>> 12) * 2 ** 32)
+    + ((LANES[3] << 16 | LANES[1]) >>> 0);
 
 /**
  * How an instruction ends a block, or null when it does not.

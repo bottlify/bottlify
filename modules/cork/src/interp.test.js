@@ -486,8 +486,8 @@ test('blockState keeps its fields fast and sees code rewritten in place', ()=>{
     // prototype's: one literal holding both fell into V8's dictionary mode.
     assert.deepEqual(Object.keys(state).sort(), ['eflags', 'eip', 'f80Halves', 'f80Values',
         'f80Words', 'faultEip', 'frameAway', 'halted', 'layout', 'memory', 'pageHeld', 'ports',
-        'rdtsc', 'reg', 'retired', 'shadow', 'stepping', 'trapped', 'view', 'wasmMemory',
-        'x87Exact', 'x87In', 'x87Shadow', 'xmmIn', 'xmmWords']);
+        'rdtsc', 'reg', 'retired', 'shadow', 'stepping', 'trapped', 'until', 'view',
+        'wasmMemory', 'work', 'x87Exact', 'x87In', 'x87Shadow', 'xmmIn', 'xmmWords']);
     for (const accessor of ['f80', 'f80bits', 'f80words', 'xmm', 'top', 'empty', 'status',
         'control', 'mxcsr', 'fsBase'])
     {

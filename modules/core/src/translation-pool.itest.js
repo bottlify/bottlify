@@ -186,8 +186,8 @@ async t=>{
     app.on('process-started', (/** @type {any} */ event)=>started.push({
         image: event.image, worker: event.worker === true }));
     assert.equal(await app.run({ timeoutMs: 90000 }), 9, 'the grandchild\'s code came back');
-    assert.deepEqual(started.map(one=>one.worker), [true, true, false],
-        'the program and its child in workers of their own, the grandchild beside its parent');
+    assert.deepEqual(started.map(one=>one.worker), [true, false],
+        'the child in a worker of its own, the grandchild beside its parent there');
     const pool = app.translationPool();
     const lentTo = new Set(pool.journal.filter((/** @type {any} */ one)=>one.kind === 'start')
         .map((/** @type {any} */ one)=>one.process));

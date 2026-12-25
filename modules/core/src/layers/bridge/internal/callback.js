@@ -130,10 +130,31 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
      * call that chose it are the first two facts a reader needs, and neither
      * exists anywhere else once the frame has unwound.
      *
+     * One record written over in its turn, `startedCount` of them in all.
+     *
      * @type {{ entry: number, by: string, thread: string }[]}
      */
     const started = [];
     const STARTED_RING = 8;
+    let startedCount = 0;
+    /** @param {number} entry @param {string} by @param {string} thread */
+    const noteStarted = (entry, by, thread)=>{
+        const record = started[startedCount++ % STARTED_RING];
+        if (record === undefined)
+        {
+            started.push({ entry, by, thread });
+            return;
+        }
+        record.entry = entry;
+        record.by = by;
+        record.thread = thread;
+    };
+    /** The resolver of the promise `call` is making, which it takes at once. */
+    let resolver = /** @type {(value: number) => void} */ (()=>{});
+    /** @param {(value: number) => void} resolve */
+    const takeResolver = resolve=>{
+        resolver = resolve;
+    };
 
     /** @param {any} thread */
     const callbackFrames = thread=>(thread.callbackFrames ??= []);
@@ -420,10 +441,13 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
                     + ' which has nowhere to start a callback');
             }
         }
-        const { frameBase, extent, start } = long ? longFrame(resting, args, entry)
-            : { frameBase: resting - 4 * (args.length + 2),
-                extent: resting - 4 * (args.length + 2) + 4 * (args.length + 2),
-                start: resting - 4 * (args.length + 2) };
+        let frameBase = resting - 4 * (args.length + 2);
+        let extent = resting;
+        let start = frameBase;
+        if (long)
+        {
+            ({ frameBase, extent, start } = longFrame(resting, args, entry));
+        }
         // And it must not land on another thread's stack. Three separate
         // defects have written a callback frame there -- each time because
         // the resting position was read from something that had moved on
@@ -468,11 +492,7 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
         const late = thread.awaitingHost === true;
         calls++;
         deepest = Math.max(deepest, frames.length + 1);
-        started.push({ entry, by, thread: thread.name });
-        if (started.length > STARTED_RING)
-        {
-            started.shift();
-        }
+        noteStarted(entry, by, thread.name);
         frames.push({ frameBase, extent, settle, epoch: late ? -1 : epoch, now, entry, by,
             since: Date.now() });
         // Off to run guest code, whatever it was doing before.
@@ -667,7 +687,11 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
          *
          * @returns {{ entry: number, by: string, thread: string }[]}
          */
-        recentlyStarted: ()=>started.slice(),
+        recentlyStarted: ()=>{
+            const oldest = startedCount % STARTED_RING;
+            return startedCount <= STARTED_RING ? started.map(one=>({ ...one }))
+                : [...started.slice(oldest), ...started.slice(0, oldest)].map(one=>({ ...one }));
+        },
 
         /**
          * Starts a call into guest code and returns its result.
@@ -688,12 +712,9 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
         call({ thread, entry: given, args = [], stackAtRest, by = 'somewhere', registers }){
             // The routine's address made whole once, here: who hands it passes on what it has.
             const entry = wholeAddress(given);
-            /** @type {(value: number) => void} */
-            let resolved = ()=>{};
             /** @type {Promise<number> & { high?: number }} */
-            const answer = new Promise(resolve=>{
-                resolved = resolve;
-            });
+            const answer = new Promise(takeResolver);
+            const resolved = resolver;
             // The answer's high half, set on the promise before it resolves:
             // whoever awaits it reads this call's, not a later one's.
             /** @param {number} value @param {number} [high] */

@@ -22,6 +22,45 @@ const WORDS = 3;
 /** @param {Uint32Array} words @param {number} at  the entry's index */
 const blockAt = (words, at)=>keyOf(words[at * WORDS], words[at * WORDS + 2] >>> 4);
 
+/** Whether the block at `a` is not past the one at `b`. By words: `keyOf` of an address is past a
+ * small integer, a number on the heap wherever it is handed on.
+ * @param {Uint32Array} words @param {number} a @param {number} b */
+const notPast = (words, a, b)=>words[a * WORDS] < words[b * WORDS]
+    || words[a * WORDS] === words[b * WORDS]
+        && words[a * WORDS + 2] >>> 4 <= words[b * WORDS + 2] >>> 4;
+
+/**
+ * The indices of `size` blocks in the blocks' order, those of one block as they lie: runs merged,
+ * twice as long each time, between two arrays. `sort` with a comparator copied them all into
+ * objects first.
+ *
+ * @param {Uint32Array} words @param {number} size
+ */
+function sortedOrder(words, size){
+    let order = new Uint32Array(size), other = new Uint32Array(size);
+    for (let at = 0; at < size; at++)
+    {
+        order[at] = at;
+    }
+    for (let run = 1; run < size; run *= 2)
+    {
+        for (let from = 0; from < size; from += 2 * run)
+        {
+            const middle = Math.min(from + run, size), end = Math.min(from + 2 * run, size);
+            for (let to = from, left = from, right = middle; to < end; to++)
+            {
+                other[to] = right === end
+                    || left < middle && notPast(words, order[left], order[right])
+                    ? order[left++] : order[right++];
+            }
+        }
+        const merged = other;
+        other = order;
+        order = merged;
+    }
+    return order;
+}
+
 export class StoredBlocks {
     /**
      * @param {Uint32Array} words  `WORDS` a block, sorted by `keyOf` of the block
@@ -62,18 +101,13 @@ export class StoredBlocks {
         return blocks.sorted() ? blocks : blocks.sortedCopy();
     }
 
-    /** @param {Map<number, number>} map  owner by block, both as `keyOf` packs them */
-    static fromMap(map){
-        const words = new Uint32Array(map.size * WORDS);
-        let at = 0;
-        for (const [block, owner] of map)
-        {
-            words[at] = Math.floor(block / 16);
-            words[at + 1] = Math.floor(owner / 16);
-            words[at + 2] = (block % 16) << 4 | owner % 16;
-            at += WORDS;
-        }
-        return new StoredBlocks(words).sortedCopy();
+    /** A block put after the rows of others, in any order: the last of a block's stands.
+     * @param {import('./record-words.js').WordPage} rows @param {number} eip
+     * @param {number} top @param {number} owner  its region's entry @param {number} ownerTop */
+    static putRow(rows, eip, top, owner, ownerTop){
+        rows.put(eip);
+        rows.put(owner);
+        rows.put(top << 4 | ownerTop);
     }
 
     /** Whether each block is past the one before it. */
@@ -90,18 +124,22 @@ export class StoredBlocks {
 
     /** The same blocks sorted, the last of a block kept where it came twice. */
     sortedCopy(){
-        const order = Array.from({ length: this.size }, (_, at)=>at);
-        order.sort((a, b)=>blockAt(this.words, a) - blockAt(this.words, b) || a - b);
-        const words = new Uint32Array(this.words.length);
+        const from = this.words;
+        const order = sortedOrder(from, this.size);
+        const words = new Uint32Array(from.length);
         let kept = 0;
-        for (const [index, at] of order.entries())
+        for (let index = 0; index < order.length; index++)
         {
-            const next = order[index + 1];
-            if (next !== undefined && blockAt(this.words, next) === blockAt(this.words, at))
+            const at = order[index];
+            if (index + 1 < order.length && blockAt(from, order[index + 1]) === blockAt(from, at))
             {
                 continue;
             }
-            words.set(this.words.subarray(at * WORDS, at * WORDS + WORDS), kept * WORDS);
+            // Word by word: a view of each row was most of what this made.
+            for (let word = 0; word < WORDS; word++)
+            {
+                words[kept * WORDS + word] = from[at * WORDS + word];
+            }
             kept++;
         }
         // Cut to what was kept only when a block came twice: a map's own blocks
