@@ -1372,17 +1372,17 @@ export function createSyncObjects({ scheduler, remote = null, words = null,
             // These read no state a word holds.
             if (typeof call === 'function' && !['owns', 'runsAgain', 'contended'].includes(name))
             {
-                if (call.length > 3)
-                {
-                    throw new Error(`sync: ${name} takes more than the three passed on here`);
-                }
                 // By place, not as a list: that would be an array at every wait and release.
                 /** @type {any} */ (api)[name] = (/** @type {any} */ a, /** @type {any} */ b,
-                    /** @type {any} */ c)=>
+                    /** @type {any} */ c, /** @type {any} */ d, /** @type {any} */ past)=>
                 {
+                    if (past !== undefined)
+                    {
+                        throw new Error(`sync: ${name} is given more than the four passed on`);
+                    }
                     try
                     {
-                        return call(a, b, c);
+                        return call(a, b, c, d);
                     }
                     finally
                     {

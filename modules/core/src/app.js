@@ -4107,7 +4107,7 @@ async function startApp(options, onFailure){
      *     processDirectory?: Map<number, any>, processTables?: Map<number, any>,
      *     ids: { thread: number, process: number },
      *     volume: { drives: Map<string, any>, volumes: Map<string, any>,
-     *         writables: Map<string, any>, watchers: Set<Function>, revisions?: Int32Array,
+     *         writables: Map<string, any>, watchers: Walked<any>, revisions?: Int32Array,
      *         sharing?: any, sharingMemory?: Int32Array, pageFile?: any } }}
      */
     // A process in a worker of its own is handed the run's across a link
