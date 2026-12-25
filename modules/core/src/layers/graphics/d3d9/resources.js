@@ -164,10 +164,20 @@ export class HeldBindings extends Map {
         return super.set(key, value);
     }
 
-    /** @param {number} key */
+    /**
+     * Unbound, and its place kept with nothing in it: a table emptied and filled again is made
+     * anew by Safari, and a program unbinds its samplers at every pass.
+     *
+     * @param {number} key
+     */
     delete(key){
-        this.#replace(key, super.get(key), undefined);
-        return super.delete(key);
+        const was = super.get(key);
+        this.#replace(key, was, undefined);
+        if (was !== undefined)
+        {
+            super.set(key, undefined);
+        }
+        return was !== undefined;
     }
 
     clear(){

@@ -34,7 +34,7 @@ test('a page filled a piece at a time, written again and filled again, makes not
             {
                 for (let at = first; at < 4096; at += 1024)
                 {
-                    found += writtenSpans(tracked, base, length, page * 4096 + at, page * 4096
+                    found += writtenSpans(tracked, length, page * 4096 + at, page * 4096
                         + at + 512);
                 }
             }
