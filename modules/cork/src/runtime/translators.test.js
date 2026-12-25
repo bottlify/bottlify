@@ -406,8 +406,13 @@ test('a silent loan names the current job and a late answer cannot read its work
     const space = run.place(WORKER_WORKSPACE_BYTES);
     const m = machine({ worker: true, translators: 0, inFlightMs: 100, holdMs: 0,
         batchRegions: 2, maxBatchRegions: 2, run: { memory: run.memory, pages: run.pages,
-            place: ()=>space,
-            give(){ returned = true; } } });
+            // The workspace's range, and the runtime's tables in places of their own.
+            place: (/** @type {number} */ bytes)=>(bytes === WORKER_WORKSPACE_BYTES ? space
+                : run.place(bytes)),
+            give(/** @type {number} */ from){
+                returned ||= from === space;
+                from !== space && run.give(from);
+            } } });
     try
     {
         m.runtime.attachTranslator?.(fake.adapter);
