@@ -321,7 +321,7 @@
    "category": "run",
    "browser": true,
    "question": "What does a phone's browser keep, which wasm tail call takes its page down, do draws go wrong as the buffers they read are written about their submit, what does a wasm memory's length cost beside what is written in it, and is a function with v128 locals compiled at its first call?",
-   "command": "open tools/run/webkit-probe/tail-calls.html, storage.html, buffer-order.html, index-order.html, memory-length.html or simd-locals.html from the launcher on the phone; the last two open as files too",
+   "command": "open tools/run/webkit-probe/tail-calls.html, storage.html, buffer-order.html, index-order.html, memory-length.html, simd-locals.html or byte-atomics.html from the launcher on the phone; the last three open as files too, and byte-atomics.js runs in a shell (jsc, bun, node)",
    "tests": [],
    "parts": [
     "tools/run/webkit-probe/"
