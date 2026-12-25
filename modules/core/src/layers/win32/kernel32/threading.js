@@ -4,6 +4,8 @@
  * See LICENSE for details
  */
 
+import { groupMaskAt } from './processor.js';
+import { PROC_THREAD_ATTRIBUTE_GROUP_AFFINITY, attributeValue } from './spawn.js';
 import { FILE_OBJECT_KINDS, isStandardHandle, untagged } from './handle-tags.js';
 import { TAKEN } from './named-objects.js';
 import {
@@ -128,8 +130,12 @@ const OBJ_INHERIT = 0x02;
 const STATUS_OF_RIGHTS = /** @type {Record<number, number>} */ ({
     5: STATUS.ACCESS_DENIED, 1314: STATUS.PRIVILEGE_NOT_HELD });
 
+/** `syncInGuest`, for the waits whose exports are made elsewhere (`apc.js`, `sync.js`). */
+export const WAIT_IN_GUEST = Symbol('a wait in the guest');
+
 /**
  * @typedef {Object} ThreadingHost
+ * @property {import('./processor.js').Processors} [processors]  The process's processors and masks.
  * @property {number} [pointerSize]  8 in a 64-bit process, whose OVERLAPPED is
  *     laid out wider (`overlappedLayout`); absent, 4.
  * @property {any} kernel                       The kernel layer's API.
@@ -196,6 +202,8 @@ const STATUS_OF_RIGHTS = /** @type {Record<number, number>} */ ({
  * @property {(bytes: number) => number} [allocateCode]
  *           Guest memory for the table of event words and for code: without
  *           them every wait is the host's.
+ * @property {(address: number) => void} [queuedWord]  Keeps the word at `address` saying how
+ *     many routines the process's threads have queued (`apc.js`, `mirror`).
  * @property {boolean} [handleWords]  false: no table of handle words, so every
  *           wait, mutex release and event set or reset is the host's -- the
  *           second path the guest's answers are gated against.
@@ -951,14 +959,16 @@ export function createThreadingFunctions(host){
 
     /** Where each routine reading the table went, once placed. @type {Map<string, number>} */
     const placedRoutines = new Map();
+    /** The word of the routines queued to the process's threads, once a wait reads it. */
+    let queuedWord = 0;
     /**
      * A routine of `sync-guest.js` at the process's width, or the trap alone where
      * there is no table for it to read: an export's guest code.
      *
-     * @param {'WaitForSingleObject' | 'SetEvent' | 'ResetEvent' | 'ReleaseMutex'
-     *     | 'ReleaseSemaphore'} name
+     * @param {keyof typeof SYNC_CODE} name
+     * @param {any} [entry]  the export, where it is none of this table's
      */
-    const syncInGuest = name=>({
+    const syncInGuest = (name, entry)=>({
         guestLong: true,
         /** @param {PollBuilder} builder */
         guest: builder=>{
@@ -967,18 +977,29 @@ export function createThreadingFunctions(host){
             {
                 return done;
             }
+            const given = entry ?? /** @type {any} */ (table)[name];
             // Its declaration with it: what a dword is taken as is decided by that alone.
             const trap = builder.register(`KERNEL32.dll!${name}`, {
-                ...table[name],
+                ...given,
                 /** @param {number[]} args */
-                handler: args=>table[name].handler(args),
+                handler: args=>given.handler(args),
             });
             const words = placedTable();
             const allocateCode = host.allocateCode ?? host.allocate;
-            const at = words === null || !allocateCode ? trap
+            const alertable = name.endsWith('Ex');
+            if (alertable && words !== null && queuedWord === 0 && host.queuedWord)
+            {
+                queuedWord = host.allocate?.(4) ?? 0;
+                if (queuedWord !== 0)
+                {
+                    host.queuedWord(queuedWord);
+                }
+            }
+            const at = words === null || !allocateCode || alertable && queuedWord === 0 ? trap
                 : placeCompiled(SYNC_CODE[name].at(host.pointerSize === 8 ? 64 : 32), trap,
                     { allocateCode, guest }, { HANDLE_WORDS: words,
-                        ...name === 'WaitForSingleObject' && kernel.processors() > 1
+                        ...alertable ? { QUEUED_WORD: queuedWord } : {},
+                        ...name.startsWith('WaitFor') && kernel.processors() > 1
                             ? { MUTEX_LOOKS: LOOKS_BESIDE } : {} });
             placedRoutines.set(name, at);
             return at;
@@ -2145,6 +2166,7 @@ export function createThreadingFunctions(host){
 
     return {
         ...table,
+        [WAIT_IN_GUEST]: syncInGuest,
         CreateEventW: { ...table.CreateEventW, natives: { ...natives,
             ...createDirectoryNatives({ guest,
                 kernel, namedObjects: host.namedObjects }) } },
@@ -2161,8 +2183,33 @@ export function createThreadingFunctions(host){
                 + 'DWORD dwCreationFlags, LPPROC_THREAD_ATTRIBUTE_LIST lpAttributeList, '
                 + 'LPDWORD lpThreadId)',
             /** @param {number[]} args */
-            handler: ([process, attributes, stack, start, parameter, flags, , threadId])=>
-                remoteThread(process, [attributes, stack, start, parameter, flags, threadId]),
+            handler: ([process, security, stack, start, parameter, flags, attributes, threadId])=>{
+                const { processors } = host;
+                const affinity = attributeValue(guest, attributes,
+                    PROC_THREAD_ATTRIBUTE_GROUP_AFFINITY);
+                const asked = affinity && processors
+                    ? groupMaskAt(guest, processors, affinity.at) : null;
+                if (asked && 'status' in asked)
+                {
+                    host.setLastError(ERROR_INVALID_PARAMETER);
+                    return 0;
+                }
+                const made = remoteThread(process, [security, stack, start, parameter, flags,
+                    threadId]);
+                const thread = asked && typeof made === 'number' && made !== 0
+                    ? kernel.handles.resolve(made) : null;
+                if (thread && kernel.handles.typeOf(made) === 'thread')
+                {
+                    /** @type {import('./processor.js').Processors} */ (processors)
+                        .setGroupMask(thread, /** @type {{ mask: number }} */ (asked).mask);
+                }
+                else if (asked)
+                {
+                    host.divergence?.('CreateRemoteThreadEx',
+                        'the group affinity of a thread made in another process is not set');
+                }
+                return made;
+            },
         },
     };
 }
