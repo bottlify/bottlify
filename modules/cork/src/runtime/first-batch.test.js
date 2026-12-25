@@ -272,6 +272,40 @@ test('a block asked for before the region it is in is not made beside it', async
     }
 });
 
+test('a block in a loop asked for with its region is entered at once, the region made once',
+    async()=>{
+        const START = 0x2000, INNER = START + 12, TURNS = 5000;
+        for (const order of [[START, INNER], [INNER, START]])
+        {
+            const m = machine({ worker: true, translators: 1, run: await runOf() },
+                { shared: true });
+            try
+            {
+                await untilTranslatorsLoaded(m, 1);
+                // mov ecx, n; L: test cl, 1; jz INNER; inc edx; INNER: dec ecx; jnz L; hlt
+                m.write(START, [0xb9, TURNS & 0xff, TURNS >> 8, 0, 0, 0xf6, 0xc1, 1, 0x74, 2,
+                    0xff, 0xc2, 0xff, 0xc9, 0x75, 0xf5, 0xf4]);
+                // The hotter is formed first.
+                order.forEach((at, i)=>m.runtime.noteHot(at, 0, i === 0 ? 255 : 64));
+                await translateUntil(m, ()=>m.runtime.entryOf(START) >= 0);
+                assert.ok(m.runtime.entryOf(INNER) >= 0, 'an entry from the start');
+                for (const [at, turns, sum] of [[START, 0, TURNS / 2], [INNER, 7, 3]])
+                {
+                    m.setReg(1, turns);
+                    m.setReg(2, 0);
+                    assert.equal(m.runtime.run(m.runtime.entryOf(at), 1e6).kind, 'halt');
+                    assert.equal(m.reg(2), sum);
+                }
+                const { heldFunctions, copied } = /** @type {any} */ (m.runtime.diagnostics());
+                assert.deepEqual({ heldFunctions, copied }, { heldFunctions: 1, copied: 0 });
+            }
+            finally
+            {
+                await m.runtime.flush();
+            }
+        }
+    });
+
 test('a page shut only while a translator looked leaves its code to be translated', async()=>{
     const layout = ownLayout({ ramSize: 4 << 20, hashSlots: 1 << 16 });
     const m = machine({ worker: true, translators: 1, run: await runOf() }, { shared: true });

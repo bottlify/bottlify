@@ -228,7 +228,8 @@ function emitJobs(count, jobAt, layout, features, options, replay = undefined){
             changed(index);
             return;
         }
-        const { entryTop, checked, copies, precision, floats, ownWindows, frameFallback } = job;
+        const { entryTop, checked, copies, ways, precision, floats, ownWindows,
+            frameFallback } = job;
         const { entry, hash } = 'region' in job ? job.region : job;
         try
         {
@@ -254,7 +255,7 @@ function emitJobs(count, jobAt, layout, features, options, replay = undefined){
                 // The emitter adds the function only once the region is written,
                 // so a region it fails on leaves the module as it was.
                 const translation = emitRegion(context, region,
-                    { entryTop, checked: checked === true, copies: copies === true, precision,
+                    { entryTop, checked: checked === true, copies: copies === true, ways, precision,
                         floats: floats === true, frameFallback: frameFallback || 0,
                         ownWindows: ownWindows === true });
                 functionIndex = translation.functionIndex;
@@ -325,7 +326,7 @@ export function relinkPages(buffer, layout, pages){
 
 /**
  * @typedef {{entry: number, entryTop: number, hash: string, checked?: boolean,
- *     frameFallback?: number, ownWindows?: boolean, copies?: boolean,
+ *     frameFallback?: number, ownWindows?: boolean, copies?: boolean, ways?: number[],
  *     precision?: import('../emit/region.js').X87Precision, floats?: boolean,
  *     targets?: [number, number[]][], stops?: number[], bases?: [number, number][],
  *     formable?: number[]}} RelinkJob

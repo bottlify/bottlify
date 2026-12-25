@@ -13,7 +13,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { formRegion } from '../region.js';
 import { branchingProgram, wordsOf } from '../testing/branching-program.js';
-import { machine } from '../testing/seeded-pieces.js';
+import { createMemory } from '@bottlify/cellar';
+import { machine, translateUntil, untilTranslatorsLoaded } from '../testing/seeded-pieces.js';
 
 const CODE = 0x2000;
 const HALT = 0x1000;
@@ -25,10 +26,14 @@ const MOST = 3000;
 /**
  * A program translated first at its blocks from the last to the first, so that later regions
  * hold earlier ones whole, then run from each block to its end where it has one.
- * @param {number} seed @param {boolean} absorb
+ * `together`: by a translator, all its blocks asked for at once.
+ * @param {number} seed @param {boolean} absorb @param {boolean} [together]
  */
-async function outcome(seed, absorb){
-    const m = machine({ absorb, relinkAfter: 0, mergeAfter: 0 });
+async function outcome(seed, absorb, together = false){
+    const m = together ? machine({ absorb, relinkAfter: 0, mergeAfter: 0, worker: true,
+        translators: 1, run: await createMemory({ memory: { hot: 64 << 20 } }) }, { shared: true })
+        : machine({ absorb, relinkAfter: 0, mergeAfter: 0 });
+    await untilTranslatorsLoaded(m, together ? 1 : 0);
     const next = wordsOf(seed);
     const { code, read } = branchingProgram(CODE, next, 10 + next() % 30);
     m.write(CODE, [...code]);
@@ -37,8 +42,13 @@ async function outcome(seed, absorb){
     for (const start of [...entries].sort((a, b)=>b - a))
     {
         m.runtime.noteHot(start, 0, 64);
-        await m.runtime.translatePending();
+        together || await m.runtime.translatePending();
     }
+    // Asked for once: a block left with no entry then has none however long it is waited for.
+    let turns = 0;
+    together && await translateUntil(m, ()=>turns++ > 3
+        && /** @type {any} */ (m.runtime.diagnostics()).batchesOut === 0);
+    const inside = [...entries].filter(start=>m.runtime.entryOf(start) >= 0).length;
     const left = [];
     for (const start of entries)
     {
@@ -61,7 +71,7 @@ async function outcome(seed, absorb){
     }
     const { absorbed, regions } = /** @type {any} */ (m.runtime.diagnostics());
     await m.runtime.flush();
-    return { left, absorbed, regions };
+    return { left, absorbed, regions, inside: inside / entries.length };
 }
 
 test('programs leave the same with a region held whole by a larger one gone', async()=>{
@@ -82,4 +92,24 @@ test('programs leave the same with a region held whole by a larger one gone', as
     }
     assert.ok(absorbed > 50, `${absorbed} regions gave way`);
     assert.ok(ended > 500, `${ended} runs ended`);
+});
+
+test('programs all of whose blocks are asked for at once leave what they do block by block, and'
+    + ' each block has an entry', async()=>{
+    let ended = 0, inside = 0;
+    const SEEDS = 60;
+    for (let seed = 1; seed <= SEEDS; seed++)
+    {
+        const [apart, one] = [await outcome(seed, false), await outcome(seed, true, true)];
+        one.left.forEach((left, at)=>{
+            if (left !== null && apart.left[at] !== null)
+            {
+                assert.deepEqual(left, apart.left[at], `seed ${seed}`);
+                ended++;
+            }
+        });
+        inside += one.inside / SEEDS;
+    }
+    assert.ok(ended > 200, `${ended} runs ended`);
+    assert.ok(inside > 0.99, `${inside} of the blocks have one`);
 });

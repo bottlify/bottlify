@@ -128,12 +128,12 @@ export function formBatch(request, progress = undefined){
 }
 
 /**
- * What the regions of a batch will have entries at, what it was asked for, the pages it read and
- * those of stubs, and the runs of bytes it observed: a thread forms one batch at a time, and each
- * takes the last one's room.
+ * What the regions of a batch will have entries at, what it was asked for, where the program was
+ * met, the pages it read and those of stubs, and the runs of bytes it observed: a thread forms
+ * one batch at a time, and each takes the last one's room.
  */
 const COVERED = new KeySet(), ASKED = new KeySet(), PAGES = new KeySet(),
-    STUBS = new KeySet();
+    STUBS = new KeySet(), MET = new KeySet();
 /** @type {Int16Array[]} */
 const RUNS = [];
 /** @type {[string, number][]} */
@@ -241,6 +241,7 @@ class Batch {
         COVERED.clear();
         ASKED.clear();
         PAGES.clear();
+        MET.clear();
         STUBS.clear();
         for (const page of around.stubs)
         {
@@ -249,6 +250,8 @@ class Batch {
         for (const { entry, entryTop } of jobs)
         {
             ASKED.add(keyOf(entry, entryTop));
+            MET.add(keyOf(entry, entryTop));
+            MET.add(keyOf(entry, ANY_TOP));
         }
     }
 
@@ -410,6 +413,17 @@ class Batch {
         if (job.again !== undefined)
         {
             emitted.targets = job.again.targets;
+        }
+        else
+        {
+            // Asked for before the region was made: inside a loop such a block would have no
+            // entry, and the region be formed again for it.
+            const ways = region.entries.filter(at=>at !== entry
+                && MET.has(keyOf(at, x87 ? entryTop : ANY_TOP)));
+            if (ways.length > 0)
+            {
+                emitted.ways = ways;
+            }
         }
         this.firsts.push(first);
         this.from.push(index);

@@ -1479,11 +1479,12 @@ const tabled = context=>{
  * @param {ModuleContext} context
  * @param {import('../region.js').Region} region
  * @param {{ entryTop?: number, checked?: boolean, frameFallback?: number,
- *     ownWindows?: boolean, copies?: boolean,
+ *     ownWindows?: boolean, copies?: boolean, ways?: number[],
  *     precision?: X87Precision, floats?: boolean }} [options]  the x87 top the entry is
  *     compiled for; checked: the entries test nothing of the x87 stack's shape (`planStack`);
  *     copies: a structured region's blocks inside its loops are entered through copies of
- *     them (`emitCopies`) -- false, they have no entry (`closed`); precision: the precision
+ *     them (`emitCopies`) -- false, they have no entry (`closed`), but those at `ways`, where
+ *     the program was met, and what they go on to; precision: the precision
  *     control its x87 is compiled for, the module's (`prepareModule`'s wide and narrow) by
  *     default; floats: compiled for single, its arithmetic on floats in f32 (`Singles` in
  *     x87.js)
@@ -2092,10 +2093,10 @@ export class RegionEmitter extends Reused {
      * @param {ModuleContext} context
      * @param {import('../region.js').Region} formed  the region as formed
      * @param {{ entryTop?: number, checked?: boolean, frameFallback?: number,
-     *     ownWindows?: boolean, copies?: boolean,
+     *     ownWindows?: boolean, copies?: boolean, ways?: number[],
      *     precision?: X87Precision, floats?: boolean, copyFunction?: boolean,
      *     planned?: RegionPlanning | null, rejoin?: number, copied?: number[] }} [options]
-     *     copies, precision and floats: as `emitRegion` takes them; copyFunction: this is the
+     *     copies, ways, precision and floats: as `emitRegion` takes them; copyFunction: this is the
      *     function of a structured region's copies (`emitCopies`); planned: what the region's
      *     own function planned of it, which the function of its copies takes rather than plan
      *     it again; rejoin: the region's own function, which the copies call to go back to a
@@ -2103,7 +2104,7 @@ export class RegionEmitter extends Reused {
      *     blocks the region's own function chose to copy, which the copies' function emits
      */
     constructor(context, formed,
-        { entryTop = 0, checked = false, copies = true, copyFunction = false,
+        { entryTop = 0, checked = false, copies = true, ways = undefined, copyFunction = false,
             planned = null, precision = context.wide === true ? 'wide'
                 : context.narrow === true ? 'narrow' : 'mixed', floats = false,
             frameFallback = 0, ownWindows = false, rejoin = -1, copied = undefined } = {})
@@ -2477,7 +2478,7 @@ export class RegionEmitter extends Reused {
                 openTables();
                 try
                 {
-                    this.reachedInLoops();
+                    this.reachedInLoops(ways);
                 }
                 finally
                 {
@@ -5025,16 +5026,18 @@ export class RegionEmitter extends Reused {
         b.returnCall(/** @type {number} */ (this.context.transfer));
     }
 
-    /** Mark on insertion so the walk holds at most one entry per interior block. */
-    reachedInLoops(){
+    /** Mark on insertion so the walk holds at most one entry per interior block.
+     * @param {number[]} [ways]  blocks the program was met at (`emitRegion`) */
+    reachedInLoops(ways = []){
         const { reentered, successors } = this.structure;
         const index = this.copyIndex;
         const work = wordTable(index.length);
         let count = 0;
-        for (let i = -1; i < reentered.length; i++)
+        for (let i = -1; i < reentered.length + ways.length; i++)
         {
             const at = i < 0 ? this.labels.get(this.region.entry)
-                : this.labels.placed[reentered[i]];
+                : i < reentered.length ? this.labels.placed[reentered[i]]
+                    : this.labels.get(ways[i - reentered.length]);
             if (at !== undefined && index[at] === CLOSED)
             {
                 index[at] = REACHED;
