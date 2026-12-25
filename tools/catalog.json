@@ -1341,6 +1341,20 @@
    ]
   },
   {
+   "path": "tools/checks/check-export-releases.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "Is every function Windows has only since a later release dated, so that no earlier Windows is given it?",
+   "command": "node tools/checks/check-export-releases.mjs",
+   "tests": [
+    "tools/checks/check-export-releases.test.js"
+   ],
+   "parts": [
+    "tools/checks/export-releases.json"
+   ]
+  },
+  {
    "path": "tools/checks/check-float-copies.mjs",
    "category": "checks",
    "kind": "check",

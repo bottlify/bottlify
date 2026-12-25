@@ -345,6 +345,9 @@ export function createSystemModules(host){
             // module's bytes are there from the moment any is.
             /** @param {string} exported @returns {number | null} */
             addressOf: exported=>placed().addressOf(exported) ?? null,
+            /** What it exports by name (`tools/checks/check-export-releases.mjs`). */
+            exportNames: ()=>placed().entries().map(
+                (/** @type {[string, number]} */ [exported])=>exported),
             /** @param {number} ordinal @returns {number | null} */
             addressOfOrdinal: ordinal=>placed().addressOfOrdinal(ordinal) ?? null,
             /** Its DllMain, known once it is made: before that nobody runs it. */

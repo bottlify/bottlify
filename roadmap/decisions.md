@@ -3530,3 +3530,10 @@ error in the journal and the report, and a caller that wanted a double reads wha
 It stands in for the names those runtimes still lack (361 of ucrtbase's 2547 on 2026-12-25). To be
 removed, and the process stopped as for the other libraries, once they are written and the reports
 of the games on the stand show no such loss. *2026-12-25.*
+
+**A346. A name is found from the Windows that brought it on, and an unsure one on all.** The
+releases are learn.microsoft.com's, a function at a time (`common/exports-since.js`). That page
+often names Vista for what XP had (GetScrollInfo), so a Vista date is taken only where nothing says
+otherwise, and what is unsure or not looked up is given to every Windows and counted by
+`check-export-releases.mjs`: a name found too early sends a program down a road we have, one
+withheld wrongly stops it. The Wow64 calls stay on XP, whose 64-bit edition had them. *2026-12-25.*

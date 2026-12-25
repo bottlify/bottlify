@@ -62,21 +62,24 @@ export const EXPORTS_SINCE = Object.freeze({
         WakeConditionVariable WerGetFlags WerRegisterFile WerRegisterMemoryBlock WerSetFlags
         WerUnregisterFile WerUnregisterMemoryBlock`),
         '6.1': names(`
-        AddDllDirectory CreateRemoteThreadEx GetActiveProcessorCount
-        GetActiveProcessorGroupCount GetCurrentProcessorNumberEx
+        AddDllDirectory CreateRemoteThreadEx CreateUmsCompletionList CreateUmsThreadContext
+        DeleteUmsCompletionList DeleteUmsThreadContext DequeueUmsCompletionListItems
+        EnterUmsSchedulingMode ExecuteUmsThread GetActiveProcessorCount
+        GetActiveProcessorGroupCount GetCurrentProcessorNumberEx GetCurrentUmsThread
         GetLogicalProcessorInformationEx GetMaximumProcessorCount GetMaximumProcessorGroupCount
-        GetNumaNodeProcessorMaskEx GetNumaProcessorNodeEx GetThreadErrorMode
-        GetThreadGroupAffinity K32EmptyWorkingSet K32EnumProcessModules K32EnumProcessModulesEx
-        K32EnumProcesses K32GetMappedFileNameA K32GetMappedFileNameW K32GetModuleBaseNameA
-        K32GetModuleBaseNameW K32GetModuleFileNameExA K32GetModuleFileNameExW
-        K32GetModuleInformation K32GetPerformanceInfo K32GetProcessImageFileNameA
-        K32GetProcessImageFileNameW K32GetProcessMemoryInfo K32QueryWorkingSetEx
-        PowerClearRequest PowerCreateRequest PowerSetRequest QueryIdleProcessorCycleTimeEx
-        QueryThreadpoolStackInformation QueryUnbiasedInterruptTime RemoveDllDirectory
+        GetNextUmsListItem GetNumaNodeProcessorMaskEx GetNumaProcessorNodeEx GetThreadErrorMode
+        GetThreadGroupAffinity GetUmsCompletionListEvent K32EmptyWorkingSet
+        K32EnumProcessModules K32EnumProcessModulesEx K32EnumProcesses K32GetMappedFileNameA
+        K32GetMappedFileNameW K32GetModuleBaseNameA K32GetModuleBaseNameW
+        K32GetModuleFileNameExA K32GetModuleFileNameExW K32GetModuleInformation
+        K32GetPerformanceInfo K32GetProcessImageFileNameA K32GetProcessImageFileNameW
+        K32GetProcessMemoryInfo K32QueryWorkingSetEx PowerClearRequest PowerCreateRequest
+        PowerSetRequest QueryIdleProcessorCycleTimeEx QueryThreadpoolStackInformation
+        QueryUmsThreadInformation QueryUnbiasedInterruptTime RemoveDllDirectory
         ResolveLocaleName SetDefaultDllDirectories SetThreadErrorMode SetThreadGroupAffinity
-        SetThreadpoolStackInformation SystemTimeToTzSpecificLocalTimeEx
+        SetThreadpoolStackInformation SetUmsThreadInformation SystemTimeToTzSpecificLocalTimeEx
         TryAcquireSRWLockExclusive TryAcquireSRWLockShared TzSpecificLocalTimeToSystemTimeEx
-        WerRegisterRuntimeExceptionModule WerUnregisterRuntimeExceptionModule`),
+        UmsThreadYield WerRegisterRuntimeExceptionModule WerUnregisterRuntimeExceptionModule`),
         '6.2': names(`
         CreateFile2 GetCurrentPackageId GetCurrentThreadStackLimits GetFirmwareType
         GetProcessInformation GetProcessMitigationPolicy GetSystemTimePreciseAsFileTime
@@ -86,7 +89,7 @@ export const EXPORTS_SINCE = Object.freeze({
         DiscardVirtualMemory`),
         '10.0': names(`
         CompareObjectHandles GetThreadDescription IsWow64Process2 MapViewOfFile3
-        MapViewOfFile3FromApp SetThreadDescription UnmapViewOfFile2
+        SetThreadDescription UnmapViewOfFile2
         VirtualAlloc2 VirtualAlloc2FromApp`),
     },
     'USER32.dll': {
@@ -110,14 +113,19 @@ export const EXPORTS_SINCE = Object.freeze({
         '6.0': names(`
         AddMandatoryAce CreateProcessWithTokenW EventActivityIdControl EventRegister
         EventUnregister EventWrite EventWriteString EventWriteTransfer
-        NotifyServiceStatusChangeW RegCopyTreeA RegCopyTreeW RegDeleteKeyExA RegDeleteKeyExW
-        RegDeleteKeyValueA RegDeleteKeyValueW RegDeleteTreeA RegDeleteTreeW
-        RegDisableReflectionKey RegEnableReflectionKey RegGetValueA RegGetValueW RegLoadAppKeyA
-        RegLoadAppKeyW RegQueryReflectionKey RegRenameKey RegSetKeyValueA RegSetKeyValueW`),
+        NotifyServiceStatusChangeW PerfCreateInstance PerfDeleteInstance PerfSetCounterRefValue
+        PerfSetCounterSetInfo PerfSetULongCounterValue PerfSetULongLongCounterValue
+        PerfStartProvider PerfStartProviderEx PerfStopProvider RegCopyTreeA RegCopyTreeW
+        RegDeleteKeyExA RegDeleteKeyExW RegDeleteKeyValueA RegDeleteKeyValueW RegDeleteTreeA
+        RegDeleteTreeW RegDisablePredefinedCacheEx RegDisableReflectionKey
+        RegEnableReflectionKey RegGetValueA RegGetValueW RegLoadAppKeyA RegLoadAppKeyW
+        RegQueryReflectionKey RegRenameKey RegSetKeyValueA RegSetKeyValueW`),
         '6.1': names(`
         EnableTraceEx2`),
         '6.2': names(`
         EnumDynamicTimeZoneInformation EventSetInformation`),
+        '10.0': names(`
+        PerfAddCounters PerfCloseQueryHandle PerfOpenQueryHandle PerfQueryCounterData`),
     },
     'SHELL32.dll': {
         '6.0': names(`
@@ -143,7 +151,7 @@ export const EXPORTS_SINCE = Object.freeze({
         '6.0': names(`
         WSASendMsg inet_ntop inet_pton`),
     },
-    'IPHLPAPI.DLL': {
+    'IPHLPAPI.dll': {
         '6.0': names(`
         CancelMibChangeNotify2 ConvertInterfaceAliasToLuid ConvertInterfaceGuidToLuid
         ConvertInterfaceIndexToLuid ConvertInterfaceLuidToAlias ConvertInterfaceLuidToGuid
