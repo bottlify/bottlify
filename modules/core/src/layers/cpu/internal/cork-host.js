@@ -3696,7 +3696,9 @@ export function createCorkHost(config){
     };
     // A region is formed of the code that ran: what these counts have seen a jump to,
     // which their halving keeps (`halveCounts`).
-    runtime.seenWith?.((/** @type {number} */ address)=>hotCounts[(address >>> 2) & HOT_MASK] > 0,
+    const translateFirst = corkConfig?.translateFirst === true;
+    // Where code is translated before it runs, none has: a region has all it reaches.
+    translateFirst || runtime.seenWith?.((/** @type {number} */ address)=>hotCounts[(address >>> 2) & HOT_MASK] > 0,
         hotCounts === wasmTier?.hotCounts ? { at: hotCounts.byteOffset, mask: HOT_MASK } : null);
     // Whether translated code runs the wasm tier at a miss of the entry hash
     // (`interpretWith`): from the tier's first run on this host.
@@ -4627,12 +4629,34 @@ export function createCorkHost(config){
                         // Its window of accesses lies on such a page, or on code just written.
                         noteStray(at);
                     }
+                    if (translateFirst)
+                    {
+                        runtime.refusedFirst(at, forced, `its region left there: ${exit.kind}`);
+                    }
                     remaining -= forced;
                     ran += forced;
                     if (forced === 0 && eip() === at)
                     {
                         break;
                     }
+                }
+                continue;
+            }
+            if (translateFirst && !exact)
+            {
+                if (runtime.translateAt(at, x87Top()) >= 0)
+                {
+                    continue;
+                }
+                const refused = interpretRange(at, 1, true);
+                runtime.refusedFirst(at, refused);
+                interpreted += refused;
+                remaining -= refused;
+                ran += refused;
+                jumpedIn = false;
+                if (refused === 0 && eip() === at || now() - wallAt >= sliceMs)
+                {
+                    break;
                 }
                 continue;
             }
@@ -6419,6 +6443,15 @@ function twoBlockRuntime(image, low){
             return exit;
         },
         noteHot: byRip('noteHot'),
+        translateAt: (/** @type {number} */ at, /** @type {number} */ top)=>{
+            if (!below(at))
+            {
+                return image.translateAt(at, top);
+            }
+            const entry = low.translateAt(at, top);
+            return entry < 0 ? entry : entry + LOW_ENTRY;
+        },
+        refusedFirst: byRip('refusedFirst'),
         missAt: byRip('missAt'),
         runMissed: byRip('runMissed'),
         stacksLoose: ()=>image.stacksLoose() || low.stacksLoose(),
@@ -6525,7 +6558,7 @@ function codeBlockRuntime(runtime, codeBase){
     }
     /** @param {number} at */
     const inside = at=>at >= codeBase && at - codeBase < 2 ** 32;
-    const byRip = new Set(['noteHot', 'missAt', 'forcedStep', 'interpretedAt']);
+    const byRip = new Set(['noteHot', 'missAt', 'forcedStep', 'interpretedAt', 'refusedFirst']);
     // Each method made once: run is asked for at every slice.
     /** @type {Map<string | symbol, any>} */
     const made = new Map();
@@ -6547,7 +6580,7 @@ function codeBlockRuntime(runtime, codeBase){
     /** @param {Record<string, any>} target @param {string | symbol} key */
     function wrap(target, key){
         const value = target[/** @type {string} */ (key)];
-        if (key === 'entryOf')
+        if (key === 'entryOf' || key === 'translateAt')
         {
             return (/** @type {number} */ at, /** @type {number} */ top)=>(inside(at)
                 ? value.call(target, at - codeBase, top) : -1);

@@ -521,7 +521,7 @@ export function createTranslators(state){
      * @param {import('./translator.js').WorkerAdapter} adapter @param {boolean} [own]
      */
     const attachTranslator = (adapter, own = false)=>{
-        if (workerClosed)
+        if (workerClosed || settings.translateFirst)
         {
             adapter.terminate();
             return;
