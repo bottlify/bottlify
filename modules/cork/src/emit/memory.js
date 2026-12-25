@@ -37,8 +37,9 @@ import { BlockEdges, RESET, WINDOW } from './edges.js';
 import { RegisterValues } from './register-values.js';
 import { KeptList } from '../kept-list.js';
 import { guestOf } from '../region.js';
-import { atWorkspaceEnd, closeTables, doublesOver, f64Table, i32Table, lastingI32Table, listOf,
-    openTables, optionalTables, u8Table, wordTable } from './workspace.js';
+import { atWorkspaceEnd, byteTable, closeTables, doublesOver, f64Table, i32Table,
+    lastingI32Table, listOf, openTables, optionalTables, u8Table, wordTable }
+    from './workspace.js';
 import {
     atTables, codeRangesAt, deltaType, fixedAt, intoRange, mmuAt, offsetPast,
     pageFlagsAt, helperMemory, staleSpanAt,
@@ -1355,7 +1356,7 @@ const OFF = 0, OF_BASE = 1, OF_INDEX = 2;
 /** One cursor per plan. A lookahead for a stack run reads the table
  * directly and leaves the current instruction selected. */
 export class AccessSlots {
-    /** @param {Int32Array} slots */
+    /** @param {Words} slots */
     constructor(slots){
         this.slots = slots;
         this.slot = 0;
@@ -1424,7 +1425,7 @@ export class WindowPlan extends AccessSlots {
     /** Begins the plan of the blocks whose instructions start so. @param {Int32Array} startOf */
     over(startOf){
         const count = startOf.length - 1;
-        this.slots = i32Table(startOf[count]);
+        this.slots = wordTable(startOf[count]);
         this.startOf = startOf;
         this.entry = i32Table(count);
         this.inherit = wordTable(count, -1);
@@ -1774,7 +1775,9 @@ function newPlanner(){
     let regs = 0;
     /** @type {Ways | null} */
     let into = null;
-    let startOf = NO_ROWS, slots = NO_ROWS, sym = NO_ROWS, buckets = NO_ROWS;
+    let startOf = NO_ROWS, sym = NO_ROWS, buckets = NO_ROWS;
+    /** @type {Words} */
+    let slots = NO_ROWS;
     /** @type {Words} */
     let inherit = NO_ROWS;
     /** By block: the tree the walk goes down. @type {Record<'child' | 'sibling' | 'depth'
@@ -2524,7 +2527,7 @@ export const HOST_OPS = new Set(['call', 'out', 'outs', 'in', 'ins', 'int', 'int
 function inheritance(blocks, entry, heads, edges, inherit){
     const count = blocks.length;
     const { order, placed, first: start, to, use } = edges;
-    const loops = u8Table(count);
+    const loops = byteTable(count);
     for (let s = 0; s < count; s++)
     {
         loops[s] = loopsOnto(blocks[s]) ? 1 : 0;
@@ -3511,7 +3514,7 @@ function exitWindow(e, at){
  */
 export function planLoop(instructions, long = false, codeBase = 0, descriptors){
     const word = long ? 8 : 4;
-    const slots = i32Table(instructions.length);
+    const slots = wordTable(instructions.length);
     openTables();
     try
     {
@@ -3605,7 +3608,7 @@ export function planLoop(instructions, long = false, codeBase = 0, descriptors){
         {
             return null;
         }
-        for (let i = 0; i < slots.length; i++)
+        for (let i = 0; i < instructions.length; i++)
         {
             const pair = slots[i] >>> 8;
             if (!pair)
