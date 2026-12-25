@@ -15,6 +15,9 @@ import { wholeAddress } from '../../system/address.js';
 
 /** @typedef {import('../../system/port.js').Port} Port */
 
+/** What a region permits, by its number in the published layout. */
+const ACCESSES = Object.values(Access);
+
 /**
  * memory - the guest address space: what is mapped, who may touch it, and typed
  * access to it.
@@ -204,7 +207,7 @@ export function createMemoryModule(){
             const table = log.metrics.table('memory', 'regions',
                 { rows: REGION_ROWS, columns: REGION_COLUMNS });
             const publish = ()=>{
-                const mapped = state.regions.list();
+                const mapped = state.regions.inOrder();
                 const rows = Math.min(mapped.length, table.rows);
                 for (let row = 0; row < rows; row++)
                 {
@@ -212,7 +215,7 @@ export function createMemoryModule(){
                     table.set(row, 0, log.intern(region.name));
                     table.set(row, 1, region.base);
                     table.set(row, 2, region.size);
-                    table.set(row, 3, Object.values(Access).indexOf(region.access));
+                    table.set(row, 3, ACCESSES.indexOf(region.access));
                 }
                 table.use(rows);
             };

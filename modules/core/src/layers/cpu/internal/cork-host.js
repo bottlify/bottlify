@@ -1591,8 +1591,7 @@ export function createCorkHost(config){
     /**
      * `call(a, b, c)` of the space's frames, `later` for want of pages, asked again through the
      * run's one way to room (Cellar's `withRoom`), outside the section: its answer, or the
-     * refusal's words. `filling` ends the wait: no page brings a source's bytes, nor does this
-     * thread's event loop while it waits.
+     * refusal's words. `filling` ends the wait, as no page brings a source's bytes.
      *
      * @template {string} Answer @template A, B, C
      * @param {number} wanted  pages @param {(a: A, b: B, c: C) => Answer} call
@@ -5756,10 +5755,7 @@ export function createCorkHost(config){
          * below `closedBelow`, or one whose stores go untested (a thread's stack
          * while stores through esp test no page).
          *
-         * By page number, as a hold is made for each range a draw reads: an address past 2^30
-         * is an object to V8 at every call that takes it.
-         *
-         * @param {number} first @param {number} count
+         * @param {number} first @param {number} count  page numbers
          * @param {boolean} hold
          */
         holdPages: (first, count, hold)=>{
