@@ -1,0 +1,729 @@
+# WebKitGTK 2.52.6, the player's build of 303dba616 (cloud/zero ca4899e49 and two small commits), Cellar a35864f, Doom 3 straight to demo_mc_underground, no graphics card; the engine's worker; one run; by webkit-made.mjs of cloud/load-what-runs.
+# Load: its first 63 s, a cut by the clock. Play: 130 to 190 s. Rows of 16 MB and more are left out: the program's memory told again. A row is laid to who ran the free list out: sums hold, a small row may not.
+zone	kind	load MB	play MB a minute	our three nearest functions
+the test tool's disk	typed array	379.68	0.00	write < write < take core/src/layers/filesystem/internal/opfs-disk.js:50
+files	typed array	259.45	0.00	(no name) < pour core/src/bundle-fetch.js:115 < Tv
+files	typed array	211.83	0.00	(no name) < (no name) < pour core/src/bundle-fetch.js:115
+the test tool's disk	array	198.10	0.00	ask < read < ownerGone cellar/keeper.js:612 or keeperOf cellar/keeper.js:596
+the test tool's disk	typed array	81.67	0.00	write < take core/src/layers/filesystem/internal/opfs-disk.js:50 < grantedGone cellar/keeper.js:629 or keeperOf cellar/keeper.js:603
+no place known	array	13.80	0.33	(not compiled yet: no entry known)
+translator	butterfly	8.15	0.52	cover cork/src/runtime/translators.js:134 < onWorkerResults cork/src/runtime/translators.js:321 < (no name) cork/src/runtime/translators.js:530
+compiled code, the browser's	compiled code	6.16	0.53	(not compiled yet: no entry known)
+compiled code, the browser's	compiled code	8.30	0.00	(not compiled yet: operationDefaultCall)
+OpenGL	scope	0.00	1.60	take core/src/layers/graphics/opengl/exports.js:866 < ringWord core/src/layers/graphics/seam/shadow.js:367 < findUnread core/src/layers/graphics/seam/shadow.js:391
+no place known	butterfly	7.66	0.02	(not compiled yet: no entry known)
+translator	butterfly	7.59	0.00	uncoverKeys cork/src/runtime/translators.js:142 < publishOn cork/src/runtime/publish.js:1001 < translateNow cork/src/runtime/forming.js:254
+Cellar 2	typed array	7.28	0.00	writeOut cellar/keeper.js:5278 or append cellar/keeper.js:5252 < forgetDisk cellar/keeper.js:5324 or forgetDisk cellar/keeper.js:5312 < freeInsideBytes cellar/keeper.js:8752 or placedBytes cellar/keeper.js:8733
+translator	butterfly	7.09	0.00	createCorkRuntime cork/src/runtime/runtime.js:508 < createCorkRuntime cork/src/runtime/runtime.js:346 < settle core/src/layers/cpu/internal/cork-host.js:4421
+translator	butterfly	4.81	0.22	applyBuilt cork/src/runtime/publish.js:147 < place cork/src/runtime/publish.js:837 < publishOn cork/src/runtime/publish.js:1001
+Cellar 1	typed array	0.61	1.03	nextTurn cellar/bell.js:1387 < turn cellar/bell.js:1361 < run
+compiled code, the browser's	compiled code	0.00	1.14	make core/src/layers/graphics/remote/replay.js:2567 < taken core/src/layers/graphics/opengl/exports.js:3012 < readCall core/src/layers/bridge/internal/dispatch.js:1132
+OpenGL	function	0.00	1.02	take core/src/layers/graphics/opengl/exports.js:866 < ringWord core/src/layers/graphics/seam/shadow.js:367 < findUnread core/src/layers/graphics/seam/shadow.js:391
+no place known	other	2.68	0.39	(not compiled yet: no entry known)
+frame-played	butterfly	0.00	0.92	cr core/src/layers/graphics/remote/replay.js:2099 < make core/src/layers/graphics/remote/replay.js:2567 < take core/src/layers/graphics/opengl/exports.js:866
+no place known	promise	0.97	0.70	(not compiled yet: no entry known)
+translator	scope	3.11	0.27	applyBuilt cork/src/runtime/publish.js:147 < place cork/src/runtime/publish.js:837 < publishOn cork/src/runtime/publish.js:1001
+compiled code, the browser's	compiled code	3.76	0.00	readCall core/src/layers/bridge/internal/dispatch.js:1132 < entry core/src/layers/bridge/internal/dispatch.js:1919 < (no name) core/src/layers/bridge/module.js:619
+no place known	typed array	3.75	0.00	(not compiled yet: no entry known)
+translator	other	1.88	0.34	instantiate cork/src/runtime/modules.js:693 < publishBatch cork/src/runtime/publish.js:548 < onWorkerResults cork/src/runtime/translators.js:321
+translator	butterfly	3.53	0.01	enqueue cork/src/runtime/queue.js:68 < note cork/src/runtime/runtime.js:267 < createCorkRuntime cork/src/runtime/runtime.js:652
+the test tool's disk	array	3.50	0.00	ask < createReader cellar/reader.js:1536 < handOver core/src/layers/filesystem/internal/bundle/source.js:198
+translator	butterfly	3.40	0.00	unqueue cork/src/runtime/queue.js:57 < formOn cork/src/runtime/forming.js:449 < translateNow cork/src/runtime/forming.js:254
+translator	butterfly	0.00	0.62	sampleCalls cork/src/runtime/relink.js:834 < translateStep cork/src/runtime/forming.js:278 < createCorkRuntime cork/src/runtime/runtime.js:708
+Cellar 2	array	3.00	0.00	createReader cellar/reader.js:1536 < handOver core/src/layers/filesystem/internal/bundle/source.js:198 < from core/src/layers/filesystem/internal/paths.js:332
+executors	string	0.09	0.58	create core/src/layers/cpu/module.js:2101 < answerExecutors core/src/layers/kernel/internal/threads.js:2633 < run
+translator	butterfly	2.97	0.00	formOn cork/src/runtime/forming.js:449 < translateNow cork/src/runtime/forming.js:254 < createCorkRuntime cork/src/runtime/runtime.js:708
+files	typed array	2.80	0.00	Tv < placesFrom core/src/bundle-fetch.js:83 < (no name)
+compiled code, the browser's	compiled code	2.68	0.00	moduleEvaluation < moduleEvaluation < requestImportModule
+Cellar 2	butterfly	1.34	0.25	slotOf cellar/reader.js:1030 < keep cellar/reader.js:1017 < reserve core/src/layers/cache/writes.js:37
+files	typed array	2.49	0.00	from core/src/layers/filesystem/internal/paths.js:323 < from core/src/layers/filesystem/internal/paths.js:323 < readHot cellar/reader.js:469
+Windows	array	2.48	0.00	writeControl core/src/layers/win32/kernel32/guest-heap.js:238 < newSlab core/src/layers/win32/kernel32/guest-heap.js:342 < handler core/src/layers/win32/kernel32/heap.js:3579
+compiled code, the browser's	compiled code	0.13	0.46	readCall core/src/layers/bridge/internal/dispatch.js:1132 < (no name) core/src/layers/bridge/module.js:619 < runEnd core/src/layers/cpu/internal/cork-host.js:3222
+no place known	other	2.41	0.00	(not compiled yet: llint_slow_path_put_by_id)
+translator	typed array	2.01	0.08	regionOfSummary cork/src/runtime/summary.js:516 < regionOfSummary cork/src/runtime/summary.js:516 < (no name) cork/src/runtime/first-asked.js:163
+Direct3D and graphics	butterfly	0.05	0.46	K8 core/src/layers/graphics/webgpu/ledger.js:148 < T core/src/layers/graphics/webgpu/ledger.js:269 < getCurrentTexture
+compiled code, the browser's	compiled code	0.00	0.45	translateStep cork/src/runtime/forming.js:278 < createCorkRuntime cork/src/runtime/runtime.js:708 < createCorkHost core/src/layers/cpu/internal/cork-host.js:3554
+compiled code, the browser's	compiled code	2.23	0.00	readCall core/src/layers/bridge/internal/dispatch.js:1132 < onStep core/src/layers/cpu/internal/cork-host.js:3958 < settle core/src/layers/cpu/internal/cork-host.js:4421
+compiled code, the browser's	compiled code	0.75	0.30	run
+no place known	butterfly	2.19	0.00	moduleEvaluation < moduleEvaluation < requestImportModule
+translator	typed array	1.60	0.08	insert cork/src/runtime/entries.js:181 < createEntries cork/src/runtime/entries.js:394 < applyBuilt cork/src/runtime/publish.js:147
+Windows	butterfly	2.00	0.00	settleStale core/src/layers/win32/kernel32/heap.js:811 < fit core/src/layers/win32/kernel32/heap.js:909 < allocateBlock core/src/layers/win32/kernel32/heap.js:3533
+translator	typed array	1.91	0.01	packRegion cork/src/runtime/cache.js:210 < keepBuilt cork/src/runtime/publish.js:656 < publishOn cork/src/runtime/publish.js:1001
+executors	string	0.10	0.36	standsOutside core/src/layers/kernel/internal/threads.js:3811 < createSyncObjects core/src/layers/kernel/internal/sync.js:518 < createSyncObjects core/src/layers/kernel/internal/sync.js:488
+translator	object	1.59	0.06	codeShapeOf cork/src/runtime/store.js:163 < shapeOf cork/src/runtime/store.js:154 < keepBuilt cork/src/runtime/publish.js:656
+translator	butterfly	1.87	0.00	createHolders cork/src/runtime/holders.js:29 < applyBuilt cork/src/runtime/publish.js:147 < place cork/src/runtime/publish.js:837
+translator	butterfly	0.00	0.37	uncoverKeys cork/src/runtime/translators.js:142 < publishOn cork/src/runtime/publish.js:1001 < createCorkRuntime cork/src/runtime/runtime.js:708
+frame-played	array	0.00	0.37	cr core/src/layers/graphics/remote/replay.js:2099 < make core/src/layers/graphics/remote/replay.js:2567 < take core/src/layers/graphics/opengl/exports.js:866
+no place known	other	1.84	0.00	moduleEvaluation < moduleEvaluation < requestImportModule
+no place known	typed array	1.76	0.00	(not compiled yet: llint_op_construct)
+translator	object	1.31	0.08	applyBuilt cork/src/runtime/publish.js:147 < place cork/src/runtime/publish.js:837 < publishOn cork/src/runtime/publish.js:1001
+files	object	1.66	0.00	holdsAccess core/src/layers/filesystem/internal/handles.js:138 < opened core/src/layers/win32/kernel32/vfs.js:714 < createVolume core/src/layers/win32/kernel32/vfs.js:1281
+translator	butterfly	0.03	0.33	forcedStep cork/src/runtime/diagnostics.js:576 < settle core/src/layers/cpu/internal/cork-host.js:4421 < create core/src/layers/cpu/module.js:2101
+compiled code, the browser's	compiled code	0.01	0.33	taken core/src/layers/graphics/opengl/exports.js:3012 < readCall core/src/layers/bridge/internal/dispatch.js:1132 < (no name) core/src/layers/bridge/module.js:619
+no place known	function	1.61	0.00	(not compiled yet: no entry known)
+Windows	butterfly	1.58	0.00	insert core/src/layers/win32/kernel32/heap.js:530 < settleStale core/src/layers/win32/kernel32/heap.js:811 < fit core/src/layers/win32/kernel32/heap.js:909
+compiled code, the browser's	compiled code	0.14	0.28	make core/src/layers/graphics/remote/replay.js:2567 < glBufferSubDataARB core/src/layers/graphics/opengl/exports.js:2432 < taken core/src/layers/graphics/opengl/exports.js:3012
+Windows	butterfly	1.53	0.00	advance core/src/layers/win32/user32/controls.js:1947 < t core/src/layers/win32/user32/edit-lines.js:159 < layOut core/src/layers/win32/user32/edit-lines.js:99
+translator	object	0.00	0.30	reformStep cork/src/runtime/relink.js:1009 < translateStep cork/src/runtime/forming.js:278 < createCorkRuntime cork/src/runtime/runtime.js:708
+translator	scope	0.00	0.30	relinkStep cork/src/runtime/relink.js:438 < translateStep cork/src/runtime/forming.js:278 < createCorkRuntime cork/src/runtime/runtime.js:708
+translator	typed array	1.17	0.07	guestBytes cork/src/runtime/state.js:201 < bytesOf cork/src/runtime/first-asked.js:210 < regionOfSummary cork/src/runtime/summary.js:516
+executors	typed array	1.48	0.00	foldPieces core/src/layers/cpu/internal/cork-host.js:2710 < foldPieces core/src/layers/cpu/internal/cork-host.js:2710 < name core/src/layers/cpu/internal/cork-host.js:6522
+translator	butterfly	1.40	0.01	noteKey cork/src/runtime/queue.js:120 < enqueue cork/src/runtime/queue.js:68 < note cork/src/runtime/runtime.js:267
+Windows	object	1.47	0.00	walk core/src/layers/win32/kernel32/object-namespace.js:178 < place core/src/layers/win32/kernel32/object-namespace.js:280 < ntCreateFile core/src/layers/win32/kernel32/files.js:3823
+no place known	string	1.38	0.00	(not compiled yet: no entry known)
+translator	iterator	0.99	0.08	regionOfSummary cork/src/runtime/summary.js:516 < (no name) cork/src/runtime/first-asked.js:163 < forEach
+Windows	object	1.34	0.00	settleStale core/src/layers/win32/kernel32/heap.js:811 < fit core/src/layers/win32/kernel32/heap.js:909 < allocateBlock core/src/layers/win32/kernel32/heap.js:3533
+translator	butterfly	1.26	0.02	cover cork/src/runtime/translators.js:134 < finishBatch cork/src/runtime/publish.js:1056 < formOn cork/src/runtime/forming.js:449
+Windows	string	1.33	0.00	layOut core/src/layers/win32/user32/edit-lines.js:99 < layOut core/src/layers/win32/user32/edit-lines.js:99 < editLines core/src/layers/win32/user32/controls.js:1928
+translator	array	0.00	0.27	reformStep cork/src/runtime/relink.js:1009 < translateStep cork/src/runtime/forming.js:278 < createCorkRuntime cork/src/runtime/runtime.js:708
+translator	butterfly	1.03	0.06	regionOfSummary cork/src/runtime/summary.js:516 < (no name) cork/src/runtime/first-asked.js:163 < forEach
+kernel objects	object	0.07	0.25	(no name) core/src/layers/bridge/module.js:619 < runEnd core/src/layers/cpu/internal/cork-host.js:3222 < enterAbove cork/src/runtime/runtime.js:221
+the test tool's disk	array	1.25	0.00	ask < createReader cellar/reader.js:1536 < from core/src/layers/filesystem/internal/paths.js:332
+translator	butterfly	0.00	0.25	reformStep cork/src/runtime/relink.js:1009 < translateStep cork/src/runtime/forming.js:278 < createCorkRuntime cork/src/runtime/runtime.js:708
+Cellar 1	array	0.00	0.25	readFixed cellar/link.js:474 < takeRecord cellar/link.js:2833 < take cellar/link.js:2965
+compiled code, the browser's	compiled code	1.23	0.00	(not compiled yet: llint_function_for_call_prologue)
+translator	iterator	0.00	0.25	executeSimd cork/src/ir-simd.js:732 < evaluateSimd cork/src/ir-simd.js:719 < evaluate cork/src/ir.js:430
+OpenGL	scope	0.00	0.24	stands core/src/layers/graphics/opengl/exports.js:818 < take core/src/layers/graphics/opengl/exports.js:866 < ringWord core/src/layers/graphics/seam/shadow.js:367
+translator	object	0.97	0.05	(no name) cork/src/runtime/first-asked.js:106 < map < askOf cork/src/runtime/first-asked.js:94
+executors	typed array	1.20	0.00	foldPieces core/src/layers/cpu/internal/cork-host.js:2710 < foldPieces core/src/layers/cpu/internal/cork-host.js:2710 < d core/src/layers/memory/internal/accessors.js:96
+Windows	object	1.20	0.00	jt core/src/layers/win32/kernel32/files.js:3019 < Gt core/src/layers/win32/kernel32/files.js:3008 < nameRefusal core/src/layers/win32/kernel32/files.js:3216
+compiled code, the browser's	compiled code	1.19	0.00	(not compiled yet: llint_loop_osr)
+translator	butterfly	0.24	0.19	map < heldTables cork/src/runtime/held-reader.js:37 < tables cork/src/runtime/first-asked.js:54
+translator	object	0.86	0.06	regionOfSummary cork/src/runtime/summary.js:516 < (no name) cork/src/runtime/first-asked.js:163 < forEach
+Cellar 1	scope	0.01	0.23	sleepOver cellar/bell.js:980
+Cellar 1	typed array	0.00	0.23	lookAsync cellar/bell.js:1027 < waitForAsync cellar/bell.js:839 < serveAsync cellar/channel.js:1166
+Direct3D and graphics	object	0.05	0.22	showNow core/src/layers/graphics/webgpu/internal/run-screen.js:263 < show core/src/layers/graphics/webgpu/internal/run-screen.js:561 < layerConfig core/src/process/layer-config.js:518
+translator	typed array	0.07	0.21	removeRow cork/src/runtime/entries.js:329 < unpublish cork/src/runtime/regions.js:136 < applyBuilt cork/src/runtime/publish.js:147
+no place known	iterator	1.12	0.00	(not compiled yet: llint_op_iterator_open)
+Direct3D and graphics	butterfly	0.00	0.22	T core/src/layers/graphics/webgpu/ledger.js:269 < getCurrentTexture < showNow core/src/layers/graphics/webgpu/internal/run-screen.js:263
+compiled code, the browser's	compiled code	0.14	0.19	createCorkRuntime cork/src/runtime/runtime.js:346 < settle core/src/layers/cpu/internal/cork-host.js:4421 < create core/src/layers/cpu/module.js:2101
+OpenGL	function	0.00	0.22	stands core/src/layers/graphics/opengl/exports.js:818 < take core/src/layers/graphics/opengl/exports.js:866 < ringWord core/src/layers/graphics/seam/shadow.js:367
+translator	object	1.08	0.00	firstOf cork/src/runtime/first-asked.js:89 < formOn cork/src/runtime/forming.js:449 < translateNow cork/src/runtime/forming.js:254
+Cellar 2	typed array	1.08	0.00	readHot cellar/reader.js:469 < readHot cellar/reader.js:469 < createReader cellar/reader.js:1536
+translator	string	1.07	0.00	recordBefore cork/src/runtime/store.js:1252 < formOn cork/src/runtime/forming.js:449 < translateNow cork/src/runtime/forming.js:254
+Cellar 2	butterfly	1.07	0.00	remember cellar/reader.js:368 < lookUp cellar/reader.js:404 < createReader cellar/reader.js:1386
+files	other	1.05	0.00	(no name) < pour core/src/bundle-fetch.js:115 < Tv
+compiled code, the browser's	compiled code	0.05	0.20	readCall core/src/layers/bridge/internal/dispatch.js:1132 < (no name) core/src/layers/bridge/module.js:619 < settle core/src/layers/cpu/internal/cork-host.js:4421
+translator	butterfly	0.73	0.06	onWorkerResults cork/src/runtime/translators.js:321 < (no name) cork/src/runtime/translators.js:530 < Ire core/src/system/translator-loans.js:128
+translator	butterfly	0.00	0.20	every < lightenStep cork/src/runtime/relink.js:739 < translateStep cork/src/runtime/forming.js:278
+memory	array	1.02	0.00	createMemoryModule core/src/layers/memory/module.js:100 < createMemoryModule core/src/layers/memory/module.js:100 < atomicDestination core/src/layers/memory/module.js:298
+translator	object	1.01	0.00	precisionJob cork/src/runtime/variants.js:176 < (no name) cork/src/runtime/first-asked.js:106 < map
+frame-played	butterfly	0.00	0.20	cr core/src/layers/graphics/remote/replay.js:2099 < make core/src/layers/graphics/remote/replay.js:2567 < ringRun core/src/layers/graphics/opengl/commands.js:901
+OpenGL	iterator	0.00	0.20	createGlContext core/src/layers/graphics/opengl/context.js:1571 < makeRun core/src/layers/graphics/d3d8/commands.js:531 < playPieces core/src/layers/graphics/opengl/commands.js:1009
+Windows	string	0.99	0.00	formsOf core/src/layers/win32/kernel32/codepages.js:370 < encodeSingleByte core/src/layers/win32/kernel32/locale.js:636 < singleByteOf core/src/layers/win32/kernel32/locale.js:619
+Direct3D and graphics	butterfly	0.01	0.19	K8 core/src/layers/graphics/webgpu/ledger.js:148 < count core/src/layers/graphics/webgpu/ledger.js:250 < follow core/src/layers/graphics/webgpu/ledger.js:289
+translator	object	0.69	0.06	readAnswer cork/src/runtime/batch-record.js:271 < (no name) cork/src/runtime/translators.js:530 < Ire core/src/system/translator-loans.js:128
+frame-played	object	0.00	0.20	drew core/src/layers/graphics/remote/draw-check.js:140 < createLocker core/src/layers/graphics/remote/fence.js:47 < createRecording core/src/layers/graphics/remote/replay.js:610
+sound	object	0.09	0.17	readCall core/src/layers/bridge/internal/dispatch.js:1132 < (no name) core/src/layers/bridge/module.js:619 < runEnd core/src/layers/cpu/internal/cork-host.js:3222
+translator	butterfly	0.95	0.00	bindFunction cork/src/runtime/modules.js:276 < applyBuilt cork/src/runtime/publish.js:147 < place cork/src/runtime/publish.js:837
+translator	string	0.86	0.02	(no name) cork/src/runtime/first-asked.js:106 < map < askOf cork/src/runtime/first-asked.js:94
+files	butterfly	0.94	0.00	holdsAccess core/src/layers/filesystem/internal/handles.js:138 < opened core/src/layers/win32/kernel32/vfs.js:714 < createVolume core/src/layers/win32/kernel32/vfs.js:1281
+compiled code, the browser's	compiled code	0.36	0.11	evaluate cork/src/ir.js:430 < interpret cork/src/interp.js:247 < openInterpreter core/src/layers/cpu/internal/cork-host.js:4170
+translator	object	0.00	0.18	lightenStep cork/src/runtime/relink.js:739 < translateStep cork/src/runtime/forming.js:278 < createCorkRuntime cork/src/runtime/runtime.js:708
+compiled code, the browser's	compiled code	0.00	0.18	reformStep cork/src/runtime/relink.js:1009 < translateStep cork/src/runtime/forming.js:278 < createCorkRuntime cork/src/runtime/runtime.js:708
+memory	butterfly	0.72	0.04	reserve core/src/layers/cache/writes.js:37 < cacheWrites core/src/layers/cache/writes.js:104 < save core/src/layers/cpu/internal/translation-store.js:527
+compiled code, the browser's	compiled code	0.91	0.00	map
+translator	butterfly	0.64	0.05	flatIntoArray < flatIntoArrayWithCallback < onWorkerResults cork/src/runtime/translators.js:321
+translator	butterfly	0.89	0.00	cover cork/src/runtime/translators.js:134
+sound	butterfly	0.89	0.00	register core/src/layers/bridge/internal/dispatch.js:1873 < registered core/src/layers/bridge/module.js:589 < create core/src/layers/bridge/module.js:717
+memory	object	0.02	0.17	readCString core/src/layers/memory/internal/accessors.js:865 < recordOf core/src/layers/memory/internal/page-holds.js:137 < copiedInstead core/src/layers/memory/internal/page-holds.js:198
+no place known	array	0.87	0.00	(not compiled yet: operationNewArrayWithSize)
+compiled code, the browser's	compiled code	0.00	0.17	formRegion cork/src/region.js:2304 < createCorkRuntime cork/src/runtime/runtime.js:346 < settle core/src/layers/cpu/internal/cork-host.js:4421
+translator	object	0.05	0.16	subFlags cork/src/ir.js:241 < (no name) cork/src/fast.js:244 < interpret cork/src/interp.js:247
+files	other	0.85	0.00	(no name) < (no name) < pour core/src/bundle-fetch.js:115
+translator	butterfly	0.70	0.03	enqueue cork/src/runtime/queue.js:68 < note cork/src/runtime/runtime.js:267 < createCorkRuntime cork/src/runtime/runtime.js:508
+translator	typed array	0.84	0.00	sortedCopy cork/src/runtime/stored-blocks.js:92
+translator	butterfly	0.84	0.00	note cork/src/runtime/runtime.js:267 < createCorkRuntime cork/src/runtime/runtime.js:652 < settle core/src/layers/cpu/internal/cork-host.js:4421
+no place known	typed array	0.83	0.00	(not compiled yet: llint_op_call)
+compiled code, the browser's	compiled code	0.00	0.17	(no name) cellar/remote.js:460 < serveChannel core/src/process/run-cache.js:911 < answerAllIn cellar/channel.js:1058
+translator	butterfly	0.56	0.05	unpublish cork/src/runtime/regions.js:136 < applyBuilt cork/src/runtime/publish.js:147 < place cork/src/runtime/publish.js:837
+compiled code, the browser's	compiled code	0.00	0.16	run cork/src/region.js:3112 < formRegion cork/src/region.js:2304 < createCorkRuntime cork/src/runtime/runtime.js:346
+Cellar 1	promise	0.00	0.16	sleptAsync cellar/bell.js:928 < waitForAsync cellar/bell.js:839 < serveAsync cellar/channel.js:1166
+compiled code, the browser's	compiled code	0.31	0.10	newShared cellar/keeper.js:2007 or letGoSegment cellar/keeper.js:1976 < clearHeld cellar/keeper.js:2133 or clearHeld cellar/keeper.js:2124 < giveFree cellar/keeper.js:2793 or cutTo cellar/keeper.js:2768
+compiled code, the browser's	compiled code	0.48	0.06	(not compiled yet: operationOptimize)
+files	other	0.79	0.00	pour core/src/bundle-fetch.js:115 < Tv
+translator	butterfly	0.65	0.03	(no name) cork/src/runtime/first-asked.js:163 < forEach < formedApart cork/src/runtime/first-asked.js:154
+translator	butterfly	0.69	0.02	joinHeld cork/src/runtime/modules.js:339 < applyBuilt cork/src/runtime/publish.js:147 < place cork/src/runtime/publish.js:837
+no place known	function	0.78	0.00	(not compiled yet: llint_slow_path_new_func_exp)
+no place known	iterator	0.78	0.00	(not compiled yet: llint_op_call)
+translator	butterfly	0.55	0.05	readNumbers cork/src/runtime/batch-record.js:81 < readAnswer cork/src/runtime/batch-record.js:271 < (no name) cork/src/runtime/translators.js:530
+no place known	array	0.78	0.00	moduleEvaluation < moduleEvaluation < requestImportModule
+translator	array	0.54	0.05	applyBuilt cork/src/runtime/publish.js:147 < place cork/src/runtime/publish.js:837 < publishOn cork/src/runtime/publish.js:1001
+files	scope	0.77	0.00	(no name) < pour core/src/bundle-fetch.js:115 < Tv
+compiled code, the browser's	compiled code	0.04	0.15	createWindowFunctions core/src/layers/win32/user32/windows.js:8725 < peekMessage core/src/layers/win32/user32/windows.js:8673 < postToThread core/src/layers/win32/user32/windows.js:8619
+OpenGL	iterator	0.00	0.15	glBufferDataARB core/src/layers/graphics/opengl/exports.js:2429 < (no name) core/src/layers/graphics/opengl/exports.js:2989 < taken core/src/layers/graphics/opengl/exports.js:3012
+compiled code, the browser's	compiled code	0.76	0.00	covers core/src/app.js:2853 < every
+OpenGL	object	0.00	0.15	createGlContext core/src/layers/graphics/opengl/context.js:1571 < makeRun core/src/layers/graphics/d3d8/commands.js:531 < playPieces core/src/layers/graphics/opengl/commands.js:1009
+translator	butterfly	0.75	0.00	createHolders cork/src/runtime/holders.js:50 < forgetClosed cork/src/runtime/regions.js:84 < unpublish cork/src/runtime/regions.js:136
+sound	other	0.75	0.00	readCall core/src/layers/bridge/internal/dispatch.js:1132 < onStep core/src/layers/cpu/internal/cork-host.js:3958 < settle core/src/layers/cpu/internal/cork-host.js:4421
+compiled code, the browser's	compiled code	0.00	0.15	cross core/src/layers/bridge/internal/dispatch.js:1516 < readCall core/src/layers/bridge/internal/dispatch.js:1132 < (no name) core/src/layers/bridge/module.js:619
+Windows	object	0.74	0.00	allocateBlock core/src/layers/win32/kernel32/heap.js:3533 < readCall core/src/layers/bridge/internal/dispatch.js:1132 < (no name) core/src/layers/bridge/module.js:619
+compiled code, the browser's	compiled code	0.14	0.12	(no name) cork/src/runtime/translators.js:530 < Ire core/src/system/translator-loans.js:128
+memory	butterfly	0.61	0.02	finish core/src/layers/cache/writes.js:57 < save core/src/layers/cpu/internal/translation-store.js:527 < createCacheTranslationStore core/src/layers/cpu/internal/translation-store.js:619
+sound	array	0.00	0.14	write core/src/layers/audio/dsound/buffer-rows.js:156 < rowOf core/src/layers/audio/dsound/buffer-rows.js:205 < transfer core/src/layers/bridge/internal/callback.js:938
+executors	string	0.71	0.00	lookup core/src/layers/cpu/internal/translation-store.js:458 < recordNow cork/src/runtime/store.js:1096 < recordBefore cork/src/runtime/store.js:1252
+compiled code, the browser's	compiled code	0.00	0.14	drain core/src/layers/graphics/opengl/exports.js:918 < withOpengl core/src/layers/win32/gdi32/drawing.js:611 < readCall core/src/layers/bridge/internal/dispatch.js:1132
+compiled code, the browser's	compiled code	0.00	0.14	make core/src/layers/graphics/remote/replay.js:2567 < glLoadMatrixf core/src/layers/graphics/opengl/exports.js:2246 < taken core/src/layers/graphics/opengl/exports.js:3012
+compiled code, the browser's	compiled code	0.71	0.00	link < link < requestImportModule
+compiled code, the browser's	compiled code	0.00	0.14	formOn cork/src/runtime/forming.js:449 < createCorkRuntime cork/src/runtime/runtime.js:708 < createCorkHost core/src/layers/cpu/internal/cork-host.js:3554
+translator	array	0.18	0.10	map < heldTables cork/src/runtime/held-reader.js:37 < tables cork/src/runtime/first-asked.js:54
+compiled code, the browser's	compiled code	0.70	0.00	translateStep cork/src/runtime/forming.js:278 < translateNow cork/src/runtime/forming.js:254 < createCorkRuntime cork/src/runtime/runtime.js:708
+compiled code, the browser's	compiled code	0.07	0.12	openRingOut core/src/layers/graphics/remote/ring.js:672 < peek core/src/layers/graphics/remote/ring.js:767 < drain core/src/layers/graphics/remote/ring.js:835
+Windows	scope	0.69	0.00	placedRoutines core/src/layers/win32/kernel32/heap.js:2717 < handler core/src/layers/win32/kernel32/heap.js:4473 < readCall core/src/layers/bridge/internal/dispatch.js:1132
+translator	butterfly	0.68	0.00	dropKey cork/src/runtime/queue.js:132 < formOn cork/src/runtime/forming.js:449 < translateNow cork/src/runtime/forming.js:254
+translator	string	0.53	0.03	storeKey cork/src/runtime/store.js:134 < keepBuilt cork/src/runtime/publish.js:656 < publishOn cork/src/runtime/publish.js:1001
+translator	butterfly	0.38	0.06	heldWhole cork/src/runtime/publish.js:506 < applyBuilt cork/src/runtime/publish.js:147 < place cork/src/runtime/publish.js:837
+compiled code, the browser's	compiled code	0.03	0.13	restoreOnce cellar/frames.js:4708 < restoreRun cellar/frames.js:4691 < framesOf cellar/frames.js:7468
+compiled code, the browser's	compiled code	0.64	0.01	makeRun core/src/layers/graphics/d3d8/commands.js:531 < commandObjects core/src/layers/graphics/d3d8/commands.js:392 < playPieces core/src/layers/graphics/opengl/commands.js:1009
+compiled code, the browser's	compiled code	0.10	0.11	abandonBelow core/src/layers/bridge/internal/callback.js:263 < trace core/src/layers/win32/module.js:6180 < markReal core/src/layers/win32/user32/windows.js:1496
+translator	typed array	0.10	0.11	removeRow cork/src/runtime/entries.js:329 < unpublish cork/src/runtime/regions.js:136 < letGo cork/src/runtime/modules.js:577
+no place known	object	0.66	0.00	(not compiled yet: llint_slow_path_new_object)
+Cellar 1	butterfly	0.00	0.13	handle cellar/link.js:2983 < runTaken cellar/link.js:3708 < handleTaken cellar/link.js:3724
+compiled code, the browser's	compiled code	0.28	0.08	(no name)
+no place known	object	0.66	0.00	(not compiled yet: operationNewObject)
+translator	scope	0.37	0.06	bytesOf cork/src/runtime/first-asked.js:210 < regionOfSummary cork/src/runtime/summary.js:516 < (no name) cork/src/runtime/first-asked.js:163
+Windows	butterfly	0.65	0.00	writeControl core/src/layers/win32/kernel32/guest-heap.js:238 < newSlab core/src/layers/win32/kernel32/guest-heap.js:342 < handler core/src/layers/win32/kernel32/heap.js:3579
+MINE	butterfly	0.65	0.00	tableOf core/src/layers/loader/internal/synth.js:562 < layoutOf core/src/layers/loader/internal/synth.js:224 < recordOf core/src/process/system-modules.js:316
+compiled code, the browser's	compiled code	0.13	0.10	onWorkerResults cork/src/runtime/translators.js:321 < (no name) cork/src/runtime/translators.js:530 < Ire core/src/system/translator-loans.js:128
+translator	object	0.07	0.12	readMarks cork/src/runtime/modules.js:394 < evictCold cork/src/runtime/modules.js:655 < createCorkRuntime cork/src/runtime/runtime.js:708
+translator	string	0.48	0.03	regionFunctions cork/src/runtime/modules.js:39 < regionFunctions cork/src/runtime/modules.js:39 < instantiate cork/src/runtime/modules.js:693
+translator	function	0.00	0.13	lightenStep cork/src/runtime/relink.js:739 < translateStep cork/src/runtime/forming.js:278 < createCorkRuntime cork/src/runtime/runtime.js:708
+memory	object	0.00	0.13	readCString core/src/layers/memory/internal/accessors.js:865 < lookAt core/src/layers/memory/internal/page-holds.js:330 < stepOnce core/src/layers/cpu/internal/cork-host.js:4280
+files	object	0.63	0.00	create core/src/layers/filesystem/module.js:1422 < opened core/src/layers/win32/kernel32/vfs.js:714 < createVolume core/src/layers/win32/kernel32/vfs.js:1281
+Direct3D and graphics	butterfly	0.00	0.13	PR core/src/layers/graphics/seam/routines/proof.js:71 < (no name) core/src/layers/graphics/opengl/exports.js:2989 < taken core/src/layers/graphics/opengl/exports.js:3012
+Cellar 1	typed array	0.02	0.12	lookAsync cellar/bell.js:1027 < waitForAsync cellar/bell.js:839 < drain core/src/layers/graphics/remote/ring.js:835
+compiled code, the browser's	compiled code	0.57	0.01	cr core/src/layers/graphics/remote/replay.js:2099 < make core/src/layers/graphics/remote/replay.js:2567 < taken core/src/layers/graphics/opengl/exports.js:3012
+translator	array	0.62	0.00	sortedCopy cork/src/runtime/stored-blocks.js:92
+compiled code, the browser's	compiled code	0.00	0.12	place cork/src/runtime/publish.js:837 < publishOn cork/src/runtime/publish.js:1001 < createCorkRuntime cork/src/runtime/runtime.js:708
+sound	other	0.62	0.00	readCall core/src/layers/bridge/internal/dispatch.js:1132 < entry core/src/layers/bridge/internal/dispatch.js:1919 < (no name) core/src/layers/bridge/module.js:619
+Direct3D and graphics	scope	0.02	0.12	createTexture < openLedger core/src/layers/graphics/webgpu/ledger.js:321 < getCurrentTexture
+translator	array	0.02	0.12	forcedStep cork/src/runtime/diagnostics.js:576 < settle core/src/layers/cpu/internal/cork-host.js:4421 < create core/src/layers/cpu/module.js:2101
+translator	butterfly	0.61	0.00	sampleCalls cork/src/runtime/relink.js:834 < translateStep cork/src/runtime/forming.js:278 < translateNow cork/src/runtime/forming.js:254
+kernel objects	object	0.10	0.10	abandonBelow core/src/layers/bridge/internal/callback.js:263 < trace core/src/layers/win32/module.js:6180 < markReal core/src/layers/win32/user32/windows.js:1496
+Windows	object	0.00	0.12	takeDue core/src/layers/win32/user32/messages.js:909 < before core/src/system/deadlines.js:108 < takeTimer core/src/layers/win32/user32/messages.js:976
+Windows	butterfly	0.60	0.00	createFiberFunctions core/src/layers/win32/kernel32/fibers.js:237 < createFiberFunctions core/src/layers/win32/kernel32/fibers.js:295 < dirtyPrologue core/src/layers/graphics/seam/routines/assemble.js:459
+translator	butterfly	0.60	0.00	enqueue cork/src/runtime/queue.js:68 < note cork/src/runtime/runtime.js:267 < onStep core/src/layers/cpu/internal/cork-host.js:3958
+translator	butterfly	0.59	0.00	note cork/src/runtime/runtime.js:267 < createCorkRuntime cork/src/runtime/runtime.js:652 < onStep core/src/layers/cpu/internal/cork-host.js:3958
+translator	butterfly	0.59	0.00	createEntryTable cork/src/runtime/entry-table.js:32 < applyBuilt cork/src/runtime/publish.js:147 < place cork/src/runtime/publish.js:837
+translator	scope	0.54	0.01	(no name) cork/src/runtime/first-asked.js:163 < forEach < formedApart cork/src/runtime/first-asked.js:154
+sound	array	0.00	0.12	readCall core/src/layers/bridge/internal/dispatch.js:1132 < (no name) core/src/layers/bridge/module.js:619 < runEnd core/src/layers/cpu/internal/cork-host.js:3222
+translator	array	0.50	0.02	readNumbers cork/src/runtime/batch-record.js:81 < readAnswer cork/src/runtime/batch-record.js:271 < (no name) cork/src/runtime/translators.js:530
+Cellar 1	typed array	0.00	0.12	lookAsync cellar/bell.js:1027 < waitForAsync cellar/bell.js:839 < (no name)
+translator	butterfly	0.54	0.01	pages cork/src/runtime/summary.js:475 < (no name) cork/src/runtime/first-asked.js:163 < forEach
+no place known	typed array	0.57	0.00	(no name)
+compiled code, the browser's	compiled code	0.04	0.11	forEach < formedApart cork/src/runtime/first-asked.js:154 < onWorkerResults cork/src/runtime/translators.js:321
+translator	array	0.49	0.02	coverKeys cork/src/runtime/translators.js:124 < flatIntoArrayWithCallback < finishBatch cork/src/runtime/publish.js:1056
+Direct3D and graphics	butterfly	0.57	0.00	rO core/dist/features.js:1 < eKe core/dist/connect.js:1 < subtractRect core/src/layers/graphics/module.js:69
+files	butterfly	0.57	0.00	open core/src/layers/filesystem/internal/handles.js:358 < createVolume core/src/layers/win32/kernel32/vfs.js:1622 < close core/src/layers/win32/kernel32/files.js:518
+compiled code, the browser's	compiled code	0.57	0.00	lookUpOn cork/src/runtime/store.js:1331 < formOn cork/src/runtime/forming.js:449 < translateNow cork/src/runtime/forming.js:254
+Cellar 1	promise	0.00	0.11	sleptAsync cellar/bell.js:928 < waitForAsync cellar/bell.js:839 < (no name)
+sound	other	0.57	0.00	register core/src/layers/bridge/internal/dispatch.js:1873 < registered core/src/layers/bridge/module.js:589 < create core/src/layers/bridge/module.js:717
+Windows	object	0.04	0.11	duplicate core/src/layers/win32/kernel32/threading.js:1129 < readCall core/src/layers/bridge/internal/dispatch.js:1132 < (no name) core/src/layers/bridge/module.js:619
+translator	butterfly	0.23	0.07	instantiate cork/src/runtime/modules.js:693 < publishBatch cork/src/runtime/publish.js:548 < onWorkerResults cork/src/runtime/translators.js:321
+translator	array	0.38	0.03	regionOfSummary cork/src/runtime/summary.js:516 < (no name) cork/src/runtime/first-asked.js:163 < forEach
+sound	typed array	0.55	0.00	readCall core/src/layers/bridge/internal/dispatch.js:1132 < entry core/src/layers/bridge/internal/dispatch.js:1919 < (no name) core/src/layers/bridge/module.js:619
+no place known	string	0.55	0.00	link < link < requestImportModule
+compiled code, the browser's	compiled code	0.17	0.07	publishBatch cork/src/runtime/publish.js:548 < onWorkerResults cork/src/runtime/translators.js:321 < (no name) cork/src/runtime/translators.js:530
+Windows	butterfly	0.54	0.00	createCodeArena core/src/layers/win32/kernel32/code-arena.js:49 < R core/src/layers/win32/kernel32/guest-heap.js:100 < classArea core/src/layers/win32/kernel32/guest-heap.js:278
+translator	scope	0.54	0.00	compileFast cork/src/fast.js:171 < extendRun cork/src/interp.js:113 < interpret cork/src/interp.js:247
+compiled code, the browser's	compiled code	0.00	0.11	createGlContext core/src/layers/graphics/opengl/context.js:1733 < makeRun core/src/layers/graphics/d3d8/commands.js:531 < playPieces core/src/layers/graphics/opengl/commands.js:1009
+memory	iterator	0.00	0.11	readCString core/src/layers/memory/internal/accessors.js:865 < lookAt core/src/layers/memory/internal/page-holds.js:330 < stepOnce core/src/layers/cpu/internal/cork-host.js:4280
+sound	iterator	0.00	0.11	runEffects core/src/layers/audio/dsound/seam.js:1181 < transfer core/src/layers/bridge/internal/callback.js:938 < readCall core/src/layers/bridge/internal/dispatch.js:1132
+translator	iterator	0.00	0.11	translateStep cork/src/runtime/forming.js:278 < createCorkRuntime cork/src/runtime/runtime.js:708 < settle core/src/layers/cpu/internal/cork-host.js:4421
+Direct3D and graphics	butterfly	0.54	0.00	rO core/dist/features.js:1 < subtractRect core/src/layers/graphics/module.js:69 < render core/src/layers/graphics/module.js:1704
+no place known	typed array	0.53	0.00	Tv < (no name)
+translator	object	0.53	0.00	decodeAt cork/src/decode/decoder.js:413 < decodeInto cork/src/decode/decoder.js:256 < extendRun cork/src/interp.js:113
+translator	butterfly	0.38	0.03	map < flatIntoArrayWithCallback < onWorkerResults cork/src/runtime/translators.js:321
+compiled code, the browser's	compiled code	0.52	0.00	place cork/src/runtime/publish.js:837 < publishOn cork/src/runtime/publish.js:1001 < translateNow cork/src/runtime/forming.js:254
+no place known	array	0.52	0.00	(not compiled yet: llint_slow_path_new_array)
+translator	array	0.35	0.03	regionFunctions cork/src/runtime/modules.js:39 < regionFunctions cork/src/runtime/modules.js:39 < instantiate cork/src/runtime/modules.js:693
+compiled code, the browser's	compiled code	0.07	0.09	noteWindow core/src/layers/kernel/internal/threads.js:1936 < createScheduler core/src/layers/kernel/internal/threads.js:3736 < run
+translator	object	0.35	0.03	regionFunctions cork/src/runtime/modules.js:39 < regionFunctions cork/src/runtime/modules.js:39 < instantiate cork/src/runtime/modules.js:693
+Direct3D and graphics	object	0.01	0.10	T core/src/layers/graphics/webgpu/ledger.js:269 < getCurrentTexture < showNow core/src/layers/graphics/webgpu/internal/run-screen.js:263
+no place known	scope	0.52	0.00	(not compiled yet: llint_slow_path_create_lexical_environment)
+compiled code, the browser's	compiled code	0.52	0.00	interpret cork/src/interp.js:247 < openInterpreter core/src/layers/cpu/internal/cork-host.js:4170 < onStep core/src/layers/cpu/internal/cork-host.js:3958
+Direct3D and graphics	object	0.01	0.10	createTexture < openLedger core/src/layers/graphics/webgpu/ledger.js:321 < getCurrentTexture
+compiled code, the browser's	compiled code	0.11	0.08	takeSegment cellar/keeper.js:1905 or sayTaken cellar/keeper.js:1889 < newShared cellar/keeper.js:2007 or letGoSegment cellar/keeper.js:1976 < clearHeld cellar/keeper.js:2133 or clearHeld cellar/keeper.js:2124
+frame-played	promise	0.00	0.10	drain core/src/layers/graphics/remote/ring.js:835
+MINE	array	0.51	0.00	(no name) core/src/layers/loader/internal/synth.js:384 < flatIntoArrayWithCallback < materialise core/src/layers/loader/internal/synth.js:320
+Direct3D and graphics	object	0.02	0.10	textureRefusal < createTexture < openLedger core/src/layers/graphics/webgpu/ledger.js:321
+translator	scope	0.46	0.01	framing cork/src/runtime/record-frame.js:46 < createCacheTranslationStore core/src/layers/cpu/internal/translation-store.js:619 < keepBuilt cork/src/runtime/publish.js:656
+Windows	object	0.46	0.01	fit core/src/layers/win32/kernel32/heap.js:909 < allocateBlock core/src/layers/win32/kernel32/heap.js:3533 < readCall core/src/layers/bridge/internal/dispatch.js:1132
+no place known	other	0.50	0.00	(not compiled yet: llint_op_call)
+Direct3D and graphics	butterfly	0.01	0.10	createTexture < openLedger core/src/layers/graphics/webgpu/ledger.js:321 < getCurrentTexture
+Direct3D and graphics	string	0.02	0.09	openLedger core/src/layers/graphics/webgpu/ledger.js:225 < openLedger core/src/layers/graphics/webgpu/ledger.js:321 < getCurrentTexture
+Cellar 1	object	0.02	0.09	serve cellar/channel.js:1145 < serveChannel core/src/process/run-cache.js:990 < openRunCache core/src/process/run-cache.js:418
+compiled code, the browser's	compiled code	0.03	0.09	stringInstruction cork/src/ir.js:1446 < evaluate cork/src/ir.js:430 < interpret cork/src/interp.js:247
+translator	object	0.45	0.01	keepBuilt cork/src/runtime/publish.js:656 < keepBuilt cork/src/runtime/publish.js:656 < publishOn cork/src/runtime/publish.js:1001
+Windows	butterfly	0.48	0.00	(no name) core/src/layers/win32/kernel32/heap.js:332 < forEach < roundDown core/src/layers/win32/kernel32/heap.js:338
+Direct3D and graphics	butterfly	0.01	0.09	getCurrentTexture < showNow core/src/layers/graphics/webgpu/internal/run-screen.js:263 < show core/src/layers/graphics/webgpu/internal/run-screen.js:561
+translator	object	0.01	0.09	evictCold cork/src/runtime/modules.js:655 < createCorkRuntime cork/src/runtime/runtime.js:708 < createCorkHost core/src/layers/cpu/internal/cork-host.js:3554
+compiled code, the browser's	compiled code	0.47	0.00	markReal core/src/layers/win32/user32/windows.js:1495 < createSystemFunctions core/src/layers/win32/user32/system.js:6235 < readCall core/src/layers/bridge/internal/dispatch.js:1132
+translator	butterfly	0.47	0.00	releaseFunction cork/src/runtime/modules.js:251 < unpublish cork/src/runtime/regions.js:136 < applyBuilt cork/src/runtime/publish.js:147
+MINE	butterfly	0.47	0.00	tableOf core/src/layers/loader/internal/synth.js:562 < layoutOf core/src/layers/loader/internal/synth.js:224
+translator	object	0.19	0.06	instantiate cork/src/runtime/modules.js:693 < publishBatch cork/src/runtime/publish.js:548 < onWorkerResults cork/src/runtime/translators.js:321
+no place known	typed array	0.47	0.00	(not compiled yet: llint_call_javascript)
+Cellar 2	object	0.46	0.00	nameRoom cellar/keeper.js:1254 or nameRoom cellar/keeper.js:1241 < keeperOf cellar/keeper.js:1001 or keeperOf cellar/keeper.js:998 < saveNext cellar/keeper.js:7744 or saveNext cellar/keeper.js:7732
+translator	string	0.46	0.00	missing cork/src/runtime/store.js:1304 < formOn cork/src/runtime/forming.js:449 < translateNow cork/src/runtime/forming.js:254
+compiled code, the browser's	compiled code	0.44	0.00	interpret cork/src/interp.js:247 < openInterpreter core/src/layers/cpu/internal/cork-host.js:4170 < buildFault core/src/layers/cpu/internal/cork-host.js:3856
+files	object	0.45	0.00	(no name) < pour core/src/bundle-fetch.js:115 < Tv
+compiled code, the browser's	compiled code	0.44	0.00	formOn cork/src/runtime/forming.js:449 < translateNow cork/src/runtime/forming.js:254 < createCorkRuntime cork/src/runtime/runtime.js:708
+Windows	object	0.44	0.00	settleStale core/src/layers/win32/kernel32/heap.js:811 < fit core/src/layers/win32/kernel32/heap.js:909 < placeholderAt core/src/layers/win32/kernel32/heap.js:3326
+files	function	0.44	0.00	pour core/src/bundle-fetch.js:115 < Tv
+compiled code, the browser's	compiled code	0.43	0.00	(not compiled yet: llint_replace)
+translator	object	0.37	0.01	compiledNow cork/src/runtime/first-asked.js:82 < compiledNow cork/src/runtime/first-asked.js:82 < (no name) cork/src/runtime/first-asked.js:106
+no place known	string	0.43	0.00	(not compiled yet: llint_op_call)
+Windows	scope	0.03	0.08	Ux core/src/layers/win32/user32/windows.js:7511 < readCall core/src/layers/bridge/internal/dispatch.js:1132 < (no name) core/src/layers/bridge/module.js:619
+translator	array	0.33	0.02	heldWhole cork/src/runtime/publish.js:506 < applyBuilt cork/src/runtime/publish.js:147 < place cork/src/runtime/publish.js:837
+Windows	butterfly	0.43	0.00	formsOf core/src/layers/win32/kernel32/codepages.js:370 < encodeSingleByte core/src/layers/win32/kernel32/locale.js:636 < singleByteOf core/src/layers/win32/kernel32/locale.js:619
+translator	scope	0.39	0.01	regionOfSummary cork/src/runtime/summary.js:516 < (no name) cork/src/runtime/first-asked.js:163 < forEach
+compiled code, the browser's	compiled code	0.04	0.08	flush core/src/layers/graphics/webgpu/internal/presenter.js:487
+translator	butterfly	0.30	0.03	createSharedModules cork/src/runtime/shared-modules.js:171 < joinHeld cork/src/runtime/modules.js:339 < applyBuilt cork/src/runtime/publish.js:147
+translator	object	0.43	0.00	sortedCopy cork/src/runtime/stored-blocks.js:92
+compiled code, the browser's	compiled code	0.09	0.07	forEach < sample core/src/layers/log/internal/metrics.js:216 < create core/src/layers/log/module.js:370
+compiled code, the browser's	compiled code	0.42	0.00	markLoaded core/src/process/module-table.js:225 < createLibraryLoader core/src/process/library-loader.js:50 < AM core/src/layers/loader/internal/image.js:340
+translator	array	0.42	0.00	hottest cork/src/runtime/forming.js:222 < translateStep cork/src/runtime/forming.js:278 < translateNow cork/src/runtime/forming.js:254
+translator	scope	0.42	0.00	formOn cork/src/runtime/forming.js:449 < translateNow cork/src/runtime/forming.js:254 < createCorkRuntime cork/src/runtime/runtime.js:708
+compiled code, the browser's	compiled code	0.41	0.00	run cork/src/region.js:3112 < lookUpOn cork/src/runtime/store.js:1331 < formOn cork/src/runtime/forming.js:449
+signatures	other	0.41	0.00	lastWord core/src/system/signature.js:165 or paramsOf core/src/system/signature.js:112 < returnsPointer core/src/system/signature.js:363 < pointerWords core/src/system/signature.js:415
+translator	scope	0.35	0.01	formableFrom cork/src/runtime/code-writes.js:475 < (no name) cork/src/runtime/first-asked.js:163 < forEach
+translator	typed array	0.41	0.00	framing cork/src/runtime/record-frame.js:46 < createCacheTranslationStore core/src/layers/cpu/internal/translation-store.js:619 < keepBuilt cork/src/runtime/publish.js:656
+files	promise	0.41	0.00	pour core/src/bundle-fetch.js:115 < Tv
+translator	string	0.39	0.00	missing cork/src/runtime/store.js:1304 < recordMissing cork/src/runtime/store.js:1299 < formOn cork/src/runtime/forming.js:449
+executors	string	0.40	0.00	fileNameOf core/src/layers/cpu/internal/translation-store.js:903 < lookup core/src/layers/cpu/internal/translation-store.js:458 < missing cork/src/runtime/store.js:1304
+translator	iterator	0.40	0.00	applyBuilt cork/src/runtime/publish.js:147 < place cork/src/runtime/publish.js:837 < publishOn cork/src/runtime/publish.js:1001
+translator	object	0.34	0.01	compiledAs cork/src/runtime/first-batch.js:89 < compiledFlags cork/src/runtime/first-asked.js:235 < (no name) cork/src/runtime/first-asked.js:163
+Windows	object	0.40	0.00	walk core/src/layers/win32/kernel32/object-namespace.js:178 < ntCreateFile core/src/layers/win32/kernel32/files.js:3823 < createFileFunctions core/src/layers/win32/kernel32/files.js:6381
+compiled code, the browser's	compiled code	0.03	0.07	show core/src/layers/graphics/webgpu/internal/run-screen.js:561 < layerConfig core/src/process/layer-config.js:518 < framePresenter core/src/layers/graphics/remote/pictures.js:57
+compiled code, the browser's	compiled code	0.05	0.07	takeRecord cellar/link.js:2833 < take cellar/link.js:2965 < drainAt cellar/ring.js:1877
+compiled code, the browser's	compiled code	0.07	0.06	instantiate cork/src/runtime/modules.js:693 < publishBatch cork/src/runtime/publish.js:548 < onWorkerResults cork/src/runtime/translators.js:321
+executors	string	0.39	0.00	fileNameOf core/src/layers/cpu/internal/translation-store.js:903 < lookup core/src/layers/cpu/internal/translation-store.js:458 < recordNow cork/src/runtime/store.js:1096
+translator	object	0.39	0.00	flagsOf cork/src/runtime/variants.js:158 < compiledNow cork/src/runtime/first-asked.js:82 < (no name) cork/src/runtime/first-asked.js:106
+translator	butterfly	0.24	0.03	entries cork/src/runtime/summary.js:462 < flatIntoArrayWithCallback < onWorkerResults cork/src/runtime/translators.js:321
+executors	string	0.38	0.00	lookup core/src/layers/cpu/internal/translation-store.js:458 < missing cork/src/runtime/store.js:1304 < recordMissing cork/src/runtime/store.js:1299
+translator	array	0.06	0.06	tables cork/src/runtime/first-asked.js:54 < askOf cork/src/runtime/first-asked.js:94 < finishBatch cork/src/runtime/publish.js:1056
+kernel objects	scope	0.08	0.06	abandonBelow core/src/layers/bridge/internal/callback.js:263 < trace core/src/layers/win32/module.js:6180 < markReal core/src/layers/win32/user32/windows.js:1496
+sound	array	0.05	0.07	withinStack core/src/layers/bridge/internal/dispatch.js:925 < readCall core/src/layers/bridge/internal/dispatch.js:1132 < (no name) core/src/layers/bridge/module.js:619
+sound	butterfly	0.38	0.00	readCall core/src/layers/bridge/internal/dispatch.js:1132 < onStep core/src/layers/cpu/internal/cork-host.js:3958 < settle core/src/layers/cpu/internal/cork-host.js:4421
+no place known	typed array	0.38	0.00	(no name) < (no name)
+files	object	0.38	0.00	createOverlay core/src/layers/filesystem/internal/tree.js:903 < create core/src/layers/filesystem/module.js:1002 < createVolume core/src/layers/win32/kernel32/vfs.js:1095
+translator	object	0.27	0.02	shapeOf cork/src/runtime/store.js:154 < keepBuilt cork/src/runtime/publish.js:656 < publishOn cork/src/runtime/publish.js:1001
+compiled code, the browser's	compiled code	0.38	0.00	answerExecutors core/src/layers/kernel/internal/threads.js:2633 < run
+translator	butterfly	0.37	0.00	createEntries cork/src/runtime/entries.js:394 < applyBuilt cork/src/runtime/publish.js:147 < place cork/src/runtime/publish.js:837
+translator	butterfly	0.31	0.01	(no name) cork/src/runtime/translators.js:530 < Ire core/src/system/translator-loans.js:128
+files	butterfly	0.37	0.00	(no name) < L core/src/process/bundle-mount.js:1395 < bring
+files	string	0.37	0.00	create core/src/layers/filesystem/module.js:923 < create core/src/layers/filesystem/module.js:923 < createVolume core/src/layers/win32/kernel32/vfs.js:1697
+signatures	other	0.37	0.00	lastWord core/src/system/signature.js:165 or paramsOf core/src/system/signature.js:112 < returnsPointer core/src/system/signature.js:363 < kindOf core/src/system/signature.js:569
+translator	object	0.31	0.01	publishBatch cork/src/runtime/publish.js:548 < onWorkerResults cork/src/runtime/translators.js:321 < (no name) cork/src/runtime/translators.js:530
+Direct3D and graphics	array	0.37	0.00	tc core/src/layers/graphics/seam/routines/command.js:474 < code core/src/layers/graphics/seam/opengl-libraries.js:78 < createSystemModules core/src/process/system-modules.js:80
+translator	scope	0.35	0.00	recordMissing cork/src/runtime/store.js:1299 < formOn cork/src/runtime/forming.js:449 < translateNow cork/src/runtime/forming.js:254
+Windows	object	0.35	0.00	frameOf core/src/layers/win32/user32/frame.js:134 < clientOrigin core/src/layers/win32/user32/frame.js:338 < windowOrigin core/src/layers/win32/user32/frame.js:322
+Cellar 2	typed array	0.24	0.02	keep cellar/reader.js:1017 < reserve core/src/layers/cache/writes.js:37 < cacheWrites core/src/layers/cache/writes.js:104
+translator	object	0.35	0.00	formationOf cork/src/region.js:1755 < applyBuilt cork/src/runtime/publish.js:147 < place cork/src/runtime/publish.js:837
+translator	string	0.28	0.01	regionOfSummary cork/src/runtime/summary.js:516 < (no name) cork/src/runtime/first-asked.js:163 < forEach
+translator	array	0.24	0.02	map < flatIntoArrayWithCallback < onWorkerResults cork/src/runtime/translators.js:321
+no place known	array	0.33	0.00	(not compiled yet: llint_op_call)
+compiled code, the browser's	compiled code	0.33	0.00	from
+Windows	butterfly	0.33	0.00	performIteration < next core/src/layers/win32/user32/windows.js:5191 < flatIntoArrayWithCallback
+Windows	butterfly	0.33	0.00	insert core/src/layers/win32/kernel32/heap.js:530 < staleIn core/src/layers/win32/kernel32/heap.js:762 < backed core/src/layers/win32/kernel32/heap.js:1010
+executors	butterfly	0.33	0.00	restoreExtended core/src/layers/cpu/internal/fpu-image.js:271 < create core/src/layers/cpu/module.js:2101 < answerExecutors core/src/layers/kernel/internal/threads.js:2633
+translator	array	0.22	0.02	crtOf cork/src/runtime/summary.js:407 < applyBuilt cork/src/runtime/publish.js:147 < place cork/src/runtime/publish.js:837
+kernel objects	function	0.09	0.05	abandonBelow core/src/layers/bridge/internal/callback.js:263 < trace core/src/layers/win32/module.js:6180 < markReal core/src/layers/win32/user32/windows.js:1496
+executors	string	0.32	0.00	lookup core/src/layers/cpu/internal/translation-store.js:458 < missing cork/src/runtime/store.js:1304 < formOn cork/src/runtime/forming.js:449
+the test tool's disk	array	0.32	0.00	ask < write < take core/src/layers/filesystem/internal/opfs-disk.js:50
+Direct3D and graphics	butterfly	0.32	0.00	code core/src/layers/graphics/seam/opengl-libraries.js:78 < createSystemModules core/src/process/system-modules.js:80 < exportsMade core/src/process/system-modules.js:151
+Windows	scope	0.32	0.00	spacedAdvances core/src/layers/win32/gdi32/functions.js:2194 < advance core/src/layers/win32/user32/controls.js:1947 < t core/src/layers/win32/user32/edit-lines.js:159
+files	butterfly	0.32	0.00	createSystemModules core/src/process/system-modules.js:80 < exportsMade core/src/process/system-modules.js:151 < map
+Windows	object	0.07	0.05	threadArg core/src/layers/win32/kernel32/cross-process.js:339 < Ux core/src/layers/win32/user32/windows.js:7511 < readCall core/src/layers/bridge/internal/dispatch.js:1132
+files	array	0.31	0.00	Tv < placesFrom core/src/bundle-fetch.js:83 < (no name)
+Cellar 2	butterfly	0.31	0.00	slotOf cellar/reader.js:1030 < keep cellar/reader.js:1017 < (no name)
+Direct3D and graphics	butterfly	0.31	0.00	rO core/dist/features.js:1 < nKe core/src/layers/graphics/module.js:84 < allocate core/src/layers/graphics/module.js:1322
+files	object	0.31	0.00	createOverlay core/src/layers/filesystem/internal/tree.js:903 < holdsAccess core/src/layers/filesystem/internal/handles.js:138 < opened core/src/layers/win32/kernel32/vfs.js:714
+Cellar 2	scope	0.31	0.00	forgetDisk cellar/keeper.js:5324 or forgetDisk cellar/keeper.js:5312 < freeInsideBytes cellar/keeper.js:8752 or placedBytes cellar/keeper.js:8733 < reserveRoom cellar/reader.js:759
+files	iterator	0.31	0.00	arrayIteratorNextHelper < performIteration < createSystemModules core/src/process/system-modules.js:80
+memory	array	0.31	0.00	createMemoryModule core/src/layers/memory/module.js:100 < createMemoryModule core/src/layers/memory/module.js:100 < recordOf core/src/process/system-modules.js:316
+compiled code, the browser's	compiled code	0.31	0.00	evaluateSimd cork/src/ir-simd.js:719 < evaluate cork/src/ir.js:430 < interpret cork/src/interp.js:247
+Windows	butterfly	0.31	0.00	next core/src/layers/win32/user32/windows.js:5191 < flatIntoArrayWithCallback < Jr core/src/layers/win32/user32/windows.js:5287
+compiled code, the browser's	compiled code	0.09	0.04	runEnd core/src/layers/cpu/internal/cork-host.js:3222 < enterAbove cork/src/runtime/runtime.js:221 < createCorkRuntime cork/src/runtime/runtime.js:346
+Windows	object	0.30	0.00	createContext core/src/layers/win32/gdi32/functions.js:882 < windowContext core/src/layers/win32/gdi32/functions.js:5282 < contextOn core/src/layers/win32/user32/paint.js:886
+Direct3D and graphics	array	0.30	0.00	highAt core/src/layers/graphics/seam/routines/assemble.js:195 < dirtyPrologue core/src/layers/graphics/seam/routines/assemble.js:459 < code core/src/layers/graphics/seam/opengl-libraries.js:78
+translator	function	0.30	0.00	(no name) cork/src/runtime/first-asked.js:163 < forEach < formedApart cork/src/runtime/first-asked.js:154
+OpenGL	object	0.30	0.00	lex core/src/layers/graphics/opengl/arb-program.js:385 < cr core/src/layers/graphics/remote/replay.js:2099 < make core/src/layers/graphics/remote/replay.js:2567
+translator	butterfly	0.29	0.00	note cork/src/runtime/runtime.js:267 < createCorkRuntime cork/src/runtime/runtime.js:508 < createCorkRuntime cork/src/runtime/runtime.js:346
+Windows	array	0.29	0.00	next core/src/layers/win32/user32/windows.js:5191 < flatIntoArrayWithCallback < Jr core/src/layers/win32/user32/windows.js:5287
+compiled code, the browser's	compiled code	0.29	0.00	settle core/src/layers/cpu/internal/cork-host.js:4421 < settle core/src/layers/cpu/internal/cork-host.js:4406 < create core/src/layers/cpu/module.js:2101
+no place known	other	0.29	0.00	link < link < requestImportModule
+translator	typed array	0.28	0.00	granulesOf cork/src/runtime/region-facts.js:32 < eachPiece cork/src/runtime/region-words.js:143 < createRegionFacts cork/src/runtime/region-facts.js:153
+translator	object	0.22	0.01	(no name) cork/src/runtime/first-asked.js:163 < forEach < formedApart cork/src/runtime/first-asked.js:154
+sound	scope	0.28	0.00	register core/src/layers/bridge/internal/dispatch.js:1873 < registered core/src/layers/bridge/module.js:589 < create core/src/layers/bridge/module.js:717
+translator	object	0.20	0.02	codeShapeOf cork/src/runtime/store.js:163 < codeShapeOf cork/src/runtime/store.js:163 < shapeOf cork/src/runtime/store.js:154
+translator	string	0.28	0.00	keyFor cork/src/runtime/store.js:104 < recordBefore cork/src/runtime/store.js:1252 < formOn cork/src/runtime/forming.js:449
+translator	butterfly	0.26	0.00	(no name) cork/src/runtime/first-asked.js:163 < (no name) cork/src/runtime/first-asked.js:163 < forEach
+Windows	scope	0.28	0.00	spacedAdvances core/src/layers/win32/gdi32/functions.js:2194 < extentOf core/src/layers/win32/gdi32/functions.js:2221 < createGdiFunctions core/src/layers/win32/gdi32/functions.js:5871
+translator	butterfly	0.14	0.03	pages cork/src/runtime/summary.js:475 < forEach < formedApart cork/src/runtime/first-asked.js:154
+translator	array	0.17	0.02	publishBatch cork/src/runtime/publish.js:548 < onWorkerResults cork/src/runtime/translators.js:321 < (no name) cork/src/runtime/translators.js:530
+OpenGL	scope	0.28	0.00	createOpengl core/src/layers/graphics/opengl/exports.js:647 < readCall core/src/layers/bridge/internal/dispatch.js:1132 < onStep core/src/layers/cpu/internal/cork-host.js:3958
+translator	iterator	0.28	0.00	translateNow cork/src/runtime/forming.js:254 < createCorkRuntime cork/src/runtime/runtime.js:708 < sendNext cork/src/runtime/forming.js:156
+translator	scope	0.28	0.00	createImageScans cork/src/runtime/image-scans.js:208 < postBatch cork/src/runtime/translators.js:270 < finishBatch cork/src/runtime/publish.js:1056
+compiled code, the browser's	compiled code	0.06	0.04	framesOf cellar/frames.js:7468 < faultIn core/src/layers/cpu/internal/cork-host.js:1851 < roomLater core/src/layers/cpu/internal/cork-host.js:1732
+files	iterator	0.28	0.00	moduleKeyOf core/src/process/libraries.js:252 < find < Zt core/src/process/libraries.js:235
+files	iterator	0.28	0.00	jumped core/src/process/forward-readers.js:85 < readerAt core/src/process/forward-readers.js:96 < from core/src/layers/filesystem/internal/paths.js:332
+Direct3D and graphics	array	0.27	0.00	code core/src/layers/graphics/seam/opengl-libraries.js:78 < createSystemModules core/src/process/system-modules.js:80 < exportsMade core/src/process/system-modules.js:151
+Cellar 2	butterfly	0.27	0.00	createReader cellar/reader.js:1386 < mountOneBundle core/src/process/bundle-mount.js:1668 < x core/src/process/bundle-filler.js:80
+translator	typed array	0.27	0.00	view cork/src/runtime/entries.js:158 < removeRow cork/src/runtime/entries.js:329 < unpublish cork/src/runtime/regions.js:136
+compiled code, the browser's	compiled code	0.27	0.00	w core/src/layers/bridge/internal/vtable.js:191 < transfer core/src/layers/bridge/internal/callback.js:938 < readCall core/src/layers/bridge/internal/dispatch.js:1132
+translator	object	0.27	0.00	formationOf cork/src/region.js:1755 < codeShapeOf cork/src/runtime/store.js:163 < shapeOf cork/src/runtime/store.js:154
+MINE	other	0.27	0.00	covers core/src/app.js:2853 < every
+translator	object	0.27	0.00	hottest cork/src/runtime/forming.js:222 < translateStep cork/src/runtime/forming.js:278 < translateNow cork/src/runtime/forming.js:254
+sound	function	0.27	0.00	readCall core/src/layers/bridge/internal/dispatch.js:1132 < onStep core/src/layers/cpu/internal/cork-host.js:3958 < settle core/src/layers/cpu/internal/cork-host.js:4421
+compiled code, the browser's	compiled code	0.11	0.03	postBatch cork/src/runtime/translators.js:270 < finishBatch cork/src/runtime/publish.js:1056 < formOn cork/src/runtime/forming.js:449
+files	object	0.27	0.00	exportsMade core/src/process/system-modules.js:151 < map
+translator	string	0.26	0.00	recordMissing cork/src/runtime/store.js:1299 < formOn cork/src/runtime/forming.js:449 < translateNow cork/src/runtime/forming.js:254
+Windows	object	0.26	0.00	erasedWith core/src/layers/win32/user32/windows.js:5223 < Jr core/src/layers/win32/user32/windows.js:5287 < watchFields core/src/layers/win32/user32/windows.js:5277
+translator	scope	0.26	0.00	coverKeys cork/src/runtime/translators.js:124 < flatIntoArrayWithCallback < finishBatch cork/src/runtime/publish.js:1056
+files	object	0.26	0.00	exportsMade core/src/process/system-modules.js:151 < map < recordOf core/src/process/system-modules.js:316
+translator	object	0.22	0.01	touched cork/src/runtime/publish.js:106 < applyBuilt cork/src/runtime/publish.js:147 < place cork/src/runtime/publish.js:837
+compiled code, the browser's	compiled code	0.26	0.00	createSystemModules core/src/process/system-modules.js:80 < exportsMade core/src/process/system-modules.js:151 < map
+files	promise	0.25	0.00	(no name) < pour core/src/bundle-fetch.js:115 < Tv
+no place known	butterfly	0.25	0.00	map
+kernel objects	object	0.08	0.03	k core/src/layers/bridge/internal/callback.js:52 < abandonBelow core/src/layers/bridge/internal/callback.js:263 < trace core/src/layers/win32/module.js:6180
+compiled code, the browser's	compiled code	0.25	0.00	translateNow cork/src/runtime/forming.js:254 < createCorkRuntime cork/src/runtime/runtime.js:708 < createCorkHost core/src/layers/cpu/internal/cork-host.js:3554
+Windows	butterfly	0.25	0.00	settleStale core/src/layers/win32/kernel32/heap.js:811 < fit core/src/layers/win32/kernel32/heap.js:909 < createCodeArena core/src/layers/win32/kernel32/code-arena.js:49
+Cellar 2	butterfly	0.25	0.00	remember cellar/reader.js:368 < recallOlder cellar/reader.js:384 < createReader cellar/reader.js:1536
+Windows	typed array	0.25	0.00	propertiesOf core/src/layers/win32/kernel32/string-types.js:106
+OpenGL	butterfly	0.25	0.00	createProgramObject core/src/layers/graphics/opengl/objects.js:563 < compressedTexImage core/src/layers/graphics/opengl/context-textures.js:2752 < installTextureCalls core/src/layers/graphics/opengl/context-textures.js:5162
+Windows	object	0.25	0.00	createVolume core/src/layers/win32/kernel32/vfs.js:1281 < open core/src/layers/win32/kernel32/files.js:439 < open core/src/layers/win32/kernel32/files.js:439
+sound	object	0.25	0.00	readCall core/src/layers/bridge/internal/dispatch.js:1132 < entry core/src/layers/bridge/internal/dispatch.js:1919 < (no name) core/src/layers/bridge/module.js:619
+files	array	0.25	0.00	createSystemModules core/src/process/system-modules.js:80 < exportsMade core/src/process/system-modules.js:151 < map
+compiled code, the browser's	compiled code	0.24	0.00	markLoaded core/src/process/module-table.js:225 < markLoaded core/src/process/module-table.js:225 < createLibraryLoader core/src/process/library-loader.js:50
+the test tool's disk	string	0.24	0.00	ask < write < take core/src/layers/filesystem/internal/opfs-disk.js:50
+compiled code, the browser's	compiled code	0.10	0.03	allStuck cellar/keeper.js:2617 or stuck cellar/keeper.js:2603 < newShared cellar/keeper.js:2007 or letGoSegment cellar/keeper.js:1976 < clearHeld cellar/keeper.js:2133 or clearHeld cellar/keeper.js:2124
+signatures	other	0.24	0.00	pointerWords core/src/system/signature.js:415 < declarationOf core/src/system/signature.js:906 < shapeOf core/src/system/signature.js:1013
+no place known	typed array	0.24	0.00	(not compiled yet: llint_op_construct_wide16)
+no place known	other	0.07	0.03	(not compiled yet: operationGetByIdOptimize)
+compiled code, the browser's	compiled code	0.24	0.00	(not compiled yet: operationPolymorphicCall)
+translator	string	0.24	0.00	formOn cork/src/runtime/forming.js:449 < translateNow cork/src/runtime/forming.js:254 < createCorkRuntime cork/src/runtime/runtime.js:708
+translator	butterfly	0.23	0.00	regionFunctions cork/src/runtime/modules.js:39 < regionFunctions cork/src/runtime/modules.js:39 < instantiate cork/src/runtime/modules.js:693
+signatures	other	0.17	0.01	kindOf core/src/system/signature.js:569 < parametersOf core/src/system/signature.js:622 < dwordsOf core/src/system/signature.js:796
+translator	array	0.21	0.01	map < stamp cork/src/runtime/code-writes.js:132 < applyBuilt cork/src/runtime/publish.js:147
+executors	typed array	0.23	0.00	framesApart core/src/layers/cpu/internal/cork-host.js:2643 < framesApart core/src/layers/cpu/internal/cork-host.js:2643 < name core/src/layers/cpu/internal/cork-host.js:6522
+translator	function	0.18	0.01	countExtents cork/src/runtime/regions.js:116 < applyBuilt cork/src/runtime/publish.js:147 < place cork/src/runtime/publish.js:837
+Windows	butterfly	0.23	0.00	releaseContext core/src/layers/win32/user32/paint.js:959 < finishContext core/src/layers/win32/user32/paint.js:979 < endPaint core/src/layers/win32/user32/paint.js:1135
+no place known	function	0.23	0.00	moduleEvaluation < moduleEvaluation < requestImportModule
+Windows	object	0.23	0.00	allocateBlock core/src/layers/win32/kernel32/heap.js:3533 < readCall core/src/layers/bridge/internal/dispatch.js:1132 < entry core/src/layers/bridge/internal/dispatch.js:1919
+translator	iterator	0.15	0.02	(no name) cork/src/runtime/first-asked.js:163 < forEach < formedApart cork/src/runtime/first-asked.js:154
+sound	iterator	0.23	0.00	write core/src/layers/audio/dsound/buffer-rows.js:156 < rowOf core/src/layers/audio/dsound/buffer-rows.js:205 < hand core/src/layers/audio/dsound/seam.js:553
+MINE	function	0.23	0.00	covers core/src/app.js:2853 < every
+compiled code, the browser's	compiled code	0.23	0.00	map < moduleEvaluation < moduleEvaluation
+translator	scope	0.17	0.01	putShape cork/src/runtime/cache.js:287 < packRegion cork/src/runtime/cache.js:210 < keepBuilt cork/src/runtime/publish.js:656
+translator	scope	0.17	0.01	heldWhole cork/src/runtime/publish.js:506 < applyBuilt cork/src/runtime/publish.js:147 < place cork/src/runtime/publish.js:837
+memory	array	0.23	0.00	createMemoryModule core/src/layers/memory/module.js:100 < atomicDestination core/src/layers/memory/module.js:298 < writeModule core/src/layers/loader/module.js:229
+compiled code, the browser's	compiled code	0.22	0.00	applyBuilt cork/src/runtime/publish.js:147 < place cork/src/runtime/publish.js:837 < publishOn cork/src/runtime/publish.js:1001
+Windows	object	0.23	0.00	painted core/src/layers/win32/user32/windows.js:4929 < midPass core/src/layers/win32/user32/windows.js:4951 < createWindowFunctions core/src/layers/win32/user32/windows.js:7747
+translator	scope	0.18	0.01	createGoneRegions cork/src/runtime/gone-regions.js:59 < applyBuilt cork/src/runtime/publish.js:147 < place cork/src/runtime/publish.js:837
+Direct3D and graphics	scope	0.22	0.00	presentPrimary core/src/layers/graphics/module.js:1453 < widthOf core/src/layers/win32/gdi32/functions.js:2124 < advance core/src/layers/win32/user32/controls.js:1947
+compiled code, the browser's	compiled code	0.22	0.00	forEach
+signatures	butterfly	0.22	0.00	o core/src/layers/win32/common/pointers.js:58 < at core/src/layers/win32/common/pointers.js:148
+translator	object	0.16	0.01	compiledFlags cork/src/runtime/first-asked.js:235 < (no name) cork/src/runtime/first-asked.js:163 < forEach
+executors	typed array	0.22	0.00	readInto core/src/layers/cpu/internal/cork-host.js:2795 < readInto core/src/layers/cpu/internal/cork-host.js:2795 < copyIn core/src/layers/cpu/internal/cork-host.js:2873
+translator	scope	0.16	0.01	countExtents cork/src/runtime/regions.js:116 < applyBuilt cork/src/runtime/publish.js:147 < place cork/src/runtime/publish.js:837
+no place known	array	0.22	0.00	Tv
+translator	object	0.07	0.03	unpublish cork/src/runtime/regions.js:136 < applyBuilt cork/src/runtime/publish.js:147 < place cork/src/runtime/publish.js:837
+translator	butterfly	0.22	0.00	uncoverKeys cork/src/runtime/translators.js:142 < translateNow cork/src/runtime/forming.js:254 < createCorkRuntime cork/src/runtime/runtime.js:708
+executors	butterfly	0.22	0.00	putStub core/src/layers/cpu/internal/thunks.js:109 < create core/src/layers/cpu/module.js:1909 < registered core/src/layers/bridge/module.js:589
+Windows	object	0.22	0.00	writeControl core/src/layers/win32/kernel32/guest-heap.js:238 < newSlab core/src/layers/win32/kernel32/guest-heap.js:342 < handler core/src/layers/win32/kernel32/heap.js:3579
+executors	object	0.22	0.00	putStub core/src/layers/cpu/internal/thunks.js:109 < create core/src/layers/cpu/module.js:1909 < registered core/src/layers/bridge/module.js:589
+sound	typed array	0.22	0.00	readCall core/src/layers/bridge/internal/dispatch.js:1132 < onStep core/src/layers/cpu/internal/cork-host.js:3958 < settle core/src/layers/cpu/internal/cork-host.js:4421
+signatures	other	0.22	0.00	valueType core/src/system/signature.js:175 < pointerWords core/src/system/signature.js:415 < declarationOf core/src/system/signature.js:906
+translator	butterfly	0.14	0.02	createSharedModules cork/src/runtime/shared-modules.js:216 < share cork/src/runtime/modules.js:765 < instantiate cork/src/runtime/modules.js:693
+MINE	typed array	0.22	0.00	materialise core/src/layers/loader/internal/synth.js:320 < recordOf core/src/process/system-modules.js:316 < markLoaded core/src/process/module-table.js:225
+sound	string	0.22	0.00	readCall core/src/layers/bridge/internal/dispatch.js:1132 < onStep core/src/layers/cpu/internal/cork-host.js:3958 < settle core/src/layers/cpu/internal/cork-host.js:4421
+executors	string	0.14	0.01	fileNameOf core/src/layers/cpu/internal/translation-store.js:903 < save core/src/layers/cpu/internal/translation-store.js:527 < createCacheTranslationStore core/src/layers/cpu/internal/translation-store.js:619
+translator	iterator	0.21	0.00	createCorkRuntime cork/src/runtime/runtime.js:346 < settle core/src/layers/cpu/internal/cork-host.js:4421 < create core/src/layers/cpu/module.js:2101
+signatures	other	0.21	0.00	paramsOf core/src/system/signature.js:91 < parametersOf core/src/system/signature.js:622 < dwordsOf core/src/system/signature.js:796
+Windows	object	0.21	0.00	performIteration < next core/src/layers/win32/user32/windows.js:5191 < flatIntoArrayWithCallback
+MINE	butterfly	0.21	0.00	tableOf core/src/layers/loader/internal/synth.js:562 < layoutOf core/src/layers/loader/internal/synth.js:224 < markLoaded core/src/process/module-table.js:225
+Direct3D and graphics	butterfly	0.21	0.00	tc core/src/layers/graphics/seam/routines/command.js:474 < code core/src/layers/graphics/seam/opengl-libraries.js:78 < createSystemModules core/src/process/system-modules.js:80
+Direct3D and graphics	object	0.21	0.00	presentPrimary core/src/layers/graphics/module.js:1453 < widthOf core/src/layers/win32/gdi32/functions.js:2124 < createGdiFunctions core/src/layers/win32/gdi32/functions.js:5871
+Cellar 2	typed array	0.21	0.00	noneBack cellar/body-counts.js:65 or nothing cellar/body-counts.js:62 < runInside cellar/keeper.js:4208 or runInside cellar/keeper.js:4195 < load cellar/keeper.js:6684 or Cf cellar/keeper.js:6676
+Windows	object	0.21	0.00	windowOrigin core/src/layers/win32/user32/frame.js:322 < clientOrigin core/src/layers/win32/user32/frame.js:338 < windowOrigin core/src/layers/win32/user32/frame.js:322
+signatures	other	0.21	0.00	kindOf core/src/system/signature.js:569 < parametersOf core/src/system/signature.js:622 < numbersOf core/src/system/signature.js:769
+translator	butterfly	0.21	0.00	firstOf cork/src/runtime/first-asked.js:89 < formOn cork/src/runtime/forming.js:449 < translateNow cork/src/runtime/forming.js:254
+translator	function	0.17	0.01	instantiate cork/src/runtime/modules.js:693 < publishBatch cork/src/runtime/publish.js:548 < onWorkerResults cork/src/runtime/translators.js:321
+compiled code, the browser's	compiled code	0.21	0.00	answering core/src/layers/bridge/module.js:142
+compiled code, the browser's	compiled code	0.08	0.03	unpublish cork/src/runtime/regions.js:136 < applyBuilt cork/src/runtime/publish.js:147 < place cork/src/runtime/publish.js:837
+Windows	object	0.21	0.00	frameOf core/src/layers/win32/user32/frame.js:134 < clientOrigin core/src/layers/win32/user32/frame.js:338 < clientRect core/src/layers/win32/user32/frame.js:411
+compiled code, the browser's	compiled code	0.21	0.00	translateNow cork/src/runtime/forming.js:254 < createCorkRuntime cork/src/runtime/runtime.js:708
+translator	butterfly	0.21	0.00	applyBuilt cork/src/runtime/publish.js:147 < place cork/src/runtime/publish.js:837 < translateNow cork/src/runtime/forming.js:254
+translator	string	0.19	0.00	keyFor cork/src/runtime/store.js:104 < storeKey cork/src/runtime/store.js:134 < keepBuilt cork/src/runtime/publish.js:656
+translator	array	0.21	0.00	map < (no name) cork/src/runtime/first-asked.js:163 < forEach
+translator	object	0.19	0.00	formationOf cork/src/region.js:1755 < formationOf cork/src/region.js:1755 < codeShapeOf cork/src/runtime/store.js:163
+kernel objects	object	0.20	0.00	argumentPlan core/src/layers/bridge/internal/arguments.js:102 < registered core/src/layers/bridge/module.js:589 < create core/src/layers/bridge/module.js:717
+Direct3D and graphics	object	0.20	0.00	presentPrimary core/src/layers/graphics/module.js:1453 < widthOf core/src/layers/win32/gdi32/functions.js:2124 < advance core/src/layers/win32/user32/controls.js:1947
+MINE	scope	0.20	0.00	guestName core/src/layers/loader/internal/pe.js:434 < name core/src/layers/loader/internal/pe.js:483 < parseImports core/src/layers/loader/internal/pe.js:522
+Windows	object	0.20	0.00	layoutName core/src/layers/win32/user32/system.js:1378 < createSystemFunctions core/src/layers/win32/user32/system.js:6235 < readCall core/src/layers/bridge/internal/dispatch.js:1132
+no place known	array	0.20	0.00	map
+compiled code, the browser's	compiled code	0.20	0.00	code core/src/layers/graphics/seam/opengl-libraries.js:78 < createSystemModules core/src/process/system-modules.js:80 < exportsMade core/src/process/system-modules.js:151
+files	object	0.20	0.00	createSystemModules core/src/process/system-modules.js:106 < exportsMade core/src/process/system-modules.js:151 < map
+executors	object	0.20	0.00	take core/src/layers/cpu/internal/write-clock.js:408 < take core/src/layers/cpu/internal/write-clock.js:408 < putStub core/src/layers/cpu/internal/thunks.js:92
+translator	butterfly	0.20	0.00	note cork/src/runtime/runtime.js:267 < onStep core/src/layers/cpu/internal/cork-host.js:3958 < settle core/src/layers/cpu/internal/cork-host.js:4421
+Cellar 2	butterfly	0.20	0.00	keeperOf cellar/keeper.js:475 or keeperOf cellar/keeper.js:465 < pieceOf cellar/keeper.js:4797 or flushPack cellar/keeper.js:4782 < copyTo cellar/keeper.js:4959 or keeperOf cellar/keeper.js:4935
+Cellar 2	function	0.20	0.00	forgetDisk cellar/keeper.js:5324 or forgetDisk cellar/keeper.js:5312 < freeInsideBytes cellar/keeper.js:8752 or placedBytes cellar/keeper.js:8733 < reserveRoom cellar/reader.js:759
+no place known	function	0.20	0.00	link < link < requestImportModule
+executors	scope	0.20	0.00	rangeAt core/src/layers/cpu/internal/cork-host.js:1926 < openBacked core/src/layers/cpu/internal/cork-host.js:2010 < create core/src/layers/cpu/module.js:1742
+files	function	0.20	0.00	close core/src/bundle-fetch.js:385 < send core/src/process/bundle-mount.js:1414 < map
+translator	scope	0.20	0.00	createRegionFacts cork/src/runtime/region-facts.js:153 < countExtents cork/src/runtime/regions.js:116 < applyBuilt cork/src/runtime/publish.js:147
+files	string	0.20	0.00	onVolume core/src/layers/filesystem/module.js:54 < onVolume core/src/layers/filesystem/module.js:54 < createVolume core/src/layers/win32/kernel32/vfs.js:1095
+translator	string	0.15	0.01	hashOfWords cork/src/runtime/region-words.js:114 < regionOfSummary cork/src/runtime/summary.js:516 < (no name) cork/src/runtime/first-asked.js:163
+executors	object	0.19	0.00	take core/src/layers/cpu/internal/write-clock.js:408 < putStub core/src/layers/cpu/internal/thunks.js:92 < codeByte core/src/layers/cpu/internal/cork-host.js:2611
+Windows	object	0.19	0.00	clientOrigin core/src/layers/win32/user32/frame.js:338 < windowOrigin core/src/layers/win32/user32/frame.js:322 < clientOrigin core/src/layers/win32/user32/frame.js:338
+no place known	other	0.19	0.00	(not compiled yet: llint_slow_path_get_by_id)
+Windows	string	0.19	0.00	formsOf core/src/layers/win32/kernel32/codepages.js:370 < formsOf core/src/layers/win32/kernel32/codepages.js:370 < encodeSingleByte core/src/layers/win32/kernel32/locale.js:636
+translator	butterfly	0.08	0.02	filter < applyBuilt cork/src/runtime/publish.js:147 < place cork/src/runtime/publish.js:837
+signatures	butterfly	0.19	0.00	handler core/src/layers/win32/msvcrt/guest-code.js:728 < createSystemModules core/src/process/system-modules.js:80 < exportsMade core/src/process/system-modules.js:151
+translator	typed array	0.19	0.00	packRegion cork/src/runtime/cache.js:210 < keepBuilt cork/src/runtime/publish.js:656 < compiledFirst cork/src/runtime/publish.js:751
+MINE	typed array	0.19	0.00	materialise core/src/layers/loader/internal/synth.js:320
+no place known	butterfly	0.19	0.00	map < moduleEvaluation < moduleEvaluation
+files	promise	0.19	0.00	close core/src/bundle-fetch.js:385 < send core/src/process/bundle-mount.js:1414 < map
+translator	object	0.12	0.01	askOf cork/src/runtime/first-asked.js:94 < finishBatch cork/src/runtime/publish.js:1056 < formOn cork/src/runtime/forming.js:449
+compiled code, the browser's	compiled code	0.19	0.00	cr core/src/layers/graphics/remote/replay.js:2099 < make core/src/layers/graphics/remote/replay.js:2567 < (no name) core/src/layers/graphics/opengl/exports.js:3002
+translator	string	0.19	0.00	putHash cork/src/runtime/cache.js:277 < packRegion cork/src/runtime/cache.js:210 < keepBuilt cork/src/runtime/publish.js:656
+translator	string	0.15	0.01	putHash cork/src/runtime/cache.js:277 < putShape cork/src/runtime/cache.js:287 < packRegion cork/src/runtime/cache.js:210
+no place known	butterfly	0.19	0.00	(no name)
+no place known	array	0.19	0.00	Tv < (no name)
+no place known	other	0.19	0.00	(not compiled yet: operationDirectPutByValStrictGaveUp)
+Cellar 2	butterfly	0.19	0.00	createReader cellar/reader.js:1536 < from core/src/layers/filesystem/internal/paths.js:332 < openBundle core/src/layers/filesystem/internal/bundle/format.js:246
+translator	butterfly	0.18	0.00	forEach < formedApart cork/src/runtime/first-asked.js:154 < onWorkerResults cork/src/runtime/translators.js:321
+translator	butterfly	0.14	0.01	map < applyBuilt cork/src/runtime/publish.js:147 < place cork/src/runtime/publish.js:837
+compiled code, the browser's	compiled code	0.19	0.00	evaluateX87 cork/src/ir-x87.js:1011 < (no name) cork/src/fast.js:177 < interpret cork/src/interp.js:247
+compiled code, the browser's	compiled code	0.19	0.00	summarise cork/src/runtime/summary.js:193 < summaryOf cork/src/runtime/summary.js:158 < finishBatch cork/src/runtime/publish.js:1056
+Windows	butterfly	0.18	0.00	createContext core/src/layers/win32/gdi32/functions.js:882 < windowContext core/src/layers/win32/gdi32/functions.js:5282 < contextOn core/src/layers/win32/user32/paint.js:886
+translator	array	0.18	0.00	createCorkRuntime cork/src/runtime/runtime.js:508 < createCorkRuntime cork/src/runtime/runtime.js:346 < settle core/src/layers/cpu/internal/cork-host.js:4421
+compiled code, the browser's	compiled code	0.18	0.00	summaryOf cork/src/runtime/summary.js:158 < finishBatch cork/src/runtime/publish.js:1056 < formOn cork/src/runtime/forming.js:449
+compiled code, the browser's	compiled code	0.18	0.00	cross core/src/layers/bridge/internal/dispatch.js:1607 < register core/src/layers/bridge/internal/dispatch.js:1873 < registered core/src/layers/bridge/module.js:589
+translator	iterator	0.11	0.02	bindFunction cork/src/runtime/modules.js:276 < applyBuilt cork/src/runtime/publish.js:147 < place cork/src/runtime/publish.js:837
+translator	iterator	0.11	0.02	touched cork/src/runtime/publish.js:106 < applyBuilt cork/src/runtime/publish.js:147 < place cork/src/runtime/publish.js:837
+Cellar 2	iterator	0.18	0.00	keeperOf cellar/keeper.js:1001 or keeperOf cellar/keeper.js:998 < saveNext cellar/keeper.js:7744 or saveNext cellar/keeper.js:7732 < freeInsideBytes cellar/keeper.js:8752 or placedBytes cellar/keeper.js:8733
+files	object	0.18	0.00	create core/src/layers/filesystem/module.js:923 < create core/src/layers/filesystem/module.js:923 < createVolume core/src/layers/win32/kernel32/vfs.js:1697
+translator	object	0.18	0.00	createCorkRuntime cork/src/runtime/runtime.js:346 < settle core/src/layers/cpu/internal/cork-host.js:4421 < create core/src/layers/cpu/module.js:2101
+kernel objects	other	0.18	0.00	registered core/src/layers/bridge/module.js:589 < create core/src/layers/bridge/module.js:717 < createSystemModules core/src/process/system-modules.js:106
+translator	butterfly	0.18	0.00	entries cork/src/runtime/summary.js:462 < coverKeys cork/src/runtime/translators.js:124 < flatIntoArrayWithCallback
+translator	array	0.08	0.02	tables cork/src/runtime/first-asked.js:54 < asksFirst cork/src/runtime/first-asked.js:67 < translateStep cork/src/runtime/forming.js:278
+compiled code, the browser's	compiled code	0.18	0.00	createSystemModules core/src/process/system-modules.js:106 < exportsMade core/src/process/system-modules.js:151 < map
+Direct3D and graphics	butterfly	0.18	0.00	storeCode core/src/layers/graphics/seam/routines/proof.js:142 < tc core/src/layers/graphics/seam/routines/command.js:474 < code core/src/layers/graphics/seam/opengl-libraries.js:78
+memory	scope	0.18	0.00	whole core/src/system/laid-image.js:321 < handOver core/src/layers/filesystem/internal/bundle/source.js:216 < keptForRead core/src/layers/filesystem/internal/urgent.js:21
+translator	scope	0.09	0.02	formedApart cork/src/runtime/first-asked.js:154 < onWorkerResults cork/src/runtime/translators.js:321 < (no name) cork/src/runtime/translators.js:530
+executors	string	0.14	0.01	save core/src/layers/cpu/internal/translation-store.js:527 < createCacheTranslationStore core/src/layers/cpu/internal/translation-store.js:619 < keepBuilt cork/src/runtime/publish.js:656
+Windows	object	0.18	0.00	ownedElsewhere core/src/layers/win32/user32/windows.js:1570 < createSystemFunctions core/src/layers/win32/user32/system.js:6235 < readCall core/src/layers/bridge/internal/dispatch.js:1132
+compiled code, the browser's	compiled code	0.18	0.00	createBackend core/src/layers/graphics/webgpu/backend.js:1731 < flushPending core/src/layers/graphics/webgpu/internal/presenter.js:506 < flush core/src/layers/graphics/webgpu/internal/presenter.js:487
+Windows	array	0.18	0.00	formsOf core/src/layers/win32/kernel32/codepages.js:370 < encodeSingleByte core/src/layers/win32/kernel32/locale.js:636 < singleByteOf core/src/layers/win32/kernel32/locale.js:619
+signatures	scope	0.18	0.00	m core/src/layers/win32/msvcrt/guest-code.js:508
+Windows	butterfly	0.18	0.00	contextOn core/src/layers/win32/user32/paint.js:886 < winEvent core/src/layers/win32/user32/windows.js:7338 < editLines core/src/layers/win32/user32/controls.js:1928
+translator	butterfly	0.12	0.01	lend cork/src/runtime/batch-rooms.js:111 < createBatchRooms cork/src/runtime/batch-rooms.js:204 < postBatch cork/src/runtime/translators.js:270
+no place known	butterfly	0.17	0.00	(not compiled yet: slow_path_spread)
+Windows	object	0.17	0.00	settleStale core/src/layers/win32/kernel32/heap.js:811 < fit core/src/layers/win32/kernel32/heap.js:909 < createCodeArena core/src/layers/win32/kernel32/code-arena.js:49
+translator	butterfly	0.14	0.01	map < stamp cork/src/runtime/code-writes.js:132 < applyBuilt cork/src/runtime/publish.js:147
+files	promise	0.17	0.00	(no name) < (no name) < pour core/src/bundle-fetch.js:115
+translator	butterfly	0.17	0.00	cover cork/src/runtime/translators.js:134 < (no name) cork/src/runtime/translators.js:530 < Ire core/src/system/translator-loans.js:128
+translator	array	0.17	0.00	formOn cork/src/runtime/forming.js:449 < translateNow cork/src/runtime/forming.js:254 < createCorkRuntime cork/src/runtime/runtime.js:708
+compiled code, the browser's	compiled code	0.17	0.00	Gt core/src/layers/win32/kernel32/files.js:3008 < nameRefusal core/src/layers/win32/kernel32/files.js:3216 < throughReparse core/src/layers/win32/kernel32/files.js:1584
+Windows	object	0.17	0.00	windowOrigin core/src/layers/win32/user32/frame.js:322 < clientOrigin core/src/layers/win32/user32/frame.js:338 < clientRect core/src/layers/win32/user32/frame.js:411
+no place known	other	0.17	0.00	(not compiled yet: llint_op_call_wide16)
+translator	array	0.09	0.02	lend cork/src/runtime/batch-rooms.js:111 < createBatchRooms cork/src/runtime/batch-rooms.js:204 < postBatch cork/src/runtime/translators.js:270
+translator	array	0.17	0.00	entries cork/src/runtime/summary.js:462 < coverKeys cork/src/runtime/translators.js:124 < flatIntoArrayWithCallback
+files	butterfly	0.17	0.00	(no name) < roomMade core/src/process/bundle-mount.js:1158 < (no name)
+MINE	other	0.17	0.00	requireAscii core/src/layers/loader/internal/synth.js:774 < tableOf core/src/layers/loader/internal/synth.js:562 < layoutOf core/src/layers/loader/internal/synth.js:224
+translator	array	0.17	0.00	decodeAt cork/src/decode/decoder.js:413 < decodeInto cork/src/decode/decoder.js:256 < extendRun cork/src/interp.js:113
+files	scope	0.17	0.00	unpacked core/src/process/bundle-mount.js:1370 < filled core/src/process/bundle-mount.js:1303 < version core/src/process/bundle-mount.js:179
+translator	butterfly	0.12	0.01	filter < publishBatch cork/src/runtime/publish.js:548 < onWorkerResults cork/src/runtime/translators.js:321
+signatures	array	0.17	0.00	map < placed core/src/system/signature.js:937 < declarationOf core/src/system/signature.js:906
+translator	object	0.14	0.00	createCorkRuntime cork/src/runtime/runtime.js:508 < createCorkRuntime cork/src/runtime/runtime.js:346 < settle core/src/layers/cpu/internal/cork-host.js:4421
+compiled code, the browser's	compiled code	0.13	0.01	next cork/src/decode/decoder.js:227 < decodeAt cork/src/decode/decoder.js:413 < decodeInto cork/src/decode/decoder.js:256
+signatures	scope	0.16	0.00	o core/src/layers/win32/common/pointers.js:58 < xO core/src/layers/win32/common/security-attributes.js:20 < informationError core/src/layers/win32/kernel32/files.js:5799
+translator	array	0.12	0.01	filter < finishBatch cork/src/runtime/publish.js:1056 < formOn cork/src/runtime/forming.js:449
+files	function	0.16	0.00	markLoaded core/src/process/module-table.js:225 < createLibraryLoader core/src/process/library-loader.js:50 < AM core/src/layers/loader/internal/image.js:340
+no place known	butterfly	0.16	0.00	from
+translator	object	0.11	0.01	formationOf cork/src/region.js:1755 < formationOf cork/src/region.js:1755 < applyBuilt cork/src/runtime/publish.js:147
+no place known	string	0.16	0.00	(not compiled yet: llint_op_call_ignore_result)
+Windows	object	0.16	0.00	createCodeArena core/src/layers/win32/kernel32/code-arena.js:49 < R core/src/layers/win32/kernel32/guest-heap.js:100 < classArea core/src/layers/win32/kernel32/guest-heap.js:278
+sound	function	0.16	0.00	readCall core/src/layers/bridge/internal/dispatch.js:1132 < entry core/src/layers/bridge/internal/dispatch.js:1919 < (no name) core/src/layers/bridge/module.js:619
+translator	function	0.16	0.00	createImageScans cork/src/runtime/image-scans.js:208 < postBatch cork/src/runtime/translators.js:270 < finishBatch cork/src/runtime/publish.js:1056
+translator	scope	0.16	0.00	coverKeys cork/src/runtime/translators.js:124 < flatIntoArrayWithCallback < onWorkerResults cork/src/runtime/translators.js:321
+MINE	string	0.16	0.00	foldName core/src/system/text.js:445 < lookUp core/src/layers/filesystem/internal/tree.js:449 < d core/src/layers/filesystem/internal/handles.js:63
+compiled code, the browser's	compiled code	0.16	0.00	filter
+MINE	butterfly	0.16	0.00	flatIntoArray < flatIntoArrayWithCallback < materialise core/src/layers/loader/internal/synth.js:320
+MINE	string	0.16	0.00	covers core/src/app.js:2853 < every
+signatures	object	0.12	0.01	parameterLayout core/src/system/signature.js:193 < declarationOf core/src/system/signature.js:906 < shapeOf core/src/system/signature.js:1013
+compiled code, the browser's	compiled code	0.16	0.00	(no name) cork/src/fast.js:177 < interpret cork/src/interp.js:247 < openInterpreter core/src/layers/cpu/internal/cork-host.js:4170
+compiled code, the browser's	compiled code	0.16	0.00	decodeInto cork/src/decode/decoder.js:256 < extendRun cork/src/interp.js:113 < runAt cork/src/interp.js:166
+Cellar 2	butterfly	0.15	0.00	keeperOf cellar/keeper.js:1001 or keeperOf cellar/keeper.js:998 < saveNext cellar/keeper.js:7744 or saveNext cellar/keeper.js:7732 < freeInsideBytes cellar/keeper.js:8752 or placedBytes cellar/keeper.js:8733
+executors	string	0.12	0.01	lookup core/src/layers/cpu/internal/translation-store.js:458 < (no name) cork/src/runtime/store.js:1295 < some
+MINE	butterfly	0.15	0.00	covers core/src/app.js:2853 < every
+Windows	butterfly	0.15	0.00	w core/src/layers/win32/kernel32/guest-heap.js:67 < writeControl core/src/layers/win32/kernel32/guest-heap.js:238 < newSlab core/src/layers/win32/kernel32/guest-heap.js:342
+signatures	butterfly	0.14	0.00	paramsOf core/src/system/signature.js:91 < parametersOf core/src/system/signature.js:622 < numbersOf core/src/system/signature.js:769
+sound	iterator	0.15	0.00	readCall core/src/layers/bridge/internal/dispatch.js:1132 < onStep core/src/layers/cpu/internal/cork-host.js:3958 < settle core/src/layers/cpu/internal/cork-host.js:4421
+Direct3D and graphics	object	0.15	0.00	storeCode core/src/layers/graphics/seam/routines/proof.js:142 < tc core/src/layers/graphics/seam/routines/command.js:474 < code core/src/layers/graphics/seam/opengl-libraries.js:78
+Windows	butterfly	0.15	0.00	createFiberFunctions core/src/layers/win32/kernel32/fibers.js:237 < createSystemModules core/src/process/system-modules.js:80 < exportsMade core/src/process/system-modules.js:151
+signatures	other	0.15	0.00	paramsOf core/src/system/signature.js:91 < parametersOf core/src/system/signature.js:622 < numbersOf core/src/system/signature.js:769
+OpenGL	butterfly	0.15	0.00	contains core/src/layers/graphics/opengl/objects.js:914 < markDirty core/src/layers/graphics/opengl/context-textures.js:556 < compressedTexImage core/src/layers/graphics/opengl/context-textures.js:2752
+kernel objects	object	0.15	0.00	registered core/src/layers/bridge/module.js:589 < create core/src/layers/bridge/module.js:717 < createSystemModules core/src/process/system-modules.js:106
+no place known	string	0.15	0.00	map
+translator	scope	0.15	0.00	cpuidLeaves cork/src/cpuid.js:144 < cpuidLeaf cork/src/cpuid.js:198 < evaluate cork/src/ir.js:430
+signatures	other	0.15	0.00	lastWord core/src/system/signature.js:165 or paramsOf core/src/system/signature.js:112 < returnsPointer core/src/system/signature.js:363 < resultOf core/src/system/signature.js:344
+signatures	string	0.15	0.00	[Symbol.split] < kindOf core/src/system/signature.js:569 < parametersOf core/src/system/signature.js:622
+translator	string	0.15	0.00	keyFor cork/src/runtime/store.js:104 < missing cork/src/runtime/store.js:1304 < formOn cork/src/runtime/forming.js:449
+translator	string	0.14	0.00	(no name) cork/src/runtime/store.js:1295 < some < (no name) cork/src/runtime/first-asked.js:163
+OpenGL	array	0.15	0.00	createOpengl core/src/layers/graphics/opengl/exports.js:647 < readCall core/src/layers/bridge/internal/dispatch.js:1132 < onStep core/src/layers/cpu/internal/cork-host.js:3958
+translator	butterfly	0.13	0.00	leaveHeld cork/src/runtime/modules.js:441 < unpublish cork/src/runtime/regions.js:136 < letGo cork/src/runtime/modules.js:577
+translator	object	0.15	0.00	summed cork/src/runtime/store.js:274 < shapeOf cork/src/runtime/store.js:154 < keepBuilt cork/src/runtime/publish.js:656
+files	other	0.15	0.00	markLoaded core/src/process/module-table.js:225 < markLoaded core/src/process/module-table.js:225 < createLibraryLoader core/src/process/library-loader.js:50
+no place known	object	0.15	0.00	moduleEvaluation < moduleEvaluation < requestImportModule
+translator	other	0.13	0.00	applyBuilt cork/src/runtime/publish.js:147 < place cork/src/runtime/publish.js:837 < publishOn cork/src/runtime/publish.js:1001
+compiled code, the browser's	compiled code	0.14	0.00	make core/src/layers/graphics/remote/replay.js:2567 < (no name) core/src/layers/graphics/opengl/exports.js:3002 < taken core/src/layers/graphics/opengl/exports.js:3012
+Windows	butterfly	0.14	0.00	shownWindow core/src/layers/win32/user32/windows.js:7871 < shownWindow core/src/layers/win32/user32/windows.js:7871 < map
+compiled code, the browser's	compiled code	0.14	0.00	finishBatch cork/src/runtime/publish.js:1056 < formOn cork/src/runtime/forming.js:449 < translateNow cork/src/runtime/forming.js:254
+signatures	butterfly	0.14	0.00	paramsOf core/src/system/signature.js:91 < parametersOf core/src/system/signature.js:622 < dwordsOf core/src/system/signature.js:796
+compiled code, the browser's	compiled code	0.09	0.01	readHot cellar/reader.js:469 < createReader cellar/reader.js:1536 < handOver core/src/layers/filesystem/internal/bundle/source.js:198
+translator	function	0.14	0.00	recordMissing cork/src/runtime/store.js:1299 < formOn cork/src/runtime/forming.js:449 < translateNow cork/src/runtime/forming.js:254
+memory	object	0.14	0.00	unregister core/src/layers/memory/internal/regions.js:203 < framesApart core/src/layers/cpu/internal/cork-host.js:2643 < name core/src/layers/cpu/internal/cork-host.js:6522
+translator	string	0.14	0.00	keyFor cork/src/runtime/store.js:104 < missing cork/src/runtime/store.js:1304 < recordMissing cork/src/runtime/store.js:1299
+compiled code, the browser's	compiled code	0.14	0.00	serveChannel core/src/process/run-cache.js:911 < answerAllIn cellar/channel.js:1058 < answerAll cellar/channel.js:1093
+executors	other	0.14	0.00	putStub core/src/layers/cpu/internal/thunks.js:109 < create core/src/layers/cpu/module.js:1909 < registered core/src/layers/bridge/module.js:589
+files	object	0.14	0.00	exportsMade core/src/process/system-modules.js:151 < map < markLoaded core/src/process/module-table.js:225
+signatures	other	0.14	0.00	exportSince core/src/layers/win32/common/exports-since.js:196 < buildApp core/src/app.js:2662 < exportsMade core/src/process/system-modules.js:151
+translator	function	0.14	0.00	batchMayGo cork/src/runtime/forming.js:113 < translateStep cork/src/runtime/forming.js:278 < translateNow cork/src/runtime/forming.js:254
+translator	butterfly	0.14	0.00	filter < finishBatch cork/src/runtime/publish.js:1056 < formOn cork/src/runtime/forming.js:449
+files	string	0.14	0.00	markLoaded core/src/process/module-table.js:225 < markLoaded core/src/process/module-table.js:225 < createLibraryLoader core/src/process/library-loader.js:50
+files	butterfly	0.14	0.00	performIteration < createSystemModules core/src/process/system-modules.js:80 < exportsMade core/src/process/system-modules.js:151
+no place known	string	0.14	0.00	moduleEvaluation < moduleEvaluation < requestImportModule
+OpenGL	string	0.14	0.00	createOpengl core/src/layers/graphics/opengl/exports.js:647 < readCall core/src/layers/bridge/internal/dispatch.js:1132 < onStep core/src/layers/cpu/internal/cork-host.js:3958
+translator	iterator	0.14	0.00	place cork/src/runtime/publish.js:837 < publishOn cork/src/runtime/publish.js:1001 < translateNow cork/src/runtime/forming.js:254
+Windows	object	0.14	0.00	drain core/src/layers/win32/kernel32/guest-heap.js:465 < placeholderAt core/src/layers/win32/kernel32/heap.js:3326 < readCall core/src/layers/bridge/internal/dispatch.js:1132
+files	iterator	0.14	0.00	openRunCache core/src/process/run-cache.js:356 < openRunCache core/src/process/run-cache.js:367 < reserveRoom cellar/reader.js:759
+translator	typed array	0.14	0.00	regionOfSummary cork/src/runtime/summary.js:516 < (no name) cork/src/runtime/first-asked.js:163 < forEach
+no place known	object	0.14	0.00	(not compiled yet: no entry known)
+Windows	iterator	0.14	0.00	jt core/src/layers/win32/kernel32/files.js:3019 < Gt core/src/layers/win32/kernel32/files.js:3008 < nameRefusal core/src/layers/win32/kernel32/files.js:3216
+sound	function	0.14	0.00	register core/src/layers/bridge/internal/dispatch.js:1873 < registered core/src/layers/bridge/module.js:589 < create core/src/layers/bridge/module.js:717
+signatures	other	0.14	0.00	valueType core/src/system/signature.js:175 < parameterLayout core/src/system/signature.js:193 < declarationOf core/src/system/signature.js:906
+translator	typed array	0.14	0.00	keepBuilt cork/src/runtime/publish.js:656 < publishOn cork/src/runtime/publish.js:1001 < translateNow cork/src/runtime/forming.js:254
+translator	butterfly	0.14	0.00	compiledNow cork/src/runtime/first-asked.js:82 < (no name) cork/src/runtime/first-asked.js:106 < map
+no place known	object	0.14	0.00	map
+translator	object	0.11	0.01	framing cork/src/runtime/record-frame.js:46 < createCacheTranslationStore core/src/layers/cpu/internal/translation-store.js:619 < keepBuilt cork/src/runtime/publish.js:656
+translator	array	0.11	0.01	map < stamp cork/src/runtime/code-writes.js:132 < (no name) cork/src/runtime/first-asked.js:163
+Cellar 2	array	0.13	0.00	createReader cellar/reader.js:1536 < handOver core/src/layers/filesystem/internal/bundle/source.js:198 < readCall core/src/layers/bridge/internal/dispatch.js:1132
+compiled code, the browser's	compiled code	0.13	0.00	createCorkRuntime cork/src/runtime/runtime.js:346 < settle core/src/layers/cpu/internal/cork-host.js:4421 < settle core/src/layers/cpu/internal/cork-host.js:4406
+no place known	string	0.13	0.00	moduleEvaluation < requestImportModule
+Windows	object	0.13	0.00	nameRefusal core/src/layers/win32/kernel32/files.js:3216 < throughReparse core/src/layers/win32/kernel32/files.js:1584 < informationError core/src/layers/win32/kernel32/files.js:5799
+Windows	array	0.13	0.00	bandsOf core/src/layers/win32/gdi32/regions.js:118 < pushClip core/src/layers/win32/gdi32/drawing.js:1425 < clipHeld core/src/layers/win32/user32/paint.js:840
+Windows	object	0.13	0.00	createVolume core/src/layers/win32/kernel32/vfs.js:1095 < stat core/src/layers/win32/kernel32/files.js:388 < stat core/src/layers/win32/kernel32/files.js:388
+translator	function	0.13	0.00	putShape cork/src/runtime/cache.js:287 < packRegion cork/src/runtime/cache.js:210 < keepBuilt cork/src/runtime/publish.js:656
+Direct3D and graphics	function	0.13	0.00	l6 core/src/layers/graphics/gdi/surface.js:638 < I core/src/layers/graphics/gdi/screen.js:232 < compose core/src/layers/graphics/gdi/screen.js:261
+memory	array	0.13	0.00	createMemoryModule core/src/layers/memory/module.js:100 < createMemoryModule core/src/layers/memory/module.js:100
+no place known	butterfly	0.13	0.00	(no name) core/dist/features.js:1 < map < rO core/dist/features.js:1
+no place known	array	0.13	0.00	(not compiled yet: llint_op_construct)
+files	string	0.13	0.00	create core/src/layers/filesystem/module.js:923 < createVolume core/src/layers/win32/kernel32/vfs.js:1697 < nameRefusal core/src/layers/win32/kernel32/files.js:3216
+Windows	array	0.13	0.00	bandsOf core/src/layers/win32/gdi32/regions.js:118 < pushClip core/src/layers/win32/gdi32/drawing.js:1425 < pixelsOf core/src/layers/win32/gdi32/drawing.js:771
+translator	butterfly	0.12	0.00	map < (no name) cork/src/runtime/first-asked.js:163 < forEach
+compiled code, the browser's	compiled code	0.12	0.00	cr core/src/layers/graphics/remote/replay.js:2099 < make core/src/layers/graphics/remote/replay.js:2567 < ringRun core/src/layers/graphics/opengl/commands.js:901
+files	string	0.13	0.00	exportsMade core/src/process/system-modules.js:151 < exportsMade core/src/process/system-modules.js:151 < map
+compiled code, the browser's	compiled code	0.13	0.00	xr core/src/layers/win32/user32/windows.js:6814 < readCall core/src/layers/bridge/internal/dispatch.js:1132 < onStep core/src/layers/cpu/internal/cork-host.js:3958
+translator	function	0.11	0.00	compileFast cork/src/fast.js:171 < extendRun cork/src/interp.js:113 < interpret cork/src/interp.js:247
+executors	string	0.13	0.00	fileNameOf core/src/layers/cpu/internal/translation-store.js:903 < fileNameOf core/src/layers/cpu/internal/translation-store.js:903 < lookup core/src/layers/cpu/internal/translation-store.js:458
+translator	typed array	0.13	0.00	extendRun cork/src/interp.js:113 < interpret cork/src/interp.js:247 < openInterpreter core/src/layers/cpu/internal/cork-host.js:4170
+translator	butterfly	0.13	0.00	createHolders cork/src/runtime/holders.js:50 < forgetClosed cork/src/runtime/regions.js:84 < translateStep cork/src/runtime/forming.js:278
+translator	butterfly	0.13	0.00	createWeakInstances cork/src/runtime/weak-instances.js:36 < moduleLive cork/src/runtime/publish.js:466 < publishBatch cork/src/runtime/publish.js:548
+MINE	butterfly	0.13	0.00	assignOrdinals core/src/layers/loader/internal/synth.js:590 < layoutOf core/src/layers/loader/internal/synth.js:224 < markLoaded core/src/process/module-table.js:225
+Cellar 2	typed array	0.13	0.00	room cellar/index-file.js:99 < entry cellar/index-file.js:119 < tidyRoom cellar/keeper.js:7265 or tidyRoom cellar/keeper.js:7255
+MINE	string	0.13	0.00	decode core/src/system/text.js:57 < propertiesOf core/src/layers/win32/kernel32/string-types.js:106
+translator	object	0.12	0.00	performIteration < createCorkRuntime cork/src/runtime/runtime.js:346 < settle core/src/layers/cpu/internal/cork-host.js:4421
+compiled code, the browser's	compiled code	0.12	0.00	signatureIn core/src/system/signature.js:984 < argBytesOf core/src/system/signature.js:1061 < registered core/src/layers/bridge/module.js:589
+compiled code, the browser's	compiled code	0.12	0.00	writeOut cellar/keeper.js:5278 or append cellar/keeper.js:5252 < forgetDisk cellar/keeper.js:5324 or forgetDisk cellar/keeper.js:5312 < freeInsideBytes cellar/keeper.js:8752 or placedBytes cellar/keeper.js:8733
+compiled code, the browser's	compiled code	0.12	0.00	dispose core/src/layers/kernel/internal/sync-words.js:488 < answerExecutors core/src/layers/kernel/internal/threads.js:2633 < run
+files	scope	0.12	0.00	close core/src/bundle-fetch.js:385 < send core/src/process/bundle-mount.js:1414 < map
+Windows	butterfly	0.12	0.00	shownWindow core/src/layers/win32/user32/windows.js:7871 < map < createWindowFunctions core/src/layers/win32/user32/windows.js:7868
+translator	object	0.10	0.00	heldWhole cork/src/runtime/publish.js:506 < applyBuilt cork/src/runtime/publish.js:147 < place cork/src/runtime/publish.js:837
+files	butterfly	0.12	0.00	markLoaded core/src/process/module-table.js:225 < createLibraryLoader core/src/process/library-loader.js:50 < AM core/src/layers/loader/internal/image.js:340
+signatures	other	0.12	0.00	lastWord core/src/system/signature.js:165 or paramsOf core/src/system/signature.js:112 < resultOf core/src/system/signature.js:344 < declarationOf core/src/system/signature.js:906
+memory	array	0.12	0.00	createMemoryModule core/src/layers/memory/module.js:100 < createMemoryModule core/src/layers/memory/module.js:100 < markLoaded core/src/process/module-table.js:225
+compiled code, the browser's	compiled code	0.12	0.00	editMessage core/src/layers/win32/user32/controls.js:2570 < markReal core/src/layers/win32/user32/windows.js:1495 < createSystemFunctions core/src/layers/win32/user32/system.js:6235
+signatures	butterfly	0.12	0.00	o core/src/layers/win32/common/pointers.js:58 < at core/src/layers/win32/common/pointers.js:148 < map
+files	object	0.12	0.00	roomMade core/src/process/bundle-mount.js:1162 < map < (no name)
+Cellar 2	array	0.12	0.00	countAlone cellar/keeper.js:1191 or countAlone cellar/keeper.js:1183 < keeperOf cellar/keeper.js:995 or keeperOf cellar/keeper.js:992 < keeperOf cellar/keeper.js:1001 or keeperOf cellar/keeper.js:998
+sound	string	0.12	0.00	readCall core/src/layers/bridge/internal/dispatch.js:1132 < entry core/src/layers/bridge/internal/dispatch.js:1919 < (no name) core/src/layers/bridge/module.js:619
+compiled code, the browser's	compiled code	0.12	0.00	createScheduler core/src/layers/kernel/internal/threads.js:3736 < run
+translator	butterfly	0.12	0.00	reformStep cork/src/runtime/relink.js:1009 < translateStep cork/src/runtime/forming.js:278 < translateNow cork/src/runtime/forming.js:254
+translator	butterfly	0.11	0.00	runAt cork/src/interp.js:166 < interpret cork/src/interp.js:247 < openInterpreter core/src/layers/cpu/internal/cork-host.js:4170
+sound	scope	0.12	0.00	readCall core/src/layers/bridge/internal/dispatch.js:1132 < onStep core/src/layers/cpu/internal/cork-host.js:3958 < settle core/src/layers/cpu/internal/cork-host.js:4421
+Windows	scope	0.12	0.00	editProc core/src/layers/win32/user32/controls.js:2550 < markReal core/src/layers/win32/user32/windows.js:1495 < createSystemFunctions core/src/layers/win32/user32/system.js:6235
+files	string	0.12	0.00	markLoaded core/src/process/module-table.js:225 < createLibraryLoader core/src/process/library-loader.js:50 < AM core/src/layers/loader/internal/image.js:340
+translator	array	0.11	0.00	(no name) cork/src/runtime/first-asked.js:163 < forEach < formedApart cork/src/runtime/first-asked.js:154
+no place known	array	0.12	0.00	link < link < requestImportModule
+files	butterfly	0.12	0.00	create core/src/layers/filesystem/module.js:923 < createVolume core/src/layers/win32/kernel32/vfs.js:1697 < nameRefusal core/src/layers/win32/kernel32/files.js:3216
+no place known	butterfly	0.12	0.00	forEach
+translator	typed array	0.12	0.00	(no name) cork/src/runtime/regions.js:117 < granulesOf cork/src/runtime/region-facts.js:32 < eachPiece cork/src/runtime/region-words.js:143
+translator	function	0.10	0.00	formableFrom cork/src/runtime/code-writes.js:475 < (no name) cork/src/runtime/first-asked.js:163 < forEach
+Windows	object	0.12	0.00	frameOf core/src/layers/win32/user32/frame.js:134 < clientSize core/src/layers/win32/user32/frame.js:301 < clientRect core/src/layers/win32/user32/frame.js:411
+Windows	object	0.12	0.00	shownWindow core/src/layers/win32/user32/windows.js:7871 < map < createWindowFunctions core/src/layers/win32/user32/windows.js:7868
+translator	array	0.11	0.00	map < applyBuilt cork/src/runtime/publish.js:147 < place cork/src/runtime/publish.js:837
+signatures	array	0.12	0.00	m core/src/layers/win32/msvcrt/guest-code.js:508
+compiled code, the browser's	compiled code	0.12	0.00	relinkStep cork/src/runtime/relink.js:438 < translateStep cork/src/runtime/forming.js:278 < translateNow cork/src/runtime/forming.js:254
+no place known	string	0.12	0.00	link
+OpenGL	function	0.12	0.00	createOpengl core/src/layers/graphics/opengl/exports.js:647 < readCall core/src/layers/bridge/internal/dispatch.js:1132 < onStep core/src/layers/cpu/internal/cork-host.js:3958
+Windows	object	0.12	0.00	clientSize core/src/layers/win32/user32/frame.js:301 < clientRect core/src/layers/win32/user32/frame.js:411 < erasedWith core/src/layers/win32/user32/windows.js:5223
+no place known	butterfly	0.12	0.00	(not compiled yet: llint_op_call_varargs)
+sound	butterfly	0.12	0.00	readCall core/src/layers/bridge/internal/dispatch.js:1132 < entry core/src/layers/bridge/internal/dispatch.js:1919 < (no name) core/src/layers/bridge/module.js:619
+files	other	0.12	0.00	markLoaded core/src/process/module-table.js:225 < createLibraryLoader core/src/process/library-loader.js:50 < AM core/src/layers/loader/internal/image.js:340
+compiled code, the browser's	compiled code	0.11	0.00	clientRect core/src/layers/win32/user32/frame.js:411 < erasedWith core/src/layers/win32/user32/windows.js:5223 < Jr core/src/layers/win32/user32/windows.js:5287
+translator	string	0.11	0.00	exportNumber cork/src/runtime/cache.js:193 < packRegion cork/src/runtime/cache.js:210 < keepBuilt cork/src/runtime/publish.js:656
+Windows	object	0.11	0.00	clientOrigin core/src/layers/win32/user32/frame.js:338 < clientRect core/src/layers/win32/user32/frame.js:411 < erasedWith core/src/layers/win32/user32/windows.js:5223
+compiled code, the browser's	compiled code	0.11	0.00	settle core/src/layers/cpu/internal/cork-host.js:4421 < create core/src/layers/cpu/module.js:2101 < answerExecutors core/src/layers/kernel/internal/threads.js:2633
+signatures	string	0.11	0.00	exportSince core/src/layers/win32/common/exports-since.js:196 < buildApp core/src/app.js:2662 < exportsMade core/src/process/system-modules.js:151
+Windows	string	0.11	0.00	shownWindow core/src/layers/win32/user32/windows.js:7871 < map < createWindowFunctions core/src/layers/win32/user32/windows.js:7868
+signatures	string	0.11	0.00	paramsOf core/src/system/signature.js:91 < parametersOf core/src/system/signature.js:622 < numbersOf core/src/system/signature.js:769
+translator	butterfly	0.11	0.00	flatIntoArray < flatIntoArrayWithCallback < finishBatch cork/src/runtime/publish.js:1056
+compiled code, the browser's	compiled code	0.11	0.00	jt core/src/layers/win32/kernel32/files.js:3019 < Gt core/src/layers/win32/kernel32/files.js:3008 < nameRefusal core/src/layers/win32/kernel32/files.js:3216
+compiled code, the browser's	compiled code	0.11	0.00	framing cork/src/runtime/record-frame.js:46 < createCacheTranslationStore core/src/layers/cpu/internal/translation-store.js:619 < keepBuilt cork/src/runtime/publish.js:656
+signatures	array	0.10	0.00	[Symbol.split] < kindOf core/src/system/signature.js:569 < parametersOf core/src/system/signature.js:622
+sound	scope	0.11	0.00	readCall core/src/layers/bridge/internal/dispatch.js:1132 < entry core/src/layers/bridge/internal/dispatch.js:1919 < (no name) core/src/layers/bridge/module.js:619
+translator	scope	0.11	0.00	writer cork/src/fast.js:121 < compileFast cork/src/fast.js:171 < extendRun cork/src/interp.js:113
+compiled code, the browser's	compiled code	0.11	0.00	markRing core/src/layers/graphics/opengl/commands.js:789 < cr core/src/layers/graphics/remote/replay.js:2099 < make core/src/layers/graphics/remote/replay.js:2567
+sound	array	0.11	0.00	write core/src/layers/audio/dsound/buffer-rows.js:156 < rowOf core/src/layers/audio/dsound/buffer-rows.js:205 < hand core/src/layers/audio/dsound/seam.js:553
+translator	butterfly	0.11	0.00	map < createCorkRuntime cork/src/runtime/runtime.js:508 < createCorkRuntime cork/src/runtime/runtime.js:346
+translator	butterfly	0.11	0.00	pages cork/src/runtime/summary.js:475 < forEach
+translator	butterfly	0.11	0.00	translateStep cork/src/runtime/forming.js:278 < translateNow cork/src/runtime/forming.js:254 < createCorkRuntime cork/src/runtime/runtime.js:708
+no place known	iterator	0.11	0.00	(not compiled yet: llint_call_javascript)
+translator	iterator	0.11	0.00	heldWhole cork/src/runtime/publish.js:506 < applyBuilt cork/src/runtime/publish.js:147 < place cork/src/runtime/publish.js:837
+no place known	iterator	0.11	0.00	filter
+Direct3D and graphics	array	0.11	0.00	proofCode core/src/layers/graphics/seam/routines/proof.js:230 < flatIntoArrayWithCallback < storeCode core/src/layers/graphics/seam/routines/proof.js:142
+files	iterator	0.11	0.00	(no name) < L core/src/process/bundle-mount.js:1395 < bring
+compiled code, the browser's	compiled code	0.11	0.00	mapRange cellar/frames.js:6320 < framesOf cellar/frames.js:7222 < openBacked core/src/layers/cpu/internal/cork-host.js:2010
+translator	butterfly	0.11	0.00	enqueue cork/src/runtime/queue.js:68 < note cork/src/runtime/runtime.js:267 < settle core/src/layers/cpu/internal/cork-host.js:4421
+compiled code, the browser's	compiled code	0.11	0.00	onStep core/src/layers/cpu/internal/cork-host.js:3958 < settle core/src/layers/cpu/internal/cork-host.js:4421 < settle core/src/layers/cpu/internal/cork-host.js:4406
+translator	butterfly	0.11	0.00	pagesBy cork/src/runtime/region-words.js:93 < pages cork/src/runtime/summary.js:475 < (no name) cork/src/runtime/first-asked.js:163
+translator	array	0.11	0.00	extendRun cork/src/interp.js:113 < interpret cork/src/interp.js:247 < openInterpreter core/src/layers/cpu/internal/cork-host.js:4170
+signatures	other	0.11	0.00	paramsOf core/src/system/signature.js:91 < declarationOf core/src/system/signature.js:906 < shapeOf core/src/system/signature.js:1013
+translator	typed array	0.11	0.00	view cork/src/runtime/entries.js:158 < removeRow cork/src/runtime/entries.js:329 < createEntries cork/src/runtime/entries.js:577
+Windows	function	0.11	0.00	Jr core/src/layers/win32/user32/windows.js:5287 < watchFields core/src/layers/win32/user32/windows.js:5277
+Cellar 2	typed array	0.11	0.00	packNames cellar/keeper.js:1543 or forgetName cellar/keeper.js:1518 < copyTo cellar/keeper.js:4959 or keeperOf cellar/keeper.js:4935 < writeOutPart cellar/keeper.js:5203 or writeOutPart cellar/keeper.js:5190
+Windows	scope	0.11	0.00	runSent core/src/layers/win32/user32/windows.js:1752 < createSystemFunctions core/src/layers/win32/user32/system.js:6235 < readCall core/src/layers/bridge/internal/dispatch.js:1132
+translator	other	0.11	0.00	firstOf cork/src/runtime/first-asked.js:89 < formOn cork/src/runtime/forming.js:449 < translateNow cork/src/runtime/forming.js:254
+translator	array	0.11	0.00	firstOf cork/src/runtime/first-asked.js:89 < formOn cork/src/runtime/forming.js:449 < translateNow cork/src/runtime/forming.js:254
+memory	typed array	0.11	0.00	text core/src/system/laid-image.js:338 < text core/src/system/laid-image.js:338 < readHot cellar/reader.js:469
+translator	scope	0.11	0.00	applyBuilt cork/src/runtime/publish.js:147 < place cork/src/runtime/publish.js:837 < translateNow cork/src/runtime/forming.js:254
+files	array	0.10	0.00	recordOf core/src/process/system-modules.js:316
+compiled code, the browser's	compiled code	0.10	0.00	startCooling cellar/keeper.js:5422 or cool cellar/keeper.js:5401 < neededNow cellar/keeper.js:7851 or keeperOf cellar/keeper.js:7846 < raised cellar/reader.js:850
+OpenGL	butterfly	0.10	0.00	map < declarationOf core/src/layers/graphics/opengl/exports.js:288 < openglTable core/src/layers/graphics/seam/opengl-libraries.js:48
+Windows	object	0.10	0.00	clientOrigin core/src/layers/win32/user32/frame.js:338 < clientRect core/src/layers/win32/user32/frame.js:411 < shownWindow core/src/layers/win32/user32/windows.js:7871
+no place known	butterfly	0.10	0.00	(not compiled yet: operationPutByValStrictOptimize)
+Direct3D and graphics	butterfly	0.10	0.00	patternBy core/src/layers/graphics/gdi/context.js:482 < pixelsOf core/src/layers/win32/gdi32/drawing.js:771 < bound core/src/layers/win32/gdi32/drawing.js:711
+compiled code, the browser's	compiled code	0.10	0.00	cr core/src/layers/graphics/remote/replay.js:2099 < make core/src/layers/graphics/remote/replay.js:2567 < findUnread core/src/layers/graphics/seam/shadow.js:391
+Windows	scope	0.10	0.00	editMessage core/src/layers/win32/user32/controls.js:2570 < markReal core/src/layers/win32/user32/windows.js:1495 < createSystemFunctions core/src/layers/win32/user32/system.js:6235
+translator	function	0.10	0.00	extendRun cork/src/interp.js:113 < interpret cork/src/interp.js:247 < openInterpreter core/src/layers/cpu/internal/cork-host.js:4170
+translator	object	0.10	0.00	(no name) cork/src/runtime/first-asked.js:163 < (no name) cork/src/runtime/first-asked.js:163 < forEach
+signatures	other	0.10	0.00	pointerWidth core/src/layers/win32/common/pointers.js:63 < o core/src/layers/win32/common/pointers.js:58 < at core/src/layers/win32/common/pointers.js:148
+translator	BigInt	0.10	0.00	divide cork/src/ir.js:1359 < evaluate cork/src/ir.js:430 < interpret cork/src/interp.js:247
+translator	object	0.10	0.00	createCorkRuntime cork/src/runtime/runtime.js:346 < settle core/src/layers/cpu/internal/cork-host.js:4421 < settle core/src/layers/cpu/internal/cork-host.js:4406
+no place known	butterfly	0.10	0.00	filter
+translator	object	0.10	0.00	precisionJob cork/src/runtime/variants.js:176 < precisionJob cork/src/runtime/variants.js:176 < (no name) cork/src/runtime/first-asked.js:106
+Windows	scope	0.10	0.00	overChildren core/src/layers/win32/user32/paint.js:569 < invalidate core/src/layers/win32/user32/paint.js:604 < contextOn core/src/layers/win32/user32/windows.js:7350
+memory	scope	0.10	0.00	whole core/src/system/laid-image.js:321 < handOver core/src/layers/filesystem/internal/bundle/source.js:216 < readInto core/src/layers/filesystem/internal/bundle/source.js:270
