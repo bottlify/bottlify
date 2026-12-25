@@ -102,7 +102,7 @@ async function live(seed, keeps){
     const { run, ram, lending, borrowing } = await lendingOver(RAM);
     /** Frames the program gave back: they lie nowhere. @type {Set<number>} */
     const freed = new Set();
-    const lender = createLender({ lending, run, ramAt: ram.byteOffset,
+    const lender = createLender({ lending, identity: run.identity, ramAt: ram.byteOffset,
         ramBytes: RAM, base, lost: detail=>assert.fail(detail) });
     const borrower = createBorrower(lending, (address, length)=>{
         const from = address - base;

@@ -842,7 +842,7 @@ test('a sender closes its lender before its rings', async()=>{
         replies: createRingMemory({ capacity: 1 << 16, align: 8 }) };
     const { run, ram, lending } = await lendingOver();
     const closing = createSender({ rings, serve: false,
-        lending: { lending, run,
+        lending: { lending, identity: run.identity,
             ramAt: ram.byteOffset, ramBytes: ram.length } });
     const lender = /** @type {import('./lending.js').Lender} */ (closing.lender);
     assert.ok(lender.lend(0x1000, 0x4000) >= 0);
@@ -861,7 +861,7 @@ test('a heap that asks inside a record waits for the blocks whose lends are sent
         // and a wait shows as time gone.
         let step = 0;
         const sent = createSender({ rings, serve: false, later: ()=>{}, now: ()=>ms += step,
-            lending: { lending, run,
+            lending: { lending, identity: run.identity,
                 ramAt: ram.byteOffset, ramBytes: ram.length } });
         const lender = /** @type {import('./lending.js').Lender} */ (sent.lender);
         const borrower = createBorrower(lending, placed, borrowing);
