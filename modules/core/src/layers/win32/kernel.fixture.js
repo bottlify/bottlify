@@ -21,6 +21,7 @@ export const kernelLayerAnswers = Object.freeze({
     threadCpuMs: (/** @type {any} */ thread)=>thread?.cpuMs ?? 0,
     flushProcessWrites: ()=>true,
     onTimeout: ()=>{},
+    onThreadEnd: ()=>{},
     settleThread: ()=>true,
     processes: Object.freeze({
         STILL_ACTIVE: 259,
