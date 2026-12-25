@@ -35,7 +35,6 @@
  * the months it shows change.
  */
 
-import { messageAddress } from '../common/pointers.js';
 import { after } from '../common/after.js';
 import {
     WM_PAINT, WM_PRINTCLIENT,
@@ -1253,7 +1252,7 @@ export function createMonthCalProcedure(host, tk, sources = {}){
         const held = state(record);
         const id = message.message >>> 0;
         const wParam = message.wParam >>> 0;
-        const lParam = messageAddress(message);
+        const lParam = message.lParam;
         if (VERSION_6_MESSAGES.has(id) && (record.controlsVersion ?? 5) < 6)
         {
             return tk.common(record, message, thread);

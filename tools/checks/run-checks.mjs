@@ -74,7 +74,6 @@ export const CHECKS = [
     'tools/checks/check-module-registries.mjs',
     'tools/checks/check-no-room.mjs',
     'tools/checks/check-out-before-park.mjs',
-    'tools/checks/check-overlapped-layout.mjs',
     'tools/checks/check-package-files.mjs',
     'tools/checks/check-pointer-outs.mjs',
     'tools/checks/check-pointer-writes.mjs',
@@ -94,7 +93,6 @@ export const CHECKS = [
     'tools/checks/check-caller-after-wait.mjs',
     'tools/checks/check-volume-spread.mjs',
     'tools/checks/check-wall-bounds.mjs',
-    'tools/checks/check-wide-arguments.mjs',
     'tools/checks/check-wide-limits.mjs',
     'tools/docs/check.mjs',
 ];

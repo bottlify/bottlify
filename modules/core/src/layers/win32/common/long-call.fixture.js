@@ -7,7 +7,7 @@
 /**
  * A call as the bridge makes it from a 64-bit caller, for a test of a table's
  * own specs: each argument the value its declared kind says (`typedArguments`),
- * its high half beside it in `args.high`, and the answer as RAX takes it
+ * and the answer as RAX takes it
  * (`longAnswer`). A handler that is not declared to take an address whole, or
  * not declared to answer one, gives past 4 GiB what the bridge would give the
  * program: a cut.
@@ -29,17 +29,18 @@ export const declaredTable = table=>table;
  *
  * @param {any} spec @param {(number | bigint)[]} values  one per dword of the 32-bit signature
  * @param {number} [pointerSize]
- * @returns {any[] & { high?: number[] }}
+ * @returns {any[]}
  */
 export function callArguments(spec, values, pointerSize = 8){
     const whole = values.map(BigInt);
     /** @type {any[]} */
     const args = whole.map(value=>Number(BigInt.asIntN(32, value)));
     const high = whole.map(value=>Number(BigInt.asUintN(32, value >> 32n)));
-    const plan = argumentPlan(args.length,
-        shapeOf(spec, { thiscall: spec.convention === 'thiscall' }));
+    const shape = shapeOf(spec, { thiscall: spec.convention === 'thiscall' });
+    // A variadic's list, given last, is one past its declared arguments.
+    const plan = argumentPlan(args.length - (shape.list ? 1 : 0), shape);
     typedArguments(plan, args, pointerSize === 8 ? high : undefined);
-    return pointerSize === 8 ? Object.assign(args, { high }) : args;
+    return args;
 }
 
 /**

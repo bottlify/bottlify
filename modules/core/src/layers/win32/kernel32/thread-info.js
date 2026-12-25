@@ -120,13 +120,13 @@ export function createThreadInfoFunctions(host){
 
     /** @param {number} handle */
     const threadOf = handle=>{
-        if ((handle >>> 0) === CURRENT_THREAD)
+        if (handle === CURRENT_THREAD)
         {
             return host.currentThread();
         }
         try
         {
-            return kernel.handles.resolve(handle >>> 0, 'thread');
+            return kernel.handles.resolve(handle, 'thread');
         }
         catch (e){
             void e;
@@ -141,7 +141,7 @@ export function createThreadInfoFunctions(host){
      * @param {number} address @param {number} length
      */
     const read = (address, length)=>{
-        if ((address >>> 0) === 0)
+        if (address === 0)
         {
             return null;
         }
@@ -439,9 +439,9 @@ export function createThreadInfoFunctions(host){
                 const thread = host.currentThread();
                 const fields = BLOCK;
                 const teb = thread?.tebAddress ?? 0;
-                const asked = guest.u32(wholeAddress(pointer));
+                const asked = guest.u32(pointer);
                 const had = teb === 0 ? 0 : tebDword(thread, fields.GUARANTEED_STACK_BYTES);
-                guest.set32(wholeAddress(pointer), had);
+                guest.set32(pointer, had);
                 const pointerBytes = host.pointerSize === 8 ? 8 : 4;
                 const reserved = teb === 0 ? 0 : tebDword(thread, fields.STACK_BASE)
                     - tebDword(thread, fields.DEALLOCATION_STACK);
@@ -480,13 +480,12 @@ export function createThreadInfoFunctions(host){
                     host.setLastError?.(errorOf(asked.status));
                     return 0;
                 }
-                const at = wholeAddress(previous);
-                if (at)
+                if (previous)
                 {
                     try
                     {
-                        verifyGuestRange(guest, at, GROUP.SIZE, 'write');
-                        answer(thread, THREAD_INFO.GROUP, at);
+                        verifyGuestRange(guest, previous, GROUP.SIZE, 'write');
+                        answer(thread, THREAD_INFO.GROUP, previous);
                     }
                     catch (e){
                         void e;
@@ -536,7 +535,7 @@ export function createThreadInfoFunctions(host){
                     return hresultFromNt(STATUS_INVALID_HANDLE);
                 }
                 let name = '';
-                for (let at = wholeAddress(text); at !== 0; at += 2)
+                for (let at = text; at !== 0; at += 2)
                 {
                     const unit = read(at, 2);
                     if (!unit)

@@ -509,20 +509,20 @@ export function createAudioClients(host, endpoint){
                     {
                         return AUDCLNT_E_OUT_OF_ORDER;
                     }
-                    if ((frames >>> 0) === 0)
+                    if (frames === 0)
                     {
                         return S_OK;
                     }
                     stream.counts.gets++;
-                    if ((frames >>> 0) > stream.bufferFrames - padding(stream))
+                    if (frames > stream.bufferFrames - padding(stream))
                     {
                         stream.counts.refused++;
                         return AUDCLNT_E_BUFFER_TOO_LARGE;
                     }
-                    const bytes = (frames >>> 0) * stream.format.blockAlign;
+                    const bytes = frames * stream.format.blockAlign;
                     const at = reserve(stream, bytes);
                     guest.fill(stream.scratch + at, stream.silence, bytes);
-                    stream.held = frames >>> 0;
+                    stream.held = frames;
                     stream.heldAt = at;
                     guest.setPtr(out, stream.scratch + at);
                     return S_OK;
@@ -534,21 +534,21 @@ export function createAudioClients(host, endpoint){
                     const flags = args[1];
                     if (stream.held === null)
                     {
-                        return (frames >>> 0) === 0 ? S_OK : AUDCLNT_E_OUT_OF_ORDER;
+                        return frames === 0 ? S_OK : AUDCLNT_E_OUT_OF_ORDER;
                     }
-                    if ((frames >>> 0) > stream.held)
+                    if (frames > stream.held)
                     {
                         return AUDCLNT_E_INVALID_SIZE;
                     }
-                    if (((flags >>> 0) & ~BUFFERFLAGS_SILENT) !== 0)
+                    if ((flags & ~BUFFERFLAGS_SILENT) !== 0)
                     {
                         return E_INVALIDARG;
                     }
                     stream.held = null;
-                    const bytes = (frames >>> 0) * stream.format.blockAlign;
+                    const bytes = frames * stream.format.blockAlign;
                     if (bytes > 0)
                     {
-                        const silent = ((flags >>> 0) & BUFFERFLAGS_SILENT) !== 0;
+                        const silent = (flags & BUFFERFLAGS_SILENT) !== 0;
                         if (stream.track)
                         {
                             if (silent)
@@ -570,7 +570,7 @@ export function createAudioClients(host, endpoint){
                         {
                             verifyGuestRange(guest, stream.scratch + stream.heldAt, bytes);
                         }
-                        stream.written += frames >>> 0;
+                        stream.written += frames;
                         if (stream.track)
                         {
                             feed(stream);
@@ -694,11 +694,11 @@ export function createAudioClients(host, endpoint){
                 const stream = object.state;
                 const list = levels(stream);
                 const level = floatOf(bits);
-                if ((index >>> 0) >= list.length || !(level >= 0 && level <= 1))
+                if (index >= list.length || !(level >= 0 && level <= 1))
                 {
                     return E_INVALIDARG;
                 }
-                list[index >>> 0] = level;
+                list[index] = level;
                 stream.session.streams.forEach(applyVolume);
                 return S_OK;
             } },
@@ -709,11 +709,11 @@ export function createAudioClients(host, endpoint){
                     {
                         return nullError;
                     }
-                    if ((index >>> 0) >= list.length)
+                    if (index >= list.length)
                     {
                         return E_INVALIDARG;
                     }
-                    guest.setF32(out, list[index >>> 0]);
+                    guest.setF32(out, list[index]);
                     return S_OK;
                 } },
             { sig: 'HRESULT SetAllVolumes(UINT32 dwCount, const float *pfVolumes'
@@ -725,7 +725,7 @@ export function createAudioClients(host, endpoint){
                 {
                     return nullError;
                 }
-                if ((count >>> 0) !== list.length)
+                if (count !== list.length)
                 {
                     return E_INVALIDARG;
                 }
@@ -747,7 +747,7 @@ export function createAudioClients(host, endpoint){
                     {
                         return nullError;
                     }
-                    if ((count >>> 0) !== list.length)
+                    if (count !== list.length)
                     {
                         return E_INVALIDARG;
                     }
@@ -949,12 +949,12 @@ export function createAudioClients(host, endpoint){
                 {
                     return E_POINTER;
                 }
-                if ((mode >>> 0) > SHAREMODE_EXCLUSIVE || ((flags >>> 0) & ~KNOWN_FLAGS) !== 0)
+                if ((mode >>> 0) > SHAREMODE_EXCLUSIVE || (flags & ~KNOWN_FLAGS) !== 0)
                 {
                     return E_INVALIDARG;
                 }
                 if ((mode >>> 0) === SHAREMODE_EXCLUSIVE
-                    && ((flags >>> 0) & STREAMFLAGS_AUTOCONVERTPCM) !== 0)
+                    && (flags & STREAMFLAGS_AUTOCONVERTPCM) !== 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -966,7 +966,7 @@ export function createAudioClients(host, endpoint){
                 {
                     return AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED;
                 }
-                if (((flags >>> 0) & STREAMFLAGS_LOOPBACK) !== 0)
+                if ((flags & STREAMFLAGS_LOOPBACK) !== 0)
                 {
                     // Recording what the endpoint plays: nothing here records.
                     host.divergence?.('IAudioClient::Initialize',
@@ -974,10 +974,10 @@ export function createAudioClients(host, endpoint){
                     return AUDCLNT_E_ENDPOINT_CREATE_FAILED;
                 }
                 const read = readStreamFormat(guest.snapshot, format);
-                const compatible = ((flags >>> 0) & STREAMFLAGS_AUTOCONVERTPCM) !== 0
+                const compatible = (flags & STREAMFLAGS_AUTOCONVERTPCM) !== 0
                     || read.channels === endpoint.channels
                         && (read.rate === endpoint.rate
-                            || ((flags >>> 0) & STREAMFLAGS_RATEADJUST) !== 0);
+                            || (flags & STREAMFLAGS_RATEADJUST) !== 0);
                 const valid = validateFormat(read, compatible);
                 if (valid !== S_OK)
                 {
@@ -993,7 +993,7 @@ export function createAudioClients(host, endpoint){
                     return E_OUTOFMEMORY;
                 }
                 Object.assign(stream, {
-                    initialized: true, flags: flags >>> 0, format: read, rate: read.rate,
+                    initialized: true, flags, format: read, rate: read.rate,
                     bufferFrames: frames, scratch, silence: read.bits === 8 ? 0x80 : 0,
                     volumes: new Array(read.channels).fill(1),
                 });
@@ -1203,7 +1203,7 @@ export function createAudioClients(host, endpoint){
                     {
                         return AUDCLNT_E_NOT_INITIALIZED;
                     }
-                    if ((event >>> 0) === 0)
+                    if (event === 0)
                     {
                         return E_INVALIDARG;
                     }
@@ -1215,7 +1215,7 @@ export function createAudioClients(host, endpoint){
                     {
                         return E_EVENT_ALREADY_SET;
                     }
-                    stream.event = event >>> 0;
+                    stream.event = event;
                     return S_OK;
                 } },
             { sig: 'HRESULT GetService(REFIID riid, void **ppv)',

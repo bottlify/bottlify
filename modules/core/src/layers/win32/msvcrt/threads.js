@@ -24,7 +24,6 @@
  * thread may be let go of by its program while the thread still runs its code.
  */
 
-import { wholeAddress } from '../common/pointers.js';
 import { cdecl } from './cdecl.js';
 
 /**
@@ -200,11 +199,11 @@ export function createThreadFunctions(seam){
         guest.setPtr(block + BLOCK.MODULE, 0);
         if (holds)
         {
-            seam.hold?.(wholeAddress(routine), block + BLOCK.MODULE);
+            seam.hold?.(routine, block + BLOCK.MODULE);
         }
         const module = guest.ptr(block + BLOCK.MODULE);
-        const handle = seam.start({ entry, stackSize: stackSize >>> 0, parameter: block,
-            threadIdOut: block + BLOCK.ID, flags: flags >>> 0 });
+        const handle = seam.start({ entry, stackSize, parameter: block,
+            threadIdOut: block + BLOCK.ID, flags });
         if (handle === 0)
         {
             if (module !== 0)
@@ -228,15 +227,13 @@ export function createThreadFunctions(seam){
     /** @param {number[]} args @param {boolean} holds */
     const beginPlain = ([routine, stackSize, argument], holds)=>{
         const handle = begin({ routine, argument, stackSize }, { answers: false, holds })
-            ?? seam.start({ entry: wholeAddress(routine), stackSize: stackSize >>> 0,
-                parameter: wholeAddress(argument), threadIdOut: 0, flags: 0 });
+            ?? seam.start({ entry: routine, stackSize, parameter: argument, threadIdOut: 0,
+                flags: 0 });
         return handle === 0 ? noThread(BLOCK.ARGUMENT) : handle;
     };
     /** @param {number[]} args */
     const beginAnswering = ([, stackSize, routine, argument, flags, threadIdOut])=>
-        seam.start({ entry: wholeAddress(routine), stackSize: stackSize >>> 0,
-            parameter: wholeAddress(argument), threadIdOut: wholeAddress(threadIdOut),
-            flags: flags >>> 0 });
+        seam.start({ entry: routine, stackSize, parameter: argument, threadIdOut, flags });
 
     return {
         /** -1 when no thread could be made, which is what a caller tests for. */
@@ -252,7 +249,7 @@ export function createThreadFunctions(seam){
             _beginthread: { ...cdecl(BEGIN, args=>beginPlain(args, true)), returns: 'pointer' },
             _beginthreadex: { ...cdecl(BEGIN_EX, args=>{
                 const [, stackSize, routine, argument, flags, idOut] = args;
-                return begin({ routine, argument, stackSize, flags, idOut: wholeAddress(idOut) },
+                return begin({ routine, argument, stackSize, flags, idOut },
                     { answers: true, holds: true }) ?? beginAnswering(args);
             }), returns: 'pointer' },
         },
@@ -261,7 +258,7 @@ export function createThreadFunctions(seam){
         _endthread: cdecl('void _endthread(void)', ()=>end(0, true)),
 
         /** Ends the thread with the code; the handle stays open, whoever made it. */
-        _endthreadex: cdecl('void _endthreadex(unsigned code)', ([code])=>end(code >>> 0, false)),
+        _endthreadex: cdecl('void _endthreadex(unsigned code)', ([code])=>end(code, false)),
 
         /**
          * void _sleep(unsigned long milliseconds)
@@ -273,7 +270,7 @@ export function createThreadFunctions(seam){
         ...(seam.sleep
             ? {
                 _sleep: cdecl('void _sleep(unsigned long milliseconds)', ([milliseconds])=>
-                    /** @type {(ms: number) => any} */ (seam.sleep)((milliseconds >>> 0) || 1)),
+                    /** @type {(ms: number) => any} */ (seam.sleep)(milliseconds || 1)),
             }
             : {}),
     };

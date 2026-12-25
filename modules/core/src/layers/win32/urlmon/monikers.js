@@ -643,12 +643,12 @@ export function createUrlMonikers(host){
             sig: 'HRESULT CreateURLMoniker(IMoniker *pmkContext, LPCWSTR szURL, IMoniker **ppmk)',
             /** @param {number[]} args */
             handler: async([context, urlAt, out])=>{
-                if (wholeAddress(urlAt) === 0 || wholeAddress(out) === 0)
+                if (urlAt === 0 || out === 0)
                 {
                     return E_INVALIDARG;
                 }
                 const url = canonicalUrl(guest.wstr(urlAt, 0x8000),
-                    urls.get(wholeAddress(context)) ?? null);
+                    urls.get(context) ?? null);
                 const pointer = await makeMoniker(url);
                 guest.setPtr(out, pointer);
                 return pointer === 0 ? E_OUTOFMEMORY : S_OK;
@@ -660,13 +660,13 @@ export function createUrlMonikers(host){
                 + 'IBindStatusCallback **ppbscPrevious, DWORD dwReserved)',
             /** @param {number[]} args */
             handler: async([context, callback, previousOut])=>{
-                if (wholeAddress(context) === 0 || wholeAddress(callback) === 0)
+                if (context === 0 || callback === 0)
                 {
                     return E_INVALIDARG;
                 }
                 const thread = host.callerThread();
                 const previous = await callbackOf(context, thread);
-                if (wholeAddress(previousOut) !== 0)
+                if (previousOut !== 0)
                 {
                     guest.setPtr(previousOut, previous);
                 }
@@ -690,7 +690,7 @@ export function createUrlMonikers(host){
                 + 'IEnumFORMATETC *pEFetc, IBindCtx **ppBC)',
             /** @param {number[]} args */
             handler: async([, callback, formats, out])=>{
-                if (wholeAddress(callback) === 0 || wholeAddress(out) === 0)
+                if (callback === 0 || out === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -705,7 +705,7 @@ export function createUrlMonikers(host){
                 {
                     return made === 0 ? E_OUTOFMEMORY : made;
                 }
-                if (wholeAddress(formats) !== 0)
+                if (formats !== 0)
                 {
                     diverge('CreateAsyncBindCtx', 'the format enumerator is not kept');
                 }
@@ -729,7 +729,7 @@ export function createUrlMonikers(host){
             sig: 'HRESULT IsAsyncMoniker(IMoniker *pmk)',
             /** @param {number[]} args */
             handler: async([moniker])=>{
-                if (wholeAddress(moniker) === 0)
+                if (moniker === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -757,7 +757,7 @@ export function createUrlMonikers(host){
             sig: 'HRESULT CopyStgMedium(const STGMEDIUM *pcstgmedSrc, STGMEDIUM *pstgmedDest)',
             /** @param {number[]} args */
             handler: async([source, target])=>{
-                if (wholeAddress(source) === 0 || wholeAddress(target) === 0)
+                if (source === 0 || target === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -826,7 +826,7 @@ export function createUrlMonikers(host){
                 + 'IBindStatusCallback *, DWORD grfHLNF, DWORD dwReserved)',
             /** @param {number[]} args */
             handler: ([target])=>{
-                const url = urls.get(wholeAddress(target)) ?? 'a moniker not made here';
+                const url = urls.get(target) ?? 'a moniker not made here';
                 diverge('HlinkSimpleNavigateToMoniker', `a link is not opened: ${url}`);
                 return S_OK;
             },
@@ -842,7 +842,7 @@ export function createUrlMonikers(host){
                 + 'LPCWSTR szFileName, DWORD dwReserved, LPBINDSTATUSCALLBACK lpfnCB)',
             /** @param {number[]} args */
             handler: async([, urlAt, target])=>{
-                if (wholeAddress(urlAt) === 0 || wholeAddress(target) === 0)
+                if (urlAt === 0 || target === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -863,7 +863,7 @@ export function createUrlMonikers(host){
             sig: 'HRESULT RevokeBindStatusCallback(IBindCtx *pbc, IBindStatusCallback *pbsc)',
             /** @param {number[]} args */
             handler: ([context,
-                callback])=>(wholeAddress(context) === 0 || wholeAddress(callback) === 0
+                callback])=>(context === 0 || callback === 0
                 ? E_INVALIDARG
                 : lendWide(BSCB_HOLDER, name=>callMethod(context, SLOT.REVOKE_OBJECT_PARAM,
                     [name], host.callerThread()))),

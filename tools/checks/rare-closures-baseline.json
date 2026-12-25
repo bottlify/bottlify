@@ -1429,9 +1429,6 @@
  "modules/core/src/layers/win32/msvcrt/byte-ranges.js": [
   "(anonymous)"
  ],
- "modules/core/src/layers/win32/msvcrt/cdecl.js": [
-  "passOn"
- ],
  "modules/core/src/layers/win32/msvcrt/convert.js": [
   "wideDigitValue"
  ],
@@ -1637,7 +1634,6 @@
   "handler",
   "handler",
   "isDialogMessageOf",
-  "sendToItem",
   "setFonts"
  ],
  "modules/core/src/layers/win32/user32/dlgdir.js": [
@@ -1726,7 +1722,6 @@
   "(anonymous)",
   "arrangeIconic",
   "arrangement",
-  "callWindowProc",
   "changeCase",
   "changeDisplaySettings",
   "childFromPoint",

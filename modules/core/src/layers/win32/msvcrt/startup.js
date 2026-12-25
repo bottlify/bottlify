@@ -212,7 +212,7 @@ export function createStartupFunctions(host){
      * @param {number} address @param {number} value
      */
     const intThrough = (address, value)=>{
-        if (wholeAddress(address) !== 0)
+        if (address !== 0)
         {
             guest.set32(address, value);
         }
@@ -346,7 +346,7 @@ export function createStartupFunctions(host){
             convention: /** @type {'cdecl'} */ ('cdecl'),
             /** @param {number[]} args */
             handler: ([out])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     globals.set(host.errnoName?.() ?? 'errno', EINVAL);
                     return EINVAL;
@@ -467,13 +467,11 @@ export function createStartupFunctions(host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([start, end])=>{
-                const first = wholeAddress(start);
-                const last = wholeAddress(end);
-                if (first === 0 || last <= first)
+                if (start === 0 || end <= start)
                 {
                     return 0;
                 }
-                const entries = tableEntries(first, last);
+                const entries = tableEntries(start, end);
                 // Whose call this is, read before the walk starts. Only the
                 // first initialiser runs while this handler holds the
                 // processor; the loop turns between them, and the rest would
@@ -495,13 +493,11 @@ export function createStartupFunctions(host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([start, end])=>{
-                const first = wholeAddress(start);
-                const last = wholeAddress(end);
-                if (first === 0 || last <= first)
+                if (start === 0 || end <= start)
                 {
                     return 0;
                 }
-                const entries = tableEntries(first, last);
+                const entries = tableEntries(start, end);
                 const asked = host.currentThread?.();
                 return entries.reduce(
                     (waiting, entry)=>waiting.then(
@@ -697,8 +693,8 @@ export function createStartupFunctions(host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([fn])=>{
-                onExit.push(wholeAddress(fn));
-                return wholeAddress(fn);
+                onExit.push(fn);
+                return fn;
             },
         },
 
@@ -708,7 +704,7 @@ export function createStartupFunctions(host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([fn])=>{
-                onExit.push(wholeAddress(fn));
+                onExit.push(fn);
                 return 0;
             },
         },
@@ -740,10 +736,10 @@ export function createStartupFunctions(host){
                 {
                     guest.copy(grown, begin, count * size);
                 }
-                pointerThrough(grown + count * size, wholeAddress(fn));
+                pointerThrough(grown + count * size, fn);
                 pointerThrough(pbegin, grown);
                 pointerThrough(pend, grown + (count + 1) * size);
-                return wholeAddress(fn);
+                return fn;
             },
         },
 

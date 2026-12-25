@@ -18,7 +18,6 @@
  * IM002 in the handle's diagnostics.
  */
 
-import { lowDword } from '../common/pointers.js';
 
 const SQL_SUCCESS = 0;
 const SQL_SUCCESS_WITH_INFO = 1;
@@ -245,9 +244,9 @@ export function createOdbcFunctions(host){
                 {
                     return SQL_INVALID_HANDLE;
                 }
-                if ((attribute | 0) === SQL_ATTR_ODBC_VERSION)
+                if (attribute === SQL_ATTR_ODBC_VERSION)
                 {
-                    held.version = lowDword(value);
+                    held.version = value;
                 }
                 return SQL_SUCCESS;
             },

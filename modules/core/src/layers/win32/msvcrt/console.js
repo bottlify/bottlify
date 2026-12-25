@@ -14,7 +14,6 @@
 import { encodeAnsi } from '../kernel32/locale.js';
 import { cdecl } from './cdecl.js';
 import { EINVAL } from './globals.js';
-import { wholeAddress } from '../common/pointers.js';
 
 const EOF = -1;
 const WEOF = 0xffff;
@@ -65,7 +64,7 @@ export function createConsoleFunctions({ guest, errno, put }){
             }, end),
             /** Its buffer's first character is the room, the second the length read. */
             [gets]: cdecl(`${type} *${gets}(${type} *buffer)`, ([buffer])=>{
-                const at = wholeAddress(buffer);
+                const at = buffer;
                 if (at === 0)
                 {
                     errno(EINVAL);
@@ -76,19 +75,19 @@ export function createConsoleFunctions({ guest, errno, put }){
             }),
             [`${gets}_s`]: cdecl(`errno_t ${gets}_s(${type} *buffer, size_t numberOfElements, `
                 + 'size_t *pSizeRead)', ([buffer, size, length])=>{
-                if (wholeAddress(buffer) === 0 || wholeAddress(size) === 0
-                    || wholeAddress(length) === 0)
+                if (buffer === 0 || size === 0
+                    || length === 0)
                 {
                     errno(EINVAL);
                     return EINVAL;
                 }
-                guest.fill(wholeAddress(buffer), 0, unit);
-                guest.setPtr(wholeAddress(length), 0);
+                guest.fill(buffer, 0, unit);
+                guest.setPtr(length, 0);
                 return 0;
             }),
             /** 0, or -1 with EINVAL for no text. */
             [puts]: cdecl(`int ${puts}(const ${type} *text)`, ([text])=>{
-                const at = wholeAddress(text);
+                const at = text;
                 if (at === 0)
                 {
                     errno(EINVAL);

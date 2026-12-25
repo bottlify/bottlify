@@ -148,7 +148,7 @@ function dataObject(p, formats){
     });
 }
 
-/** @param {{ system?: boolean }} [options] */
+/** @param {{ system?: boolean, pointerSize?: 4 | 8 }} [options] */
 function setup(options){
     const p = oleProcess(options);
     // The data cache and the default handler, as ole32 gives them to these.
@@ -611,41 +611,44 @@ test('conversion touches only the prefix and writes the flags back at their own 
     assert.equal(p.heap.live.size, before);
 });
 
-test('IsAccelerator matches a key message against the table, modifiers and all', async()=>{
-    const { p, run, fns } = setup();
-    assert.equal(argBytesOf(fns.IsAccelerator), 16);
-    p.user32.accelerators.set(0x700, [
-        { flags: FVIRTKEY, key: 0x70, command: 101 },
-        { flags: FVIRTKEY | FCONTROL, key: 0x53, command: 102 },
-        { flags: 0, key: 'q'.charCodeAt(0), command: 103 },
-        { flags: FALT, key: 'x'.charCodeAt(0), command: 104 },
-    ]);
-    const message = p.out(0, 28);
-    const command = p.out();
-    /** @param {number} kind @param {number} key @param {number} [lParam] */
-    const is = async(kind, key, lParam = 0)=>{
-        p.put(message + 4, kind);
-        p.put(message + 8, key);
-        p.put(message + 12, lParam);
-        p.put(command, 0xffff);
-        return run('IsAccelerator', [0x700, 4, message, command]);
-    };
-    assert.equal(await is(WM_KEYDOWN, 0x70), 1);
-    assert.equal(p.u16(command), 101);
-    assert.equal(await is(WM_KEYDOWN, 0x53), 0, 'Ctrl is not down');
-    p.user32.keysDown.add(0x11);
-    assert.equal(await is(WM_KEYDOWN, 0x53), 1);
-    assert.equal(p.u16(command), 102);
-    assert.equal(await is(WM_KEYDOWN, 0x70), 0, 'with Ctrl down the bare key is not it');
-    p.user32.keysDown.clear();
-    assert.equal(await is(WM_CHAR, 'q'.charCodeAt(0)), 1);
-    assert.equal(p.u16(command), 103);
-    assert.equal(await is(WM_CHAR, 'x'.charCodeAt(0)), 0, 'FALT without Alt');
-    assert.equal(await is(0x106, 'x'.charCodeAt(0), 0x20000000), 1, 'WM_SYSCHAR with Alt');
-    assert.equal(await is(0x200, 0x70), 0, 'not a key message');
-    assert.equal(await run('IsAccelerator', [0x700, 0, message, command]), 0, 'no entries');
-    assert.equal(await run('IsAccelerator', [0, 4, message, command]), 0);
-});
+for (const width of /** @type {const} */ ([4, 8]))
+{
+    test(`IsAccelerator matches a key message against the table (${width * 8} bits)`, async()=>{
+        const { p, run, fns } = setup({ pointerSize: width });
+        assert.equal(argBytesOf(fns.IsAccelerator), 16);
+        p.user32.accelerators.set(0x700, [
+            { flags: FVIRTKEY, key: 0x70, command: 101 },
+            { flags: FVIRTKEY | FCONTROL, key: 0x53, command: 102 },
+            { flags: 0, key: 'q'.charCodeAt(0), command: 103 },
+            { flags: FALT, key: 'x'.charCodeAt(0), command: 104 },
+        ]);
+        const message = p.out(0, 48);
+        const command = p.out();
+        /** @param {number} kind @param {number} key @param {number} [lParam] */
+        const is = async(kind, key, lParam = 0)=>{
+            p.put(message + width, kind);
+            p.put(message + 2 * width, key);
+            p.put(message + 3 * width, lParam);
+            p.put(command, 0xffff);
+            return run('IsAccelerator', [0x700, 4, message, command]);
+        };
+        assert.equal(await is(WM_KEYDOWN, 0x70), 1);
+        assert.equal(p.u16(command), 101);
+        assert.equal(await is(WM_KEYDOWN, 0x53), 0, 'Ctrl is not down');
+        p.user32.keysDown.add(0x11);
+        assert.equal(await is(WM_KEYDOWN, 0x53), 1);
+        assert.equal(p.u16(command), 102);
+        assert.equal(await is(WM_KEYDOWN, 0x70), 0, 'with Ctrl down the bare key is not it');
+        p.user32.keysDown.clear();
+        assert.equal(await is(WM_CHAR, 'q'.charCodeAt(0)), 1);
+        assert.equal(p.u16(command), 103);
+        assert.equal(await is(WM_CHAR, 'x'.charCodeAt(0)), 0, 'FALT without Alt');
+        assert.equal(await is(0x106, 'x'.charCodeAt(0), 0x20000000), 1, 'WM_SYSCHAR with Alt');
+        assert.equal(await is(0x200, 0x70), 0, 'not a key message');
+        assert.equal(await run('IsAccelerator', [0x700, 0, message, command]), 0, 'no entries');
+        assert.equal(await run('IsAccelerator', [0, 4, message, command]), 0);
+    });
+}
 
 test('OleTranslateAccelerator hands a match to the frame and answers S_FALSE otherwise',
     async()=>{

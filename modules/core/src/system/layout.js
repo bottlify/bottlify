@@ -37,7 +37,7 @@
 
 /**
  * @typedef {'u8' | 'i8' | 'u16' | 'i16' | 'u32' | 'i32' | 'f32' | 'u64' | 'i64' | 'f64'
- *     | 'ptr' | 'handle' | 'iptr' | 'tchar'} Scalar
+ *     | 'ptr' | 'handle' | 'iptr' | 'uptr' | 'tchar'} Scalar
  * @typedef {readonly [string | null, Scalar | Layout]
  *     | readonly [string | null, Scalar | Layout, number]} Declared
  * @typedef {Readonly<Record<string, number>> & { readonly SIZE: number }} Table
@@ -48,12 +48,9 @@
  * @typedef {import('./port.js').Port} Port
  */
 
-/**
- * The bytes of each scalar kind; `ptr`, `handle` and `iptr` are the width's,
- * `tchar` the text's.
- */
+/** The bytes of each scalar kind; `ptr`, `handle`, `iptr` and `uptr` are the width's. */
 const BYTES = Object.freeze({ u8: 1, i8: 1, u16: 2, i16: 2, u32: 4, i32: 4, f32: 4,
-    u64: 8, i64: 8, f64: 8, ptr: 0, handle: 0, iptr: 0, tchar: 0 });
+    u64: 8, i64: 8, f64: 8, ptr: 0, handle: 0, iptr: 0, uptr: 0, tchar: 0 });
 
 /** @param {Scalar} kind @param {4 | 8} width @param {1 | 2} unit */
 const scalarSize = (kind, width, unit)=>(kind === 'tchar' ? unit : BYTES[kind] || width);
@@ -261,6 +258,10 @@ export function read(port, address, table, name){
                 ? port.u32(at) + port.i32(at + 4) * 2 ** 32 : port.i32(at);
             return Number.isSafeInteger(value) ? value : port.i64(at);
         }
+        case 'uptr': {
+            const value = port.u32(at) + (size === 8 ? port.u32(at + 4) * 2 ** 32 : 0);
+            return Number.isSafeInteger(value) ? value : port.u64(at);
+        }
         case 'f32': return port.f32(at);
         case 'f64': return port.f64(at);
         case 'u64': return port.u64(at);
@@ -326,7 +327,7 @@ export function write(port, address, table, name, value){
             }
             return;
         }
-        case 'iptr': {
+        case 'iptr': case 'uptr': {
             if (typeof value === 'bigint' && size === 8)
             {
                 port.set64(at, value);

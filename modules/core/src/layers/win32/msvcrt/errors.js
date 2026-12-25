@@ -14,7 +14,6 @@
 
 import { twins } from './cdecl.js';
 import { EINVAL } from './globals.js';
-import { wholeAddress } from '../common/pointers.js';
 
 /** @typedef {import('../common/text.js').Text} Text */
 
@@ -83,17 +82,17 @@ export function createErrorFunctions(host){
      * @param {Text} characters @param {number} buffer @param {number} room @param {string} text
      */
     const stored = (characters, buffer, room, text)=>{
-        if (wholeAddress(buffer) === 0 || room >>> 0 === 0)
+        if (buffer === 0 || room === 0)
         {
             host.setErrno(EINVAL);
             return EINVAL;
         }
-        characters.write(wholeAddress(buffer), text, room >>> 0);
+        characters.write(buffer, text, room);
         return 0;
     };
     /** `_strerror`'s: the program's words if it gave any, and what its errno says. */
     const reported = (/** @type {Text} */ characters, /** @type {number} */ words)=>{
-        const given = characters.optional(wholeAddress(words), LONGEST_WORDS);
+        const given = characters.optional(words, LONGEST_WORDS);
         return `${given ? `${given}: ` : ''}${messageOf(host.errno())}\n`;
     };
 
@@ -108,7 +107,7 @@ export function createErrorFunctions(host){
         convention: /** @type {'cdecl'} */ ('cdecl'),
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [pointer])=>{
-            if (wholeAddress(pointer) === 0)
+            if (pointer === 0)
             {
                 return EINVAL;
             }
@@ -127,7 +126,7 @@ export function createErrorFunctions(host){
         convention: /** @type {'cdecl'} */ ('cdecl'),
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [value])=>{
-            write(value | 0);
+            write(value);
             return 0;
         },
     });

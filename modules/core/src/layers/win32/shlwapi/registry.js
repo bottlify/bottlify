@@ -14,7 +14,6 @@
  */
 
 import { u32Of } from './text.js';
-import { wholeAddress } from '../common/pointers.js';
 import { signed } from '../../../system/signature.js';
 
 const ERROR_SUCCESS = 0;
@@ -207,7 +206,7 @@ export function createRegistryHelpers(host){
     const getBool = width=>({
         /** @param {number[]} args */
         handler: ([subKey, value, ignoreUser, fallback])=>{
-            const roots = (ignoreUser | 0) !== 0
+            const roots = ignoreUser !== 0
                 ? [HKEY_LOCAL_MACHINE] : [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE];
             for (const root of roots)
             {
@@ -215,10 +214,10 @@ export function createRegistryHelpers(host){
                 if (read?.found)
                 {
                     const answer = booleanOf(read.type, read.data, width === 'W');
-                    return answer === null ? (fallback | 0) !== 0 ? 1 : 0 : answer ? 1 : 0;
+                    return answer === null ? fallback !== 0 ? 1 : 0 : answer ? 1 : 0;
                 }
             }
-            return (fallback | 0) !== 0 ? 1 : 0;
+            return fallback !== 0 ? 1 : 0;
         },
     });
 
@@ -241,7 +240,7 @@ export function createRegistryHelpers(host){
         /** @param {number[]} args */
         handler: ([key, subKey, value, mode])=>{
             const name = `SHOpenRegStream2${width}`;
-            if (((mode >>> 0) & (STGM_WRITE | STGM_READWRITE)) !== 0)
+            if ((mode & (STGM_WRITE | STGM_READWRITE)) !== 0)
             {
                 if (!refusedWrite)
                 {
@@ -299,7 +298,7 @@ export function createRegistryHelpers(host){
         {
             return ERROR_CALL_NOT_IMPLEMENTED;
         }
-        const room = (sizeOut >>> 0) === 0 ? 0 : guest.u32(wholeAddress(sizeOut));
+        const room = sizeOut === 0 ? 0 : guest.u32(sizeOut);
         const scratch = host.allocate(8);
         if (!scratch)
         {
@@ -339,15 +338,15 @@ export function createRegistryHelpers(host){
                     return status === ERROR_SUCCESS ? ERROR_CALL_NOT_IMPLEMENTED : status;
                 }
                 const needed = Math.max(stored, length * unit);
-                if ((typeOut >>> 0) !== 0)
+                if (typeOut !== 0)
                 {
                     guest.set32(typeOut, REG_SZ);
                 }
-                if ((sizeOut >>> 0) !== 0)
+                if (sizeOut !== 0)
                 {
                     guest.set32(sizeOut, needed);
                 }
-                if ((data >>> 0) === 0)
+                if (data === 0)
                 {
                     return ERROR_SUCCESS;
                 }
@@ -389,8 +388,8 @@ export function createRegistryHelpers(host){
     const getUSValue = width=>({
         /** @param {number[]} args */
         handler: ([subKey, value, typeOut, data, sizeOut, ignoreUser, fallback, fallbackSize])=>{
-            const room = (sizeOut >>> 0) !== 0 ? guest.u32(wholeAddress(sizeOut)) : 0;
-            const roots = (ignoreUser | 0) !== 0
+            const room = sizeOut !== 0 ? guest.u32(sizeOut) : 0;
+            const roots = ignoreUser !== 0
                 ? [HKEY_LOCAL_MACHINE] : [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE];
             for (const root of roots)
             {
@@ -399,15 +398,15 @@ export function createRegistryHelpers(host){
                 {
                     continue;
                 }
-                if ((typeOut >>> 0) !== 0)
+                if (typeOut !== 0)
                 {
                     guest.set32(typeOut, found.type);
                 }
-                if ((sizeOut >>> 0) !== 0)
+                if (sizeOut !== 0)
                 {
                     guest.set32(sizeOut, found.data.length);
                 }
-                if ((data >>> 0) === 0)
+                if (data === 0)
                 {
                     return ERROR_SUCCESS;
                 }
@@ -418,10 +417,10 @@ export function createRegistryHelpers(host){
                 guest.setBytes(data, found.data);
                 return ERROR_SUCCESS;
             }
-            if ((fallback >>> 0) !== 0 && (fallbackSize >>> 0) !== 0 && (sizeOut >>> 0) !== 0
-                && (data >>> 0) !== 0)
+            if (fallback !== 0 && fallbackSize !== 0 && sizeOut !== 0
+                && data !== 0)
             {
-                guest.copy(data, wholeAddress(fallback), Math.min(fallbackSize >>> 0, room));
+                guest.copy(data, fallback, Math.min(fallbackSize, room));
                 return ERROR_SUCCESS;
             }
             return ERROR_FILE_NOT_FOUND;
@@ -562,16 +561,16 @@ export function createRegistryHelpers(host){
     const clsidKey = width=>({
         /** @param {number[]} args */
         handler: ([guid, value, user, create, out])=>{
-            if ((guid >>> 0) === 0 || (out >>> 0) === 0)
+            if (guid === 0 || out === 0)
             {
                 return E_INVALIDARG;
             }
-            const sub = (value >>> 0) !== 0 ? guest.text(wholeAddress(value), width === 'W', 0x1000)
+            const sub = value !== 0 ? guest.text(value, width === 'W', 0x1000)
                 : '';
             const named = guest.guid(guid);
             const path = `${CLSID_SETTINGS}${named}` + (sub ? `\\${sub}` : '');
-            const key = keyAt((user | 0) !== 0 ? HKEY_CURRENT_USER : HKEY_LOCAL_MACHINE, path,
-                (create | 0) !== 0);
+            const key = keyAt(user !== 0 ? HKEY_CURRENT_USER : HKEY_LOCAL_MACHINE, path,
+                create !== 0);
             guest.setPtr(out, key);
             return key === 0 ? E_FAIL : S_OK;
         },
@@ -587,7 +586,7 @@ export function createRegistryHelpers(host){
             const read = readValue('W', key, 0, value, 0x200);
             if (!read?.found || (read.type !== REG_SZ && read.type !== REG_EXPAND_SZ))
             {
-                return fallback | 0;
+                return fallback;
             }
             let text = '';
             for (let at = 0; at + 1 < read.data.length; at += 2)
@@ -600,7 +599,7 @@ export function createRegistryHelpers(host){
                 text += String.fromCharCode(code);
             }
             const number = /^\s*([-+]?\d+)/.exec(text);
-            return number ? Number.parseInt(number[1], 10) | 0 : fallback | 0;
+            return number ? Number.parseInt(number[1], 10) | 0 : fallback;
         },
     };
 
@@ -707,7 +706,7 @@ export function createRegistryHelpers(host){
             sig: 'HRESULT AssocCreate(CLSID clsid, REFIID riid, void **ppv)',
             /** @param {number[]} args */
             handler: args=>{
-                const out = wholeAddress(args[5]);
+                const out = args[5];
                 if (out === 0)
                 {
                     return E_INVALIDARG;
@@ -735,8 +734,8 @@ export function createRegistryHelpers(host){
             sig: 'BOOL AssocIsDangerous(LPCWSTR pszAssoc)',
             /** @param {number[]} args */
             handler: ([pointer])=>{
-                const text = wholeAddress(pointer) === 0 ? null
-                    : guest.wstr(wholeAddress(pointer), 0x100 * 2) ?? null;
+                const text = pointer === 0 ? null
+                    : guest.wstr(pointer, 0x100 * 2) ?? null;
                 if (text === null || text === '')
                 {
                     return 0;

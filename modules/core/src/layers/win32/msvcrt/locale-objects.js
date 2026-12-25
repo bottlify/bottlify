@@ -164,7 +164,7 @@ export function createLocaleObjects(host, universal = false){
         ...Object.fromEntries([
             ...named('_get_current_locale', name=>cdecl(`_locale_t ${name}(void)`, made, 0)),
             ...named('_free_locale', name=>cdecl(`void ${name}(_locale_t locale)`,
-                ([object])=>released(wholeAddress(object)), 0)),
+                ([object])=>released(object), 0)),
         ]),
         ...twins({ ansi: guest.A, utf16: guest.W }, {
             '_create_locale _wcreate_locale': {

@@ -146,7 +146,7 @@ export function createDpiFunctions(state, host){
         GetWindowDpiAwarenessContext: {
             sig: 'DPI_AWARENESS_CONTEXT GetWindowDpiAwarenessContext(HWND)',
             /** @param {number[]} args */
-            handler: ([hwnd])=>(host.isWindow(hwnd >>> 0) ? KINDS[processKind()].value : 0),
+            handler: ([hwnd])=>(host.isWindow(hwnd) ? KINDS[processKind()].value : 0),
         },
 
         AreDpiAwarenessContextsEqual: {
@@ -186,7 +186,7 @@ export function createDpiFunctions(state, host){
         GetDpiForWindow: {
             sig: 'UINT GetDpiForWindow(HWND)',
             /** @param {number[]} args */
-            handler: ([hwnd])=>(host.isWindow(hwnd >>> 0) ? STANDARD_DPI : 0),
+            handler: ([hwnd])=>(host.isWindow(hwnd) ? STANDARD_DPI : 0),
         },
     };
 }

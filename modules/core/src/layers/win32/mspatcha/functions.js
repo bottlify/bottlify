@@ -716,11 +716,10 @@ export function createMspatchaFunctions(host){
             handler: ([address, size, ...rest])=>{
                 const api = 'GetFilePatchSignatureByBuffer';
                 const thread = host.callerThread();
-                const length = size >>> 0;
                 const tables = new ByteRange(guest.run);
                 try
                 {
-                    const input = new PatchRegion(guest, address, length, tables);
+                    const input = new PatchRegion(guest, address, size, tables);
                     if ((rest[0] & PE_FIXES) !== PE_FIXES && isPe32(input))
                     {
                         return sign(api, null, rest, false, thread);
@@ -738,7 +737,7 @@ export function createMspatchaFunctions(host){
                     tables.dispose();
                 }
                 const digest = digestFor(rest);
-                guest.foldBytes(address, length, digestPart, digest);
+                guest.foldBytes(address, size, digestPart, digest);
                 return sign(api, digest.finish(), rest, false, thread);
             },
         },

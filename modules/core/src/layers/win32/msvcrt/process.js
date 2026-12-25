@@ -20,9 +20,9 @@
  */
 
 import { createRefusals } from '../common/refusal.js';
-import { cdecl, variadic, VARIADIC_SLOTS } from './cdecl.js';
+import { cdecl } from './cdecl.js';
 import { EBADF, ECHILD, EINVAL, ENOENT } from './globals.js';
-import { lowDword, wholeAddress } from '../common/pointers.js';
+import { lowDword } from '../common/pointers.js';
 
 /** The signals msvcrt.dll keeps a handler for; any other number is EINVAL. */
 const SIGNALS = new Set([
@@ -170,27 +170,6 @@ export function createProcessFunctions(host){
         return 0;
     };
 
-    /**
-     * The pointers from `at` up to the first NULL, each read by `read`.
-     *
-     * @param {(index: number) => number} read
-     * @param {number} most
-     */
-    const untilNull = (read, most)=>{
-        /** @type {number[]} */
-        const found = [];
-        for (let index = 0; index < most; index++)
-        {
-            const value = wholeAddress(read(index));
-            if (value === 0)
-            {
-                break;
-            }
-            found.push(value);
-        }
-        return found;
-    };
-
     // Standalone hosts without managed thread blocks retain the old
     // allocator contract. A process with a TEB needs no second index.
     /** @type {Map<any, number> | undefined} */
@@ -235,17 +214,15 @@ export function createProcessFunctions(host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([signal, action])=>{
-                const number = signal | 0;
-                const given = wholeAddress(action);
-                if (!SIGNALS.has(number) || given === SIG_SGE || given === SIG_ACK)
+                if (!SIGNALS.has(signal) || action === SIG_SGE || action === SIG_ACK)
                 {
                     host.errno(EINVAL);
                     // A pointer of -1, whole at the process's width.
                     return host.guest?.pointerSize === 8 ? BigInt.asUintN(64, -1n) : SIG_ERR;
                 }
-                const previous = handlers.get(number) ?? 0;
-                handlers.set(number, given);
-                return wholeAddress(previous);
+                const previous = handlers.get(signal) ?? 0;
+                handlers.set(signal, action);
+                return previous;
             },
         },
 
@@ -261,13 +238,12 @@ export function createProcessFunctions(host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: async([signal])=>{
-                const number = signal | 0;
-                if (!SIGNALS.has(number))
+                if (!SIGNALS.has(signal))
                 {
                     host.errno(EINVAL);
                     return 0xffffffff;
                 }
-                const action = handlers.get(number) ?? 0;
+                const action = handlers.get(signal) ?? 0;
                 if (action === SIG_IGN)
                     return 0;
                 if (action === 0)
@@ -278,13 +254,13 @@ export function createProcessFunctions(host){
                 }
                 if (!host.callGuest)
                     throw new Error('raise: no way into guest code to run a signal handler');
-                handlers.set(number, 0);
-                const args = number === SIGFPE ? [number, FPE_EXPLICITGEN] : [number];
+                handlers.set(signal, 0);
+                const args = signal === SIGFPE ? [signal, FPE_EXPLICITGEN] : [signal];
                 // A signal an exception raises sees no exception's pointers
                 // while its handler runs: there was none, raise is a call.
                 const thread = host.currentThread?.() ?? null;
                 const teb = thread?.tebAddress;
-                const pointers = EXCEPTION_SIGNALS.has(number) ? exceptionPointers(thread) : 0;
+                const pointers = EXCEPTION_SIGNALS.has(signal) ? exceptionPointers(thread) : 0;
                 const { guest } = host;
                 const kept = pointers === 0 || !guest ? 0 : guest.ptr(pointers);
                 if (pointers !== 0)
@@ -316,7 +292,7 @@ export function createProcessFunctions(host){
             sig: 'int system(const char *command)',
             convention: 'cdecl',
             /** @param {number[]} args */
-            handler: ([command])=>(wholeAddress(command) === 0 ? 0 : noInterpreter.handler()),
+            handler: ([command])=>(command === 0 ? 0 : noInterpreter.handler()),
         },
 
         /**
@@ -352,9 +328,9 @@ export function createProcessFunctions(host){
                     return failed(ECHILD);
                 }
                 return host.ended(made).then(code=>{
-                    if (wholeAddress(status) !== 0)
+                    if (status !== 0)
                     {
-                        host.guest?.set32(wholeAddress(status), code);
+                        host.guest?.set32(status, code);
                     }
                     host.closeHandle?.(process);
                     return process;
@@ -383,17 +359,17 @@ export function createProcessFunctions(host){
         const given = form.endsWith('e');
         /** @param {number} mode @param {number} image @param {number[]} args @param {number} at */
         const start = (mode, image, args, at)=>{
-            if ((mode >>> 0) >= SPAWN_MODES || wholeAddress(image) === 0)
+            if ((mode >>> 0) >= SPAWN_MODES || image === 0)
             {
                 return failed(EINVAL);
             }
-            const variables = wholeAddress(at) === 0 ? null : Object.fromEntries(
+            const variables = at === 0 ? null : Object.fromEntries(
                 pointersAt(at).map(each=>read(each)).map(text=>{
                     // A name may begin with `=`: a drive's own directory.
                     const cut = text.indexOf('=', 1);
                     return [text.slice(0, cut), text.slice(cut + 1)];
                 }));
-            return spawn(mode >>> 0, read(wholeAddress(image)), args.map(each=>read(each)),
+            return spawn(mode >>> 0, read(image), args.map(each=>read(each)),
                 variables);
         };
         const head = `intptr_t ${name}(${spawns ? 'int mode, ' : ''}const ${type} *cmdname, const `
@@ -408,26 +384,25 @@ export function createProcessFunctions(host){
                     return start(mode, image, pointersAt(argv), envp);
                 }, -1)];
         }
-        return [name, { ...variadic(`${head} *arg0, ...)`, (args, rest)=>{
-            const [mode, image, first] = split(args);
-            const list = untilNull(index=>(index === 0 ? first : rest.pointer(index - 1)),
-                VARIADIC_SLOTS);
+        return [name, cdecl(`${head} *arg0, ...)`, args=>{
+            const [mode, image, first, rest] = split(args);
+            const list = first === 0 ? [] : [first, ...pointersAt(rest)];
             // The environment is past the NULL the arguments end in.
-            return start(mode, image, list, given ? rest.pointer(list.length) : 0);
-        }, VARIADIC_SLOTS - 1), noRoom: -1 }];
+            return start(mode, image, list, given && guest
+                ? guest.ptr(rest + list.length * guest.pointerSize) : 0);
+        }, -1)];
     };
     /** An array of pointers up to its NULL. @param {number} at */
     const pointersAt = at=>{
         /** @type {number[]} */
         const found = [];
-        const from = wholeAddress(at);
-        if (from !== 0 && guest)
+        if (at !== 0 && guest)
         {
-            let value = guest.ptr(from);
+            let value = guest.ptr(at);
             while (value !== 0 && found.length < MOST_ARGUMENTS)
             {
                 found.push(value);
-                value = guest.ptr(from + found.length * guest.pointerSize);
+                value = guest.ptr(at + found.length * guest.pointerSize);
             }
         }
         return found;

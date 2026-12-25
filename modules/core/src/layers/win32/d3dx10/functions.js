@@ -532,8 +532,7 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
                     {
                         return E_FAIL;
                     }
-                    const address = wholeAddress(data);
-                    const plan = process({ at: address, size: size >>> 0, borrowed: true }, work);
+                    const plan = process({ at: data, size, borrowed: true }, work);
                     if (typeof plan === 'number')
                     {
                         return plan;
@@ -579,7 +578,7 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
                     file.users++;
                     try
                     {
-                        return await makeObject(file.plan, wholeAddress(object),
+                        return await makeObject(file.plan, object,
                             host.currentThread?.());
                     }
                     finally
@@ -967,7 +966,7 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
         [`${prefix}CheckVersion`]: {
             sig: 'BOOL D3DX10CheckVersion(UINT D3DSdkVersion, UINT D3DX10SdkVersion)',
             /** @param {number[]} args */
-            handler: ([d3d, d3dx])=>((d3d >>> 0) === profile.sdk && (d3dx >>> 0) === version
+            handler: ([d3d, d3dx])=>(d3d === profile.sdk && d3dx === version
                 ? 1 : 0),
         },
         /** A texture from an image in memory, a file or a resource, or a view of one. */
@@ -1010,8 +1009,8 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
             /** @param {number[]} args */
             handler: ([data, size, pump, infoAt, hr])=>imageInfo(
                 `${prefix}GetImageInfoFromMemory`,
-                { kind: 'Memory', args: [wholeAddress(data), size >>> 0] }, wholeAddress(pump),
-                wholeAddress(infoAt), wholeAddress(hr)),
+                { kind: 'Memory', args: [data, size] }, pump,
+                infoAt, hr),
         },
         ...Object.fromEntries([false, true].map(wide=>{
             const api = `${prefix}GetImageInfoFromFile${wide ? 'W' : 'A'}`;
@@ -1019,8 +1018,8 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
                 sig: 'HRESULT D3DX10GetImageInfoFromFile(LPCTSTR pSrcFile, ID3DX10ThreadPump*, '
                     + 'D3DX10_IMAGE_INFO *pSrcInfo, HRESULT *pHResult)',
                 handler: (/** @type {number[]} */ [file, pump,
-                    infoAt, hr])=>imageInfo(api, { kind: 'File', wide, args: [wholeAddress(file)] },
-                    wholeAddress(pump), wholeAddress(infoAt), wholeAddress(hr)) }];
+                    infoAt, hr])=>imageInfo(api, { kind: 'File', wide, args: [file] },
+                    pump, infoAt, hr) }];
         })),
         ...Object.fromEntries([false, true].map(wide=>{
             const api = `${prefix}GetImageInfoFromResource${wide ? 'W' : 'A'}`;
@@ -1038,8 +1037,8 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
                 + 'ID3DX10DataProcessor **ppDataProcessor)',
             /** @param {number[]} args */
             handler: ([infoAt, out])=>(out === 0 ? E_INVALIDARG
-                : infoProcessor(`${prefix}CreateAsyncTextureInfoProcessor`, wholeAddress(infoAt),
-                    wholeAddress(out))),
+                : infoProcessor(`${prefix}CreateAsyncTextureInfoProcessor`, infoAt,
+                    out)),
         },
         ...Object.fromEntries([false, true].map(view=>{
             const api = `${prefix}CreateAsync${view ? 'ShaderResourceView' : 'Texture'}`
@@ -1050,8 +1049,8 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
                 handler: (/** @type {number[]} */ [device, info,
                     out])=>
                     (device === 0 || out === 0 || !host.heap ? E_INVALIDARG
-                        : textureProcessor(api, wholeAddress(device), view,
-                            loadInfoAt(wholeAddress(info)), wholeAddress(out))) }];
+                        : textureProcessor(api, device, view,
+                            loadInfoAt(info), out)) }];
         })),
         [`${prefix}CompileFromMemory`]: {
             sig: 'HRESULT D3DX10CompileFromMemory(LPCSTR pSrcData, SIZE_T SrcDataLen, '

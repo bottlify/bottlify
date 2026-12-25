@@ -250,7 +250,7 @@ export function createBcryptFunctions(host){
      */
     const crypt = (args, encrypting)=>{
         const [key, input, inputLength, , iv, ivLength, output, room, result, flags] = args;
-        const held = keys.get(key >>> 0);
+        const held = keys.get(key);
         if (!held)
         {
             return STATUS_INVALID_HANDLE;
@@ -542,9 +542,9 @@ export function createBcryptFunctions(host){
                 + 'PUCHAR pbOutput, ULONG cbOutput, ULONG *pcbResult, ULONG dwFlags)',
             /** @param {number[]} args */
             handler: ([object, property, output, room, result])=>{
-                const key = keys.get(object >>> 0);
-                const name = algorithms.get(object >>> 0)?.name
-                    ?? hashes.get(object >>> 0)?.algorithm ?? (key ? 'AES' : undefined);
+                const key = keys.get(object);
+                const name = algorithms.get(object)?.name
+                    ?? hashes.get(object)?.algorithm ?? (key ? 'AES' : undefined);
                 if (name === undefined)
                 {
                     return STATUS_INVALID_HANDLE;
@@ -570,7 +570,7 @@ export function createBcryptFunctions(host){
                     case 'HashBlockLength': value = hash ? HASH_BLOCK : undefined; break;
                     case 'BlockLength': value = aes ? AES_BLOCK : undefined; break;
                     case 'ChainingMode':
-                        value = aes ? key?.chaining ?? algorithms.get(object >>> 0)?.chaining
+                        value = aes ? key?.chaining ?? algorithms.get(object)?.chaining
                             : undefined;
                         break;
                     case 'KeyLength': value = key ? key.secret.used * 8 : undefined; break;
@@ -587,7 +587,7 @@ export function createBcryptFunctions(host){
                 {
                     return STATUS_SUCCESS;
                 }
-                if ((room >>> 0) < length)
+                if (room < length)
                 {
                     return STATUS_BUFFER_TOO_SMALL;
                 }
@@ -600,8 +600,8 @@ export function createBcryptFunctions(host){
                 {
                     // BCRYPT_KEY_LENGTHS_STRUCT, in bits.
                     guest.set32(output, 128);
-                    guest.set32(wholeAddress(output) + 4, 256);
-                    guest.set32(wholeAddress(output) + 8, 64);
+                    guest.set32(output + 4, 256);
+                    guest.set32(output + 8, 64);
                 }
                 else
                 {
@@ -622,7 +622,7 @@ export function createBcryptFunctions(host){
                 + 'PUCHAR pbSecret, ULONG cbSecret, ULONG dwFlags)',
             /** @param {number[]} args */
             handler: ([algorithm, out, , , secret, secretLength])=>{
-                const opened = algorithms.get(algorithm >>> 0);
+                const opened = algorithms.get(algorithm);
                 if (!opened || !HASHES.has(opened.name))
                 {
                     return STATUS_INVALID_HANDLE;
@@ -638,7 +638,7 @@ export function createBcryptFunctions(host){
                     if (opened.hmac)
                     {
                         outer = new SharedBlock(guest.run, HASH_BLOCK);
-                        startHmac(opened.name, digest, secret, secretLength >>> 0, outer.bytes);
+                        startHmac(opened.name, digest, secret, secretLength, outer.bytes);
                     }
                     const made = handle();
                     guest.setPtr(out, made);
@@ -661,14 +661,14 @@ export function createBcryptFunctions(host){
                 + 'ULONG cbInput, ULONG dwFlags)',
             /** @param {number[]} args */
             handler: ([hash, input, length])=>{
-                const held = hashes.get(hash >>> 0);
+                const held = hashes.get(hash);
                 if (!held || held.finished)
                 {
                     return STATUS_INVALID_HANDLE;
                 }
-                if ((length >>> 0) > 0)
+                if (length > 0)
                 {
-                    guest.foldBytes(input, length >>> 0, feedDigest, held.digest);
+                    guest.foldBytes(input, length, feedDigest, held.digest);
                 }
                 return STATUS_SUCCESS;
             },
@@ -683,12 +683,12 @@ export function createBcryptFunctions(host){
                 + 'ULONG cbOutput, ULONG dwFlags)',
             /** @param {number[]} args */
             handler: ([hash, output, length])=>{
-                const held = hashes.get(hash >>> 0);
+                const held = hashes.get(hash);
                 if (!held || held.finished)
                 {
                     return STATUS_INVALID_HANDLE;
                 }
-                if ((length >>> 0) !== digestLength(held.algorithm) || !output)
+                if (length !== digestLength(held.algorithm) || !output)
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
@@ -715,7 +715,7 @@ export function createBcryptFunctions(host){
                 + 'ULONG dwFlags)',
             /** @param {number[]} args */
             handler: ([hash, out])=>{
-                const held = hashes.get(hash >>> 0);
+                const held = hashes.get(hash);
                 if (!held || held.finished)
                 {
                     return STATUS_INVALID_HANDLE;
@@ -741,7 +741,7 @@ export function createBcryptFunctions(host){
                 + 'PUCHAR pbInput, ULONG cbInput, ULONG dwFlags)',
             /** @param {number[]} args */
             handler: ([object, property, input, length])=>{
-                const target = keys.get(object >>> 0) ?? algorithms.get(object >>> 0);
+                const target = keys.get(object) ?? algorithms.get(object);
                 if (!target)
                 {
                     return STATUS_INVALID_HANDLE;
@@ -755,7 +755,7 @@ export function createBcryptFunctions(host){
                 {
                     return STATUS_NOT_SUPPORTED;
                 }
-                const mode = guest.text(input, true, length >>> 0, true)
+                const mode = guest.text(input, true, length, true)
                     .split('\0')[0];
                 if (!CHAINING_MODES.has(mode))
                 {
@@ -776,7 +776,7 @@ export function createBcryptFunctions(host){
                 + 'PUCHAR pbSecret, ULONG cbSecret, ULONG dwFlags)',
             /** @param {number[]} args */
             handler: ([algorithm, out, , , secret, secretLength])=>{
-                const opened = algorithms.get(algorithm >>> 0);
+                const opened = algorithms.get(algorithm);
                 if (!opened || opened.chaining === undefined)
                 {
                     return STATUS_INVALID_HANDLE;
@@ -797,7 +797,7 @@ export function createBcryptFunctions(host){
                 + 'ULONG dwFlags)',
             /** @param {number[]} args */
             handler: ([key, out])=>{
-                const held = keys.get(key >>> 0);
+                const held = keys.get(key);
                 if (!held)
                 {
                     return STATUS_INVALID_HANDLE;
@@ -828,7 +828,7 @@ export function createBcryptFunctions(host){
                 + 'ULONG dwFlags)',
             /** @param {number[]} args */
             handler: ([algorithm, wrapping, type, out, , , input, inputLength])=>{
-                const opened = algorithms.get(algorithm >>> 0);
+                const opened = algorithms.get(algorithm);
                 if (!opened || opened.chaining === undefined)
                 {
                     return STATUS_INVALID_HANDLE;
@@ -864,7 +864,7 @@ export function createBcryptFunctions(host){
                 + 'ULONG dwFlags)',
             /** @param {number[]} args */
             handler: ([key, wrapping, type, output, room, result])=>{
-                const held = keys.get(key >>> 0);
+                const held = keys.get(key);
                 if (!held)
                 {
                     return STATUS_INVALID_HANDLE;
@@ -884,7 +884,7 @@ export function createBcryptFunctions(host){
                 {
                     return STATUS_SUCCESS;
                 }
-                if ((room >>> 0) < length)
+                if (room < length)
                 {
                     return STATUS_BUFFER_TOO_SMALL;
                 }
@@ -920,12 +920,12 @@ export function createBcryptFunctions(host){
             sig: 'NTSTATUS BCryptDestroyKey(BCRYPT_KEY_HANDLE hKey)',
             /** @param {number[]} args */
             handler: ([key])=>{
-                const held = keys.get(key >>> 0);
+                const held = keys.get(key);
                 if (!held)
                 {
                     return STATUS_INVALID_HANDLE;
                 }
-                keys.delete(key >>> 0);
+                keys.delete(key);
                 if (!keys.size)
                 {
                     spare?.dispose();
@@ -940,12 +940,12 @@ export function createBcryptFunctions(host){
             sig: 'NTSTATUS BCryptDestroyHash(BCRYPT_HASH_HANDLE hHash)',
             /** @param {number[]} args */
             handler: ([hash])=>{
-                const held = hashes.get(hash >>> 0);
+                const held = hashes.get(hash);
                 if (!held)
                 {
                     return STATUS_INVALID_HANDLE;
                 }
-                hashes.delete(hash >>> 0);
+                hashes.delete(hash);
                 held.outer?.release();
                 return STATUS_SUCCESS;
             },
@@ -955,7 +955,7 @@ export function createBcryptFunctions(host){
             sig: 'NTSTATUS BCryptCloseAlgorithmProvider(BCRYPT_ALG_HANDLE hAlgorithm, '
                 + 'ULONG dwFlags)',
             /** @param {number[]} args */
-            handler: ([algorithm])=>(algorithms.delete(algorithm >>> 0)
+            handler: ([algorithm])=>(algorithms.delete(algorithm)
                 ? STATUS_SUCCESS : STATUS_INVALID_HANDLE),
         },
 
@@ -974,8 +974,8 @@ export function createBcryptFunctions(host){
             /** @param {number[]} args */
             handler: ([generator, buffer, count, flags])=>{
                 const system = (flags & BCRYPT_USE_SYSTEM_PREFERRED_RNG) !== 0;
-                const named = (generator >>> 0) === BCRYPT_RNG_ALG_HANDLE
-                    || RNG_ALGORITHMS.has(algorithms.get(generator >>> 0)?.name ?? '');
+                const named = generator === BCRYPT_RNG_ALG_HANDLE
+                    || RNG_ALGORITHMS.has(algorithms.get(generator)?.name ?? '');
                 if (system ? generator !== 0 : !named)
                 {
                     return system ? STATUS_INVALID_PARAMETER : STATUS_INVALID_HANDLE;
@@ -988,7 +988,7 @@ export function createBcryptFunctions(host){
                 {
                     return STATUS_SUCCESS;
                 }
-                writeRandom(host.guest, buffer, count >>> 0);
+                writeRandom(host.guest, buffer, count);
                 return STATUS_SUCCESS;
             },
         },
@@ -1008,7 +1008,7 @@ export function createBcryptPrimitivesFunctions(host){
             sig: 'BOOL ProcessPrng(PBYTE pbData, SIZE_T cbData)',
             /** @param {number[]} args */
             handler: ([buffer, count])=>{
-                writeRandom(host.guest, buffer, count >>> 0);
+                writeRandom(host.guest, buffer, count);
                 return 1;
             },
         },

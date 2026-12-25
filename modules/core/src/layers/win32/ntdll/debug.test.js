@@ -51,9 +51,10 @@ function setup({ teb = TEB } = {}){
         crt: {
             // Stands in for the runtime's formatter: the format with its one
             // %d replaced, which is all these tests hand it.
-            _snprintf: { handler: (/** @type {number[]} */ [buffer, count, format, value])=>{
+            _snprintf: { handler: (/** @type {number[]} */ [buffer, count, format, list])=>{
                 printed.push([count]);
-                const text = readCString(format, 256).replace('%d', String(value | 0));
+                const value = new DataView(bytes.buffer).getInt32(list, true);
+                const text = readCString(format, 256).replace('%d', String(value));
                 bytes.set([...new TextEncoder().encode(text), 0], buffer);
                 return text.length;
             } },
@@ -81,7 +82,8 @@ test('DbgBreakPoint is the processor\'s int3, then a ret', ()=>{
 test('DbgPrint formats, goes to the log through OutputDebugStringA, and succeeds', ()=>{
     const { bytes, fns, said, freed, printed } = setup();
     bytes.set([...new TextEncoder().encode('frame %d\n'), 0], 0x100);
-    assert.equal(fns.DbgPrint.handler([0x100, 42]), STATUS_SUCCESS);
+    new DataView(bytes.buffer).setUint32(0x180, 42, true);
+    assert.equal(fns.DbgPrint.handler([0x100, 0x180]), STATUS_SUCCESS);
     assert.deepEqual(said, ['frame 42\n']);
     assert.deepEqual(printed, [[512]], 'cut at the system\'s 512 bytes');
     assert.deepEqual(freed, [0x3000], 'its buffer given back');

@@ -120,7 +120,7 @@ export function d3dxVersionFunctions(version){
         D3DXCheckVersion: {
             sig: 'BOOL D3DXCheckVersion(UINT D3DSdkVersion, UINT D3DXSdkVersion)',
             /** @param {number[]} args */
-            handler: ([d3d, d3dx])=>((d3d >>> 0) === D3D_SDK_VERSION && (d3dx >>> 0) === version
+            handler: ([d3d, d3dx])=>(d3d === D3D_SDK_VERSION && d3dx === version
                 ? 1 : 0),
         },
         /**
@@ -301,11 +301,11 @@ export function createD3dxFunctions(host, options = {}){
     const createFont = (args, isWide)=>{
         const [device, height, width, weight, mips, italic, charSet, precision, quality, pitch,
             face, out] = args;
-        if ((out >>> 0) !== 0)
+        if (out !== 0)
         {
             guest.setPtr(out, 0);
         }
-        if ((device >>> 0) === 0 || (out >>> 0) === 0 || !host.vtables)
+        if (device === 0 || out === 0 || !host.vtables)
         {
             return D3DERR_INVALIDCALL;
         }
@@ -321,13 +321,13 @@ export function createD3dxFunctions(host, options = {}){
      * @param {number[]} args @param {boolean} isWide
      */
     const createFontIndirect = ([device, desc, out], isWide)=>{
-        if ((desc >>> 0) === 0)
+        if (desc === 0)
         {
             return D3DERR_INVALIDCALL;
         }
         return createFont([device, guest.i32(desc), guest.u32(desc + 4), guest.u32(desc + 8),
             guest.u32(desc + 12), guest.u32(desc + 16), guest.u8(desc + 20), guest.u8(desc + 21),
-            guest.u8(desc + 22), guest.u8(desc + 23), (desc >>> 0) + 24, out], isWide);
+            guest.u8(desc + 22), guest.u8(desc + 23), desc + 24, out], isWide);
     };
 
     /** A face name, at most 31 characters. @param {number} at @param {boolean} isWide */
@@ -340,7 +340,7 @@ export function createD3dxFunctions(host, options = {}){
         {
             return latinAt(at).slice(0, 31);
         }
-        return guest.wstr(at, 64).slice(0, 31);
+        return guest.wstr(at, 32 * 2).slice(0, 31);
     };
 
     /**
@@ -491,7 +491,7 @@ export function createD3dxFunctions(host, options = {}){
          * @returns {ShaderSource}
          */
         file: (api, file, wide, include)=>{
-            const path = wide ? guest.wstr(file, 2048) : latinAt(file);
+            const path = wide ? guest.wstr(file, 1024 * 2) : latinAt(file);
             return { text: fileText(api, path),
                 include: (include >>> 0) === 0 ? besides(api, path) : includer(include >>> 0) };
         },
@@ -504,7 +504,7 @@ export function createD3dxFunctions(host, options = {}){
          */
         resource: (api, module, name, wide, include)=>{
             const key = (name >>> 0) < 0x10000 ? name >>> 0
-                : wide ? guest.wstr(name, 2048) : latinAt(name);
+                : wide ? guest.wstr(name, 1024 * 2) : latinAt(name);
             const read = async()=>{
                 if (!host.resource)
                 {
@@ -541,7 +541,7 @@ export function createD3dxFunctions(host, options = {}){
     const shaderForms = (name, params, run)=>Object.fromEntries([
         [name, { sig: `HRESULT ${name}(LPCSTR pSrcData, UINT SrcDataLen, ${params})`,
             handler: (/** @type {number[]} */ [data, size, ...rest])=>run(name, rest, include=>shaderSources.memory(data, size, include),
-                (data >>> 0) !== 0) }],
+                data !== 0) }],
         ...['A', 'W'].flatMap(suffix=>{
             const wide = suffix === 'W';
             const fromFile = `${name}FromFile${suffix}`;
@@ -549,7 +549,7 @@ export function createD3dxFunctions(host, options = {}){
             return [
                 [fromFile, { sig: `HRESULT ${fromFile}(LPCTSTR pSrcFile, ${params})`,
                     handler: (/** @type {number[]} */ [file, ...rest])=>run(fromFile, rest, include=>shaderSources.file(fromFile, file,
-                        wide, include), (file >>> 0) !== 0) }],
+                        wide, include), file !== 0) }],
                 [fromResource, {
                     sig: `HRESULT ${fromResource}(HMODULE hSrcModule, LPCTSTR pSrcResource, `
                         + `${params})`,
@@ -563,7 +563,7 @@ export function createD3dxFunctions(host, options = {}){
     const clearOuts = outs=>{
         for (const out of outs)
         {
-            if ((out >>> 0) !== 0)
+            if (out !== 0)
             {
                 guest.fill(out, 0, 4);
             }
@@ -721,7 +721,7 @@ export function createD3dxFunctions(host, options = {}){
             return D3DERR_INVALIDCALL;
         }
         return compileWork(api, source(include), macrosAt(defines), {
-            entry: (entry >>> 0) === 0 ? 'main' : latinAt(entry),
+            entry: entry === 0 ? 'main' : latinAt(entry),
             profile: latinAt(profile), flags: flags >>> 0 },
         shaderOut, errorsOut, tableOut);
     };
@@ -790,11 +790,11 @@ export function createD3dxFunctions(host, options = {}){
             sig: 'HRESULT D3DXCreateSprite(LPDIRECT3DDEVICE9 pDevice, LPD3DXSPRITE *ppSprite)',
             /** @param {number[]} args */
             handler: ([device, out])=>{
-                if (wholeAddress(out) !== 0)
+                if (out !== 0)
                 {
                     guest.setPtr(out, 0);
                 }
-                if (wholeAddress(device) === 0 || wholeAddress(out) === 0 || !host.vtables)
+                if (device === 0 || out === 0 || !host.vtables)
                 {
                     return D3DERR_INVALIDCALL;
                 }
@@ -858,7 +858,7 @@ export function createD3dxFunctions(host, options = {}){
             sig: 'HRESULT D3DXCreateBuffer(DWORD NumBytes, LPD3DXBUFFER *ppBuffer)',
             /** @param {number[]} args */
             handler: ([bytes, out])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return D3DERR_INVALIDCALL;
                 }
@@ -867,7 +867,7 @@ export function createD3dxFunctions(host, options = {}){
                 {
                     return E_NOTIMPL;
                 }
-                return giveBuffer(out, bytes >>> 0);
+                return giveBuffer(out, bytes);
             },
         },
 
@@ -896,11 +896,11 @@ export function createD3dxFunctions(host, options = {}){
                 + 'LPCSTR pComments, LPD3DXBUFFER *ppDisassembly)',
             /** @param {number[]} args */
             handler: ([shader, , comments, out])=>{
-                if (wholeAddress(out) !== 0)
+                if (out !== 0)
                 {
                     guest.fill(out, 0, 4);
                 }
-                if (wholeAddress(shader) === 0 || wholeAddress(out) === 0 || !host.heap
+                if (shader === 0 || out === 0 || !host.heap
                     || !host.vtables)
                 {
                     return D3DERR_INVALIDCALL;
@@ -912,7 +912,7 @@ export function createD3dxFunctions(host, options = {}){
                 const length = functionLength(at=>{
                     while (words.length <= at)
                     {
-                        words.push(guest.u32(wholeAddress(shader) + words.length * 4));
+                        words.push(guest.u32(shader + words.length * 4));
                     }
                     return words[at];
                 });
@@ -920,7 +920,7 @@ export function createD3dxFunctions(host, options = {}){
                 {
                     host.divergence?.('D3DXDisassembleShader', 'refused: no shader function'
                         + ` ends within ${MOST_TOKENS} tokens`
-                        + ` at 0x${wholeAddress(shader).toString(16)}`);
+                        + ` at 0x${shader.toString(16)}`);
                     return D3DERR_INVALIDCALL;
                 }
                 words.length = length;
@@ -928,7 +928,7 @@ export function createD3dxFunctions(host, options = {}){
                 try
                 {
                     listing = disassembleShader(Uint32Array.from(words),
-                        wholeAddress(comments) === 0
+                        comments === 0
                             ? undefined : { comments: latinAt(comments) });
                 }
                 catch (e){

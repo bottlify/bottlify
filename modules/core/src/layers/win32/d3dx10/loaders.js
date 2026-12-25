@@ -4,7 +4,6 @@
  * See LICENSE for details
  */
 
-import { wholeAddress } from '../common/pointers.js';
 import { NO_ROOM } from '../kernel32/vfs.js';
 
 /**
@@ -168,7 +167,7 @@ export function createDataLoaders(host, how){
             {
                 return E_FAIL;
             }
-            const path = string(wholeAddress(nameAt), wide, 260);
+            const path = string(nameAt, wide, 260);
             /** @type {{ at: number, size: number } | null} */
             let data = null;
             const drop = ()=>{
@@ -195,7 +194,7 @@ export function createDataLoaders(host, how){
                 },
                 data: ()=>data,
                 end: drop,
-            }, wholeAddress(out));
+            }, out);
         },
     });
 
@@ -214,10 +213,10 @@ export function createDataLoaders(host, how){
                 return E_FAIL;
             }
             // MAKEINTRESOURCE: a number below 0x10000 in the pointer's place.
-            const named = wholeAddress(nameAt);
-            const name = named === 0 ? null : named < 0x10000 ? named : string(named, wide, 256);
+            const name = nameAt === 0 ? null
+                : nameAt < 0x10000 ? nameAt : string(nameAt, wide, 256);
             const found = name === null ? null
-                : host.resource?.(wholeAddress(module), name, RT_RCDATA) ?? null;
+                : host.resource?.(module, name, RT_RCDATA) ?? null;
             const bytes = found && 'address' in found ? found : await found;
             if (!bytes)
             {
@@ -230,7 +229,7 @@ export function createDataLoaders(host, how){
                 return E_FAIL;
             }
             return publishLoader({ load: ()=>S_OK, data: ()=>({ at, size }),
-                end: ()=>host.heap?.free(at) }, wholeAddress(out));
+                end: ()=>host.heap?.free(at) }, out);
         },
     });
 
@@ -245,7 +244,7 @@ export function createDataLoaders(host, how){
                     return E_FAIL;
                 }
                 return publishLoader({ load: ()=>S_OK,
-                    data: ()=>({ at: wholeAddress(data), size: size >>> 0 }) }, wholeAddress(out));
+                    data: ()=>({ at: data, size }) }, out);
             },
         },
         [`${prefix}CreateAsyncFileLoaderA`]: fileLoader(false),

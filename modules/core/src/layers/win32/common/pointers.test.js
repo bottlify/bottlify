@@ -9,10 +9,7 @@ import assert from 'node:assert/strict';
 import { longCall } from './long-call.fixture.js';
 import { shapeOf } from '../../../system/signature.js';
 import { guestOver } from './guest.fixture.js';
-import {
-    countOf, forwarded, messageOf, numberAt, paramsOf, passedOn, pointerArg,
-    pointerWidth, wholeAddress, wholeNumber, wholeAnswer, wideOf, wideParams,
-} from './pointers.js';
+import { countOf, numberAt, pointerWidth, wholeAddress, wholeNumber } from './pointers.js';
 
 test('a 32-bit pointer is a dword', ()=>{
     const width = pointerWidth();
@@ -43,79 +40,10 @@ test('no other width', ()=>{
     assert.throws(()=>pointerWidth(2), RangeError);
 });
 
-test('a pointer argument whole: the low dword, and the high one a 64-bit call carries', ()=>{
-    const args = /** @type {number[] & { high?: number[] }} */ ([0x40001000 | 0, -1]);
-    assert.equal(pointerArg(args, 0), 0x40001000, 'no high half: the low dword unsigned');
-    assert.equal(pointerArg(args, 1), 0xffffffff);
-    args.high = [1, 0];
-    assert.equal(pointerArg(args, 0), 0x140001000, 'an image at 0x140000000');
-});
-
 test('an address as the engine holds it: unsigned below 4 GiB, whole past it', ()=>{
     assert.equal(wholeAddress(0x90000000 | 0), 0x90000000);
     assert.equal(wholeAddress(0x140001740), 0x140001740, 'not its low dword');
     assert.equal(wholeAddress(0), 0);
-});
-
-test('a message\'s WPARAM and LPARAM are carried whole only where a dword does not say them', ()=>{
-    // A WPARAM widens as a UINT, an LPARAM as a LONG: -1 is its sign's ones.
-    assert.equal(wideParams(7, 0, -1, 0xffffffff), undefined);
-    assert.equal(wideParams(0x80000001 | 0, 0, 5, 0), undefined);
-    // A pointer past 2 GiB in an LPARAM has a zero high half, not its sign's.
-    assert.deepEqual(wideParams(0, 0, 0x90000000 | 0, 0), { l: 0x90000000n });
-    assert.deepEqual(wideParams(0x23456789, 1, 0x23456789, 1),
-        { w: 0x123456789n, l: 0x123456789n });
-    assert.deepEqual(wideParams(-1, 0xffffffff, 0, 0), { w: 0xffffffffffffffffn });
-
-    const args = /** @type {number[] & { high?: number[] }} */ ([1, 2, 3, 0x90000000 | 0]);
-    assert.equal(wideOf(args, 2, 3), undefined, 'a 32-bit call: the dwords are the values');
-    assert.equal(wideOf(args, 2, 3, true), undefined);
-    args.high = [0, 0, 0, 0];
-    assert.deepEqual(wideOf(args, 2, 3), { l: 0x90000000n });
-    args[3] = 5;
-    assert.equal(wideOf(args, 2, 3), undefined);
-    assert.deepEqual(wideOf(args, 2, 3, true), {}, 'a holder for a 64-bit send\'s answer');
-});
-
-test('a procedure is handed the whole value while it is still that dword\'s', ()=>{
-    assert.deepEqual(paramsOf({ wParam: 0x80000001, lParam: 0xffffffff }), [0x80000001, -1]);
-    assert.deepEqual(paramsOf({ wParam: 0x23456789, lParam: 0x90000000,
-        wide: { w: 0x123456789n, l: 0x90000000n } }), [0x123456789n, 0x90000000n]);
-    // A message converted on the way has another value in the dword: the dword's.
-    assert.deepEqual(paramsOf({ wParam: 0x41, lParam: 0x200000,
-        wide: { w: 0x123456789n, l: 0x90000000n } }), [0x41, 0x200000]);
-});
-
-test('a send answers the procedure\'s quadword where it is still the answer', ()=>{
-    assert.equal(wholeAnswer(5, undefined), 5);
-    assert.equal(wholeAnswer(0x90000000, { r: 0x90000000n }), 0x90000000n);
-    assert.equal(wholeAnswer(0x23456789, { r: 0x123456789n }), 0x123456789n);
-    assert.equal(wholeAnswer(1, { r: 0x123456789n }), 1, 'an answer changed on the way');
-    assert.equal(wholeAnswer(null, { r: 1n }), null, 'a send that timed out');
-});
-
-test('an argument handed on to a routine: whole from a 64-bit caller, by its type', ()=>{
-    const args = /** @type {number[] & { high?: number[] }} */ ([0x90000000 | 0, -1, 0x23456789]);
-    assert.equal(forwarded(args, 0), 0x90000000 | 0, 'a 32-bit call\'s dword as it is');
-    args.high = [0, 0xffffffff, 1];
-    assert.equal(forwarded(args, 0), 0x90000000, 'a ULONG_PTR by zeros');
-    assert.equal(forwarded(args, 0, true), 0x90000000n,
-        'an LPARAM past 2 GiB is not its sign\'s');
-    assert.equal(forwarded(args, 1, true), -1);
-    assert.equal(forwarded(args, 1), 0xffffffffffffffffn);
-    assert.equal(forwarded(args, 2), 0x123456789n);
-});
-
-test('a message is made of a call\'s arguments, and a call handed on keeps its halves', ()=>{
-    const args = /** @type {any} */ ([7, 0x111, 0x123456789, 0x7ff8123456789abdn]);
-    assert.deepEqual(messageOf([7, 0x111, 5, -1], 2, 3), { wParam: 5, lParam: 0xffffffff });
-    args.high = [0, 0, 1, 0x7ff81234];
-    assert.deepEqual(messageOf(args, 2, 3), { wParam: 0x23456789, lParam: 0x56789abd,
-        wide: { w: 0x123456789n, l: 0x7ff8123456789abdn } });
-    const on = passedOn([2 ** 32 + 8, 7, 0, 0, 0], args, { 2: 1, 3: 2, 4: 3 });
-    assert.deepEqual([...on], [2 ** 32 + 8, 7, 0x111, 0x123456789, 0x7ff8123456789abdn]);
-    assert.deepEqual(on.high, [1, 0, 0, 1, 0x7ff81234]);
-    assert.equal(passedOn([1], [2], {}).high, undefined, 'a 32-bit call has none');
 });
 
 test('a pointer-sized integer is counted, answered and read whole', ()=>{

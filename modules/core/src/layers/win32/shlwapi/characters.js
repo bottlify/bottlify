@@ -4,7 +4,6 @@
  * See LICENSE for details
  */
 
-import { wholeAddress } from '../common/pointers.js';
 import { signed } from '../../../system/signature.js';
 
 /**
@@ -89,12 +88,12 @@ export function createCharacterFunctions(host, { A, W }){
         /** @param {number[]} given */
         handler: ([page, source, destination, room])=>{
             const through = kernel32(name);
-            if (!through || (destination >>> 0) === 0 || (room | 0) <= 0)
+            if (!through || destination === 0 || room <= 0)
             {
                 return 0;
             }
             const done = /** @type {number} */ (through.handler(args(page, source, destination,
-                room | 0))) | 0;
+                room))) | 0;
             if (done !== 0)
             {
                 return done;
@@ -110,10 +109,10 @@ export function createCharacterFunctions(host, { A, W }){
             try
             {
                 through.handler(args(page, source, block, needed));
-                const length = ((room | 0) - 1) * to.unit;
+                const length = (room - 1) * to.unit;
                 guest.copy(destination, block, length);
                 guest.fill(destination + length, 0, to.unit);
-                return room | 0;
+                return room;
             }
             finally
             {
@@ -210,10 +209,10 @@ export function createCharacterFunctions(host, { A, W }){
             /** @param {number[]} args */
             handler: ([source, destination, room])=>{
                 const text = A.read(source) ?? '';
-                if (wholeAddress(destination) !== 0 && (room | 0) > 0)
+                if (destination !== 0 && room > 0)
                 {
                     guest.setBytes(destination, A.sz(text.slice(0,
-                        (room | 0) - 1)));
+                        room - 1)));
                 }
                 return 1;
             },
@@ -229,9 +228,9 @@ export function createCharacterFunctions(host, { A, W }){
             handler: ([source, destination, room])=>{
                 const text = W.read(source) ?? '';
                 const narrow = A.bytes(text);
-                if (wholeAddress(destination) !== 0 && (room | 0) > 0)
+                if (destination !== 0 && room > 0)
                 {
-                    const kept = narrow.subarray(0, (room | 0) - 1);
+                    const kept = narrow.subarray(0, room - 1);
                     guest.setBytes(destination, Uint8Array.from([...kept, 0]));
                 }
                 const back = [...narrow].map(byte=>A.char(byte)).join('');
@@ -248,8 +247,8 @@ export function createCharacterFunctions(host, { A, W }){
         SHTruncateString: {
             sig: 'DWORD SHTruncateString(LPSTR lpStr, DWORD size)',
             /** @param {number[]} args */
-            handler: ([text, size])=>(wholeAddress(text) !== 0 && (size >>> 0) > 0
-                ? (size >>> 0) - 1 : 0),
+            handler: ([text, size])=>(text !== 0 && size > 0
+                ? size - 1 : 0),
         },
 
         SHStripMneumonicA: signed('CHAR SHStripMneumonicA(LPSTR lpszStr)', stripMnemonic(A)),

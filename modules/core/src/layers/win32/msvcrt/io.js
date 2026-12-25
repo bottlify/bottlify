@@ -39,7 +39,7 @@ import { lowDword, wholeAddress } from '../common/pointers.js';
 import { bytesOfUnits } from '../common/utf16.js';
 import { fieldOf, struct, widthOf, write } from '../../../system/layout.js';
 import { bufferPort, writeRange } from '../../../system/port.js';
-import { cdecl, variadic } from './cdecl.js';
+import { cdecl } from './cdecl.js';
 
 /** `_open` flags, at msvcrt's values (fcntl.h). */
 /** The system error a read or write without the access answers. */
@@ -1721,7 +1721,7 @@ export function createIoFunctions(host, descriptors){
              * EBADF for a number not open (Wine's msvcrt test_get_osfhandle).
              */
             _get_osfhandle: cdecl('intptr_t _get_osfhandle(int fd)', ([fd])=>{
-                const descriptor = descriptors.get(fd | 0);
+                const descriptor = descriptors.get(fd);
                 if (!descriptor)
                 {
                     fail(EBADF);
@@ -1757,7 +1757,7 @@ export function createIoFunctions(host, descriptors){
          * EMFILE when two numbers are not free.
          */
         _pipe: cdecl('int _pipe(int *pfds, unsigned int psize, int textmode)', ([fds, , mode])=>{
-            if (wholeAddress(fds) === 0)
+            if (fds === 0)
             {
                 fail(EINVAL);
                 return -1;
@@ -1767,7 +1767,7 @@ export function createIoFunctions(host, descriptors){
             {
                 return -1;
             }
-            guest.set32s(wholeAddress(fds), ends);
+            guest.set32s(fds, ends);
             return 0;
         }),
 
@@ -1811,9 +1811,9 @@ export function createIoFunctions(host, descriptors){
          * The permission argument only marks a new file read-only on Windows,
          * and the volume keeps no such bit, so it is read and not used.
          */
-        _open: variadic(
+        _open: cdecl(
             'int _open(const char *filename, int oflag, ...)',
-            ([path, oflag])=>openNamed(path, oflag, false), 1),
+            ([path, oflag])=>openNamed(path, oflag, false)),
 
         /**
          * `_open` creating or truncating the file, for reading and writing, in
@@ -1830,21 +1830,21 @@ export function createIoFunctions(host, descriptors){
             ([path])=>openNamed(path, O_CREAT | O_TRUNC | O_RDWR, true)),
 
         /** `_open`, wide. */
-        _wopen: variadic(
+        _wopen: cdecl(
             'int _wopen(const wchar_t *filename, int oflag, ...)',
-            ([path, oflag])=>openNamed(path, oflag, true), 1),
+            ([path, oflag])=>openNamed(path, oflag, true)),
 
         /**
          * `_open` with a sharing mode. The volume has no share modes -- an
          * open file may be opened again -- so the mode is read and not used.
          */
-        _sopen: variadic(
+        _sopen: cdecl(
             'int _sopen(const char *filename, int oflag, int shflag, ...)',
-            ([path, oflag])=>openNamed(path, oflag, false), 1),
+            ([path, oflag])=>openNamed(path, oflag, false)),
 
-        _wsopen: variadic(
+        _wsopen: cdecl(
             'int _wsopen(const wchar_t *filename, int oflag, int shflag, ...)',
-            ([path, oflag])=>openNamed(path, oflag, true), 1),
+            ([path, oflag])=>openNamed(path, oflag, true)),
 
         /**
          * Cuts the file to `size` bytes or grows it with zeroes; the position
@@ -1852,7 +1852,7 @@ export function createIoFunctions(host, descriptors){
          * not open for writing, and EINVAL for a negative size.
          */
         _chsize: cdecl('int _chsize(int fd, long size)',
-            ([fd, size])=>(resize(fd, size | 0) === 0 ? 0 : -1)),
+            ([fd, size])=>(resize(fd, size) === 0 ? 0 : -1)),
 
         /** `_chsize` past 2 GiB, the code its answer. */
         _chsize_s: cdecl('errno_t _chsize_s(int fd, __int64 size)',
@@ -1868,7 +1868,7 @@ export function createIoFunctions(host, descriptors){
             return before;
         }, 0),
         _umask_s: cdecl('errno_t _umask_s(int mode, int *pOldMode)', ([mode, before])=>{
-            if (wholeAddress(before) === 0 || (mode & ~S_PERMISSIONS) !== 0)
+            if (before === 0 || (mode & ~S_PERMISSIONS) !== 0)
             {
                 fail(EINVAL);
                 return EINVAL;
@@ -1880,7 +1880,7 @@ export function createIoFunctions(host, descriptors){
 
         /** -1 and EBADF for a number not open. */
         _close: cdecl('int _close(int fd)', ([fd])=>{
-            if (!descriptors.close(fd | 0))
+            if (!descriptors.close(fd))
             {
                 fail(EBADF);
                 return -1;
@@ -1897,18 +1897,17 @@ export function createIoFunctions(host, descriptors){
          * other CR is kept (Wine's msvcrt test_file_write_read pins each case).
          */
         _read: cdecl('int _read(int fd, void *buffer, unsigned int count)', ([fd, buffer, count])=>{
-            const descriptor = descriptors.get(fd | 0);
+            const descriptor = descriptors.get(fd);
             if (!descriptor || !descriptor.read)
             {
                 refuse(descriptor);
                 return -1;
             }
-            const wanted = count >>> 0;
-            if (wanted === 0)
+            if (count === 0)
             {
                 return 0;
             }
-            if (descriptor.unicode !== 0 && wanted % 2 !== 0)
+            if (descriptor.unicode !== 0 && count % 2 !== 0)
             {
                 fail(EINVAL);
                 return -1;
@@ -1917,21 +1916,20 @@ export function createIoFunctions(host, descriptors){
             {
                 return 0;
             }
-            const to = wholeAddress(buffer);
             /** @param {Uint8Array} bytes @param {number} at */
-            const put = (bytes, at)=>guest.setBytes(to + at, bytes);
+            const put = (bytes, at)=>guest.setBytes(buffer + at, bytes);
             if (descriptor.unicode !== 0)
             {
-                return descriptors.pullInto(descriptor, wanted, put, { once: true });
+                return descriptors.pullInto(descriptor, count, put, { once: true });
             }
             if (descriptor.text)
             {
-                return readText(descriptor, wanted, put);
+                return readText(descriptor, count, put);
             }
             // Binary: what the volume holds goes to the program's buffer
             // where it lies, one copy.
             const start = descriptor.position;
-            return settle(host.files.readInto(descriptor.node, start, wanted, put), read=>{
+            return settle(host.files.readInto(descriptor.node, start, count, put), read=>{
                 descriptor.position = start + read;
                 return read;
             });
@@ -1944,30 +1942,28 @@ export function createIoFunctions(host, descriptors){
         _write: cdecl(
             'int _write(int fd, const void *buffer, unsigned int count)',
             ([fd, buffer, count])=>{
-                const descriptor = descriptors.get(fd | 0);
+                const descriptor = descriptors.get(fd);
                 if (!descriptor || !descriptor.write)
                 {
                     refuse(descriptor);
                     return -1;
                 }
-                const wanted = count >>> 0;
-                if (wanted === 0)
+                if (count === 0)
                 {
                     return 0;
                 }
-                if (descriptor.unicode !== 0 && wanted % 2 !== 0)
+                if (descriptor.unicode !== 0 && count % 2 !== 0)
                 {
                     fail(EINVAL);
                     return -1;
                 }
-                const from = wholeAddress(buffer);
-                const stored = descriptors.putGuest(descriptor, guest, from, wanted);
-                if (stored < wanted)
+                const stored = descriptors.putGuest(descriptor, guest, buffer, count);
+                if (stored < count)
                 {
                     fail(ENOSPC);
                     return -1;
                 }
-                return wanted;
+                return count;
             }),
 
         /**
@@ -1976,7 +1972,7 @@ export function createIoFunctions(host, descriptors){
          */
         _lseek: cdecl(
             'long _lseek(int fd, long offset, int origin)',
-            ([fd, offset, origin])=>seekTo(fd, offset | 0, origin)),
+            ([fd, offset, origin])=>seekTo(fd, offset, origin)),
 
         /** The position, as `_lseek(fd, 0, SEEK_CUR)` answers it. */
         _tell: cdecl('long _tell(int handle)', ([fd])=>fileAt(fd)?.position ?? -1),
@@ -1987,7 +1983,7 @@ export function createIoFunctions(host, descriptors){
          * number not open is zero, with EBADF.
          */
         _isatty: cdecl('int _isatty(int fd)', ([fd])=>{
-            const descriptor = descriptors.get(fd | 0);
+            const descriptor = descriptors.get(fd);
             if (!descriptor)
             {
                 fail(EBADF);
@@ -2029,7 +2025,7 @@ export function createIoFunctions(host, descriptors){
                 fail(EINVAL);
                 return -1;
             }
-            const descriptor = descriptors.get(fd | 0);
+            const descriptor = descriptors.get(fd);
             if (!descriptor)
             {
                 fail(EBADF);
@@ -2083,15 +2079,15 @@ export function createIoFunctions(host, descriptors){
             ([path, times])=>stamp(namedFile(path, true), times, timeBytes)),
         _futime64: cdecl(
             'int _futime64(int fd, struct __utimbuf64 *times)',
-            ([fd, times])=>stamp(descriptors.get(fd | 0)?.path ?? null, times, 8,
+            ([fd, times])=>stamp(descriptors.get(fd)?.path ?? null, times, 8,
                 EBADF)),
         _futime32: cdecl(
             'int _futime32(int fd, struct __utimbuf32 *filetime)',
-            ([fd, times])=>stamp(descriptors.get(fd | 0)?.path ?? null, times, 4,
+            ([fd, times])=>stamp(descriptors.get(fd)?.path ?? null, times, 4,
                 EBADF)),
         _futime: cdecl(
             'int _futime(int fd, struct _utimbuf *filetime)',
-            ([fd, times])=>stamp(descriptors.get(fd | 0)?.path ?? null, times,
+            ([fd, times])=>stamp(descriptors.get(fd)?.path ?? null, times,
                 timeBytes, EBADF)),
 
         // An __int64 answer is EDX:EAX, and only a seam onto the registers

@@ -31,6 +31,7 @@ const FORMAT = 0x20000;
 const STRINGS = 0x20400;
 const BUFFER = 0x21000;
 const BUFFER_BYTES = 0x400;
+const LIST = 0x22000;
 const STACK = 0x300000;
 const KEPT = /** @type {const} */ (['ebx', 'esi', 'edi', 'ebp']);
 const TEXTS = ['', 'a', 'Hello', 'Levels\\island\\terrain', '\xe9t\xe9', 'x'.repeat(40)];
@@ -130,6 +131,11 @@ test('sprintf and _snprintf in the guest write and answer as their handlers', ()
         write: ()=>{},
         callGuest: ()=>Promise.resolve(0),
     })));
+    /** The arguments after the declared ones where a handler reads them. @param {number[]} slots */
+    const putList = slots=>{
+        machine.writePhysical(LIST, new Uint8Array(slots.flatMap(u32)));
+        return LIST;
+    };
     TEXTS.forEach((text, k)=>put(STRINGS + 64 * k, text));
 
     // Each function's code where the test places it, its hand-over trap a halt
@@ -231,7 +237,8 @@ test('sprintf and _snprintf in the guest write and answer as their handlers', ()
 
             // The handler, from the same call.
             machine.writePhysical(BUFFER, garbage);
-            assert.equal(answer, fns[name].handler(args) | 0, `${label}: the answer`);
+            assert.equal(answer, fns[name].handler([...fixed, putList(slots)]) | 0,
+                `${label}: the answer`);
             assert.deepEqual(written, read(BUFFER, BUFFER_BYTES), `${label}: the text`);
         }
     }

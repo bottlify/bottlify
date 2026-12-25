@@ -21,7 +21,6 @@
  */
 
 /** Codes this surface reports. */
-import { forwarded, pointerArg, wholeAddress } from '../common/pointers.js';
 
 const ERROR_NOT_ENOUGH_MEMORY = 8;
 const ERROR_INVALID_PARAMETER = 87;
@@ -39,11 +38,8 @@ const GUEST_ACCESS = 'GUEST_ACCESS';
  */
 const MAX_INTEGER_RESOURCE = 0x10000;
 
-/** A resource name is at most this long; longer is a pointer that is not one. */
+/** A resource name is at most this many characters; longer is a pointer that is not one. */
 const MAX_NAME = 260;
-
-/** @param {number[] & { high?: number[] }} args @param {number} index */
-const address = (args, index)=>args.high ? pointerArg(args, index) : wholeAddress(args[index]);
 
 /**
  * @typedef {Object} ResourceHost
@@ -85,12 +81,11 @@ export function createResourceFunctions(host){
      * @returns {number | string | null}  null for a wide name there is no reader for
      */
     const identifier = (value, wide = false)=>{
-        const raw = wholeAddress(value);
-        if (raw < MAX_INTEGER_RESOURCE)
+        if (value < MAX_INTEGER_RESOURCE)
         {
-            return raw;
+            return value;
         }
-        const text = guest.text(raw, wide, MAX_NAME);
+        const text = guest.text(value, wide, wide ? MAX_NAME * 2 : MAX_NAME);
         const numbered = /^#(\d+)$/.exec(text);
         if (numbered)
         {
@@ -158,10 +153,9 @@ export function createResourceFunctions(host){
             }
             return fail(ERROR_INVALID_PARAMETER);
         }
-        const module = wholeAddress(instance);
         const handle = wantedType === null || wantedName === null ? 0
-            : host.resourceHandle(module, wantedType, wantedName, language);
-        return handle || fail(missing(module, wantedType, wantedName));
+            : host.resourceHandle(instance, wantedType, wantedName, language);
+        return handle || fail(missing(instance, wantedType, wantedName));
     };
 
     /**
@@ -170,11 +164,7 @@ export function createResourceFunctions(host){
      * @param {number[]} args @param {boolean} wide
      * @returns {number | Promise<number>}
      */
-    const enumLanguages = (args, wide)=>{
-        const instance = address(args, 0);
-        const type = address(args, 1);
-        const name = address(args, 2);
-        const callback = address(args, 3);
+    const enumLanguages = ([instance, type, name, callback, param], wide)=>{
         if (!host.call || callback === 0)
         {
             return fail(ERROR_RESOURCE_TYPE_NOT_FOUND);
@@ -211,8 +201,7 @@ export function createResourceFunctions(host){
             while (at < languages.length)
             {
                 const answer = call(callback,
-                    /** @type {number[]} */ ([forwarded(args, 0), forwarded(args, 1),
-                        forwarded(args, 2), languages[at++], forwarded(args, 4, true)]), thread);
+                    [instance, type, name, languages[at++], param], thread);
                 if (typeof answer !== 'number')
                 {
                     return answer.then(resume);
@@ -312,10 +301,7 @@ export function createResourceFunctions(host){
      * @param {number[]} args @param {boolean} wide
      * @returns {number | Promise<number>}
      */
-    const enumNames = (args, wide)=>{
-        const instance = address(args, 0);
-        const type = address(args, 1);
-        const callback = address(args, 2);
+    const enumNames = ([instance, type, callback, param], wide)=>{
         if (!host.call || callback === 0)
         {
             return fail(ERROR_RESOURCE_TYPE_NOT_FOUND);
@@ -334,9 +320,7 @@ export function createResourceFunctions(host){
         {
             return fail(ERROR_RESOURCE_TYPE_NOT_FOUND);
         }
-        return callEach(names, wide, callback,
-            name=>/** @type {number[]} */ ([forwarded(args, 0), forwarded(args, 1), name,
-                forwarded(args, 3, true)]));
+        return callEach(names, wide, callback, name=>[instance, type, name, param]);
     };
 
     /**
@@ -346,9 +330,7 @@ export function createResourceFunctions(host){
      * @param {number[]} args @param {boolean} wide
      * @returns {number | Promise<number>}
      */
-    const enumTypes = (args, wide)=>{
-        const instance = address(args, 0);
-        const callback = address(args, 1);
+    const enumTypes = ([instance, callback, param], wide)=>{
         if (!host.call || callback === 0)
         {
             return fail(ERROR_RESOURCE_DATA_NOT_FOUND);
@@ -363,8 +345,7 @@ export function createResourceFunctions(host){
         {
             return fail(ERROR_RESOURCE_DATA_NOT_FOUND);
         }
-        return callEach(types, wide, callback, type=>/** @type {number[]} */ (
-            [forwarded(args, 0), type, forwarded(args, 2, true)]));
+        return callEach(types, wide, callback, type=>[instance, type, param]);
     };
 
     /**
@@ -386,7 +367,7 @@ export function createResourceFunctions(host){
             sig: 'HRSRC FindResourceExA(HMODULE hModule, LPCSTR lpType, LPCSTR lpName, '
                 + 'WORD wLanguage)',
             /** @param {number[]} args */
-            handler: args=>find(address(args, 0), address(args, 1), address(args, 2),
+            handler: args=>find(args[0], args[1], args[2],
                 languageOf(args[3])),
         },
 
@@ -394,7 +375,7 @@ export function createResourceFunctions(host){
             sig: 'HRSRC FindResourceExW(HMODULE hModule, LPCWSTR lpType, LPCWSTR lpName, '
                 + 'WORD wLanguage)',
             /** @param {number[]} args */
-            handler: args=>find(address(args, 0), address(args, 1), address(args, 2),
+            handler: args=>find(args[0], args[1], args[2],
                 languageOf(args[3]), true),
         },
 
@@ -456,19 +437,19 @@ export function createResourceFunctions(host){
         FindResourceA: {
             sig: 'HRSRC FindResourceA(HMODULE hModule, LPCSTR lpName, LPCSTR lpType)',
             /** @param {number[]} args */
-            handler: args=>find(address(args, 0), address(args, 2), address(args, 1), null),
+            handler: args=>find(args[0], args[2], args[1], null),
         },
 
         FindResourceW: {
             sig: 'HRSRC FindResourceW(HMODULE hModule, LPCWSTR lpName, LPCWSTR lpType)',
             /** @param {number[]} args */
-            handler: args=>find(address(args, 0), address(args, 2), address(args, 1), null, true),
+            handler: args=>find(args[0], args[2], args[1], null, true),
         },
 
         SizeofResource: {
             sig: 'DWORD SizeofResource(HMODULE hModule, HRSRC hResInfo)',
             /** @param {number[]} args */
-            handler: args=>host.resourceValue(address(args, 0), address(args, 1), true)
+            handler: args=>host.resourceValue(args[0], args[1], true)
                 ?? fail(ERROR_RESOURCE_DATA_NOT_FOUND),
         },
 
@@ -481,12 +462,12 @@ export function createResourceFunctions(host){
             sig: 'HGLOBAL LoadResource(HMODULE hModule, HRSRC hResInfo)',
             /** @param {number[]} args */
             handler: args=>{
-                const resource = address(args, 1);
+                const resource = args[1];
                 if (resource === 0)
                 {
                     return 0;
                 }
-                return host.resourceValue(address(args, 0), resource, false)
+                return host.resourceValue(args[0], resource, false)
                     ?? fail(ERROR_RESOURCE_DATA_NOT_FOUND);
             },
         },
@@ -495,7 +476,7 @@ export function createResourceFunctions(host){
         LockResource: {
             sig: 'LPVOID LockResource(HGLOBAL hResData)',
             /** @param {number[]} args */
-            handler: args=>address(args, 0),
+            handler: args=>args[0],
         },
 
         /**

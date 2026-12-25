@@ -229,7 +229,7 @@ test('a classic trace provider registers, is never enabled, and unregisters', ()
     assert.equal(fns.GetTraceLoggerHandle.handler([0x600]) >>> 0, 0xffffffff);
     assert.equal(fns.GetTraceEnableLevel.handler([1, 0]), 0);
     assert.equal(fns.TraceEvent.handler([1, 0, 0x600]), 6, 'no session is anyone\'s logger');
-    assert.equal(argBytesOf(fns.TraceMessage), 0, 'cdecl');
+    assert.equal(fns.TraceMessage.convention, 'cdecl');
     assert.equal(fns.UnregisterTraceGuids.handler([handle, 0]), 0);
     assert.equal(fns.UnregisterTraceGuids.handler([handle, 0]), 87);
 });

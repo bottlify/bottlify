@@ -253,7 +253,7 @@ function createEffect(effect, host, pointerSize, said){
     const reverb = effect.name === 'I3DL2Reverb';
 
     /** @param {number} index */
-    const stream = index=>(index >>> 0) === 0;
+    const stream = index=>index === 0;
 
     const mediaObject = [
         { sig: 'HRESULT GetStreamCount(DWORD *pcInputStreams, DWORD *pcOutputStreams)',
@@ -297,7 +297,7 @@ function createEffect(effect, host, pointerSize, said){
             {
                 return DMO_E_INVALIDSTREAMINDEX;
             }
-            if (((flags >>> 0) & DMO_SET_TYPEF_CLEAR) !== 0)
+            if ((flags & DMO_SET_TYPEF_CLEAR) !== 0)
             {
                 input = null;
                 return S_OK;
@@ -308,7 +308,7 @@ function createEffect(effect, host, pointerSize, said){
             {
                 return DMO_E_TYPE_NOT_ACCEPTED;
             }
-            if (((flags >>> 0) & DMO_SET_TYPEF_TEST_ONLY) === 0)
+            if ((flags & DMO_SET_TYPEF_TEST_ONLY) === 0)
             {
                 input = format;
             }
@@ -322,7 +322,7 @@ function createEffect(effect, host, pointerSize, said){
             {
                 return DMO_E_INVALIDSTREAMINDEX;
             }
-            if (((flags >>> 0) & DMO_SET_TYPEF_CLEAR) !== 0)
+            if ((flags & DMO_SET_TYPEF_CLEAR) !== 0)
             {
                 output = null;
                 return S_OK;
@@ -334,7 +334,7 @@ function createEffect(effect, host, pointerSize, said){
             {
                 return DMO_E_TYPE_NOT_ACCEPTED;
             }
-            if (((flags >>> 0) & DMO_SET_TYPEF_TEST_ONLY) === 0)
+            if ((flags & DMO_SET_TYPEF_TEST_ONLY) === 0)
             {
                 output = format;
             }
@@ -488,12 +488,12 @@ function createEffect(effect, host, pointerSize, said){
             { sig: 'HRESULT SetPreset(DWORD dwPreset)',
                 name: 'SetPreset',
                 invoke: (/** @type {any} */ _, /** @type {number[]} */ [chosen])=>{
-                    const values = I3DL2_PRESETS[chosen >>> 0];
+                    const values = I3DL2_PRESETS[chosen];
                     if (!values)
                     {
                         return E_INVALIDARG;
                     }
-                    preset = chosen >>> 0;
+                    preset = chosen;
                     parameters = [...values];
                     return S_OK;
                 } },
@@ -510,11 +510,11 @@ function createEffect(effect, host, pointerSize, said){
             { sig: 'HRESULT SetQuality(LONG lQuality)',
                 name: 'SetQuality',
                 invoke: (/** @type {any} */ _, /** @type {number[]} */ [value])=>{
-                    if ((value | 0) < 0 || (value | 0) > I3DL2_QUALITY_MAX)
+                    if (value < 0 || value > I3DL2_QUALITY_MAX)
                     {
                         return E_INVALIDARG;
                     }
-                    quality = value | 0;
+                    quality = value;
                     return S_OK;
                 } },
             { sig: 'HRESULT GetQuality(LONG *plQuality)',

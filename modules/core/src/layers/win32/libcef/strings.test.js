@@ -171,7 +171,7 @@ test('past 4 GiB a 64-bit string, list and object hold their pointers whole', ()
     assert.equal(exports.cef_string_list_size.handler([list]), 1, 'a handle past 4 GiB found');
 
     const objects = createCefObjects(host);
-    objects.define('t', [{ name: 'run', argBytes: 8, handler: ()=>0 }]);
+    objects.define('t', [{ sig: 'int run(void *self, int code)', handler: ()=>0 }]);
     const made = objects.make('t', { held: 1 });
     assert.deepEqual([guest.ptr(made), guest.ptr(made + 8), guest.ptr(made + 40)],
         [48, 0x9000, 0x9000], 'size, add_ref and the first call, a pointer each');

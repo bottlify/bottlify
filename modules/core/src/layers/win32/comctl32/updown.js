@@ -52,7 +52,6 @@ import { encodeAnsi } from '../kernel32/locale.js';
 import { notifyWindow, sendNotify } from './notify.js';
 import { NMUPDOWN, fieldsIn } from './structs.js';
 import { EVENT_OBJECT_VALUECHANGE, CHILDID_SELF, raiseEvent } from './winevents.js';
-import { messageAddress, messageWord, wholeAddress } from '../common/pointers.js';
 
 /** The class name a program creates the control by. */
 export const UPDOWN_CLASS = 'msctls_updown32';
@@ -462,12 +461,11 @@ export function createUpDownProcedure(host, tk, subclassing){
     const buddyMessage = ([hwnd, message, wParam, lParam, id, data])=>{
         const { call, callerThread } = /** @type {Subclassing} */ (subclassing);
         const control = host.live(data);
-        const key = wholeAddress(wParam);
-        if ((message >>> 0) === WM_KEYDOWN && control && (key === VK_UP || key === VK_DOWN))
+        if (message === WM_KEYDOWN && control && (wParam === VK_UP || wParam === VK_DOWN))
         {
-            return after(act(control, key === VK_UP ? 1 : -1, callerThread?.()), ()=>0);
+            return after(act(control, wParam === VK_UP ? 1 : -1, callerThread?.()), ()=>0);
         }
-        if ((message >>> 0) === WM_NCDESTROY)
+        if (message === WM_NCDESTROY)
         {
             call('RemoveWindowSubclass', [hwnd, buddyProc, id]);
         }
@@ -603,11 +601,11 @@ export function createUpDownProcedure(host, tk, subclassing){
             case UDM_GETRANGE32:
                 if ((message.wParam >>> 0) !== 0)
                 {
-                    putInts(messageWord(message), [held.lower]);
+                    putInts(message.wParam, [held.lower]);
                 }
                 if ((message.lParam >>> 0) !== 0)
                 {
-                    putInts(messageAddress(message), [held.upper]);
+                    putInts(message.lParam, [held.upper]);
                 }
                 return 0;
             case UDM_SETPOS:
@@ -621,7 +619,7 @@ export function createUpDownProcedure(host, tk, subclassing){
                 return after(readBuddy(record, thread), read=>{
                     if ((message.lParam >>> 0) !== 0)
                     {
-                        putInts(messageAddress(message), [read ? 0 : 1]);
+                        putInts(message.lParam, [read ? 0 : 1]);
                     }
                     return held.pos;
                 });
@@ -643,7 +641,7 @@ export function createUpDownProcedure(host, tk, subclassing){
                 return held.base;
             case UDM_SETACCEL: {
                 const count = message.wParam >>> 0;
-                const at = messageAddress(message);
+                const at = message.lParam;
                 if (count === 0 || at === 0)
                 {
                     return 0;
@@ -656,7 +654,7 @@ export function createUpDownProcedure(host, tk, subclassing){
                 return 1;
             }
             case UDM_GETACCEL: {
-                const at = messageAddress(message);
+                const at = message.lParam;
                 const count = Math.min(message.wParam >>> 0, held.accel.length);
                 if (at !== 0)
                 {

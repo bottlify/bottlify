@@ -11,6 +11,7 @@
  */
 
 import { wholeAddress } from '../common/pointers.js';
+import { struct } from '../../../system/layout.js';
 import { cdecl } from './cdecl.js';
 import { longName } from './classes.js';
 import { throwData, throwInfoOf, typeData } from './throw-data.js';
@@ -85,6 +86,9 @@ export const WINDOWS_ERRORS = [
     [140, [10035]],
 ];
 
+/** A std::string: its characters or where they are, how many, and how many it has room for. */
+const STRING = struct([['text', 'u8', 16], ['length', 'ptr'], ['room', 'ptr']]);
+
 /**
  * @param {Record<string, any>} crt  MSVCR120's table: malloc, operator new and
  *        delete, `std::exception` and `_CxxThrowException`.
@@ -149,7 +153,7 @@ export function createCxxErrors(crt, host, { numbered = false } = {}){
         {
             return crt.abort.handler([]);
         }
-        guest.setPtr(object + size, wholeAddress(message));
+        guest.setPtr(object + size, message);
         base.make.handler([object, object + size]);
         guest.setPtr(object, host.addressOf(vtableOf(name)));
         rest(object);
@@ -201,7 +205,7 @@ export function createCxxErrors(crt, host, { numbered = false } = {}){
                 guest.setPtr(self, host.addressOf(vtableOf(name)));
                 if (more[name])
                 {
-                    guest.copy(self + size, wholeAddress(other) + size, more[name] * pointer);
+                    guest.copy(self + size, other + size, more[name] * pointer);
                 }
                 return self;
             }),
@@ -235,7 +239,7 @@ export function createCxxErrors(crt, host, { numbered = false } = {}){
         return text === undefined ? 0 : textAt(text);
     };
     table[named('?_Syserror_map@std@@YAPBDH@Z')] = cdecl(
-        'const char *_Syserror_map(int errorCode)', ([code])=>nameOf(code | 0));
+        'const char *_Syserror_map(int errorCode)', ([code])=>nameOf(code));
     /** A std::string made at `out`: sixteen characters of its own, or a block; length, capacity. */
     const makeString = (/** @type {number} */ out, /** @type {string} */ text)=>{
         const capacity = text.length | 15;
@@ -246,8 +250,9 @@ export function createCxxErrors(crt, host, { numbered = false } = {}){
             guest.setPtr(out, at);
         }
         guest.writeAnsi(at, text);
-        guest.setPtr(out + 16, text.length);
-        guest.setPtr(out + 16 + pointer, capacity);
+        const { length, room } = STRING.at(pointer);
+        guest.setPtr(out + length, text.length);
+        guest.setPtr(out + room, capacity);
         return out;
     };
     /** An error code or condition: a number, then the category it is of. @param {number} at */
@@ -259,9 +264,9 @@ export function createCxxErrors(crt, host, { numbered = false } = {}){
     const equivalent = (/** @type {number} */ category, /** @type {number} */ value,
         /** @type {number} */ error)=>
     {
-        const its = errorAt(wholeAddress(error));
-        return Number(known(its.category) === known(wholeAddress(category))
-            && its.value === (value | 0));
+        const its = errorAt(error);
+        return Number(known(its.category) === known(category)
+            && its.value === value);
     };
     /**
      * A category an error code thrown here names: a program asks it its name, what a
@@ -281,19 +286,19 @@ export function createCxxErrors(crt, host, { numbered = false } = {}){
             ['destroy', 'void *Destroy(UINT flags)', ([self])=>self],
             ['name', 'const char *Name(void)', ()=>textAt(called)],
             ['message', 'void *Message(void *out, int value)', ([, out, code])=>
-                makeString(wholeAddress(out), textOf(code | 0))],
+                makeString(out, textOf(code))],
             ['condition', 'void *Condition(void *made, int value)', ([, out, code])=>{
-                const { value, category } = conditionOf(code | 0);
-                guest.set32(wholeAddress(out), value);
-                guest.setPtr(wholeAddress(out) + pointer, host.addressOf(category));
-                return wholeAddress(out);
+                const { value, category } = conditionOf(code);
+                guest.set32(out, value);
+                guest.setPtr(out + pointer, host.addressOf(category));
+                return out;
             }],
             ['equivalentCode', 'BOOL EquivalentCode(void *code, int value)',
                 ([self, error, value])=>equivalent(self, value, error)],
             ['equivalentCondition',
                 'BOOL EquivalentCondition(int value, void *condition)',
                 ([, code, condition])=>{
-                    const { value, category } = conditionOf(code | 0);
+                    const { value, category } = conditionOf(code);
                     return equivalent(host.addressOf(category), value, condition);
                 }],
         ];

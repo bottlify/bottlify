@@ -299,7 +299,7 @@ test('ExtractIconEx hands out each icon at both sizes, and counts what it handed
     {
         const call = m.shell[`ExtractIconEx${wide ? 'W' : 'A'}`];
         const name = m.put('C:\\work\\icons.dll', wide);
-        assert.equal(await call.handler([name, -1 >>> 0, 0, 0, 0]), 2, 'how many');
+        assert.equal(await call.handler([name, -1, 0, 0, 0]), 2, 'how many');
         m.made.length = 0;
         m.memory.fill(0xaa, 0x800, 0x840);
         assert.equal(await call.handler([name, 0, 0x800, 0x820, 4]), 2,
@@ -312,7 +312,7 @@ test('ExtractIconEx hands out each icon at both sizes, and counts what it handed
         m.made.length = 0;
         assert.equal(await call.handler([name, 1, 0, 0x820, 1]), 1, 'the small one alone');
         assert.equal(m.made.length, 1);
-        assert.equal(await call.handler([name, -7 >>> 0, 0x800, 0, 3]), 1,
+        assert.equal(await call.handler([name, -7, 0x800, 0, 3]), 1,
             'a resource id names one icon');
         assert.equal(await call.handler([m.put('C:\\work\\gone.dll', wide), 0, 0x800, 0, 1]),
             0);

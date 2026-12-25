@@ -269,7 +269,7 @@ export function createFiberFunctions(host){
             sig: 'LPVOID CreateFiber(SIZE_T dwStackSize, LPFIBER_START_ROUTINE lpStartAddress, '
                 + 'LPVOID lpParameter)',
             /** @param {number[]} args */
-            handler: ([size, start, parameter])=>create(size >>> 0, 0, wholeAddress(start),
+            handler: ([size, start, parameter])=>create(size, 0, start,
                 parameter),
         },
 
@@ -283,7 +283,7 @@ export function createFiberFunctions(host){
                 + 'DWORD dwFlags, LPFIBER_START_ROUTINE lpStartAddress, LPVOID lpParameter)',
             /** @param {number[]} args */
             handler: ([commit, reserve, , start, parameter])=>
-                create(commit >>> 0, reserve >>> 0, wholeAddress(start), parameter),
+                create(commit, reserve, start, parameter),
         },
 
         /**
@@ -295,26 +295,25 @@ export function createFiberFunctions(host){
             sig: 'VOID DeleteFiber(LPVOID lpFiber)',
             /** @param {number[]} args */
             handler: ([fiber])=>{
-                const at = wholeAddress(fiber);
-                if (at !== 0 && at === current())
+                if (fiber !== 0 && fiber === current())
                 {
                     return host.exitThread(1);
                 }
                 const gone = ()=>{
-                    const stack = stacks.get(at);
+                    const stack = stacks.get(fiber);
                     if (stack)
                     {
-                        stacks.delete(at);
+                        stacks.delete(fiber);
                         host.releaseStack(stack);
                     }
-                    bounds.delete(at);
-                    if (at !== 0)
+                    bounds.delete(fiber);
+                    if (fiber !== 0)
                     {
-                        host.free(at);
+                        host.free(fiber);
                     }
                     return 0;
                 };
-                const block = at === 0 ? 0 : guest.ptr(at + FIBER.FLS);
+                const block = fiber === 0 ? 0 : guest.ptr(fiber + FIBER.FLS);
                 return block !== 0 && host.storage
                     ? host.storage.release(block).then(gone) : gone();
             },
@@ -332,10 +331,9 @@ export function createFiberFunctions(host){
              * @param {{ restingStack: number, hostReturn: number }} [frame]
              */
             handler: ([target], frame)=>{
-                const to = wholeAddress(target);
                 const teb = host.teb() >>> 0;
                 const from = current();
-                if (to === 0 || teb === 0 || !frame)
+                if (target === 0 || teb === 0 || !frame)
                 {
                     return 0;
                 }
@@ -354,18 +352,18 @@ export function createFiberFunctions(host){
                 }
                 for (const [block, field] of FOLLOWS)
                 {
-                    guest.setPtr(teb + TEB[block], guest.ptr(to + FIBER[field]));
+                    guest.setPtr(teb + TEB[block], guest.ptr(target + FIBER[field]));
                 }
                 // A fiber's stack is committed whole, its reservation from its limit.
-                guest.setPtr(teb + TEB.DEALLOCATION_STACK, guest.ptr(to + FIBER.STACK_LIMIT));
-                guest.setPtr(teb + TEB.FIBER_DATA, to);
-                const kept = bounds.get(to);
+                guest.setPtr(teb + TEB.DEALLOCATION_STACK, guest.ptr(target + FIBER.STACK_LIMIT));
+                guest.setPtr(teb + TEB.FIBER_DATA, target);
+                const kept = bounds.get(target);
                 if (thread && kept)
                 {
                     thread.stackBase = kept.stackBase;
                     thread.stackLimit = kept.stackLimit;
                 }
-                takeRegisters(to);
+                takeRegisters(target);
                 return 0;
             },
         },
