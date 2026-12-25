@@ -1933,6 +1933,8 @@ export function createScheduler(options){
         soonAgain: 0,
         /** What was lost as each window ended, in tenths of a second. @type {number[]} */
         lost: [],
+        /** What each executor did in each window (`noteAccounts`). @type {string[]} */
+        accounts: [],
         spun: /** @type {Map<string, number>} */ (new Map()),
     };
     /** Whether executor `index` was closed a moment before `at`. @param {number} index @param {number} at */
@@ -2076,6 +2078,31 @@ export function createScheduler(options){
         }
         return remotes.length === 0;
     };
+    /** What the executors ran by the last window and by this one (`accountsInto`). */
+    const accounts = { was: new Float64Array(3 * 33), now: new Float64Array(3 * 33) };
+    /** Notes what each executor did in the window: where a frame stood long, who interpreted.
+     * @param {any[]} remotes */
+    const noteAccounts = remotes=>{
+        const { was, now: is } = accounts;
+        cpu.accountsInto(is);
+        let row = '';
+        for (let which = -1; which < remotes.length; which++)
+        {
+            const at = which < 0 ? 0 : remotes[which].index * 3;
+            // One opened anew counts from none again.
+            const from = is[at] >= was[at] ? was[at] : 0;
+            const ran = is[at] - from;
+            const slow = is[at + 1] - (from === 0 ? 0 : was[at + 1]);
+            row += `${which < 0 ? '' : '+'}${Math.round(ran / 1e6)}/${
+                ran > 0 ? Math.round(slow / ran * 100) : 0}/${is[at + 2]}`;
+        }
+        accounts.was = is;
+        accounts.now = was;
+        if (needs.accounts.push(row) > NEED_SECONDS)
+        {
+            needs.accounts.shift();
+        }
+    };
     let needLooked = -1;
     /** Ends a window of the need once it is over, and lets an executor go that is spare. */
     const lookAtNeed = ()=>{
@@ -2106,6 +2133,7 @@ export function createScheduler(options){
         needLooked = at;
         need.look(at, remotes, needOpening !== 0, byNeed ? cpu.newCodeBytes() : 0,
             byNeed ? cpu.readyCodeBytes() : 0);
+        noteAccounts(remotes);
         if (byNeed && needs.lost.push(Math.round(need.lost() / 100)) > NEED_SECONDS)
         {
             needs.lost.shift();
@@ -4570,7 +4598,8 @@ export function createScheduler(options){
                     crowd: need.crowd() },
                 executorNeed: { share: need.share(), lostMs: Math.round(need.lost()),
                     newCode: need.newCode(), heldOff: need.heldOff(),
-                    lost: needs.lost.join(' '), soonAgain: needs.soonAgain,
+                    lost: needs.lost.join(' '), accounts: needs.accounts.join(' '),
+                    soonAgain: needs.soonAgain,
                     changes: needs.changes.map(({ at, index, opened, lostMs, heldOff })=>
                         ({ atMs: Math.round(at - together.first * 1000), index, opened, lostMs,
                             heldOff })),

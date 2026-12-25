@@ -799,6 +799,7 @@ export function createCorkRuntime(env){
         figures,
         /** Wasm bytes made of code that had none: a relink's and a merge's make old code again. */
         newCodeBytes: ()=>counts.moduleBytes - counts.relinkBytes,
+        regionCount: ()=>rt.regions.size,
         /** Those taken ready, from the store or another executor. */
         readyCodeBytes: ()=>counts.readyBytes,
         diagnostics: env.writeWatch ? kindOf=>({ ...diagnostics(kindOf),

@@ -891,6 +891,13 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
         translatedHere: ()=>state.load(Word.EMITTED),
         /** The bytes of code its translator made, and took ready, by its last slice's end. */
         newCodeBytes: ()=>state.load(Word.NEW_CODE) * 1024,
+        /** Puts into `out` from `at` the instructions it ran, those interpreted, the regions it
+         * holds, by its last run of guest code. @param {Float64Array} out @param {number} at */
+        accountInto(out, at){
+            out[at] = (state.load(Word.RAN) >>> 0) * 1000;
+            out[at + 1] = (state.load(Word.INTERPRETED) >>> 0) * 1000;
+            out[at + 2] = state.load(Word.REGIONS);
+        },
         readyCodeBytes: ()=>state.load(Word.READY_CODE) * 1024,
         /** Why its worker went after it was ready, the process not ending it; null while it runs. */
         lost: ()=>lost,
