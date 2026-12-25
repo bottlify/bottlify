@@ -2346,9 +2346,6 @@
   "layRecord",
   "shapeOfWords"
  ],
- "modules/cork/src/runtime/code-writes.js": [
-  "formableFrom"
- ],
  "modules/cork/src/runtime/copies.js": [
   "(anonymous)",
   "a list to set variables from",
@@ -2427,7 +2424,6 @@
   "compileStored",
   "lookUpOn",
   "recordMissing",
-  "regionOfRecord",
   "storedModule",
   "summaryKept"
  ],
@@ -2442,6 +2438,10 @@
   "(anonymous)",
   "an empty default of onWorkerResults",
   "attachTranslator"
+ ],
+ "modules/cork/src/runtime/variants.js": [
+  "an empty default of precisionFlags",
+  "an empty default of precisionNow"
  ],
  "modules/cork/src/runtime/write-trace.js": [
   "(anonymous)",

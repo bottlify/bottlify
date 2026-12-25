@@ -13,7 +13,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { bytesPerCall } from '../../../../tools/fixtures/allocation.mjs';
-import { formRegion, hashRegion } from '../region.js';
+import { formRegion, hashRegion, laneText, lanesAre, lanesNumber, mixLanes, startLanes }
+    from '../region.js';
 import { machine, piece, random } from '../testing/seeded-pieces.js';
 import { createCodeWrites } from './code-writes.js';
 import { FRAME_CHECK } from '@bottlify/cellar';
@@ -248,4 +249,34 @@ test('a region the store holds is published with no list of its pages made', asy
     {
         Object.defineProperty(Object.getPrototypeOf(standing), 'pages', pages);
     }
+});
+
+test('a hash is told from its lanes as from its text, a look\'s number moves with a byte', ()=>{
+    const next = random(23);
+    /** @param {Uint8Array} bytes */
+    const mixed = bytes=>{
+        startLanes();
+        bytes.forEach(mixLanes);
+        return laneText(2) + laneText(0);
+    };
+    const seen = new Set();
+    for (let round = 0; round < 300; round++)
+    {
+        const bytes = Uint8Array.from({ length: 1 + Math.floor(next() * 40) },
+            ()=>Math.floor(next() * 256));
+        const text = mixed(bytes);
+        assert.equal(lanesAre(text), true, text);
+        const number = lanesNumber();
+        assert.ok(Number.isSafeInteger(number) && number >= 0, `${number}`);
+        seen.add(number);
+        // One digit of it another, or more of them.
+        const at = Math.floor(next() * 16);
+        const other = ((parseInt(text[at], 16) + 1 + Math.floor(next() * 15)) % 16).toString(16);
+        assert.equal(lanesAre(text.slice(0, at) + other + text.slice(at + 1)), false);
+        assert.equal(lanesAre(`${text}0`), false);
+        bytes[Math.floor(next() * bytes.length)] ^= 1 + Math.floor(next() * 255);
+        mixed(bytes);
+        assert.notEqual(lanesNumber(), number);
+    }
+    assert.ok(seen.size > 295, `${seen.size} numbers of 300`);
 });

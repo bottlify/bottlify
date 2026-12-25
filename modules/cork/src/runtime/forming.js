@@ -743,16 +743,25 @@ export function createForming(state){
                 stays && candidates.unqueue(Math.floor(candidate / 16), candidate % 16);
                 continue;
             }
-            formed.push({ region, entryTop, candidate, stamp: stampOf(region), cached: null,
-                ...precisionFlags(region, entryTop), loose: rt.loose,
-                wrapped: !rt.readsChecked, flat: !rt.mapped, byMap: rt.formsByMap(eip),
-                checked: checkedAt(region, entryTop), unstored: none && owner < 0,
+            /** @type {any} */
+            const one = { region, entryTop, candidate, stamp: stampOf(region), cached: null,
+                loose: rt.loose, wrapped: !rt.readsChecked, flat: !rt.mapped,
+                byMap: rt.formsByMap(eip), checked: checkedAt(region, entryTop),
+                unstored: none && owner < 0 };
+            precisionFlags(region, entryTop, one);
+            if (record !== null)
+            {
                 // Formed with the record's callees, and translated with them should
                 // the record be refused: the translator forms the region again from
                 // what it is sent, and refuses it when it hashes otherwise.
-                ...(record === null ? {} : { formedAs: record.key, formedRegion: region,
-                    ...(record.shape.targets === undefined ? {}
-                        : { targets: record.shape.targets }) }) });
+                one.formedAs = record.key;
+                one.formedRegion = region;
+                if (record.shape.targets !== undefined)
+                {
+                    one.targets = record.shape.targets;
+                }
+            }
+            formed.push(one);
             coverWith(region, entryTop);
         }
         counts.formingMs += clock() - formedAt;
