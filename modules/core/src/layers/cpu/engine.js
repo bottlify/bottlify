@@ -353,8 +353,8 @@ export function engineContractProblem(engineModule, url){
  *     did named in the diagnostics. Default false.
  * @property {[number, number] | null} [interpretRange]  A diagnostic: addresses in [from, to)
  *     left to the interpreter. Default none.
- * @property {number} [relinkAfter]  Batch modules published before the running regions are
- *     gathered into large ones (0: never). Default 16.
+ * @property {number} [relinkAfter]  Regions published before the running ones are gathered
+ *     into large modules (0: never). Default 160.
  * @property {number} [relinkQuiet]  Instructions of translated code since the last batch
  *     module before the running regions are gathered. Default 2^30.
  * @property {number} [relinkRegions]  Regions in each gathered module. Default 512.
