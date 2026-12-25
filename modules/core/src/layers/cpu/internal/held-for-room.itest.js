@@ -61,6 +61,8 @@ for (const bits of /** @type {const} */ ([32, 64]))
                         0xc7, 0x07, 0x34, 0x12, 0, 0, 0xf4));
                     const ready = heard();
                     await run.attach(worker, { extra: { other: OTHER, shared,
+                        engineUrl: new URL('../../../../../cork/src/index.js', import.meta.url)
+                            .href,
                         config: { ...config, executor: 1, ...host.makeRoomFor(1) } } });
                     assert.equal(await ready, 'ready');
                     const end = heard();

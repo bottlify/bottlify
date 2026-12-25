@@ -33,6 +33,7 @@ import { LAYER3_STATE_BYTES, decodeLayer3Frame } from './asi/layer3.js';
 import { makeStream } from './asi/layer3-frames.fixture.js';
 import { argBytesOf } from '../../system/signature.js';
 import { copyOf } from '../../system/seqlock-copy.js';
+import { liesIn } from '../../system/buffer-now.js';
 
 /**
  * A run's memory with room for one sound output (its table and arena, 21 MiB)
@@ -274,7 +275,7 @@ test('the sound output is placed in the run\'s memory: its table and its arena\'
     assert.ok(table instanceof Uint8Array, 'a view of memory, not a buffer of its own');
     assert.equal(table.byteLength, TABLE_BYTES, 'the table: its words');
     assert.ok(TABLE_BYTES < 32 << 10, `${TABLE_BYTES} bytes, whatever plays`);
-    assert.equal(table.buffer, run.memory.buffer, 'in the run\'s memory');
+    assert.ok(liesIn(table, run.memory), 'in the run\'s memory');
     assert.equal(placed(run), 2, 'a step of each arena, the table among the run\'s small places');
     const { arenaAt, ringsAt } = tableViews(table);
     assert.deepEqual([arenaAt, ringsAt].map(at=>run.spansAt(at).figures().bytes),

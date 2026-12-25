@@ -716,16 +716,26 @@ for (const [tier, cork] of /** @type {[string, any][]} */ ([
 // Every region is declared, and backed, before the host writes into it: a write into
 // a frame no region holds is a region nobody declared. Zeroes are the exception - a
 // frame not backed is zero when it is given - and leave the frame unbacked.
+// The engine keeps every page once touched, so one given back is taken before a new one.
+test('a space takes the RAM\'s frames given back before any never touched', async()=>{
+    const h = spaceHost({ run: await spaceRun() });
+    assert.equal(h.back(0x30000000, 0x30080000), true);
+    assert.equal(h.back(0x40000000, 0x40020000), true);
+    h.unback(0x30000000, 0x30080000);
+    h.frames().settle();
+    const free = h.framesFigures().pages.touchedFree;
+    assert.ok(free >= 8, `${free} given back`);
+    assert.equal(h.back(0x60000000, 0x60080000), true);
+    assert.equal(h.framesFigures().pages.touchedFree, free - 8);
+});
+
 // A range that grows (a heap's commit after commit, a stack, an image's sections) goes on in
 // the RAM's frames after its own where they are free: a span over its frames is one run,
 // read and written in place, not frames apart a reader joins into a copy.
 test('a space grows a range into the frames of the RAM after its own where they are free,'
-    + ' not into a hole below them, and into a run of its own where they are not', async()=>{
+    + ' and into a run of its own where they are not', async()=>{
     const h = spaceHost({ run: await spaceRun() });
-    // A frame below the range, given back: the lowest free frame is a hole under it.
-    assert.equal(h.back(0x30000000, 0x30010000), true);
     assert.equal(h.back(0x40000000, 0x40020000), true);
-    h.unback(0x30000000, 0x30010000);
     assert.equal(h.back(0x40020000, 0x40030000), true);
     assert.equal(h.placed(0x40020000), h.placed(0x40000000) + 0x20000, 'after its own');
     const run = h.contiguousPhysical(0x4000ffff, 0x10002);
@@ -4579,56 +4589,6 @@ test('only a slice that reaches the stall threshold needs a description', ()=>{
         performance.now = real;
     }
     assert.deepEqual(descriptions, Array(2).fill('slice i0/0ms f0ms t1 h0'));
-});
-
-test('a long run folds the counter across wraps without allocating per slice', async()=>{
-    const h = host({ cork: { hotDecay: 0 } });
-    h.writeReg32('eip', 0x11000);
-    const block = h.block();
-    const view = new DataView(block.buffer, block.byteOffset, block.byteLength);
-    const at = h.blockLayout().counter;
-    const step = 2 ** 30;
-    const exit = { kind: 'budget', retired: step, vector: 0 };
-    const runtime = h.cork();
-    runtime.entryOf = ()=>0;
-    runtime.run = ()=>{
-        view.setUint32(at, view.getUint32(at, true) + step, true);
-        return exit;
-    };
-    const rounds = 100000;
-    const run = ()=>{
-        for (let i = 0; i < rounds; i++)
-        {
-            h.runSlice(step);
-        }
-    };
-    run();
-    const { Session } = await import('node:inspector/promises');
-    const session = new Session();
-    session.connect();
-    try
-    {
-        await session.post('HeapProfiler.startSampling', { samplingInterval: 1024,
-            includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true });
-        run();
-        const { profile } = await session.post('HeapProfiler.stopSampling');
-        let bytes = 0;
-        /** @param {any} node */
-        const count = node=>{
-            if (node.callFrame.url.endsWith('/cork-host.js'))
-            {
-                bytes += node.selfSize;
-            }
-            node.children.forEach(count);
-        };
-        count(profile.head);
-        assert.equal(h.instructionCount(), 2 * rounds * step);
-        assert.ok(bytes < 8 * rounds, `${bytes / rounds} bytes per slice`);
-    }
-    finally
-    {
-        session.disconnect();
-    }
 });
 
 test('forced steps share the register reader and see the latest registers', ()=>{

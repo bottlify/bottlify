@@ -40,6 +40,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { frameDrops } from '../../../modules/core/src/frame-drops.js';
 import { option } from '../../lib/common.mjs';
+import { kindOf } from '../../lib/thread-time.mjs';
 
 /** A frame as the views name it. @param {any} frame */
 const nameOf = frame=>`${frame.functionName || '(anonymous)'} `
@@ -54,8 +55,8 @@ const nameOf = frame=>`${frame.functionName || '(anonymous)'} `
 const isGuest = frame=>String(frame.url).startsWith('wasm://') || (frame.url === ''
     && /^(r[0-9a-f]{8}|wasm-function|runInteger|x87|js-to-wasm)/.test(frame.functionName));
 
-/** A thread waiting: for an answer (`waitWords`), a slice, a turn (`sleep`, `waitWhile`). */
-const WAITING = /^(wait|waitWords|waitWhile|waitAsync|sleep)$/;
+/** A thread waiting, in a spin or asleep. @param {any} frame */
+const isWait = frame=>['spin', 'asleep'].includes(kindOf(frame));
 
 /**
  * Where one worker's sampled time went, as shares of it: busy (not idle);
@@ -92,7 +93,7 @@ export function summary(profile){
             const up = parent.get(id);
             bits = (up === undefined ? 0 : holdsOf(up)) | (isGuest(frame) ? GUEST : 0)
                 | (frame.functionName === 'wasm-to-js' ? HOST : 0)
-                | (WAITING.test(frame.functionName) ? WAIT : 0);
+                | (isWait(frame) ? WAIT : 0);
             holds.set(id, bits);
         }
         return bits;
