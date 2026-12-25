@@ -333,6 +333,8 @@ const EMITTED = {
     279: '37e2b10f0d621dab',
     // A dispatch no jump goes back to is a block, not a loop.
     280: '7eca19c25e167776',
+    // An if of a branch alone is a br_if.
+    283: '2e6d50784a96c30b',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

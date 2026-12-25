@@ -423,6 +423,11 @@ export class Body {
         /** Where the last push of a local or a constant starts and ends (`lift`). */
         this.pushAt = -1;
         this.pushEnd = -1;
+        /** Where the last `if` without a result ends, and where the branch that is all there is in
+         * it does, that branch's depth beside it (`leapAlone`); -1 for none. */
+        this.ifEnd = -1;
+        this.leapEnd = -1;
+        this.leapDepth = 0;
         this.depth = 0;
         // A pair of bits per local, read or written and written.
         this.allocate = allocate;
@@ -494,7 +499,7 @@ export class Body {
 
     /** A position may mark a fixup, so a tee cannot fuse across it. */
     get length(){
-        this.setEnd = this.pushEnd = -1;
+        this.setEnd = this.pushEnd = this.ifEnd = this.leapEnd = -1;
         return this.size;
     }
 
@@ -594,6 +599,8 @@ export class Body {
         this.setEnd = -1;
         this.constantEnd = -1;
         this.pushEnd = -1;
+        this.ifEnd = -1;
+        this.leapEnd = -1;
         this.hints = NO_HINTS;
         this.calls = spareCalls(this.calls);
         this.called = 0;
@@ -755,7 +762,7 @@ export class Body {
         }
         source.spanStart = end;
         this.size = end + shift;
-        this.setEnd = this.constantEnd = this.pushEnd = -1;
+        this.setEnd = this.constantEnd = this.pushEnd = this.ifEnd = this.leapEnd = -1;
         this.ranged ||= source.ranged;
         return this;
     }
@@ -999,7 +1006,9 @@ export class Body {
     /** @param {number} type */
     if(type = EMPTY){
         this.depth++;
-        return this.byte(0x04).byte(type);
+        this.byte(0x04).byte(type);
+        this.ifEnd = type === EMPTY ? this.size : -1;
+        return this;
     }
 
     else(){
@@ -1016,12 +1025,28 @@ export class Body {
             throw new Error('encoder: end with no block open');
         }
         this.depth--;
+        if (this.leapEnd === this.size)
+        {
+            return this.leapAlone();
+        }
         return this.byte(0x0b);
+    }
+
+    /** An `if` of a branch alone is a `br_if`, of which JavaScriptCore holds 9 bytes less. */
+    leapAlone(){
+        const depth = this.leapDepth;
+        this.size = this.ifEnd - 2;
+        this.leapEnd = this.ifEnd = -1;
+        return this.brIf(depth - 1);
     }
 
     /** @param {number} depth */
     br(depth){
-        return this.byte(0x0c).u32(depth);
+        const alone = this.ifEnd === this.size && depth > 0;
+        this.byte(0x0c).u32(depth);
+        this.leapEnd = alone ? this.size : -1;
+        this.leapDepth = depth;
+        return this;
     }
 
     /** @param {number} depth */

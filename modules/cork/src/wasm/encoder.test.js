@@ -171,6 +171,41 @@ test('a br_table goes where it said for every index, its ends to the fallback no
     assert.ok(shorter > 150, `${shorter}`);
 });
 
+test('an if of a branch alone is a br_if, and one with more in it stays', ()=>{
+    /** @param {(b: Body) => void} write */
+    const bytesOf = write=>{
+        const b = new Body();
+        write(b);
+        return [...b.toBytes()];
+    };
+    const plain = bytesOf(b=>b.block(EMPTY).localGet(0).brIf(0).end());
+    assert.deepEqual(bytesOf(b=>b.block(EMPTY).localGet(0).if(EMPTY).br(1).end().end()), plain);
+    // Three deep the branch passes the others by as well.
+    assert.deepEqual(bytesOf(b=>b.block().block().localGet(0).if(EMPTY).br(2).end().end().end()),
+        bytesOf(b=>b.block().block().localGet(0).brIf(1).end().end()));
+    const kept = [
+        (/** @type {Body} */ b)=>b.localGet(0).if(EMPTY).br(0).end(), // out of itself
+        (/** @type {Body} */ b)=>b.localGet(0).if(EMPTY).i32const(1).localSet(0).br(1).end(),
+        (/** @type {Body} */ b)=>b.localGet(0).if(EMPTY).br(1).else().end(),
+        (/** @type {Body} */ b)=>b.localGet(0).if(EMPTY).nop().br(1).end(),
+        // Its length was read inside: a place there is held by someone.
+        (/** @type {Body} */ b)=>{
+            b.localGet(0).if(EMPTY);
+            assert.ok(b.length > 0);
+            b.br(1).end();
+        },
+    ];
+    for (const [k, write] of kept.entries())
+    {
+        const bytes = bytesOf(b=>{
+            b.block(EMPTY);
+            write(b);
+            b.end();
+        });
+        assert.ok(bytes.includes(0x04) && !bytes.includes(0x0d), `case ${k}: ${bytes}`);
+    }
+});
+
 test('a loop with locals counts down and returns', ()=>{
     const m = new ModuleBuilder();
     const type = m.type({ params: [ValType.i32], results: [ValType.i32] });
