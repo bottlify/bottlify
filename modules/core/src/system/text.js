@@ -247,8 +247,13 @@ function appendWide(state, offset, bytes){
 
 /** The longest string, in bytes, that is looked for among those read before. */
 const KEPT_BYTES = 256;
-/** How many strings of each width are kept, a power of two. */
+/**
+ * How many strings of each width are kept, a power of two. In all at most 800 KB a thread: a string
+ * is its units, one byte each or two, and 16 more (`keptTextRoom`). JavaScript's strings lie in no
+ * memory of ours, which is why these are outside the guest's.
+ */
 const KEPT = 1024;
+const STRING_HEAD = 16;
 const keptNarrow = new Array(KEPT).fill('');
 const keptWide = new Array(KEPT).fill('');
 /** The bytes looked for: never handed out, as nothing runs between the copy and the answer. */
@@ -298,6 +303,24 @@ function keptText(length, wide){
     }
     return kept[slot] = String.fromCharCode.apply(null,
         /** @type {any} */ (firstUnits[count] ??= unitScratch.subarray(0, count)));
+}
+
+/** What the strings kept on this thread take, and the most they may, for a report. */
+export function keptTextRoom(){
+    let strings = 0;
+    let bytes = 0;
+    for (const kept of [keptNarrow, keptWide])
+    {
+        for (const text of kept)
+        {
+            strings += text === '' ? 0 : 1;
+            // V8 has a byte a unit where every one of them is Latin-1.
+            bytes += text === '' ? 0
+                : STRING_HEAD + text.length * (/[^\0-\xff]/.test(text) ? 2 : 1);
+        }
+    }
+    return { strings, bytes,
+        most: KEPT * (STRING_HEAD + KEPT_BYTES * 2) + KEPT * (STRING_HEAD + KEPT_BYTES) };
 }
 
 /** @param {string} text @param {number} offset @param {Uint8Array} bytes */

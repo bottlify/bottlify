@@ -10,7 +10,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { allocationPerCall } from '../../../../../tools/fixtures/allocation.mjs';
-import { decodeAnsiBytes, readGuestText } from '../../system/text.js';
+import { decodeAnsiBytes, keptTextRoom, readGuestText } from '../../system/text.js';
 import { createGuest } from '../win32/common/guest.js';
 import { testLog } from '../log/testing.fixture.js';
 import { cpuForMemory } from './cpu.fixture.js';
@@ -54,6 +54,9 @@ test('a string is what its bytes say, among many of the same place in the table'
             : decodeAnsiBytes(bytes);
         assert.equal(readGuestText(NO_FOLD, at, length, wide, readInto), expected);
     }
+    const { strings, bytes, most } = keptTextRoom();
+    assert.ok(strings > 1000 && bytes > strings * 16 && bytes <= most, `${strings}, ${bytes}`);
+    assert.equal(most, 800 * 1024, 'as the comment on the table says');
 });
 
 test('a string read again makes nothing, in either text, with its length looked for', async()=>{

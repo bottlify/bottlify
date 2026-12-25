@@ -28,7 +28,7 @@ import { fileURLToPath } from 'node:url';
 const SHIPPED = new RegExp('/(?:modules/(?:core|cork)|cellar[^/]*)/src/'
     + '(?!.*\\.(?:test|itest|fixture)\\.js$).*\\.js$');
 /** Changed with what `shipped-form-make.mjs` does to a text. */
-const FORM = 6;
+const FORM = 7;
 /** Forms made before, by what they were made of. */
 export const KEPT = join(tmpdir(), 'bottlify-shipped-form');
 

@@ -142,7 +142,8 @@ export function listsByNumber(code, file = 'a.js', helpers = inFull){
         }
         if (one.dotDotDotToken)
         {
-            return [`${one.name.getText(source)} = Array.prototype.slice.call(${list}, ${index})`];
+            // Copied first, which makes a hole undefined as an iterator does.
+            return [`${one.name.getText(source)} = [...${list}].slice(${index})`];
         }
         const read = `${list}[${index}]`;
         const value = one.initializer
@@ -227,8 +228,9 @@ export function listsByNumber(code, file = 'a.js', helpers = inFull){
             from = from.expression;
         }
         const was = node.getText(source);
-        if (ts.isArrayLiteralExpression(from) && !from.elements.some(one=>ts.isSpreadElement(one)
-            || ts.isOmittedExpression(one)) && from.elements.length >= name.elements.length
+        if (ts.isArrayLiteralExpression(from) && from.elements.length > 0
+            && !from.elements.some(one=>ts.isSpreadElement(one)
+                || ts.isOmittedExpression(one)) && from.elements.length >= name.elements.length
             && name.elements.every(one=>!ts.isOmittedExpression(one) && !one.dotDotDotToken
                 && !one.initializer && ts.isIdentifier(one.name)))
         {
@@ -260,7 +262,8 @@ export function listsByNumber(code, file = 'a.js', helpers = inFull){
             return null;
         }
         const { left: { elements: places }, right } = expression;
-        const items = ts.isArrayLiteralExpression(right) && right.elements.length >= places.length
+        const items = ts.isArrayLiteralExpression(right) && right.elements.length > 0
+            && right.elements.length >= places.length
             && !right.elements.some(one=>ts.isSpreadElement(one) || ts.isOmittedExpression(one))
             ? right.elements : null;
         const list = fresh('l');
