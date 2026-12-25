@@ -2031,7 +2031,8 @@ class KeptLists {
         this.mmWritten.clear();
         this.lows.clear();
         this.pendingLows.clear();
-        this.ranges.length = 0;
+        // Empty by now, but for a region whose emitting was given up.
+        this.ranges.length > 0 && (this.ranges.length = 0);
         this.localTypes.clear();
     }
 }
@@ -3028,15 +3029,23 @@ export class RegionEmitter extends Reused {
         const { blocks } = this.region;
         /** @type {number[] | undefined} */
         let privateLabels;
+        // Of its length from the start: one pushed onto takes room past what it comes to hold.
+        let own = 0;
+        for (let at = 0; at < blocks.length; at++)
+        {
+            own += blocks[at].start < SITE ? 1 : 0;
+        }
         /** @type {number[]} */
-        const labels = [];
+        const labels = new Array(2 * own);
+        let given = 0;
         for (let at = 0; at < blocks.length; at++)
         {
             // Several copies can share an address. Only the original can own an entry.
             const { start } = blocks[at];
             if (start < SITE)
             {
-                labels.push(start, this.entryLabel(at));
+                labels[given++] = start;
+                labels[given++] = this.entryLabel(at);
             }
             else if (this.context.check)
             {
