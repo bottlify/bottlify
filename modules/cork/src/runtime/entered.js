@@ -71,8 +71,18 @@ export function createEntered({ layout, buffer, everyMs, due, heldModules, spans
             }
         }
     };
+    /** The bytes as last read, viewed anew where the memory is another buffer: a view for each
+     * look was 3.4 MB a minute of Doom 3 standing, by a relink's pause alone. */
+    let marks = /** @type {Uint8Array<ArrayBufferLike>} */ (new Uint8Array(0));
     /** @param {number} entry */
-    const marksOf = entry=>new Uint8Array(buffer(), at + usedSlot(entry), 1)[0];
+    const marksOf = entry=>{
+        const now = buffer();
+        if (marks.buffer !== now)
+        {
+            marks = new Uint8Array(now, at, Tables.USED_SIZE);
+        }
+        return marks[usedSlot(entry)];
+    };
     return {
         /** Ends the window that is over, where one is, and says so: between slices. */
         step(){
