@@ -83,8 +83,8 @@ import {
  */
 const FILTER_NUMBERING = Object.freeze({
     [D3DTSS.MAGFILTER]: {
-        stored: value=>[value, value, value, 4, 5, 3][value] ?? value,
-        read: value=>[value, value, value, 5, 3, 4][value] ?? value,
+        stored: value=>(value === 5 ? 3 : value === 3 || value === 4 ? value + 1 : value),
+        read: value=>(value === 3 ? 5 : value === 4 || value === 5 ? value - 1 : value),
     },
     [D3DTSS.MIPFILTER]: {
         stored: value=>(value - 1) >>> 0,
@@ -1556,9 +1556,10 @@ export function createDirect3D7(ddraw, services = {}){
                 {
                     return DDERR_INVALIDPARAMS;
                 }
-                if (!recorded('transforms', key, Float32Array.from(matrix)))
+                const held = Float32Array.from(matrix);
+                if (!recorded('transforms', key, held))
                 {
-                    transforms.set(key, Float32Array.from(matrix));
+                    transforms.set(key, held);
                 }
                 return D3D_OK;
             },

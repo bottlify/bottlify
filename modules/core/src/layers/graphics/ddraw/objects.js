@@ -2281,6 +2281,17 @@ export function createDirectDraw(options = {}){
         }
 
         /**
+         * An attached surface, where its caps hold every bit asked for.
+         *
+         * @param {Surface | null} candidate @param {number} wanted @param {number} wanted2
+         */
+        #holdingCaps(candidate, wanted, wanted2){
+            return candidate !== null && /** @type {any} */ (candidate) !== this
+                && (candidate.caps & wanted) === wanted >>> 0
+                && (candidate.caps2 & wanted2) === wanted2 >>> 0 ? candidate : null;
+        }
+
+        /**
          * The first attached surface whose caps hold every bit asked for.
          * The last buffer of a flip chain counts the front as attached,
          * which is how a walk down the chain comes round again.
@@ -2296,11 +2307,13 @@ export function createDirectDraw(options = {}){
                 return { hr: DDERR_SURFACELOST, surface: null };
             }
             const next = this.#flipNext ?? (this.#flipPrev ? this.#chainHead() : null);
-            const found = [this.#mipNext, next, this.#depth, ...this.#faces].find(
-                candidate=>candidate !== null
-                && candidate !== this
-                && (candidate.caps & wanted) === wanted >>> 0
-                && (candidate.caps2 & wanted2) === wanted2 >>> 0);
+            let found = this.#holdingCaps(this.#mipNext, wanted, wanted2)
+                ?? this.#holdingCaps(next, wanted, wanted2)
+                ?? this.#holdingCaps(this.#depth, wanted, wanted2);
+            for (let index = 0; !found && index < this.#faces.length; index++)
+            {
+                found = this.#holdingCaps(this.#faces[index], wanted, wanted2);
+            }
             if (!found)
             {
                 return { hr: DDERR_NOTFOUND, surface: null };
