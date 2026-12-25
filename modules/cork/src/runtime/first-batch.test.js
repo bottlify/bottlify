@@ -17,7 +17,10 @@ import { machine, observe, piece, random, translateUntil, untilTranslatorsLoaded
     from '../testing/seeded-pieces.js';
 import { moduleDigest } from './cache.js';
 import { PATIENCE_MS, createClaims, ticketOf } from './claims.js';
-import { formBatch } from './first-batch.js';
+import { bytesPerCall } from '../../../../tools/fixtures/allocation.mjs';
+import { eachKey, formBatch } from './first-batch.js';
+import { ANY_TOP, keyOf } from './entries.js';
+import { summaryOf } from './summary.js';
 import { relinkBatch, relinkPages } from './emit-built.js';
 import { createLiveBytes } from './live-bytes.js';
 import { ownLayout, pageFlagsAt, pagesFor, tablesSize } from './layout.js';
@@ -367,4 +370,24 @@ test('what is written as a translator reads it costs a region, not an answer', (
     assert.ok(formed > 400 && changed > 20 && changed < formed / 2 + formed / 3,
         `${formed} regions formed, ${changed} written since`);
     assert.ok(unchanged >= 10, `${unchanged} batches with nothing written since`);
+});
+
+test('the keys a region has entries at are its blocks\', at its own top with x87 in it', async()=>{
+    const code = piece(3, 40, 7).code;
+    const region = formRegion(at=>code[at - 0x2000] ?? 0xf4, 0x2000, {});
+    const summary = summaryOf(region, 5);
+    const keysOf = (/** @type {boolean} */ x87)=>{
+        /** @type {number[]} */
+        const keys = [];
+        eachKey({ summary, entryTop: 5, x87 }, key=>keys.push(key));
+        return keys;
+    };
+    assert.ok(region.entries.length > 1);
+    assert.deepEqual(keysOf(true), region.entries.map(start=>keyOf(start, 5)));
+    assert.deepEqual(keysOf(false), region.entries.map(start=>keyOf(start, ANY_TOP)));
+    const first = { summary, entryTop: 5, x87: false };
+    let sum = 0;
+    const each = (/** @type {number} */ key)=>{ sum += key % 16; };
+    const made = await bytesPerCall(()=>eachKey(first, each));
+    assert.ok(made < 8 && sum > 0, `${made} bytes a region`);
 });

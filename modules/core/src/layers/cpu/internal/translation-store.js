@@ -905,9 +905,19 @@ export function fileNameOf(key){
     let b = 0x1000193;
     for (let i = 0; i < key.length; i++)
     {
-        b = Math.imul(b + key.charCodeAt(i), 0x9e3779b1) >>> 0;
+        b = Math.imul(b + key.charCodeAt(i), 0x9e3779b1);
     }
-    return `${a.toString(16).padStart(8, '0')}${b.toString(16).padStart(8, '0')}.cork`;
+    // At once: made of padded halves it was six strings for one.
+    return String.fromCharCode(digitOf(a, 28), digitOf(a, 24), digitOf(a, 20), digitOf(a, 16),
+        digitOf(a, 12), digitOf(a, 8), digitOf(a, 4), digitOf(a, 0),
+        digitOf(b, 28), digitOf(b, 24), digitOf(b, 20), digitOf(b, 16),
+        digitOf(b, 12), digitOf(b, 8), digitOf(b, 4), digitOf(b, 0)) + RECORD_END;
+}
+
+/** A hex digit of a word, as its character's code. @param {number} word @param {number} shift */
+function digitOf(word, shift){
+    const digit = word >>> shift & 15;
+    return digit + (digit < 10 ? 48 : 87);
 }
 
 /**

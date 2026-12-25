@@ -28,7 +28,7 @@ import { createLiveBytes } from './live-bytes.js';
 import { pageFlagsAt } from './layout.js';
 import { GUEST_PAGE, PageFlag } from './pages.js';
 import { SUMMARY_PARTS, eachCall, summaryOf, usesX87 } from './summary.js';
-import { spansOf } from './region-words.js';
+import { BLOCKS, WIDTHS } from './region-words.js';
 
 /** A page code is never formed on. */
 const SHUT = PageFlag.VOLATILE | PageFlag.INACCESSIBLE | PageFlag.NO_EXECUTE;
@@ -93,9 +93,10 @@ export const compiledAs = ({ checked, precision, floats, frameFallback, ownWindo
  * @param {{ summary: import('./summary.js').RegionSummary, entryTop: number, x87: boolean }}
  *     first @param {(key: number) => void} each */
 export function eachKey({ summary, entryTop, x87 }, each){
-    for (const [start] of spansOf(summary, 0, SUMMARY_PARTS))
+    const top = x87 ? entryTop : ANY_TOP;
+    for (let i = 0; i < summary[BLOCKS]; i++)
     {
-        each(keyOf(start, x87 ? entryTop : ANY_TOP));
+        each(keyOf(summary[SUMMARY_PARTS + WIDTHS[BLOCKS] * i], top));
     }
 }
 

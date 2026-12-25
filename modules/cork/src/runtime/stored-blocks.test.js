@@ -7,6 +7,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { bytesPerCall } from '../../../../tools/fixtures/allocation.mjs';
+import { storedMap } from '../testing/stored-map.js';
+import { WordPage } from './record-words.js';
 import { StoredBlocks } from './stored-blocks.js';
 import { keyOf } from './entries.js';
 
@@ -32,7 +34,7 @@ test('stored blocks answer as the map they were made from, through a record and 
     {
         const next = random(seed);
         const map = someBlocks(next, 2000);
-        const blocks = StoredBlocks.fromBytes(StoredBlocks.fromMap(map).bytes().slice());
+        const blocks = StoredBlocks.fromBytes(storedMap(map).bytes().slice());
         assert.equal(blocks.size, map.size);
         for (const [block, owner] of map)
         {
@@ -83,8 +85,8 @@ test('a record with pieces appended to it reads as the map with the later owners
         {
             added.set(block, keyOf(0x12345, 1));
         }
-        const first = StoredBlocks.fromMap(map).bytes();
-        const piece = StoredBlocks.fromMap(added).bytes();
+        const first = storedMap(map).bytes();
+        const piece = storedMap(added).bytes();
         const record = new Uint8Array(first.length + piece.length);
         record.set(first);
         record.set(piece, first.length);
@@ -112,7 +114,7 @@ test('blocks sorted from a map are laid out once, not copied again to their leng
     let blocks;
     try
     {
-        blocks = StoredBlocks.fromMap(map);
+        blocks = storedMap(map);
     }
     finally
     {
@@ -128,7 +130,7 @@ test('blocks sorted from a map are laid out once, not copied again to their leng
 
 test('blocks are sorted with nothing made for each', async()=>{
     const count = 1000;
-    const words = new Uint32Array(StoredBlocks.fromMap(someBlocks(random(7), count)).words);
+    const words = new Uint32Array(storedMap(someBlocks(random(7), count)).words);
     const blocks = new StoredBlocks(words);
     const made = await bytesPerCall(()=>blocks.sortedCopy(), { calls: 400 });
     // Its own words, 12 bytes a block, their order beside them, and what the sort itself takes.
@@ -136,7 +138,7 @@ test('blocks are sorted with nothing made for each', async()=>{
 });
 
 test('an aligned owned record is the block table, a loan or unaligned record is not', ()=>{
-    const record = StoredBlocks.fromMap(new Map([[keyOf(1, 0), keyOf(2, 0)]])).bytes();
+    const record = storedMap(new Map([[keyOf(1, 0), keyOf(2, 0)]])).bytes();
     assert.equal(StoredBlocks.fromBytes(record, true).words.buffer, record.buffer);
     assert.notEqual(StoredBlocks.fromBytes(record).words.buffer, record.buffer);
     const offset = new Uint8Array(record.length + 1);
@@ -144,4 +146,31 @@ test('an aligned owned record is the block table, a loan or unaligned record is 
     const blocks = StoredBlocks.fromBytes(offset.subarray(1), true);
     assert.notEqual(blocks.words.buffer, offset.buffer);
     assert.equal(blocks.get(keyOf(1, 0)), keyOf(2, 0));
+});
+
+test('blocks gathered for a send are laid out with nothing made for each', async()=>{
+    const count = 1000;
+    const next = random(9);
+    const rows = new WordPage();
+    const made = await bytesPerCall(()=>{
+        rows.next = 0;
+        for (let i = 0; i < count; i++)
+        {
+            StoredBlocks.putRow(rows, 0x400000 + (next() * 2 ** 24 | 0), 8, 0x400000, 0);
+        }
+        StoredBlocks.fromRows(rows);
+    }, { calls: 300 });
+    // By a Map of them it was some 150.
+    assert.ok(made / count < 80, `${(made / count).toFixed(0)} bytes a block`);
+});
+
+test('what is gathered next leaves the blocks sent before as they were', ()=>{
+    const rows = new WordPage();
+    StoredBlocks.putRow(rows, 0x1000, 8, 0x2000, 1);
+    StoredBlocks.putRow(rows, 0x1000, 8, 0x3000, 2);
+    const sent = StoredBlocks.fromRows(rows);
+    rows.next = 0;
+    StoredBlocks.putRow(rows, 0x9000, 0, 0x9000, 0);
+    assert.equal(sent.size, 1);
+    assert.equal(sent.get(keyOf(0x1000, 8)), keyOf(0x3000, 2), 'the last owner stands');
 });
