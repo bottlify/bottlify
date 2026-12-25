@@ -230,7 +230,7 @@ test('no copy, and no pass, is encoded while the buffer it reads is mapped', ()=
     const gpu = createFakeDevice();
     /** @type {any[]} */
     const encoded = [];
-    const uploads = createUploads({ device: gpu.device, queue: gpu.queue,
+    const uploads = createUploads({ device: gpu.device, queue: gpu.queue, usage: 4,
         encodeBlocks: (_encoder, buffer)=>encoded.push([buffer.id, buffer.mapped]) });
     const texture = gpu.device.createTexture({ size: [64, 64], format: 'rgba8unorm', usage: 2 });
     const buffers = new Set();
