@@ -6182,8 +6182,9 @@ export function createFileFunctions(host){
                 {
                     return fail(ERROR_INVALID_HANDLE);
                 }
-                for (const stream of streams)
+                for (let index = 0; index < streams.length; index++)
                 {
+                    const stream = streams[index];
                     const answer = stream.read(handle, buffer, length, read, false, overlapped);
                     if (answer !== null)
                     {
@@ -6256,8 +6257,9 @@ export function createFileFunctions(host){
                     writeDwordIf(wholeAddress(written), count);
                     return 1;
                 }
-                for (const stream of streams)
+                for (let index = 0; index < streams.length; index++)
                 {
+                    const stream = streams[index];
                     const answer = stream.write(handle, buffer, length, written, false,
                         overlapped);
                     if (answer !== null)
@@ -6396,8 +6398,9 @@ export function createFileFunctions(host){
                 const pointer = wholeAddress(overlapped);
                 // A stream that keeps its own operations (a pipe end) queues
                 // the routine when its operation ends.
-                for (const stream of streams)
+                for (let index = 0; index < streams.length; index++)
                 {
+                    const stream = streams[index];
                     const answer = pointer === 0 || !host.queueApc ? null
                         : stream.readEx?.(handle, buffer, length, pointer,
                             wholeAddress(routine)) ?? null;
@@ -6462,8 +6465,9 @@ export function createFileFunctions(host){
             /** @param {number[]} args */
             handler: ([handle, buffer, length, overlapped, routine])=>{
                 const pointer = wholeAddress(overlapped);
-                for (const stream of streams)
+                for (let index = 0; index < streams.length; index++)
                 {
+                    const stream = streams[index];
                     const answer = pointer === 0 || !host.queueApc ? null
                         : stream.writeEx?.(handle, buffer, length, pointer,
                             wholeAddress(routine)) ?? null;
