@@ -5,15 +5,11 @@
  */
 
 /**
- * A device's texture uploads between frames, and how many of their bytes may be under way.
- *
- * A browser keeps an upload's bytes until the GPU has done the submit they go with, and a load
- * shows no frame to submit. So uploads are submitted by the piece, and whoever feeds the device
- * waits (`room`) while more than the bound is under way. Nothing is made for one level of a
- * load's thousands: they share staging buffers and one encoder.
- *
- * A copy is encoded once the buffer it reads is unmapped, never before. WebGPU asks that only at
- * the submit; Safari refused the whole submit, and every texture in it stayed black.
+ * A device's texture uploads between frames, and how many of their bytes may be under way: a
+ * browser keeps them until the GPU has done their submit, and a load shows no frame. So they go
+ * by the piece, sharing staging buffers and one encoder, and whoever feeds the device waits
+ * (`room`) past the bound. A copy is encoded once its buffer is unmapped, never before: WebGPU
+ * asks that only at the submit, but Safari refused the whole of it, and its textures stayed black.
  */
 
 import { lossOf } from '../loss.js';
@@ -56,13 +52,12 @@ const emptyKept = ()=>({ columns: 0, rows: 0, blocks: null,
  * @param {Object} options
  * @param {any} options.device
  * @param {import('./device-answers.js').Asks} [options.ends]  each end asked for, counted
- * @param {any} options.queue  one without `onSubmittedWorkDone` cannot say what it has done:
- *     its uploads go by the piece, and nothing waits
+ * @param {any} options.queue  without `onSubmittedWorkDone` nothing waits
  * @param {number} [options.atMost]
  * @param {number} [options.usage]  the staging buffers' @param {number} [options.blocksUsage]
  * @param {() => void} [options.onLetGo]  the buffers written since the last submit go
- * @param {(encoder: any, buffer: any, offset: number, blocks: any, columns: number,
- *     rows: number) => void} [options.encodeBlocks]  encodes the pass `pass` was told of
+ * @param {ReturnType<typeof import('./block-encoder.js').createBlockEncoder>['encode']}
+ *     [options.encodeBlocks]  encodes the pass `pass` was told of
  */
 export function createUploads({ device, queue, ends, atMost = UPLOADS_AT_MOST, usage = 0,
     blocksUsage = 0, onLetGo = ()=>{}, encodeBlocks = ()=>{} })
