@@ -1787,7 +1787,14 @@ function describe(result, context, calls, symbols){
                     + ` not lent: Cellar refused ${lent.refused} (no slot`
                     + ` ${lent.noSlot ?? 'not measured'}, a frame that would not pin`
                     + ` ${lent.unpinned ?? 'not measured'}), not whole in the memory`
-                    + ` ${lent.unplaced}, too long ${lent.tooLong ?? 'not measured'}`);
+                    + ` ${lent.unplaced}, too long ${lent.tooLong ?? 'not measured'},`
+                    + ` no room for its copy ahead ${lent.aheadRoomless ?? 'not measured'}, at once`
+                    + ` ${lent.stashRoomless ?? 'not measured'}`);
+                say(lent.stashBytes === undefined ? '      the stash: not measured'
+                    : `      the stash: ${lent.stashBytes / 1024} KiB of the bottle now, at most`
+                        + ` ${lent.stashMost / 1024}, ${lent.stashSteps} steps taken, the longest`
+                        + ` ${lent.stashLongest / 1024} KiB in one piece, ${lent.stashStepless}`
+                        + ' times none to be had');
             }
             const long = lent?.longWaits;
             if (lent)

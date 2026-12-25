@@ -88,7 +88,9 @@ flowchart TB
   number only whole), and a copy that finds no room sends the batch first (`beforeWait`) and
   waits for the read. A lend made ahead may never be read, so it takes its copy's room at the
   lend (Cellar's `room`) and its claim never waits for that read; where the stash has no one
-  room it is refused (`aheadRoomless`), but for one longer than the stash, which nothing copies. A claim inside a record still open cannot send the batch: it
+  room it is refused (`aheadRoomless`), but for one longer than the stash,
+  which nothing copies. The stash takes 256 KiB of the run at first and more by steps as copies fill
+  it (`STASH_STEP`), up to its share of the bottle; a step empty for some seconds goes back. A claim inside a record still open cannot send the batch: it
   waits for nothing (`wait: false`), and a lend not sent left reading the range, its copy with no
   room, is a loss said at once rather than after the wait's limit. A range that still cannot be
   lent (no slot, pages or frames that cannot be held) is copied nowhere: the call that
