@@ -1412,10 +1412,12 @@ test('a loop and its checked body can reuse the region descriptors at either wid
                 long ? { mode: MODE_64 } : {});
             const loop = blocks[1];
             assert.equal(loop.exit.targets[0], loop.start);
-            /** With the slots it has: their table's view may run on past them.
+            /** What is answered, with the slots it has: their table's view may run on past them,
+             * and the lists it keeps by length are of loops before.
              * @param {ReturnType<typeof planLoop>} made */
-            const told = made=>made && { ...made, plan: { ...made.plan,
-                slots: listOf(made.plan.slots, loop.instructions.length) } };
+            const told = made=>made && { streams: made.streams, turns: made.turns,
+                forward: made.forward, ranges: made.ranges, slots: listOf(made.plan.slots,
+                    loop.instructions.length) };
             openTables();
             try
             {
