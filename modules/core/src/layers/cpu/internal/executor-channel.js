@@ -20,11 +20,9 @@
  * guest code, odd while one is on - a slice, not a trap's wait in it - which the write watch reads
  * (`write-clock.js`). `RETIRED` is what the slice out has retired so far. `PLAYS` is the processor
  * it plays, one more than its number, while not its own (the kernel trades them), else zero, set
- * between slices. `EMITTED` is the milliseconds its translator emitted on its own thread: what a
- * pool lending it a worker reads as a want. `GIVEN` is when the process gave it the slice
- * (`clockUs`). `NEW_CODE` and `READY_CODE` are the KiB of code its translator made and took ready;
- * `RAN` and `INTERPRETED` the thousands of instructions it ran since it opened, `REGIONS` what it
- * holds.
+ * between slices. `EMITTED` is the ms its translator emitted on its own thread, a pool's want.
+ * `GIVEN` is when it was given the slice (`clockUs`). `NEW_CODE` and `READY_CODE` are the KiB of
+ * code made and taken ready, `RAN` and `INTERPRETED` thousands of instructions, `REGIONS` held.
  */
 export const Word = Object.freeze({ EPOCH: 0, RETIRED: 1, PLAYS: 2, EMITTED: 3, STOPPED: 4,
     GIVEN: 5, NEW_CODE: 6, READY_CODE: 7, RAN: 8, INTERPRETED: 9, REGIONS: 10 });
