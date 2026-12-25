@@ -108,7 +108,7 @@ export function createErrorInfoObjects(host){
             name: 'SetHelpContext',
             /** @param {{ state: ErrorInfoState }} object @param {number[]} args */
             invoke: (object, [context])=>{
-                object.state.helpContext = context >>> 0;
+                object.state.helpContext = context;
                 return S_OK;
             } },
     ]);
