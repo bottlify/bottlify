@@ -174,6 +174,9 @@ test('each library runs on the Windows its tests are written for', ()=>{
     assert.equal(windowsOf('combase'), 'win10', 'only Windows 10 has it');
     assert.equal(windowsOf('shcore'), 'win10');
     assert.equal(windowsOf('windows.gaming.input'), 'win10', 'the Windows Runtime\'s');
+    assert.equal(windowsOf('msxml6', ['KERNEL32.dll', 'combase.dll']), 'win10',
+        'its program imports what Windows 7 has not');
+    assert.equal(windowsOf('msxml3', ['KERNEL32.dll', 'ole32.dll']), 'win7');
 });
 
 /**

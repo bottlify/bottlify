@@ -3507,6 +3507,7 @@ export function createScheduler(options){
         return true;
     }, startWoken);
 
+    let disposed = false;
     const api = {
         // Check before taking a stack, so a failed placement reserves nothing else.
         roomForThread(){
@@ -3515,6 +3516,7 @@ export function createScheduler(options){
         },
 
         dispose(){
+            disposed = true;
             cpu.cancelContext();
             for (const thread of threads)
             {
@@ -3996,9 +3998,15 @@ export function createScheduler(options){
             }
         },
 
-        /** @param {any} thread */
+        /**
+         * Of a process that ended, nobody: its threads' records are given back, and what they
+         * waited for comes all the same - a frame's bytes, a call's answer, an object another
+         * process holds.
+         *
+         * @param {any} thread
+         */
         wake(thread){
-            if (thread.state !== ThreadState.BLOCKED)
+            if (disposed || thread.state !== ThreadState.BLOCKED)
             {
                 return false;
             }

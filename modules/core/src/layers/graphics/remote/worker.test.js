@@ -1206,9 +1206,9 @@ const losable = ()=>{
  * One run of a worker with the canvas, its device lost in it and another made: what the run's
  * scope holds, and what was done to that second device.
  *
- * @param {any} canvas
+ * @param {any} canvas @param {boolean} [pageGoes]  told the page goes for good, before its end
  */
-async function runWithLoss(canvas){
+async function runWithLoss(canvas, pageGoes = false){
     const scope = Object.assign(new EventTarget(), { postMessage(){} });
     const linking = linked();
     linking.bridge.handlers.screen = { shown(){}, failed: assert.fail };
@@ -1232,11 +1232,18 @@ async function runWithLoss(canvas){
     // On the second device, which the canvas keeps from here on.
     const place = lent.run.place(16);
     graphics.surface(1, 1, place, 16, 2, 2, 8, 'bgra8unorm', 1, 1);
+    if (pageGoes)
+    {
+        await graphics.leaving();
+        await settle();
+    }
+    const gone = devices.map(({ destroyed })=>destroyed);
     await served.leave();
     lent.run.give(place);
     await linking.close();
     delete linking.handlers.graphics;
-    return { held: new WeakRef(gpu), destroyed: devices.map(({ destroyed })=>destroyed) };
+    return { held: new WeakRef(gpu), gone,
+        destroyed: devices.map(({ destroyed })=>destroyed) };
 }
 
 test('the device made after a loss goes with its run, and keeps nothing of it', async()=>{
@@ -1254,6 +1261,18 @@ test('the device made after a loss goes with its run, and keeps nothing of it', 
     }
     assert.equal(held.deref(), undefined, 'what the run was served with is collected');
 });
+
+test('as the page goes for good both devices are destroyed and the canvas lets go of its pictures',
+    async()=>{
+        for (const goes of [false, true])
+        {
+            const { canvas, screen } = createFakeDevice();
+            let unconfigured = 0;
+            Object.assign(screen, { unconfigure: ()=>unconfigured++ });
+            const { gone } = await runWithLoss(canvas, goes);
+            assert.deepEqual([gone, unconfigured], goes ? [[1, 1], 1] : [[0, 0], 0]);
+        }
+    });
 
 test('the screen\'s next device is of the adapter the run asked for', async()=>{
     /** @type {any[]} */

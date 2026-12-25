@@ -21,6 +21,9 @@ const ERROR_PRIVILEGE_NOT_HELD = 1314;
 const CURRENT_PROCESS = 0xffffffff;
 const CURRENT_THREAD = 0xfffffffe;
 
+/** @param {Uint8Array} bytes @param {number} value */
+const all = (bytes, value)=>bytes.every(byte=>byte === value);
+
 /**
  * A thread whose block says its stack runs from 0x8000 up to 0x9000.
  *
@@ -239,6 +242,60 @@ test('mitigation and DEP policies are kept and read back, DEP permanent once on'
     assert.equal(errors.at(-1), ERROR_ACCESS_DENIED);
 });
 
+test('a job\'s limits are laid out at the process\'s width, and read at either', ()=>{
+    // winnt.h's sizes: a SIZE_T and a pointer's alignment widen both structures.
+    const SIZES = /** @type {const} */ ({ 4: [48, 112], 8: [64, 144] });
+    const PRIORITY_CLASS = { 4: 36, 8: 56 };
+    const PEAK_JOB = { 4: 108, 8: 136 };
+    const namedObjects = createNamedObjects();
+    const machines = [machine({ pointerSize: 4, namedObjects }),
+        machine({ pointerSize: 8, namedObjects })];
+    const jobs = machines.map(({ call, bytes })=>{
+        bytes.set(new TextEncoder().encode('a\0b\0'), 0x3000);
+        return call('CreateJobObjectA', 0, 0x3000);
+    });
+    for (const [index, width] of /** @type {const} */ ([[0, 4], [1, 8]]))
+    {
+        const { call, view, errors, bytes } = machines[index];
+        const [basic, extended] = SIZES[width];
+        for (const wrong of [basic, extended - 1, SIZES[width === 4 ? 8 : 4][1]])
+        {
+            assert.equal(call('SetInformationJobObject', jobs[index], 9, 0x2100, wrong), 0);
+            assert.equal(errors.at(-1), ERROR_BAD_LENGTH);
+        }
+        bytes.fill(0x11, 0x2100, 0x2100 + extended);
+        view.setUint32(0x2100 + 16, 0x800, true);
+        view.setUint32(0x2100 + PRIORITY_CLASS[width], 0x20, true);
+        // SIZE_MAX, no limit: whole at the width that set it.
+        bytes.fill(0xff, 0x2100 + PEAK_JOB[width], 0x2100 + extended);
+        assert.equal(call('SetInformationJobObject', jobs[index], 9, 0x2100, extended), 1);
+        bytes.fill(0xcc, 0x2300, 0x2300 + extended);
+        assert.equal(call('QueryInformationJobObject', jobs[index], 9, 0x2300, extended,
+            0x2500), 1);
+        assert.equal(view.getUint32(0x2500, true), extended);
+        assert.ok(all(bytes.subarray(0x2300 + PEAK_JOB[width], 0x2300 + extended), 0xff));
+        const other = machines[1 - index];
+        const wide = /** @type {4 | 8} */ (12 - width);
+        assert.equal(other.call('QueryInformationJobObject', jobs[1 - index], 2, 0x2300,
+            SIZES[wide][0], 0x2500), 1);
+        assert.equal(other.view.getUint32(0x2500, true), SIZES[wide][0]);
+        assert.deepEqual([16, PRIORITY_CLASS[wide]].map(at=>
+            other.view.getUint32(0x2300 + at, true)), [0x800, 0x20]);
+    }
+});
+
+test('ProcessMemoryExhaustionInfo is taken at the process\'s width: it ends in a ULONG_PTR', ()=>{
+    for (const [pointerSize, size] of [[4, 12], [8, 16]])
+    {
+        const { call, bytes } = machine({ pointerSize });
+        assert.equal(call('SetProcessInformation', CURRENT_PROCESS, 1, 0x2000, 28 - size), 0);
+        bytes.fill(0x21, 0x2000, 0x2000 + size);
+        assert.equal(call('SetProcessInformation', CURRENT_PROCESS, 1, 0x2000, size), 1);
+        assert.equal(call('GetProcessInformation', CURRENT_PROCESS, 1, 0x2100, size), 1);
+        assert.ok(all(bytes.subarray(0x2100, 0x2100 + size), 0x21));
+    }
+});
+
 test('the information classes are taken at their sizes, others refused', ()=>{
     const { call, errors, threadHandle } = machine();
     assert.equal(call('SetProcessInformation', CURRENT_PROCESS, 0, 0x2000, 4), 1);
@@ -400,6 +457,8 @@ test('a job made by name is the one OpenJobObject and NtOpenJobObject find', ()=
         handles.resolve(job));
     assert.equal(call('OpenJobObjectW', 0x1f001f, 0, wide(0x3100, 'none')), 0);
     assert.equal(errors.at(-1), 2, 'ERROR_FILE_NOT_FOUND');
+    assert.throws(()=>call('OpenJobObjectW', 0x1f001f, 0, 2 ** 32 + 0x3000),
+        'a name past 4 GiB is read there and not at its low half');
 
     const natives = /** @type {any} */ (fns.CreateJobObjectW).natives;
     const path = '\\Sessions\\1\\BaseNamedObjects\\jobs';
