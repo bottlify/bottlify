@@ -101,13 +101,13 @@ export function createFirstAsked(state){
 
     /** @param {any[]} metas  as `firstOf` made them @returns {import('./state.js').FirstAsk} */
     const askOf = metas=>{
-        /** @type {Set<number>} */
-        const stubs = new Set();
+        /** @type {number[]} */
+        const stubs = [];
         for (const page of dropped.keys())
         {
             if (rt.stubPage(page))
             {
-                stubs.add(page);
+                stubs.push(page);
             }
         }
         // A callee the translator adds is formed by the maps it is told of here, and no later one.
@@ -136,9 +136,9 @@ export function createFirstAsked(state){
                 switchOnce: settings.switchOnce === true,
                 seen: rt.seen === null ? null : rt.seenPlace,
                 stacks: !rt.loose || (emitLayout.codeBase ?? 0) !== 0 ? null
-                    : codeShared === null ? { pages: [...stackPages] }
+                    : codeShared === null ? { runs: stackPages.bounds }
                         : { at: codeShared.stacksAt },
-                stubs: [...stubs], claimed: claimsPlace(),
+                stubs, claimed: claimsPlace(),
                 fresh: { checked: fresh.checked, ...precisionJob(fresh) },
                 most: settings.maxBatchRegions } } };
     };
