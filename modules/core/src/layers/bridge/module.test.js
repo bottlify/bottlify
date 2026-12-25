@@ -181,8 +181,8 @@ test('each suspended thread keeps its own call frame through the answer', async(
     machine.trap(id, machine.worker, WORKER.top - 0x100);
     assert.equal(machine.api.waitingOnHost(), 2);
     assert.notEqual(calls[0], calls[1]);
-    assert.equal(/** @type {any} */ (machine.main).hostCalls[0], calls[0]);
-    assert.equal(/** @type {any} */ (machine.worker).hostCalls[0], calls[1]);
+    assert.equal(/** @type {any} */ (machine.main).hostCalls.at(0), calls[0]);
+    assert.equal(/** @type {any} */ (machine.worker).hostCalls.at(0), calls[1]);
     await settle();
     assert.equal(machine.api.waitingOnHost(), 0);
     assert.deepEqual(machine.resumed.map(where=>where.esp), [MAIN.top - 0xf8, WORKER.top - 0xf8]);

@@ -32,6 +32,7 @@
  */
 
 import { wholeAddress } from '../../../system/address.js';
+import { Line } from '../../../system/line.js';
 
 /**
  * What a 64-bit thread is sent to first when a routine is called with
@@ -142,11 +143,11 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
     const callbackFrames = thread=>(thread.callbackFrames ??= []);
     /**
      * @param {any} thread
-     * @returns {{ name: string, restingStack: number, hostReturn: number, callerStack?: number,
-     *     at?: number,
-     *     sent?: { eip: number, esp: number, registers: Record<string, any> | null } }[]}
+     * @returns {Line<{ name: string, restingStack: number, hostReturn: number,
+     *     callerStack?: number, at?: number,
+     *     sent?: { eip: number, esp: number, registers: Record<string, any> | null } }>}
      */
-    const hostCalls = thread=>(thread.hostCalls ??= []);
+    const hostCalls = thread=>(thread.hostCalls ??= new Line());
     /**
      * Where a call's answer sends its thread, under what another thread sent it to meanwhile
      * (`sendOn`).
@@ -192,7 +193,7 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
     /** The call `thread` is in, by name. @param {any} thread */
     const innermost = thread=>{
         const suspended = hostCalls(thread);
-        return suspended.length > 0 ? suspended[suspended.length - 1].name : '';
+        return suspended.length > 0 ? suspended.at(-1).name : '';
     };
 
     /**
@@ -217,7 +218,7 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
         const suspended = hostCalls(thread);
         const frame = frames.length > 0 ? frames[frames.length - 1].frameBase : undefined;
         const call = suspended.length > 0
-            ? suspended[suspended.length - 1].restingStack
+            ? suspended.at(-1).restingStack
             : undefined;
         if (frame === undefined || call === undefined)
         {
@@ -273,8 +274,8 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
         }
         const suspended = hostCalls(thread);
         while (suspended.length > 0
-            && wholeAddress(suspended[suspended.length - 1].restingStack) < stack
-            && onStack(thread, wholeAddress(suspended[suspended.length - 1].restingStack)))
+            && wholeAddress(suspended.at(-1).restingStack) < stack
+            && onStack(thread, wholeAddress(suspended.at(-1).restingStack)))
         {
             suspended.pop();
             pending--;
@@ -604,7 +605,7 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
          * @param {any} thread
          * @returns {string[]}
          */
-        waiting: thread=>thread ? hostCalls(thread).map(call=>call.name) : [],
+        waiting: thread=>thread ? hostCalls(thread).list().map(call=>call.name) : [],
 
         /**
          * The host call a callback returns into, by the stack its routine's
@@ -632,7 +633,7 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
             const extent = wholeAddress(frames[at].extent);
             const suspended = hostCalls(thread);
             let made = suspended.length - 1;
-            while (made >= 0 && wholeAddress(suspended[made].restingStack) < extent)
+            while (made >= 0 && wholeAddress(suspended.at(made).restingStack) < extent)
             {
                 made--;
             }
@@ -640,8 +641,8 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
             {
                 return null;
             }
-            return { rip: wholeAddress(suspended[made].hostReturn),
-                rsp: wholeAddress(suspended[made].restingStack) };
+            return { rip: wholeAddress(suspended.at(made).hostReturn),
+                rsp: wholeAddress(suspended.at(made).restingStack) };
         },
 
         /**
@@ -789,7 +790,7 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
             // So are the host calls such a routine was inside: the throw's own.
             const suspended = hostCalls(thread);
             while (suspended.length > 0
-                && wholeAddress(suspended[suspended.length - 1].restingStack) < frame.frameBase)
+                && wholeAddress(suspended.at(-1).restingStack) < frame.frameBase)
             {
                 suspended.pop();
                 pending--;
@@ -930,8 +931,8 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
                 }
             }
             while (suspended.length > 0
-                && (wholeAddress(suspended[suspended.length - 1].restingStack) <= target
-                    || wholeAddress(suspended[suspended.length - 1].restingStack) < within))
+                && (wholeAddress(suspended.at(-1).restingStack) <= target
+                    || wholeAddress(suspended.at(-1).restingStack) < within))
             {
                 suspended.pop();
                 pending--;
@@ -1019,7 +1020,7 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
             // which call is holding the machine, and that is the only question
             // anyone asks of it.
             suspendedCalls: kernel.threads().flatMap((/** @type {any} */ thread)=>
-                hostCalls(thread).map(call=>({
+                hostCalls(thread).list().map(call=>({
                     thread: thread.name,
                     name: call.name,
                     forMs: call.at ? Date.now() - call.at : 0,

@@ -11,6 +11,7 @@ import {
 import { isParkedCall } from './parking.js';
 import { isDriven } from './drive.js';
 import { roomDenied } from '../../../system/byte-range.js';
+import { Line } from '../../../system/line.js';
 import {
     argBytesOf, isDeclared, noRoomFor, placesByHand, shapeOf,
 } from '../../../system/signature.js';
@@ -155,7 +156,7 @@ const ERROR_NOT_ENOUGH_MEMORY = 8;
  *     mismatches: number, ms: number } | null} hookStats
  * @property {boolean} readsError
  * @property {number[] & { high?: number[] }} args  A waiting call keeps both halves.
- * @property {(number[] & { high?: number[] })[]} spareArgs  Those of calls that waited, answered.
+ * @property {Line<number[] & { high?: number[] }>} spareArgs  Those of calls that waited, answered.
  * @property {number} kept          How many of them the ring keeps.
  * @property {number} writer
  *     Where the memory layer charges what this call writes into the guest,
@@ -738,8 +739,8 @@ class Dispatcher {
          * @type {(CallFrame | null | undefined)[]}
          */
         this.frames = [null];
-        /** Those of calls that waited and were answered. @type {CallFrame[]} */
-        this.spareFrames = [];
+        /** Those of calls that waited and were answered. @type {Line<CallFrame>} */
+        this.spareFrames = new Line();
         this.depth = 0;
         /**
          * The high half of the answer the handler running now gives, when it
@@ -1951,7 +1952,7 @@ class Dispatcher {
             plan: argumentPlan(words, { quadwords, floats, structs, addresses, sizes,
                 numbers, dwords }),
             args: argumentArray(site ? 8 : stackWords + registerArgs),
-            spareArgs: [],
+            spareArgs: new Line(),
             kept: Math.min(site ? 8 : stackWords + registerArgs, KEPT_ARGS),
             chainCount: 0,
             undeclared: fn.undeclared === true && words > 0,
