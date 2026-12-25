@@ -375,8 +375,9 @@ export const SETTINGS = {
     // --- For tests ---
     translateFirst: { kind: 'test', value: false,
         doc: 'Code is translated before one instruction of it is interpreted, on the calling thread'
-            + ' and however slow, with no store and its reads tested (`checkReads`): a short'
-            + ' program judges the translator. What it refuses is interpreted an instruction at'
+            + ' and however slow, with no store: a short program judges the translator. Its reads'
+            + ' are tested from the start, which a game\'s are not: `checkReads: false` runs them'
+            + ' as a game\'s are. What the translator refuses is interpreted an instruction at'
             + ' a time, `interpretedFirst` in the diagnostics by why. All a region reaches is in'
             + ' it, not only what ran.' },
     hotThreshold: { kind: 'test', value: undefined, shown: '64 (`createMachine`: 50)',
