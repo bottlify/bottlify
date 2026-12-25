@@ -162,6 +162,12 @@ export function createModules(state){
     // Charge through it only after confirming the exact compiled object is still there.
     /** @type {WeakMap<WebAssembly.Instance, WebAssembly.Module> | null} */
     const sources = sharedModules?.paid ? new WeakMap() : null;
+    /** Each instance's compiled module, for an executor it is handed to (`compiledLately`).
+     * @type {WeakMap<WebAssembly.Instance, WebAssembly.Module>} */
+    const compiledOf = new WeakMap();
+    /** What another executor handed over, by store key, while this one takes the program's code
+     * ahead. @type {Map<string, { module: WebAssembly.Module, bytes: number }> | null} */
+    let handed = null;
     let nextTable = resumable ? TIER_SLOT + 1 : 0;
     /**
      * The instances and compiled modules this runtime made, and of them those the engine
@@ -739,6 +745,7 @@ export function createModules(state){
             lives.instances++;
             whenCollected(instance, countCollected, lives, null);
             instanceBytes.set(instance, bytes);
+            compiledOf.set(instance, compiled);
             sources?.set(instance, compiled);
             placeModule(instance);
             return instance;
@@ -782,20 +789,69 @@ export function createModules(state){
         }
     };
     /**
-     * A batch module another runtime sharing the store compiled, or undefined.
+     * A batch module another runtime sharing the store compiled, or another executor of the
+     * process handed over (`takeCompiled`), or undefined.
      * @param {string} key
      */
     const sharedModule = key=>{
-        const one = sharedModules?.get(key, rt.nowMs());
+        const over = handed?.get(key);
+        const one = over ?? sharedModules?.get(key, rt.nowMs());
         if (one === undefined)
         {
             return undefined;
         }
-        counts.sharedModules++;
+        if (over === undefined)
+        {
+            counts.sharedModules++;
+        }
+        else if (!handedTaken.has(key))
+        {
+            handedTaken.add(key);
+            counts.handedModules++;
+            counts.handedBytes += over.bytes;
+        }
         compiledBytes.set(one.module, one.bytes);
         return one.module;
     };
+    /** The keys taken of `handed`: a module is counted once. @type {Set<string>} */
+    const handedTaken = new Set();
+    /**
+     * The compiled modules held with a region the program entered lately, by the key they are
+     * stored under: the same machine code, as far as it was optimised, for an executor that is to
+     * run it. One known by no key, as a cut is, can not be asked for and is only counted.
+     *
+     * @returns {{ modules: { key: string, module: WebAssembly.Module, bytes: number }[],
+     *     keyless: number }}
+     */
+    const compiledLately = ()=>{
+        const modules = [];
+        let keyless = 0;
+        for (const { instance, bytes, records } of heldModules.values())
+        {
+            const module = compiledOf.get(instance);
+            if (module === undefined || ![...records].some(({ entry })=>rt.entered.lately(entry)))
+            {
+                continue;
+            }
+            const key = instanceKeys.get(instance);
+            if (key === undefined)
+            {
+                keyless++;
+                continue;
+            }
+            modules.push({ key, module, bytes });
+        }
+        return { modules, keyless };
+    };
+    /** Takes what `compiledLately` named, until told null: then what was not asked for goes.
+     * @param {{ key: string, module: WebAssembly.Module, bytes: number }[] | null} modules */
+    const takeCompiled = modules=>{
+        handed = modules && new Map(modules.map(({ key, module, bytes })=>
+            [key, { module, bytes }]));
+    };
     return {
+        compiledLately,
+        takeCompiled,
         /** What `lives` counts, or null where the engine tells no collection. */
         moduleLives: ()=>(tellsCollected ? { ...lives } : null),
         /** Long mode's way into a region by its place in the table, or null (`enterRegion`). */

@@ -1035,6 +1035,11 @@ export function engineContractProblem(engineModule, url){
  *     diagnostics  The whole snapshot, for a report: it
  *     sorts and explains the exit targets, so it is not for a slice.
  * @property {() => number} [newCodeBytes]  Bytes made for code that had none before, all told.
+ * @property {() => { modules: { key: string, module: WebAssembly.Module, bytes: number }[],
+ *     keyless: number }} [compiledLately]  The compiled modules the program entered lately.
+ * @property {(modules: { key: string, module: WebAssembly.Module, bytes: number }[] | null) =>
+ *     void} [takeCompiled]  Has them taken where one is asked for; null: no more.
+ * @property {() => { modules: number, bytes: number }} [handedOver]  Those taken so.
  * @property {() => number[]} [enteredLately]  Each region the program entered lately: its
  *     address and x87 top, one after the other.
  * @property {(eip: number, top: number) => boolean | null} [warm]  Asks for a region ahead of

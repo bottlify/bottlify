@@ -864,11 +864,23 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
          * One that is long in coming is not waited for, nor is any after `mostMs`.
          *
          * @param {number[]} list @param {number} mostMs
-         * @returns {Promise<{ listed: number, taken: number, refused: number }>}
+         * @param {{ key: string, module: WebAssembly.Module, bytes: number }[]} [compiled]  the
+         *     modules that code lies in as the process's executor runs them (`compiledLately`)
+         * @returns {Promise<{ listed: number, taken: number, refused: number,
+         *     handed: { modules: number, bytes: number } }>}
          */
-        async warm(list, mostMs){
+        async warm(list, mostMs, compiled = []){
             const until = performance.now() + mostMs;
-            const told = { listed: list.length / 2, taken: 0, refused: 0 };
+            const told = { listed: list.length / 2, taken: 0, refused: 0,
+                handed: { modules: 0, bytes: 0 } };
+            // Code is made by the state of the processor it is to run on, its stack's bounds and
+            // its x87 precision: the thread's that runs now, as if it stood there already.
+            theirBlock.set(host.block());
+            if (compiled.length > 0)
+            {
+                worker.post({ type: 'compiled-modules', modules: compiled }, []);
+                await answerOf(link.call('worker', 'compiled', []));
+            }
             /** Those asked for, and how often each was. @type {{ at: number, asks: number }[]} */
             let out = [];
             for (let next = 0; performance.now() < until;)
@@ -888,6 +900,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
                 told.refused += said.filter(one=>one === false).length;
                 out = out.filter((one, at)=>said[at] === null && ++one.asks < WARM_ASKS);
             }
+            told.handed = await answerOf(link.call('worker', 'warmed', []));
             return told;
         },
         lendTranslator: loans.lend,

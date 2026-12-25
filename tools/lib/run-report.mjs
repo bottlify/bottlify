@@ -473,7 +473,8 @@ const OPENING_MS = 10_000;
  * were let on it, and the longest frame of the ten seconds after that beside those before.
  *
  * @param {{ index: number, asked: number, open: number, ready?: number, listed?: number,
- *     taken?: number, refused?: number, failed?: string }[]} opened  `executorsOpened`
+ *     taken?: number, refused?: number, failed?: string, offered?: number, keyless?: number,
+ *     handed?: { modules: number, bytes: number } }[]} opened  `executorsOpened`
  * @param {{ startedAt: number, ms: number }[]} frames  The run's frames, on the same clock.
  * @returns {string[]}
  */
@@ -483,9 +484,12 @@ export function describeOpenings(opened, frames){
             .map(one=>one.ms);
         return ms.length === 0 ? 'not measured' : `${Math.max(...ms).toFixed(1)} ms`;
     };
-    return opened.map(({ index, asked, open, ready = open, listed, taken, refused, failed })=>{
+    return opened.map(({ index, asked, open, ready = open, listed, taken, refused, failed,
+        handed, offered, keyless })=>{
         const code = listed === undefined ? '' : ` with ${taken} of ${listed} regions, ${
-            refused} not to be had${failed ? ` (${failed})` : ''}`;
+            refused} not to be had${failed ? ` (${failed})` : ''}${handed === undefined ? ''
+            : `, ${handed.modules} compiled modules of ${(handed.bytes / 2 ** 20).toFixed(1)
+            } MB taken from the first executor of ${offered} offered, ${keyless} without a key`}`;
         return `executor ${index} asked for at ${(asked / 1000).toFixed(1)} s, open ${
             (open - asked).toFixed(0)} ms later, to threads ${(ready - open).toFixed(0)} ms after${
             code}: longest frame ${longest(ready, ready + OPENING_MS)} in the 10 s from then, ${

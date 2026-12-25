@@ -924,9 +924,13 @@ export function createCpuModule(){
                     ready({ listed: 0, taken: 0, refused: 0 });
                     return;
                 }
-                remote.warm(list, WARM_MOST_MS).then(ready, (/** @type {any} */ error)=>
-                    ready({ listed: list.length / 2, taken: 0, refused: 0,
-                        failed: String(error?.message ?? error) }));
+                const { modules, keyless } = state.host.compiledLately?.()
+                    ?? { modules: [], keyless: 0 };
+                const offered = { offered: modules.length, keyless };
+                remote.warm(list, WARM_MOST_MS, modules).then(
+                    (/** @type {any} */ told)=>ready({ ...told, ...offered }),
+                    (/** @type {any} */ error)=>ready({ listed: list.length / 2, taken: 0,
+                        refused: 0, ...offered, failed: String(error?.message ?? error) }));
             };
             const wantExecutor = (/** @type {number} */ index)=>{
                 const open = state.openExecutor;

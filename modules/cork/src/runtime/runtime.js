@@ -698,6 +698,10 @@ export function createCorkRuntime(env){
             }
             return this.entryOf(eip, top);
         },
+        compiledLately: rt.compiledLately,
+        takeCompiled: rt.takeCompiled,
+        /** The modules taken of those another executor handed over, and their bytes. */
+        handedOver: ()=>({ modules: counts.handedModules, bytes: counts.handedBytes }),
         /** Where the program ran lately, for an executor that is to run it next: each region's
          * entry and x87 top, one after the other. @returns {number[]} */
         enteredLately(){
@@ -722,7 +726,7 @@ export function createCorkRuntime(env){
             {
                 return true;
             }
-            if (coveredIn(coveredOut, eip, top))
+            if (coveredOut(eip, top))
             {
                 // Formed, and here once its batch is published.
                 rt.refillCredit();

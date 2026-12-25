@@ -161,12 +161,31 @@ const side = linkSide({ handlers: { translator: loans.handlers, worker: {
         reportsAsked.push({ resolve, whole });
     }) : report(whole)),
     warm: (/** @type {number[]} */ list)=>warm(list),
+    // Asked once the modules were posted, which may come after this.
+    compiled: ()=>compiledCame,
+    warmed: ()=>{
+        const host = /** @type {ReturnType<typeof createCorkHost>} */ (running);
+        host.takeCompiled(null);
+        return host.handedOver();
+    },
 } }, lost: detail=>{
     if (opened !== null)
     {
         tellOpen(opened, 'executor', 'lost', [detail]);
     }
 } });
+/** The process's executor's compiled modules, posted as objects: V8 runs one machine code in both
+ * threads, as optimised as it was there, where the same code of other bytes is compiled anew and
+ * starts slow. */
+/** @type {(modules: any[]) => void} */
+let handOver;
+/** @type {Promise<void>} */
+const compiledCame = new Promise(resolve=>{
+    handOver = modules=>{
+        running?.takeCompiled(modules);
+        resolve();
+    };
+});
 /** How often regions asked for ahead are looked for, and how long at a time, in ms. */
 const WARM_LOOK_MS = 1;
 const WARM_WAIT_MS = 100;
@@ -560,7 +579,8 @@ function bind(listen){
                 throw e;
             });
         });
-    listen(loans.receive);
+    listen(message=>(message?.type === 'compiled-modules' ? handOver(message.modules)
+        : loans.receive(message)));
 }
 
 if (typeof self !== 'undefined' && typeof (/** @type {any} */ (self)).postMessage === 'function')
