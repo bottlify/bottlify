@@ -197,6 +197,12 @@ const OWN_CODE = {
     'MSVCIRT.dll': {
         code: ()=>import('./msvcirt/functions.js'),
     },
+    'MSVCP120.dll': {
+        code: ()=>import('./msvcrt/msvcp120.js'),
+    },
+    'MSVCP140.dll': {
+        code: ()=>import('./msvcrt/msvcp140.js'),
+    },
     'MSVFW32.dll': {
         code: ()=>import('./msvfw32/functions.js'),
     },

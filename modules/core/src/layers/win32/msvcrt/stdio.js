@@ -638,6 +638,12 @@ export function createStdioFunctions(host){
         return emit(stream, encodeAnsi(text)) === text.length ? text.length : EOF;
     };
 
+    /** A format's text, made when it is asked for. @param {number} format @param {number[]} values */
+    const formatted = (format, values)=>()=>formatToString(narrowAt(format), values, narrowAt,
+        { readWideString: unitsAt, cLocale: true, decodeBytes: decodeAnsi,
+            style: host.printStyle?.(),
+            ...guestAccess(guest) });
+
     /** @param {Stream} stream @param {number} format @param {number[]} values */
     const printTo = (stream, format, values)=>{
         if (wholeAddress(format) === 0)
@@ -645,10 +651,7 @@ export function createStdioFunctions(host){
             fail(EINVAL);
             return -1;
         }
-        return printText(stream, ()=>formatToString(narrowAt(format), values, narrowAt,
-            { readWideString: unitsAt, cLocale: true, decodeBytes: decodeAnsi,
-                style: host.printStyle?.(),
-                ...guestAccess(guest) }));
+        return printText(stream, formatted(format, values));
     };
 
     /**

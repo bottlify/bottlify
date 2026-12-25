@@ -84,8 +84,6 @@ import { createCrtdllFunctions } from './msvcrt/crtdll.js';
 import { createMsvcr80Functions } from './msvcrt/msvcr80.js';
 import { createMsvcp80Functions } from './msvcrt/msvcp80.js';
 import { createMsvcr120Functions } from './msvcrt/msvcr120.js';
-import { createMsvcp120Functions } from './msvcrt/msvcp120.js';
-import { createMsvcp140Functions } from './msvcrt/msvcp140.js';
 import { createMsvcp60Functions } from './msvcrt/msvcp60.js';
 import { createUcrtbaseFunctions } from './msvcrt/ucrtbase.js';
 import { addSecondNames, MSVCRT_SECOND_NAMES } from './msvcrt/second-names.js';
@@ -7202,12 +7200,12 @@ export function createWin32Module(){
                 allocateCode: (/** @type {number} */ bytes)=>heap.allocateCode(bytes),
                 wallNow: ()=>kernel.wallNow(),
                 setRegisters, ...floatResults ? { fpu: floatResults } : {} });
-            lazyLibraries.define('MSVCP120.dll', ()=>createMsvcp120Functions(
-                libraries['MSVCR120.dll'], cxxHost('MSVCP120.dll')));
+            lazyLibraries.define('MSVCP120.dll', ({ createMsvcp120Functions })=>
+                createMsvcp120Functions(libraries['MSVCR120.dll'], cxxHost('MSVCP120.dll')));
             // 2015's C++ library and those after it, over the same functions of the C
             // runtime: a heap, threads and files the universal runtime has too.
-            lazyLibraries.define('MSVCP140.dll', ()=>createMsvcp140Functions(
-                libraries['MSVCR120.dll'], cxxHost('MSVCP140.dll')));
+            lazyLibraries.define('MSVCP140.dll', ({ createMsvcp140Functions })=>
+                createMsvcp140Functions(libraries['MSVCR120.dll'], cxxHost('MSVCP140.dll')));
             lazyLibraries.define('MSVCR71.dll', ()=>({ ...libraries['msvcrt.dll'],
                 __CppXcptFilter: libraries['msvcrt.dll']._XcptFilter }));
             lazyLibraries.define('MSVCP71.dll', ()=>createMsvcp80Functions(libraries['MSVCR71.dll'],

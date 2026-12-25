@@ -157,6 +157,21 @@ export function createTextForms(host){
     };
 
     /**
+     * A format's text, made when it is asked for.
+     *
+     * @param {number} format @param {() => number[]} values @param {Text} characters
+     * @param {boolean} positional
+     */
+    const textOf = (format, values, characters, positional)=>()=>
+        host.text(format, values(), characters, positional);
+
+    /** The pointers of a scan, one after another. @param {(index: number) => number} pointer */
+    const inTurn = pointer=>{
+        let taken = 0;
+        return ()=>pointer(taken++);
+    };
+
+    /**
      * @param {string} to @param {Text} characters @param {string} how @param {boolean} emptied
      * @param {number} year
      * @returns {(args: number[], values: () => number[]) => number}
@@ -190,7 +205,7 @@ export function createTextForms(host){
             }
             return refuse();
         }
-        const text = ()=>host.text(format, values(), characters, how === 'p');
+        const text = textOf(format, values, characters, how === 'p');
         if (to === '' || to === 'f')
         {
             return host.streams()?.write(to === 'f' ? buffer : null, characters, text) ?? -1;
@@ -233,10 +248,9 @@ export function createTextForms(host){
             return host.streams()?.scan(from === 'f' ? args[0] : null,
                 characters.read(format, MAX_STRING), pointer, how) ?? SCAN_EOF;
         }
-        let taken = 0;
         const input = characters.read(args[0], MAX_STRING);
         const assigned = runScan(from === 'sn' ? input.slice(0, args[1] >>> 0) : input,
-            characters.read(format, MAX_STRING), ()=>pointer(taken++), host.store,
+            characters.read(format, MAX_STRING), inTurn(pointer), host.store,
             { ...how, pointerBytes: guest.pointerSize });
         return characters.wide && year < 2005 && assigned === SCAN_EOF ? 0 : assigned;
     };

@@ -138,6 +138,8 @@ export function createCxxFileFunctions(crt, host, named){
         table[path('_Stat', 'YA?AW4file_type@123@PB#AAH@Z')] = status('_Stat');
         table[path('_Lstat', 'YA?AW4file_type@123@PB#AAH@Z')] = status('_Lstat');
 
+        /** The volume and the number of a file, of its information. @param {number} at */
+        const identity = at=>[28, 44, 48].map(field=>guest.u32(at + field)).join();
         /** 1 for one file under both names, 0 for two or where one is not there, else -1. */
         table[path('_Equivalent', 'YAHPB#0@Z')] = { ...cdecl(
             `int _Equivalent(${text}one, ${text}other)`, async names=>{
@@ -152,13 +154,15 @@ export function createCxxFileFunctions(crt, host, named){
                             const told = kernel32().GetFileInformationByHandle.handler(
                                 [handle, at]);
                             kernel32().CloseHandle.handler([handle]);
-                            return told ? [28, 44, 48].map(field=>guest.u32(at + field)).join()
-                                : null;
+                            return told ? identity(at) : null;
                         }, null));
                 }
                 return found[0] === found[1] ? found[0] === null ? -1 : 1 : 0;
             }), noRoom: -1 };
 
+        /** @param {number} name @param {number} out */
+        const spaceOf = (name, out)=>
+            joined(name, '\\', at=>ask('GetDiskFreeSpaceEx', at, out + 16, out, out + 8), 0);
         /** The volume's bytes: all of it, what is free, and what of that the caller may take. */
         table[path('_Statvfs', 'YA?AUspace_info@123@PB#@Z')] = { ...cdecl(
             `void *_Statvfs(void *space, ${text}name)`, ([space, name])=>{
@@ -166,8 +170,7 @@ export function createCxxFileFunctions(crt, host, named){
                 guest.fill(out, 0, 24);
                 if (name !== 0)
                 {
-                    joined(name, '\\', at=>ask('GetDiskFreeSpaceEx', at, out + 16, out, out + 8),
-                        0);
+                    spaceOf(name, out);
                 }
                 return out;
             }), noRoom: 0 };
@@ -196,13 +199,17 @@ export function createCxxFileFunctions(crt, host, named){
             }
             return more;
         };
+        /** @param {number} name @param {number} found */
+        const firstOf = (name, found)=>
+            joined(name, '\\*', at=>ask('FindFirstFile', at, found) >>> 0, INVALID_HANDLE);
+        /** @param {number} search @param {number} found */
+        const nextOf = (search, found)=>()=>ask('FindNextFile', search, found) !== 0;
         /** A search of the folder begun, its first name written; null for none or an empty one. */
         table[path('_Open_dir', 'YAPAXAAY0BAE@#PB#AAHAAW4file_type@123@@Z')] = { ...cdecl(
             `void *_Open_dir(void *out, ${text}name, int *error, int *type)`,
             ([out, name, error, type])=>borrowing(FIND_SIZE[form], found=>{
                 const search = name === 0 || length([name]) === 0 ? INVALID_HANDLE
-                    : joined(name, '\\*', at=>ask('FindFirstFile', at, found) >>> 0,
-                        INVALID_HANDLE);
+                    : firstOf(name, found);
                 if (search === INVALID_HANDLE)
                 {
                     characters.write(wholeAddress(out), '');
@@ -210,8 +217,7 @@ export function createCxxFileFunctions(crt, host, named){
                     return 0;
                 }
                 guest.set32(wholeAddress(error), 0);
-                if (list(wholeAddress(out), wholeAddress(type), found,
-                    ()=>ask('FindNextFile', search, found) !== 0))
+                if (list(wholeAddress(out), wholeAddress(type), found, nextOf(search, found)))
                 {
                     return search;
                 }
@@ -221,7 +227,7 @@ export function createCxxFileFunctions(crt, host, named){
         table[path('_Read_dir', 'YAPA#AAY0BAE@#PAXAAW4file_type@123@@Z')] = { ...cdecl(
             'void *_Read_dir(void *out, void *search, int *type)', ([out, search, type])=>
                 borrowing(FIND_SIZE[form], found=>{
-                    const next = ()=>ask('FindNextFile', search, found) !== 0;
+                    const next = nextOf(search, found);
                     if (next())
                     {
                         list(wholeAddress(out), wholeAddress(type), found, next);
@@ -244,6 +250,11 @@ export function createCxxFileFunctions(crt, host, named){
             `BOOL _Current_set(${text}name)`, ([name])=>
                 Number(crt[wide ? '_wchdir' : '_chdir'].handler([name]) === 0)), noRoom: 0 };
 
+        /** @param {number} name @param {string} as @param {number} sharing */
+        const open = (name, as, sharing)=>borrowing(8, at=>{
+            characters.write(at, as);
+            return crt[wide ? '_wfsopen' : '_fsopen'].handler([name, at, sharing]);
+        }, 0);
         /**
          * A file stream's file, null where the mode is none of fopen's: a file to be there
          * already is one to read too, and one not to be replaced must not be there.
@@ -257,20 +268,16 @@ export function createCxxFileFunctions(crt, host, named){
                 {
                     return 0;
                 }
-                const open = (/** @type {string} */ as)=>borrowing(8, at=>{
-                    characters.write(at, as);
-                    return crt[wide ? '_wfsopen' : '_fsopen'].handler([name, at, sharing]);
-                }, 0);
                 if (asked & NOREPLACE && mode & OUT)
                 {
-                    const there = open('r');
+                    const there = open(name, 'r', sharing);
                     if (there !== 0)
                     {
                         crt.fclose.handler([there]);
                         return 0;
                     }
                 }
-                const stream = open(how);
+                const stream = open(name, how, sharing);
                 if (stream !== 0 && mode & ATE
                     && crt.fseek.handler([stream, 0, SEEK_END]) !== 0)
                 {
