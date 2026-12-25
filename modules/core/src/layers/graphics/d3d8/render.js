@@ -3521,6 +3521,15 @@ const uploadsOf = own=>({
             locks })=>({ id, label, size, writes, written, marked, renames, discards, locks })),
 });
 
+/** A texture not drawn with yet, or none. */
+const SAMPLED_PLAIN = Object.freeze({ ones: 0, compared: false, depthRead: false });
+/** @param {number} format @returns {import('./sampling.js').SampledAs} */
+const sampledAsFormat = format=>{
+    const depthRead = FORMAT_INFO[format]?.driver === 'INTZ';
+    return { ones: sampledOnes(format), depthRead,
+        compared: FORMAT_INFO[format]?.depth === true && !depthRead };
+};
+
 /**
  * @param {RendererOptions} options
  * @returns {any}
@@ -3810,15 +3819,15 @@ export function createRenderer(options){
     /** @type {WeakMap<object, any>} d3d8 texture -> { gpu, dirty, ... } */
     const textures = new WeakMap();
     /**
-     * The channels a bound texture samples as one that its GPU texture lacks,
-     * by its format (`sampledOnes`): what every path that samples it fills.
-     * Kept by the texture (`ones`): asked for each sampler of every shader
-     * draw, and the format table is keyed by four-character codes too.
+     * What a bound texture is sampled as, by its format, which it keeps: asked for each sampler
+     * of every shader draw, so told by its record whole.
      *
-     * @param {any} texture
-     * @returns {number}
+     * @param {any} texture @returns {import('./sampling.js').SampledAs}
      */
-    const onesOfTexture = texture=>(texture ? textures.get(texture)?.ones ?? 0 : 0);
+    const sampledAsOf = texture=>(texture ? textures.get(texture)?.sampledAs ?? SAMPLED_PLAIN
+        : SAMPLED_PLAIN);
+    /** The channels it samples as one that its GPU texture lacks. @param {any} texture */
+    const onesOfTexture = texture=>sampledAsOf(texture).ones;
     /** @type {WeakMap<object, number>} a level's surface -> which level it is */
     const surfaceLevels = new WeakMap();
     /** @type {WeakMap<object, number>} a cube face's surface -> which face it is */
@@ -7652,19 +7661,16 @@ export function createRenderer(options){
      * @param {any} texture
      * @returns {boolean}
      */
-    const comparedTexture = texture=>!!texture
-        && FORMAT_INFO[textures.get(texture)?.format]?.depth === true
-        && !depthReadTexture(texture);
+    const comparedTexture = texture=>sampledAsOf(texture).compared;
     /**
      * Whether a texture is a depth buffer whose depth is read as it is (D3DFMT INTZ).
      *
      * @param {any} texture
      * @returns {boolean}
      */
-    const depthReadTexture = texture=>!!texture
-        && FORMAT_INFO[textures.get(texture)?.format]?.driver === 'INTZ';
-    const { samplingOf } = createSamplings({ onesOf: onesOfTexture, compared: comparedTexture,
-        depthRead: depthReadTexture });
+    const depthReadTexture = texture=>sampledAsOf(texture).depthRead;
+    const { samplingOf } = createSamplings({ sampledAsOf,
+        keeps: keepStates && options.keepSampled !== false });
 
     /**
      * The sampler of a depth read as it is: the stage's addressing and no filter, which WebGPU
@@ -11376,7 +11382,7 @@ export function createRenderer(options){
                 id: `t${nextTextureId++}`,
                 // The frame whose draws counted it (`frameStats.textures`).
                 countedIn: -1,
-                ones: sampledOnes(desc.format),
+                sampledAs: sampledAsFormat(desc.format),
                 ...desc,
             };
             textures.set(texture, entry);

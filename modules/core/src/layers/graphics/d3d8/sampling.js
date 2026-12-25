@@ -13,6 +13,7 @@
 import { D3DTADDRESS, D3DTSS } from './constants.js';
 import { LEGACY_STAGES } from '../d3d9/shader.js';
 import { D3DVERTEXTEXTURESAMPLER0 } from '../d3d9/samplerstates.js';
+import { HashedStates } from './statehash.js';
 import { TRANSFORM_PROJECTED } from '../webgpu/internal/fixedfunction.js';
 
 /**
@@ -174,12 +175,51 @@ const KEPT = 16;
 const biases = dword=>(dword & 0x7fffffff) !== 0 && (dword & 0x7f800000) !== 0x7f800000;
 
 /**
- * @param {Object} textures
- * @param {(texture: any) => number} textures.onesOf  the channels it samples as one
- * @param {(texture: any) => boolean} textures.compared  a shadow map
- * @param {(texture: any) => boolean} textures.depthRead  a depth buffer read as it is
+ * What a stage's states say of its reads, worked out once for as long as they stand: the map it
+ * was read of, and its count of changes then. One a stage, written over by the next.
  */
-export function createSamplings({ onesOf, compared, depthRead }){
+class StageFacts {
+    /** @type {HashedStates | null} */
+    states = null;
+    changes = 0;
+    /** The part of a sampler's fact its states make (`BIASED`, the axes' modes). */
+    fact = 0;
+    /** The colour of its border, 0 where no axis reads one. */
+    border = 0;
+    /** Whether D3DTTFF_PROJECTED is on. */
+    projected = 0;
+
+    /** @param {Map<number, number>} states */
+    read(states){
+        this.fact = biases(states.get(D3DTSS.MIPMAPLODBIAS) ?? 0) ? BIASED : 0;
+        let bordered = false;
+        for (let axis = 0; axis < ADDRESS_STATES.length; axis++)
+        {
+            const mode = states.get(ADDRESS_STATES[axis]);
+            this.fact |= (mode === D3DTADDRESS.MIRRORONCE ? 1 : mode === D3DTADDRESS.BORDER ? 2 : 0)
+                << AXES_SHIFT + axis * 2;
+            bordered ||= mode === D3DTADDRESS.BORDER;
+        }
+        this.border = bordered ? states.get(D3DTSS.BORDERCOLOR) ?? 0 : 0;
+        this.projected = ((states.get(D3DTSS.TEXTURETRANSFORMFLAGS) ?? 0)
+            & TRANSFORM_PROJECTED) === 0 ? 0 : 1;
+    }
+}
+
+/**
+ * What a texture is sampled as: the channels its GPU texture lacks, read as one; whether it is a
+ * shadow map; whether it is a depth buffer read as it is.
+ *
+ * @typedef {{ ones: number, compared: boolean, depthRead: boolean }} SampledAs
+ */
+
+/**
+ * @param {Object} textures
+ * @param {(texture: any) => SampledAs} textures.sampledAsOf  of none, nothing
+ * @param {boolean} [textures.keeps]  false, the stages' facts are read at every draw: a gate's
+ *     second path
+ */
+export function createSamplings({ sampledAsOf, keeps = true }){
     /**
      * What `samplingOf` answers for a shader of model 2 or later whose
      * textures all sample as they are kept.
@@ -207,7 +247,7 @@ export function createSamplings({ onesOf, compared, depthRead }){
             const texture = model.textures.get(first + index);
             const bound = texture
                 && (dimension === null || dimension === textureDimensionOf(texture));
-            const missing = bound ? onesOf(texture) : 0;
+            const missing = bound ? sampledAsOf(texture).ones : 0;
             if (missing !== 0)
             {
                 ones ??= [];
@@ -247,7 +287,8 @@ export function createSamplings({ onesOf, compared, depthRead }){
             // A shadow map under a sampler of two dimensions (or a 1.x
             // stage's) is compared: its comparison sampler filters and
             // addresses it.
-            if (compared(texture) && (dimension === null || dimension === '2d'))
+            const { compared, depthRead: value } = sampledAsOf(texture);
+            if (compared && (dimension === null || dimension === '2d'))
             {
                 variants ??= [];
                 variants[index] = COMPARED_VARIANT;
@@ -255,7 +296,6 @@ export function createSamplings({ onesOf, compared, depthRead }){
             }
             const addressing = addressVariantOf(variantState,
                 crossed ?? dimension ?? bound ?? '2d');
-            const value = depthRead(texture);
             if (lodBias !== 0 || addressing !== NO_ADDRESS_VARIANT || crossed || value)
             {
                 variants ??= [];
@@ -342,6 +382,26 @@ export function createSamplings({ onesOf, compared, depthRead }){
      */
     let seen = new Int32Array(0);
     let count = 0;
+    /** By stage, a vertex sampler's too. @type {Map<number, StageFacts>} */
+    const stages = new Map();
+    /** @param {SampledState} model @param {number} stage */
+    const factsAt = (model, stage)=>{
+        const states = model.stageStates(stage);
+        let facts = stages.get(stage);
+        if (facts === undefined)
+        {
+            facts = new StageFacts();
+            stages.set(stage, facts);
+        }
+        // Another map is a device reset, or another device's.
+        if (facts.states !== states || facts.changes !== facts.states.changes)
+        {
+            facts.read(states);
+            facts.states = keeps && states instanceof HashedStates ? states : null;
+            facts.changes = facts.states?.changes ?? 0;
+        }
+        return facts;
+    };
     /**
      * @param {SampledState} model @param {import('../d3d9/shader.js').ShaderFacts | null} facts
      * @param {number} first
@@ -356,21 +416,16 @@ export function createSamplings({ onesOf, compared, depthRead }){
         {
             const stage = first + list[at].index;
             const texture = model.textures.get(stage);
-            const states = model.stageStates(stage);
-            let fact = texture ? DIMENSION_CODE[textureDimensionOf(texture)]
-                | (compared(texture) ? COMPARED : 0) | (depthRead(texture) ? DEPTH_READ : 0)
-                | onesOf(texture) << ONES_SHIFT : 0;
-            fact |= biases(states.get(D3DTSS.MIPMAPLODBIAS) ?? 0) ? BIASED : 0;
-            let bordered = false;
-            for (let axis = 0; axis < ADDRESS_STATES.length; axis++)
+            const said = factsAt(model, stage);
+            let fact = said.fact;
+            if (texture)
             {
-                const mode = states.get(ADDRESS_STATES[axis]);
-                fact |= (mode === D3DTADDRESS.MIRRORONCE ? 1 : mode === D3DTADDRESS.BORDER ? 2 : 0)
-                    << AXES_SHIFT + axis * 2;
-                bordered ||= mode === D3DTADDRESS.BORDER;
+                const as = sampledAsOf(texture);
+                fact |= DIMENSION_CODE[textureDimensionOf(texture)] | (as.compared ? COMPARED : 0)
+                    | (as.depthRead ? DEPTH_READ : 0) | as.ones << ONES_SHIFT;
             }
             seen[count++] = fact;
-            seen[count++] = bordered ? states.get(D3DTSS.BORDERCOLOR) ?? 0 : 0;
+            seen[count++] = said.border;
         }
     };
     /**
@@ -405,8 +460,7 @@ export function createSamplings({ onesOf, compared, depthRead }){
             let projected = 0;
             for (let stage = 0; stage < LEGACY_STAGES; stage++)
             {
-                projected |= ((model.stageStates(stage).get(D3DTSS.TEXTURETRANSFORMFLAGS) ?? 0)
-                    & TRANSFORM_PROJECTED) === 0 ? 0 : 1 << stage;
+                projected |= factsAt(model, stage).projected << stage;
             }
             seen[count++] = projected;
         }

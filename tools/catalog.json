@@ -320,8 +320,8 @@
    "path": "tools/run/webkit-probe/tail-calls.html",
    "category": "run",
    "browser": true,
-   "question": "What does a phone's browser keep, which wasm tail call takes its page down, do draws go wrong as the buffers they read are written about their submit, what does a wasm memory's length cost beside what is written in it, and what does its graphics process keep of objects let go of?",
-   "command": "open tools/run/webkit-probe/tail-calls.html, storage.html, buffer-order.html, index-order.html, memory-length.html or gpu-held.html from the launcher on the phone; memory-length.html opens as a file too",
+   "question": "What does a phone's browser keep, which wasm tail call takes its page down, do draws go wrong as the buffers they read are written about their submit, what does a wasm memory's length cost beside what is written in it, is a function with v128 locals compiled at its first call, what does a draw's second setBindGroup cost the thread, and what does its graphics process keep of objects let go of?",
+   "command": "open tools/run/webkit-probe/tail-calls.html, storage.html, buffer-order.html, index-order.html, memory-length.html, simd-locals.html, bind-groups.html or gpu-held.html from the launcher on the phone; memory-length.html, simd-locals.html and bind-groups.html open as files too",
    "tests": [],
    "parts": [
     "tools/run/webkit-probe/"
