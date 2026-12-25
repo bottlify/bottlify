@@ -1174,6 +1174,33 @@ test('drafts track the same local bits with dirty scratch and owned storage', ()
     }
 });
 
+test('a large batch after another makes no buffer: its chunks take none from its layouts', ()=>{
+    trimBodyBuffers();
+    const batch = ()=>{
+        const m = new ModuleBuilder(length=>new Uint8Array(new ArrayBuffer(length)));
+        const type = m.type({ params: [], results: [] });
+        for (let r = 0; r < 60; r++)
+        {
+            const b = m.draft(64);
+            while (b.length < 30_000)
+            {
+                b.look().i32const(b.length).drop();
+            }
+            const out = m.layout(b);
+            m.finishLayout(b, out);
+            m.function(type, [], out);
+        }
+        return m.toBytes();
+    };
+    const first = batch();
+    const { result, made } = allocations(batch);
+    assert.deepEqual(result, first);
+    assert.ok(first.length > 12 * 128 * 1024, 'more chunks than are kept spare');
+    // `globalBytes`, the builder's own.
+    assert.deepEqual(made.sizes, [8192]);
+    trimBodyBuffers();
+});
+
 test('a body taken again is as one just made, whatever it held', ()=>{
     const m = new ModuleBuilder();
     const type = m.type({ params: [ValType.i32], results: [] });

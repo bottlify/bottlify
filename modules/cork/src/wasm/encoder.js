@@ -390,7 +390,8 @@ const SPARE = new Map();
  */
 const SPARE_LEAST = 128;
 const SPARE_KEPT = 4;
-// Four per power of two through 128 KiB keep less than 1 MiB per JS thread.
+// Four per power of two through 128 KiB, and those of the idle bodies (`BODIES_KEPT`), keep
+// less than 1.5 MiB per JS thread.
 // A large batch must not set the idle footprint for the rest of the run.
 const SPARE_LARGEST = 128 * 1024;
 /**
@@ -407,6 +408,11 @@ export function trimBodyBuffers(){
         bytes += size * buffers.length;
     }
     SPARE.clear();
+    for (let i = 0; i < SPARE_BODIES.length; i++)
+    {
+        bytes += SPARE_BODIES[i].buffer.length;
+        SPARE_BODIES[i].buffer = NONE;
+    }
     return bytes;
 }
 
@@ -641,9 +647,19 @@ export class Body {
     /** Begins again as one just made. What `constructor` takes.
      * @param {number | Uint8Array} capacity @param {(words: number)=>Int32Array} [allocate] */
     restart(capacity, allocate = localWords){
+        const { buffer } = this;
+        this.buffer = NONE;
         this.release();
-        this.buffer = typeof capacity === 'number' ? bufferOf(Math.max(capacity, FIRST_ROOM))
-            : capacity;
+        const wanted = typeof capacity === 'number' ? Math.max(capacity, FIRST_ROOM) : Infinity;
+        if (buffer.length >= wanted)
+        {
+            this.buffer = buffer;
+        }
+        else
+        {
+            buffer !== capacity && spare(buffer);
+            this.buffer = typeof capacity === 'number' ? bufferOf(wanted) : capacity;
+        }
         this.limit = this.buffer.length - STRETCH;
         this.setLocal = this.pushAt = -1;
         this.setConstant = this.constantKey = undefined;
@@ -2087,16 +2103,17 @@ export class ModuleBuilder {
         }
         body.byte(0x0b).whole();
         this.place(row, body.buffer, body.length);
-        if (body === this.laid && body.buffer.length > SPARE_LARGEST)
+        if (body !== this.laid)
+        {
+            body.release();
+            return;
+        }
+        this.laid = null;
+        if (body.buffer.length > SPARE_LARGEST)
         {
             this.wide = body.buffer;
         }
-        body.release();
-        if (body === this.laid)
-        {
-            this.laid = null;
-            this.idle(body);
-        }
+        this.idle(body);
     }
 
     /** A large draft can serve the next function in this batch without
@@ -2116,13 +2133,16 @@ export class ModuleBuilder {
         return SPARE_BODIES.pop()?.restart(capacity, allocate) ?? new Body(capacity, allocate);
     }
 
-    /** Nobody writes or reads it any more. @param {Body} body */
+    /** Nobody writes or reads it any more. It keeps its buffer: the chunks of a large batch took
+     * each one spared, and the next layout made its own anew. @param {Body} body */
     idle(body){
-        if (SPARE_BODIES.length < BODIES_KEPT)
+        if (SPARE_BODIES.length === BODIES_KEPT)
         {
-            // Of the region it was of it keeps nothing.
-            SPARE_BODIES.push(body.restart(NONE));
+            body.release();
+            return;
         }
+        // Of the region it was of it keeps nothing.
+        SPARE_BODIES.push(body.restart(body.buffer.length > SPARE_LARGEST ? NONE : body.buffer));
     }
 
     /** What `draft` gave goes on in what `layout` did, and is done with.
@@ -2133,7 +2153,6 @@ export class ModuleBuilder {
         {
             this.scratch = source.buffer;
         }
-        source.release();
         this.idle(source);
     }
 
