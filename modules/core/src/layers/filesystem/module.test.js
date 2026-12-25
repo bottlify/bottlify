@@ -20,6 +20,7 @@ import { openIso } from './internal/iso/iso9660.js';
 import { createIsoSource } from './internal/iso/source.js';
 import { logHost, testRun } from '../log/testing.fixture.js';
 import { createMetrics } from '../log/internal/metrics.js';
+import { Walked } from '../../system/walked.js';
 
 /** @param {string} text */
 const bytes = text=>Uint8Array.from([...text].map(character=>character.charCodeAt(0)));
@@ -385,7 +386,7 @@ test('a bundle\'s file renamed, linked, written and cut by one process is the sa
     const held = createMemoryStore({ 'big.pak': whole });
     let read = 0;
     const shared = { drives: new Map(), volumes: new Map(), writables: new Map(),
-        watchers: new Set(), pageFile: await testPageFile() };
+        watchers: new Walked(), pageFile: await testPageFile() };
     const layers = [createFilesystemModule(), createFilesystemModule()];
     const [first, second] = /** @type {any[]} */ (await Promise.all(layers.map(async layer=>
         layer.create({ volume: shared }, await logHost()))));
@@ -694,7 +695,7 @@ test('what changed after a generation is named, and what a quiet apply put in is
 async function twoProcesses(){
     const run = { pageFile: await testPageFile(), drives: new Map(), volumes: new Map(),
         writables: new Map(),
-        watchers: new Set() };
+        watchers: new Walked() };
     const first = createFilesystemModule();
     const second = createFilesystemModule();
     const one = await first.create({ volume: run }, await logHost());
@@ -823,6 +824,30 @@ test('a directory is not moved into itself: refused, and left where it was', asy
     fs.rename('C:\\Data', 'C:\\Database');
     assert.equal(fs.stat('C:\\Database\\save.dat')?.size, 4,
         'a name that only begins with the directory\'s is not inside it');
+});
+
+test('a folder is moved by itself: not into itself by a junction, and a junction without what it'
+    + ' stands for', async()=>{
+    const fs = await createFilesystemModule().create({ pageFile: await testPageFile() },
+        await logHost());
+    const names = (/** @type {string} */ path)=>fs.list(path).map(
+        (/** @type {any} */ entry)=>entry.name).sort();
+    fs.createDirectory('C:\\Data');
+    fs.createDirectory('C:\\Data\\Inner');
+    fs.apply([{ path: 'C:\\Data\\save.dat', bytes: bytes('save') }]);
+    fs.createDirectory('C:\\Way');
+    fs.setReparse('C:\\Way', { tag: 0xa0000003, data: null, target: 'C:\\Data\\Inner' });
+    assert.throws(()=>fs.rename('C:\\Data', 'C:\\Way\\Data'), { code: 'SHARING_VIOLATION' });
+    assert.deepEqual([names('C:\\Data'), names('C:\\Way')], [['Inner', 'save.dat'], []]);
+
+    fs.setReparse('C:\\Way', { tag: 0xa0000003, data: null, target: 'C:\\Data' });
+    fs.rename('C:\\Way', 'C:\\Road');
+    assert.equal(fs.stat('C:\\Way'), null);
+    assert.equal(fs.stat('C:\\Road').reparseTag, 0xa0000003);
+    assert.equal(fs.stat('C:\\Road\\save.dat')?.size, 4);
+    assert.deepEqual(names('C:\\Data'), ['Inner', 'save.dat'], 'what it stands for has not moved');
+    fs.rename('C:\\Data', 'C:\\Database');
+    assert.equal(fs.stat('C:\\Road\\save.dat'), null, 'it stands for the place, not the folder');
 });
 
 test('a frame counts a shared page file once without building its report', async t=>{

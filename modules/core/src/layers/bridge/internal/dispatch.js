@@ -6,7 +6,7 @@
 
 import { Convention, calleeCleanup, registerArgumentCount } from './conventions.js';
 import {
-    argumentPlan, longAnswer, readLongArguments, typedArguments, zeroExtendsOf,
+    answerHigh, argumentPlan, longAnswer, readLongArguments, typedArguments, zeroExtendsOf,
 } from './arguments.js';
 import { isParkedCall } from './parking.js';
 import { isDriven } from './drive.js';
@@ -445,6 +445,8 @@ const NO_ERROR = ()=>0;
  *        Where a host call's time is accounted. Optional: this layer is
  *        testable without one, and a phase nobody reads is work nobody asked
  *        for.
+ * @param {(ms: number) => void} [deps.timed]  Told the host ms each timed crossing stands for:
+ *        its own, for the calls between two timed ones.
  * @param {(call: import('../../../system/steps.js').GuestCall | Promise<any>) =>
  *        number | undefined} [deps.inPlace]
  *        What a driven step's guest call is answered with in place, with no
@@ -578,6 +580,8 @@ class Dispatcher {
         this.journal = deps.journal ?? null;
         /** Where a 64-bit call to a function that does not declare its arguments is said. */
         this.divergence = deps.divergence ?? null;
+        /** @type {((ms: number) => void) | null} */
+        this.timed = deps.timed ?? null;
         /** The calls refused for want of memory, by function (`refuse`). @type {Map<string, number>} */
         this.refused = new Map();
 
@@ -1824,8 +1828,15 @@ class Dispatcher {
             // zero-extended, any other dword sign-extended - a handle of -1 is
             // INVALID_HANDLE_VALUE whole. A quadword answered the 32-bit way,
             // its high half for EDX, is the two halves whole.
-            this.cpu.writeReg64('rax', longAnswer(/** @type {number | bigint} */ (result),
-                this.wideHigh, entry.zeroExtends));
+            if (typeof result === 'bigint')
+            {
+                this.cpu.writeReg64('rax', longAnswer(result, null, false));
+            }
+            else
+            {
+                this.cpu.writeRegHalves('rax', result | 0,
+                    answerHigh(result, this.wideHigh, entry.zeroExtends));
+            }
             return;
         }
         // Asked again rather than reusing `regs`: the handler may have
@@ -2170,12 +2181,14 @@ class Dispatcher {
         }
         finally
         {
+            const took = this.now() - began;
             const entry = this.functions[id];
             if (entry !== undefined)
             {
-                entry.sampledMs += this.now() - began;
+                entry.sampledMs += took;
                 entry.sampledCalls++;
             }
+            this.timed?.(took * TRAP_SAMPLE);
             this.innerWeight = outer;
             profiler?.end('trap', TRAP_WEIGHT);
         }

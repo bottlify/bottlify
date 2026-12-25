@@ -689,8 +689,7 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
                     ? object.lastRelease()
                     : undefined;
                 return typeof owed?.then === 'function'
-                    ? owed.then(()=>release(object, interfaceId))
-                    : release(object, interfaceId);
+                    ? releaseAfter(owed, object, interfaceId) : release(object, interfaceId);
             }
             default:
                 if (!method.invoke)
@@ -704,6 +703,10 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
                 return thenableOrAnswer(method.invoke(object, args), address);
         }
     }
+
+    /** @param {Promise<any>} owed @param {any} object @param {string} interfaceId */
+    const releaseAfter = (owed, object, interfaceId)=>
+        owed.then(()=>release(object, interfaceId));
 
     /** @param {any} object @param {string} interfaceId */
     function release(object, interfaceId){

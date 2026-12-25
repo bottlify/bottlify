@@ -80,8 +80,8 @@ flowchart TB
   before that stashes it; one wholly under a newer lend told is read by nothing more, and is
   given back then. A block a device lets go of goes back to the program's heap once every lend
   made of it is read (`whenRead`): one made ahead is found by its address, and that address given
-  away meanwhile read as zeros, or as what the program wrote there next. No more waits so than
-  the stash holds: a call past that waits for the worker, as the blocks' pages are pinned; and a
+  away meanwhile read as zeros, or as what the program wrote there next. No more than 16 MiB
+  waits so (`LEAVING_BYTES`): a call past that waits for the worker, as the blocks' pages are pinned; and a
   heap about to refuse the program asks for them first (`takeBack`). A call's lend takes a slot
   and no room of the stash; a claim of one not begun
   copies it into one room (never in pieces: Cellar's borrower reads a lend in pieces by its
@@ -345,6 +345,9 @@ flowchart TB
   word, with `xchg`: the engine makes both atomic there. The host reads each length with an
   atomic load before the record, and lets the lock go with an atomic swap. What the routine
   wrote before, the vertices the program wrote before the call included, is then there too.
+  A routine reads a byte of each page it is to copy before it takes the lock or room in the ring:
+  a pointer that faults is the program's fault there, with nothing left half done. Every version's
+  does so.
 - **Direct3D 10's command ring.** This version's setters and draws are `void`, so the guest's
   routines (`graphics/seam/d3d10-inguest.js`, written as `@guestCode`) carry every call they
   can with no state to check: the shaders, layouts, buffers, views, samplers and states bound,
@@ -392,7 +395,11 @@ flowchart TB
   whether an error is possible at all: each keeps the arguments it has seen, with the words of
   the block an error of the call hangs on, and marks the block doubtful at any it has not
   (`opengl/proofs.js`). A run that raised no error proves what it kept; an error, or a call of
-  the host's that may change what an error hangs on, empties the table. Beside that the block
+  the host's that may change what an error hangs on, empties the table. For the buffers written
+  it keeps how much each store holds at the least, so that a part within it is in no doubt. An
+  error is taken off the context as it is found and kept for the program to ask for, so that
+  the runs after it are judged by themselves; `glGetError` is answered with the ring left as it
+  is where nothing in it is in doubt. Beside that the block
   keeps what is bound and selected (`GL_BOUND`: the units' textures, the assembly programs, the
   matrix mode and its stacks' depths) and each array's last pointer call (`GL_POINTERS`). A name
   bound for the first time is a doubt, so its object is made before any `glGen*` looks for a
@@ -402,12 +409,14 @@ flowchart TB
   draws and clears, binds, pointers and array enables, which it takes from the block once the
   run is played (`takeBound`), and program parameters and uniforms, whose getters the worker
   answers. The binds are played where the run also writes into what is bound, or is played
-  between turns, when its thread may be past it. A doubtful run is played whole, so an error,
-  a new name and its object are found as they always were. A draw whose copied
-  indices the engine's write watch finds unwritten since before the ring was last read names
-  them by their address instead (`playRing`, `kept-ranges.js` `stillAt`): the renderer keeps
-  that range, so a graphics worker is sent the copy once and the address after, until the
-  program writes the indices again. A run of the ring goes to the worker as one `commands`
+  between turns unless its thread is known to stand between two calls (`threadStands`): it runs
+  nowhere and stands inside no routine, where one waits that met a page not there. A doubtful
+  run is played whole, so an error, a new name and its object are found as they always were. A
+  draw whose copied indices the engine's write watch finds unwritten since before the ring was
+  last read names them by their address instead (`playRing`, `kept-ranges.js` `stillAt`): the
+  renderer keeps that range, so a graphics worker is sent the copy once and the address after,
+  until the program writes the indices again.
+  A run of the ring goes to the worker as one `commands`
   call: its records in pieces, each draw by address a piece of its own, marked kept (its
   header and arguments only) or handed (the whole record). The pieces travel as one run of
   bytes with the cuts between them and their marks (`BytePieces`), which the worker reads

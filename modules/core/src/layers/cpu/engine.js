@@ -156,6 +156,8 @@ export function engineContractProblem(engineModule, url){
  *     low block retires its own unchecked stack translations.
  * @property {() => void} [onFramesMapped]  Told as the executor's code reads the frame table
  *     from then on, whichever executor of the process found that it has to.
+ * @property {(look: () => boolean) => boolean} [settled]  Runs a look at the frame table with no
+ *     frame of the space moving meanwhile, and answers what it found.
  * @property {(labels: ArrayLike<number>) => void} [onPublished]  Told the block starts of a
  *     region that has entries from now on, each before its label. The host counts them anew:
  *     they are met interpreted again only at another x87 top or once the region is gone, and a
@@ -214,7 +216,8 @@ export function engineContractProblem(engineModule, url){
  * @property {number} [maxRegionBlocks]  Default 128.
  * @property {number} [hashSlots]  The entry hash's slots, a power of two: a block start
  *     past three quarters of them is reached from translated code only through the host.
- *     Default 2^20 (`Tables.HASH_SLOTS`).
+ *     Default 2^20 (`Tables.HASH_SLOTS`), and by the bottle's RAM in the core
+ *     (`entrySlotsOf`).
  * @property {boolean} [precise]         Nothing relaxed for speed: the x87 exception flags,
  *     signalling NaNs, underflow and C1 kept as the processor keeps them, and the flags an
  *     instruction leaves undefined left as the instruction model leaves them rather than as the

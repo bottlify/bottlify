@@ -525,6 +525,10 @@ test('an executor\'s diagnostics are asked and answered on its link, between sli
                 slice = remote.step();
             }
         }
+        const { spent } = /** @type {any} */ (await remote.diagnostics());
+        assert.equal(spent.takenAfter.reduce((/** @type {number} */ sum,
+            /** @type {number} */ one)=>sum + one, 0), spent.slices, 'each slice given is counted');
+        assert.ok(spent.takenAfterMs >= 0 && spent.takenAfterMs < 60_000, `${spent.takenAfterMs}`);
         const answers = await Promise.all(asked);
         // Each asked as its slice was asked for: answered as it was taken or after it ran.
         answers.forEach((value, at)=>assert.ok(value?.spent.slices >= at, `answer ${at}`));

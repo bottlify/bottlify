@@ -857,16 +857,31 @@ function shutWhole(flags, frame){
 }
 
 /**
- * Whether flat addressing finds frames [from, to) where their entries put them: each of the
- * RAM at its own address, each past it at the null frame or where an untested read wraps it, in
- * a space's run each in it or closed to flat code; and whether one has a closed page.
+ * Whether flat code finds frame `frame` of a run at its home, or is told not to look there.
+ * @param {ReturnType<typeof frameTableOf>} table @param {Uint8Array} flags @param {number} frame
+ * @param {number} runFrames @param {number} runBase
+ */
+const foundInRun = (table, flags, frame, runFrames, runBase)=>
+    frame < runFrames && entryDelta(table, frame) === runBase || shutWhole(flags, frame);
+/**
+ * The same with no frame moving (`settled`): one on its way has its entry written before its flags
+ * or after, and for a moment a look finds it neither at home nor shut.
+ * @param {(look: () => boolean) => boolean} settled
+ * @param {[any, Uint8Array, number, number, number]} of
+ */
+const foundSettled = (settled, ...of)=>settled(()=>foundInRun(...of));
+
+/**
+ * Whether flat addressing finds frames [from, to): each of the RAM at its own address, each past
+ * it null or where a read wraps, in a run each in it or shut; and whether one has a closed page.
  * @param {WebAssembly.Memory} memory @param {number} [from] @param {number} [to]  frames
  * @param {{ tables: number, mmu?: number, ramBase: number, ramSize: number, space?: number,
  *     entryBytes?: number, address?: string, pageFlags?: number, runBase?: number,
  *     runSize?: number }} layout
+ * @param {(look: () => boolean) => boolean} [settled]  a look as no frame moves
  * @returns {{ flat: boolean, closed: boolean, at?: number }}  at: the first frame not found
  */
-export function flatAddressing(memory, layout, from = 0, to = Infinity){
+export function flatAddressing(memory, layout, from = 0, to = Infinity, settled = look=>look()){
     if (layout.space !== undefined && layout.runBase === undefined || layout.address === 'i64')
     {
         return { flat: false, closed: false };
@@ -883,8 +898,8 @@ export function flatAddressing(memory, layout, from = 0, to = Infinity){
         const flagged = Math.min(last, LOW_SPACE / 0x10000);
         for (let frame = Math.max(0, from); frame < flagged; frame++)
         {
-            const found = frame < runFrames && entryDelta(table, frame) === layout.runBase;
-            if (!found && !shutWhole(flags, frame))
+            if (!foundInRun(table, flags, frame, runFrames, layout.runBase)
+                && !foundSettled(settled, table, flags, frame, runFrames, layout.runBase))
             {
                 return { flat: false, closed, at: frame };
             }
@@ -1082,9 +1097,11 @@ export function blockFields(layout){
  * @returns {import('../../../core/src/layers/cpu/engine.js').StateLayout}
  */
 export function executorLayout(layout, base, index = 1){
-    if (base % PAGE !== 0 || base < layout.tables + tablesSize(layout))
+    // In a run's memory it lies anywhere the first's do not.
+    if (base % PAGE !== 0 || base + PAGE < Tables.OWN || (base < layout.tables + tablesSize(layout)
+        && base + executorBytes(layout) > Math.min(statePageOf(layout), layout.tables)))
     {
-        throw new Error(`layout: an executor's page at ${base} is not one past the first's`);
+        throw new Error(`layout: an executor's page at ${base} is in the first's, or no page`);
     }
     /** @type {Record<string, any>} */
     const fields = { ...layout };

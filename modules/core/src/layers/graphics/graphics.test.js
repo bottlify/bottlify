@@ -975,6 +975,15 @@ for (const lies of ['in one piece', 'in frames apart'])
         const tops = [{ hwnd: 0x10, rect: screen, shown: true },
             { hwnd: 0x20, rect: dialog.rect, shown: true }];
         const host = await composingHost(ram, tops, lies === 'in frames apart');
+        // A picture asked for whole is a copy of it where its frames lie apart.
+        const lent = host.requireApi('memory');
+        const windowOf = lent.window;
+        /** @type {number[]} */
+        const whole = [];
+        lent.window = (/** @type {number} */ at, /** @type {number} */ n)=>{
+            whole.push(n);
+            return windowOf(at, n);
+        };
         let windows = [game, dialog];
         host.requireApi('win32').windows = ()=>windows;
         /** @type {(() => void)[]} */
@@ -1009,7 +1018,13 @@ for (const lies of ['in one piece', 'in frames apart'])
             const metrics = /** @type {any} */ (graphicsModule.diagnostics().metrics);
             return metrics.presenter;
         };
-        const seamPresent = api.present;
+        /** @param {any} surface @param {number} window @param {boolean} exclusive */
+        const seamPresent = (surface, window, exclusive)=>{
+            whole.length = 0;
+            api.present(surface, window, exclusive);
+            armed.splice(0).forEach(tick=>tick());
+            assert.deepEqual(whole, [], 'no picture asked for whole');
+        };
 
         seamPresent(primary, 0x10, false);
         assert.notEqual(shown().lastBuffer, 0x6000, 'the screen was shown, not the primary');
@@ -1044,7 +1059,6 @@ for (const lies of ['in one piece', 'in frames apart'])
         windows = [game, { ...dialog, parent: null }];
         tops.push({ hwnd: 0x20, rect: dialog.rect, shown: true });
         seamPresent(primary, 0x10, true);
-        armed.splice(0).forEach(tick=>tick());
         assert.notEqual(shown().lastBuffer, 0x6000, 'the dialog over the flip');
         windows = [game, { ...dialog, visible: false }];
         gdi.presentDesktop();
