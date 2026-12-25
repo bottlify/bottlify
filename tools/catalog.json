@@ -186,6 +186,25 @@
    "read": "The first line is exact: what the heap grew by, and Bun's own count of every object made a step, by kind, its collections off. A place's figure is how often the expression that makes the object was reached, so places add up to more than was made only where the optimising compiler left some out: the kind's line says both. By weight, the bytes of one are reckoned by its kind, not measured. JSLexicalEnvironment is the scope of a closure, made at each call of a function whose closure catches a variable, reached or not; the cure is the rare road in a function of its own. What the engine's own built-ins make (a promise's reactions, a rope of two strings) is in the kinds and at no place. fake-device*.fixture.js is the stand-in GPU's, not ours. The engine's thread alone: executors and the graphics worker are not counted."
   },
   {
+   "path": "tools/run/map-keys.mjs",
+   "category": "run",
+   "kind": "instrument",
+   "browser": false,
+   "question": "Which places put a new key into a Map or a Set, or take one out, in a settled program, by thread and a frame?",
+   "command": "node tools/run/map-keys.mjs [--program gl,gl-lists,ddraw] [--settle 12] [--seconds 5] [--top 12] [--json]",
+   "tests": [
+    "tools/run/map-keys.test.js"
+   ],
+   "parts": [
+    "tools/run/map-keys-run.mjs",
+    "tools/run/map-keys.preload.mjs",
+    "tools/run/map-keys-place.mjs"
+   ],
+   "sample": "gl-lists: 612 steps in 5 s, a step:\n  engine: 0.01 keys new, 0.00 gone, 216.22 set that were there\n      0.00  Map new declarationOf modules/core/src/system/signature.js:956\n      0.00  Map new Object.writer modules/core/src/layers/memory/internal/writers.js:133\n      0.00  Map new handsOut modules/core/src/layers/graphics/remote/replay.js:95\n      0.00  Map new recordedAs modules/core/src/layers/graphics/remote/replay.js:2924\n      0.00  Map new make modules/core/src/layers/graphics/remote/replay.js:2266\n  fake-graphics-worker.mjs: 0.06 keys new, 0.00 gone, 122.59 set that were there\n      0.04  Set new scope.createDynamicBuffer modules/core/src/layers/graphics/webgpu/internal/scope.js:289\n      0.02  Map new Object.createDynamicBuffer modules/core/src/layers/graphics/webgpu/backend.js:2187\n      0.00  Map new handsOut modules/core/src/layers/graphics/remote/replay.js:95\nddraw: 3167 steps in 5 s, a step:\n  engine: 1.43 keys new, 0.43 gone, 3.94 set that were there\n      0.86  Set new new Set < bandsOf modules/core/src/layers/win32/gdi32/regions.js:120\n      0.15  Set new new Set < Object.compose [as prepare] modules/core/src/layers/graphics/gdi/screen.js:222\n      0.14  Map new createContext modules/core/src/layers/win32/gdi32/functions.js:969\n      0.14  Map new contextOn modules/core/src/layers/win32/user32/paint.js:913\n      0.14  Map new Object.bind modules/core/src/layers/graphics/gdi/context.js:553\n  fake-graphics-worker.mjs: 0.00 keys new, 0.00 gone, 0.00 set that were there",
+   "source": "node tools/run/map-keys.mjs --program gl-lists,ddraw --top 5, node 24.22.3 on a 4-core Linux VM with a test suite on it, dev 8a22ada62 with cloud/graphics 463c88dab7, 2026-12-25",
+   "read": "Exact counts of the window, not samples, a step of the program (a frame, or what the garbage gate counts the program by). A key set that was there makes nothing and has only its count: a thread that shows it was seen at work. Every thread counts for itself, so one that slept through the window tells nothing and is said not measured. A thousand keys put in and taken out on purpose have to be found, or nothing is measured. Maps the engine's own built-ins fill are not seen, nor are WeakMaps. fake-device*.fixture.js is the stand-in GPU's and left out. The place is the caller's: a map behind a helper shows the helper. The times of such a run mean nothing, as each new key takes a stack."
+  },
+  {
    "path": "tools/run/jsc-heap.mjs",
    "category": "run",
    "kind": "instrument",
