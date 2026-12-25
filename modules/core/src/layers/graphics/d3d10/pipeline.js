@@ -454,19 +454,26 @@ export function createPipelineState(services){
 
     /**
      * Bind the incoming range first. Moving a binding to another slot must
-     * not release the object and its private data between the two writes.
+     * not release the object and its private data between the two writes. The slots left are
+     * those the next range of as many is bound into.
      *
      * @param {any[]} old @param {readonly any[]} values @param {number} [start]
      */
     const replaced = (old, values, start = 0)=>{
-        const slots = emptySlots(old.length);
+        const slots = leftSlots.get(old.length) ?? emptySlots(old.length);
+        leftSlots.delete(old.length);
         writeSlots(slots, start, values);
         if (keeps)
         {
             old.forEach(drop);
         }
+        old.fill(null);
+        /** @type {Slots} */ (old).used = 0;
+        leftSlots.set(old.length, /** @type {Slots} */ (old));
         return slots;
     };
+    /** @type {Map<number, Slots>} */
+    const leftSlots = new Map();
 
     /**
      * Whether a shader resource view reads what is bound as a target: a
