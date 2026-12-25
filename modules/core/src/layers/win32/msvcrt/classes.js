@@ -22,6 +22,7 @@
 
 import { undecorateName, undecorateType } from '../../../system/undname.js';
 import { fnv1aLowBytes } from '../../../system/hash.js';
+import { wholeAddress } from '../common/pointers.js';
 
 /**
  * A class's fields by the pointer's width. An exception: its vtable, where it
@@ -469,7 +470,7 @@ export function createClassFunctions(host){
             /** @param {number[]} args */
             handler: async([buffer, mangled, length, allocate, , flags])=>{
                 const thread = host.currentThread?.();
-                if (mangled === 0)
+                if (wholeAddress(mangled) === 0)
                 {
                     return 0;
                 }
@@ -478,9 +479,9 @@ export function createClassFunctions(host){
                     ?? undecorateName(text, flags & 0xffff);
                 const bytes = new Uint8Array(undecorated.length + 1);
                 bytes.set([...undecorated].map(character=>character.charCodeAt(0) & 0xff));
-                if (buffer !== 0)
+                if (wholeAddress(buffer) !== 0)
                 {
-                    const room = Math.max(0, length);
+                    const room = Math.max(0, length | 0);
                     if (room === 0)
                     {
                         return 0;
@@ -488,13 +489,13 @@ export function createClassFunctions(host){
                     const kept = bytes.slice(0, room);
                     kept[kept.length - 1] = 0;
                     guest.setBytes(buffer, kept);
-                    return buffer;
+                    return wholeAddress(buffer);
                 }
-                if (allocate === 0)
+                if (wholeAddress(allocate) === 0)
                 {
                     return 0;
                 }
-                const at = await host.callGuest(allocate, [bytes.length],
+                const at = await host.callGuest(wholeAddress(allocate), [bytes.length],
                     thread) >>> 0;
                 if (at !== 0)
                 {
@@ -526,11 +527,11 @@ export function createClassFunctions(host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([from, to])=>{
-                const message = ptr(from);
-                const owned = guest.u8(from + pointer) !== 0;
+                const message = ptr(wholeAddress(from));
+                const owned = guest.u8(wholeAddress(from) + pointer) !== 0;
                 const copy = owned && message !== 0 ? copyString(cText(message)) : 0;
-                setPtr(to, owned && message !== 0 ? copy : message);
-                guest.set8(to + pointer, copy !== 0 ? 1 : 0);
+                setPtr(wholeAddress(to), owned && message !== 0 ? copy : message);
+                guest.set8(wholeAddress(to) + pointer, copy !== 0 ? 1 : 0);
                 return 0;
             },
         },
@@ -541,13 +542,13 @@ export function createClassFunctions(host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([data])=>{
-                const message = ptr(data);
-                if (guest.u8(data + pointer) !== 0 && message !== 0)
+                const message = ptr(wholeAddress(data));
+                if (guest.u8(wholeAddress(data) + pointer) !== 0 && message !== 0)
                 {
                     host.free(message);
                 }
-                setPtr(data, 0);
-                guest.set8(data + pointer, 0);
+                setPtr(wholeAddress(data), 0);
+                guest.set8(wholeAddress(data) + pointer, 0);
                 return 0;
             },
         },
@@ -562,12 +563,12 @@ export function createClassFunctions(host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([left, right])=>{
-                if (left === right)
+                if (wholeAddress(left) === wholeAddress(right))
                 {
                     return 0;
                 }
-                const a = cText(left + pointer + 1);
-                const b = cText(right + pointer + 1);
+                const a = cText(wholeAddress(left) + pointer + 1);
+                const b = cText(wholeAddress(right) + pointer + 1);
                 return a === b ? 0 : a < b ? -1 : 1;
             },
         },
@@ -581,7 +582,7 @@ export function createClassFunctions(host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([data])=>{
-                const name = cText(data + pointer + 1);
+                const name = cText(wholeAddress(data) + pointer + 1);
                 if (pointer === 8)
                 {
                     /** @type {bigint} */
@@ -608,12 +609,12 @@ export function createClassFunctions(host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([data, root])=>{
-                const kept = ptr(data);
+                const kept = ptr(wholeAddress(data));
                 if (kept !== 0)
                 {
                     return kept;
                 }
-                const decorated = cText(data + pointer);
+                const decorated = cText(wholeAddress(data) + pointer);
                 const text = undecorateType(decorated.slice(1)) ?? decorated;
                 const bytes = new Uint8Array(text.length + 1);
                 bytes.set([...text].map(character=>character.charCodeAt(0) & 0xff));
@@ -625,12 +626,12 @@ export function createClassFunctions(host){
                 const name = entry + pointer;
                 guest.setBytes(name, bytes);
                 // Pushed on the caller's list, which owns it from then on.
-                const head = root + listHead;
+                const head = wholeAddress(root) + listHead;
                 setPtr(entry, ptr(head));
                 setPtr(head, entry);
-                const depth = root + (pointer === 8 ? 0 : 4);
+                const depth = wholeAddress(root) + (pointer === 8 ? 0 : 4);
                 guest.set16(depth, (guest.u16(depth) + 1) & 0xffff);
-                setPtr(data, name);
+                setPtr(wholeAddress(data), name);
                 return name;
             },
         },
@@ -641,7 +642,7 @@ export function createClassFunctions(host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([root])=>{
-                const head = root + listHead;
+                const head = wholeAddress(root) + listHead;
                 let entry = ptr(head);
                 // A list damaged past this many names is not walked further.
                 for (let walked = 0; entry !== 0 && walked < 0x100000; walked++)
@@ -650,7 +651,7 @@ export function createClassFunctions(host){
                     host.free(entry);
                     entry = next;
                 }
-                guest.fill(root, 0, pointer * 2);
+                guest.fill(wholeAddress(root), 0, pointer * 2);
                 return 0;
             },
         },

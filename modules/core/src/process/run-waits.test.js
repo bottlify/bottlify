@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createMessageQueue } from '../layers/win32/user32/messages.js';
-import { runDeadlines } from './run-waits.js';
+import { answerSoon, runDeadlines } from './run-waits.js';
 
 /** The machine's deadlines over the window half's own queue, at a time the test sets. */
 function machine(){
@@ -55,3 +55,21 @@ test('the soonest of a thread\'s wait, a timer and a device\'s look bounds a wai
     idlers.asking = 0;
     assert.equal(nextDeadlineMs(), 10);
 });
+
+test('a look for an answer is over with the run, and asks nothing of a record given back',
+    async()=>{
+        let ended = false;
+        let asked = 0;
+        const thread = { get awaitingHost(){
+            assert.equal(ended, false, 'the record was given back as the run ended');
+            asked++;
+            return true;
+        } };
+        const answered = answerSoon({ hostCallOf: ()=>'a call', answeredOutside: ()=>false,
+            noteAnswer: ()=>assert.fail('nothing was answered') }, ()=>ended);
+        const looking = answered(thread);
+        await Promise.resolve();
+        assert.ok(asked > 0, 'it looks while the run goes on');
+        ended = true;
+        await looking;
+    });

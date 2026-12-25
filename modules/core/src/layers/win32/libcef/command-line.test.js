@@ -9,7 +9,6 @@ import assert from 'node:assert/strict';
 import {
     argvOf, commandLineMethods, commandLineString, parseCommandLine, splitCommandLine,
 } from './command-line.js';
-import { partsOf } from '../../../system/signature.js';
 
 test('a command line splits as CommandLineToArgvW splits it', ()=>{
     assert.deepEqual(splitCommandLine('"C:\\Program Files\\a.exe" -x  "two words" b'),
@@ -42,8 +41,7 @@ test('a copy is a command line of its own: its switches, arguments and program',
             return 1;
         } });
     /** @type {Record<string, (state: any, args: number[]) => any>} */
-    const methods = Object.fromEntries(commandLineMethods(strings).map(entry=>[
-        partsOf(entry.sig).name,
+    const methods = Object.fromEntries(commandLineMethods(strings).map(entry=>[entry.name,
         /** @type {any} */ (entry.handler)]));
     const state = { line: parseCommandLine(['web.exe', '--lang=en', 'page']) };
     assert.equal(methods.copy(state, []), 1);

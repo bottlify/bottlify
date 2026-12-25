@@ -11,7 +11,7 @@
  * (`inguest-files.js`).
  */
 
-import { WIN32_FIND_DATA } from '../common/find-data.js';
+import { wholeAddress } from '../common/pointers.js';
 import { borrowingFrom } from './borrowing.js';
 import { answeringQuad, cdecl } from './cdecl.js';
 import { codeWith, guestExport } from './guest-code.js';
@@ -33,10 +33,11 @@ const ERROR_BAD_PATHNAME = 161;
 const NOT_FOUND_ERRORS = new Set([2, 3, 53, 123, ERROR_BAD_PATHNAME]);
 const SHARE_ALL = 7;
 const OPEN_EXISTING = 3;
-/** What a search finds; a WIN32_FILE_ATTRIBUTE_DATA is its head, up to what is reserved. */
-const FOUND = { A: WIN32_FIND_DATA.at(4, 1), W: WIN32_FIND_DATA.at(4, 2) };
-const DATA = FOUND.A;
+/** Where a found file's name is, and the structure's size by the character's width. */
+const FIND_NAME = 44;
 const DOT = 0x2e;
+const FIND_SIZE = { A: 320, W: 592 };
+const FILE_ATTRIBUTE_DATA_SIZE = 36;
 const FILE_INFORMATION_SIZE = 52;
 const UNIX_EPOCH = 116444736000000000n;
 
@@ -106,17 +107,16 @@ export function createCxxFileFunctions(crt, host, named){
             }, noRoom);
         /** A file's attributes structure read, or `none`. */
         const attributes = (/** @type {number} */ name,
-            /** @type {(at: number) => bigint} */ read)=>borrowing(DATA.dwReserved0,
+            /** @type {(at: number) => bigint} */ read)=>borrowing(FILE_ATTRIBUTE_DATA_SIZE,
             at=>(ask('GetFileAttributesEx', name, 0, at) ? read(at) : 0n), 0n);
 
         table[path('_File_size', 'YA_KPB#@Z')] = { ...cdecl(
             `unsigned __int64 _File_size(${text}name)`, ([name])=>quad(attributes(name, at=>
-                BigInt(guest.u32(at + DATA.nFileSizeHigh)) << 32n
-                    | BigInt(guest.u32(at + DATA.nFileSizeLow))))), noRoom: 0 };
+                BigInt(guest.u32(at + 28)) << 32n | BigInt(guest.u32(at + 32))))), noRoom: 0 };
         /** Seconds since 1970. */
         table[path('_Last_write_time', 'YA_JPB#@Z')] = { ...cdecl(
             `__int64 _Last_write_time(${text}name)`, ([name])=>quad(attributes(name, at=>
-                (guest.u64(at + DATA.ftLastWriteTime) - UNIX_EPOCH) / 10000000n))), noRoom: 0 };
+                (guest.u64(at + 20) - UNIX_EPOCH) / 10000000n))), noRoom: 0 };
         /**
          * The library's own does not change the time either. It opens the file, then asks and
          * sets through its runtime, which looks for both in kernel32 under names no Windows
@@ -132,7 +132,7 @@ export function createCxxFileFunctions(crt, host, named){
                 const why = found !== INVALID_FILE_ATTRIBUTES ? 0
                     : at === 0 && !wide ? ERROR_INVALID_PARAMETER : lastError();
                 const nobodys = NOT_FOUND_ERRORS.has(why);
-                guest.set32(error, nobodys ? 0 : why);
+                guest.set32(wholeAddress(error), nobodys ? 0 : why);
                 return why === 0 ? typeOf(found) : nobodys ? FILE_NOT_FOUND : STATUS_UNKNOWN;
             }), noRoom: STATUS_UNKNOWN });
         table[path('_Stat', 'YA?AW4file_type@123@PB#AAH@Z')] = status('_Stat');
@@ -165,7 +165,8 @@ export function createCxxFileFunctions(crt, host, named){
             joined(name, '\\', at=>ask('GetDiskFreeSpaceEx', at, out + 16, out, out + 8), 0);
         /** The volume's bytes: all of it, what is free, and what of that the caller may take. */
         table[path('_Statvfs', 'YA?AUspace_info@123@PB#@Z')] = { ...cdecl(
-            `void *_Statvfs(void *out, ${text}name)`, ([out, name])=>{
+            `void *_Statvfs(void *space, ${text}name)`, ([space, name])=>{
+                const out = wholeAddress(space);
                 guest.fill(out, 0, 24);
                 if (name !== 0)
                 {
@@ -182,7 +183,7 @@ export function createCxxFileFunctions(crt, host, named){
             /** @type {number} */ found, /** @type {() => boolean} */ next)=>
         {
             const letterAt = (/** @type {number} */ index)=>(wide ? guest.u16 : guest.u8)(
-                found + DATA.cFileName + index * unit);
+                found + FIND_NAME + index * unit);
             const isDot = ()=>letterAt(0) === DOT
                 && (letterAt(1) === 0 || letterAt(1) === DOT && letterAt(2) === 0);
             let more = true;
@@ -194,7 +195,7 @@ export function createCxxFileFunctions(crt, host, named){
             guest.set32(type, more ? typeOf(guest.u32(found)) : STATUS_UNKNOWN);
             if (more)
             {
-                copy([out, found + DATA.cFileName]);
+                copy([out, found + FIND_NAME]);
             }
             return more;
         };
@@ -206,17 +207,17 @@ export function createCxxFileFunctions(crt, host, named){
         /** A search of the folder begun, its first name written; null for none or an empty one. */
         table[path('_Open_dir', 'YAPAXAAY0BAE@#PB#AAHAAW4file_type@123@@Z')] = { ...cdecl(
             `void *_Open_dir(void *out, ${text}name, int *error, int *type)`,
-            ([out, name, error, type])=>borrowing(FOUND[form].SIZE, found=>{
+            ([out, name, error, type])=>borrowing(FIND_SIZE[form], found=>{
                 const search = name === 0 || length([name]) === 0 ? INVALID_HANDLE
                     : firstOf(name, found);
                 if (search === INVALID_HANDLE)
                 {
-                    characters.write(out, '');
-                    guest.set32(error, ERROR_BAD_PATHNAME);
+                    characters.write(wholeAddress(out), '');
+                    guest.set32(wholeAddress(error), ERROR_BAD_PATHNAME);
                     return 0;
                 }
-                guest.set32(error, 0);
-                if (list(out, type, found, nextOf(search, found)))
+                guest.set32(wholeAddress(error), 0);
+                if (list(wholeAddress(out), wholeAddress(type), found, nextOf(search, found)))
                 {
                     return search;
                 }
@@ -225,25 +226,25 @@ export function createCxxFileFunctions(crt, host, named){
             }, 0)), noRoom: 0 };
         table[path('_Read_dir', 'YAPA#AAY0BAE@#PAXAAW4file_type@123@@Z')] = { ...cdecl(
             'void *_Read_dir(void *out, void *search, int *type)', ([out, search, type])=>
-                borrowing(FOUND[form].SIZE, found=>{
+                borrowing(FIND_SIZE[form], found=>{
                     const next = nextOf(search, found);
                     if (next())
                     {
-                        list(out, type, found, next);
+                        list(wholeAddress(out), wholeAddress(type), found, next);
                     }
                     else
                     {
-                        characters.write(out, '');
-                        guest.set32(type, STATUS_UNKNOWN);
+                        characters.write(wholeAddress(out), '');
+                        guest.set32(wholeAddress(type), STATUS_UNKNOWN);
                     }
-                    return out;
+                    return wholeAddress(out);
                 }, 0)), noRoom: 0 };
 
         /** The current folder in the caller's 260 characters. */
         table[path('_Current_get', 'YAPA#AAY0BAE@#@Z')] = { ...cdecl(
             'void *_Current_get(void *out)', ([out])=>{
-                ask('GetCurrentDirectory', 260, out);
-                return out;
+                ask('GetCurrentDirectory', 260, wholeAddress(out));
+                return wholeAddress(out);
             }), noRoom: 0 };
         table[path('_Current_set', 'YA_NPB#@Z')] = { ...cdecl(
             `BOOL _Current_set(${text}name)`, ([name])=>

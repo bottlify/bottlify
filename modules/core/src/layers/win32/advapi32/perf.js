@@ -82,7 +82,7 @@ export function createPerfFunctions(host){
 
     /** @param {number} guid @param {number} out */
     const startProvider = (guid, out)=>{
-        if (guid === 0 || out === 0)
+        if (wholeAddress(guid) === 0 || wholeAddress(out) === 0)
         {
             return ERROR_INVALID_PARAMETER;
         }
@@ -101,14 +101,15 @@ export function createPerfFunctions(host){
      * @returns {{ at: number, counter: { type: number, byReference: boolean } } | number}
      */
     const counterOf = (provider, instance, id)=>{
-        const set = providers.has(provider) ? instances.get(instance) : undefined;
+        const base = wholeAddress(instance);
+        const set = providers.has(provider) ? instances.get(base) : undefined;
         if (!set)
         {
             return ERROR_INVALID_PARAMETER;
         }
-        const index = set.counters.findIndex(counter=>counter.id === id);
+        const index = set.counters.findIndex(counter=>counter.id === (id >>> 0));
         return index < 0 ? ERROR_NOT_FOUND
-            : { at: instance + INSTANCE_HEADER + index * 8, counter: set.counters[index] };
+            : { at: base + INSTANCE_HEADER + index * 8, counter: set.counters[index] };
     };
 
     /**
@@ -153,7 +154,7 @@ export function createPerfFunctions(host){
             sig: 'ULONG PerfStartProviderEx(LPGUID ProviderGuid, '
                 + 'PPERF_PROVIDER_CONTEXT ProviderContext, HANDLE *Provider)',
             /** @param {number[]} args */
-            handler: ([guid, context, out])=>(context === 0
+            handler: ([guid, context, out])=>(wholeAddress(context) === 0
                 || guest.u32(context) < PROVIDER_CONTEXT.sizeOf(guest.pointerSize)
                 ? ERROR_INVALID_PARAMETER : startProvider(guid, out)),
         },
@@ -181,12 +182,12 @@ export function createPerfFunctions(host){
             /** @param {number[]} args */
             handler: ([provider, template, size])=>{
                 const sets = providers.get(provider);
-                if (!sets || template === 0)
+                if (!sets || wholeAddress(template) === 0)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
                 const count = guest.u32(template + 32);
-                if (count === 0 || size < COUNTERSET_INFO_SIZE + count * COUNTER_INFO_SIZE)
+                if (count === 0 || (size >>> 0) < COUNTERSET_INFO_SIZE + count * COUNTER_INFO_SIZE)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
@@ -199,7 +200,7 @@ export function createPerfFunctions(host){
                 for (let index = 0; index < count; index++)
                 {
                     const at =
-                        template + COUNTERSET_INFO_SIZE + index * COUNTER_INFO_SIZE;
+                        wholeAddress(template) + COUNTERSET_INFO_SIZE + index * COUNTER_INFO_SIZE;
                     counters.push({ id: guest.u32(at), type: guest.u32(at + 4),
                         byReference: (guest.u32(at + 8) & PERF_ATTRIB_BY_REFERENCE) !== 0 });
                 }
@@ -218,7 +219,8 @@ export function createPerfFunctions(host){
             /** @param {number[]} args */
             handler: ([provider, guid, namePointer, id])=>{
                 const sets = providers.get(provider);
-                if (!sets || guid === 0 || namePointer === 0)
+                const name = wholeAddress(namePointer);
+                if (!sets || wholeAddress(guid) === 0 || name === 0)
                 {
                     host.setLastError?.(ERROR_INVALID_PARAMETER);
                     return 0;
@@ -230,7 +232,7 @@ export function createPerfFunctions(host){
                     return 0;
                 }
                 const nameAt = INSTANCE_HEADER + set.counters.length * 8;
-                const nameSize = guest.stringByteLength(namePointer, true, 0x400 * 2) + 2;
+                const nameSize = guest.stringByteLength(name, true, 0x400 * 2) + 2;
                 const size = nameAt + nameSize + 7 & ~7;
                 const instance = host.allocate(size);
                 if (!instance)
@@ -240,13 +242,13 @@ export function createPerfFunctions(host){
                 }
                 try
                 {
-                    guest.copy(instance, guid, 16, true);
+                    guest.copy(instance, wholeAddress(guid), 16, true);
                     guest.set32(instance + 16, size);
                     guest.set32(instance + 20, id);
                     guest.set32(instance + 24, nameAt);
                     guest.set32(instance + 28, nameSize);
                     guest.fill(instance + INSTANCE_HEADER, 0, nameAt - INSTANCE_HEADER);
-                    guest.copy(instance + nameAt, namePointer, nameSize - 2, true);
+                    guest.copy(instance + nameAt, name, nameSize - 2, true);
                     const end = nameAt + nameSize - 2;
                     guest.fill(instance + end, 0, size - end);
                 }
@@ -265,11 +267,11 @@ export function createPerfFunctions(host){
             /** @param {number[]} args */
             handler: ([provider, instance])=>{
                 if (!providers.has(provider)
-                    || !instances.delete(instance))
+                    || !instances.delete(wholeAddress(instance)))
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                host.release?.(instance);
+                host.release?.(wholeAddress(instance));
                 return ERROR_SUCCESS;
             },
         },
@@ -305,7 +307,7 @@ export function createPerfFunctions(host){
             sig: 'ULONG PerfOpenQueryHandle(LPCWSTR szMachine, HANDLE *hQuery)',
             /** @param {number[]} args */
             handler: ([, out])=>{
-                if (out === 0)
+                if (wholeAddress(out) === 0)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
@@ -320,11 +322,11 @@ export function createPerfFunctions(host){
             sig: 'ULONG PerfCloseQueryHandle(HANDLE hQuery)',
             /** @param {number[]} args */
             handler: ([query])=>{
-                if (!queries.delete(query))
+                if (!queries.delete(query >>> 0))
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                host.release?.(query);
+                host.release?.(query >>> 0);
                 return ERROR_SUCCESS;
             },
         },
@@ -338,15 +340,15 @@ export function createPerfFunctions(host){
                 + 'DWORD cbCounters)',
             /** @param {number[]} args */
             handler: ([query, counters, size])=>{
-                if (!queries.has(query) || counters === 0
-                    || size < COUNTER_IDENTIFIER_SIZE)
+                if (!queries.has(query >>> 0) || wholeAddress(counters) === 0
+                    || (size >>> 0) < COUNTER_IDENTIFIER_SIZE)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                for (let at = 0; at < size;)
+                for (let at = 0; at < (size >>> 0);)
                 {
                     const length = guest.u32(counters + at + 20);
-                    if (length < COUNTER_IDENTIFIER_SIZE || at + length > size)
+                    if (length < COUNTER_IDENTIFIER_SIZE || at + length > (size >>> 0))
                     {
                         return ERROR_INVALID_PARAMETER;
                     }
@@ -367,21 +369,22 @@ export function createPerfFunctions(host){
                 + 'DWORD cbCounterBlock, DWORD *pcbCounterBlockActual)',
             /** @param {number[]} args */
             handler: ([query, block, size, actual])=>{
-                if (!queries.has(query) || actual === 0)
+                if (!queries.has(query >>> 0) || wholeAddress(actual) === 0)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
                 guest.set32(actual, DATA_HEADER_SIZE);
-                if (block === 0 || size < DATA_HEADER_SIZE)
+                if (wholeAddress(block) === 0 || (size >>> 0) < DATA_HEADER_SIZE)
                 {
                     return ERROR_NOT_ENOUGH_MEMORY;
                 }
-                guest.fill(block, 0, DATA_HEADER_SIZE);
-                guest.set32(block, DATA_HEADER_SIZE);
-                host.system?.('KERNEL32.dll', 'QueryPerformanceCounter', [block + 8]);
-                host.system?.('KERNEL32.dll', 'GetSystemTimeAsFileTime', [block + 16]);
-                host.system?.('KERNEL32.dll', 'QueryPerformanceFrequency', [block + 24]);
-                host.system?.('KERNEL32.dll', 'FileTimeToSystemTime', [block + 16, block + 32]);
+                const at = wholeAddress(block);
+                guest.fill(at, 0, DATA_HEADER_SIZE);
+                guest.set32(at, DATA_HEADER_SIZE);
+                host.system?.('KERNEL32.dll', 'QueryPerformanceCounter', [at + 8]);
+                host.system?.('KERNEL32.dll', 'GetSystemTimeAsFileTime', [at + 16]);
+                host.system?.('KERNEL32.dll', 'QueryPerformanceFrequency', [at + 24]);
+                host.system?.('KERNEL32.dll', 'FileTimeToSystemTime', [at + 16, at + 32]);
                 return ERROR_SUCCESS;
             },
         },

@@ -74,6 +74,9 @@ import { blockLayouts } from '../kernel32/teb.js';
 import { wholeAddress } from '../common/pointers.js';
 import { partsOf, signed } from '../../../system/signature.js';
 
+/** How many argument slots a `va_list` is read for, since it carries no count. */
+const VA_LIST_SLOTS = 64;
+
 /**
  * A string is scanned no further than this. Nothing in C bounds `strlen`, so a
  * guest that hands us an unterminated buffer would otherwise walk its whole
@@ -399,7 +402,7 @@ export function createMsvcrtFunctions(host){
             // Past thirty-six msvcrt goes on counting digits from 'a', which
             // the secure form refuses and this one does not check:
             // _itoa(100, buffer, 100) is "10" (Wine's msvcrt test__itoa_s).
-            const text = radix === 10 ? value.toString(10)
+            const text = radix === 10 ? (value | 0).toString(10)
                 : radixDigits(value >>> 0, radix);
             ansi.write(buffer, text);
             return buffer;
@@ -418,7 +421,7 @@ export function createMsvcrtFunctions(host){
      * @param {number} list
      */
     const varargsAt = list=>varargsSlots(guest,
-        address=>host.regionAt?.(address) ?? null, list);
+        address=>host.regionAt?.(address) ?? null, list, VA_LIST_SLOTS);
 
     /**
      * Where the runtime would report a fatal error. Nothing here reports one,
@@ -503,7 +506,7 @@ export function createMsvcrtFunctions(host){
         const fixed = partsOf(forms[name].sig).params.split(',').length - 1;
         // The code that makes a list is there for two and three fixed arguments.
         return /** @type {any} */ ({ [listed]: entry,
-            [name]: fixed === 2 || fixed === 3 ? variadicEntry(forms[name].sig, entry)
+            [name]: fixed === 2 || fixed === 3 ? variadicEntry(fixed, entry, forms[name])
                 : forms[name] });
     };
 
@@ -522,16 +525,16 @@ export function createMsvcrtFunctions(host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([mode])=>{
-                if (mode === 3)
+                if ((mode | 0) === 3)
                 {
                     return errorMode;
                 }
-                if (mode < 0 || mode > 2)
+                if ((mode | 0) < 0 || (mode | 0) > 2)
                 {
                     return -1 >>> 0;
                 }
                 const previous = errorMode;
-                errorMode = mode;
+                errorMode = mode | 0;
                 return previous;
             },
         },
@@ -723,7 +726,7 @@ export function createMsvcrtFunctions(host){
          * the code is tested against, with a sequence of their own.
          */
         srand: seededCode('void srand(unsigned int seed)', SRAND_CODE, SRAND_LONG, ([seed])=>{
-            randomSeed = seed;
+            randomSeed = seed >>> 0;
             return 0; // void
         }),
 
@@ -853,7 +856,7 @@ export function createMsvcrtFunctions(host){
             errnoValue: ()=>globals.get(errnoName()),
             printStyle,
             descriptors: descriptors ?? undefined,
-            regionAt: host.regionAt,
+            varargs: varargsAt,
             setRegisters: host.setRegisters,
         })
         : null;
@@ -1028,12 +1031,12 @@ export function createMsvcrtFunctions(host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([pointer])=>{
-                if (pointer === 0)
+                if (wholeAddress(pointer) === 0)
                 {
                     errno(EINVAL);
                     return EINVAL;
                 }
-                guest.set32(pointer, globals.get('fmode'));
+                guest.set32(wholeAddress(pointer), globals.get('fmode'));
                 return 0;
             },
         },
@@ -1047,12 +1050,12 @@ export function createMsvcrtFunctions(host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([mode])=>{
-                if (![O_TEXT, O_BINARY, ...O_UNICODE].includes(mode))
+                if (![O_TEXT, O_BINARY, ...O_UNICODE].includes(mode | 0))
                 {
                     errno(EINVAL);
                     return EINVAL;
                 }
-                globals.set('fmode', mode);
+                globals.set('fmode', mode | 0);
                 return 0;
             },
         },
@@ -1067,11 +1070,11 @@ export function createMsvcrtFunctions(host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([count])=>{
-                if (count < MIN_STDIO || count > MAX_STDIO)
+                if ((count | 0) < MIN_STDIO || (count | 0) > MAX_STDIO)
                 {
                     return -1;
                 }
-                maxStdio = count;
+                maxStdio = count | 0;
                 return maxStdio;
             },
         },
@@ -1083,12 +1086,12 @@ export function createMsvcrtFunctions(host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([pointer])=>{
-                if (pointer === 0)
+                if (wholeAddress(pointer) === 0)
                 {
                     errno(EINVAL);
                     return EINVAL;
                 }
-                guest.set32(pointer, crypto.getRandomValues(new Uint32Array(1))[0]);
+                guest.set32(wholeAddress(pointer), crypto.getRandomValues(new Uint32Array(1))[0]);
                 return 0;
             },
         },
@@ -1110,7 +1113,7 @@ export function createMsvcrtFunctions(host){
          * In the guest (`inguest-scan.js`): the plain conversions of an ASCII text
          * stored there, the rest handed to the scanner here whole.
          */
-        sscanf: variadicEntry(sscanf.sig, scanList),
+        sscanf: variadicEntry(2, scanList, sscanf),
         ...createSortFunctions({
             guest: host.guest,
             callGuest: host.callGuest,
@@ -1251,7 +1254,7 @@ export function createMsvcrtFunctions(host){
             /** @param {number[]} args */
             handler: ([message])=>{
                 const lead =
-                    message === 0 ? '' : guest.cstr(message, 4096);
+                    wholeAddress(message) === 0 ? '' : guest.cstr(wholeAddress(message), 4096);
                 const line = `${lead ? `${lead}: ` : ''}${messageOf(globals.get(errnoName()))}\n`;
                 const stderr = descriptors?.get(2);
                 if (stderr)
@@ -1297,7 +1300,7 @@ export function createMsvcrtFunctions(host){
                         /** @param {number[]} args */
                         handler: ([text])=>{
                             const match = /^[ \t\n\v\f\r]*([+-]?)(\d*)/
-                                .exec(guest.cstr(text, 4096));
+                                .exec(guest.cstr(wholeAddress(text), 4096));
                             const digits = match?.[2] ?? '';
                             let value = digits ? BigInt(digits) : 0n;
                             if (match?.[1] === '-')
@@ -1348,7 +1351,7 @@ export function createMsvcrtFunctions(host){
                 /** @param {number[]} args */
                 handler: ([, type, source, count, types])=>
                     /** @type {NonNullable<typeof host.stringTypes>} */ (host.stringTypes)(
-                        type, source, count, types),
+                        type >>> 0, wholeAddress(source), count | 0, wholeAddress(types)),
             },
         } : {},
         ...(host.fpu

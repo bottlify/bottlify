@@ -11,6 +11,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { launched } from '../../../tools/fixtures/launched.mjs';
 import { createApp } from './app.js';
 import { endsWithoutLoss } from './loss.fixture.js';
 import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
@@ -43,12 +44,13 @@ const windowed = ()=>buildExe({
 
 test('a key pressed while a program in a worker of its own is being made is down as it starts',
     { timeout: 120_000 }, async t=>{
-        const app = /** @type {any} */ (await createApp({ executable: heldAtStart(),
-            concurrency: 2 }));
+        const app = /** @type {any} */ (await createApp(
+            launched({ executable: heldAtStart() })));
         endsWithoutLoss(t, app);
-        // Once, by the first send the run takes for it: its link is made, the program is not.
+        // Once, by the first send taken with it listed: its link is made, the program is not.
         const pressing = setInterval(()=>{
-            if (app.input.send({ kind: 'key', code: 'KeyB', down: true }) === true)
+            if (app.debug.processes().length > 1
+                && app.input.send({ kind: 'key', code: 'KeyB', down: true }) === true)
             {
                 clearInterval(pressing);
             }
@@ -58,8 +60,7 @@ test('a key pressed while a program in a worker of its own is being made is down
     });
 
 test('a key pressed as a program ends is nobody\'s, and no loss', { timeout: 120_000 }, async t=>{
-    const app = /** @type {any} */ (await createApp({ executable: windowed(),
-        concurrency: 2 }));
+    const app = /** @type {any} */ (await createApp(launched({ executable: windowed() })));
     endsWithoutLoss(t, app);
     let sent = 0;
     const pressing = setInterval(()=>{

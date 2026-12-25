@@ -55,7 +55,7 @@ import {
     unmarshalRequest,
 } from '../oleaut32/marshal.js';
 import { NDR_LOCAL_DATA_REPRESENTATION, RPC_MESSAGE } from '../rpcrt4/layouts.js';
-import { wholeAddress } from '../common/pointers.js';
+import { callArgument, wholeAddress } from '../common/pointers.js';
 
 const S_OK = 0;
 const E_NOTIMPL = 0x80004001 | 0;
@@ -587,13 +587,13 @@ export function createRemoting(host){
      * @param {unknown} thread
      */
     const callSlot = (pointer, slot, args, thread)=>host.call(guest.method(pointer, slot),
-        [pointer, ...args], thread);
+        [pointer, ...args].map(callArgument), thread);
     /**
      * @param {number} pointer @param {number} slot @param {(number | bigint)[]} args
      * @param {unknown} thread
      */
     const callGuarded = (pointer, slot, args, thread)=>(host.guardedCall ?? host.call)(
-        guest.method(pointer, slot), [pointer, ...args], thread);
+        guest.method(pointer, slot), [pointer, ...args].map(callArgument), thread);
 
     /**
      * QueryInterface on a guest object, the IID and the answer in task memory

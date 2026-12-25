@@ -20,6 +20,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { launched } from '../../../tools/fixtures/launched.mjs';
 import { createApp } from './app.js';
 import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
 
@@ -169,11 +170,11 @@ function buildAskingExe(processors){
 /**
  * @param {number} executors
  * @param {1 | 2} [concurrency]  2: the program in a process worker of its own, the run's
- *     registry the system's
+ *     registry read across its link
  */
 async function ask(executors, concurrency = 1){
-    const app = await createApp({ executable: buildAskingExe(executors), cpu: { cores: executors },
-        concurrency });
+    const own = { executable: buildAskingExe(executors), cpu: { cores: executors } };
+    const app = await createApp(concurrency > 1 ? launched(own) : own);
     try
     {
         return await app.run({ timeoutMs: 60_000 });

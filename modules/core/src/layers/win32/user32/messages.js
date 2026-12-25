@@ -23,7 +23,7 @@
  * and the flag only becomes a message once the queue has nothing else to give,
  * which is what lets a program finish the work it already had before it exits.
  */
-import { messageParams } from '../common/message.js';
+import { wholeAddress } from '../common/pointers.js';
 import { createDeadlines } from '../../../system/deadlines.js';
 
 /** The message that ends a message loop. */
@@ -76,14 +76,16 @@ export const keyStateOf = (host, vk, thread = host.callerThread?.())=>
  * @typedef {Object} PostedMessage
  * @property {number} hwnd        Zero for a message that belongs to the thread.
  * @property {number} message
- * @property {number | bigint} wParam
- * @property {number | bigint} lParam
+ * @property {number} wParam
+ * @property {number} lParam
  * @property {number} [time]      Tick count at the moment it was posted.
  * @property {number} [x]         Cursor position, for messages that carry one.
  * @property {number} [y]
  * @property {boolean} [unicode]  Posted by a wide caller, so a character is a UTF-16 unit.
  * @property {number} [side]     The input layer's left or right key of a shift, control
  *     or alt, which the wParam names as one.
+ * @property {import('../common/pointers.js').WideParams} [wide]  The WPARAM and LPARAM a
+ *     64-bit poster passed, where the dwords do not say them.
  * @property {number | null} [thread]  The thread whose queue it goes to, for a
  *     message with no window; null for whichever thread looks first. Left out,
  *     a window's message goes to the thread that created the window.
@@ -267,7 +269,6 @@ function sideOf(vk, { lParam = 0, side }){
 
 /**
  * @param {Object} [options]
- * @param {number} [options.pointerSize]  8 in a 64-bit process
  * @param {() => number} [options.timeNow]  `now` brought up to the host's clock: what a
  *        timer's due time is counted from.
  * @param {() => number} [options.now]
@@ -285,7 +286,7 @@ function sideOf(vk, { lParam = 0, side }){
  *        thread is gone the timer is too.
  */
 export function createMessageQueue(options = {}){
-    const { now = ()=>0, timeNow = now, currentThread = ()=>null, pointerSize = 4 } = options;
+    const { now = ()=>0, timeNow = now, currentThread = ()=>null } = options;
     const keyState = options.keyState ?? (()=>0);
     /** @type {(import('./structs.js').MessageFields & { unicode?: boolean })[]} */
     const pending = [];
@@ -601,32 +602,58 @@ export function createMessageQueue(options = {}){
      * longer than its timer would find the queue full of stale ticks and never
      * reach anything else.
      *
-     * Each is found by its name (`timerKey`) and by its due time, kept in
+     * Each is found by its name (`timerNamed`) and by its due time, kept in
      * `timerDeadlines` under its `slot`.
      *
-     * @typedef {{ key: string, slot: number, hwnd: number, id: number | bigint,
+     * @typedef {{ slot: number, hwnd: number, id: number, whole?: bigint,
      *     elapse: number, proc: number, thread: any }} Timer
-     * @type {Map<string, Timer>}
      */
-    const timers = new Map();
     const timerDeadlines = createDeadlines();
     /** @type {(Timer | undefined)[]} */
     const timerBySlot = [];
 
+    /** Those set now. @returns {Timer[]} */
+    const timersSet = ()=>/** @type {Timer[]} */ (timerBySlot.filter(Boolean));
+
     /** A timer gone. @param {Timer} timer */
     const dropTimer = timer=>{
-        timers.delete(timer.key);
         timerDeadlines.release(timer.slot);
         timerBySlot[timer.slot] = undefined;
     };
 
     /**
-     * A timer's name: its window and its id, the id whole - two ids of a
-     * 64-bit program that differ past the dword are two timers.
+     * The timer of a window and an id, the id whole - two ids of a 64-bit
+     * program that differ past the dword are two timers. Looked for among
+     * them all: a program has a few.
      *
      * @param {number} hwnd @param {number | bigint} id
      */
-    const timerKey = (hwnd, id)=>`${hwnd}:${id}`;
+    const timerNamed = (hwnd, id)=>{
+        const whole = typeof id === 'bigint' && id >= 2n ** 32n ? id : undefined;
+        const low = typeof id === 'bigint' ? Number(id & 0xffffffffn) : id >>> 0;
+        for (let slot = 0; slot < timerBySlot.length; slot++)
+        {
+            const timer = timerBySlot[slot];
+            if (timer !== undefined && timer.id === low && timer.hwnd === (hwnd >>> 0)
+                && (timer.whole !== undefined && timer.whole >= 2n ** 32n ? timer.whole
+                    : undefined) === whole)
+            {
+                return timer;
+            }
+        }
+        return undefined;
+    };
+
+    /**
+     * What a tick carries beside its dwords: an id or a TIMERPROC past 4 GiB.
+     *
+     * @param {{ whole?: bigint, proc: number }} timer
+     * @returns {{ wide?: import('../common/pointers.js').WideParams }}
+     */
+    const timerWide = timer=>(timer.whole === undefined && timer.proc < 2 ** 32 ? {} : { wide: {
+        ...timer.whole === undefined ? {} : { w: timer.whole },
+        ...timer.proc < 2 ** 32 ? {} : { l: BigInt(timer.proc) },
+    } });
 
     // No queue state may pass to another thread reusing the number.
     // Messages addressed to any pump still belong to the process.
@@ -646,7 +673,7 @@ export function createMessageQueue(options = {}){
                 pending.splice(at, 1);
             }
         }
-        for (const timer of timers.values())
+        for (const timer of timersSet())
         {
             if (threadIdOf(timer.thread) === id)
             {
@@ -906,10 +933,12 @@ export function createMessageQueue(options = {}){
         const message = {
             hwnd: timer.hwnd,
             message: WM_TIMER,
+            wParam: timer.id,
             // A TIMERPROC travels in lParam, and DispatchMessage calls it
             // instead of the window procedure. That is the contract, not a
             // convenience: a timer with no window has nowhere else to go.
-            ...messageParams(timer.id, timer.proc, pointerSize),
+            lParam: timer.proc >>> 0,
+            ...timerWide(timer),
             time: at >>> 0,
             x: 0,
             y: 0,
@@ -1037,7 +1066,7 @@ export function createMessageQueue(options = {}){
         {
             return null;
         }
-        const vk = message.wParam;
+        const vk = message.wParam >>> 0;
         const held = heldModifiers();
         for (const entry of hotKeys.values())
         {
@@ -1124,6 +1153,21 @@ export function createMessageQueue(options = {}){
         return inQueue;
     };
 
+    /** The move of the mouse that waits for a window, if any, on its thread's queue.
+     * @param {number} hwnd @param {number | null} thread */
+    const moveWaiting = (hwnd, thread)=>{
+        for (let at = 0; at < pending.length; at++)
+        {
+            const entry = pending[at];
+            if (entry.message === WM_MOUSEMOVE && entry.hwnd === hwnd
+                && (threadOf.get(entry) ?? null) === thread)
+            {
+                return entry;
+            }
+        }
+        return null;
+    };
+
     /**
      * The one path in: the input layer posts through here like everything
      * else, because a keystroke and a program's own post are the same
@@ -1139,7 +1183,7 @@ export function createMessageQueue(options = {}){
             // the system, not to the window that would have had it -- but a
             // registration that asked for no repeats keeps silent while the
             // keyboard repeats the press on its own.
-            const repeated = (Number(incoming.lParam) & PREVIOUS_KEY_STATE) !== 0;
+            const repeated = (incoming.lParam & PREVIOUS_KEY_STATE) !== 0;
             if (!repeated || (claimed.modifiers & MOD_NOREPEAT) === 0)
             {
                 postLocal({
@@ -1168,17 +1212,16 @@ export function createMessageQueue(options = {}){
             : hwnd !== 0 ? ownerOf?.(hwnd) ?? null
                 : message.x !== undefined ? null : running();
         arrived(thread, classOf(message.message >>> 0));
-        const params = messageParams(message.wParam, message.lParam, pointerSize);
         if ((message.message >>> 0) === WM_MOUSEMOVE)
         {
             // Replaced in place rather than dropped and re-appended: a move
             // that overtook the keystroke before it would report the button
             // as pressed somewhere the pointer had already left.
-            const held = pending.find(entry=>entry.message === WM_MOUSEMOVE
-                && entry.hwnd === hwnd && (threadOf.get(entry) ?? null) === thread);
+            const held = moveWaiting(hwnd, thread);
             if (held)
             {
-                Object.assign(held, params);
+                held.wParam = message.wParam >>> 0;
+                held.lParam = message.lParam >>> 0;
                 held.time = (message.time ?? 0) >>> 0;
                 held.x = (message.x ?? 0) | 0;
                 held.y = (message.y ?? 0) | 0;
@@ -1190,18 +1233,25 @@ export function createMessageQueue(options = {}){
                 return;
             }
         }
-        const entry = {
-            hwnd,
-            message: message.message >>> 0,
-            ...params,
-            time: (message.time ?? 0) >>> 0,
-            x: (message.x ?? 0) | 0,
-            y: (message.y ?? 0) | 0,
+        /** @type {any} */
+        const entry = { hwnd, message: message.message >>> 0, wParam: message.wParam >>> 0,
+            lParam: message.lParam >>> 0, time: (message.time ?? 0) >>> 0,
+            x: (message.x ?? 0) | 0, y: (message.y ?? 0) | 0 };
+        if (message.unicode)
+        {
             // Posted by a wide caller: a character in it is a UTF-16 unit.
-            ...message.unicode ? { unicode: true } : {},
+            entry.unicode = true;
+        }
+        if (message.side !== undefined)
+        {
             // The input layer's left or right modifier key, for the key state.
-            ...message.side !== undefined ? { side: message.side } : {},
-        };
+            entry.side = message.side;
+        }
+        if (message.wide)
+        {
+            // What a 64-bit poster passed that the dwords do not say.
+            entry.wide = message.wide;
+        }
         if (message.x !== undefined)
         {
             input.add(entry);
@@ -1497,15 +1547,15 @@ export function createMessageQueue(options = {}){
             // period continuously, and a program that asks for zero means "as
             // often as you can".
             const period = Math.max(10, elapse >>> 0);
-            const key = timerKey(hwnd, id);
-            const was = timers.get(key);
+            const was = timerNamed(hwnd, id);
             /** @type {Timer} */
-            const timer = {
-                key, slot: was ? was.slot : timerDeadlines.claim(),
-                hwnd: hwnd >>> 0, id, elapse: period, proc,
-                thread: (hwnd >>> 0) === 0 ? currentThread() : null,
-            };
-            timers.set(key, timer);
+            const timer = was ?? { slot: timerDeadlines.claim(), hwnd: hwnd >>> 0,
+                id: typeof id === 'bigint' ? Number(id & 0xffffffffn) : id >>> 0,
+                elapse: 0, proc: 0, ...typeof id === 'bigint' ? { whole: id } : {},
+                thread: null };
+            timer.elapse = period;
+            timer.proc = wholeAddress(proc);
+            timer.thread = timer.hwnd === 0 ? currentThread() : null;
             stir(null);
             timerBySlot[timer.slot] = timer;
             // Set again, it keeps its place among the timers due with it.
@@ -1526,7 +1576,7 @@ export function createMessageQueue(options = {}){
          * @param {number} hwnd @param {number | bigint} id
          */
         hasTimer(hwnd, id){
-            const timer = timers.get(timerKey(hwnd, id));
+            const timer = timerNamed(hwnd, id);
             return timer !== undefined && deliverable(timer, running());
         },
 
@@ -1539,13 +1589,13 @@ export function createMessageQueue(options = {}){
          * @param {number} hwnd @param {number | bigint} id @param {number} proc
          */
         isTimerProc(hwnd, id, proc){
-            const timer = timers.get(timerKey(hwnd, id));
-            return timer !== undefined && timer.proc !== 0 && timer.proc === proc;
+            const timer = timerNamed(hwnd, id);
+            return timer !== undefined && timer.proc !== 0 && timer.proc === wholeAddress(proc);
         },
 
         /** @param {number} hwnd @param {number | bigint} id */
         killTimer(hwnd, id){
-            const timer = timers.get(timerKey(hwnd, id));
+            const timer = timerNamed(hwnd, id);
             if (timer)
             {
                 dropTimer(timer);
@@ -1555,7 +1605,7 @@ export function createMessageQueue(options = {}){
 
         /** Every timer belonging to a window that has gone. @param {number} hwnd */
         killTimersFor(hwnd){
-            for (const timer of timers.values())
+            for (const timer of timersSet())
             {
                 if (timer.hwnd === (hwnd >>> 0))
                 {
@@ -1831,7 +1881,7 @@ export function createMessageQueue(options = {}){
          * Whether a queue just found empty stays so until it is stirred: a
          * timer, or a message asked for later, comes due with the clock alone.
          */
-        restful: ()=>timers.size === 0 && later.size === 0,
+        restful: ()=>timerDeadlines.soonest() === Infinity && later.size === 0,
 
         /** Counts a look the host answered. @param {keyof typeof looksHere} how */
         looked(how){
@@ -1912,13 +1962,13 @@ export function createMessageQueue(options = {}){
                 .slice(0, 12)
                 .map(([message, count])=>[`0x${message.toString(16)}`, count])),
             timerDue: timerDeadlines.size() > 0 ? timerDeadlines.soonest() : null,
-            timers: timers.size,
+            timers: timersSet().length,
             hotKeys: hotKeys.size,
             // What each armed timer actually asked for, and when it is next
             // due. A machine that spends two fifths of every frame waiting for
             // a timer is waiting for one of these, and until now a report could
             // not say which or how often it wanted to fire.
-            timerIntervals: [...timers.values()].map(timer=>timer.elapse),
+            timerIntervals: timersSet().map(timer=>timer.elapse),
             timerTicks,
             timerLateTicks,
             averageTimerLateMs: timerLateTicks === 0

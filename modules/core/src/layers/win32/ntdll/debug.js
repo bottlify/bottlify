@@ -24,6 +24,9 @@
 import { STATUS } from './status.js';
 import { createRefusals } from '../common/refusal.js';
 import { blockLayouts } from '../kernel32/teb.js';
+import { wholeAddress } from '../common/pointers.js';
+import { VARIADIC_SLOTS, passOn, variadic } from '../msvcrt/cdecl.js';
+import { varargsSlots } from '../msvcrt/format.js';
 
 /** The processor's breakpoint, as DbgBreakPoint raises it. */
 const STATUS_BREAKPOINT = 0x80000003;
@@ -63,6 +66,41 @@ export function createDebugFunctions(host){
     /** The debug object a thread keeps with no thread block to keep it in. */
     let detached = 0;
 
+    /**
+     * Formatted as the C runtime formats, cut at the system's 512 bytes with what leads it, and
+     * handed to OutputDebugStringA; the format as it is where nothing formats.
+     *
+     * @param {number} format @param {import('../msvcrt/cdecl.js').Rest} rest
+     * @param {string} [lead]
+     */
+    const say = (format, rest, lead = '')=>{
+        const show = host.kernel32.OutputDebugStringA;
+        const buffer = wholeAddress(format) === 0 ? 0 : host.allocate(DBG_PRINT_LIMIT + 1);
+        const print = host.crt._snprintf;
+        if (buffer === 0 || !show || !print)
+        {
+            if (wholeAddress(format) !== 0)
+            {
+                show?.handler([format]);
+            }
+            return STATUS.SUCCESS;
+        }
+        const head = Uint8Array.from([...lead].map(ch=>ch.charCodeAt(0) & 0xff))
+            .subarray(0, DBG_PRINT_LIMIT);
+        guest.setBytes(buffer, head);
+        passOn(/** @type {any} */ (print), [buffer + head.length, DBG_PRINT_LIMIT - head.length,
+            format], rest);
+        guest.set8(buffer + DBG_PRINT_LIMIT, 0);
+        show.handler([buffer]);
+        host.free(buffer);
+        return STATUS.SUCCESS;
+    };
+    /** The arguments a va_list points at. @param {number} list @returns {number[]} */
+    const slotsAt = list=>(wholeAddress(list) === 0 ? []
+        : varargsSlots(guest, ()=>null, wholeAddress(list), VARIADIC_SLOTS));
+    /** @param {number[]} slots @returns {import('../msvcrt/cdecl.js').Rest} */
+    const restOf = slots=>({ slots: ()=>slots, pointer: index=>slots[index] ?? 0 });
+
     /** @type {Record<string, any>} */
     const functions = {
         /**
@@ -80,47 +118,22 @@ export function createDebugFunctions(host){
          * Formatted as the C runtime formats, cut at the system's 512 bytes,
          * and handed to OutputDebugStringA -- nothing shows, the log has it.
          */
-        DbgPrint: {
-            sig: 'ULONG DbgPrint(PCSTR Format, ...)',
-            convention: 'cdecl',
-            /** @param {number[]} args */
-            handler: ([format, list])=>{
-                if (format === 0)
-                {
-                    return STATUS.SUCCESS;
-                }
-                const print = host.crt._snprintf;
-                const say = host.kernel32.OutputDebugStringA;
-                const buffer = host.allocate(DBG_PRINT_LIMIT + 1);
-                if (!print || !say || buffer === 0)
-                {
-                    say?.handler([format]);
-                    return STATUS.SUCCESS;
-                }
-                print.handler([buffer, DBG_PRINT_LIMIT, format, list]);
-                guest.set8(buffer + DBG_PRINT_LIMIT, 0);
-                say.handler([buffer]);
-                host.free(buffer);
-                return STATUS.SUCCESS;
-            },
-        },
+        DbgPrint: variadic('ULONG DbgPrint(PCSTR Format, ...)', ([format], rest)=>
+            say(format, rest)),
 
         /**
          * DbgPrint's message, whatever component and level it is filed under:
          * the log keeps them all, as a debugger asking for all would.
          */
-        DbgPrintEx: {
-            sig: 'ULONG DbgPrintEx(ULONG ComponentId, ULONG Level, PCSTR Format, ...)',
-            convention: 'cdecl',
-            /** @param {number[]} args */
-            handler: args=>functions.DbgPrint.handler(args.slice(2)),
-        },
+        DbgPrintEx: variadic(
+            'ULONG DbgPrintEx(ULONG ComponentId, ULONG Level, PCSTR Format, ...)',
+            ([, , format], rest)=>passOn(functions.DbgPrint, [format], rest)),
 
         /** DbgPrintEx with its arguments where the va_list points. */
         vDbgPrintEx: {
             sig: 'ULONG vDbgPrintEx(ULONG ComponentId, ULONG Level, PCCH Format, va_list)',
             /** @param {number[]} args */
-            handler: ([, , format, list])=>functions.DbgPrint.handler([format, list]),
+            handler: ([, , format, list])=>say(format, restOf(slotsAt(list))),
         },
 
         /** The prefix, then the message, as one line. */
@@ -130,24 +143,9 @@ export function createDebugFunctions(host){
             /** @param {number[]} args */
             handler: ([prefix, , , format, list])=>{
                 const lead =
-                    prefix === 0 ? '' : host.guest.cstr(prefix,
+                    wholeAddress(prefix) === 0 ? '' : host.guest.cstr(wholeAddress(prefix),
                         DBG_PRINT_LIMIT);
-                const print = host.crt._snprintf;
-                const say = host.kernel32.OutputDebugStringA;
-                const buffer = host.allocate(DBG_PRINT_LIMIT + 1);
-                if (!print || !say || buffer === 0 || format === 0)
-                {
-                    return STATUS.SUCCESS;
-                }
-                const head = Uint8Array.from([...lead].map(ch=>ch.charCodeAt(0) & 0xff))
-                    .subarray(0, DBG_PRINT_LIMIT);
-                guest.setBytes(buffer, head);
-                print.handler([buffer + head.length, DBG_PRINT_LIMIT - head.length, format,
-                    list]);
-                guest.set8(buffer + DBG_PRINT_LIMIT, 0);
-                say.handler([buffer]);
-                host.free(buffer);
-                return STATUS.SUCCESS;
+                return say(format, restOf(slotsAt(list)), lead);
             },
         },
 
@@ -159,13 +157,13 @@ export function createDebugFunctions(host){
             sig: 'ULONG DbgPrompt(PCCH Prompt, PCH Response, ULONG MaximumResponseLength)',
             /** @param {number[]} args */
             handler: ([prompt, response, most])=>{
-                if (prompt !== 0)
+                if (wholeAddress(prompt) !== 0)
                 {
                     host.kernel32.OutputDebugStringA?.handler([prompt]);
                 }
-                if (response !== 0 && most !== 0)
+                if (wholeAddress(response) !== 0 && (most >>> 0) !== 0)
                 {
-                    guest.set8(response, 0);
+                    guest.set8(wholeAddress(response), 0);
                 }
                 return 0;
             },
@@ -194,7 +192,7 @@ export function createDebugFunctions(host){
                 const teb = host.teb();
                 if (teb === 0)
                 {
-                    detached = handle;
+                    detached = handle >>> 0;
                 }
                 else
                 {

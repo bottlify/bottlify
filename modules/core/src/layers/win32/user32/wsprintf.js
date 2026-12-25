@@ -34,25 +34,25 @@ export const WSPRINTF_LIMIT = 1024;
  * WSPRINTF_LIMIT - 1 characters of it.
  *
  * @param {string} format
- * @param {number[]} slots  The arguments, as stack slots (`varargsSlots`).
+ * @param {number[]} slots  The arguments, as stack slots; a 64-bit caller's by `wideSlots`.
  * @param {{ A: Text, W: Text }} texts  What its strings are read by; one of NULL is `(null)`.
  * @param {Text} text  The form's: in the W one %s and %c are wide, %S and %C narrow.
  * @returns {string}
  */
 export function formatWsprintf(format, slots, { A, W }, { wide }){
     let taken = 0;
+    const eight = slotWordsOf(slots) === 2;
     // A format is data, and it may ask for more arguments than were pushed:
     // those read as zero, a wrong string rather than a fault.
-    const next = ()=>(taken < slots.length ? slots[taken++] | 0 : 0);
-    const longSlots = slotWordsOf(slots) === 2;
-    /** An argument of a dword or less: its slot's low one. */
+    const dword = ()=>(taken < slots.length ? slots[taken++] | 0 : 0);
+    /** An int: all of a 32-bit slot, the lower half of a 64-bit one. */
     const take = ()=>{
-        const low = next();
-        taken += longSlots ? 1 : 0;
-        return low;
+        const value = dword();
+        taken += eight ? 1 : 0;
+        return value;
     };
-    /** An argument of eight bytes: one slot of a 64-bit caller, two of a 32-bit one. */
-    const takeWide = ()=>BigInt(next() >>> 0) | BigInt(next() >>> 0) << 32n;
+    /** Eight bytes, unsigned: two slots of a 32-bit call, one of a 64-bit. */
+    const takeWide = ()=>BigInt(dword() >>> 0) | BigInt(dword() >>> 0) << 32n;
     let out = '';
     let at = 0;
     while (at < format.length)
@@ -135,7 +135,8 @@ export function formatWsprintf(format, slots, { A, W }, { wide }){
             }
             else
             {
-                sixtyFour = longSlots;
+                // A pointer's width.
+                sixtyFour = eight;
                 at++;
             }
         }
@@ -166,8 +167,8 @@ export function formatWsprintf(format, slots, { A, W }, { wide }){
                 kind = 'unsigned';
                 break;
             case 'p':
-                width = longSlots ? 16 : 8;
-                sixtyFour = longSlots;
+                width = eight ? 16 : 8;
+                sixtyFour = eight;
                 zeroPad = true;
                 upper = true;
                 kind = 'hex';
@@ -208,14 +209,14 @@ export function formatWsprintf(format, slots, { A, W }, { wide }){
         }
         else if (kind === 'string' || kind === 'wstring')
         {
-            const address = longSlots ? Number(takeWide()) : take() >>> 0;
+            const address = eight ? Number(takeWide()) : take() >>> 0;
             const text = (kind === 'string' ? A : W).optional(address, 0x10000) ?? '(null)';
             body = precision > 0 ? text.slice(0, precision) : text;
         }
         else
         {
-            const digits = digitsOf(kind,
-                sixtyFour ? takeWide() : BigInt(take() >>> 0), sixtyFour ? 64 : 32, upper);
+            const digits = digitsOf(kind, sixtyFour ? takeWide() : BigInt(take()),
+                sixtyFour ? 64 : 32, upper);
             const negative = digits.startsWith('-');
             const magnitude = negative ? digits.slice(1) : digits;
             // The sign is one of the characters the count of digits is
@@ -244,11 +245,11 @@ const isDigit = character=>character !== undefined && character >= '0' && charac
 /**
  * A number's digits, a minus sign in front of a negative signed one.
  *
- * @param {'signed' | 'unsigned' | 'hex'} kind @param {bigint} bits  Unsigned.
- * @param {32 | 64} width @param {boolean} upper
+ * @param {'signed' | 'unsigned' | 'hex'} kind @param {bigint} taken @param {32 | 64} bits
+ * @param {boolean} upper
  */
-function digitsOf(kind, bits, width, upper){
-    const value = kind === 'signed' ? BigInt.asIntN(width, bits) : bits;
+function digitsOf(kind, taken, bits, upper){
+    const value = kind === 'signed' ? BigInt.asIntN(bits, taken) : BigInt.asUintN(bits, taken);
     const negative = value < 0n;
     const magnitude = negative ? -value : value;
     const text = kind === 'hex' ? magnitude.toString(16) : magnitude.toString(10);

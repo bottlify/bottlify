@@ -409,15 +409,15 @@ export function createPathFunctions(host){
      * @param {boolean} wide
      */
     const writeSecure = (pointer, size, text, wide)=>{
-        if (pointer === 0 || size === 0 || text === null)
+        if (wholeAddress(pointer) === 0 || (size >>> 0) === 0 || text === null)
         {
             fail(EINVAL);
             return EINVAL;
         }
         const units = wide ? Array.from(text, character=>character.charCodeAt(0))
             : Array.from(encodeAnsi(text));
-        const fits = units.length < size;
-        const written = fits ? [...units, 0] : [0, ...units.slice(1, size - 1)];
+        const fits = units.length < (size >>> 0);
+        const written = fits ? [...units, 0] : [0, ...units.slice(1, (size >>> 0) - 1)];
         const bytes = new Uint8Array(written.length * (wide ? 2 : 1));
         const view = new DataView(bytes.buffer);
         written.forEach((unit, at)=>{
@@ -430,7 +430,7 @@ export function createPathFunctions(host){
                 bytes[at] = unit;
             }
         });
-        guest.setBytes(pointer, bytes);
+        guest.setBytes(wholeAddress(pointer), bytes);
         if (fits)
         {
             return 0;
@@ -452,16 +452,16 @@ export function createPathFunctions(host){
         convention: /** @type {'cdecl'} */ ('cdecl'),
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [file, variable, result, size])=>{
-            if (file === 0 || result === 0 || size === 0)
+            if (wholeAddress(file) === 0 || wholeAddress(result) === 0 || (size >>> 0) === 0)
             {
                 fail(EINVAL);
                 return EINVAL;
             }
             const found = searchEnvironment(read(file),
-                variable === 0 ? '' : read(variable));
+                wholeAddress(variable) === 0 ? '' : read(variable));
             const length = found === null ? 0
                 : unit === 1 ? encodeAnsi(found).length : found.length;
-            if (found === null || length + 1 > size)
+            if (found === null || length + 1 > (size >>> 0))
             {
                 write(result, '');
                 const code = found === null ? ENOENT : ERANGE;
@@ -541,7 +541,7 @@ export function createPathFunctions(host){
         {
             bytes.set(encodeAnsi(name), layout.name);
         }
-        guest.setBytes(address, bytes);
+        guest.setBytes(wholeAddress(address), bytes);
     };
 
     /**
@@ -559,7 +559,7 @@ export function createPathFunctions(host){
         noRoom: -1,
         /** @param {number[]} args */
         handler: ([spec, data])=>{
-            if (spec === 0 || data === 0)
+            if (wholeAddress(spec) === 0 || wholeAddress(data) === 0)
             {
                 fail(EINVAL);
                 return -1;
@@ -680,7 +680,7 @@ export function createPathFunctions(host){
         /** @param {number[]} args */
         handler: ([path, ...buffers])=>{
             const pairs = [0, 2, 4, 6].map(at=>[wholeAddress(buffers[at]), buffers[at + 1] >>> 0]);
-            if (path === 0 || pairs.some(([at, size])=>(at === 0) !== (size === 0)))
+            if (wholeAddress(path) === 0 || pairs.some(([at, size])=>(at === 0) !== (size === 0)))
             {
                 fail(EINVAL);
                 return EINVAL;
@@ -744,7 +744,7 @@ export function createPathFunctions(host){
             handler: ([path, size, drive, directory, name, extension])=>{
                 const read = (/** @type {number} */ pointer)=>(
                     wholeAddress(pointer) === 0 ? '' : ansi.read(pointer));
-                const text = path === 0 || size === 0 ? null
+                const text = wholeAddress(path) === 0 || (size >>> 0) === 0 ? null
                     : makePath(read(drive), read(directory), read(name), read(extension));
                 return writeSecure(path, size, text, false);
             },
@@ -798,13 +798,13 @@ export function createPathFunctions(host){
             /** @param {number[]} args */
             handler: ([destination, relative, max])=>{
                 const text = fullPath(utf16.read(relative), host.files.currentDirectory());
-                if (destination === 0)
+                if (wholeAddress(destination) === 0)
                 {
                     const allocated = host.allocate((text.length + 1) * 2);
                     utf16.write(allocated, text);
                     return allocated;
                 }
-                if (text.length + 1 > max)
+                if (text.length + 1 > (max >>> 0))
                 {
                     return 0;
                 }
@@ -832,7 +832,7 @@ export function createPathFunctions(host){
             handler: ([path, size, drive, directory, name, extension])=>{
                 const read = (/** @type {number} */ pointer)=>(
                     wholeAddress(pointer) === 0 ? '' : utf16.read(pointer));
-                const text = path === 0 || size === 0 ? null
+                const text = wholeAddress(path) === 0 || (size >>> 0) === 0 ? null
                     : makePath(read(drive), read(directory), read(name), read(extension));
                 return writeSecure(path, size, text, true);
             },
@@ -871,13 +871,13 @@ export function createPathFunctions(host){
             /** @param {number[]} args */
             handler: ([destination, relative, max])=>{
                 const text = fullPath(ansi.read(relative), host.files.currentDirectory());
-                if (destination === 0)
+                if (wholeAddress(destination) === 0)
                 {
                     const allocated = host.allocate(text.length + 1);
                     ansi.write(allocated, text);
                     return allocated;
                 }
-                if (text.length + 1 > max)
+                if (text.length + 1 > (max >>> 0))
                 {
                     return 0;
                 }
@@ -1018,7 +1018,7 @@ export function createPathFunctions(host){
 
         /** To the folder that drive was left in; EACCES for no such drive. */
         _chdrive: operation('int _chdrive(int drive)', ([drive])=>{
-            const letter = drive === 0 ? null : letterOf(drive);
+            const letter = (drive | 0) === 0 ? null : letterOf(drive | 0);
             if (letter === null)
             {
                 return EACCES;
@@ -1047,8 +1047,8 @@ export function createPathFunctions(host){
             [['', 'char'], ['w', 'wchar_t']].flatMap(([prefix, unit])=>{
                 const layout = FINDDATA[`${prefix}${time64 ? record64 : record}`];
                 const info = `struct _${prefix}finddata${suffix}_t *fileinfo)`;
-                const [first, next] = [`_${prefix}findfirst${suffix}`,
-                    `_${prefix}findnext${suffix}`];
+                const first = `_${prefix}findfirst${suffix}`;
+                const next = `_${prefix}findnext${suffix}`;
                 return [[first, findFirst(`intptr_t ${first}(const ${unit} `
                     + `*filespec, ${info}`, layout)],
                 [next, findNext(`int ${next}(intptr_t handle, ${info}`, layout)]];

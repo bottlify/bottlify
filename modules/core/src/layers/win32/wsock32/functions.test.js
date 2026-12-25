@@ -1494,7 +1494,7 @@ test('WSASocketA takes FROM_PROTOCOL_INFO from the description it is handed', ()
     fx.setDword(INFO + 76, AF_INET);
     fx.setDword(INFO + 88, SOCK_DGRAM);
     fx.setDword(INFO + 92, 17);
-    const made = fx.call('WSASocketA', [-1, -1, -1, INFO, 0, 1]);
+    const made = fx.call('WSASocketA', [0xffffffff, 0xffffffff, 0xffffffff, INFO, 0, 1]);
     assert.notEqual(made, INVALID_SOCKET);
     assert.equal(fx.registry.get(made).type, SOCK_DGRAM);
     const plain = fx.call('WSASocketA', [AF_INET, SOCK_STREAM, 6, 0, 0, 1]);

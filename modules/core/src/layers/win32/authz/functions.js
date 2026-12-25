@@ -86,25 +86,25 @@ export function createAuthzFunctions(host){
                 + 'PAUTHZ_RESOURCE_MANAGER_HANDLE phAuthzResourceManager)',
             /** @param {number[]} args */
             handler: ([, check, groups, , , out])=>{
-                if (out === 0)
+                if (wholeAddress(out) === 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                if (check !== 0 || groups !== 0)
+                if (wholeAddress(check) !== 0 || wholeAddress(groups) !== 0)
                 {
                     host.divergence?.('AuthzInitializeResourceManager', 'the callbacks for'
                         + ' callback entries and dynamic groups are not called');
                 }
                 const made = handle();
                 managers.add(made);
-                guest.setPtr(out, made);
+                guest.setPtr(wholeAddress(out), made);
                 return 1;
             },
         },
         AuthzFreeResourceManager: {
             sig: 'BOOL AuthzFreeResourceManager(AUTHZ_RESOURCE_MANAGER_HANDLE)',
             /** @param {number[]} args */
-            handler: ([manager])=>(managers.delete(manager) ? 1
+            handler: ([manager])=>(managers.delete(wholeAddress(manager)) ? 1
                 : fail(ERROR_INVALID_HANDLE)),
         },
 
@@ -125,7 +125,7 @@ export function createAuthzFunctions(host){
                 + 'PAUTHZ_CLIENT_CONTEXT_HANDLE phAuthzClientContext)',
             /** @param {number[]} args */
             handler: ([flags, at, manager, , , , , out])=>{
-                const sid = host.rights().sidAt(at);
+                const sid = host.rights().sidAt(wholeAddress(at));
                 if (sid === null)
                 {
                     return fail(ERROR_INVALID_SID);
@@ -141,7 +141,7 @@ export function createAuthzFunctions(host){
         AuthzFreeContext: {
             sig: 'BOOL AuthzFreeContext(AUTHZ_CLIENT_CONTEXT_HANDLE)',
             /** @param {number[]} args */
-            handler: ([client])=>(contexts.delete(client) ? 1
+            handler: ([client])=>(contexts.delete(wholeAddress(client)) ? 1
                 : fail(ERROR_INVALID_HANDLE)),
         },
 
@@ -159,21 +159,21 @@ export function createAuthzFunctions(host){
                 + 'PAUTHZ_ACCESS_CHECK_RESULTS_HANDLE phAccessCheckResults)',
             /** @param {number[]} args */
             handler: ([, client, request, , descriptor, others, count, reply, results])=>{
-                const member = contexts.get(client);
+                const member = contexts.get(wholeAddress(client));
                 if (!member)
                 {
                     return fail(ERROR_INVALID_HANDLE);
                 }
-                if (request === 0 || reply === 0)
+                if (wholeAddress(request) === 0 || wholeAddress(reply) === 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
                 // Every descriptor given has to grant a right for it to be granted.
                 let granted = 0xffffffff;
-                for (let at = 0; at <= count; at++)
+                for (let at = 0; at <= (count >>> 0); at++)
                 {
-                    const rights = host.rights().granted(at === 0 ? descriptor
-                        : guest.ptr(others + (at - 1) * guest.pointerSize), member);
+                    const rights = host.rights().granted(at === 0 ? wholeAddress(descriptor)
+                        : guest.ptr(wholeAddress(others) + (at - 1) * guest.pointerSize), member);
                     if (rights === null)
                     {
                         return fail(ERROR_INVALID_SECURITY_DESCR);
@@ -181,7 +181,7 @@ export function createAuthzFunctions(host){
                     granted &= rights;
                 }
                 const Q = REQUEST.at(guest.pointerSize);
-                const what = request;
+                const what = wholeAddress(request);
                 if (guest.ptr(what + Q.PrincipalSelfSid) !== 0
                     || guest.ptr(what + Q.ObjectTypeList) !== 0)
                 {
@@ -194,7 +194,7 @@ export function createAuthzFunctions(host){
                 const mask = !ok ? 0 : (asked & MAXIMUM_ALLOWED) !== 0 ? granted : named;
 
                 const R = REPLY.at(guest.pointerSize);
-                const at = reply;
+                const at = wholeAddress(reply);
                 const [masks, sacls, errors] = [R.GrantedAccessMask, R.SaclEvaluationResults,
                     R.Error].map(field=>guest.ptr(at + field));
                 for (let index = 0; index < guest.u32(at + R.ResultListLength); index++)
@@ -206,9 +206,9 @@ export function createAuthzFunctions(host){
                         guest.set32(sacls + index * 4, 0);
                     }
                 }
-                if (results !== 0)
+                if (wholeAddress(results) !== 0)
                 {
-                    guest.setPtr(results, 0);
+                    guest.setPtr(wholeAddress(results), 0);
                 }
                 return 1;
             },

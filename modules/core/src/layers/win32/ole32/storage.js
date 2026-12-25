@@ -625,11 +625,12 @@ export function createStorageFunctions(host){
                 {
                     return STG_E_ACCESSDENIED;
                 }
-                if (pv === 0 && cb !== 0)
+                const wanted = wholeAddress(cb);
+                if (pv === 0 && wanted !== 0)
                 {
                     return STG_E_INVALIDPOINTER;
                 }
-                const count = readInto(state.backing, state.position, pv, cb);
+                const count = readInto(state.backing, state.position, pv, wanted);
                 state.position += count;
                 if (pcbRead !== 0)
                 {
@@ -652,19 +653,20 @@ export function createStorageFunctions(host){
                 {
                     return STG_E_ACCESSDENIED;
                 }
-                if (pv === 0 && cb !== 0)
+                const count = wholeAddress(cb);
+                if (pv === 0 && count !== 0)
                 {
                     return STG_E_INVALIDPOINTER;
                 }
-                if (cb > 0 && !state.backing.write(state.position,
-                    { address: pv, length: cb }))
+                if (count > 0 && !state.backing.write(state.position,
+                    { address: pv, length: count }))
                 {
                     return E_OUTOFMEMORY;
                 }
-                state.position += cb;
+                state.position += count;
                 if (pcbWritten !== 0)
                 {
-                    guest.set32(pcbWritten, cb);
+                    guest.set32(pcbWritten, count);
                 }
                 return S_OK;
             } },
@@ -675,11 +677,11 @@ export function createStorageFunctions(host){
             const state = object.state;
             if (state.backing.handle)
             {
-                return seekMemory(state, low, origin, out);
+                return seekMemory(state, low, origin >>> 0, out);
             }
             const move = Number(BigInt.asIntN(64, (BigInt(high >>> 0) << 32n) | BigInt(low >>> 0)));
             let target;
-            switch (origin){
+            switch (origin >>> 0){
                 case STREAM_SEEK_SET:
                     target = move;
                     break;
@@ -790,7 +792,7 @@ export function createStorageFunctions(host){
                     name: state.backing.name, type: STGTY_STREAM,
                     size: state.simple ? state.position : state.backing.size(),
                     mode: state.mode, entry: state.backing.entry,
-                }, flags);
+                }, flags >>> 0);
             } },
         { sig: 'HRESULT Clone(IStream **ppstm)',
             name: 'Clone', invoke: (object, [out])=>{
@@ -977,7 +979,8 @@ export function createStorageFunctions(host){
             {
                 return STG_E_INVALIDNAME;
             }
-            const refused = checkElementMode(state, grfMode);
+            const mode = wholeAddress(grfMode);
+            const refused = checkElementMode(state, mode);
             if (refused !== S_OK)
             {
                 return refused;
@@ -987,20 +990,19 @@ export function createStorageFunctions(host){
                 return STG_E_ACCESSDENIED;
             }
             const simple = state.document.simple === true;
-            if (simple && (grfMode & STGM_CREATE) !== 0)
+            if (simple && (mode & STGM_CREATE) !== 0)
             {
                 return STG_E_INVALIDFLAG;
             }
             const existing = state.entry.children.get(nameKey(name));
-            if (existing && ((grfMode & STGM_CREATE) === 0 || existing.kind !== 'stream'))
+            if (existing && ((mode & STGM_CREATE) === 0 || existing.kind !== 'stream'))
             {
                 return STG_E_FILEALREADYEXISTS;
             }
             const entry = createEntry(name, 'stream');
             state.entry.children.set(nameKey(name), entry);
             return publishStream({
-                backing: entryBacking(entry), mode: grfMode,
-                position: 0, document: state.document, simple,
+                backing: entryBacking(entry), mode, position: 0, document: state.document, simple,
             }, out);
         } },
         { sig: 'HRESULT OpenStream(const OLECHAR *pwcsName, void *reserved1, DWORD grfMode, '
@@ -1019,7 +1021,8 @@ export function createStorageFunctions(host){
             {
                 return STG_E_INVALIDNAME;
             }
-            const refused = checkElementMode(state, grfMode);
+            const mode = wholeAddress(grfMode);
+            const refused = checkElementMode(state, mode);
             if (refused !== S_OK)
             {
                 return refused;
@@ -1030,7 +1033,7 @@ export function createStorageFunctions(host){
                 return STG_E_FILENOTFOUND;
             }
             return publishStream({
-                backing: entryBacking(entry), mode: grfMode, position: 0, document: state.document,
+                backing: entryBacking(entry), mode, position: 0, document: state.document,
             }, out);
         } },
         { sig: 'HRESULT CreateStorage(const OLECHAR *pwcsName, DWORD grfMode, DWORD reserved1, '
@@ -1054,7 +1057,8 @@ export function createStorageFunctions(host){
             {
                 return STG_E_INVALIDNAME;
             }
-            const refused = checkElementMode(state, grfMode);
+            const mode = wholeAddress(grfMode);
+            const refused = checkElementMode(state, mode);
             if (refused !== S_OK)
             {
                 return refused;
@@ -1064,13 +1068,13 @@ export function createStorageFunctions(host){
                 return STG_E_ACCESSDENIED;
             }
             const existing = state.entry.children.get(nameKey(name));
-            if (existing && ((grfMode & STGM_CREATE) === 0 || existing.kind !== 'storage'))
+            if (existing && ((mode & STGM_CREATE) === 0 || existing.kind !== 'storage'))
             {
                 return STG_E_FILEALREADYEXISTS;
             }
             const entry = createEntry(name, 'storage');
             state.entry.children.set(nameKey(name), entry);
-            return publishStorage({ document: state.document, entry, mode: grfMode, name }, out);
+            return publishStorage({ document: state.document, entry, mode, name }, out);
         } },
         { sig: 'HRESULT OpenStorage(const OLECHAR *pwcsName, IStorage *pstgPriority, DWORD '
                 + 'grfMode, LPOLESTR *snbExclude, DWORD reserved, IStorage **ppstg)',
@@ -1093,7 +1097,8 @@ export function createStorageFunctions(host){
             {
                 return STG_E_INVALIDNAME;
             }
-            const refused = checkElementMode(state, grfMode);
+            const mode = wholeAddress(grfMode);
+            const refused = checkElementMode(state, mode);
             if (refused !== S_OK)
             {
                 return refused;
@@ -1103,7 +1108,7 @@ export function createStorageFunctions(host){
             {
                 return STG_E_FILENOTFOUND;
             }
-            return publishStorage({ document: state.document, entry, mode: grfMode, name }, out);
+            return publishStorage({ document: state.document, entry, mode, name }, out);
         } },
         { sig: 'HRESULT CopyTo(DWORD ciidExclude, const IID *rgiidExclude, LPOLESTR *snbExclude, '
                 + 'IStorage *pstgDest)',
@@ -1123,7 +1128,7 @@ export function createStorageFunctions(host){
             {
                 return STG_E_ACCESSDENIED;
             }
-            if (ciidExclude !== 0 || snbExclude !== 0)
+            if ((ciidExclude >>> 0) !== 0 || snbExclude !== 0)
             {
                 diverge('IStorage::CopyTo', 'exclusions were asked for and everything was copied');
             }
@@ -1155,7 +1160,7 @@ export function createStorageFunctions(host){
                     'the destination is not a storage this build made');
                 return STG_E_INVALIDPOINTER;
             }
-            const moving = grfFlags !== STGMOVE_COPY;
+            const moving = (grfFlags >>> 0) !== STGMOVE_COPY;
             if (!writable(target.mode) || (moving && !writable(state.mode)))
             {
                 return STG_E_ACCESSDENIED;
@@ -1317,7 +1322,7 @@ export function createStorageFunctions(host){
                 // The mode as opened: STGM_CREATE was how, not what it is now.
                     name: state.name, type: STGTY_STORAGE, size: 0, mode: state.mode & ~STGM_CREATE,
                     entry: state.entry,
-                }, flags);
+                }, flags >>> 0);
             } },
     ];
 
@@ -1386,16 +1391,17 @@ export function createStorageFunctions(host){
         const methods = [
             { sig: 'HRESULT Next(ULONG celt, STATSTG *rgelt, ULONG *pceltFetched)',
                 name: 'Next', invoke: (object, [celt, rgelt, pceltFetched])=>{
+                    const wanted = wholeAddress(celt);
                     if (pceltFetched !== 0)
                     {
                         guest.set32(pceltFetched, 0);
                     }
-                    if (rgelt === 0 || (celt > 1 && pceltFetched === 0))
+                    if (rgelt === 0 || (wanted > 1 && pceltFetched === 0))
                     {
                         return STG_E_INVALIDPOINTER;
                     }
                     let fetched = 0;
-                    while (fetched < celt && state.index < state.items.length)
+                    while (fetched < wanted && state.index < state.items.length)
                     {
                         const entry = state.items[state.index++];
                         const hr = writeStat(rgelt + fetched * STATSTG.SIZE_OF, {
@@ -1413,13 +1419,13 @@ export function createStorageFunctions(host){
                     {
                         guest.set32(pceltFetched, fetched);
                     }
-                    return fetched === celt ? S_OK : S_FALSE;
+                    return fetched === wanted ? S_OK : S_FALSE;
                 } },
             { sig: 'HRESULT Skip(ULONG celt)',
                 name: 'Skip', invoke: (object, [celt])=>{
                     const left = state.items.length - state.index;
-                    state.index = Math.min(state.items.length, state.index + celt);
-                    return celt <= left ? S_OK : S_FALSE;
+                    state.index = Math.min(state.items.length, state.index + (celt >>> 0));
+                    return (celt >>> 0) <= left ? S_OK : S_FALSE;
                 } },
             { sig: 'HRESULT Reset(void)',
                 name: 'Reset', invoke: ()=>{
@@ -1723,7 +1729,7 @@ export function createStorageFunctions(host){
                     return STG_E_INVALIDPOINTER;
                 }
                 const offset = (high >>> 0) === 0 ? low >>> 0 : Infinity;
-                const count = readInto(backing, offset, pv, cb);
+                const count = readInto(backing, offset, pv, cb >>> 0);
                 if (pcbRead !== 0)
                 {
                     guest.set32(pcbRead, count);
@@ -1740,15 +1746,16 @@ export function createStorageFunctions(host){
             {
                 return STG_E_INVALIDPOINTER;
             }
+            const count = wholeAddress(cb);
             if ((high >>> 0) !== 0
-                || (cb > 0 && !backing.write(low >>> 0,
-                    { address: pv, length: cb })))
+                || (count > 0 && !backing.write(low >>> 0,
+                    { address: pv, length: count })))
             {
                 return STG_E_MEDIUMFULL;
             }
             if (pcbWritten !== 0)
             {
-                guest.set32(pcbWritten, cb);
+                guest.set32(pcbWritten, count);
             }
             return S_OK;
         } },
@@ -1775,7 +1782,7 @@ export function createStorageFunctions(host){
                 return writeStat(pstatstg, {
                     name: null, type: STGTY_LOCKBYTES, size: object.state.backing.size(),
                     mode: 0, entry: null,
-                }, flags);
+                }, flags >>> 0);
             } },
     ];
 
@@ -2018,16 +2025,17 @@ export function createStorageFunctions(host){
                 + 'DWORD reserved, IStorage **ppstgOpen)',
             /** @param {number[]} args */
             handler: ([pwcsName, grfMode, reserved, ppstgOpen])=>{
-                if (ppstgOpen === 0)
+                const out = wholeAddress(ppstgOpen);
+                if (out === 0)
                 {
                     return STG_E_INVALIDPOINTER;
                 }
-                guest.setPtr(ppstgOpen, 0);
+                guest.setPtr(out, 0);
                 if (reserved !== 0)
                 {
                     return STG_E_INVALIDPARAMETER;
                 }
-                let mode = grfMode;
+                let mode = wholeAddress(grfMode);
                 if ((mode & STGM_CREATE) !== 0 && (mode & STGM_CONVERT) !== 0)
                 {
                     return STG_E_INVALIDFLAG;
@@ -2037,7 +2045,7 @@ export function createStorageFunctions(host){
                 {
                     return refused;
                 }
-                let path = oleName(pwcsName, MAX_PATH);
+                let path = oleName(wholeAddress(pwcsName), MAX_PATH);
                 if (path === null)
                 {
                     path = `${TEMP_DIRECTORY}\\~DF${(++temporaries).toString(16)
@@ -2070,8 +2078,7 @@ export function createStorageFunctions(host){
                 {
                     return code;
                 }
-                return publishStorage({ document, entry: document.root, mode, name: path },
-                    ppstgOpen);
+                return publishStorage({ document, entry: document.root, mode, name: path }, out);
             },
         },
 
@@ -2080,21 +2087,23 @@ export function createStorageFunctions(host){
                 + 'DWORD grfMode, LPOLESTR *snbExclude, DWORD reserved, IStorage **ppstgOpen)',
             /** @param {number[]} args */
             handler: ([pwcsName, , grfMode, , , ppstgOpen])=>{
-                if (ppstgOpen === 0)
+                const out = wholeAddress(ppstgOpen);
+                if (out === 0)
                 {
                     return STG_E_INVALIDPOINTER;
                 }
-                guest.setPtr(ppstgOpen, 0);
-                if ((grfMode & STGM_CREATE) !== 0)
+                guest.setPtr(out, 0);
+                const mode = wholeAddress(grfMode);
+                if ((mode & STGM_CREATE) !== 0)
                 {
                     return STG_E_INVALIDFLAG;
                 }
-                const refused = checkDocfileMode('StgOpenStorage', grfMode);
+                const refused = checkDocfileMode('StgOpenStorage', mode);
                 if (refused !== S_OK)
                 {
                     return refused;
                 }
-                const path = oleName(pwcsName, MAX_PATH);
+                const path = oleName(wholeAddress(pwcsName), MAX_PATH);
                 if (path === null)
                 {
                     return STG_E_INVALIDNAME;
@@ -2115,12 +2124,11 @@ export function createStorageFunctions(host){
                     }
                     /** @type {Document} */
                     const document = {
-                        root, path, deleteOnRelease: (grfMode & STGM_DELETEONRELEASE) !== 0,
-                        objects: 0, simple: (grfMode & STGM_SIMPLE) !== 0,
-                        writer: (grfMode & STGM_DIRECT_SWMR) !== 0 && writable(grfMode),
+                        root, path, deleteOnRelease: (mode & STGM_DELETEONRELEASE) !== 0,
+                        objects: 0, simple: (mode & STGM_SIMPLE) !== 0,
+                        writer: (mode & STGM_DIRECT_SWMR) !== 0 && writable(mode),
                     };
-                    return publishStorage({ document, entry: root, mode: grfMode, name: path },
-                        ppstgOpen);
+                    return publishStorage({ document, entry: root, mode, name: path }, out);
                 };
                 return bytes instanceof Promise ? bytes.then(open) : open(bytes);
             },
@@ -2130,7 +2138,7 @@ export function createStorageFunctions(host){
             sig: 'HRESULT StgIsStorageFile(const OLECHAR *pwcsName)',
             /** @param {number[]} args */
             handler: ([pwcsName])=>{
-                const path = oleName(pwcsName, MAX_PATH);
+                const path = oleName(wholeAddress(pwcsName), MAX_PATH);
                 if (path === null)
                 {
                     return STG_E_INVALIDNAME;
@@ -2156,24 +2164,24 @@ export function createStorageFunctions(host){
                 + 'DWORD reserved, IStorage **ppstgOpen)',
             /** @param {number[]} args */
             handler: ([plkbyt, grfMode, , out])=>{
-                const lockBytes = lockBytesAt(plkbyt);
-                if (!lockBytes && (plkbyt === 0 || !host.call))
+                const lockBytes = lockBytesAt(wholeAddress(plkbyt));
+                if (!lockBytes && (wholeAddress(plkbyt) === 0 || !host.call))
                 {
-                    return refuse('StgCreateDocfileOnILockBytes', out);
+                    return refuse('StgCreateDocfileOnILockBytes', wholeAddress(out));
                 }
-                if (out === 0)
+                if (wholeAddress(out) === 0)
                 {
                     return STG_E_INVALIDPOINTER;
                 }
                 guest.setPtr(out, 0);
-                const refused = checkCreateMode('StgCreateDocfileOnILockBytes', grfMode);
+                const refused = checkCreateMode('StgCreateDocfileOnILockBytes', grfMode >>> 0);
                 if (refused !== S_OK)
                 {
                     return refused;
                 }
                 return lockBytes
-                    ? publishDocfileOn(lockBytes, createRoot(), grfMode, out)
-                    : docfileOnGuest(plkbyt, true, grfMode, out);
+                    ? publishDocfileOn(lockBytes, createRoot(), grfMode >>> 0, wholeAddress(out))
+                    : docfileOnGuest(wholeAddress(plkbyt), true, grfMode >>> 0, wholeAddress(out));
             },
         },
         StgOpenStorageOnILockBytes: {
@@ -2181,28 +2189,28 @@ export function createStorageFunctions(host){
                 + 'DWORD grfMode, LPOLESTR *snbExclude, DWORD reserved, IStorage **ppstgOpen)',
             /** @param {number[]} args */
             handler: ([plkbyt, , grfMode, , , out])=>{
-                const lockBytes = lockBytesAt(plkbyt);
-                if (!lockBytes && (plkbyt === 0 || !host.call))
+                const lockBytes = lockBytesAt(wholeAddress(plkbyt));
+                if (!lockBytes && (wholeAddress(plkbyt) === 0 || !host.call))
                 {
-                    return refuse('StgOpenStorageOnILockBytes', out);
+                    return refuse('StgOpenStorageOnILockBytes', wholeAddress(out));
                 }
-                if (out === 0)
+                if (wholeAddress(out) === 0)
                 {
                     return STG_E_INVALIDPOINTER;
                 }
                 guest.setPtr(out, 0);
-                const refused = checkDocfileMode('StgOpenStorageOnILockBytes', grfMode);
+                const refused = checkDocfileMode('StgOpenStorageOnILockBytes', grfMode >>> 0);
                 if (refused !== S_OK)
                 {
                     return refused;
                 }
                 if (!lockBytes)
                 {
-                    return docfileOnGuest(plkbyt, false, grfMode,
-                        out);
+                    return docfileOnGuest(wholeAddress(plkbyt), false, grfMode >>> 0,
+                        wholeAddress(out));
                 }
                 const root = parseCompoundFile(compoundSource(lockBytes));
-                return root ? publishDocfileOn(lockBytes, root, grfMode, out)
+                return root ? publishDocfileOn(lockBytes, root, grfMode >>> 0, wholeAddress(out))
                     : STG_E_FILEALREADYEXISTS;
             },
         },
@@ -2211,7 +2219,7 @@ export function createStorageFunctions(host){
             sig: 'HRESULT StgIsStorageILockBytes(ILockBytes *plkbyt)',
             /** @param {number[]} args */
             handler: ([plkbyt])=>{
-                const lockBytes = lockBytesAt(plkbyt);
+                const lockBytes = lockBytesAt(wholeAddress(plkbyt));
                 if (!lockBytes)
                 {
                     diverge('StgIsStorageILockBytes',
@@ -2232,12 +2240,13 @@ export function createStorageFunctions(host){
                 + 'ILockBytes **pplkbyt)',
             /** @param {number[]} args */
             handler: ([hGlobal, fDeleteOnRelease, pplkbyt])=>{
-                if (pplkbyt === 0)
+                const out = wholeAddress(pplkbyt);
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
-                guest.setPtr(pplkbyt, 0);
-                const backing = memoryBacking(hGlobal,
+                guest.setPtr(out, 0);
+                const backing = memoryBacking(wholeAddress(hGlobal),
                     (fDeleteOnRelease >>> 0) !== 0);
                 if (typeof backing === 'number')
                 {
@@ -2248,7 +2257,7 @@ export function createStorageFunctions(host){
                     state: { backing },
                     interfaces: [{ id: IID_ILOCKBYTES, methods: lockBytesMethods() }],
                     destroy: ()=>release?.(),
-                }, IID_ILOCKBYTES, pplkbyt);
+                }, IID_ILOCKBYTES, out);
             },
         },
 
@@ -2256,8 +2265,8 @@ export function createStorageFunctions(host){
             sig: 'HRESULT GetHGlobalFromILockBytes(ILockBytes *plkbyt, HGLOBAL *phglobal)',
             /** @param {number[]} args */
             handler: ([plkbyt, phglobal])=>{
-                const lockBytes = lockBytesAt(plkbyt);
-                if (phglobal === 0)
+                const lockBytes = lockBytesAt(wholeAddress(plkbyt));
+                if (wholeAddress(phglobal) === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -2277,13 +2286,14 @@ export function createStorageFunctions(host){
                 + 'LPSTREAM *ppstm)',
             /** @param {number[]} args */
             handler: ([hGlobal, fDeleteOnRelease, ppstm])=>{
-                if (ppstm === 0)
+                const out = wholeAddress(ppstm);
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
-                guest.setPtr(ppstm, 0);
-                return publishMemoryStream(hGlobal, (fDeleteOnRelease >>> 0) !== 0,
-                    ppstm);
+                guest.setPtr(out, 0);
+                return publishMemoryStream(wholeAddress(hGlobal), (fDeleteOnRelease >>> 0) !== 0,
+                    out);
             },
         },
 
@@ -2291,18 +2301,19 @@ export function createStorageFunctions(host){
             sig: 'HRESULT GetHGlobalFromStream(IStream *pstm, HGLOBAL *phglobal)',
             /** @param {number[]} args */
             handler: ([pstm, phglobal])=>{
-                if (phglobal === 0)
+                const out = wholeAddress(phglobal);
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
                 /** @type {StreamState | null} */
-                const state = stateAt(pstm, CLSID_STREAM);
+                const state = stateAt(wholeAddress(pstm), CLSID_STREAM);
                 if (!state?.backing.handle)
                 {
-                    guest.setPtr(phglobal, 0);
+                    guest.setPtr(out, 0);
                     return E_INVALIDARG;
                 }
-                guest.setPtr(phglobal, state.backing.handle());
+                guest.setPtr(out, state.backing.handle());
                 return S_OK;
             },
         },
@@ -2315,12 +2326,12 @@ export function createStorageFunctions(host){
             sig: 'HRESULT WriteClassStm(IStream *pStm, REFCLSID rclsid)',
             /** @param {number[]} args */
             handler: ([pStm, rclsid])=>{
-                if (pStm === 0 || rclsid === 0)
+                if (wholeAddress(pStm) === 0 || rclsid === 0)
                 {
                     return E_INVALIDARG;
                 }
-                const written = writeToStream(pStm,
-                    { address: rclsid, length: GUID_SIZE });
+                const written = writeToStream(wholeAddress(pStm),
+                    { address: wholeAddress(rclsid), length: GUID_SIZE });
                 /** @param {number} count */
                 const check = count=>(count === GUID_SIZE ? S_OK : STG_E_ACCESSDENIED);
                 return typeof written === 'number' ? check(written) : written.then(check);
@@ -2330,11 +2341,11 @@ export function createStorageFunctions(host){
             sig: 'HRESULT ReadClassStm(IStream *pStm, CLSID *pclsid)',
             /** @param {number[]} args */
             handler: ([pStm, pclsid])=>{
-                if (pStm === 0 || pclsid === 0)
+                if (wholeAddress(pStm) === 0 || wholeAddress(pclsid) === 0)
                 {
                     return E_INVALIDARG;
                 }
-                const bytes = readFromStream(pStm, GUID_SIZE);
+                const bytes = readFromStream(wholeAddress(pStm), GUID_SIZE);
                 /** @param {Uint8Array} read */
                 const store = read=>{
                     if (read.length !== GUID_SIZE)
@@ -2354,7 +2365,7 @@ export function createStorageFunctions(host){
             /** @param {number[]} args */
             handler: ([pStg, rclsid])=>{
                 /** @type {StorageState | null} */
-                const state = stateAt(pStg, CLSID_STORAGE);
+                const state = stateAt(wholeAddress(pStg), CLSID_STORAGE);
                 if (!state || rclsid === 0)
                 {
                     return E_INVALIDARG;
@@ -2372,8 +2383,8 @@ export function createStorageFunctions(host){
             /** @param {number[]} args */
             handler: ([pStg, pclsid])=>{
                 /** @type {StorageState | null} */
-                const state = stateAt(pStg, CLSID_STORAGE);
-                if (!state || pclsid === 0)
+                const state = stateAt(wholeAddress(pStg), CLSID_STORAGE);
+                if (!state || wholeAddress(pclsid) === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -2391,7 +2402,9 @@ export function createStorageFunctions(host){
             sig: 'HRESULT OleSaveToStream(IPersistStream *pPStm, IStream *pStm)',
             /** @param {number[]} args */
             handler: ([pPStm, pStm])=>{
-                if (pPStm === 0 || pStm === 0)
+                const object = wholeAddress(pPStm);
+                const stream = wholeAddress(pStm);
+                if (object === 0 || stream === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -2407,17 +2420,17 @@ export function createStorageFunctions(host){
                 const call = host.call;
                 const thread = host.callerThread?.();
                 return usingBlock(slot, async()=>{
-                    const entry = guest.method(pPStm, SLOT_GETCLASSID);
-                    const hr = await call(entry, [pPStm, slot], thread);
+                    const entry = guest.method(object, SLOT_GETCLASSID);
+                    const hr = await call(entry, [object, slot], thread);
                     if ((hr | 0) < 0)
                     {
                         return hr | 0;
                     }
-                    const written = await writeToStream(pStm,
+                    const written = await writeToStream(stream,
                         { address: slot, length: GUID_SIZE }, thread);
                     return written === GUID_SIZE ? S_OK : STG_E_ACCESSDENIED;
                 }).then(hr=>hr === S_OK
-                    ? call(guest.method(pPStm, SLOT_SAVE), [pPStm, pStm, 1], thread)
+                    ? call(guest.method(object, SLOT_SAVE), [object, stream, 1], thread)
                     : hr);
             },
         },
@@ -2432,16 +2445,17 @@ export function createStorageFunctions(host){
             sig: 'HRESULT OleLoadFromStream(IStream *pStm, REFIID iidInterface, void **ppvObj)',
             /** @param {number[]} args */
             handler: ([pStm, iidInterface, ppvObj])=>{
-                if (ppvObj === 0)
+                const out = wholeAddress(ppvObj);
+                if (out === 0)
                 {
                     return E_POINTER;
                 }
-                guest.setPtr(ppvObj, 0);
-                if (pStm === 0 || iidInterface === 0)
+                guest.setPtr(out, 0);
+                if (wholeAddress(pStm) === 0 || (iidInterface >>> 0) === 0)
                 {
                     return E_INVALIDARG;
                 }
-                const bytes = readFromStream(pStm, GUID_SIZE);
+                const bytes = readFromStream(wholeAddress(pStm), GUID_SIZE);
                 /** @param {Uint8Array} read */
                 const load = read=>{
                     if (read.length !== GUID_SIZE)
@@ -2486,14 +2500,14 @@ export function createStorageFunctions(host){
                 + 'void **ppObjectOpen)',
             /** @param {number[]} args */
             handler: ([pwcsName, grfMode, stgfmt, , options, , riid, out])=>{
-                if (out === 0)
+                if (wholeAddress(out) === 0)
                 {
                     return STG_E_INVALIDPOINTER;
                 }
                 guest.setPtr(out, 0);
-                if (stgfmt !== STGFMT_STORAGE && stgfmt !== STGFMT_DOCFILE)
+                if ((stgfmt >>> 0) !== STGFMT_STORAGE && (stgfmt >>> 0) !== STGFMT_DOCFILE)
                 {
-                    diverge('StgCreateStorageEx', `format ${stgfmt} is not made; `
+                    diverge('StgCreateStorageEx', `format ${stgfmt >>> 0} is not made; `
                         + 'only a compound file is');
                     return STG_E_INVALIDPARAMETER;
                 }
@@ -2501,7 +2515,7 @@ export function createStorageFunctions(host){
                 {
                     return E_NOINTERFACE;
                 }
-                if (options !== 0 && guest.u32(options + 4) > 512)
+                if (wholeAddress(options) !== 0 && guest.u32(options + 4) > 512)
                 {
                     diverge('StgCreateStorageEx', 'a larger sector is asked for and 512 is used');
                 }
@@ -2522,15 +2536,16 @@ export function createStorageFunctions(host){
                 + 'void **ppObjectOpen)',
             /** @param {number[]} args */
             handler: ([pwcsName, grfMode, stgfmt, , , , riid, out])=>{
-                if (out === 0)
+                if (wholeAddress(out) === 0)
                 {
                     return STG_E_INVALIDPOINTER;
                 }
                 guest.setPtr(out, 0);
-                if (stgfmt !== STGFMT_STORAGE && stgfmt !== STGFMT_DOCFILE
-                    && stgfmt !== STGFMT_ANY)
+                const format = wholeAddress(stgfmt);
+                if (format !== STGFMT_STORAGE && format !== STGFMT_DOCFILE
+                    && format !== STGFMT_ANY)
                 {
-                    diverge('StgOpenStorageEx', `format ${stgfmt} is not opened; `
+                    diverge('StgOpenStorageEx', `format ${format} is not opened; `
                         + 'only a compound file is');
                     return STG_E_INVALIDPARAMETER;
                 }

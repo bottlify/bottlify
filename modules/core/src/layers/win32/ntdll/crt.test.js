@@ -12,7 +12,6 @@ import { createConversionFunctions } from '../msvcrt/convert.js';
 import { createScanFunctions } from '../msvcrt/scan.js';
 import { createSortFunctions } from '../msvcrt/sort.js';
 import { guestWindow } from '../msvcrt/guest-window.fixture.js';
-import { scansOver, spreadLists } from '../msvcrt/variadic.fixture.js';
 
 const machine = ()=>{
     const memory = new Uint8Array(0x1000);
@@ -137,12 +136,9 @@ test('sscanf reads no floating-point field, and stops at one', ()=>{
     const { memory, view, io } = memoryIo();
     const strings = new Map([[0x10, '10'], [0x20, '%d'], [0x30, '%f'], [0x40, '%d %f %d'],
         [0x50, '1 2.5 3']]);
-    const guest = { ...guestWindow(memory),
-        cstr: (/** @type {number} */ at)=>strings.get(at) ?? '' };
-    const msvcrt = { ...createScanFunctions(/** @type {any} */ ({ guest })),
-        ...scansOver({ guest: { ...guest, A: { read: guest.cstr, wide: false } } }, ['sscanf']) };
-    const ntdll = /** @type {Record<string, any>} */ (spreadLists(
-        createNtdllCrt({ ...io, crt: msvcrt }), guestWindow(memory), 0x300));
+    const msvcrt = createScanFunctions(/** @type {any} */ ({ guest: { ...guestWindow(memory),
+        cstr: (/** @type {number} */ at)=>strings.get(at) ?? '' } }));
+    const ntdll = /** @type {Record<string, any>} */ (createNtdllCrt({ ...io, crt: msvcrt }));
     assert.equal(ntdll.sscanf.handler([0x10, 0x20, 0x200]), 1);
     assert.equal(view.getInt32(0x200, true), 10);
     assert.equal(ntdll.sscanf.handler([0x10, 0x30, 0x204]), 0);
@@ -150,8 +146,7 @@ test('sscanf reads no floating-point field, and stops at one', ()=>{
     assert.equal(ntdll.sscanf.handler([0x50, 0x40, 0x208, 0x20c, 0x210]), 1,
         'the integer before the float, none after');
     assert.equal(view.getUint32(0x210, true), 0);
-    view.setUint32(0x300, 0x204, true);
-    assert.equal(msvcrt.sscanf.handler([0x10, 0x30, 0x300]), 1, 'msvcrt reads it');
+    assert.equal(msvcrt.sscanf.handler([0x10, 0x30, 0x204]), 1, 'msvcrt reads it');
 });
 
 test('qsort puts equal elements where msvcrt.dll\'s own sort puts them', async()=>{

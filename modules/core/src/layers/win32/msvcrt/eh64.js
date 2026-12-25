@@ -944,7 +944,7 @@ export function createCxxExceptions64(host){
         lastError: false,
         /** @param {number[]} args */
         handler: ([, , , dispatcher])=>{
-            const found = host.dispatcherContextAt(dispatcher);
+            const found = host.dispatcherContextAt(wholeAddress(dispatcher));
             if (!found)
             {
                 host.divergence?.(name, 'called with a dispatcher context no walk of this'
@@ -1005,8 +1005,8 @@ export function createCxxExceptions64(host){
                 /** @param {number[]} args */
                 handler: ([object, throwInfo])=>{
                     const thread = host.currentThread();
-                    let thrown = { object, throwInfo,
-                        throwBase: host.imageBaseOf(throwInfo) };
+                    let thrown = { object: wholeAddress(object), throwInfo: wholeAddress(throwInfo),
+                        throwBase: host.imageBaseOf(wholeAddress(throwInfo)) };
                     if (thrown.throwInfo === 0)
                     {
                         const current = caught(thread).at(-1);
@@ -1038,7 +1038,7 @@ export function createCxxExceptions64(host){
                 /** @param {number[]} args */
                 handler: ([handler])=>{
                     const previous = terminateHandler;
-                    terminateHandler = handler;
+                    terminateHandler = wholeAddress(handler);
                     return BigInt(previous);
                 },
             },
@@ -1049,7 +1049,7 @@ export function createCxxExceptions64(host){
                 /** @param {number[]} args */
                 handler: ([handler])=>{
                     const previous = unexpectedHandler;
-                    unexpectedHandler = handler;
+                    unexpectedHandler = wholeAddress(handler);
                     return BigInt(previous);
                 },
             },

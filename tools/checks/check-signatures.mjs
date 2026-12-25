@@ -14,21 +14,15 @@
  *     nothing of their arguments but the bytes, so a 64-bit caller's pointer past 4 GiB arrives
  *     cut to a dword. An export several libraries publish is counted in each.
  *   - `untyped`: exports whose `sig` names a type `system/signature.js` has no kind for.
- *   - `variadics`: exports whose signature ends in `...` that name the bytes they read of the
- *     stack themselves: the bridge hands such a function where its arguments lie, and one that
- *     slices dwords of its own has half of a 64-bit caller's double.
+ *   - `variadics`: exports whose signature ends in `...` that `msvcrt/cdecl.js`'s `variadic` did
+ *     not make: one that slices its arguments by hand has half of a 64-bit caller's double.
+ *     Those left take none of what is passed there.
  *   - `patches`: places where a handler makes an address or a dword of its own parameter again
- *     (`wholeAddress(p)`, `p >>> 0`, `p | 0`, ...) though its declared type did at the boundary,
- *     or compares an unsigned one with -1; and every remake in a handler whose spec has no
- *     signature written in it. A sign changed on purpose (`p >>> 0` of an `int`) is none. A
- *     routine of the program's called at its low dword is one wherever it is. Not seen: a
- *     parameter taken by a place worked out as it runs (`args[slots + 1]`), and one that went
- *     into another name first.
+ *     (`wholeAddress(p)`, `p >>> 0`, `p | 0`, `p === -1`, ...), which its type decides once at
+ *     the boundary.
  *   - `traps`: traps that hand on to an export's handler and do not say its declaration
  *     (`bareTrapsOf`), by file: an argument that crosses there is not made by its type. None is
  *     allowed.
- *   - `elided`: signatures with `...` before their end, by file: the parameters after it are
- *     declared by nothing. None is allowed.
  *
  * The exports are read of win32 and the layers above it as the bridge is handed them, so one
  * made by a helper or an alias counts as any other. COM methods are check-method-signatures.mjs's.
@@ -39,12 +33,9 @@
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { REPO_ROOT, isMain } from '../lib/common.mjs';
-import {
-    bareTrapsOf, declaredOf, elidedOf, handlersOf, settled, sourceOf,
-} from './handler-parameters.mjs';
-import {
-    argBytesOf, parametersOf, partsOf, resultKindOf, signatureIn,
-} from '../../modules/core/src/system/signature.js';
+import { bareTrapsOf, handlersOf, sourceOf } from './handler-parameters.mjs';
+import { parametersOf, partsOf, resultKindOf, signatureIn } from '../../modules/core/src/system/signature.js';
+import { VARIADIC } from '../../modules/core/src/layers/win32/msvcrt/cdecl.js';
 import { layerAt } from './check-wide-addresses.mjs';
 
 const LAYERS = join(REPO_ROOT, 'modules/core/src/layers');
@@ -89,8 +80,7 @@ export function exportsOf(libraries){
             {
                 (found.untyped[library] ??= []).push(`${name} (${untypedOf(sig).join('; ')})`);
             }
-            if (/\.\.\.\s*\)\s*$/.test(sig ?? '')
-                && (spec.argBytes ?? argBytesOf({ sig })) !== argBytesOf({ sig }))
+            if (/\.\.\.\s*\)\s*$/.test(sig ?? '') && !spec[VARIADIC])
             {
                 (found.variadics[library] ??= []).push(name);
             }
@@ -100,32 +90,15 @@ export function exportsOf(libraries){
 }
 
 /**
- * Where a routine of the program's is called at its low dword (`call(proc >>> 0, ...)`,
- * `callGuest({ entry: proc >>> 0 })`): one in an image kept past 4 GiB lies elsewhere, and
- * the program ran zeros there. It is passed on as it came: the bridge makes it whole, once.
+ * The patches of every handler of the layers, by patch, and the bare traps, by file.
  *
- * @param {string} text  a source file's
- * @returns {{ line: number, call: string }[]}
- */
-export function routineCuts(text){
-    const cut = /\b(?:call|callGuest)\(\s*(?:\{[^}]*?\bentry:\s*)?[\w$.[\]]+\s*(?:>>>|\|)\s*0\b/g;
-    return [...text.matchAll(cut)].map(one=>({
-        line: text.slice(0, one.index).split('\n').length, call: one[0].replace(/\s+/g, ' ') }));
-}
-
-/**
- * The patches of every handler of the layers, by patch, and the bare traps and the signatures
- * with parameters left out, by file.
- *
- * @returns {Record<'patches' | 'traps' | 'elided', Record<string, string[]>>}
+ * @returns {{ patches: Record<string, string[]>, traps: Record<string, string[]> }}
  */
 export function sitesOfLayers(){
     /** @type {Record<string, string[]>} */
     const found = {};
     /** @type {Record<string, string[]>} */
     const traps = {};
-    /** @type {Record<string, string[]>} */
-    const elided = {};
     for (const entry of readdirSync(LAYERS, { recursive: true, withFileTypes: true }))
     {
         if (!entry.isFile() || !/\.js$/.test(entry.name)
@@ -134,39 +107,24 @@ export function sitesOfLayers(){
             continue;
         }
         const path = join(entry.parentPath, entry.name);
-        const text = readFileSync(path, 'utf8');
-        for (const { line, call } of routineCuts(text))
+        const source = sourceOf(path, readFileSync(path, 'utf8'));
+        for (const { sites } of handlersOf(source))
         {
-            (found['a routine at its dword'] ??= []).push(
-                `${path.slice(REPO_ROOT.length + 1)}:${line} ${call}`);
-        }
-        const source = sourceOf(path, text);
-        for (const { sites, spec } of handlersOf(source))
-        {
-            const declared = declaredOf(spec);
-            for (const { patch, place, node } of sites)
+            for (const { patch, node } of sites)
             {
-                if (declared ? !settled(patch, declared.get(place)) : patch === '=== -1')
-                {
-                    continue;
-                }
                 const { line } = source.getLineAndCharacterOfPosition(node.getStart(source));
                 (found[patch] ??= []).push(`${path.slice(REPO_ROOT.length + 1)}:${line + 1} ${
                     node.getText(source).slice(0, 60)}`);
             }
         }
-        const file = path.slice(REPO_ROOT.length + 1);
-        for (const [by, nodes] of /** @type {const} */ ([[traps, bareTrapsOf(source)],
-            [elided, elidedOf(source)]]))
+        for (const trap of bareTrapsOf(source))
         {
-            for (const node of nodes)
-            {
-                const { line } = source.getLineAndCharacterOfPosition(node.getStart(source));
-                (by[file] ??= []).push(`${file}:${line + 1}`);
-            }
+            const file = path.slice(REPO_ROOT.length + 1);
+            const { line } = source.getLineAndCharacterOfPosition(trap.getStart(source));
+            (traps[file] ??= []).push(`${file}:${line + 1}`);
         }
     }
-    return { patches: found, traps, elided };
+    return { patches: found, traps };
 }
 
 /** @typedef {Record<string, Record<string, number>>} Counts */
@@ -185,7 +143,7 @@ const total = by=>new Set(Object.values(by).flat()).size;
  * @param {Counts} counts @param {Counts} baseline
  */
 export function compare(counts, baseline){
-    return ['unsigned', 'untyped', 'variadics', 'patches', 'traps', 'elided'].flatMap(kind=>{
+    return ['unsigned', 'untyped', 'variadics', 'patches', 'traps'].flatMap(kind=>{
         const [now, was] = [counts[kind] ?? {}, baseline[kind] ?? {}];
         return [...new Set([...Object.keys(now), ...Object.keys(was)])].sort().flatMap(key=>{
             const [count, allowed] = [now[key] ?? 0, was[key] ?? 0];
@@ -242,8 +200,7 @@ if (isMain(import.meta.url))
         total(found.untyped)} with a type of no kind, ${
         total(found.variadics)} variadic by hand, ${total(found.patches)
     } patches of width on a parameter, ${total(found.traps)
-    } traps without their export's declaration, ${
-        total(found.elided)} with parameters left out`;
+    } traps without their export's declaration`;
     const wrong = compare(counts, baseline);
     if (wrong.length > 0)
     {

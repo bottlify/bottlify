@@ -33,6 +33,7 @@ import { playedDirect3D10, recordedDirect3D10 } from './d3d10.js';
 import { playedDirect3D, recordedDirect3D } from './direct3d.js';
 import { sharedGuest } from './lending.fixture.js';
 import { playedOpengl, recordedOpengl } from './opengl.js';
+import { createGpuRenderer } from '../opengl/gpu.js';
 import { ownRings } from './ring-fixtures.js';
 
 const S_FALSE = 1;
@@ -94,7 +95,8 @@ const CURRENT = new Set();
 async function glRoot(remote, gpu){
     const backend = drawn(gpu);
     const services = { run: glRun, holds: roomy.api.hold };
-    const drawing = { backend: ()=>backend, createSampler };
+    const drawing = { backend: ()=>backend, createSampler,
+        createRenderer: createGpuRenderer };
     const made = remote
         ? await across(createOpenglRoot, recordedOpengl, playedOpengl, drawing, services)
         : { root: createOpenglRoot(/** @type {any} */ ({ ...services, ...drawing })),

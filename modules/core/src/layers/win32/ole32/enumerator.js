@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { wholeAddress } from '../common/pointers.js';
 
 /**
  * The IEnumXXX objects OLE hands out over a list it fixed when asked: the
@@ -94,14 +95,15 @@ function publishOver(env, kind, shared, start, out){
                     // A NULL count is allowed only for one element, where
                     // the answer alone says whether it came.
                     invoke: async(_self, [celt, rgelt, fetched])=>{
-                        if (rgelt === 0 || (fetched === 0 && celt !== 1))
+                        const wanted = wholeAddress(celt);
+                        if (rgelt === 0 || (fetched === 0 && wanted !== 1))
                         {
                             return E_INVALIDARG;
                         }
                         const thread = env.callerThread();
                         let count = 0;
                         const first = rgelt;
-                        while (count < celt && position < items.length)
+                        while (count < wanted && position < items.length)
                         {
                             if (!(await shared.snapshot.write(first + count * kind.size,
                                 items[position], thread)))
@@ -119,20 +121,20 @@ function publishOver(env, kind, shared, start, out){
                         {
                             guest.set32(fetched, count);
                         }
-                        return count === celt ? S_OK : S_FALSE;
+                        return count === wanted ? S_OK : S_FALSE;
                     },
                 },
                 {
                     sig: 'HRESULT Skip(ULONG celt)',
                     name: 'Skip',
                     invoke: (_self, [celt])=>{
-                        if (celt > items.length - position
-                            || (celt === 0 && kind.skipNothingEnds))
+                        if ((celt >>> 0) > items.length - position
+                            || ((celt >>> 0) === 0 && kind.skipNothingEnds))
                         {
                             position = items.length;
                             return S_FALSE;
                         }
-                        position += celt;
+                        position += celt >>> 0;
                         return S_OK;
                     },
                 },

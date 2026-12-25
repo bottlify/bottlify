@@ -619,7 +619,7 @@ export function registerFileDialogClasses(registry, host){
             name: 'GetCurrentFilter', invoke: (/** @type {any} */ _object,
             /** @type {number[]} */ [buffer, length])=>
             {
-                if (buffer !== 0 && length > 0)
+                if (buffer !== 0 && (length | 0) > 0)
                 {
                     guest.set16(buffer, 0);
                 }

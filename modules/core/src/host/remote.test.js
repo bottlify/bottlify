@@ -1078,13 +1078,17 @@ test('the page reads the journal, the frames and the phases through the keeper',
 });
 
 test('with concurrency the frames, drops, profile and figures are the presenting process\'s,'
-    + ' read by the keeper, and where none presents they are not measured, never zeros', async()=>{
+    + ' the one on the engine\'s thread among them, read by the keeper; with no frame yet they are'
+    + ' not measured, never zeros', async()=>{
     const { remote, app } = await connect({ concurrency: 2 });
-    // The run's block holds a frame of the system's own: not what is read.
-    app.frame();
-    assert.deepEqual(await remote.log.frames(8), []);
-    assert.equal(await remote.log.live(), null);
     const before = remote.traffic().request;
+    const none = /** @type {any} */ (await remote.log.drops());
+    assert.match(none.notMeasured, /^not measured/);
+    assert.equal('fps' in none, false);
+    assert.match((await remote.log.profile()).notMeasured, /^not measured/);
+    // The run's own program, a launcher, draws once.
+    app.frame();
+    await until(async()=>(await remote.log.frames(8)).length === 1);
     // A process is another app here: its tables in the run's memory, as its worker's are.
     /** @param {number} id @param {ReturnType<typeof fakeApp> | null} one */
     const process = (id, one)=>app.emit('process-tables',
@@ -1103,12 +1107,11 @@ test('with concurrency the frames, drops, profile and figures are the presenting
     assert.equal((await remote.log.table('log', 'frames'))?.used, 3);
     process(8, null);
     await until(async()=>(await remote.log.frames(8)).length === 1);
+    // Alike in frames: the later one, then the run's own program again.
+    helper.frame();
+    await until(async()=>(await remote.log.frames(8)).length === 2);
     process(16, null);
-    await until(async()=>(await remote.log.frames(8)).length === 0);
-    const none = /** @type {any} */ (await remote.log.drops());
-    assert.match(none.notMeasured, /^not measured/);
-    assert.equal('fps' in none, false);
-    assert.match((await remote.log.profile()).notMeasured, /^not measured/);
+    await until(async()=>(await remote.log.frames(8)).length === 1);
     assert.equal(remote.traffic().request, before, 'nothing was asked of the engine');
     await remote.dispose();
 });

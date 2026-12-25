@@ -110,7 +110,9 @@ export function fusedMultiplyAdd(x, y, z, precision, least){
     {
         return x * y + z;
     }
-    const [a, b, c] = [parts(x), parts(y), parts(z)];
+    const a = parts(x);
+    const b = parts(y);
+    const c = parts(z);
     const productExponent = a.exponent + b.exponent;
     const bottom = Math.min(productExponent, c.exponent);
     const product = (a.significand * b.significand) << BigInt(productExponent - bottom);
@@ -231,11 +233,13 @@ export function createUcrtMathFunctions(host){
     for (const [name, compute] of Object.entries(ANSWERED_BINARY))
     {
         table[name] = returningDouble(fpu, `double ${name}(double x, double y)`, args=>{
-            const [x, y] = [doubleArg(args, 0), doubleArg(args, 2)];
+            const x = doubleArg(args, 0);
+            const y = doubleArg(args, 2);
             return answer([x, y], compute(x, y));
         });
         table[`${name}f`] = returningSingle(fpu, `float ${name}f(float x, float y)`, args=>{
-            const [x, y] = [readSingle(args, 0), readSingle(args, 1)];
+            const x = readSingle(args, 0);
+            const y = readSingle(args, 1);
             return answer([x, y], Math.fround(compute(x, y)));
         });
     }

@@ -27,6 +27,7 @@
 
 import { createRefusals } from '../common/refusal.js';
 import { partsOf } from '../../../system/signature.js';
+import { wholeAddress } from '../common/pointers.js';
 
 /** Codes this surface reports. */
 const ERROR_ACCESS_DENIED = 5;
@@ -137,11 +138,12 @@ export function createConsoleIoFunctions(host){
         {
             return fail(ERROR_INVALID_PARAMETER);
         }
-        if (count > 0)
+        const characters = count >>> 0;
+        if (characters > 0)
         {
-            host.write(handle, textOf(buffer, count, isWide));
+            host.write(handle >>> 0, textOf(wholeAddress(buffer), characters, isWide));
         }
-        writeDwordIf(written, count);
+        writeDwordIf(written >>> 0, characters);
         return 1;
     };
 
@@ -152,7 +154,7 @@ export function createConsoleIoFunctions(host){
      * @param {number} read  Where the count of what was read goes.
      */
     const readNothing = read=>{
-        writeDwordIf(read, 0);
+        writeDwordIf(read >>> 0, 0);
         return fail(ERROR_INVALID_HANDLE);
     };
 
@@ -213,13 +215,13 @@ export function createConsoleIoFunctions(host){
         SetConsoleCP: {
             sig: 'BOOL SetConsoleCP(UINT wCodePageID)',
             /** @param {number[]} args */
-            handler: ([page])=>(page === CONSOLE_CODE_PAGE ? 1
+            handler: ([page])=>((page >>> 0) === CONSOLE_CODE_PAGE ? 1
                 : fail(ERROR_INVALID_PARAMETER)),
         },
         SetConsoleOutputCP: {
             sig: 'BOOL SetConsoleOutputCP(UINT wCodePageID)',
             /** @param {number[]} args */
-            handler: ([page])=>(page === CONSOLE_CODE_PAGE ? 1
+            handler: ([page])=>((page >>> 0) === CONSOLE_CODE_PAGE ? 1
                 : fail(ERROR_INVALID_PARAMETER)),
         },
 

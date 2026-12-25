@@ -60,7 +60,7 @@ export function createFtpFunctions(host){
             /** @param {number[]} args */
             handler: ([handle])=>{
                 refusal.handler();
-                host.setLastError(host.isHandle(handle)
+                host.setLastError(host.isHandle(handle >>> 0)
                     ? ERROR_INTERNET_INCORRECT_HANDLE_TYPE : ERROR_INVALID_HANDLE);
                 return 0;
             },

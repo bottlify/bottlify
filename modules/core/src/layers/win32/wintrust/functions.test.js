@@ -113,17 +113,15 @@ function machine(options = {}){
      * @param {{ state?: number, flags?: number, choice?: number, size?: number }} [how]
      */
     const verify = (name, how = {})=>{
-        memory.fill(0, data, data + 80);
-        // WINTRUST_DATA: a dword, two pointers, three dwords, the file's, the state's.
-        const word = options.pointerSize ?? 4;
-        view.setUint32(data, how.size ?? (word === 8 ? 80 : 48), true);
-        view.setUint32(data + 3 * word, WTD_UI_NONE, true);
-        view.setUint32(data + 3 * word + 8, how.choice ?? WTD_CHOICE_FILE, true);
-        view.setUint32(data + (word === 8 ? 40 : 24), fileInfo, true);
-        view.setUint32(data + (word === 8 ? 48 : 28), how.state ?? 0, true);
-        view.setUint32(data + (word === 8 ? 72 : 40), how.flags ?? 0, true);
+        memory.fill(0, data, data + 48);
+        view.setUint32(data, how.size ?? 48, true);
+        view.setUint32(data + 12, WTD_UI_NONE, true);
+        view.setUint32(data + 20, how.choice ?? WTD_CHOICE_FILE, true);
+        view.setUint32(data + 24, fileInfo, true);
+        view.setUint32(data + 28, how.state ?? 0, true);
+        view.setUint32(data + 40, how.flags ?? 0, true);
         view.setUint32(fileInfo, 16, true);
-        view.setUint32(fileInfo + word, name === null ? 0 : path, true);
+        view.setUint32(fileInfo + 4, name === null ? 0 : path, true);
         [...(name ?? ''), '\0'].forEach((ch, i)=>
             view.setUint16(path + i * 2, ch.charCodeAt(0), true));
         return fns.WinVerifyTrust.handler([INVALID_HANDLE_VALUE, action, data]);
@@ -378,7 +376,7 @@ test('in a 64-bit process the contexts and the chain crypt32 answers are read wh
     m = machine({ roots: [chain.root], crypt32, pointerSize: 8 });
     m.file('C:\\signed.cab', signedCabinet());
     assert.equal(m.verify('C:\\signed.cab', { state: WTD_STATEACTION_VERIFY }), 0);
-    m.view.setUint32(m.data + 48, WTD_STATEACTION_CLOSE, true);
+    m.view.setUint32(m.data + 28, WTD_STATEACTION_CLOSE, true);
     assert.equal(m.fns.WinVerifyTrust.handler([0, m.action, m.data]), 0);
     assert.ok(added >= 2);
     assert.deepEqual(freed, [2 ** 32 + 0x7200,

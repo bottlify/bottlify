@@ -146,7 +146,7 @@ export function createHttpapiFunctions(host){
                 + 'ULONG ConfigInformationLength, LPOVERLAPPED pOverlapped)',
             /** @param {number[]} args */
             handler: ([, id, record, length])=>{
-                if ((id >>> 0) >= CONFIG_IDS || !record || length === 0)
+                if ((id >>> 0) >= CONFIG_IDS || !record || (length >>> 0) === 0)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
@@ -155,7 +155,7 @@ export function createHttpapiFunctions(host){
                     keptNowhere('HttpSetServiceConfiguration', id >>> 0);
                     return NO_ERROR;
                 }
-                const set = urlAclSet(record, length);
+                const set = urlAclSet(record, length >>> 0);
                 if (!set || !set.sddl)
                 {
                     return ERROR_INVALID_PARAMETER;
@@ -176,7 +176,7 @@ export function createHttpapiFunctions(host){
                 + 'PVOID pConfigInformation, ULONG ConfigInformationLength, LPOVERLAPPED)',
             /** @param {number[]} args */
             handler: ([, id, record, length])=>{
-                if ((id >>> 0) >= CONFIG_IDS || !record || length === 0)
+                if ((id >>> 0) >= CONFIG_IDS || !record || (length >>> 0) === 0)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
@@ -185,7 +185,7 @@ export function createHttpapiFunctions(host){
                     keptNowhere('HttpDeleteServiceConfiguration', id >>> 0);
                     return ERROR_FILE_NOT_FOUND;
                 }
-                const set = urlAclSet(record, length);
+                const set = urlAclSet(record, length >>> 0);
                 if (!set)
                 {
                     return ERROR_INVALID_PARAMETER;
@@ -214,7 +214,7 @@ export function createHttpapiFunctions(host){
             /** @param {number[]} args */
             handler: ([, id, input, inputLength, output, outputLength, returned])=>{
                 if ((id >>> 0) >= CONFIG_IDS || !input
-                    || inputLength < 4)
+                    || (inputLength >>> 0) < 4)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
@@ -224,7 +224,7 @@ export function createHttpapiFunctions(host){
                     keptNowhere('HttpQueryServiceConfiguration', id >>> 0);
                     return type === QUERY_NEXT ? ERROR_NO_MORE_ITEMS : ERROR_FILE_NOT_FOUND;
                 }
-                if (inputLength < QUERY.SIZE
+                if ((inputLength >>> 0) < QUERY.SIZE
                     || (type !== QUERY_EXACT && type !== QUERY_NEXT))
                 {
                     return ERROR_INVALID_PARAMETER;
@@ -259,7 +259,7 @@ export function createHttpapiFunctions(host){
                 {
                     guest.set32(returned, size);
                 }
-                if (!output || outputLength < size)
+                if (!output || (outputLength >>> 0) < size)
                 {
                     return ERROR_INSUFFICIENT_BUFFER;
                 }

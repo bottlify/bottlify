@@ -229,12 +229,12 @@ export function createSortFunctions(host){
             'void qsort(void *base, size_t num, size_t width, '
                 + 'int (*compare)(const void *, const void *))',
             ([base, num, width, compare])=>{
-                if (base === 0 || width === 0 || compare === 0)
+                if (wholeAddress(base) === 0 || (width >>> 0) === 0 || wholeAddress(compare) === 0)
                 {
                     return 0;
                 }
                 const thread = host.currentThread?.();
-                return sort(base, num, width,
+                return sort(wholeAddress(base), num >>> 0, width >>> 0,
                     (a, b)=>ask(compare, [a, b], thread)).then(()=>0);
             }),
 
@@ -246,14 +246,14 @@ export function createSortFunctions(host){
             'void qsort_s(void *base, size_t num, size_t width, int (*compare)(void *context, '
                 + 'const void *, const void *), void *context)',
             ([base, num, width, compare, context])=>{
-                if ((base === 0 && num !== 0) || width === 0
-                || compare === 0)
+                if ((wholeAddress(base) === 0 && (num >>> 0) !== 0) || (width >>> 0) === 0
+                || wholeAddress(compare) === 0)
                 {
                     host.errno?.(EINVAL);
                     return 0;
                 }
                 const thread = host.currentThread?.();
-                return sort(base, num, width,
+                return sort(wholeAddress(base), num >>> 0, width >>> 0,
                     (a, b)=>ask(compare, [context, a, b], thread))
                     .then(()=>0);
             }),
@@ -266,29 +266,29 @@ export function createSortFunctions(host){
             'void *_lfind_s(const void *key, const void *base, unsigned int *num, size_t width, '
                 + 'int (*compare)(void *context, const void *, const void *), void *context)',
             ([key, base, num, width, compare, context])=>{
-                if (key === 0 || base === 0 || num === 0
-                    || width === 0 || compare === 0)
+                if (wholeAddress(key) === 0 || wholeAddress(base) === 0 || wholeAddress(num) === 0
+                    || (width >>> 0) === 0 || wholeAddress(compare) === 0)
                 {
                     host.errno?.(EINVAL);
                     return 0;
                 }
                 const thread = host.currentThread?.();
-                return find(key, base, guest.u32(num), width,
-                    element=>ask(compare, [context, key, element], thread));
+                return find(key, wholeAddress(base), guest.u32(num), width >>> 0,
+                    element=>ask(compare, [context, wholeAddress(key), element], thread));
             }),
 
         _lfind: cdecl(
             'void *_lfind(const void *key, const void *base, unsigned int *num, '
                 + 'unsigned int width, int (*compare)(const void *, const void *))',
             ([key, base, num, width, compare])=>{
-                if (num === 0 || compare === 0)
+                if (wholeAddress(num) === 0 || wholeAddress(compare) === 0)
                 {
                     host.errno?.(EINVAL);
                     return 0;
                 }
                 const thread = host.currentThread?.();
-                return find(key, base, guest.u32(num), width,
-                    element=>ask(compare, [key, element], thread));
+                return find(key, wholeAddress(base), guest.u32(num), width >>> 0,
+                    element=>ask(compare, [wholeAddress(key), element], thread));
             }),
 
         /** _lfind, and a key not found appended to the array, the count raised. */
@@ -296,21 +296,21 @@ export function createSortFunctions(host){
             'void *_lsearch(const void *key, void *base, unsigned int *num, unsigned int width, '
                 + 'int (*compare)(const void *, const void *))',
             ([key, base, num, width, compare])=>{
-                if (num === 0 || compare === 0)
+                if (wholeAddress(num) === 0 || wholeAddress(compare) === 0)
                 {
                     host.errno?.(EINVAL);
                     return 0;
                 }
                 const thread = host.currentThread?.();
                 const count = guest.u32(num);
-                return find(key, base, count, width,
-                    element=>ask(compare, [key, element], thread)).then(found=>{
+                return find(key, wholeAddress(base), count, width >>> 0,
+                    element=>ask(compare, [wholeAddress(key), element], thread)).then(found=>{
                     if (found !== 0)
                     {
                         return found;
                     }
                     const end = wholeAddress(base + count * width);
-                    guest.copy(end, key, width);
+                    guest.copy(end, key, width >>> 0);
                     guest.set32(num, count + 1);
                     return end;
                 });

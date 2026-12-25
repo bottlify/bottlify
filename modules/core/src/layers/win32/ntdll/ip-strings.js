@@ -513,13 +513,13 @@ export function createIpStringFunctions(host){
         sig,
         /** @param {number[]} args */
         handler: ([address, buffer])=>{
-            if (buffer === 0 || address === 0)
+            if (wholeAddress(buffer) === 0 || wholeAddress(address) === 0)
             {
-                return wholeAddress(buffer - width(wide).unit);
+                return wholeAddress(wholeAddress(buffer) - width(wide).unit);
             }
-            const text = format(guestInput(guest, address, size));
-            width(wide).write(buffer, text);
-            return buffer + text.length * width(wide).unit;
+            const text = format(guestInput(guest, wholeAddress(address), size));
+            width(wide).write(wholeAddress(buffer), text);
+            return wholeAddress(buffer) + text.length * width(wide).unit;
         },
     });
 
@@ -566,20 +566,20 @@ export function createIpStringFunctions(host){
             + 'IN_ADDR *)',
         /** @param {number[]} args */
         handler: ([string, strict, terminator, address])=>{
-            if (string === 0 || address === 0
-                || terminator === 0)
+            if (wholeAddress(string) === 0 || wholeAddress(address) === 0
+                || wholeAddress(terminator) === 0)
             {
                 return STATUS_ACCESS_VIOLATION;
             }
-            const text = width(wide).read(string);
+            const text = width(wide).read(wholeAddress(string));
             const read = ipv4Word(text, (strict & 0xff) !== 0);
-            guest.setPtr(terminator,
-                string + read.end * width(wide).unit);
+            guest.setPtr(wholeAddress(terminator),
+                wholeAddress(string) + read.end * width(wide).unit);
             if ('error' in read)
             {
                 return STATUS_INVALID_PARAMETER;
             }
-            guest.set32(address, read.word);
+            guest.set32(wholeAddress(address), read.word);
             return STATUS_SUCCESS;
         },
     });
@@ -589,17 +589,17 @@ export function createIpStringFunctions(host){
         sig: 'NTSTATUS RtlIpv6StringToAddress(PCSTR, PCSTR *Terminator, IN6_ADDR *)',
         /** @param {number[]} args */
         handler: ([string, terminator, address])=>{
-            if (string === 0 || address === 0
-                || terminator === 0)
+            if (wholeAddress(string) === 0 || wholeAddress(address) === 0
+                || wholeAddress(terminator) === 0)
             {
                 return STATUS_ACCESS_VIOLATION;
             }
-            const text = width(wide).read(string);
-            const read = ipv6Into(text, guest, address);
+            const text = width(wide).read(wholeAddress(string));
+            const read = ipv6Into(text, guest, wholeAddress(address));
             if (read.end !== null)
             {
-                guest.setPtr(terminator,
-                    string + read.end * width(wide).unit);
+                guest.setPtr(wholeAddress(terminator),
+                    wholeAddress(string) + read.end * width(wide).unit);
             }
             return read.error ? STATUS_INVALID_PARAMETER : STATUS_SUCCESS;
         },
@@ -615,12 +615,12 @@ export function createIpStringFunctions(host){
         sig: 'NTSTATUS RtlIpv4StringToAddressEx(PCSTR, BOOLEAN Strict, IN_ADDR *, PUSHORT Port)',
         /** @param {number[]} args */
         handler: ([string, strict, address, port])=>{
-            if (string === 0 || address === 0
-                || port === 0)
+            if (wholeAddress(string) === 0 || wholeAddress(address) === 0
+                || wholeAddress(port) === 0)
             {
                 return STATUS_INVALID_PARAMETER;
             }
-            const text = width(wide).read(string);
+            const text = width(wide).read(wholeAddress(string));
             const read = ipv4Word(text, (strict & 0xff) !== 0);
             if ('error' in read)
             {
@@ -628,13 +628,13 @@ export function createIpStringFunctions(host){
             }
             // The address is written before the port is read: a bad port
             // leaves it there, and the port untouched.
-            guest.set32(address, read.word);
+            guest.set32(wholeAddress(address), read.word);
             const number = read.end === text.length ? 0 : portAt(text, read.end);
             if (number === null)
             {
                 return STATUS_INVALID_PARAMETER;
             }
-            guest.set16(port, hostPort(number));
+            guest.set16(wholeAddress(port), hostPort(number));
             return STATUS_SUCCESS;
         },
     });
@@ -644,16 +644,16 @@ export function createIpStringFunctions(host){
         sig: 'NTSTATUS RtlIpv6StringToAddressEx(PCSTR, IN6_ADDR *, PULONG ScopeId, PUSHORT Port)',
         /** @param {number[]} args */
         handler: ([string, address, scope, port])=>{
-            if (string === 0 || address === 0
-                || scope === 0 || port === 0)
+            if (wholeAddress(string) === 0 || wholeAddress(address) === 0
+                || wholeAddress(scope) === 0 || wholeAddress(port) === 0)
             {
                 return STATUS_INVALID_PARAMETER;
             }
-            const text = width(wide).read(string);
+            const text = width(wide).read(wholeAddress(string));
             const bracketed = text.startsWith('[');
             const inner = bracketed ? text.slice(1) : text;
             // The address is stored as it is read, whatever comes after it.
-            const read = ipv6Into(inner, guest, address);
+            const read = ipv6Into(inner, guest, wholeAddress(address));
             if (read.error || read.prefixed || read.end === null)
             {
                 return STATUS_INVALID_PARAMETER;
@@ -689,8 +689,8 @@ export function createIpStringFunctions(host){
             {
                 return STATUS_INVALID_PARAMETER;
             }
-            guest.set32(scope, scopeId >>> 0);
-            guest.set16(port, hostPort(number));
+            guest.set32(wholeAddress(scope), scopeId >>> 0);
+            guest.set16(wholeAddress(port), hostPort(number));
             return STATUS_SUCCESS;
         },
     });

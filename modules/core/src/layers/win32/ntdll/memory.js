@@ -155,19 +155,20 @@ export function createMemoryFunctions(host){
                 }
                 const characters = (count >>> 0) * 2;
                 const needed = HEAD + characters + 2;
-                if (returned !== 0)
+                if ((returned >>> 0) !== 0)
                 {
-                    guest.setPtr(returned, needed);
+                    guest.setPtr(wholeAddress(returned), needed);
                 }
-                if (length < needed)
+                if ((length >>> 0) < needed)
                 {
                     return STATUS_BUFFER_OVERFLOW;
                 }
-                guest.set16(buffer, characters);
-                guest.set16(buffer + 2, characters + 2);
-                guest.setPtr(buffer + guest.pointerSize, buffer + HEAD);
-                guest.copy(buffer + HEAD, at, characters);
-                guest.set16(buffer + HEAD + characters, 0);
+                const out = wholeAddress(buffer);
+                guest.set16(out, characters);
+                guest.set16(out + 2, characters + 2);
+                guest.setPtr(out + guest.pointerSize, out + HEAD);
+                guest.copy(out + HEAD, at, characters);
+                guest.set16(out + HEAD + characters, 0);
                 return STATUS.SUCCESS;
             });
     };
@@ -248,8 +249,8 @@ export function createMemoryFunctions(host){
     const report = (baseOut, sizeOut, start, end)=>{
         const first = start - start % PAGE;
         const last = Math.ceil(end / PAGE) * PAGE;
-        guest.setPtr(baseOut, first);
-        guest.setPtr(sizeOut, last - first);
+        guest.setPtr(wholeAddress(baseOut), first);
+        guest.setPtr(wholeAddress(sizeOut), last - first);
     };
 
     return {
@@ -285,7 +286,7 @@ export function createMemoryFunctions(host){
             handler: ([process, baseOut, sizeOut, type, protect, list, count])=>{
                 // VirtualAlloc2 takes NULL for this process; the native call
                 // takes no handle as none.
-                if (process === 0)
+                if ((process >>> 0) === 0)
                 {
                     return STATUS.INVALID_HANDLE;
                 }
@@ -311,7 +312,7 @@ export function createMemoryFunctions(host){
             handler: ([process, baseOut, sizeOut, type])=>{
                 // No handle is none, before the allocation is looked for: the
                 // lookup would answer it as no memory there.
-                if (process === 0)
+                if ((process >>> 0) === 0)
                 {
                     return STATUS.INVALID_HANDLE;
                 }
@@ -365,7 +366,7 @@ export function createMemoryFunctions(host){
                         return free(whole.base, 0, whole.span);
                     }
                     const part = /** @type {any} */ (kernel32)[RELEASE_PART];
-                    if (process !== CURRENT_PROCESS || !part)
+                    if ((process >>> 0) !== CURRENT_PROCESS || !part)
                     {
                         host.divergence?.('NtFreeVirtualMemory',
                             'part of another process\'s allocation is not released');
@@ -420,7 +421,7 @@ export function createMemoryFunctions(host){
                 {
                     return STATUS.INVALID_INFO_CLASS;
                 }
-                if (length < BASIC.SIZE)
+                if ((length >>> 0) < BASIC.SIZE)
                 {
                     return STATUS.INFO_LENGTH_MISMATCH;
                 }
@@ -430,9 +431,9 @@ export function createMemoryFunctions(host){
                         {
                             return failure(error, STATUS.INVALID_PARAMETER);
                         }
-                        if (returned !== 0)
+                        if (wholeAddress(returned) !== 0)
                         {
-                            guest.setPtr(returned, wrote >>> 0);
+                            guest.setPtr(wholeAddress(returned), wrote >>> 0);
                         }
                         return STATUS.SUCCESS;
                     });
@@ -487,7 +488,7 @@ export function createMemoryFunctions(host){
                 + 'PULONG_PTR EntriesInUserAddressArray, PULONG Granularity)',
             /** @param {number[]} args */
             handler: ([process, flags, base, size, addresses, count, granularity])=>{
-                if (process !== CURRENT_PROCESS)
+                if ((process >>> 0) !== CURRENT_PROCESS)
                 {
                     return STATUS.INVALID_HANDLE;
                 }
@@ -503,7 +504,7 @@ export function createMemoryFunctions(host){
                 + 'SIZE_T RegionSize)',
             /** @param {number[]} args */
             handler: ([process, base, size])=>{
-                if (process !== CURRENT_PROCESS)
+                if ((process >>> 0) !== CURRENT_PROCESS)
                 {
                     return STATUS.INVALID_HANDLE;
                 }

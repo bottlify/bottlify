@@ -28,6 +28,7 @@
  * calendar.
  */
 
+import { messageAddress } from '../common/pointers.js';
 import { after } from '../common/after.js';
 import {
     WM_PAINT, WM_PRINTCLIENT,
@@ -815,7 +816,7 @@ export function createDateTimePickProcedure(host, tk, sources = {}){
         const held = state(record);
         const id = message.message >>> 0;
         const wParam = message.wParam >>> 0;
-        const lParam = message.lParam;
+        const lParam = messageAddress(message);
         switch (id){
             case WM_CREATE: {
                 // It starts in its parent's font, and its text is the moment's,

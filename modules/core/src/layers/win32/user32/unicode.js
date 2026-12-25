@@ -26,7 +26,7 @@
 
 import { withGuestBlock } from '../common/kept.js';
 import { userLayouts } from './structs.js';
-import { withParams } from '../common/message.js';
+import { addressParams, messageAddress } from '../common/pointers.js';
 
 const WM_CREATE = 0x0001;
 const WM_SETTEXT = 0x000c;
@@ -148,7 +148,7 @@ const andThen = (value, then)=>(typeof value?.then === 'function'
  * @property {number} message
  * @property {number} wParam
  * @property {number} lParam
- * @property {import('../common/message.js').Params['whole']} [whole]
+ * @property {import('../common/pointers.js').WideParams} [wide]
  * @property {boolean} [unicode]  whether its text is wide; ANSI when absent
  */
 
@@ -195,7 +195,7 @@ function converting(memory, message, toUnicode, call, style){
     const fromUnicode = !toUnicode;
     /** @type {M} */
     const converted = { ...message, unicode: toUnicode };
-    const source = message.lParam;
+    const source = messageAddress(message);
     const from = textAs(memory.guest, fromUnicode);
     const to = textAs(memory.guest, toUnicode);
     switch (message.message >>> 0){
@@ -203,8 +203,7 @@ function converting(memory, message, toUnicode, call, style){
         case WM_DEADCHAR:
         case WM_SYSCHAR:
         case WM_SYSDEADCHAR:
-            return call(withParams(converted,
-                { wParam: convertCharacter(message.wParam, from, to) }));
+            return call({ ...converted, wParam: convertCharacter(message.wParam, from, to) });
         case WM_SETTEXT:
         {
             if (source === 0)
@@ -364,7 +363,13 @@ export const toOurs = (memory, message, call, style = undefined)=>
  * @param {number} address @param {number} [kind] @returns {M}
  */
 function withAddress(memory, message, address, kind = message.message){
-    return { ...withParams(message, { lParam: address }), message: kind };
+    const changed = { ...message, message: kind, lParam: address };
+    const wide = addressParams(memory.guest.pointerSize, address, message.wide);
+    if (wide)
+    {
+        changed.wide = wide;
+    }
+    return changed;
 }
 
 /**

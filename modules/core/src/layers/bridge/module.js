@@ -8,7 +8,6 @@ import { Convention, calleeCleanup } from './internal/conventions.js';
 import { createParking } from './internal/parking.js';
 import { createDispatcher, placedBytes, qualified } from './internal/dispatch.js';
 import { unsignedAddress } from './internal/arguments.js';
-import { callExportAt } from './internal/host-call.js';
 import { createCallbacks } from './internal/callback.js';
 import { driven, isDriven } from './internal/drive.js';
 import { answerOf, isPromise, stepsThroughPromises } from '../../system/steps.js';
@@ -24,9 +23,6 @@ import { roomDenied } from '../../system/byte-range.js';
  * point: `win32` describes what a function is without knowing how a guest
  * reaches it, and `cpu` emits the stub without knowing what it implements.
  */
-
-/** An export called by the host, in a process of either width. */
-const [CALL_32, CALL_64] = [callExportAt(4), callExportAt(8)];
 
 /** Marks an answer that is not a value but a place to continue. */
 /**
@@ -273,8 +269,6 @@ export function createBridgeModule(){
              */
             const throughPromises = (steps, thread, name, waited)=>stepsThroughPromises(steps,
                 one=>state.callbacks.call({ thread, by: name, ...one }), waited);
-
-            const hostCall = ()=>(cpu.bits() === 64 ? CALL_64 : CALL_32);
 
             /**
              * What the answer of a suspended host call is met by, its functions made once: a
@@ -959,8 +953,8 @@ export function createBridgeModule(){
                  *   as JavaScript holds it -- an address given unsigned (`>>> 0`)
                  *   zero-extended, one past 4 GiB whole, an LPARAM or a handle of
                  *   -1 sign-extended -- or a
-                 *   bigint, a quadword whole (an argument that came in
-                 *   whole); a 32-bit process takes its low dword.
+                 *   bigint, a quadword whole (an argument that came in whole, its
+                 *   high half from `args.high`); a 32-bit process takes its low dword.
                  * @param {any} [call.thread]
                  *   Whose stack to build the frame on. Defaults to the thread on
                  *   the processor, which is right only while the host call that is
@@ -1007,7 +1001,7 @@ export function createBridgeModule(){
                     }
                     record?.({
                         t: 'guest', entry: entry >>> 0, thread: runOn?.name,
-                        by: state.parking.chain().at(-1) ?? null, named: thread !== undefined,
+                        by: state.parking.innermost(), named: thread !== undefined,
                     });
                     return state.callbacks.call({
                         thread: runOn,
@@ -1015,7 +1009,7 @@ export function createBridgeModule(){
                         args,
                         // Which host call is sending the guest off, so a fault in
                         // what it runs has an author.
-                        by: state.parking.chain().at(-1) ?? 'somewhere',
+                        by: state.parking.innermost() ?? 'somewhere',
                         // Only a call still holding the processor describes this
                         // thread's stack; otherwise the thread's own suspended call
                         // is the record of where it came to rest.
@@ -1279,28 +1273,6 @@ export function createBridgeModule(){
                  * @returns {T}
                  */
                 answering,
-
-                /**
-                 * Another library's export called by the host, its arguments and answer
-                 * read by its signature (`internal/host-call.js`): on behalf of `thread`
-                 * where a call that awaited names it.
-                 *
-                 * @param {import('./internal/host-call.js').Callable} spec
-                 * @param {(number | bigint)[]} args @param {any} [thread]
-                 */
-                callExport(spec, args, thread){
-                    return thread ? this.callExportAs(thread, spec, args)
-                        : hostCall()(spec, args);
-                },
-                /**
-                 * Apart, so that a call naming no thread makes no closure.
-                 *
-                 * @param {any} thread @param {import('./internal/host-call.js').Callable} spec
-                 * @param {(number | bigint)[]} args
-                 */
-                callExportAs(thread, spec, args){
-                    return this.answering(thread, ()=>hostCall()(spec, args));
-                },
 
                 /** Where the guest was last sent by us, newest last. */
                 recentlyStarted: ()=>live() ? state.callbacks.recentlyStarted() : [],

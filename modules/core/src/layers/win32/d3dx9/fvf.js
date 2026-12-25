@@ -5,6 +5,7 @@
  */
 
 import { writeRecords } from '../../../system/records.js';
+import { wholeAddress } from '../common/pointers.js';
 
 /**
  * Vertex declarations and flexible vertex formats, both ways, as d3dx9mesh.h
@@ -291,8 +292,8 @@ export function createDeclarationFunctions(host){
                 + 'D3DVERTEXELEMENT9 pDeclaration[MAX_FVF_DECL_SIZE])',
             /** @param {number[]} args */
             handler: ([fvf, out])=>{
-                const elements = declaratorFromFvf(fvf);
-                if (!elements || out === 0)
+                const elements = declaratorFromFvf(fvf >>> 0);
+                if (!elements || wholeAddress(out) === 0)
                 {
                     return D3DERR_INVALIDCALL;
                 }
@@ -305,7 +306,7 @@ export function createDeclarationFunctions(host){
                 + 'DWORD *pFVF)',
             /** @param {number[]} args */
             handler: ([declaration, out])=>{
-                if (declaration === 0 || out === 0)
+                if (wholeAddress(declaration) === 0 || wholeAddress(out) === 0)
                 {
                     return D3DERR_INVALIDCALL;
                 }
@@ -322,15 +323,15 @@ export function createDeclarationFunctions(host){
         D3DXGetDeclVertexSize: {
             sig: 'UINT D3DXGetDeclVertexSize(const D3DVERTEXELEMENT9 *pDecl, DWORD Stream)',
             /** @param {number[]} args */
-            handler: ([declaration, stream])=>(declaration === 0 ? 0
+            handler: ([declaration, stream])=>(wholeAddress(declaration) === 0 ? 0
                 : declVertexSize(readDeclaration(guest, declaration) ?? [],
-                    stream)),
+                    stream >>> 0)),
         },
         /** The elements before the end. */
         D3DXGetDeclLength: {
             sig: 'UINT D3DXGetDeclLength(const D3DVERTEXELEMENT9 *pDecl)',
             /** @param {number[]} args */
-            handler: ([declaration])=>(declaration === 0 ? 0
+            handler: ([declaration])=>(wholeAddress(declaration) === 0 ? 0
                 : readDeclaration(guest, declaration)?.length ?? MAX_FVF_DECL_SIZE),
         },
     };

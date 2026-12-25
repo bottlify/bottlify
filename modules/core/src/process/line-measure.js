@@ -24,6 +24,9 @@ const SPEED_BYTES = 256 << 10;
 export function createLineMeasure(){
     /** @type {RequestTimes[]} */
     const last = [];
+    // Worked out as a request ends, not at each step of a reader that asks.
+    let roundTrip = 0;
+    let speed = 0;
     return {
         /** @param {RequestTimes} times */
         tell(times){
@@ -32,18 +35,18 @@ export function createLineMeasure(){
             {
                 last.shift();
             }
+            roundTrip = Math.min(...last.map(one=>one.firstMs));
+            speed = Math.max(0, ...last.filter(one=>one.bytes >= SPEED_BYTES)
+                .map(one=>one.bytes / Math.max(1, one.wholeMs - one.firstMs)));
         },
         /** In ms; 0 before any request. */
-        roundTrip: ()=>(last.length === 0 ? 0 : Math.min(...last.map(one=>one.firstMs))),
+        roundTrip: ()=>roundTrip,
         /**
          * What the line carries in one round trip, in bytes: as much must be on its way for it
          * not to stand empty. By the fastest request, one that had the line most to itself.
          */
-        carried(){
-            return Math.round(this.speed() * this.roundTrip());
-        },
+        carried: ()=>Math.round(speed * roundTrip),
         /** Bytes a ms, 0 before a request that tells. */
-        speed: ()=>Math.max(0, ...last.filter(one=>one.bytes >= SPEED_BYTES)
-            .map(one=>one.bytes / Math.max(1, one.wholeMs - one.firstMs))),
+        speed: ()=>speed,
     };
 }

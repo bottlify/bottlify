@@ -135,7 +135,8 @@ function sineOfPi(/** @type {number} */ x){
 
 /** Gamma of a positive x: an integer's product, or the series from SERIES_FROM up. */
 function gammaAbove(/** @type {number} */ x){
-    let [at, below] = [x, 1];
+    let at = x;
+    let below = 1;
     if (Number.isInteger(x) && x <= 23)
     {
         while (at > 1)

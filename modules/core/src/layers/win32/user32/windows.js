@@ -22,7 +22,7 @@ import {
 } from './messages.js';
 import { characterOf } from './keys.js';
 import {
-    createPaintFunctions, intersectAreas, layoutText, offsetArea, subtractAreas,
+    createPaintFunctions, layoutText, offsetArea, subtractAreas,
 } from './paint.js';
 import { createMessageBoxFunctions } from './msgbox.js';
 import { HOVER_SIZE, HOVER_TIME, createSystemColors, createSystemFunctions } from './system.js';
@@ -62,6 +62,7 @@ import {
     writeMessage,
     writeMouseHook,
     writeRect,
+    writeSides,
     writeWindowClass, lowLevelBytes,
     BSMINFO, COPYDATASTRUCT, FLASHWINFO, TRACKMOUSEEVENT, structIn,
 } from './structs.js';
@@ -71,10 +72,12 @@ import {
 import { DESKTOP_WINDOW, HWND_BROADCAST } from './directory.js';
 import { sameState } from './manager.js';
 import { createClassRegistry } from './classes.js';
-import { boundsOf, subtractFromArea } from '../gdi32/rects.js';
+import { boundsOf, intersectAreas, subtractFromArea } from '../gdi32/rects.js';
 import { areaOf } from '../gdi32/regions.js';
-import { halvesOf, pointerWidth, wholeAddress } from '../common/pointers.js';
-import { messageParams, numberOf, wholeWParam, withParams } from '../common/message.js';
+import {
+    addressParams, addressed, forwarded, halvesOf, lowDword, messageAddress, messageOf, paramsOf,
+    passedOn, pointerWidth, wholeAddress, wideOf,
+} from '../common/pointers.js';
 import { afterWait } from '../after-wait.js';
 import { withGuestBlock } from '../common/kept.js';
 import { foldName } from '../../../system/text.js';
@@ -541,6 +544,10 @@ export function watchDispatch(host, message, answer){
 const spareCalls = [];
 /** @type {any[]} */
 const NONE_OPEN = [];
+/** A message sent as SendMessage sends one: waited for, nothing past its dwords.
+ * @type {{ kind?: number, timeout?: number, callback?: number, data?: number,
+ *     wide?: import('../common/pointers.js').WideParams }} */
+const AS_SENT = Object.freeze({});
 
 /** @returns {OpenCall} */
 function openCall(){
@@ -763,7 +770,8 @@ const MAX_WINDOW_TEXT = 1 << 16;
  * @property {number} wParam
  * @property {number} lParam
  * @property {boolean} [unicode]  whether its text is wide (`unicode.js`)
- * @property {import('../common/message.js').Params['whole']} [whole]
+ * @property {import('../common/pointers.js').WideParams} [wide]  its WPARAM and LPARAM as a 64-bit
+ *     caller passed them, where the dwords do not say them
  */
 
 /**
@@ -791,7 +799,8 @@ const MAX_WINDOW_TEXT = 1 << 16;
  *           What COM's modal loop runs for a thread waiting on another apartment.
  * @property {(hwnd: number) => { hwnd: number, rect: Rect } | null} surfaceOf
  *           The top-level window whose surface a window draws on, and where it is.
- * @property {() => { hwnd: number, rect: Rect, shown: boolean, shape: Rect[] }[]} surfaces
+ * @property {() => { hwnd: number, rect: Rect, shown: boolean,
+ *     shape: readonly Rect[] }[]} surfaces
  *           The top-level windows bottom to top, for the screen to be composed of.
  * @property {(hwnd: number) => boolean} windowExists  A hidden window still exists.
  * @property {(hwnd: number) => boolean} shownWindow
@@ -1050,7 +1059,7 @@ const MAX_WINDOW_TEXT = 1 << 16;
  *           the last call, as GetAsyncKeyState reports it: the high bit held,
  *           the low bit pressed since the previous read, which the read
  *           clears. Absent means nothing is pressed.
- * @property {() => Uint8Array | null} [keyboardState]
+ * @property {(into?: Uint8Array) => Uint8Array | null} [keyboardState]
  *           256 bytes, one per virtual key, as GetKeyboardState fills its
  *           caller's array: the high bit down and the low bit the toggle for
  *           CapsLock, NumLock and ScrollLock. Absent means no keyboard, and
@@ -1454,8 +1463,8 @@ export function createWindowFunctions(host){
      *
      * @param {number} address
      */
-    const entryReads = address=>(wideEntries.has(address) ? false
-        : ansiEntries.has(address) ? true : undefined);
+    const entryReads = address=>(wideEntries.has(address >>> 0) ? false
+        : ansiEntries.has(address >>> 0) ? true : undefined);
     /**
      * A window's procedure as GetWindowLong of one encoding reads it: as
      * procAs answers, save that a class keeping its window's encoding answers
@@ -1465,7 +1474,7 @@ export function createWindowFunctions(host){
      */
     const procOfWindow = (record, reader)=>{
         const reads = procReads(record);
-        const ansi = ansiEntries.get(record.wndProc) ?? record.wndProc;
+        const ansi = ansiEntries.get(record.wndProc >>> 0) ?? record.wndProc >>> 0;
         return keepsEncoding.has(ansi) && reads !== reader
             ? procHandle(reads ? wideEntries.get(ansi) ?? ansi : ansi, reads)
             : procAs(record.wndProc, reads, reader);
@@ -1489,7 +1498,7 @@ export function createWindowFunctions(host){
      * @param {any} record @param {number} address @param {number} message
      */
     const markReal = (record, address, message)=>{
-        const real = REAL_CLASSES[procedureClasses.get(address) ?? ''];
+        const real = REAL_CLASSES[procedureClasses.get(address >>> 0) ?? ''];
         if (record && real?.on.includes(message))
         {
             record.realClass = real.real;
@@ -1580,14 +1589,17 @@ export function createWindowFunctions(host){
      * @param {number} hwnd @param {number} message @param {number} wParam @param {number} lParam
      * @param {unknown} [thread]
      * @param {boolean} [unicode]  whether the text the message carries is wide
-     * @returns {any}  the procedure's LRESULT whole, or a promise of it
+     * @param {import('../common/pointers.js').WideParams} [wide]  the WPARAM and LPARAM a
+     *     64-bit caller passed, where the dwords do not say them
+     * @returns {number | Promise<number>}
      */
-    const sendWhole = (hwnd, message, wParam, lParam, thread, unicode = false)=>{
+    const send = (hwnd, message, wParam, lParam, thread, unicode = false, wide = undefined)=>{
         const record = live(hwnd);
         if (!record || record.wndProc === 0)
         {
             return 0;
         }
+        const carries = addressed(wParam, lParam, wide);
         // What the window manager sends itself -- activation, destruction,
         // the messages a call it answers makes -- runs the procedure on the
         // thread that caused it, even for another thread's window, where
@@ -1600,28 +1612,21 @@ export function createWindowFunctions(host){
                 + 'thread\'s window runs on the thread that sent it');
         }
         return callProcedure(record.wndProc, {
-            hwnd: record.hwnd, message: message >>> 0,
-            ...messageParams(wParam, lParam, guest.pointerSize), ...unicode ? { unicode } : {},
+            hwnd: record.hwnd, message: message >>> 0, wParam: wParam >>> 0, lParam: lParam >>> 0,
+            ...unicode ? { unicode } : {}, ...carries ? { wide: carries } : {},
         }, thread);
     };
-    /**
-     * The same for the window manager's own sends, which reckon with the answer as a number.
-     *
-     * @type {(hwnd: number, message: number, wParam: number, lParam: number,
-     *     thread?: unknown, unicode?: boolean) => number | Promise<number>}
-     */
-    const send = (hwnd, message, wParam, lParam, thread, unicode)=>
-        andThen(sendWhole(hwnd, message, wParam, lParam, thread, unicode), numberOf);
 
     /**
      * A message sent to a window of another thread: it waits for that thread
      * to look at its queue, which runs the window's procedure on its own
      * thread and hands the answer back to the sender.
      *
-     * @typedef {{ hwnd: number, message: number, wParam: number | bigint,
-     *     lParam: number | bigint, unicode: boolean, kind: number, replied: boolean,
-     *     result: number | bigint, from: number | null, callback: number,
-     *     data: number | bigint, elsewhere?: number }} SentMessage
+     * @typedef {{ hwnd: number, message: number, wParam: number, lParam: number,
+     *     unicode: boolean, kind: number, replied: boolean, result: number,
+     *     from: number | null, callback: number, data: number,
+     *     elsewhere?: number,
+     *     wide?: import('../common/pointers.js').WideParams }} SentMessage
      *     `elsewhere`: the number another process asks for its answer by.
      */
 
@@ -1673,7 +1678,7 @@ export function createWindowFunctions(host){
      * Answers a sent message, once: an answer ReplyMessage gave early is the
      * one the sender reads, whatever the procedure returns after it.
      *
-     * @param {SentMessage} sent @param {number | bigint} result
+     * @param {SentMessage} sent @param {number} result
      */
     const reply = (sent, result)=>{
         if (sent.replied)
@@ -1749,8 +1754,8 @@ export function createWindowFunctions(host){
         }
         const inside = listOf(handling, id);
         inside.push(sent);
-        return andThen(sendWhole(sent.hwnd, sent.message, sent.wParam, sent.lParam, thread,
-            sent.unicode), result=>{
+        return andThen(send(sent.hwnd, sent.message, sent.wParam, sent.lParam, thread,
+            sent.unicode, sent.wide), result=>{
             inside.splice(inside.lastIndexOf(sent), 1);
             reply(sent, result);
             return receiveSent(thread);
@@ -1767,11 +1772,14 @@ export function createWindowFunctions(host){
      * @param {number} hwnd @param {number} message @param {number} wParam
      * @param {number} lParam @param {unknown} thread
      * @param {boolean} [unicode]
-     * @param {{ kind?: number, timeout?: number, callback?: number,
-     *     data?: number | bigint }} [how]  `timeout` in milliseconds, for SendMessageTimeout
-     * @returns {any} the answer whole, or a promise of it; null when the timeout passed first
+     * @param {{ kind?: number, timeout?: number, callback?: number, data?: number,
+     *     wide?: import('../common/pointers.js').WideParams }} [how]
+     *     `timeout` in milliseconds, for SendMessageTimeout; `wide` the WPARAM
+     *     and LPARAM a 64-bit caller passed where the dwords do not say them.
+     * @returns {number | null | Promise<number | null>} the answer; null when
+     *     the timeout passed first
      */
-    const sendAcross = (hwnd, message, wParam, lParam, thread, unicode = false, how = {})=>{
+    const sendAcross = (hwnd, message, wParam, lParam, thread, unicode = false, how = AS_SENT)=>{
         if ((hwnd >>> 0) === HWND_BROADCAST)
         {
             return broadcastSend(message, wParam, lParam, thread, unicode, how);
@@ -1785,13 +1793,15 @@ export function createWindowFunctions(host){
         const self = threadIdOf(thread);
         if (!record || owner === null || self === null || owner === self)
         {
-            return sendWhole(hwnd, message, wParam, lParam, thread, unicode);
+            return send(hwnd, message, wParam, lParam, thread, unicode, how.wide);
         }
+        const wide = addressed(wParam, lParam, how.wide);
         /** @type {SentMessage} */
         const sent = {
-            hwnd: record.hwnd, message: message >>> 0, wParam, lParam, unicode,
-            kind: how.kind ?? ISMEX_SEND, replied: false, result: 0, from: self,
-            callback: how.callback ?? 0, data: how.data ?? 0,
+            hwnd: record.hwnd, message: message >>> 0, wParam: wParam >>> 0,
+            lParam: lParam >>> 0, unicode, kind: how.kind ?? ISMEX_SEND, replied: false,
+            result: 0, from: self, callback: how.callback ?? 0, data: how.data ?? 0,
+            ...wide ? { wide } : {},
         };
         listOf(inbox, owner).push(sent);
         host.queue.sent?.(owner);
@@ -1939,14 +1949,13 @@ export function createWindowFunctions(host){
      * @param {number} hwnd @param {number} message @param {number} wParam
      * @param {number} lParam @param {unknown} thread @param {boolean} unicode
      * @param {{ kind?: number, timeout?: number }} how
-     * @returns {any} the answer, or a promise of it; null when the timeout passed first
+     * @returns {number | null | Promise<number | null>} null when the timeout passed first
      */
     const sendElsewhere = (hwnd, message, wParam, lParam, thread, unicode, how)=>{
         const wait = (how.kind ?? ISMEX_SEND) === ISMEX_SEND;
-        const given = messageParams(wParam, lParam, guest.pointerSize);
         const sent = directory.send(processId, hwnd, {
-            message: message >>> 0, wParam, lParam, unicode, wait,
-            carried: carriedOf(message >>> 0, given.wParam, given.lParam, unicode),
+            message: message >>> 0, wParam: wParam >>> 0, lParam: lParam >>> 0, unicode, wait,
+            carried: carriedOf(message >>> 0, wParam >>> 0, lParam >>> 0, unicode),
         });
         if (!sent)
         {
@@ -1972,7 +1981,7 @@ export function createWindowFunctions(host){
                 {
                     if (answer.bytes)
                     {
-                        guest.setBytes(given.lParam, answer.bytes);
+                        guest.setBytes(wholeAddress(lParam), answer.bytes);
                     }
                     return answer.result ?? 0;
                 }
@@ -3378,15 +3387,16 @@ export function createWindowFunctions(host){
             host.setLastError?.(ERROR_CLASS_DOES_NOT_EXIST);
             return 0;
         }
-        if (out === 0)
+        if (wholeAddress(out) === 0)
         {
             return 0;
         }
         // lpszClassName is what the caller asked by, a name or an atom.
         const reported = { ...procRead(cls, text.wide),
             instance: classes.reportedInstance(cls, instance),
-            className: className };
-        writeWindowClass(guest, out, reported, L, extended ? L.WNDCLASSEXA : undefined);
+            className: wholeAddress(className) };
+        writeWindowClass(guest, wholeAddress(out), reported, L,
+            extended ? L.WNDCLASSEXA : undefined);
         return cls.atom || 1;
     };
 
@@ -3619,7 +3629,7 @@ export function createWindowFunctions(host){
      * @param {boolean} [unicode]  Read through GetWindowLongW.
      */
     const windowLong = (record, index, unicode = false)=>{
-        switch (index){
+        switch (index | 0){
             case GWL_WNDPROC:
                 return procOfWindow(record, unicode);
             case GWL_HINSTANCE:
@@ -3638,16 +3648,16 @@ export function createWindowFunctions(host){
             default:
                 break;
         }
+        const at = index | 0;
         // A dialog's procedure, as its window procedure is: a handle to a
         // reader of the other encoding (dialog.c test_aw_conversion_dlgproc).
-        if (index === DWLP.DLGPROC && record.dlgProcUnicode !== undefined)
+        if (at === DWLP.DLGPROC && record.dlgProcUnicode !== undefined)
         {
-            return procAs(pointers.get(record.extra, index), record.dlgProcUnicode, unicode);
+            return procAs(pointers.get(record.extra, at), record.dlgProcUnicode, unicode);
         }
         // Anything outside the extra bytes the class asked for is not this
         // window's storage, and reading it would be reading somebody else's.
-        return index >= 0 && index + 4 <= record.extra.byteLength
-            ? record.extra.getUint32(index, true) : 0;
+        return at >= 0 && at + 4 <= record.extra.byteLength ? record.extra.getUint32(at, true) : 0;
     };
 
     /**
@@ -3666,20 +3676,20 @@ export function createWindowFunctions(host){
      * @returns {bigint}
      */
     const windowLongPtr = (record, index, unicode = false)=>{
-        const dialogProcedure = index === DWLP.DLGPROC && record.dlgProcUnicode !== undefined;
-        if (index >= 0 && !dialogProcedure)
+        const at = index | 0;
+        const dialogProcedure = at === DWLP.DLGPROC && record.dlgProcUnicode !== undefined;
+        if (at >= 0 && !dialogProcedure)
         {
-            return index + 8 <= record.extra.byteLength
-                ? record.extra.getBigUint64(index, true) : 0n;
+            return at + 8 <= record.extra.byteLength ? record.extra.getBigUint64(at, true) : 0n;
         }
         const value = windowLong(record, index, unicode);
-        if (index === GWL_WNDPROC || index === GWL_HINSTANCE || dialogProcedure)
+        if (at === GWL_WNDPROC || at === GWL_HINSTANCE || dialogProcedure)
         {
             // Whole: an image a 64-bit program keeps at its own base past 4 GiB.
             return BigInt(wholeAddress(value));
         }
         const low = value >>> 0;
-        const high = record.longHigh?.get(index);
+        const high = record.longHigh?.get(at);
         return high !== undefined ? BigInt(high) << 32n | BigInt(low)
             : BigInt.asUintN(64, BigInt(low | 0));
     };
@@ -3700,29 +3710,30 @@ export function createWindowFunctions(host){
             return 0n;
         }
         const previous = windowLongPtr(record, index, unicode);
-        const dialogProcedure = index === DWLP.DLGPROC && record.dlgProcUnicode !== undefined;
-        if (index < 0 || dialogProcedure)
+        const at = index | 0;
+        const dialogProcedure = at === DWLP.DLGPROC && record.dlgProcUnicode !== undefined;
+        if (at < 0 || dialogProcedure)
         {
             // A procedure or an instance of an image past 4 GiB: whole, as
             // the bridge joins a declared address (a high half that names one).
-            const address = index === GWL_WNDPROC || index === GWL_HINSTANCE || dialogProcedure;
+            const address = at === GWL_WNDPROC || at === GWL_HINSTANCE || dialogProcedure;
             const field = address && high !== 0 && high < 2 ** 21 ? high * 2 ** 32 + low : low | 0;
             return andThen(changeWindowLong(record, index, field, unicode), done=>{
                 if (done === false)
                 {
                     return 0n;
                 }
-                if (index === GWL_USERDATA || index === GWL_ID)
+                if (at === GWL_USERDATA || at === GWL_ID)
                 {
-                    (record.longHigh ??= new Map()).set(index, high >>> 0);
+                    (record.longHigh ??= new Map()).set(at, high >>> 0);
                 }
                 return previous;
             });
         }
-        if (index + 8 <= record.extra.byteLength)
+        if (at + 8 <= record.extra.byteLength)
         {
-            record.extra.setUint32(index, low >>> 0, true);
-            record.extra.setUint32(index + 4, high >>> 0, true);
+            record.extra.setUint32(at, low >>> 0, true);
+            record.extra.setUint32(at + 4, high >>> 0, true);
         }
         return previous;
     };
@@ -3738,7 +3749,7 @@ export function createWindowFunctions(host){
      * @returns {boolean | undefined | Promise<boolean | undefined>} false when refused
      */
     const changeWindowLong = (record, index, value, unicode)=>{
-        const at = index === GWL_STYLE || index === GWL_EXSTYLE
+        const at = (index | 0) === GWL_STYLE || (index | 0) === GWL_EXSTYLE
             ? host.allocate?.(8) ?? 0 : 0;
         if (at === 0)
         {
@@ -3774,7 +3785,7 @@ export function createWindowFunctions(host){
      * @returns {boolean | undefined} false when the change is refused
      */
     const storeWindowLong = (record, index, value, unicode = false)=>{
-        switch (index){
+        switch (index | 0){
             case GWL_WNDPROC: {
                 // A handle sets the procedure behind it, reading what it
                 // reads; NULL keeps the procedure and only switches the
@@ -3856,18 +3867,19 @@ export function createWindowFunctions(host){
             default:
                 break;
         }
-        if (index === DWLP.DLGPROC && record.dlgProcUnicode !== undefined)
+        const at = index | 0;
+        if (at === DWLP.DLGPROC && record.dlgProcUnicode !== undefined)
         {
             // Set through one encoding, the dialog procedure is of it; a
             // handle sets the procedure behind it, of the encoding it stands for.
             const behind = procBehind(value);
-            pointers.set(record.extra, index, wholeAddress(behind ? behind.address : value));
+            pointers.set(record.extra, at, wholeAddress(behind ? behind.address : value));
             record.dlgProcUnicode = behind ? behind.unicode : unicode;
             return;
         }
-        if (index >= 0 && index + 4 <= record.extra.byteLength)
+        if (at >= 0 && at + 4 <= record.extra.byteLength)
         {
-            record.extra.setUint32(index, value >>> 0, true);
+            record.extra.setUint32(at, value >>> 0, true);
         }
     };
 
@@ -3880,8 +3892,8 @@ export function createWindowFunctions(host){
      */
     const retrieved = (entry, unicode)=>(CHARACTER_MESSAGES.has(entry.message >>> 0)
         && (entry.unicode === true) !== unicode
-        ? { ...withParams(entry, { wParam: convertCharacter(entry.wParam,
-            textAs(guest, entry.unicode === true), textAs(guest, unicode)) }), unicode }
+        ? { ...entry, wParam: convertCharacter(entry.wParam,
+            textAs(guest, entry.unicode === true), textAs(guest, unicode)), unicode }
         : entry);
 
     /**
@@ -3889,11 +3901,12 @@ export function createWindowFunctions(host){
      * @returns {number | null}
      */
     const windowFilter = hwnd=>{
-        if (hwnd === 0)
+        const value = wholeAddress(hwnd);
+        if (value === 0)
         {
             return ANY_WINDOW;
         }
-        return hwnd === HWND_THREAD_MESSAGES ? 0 : hwnd;
+        return value === HWND_THREAD_MESSAGES ? 0 : value;
     };
 
     /**
@@ -3913,9 +3926,9 @@ export function createWindowFunctions(host){
             // Only a procedure a live timer registered: anyone can post a
             // WM_TIMER, and its lParam is otherwise an address to call that
             // the poster chose. Windows drops such a message undispatched.
-            const proc = message.lParam;
-            if (host.queue.isTimerProc
-                && !host.queue.isTimerProc(message.hwnd, wholeWParam(message), proc))
+            const [id, whole] = paramsOf(message);
+            const proc = typeof whole === 'bigint' ? Number(whole) : message.lParam >>> 0;
+            if (host.queue.isTimerProc && !host.queue.isTimerProc(message.hwnd, id, proc))
             {
                 return 0;
             }
@@ -3923,10 +3936,13 @@ export function createWindowFunctions(host){
             // around the call: an exception the procedure does not take ends
             // the call answering zero (UOI_TIMERPROC_EXCEPTION_SUPPRESSION,
             // on by default).
-            // A TIMERPROC takes the tick count where a window procedure
-            // takes the lParam.
-            return host.dispatch(proc, withParams(message, { lParam: message.time ?? 0 }),
-                thread, true);
+            return host.dispatch(proc, {
+                ...message,
+                // A TIMERPROC takes the tick count where a window procedure
+                // takes the lParam.
+                lParam: message.time ?? 0,
+                wide: typeof id === 'bigint' ? { w: id } : undefined,
+            }, thread, true);
         }
         // Not `live`: a WM_DESTROY still has to reach the procedure of the
         // window it is telling about its own end.
@@ -4203,7 +4219,7 @@ export function createWindowFunctions(host){
         host.queue.lowLevel = {
             hooked: kind=>nextHook(typeOf(kind), null) !== null,
             show: (kind, message)=>lowLevelHook(typeOf(kind),
-                lowLevelMessage(kind, message.message), ()=>lowLevelStructure(kind, /** @type {any} */ (message)),
+                lowLevelMessage(kind, message.message), ()=>lowLevelStructure(kind, message),
                 null, true),
         };
     }
@@ -4218,7 +4234,7 @@ export function createWindowFunctions(host){
      * @returns {number | Promise<number>}
      */
     const askCbt = (code, wParam, lParam, thread)=>(!nextHook(WH_CBT, thread) ? 0
-        : callHook(WH_CBT, null, [code, wParam, lParam], thread));
+        : callHook(WH_CBT, null, [code, wParam >>> 0, lParam >>> 0], thread));
 
     /**
      * A window record and the handle that names it, with everything a window
@@ -4349,13 +4365,13 @@ export function createWindowFunctions(host){
      * @param {number} out @param {number} width  Of a character, in bytes.
      */
     const emptied = (out, width)=>{
-        if (out === 0)
+        if ((out >>> 0) === 0)
         {
             return false;
         }
         try
         {
-            guest.fill(out, 0, width);
+            guest.fill(wholeAddress(out), 0, width);
             return true;
         }
         catch {
@@ -4486,14 +4502,14 @@ export function createWindowFunctions(host){
     const handScrollBack = (update, region, updateRect)=>{
         const area = areaOf(update);
         const bounds = boundsOf(area);
-        if (updateRect !== 0)
+        if ((updateRect >>> 0) !== 0)
         {
-            guest.set32s(updateRect, [bounds.left, bounds.top, bounds.right,
+            guest.set32s(updateRect >>> 0, [bounds.left, bounds.top, bounds.right,
                 bounds.bottom]);
         }
-        if (region !== 0)
+        if ((region >>> 0) !== 0)
         {
-            host.setRegion?.(region, area);
+            host.setRegion?.(region >>> 0, area);
         }
         return area.length === 0 ? NULLREGION : area.length === 1 ? SIMPLEREGION : COMPLEXREGION;
     };
@@ -4817,6 +4833,7 @@ export function createWindowFunctions(host){
             /** @param {number} message */
             const tell = message=>callProcedure(record.wndProc, {
                 hwnd: record.hwnd, message, wParam: 0, lParam: create, unicode,
+                wide: addressParams(guest.pointerSize, create),
             }, thread);
             // Between the two, WM_NCCALCSIZE: where the client area is in it
             // (msg.c WmCreateOverlappedSeq).
@@ -5906,8 +5923,17 @@ export function createWindowFunctions(host){
      *
      * @param {any} record @param {number} x @param {number} y
      */
-    const inShape = (record, x, y)=>geometry.shapeRects(record)
-        .some((/** @type {any} */ piece)=>contains(piece, x, y));
+    const inShape = (record, x, y)=>{
+        const pieces = geometry.shapeRects(record);
+        for (let at = 0; at < pieces.length; at++)
+        {
+            if (contains(pieces[at], x, y))
+            {
+                return true;
+            }
+        }
+        return false;
+    };
 
     /**
      * What part of a window a screen point is on: the client area, the
@@ -5987,7 +6013,7 @@ export function createWindowFunctions(host){
     };
 
     /**
-     * The window under a screen point: the first of `windowsAt` that does
+     * The window under a screen point: the first in the order of `windowsAt` that does
      * not say the point passes through it. Only the procedures on this side
      * are asked, as this answers without running the program -- routing
      * the input layer's messages as they arrive -- and `askedFromPoint`
@@ -6000,14 +6026,40 @@ export function createWindowFunctions(host){
      * @returns {{ record: any, hit: number } | null}
      */
     const windowFromPoint = (x, y, skip = { disabled: true, transparent: true })=>{
-        for (const record of windowsAt(x, y, !skip.disabled))
+        const record = recordAt(x, y, null, skip.disabled !== true, skip.transparent !== true);
+        return record && { record, hit: hitTest(record, x, y) };
+    };
+
+    /**
+     * The record `windowFromPoint` finds, of the top-level windows or of one window's children,
+     * no list made of them: the pointer is looked for at every move of it.
+     *
+     * @param {number} x @param {number} y @param {any} parent  Null for the top-level ones.
+     * @param {boolean} disabledToo @param {boolean} transparentToo
+     * @returns {any}
+     */
+    const recordAt = (x, y, parent, disabledToo, transparentToo)=>{
+        let found = null;
+        for (const record of windows.values())
         {
-            if (!(skip.transparent && transparentAt(record)))
+            if (record.destroyed || (parent === null ? isChild(record)
+                : record.parent !== parent.hwnd || !isChild(record))
+                || (record.style & WS_VISIBLE) === 0 || !inShape(record, x, y)
+                || (!disabledToo && (record.style & WS_DISABLED) !== 0))
             {
-                return { record, hit: hitTest(record, x, y) };
+                continue;
             }
+            const inside = hitTest(record, x, y) !== HTCLIENT ? null
+                : recordAt(x, y, record, disabledToo, transparentToo);
+            const here = inside ?? (!transparentToo && transparentAt(record) ? null : record);
+            // Children are kept topmost first, the top-level windows bottom first.
+            if (here !== null && parent !== null)
+            {
+                return here;
+            }
+            found = here ?? found;
         }
-        return null;
+        return found;
     };
 
     /**
@@ -6105,8 +6157,9 @@ export function createWindowFunctions(host){
      * @param {number} x @param {number} y @param {number} hwnd @param {boolean} frame
      */
     const pointerIn = (x, y, hwnd, frame)=>{
-        const found = windowFromPoint(x, y);
-        return found !== null && found.record.hwnd === hwnd && (found.hit !== HTCLIENT) === frame;
+        const record = recordAt(x, y, null, false, false);
+        return record !== null && record.hwnd === hwnd
+            && (hitTest(record, x, y) !== HTCLIENT) === frame;
     };
 
     const stopTracking = ()=>{
@@ -6197,20 +6250,21 @@ export function createWindowFunctions(host){
      * @param {number} request
      */
     const trackMouseEvent = request=>{
-        if (request === 0 || TRACK.get(request, 'cbSize') !== TRACK.SIZE)
+        const at = wholeAddress(request);
+        if (at === 0 || TRACK.get(at, 'cbSize') !== TRACK.SIZE)
         {
             host.setLastError?.(ERROR_INVALID_PARAMETER);
             return 0;
         }
-        const flags = TRACK.get(request, 'dwFlags');
+        const flags = TRACK.get(at, 'dwFlags');
         if ((flags & TME_QUERY) !== 0)
         {
             const track = tracking && live(tracking.hwnd) ? tracking : null;
-            TRACK.put(request, { dwFlags: track?.flags ?? 0, hwndTrack: track?.hwnd ?? 0,
+            TRACK.put(at, { dwFlags: track?.flags ?? 0, hwndTrack: track?.hwnd ?? 0,
                 dwHoverTime: track?.hoverTime ?? 0 });
             return 1;
         }
-        const record = live(TRACK.get(request, 'hwndTrack'));
+        const record = live(TRACK.get(at, 'hwndTrack'));
         if (!record || record === desktop)
         {
             host.setLastError?.(ERROR_INVALID_WINDOW_HANDLE);
@@ -6261,7 +6315,7 @@ export function createWindowFunctions(host){
         tracking.flags |= asked;
         if ((flags & TME_HOVER) !== 0)
         {
-            const time = TRACK.get(request, 'dwHoverTime');
+            const time = TRACK.get(at, 'dwHoverTime');
             tracking.hoverTime = time === 0 || time === HOVER_DEFAULT ? HOVER_TIME : time;
             armHover(pointer.x, pointer.y);
         }
@@ -6275,7 +6329,7 @@ export function createWindowFunctions(host){
      * that window's client area -- or, on the frame, as a non-client message
      * with the hit code. A key goes to the window with the focus.
      *
-     * @param {import('./messages.js').PostedMessage} message
+     * @param {import('./messages.js').PostedMessage} message  Written over: it is the queue's.
      * @returns {import('./messages.js').PostedMessage | null} null to drop it
      */
     const route = message=>{
@@ -6289,7 +6343,8 @@ export function createWindowFunctions(host){
         if (kind >= WM_KEYFIRST && kind <= WM_KEYLAST)
         {
             const target = focusWindow() || activeWindow();
-            return target === 0 ? message : { ...message, hwnd: target };
+            message.hwnd = target === 0 ? message.hwnd : target;
+            return message;
         }
         if (kind < WM_MOUSEMOVE || kind > WM_MOUSELAST)
         {
@@ -6304,35 +6359,47 @@ export function createWindowFunctions(host){
             // windows by default -- a list scrolls without being clicked
             // first -- to the one holding the mouse while one does, and to
             // the focus over nothing that takes input.
-            const under = captured === 0 ? windowFromPoint(x, y)?.record ?? null : null;
+            const under = captured === 0 ? recordAt(x, y, null, false, false) : null;
             const target = captured !== 0 && live(captured) ? captured
                 : under && (under.style & WS_DISABLED) === 0 ? under.hwnd
                     : focusWindow() || activeWindow();
-            return target === 0 ? message : { ...message, hwnd: target };
+            message.hwnd = target === 0 ? message.hwnd : target;
+            return message;
         }
         if (captured !== 0 && live(captured))
         {
-            const origin = geometry.clientOrigin(windows.get(captured));
-            return { ...message, hwnd: captured,
-                lParam: (((y - origin.y) & 0xffff) << 16 | (x - origin.x) & 0xffff) >>> 0 };
+            return inClient(message, windows.get(captured), x, y);
         }
-        const found = windowFromPoint(x, y);
-        if (!found)
+        const record = recordAt(x, y, null, false, false);
+        if (!record)
         {
             return null;
         }
+        const hit = hitTest(record, x, y);
         // A press activates the window it lands in when the program takes
         // it from the queue -- `mouseActivate` -- not here, where nothing of
         // the program is running to be told.
-        if (found.hit !== HTCLIENT)
+        if (hit !== HTCLIENT)
         {
-            return { ...message, hwnd: found.record.hwnd,
-                message: kind + WM_NCMOUSEMOVE - WM_MOUSEMOVE,
-                wParam: found.hit >>> 0, lParam: ((y & 0xffff) << 16 | x & 0xffff) >>> 0 };
+            message.hwnd = record.hwnd;
+            message.message = kind + WM_NCMOUSEMOVE - WM_MOUSEMOVE;
+            message.wParam = hit >>> 0;
+            message.lParam = ((y & 0xffff) << 16 | x & 0xffff) >>> 0;
+            return message;
         }
-        const origin = geometry.clientOrigin(found.record);
-        return { ...message, hwnd: found.record.hwnd,
-            lParam: (((y - origin.y) & 0xffff) << 16 | (x - origin.x) & 0xffff) >>> 0 };
+        return inClient(message, record, x, y);
+    };
+    /**
+     * A mouse message made one of a window's client area.
+     *
+     * @param {import('./messages.js').PostedMessage} message @param {any} record
+     * @param {number} x @param {number} y  On the screen.
+     */
+    const inClient = (message, record, x, y)=>{
+        const origin = geometry.clientOrigin(record);
+        message.hwnd = record.hwnd;
+        message.lParam = (((y - origin.y) & 0xffff) << 16 | (x - origin.x) & 0xffff) >>> 0;
+        return message;
     };
     host.queue.routeWith?.(route);
 
@@ -6574,13 +6641,40 @@ export function createWindowFunctions(host){
      *
      * @param {any} entry @param {any} filter @param {any} thread @returns {any}
      */
-    const offered = (entry, filter, thread)=>
-        andThen(mouseActivate(entry, thread), (/** @type {boolean} */ keep)=>(keep
-            ? andThen(askCursor(entry, thread), ()=>andThen(
+    const offered = (entry, filter, thread)=>{
+        const keep = mouseActivate(entry, thread);
+        const cursor = !promised(keep) && keep ? askCursor(entry, thread) : undefined;
+        if (promised(keep) || promised(cursor))
+        {
+            return offeredLater(keep, cursor, entry, filter, thread);
+        }
+        if (!keep)
+        {
+            return takeThrough(filter, thread);
+        }
+        const refused = askInputHooks(asClick(entry, true), HC_ACTION, thread);
+        return promised(refused) ? refusedLater(refused, entry, filter, thread)
+            : (refused | 0) !== 0 ? takeThrough(filter, thread) : entry;
+    };
+
+    /**
+     * `offered` where the mouse's activation or the cursor's question waits.
+     *
+     * @param {any} keep @param {any} cursor @param {any} entry @param {any} filter
+     * @param {any} thread @returns {any}
+     */
+    const offeredLater = (keep, cursor, entry, filter, thread)=>
+        andThen(keep, (/** @type {boolean} */ kept)=>(kept
+            ? andThen(cursor ?? askCursor(entry, thread), ()=>andThen(
                 askInputHooks(asClick(entry, true), HC_ACTION, thread),
                 (/** @type {number} */ refused)=>((refused | 0) !== 0
                     ? takeThrough(filter, thread) : entry)))
             : takeThrough(filter, thread)));
+
+    /** Where a hook's answer waits. @param {Promise<number>} answer @param {any} entry
+     * @param {any} filter @param {any} thread @returns {any} */
+    const refusedLater = (answer, entry, filter, thread)=>andThen(answer, refused=>(
+        (refused | 0) !== 0 ? takeThrough(filter, thread) : entry));
 
     /**
      * `takeThrough` once the waiting messages are placed.
@@ -6645,7 +6739,7 @@ export function createWindowFunctions(host){
      * @returns {number | Promise<number>}
      */
     const showGotMessage = (out, remove, thread)=>(!nextHook(WH_GETMESSAGE, thread)
-        ? 0 : callHook(WH_GETMESSAGE, null, [HC_ACTION, remove ? PM_REMOVE : 0, out],
+        ? 0 : callHook(WH_GETMESSAGE, null, [HC_ACTION, remove ? PM_REMOVE : 0, out >>> 0],
             thread));
 
     /**
@@ -6786,7 +6880,7 @@ export function createWindowFunctions(host){
         // lays itself out by: the client area's corner -- on the
         // screen, or in the parent's client area for a child -- if it
         // moved, and its size if that or the window's state changed.
-        const position = message.lParam;
+        const position = messageAddress(message);
         const flags = position === 0 ? 0 : guest.i32(position + L.WINDOWPOS.flags);
         const client = geometry.clientRect(record);
         const parent = isChild(record) ? live(record.parent) : null;
@@ -6826,7 +6920,7 @@ export function createWindowFunctions(host){
                 return procReads(record) ? NFR_UNICODE : NFR_ANSI;
             case WM_NCCALCSIZE: {
                 // The client area inside the frame the style describes.
-                const at = message.lParam;
+                const at = messageAddress(message);
                 if (at !== 0)
                 {
                     const edges = geometry.styleFrame(record);
@@ -6976,7 +7070,7 @@ export function createWindowFunctions(host){
                     ? send(record.parent, WM_CONTEXTMENU, message.wParam, message.lParam, thread)
                     : 0;
             case WM_SETTEXT: {
-                const address = message.lParam;
+                const address = messageAddress(message);
                 record.title = address === 0 ? '' : guest.cstr(address, MAX_WINDOW_TEXT);
                 tell(record);
                 // The caption is drawn again now, and no WM_PAINT is owed for it.
@@ -6989,7 +7083,7 @@ export function createWindowFunctions(host){
             }
             case WM_GETTEXT: {
                 const room = message.wParam >>> 0;
-                const out = message.lParam;
+                const out = messageAddress(message);
                 if (room === 0 || out === 0)
                 {
                     return 0;
@@ -7509,6 +7603,34 @@ export function createWindowFunctions(host){
     // The MDI client: a built-in class whose procedure keeps a frame's document
     // windows, through the window manager's own calls (mdi.js).
     /**
+     * The windows' surfaces as they were last told, bottom to top: asked at every picture, and
+     * made again only where one is another.
+     *
+     * @typedef {{ readonly hwnd: number, readonly rect: Rect, readonly shown: boolean,
+     *     readonly shape: readonly Rect[] }} Surface
+     * @type {Surface[]}
+     */
+    let surfacesNow = [];
+    /** @type {WeakMap<object, Surface>} */
+    const surfaceTold = new WeakMap();
+    /** @type {readonly Rect[]} */
+    const NO_SHAPE = Object.freeze([]);
+    /** @param {any} record @returns {Surface} */
+    const surfaceNow = record=>{
+        const rect = geometry.windowRect(record);
+        const visible = shown(record);
+        const shape = visible ? geometry.shapeRects(record) : NO_SHAPE;
+        const told = surfaceTold.get(record);
+        if (told?.rect === rect && told.shown === visible && told.shape === shape)
+        {
+            return told;
+        }
+        const surface = Object.freeze({ hwnd: record.hwnd, rect, shown: visible, shape });
+        surfaceTold.set(record, surface);
+        return surface;
+    };
+
+    /**
      * DefWindowProc for a message, run on the thread a caller past an await
      * names; a wide message reaches it converted, as DefWindowProcW's does.
      *
@@ -7523,8 +7645,7 @@ export function createWindowFunctions(host){
         {
             return (message >>> 0) === WM_NCCREATE ? 1 : 0;
         }
-        const taken = { hwnd, message,
-            ...messageParams(args[2], args[3], guest.pointerSize) };
+        const taken = { hwnd: hwnd >>> 0, message: message >>> 0, ...messageOf(args, 2, 3) };
         // An ANSI one is in the page already: no routine made for each, where a game has thousands.
         return wide ? toOurs(host, { ...taken, unicode: true },
             text=>defWindowProc(record, text, thread)) : defWindowProc(record, taken, thread);
@@ -7841,18 +7962,24 @@ export function createWindowFunctions(host){
          * keeps, in screen coordinates.
          */
         surfaces: ()=>{
-            /** @type {{ hwnd: number, rect: Rect, shown: boolean, shape: Rect[] }[]} */
-            const out = [];
+            let count = 0;
+            let same = true;
             for (const record of windows.values())
             {
                 if (!record.destroyed && !isChild(record))
                 {
-                    const visible = shown(record);
-                    out.push({ hwnd: record.hwnd, rect: geometry.windowRect(record),
-                        shown: visible, shape: visible ? geometry.shapeRects(record) : [] });
+                    const surface = surfaceNow(record);
+                    same = same && surfacesNow[count] === surface;
+                    if (!same)
+                    {
+                        // The list before may be held by who asked for it.
+                        surfacesNow = [...surfacesNow.slice(0, count), surface];
+                    }
+                    count++;
                 }
             }
-            return out;
+            return surfacesNow.length === count ? surfacesNow
+                : surfacesNow = surfacesNow.slice(0, count);
         },
         windowExists: hwnd=>live(hwnd) !== null,
         shownWindow: hwnd=>{
@@ -8328,10 +8455,10 @@ export function createWindowFunctions(host){
             return 0;
         }
         let asked = 0;
-        if (recipients !== 0)
+        if ((recipients >>> 0) !== 0)
         {
-            asked = guest.u32(recipients);
-            guest.set32(recipients, asked === 0 ? BSM_APPLICATIONS
+            asked = guest.u32(wholeAddress(recipients));
+            guest.set32(wholeAddress(recipients), asked === 0 ? BSM_APPLICATIONS
                 : asked & (BSM_APPLICATIONS | BSM_ALLDESKTOPS));
         }
         if (asked !== 0 && (asked & (BSM_APPLICATIONS | BSM_ALLDESKTOPS)) === 0)
@@ -8382,7 +8509,7 @@ export function createWindowFunctions(host){
      */
     const broadcastEx = (args, unicode)=>{
         const BSF_RETURNHDESK = 0x0200;
-        const info = args[5];
+        const info = wholeAddress(args[5]);
         if ((args[0] & BSF_RETURNHDESK) === 0 || info === 0)
         {
             return broadcastSystem(args, unicode);
@@ -8401,7 +8528,11 @@ export function createWindowFunctions(host){
      * @param {boolean} unicode
      */
     const postTo = (args, unicode)=>{
-        const [target, message, wParam, lParam] = args;
+        const [hwnd, message] = args;
+        const wParam = lowDword(args[2]);
+        const lParam = lowDword(args[3]);
+        const wide = wideOf(args, 2, 3);
+        const target = wholeAddress(hwnd);
         if (target === HWND_BROADCAST)
         {
             for (const each of broadcastTargets())
@@ -8409,11 +8540,11 @@ export function createWindowFunctions(host){
                 if (live(each))
                 {
                     host.queue.post({ hwnd: each, message, wParam, lParam,
-                        ...unicode ? { unicode } : {} });
+                        ...unicode ? { unicode } : {}, ...wide ? { wide } : {} });
                 }
                 else
                 {
-                    directory.post(processId, each, message, wParam, lParam);
+                    directory.post(processId, each, message, wParam, lParam, wide);
                 }
             }
             return 1;
@@ -8425,12 +8556,12 @@ export function createWindowFunctions(host){
         {
             // Or it is another process's, which takes it into the queue of
             // the thread that made it.
-            return directory.post(processId, target, message, wParam, lParam) ? 1 : 0;
+            return directory.post(processId, target, message, wParam, lParam, wide) ? 1 : 0;
         }
         // No window is a message for the poster's own thread, as
         // PostThreadMessage to itself would post it.
-        host.queue.post({ hwnd: target, message, wParam, lParam, ...unicode ? { unicode } : {},
-            ...target === 0 ? { thread: threadIdOf(host.callerThread?.()) } : {} });
+        host.queue.post({ hwnd: target, message, wParam, lParam, unicode, wide,
+            thread: target === 0 ? threadIdOf(host.callerThread?.()) : undefined });
         return 1;
     };
 
@@ -8516,12 +8647,12 @@ export function createWindowFunctions(host){
                 parent: record.parent ?? 0, owner: record.owner ?? 0,
                 style: record.style >>> 0 } : null;
         },
-        post: (hwnd, message, wParam, lParam)=>{
+        post: (hwnd, message, wParam, lParam, wide)=>{
             if (!live(hwnd))
             {
                 return false;
             }
-            host.queue.post({ hwnd, message, wParam, lParam });
+            host.queue.post({ hwnd, message, wParam, lParam, ...wide ? { wide } : {} });
             return true;
         },
         send: receiveElsewhere,
@@ -8537,6 +8668,7 @@ export function createWindowFunctions(host){
      */
     const notify = (args, unicode)=>{
         const [hwnd, message, wParam, lParam] = args;
+        const wide = wideOf(args, 2, 3);
         if ((hwnd >>> 0) !== HWND_BROADCAST && !live(hwnd)
             && !directory.describe(hwnd, processId))
         {
@@ -8544,7 +8676,7 @@ export function createWindowFunctions(host){
             return 0;
         }
         return andThen(sendAcross(hwnd, message, wParam, lParam, host.callerThread?.(), unicode,
-            { kind: ISMEX_NOTIFY }), ()=>1);
+            { kind: ISMEX_NOTIFY, ...wide ? { wide } : {} }), ()=>1);
     };
 
     /**
@@ -8555,6 +8687,7 @@ export function createWindowFunctions(host){
      */
     const sendWithCallback = (args, unicode)=>{
         const [hwnd, message, wParam, lParam, callback, data] = args;
+        const wide = wideOf(args, 2, 3);
         const record = live(hwnd);
         if (!record)
         {
@@ -8567,11 +8700,12 @@ export function createWindowFunctions(host){
         if (owner !== null && self !== null && owner !== self)
         {
             return sendAcross(hwnd, message, wParam, lParam, thread, unicode,
-                { kind: ISMEX_CALLBACK, callback, data });
+                { kind: ISMEX_CALLBACK, callback, data: data >>> 0,
+                    ...wide ? { wide } : {} });
         }
-        return andThen(sendWhole(hwnd, message, wParam, lParam, thread, unicode), result=>
-            andThen(callback !== 0 && host.call
-                ? host.call(callback, [record.hwnd, message, data, result],
+        return andThen(send(hwnd, message, wParam, lParam, thread, unicode, wide), result=>
+            andThen((callback >>> 0) !== 0 && host.call
+                ? host.call(callback, [record.hwnd, message >>> 0, data >>> 0, result],
                     thread)
                 : 0, ()=>1));
     };
@@ -8589,7 +8723,9 @@ export function createWindowFunctions(host){
      * @param {boolean} unicode
      */
     const postToThread = (args, unicode)=>{
-        const [id, message, wParam, lParam] = args;
+        const [thread, message, wParam, lParam] = args;
+        const wide = wideOf(args, 2, 3);
+        const id = wholeAddress(thread);
         const known = host.threadExists ? host.threadExists(id) : id !== 0;
         if (!known)
         {
@@ -8597,7 +8733,7 @@ export function createWindowFunctions(host){
             return 0;
         }
         host.queue.post({ hwnd: 0, message, wParam, lParam, thread: id,
-            ...unicode ? { unicode } : {} });
+            ...unicode ? { unicode } : {}, ...wide ? { wide } : {} });
         return 1;
     };
 
@@ -8631,8 +8767,8 @@ export function createWindowFunctions(host){
             }
         }
         filter.hwnd = windowFilter(args[1]);
-        filter.first = args[2];
-        filter.last = args[3];
+        filter.first = args[2] >>> 0;
+        filter.last = args[3] >>> 0;
         filter.remove = (args[4] & PM_REMOVE) !== 0;
         filter.thread = threadIdOf(thread);
         // Dispatch sent messages before looking for posted ones. Either
@@ -8744,7 +8880,7 @@ export function createWindowFunctions(host){
         }
         // Taken all the same, with nowhere to put it (msg.c: "PeekMessage
         // (NULL) fails, but still removes the message").
-        if (host.canWrite?.(out, L.MSG.SIZE) === false)
+        if (host.canWrite?.(out >>> 0, L.MSG.SIZE) === false)
         {
             host.setLastError?.(ERROR_NOACCESS);
             return 0;
@@ -8752,6 +8888,61 @@ export function createWindowFunctions(host){
         writeMessage(guest, out, retrieved(taken, unicode), L);
         const answer = showGotMessage(out, remove, thread);
         return promised(answer) ? afterHooks(answer, 1) : 1;
+    };
+
+    /** What kernel32 is asked of MsgWaitForMultipleObjects's handles, one list for all: it is
+     * read before the wait begins. */
+    const ofObjects = [0, 0, 0, 0];
+
+    /** @param {number[]} args  MsgWaitForMultipleObjects's @param {number} milliseconds */
+    const askObjects = (args, milliseconds)=>{
+        if ((args[0] >>> 0) === 0)
+        {
+            return WAIT_TIMEOUT;
+        }
+        ofObjects[0] = args[0] >>> 0;
+        ofObjects[1] = args[1];
+        ofObjects[2] = args[2];
+        ofObjects[3] = milliseconds;
+        return host.waitForObjects ? host.waitForObjects(ofObjects) : WAIT_FAILED;
+    };
+
+    /**
+     * What MsgWaitForMultipleObjects answers now, or null while it goes on.
+     *
+     * @param {number[]} args @param {number | null} waiter
+     * @returns {any}
+     */
+    const messageOrObject = (args, waiter)=>{
+        const total = args[0] >>> 0;
+        const input = ((args[5] ? host.queue.waiting(waiter) : host.queue.news(waiter))
+            & wholeAddress(args[4])) !== 0;
+        if (args[2] !== 0 && total > 0)
+        {
+            const all = input ? askObjects(args, 0) : WAIT_TIMEOUT;
+            return all === WAIT_TIMEOUT ? null : all;
+        }
+        const polled = askObjects(args, 0);
+        return polled !== WAIT_TIMEOUT ? polled : input ? WAIT_OBJECT_0 + total : null;
+    };
+
+    /** The same asked every turn until it answers or its time is out.
+     * @param {number[]} args @param {number | null} waiter @param {number} wait */
+    const waitForMessage = async(args, waiter, wait)=>{
+        const deadline = wait === INFINITE ? null : fromNow(wait);
+        for (;;)
+        {
+            if (deadline !== null && (host.now?.() ?? 0) >= deadline)
+            {
+                return WAIT_TIMEOUT;
+            }
+            await host.idle();
+            const answer = messageOrObject(args, waiter);
+            if (answer !== null)
+            {
+                return answer;
+            }
+        }
     };
 
     /**
@@ -8774,7 +8965,7 @@ export function createWindowFunctions(host){
         }
         const thread = host.callerThread?.();
         hasQueue(thread);
-        const wanted = { hwnd: filter, first: filterMin, last: filterMax,
+        const wanted = { hwnd: filter, first: filterMin >>> 0, last: filterMax >>> 0,
             remove: true, thread: threadIdOf(thread), program: true };
         const next = ()=>andThen(receiveSent(thread), ()=>takeThrough(wanted, thread));
         /** @param {any} entry */
@@ -8964,7 +9155,7 @@ export function createWindowFunctions(host){
         CallMsgFilter: {
             text: true,
             sig: 'BOOL CallMsgFilter(LPMSG lpMsg, int nCode)',
-            handler: ([msg, code])=>msgFilter(msg, code, host.callerThread?.()),
+            handler: ([msg, code])=>msgFilter(wholeAddress(msg), code | 0, host.callerThread?.()),
         },
 
         /**
@@ -8992,7 +9183,7 @@ export function createWindowFunctions(host){
             text: true,
             sig: 'BOOL UnregisterClass(LPCTSTR lpClassName, HINSTANCE hInstance)',
             handler: ([className, instance], text)=>unregister(className, text,
-                instance),
+                wholeAddress(instance)),
         },
 
         /** The class's atom, which is what Windows answers for the BOOL. */
@@ -9032,8 +9223,8 @@ export function createWindowFunctions(host){
             sig: 'HWND FindWindowEx(HWND hWndParent, HWND hWndChildAfter, LPCTSTR lpszClass, '
                 + 'LPCTSTR lpszWindow)',
             handler: ([parent, after, className, windowName], text)=>
-                findWindow(parent, after, className,
-                    windowName, text),
+                findWindow(parent >>> 0, after >>> 0, wholeAddress(className),
+                    wholeAddress(windowName), text),
         },
 
         /**
@@ -9044,7 +9235,7 @@ export function createWindowFunctions(host){
             text: true,
             sig: 'HWND FindWindow(LPCTSTR lpClassName, LPCTSTR lpWindowName)',
             handler: ([className, windowName], text)=>
-                findWindow(0, 0, className, windowName, text),
+                findWindow(0, 0, wholeAddress(className), wholeAddress(windowName), text),
         },
 
         /**
@@ -9106,7 +9297,7 @@ export function createWindowFunctions(host){
             /** @param {number[]} args */
             handler: ([hwnd, cmdShow])=>{
                 const record = live(hwnd);
-                return record ? showWindow(record, cmdShow) : 0;
+                return record ? showWindow(record, cmdShow | 0) : 0;
             },
         },
 
@@ -9120,7 +9311,7 @@ export function createWindowFunctions(host){
             /** @param {number[]} args */
             handler: ([hwnd, cmdShow])=>{
                 const record = live(hwnd);
-                return record ? showWindow(record, cmdShow) : 0;
+                return record ? showWindow(record, cmdShow | 0) : 0;
             },
         },
 
@@ -9199,13 +9390,14 @@ export function createWindowFunctions(host){
             sig: 'BOOL FlashWindowEx(PFLASHWINFO pfwi)',
             /** @param {number[]} args */
             handler: ([info])=>{
-                if (info === 0 || FLASH.get(info, 'cbSize') !== FLASH.SIZE)
+                const at = wholeAddress(info);
+                if (at === 0 || FLASH.get(at, 'cbSize') !== FLASH.SIZE)
                 {
                     host.setLastError?.(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                const caption = (FLASH.get(info, 'dwFlags') & FLASHW_CAPTION) !== 0;
-                return table.FlashWindow.handler([FLASH.get(info, 'hwnd'), caption ? 1 : 0]);
+                const caption = (FLASH.get(at, 'dwFlags') & FLASHW_CAPTION) !== 0;
+                return table.FlashWindow.handler([FLASH.get(at, 'hwnd'), caption ? 1 : 0]);
             },
         },
 
@@ -9225,7 +9417,7 @@ export function createWindowFunctions(host){
                     return 0;
                 }
                 const size = geometry.clientSize(record);
-                writeRect(guest, out, { left: 0, top: 0, right: size.width, bottom: size.height });
+                writeSides(guest, out, 0, 0, size.width, size.height);
                 return 1;
             },
         },
@@ -9262,9 +9454,10 @@ export function createWindowFunctions(host){
                     host.setLastError?.(ERROR_INVALID_WINDOW_HANDLE);
                     return 0;
                 }
-                const control = object === OBJID_CLIENT;
-                if (out === 0 || guest.u32(out) !== SCROLLBARINFO_SIZE
-                    || (!control && object !== OBJID_VSCROLL && object !== OBJID_HSCROLL)
+                const id = object | 0;
+                const control = id === OBJID_CLIENT;
+                if (wholeAddress(out) === 0 || guest.u32(out) !== SCROLLBARINFO_SIZE
+                    || (!control && id !== OBJID_VSCROLL && id !== OBJID_HSCROLL)
                     || (control && String(record.className).toLowerCase() !== 'scrollbar'))
                 {
                     host.setLastError?.(ERROR_INVALID_PARAMETER);
@@ -9272,7 +9465,7 @@ export function createWindowFunctions(host){
                 }
                 const window = geometry.windowRect(record);
                 const vertical = control ? (record.style & SBS_VERT_STYLE) !== 0
-                    : object === OBJID_VSCROLL;
+                    : id === OBJID_VSCROLL;
                 const local = control
                     ? { left: 0, top: 0, right: record.width, bottom: record.height }
                     : scrollBarRect(record, vertical);
@@ -9319,11 +9512,11 @@ export function createWindowFunctions(host){
                 const readsWide = own
                     ? own === controlProcedures['#32770'] && record.unicode === true
                     : procReads(record);
-                if (readsWide !== text.wide && !host.allocate && string !== 0)
+                if (readsWide !== text.wide && !host.allocate && wholeAddress(string) !== 0)
                 {
                     return 0;
                 }
-                return andThen(sendAcross(record.hwnd, WM_SETTEXT, 0, string,
+                return andThen(sendAcross(record.hwnd, WM_SETTEXT, 0, wholeAddress(string),
                     host.callerThread?.(), text.wide), ()=>1);
             },
         },
@@ -9343,9 +9536,10 @@ export function createWindowFunctions(host){
             sig: 'int GetWindowText(HWND hWnd, LPTSTR lpString, int nMaxCount)',
             handler: ([hwnd, out, maxCount], text)=>{
                 const record = live(hwnd);
+                const room = maxCount | 0;
                 const elsewhere = record ? null : directory.describe(hwnd, processId);
                 // No buffer is no text, whatever count comes with it.
-                if (!(record || elsewhere) || maxCount <= 0 || !emptied(out, text.unit))
+                if (!(record || elsewhere) || room <= 0 || !emptied(out, text.unit))
                 {
                     return 0;
                 }
@@ -9353,9 +9547,9 @@ export function createWindowFunctions(host){
                 // Windows reads one without sending it anything.
                 if (elsewhere || ownedElsewhere(record))
                 {
-                    return text.write(out, (elsewhere ?? record).title, maxCount);
+                    return text.write(wholeAddress(out), (elsewhere ?? record).title, room);
                 }
-                return askText(record.hwnd, WM_GETTEXT, maxCount, out, text);
+                return askText(record.hwnd, WM_GETTEXT, room, wholeAddress(out), text);
             },
         },
 
@@ -9385,11 +9579,12 @@ export function createWindowFunctions(host){
             /** @param {number[]} args */
             handler: ([hwnd, out, maxCount])=>{
                 const record = live(hwnd);
-                if (!record || maxCount <= 0 || out === 0)
+                const room = maxCount | 0;
+                if (!record || room <= 0 || wholeAddress(out) === 0)
                 {
                     return 0;
                 }
-                return guest.W.write(out, record.title, maxCount);
+                return guest.W.write(wholeAddress(out), record.title, room);
             },
         },
 
@@ -9492,12 +9687,12 @@ export function createWindowFunctions(host){
             /** @param {number[]} args */
             handler: ([hwnd, affinity])=>{
                 const record = live(hwnd);
-                if (!record || ![0, 1, 0x11].includes(affinity))
+                if (!record || ![0, 1, 0x11].includes(affinity >>> 0))
                 {
                     host.setLastError?.(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                record.displayAffinity = affinity;
+                record.displayAffinity = affinity >>> 0;
                 return 1;
             },
         },
@@ -9506,12 +9701,12 @@ export function createWindowFunctions(host){
             /** @param {number[]} args */
             handler: ([hwnd, out])=>{
                 const record = live(hwnd);
-                if (!record || out === 0)
+                if (!record || (out >>> 0) === 0)
                 {
                     host.setLastError?.(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                guest.setBytes(out,
+                guest.setBytes(wholeAddress(out),
                     new Uint8Array(Uint32Array.of(record.displayAffinity ?? 0).buffer));
                 return 1;
             },
@@ -9528,7 +9723,7 @@ export function createWindowFunctions(host){
                     host.setLastError?.(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                record.layered = { key, alpha: alpha & 0xff, flags };
+                record.layered = { key: key >>> 0, alpha: alpha & 0xff, flags: flags >>> 0 };
                 const was = record.layeredBy;
                 record.layeredBy = 'attributes';
                 // From a picture of its own (or none) to the system drawing
@@ -9555,22 +9750,22 @@ export function createWindowFunctions(host){
                     return 0;
                 }
                 const layered = record.layered;
-                if (key !== 0)
+                if ((key >>> 0) !== 0)
                 {
                     const bytes = new Uint8Array(4);
                     new DataView(bytes.buffer).setUint32(0, layered?.key ?? 0, true);
-                    guest.setBytes(key, bytes);
+                    guest.setBytes(wholeAddress(key), bytes);
                 }
-                if (alpha !== 0)
+                if ((alpha >>> 0) !== 0)
                 {
-                    guest.setBytes(alpha,
+                    guest.setBytes(wholeAddress(alpha),
                         new Uint8Array([(layered?.alpha ?? 0) & 0xff]));
                 }
-                if (flags !== 0)
+                if ((flags >>> 0) !== 0)
                 {
                     const bytes = new Uint8Array(4);
                     new DataView(bytes.buffer).setUint32(0, layered?.flags ?? 0, true);
-                    guest.setBytes(flags, bytes);
+                    guest.setBytes(wholeAddress(flags), bytes);
                 }
                 return 1;
             },
@@ -9611,21 +9806,21 @@ export function createWindowFunctions(host){
                     host.divergence?.('UpdateLayeredWindow', 'a layered window\'s alpha and colour'
                         + ' key are drawn opaque: its surface shows nothing behind it');
                 }
-                const [x, y] = at === 0 ? [0, 0]
+                const [x, y] = wholeAddress(at) === 0 ? [0, 0]
                     : [guest.u32(at) | 0, guest.u32(at + 4) | 0];
-                const [width, height] = size === 0 ? [0, 0]
+                const [width, height] = wholeAddress(size) === 0 ? [0, 0]
                     : [guest.u32(size) | 0, guest.u32(size + 4) | 0];
-                const keep = (at === 0 ? SWP_NOMOVE : 0)
-                    | (size === 0 ? SWP_NOSIZE : 0);
+                const keep = (wholeAddress(at) === 0 ? SWP_NOMOVE : 0)
+                    | (wholeAddress(size) === 0 ? SWP_NOSIZE : 0);
                 const placed = keep === (SWP_NOMOVE | SWP_NOSIZE) ? 1 : /** @type {any} */ (table)
                     .SetWindowPos.handler([hwnd, 0, x, y, width, height,
                         keep | SWP_NOZORDER | SWP_NOACTIVATE]);
                 return andThen(placed, ()=>{
-                    if (source === 0)
+                    if ((source >>> 0) === 0)
                     {
                         return 1;
                     }
-                    const [sx, sy] = from === 0 ? [0, 0]
+                    const [sx, sy] = wholeAddress(from) === 0 ? [0, 0]
                         : [guest.u32(from) | 0, guest.u32(from + 4) | 0];
                     const box = geometry.windowRect(record);
                     const t = /** @type {any} */ (table);
@@ -9651,8 +9846,9 @@ export function createWindowFunctions(host){
             /** @param {number[]} args */
             handler: ([hwnd, index])=>{
                 const record = windowNamed(hwnd);
-                return record && index >= 0 && index + 2 <= record.extra.byteLength
-                    ? record.extra.getUint16(index, true)
+                const at = index | 0;
+                return record && at >= 0 && at + 2 <= record.extra.byteLength
+                    ? record.extra.getUint16(at, true)
                     : 0;
             },
         },
@@ -9662,12 +9858,13 @@ export function createWindowFunctions(host){
             /** @param {number[]} args */
             handler: ([hwnd, index, value])=>{
                 const record = windowNamed(hwnd);
-                if (!record || index < 0 || index + 2 > record.extra.byteLength)
+                const at = index | 0;
+                if (!record || at < 0 || at + 2 > record.extra.byteLength)
                 {
                     return 0;
                 }
-                const previous = record.extra.getUint16(index, true);
-                record.extra.setUint16(index, value & 0xffff, true);
+                const previous = record.extra.getUint16(at, true);
+                record.extra.setUint16(at, value & 0xffff, true);
                 return previous;
             },
         },
@@ -9691,28 +9888,30 @@ export function createWindowFunctions(host){
             sig: 'HHOOK SetWindowsHookEx(int idHook, HOOKPROC lpfn, HINSTANCE hmod, '
                 + 'DWORD dwThreadId)',
             handler: ([type, proc, module, thread])=>{
-                if (type < WH_MIN || type > WH_MAX)
+                const kind = type | 0;
+                if (kind < WH_MIN || kind > WH_MAX)
                 {
                     host.setLastError?.(ERROR_INVALID_HOOK_FILTER);
                     return 0;
                 }
-                if (proc === 0)
+                if (wholeAddress(proc) === 0)
                 {
                     host.setLastError?.(ERROR_INVALID_FILTER_PROC);
                     return 0;
                 }
-                if (thread === 0 && module === 0 && type !== WH_KEYBOARD_LL
-                    && type !== WH_MOUSE_LL)
+                if ((thread >>> 0) === 0 && wholeAddress(module) === 0 && kind !== WH_KEYBOARD_LL
+                    && kind !== WH_MOUSE_LL)
                 {
                     host.setLastError?.(ERROR_HOOK_NEEDS_HMOD);
                     return 0;
                 }
-                if (thread !== 0 && GLOBAL_ONLY_HOOKS.includes(type))
+                if ((thread >>> 0) !== 0 && GLOBAL_ONLY_HOOKS.includes(kind))
                 {
                     host.setLastError?.(ERROR_GLOBAL_ONLY_HOOK);
                     return 0;
                 }
-                const hook = { handle: 0, type, proc, thread,
+                const hook = { handle: 0, type: type | 0, proc: wholeAddress(proc),
+                    thread: thread >>> 0,
                     owner: threadIdOf(host.callerThread?.()) };
                 hook.handle = host.handles.open('hook', hook);
                 hooks.push(hook);
@@ -9747,8 +9946,8 @@ export function createWindowFunctions(host){
             /** @param {number[]} args */
             handler: ([type, proc])=>{
                 const id = threadIdOf(host.callerThread?.());
-                const hook = [...hooks].reverse().find(each=>each.type === type
-                    && each.proc === proc && (id === null || each.thread === id));
+                const hook = [...hooks].reverse().find(each=>each.type === (type | 0)
+                    && each.proc === wholeAddress(proc) && (id === null || each.thread === id));
                 return hook ? table.UnhookWindowsHookEx.handler([hook.handle]) : 0;
             },
         },
@@ -9758,14 +9957,14 @@ export function createWindowFunctions(host){
             sig: 'BOOL UnhookWindowsHookEx(HHOOK hhk)',
             /** @param {number[]} args */
             handler: ([handle])=>{
-                const at = hooks.findIndex(hook=>hook.handle === handle);
+                const at = hooks.findIndex(hook=>hook.handle === (handle >>> 0));
                 if (at < 0)
                 {
                     host.setLastError?.(ERROR_INVALID_HOOK_HANDLE);
                     return 0;
                 }
                 hooks.splice(at, 1);
-                host.handles.close(handle);
+                host.handles.close(handle >>> 0);
                 return 1;
             },
         },
@@ -9777,9 +9976,19 @@ export function createWindowFunctions(host){
         CallNextHookEx: {
             sig: 'LRESULT CallNextHookEx(HHOOK hhk, int nCode, WPARAM wParam, LPARAM lParam)',
             /** @param {number[]} args */
-            handler: ([handle, ...passed])=>{
-                const hook = hooks.find(each=>each.handle === handle);
-                return hook ? callHook(hook.type, hook.handle, passed, host.callerThread?.()) : 0;
+            handler: args=>{
+                const [handle, code] = args;
+                const hook = hooks.find(each=>each.handle === (handle >>> 0));
+                if (!hook)
+                {
+                    return 0;
+                }
+                // The next hook is handed what this one passed on, whole: at
+                // 64 bits an LPARAM that names a structure past 2 GiB is not
+                // its dword widened by sign (decision A63 is the dword's case).
+                const passed = /** @type {number[]} */ (
+                    [code, forwarded(args, 2), forwarded(args, 3, true)]);
+                return callHook(hook.type, hook.handle, passed, host.callerThread?.());
             },
         },
 
@@ -9797,15 +10006,17 @@ export function createWindowFunctions(host){
             /** @param {number[]} args */
             handler: ([from, to, attach])=>{
                 hasQueue(host.callerThread?.());
+                const one = from >>> 0;
+                const other = to >>> 0;
                 const exists = (/** @type {number} */ id)=>(host.threadExists
                     ? host.threadExists(id) : id !== 0);
-                if (from === to || !exists(from) || !exists(to)
-                    || !queueing.has(from) || !queueing.has(to))
+                if (one === other || !exists(one) || !exists(other)
+                    || !queueing.has(one) || !queueing.has(other))
                 {
                     host.setLastError?.(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                for (const [a, b] of [[from, to], [to, from]])
+                for (const [a, b] of [[one, other], [other, one]])
                 {
                     const joined = attachedInput.get(a) ?? new Set();
                     if (attach !== 0)
@@ -9965,10 +10176,11 @@ export function createWindowFunctions(host){
             sig: 'DWORD GetQueueStatus(UINT flags)',
             /** @param {number[]} args */
             handler: ([flags])=>{
+                const mask = flags >>> 0;
                 hasQueue(host.callerThread?.());
                 const { inQueue, changed } = host.queue.status(
-                    threadIdOf(host.callerThread?.()), flags);
-                return (((inQueue & flags) << 16) | (changed & flags)) >>> 0;
+                    threadIdOf(host.callerThread?.()), mask);
+                return (((inQueue & mask) << 16) | (changed & mask)) >>> 0;
             },
         },
 
@@ -9990,7 +10202,7 @@ export function createWindowFunctions(host){
             sig: 'VOID PostQuitMessage(int nExitCode)',
             /** @param {number[]} args */
             handler: ([code])=>{
-                host.queue.postQuit(code, threadIdOf(host.callerThread?.()));
+                host.queue.postQuit(code | 0, threadIdOf(host.callerThread?.()));
                 return 0; // void: the guest reads nothing back
             },
         },
@@ -10046,85 +10258,42 @@ export function createWindowFunctions(host){
                 + 'BOOL fWaitAll, DWORD dwMilliseconds, DWORD dwWakeMask)',
             noRoom: -1,
             /** @param {number[]} args */
-            handler: ([count, handles, waitAll, timeout, wakeMask, inputAvailable, alertable])=>{
+            handler: args=>{
+                const [count, handles, waitAll, timeout, , , alertable] = args;
+                const total = count >>> 0;
+                const wait = wholeAddress(timeout);
                 const waiter = threadIdOf(host.callerThread?.());
                 hasQueue(host.callerThread?.());
-                const input = ()=>((inputAvailable
-                    ? host.queue.waiting(waiter) : host.queue.news(waiter)) & wakeMask) !== 0;
-                /** @param {number} milliseconds */
-                const askHandles = milliseconds=>{
-                    if (count === 0)
-                    {
-                        return WAIT_TIMEOUT;
-                    }
-                    return host.waitForObjects
-                        ? host.waitForObjects([count, handles, waitAll, milliseconds])
-                        : WAIT_FAILED;
-                };
-                /** @returns {any} what the wait answers now, or null while it goes on */
-                const settle = ()=>{
-                    if (waitAll !== 0 && count > 0)
-                    {
-                        if (!input())
-                        {
-                            return null;
-                        }
-                        const all = askHandles(0);
-                        return all === WAIT_TIMEOUT ? null : all;
-                    }
-                    const polled = askHandles(0);
-                    if (polled !== WAIT_TIMEOUT)
-                    {
-                        return polled;
-                    }
-                    return input() ? WAIT_OBJECT_0 + count : null;
-                };
-
-                const settled = settle();
+                const settled = messageOrObject(args, waiter);
                 if (settled !== null)
                 {
                     return settled;
                 }
-                if (timeout === 0)
+                if (wait === 0)
                 {
                     return WAIT_TIMEOUT;
                 }
-                if (count > 0 && (alertable || !pollable(handles, count)))
+                if (total > 0 && (alertable || !pollable(wholeAddress(handles), total)))
                 {
                     // Kernel32's to hold. Waiting for any, input to the thread
                     // ends it too: a message another process sends while this
                     // thread waits for that process to end (Wine's opengl32
                     // test_other_process_parent) left both waiting.
                     if (!alertable && waitAll === 0 && host.waitForObjectsOrInput
-                        && waiter !== null && count < MAXIMUM_WAIT_OBJECTS)
+                        && waiter !== null && total < MAXIMUM_WAIT_OBJECTS)
                     {
                         let slot = kernelWaits.get(waiter);
                         if (!slot)
                         {
-                            slot = { mask: wakeMask };
+                            slot = { mask: 0 };
                             kernelWaits.set(waiter, slot);
                         }
-                        slot.mask = wakeMask;
-                        return host.waitForObjectsOrInput([count, handles, timeout], waiter, slot);
+                        slot.mask = wholeAddress(args[4]);
+                        return host.waitForObjectsOrInput([total, handles, wait], waiter, slot);
                     }
-                    return askHandles(timeout);
+                    return askObjects(args, wait);
                 }
-                const deadline = timeout === INFINITE ? null : fromNow(timeout);
-                return (async()=>{
-                    for (;;)
-                    {
-                        if (deadline !== null && (host.now?.() ?? 0) >= deadline)
-                        {
-                            return WAIT_TIMEOUT;
-                        }
-                        await host.idle();
-                        const answer = settle();
-                        if (answer !== null)
-                        {
-                            return answer;
-                        }
-                    }
-                })();
+                return waitForMessage(args, waiter, wait);
             },
         },
 
@@ -10167,7 +10336,12 @@ export function createWindowFunctions(host){
         TranslateMessage: {
             sig: 'BOOL TranslateMessage(const MSG *lpMsg)',
             /** @param {number[]} args */
-            handler: ([msg])=>translate(readMessage(guest, msg, L)),
+            handler: ([msg])=>{
+                // Most messages are no key's: those are told by their number, none read.
+                const at = wholeAddress(msg);
+                return KEY_MESSAGES.has(guest.u32(at + L.MSG.message))
+                    ? translate(readMessage(guest, msg, L)) : 0;
+            },
         },
 
         /**
@@ -10186,9 +10360,9 @@ export function createWindowFunctions(host){
                 const [parent, callback] = args;
                 // The context is the program's alone: whole to its routine.
                 // (a bigint among a callback's arguments is the bridge's to widen)
-                const lParam = /** @type {number} */ (args[2]);
+                const lParam = /** @type {number} */ (forwarded(args, 2, true));
                 const call = host.call;
-                if (!call || callback === 0)
+                if (!call || (callback >>> 0) === 0)
                 {
                     return 0;
                 }
@@ -10197,7 +10371,7 @@ export function createWindowFunctions(host){
                 const descendants = of=>[...windows.values()]
                     .filter(record=>!record.destroyed && record.parent === of)
                     .flatMap(record=>[record.hwnd, ...descendants(record.hwnd)]);
-                const listed = descendants(parent);
+                const listed = descendants(parent >>> 0);
                 return (async()=>{
                     for (const hwnd of listed)
                     {
@@ -10224,9 +10398,9 @@ export function createWindowFunctions(host){
                 const [callback] = args;
                 // The context is the program's alone: whole to its routine.
                 // (a bigint among a callback's arguments is the bridge's to widen)
-                const lParam = /** @type {number} */ (args[1]);
+                const lParam = /** @type {number} */ (forwarded(args, 1, true));
                 const call = host.call;
-                if (!call || callback === 0)
+                if (!call || (callback >>> 0) === 0)
                 {
                     host.setLastError?.(ERROR_INVALID_PARAMETER);
                     return 0;
@@ -10279,9 +10453,9 @@ export function createWindowFunctions(host){
                 const children = (flags & SW_SCROLLCHILDREN) !== 0;
                 const size = geometry.clientSize(record);
                 const client = { left: 0, top: 0, right: size.width, bottom: size.height };
-                const scroll = scrollRect === 0 ? client
+                const scroll = wholeAddress(scrollRect) === 0 ? client
                     : readRect(guest, scrollRect);
-                const clip = clipRect === 0 ? client : readRect(guest, clipRect);
+                const clip = wholeAddress(clipRect) === 0 ? client : readRect(guest, clipRect);
                 const origin = geometry.clientRect(record);
                 const shownPart = geometry.visibleClientRect(record);
                 const visible = !shown(record) || frozen(record) || isEmpty(shownPart) ? []
@@ -10296,10 +10470,10 @@ export function createWindowFunctions(host){
                     draw?.clip?.(hdc, visible);
                 }
                 const { changed, uncovered } = scrollPixels(hdc, visible, scroll, clip,
-                    dx, dy);
+                    dx | 0, dy | 0);
                 paint.endPaint(record, hdc);
                 const owed = intersectAreas(paint.updateOf(record), changed);
-                const carried = intersectAreas(offsetArea(owed, dx, dy), [clip]);
+                const carried = intersectAreas(offsetArea(owed, dx | 0, dy | 0), [clip]);
                 if (carried.length > 0)
                 {
                     paint.invalidate(record, carried, record.erase === true, 'none');
@@ -10315,8 +10489,8 @@ export function createWindowFunctions(host){
                 // of it is to be redrawn but what the scroll left.
                 /** @param {number} at @returns {number | Promise<number>} */
                 const move = at=>(at >= taken.length ? 0
-                    : andThen(placeWindow([taken[at].hwnd, 0, taken[at].x + dx,
-                        taken[at].y + dy, 0, 0, 0x0001 | 0x0004 | 0x0008 | 0x0010 | 0x0100],
+                    : andThen(placeWindow([taken[at].hwnd, 0, taken[at].x + (dx | 0),
+                        taken[at].y + (dy | 0), 0, 0, 0x0001 | 0x0004 | 0x0008 | 0x0010 | 0x0100],
                     thread), ()=>move(at + 1)));
                 return andThen(move(0), ()=>{
                     if ((flags & SW_INVALIDATE) !== 0 && uncovered.length > 0)
@@ -10340,7 +10514,7 @@ export function createWindowFunctions(host){
             handler: ([hwnd, dx, dy, scrollRect, clipRect])=>
                 andThen((/** @type {any} */ (table)).ScrollWindowEx.handler([hwnd, dx, dy,
                     scrollRect, clipRect, 0, 0,
-                    0x0002 | 0x0004 | (scrollRect === 0 ? 0x0001 : 0)]),
+                    0x0002 | 0x0004 | (wholeAddress(scrollRect) === 0 ? 0x0001 : 0)]),
                 (/** @type {number} */ kind)=>(kind !== REGION_ERROR ? 1 : 0)),
         },
 
@@ -10355,16 +10529,16 @@ export function createWindowFunctions(host){
                 + 'const RECT *lprcClip, HRGN hrgnUpdate, LPRECT lprcUpdate)',
             /** @param {number[]} args */
             handler: ([hdc, dx, dy, scrollRect, clipRect, region, updateRect])=>{
-                if (hdc === 0)
+                if ((hdc >>> 0) === 0)
                 {
                     return 0;
                 }
-                const visible = draw?.area?.(hdc) ?? [];
+                const visible = draw?.area?.(hdc >>> 0) ?? [];
                 const all = boundsOf(visible);
-                const scroll = scrollRect === 0 ? all : readRect(guest, scrollRect);
-                const clip = clipRect === 0 ? all : readRect(guest, clipRect);
-                const { uncovered } = scrollPixels(hdc, visible, scroll, clip,
-                    dx, dy);
+                const scroll = wholeAddress(scrollRect) === 0 ? all : readRect(guest, scrollRect);
+                const clip = wholeAddress(clipRect) === 0 ? all : readRect(guest, clipRect);
+                const { uncovered } = scrollPixels(hdc >>> 0, visible, scroll, clip,
+                    dx | 0, dy | 0);
                 handScrollBack(uncovered, region, updateRect);
                 return 1;
             },
@@ -10384,9 +10558,9 @@ export function createWindowFunctions(host){
                 const [threadId, callback] = args;
                 // The context is the program's alone: whole to its routine.
                 // (a bigint among a callback's arguments is the bridge's to widen)
-                const lParam = /** @type {number} */ (args[2]);
+                const lParam = /** @type {number} */ (forwarded(args, 2, true));
                 const call = host.call;
-                if (!call || callback === 0)
+                if (!call || (callback >>> 0) === 0)
                 {
                     host.setLastError?.(ERROR_INVALID_PARAMETER);
                     return 0;
@@ -10395,7 +10569,7 @@ export function createWindowFunctions(host){
                 const asking = threadIdOf(thread) ?? 1;
                 const listed = [...windows.values()]
                     .filter(record=>!record.destroyed && !isChild(record)
-                        && (threadIdOf(record.thread) ?? asking) === threadId)
+                        && (threadIdOf(record.thread) ?? asking) === (threadId >>> 0))
                     .reverse()
                     .map(record=>record.hwnd);
                 return (async()=>{
@@ -10430,7 +10604,7 @@ export function createWindowFunctions(host){
                     return 0;
                 }
                 const cls = classNamed(String(record.className));
-                const icon = (type === ICON_BIG ? cls?.icon
+                const icon = ((type >>> 0) === ICON_BIG ? cls?.icon
                     : cls?.iconSm || cls?.icon) ?? 0;
                 const copy = icon !== 0
                     ? (/** @type {any} */ (table)).CopyImage.handler([icon, IMAGE_ICON, 0, 0, 0]) : 0;
@@ -10483,7 +10657,7 @@ export function createWindowFunctions(host){
             sig: 'LRESULT DefFrameProc(HWND hWnd, HWND hWndMDIClient, UINT uMsg, WPARAM wParam, '
                 + 'LPARAM lParam)',
             handler: (args, text)=>mdi.defFrame(args, host.callerThread?.())
-                ?? defaultFor([args[0], ...args.slice(2)], text.wide,
+                ?? defaultFor(passedOn([0, 0, 0, 0], args, { 0: 0, 1: 2, 2: 3, 3: 4 }), text.wide,
                     host.callerThread?.()),
         },
 

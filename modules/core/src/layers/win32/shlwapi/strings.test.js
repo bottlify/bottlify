@@ -10,6 +10,7 @@ import { runTables } from '../common/run-tables.js';
 import { roomy } from '../../cache/testing.fixture.js';
 import { shlwapiMachine } from './memory.fixture.js';
 import { createLocaleFunctions } from '../kernel32/locale.js';
+import { longCall } from '../common/long-call.fixture.js';
 import { testAtWidths } from '../common/guest.fixture.js';
 import { STRRET } from '../common/strret.js';
 import { byteSize, kbSize, timeInterval } from './strings.js';
@@ -487,7 +488,7 @@ test('wvnsprintf formats as wnsprintf does, its arguments read from the list it 
 });
 
 test('a 64-bit caller\'s variadic arguments are a slot of eight bytes each, passed or listed',
-    ()=>{
+    async()=>{
         // %llu took the argument after it for its upper half, and the %s then read no pointer.
         const m = shlwapiMachine({ pointerSize: 8 });
         const buffer = m.put('', false, 0x80);
@@ -495,12 +496,11 @@ test('a 64-bit caller\'s variadic arguments are a slot of eight bytes each, pass
         const format = m.put('%d|%llu|%s|%d', false);
         const list = m.put('', false, 0x200);
         given.forEach((value, at)=>m.view.setBigInt64(list + at * 8, BigInt(value), true));
-        // The machine lays a variadic's arguments out as the caller does, and hands where.
-        for (const [name, args] of /** @type {[string, any[]][]} */ ([
+        for (const [name, args] of /** @type {[string, (number | bigint)[]][]} */ ([
             ['wnsprintfA', given], ['wvnsprintfA', [list]]]))
         {
             m.memory.fill(0, buffer, buffer + 0x80);
-            assert.equal(m.fns[name].handler([buffer, 0x80, format, ...args]), 22, name);
+            assert.equal(await longCall(m.fns[name], [buffer, 0x80, format, ...args]), 22n, name);
             assert.equal(m.read(buffer, false), '-2|1099511627786|end|7', name);
         }
     });

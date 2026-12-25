@@ -92,7 +92,8 @@ export function createLocaleObjects(host, universal = false){
     /** What the older headers read besides. @param {number} at */
     const describeWhole = at=>{
         const category = CATEGORY.at(guest.pointerSize);
-        const [name, wide] = [kept(Uint8Array.of(0x43, 0)), kept(Uint8Array.of(0x43, 0, 0, 0))];
+        const name = kept(Uint8Array.of(0x43, 0));
+        const wide = kept(Uint8Array.of(0x43, 0, 0, 0));
         // LC_ALL has no name of its own.
         for (let index = 1; index <= LC_MAX; index++)
         {
@@ -136,7 +137,8 @@ export function createLocaleObjects(host, universal = false){
 
     /** A new object, or 0 with no memory for it. */
     const made = ()=>{
-        const [first, second] = [description(), pageDescription()];
+        const first = description();
+        const second = pageDescription();
         const object = first === 0 || second === 0 ? 0 : allocate(locale.SIZE);
         if (object !== 0)
         {
@@ -164,7 +166,7 @@ export function createLocaleObjects(host, universal = false){
         ...Object.fromEntries([
             ...named('_get_current_locale', name=>cdecl(`_locale_t ${name}(void)`, made, 0)),
             ...named('_free_locale', name=>cdecl(`void ${name}(_locale_t locale)`,
-                ([object])=>released(object), 0)),
+                ([object])=>released(wholeAddress(object)), 0)),
         ]),
         ...twins({ ansi: guest.A, utf16: guest.W }, {
             '_create_locale _wcreate_locale': {

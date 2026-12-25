@@ -526,7 +526,7 @@ export function createCpuModule(){
              * @type {{ host: any, thunks: any, running: boolean, tableWritten: boolean,
              *          memorySize: number,
              *          worstInterpreted: number, worstInterpretedAt: number,
-             *          interpretedBefore: number, lastFault: any, disposed: boolean,
+             *          lastFault: any, disposed: boolean,
              *          samples: ReturnType<typeof createSampleTable>,
              *          cork: import('./engine.js').Runtime | null,
              *          corkFrame: { instructions: number, retired: number, translateMs: number,
@@ -576,7 +576,7 @@ export function createCpuModule(){
                 memorySize: 0,
                 // The translations' store the run gave, for its figures.
                 store: null,
-                worstInterpreted: 0, worstInterpretedAt: 0, interpretedBefore: 0,
+                worstInterpreted: 0, worstInterpretedAt: 0,
                 lastFault: null, disposed: false,
                 samples: createSampleTable(log.metrics.table('cpu', 'samples', SAMPLE_TABLE)),
                 cork: null,
@@ -831,7 +831,8 @@ export function createCpuModule(){
                 get memory(){
                     return runOf().memory;
                 },
-                /** @param {number} bytes @param {{ wait: boolean }} [options]  as the run's `place` */
+                /** @param {number} bytes
+                 * @param {{ wait?: boolean, name?: string }} [options]  as the run's `place` */
                 place(bytes, options){
                     const run = runOf();
                     const at = run.place(bytes, options);
@@ -1259,6 +1260,7 @@ export function createCpuModule(){
                         // an image mapped from a file is read where it lies there.
                         pageFile: cache.pageFile, onLoss: loss,
                         onRunLeft: (/** @type {string} */ detail)=>log.warn('cpu', detail),
+                        onStacksTested: (/** @type {string} */ detail)=>log.warn('cpu', detail),
                         onStands: (/** @type {string} */ detail)=>log.warn('cpu', detail),
                         onSpace: config?.outlived?.space,
                         whileOutside: config?.whileOutside,
@@ -1706,6 +1708,12 @@ export function createCpuModule(){
                 shareFrames: (at, length, other)=>
                     state.host?.shareFrames?.(at, length, other) ?? null,
                 /**
+                 * `work` done for a report: it reads what is in memory, and waits for no page.
+                 *
+                 * @template T @param {() => T} work @returns {T}
+                 */
+                look: work=>(state.host?.look ? state.host.look(work) : work()),
+                /**
                  * `work` with this thread outside its section of the space, so what it
                  * puts out is free at once: no guest memory may be borrowed meanwhile.
                  *
@@ -2087,6 +2095,9 @@ export function createCpuModule(){
                     state.lastFault ??= fault;
                 },
 
+                /** The work the last slice did past the instructions it retired. */
+                sliceWork: ()=>state.host?.sliceWork() ?? 0,
+
                 /**
                  * Runs at most `maxInstructions` and reports how many were retired.
                  *
@@ -2101,7 +2112,6 @@ export function createCpuModule(){
                 runSlice(maxInstructions){
                     state.running = true;
                     const machine = started();
-                    const from = machine.eip();
                     let instructions = 0;
                     try
                     {
@@ -2110,7 +2120,8 @@ export function createCpuModule(){
                     catch (e){
                         // A range error the slice could not get past: the host's
                         // stack spent -- translated code's calls nest on it
-                        // (`callDepth`) -- or memory refused. Nothing the program
+                        // (`callDepth`), and `f(...list)` of a long list is told so too -- or
+                        // memory refused. Nothing the program
                         // did faulted, so it is not offered a handler: the run
                         // stops as on a double fault, at the eip the machine holds.
                         if (!(e instanceof RangeError))
@@ -2130,18 +2141,16 @@ export function createCpuModule(){
                         machine.halt();
                     }
                     // Folds the machine's word into the count before it can wrap.
-                    machine.instructionCount();
+                    machine.foldCount();
                     takeHostFault();
                     // One counter read and one comparison per slice, so that a
                     // frame can name the code the interpreter was in. The slice is
                     // already thousands of times more expensive than this.
-                    const interpreted = machine.interpretedSteps();
-                    const ran = interpreted - state.interpretedBefore;
-                    state.interpretedBefore = interpreted;
+                    const ran = machine.takeInterpreted();
                     if (ran > state.worstInterpreted)
                     {
                         state.worstInterpreted = ran;
-                        state.worstInterpretedAt = from;
+                        state.worstInterpretedAt = machine.sliceStart();
                     }
                     // Where the slice left the guest, weighted by what it retired
                     // getting there -- the only boundary this layer owns. Only a
@@ -2401,9 +2410,14 @@ export function createCpuModule(){
                     {
                         return;
                     }
-                    state.host?.nameStack?.(
-                        new DataView(block.buffer, block.byteOffset, block.byteLength),
-                        layout, low, high);
+                    state.host?.nameStack?.(low, high,
+                        new DataView(block.buffer, block.byteOffset, block.byteLength), layout);
+                },
+
+                /** The running thread's own, where it moves to another: a fiber's.
+                 * @param {number} low @param {number} high */
+                nameStack(low, high){
+                    state.host?.nameStack?.(low, high);
                 },
 
                 /**
@@ -2676,6 +2690,8 @@ export function createCpuModule(){
                     // it retired, so a run that makes no progress says where it sits.
                     recent: instance.host.recentSlices ? instance.host.recentSlices() : null,
                     recentStarts: instance.host.recentStarts ? instance.host.recentStarts() : null,
+                    // What the wasm interpreter left to the JavaScript one, by opcode.
+                    leftInstructions: instance.host.leftInstructions?.() ?? null,
                     // Where the guest is right now. A thread that spins in guest
                     // code makes no host call, so nothing else in this report can
                     // say what it is doing; sampled repeatedly from outside, this
@@ -2779,7 +2795,6 @@ export function createCpuModule(){
                 current.tableWritten = false;
                 current.worstInterpreted = 0;
                 current.worstInterpretedAt = 0;
-                current.interpretedBefore = 0;
                 current.lastFault = null;
                 current.samples.buckets.clear();
                 current.samples.first = current.samples.last = null;

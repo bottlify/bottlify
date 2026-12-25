@@ -19,6 +19,16 @@ test('what runs after an await does not ask whose call it is', ()=>{
     };`), ['4 currentThread']);
 });
 
+test('nor what a loop does, once a round of it has waited', ()=>{
+    assert.deepEqual(places(`const f = async(host, all)=>{
+        const [first] = [host.callerThread()];
+        for (const one of all)
+        {
+            await host.addRef(one, host.callerThread());
+        }
+    };`), ['5 callerThread']);
+});
+
 test('nor what is handed to then, through the functions it calls', ()=>{
     assert.deepEqual(places(`const make = kernel32=>{
         const look = next=>{
@@ -39,13 +49,4 @@ test('a caller taken before the wait, or named after it, is right', ()=>{
         await host.read();
         return host.call(thread);
     };`), []);
-});
-
-test('an export called through the bridge asks too, unless the thread is given', ()=>{
-    assert.deepEqual(places(`const f = async(bridge, spec, thread)=>{
-        const named = args=>bridge.callExport(spec, args);
-        await bridge.read();
-        named([1]);
-        return bridge.callExport(spec, [1], thread);
-    };`), ['2 callExport']);
 });

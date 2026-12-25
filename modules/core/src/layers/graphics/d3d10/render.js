@@ -1308,8 +1308,7 @@ export function createRenderer(services){
             // What was just written is the host's, not the program's.
             if (backing.guest.tracked)
             {
-                writtenSpans(backing.guest.tracked, backing.guest.base, backing.guest.length, 0,
-                    backing.guest.length);
+                writtenSpans(backing.guest.tracked, backing.guest.length, 0, backing.guest.length);
             }
         }
         return backing.guest.base + at;
@@ -1360,9 +1359,9 @@ export function createRenderer(services){
         {
             room.release();
         }
-        const { tracked, base, length } = backing.guest;
+        const { tracked, length } = backing.guest;
         // These are no writes of the program's.
-        tracked && writtenSpans(tracked, base, length, 0, length);
+        tracked && writtenSpans(tracked, length, 0, length);
     };
 
     /**
@@ -1373,10 +1372,10 @@ export function createRenderer(services){
      * @returns {number}  how many numbers it left in `WRITTEN_SPANS`
      */
     const guestSpans = (backing, at, length)=>{
-        const { base, tracked } = backing.guest;
+        const { tracked } = backing.guest;
         if (tracked)
         {
-            return writtenSpans(tracked, base, backing.guest.length, at, at + length);
+            return writtenSpans(tracked, backing.guest.length, at, at + length);
         }
         WRITTEN_SPANS[0] = at;
         WRITTEN_SPANS[1] = at + length;
@@ -1484,7 +1483,7 @@ export function createRenderer(services){
             CHANGED.end = at + length;
             return CHANGED;
         }
-        const count = writtenSpans(tracked, base, backing.guest.length, at, at + length);
+        const count = writtenSpans(tracked, backing.guest.length, at, at + length);
         if (count === 0)
         {
             return null;
@@ -1516,7 +1515,7 @@ export function createRenderer(services){
         const { memory } = /** @type {GuestStorage} */ (services.guest);
         const { base, length, tracked } = backing.guest;
         // What it writes from here on is told from what is taken now.
-        tracked && writtenSpans(tracked, base, length, 0, length);
+        tracked && writtenSpans(tracked, length, 0, length);
         if (services.side === 'recorded')
         {
             noteRead(new GuestSpan(memory, base, length));

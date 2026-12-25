@@ -248,13 +248,15 @@ testAtWidths('QueueUserWorkItem hands its routine and its context to a pool thre
 });
 
 test('a context that is no address comes back whole, whichever call gave it to the pool', async()=>{
-    // As the bridge hands them on: whole, a bigint past what a number says exactly.
-    for (const whole of [0x123456789abcdef0n, 0xdeadbeefn])
+    // As the bridge hands them on: the low dword signed, the high one beside it. An address past
+    // 4 GiB it hands on whole itself.
+    for (const [low, high, whole] of /** @type {[number, number, bigint][]} */ ([
+        [0x9abcdef0 | 0, 0x12345678, 0x123456789abcdef0n], [0xdeadbeef | 0, 0, 0xdeadbeefn]]))
     {
-        const context = /** @type {number} */ (
-            whole > BigInt(Number.MAX_SAFE_INTEGER) ? whole : Number(whole));
         /** A call's arguments, the context at `at`. @param {number} at @param {number[]} args */
-        const given = (at, args)=>args.map((value, index)=>(index === at ? context : value));
+        const given = (at, args)=>Object.assign(
+            args.map((value, index)=>(index === at ? low : value)),
+            { high: args.map((_, index)=>(index === at ? high : 0)) });
         /** @type {[string, (m: any) => void][]} */
         const calls = [
             ['QueueUserWorkItem', m=>m.fns.QueueUserWorkItem.handler(given(1, [0x402000, 0, 0]))],
@@ -271,7 +273,6 @@ test('a context that is no address comes back whole, whichever call gave it to t
             call(m);
             assert.equal(m.ask(m.created[0]), RUN, name);
             const { args } = m.record(m.created[0]);
-            // Read back as doubles here; exact below, where a callback is handed it.
             assert.ok(args.map(Number).includes(Number(whole)),
                 `${name}: ${args.map((/** @type {number} */ one)=>one.toString(16))}`);
         }

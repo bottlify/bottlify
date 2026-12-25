@@ -472,7 +472,7 @@ test('the modules a process\'s relinks replaced are let go on the store\'s threa
     const { remote } = overLink(kept, message=>(message.type === 'module'
         ? kept.hold?.(message.key, message.module, message.bytes) : kept.retire?.(message.key)));
     const m = machine({ store: remote, bundleId: 'gate', sharedModuleBytes: 256 << 20,
-        batchRegions: 2, maxBatchRegions: 2, relinkAfter: 4, relinkQuiet: 0 });
+        batchRegions: 2, maxBatchRegions: 2, relinkAfter: 8, relinkQuiet: 0 });
     /** @type {number[]} */
     const running = [];
     // Waves of new code: each relinks the regions of the waves before it again.

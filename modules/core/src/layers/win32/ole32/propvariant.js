@@ -27,6 +27,7 @@ import { WHOLE } from '../common/guest.js';
 import { wholeAddress } from '../common/pointers.js';
 import { VARIANT } from '../common/variant.js';
 import { struct } from '../../../system/layout.js';
+import { afterWait } from '../after-wait.js';
 
 const S_OK = 0;
 const E_INVALIDARG = 0x80070057 | 0;
@@ -136,6 +137,7 @@ const holdable = vt=>{
 
 /**
  * @typedef {Object} PropVariantHost
+ * @property {<T>(thread: any, work: () => T) => T} [answering]
  * @property {import('../common/guest.js').Guest} guest  the guest's memory at the process's width
  * @property {{ allocate: (bytes: number) => number, free: (address: number) => unknown }} heap
  *           Task memory, which what a PROPVARIANT owns is made of.
@@ -177,6 +179,7 @@ const after = (value, then)=>(typeof value?.then === 'function' ? value.then(the
  */
 export function createPropVariantFunctions(host){
     const { guest } = host;
+    const andThen = afterWait(host);
     const PV = VARIANT.at(guest.pointerSize);
     const CD = CLIPDATA.at(guest.pointerSize);
     const elementBytes = vectorElements(guest.pointerSize);
@@ -197,7 +200,7 @@ export function createPropVariantFunctions(host){
         }
         else
         {
-            view.setUint32(at, address, true);
+            view.setUint32(at, address >>> 0, true);
         }
     };
     /** @param {number} address */
@@ -645,7 +648,7 @@ export function createPropVariantFunctions(host){
             sig: 'HRESULT PropVariantCopy(PROPVARIANT *pvarDest, const PROPVARIANT *pvarSrc)',
             /** @param {number[]} args */
             handler: ([dest, src])=>{
-                if (dest === 0 || src === 0)
+                if (wholeAddress(dest) === 0 || wholeAddress(src) === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -654,7 +657,7 @@ export function createPropVariantFunctions(host){
                 const made = { blocks: [], strings: [], arrays: [] };
                 /** @type {Owed} */
                 const owed = { addRef: [], release: [] };
-                const copy = copyOf(src, made, owed);
+                const copy = copyOf(wholeAddress(src), made, owed);
                 if (typeof copy === 'number')
                 {
                     made.blocks.forEach(block=>host.heap.free(block));
@@ -674,14 +677,14 @@ export function createPropVariantFunctions(host){
             sig: 'HRESULT PropVariantClear(PROPVARIANT *pvar)',
             /** @param {number[]} args */
             handler: ([pvar])=>{
-                if (pvar === 0)
+                if (wholeAddress(pvar) === 0)
                 {
                     return S_OK;
                 }
                 const thread = host.callerThread?.();
                 /** @type {Owed} */
                 const owed = { addRef: [], release: [] };
-                const known = release(pvar, owed);
+                const known = release(wholeAddress(pvar), owed);
                 guest.fill(pvar, 0, PV.SIZE);
                 if (!known)
                 {
@@ -702,7 +705,7 @@ export function createPropVariantFunctions(host){
             sig: 'HRESULT FreePropVariantArray(ULONG cVariants, PROPVARIANT *rgvars)',
             /** @param {number[]} args */
             handler: ([count, rgvars])=>{
-                if (rgvars === 0)
+                if (wholeAddress(rgvars) === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -711,13 +714,13 @@ export function createPropVariantFunctions(host){
                 // must not cost a frame of stack each.
                 /** @param {number} start @returns {number | Promise<number>} */
                 const clear = start=>{
-                    for (let index = start; index < count; index++)
+                    for (let index = start; index < (count >>> 0); index++)
                     {
                         const answer = table.PropVariantClear.handler(
-                            [rgvars + index * PV.SIZE]);
+                            [wholeAddress(rgvars) + index * PV.SIZE]);
                         if (answer instanceof Promise)
                         {
-                            return answer.then(()=>clear(index + 1));
+                            return andThen(answer, ()=>clear(index + 1));
                         }
                     }
                     return S_OK;

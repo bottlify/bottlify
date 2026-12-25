@@ -31,8 +31,8 @@
  * that draws nowhere.
  */
 
-import { PAINTSTRUCT, RECT, readRect, userLayouts, writeFields, writeRect } from './structs.js';
-import { boundsOf, intersectArea, subtractFromArea } from '../gdi32/rects.js';
+import { PAINTSTRUCT, RECT, readRect, userLayouts, writeRect } from './structs.js';
+import { boundsOf, intersectArea, intersectAreas, subtractFromArea } from '../gdi32/rects.js';
 import { areaOf } from '../gdi32/regions.js';
 import { lowDword, wholeAddress } from '../common/pointers.js';
 import { paired } from '../common/text.js';
@@ -40,6 +40,9 @@ import { paired } from '../common/text.js';
 /** @typedef {import('../common/text.js').Text} Text */
 
 /** DrawText's flags. */
+/** @type {Rect[]} */
+const NO_AREA = [];
+
 const DT_CENTER = 0x0001;
 const DT_RIGHT = 0x0002;
 const DT_VCENTER = 0x0004;
@@ -257,9 +260,6 @@ const unionAreas = (area, more)=>more.reduce(addToArea, area);
 
 /** @param {Rect[]} area @param {Rect[]} taken @returns {Rect[]} */
 export const subtractAreas = (area, taken)=>taken.reduce(subtractFromArea, area);
-
-/** @param {Rect[]} a @param {Rect[]} b @returns {Rect[]} the pixels in both */
-export const intersectAreas = (a, b)=>a.flatMap(piece=>intersectArea(b, piece));
 
 /** @param {Rect[]} area @param {number} dx @param {number} dy @returns {Rect[]} */
 export const offsetArea = (area, dx, dy)=>area.map(piece=>({ left: piece.left + dx,
@@ -654,7 +654,7 @@ export function createPaintFunctions(options){
      * @returns {Rect[]}
      */
     const regionArea = (record, region)=>{
-        const held = region === 0 ? null : host.regionBox?.(region) ?? null;
+        const held = (region >>> 0) === 0 ? null : host.regionBox?.(region >>> 0) ?? null;
         if (!held)
         {
             return [clientArea(record)];
@@ -1019,8 +1019,8 @@ export function createPaintFunctions(options){
      *
      * @param {number} hwnd
      */
-    const noWindow = hwnd=>hwnd !== 0 && !live(hwnd)
-        && options.isWindow?.(hwnd) === false;
+    const noWindow = hwnd=>(hwnd >>> 0) !== 0 && !live(hwnd)
+        && options.isWindow?.(hwnd >>> 0) === false;
 
     /**
      * Brings a context out since before the windows last changed up to
@@ -1061,16 +1061,34 @@ export function createPaintFunctions(options){
     const visibleArea = (record, whole, origin)=>{
         if (!shown(record) || options.frozen?.(record))
         {
-            return [];
+            return NO_AREA;
         }
         const visible = whole
             ? geometry.visibleWindowRect(record) : geometry.visibleClientRect(record);
-        const covers = options.covering?.(record) ?? [];
-        return covers.reduce((area, cover)=>subtractFromArea(area, cover),
-            isEmpty(visible) ? [] : [visible])
-            .map(piece=>({ left: piece.left - origin.left, top: piece.top - origin.top,
-                right: piece.right - origin.left, bottom: piece.bottom - origin.top }));
+        const revision = options.layoutRevision?.();
+        const kept = whole ? visibleWindows : visibleClients;
+        const last = kept.get(record);
+        if (last && revision !== undefined && last.revision === revision
+            && last.visible === visible && last.origin === origin)
+        {
+            return last.area;
+        }
+        const area = offsetArea(subtractAreas(isEmpty(visible) ? NO_AREA : [visible],
+            options.covering?.(record) ?? NO_AREA), -origin.left, -origin.top);
+        kept.set(record, { revision, visible, origin, area });
+        return area;
     };
+
+    /**
+     * What `visibleArea` last answered of each window's client area and of its whole rectangle,
+     * good until the windows change: a context asks at every paint and every GetDC.
+     *
+     * @typedef {{ revision: number | undefined, visible: Rect, origin: Rect, area: Rect[] }} Seen
+     * @type {WeakMap<object, Seen>}
+     */
+    const visibleClients = new WeakMap();
+    /** @type {WeakMap<object, Seen>} */
+    const visibleWindows = new WeakMap();
 
     /** @param {any} value @param {(answer: any) => any} then */
     const after = (value, then)=>(typeof value?.then === 'function'
@@ -1126,9 +1144,28 @@ export function createPaintFunctions(options){
         const thread = host.callerThread?.();
         // A background the procedure did not erase -- it answered zero --
         // is still to be erased, by the program: fErase (MSDN WM_ERASEBKGND).
-        return after(frame ? send(record.hwnd, WM_NCPAINT, 1, 0, thread) : 0,
-            ()=>after(erase ? send(record.hwnd, WM_ERASEBKGND, hdc, 0, thread) : 1,
-                erased=>({ hdc, rect: dirty, erase: (erased | 0) === 0 })));
+        const framed = frame ? send(record.hwnd, WM_NCPAINT, 1, 0, thread) : 0;
+        const erased = waits(framed) ? null
+            : erase ? send(record.hwnd, WM_ERASEBKGND, hdc, 0, thread) : 1;
+        return waits(framed) || waits(erased)
+            ? startedLater(record, framed, erased, hdc, dirty, erase, thread)
+            : { hdc, rect: dirty, erase: (/** @type {any} */ (erased) | 0) === 0 };
+    };
+    /** @param {any} answer */
+    const waits = answer=>typeof answer?.then === 'function';
+    /**
+     * `beginPaint` where the frame's painting waits, or the background's: `erased` is null while
+     * it is not asked yet.
+     *
+     * @param {any} record @param {any} framed @param {any} erased @param {number} hdc
+     * @param {Rect} rect @param {boolean} erase @param {any} thread
+     * @returns {Promise<PaintStarted>}
+     */
+    const startedLater = async(record, framed, erased, hdc, rect, erase, thread)=>{
+        await framed;
+        const answer = await (erased
+            ?? (erase ? send(record.hwnd, WM_ERASEBKGND, hdc, 0, thread) : 1));
+        return { hdc, rect, erase: (answer | 0) === 0 };
     };
 
     /** @param {any} record @param {number} hdc */
@@ -1154,7 +1191,7 @@ export function createPaintFunctions(options){
      */
     const drawIcon = (hdc, x, y, icon, width, height)=>{
         const picture = host.picture?.(icon >>> 0) ?? null;
-        if (picture && host.draw?.picture?.(hdc >>> 0, x, y, picture,
+        if (picture && host.draw?.picture?.(hdc >>> 0, x | 0, y | 0, picture,
             width || picture.width, height || picture.height))
         {
             return;
@@ -1274,8 +1311,9 @@ export function createPaintFunctions(options){
         const DSS_UNION = 0x10;
         const DSS_DISABLED = 0x20;
         const draw = host.draw;
+        const h = wholeAddress(hdc);
         const kind = flags & 0xf;
-        if (!draw || hdc === 0)
+        if (!draw || h === 0)
         {
             return 0;
         }
@@ -1296,9 +1334,9 @@ export function createPaintFunctions(options){
                 right: sized ? (x | 0) + (cx | 0) : 0x7fff,
                 bottom: sized ? (y | 0) + (cy | 0) : 0x7fff };
             const lines = layoutText(string, bounds,
-                DT_SINGLELINE | (kind === DST_TEXT ? DT_NOPREFIX : 0), cellOf(hdc));
+                DT_SINGLELINE | (kind === DST_TEXT ? DT_NOPREFIX : 0), cellOf(h));
             /** @param {number} by @param {number | undefined} color */
-            const put = (by, color)=>lines.every(line=>draw.text(hdc, line.x + by, line.y + by,
+            const put = (by, color)=>lines.every(line=>draw.text(h, line.x + by, line.y + by,
                 line.text, { color, clip: sized ? bounds : null, transparent: true }));
             if ((flags & DSS_DISABLED) !== 0)
             {
@@ -1314,11 +1352,11 @@ export function createPaintFunctions(options){
         }
         if (kind === DST_ICON)
         {
-            drawIcon(hdc, x, y, data, cx, cy);
+            drawIcon(h, x, y, data, cx | 0, cy | 0);
         }
         else if (kind === DST_BITMAP)
         {
-            draw.bitmap(hdc, x, y, data);
+            draw.bitmap(h, x | 0, y | 0, data);
         }
         else
         {
@@ -1439,13 +1477,32 @@ export function createPaintFunctions(options){
         const string = readCounted(text, count | 0, form);
         const cell = cellOf(hdc);
         const widthOf = cell.width ?? ((/** @type {string} */ piece)=>piece.length * cell.cellWidth);
-        const given = stops === 0 ? 0 : Math.min(Math.max(positions, 0), MAX_TAB_STOPS);
+        const given = (stops >>> 0) === 0 ? 0 : Math.min(Math.max(positions | 0, 0), MAX_TAB_STOPS);
         const list = Array.from({ length: given }, (_, index)=>
-            guest.i32(stops + index * 4));
+            guest.i32(wholeAddress(stops) + index * 4));
         // An x is as wide as the font's average character, near enough.
         const width = tabbedWidth(string, widthOf, list, TAB_CHARACTERS * widthOf('x'));
         return ((cell.cellHeight & 0xffff) << 16 | width & 0xffff) >>> 0;
     };
+
+    /**
+     * What BeginPaint writes and answers of a paint begun.
+     *
+     * @param {any} record @param {number} paintStruct @param {any} started
+     */
+    const paintBegun = (record, paintStruct, { hdc, rect, erase })=>{
+        const layout = layouts.PAINTSTRUCT;
+        const at = wholeAddress(paintStruct);
+        guest.setPtr(at + layout.hdc, hdc);
+        guest.set32(at + layout.fErase, erase ? 1 : 0);
+        guest.set32(at + layout.fRestore, 0);
+        guest.set32(at + layout.fIncUpdate, 0);
+        writeRect(guest, at + layout.rcPaint, rect);
+        return handedOut(record.hwnd, hdc);
+    };
+    /** @param {any} record @param {number} paintStruct @param {any} started */
+    const paintBegunLater = (record, paintStruct, started)=>started.then(
+        (/** @type {any} */ one)=>paintBegun(record, paintStruct, one));
 
     const table = paired(guest, {
         GetDC: {
@@ -1458,7 +1515,7 @@ export function createPaintFunctions(options){
                     return 0;
                 }
                 return handedOut(hwnd,
-                    record ? contextOn(record) : contexts()?.get(hwnd, null) ?? 0);
+                    record ? contextOn(record) : contexts()?.get(hwnd >>> 0, null) ?? 0);
             },
         },
 
@@ -1471,11 +1528,11 @@ export function createPaintFunctions(options){
                     return 0;
                 }
                 // A kept context is still its window's after it goes back.
-                const kept = (held.get(hdc)?.kind ?? 'cache') !== 'cache';
+                const kept = (held.get(hdc >>> 0)?.kind ?? 'cache') !== 'cache';
                 const released = releaseContext(hwnd, hdc);
                 if (released && !kept)
                 {
-                    owners.delete(hdc);
+                    owners.delete(hdc >>> 0);
                 }
                 if (released)
                 {
@@ -1499,13 +1556,9 @@ export function createPaintFunctions(options){
                 {
                     return 0;
                 }
-                const layout = layouts.PAINTSTRUCT;
-                return after(beginPaint(record), ({ hdc, rect, erase })=>{
-                    writeFields(guest, paintStruct, layout,
-                        { hdc, fErase: erase ? 1 : 0, fRestore: 0, fIncUpdate: 0 });
-                    writeRect(guest, paintStruct + layout.rcPaint, rect);
-                    return handedOut(record.hwnd, hdc);
-                });
+                const started = beginPaint(record);
+                return waits(started) ? paintBegunLater(record, paintStruct, started)
+                    : paintBegun(record, paintStruct, started);
             },
         },
 
@@ -1546,7 +1599,7 @@ export function createPaintFunctions(options){
                     return 0;
                 }
                 invalidate(record,
-                    rect === 0 ? clientArea(record) : ordered(readRect(guest, rect)),
+                    wholeAddress(rect) === 0 ? clientArea(record) : ordered(readRect(guest, rect)),
                     (erase >>> 0) !== 0);
                 return 1;
             },
@@ -1589,8 +1642,8 @@ export function createPaintFunctions(options){
                 {
                     return 0;
                 }
-                const whole = region === 0 && rect === 0;
-                const area = region !== 0 || whole
+                const whole = (region >>> 0) === 0 && wholeAddress(rect) === 0;
+                const area = (region >>> 0) !== 0 || whole
                     ? regionArea(record, region) : [ordered(readRect(guest, rect))];
                 const children = (flags & RDW_NOCHILDREN) !== 0 ? 'none'
                     : (flags & RDW_ALLCHILDREN) !== 0 ? 'all' : 'auto';
@@ -1684,14 +1737,14 @@ export function createPaintFunctions(options){
                     return 0;
                 }
                 const answer = ()=>{
-                    if (rect !== 0)
+                    if (wholeAddress(rect) !== 0)
                     {
                         writeRect(guest, rect,
                             record.updateRect ?? { left: 0, top: 0, right: 0, bottom: 0 });
                     }
                     return owesPaint(record) ? 1 : 0;
                 };
-                return erase !== 0 ? after(eraseNow(record, host.callerThread?.()), answer)
+                return (erase | 0) !== 0 ? after(eraseNow(record, host.callerThread?.()), answer)
                     : answer();
             },
         },
@@ -1738,7 +1791,7 @@ export function createPaintFunctions(options){
             sig: 'HWND WindowFromDC(HDC hDC)',
             /** @param {number[]} args */
             handler: ([hdc])=>{
-                const owner = owners.get(hdc);
+                const owner = owners.get(hdc >>> 0);
                 if (owner === undefined)
                 {
                     return 0;
@@ -1762,26 +1815,27 @@ export function createPaintFunctions(options){
                 {
                     return 0;
                 }
+                const handle = wholeAddress(brush);
                 const area = readRect(guest, rect);
-                if (brush >= 1 && brush <= SYS_COLOR_BRUSH_LIMIT)
+                if (handle >= 1 && handle <= SYS_COLOR_BRUSH_LIMIT)
                 {
-                    return draw.fill(hdc, area, draw.sysColor(brush - 1)) ? 1 : 0;
+                    return draw.fill(hdc >>> 0, area, draw.sysColor(handle - 1)) ? 1 : 0;
                 }
-                return draw.fillWith(hdc, area, brush) ? 1 : 0;
+                return draw.fillWith(hdc >>> 0, area, handle) ? 1 : 0;
             },
         },
 
         InvertRect: {
             sig: 'BOOL InvertRect(HDC hDC, const RECT *lprc)',
             /** @param {number[]} args */
-            handler: ([hdc, rect])=>(host.draw?.invert(hdc, readRect(guest, rect)) ? 1 : 0),
+            handler: ([hdc, rect])=>(host.draw?.invert(hdc >>> 0, readRect(guest, rect)) ? 1 : 0),
         },
 
         FrameRect: {
             sig: 'BOOL FrameRect(HDC hDC, const RECT *lprc, HBRUSH hbr)',
             /** @param {number[]} args */
-            handler: ([hdc, rect, brush])=>(host.draw?.frame(hdc, readRect(guest, rect),
-                brush) ? 1 : 0),
+            handler: ([hdc, rect, brush])=>(host.draw?.frame(hdc >>> 0, readRect(guest, rect),
+                brush >>> 0) ? 1 : 0),
         },
 
         /**
@@ -1802,8 +1856,8 @@ export function createPaintFunctions(options){
                     return 0;
                 }
                 return handedOut(hwnd, record
-                    ? contextOn(record, (flags & DCX_WINDOW) !== 0, flags, region)
-                    : contexts()?.get(hwnd, null) ?? 0);
+                    ? contextOn(record, (flags & DCX_WINDOW) !== 0, flags >>> 0, region >>> 0)
+                    : contexts()?.get(hwnd >>> 0, null) ?? 0);
             },
         },
 
@@ -1821,7 +1875,7 @@ export function createPaintFunctions(options){
                     return 0;
                 }
                 return handedOut(hwnd,
-                    record ? contextOn(record, true) : contexts()?.get(hwnd, null) ?? 0);
+                    record ? contextOn(record, true) : contexts()?.get(hwnd >>> 0, null) ?? 0);
             },
         },
 
@@ -1850,13 +1904,13 @@ export function createPaintFunctions(options){
                 }
                 const answer = ()=>{
                     const area = areaOf(updateOf(record));
-                    setRegion(region, area);
+                    setRegion(region >>> 0, area);
                     return area.length === 0 ? NULLREGION
                         : area.length === 1 ? SIMPLEREGION : COMPLEXREGION;
                 };
                 // With bErase, the frame and the background first, as
                 // DispatchMessage paints them (msg.c WmDispatchPaint).
-                return erase !== 0 ? after(eraseNow(record, host.callerThread?.()), answer)
+                return (erase | 0) !== 0 ? after(eraseNow(record, host.callerThread?.()), answer)
                     : answer();
             },
         },
@@ -1871,14 +1925,14 @@ export function createPaintFunctions(options){
             /** @param {number[]} args */
             handler: ([hdc, rect, edge, flags])=>{
                 const draw = host.draw;
-                if (!draw || rect === 0)
+                if (!draw || wholeAddress(rect) === 0)
                 {
                     return 0;
                 }
-                const area = drawEdges(hdc, readRect(guest, rect), edge, flags);
+                const area = drawEdges(hdc >>> 0, readRect(guest, rect), edge, flags);
                 if ((flags & BF_MIDDLE) !== 0)
                 {
-                    draw.fill(hdc, area, draw.sysColor(COLOR_3DFACE));
+                    draw.fill(hdc >>> 0, area, draw.sysColor(COLOR_3DFACE));
                 }
                 if ((flags & BF_ADJUST) !== 0)
                 {
@@ -1918,10 +1972,11 @@ export function createPaintFunctions(options){
                 const DFCS_ADJUSTRECT = 0x2000;
                 const DFCS_FLAT = 0x4000;
                 const draw = host.draw;
-                if (!draw || rect === 0 || type < DFC_CAPTION || type > DFC_POPUPMENU)
+                if (!draw || wholeAddress(rect) === 0 || type < DFC_CAPTION || type > DFC_POPUPMENU)
                 {
                     return 0;
                 }
+                const h = wholeAddress(hdc);
                 const area = readRect(guest, rect);
                 const pushed = (state & DFCS_PUSHED) !== 0;
                 const flat = (state & DFCS_FLAT) !== 0;
@@ -1930,10 +1985,10 @@ export function createPaintFunctions(options){
                     const kind = state & 0xff;
                     const picture = kind === DFCS_MENUCHECK ? CHECK_MARK
                         : kind === DFCS_MENUBULLET ? RADIO_DOT : null;
-                    draw.fill(hdc, area, 0xffffff);
+                    draw.fill(h, area, 0xffffff);
                     if (picture)
                     {
-                        glyph(hdc, picture, area, 0);
+                        glyph(h, picture, area, 0);
                     }
                     else
                     {
@@ -1958,26 +2013,25 @@ export function createPaintFunctions(options){
                         ? COLOR_GRAYTEXT : COLOR_WINDOWTEXT);
                     if (radio)
                     {
-                        glyph(hdc, RADIO_RING_DARK, box, draw.sysColor(COLOR_3DSHADOW));
-                        glyph(hdc, RADIO_RING_LIGHT, box, draw.sysColor(COLOR_3DHILIGHT));
+                        glyph(h, RADIO_RING_DARK, box, draw.sysColor(COLOR_3DSHADOW));
+                        glyph(h, RADIO_RING_LIGHT, box, draw.sysColor(COLOR_3DHILIGHT));
                         const ring = (side - RADIO_RING_DARK.length) >> 1;
-                        draw.fill(hdc, { left: left + ring + 2, top: top + ring + 2,
+                        draw.fill(h, { left: left + ring + 2, top: top + ring + 2,
                             right: left + ring + 10, bottom: top + ring + 10 }, face);
                     }
                     else
                     {
-                        draw.fill(hdc,
-                            drawEdges(hdc, box, flat ? BDR_SUNKENOUTER : EDGE_SUNKEN, BF_RECT),
-                            face);
+                        draw.fill(h,
+                            drawEdges(h, box, flat ? BDR_SUNKENOUTER : EDGE_SUNKEN, BF_RECT), face);
                     }
                     if (checked)
                     {
-                        glyph(hdc, radio ? RADIO_DOT : CHECK_MARK, box, ink);
+                        glyph(h, radio ? RADIO_DOT : CHECK_MARK, box, ink);
                     }
                     return 1;
                 }
-                draw.fill(hdc, area, draw.sysColor(COLOR_3DFACE));
-                const inside = drawEdges(hdc, area, flat
+                draw.fill(h, area, draw.sysColor(COLOR_3DFACE));
+                const inside = drawEdges(h, area, flat
                     ? (pushed ? BDR_SUNKENOUTER : BDR_RAISEDOUTER)
                     : (pushed ? EDGE_SUNKEN : EDGE_RAISED), BF_RECT);
                 if (type !== DFC_BUTTON)
@@ -2039,14 +2093,14 @@ export function createPaintFunctions(options){
                 }
                 const size = (/** @type {number} */ asked, /** @type {number} */ own)=>((asked | 0) > 0
                     ? asked | 0 : (flags & DI_DEFAULTSIZE) !== 0 ? SYSTEM_ICON : own);
-                const picture = host.picture?.(icon) ?? null;
+                const picture = host.picture?.(icon >>> 0) ?? null;
                 const w = size(width, picture?.width ?? SYSTEM_ICON);
                 const h = size(height, picture?.height ?? SYSTEM_ICON);
-                if (brush !== 0)
+                if ((brush >>> 0) !== 0)
                 {
-                    host.draw?.fillWith?.(hdc,
-                        { left: x, top: y, right: x + w, bottom: y + h },
-                        brush);
+                    host.draw?.fillWith?.(hdc >>> 0,
+                        { left: x | 0, top: y | 0, right: (x | 0) + w, bottom: (y | 0) + h },
+                        brush >>> 0);
                 }
                 drawIcon(hdc, x, y, icon, w, h);
                 return 1;
@@ -2071,11 +2125,12 @@ export function createPaintFunctions(options){
                     return 0;
                 }
                 const area = readRect(guest, rect);
-                return draw.invert(hdc, { ...area, bottom: area.top + 1 }, true)
-                    && draw.invert(hdc, { ...area, top: area.bottom - 1 }, true)
-                    && draw.invert(hdc, { ...area, top: area.top + 1, bottom: area.bottom - 1,
+                const h = wholeAddress(hdc);
+                return draw.invert(h, { ...area, bottom: area.top + 1 }, true)
+                    && draw.invert(h, { ...area, top: area.bottom - 1 }, true)
+                    && draw.invert(h, { ...area, top: area.top + 1, bottom: area.bottom - 1,
                         right: area.left + 1 }, true)
-                    && draw.invert(hdc, { ...area, top: area.top + 1, bottom: area.bottom - 1,
+                    && draw.invert(h, { ...area, top: area.top + 1, bottom: area.bottom - 1,
                         left: area.right - 1 }, true) ? 1 : 0;
             },
         },
@@ -2095,7 +2150,7 @@ export function createPaintFunctions(options){
                     return 0;
                 }
                 validate(record,
-                    rect === 0 ? null : [ordered(readRect(guest, rect))]);
+                    wholeAddress(rect) === 0 ? null : [ordered(readRect(guest, rect))]);
                 return 1;
             },
         },
@@ -2110,16 +2165,17 @@ export function createPaintFunctions(options){
             sig: 'BOOL LockWindowUpdate(HWND hWndLock)',
             /** @param {number[]} args */
             handler: ([hwnd])=>{
-                if (hwnd === 0)
+                const window = wholeAddress(hwnd);
+                if (window === 0)
                 {
                     lockedWindow = 0;
                     return 1;
                 }
-                if (lockedWindow !== 0 || !live(hwnd))
+                if (lockedWindow !== 0 || !live(window))
                 {
                     return 0;
                 }
-                lockedWindow = hwnd;
+                lockedWindow = window;
                 host.divergence?.('LockWindowUpdate', 'drawing is not held back while locked');
                 return 1;
             },
@@ -2136,7 +2192,7 @@ export function createPaintFunctions(options){
                 }
                 // A region that cannot be read validates everything, as no
                 // region does: what it names cannot be told apart.
-                const readable = region !== 0 && host.regionBox?.(region);
+                const readable = (region >>> 0) !== 0 && host.regionBox?.(region >>> 0);
                 validate(record, readable ? regionArea(record, region) : null);
                 return 1;
             },
@@ -2158,13 +2214,13 @@ export function createPaintFunctions(options){
                 const SIMPLEREGION = 2;
                 const COMPLEXREGION = 3;
                 const record = live(hwnd);
-                if (!record || hdc === 0)
+                if (!record || (hdc >>> 0) === 0)
                 {
                     return ERROR;
                 }
                 const visible = visibleArea(record, false, geometry.clientRect(record));
                 const area = subtractAreas(visible, updateOf(record));
-                host.draw?.clip?.(hdc, area);
+                host.draw?.clip?.(hdc >>> 0, area);
                 return area.length === 0 ? NULLREGION
                     : area.length === 1 ? SIMPLEREGION : COMPLEXREGION;
             },

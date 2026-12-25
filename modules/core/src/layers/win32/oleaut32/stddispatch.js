@@ -88,7 +88,7 @@ export function createStdDispatchObjects(host){
                     return E_INVALIDARG;
                 }
                 guest.setPtr(out, 0);
-                if (index !== 0)
+                if ((index >>> 0) !== 0)
                 {
                     return DISP_E_BADINDEX;
                 }
@@ -102,7 +102,7 @@ export function createStdDispatchObjects(host){
         invoke: ({ state }, [riid, names, count, , ids])=>(!isNull(riid)
             ? DISP_E_UNKNOWNINTERFACE
             : callMethod(state.typeInfo, TYPEINFO_GETIDSOFNAMES,
-                [names, count, ids])) },
+                [names, count >>> 0, ids])) },
         { sig: 'HRESULT Invoke(DISPID dispIdMember, REFIID riid, LCID lcid, WORD wFlags, '
                 + 'DISPPARAMS *pDispParams, VARIANT *pVarResult, EXCEPINFO *pExcepInfo, UINT '
                 + '*puArgErr)',

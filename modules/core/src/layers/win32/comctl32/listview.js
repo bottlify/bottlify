@@ -51,7 +51,7 @@ import { LPSTR_TEXTCALLBACK, readText, textPointer, writeText } from './strings.
 import { HDM, HEADER_CLASS } from './header.js';
 import { CCM_GETVERSION, CCM_SETVERSION, answerVersion } from './version.js';
 import { stableSort } from './stable-sort.js';
-import { wholeAddress } from '../common/pointers.js';
+import { messageAddress, messageWord, wholeAddress } from '../common/pointers.js';
 
 /** The class name a program creates the control by. */
 export const LISTVIEW_CLASS = 'SysListView32';
@@ -1845,7 +1845,7 @@ export function createListViewProcedure(host, tk, setBkMode){
     const answerTo = (record, message, thread)=>{
         const held = state(record);
         const { wParam } = message;
-        const lParam = message.lParam;
+        const lParam = messageAddress(message);
         const wide = [LVM.GETITEMW, LVM.SETITEMW, LVM.INSERTITEMW, LVM.FINDITEMW,
             LVM.GETSTRINGWIDTHW, LVM.GETCOLUMNW, LVM.SETCOLUMNW, LVM.INSERTCOLUMNW,
             LVM.GETITEMTEXTW, LVM.SETITEMTEXTW, LVM.GETISEARCHSTRINGW, LVM.EDITLABELW,
@@ -2173,9 +2173,9 @@ export function createListViewProcedure(host, tk, setBkMode){
             case LVM.GETCALLBACKMASK:
                 return held.callbackMask;
             case LVM.SORTITEMS:
-                return sortItems(record, lParam, message.wParam, false, thread);
+                return sortItems(record, lParam, messageWord(message), false, thread);
             case LVM.SORTITEMSEX:
-                return sortItems(record, lParam, message.wParam, true, thread);
+                return sortItems(record, lParam, messageWord(message), true, thread);
             case LVM.GETITEMRECT:
             case LVM.GETSUBITEMRECT: {
                 const index = wParam | 0;

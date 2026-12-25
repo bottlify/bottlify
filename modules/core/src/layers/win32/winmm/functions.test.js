@@ -39,7 +39,7 @@ function machine(){
         now: ()=>clock,
         /** @param {any} notice */
         notify: notice=>{
-            notices.push(notice);
+            notices.push({ ...notice });
         },
     });
 
@@ -872,7 +872,7 @@ test('waveOut expands mu-law across the last byte in a mixer slot', async()=>{
     m.put32(0x104, 48000);
     m.put32(0x108, 48000);
     m.put32(0x10c, 1 | 8 << 16);
-    assert.equal(m.winmm.waveOutOpen.handler([0x200, 0xffffffff, 0x100, 0, 0, 0]), 0);
+    assert.equal(m.winmm.waveOutOpen.handler([0x200, -1, 0x100, 0, 0, 0]), 0);
     const device = m.get32(0x200);
     m.memory.set([0x80, 0], 0x800);
     m.put32(0x300, 0x800);
@@ -1030,7 +1030,7 @@ test('a callback-form WOM_DONE goes to the notice thread, never to the caller', 
     const m = machine();
     /** @type {any[]} */
     const threaded = [];
-    m.host.deliverDone = (/** @type {any} */ notice)=>threaded.push(notice);
+    m.host.deliverDone = (/** @type {any} */ notice)=>threaded.push({ ...notice });
 
     const device = opened(m, CALLBACK_FUNCTION, 0x38230b0);
     assert.equal(m.notices.length, 1, 'the open notice still goes out on the caller');

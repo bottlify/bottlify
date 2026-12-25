@@ -30,7 +30,7 @@ import { INVALID_PARAMETERS, createInvalidParameterRuntime, watchedExports }
 import { addSecondNames, UCRTBASE_SECOND_NAMES } from './second-names.js';
 import { longLongReadings, STANDARD_NUMBERS } from './convert.js';
 import { SYSTEM_ERRORS } from './errors.js';
-import { cdecl } from './cdecl.js';
+import { cdecl, VARIADIC_SLOTS } from './cdecl.js';
 import { STANDARD_SCAN } from './scan.js';
 import { PRINT_STYLE } from './format.js';
 import { S_PERMISSIONS } from './io.js';
@@ -46,6 +46,7 @@ import { COMPILED as PRINT_CODE } from './inguest-print.calls.js';
 import { createUcrtMathFunctions } from './ucrt-math.js';
 import { wholeAddress } from '../common/pointers.js';
 import { signed } from '../../../system/signature.js';
+import { afterWait } from '../after-wait.js';
 
 const EINVAL = 22;
 const ERANGE = 34;
@@ -76,6 +77,8 @@ const PROCESS_DETACH = 0;
 
 /**
  * @typedef {Object} UcrtHost
+ * @property {() => any} [callerThread]  With `answering`, the bridge's: `afterWait`'s.
+ * @property {<T>(thread: any, work: () => T) => T} [answering]
  * @property {(values: Record<string, number>) => void} [setRegisters]
  * @property {import('../common/guest.js').Guest} guest  At the process's pointer
  *           width: what the handlers, the functions whose code runs in the
@@ -98,6 +101,7 @@ const PROCESS_DETACH = 0;
  */
 export function createUcrtbaseFunctions(crt, host){
     const { guest } = host;
+    const andThen = afterWait(host);
     /** A pointer's bytes: four, or eight in a 64-bit process. */
     const pointer = guest.pointerSize;
     /** The calling thread's errno, set. @param {number} code */
@@ -127,8 +131,9 @@ export function createUcrtbaseFunctions(crt, host){
         }, run) : run();
     };
 
-    /** @param {number} handler @param {number[]} args */
-    const call = (handler, args)=>host.callGuest(handler, args, host.currentThread?.());
+    /** @param {number} handler @param {number[]} args @param {any} [thread] */
+    const call = (handler, args, thread = host.currentThread?.())=>
+        host.callGuest(handler, args, thread);
 
     const seam = /** @type {any} */ (crt)[INVALID_PARAMETERS];
     // The universal runtime's own handler, and each thread's (decisions.md A255).
@@ -225,6 +230,15 @@ export function createUcrtbaseFunctions(crt, host){
         return written;
     };
 
+    /**
+     * The pointers a scanf's `va_list` holds, as many as the variadic entry
+     * takes: each conversion reads the next.
+     *
+     * @param {number} list
+     */
+    const pointersAt = list=>Array.from({ length: VARIADIC_SLOTS },
+        (_, index)=>guest.ptr(wholeAddress(list) + index * pointer));
+
     /** What `_register_thread_local_exe_atexit_callback` was given, until exit calls it. */
     let threadLocalExit = 0;
     /** `___lc_locale_name_func`'s array and `__sys_nerr`'s variable, made when first asked for. */
@@ -300,7 +314,7 @@ export function createUcrtbaseFunctions(crt, host){
     });
 
     const atQuickExit = cdecl('int at_quick_exit(void (*function)(void))', ([fn])=>{
-        quickExit.push(fn);
+        quickExit.push(wholeAddress(fn));
         return 0;
     });
 
@@ -323,7 +337,7 @@ export function createUcrtbaseFunctions(crt, host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([index])=>wholeAddress(crt.__iob_func.handler([]))
-                + index * fileLayout(pointer).size,
+                + (index >>> 0) * fileLayout(pointer).size,
         },
 
         __stdio_common_vfprintf: {
@@ -413,15 +427,16 @@ export function createUcrtbaseFunctions(crt, host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([options, , buffer, count, format, , list])=>{
+                const pointers = pointersAt(list);
                 const scans = /** @type {any} */ (crt)[STANDARD_SCAN];
                 const secure = (options & SECURE_SCANF) !== 0;
-                if (count !== TRUNCATE)
+                if ((count >>> 0) !== TRUNCATE)
                 {
                     return (secure ? scans._snscanf_s : scans._snscanf)
-                        .handler([buffer, count, format, list]);
+                        .handler([buffer, count, format, ...pointers]);
                 }
                 return (secure ? scans.sscanf_s : scans.sscanf)
-                    .handler([buffer, format, list]);
+                    .handler([buffer, format, ...pointers]);
             },
         },
 
@@ -431,7 +446,7 @@ export function createUcrtbaseFunctions(crt, host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([, , stream, format, , list])=>
-                crt.fscanf.handler([stream, format, list]),
+                crt.fscanf.handler([stream, format, ...pointersAt(list)]),
         },
 
         /** What kind of program this is, for its error messages. */
@@ -501,9 +516,12 @@ export function createUcrtbaseFunctions(crt, host){
             sig: 'void quick_exit(int status)',
             convention: 'cdecl',
             /** @param {number[]} args */
-            handler: ([status])=>quickExit.splice(0).reverse()
-                .reduce((waiting, fn)=>waiting.then(()=>call(fn, [])), Promise.resolve(0))
-                .then(()=>crt._exit.handler([status])),
+            handler: ([status])=>{
+                const thread = host.currentThread?.();
+                return andThen(quickExit.splice(0).reverse()
+                    .reduce((waiting, fn)=>waiting.then(()=>call(fn, [], thread)),
+                        Promise.resolve(0)), ()=>crt._exit.handler([status]));
+            },
         },
 
         /**
@@ -516,12 +534,12 @@ export function createUcrtbaseFunctions(crt, host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([table])=>{
-                if (table === 0)
+                if (wholeAddress(table) === 0)
                 {
                     return -1;
                 }
                 // One already holding functions is left as it is.
-                if (guest.ptr(table) === guest.ptr(table + 2 * pointer))
+                if (guest.ptr(wholeAddress(table)) === guest.ptr(wholeAddress(table) + 2 * pointer))
                 {
                     guest.fill(table, 0, 3 * pointer);
                 }
@@ -538,13 +556,14 @@ export function createUcrtbaseFunctions(crt, host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([table, fn])=>{
-                if (table === 0)
+                if (wholeAddress(table) === 0)
                 {
                     return -1;
                 }
-                let first = guest.ptr(table);
-                let last = guest.ptr(table + pointer);
-                let end = guest.ptr(table + 2 * pointer);
+                const at = wholeAddress(table);
+                let first = guest.ptr(at);
+                let last = guest.ptr(at + pointer);
+                let end = guest.ptr(at + 2 * pointer);
                 if (last === end)
                 {
                     const used = first === 0 ? 0 : (last - first) / pointer;
@@ -559,9 +578,9 @@ export function createUcrtbaseFunctions(crt, host){
                     end = grown + room * pointer;
                 }
                 guest.setPtr(last, fn);
-                guest.setPtr(table, first);
-                guest.setPtr(table + pointer, last + pointer);
-                guest.setPtr(table + 2 * pointer, end);
+                guest.setPtr(at, first);
+                guest.setPtr(at + pointer, last + pointer);
+                guest.setPtr(at + 2 * pointer, end);
                 return 0;
             },
         },
@@ -576,22 +595,25 @@ export function createUcrtbaseFunctions(crt, host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([table])=>{
-                if (table === 0)
+                if (wholeAddress(table) === 0)
                 {
                     return -1;
                 }
-                const first = guest.ptr(table);
-                const last = guest.ptr(table + pointer);
+                const at = wholeAddress(table);
+                const first = guest.ptr(at);
+                const last = guest.ptr(at + pointer);
                 const functions = first === 0 ? [] : Array.from(
                     { length: (last - first) / pointer },
                     (_, index)=>guest.ptr(first + index * pointer));
-                guest.fill(table, 0, 3 * pointer);
+                guest.fill(at, 0, 3 * pointer);
                 if (first !== 0)
                 {
                     crt.free.handler([first]);
                 }
+                const thread = host.currentThread?.();
                 return functions.reverse().filter(fn=>fn !== 0)
-                    .reduce((waiting, fn)=>waiting.then(()=>call(fn, [])), Promise.resolve(0))
+                    .reduce((waiting, fn)=>waiting.then(()=>call(fn, [], thread)),
+                        Promise.resolve(0))
                     .then(()=>0);
             },
         },
@@ -649,7 +671,7 @@ export function createUcrtbaseFunctions(crt, host){
             handler: ()=>{
                 const after = invalid.raise('_invalid_parameter_noinfo_noreturn', [], 0);
                 const end = ()=>crt._invoke_watson.handler([0, 0, 0, 0, 0]);
-                return typeof after?.then === 'function' ? after.then(end) : end();
+                return andThen(after, end);
             },
         },
 
@@ -699,7 +721,7 @@ export function createUcrtbaseFunctions(crt, host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([out])=>{
-                if (out === 0)
+                if (wholeAddress(out) === 0)
                 {
                     return fail(EINVAL);
                 }
@@ -795,7 +817,7 @@ export function createUcrtbaseFunctions(crt, host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([options, , stream, format, , list])=>{
-                if (format === 0)
+                if (wholeAddress(format) === 0)
                 {
                     fail(EINVAL);
                     return -1;
@@ -836,14 +858,14 @@ export function createUcrtbaseFunctions(crt, host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([stream, base, place, count])=>{
-                if (stream === 0)
+                if (wholeAddress(stream) === 0)
                 {
                     return fail(EINVAL);
                 }
-                [[base, stream + 2 * pointer], [place, stream],
-                    [count, stream + fileLayout(pointer).cnt]]
+                const at = wholeAddress(stream);
+                [[base, at + 2 * pointer], [place, at], [count, at + fileLayout(pointer).cnt]]
                     .forEach(([out, field])=>{
-                        if (out !== 0)
+                        if ((out >>> 0) !== 0)
                         {
                             guest.setPtr(out, field);
                         }
@@ -863,19 +885,19 @@ export function createUcrtbaseFunctions(crt, host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([buffer, size, elementSize, count, stream])=>{
-                const wanted = elementSize * count;
+                const wanted = (elementSize >>> 0) * (count >>> 0);
                 if (wanted === 0)
                 {
                     return 0;
                 }
-                if (buffer === 0 || stream === 0)
+                if (wholeAddress(buffer) === 0 || wholeAddress(stream) === 0)
                 {
                     fail(EINVAL);
                     return 0;
                 }
-                if (wanted > size)
+                if (wanted > (size >>> 0))
                 {
-                    guest.fill(buffer, 0, size);
+                    guest.fill(buffer, 0, size >>> 0);
                     fail(ERANGE);
                     return 0;
                 }

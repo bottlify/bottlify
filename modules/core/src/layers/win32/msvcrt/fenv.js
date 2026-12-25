@@ -132,7 +132,8 @@ export function createEnvironmentFunctions({ fpu, guest, environment = UNIVERSAL
     };
     /** Back to what `store` kept; an environment of zeros is the one a thread starts in. */
     const restore = (/** @type {number} */ at)=>{
-        const [wanted, status] = [guest.u32(at), guest.u32(at + 4)];
+        const wanted = guest.u32(at);
+        const status = guest.u32(at + 4);
         if (wanted === 0 && status === 0)
         {
             return reset();

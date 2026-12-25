@@ -25,6 +25,7 @@
  * PGS_AUTOSCROLL.
  */
 
+import { messageAddress } from '../common/pointers.js';
 import { after } from '../common/after.js';
 import { WM_CREATE, WM_PAINT, WM_PRINTCLIENT, COLOR_3DFACE } from '../user32/controls.js';
 import { encodeAnsi } from '../kernel32/locale.js';
@@ -637,7 +638,7 @@ export function createPagerProcedure(host, tk){
         const held = state(record);
         const id = message.message >>> 0;
         const wParam = message.wParam >>> 0;
-        const lParam = message.lParam;
+        const lParam = messageAddress(message);
         switch (id){
             case WM_CREATE: {
                 const to = parentOf(record);

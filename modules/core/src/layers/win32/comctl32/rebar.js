@@ -34,6 +34,7 @@
  * button, background bitmaps, tooltips and RBS_DBLCLKTOGGLE.
  */
 
+import { messageAddress } from '../common/pointers.js';
 import { after } from '../common/after.js';
 import {
     WM_CREATE, WM_PAINT, WM_PRINTCLIENT, WM_SETFONT, WM_COMMAND,
@@ -921,7 +922,7 @@ export function createRebarProcedure(host, tk, images){
         const held = state(record);
         const id = message.message >>> 0;
         const wParam = message.wParam >>> 0;
-        const lParam = message.lParam;
+        const lParam = messageAddress(message);
         switch (id){
             case WM_CREATE:
                 return after(layout(record, thread), ()=>tk.common(record, message, thread));

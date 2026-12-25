@@ -137,16 +137,17 @@ export function createSecureFunctions(host, { inGuest: guestCode = true } = {}){
         convention: /** @type {'cdecl'} */ ('cdecl'),
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [destination, size, source])=>{
-            if (destination === 0 || size === 0)
+            const room = size >>> 0;
+            if (wholeAddress(destination) === 0 || room === 0)
             {
                 return fail(EINVAL);
             }
-            if (source === 0)
+            if (wholeAddress(source) === 0)
             {
                 clear(destination, unit);
                 return fail(EINVAL);
             }
-            if (copyUnits(destination, source, unit, size))
+            if (copyUnits(destination, source, unit, room))
             {
                 return 0;
             }
@@ -183,21 +184,22 @@ export function createSecureFunctions(host, { inGuest: guestCode = true } = {}){
         convention: /** @type {'cdecl'} */ ('cdecl'),
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [destination, size, source])=>{
-            if (destination === 0 || size === 0)
+            const room = size >>> 0;
+            if (wholeAddress(destination) === 0 || room === 0)
             {
                 return fail(EINVAL);
             }
-            if (source === 0)
+            if (wholeAddress(source) === 0)
             {
                 clear(destination, unit);
                 return fail(EINVAL);
             }
-            const end = endWithin(destination, unit, size);
+            const end = endWithin(destination, unit, room);
             if (end === null)
             {
                 return fail(EINVAL);
             }
-            if (copyUnits(destination + end * unit, source, unit, size - end))
+            if (copyUnits(destination + end * unit, source, unit, room - end))
             {
                 return 0;
             }
@@ -244,24 +246,26 @@ export function createSecureFunctions(host, { inGuest: guestCode = true } = {}){
         convention: /** @type {'cdecl'} */ ('cdecl'),
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [destination, size, source, count])=>{
-            if (count === 0 && destination === 0 && size === 0)
+            const room = size >>> 0;
+            const wanted = count >>> 0;
+            if (wanted === 0 && wholeAddress(destination) === 0 && room === 0)
             {
                 return 0;
             }
-            if (destination === 0 || size === 0)
+            if (wholeAddress(destination) === 0 || room === 0)
             {
                 return fail(EINVAL);
             }
-            if (source === 0)
+            if (wholeAddress(source) === 0)
             {
                 clear(destination, unit);
-                return count === 0 ? 0 : fail(EINVAL);
+                return wanted === 0 ? 0 : fail(EINVAL);
             }
-            if (copyUnits(destination, source, unit, Math.min(count, size)))
+            if (copyUnits(destination, source, unit, Math.min(wanted, room)))
             {
                 return 0;
             }
-            return finishCounted(destination, unit, size, count, destination);
+            return finishCounted(destination, unit, room, wanted, destination);
         },
     });
 
@@ -276,30 +280,32 @@ export function createSecureFunctions(host, { inGuest: guestCode = true } = {}){
         convention: /** @type {'cdecl'} */ ('cdecl'),
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [destination, size, source, count])=>{
-            if (destination === 0 || size === 0)
+            const room = size >>> 0;
+            const wanted = count >>> 0;
+            if (wholeAddress(destination) === 0 || room === 0)
             {
                 return fail(EINVAL);
             }
-            if (source === 0)
+            if (wholeAddress(source) === 0)
             {
-                if (count === 0)
+                if (wanted === 0)
                 {
                     return 0;
                 }
                 clear(destination, unit);
                 return fail(EINVAL);
             }
-            const end = endWithin(destination, unit, size);
+            const end = endWithin(destination, unit, room);
             if (end === null)
             {
                 return fail(EINVAL);
             }
             const start = destination + end * unit;
-            if (copyUnits(start, source, unit, Math.min(count, size - end)))
+            if (copyUnits(start, source, unit, Math.min(wanted, room - end)))
             {
                 return 0;
             }
-            return finishCounted(start, unit, size - end, count, destination);
+            return finishCounted(start, unit, room - end, wanted, destination);
         },
     });
 
@@ -316,11 +322,11 @@ export function createSecureFunctions(host, { inGuest: guestCode = true } = {}){
         convention: /** @type {'cdecl'} */ ('cdecl'),
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [string, size])=>{
-            if (string === 0)
+            if (wholeAddress(string) === 0)
             {
                 return fail(EINVAL);
             }
-            const limit = Math.min(size, MAX_STRING);
+            const limit = Math.min(size >>> 0, MAX_STRING);
             const length = lengthOf(string, unit, limit);
             if (length === limit)
             {
@@ -329,6 +335,7 @@ export function createSecureFunctions(host, { inGuest: guestCode = true } = {}){
             }
             if (length)
             {
+                const address = wholeAddress(string);
                 const bytes = length * unit;
                 /** @param {Uint8Array} output */
                 const apply = output=>{
@@ -340,7 +347,7 @@ export function createSecureFunctions(host, { inGuest: guestCode = true } = {}){
                         }
                     }
                 };
-                editRecords(guest, string, bytes, apply, unit);
+                editRecords(guest, address, bytes, apply, unit);
             }
             return 0;
         },
@@ -360,26 +367,27 @@ export function createSecureFunctions(host, { inGuest: guestCode = true } = {}){
         convention: /** @type {'cdecl'} */ ('cdecl'),
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [string, size, character, count])=>{
-            const most = counted ? count : TRUNCATE;
-            if (string === 0 && size === 0 && counted && most === 0)
+            const room = size >>> 0;
+            const most = counted ? count >>> 0 : TRUNCATE;
+            if (wholeAddress(string) === 0 && room === 0 && counted && most === 0)
             {
                 return 0;
             }
-            if (string === 0 || size === 0)
+            if (wholeAddress(string) === 0 || room === 0)
             {
                 return fail(EINVAL);
             }
-            const limit = Math.min(size, MAX_STRING);
+            const limit = Math.min(room, MAX_STRING);
             const found = lengthOf(string, unit, limit);
-            const length = Math.min(found, size - 1, most);
+            const length = Math.min(found, room - 1, most);
             if (length > 0 && unit === 1)
             {
-                guest.fill(string, character & 0xff, length);
+                guest.fill(wholeAddress(string), character & 0xff, length);
             }
             else if (length > 0)
             {
                 const bytes = length * 2;
-                writeRecords(guest, string, bytes, output=>{
+                writeRecords(guest, wholeAddress(string), bytes, output=>{
                     for (let at = 0; at < output.length; at += 2)
                     {
                         output[at] = character;
@@ -404,12 +412,14 @@ export function createSecureFunctions(host, { inGuest: guestCode = true } = {}){
      * @param {string} sig @param {1 | 2} unit @param {boolean} clears
      */
     const moving = (sig, unit, clears)=>cdecl(sig, ([destination, size, source, count])=>{
-        const [room, length] = [(size >>> 0) * unit, (count >>> 0) * unit];
+        const room = (size >>> 0) * unit;
+        const length = (count >>> 0) * unit;
         if (length === 0)
         {
             return 0;
         }
-        const [to, from] = [wholeAddress(destination), wholeAddress(source)];
+        const to = wholeAddress(destination);
+        const from = wholeAddress(source);
         if (to === 0)
         {
             return fail(EINVAL);
@@ -443,9 +453,9 @@ export function createSecureFunctions(host, { inGuest: guestCode = true } = {}){
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ args)=>{
             const buffer = args[valueSlots];
-            const room = args[valueSlots + 1];
-            const radix = args[valueSlots + 2];
-            if (buffer === 0 || room === 0)
+            const room = args[valueSlots + 1] >>> 0;
+            const radix = args[valueSlots + 2] | 0;
+            if (wholeAddress(buffer) === 0 || room === 0)
             {
                 return fail(EINVAL);
             }

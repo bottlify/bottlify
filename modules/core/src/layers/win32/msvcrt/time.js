@@ -306,12 +306,17 @@ function utcSeconds(year, mon, mday, hour, min, sec){
  * A second since 1970, broken down in UTC.
  *
  * @param {number} seconds @param {number} [isdst]
- * @returns {BrokenDown}
+ * @returns {Readonly<BrokenDown>}
  */
 function breakDown(seconds, isdst = 0){
+    if (lastBroken !== null && lastSeconds === seconds && lastBroken.isdst === isdst)
+    {
+        return lastBroken;
+    }
     const when = new Date(seconds * 1000);
     const year = when.getUTCFullYear();
-    return {
+    lastSeconds = seconds;
+    lastBroken = Object.freeze({
         sec: when.getUTCSeconds(),
         min: when.getUTCMinutes(),
         hour: when.getUTCHours(),
@@ -322,8 +327,14 @@ function breakDown(seconds, isdst = 0){
         yday: Math.round((utcSeconds(year, when.getUTCMonth(), when.getUTCDate(), 0, 0, 0)
             - utcSeconds(year, 0, 1, 0, 0, 0)) / 86400),
         isdst,
-    };
+    });
+    return lastBroken;
 }
+
+/** The second broken down last, and it: a program asks the time many times in one.
+ * @type {Readonly<BrokenDown> | null} */
+let lastBroken = null;
+let lastSeconds = 0;
 
 /**
  * asctime's text of a struct tm, from its fields as they are: the year as four characters each a
@@ -633,8 +644,16 @@ export function createTimeFunctions(host){
 
     /** @param {number} block @param {BrokenDown} tm */
     const writeTm = (block, tm)=>{
-        guest.set32s(wholeAddress(block), [tm.sec, tm.min, tm.hour, tm.mday, tm.mon, tm.year,
-            tm.wday, tm.yday, tm.isdst]);
+        const at = wholeAddress(block);
+        guest.set32(at + TM.SEC, tm.sec);
+        guest.set32(at + TM.MIN, tm.min);
+        guest.set32(at + TM.HOUR, tm.hour);
+        guest.set32(at + TM.MDAY, tm.mday);
+        guest.set32(at + TM.MON, tm.mon);
+        guest.set32(at + TM.YEAR, tm.year);
+        guest.set32(at + TM.WDAY, tm.wday);
+        guest.set32(at + TM.YDAY, tm.yday);
+        guest.set32(at + TM.ISDST, tm.isdst);
         return block;
     };
 
@@ -647,7 +666,7 @@ export function createTimeFunctions(host){
     };
 
     /** The struct tm strftime reads, or null for none. @param {number} block */
-    const tmAt = block=>(block === 0 ? null : readTm(block));
+    const tmAt = block=>(wholeAddress(block) === 0 ? null : readTm(block));
 
     /** strftime of the wall clock's moment, for the fixed forms. @param {string} format */
     const stampOf = format=>strftime(format,
@@ -663,12 +682,12 @@ export function createTimeFunctions(host){
      * @param {(pointer: number, text: string) => void} write
      */
     const finishFormat = (destination, max, text, write)=>{
-        if (destination === 0 || max === 0)
+        if (wholeAddress(destination) === 0 || (max >>> 0) === 0)
         {
             fail(EINVAL);
             return 0;
         }
-        if (text === null || text.length + 1 > max)
+        if (text === null || text.length + 1 > (max >>> 0))
         {
             write(destination, '');
             fail(text === null ? EINVAL : ERANGE);
@@ -687,7 +706,7 @@ export function createTimeFunctions(host){
      */
     const readTimeNames = block=>timeNamesOf(Array.from({ length: LC_TIME_DATA.POINTERS },
         (_, at)=>{
-            const pointer = guest.ptr(block + at * pointerSize);
+            const pointer = guest.ptr(wholeAddress(block) + at * pointerSize);
             return pointer === 0 ? '' : guest.cstr(pointer, 256);
         }));
 
@@ -697,8 +716,8 @@ export function createTimeFunctions(host){
         convention: 'cdecl',
         /** @param {number[]} args */
         handler: ([destination, max, format, block])=>{
-            const text = format === 0 ? null
-                : strftime(guest.cstr(format, MAX_STRING), tmAt(block),
+            const text = wholeAddress(format) === 0 ? null
+                : strftime(guest.cstr(wholeAddress(format), MAX_STRING), tmAt(block),
                     C_TIME_NAMES, standard);
             return finishFormat(destination, max, text, put.ansi);
         },
@@ -710,8 +729,8 @@ export function createTimeFunctions(host){
         convention: 'cdecl',
         /** @param {number[]} args */
         handler: ([destination, max, format, block])=>{
-            const text = format === 0 ? null
-                : strftime(guest.wstr(format, MAX_STRING * 2), tmAt(block),
+            const text = wholeAddress(format) === 0 ? null
+                : strftime(guest.wstr(wholeAddress(format), MAX_STRING * 2), tmAt(block),
                     C_TIME_NAMES, standard);
             return finishFormat(destination, max, text, put.utf16);
         },
@@ -723,9 +742,9 @@ export function createTimeFunctions(host){
         convention: 'cdecl',
         /** @param {number[]} args */
         handler: ([destination, max, format, block, timeNames])=>{
-            const text = format === 0 ? null
-                : strftime(guest.cstr(format, MAX_STRING), tmAt(block),
-                    timeNames === 0 ? C_TIME_NAMES : readTimeNames(timeNames),
+            const text = wholeAddress(format) === 0 ? null
+                : strftime(guest.cstr(wholeAddress(format), MAX_STRING), tmAt(block),
+                    wholeAddress(timeNames) === 0 ? C_TIME_NAMES : readTimeNames(timeNames),
                     standard);
             return finishFormat(destination, max, text, put.ansi);
         },
@@ -855,9 +874,12 @@ export function createTimeFunctions(host){
             zoneRead = true;
             tzset();
         }
-        return { timezone: variable('_timezone'), daylight: variable('_daylight') !== 0,
-            dstbias: variable('_dstbias') };
+        zoneNow.timezone = variable('_timezone');
+        zoneNow.daylight = variable('_daylight') !== 0;
+        zoneNow.dstbias = variable('_dstbias');
+        return zoneNow;
     };
+    const zoneNow = { timezone: 0, daylight: false, dstbias: 0 };
 
     /**
      * A time broken down in local time.
@@ -930,7 +952,7 @@ export function createTimeFunctions(host){
         convention: 'cdecl',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [pointer])=>{
-            const tm = pointer === 0 ? null : convert(read(pointer));
+            const tm = wholeAddress(pointer) === 0 ? null : convert(read(pointer));
             if (!tm)
             {
                 fail(EINVAL);
@@ -952,11 +974,11 @@ export function createTimeFunctions(host){
         convention: 'cdecl',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [block, pointer])=>{
-            if (block === 0)
+            if (wholeAddress(block) === 0)
             {
                 return fail(EINVAL);
             }
-            const tm = pointer === 0 ? null : convert(read(pointer));
+            const tm = wholeAddress(pointer) === 0 ? null : convert(read(pointer));
             writeTm(block, tm ?? INVALID_TM);
             return tm ? 0 : fail(EINVAL);
         },
@@ -1047,7 +1069,7 @@ export function createTimeFunctions(host){
         convention: 'cdecl',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [buffer, size, pointer])=>{
-            if (buffer === 0 || size === 0)
+            if (wholeAddress(buffer) === 0 || (size >>> 0) === 0)
             {
                 return fail(EINVAL);
             }
@@ -1062,7 +1084,7 @@ export function createTimeFunctions(host){
             {
                 return fail(EINVAL);
             }
-            if (size < text.length + 1)
+            if ((size >>> 0) < text.length + 1)
             {
                 return fail(ERANGE);
             }
@@ -1082,11 +1104,11 @@ export function createTimeFunctions(host){
         convention: 'cdecl',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [buffer, size])=>{
-            if (buffer === 0 || size === 0)
+            if (wholeAddress(buffer) === 0 || (size >>> 0) === 0)
             {
                 return fail(EINVAL);
             }
-            if (size < 9)
+            if ((size >>> 0) < 9)
             {
                 guest.fill(wholeAddress(buffer), 0, form.unit);
                 return fail(ERANGE);
@@ -1120,11 +1142,11 @@ export function createTimeFunctions(host){
         convention: 'cdecl',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [out])=>{
-            if (out === 0)
+            if (wholeAddress(out) === 0)
             {
                 return fail(EINVAL);
             }
-            guest.set32(out, variable(name));
+            guest.set32(wholeAddress(out), variable(name));
             return 0;
         },
     });
@@ -1139,9 +1161,9 @@ export function createTimeFunctions(host){
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [destination])=>{
             const now = seconds();
-            if (destination !== 0)
+            if (wholeAddress(destination) !== 0)
             {
-                guest.set32(destination, now);
+                guest.set32(wholeAddress(destination), now);
             }
             return now | 0;
         },
@@ -1157,7 +1179,7 @@ export function createTimeFunctions(host){
                 // Signed: a caller subtracts in the order it chose, and a
                 // negative difference is a meaningful answer rather than a
                 // wrapped one.
-                host.fpu?.setResult(later - earlier);
+                host.fpu?.setResult((later | 0) - (earlier | 0));
                 return 0;
             },
         }
@@ -1194,20 +1216,21 @@ export function createTimeFunctions(host){
                 const milliseconds = host.systemTimeMs();
                 const now = Math.floor(milliseconds / 1000);
                 const local = toLocal(now);
+                const block = wholeAddress(result);
                 const at = wide ? 8 : 4;
                 if (wide)
                 {
-                    guest.set64(result, BigInt(now));
+                    guest.set64(block, BigInt(now));
                 }
                 else
                 {
-                    guest.set32(result, now);
+                    guest.set32(block, now);
                 }
-                guest.set16(result + at, Math.floor(milliseconds) % 1000);
-                guest.set16(result + at + 2, Math.trunc(zone().timezone / 60) & 0xffff);
-                guest.set16(result + at + 4, local.isdst & 0xffff);
+                guest.set16(block + at, Math.floor(milliseconds) % 1000);
+                guest.set16(block + at + 2, Math.trunc(zone().timezone / 60) & 0xffff);
+                guest.set16(block + at + 4, local.isdst & 0xffff);
                 // The tail the compiler pads the struct with.
-                guest.set16(result + at + 6, 0);
+                guest.set16(block + at + 6, 0);
                 return 0;
             },
         };
@@ -1220,9 +1243,9 @@ export function createTimeFunctions(host){
                 convention: 'cdecl',
                 /** @param {number[]} args */
                 handler: (/** @type {number[]} */ [destination])=>{
-                    if (destination !== 0)
+                    if (wholeAddress(destination) !== 0)
                     {
-                        guest.set64(destination, BigInt(seconds()));
+                        guest.set64(wholeAddress(destination), BigInt(seconds()));
                     }
                     return answer64(seconds());
                 },

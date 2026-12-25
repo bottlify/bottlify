@@ -113,12 +113,12 @@ export function createStringOperations(host){
      * @param {number} at
      */
     const span = at=>{
-        const { length, buffer } = readDescriptor(at);
+        const { length, buffer } = readDescriptor(wholeAddress(at));
         return { from: buffer, length: buffer === 0 ? 0 : length };
     };
 
     /** The units of a wide counted string. @param {number} at */
-    const wideUnits = at=>textUnits(countedText(readDescriptor(at), true));
+    const wideUnits = at=>textUnits(countedText(readDescriptor(wholeAddress(at)), true));
 
     /** `count` UTF-16 units at `at`, read as they lie. @param {number} at @param {number} count */
     const unitsAt = (at, count)=>Array.from({ length: count },
@@ -191,7 +191,7 @@ export function createStringOperations(host){
      * @param {number} unit 1 or 2 @param {boolean} terminate
      */
     const copyInto = (destination, from, count, unit, terminate)=>{
-        const to = readDescriptor(destination);
+        const to = readDescriptor(wholeAddress(destination));
         const length = Math.min(count, to.maximumLength) & (unit === 2 ? ~1 : ~0);
         if (length > 0)
         {
@@ -201,7 +201,7 @@ export function createStringOperations(host){
         {
             guest.fill(to.buffer + length, 0, unit);
         }
-        writeDescriptor(destination, { ...to, length });
+        writeDescriptor(destination >>> 0, { ...to, length });
     };
 
     /**
@@ -219,7 +219,7 @@ export function createStringOperations(host){
         {
             return STATUS.SUCCESS;
         }
-        const to = readDescriptor(destination);
+        const to = readDescriptor(wholeAddress(destination));
         const length = to.length + count;
         if (length > to.maximumLength)
         {
@@ -230,7 +230,7 @@ export function createStringOperations(host){
         {
             guest.set16(to.buffer + length, 0);
         }
-        writeDescriptor(destination, { ...to, length });
+        writeDescriptor(destination >>> 0, { ...to, length });
         return STATUS.SUCCESS;
     };
 
@@ -247,7 +247,7 @@ export function createStringOperations(host){
         handler: ([destination, source, allocate])=>{
             const units = wideUnits(source).map(fold);
             const length = units.length * 2;
-            const to = readDescriptor(destination);
+            const to = readDescriptor(wholeAddress(destination));
             let { buffer, maximumLength } = to;
             if (asked(allocate))
             {
@@ -263,7 +263,7 @@ export function createStringOperations(host){
                 return STATUS.BUFFER_OVERFLOW;
             }
             guest.setBytes(buffer, bytesOfUnits(units));
-            writeDescriptor(destination, { length, maximumLength, buffer });
+            writeDescriptor(wholeAddress(destination), { length, maximumLength, buffer });
             return STATUS.SUCCESS;
         },
     });
@@ -282,32 +282,33 @@ export function createStringOperations(host){
         handler: ([destination, maximum, written, source, length])=>{
             const unitIn = wideOut ? 1 : 2;
             const unitOut = wideOut ? 2 : 1;
-            const count = Math.floor(length / unitIn);
-            const kept = Math.min(count, Math.floor(maximum / unitOut));
+            const count = Math.floor((length >>> 0) / unitIn);
+            const kept = Math.min(count, Math.floor((maximum >>> 0) / unitOut));
             if (kept < count)
             {
-                verifyGuestRange(guest, source, count * unitIn);
+                verifyGuestRange(guest, wholeAddress(source), count * unitIn);
             }
             if (kept)
             {
                 // Finish reading before the first write, including for overlapping buffers.
+                const input = wholeAddress(source);
                 const text = wideOut && page === OEM_PAGE
-                    ? guest.foldBytes(source, kept, (value, offset, part)=>
+                    ? guest.foldBytes(input, kept, (value, offset, part)=>
                         value + decodeOem(part), '')
-                    : guest.text(source, !wideOut, kept * unitIn, true);
+                    : guest.text(input, !wideOut, kept * unitIn, true);
                 if (wideOut)
                 {
-                    guest.setText(destination, text, true, kept, false);
+                    guest.setText(wholeAddress(destination), text, true, kept, false);
                 }
                 else
                 {
-                    writeSingleByte(guest, destination,
+                    writeSingleByte(guest, wholeAddress(destination),
                         upcase ? foldName(text) : text, kept, page);
                 }
             }
             if (written !== 0)
             {
-                guest.set32(written, kept * unitOut);
+                guest.set32(wholeAddress(written), kept * unitOut);
             }
             return STATUS.SUCCESS;
         },
@@ -333,7 +334,7 @@ export function createStringOperations(host){
     };
 
     /** @param {number} address */
-    const guidText = address=>guest.guid(address);
+    const guidText = address=>guest.guid(wholeAddress(address));
 
     return {
         RtlInitUnicodeStringEx: {
@@ -342,17 +343,17 @@ export function createStringOperations(host){
             handler: ([destination, source])=>{
                 if (source === 0)
                 {
-                    writeDescriptor(destination, { length: 0, maximumLength: 0,
+                    writeDescriptor(wholeAddress(destination), { length: 0, maximumLength: 0,
                         buffer: 0 });
                     return STATUS.SUCCESS;
                 }
-                const text = guest.wstr(source, MAX_WIDE_BYTES + 2 * 2);
+                const text = guest.wstr(wholeAddress(source), MAX_WIDE_BYTES + 2 * 2);
                 if (text.length * 2 > MAX_WIDE_BYTES)
                 {
                     return STATUS.NAME_TOO_LONG;
                 }
-                writeDescriptor(destination, { length: text.length * 2,
-                    maximumLength: text.length * 2 + 2, buffer: source });
+                writeDescriptor(wholeAddress(destination), { length: text.length * 2,
+                    maximumLength: text.length * 2 + 2, buffer: wholeAddress(source) });
                 return STATUS.SUCCESS;
             },
         },
@@ -363,8 +364,8 @@ export function createStringOperations(host){
             handler: ([destination, source])=>{
                 if (source === 0)
                 {
-                    const to = readDescriptor(destination);
-                    writeDescriptor(destination, { ...to, length: 0 });
+                    const to = readDescriptor(wholeAddress(destination));
+                    writeDescriptor(wholeAddress(destination), { ...to, length: 0 });
                     return 0;
                 }
                 const { from, length } = span(source);
@@ -400,8 +401,8 @@ export function createStringOperations(host){
                 {
                     return STATUS.SUCCESS;
                 }
-                return append(destination, source,
-                    guest.stringByteLength(source, false, 0x10000), 1);
+                return append(destination, wholeAddress(source),
+                    guest.stringByteLength(wholeAddress(source), false, 0x10000), 1);
             },
         },
 
@@ -413,8 +414,8 @@ export function createStringOperations(host){
                 {
                     return STATUS.SUCCESS;
                 }
-                return append(destination, source,
-                    guest.stringByteLength(source, true, 0x20000), 2);
+                return append(destination, wholeAddress(source),
+                    guest.stringByteLength(wholeAddress(source), true, 0x20000), 2);
             },
         },
 
@@ -443,9 +444,9 @@ export function createStringOperations(host){
             sig: 'WCHAR RtlAnsiCharToUnicodeChar(PUCHAR *SourceCharacter)',
             /** @param {number[]} args */
             handler: ([pointer])=>{
-                const at = guest.ptr(pointer);
+                const at = guest.ptr(wholeAddress(pointer));
                 const unit = ansiUnit(guest.u8(at));
-                guest.setPtr(pointer, at + 1);
+                guest.setPtr(wholeAddress(pointer), at + 1);
                 return unit;
             },
         },
@@ -456,7 +457,7 @@ export function createStringOperations(host){
             handler: ([destination, source])=>{
                 const { from, length } = span(source);
                 copyInto(destination, from, length, 1, false);
-                const { buffer, length: copied } = readDescriptor(destination);
+                const { buffer, length: copied } = readDescriptor(wholeAddress(destination));
                 for (let at = buffer; at < buffer + copied; at++)
                 {
                     guest.set8(at, upperByte(guest.u8(at)));
@@ -505,8 +506,8 @@ export function createStringOperations(host){
                 + 'SIZE_T Length2, BOOLEAN CaseInSensitive)',
             /** @param {number[]} args */
             handler: ([first, firstLength, second, secondLength, insensitive])=>compare(
-                unitsAt(first, firstLength),
-                unitsAt(second, secondLength),
+                unitsAt(wholeAddress(first), firstLength >>> 0),
+                unitsAt(wholeAddress(second), secondLength >>> 0),
                 asked(insensitive) ? upcaseUnit : same),
         },
 
@@ -541,12 +542,12 @@ export function createStringOperations(host){
             handler: ([flags, source, destination])=>{
                 const terminate = (flags & 1) !== 0;
                 const always = (flags & 2) !== 0;
-                if (flags > 3 || (always && !terminate) || source === 0
+                if ((flags >>> 0) > 3 || (always && !terminate) || source === 0
                     || destination === 0)
                 {
                     return STATUS.INVALID_PARAMETER;
                 }
-                const from = readDescriptor(source);
+                const from = readDescriptor(wholeAddress(source));
                 if (from.length > from.maximumLength || (from.length & 1) !== 0
                     || (from.buffer === 0 && from.maximumLength !== 0))
                 {
@@ -554,7 +555,7 @@ export function createStringOperations(host){
                 }
                 if (from.length === 0 && !always)
                 {
-                    writeDescriptor(destination, { length: 0, maximumLength: 0,
+                    writeDescriptor(wholeAddress(destination), { length: 0, maximumLength: 0,
                         buffer: 0 });
                     return STATUS.SUCCESS;
                 }
@@ -572,7 +573,7 @@ export function createStringOperations(host){
                 {
                     guest.set16(buffer + from.length, 0);
                 }
-                writeDescriptor(destination,
+                writeDescriptor(wholeAddress(destination),
                     { length: from.length, maximumLength: size, buffer });
                 return STATUS.SUCCESS;
             },
@@ -582,12 +583,12 @@ export function createStringOperations(host){
             sig: 'VOID RtlEraseUnicodeString(PUNICODE_STRING String)',
             /** @param {number[]} args */
             handler: ([string])=>{
-                const to = readDescriptor(string);
+                const to = readDescriptor(wholeAddress(string));
                 if (to.buffer !== 0 && to.maximumLength > 0)
                 {
                     guest.fill(to.buffer, 0, to.maximumLength);
                 }
-                writeDescriptor(string, { ...to, length: 0 });
+                writeDescriptor(wholeAddress(string), { ...to, length: 0 });
                 return 0;
             },
         },
@@ -602,7 +603,7 @@ export function createStringOperations(host){
                 + 'BOOLEAN CaseInSensitive, ULONG HashAlgorithm, PULONG HashValue)',
             /** @param {number[]} args */
             handler: ([string, insensitive, algorithm, out])=>{
-                if (string === 0 || out === 0 || algorithm > 1)
+                if (string === 0 || out === 0 || (algorithm >>> 0) > 1)
                 {
                     return STATUS.INVALID_PARAMETER;
                 }
@@ -612,7 +613,7 @@ export function createStringOperations(host){
                     const folded = asked(insensitive) ? upcaseUnit(unit) : unit;
                     hash = x65599Step(hash, folded);
                 }
-                guest.set32(out, hash);
+                guest.set32(wholeAddress(out), hash);
                 return STATUS.SUCCESS;
             },
         },
@@ -627,7 +628,7 @@ export function createStringOperations(host){
                 + 'PCUNICODE_STRING MatchSet, USHORT *Position)',
             /** @param {number[]} args */
             handler: ([flags, search, matchSet, position])=>{
-                if (flags > 3)
+                if ((flags >>> 0) > 3)
                 {
                     return STATUS.INVALID_PARAMETER;
                 }
@@ -659,7 +660,7 @@ export function createStringOperations(host){
                         }
                     }
                 }
-                guest.set16(position, found);
+                guest.set16(wholeAddress(position), found);
                 return status;
             },
         },
@@ -668,8 +669,8 @@ export function createStringOperations(host){
             sig: 'NTSTATUS RtlCharToInteger(PCSZ String, ULONG Base, PULONG Value)',
             /** @param {number[]} args */
             handler: ([string, base, out])=>{
-                const value = parseInteger(guest.cstr(string, 0x10000),
-                    base);
+                const value = parseInteger(guest.cstr(wholeAddress(string), 0x10000),
+                    base >>> 0);
                 if (value === null)
                 {
                     return STATUS.INVALID_PARAMETER;
@@ -678,7 +679,7 @@ export function createStringOperations(host){
                 {
                     return STATUS.ACCESS_VIOLATION;
                 }
-                guest.set32(out, value);
+                guest.set32(wholeAddress(out), value);
                 return STATUS.SUCCESS;
             },
         },
@@ -688,8 +689,8 @@ export function createStringOperations(host){
                 + 'PULONG Value)',
             /** @param {number[]} args */
             handler: ([string, base, out])=>{
-                const value = parseInteger(countedText(readDescriptor(string), true),
-                    base);
+                const value = parseInteger(countedText(readDescriptor(wholeAddress(string)), true),
+                    base >>> 0);
                 if (value === null)
                 {
                     return STATUS.INVALID_PARAMETER;
@@ -698,7 +699,7 @@ export function createStringOperations(host){
                 {
                     return STATUS.ACCESS_VIOLATION;
                 }
-                guest.set32(out, value);
+                guest.set32(wholeAddress(out), value);
                 return STATUS.SUCCESS;
             },
         },
@@ -712,12 +713,12 @@ export function createStringOperations(host){
             sig: 'NTSTATUS RtlIntegerToChar(ULONG Value, ULONG Base, ULONG Length, PCHAR String)',
             /** @param {number[]} args */
             handler: ([value, base, length, out])=>{
-                const radix = base === 0 ? 10 : base;
+                const radix = (base >>> 0) === 0 ? 10 : base >>> 0;
                 if (![2, 8, 10, 16].includes(radix))
                 {
                     return STATUS.INVALID_PARAMETER;
                 }
-                const text = value.toString(radix).toUpperCase();
+                const text = (value >>> 0).toString(radix).toUpperCase();
                 const room = length | 0;
                 if (text.length > room)
                 {
@@ -727,7 +728,7 @@ export function createStringOperations(host){
                 {
                     return STATUS.ACCESS_VIOLATION;
                 }
-                guest.setText(out, text, false, Infinity, text.length < room);
+                guest.setText(wholeAddress(out), text, false, Infinity, text.length < room);
                 return STATUS.SUCCESS;
             },
         },
@@ -738,19 +739,19 @@ export function createStringOperations(host){
                 + 'PUNICODE_STRING String)',
             /** @param {number[]} args */
             handler: ([value, base, string])=>{
-                const radix = base === 0 ? 10 : base;
+                const radix = (base >>> 0) === 0 ? 10 : base >>> 0;
                 if (![2, 8, 10, 16].includes(radix))
                 {
                     return STATUS.INVALID_PARAMETER;
                 }
-                const text = value.toString(radix).toUpperCase();
-                const to = readDescriptor(string);
+                const text = (value >>> 0).toString(radix).toUpperCase();
+                const to = readDescriptor(wholeAddress(string));
                 if (text.length * 2 >= to.maximumLength)
                 {
                     return STATUS.BUFFER_OVERFLOW;
                 }
                 guest.writeWide(to.buffer, text);
-                writeDescriptor(string, { ...to, length: text.length * 2 });
+                writeDescriptor(wholeAddress(string), { ...to, length: text.length * 2 });
                 return STATUS.SUCCESS;
             },
         },
@@ -759,7 +760,7 @@ export function createStringOperations(host){
             sig: 'NTSTATUS RtlGUIDFromString(PCUNICODE_STRING GuidString, GUID *Guid)',
             /** @param {number[]} args */
             handler: ([string, guid])=>{
-                const text = countedText(readDescriptor(string), true);
+                const text = countedText(readDescriptor(wholeAddress(string)), true);
                 const match = GUID_TEXT.exec(text);
                 if (!match)
                 {
@@ -775,7 +776,7 @@ export function createStringOperations(host){
                 {
                     bytes[8 + at] = parseInt(tail.slice(at * 2, at * 2 + 2), 16);
                 }
-                guest.setBytes(guid, bytes);
+                guest.setBytes(wholeAddress(guid), bytes);
                 return STATUS.SUCCESS;
             },
         },
@@ -795,7 +796,7 @@ export function createStringOperations(host){
                     return STATUS.NO_MEMORY;
                 }
                 guest.writeWide(buffer, text);
-                writeDescriptor(string,
+                writeDescriptor(wholeAddress(string),
                     { length: text.length * 2, maximumLength: (text.length + 1) * 2, buffer });
                 return STATUS.SUCCESS;
             },
@@ -823,8 +824,8 @@ export function createStringOperations(host){
                 {
                     return INVALID_PARAMETER_5;
                 }
-                const count = Math.floor(length / 2);
-                const units = count === 0 ? [] : unitsAt(source, count);
+                const count = Math.floor((length >>> 0) / 2);
+                const units = count === 0 ? [] : unitsAt(wholeAddress(source), count);
                 const { bytes, unmapped } = utf8FromUnits(units);
                 return emit(destination, maximum, written, bytes, 1, unmapped);
             },
@@ -843,16 +844,17 @@ export function createStringOperations(host){
                 {
                     return STATUS.INVALID_PARAMETER;
                 }
-                const { text, unmapped } = length === 0 ? { text: '', unmapped: false }
-                    : textFromUtf8(guestInput(guest, source, length));
+                const count = length >>> 0;
+                const { text, unmapped } = count === 0 ? { text: '', unmapped: false }
+                    : textFromUtf8(guestInput(guest, wholeAddress(source), count));
                 // A unit at a time: a pair is cut where the buffer ends.
                 const kept = destination === 0 ? text.length
-                    : Math.min(text.length, Math.floor(maximum / 2));
+                    : Math.min(text.length, Math.floor((maximum >>> 0) / 2));
                 if (destination !== 0 && kept)
                 {
-                    guest.setText(destination, text, true, kept, false);
+                    guest.setText(wholeAddress(destination), text, true, kept, false);
                 }
-                guest.set32(written, kept * 2);
+                guest.set32(wholeAddress(written), kept * 2);
                 return kept < text.length ? STATUS.BUFFER_TOO_SMALL
                     : unmapped ? SOME_NOT_MAPPED : STATUS.SUCCESS;
             },
@@ -871,18 +873,18 @@ export function createStringOperations(host){
             /** @param {number[]} args */
             handler: ([message, width, ignoreInserts, ansi, isArray, list, buffer, size,
                 returned])=>{
-                const format = message === 0 ? '' : guest.wstr(message,
+                const format = message === 0 ? '' : guest.wstr(wholeAddress(message),
                     0x20000);
                 // A va_list is a pointer to the first argument, passed by
                 // address; an array is passed as itself.
-                const slots = list === 0 ? 0 : asked(isArray) ? list
-                    : guest.ptr(list);
-                const total = Math.floor(size / 2);
+                const slots = list === 0 ? 0 : asked(isArray) ? wholeAddress(list)
+                    : guest.ptr(wholeAddress(list));
+                const total = Math.floor((size >>> 0) / 2);
                 const room = total - 1;
                 const { text, error, reads, piece } = formatMessageText(format, {
                     wide: !asked(ansi),
                     ignoreInserts: asked(ignoreInserts),
-                    width: width,
+                    width: width >>> 0,
                     args: list === 0 ? null
                         : messageArguments(guest, slots, asked(isArray)),
                     readString: (address, wide)=>(address === 0 ? '(null)' : wide
@@ -893,23 +895,23 @@ export function createStringOperations(host){
                 // A va_list is used up as far as it was read, as va_arg leaves it.
                 if (list !== 0 && !asked(isArray) && reads > 0)
                 {
-                    guest.setPtr(list, slots + reads * guest.pointerSize);
+                    guest.setPtr(wholeAddress(list), slots + reads * guest.pointerSize);
                 }
                 if (error === 87)
                 {
                     // What was written before the fault stays, unterminated.
-                    guest.setText(buffer, text, true, total, false);
+                    guest.setText(wholeAddress(buffer), text, true, total, false);
                     return STATUS.INVALID_PARAMETER;
                 }
                 if (error !== 0 || text.length > room)
                 {
-                    guest.setBytes(buffer, overflowed(text, piece, total));
+                    guest.setBytes(wholeAddress(buffer), overflowed(text, piece, total));
                     return STATUS.BUFFER_OVERFLOW;
                 }
-                guest.writeWide(buffer, text);
+                guest.writeWide(wholeAddress(buffer), text);
                 if (returned !== 0)
                 {
-                    guest.set32(returned, (text.length + 1) * 2);
+                    guest.set32(wholeAddress(returned), (text.length + 1) * 2);
                 }
                 return STATUS.SUCCESS;
             },
@@ -933,7 +935,7 @@ export function createStringOperations(host){
                 + 'ULONG Length)',
             /** @param {number[]} args */
             handler: ([out, , length])=>{
-                guest.set32(out, length * 2);
+                guest.set32(wholeAddress(out), wholeAddress(length) * 2);
                 return STATUS.SUCCESS;
             },
         },
@@ -942,7 +944,7 @@ export function createStringOperations(host){
             sig: 'NTSTATUS RtlUnicodeToMultiByteSize(PULONG Bytes, PCWCH Source, ULONG Length)',
             /** @param {number[]} args */
             handler: ([out, , length])=>{
-                guest.set32(out, length >>> 1);
+                guest.set32(wholeAddress(out), wholeAddress(length) >>> 1);
                 return STATUS.SUCCESS;
             },
         },
@@ -951,26 +953,26 @@ export function createStringOperations(host){
         RtlAnsiStringToUnicodeSize: {
             sig: 'ULONG RtlAnsiStringToUnicodeSize(PCANSI_STRING)',
             /** @param {number[]} args */
-            handler: ([string])=>(readDescriptor(string).length + 1) * 2,
+            handler: ([string])=>(readDescriptor(wholeAddress(string)).length + 1) * 2,
         },
 
         RtlOemStringToUnicodeSize: {
             sig: 'ULONG RtlOemStringToUnicodeSize(PCOEM_STRING)',
             /** @param {number[]} args */
-            handler: ([string])=>(readDescriptor(string).length + 1) * 2,
+            handler: ([string])=>(readDescriptor(wholeAddress(string)).length + 1) * 2,
         },
 
         /** Narrowed, with its terminator. */
         RtlUnicodeStringToAnsiSize: {
             sig: 'ULONG RtlUnicodeStringToAnsiSize(PCUNICODE_STRING)',
             /** @param {number[]} args */
-            handler: ([string])=>(readDescriptor(string).length >>> 1) + 1,
+            handler: ([string])=>(readDescriptor(wholeAddress(string)).length >>> 1) + 1,
         },
 
         RtlUnicodeStringToOemSize: {
             sig: 'ULONG RtlUnicodeStringToOemSize(PCUNICODE_STRING)',
             /** @param {number[]} args */
-            handler: ([string])=>(readDescriptor(string).length >>> 1) + 1,
+            handler: ([string])=>(readDescriptor(wholeAddress(string)).length >>> 1) + 1,
         },
     };
 
@@ -985,10 +987,10 @@ export function createStringOperations(host){
         const all = characters.reduce((total, character)=>total + character.length, 0);
         if (destination === 0)
         {
-            guest.set32(written, all);
+            guest.set32(wholeAddress(written), all);
             return unmapped ? SOME_NOT_MAPPED : STATUS.SUCCESS;
         }
-        const room = Math.floor(maximum / unit) * unit;
+        const room = Math.floor((maximum >>> 0) / unit) * unit;
         /** @type {number[]} */
         const out = [];
         for (const character of characters)
@@ -1001,9 +1003,9 @@ export function createStringOperations(host){
         }
         if (out.length > 0)
         {
-            guest.setBytes(destination, Uint8Array.from(out));
+            guest.setBytes(wholeAddress(destination), Uint8Array.from(out));
         }
-        guest.set32(written, out.length);
+        guest.set32(wholeAddress(written), out.length);
         if (out.length < all)
         {
             return STATUS.BUFFER_TOO_SMALL;

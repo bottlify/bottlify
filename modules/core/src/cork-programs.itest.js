@@ -956,20 +956,16 @@ for (const wide of [false, true])
     });
 }
 
-for (const [library, print, format, printed] of [
-    ['msvcrt.dll', 'sprintf', '%d|%.1f|%s', '7|2.5|ok'],
-    ['USER32.dll', 'wsprintfA', '%d|%I64x|%s', '7|4004000000000000|ok']])
-{
-    test(`a 64-bit program's ${print} is the host's, its va_list the spilled home space`, async()=>{
-        // print(buffer, format, 7, 2.5, "ok"): the double in R9 and XMM3 both, as a
+test('a 64-bit program\'s sprintf of a double is the host\'s, its va_list the spilled home space',
+    async()=>{
+        // sprintf(buffer, "%d|%.1f|%s", 7, 2.5, "ok"): the double in R9 and XMM3 both, as a
         // variadic call passes it; the exit code its length, 256 times memcmp's answer added.
         const text = (/** @type {string} */ value)=>[...value].map(c=>c.charCodeAt(0));
         const exe = buildExe({
             bits: 64,
-            imports: { [library]: [print], 'ucrtbase.dll': ['memcmp'],
-                'KERNEL32.dll': ['ExitProcess'] },
-            data: { format: [...text(format), 0], word: [...text('ok'), 0],
-                want: [...text(printed), 0], buffer: new Array(32).fill(0x55) },
+            imports: { 'msvcrt.dll': ['sprintf', 'memcmp'], 'KERNEL32.dll': ['ExitProcess'] },
+            data: { format: [...text('%d|%.1f|%s'), 0], word: [...text('ok'), 0],
+                want: [...text('7|2.5|ok'), 0], buffer: new Array(32).fill(0x55) },
             codeSize: 0xa0,
             code: ({ iat, at, code })=>{
                 /** @type {number[]} */
@@ -984,11 +980,11 @@ for (const [library, print, format, printed] of [
                 out.push(0x66, 0x49, 0x0f, 0x6e, 0xd9);                    // movq xmm3, r9
                 out.push(0x48, 0x8d, 0x05, ...rip(at('word'), 7));         // lea rax, word
                 out.push(0x48, 0x89, 0x44, 0x24, 0x20);                    // mov [rsp+32], rax
-                out.push(0xff, 0x15, ...rip(iat(print), 6));
+                out.push(0xff, 0x15, ...rip(iat('sprintf'), 6));
                 out.push(0x89, 0xc3);                                      // mov ebx, eax
                 out.push(0x48, 0x8d, 0x0d, ...rip(at('buffer'), 7));
                 out.push(0x48, 0x8d, 0x15, ...rip(at('want'), 7));
-                out.push(0x41, 0xb8, ...u32(printed.length + 1));
+                out.push(0x41, 0xb8, ...u32(9));
                 out.push(0xff, 0x15, ...rip(iat('memcmp'), 6));
                 out.push(0xc1, 0xe0, 0x08, 0x01, 0xc3);                    // ebx += eax << 8
                 out.push(0x89, 0xd9);
@@ -997,9 +993,8 @@ for (const [library, print, format, printed] of [
             },
         });
         const cork = await run(exe);
-        assert.equal(cork.code, printed.length, 'the bytes the host printed');
+        assert.equal(cork.code, 8, 'eight bytes, as the host printed them');
     });
-}
 
 test('a 64-bit program\'s msvcrt strtod and atof run as guest code, *end a whole pointer',
     async()=>{

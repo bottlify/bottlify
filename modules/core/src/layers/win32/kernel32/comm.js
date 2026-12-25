@@ -23,6 +23,7 @@
 
 import { createRefusals } from '../common/refusal.js';
 import { applyCommSettings, parseCommString } from './comm-dcb.js';
+import { wholeAddress } from '../common/pointers.js';
 import { partsOf } from '../../../system/signature.js';
 
 const ERROR_INVALID_FUNCTION = 1;
@@ -93,7 +94,7 @@ export function createCommFunctions(host){
     const kindOf = handle=>{
         try
         {
-            return host.handles.typeOf?.(handle) ?? null;
+            return host.handles.typeOf?.(handle >>> 0) ?? null;
         }
         catch (e){
             void e;
@@ -117,16 +118,16 @@ export function createCommFunctions(host){
         sig,
         /** @param {number[]} args */
         handler: ([text, dcb, timeouts])=>{
-            const settings = text === 0 ? null
-                : parseCommString(guest.text(text, wide,
+            const settings = (text >>> 0) === 0 ? null
+                : parseCommString(guest.text(wholeAddress(text), wide,
                     WHOLE_STRING * (wide ? 2 : 1)));
             if (settings === null)
             {
                 host.setLastError(ERROR_INVALID_PARAMETER);
                 return 0;
             }
-            applyCommSettings(settings, guest, dcb,
-                withTimeouts ? timeouts : 0);
+            applyCommSettings(settings, guest, wholeAddress(dcb),
+                withTimeouts ? wholeAddress(timeouts) : 0);
             return 1;
         },
     });

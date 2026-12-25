@@ -38,6 +38,7 @@ import { KEY_SECURITY, createNamedSecurityFunctions } from './named-security.js'
 import { createSecurityFunctions } from './security.js';
 import { createLsaFunctions } from './lsa.js';
 import { isTextUnicode } from './text.js';
+import { wholeAddress } from '../common/pointers.js';
 import { utf16 } from '../common/utf16.js';
 import { foldName, readGuestText, streamDecoder, utf8 } from '../../../system/text.js';
 import { saveFile } from '../common/save-file.js';
@@ -661,7 +662,7 @@ export function createRegistryFunctions(host){
             {
                 return STATUS.BUFFER_TOO_SMALL;
             }
-            if (buffer === 0)
+            if ((buffer >>> 0) === 0)
             {
                 return STATUS.ACCESS_VIOLATION;
             }
@@ -690,11 +691,11 @@ export function createRegistryFunctions(host){
          * @param {boolean} create
          */
         const openOrCreate = (out, attributes, disposition, create)=>{
-            if (out === 0 || attributes === 0)
+            if (wholeAddress(out) === 0 || wholeAddress(attributes) === 0)
             {
                 return STATUS.ACCESS_VIOLATION;
             }
-            const named = namedBy(attributes);
+            const named = namedBy(wholeAddress(attributes));
             if (typeof named === 'number')
             {
                 return named;
@@ -713,7 +714,7 @@ export function createRegistryFunctions(host){
             const made = found ? { key: found, created: false }
                 : hive.create(named.base, named.path);
             guest.setPtr(out, allocate(made.key));
-            writeDwordIf(disposition,
+            writeDwordIf(disposition >>> 0,
                 made.created ? REG_CREATED_NEW_KEY : REG_OPENED_EXISTING_KEY);
             return STATUS.SUCCESS;
         };
@@ -859,7 +860,7 @@ export function createRegistryFunctions(host){
         // (`wow64-registry.js`); the run's own hive takes no fourth argument.
         const made = hive.create(key, subKey, keyClass, sam);
         const secured = made.created
-            ? readSecurityAttributes(guest, attributes) : null;
+            ? readSecurityAttributes(guest, wholeAddress(attributes)) : null;
         if (secured)
         {
             namedSecurity[KEY_SECURITY].record(made.key, secured.descriptor);
@@ -903,7 +904,7 @@ export function createRegistryFunctions(host){
             }
             let name = read(subKey);
             // No name under a predefined root is the root itself, no new handle.
-            if ((name ?? '') === '' && hive.root(handle))
+            if ((name ?? '') === '' && hive.root(handle >>> 0))
             {
                 // A predefined key is a LONG widened with its sign.
                 guest.setIptr(result, handle | 0);
@@ -913,7 +914,7 @@ export function createRegistryFunctions(host){
             {
                 // HKEY_CLASSES_ROOT's merged view takes a name from its root;
                 // under any other key a leading backslash is no path.
-                if (handle !== HKEY_CLASSES_ROOT)
+                if ((handle >>> 0) !== HKEY_CLASSES_ROOT)
                 {
                     return ERROR_BAD_PATHNAME;
                 }
@@ -949,7 +950,7 @@ export function createRegistryFunctions(host){
                 return ERROR_INVALID_PARAMETER;
             }
             // The performance keys are no keys to open, under any name.
-            if (PERFORMANCE_KEYS.has(handle))
+            if (PERFORMANCE_KEYS.has(handle >>> 0))
             {
                 return ERROR_INVALID_HANDLE;
             }
@@ -1080,7 +1081,7 @@ export function createRegistryFunctions(host){
         sig: 'LSTATUS RegQueryValueEx(HKEY, LPCSTR, LPDWORD, LPDWORD lpType, LPBYTE lpData, '
             + 'LPDWORD lpcbData)',
         /** @param {number[]} args */
-        handler: args=>((PERFORMANCE_KEYS.has(args[0]))
+        handler: args=>((PERFORMANCE_KEYS.has(args[0] >>> 0))
             ? queryPerformance(wide, args[1], args[3], args[4], args[5])
             : onKey((key, [, name, , type, data, size])=>{
                 const value = hive.getValue(key,
@@ -1881,12 +1882,12 @@ export function createRegistryFunctions(host){
         sig,
         /** @param {number[]} args */
         handler: ([handle, file])=>{
-            const key = keyOf(handle);
+            const key = keyOf(handle >>> 0);
             if (!key)
             {
                 return ERROR_INVALID_HANDLE;
             }
-            const path = form.read(file);
+            const path = form.read(wholeAddress(file));
             return path ? writeHive(key, path, false) : ERROR_INVALID_PARAMETER;
         },
     });
@@ -2054,7 +2055,7 @@ export function createRegistryFunctions(host){
             sig: 'LSTATUS RegQueryReflectionKey(HKEY hBase, BOOL *bIsReflectionDisabled)',
             /** @param {number[]} args */
             handler: onKey((/** @type {any} */ _key, /** @type {number[]} */ [, out])=>{
-                if (out === 0)
+                if ((out >>> 0) === 0)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
@@ -2090,18 +2091,18 @@ export function createRegistryFunctions(host){
             sig: 'BOOL GetUserNameA(LPSTR buffer, LPDWORD size)',
             /** @param {number[]} args */
             handler: ([buffer, size])=>{
-                if (size === 0)
+                if (wholeAddress(size) === 0)
                 {
                     return 0;
                 }
                 const needed = USER_NAME.length + 1;
-                if (buffer === 0 || guest.u32(size) < needed)
+                if (wholeAddress(buffer) === 0 || guest.u32(size) < needed)
                 {
                     guest.set32(size, needed);
                     host.setLastError?.(ERROR_INSUFFICIENT_BUFFER);
                     return 0;
                 }
-                writeText(buffer, USER_NAME);
+                writeText(wholeAddress(buffer), USER_NAME);
                 guest.set32(size, needed);
                 return 1;
             },
@@ -2112,12 +2113,12 @@ export function createRegistryFunctions(host){
             sig: 'BOOL GetUserNameW(LPWSTR, LPDWORD)',
             /** @param {number[]} args */
             handler: ([buffer, size])=>{
-                if (size === 0)
+                if (wholeAddress(size) === 0)
                 {
                     return 0;
                 }
                 const needed = USER_NAME.length + 1;
-                if (buffer === 0 || guest.u32(size) < needed)
+                if (wholeAddress(buffer) === 0 || guest.u32(size) < needed)
                 {
                     guest.set32(size, needed);
                     host.setLastError?.(ERROR_INSUFFICIENT_BUFFER);
@@ -2141,13 +2142,13 @@ export function createRegistryFunctions(host){
             sig: 'BOOL IsTextUnicode(const VOID *lpv, int iSize, LPINT lpiResult)',
             /** @param {number[]} args */
             handler: ([buffer, size, result])=>{
-                const length = Math.max(size, 0);
-                const asked = result === 0 ? undefined
+                const length = Math.max(size | 0, 0);
+                const asked = wholeAddress(result) === 0 ? undefined
                     : guest.u32(result);
-                const answer = buffer === 0
+                const answer = wholeAddress(buffer) === 0
                     ? { unicode: false, passed: 0 }
                     : isTextUnicode(guestFields(guest, buffer, length), asked);
-                if (result !== 0)
+                if (wholeAddress(result) !== 0)
                 {
                     guest.set32(result, answer.passed);
                 }
@@ -2229,7 +2230,7 @@ export function createRegistryFunctions(host){
         RegCloseKey: {
             sig: 'LSTATUS RegCloseKey(HKEY)',
             /** @param {number[]} args */
-            handler: ([handle])=>closeKey(handle),
+            handler: ([handle])=>closeKey(handle >>> 0),
         },
 
         /**
@@ -2407,7 +2408,7 @@ export function createRegistryFunctions(host){
             sig: 'LSTATUS RegOpenCurrentUser(REGSAM, PHKEY)',
             /** @param {number[]} args */
             handler: ([, result])=>{
-                if (result === 0)
+                if (wholeAddress(result) === 0)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
@@ -2425,15 +2426,15 @@ export function createRegistryFunctions(host){
             sig: 'LSTATUS RegConnectRegistry(LPCSTR lpMachineName, HKEY hKey, PHKEY)',
             /** @param {number[]} args */
             handler: ([machine, handle, result])=>
-                connectRegistry(ANSI.read(machine), handle,
-                    result),
+                connectRegistry(ANSI.read(wholeAddress(machine)), handle >>> 0,
+                    wholeAddress(result)),
         },
         RegConnectRegistryW: {
             sig: 'LSTATUS RegConnectRegistryW(LPCSTR lpMachineName, HKEY hKey, PHKEY)',
             /** @param {number[]} args */
             handler: ([machine, handle, result])=>
-                connectRegistry(WIDE.read(machine), handle,
-                    result),
+                connectRegistry(WIDE.read(wholeAddress(machine)), handle >>> 0,
+                    wholeAddress(result)),
         },
 
         /**
@@ -2457,24 +2458,24 @@ export function createRegistryFunctions(host){
             sig: 'LSTATUS RegLoadKeyA(HKEY, LPCSTR lpSubKey, LPCSTR lpFile)',
             /** @param {number[]} args */
             handler: ([handle, name, file])=>
-                loadKey(handle, ANSI.read(name), ANSI.read(file)),
+                loadKey(handle >>> 0, ANSI.read(wholeAddress(name)), ANSI.read(wholeAddress(file))),
         },
         RegLoadKeyW: {
             sig: 'LSTATUS RegLoadKeyW(HKEY, LPCSTR lpSubKey, LPCSTR lpFile)',
             /** @param {number[]} args */
             handler: ([handle, name, file])=>
-                loadKey(handle, WIDE.read(name), WIDE.read(file)),
+                loadKey(handle >>> 0, WIDE.read(wholeAddress(name)), WIDE.read(wholeAddress(file))),
         },
 
         RegUnLoadKeyA: {
             sig: 'LSTATUS RegUnLoadKeyA(HKEY, LPCSTR lpSubKey)',
             /** @param {number[]} args */
-            handler: ([handle, name])=>unloadKey(handle, ANSI.read(name)),
+            handler: ([handle, name])=>unloadKey(handle >>> 0, ANSI.read(wholeAddress(name))),
         },
         RegUnLoadKeyW: {
             sig: 'LSTATUS RegUnLoadKeyW(HKEY, LPCSTR lpSubKey)',
             /** @param {number[]} args */
-            handler: ([handle, name])=>unloadKey(handle, WIDE.read(name)),
+            handler: ([handle, name])=>unloadKey(handle >>> 0, WIDE.read(wholeAddress(name))),
         },
 
         /**
@@ -2485,13 +2486,13 @@ export function createRegistryFunctions(host){
             sig: 'LSTATUS RegLoadAppKeyA(LPCSTR lpFile, PHKEY, REGSAM, DWORD dwOptions, '
                 + 'DWORD Reserved)',
             /** @param {number[]} args */
-            handler: ([file, out])=>loadAppKey(ANSI.read(file), out),
+            handler: ([file, out])=>loadAppKey(ANSI.read(wholeAddress(file)), wholeAddress(out)),
         },
         RegLoadAppKeyW: {
             sig: 'LSTATUS RegLoadAppKeyW(LPCSTR lpFile, PHKEY, REGSAM, DWORD dwOptions, '
                 + 'DWORD Reserved)',
             /** @param {number[]} args */
-            handler: ([file, out])=>loadAppKey(WIDE.read(file), out),
+            handler: ([file, out])=>loadAppKey(WIDE.read(wholeAddress(file)), wholeAddress(out)),
         },
 
         /**
@@ -2505,26 +2506,27 @@ export function createRegistryFunctions(host){
                 + 'HANDLE hEvent, BOOL fAsynchronous)',
             /** @param {number[]} args */
             handler: ([handle, subtree, filter, event, asynchronous])=>{
-                const key = keyOf(handle);
+                const key = keyOf(handle >>> 0);
                 if (!key)
                 {
                     return ERROR_INVALID_HANDLE;
                 }
-                if ((filter & ~(REG_NOTIFY_CHANGE_ALL | REG_NOTIFY_THREAD_AGNOSTIC)) !== 0
-                    || (filter & REG_NOTIFY_CHANGE_ALL) === 0)
+                const kinds = wholeAddress(filter);
+                if ((kinds & ~(REG_NOTIFY_CHANGE_ALL | REG_NOTIFY_THREAD_AGNOSTIC)) !== 0
+                    || (kinds & REG_NOTIFY_CHANGE_ALL) === 0)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
                 const watcher = {
-                    handle: handle, key, subtree: subtree !== 0, filter,
+                    handle: handle >>> 0, key, subtree: subtree !== 0, filter: kinds,
                 };
                 if (asynchronous !== 0)
                 {
-                    if (event === 0 || !host.events?.reset(event))
+                    if ((event >>> 0) === 0 || !host.events?.reset(event >>> 0))
                     {
                         return ERROR_INVALID_PARAMETER;
                     }
-                    watchers.push({ ...watcher, settle: ()=>void host.events?.set(event) });
+                    watchers.push({ ...watcher, settle: ()=>void host.events?.set(event >>> 0) });
                     return ERROR_SUCCESS;
                 }
                 return new Promise(resolve=>{
@@ -2542,16 +2544,16 @@ export function createRegistryFunctions(host){
             sig: 'LSTATUS RegRenameKey(HKEY hKey, LPCWSTR lpSubKeyName, LPCWSTR lpNewKeyName)',
             /** @param {number[]} args */
             handler: ([handle, subKey, newName])=>{
-                if (subKey === 0 && newName === 0)
+                if (wholeAddress(subKey) === 0 && wholeAddress(newName) === 0)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                const key = keyOf(handle);
+                const key = keyOf(handle >>> 0);
                 if (!key)
                 {
                     return ERROR_INVALID_HANDLE;
                 }
-                const named = subKey === 0 ? key
+                const named = wholeAddress(subKey) === 0 ? key
                     : hive.open(key, readWideText(subKey) ?? '');
                 if (!named)
                 {

@@ -10,7 +10,6 @@ import { createProcessFunctions } from './process.js';
 import { fakeMemory } from './harness.test.js';
 import { guestWindow } from './guest-window.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
-import { spreadLists } from './variadic.fixture.js';
 
 const EINVAL = 22;
 const ENOENT = 2;
@@ -125,7 +124,7 @@ const launching = (strings, pointers = {}, { base = 0, pointerSize = 4 } = {})=>
         ended: async()=>7,
         child: handle=>(handle === 0x40 ? { handle } : null),
     }));
-    return { guest, fns: spreadLists(fns, guest, base + 0x2f00), launched, closed, exited, errno };
+    return { guest, fns, launched, closed, exited, errno };
 };
 
 const STRINGS = {

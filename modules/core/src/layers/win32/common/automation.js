@@ -28,7 +28,7 @@ import { ForeignValue } from '../script/values.js';
 import { createVariantCodec, variantSize } from '../script/variant.js';
 import { wholeAddress } from '../../../system/address.js';
 import { GUID_SIZE } from '../../../system/guid.js';
-import { DISPPARAMS, EXCEPINFO, VARIANT } from './variant.js';
+import { DISPPARAMS, EXCEPINFO } from './variant.js';
 import { foldName } from '../../../system/text.js';
 
 export const S_OK = 0;
@@ -132,7 +132,6 @@ export function createAutomation(host){
     const P = DISPPARAMS.at(guest.pointerSize);
     const EXCEPTION = EXCEPINFO.at(guest.pointerSize);
     const VARIANT_SIZE = variantSize(guest.pointerSize);
-    const HELD = VARIANT.at(guest.pointerSize).value;
 
     /** @param {number} pointer @param {number} slot @param {number[]} args */
     const callMethod = async(pointer, slot, args)=>
@@ -141,7 +140,7 @@ export function createAutomation(host){
     /** @param {number} at  A VARIANT. @returns {Promise<Given>} */
     const givenAt = async at=>{
         const vt = guest.u16(at);
-        return vt === (VT_BYREF | VT_VARIANT) ? givenAt(guest.ptr(at + HELD))
+        return vt === (VT_BYREF | VT_VARIANT) ? givenAt(guest.ptr(at + 8))
             : { vt: vt & ~VT_BYREF, value: vt === VT_EMPTY || vt === VT_ERROR ? undefined
                 : await codec.read(at, false) };
     };
@@ -210,7 +209,7 @@ export function createAutomation(host){
             {
                 throw refusal(DISP_E_TYPEMISMATCH);
             }
-            return guest.ptr(at + HELD);
+            return guest.ptr(at + 8);
         }
         const value = await codec.read(at, false);
         if (type === 'object' || type === 'unknown')
@@ -422,13 +421,13 @@ export function createAutomation(host){
                 invoke: (_object, [, names, count, , ids])=>{
                     // The names after the first are of arguments, which have none here.
                     const id = byName.get(foldName(guest.wstr(guest.ptr(names),
-                        MAX_NAME * 2)))?.id;
-                    for (let k = 0; k < count; k++)
+                        MAX_NAME)))?.id;
+                    for (let k = 0; k < count >>> 0; k++)
                     {
                         guest.set32(ids + k * 4,
                             k === 0 ? id ?? DISPID_UNKNOWN : DISPID_UNKNOWN);
                     }
-                    return id === undefined || count > 1 ? DISP_E_UNKNOWNNAME : S_OK;
+                    return id === undefined || count >>> 0 > 1 ? DISP_E_UNKNOWNNAME : S_OK;
                 } },
             { name: 'Invoke',
                 sig: 'HRESULT Invoke(DISPID dispIdMember, REFIID riid, LCID lcid, WORD wFlags, '
@@ -532,7 +531,7 @@ export function createAutomation(host){
     const enumerator = { id: IID_IENUMVARIANT, methods: [
         { name: 'Next', sig: 'HRESULT Next(ULONG celt, VARIANT *rgVar, ULONG *pCeltFetched)',
             invoke: async({ state }, [count, out, fetched])=>{
-                const wanted = count;
+                const wanted = count >>> 0;
                 const at = out;
                 if (at === 0 || fetched === 0 && wanted > 1)
                 {
@@ -542,7 +541,7 @@ export function createAutomation(host){
                 for (const [k, make] of taken.entries())
                 {
                     guest.fill(at + k * VARIANT_SIZE, 0, VARIANT_SIZE);
-                    guest.setPtr(at + k * VARIANT_SIZE + HELD, make());
+                    guest.setPtr(at + k * VARIANT_SIZE + 8, make());
                     guest.set16(at + k * VARIANT_SIZE, VT_DISPATCH);
                 }
                 state.at += taken.length;
@@ -553,7 +552,7 @@ export function createAutomation(host){
                 return taken.length === wanted ? S_OK : S_FALSE;
             } },
         { name: 'Skip', sig: 'HRESULT Skip(ULONG celt)', invoke: ({ state }, [count])=>{
-            const to = state.at + count;
+            const to = state.at + (count >>> 0);
             state.at = Math.min(to, state.items.length);
             return to <= state.items.length ? S_OK : S_FALSE;
         } },

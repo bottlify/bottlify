@@ -69,11 +69,11 @@ export function createCfgmgrFunctions(host){
                 return CR.INVALID_POINTER;
             }
             guest.set32(out, 0);
-            if (flags !== 0)
+            if ((flags >>> 0) !== 0)
             {
                 return CR.INVALID_FLAG;
             }
-            return devnode === ROOT_DEVNODE ? CR.NO_SUCH_DEVNODE : CR.INVALID_DEVNODE;
+            return (devnode >>> 0) === ROOT_DEVNODE ? CR.NO_SUCH_DEVNODE : CR.INVALID_DEVNODE;
         },
     };
 
@@ -86,11 +86,11 @@ export function createCfgmgrFunctions(host){
             {
                 return CR.INVALID_POINTER;
             }
-            if (flags !== 0)
+            if ((flags >>> 0) !== 0)
             {
                 return CR.INVALID_FLAG;
             }
-            if (devnode !== ROOT_DEVNODE)
+            if ((devnode >>> 0) !== ROOT_DEVNODE)
             {
                 return CR.INVALID_DEVNODE;
             }
@@ -99,7 +99,7 @@ export function createCfgmgrFunctions(host){
             [...ROOT_ID].forEach((ch, at)=>{
                 bytes[at * unit] = ch.charCodeAt(0);
             });
-            const room = length * unit;
+            const room = (length >>> 0) * unit;
             guest.setBytes(buffer, bytes.subarray(0, Math.min(room, bytes.length)));
             return room < bytes.length - unit ? CR.BUFFER_SMALL : CR.SUCCESS;
         },
@@ -120,7 +120,7 @@ export function createCfgmgrFunctions(host){
                     return CR.INVALID_POINTER;
                 }
                 guest.set32(out, 0);
-                if ((flags & ~LOCATE_FLAGS) !== 0)
+                if (((flags >>> 0) & ~LOCATE_FLAGS) !== 0)
                 {
                     return CR.INVALID_FLAG;
                 }
@@ -144,11 +144,11 @@ export function createCfgmgrFunctions(host){
                 {
                     guest.setPtr(out, 0);
                 }
-                if ((flags & ~LOG_CONF_FLAGS) !== 0)
+                if (((flags >>> 0) & ~LOG_CONF_FLAGS) !== 0)
                 {
                     return CR.INVALID_FLAG;
                 }
-                return devnode === ROOT_DEVNODE ? CR.NO_MORE_LOG_CONF : CR.INVALID_DEVNODE;
+                return (devnode >>> 0) === ROOT_DEVNODE ? CR.NO_MORE_LOG_CONF : CR.INVALID_DEVNODE;
             },
         },
 
@@ -202,11 +202,11 @@ export function createCfgmgrFunctions(host){
                 {
                     return CR.INVALID_POINTER;
                 }
-                if (flags !== 0)
+                if ((flags >>> 0) !== 0)
                 {
                     return CR.INVALID_FLAG;
                 }
-                if (devnode !== ROOT_DEVNODE)
+                if ((devnode >>> 0) !== ROOT_DEVNODE)
                 {
                     return CR.INVALID_DEVNODE;
                 }

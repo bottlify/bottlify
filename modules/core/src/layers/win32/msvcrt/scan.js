@@ -24,7 +24,7 @@
 import { scanInteger, scanFloat, scanStandardDecimal } from './convert.js';
 import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
 import { utf16, utf16z } from '../common/utf16.js';
-import { cdecl } from './cdecl.js';
+import { variadic } from './cdecl.js';
 
 const MAX_STRING = 1 << 20;
 
@@ -642,23 +642,7 @@ export const STANDARD_SCAN = Symbol('standard scans');
  */
 export const KERNEL_SCAN = Symbol('kernel scan');
 
-/** How many of a scan's pointers are read, since a `va_list` carries no count. */
-const MOST_POINTERS = 32;
-
 /**
- * The pointers a scan stores through, one at each call, from its `va_list`: each slot whole.
- *
- * @param {import('../common/guest.js').Guest} guest @param {number} list
- */
-export function pointersOf(guest, list){
-    let taken = 0;
-    return ()=>(taken >= MOST_POINTERS ? 0
-        : guest.ptr(list + guest.pointerSize * taken++));
-}
-
-/**
- * The narrow string scans other than msvcrt's own, which are `text-forms.js`'s.
- *
  * @param {ScanHost} host
  */
 export function createScanFunctions(host){
@@ -669,15 +653,19 @@ export function createScanFunctions(host){
      * @param {string} sig  Its count bounds the input, which need not be terminated then.
      * @param {{ secure?: boolean, standard?: boolean, floats?: boolean }} [how]
      */
-    const scanf = (sig, how = {})=>cdecl(sig, args=>{
-        const [format, list] = args.slice(-2);
+    const scanf = (sig, how = {})=>variadic(sig, (args, rest)=>{
         const input = guest.cstr(args[0], MAX_STRING);
-        return runScan(args.length > 3 ? input.slice(0, args[1]) : input,
-            guest.cstr(format, MAX_STRING), pointersOf(guest, list), store,
+        let taken = 0;
+        return runScan(args.length > 2 ? input.slice(0, args[1] >>> 0) : input,
+            guest.cstr(args[args.length - 1], MAX_STRING), ()=>rest.pointer(taken++), store,
             { ...how, pointerBytes: guest.pointerSize });
     });
 
     return {
+        // What the code in the guest (`inguest-scan.js`) answers as; the other forms of
+        // msvcrt's are `text-forms.js`'s.
+        sscanf: scanf('int sscanf(const char *buffer, const char *format, ...)'),
+
         [KERNEL_SCAN]: scanf('int sscanf(const char *buffer, const char *format, ...)',
             { floats: false }),
 

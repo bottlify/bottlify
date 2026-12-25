@@ -588,27 +588,27 @@ export function createSlimSync(host, enterCritical, enterSection){
         shared: {
             sig: 'DWORD WaitShared(PSRWLOCK lock, BOOL again)',
             /** @param {number[]} args */
-            handler: ([lock, again])=>acquire(lock, false, again === 1),
+            handler: ([lock, again])=>acquire(wholeAddress(lock), false, again === 1),
         },
         exclusive: {
             sig: 'DWORD WaitExclusive(PSRWLOCK lock, BOOL again)',
             /** @param {number[]} args */
-            handler: ([lock, again])=>acquire(lock, true, again === 1),
+            handler: ([lock, again])=>acquire(wholeAddress(lock), true, again === 1),
         },
         sleepSrw: {
             sig: 'BOOL SleepSrw(PCONDITION_VARIABLE variable, PSRWLOCK lock, '
                 + 'DWORD milliseconds, ULONG flags)',
             /** @param {number[]} args */
-            handler: ([variable, lock, milliseconds, flags])=>sleep(variable,
-                milliseconds, ()=>release(lock,
+            handler: ([variable, lock, milliseconds, flags])=>sleep(wholeAddress(variable),
+                milliseconds, ()=>release(wholeAddress(lock),
                     (flags & CONDITION_VARIABLE_LOCKMODE_SHARED) === 0)),
         },
         sleepCs: {
             sig: 'BOOL SleepCs(PCONDITION_VARIABLE variable, PCRITICAL_SECTION section, '
                 + 'DWORD milliseconds)',
             /** @param {number[]} args */
-            handler: ([variable, section, milliseconds])=>sleep(variable,
-                milliseconds, ()=>host.critical.leave(section)),
+            handler: ([variable, section, milliseconds])=>sleep(wholeAddress(variable),
+                milliseconds, ()=>host.critical.leave(wholeAddress(section))),
         },
     };
 
@@ -637,7 +637,7 @@ export function createSlimSync(host, enterCritical, enterSection){
             sig: 'VOID Wake(PSRWLOCK lock)',
             /** @param {number[]} args */
             handler: ([lock])=>{
-                wakeNext(lock);
+                wakeNext(wholeAddress(lock));
                 return 0;
             },
         },
@@ -645,7 +645,7 @@ export function createSlimSync(host, enterCritical, enterSection){
             sig: 'VOID ReleaseExclusive(PSRWLOCK lock)',
             /** @param {number[]} args */
             handler: ([lock])=>{
-                release(lock, true);
+                release(wholeAddress(lock), true);
                 return 0;
             },
         },
@@ -653,7 +653,7 @@ export function createSlimSync(host, enterCritical, enterSection){
             sig: 'VOID ReleaseShared(PSRWLOCK lock)',
             /** @param {number[]} args */
             handler: ([lock])=>{
-                release(lock, false);
+                release(wholeAddress(lock), false);
                 return 0;
             },
         },
@@ -821,18 +821,19 @@ export function createSlimSync(host, enterCritical, enterSection){
             sig: 'DWORD Begin(PINIT_ONCE once, LPVOID *context)',
             /** @param {number[]} args */
             handler: ([pointer, context])=>{
-                const word = guest.ptr(pointer);
+                const once = wholeAddress(pointer);
+                const word = guest.ptr(once);
                 switch (word & 3)
                 {
                     case ONCE_DONE:
-                        publishOnce(context, contextOf(word));
+                        publishOnce(wholeAddress(context), contextOf(word));
                         return 0;
                     case ONCE_FRESH:
-                        publishOnce(pointer, ONCE_RUNNING);
+                        publishOnce(once, ONCE_RUNNING);
                         return 1;
                     case ONCE_RUNNING:
-                        return awaitOnce(pointer,
-                            { execute: true, pending: 0, context });
+                        return awaitOnce(once,
+                            { execute: true, pending: 0, context: wholeAddress(context) });
                     default:
                         // Begun without waiting by someone who will finish it
                         // the same way; a caller that waits has no part in it.
@@ -845,7 +846,8 @@ export function createSlimSync(host, enterCritical, enterSection){
             sig: 'BOOL End(PINIT_ONCE once, BOOL succeeded, LPVOID *context)',
             /** @param {number[]} args */
             handler: ([pointer, succeeded, context])=>{
-                settle(pointer, succeeded !== 0, context === 0 ? 0 : guest.ptr(context));
+                const from = wholeAddress(context);
+                settle(wholeAddress(pointer), succeeded !== 0, from === 0 ? 0 : guest.ptr(from));
                 return succeeded !== 0 ? 1 : 0;
             },
         },
@@ -872,8 +874,8 @@ export function createSlimSync(host, enterCritical, enterSection){
             sig: 'VOID InitializeSRWLock(PSRWLOCK)',
             /** @param {number[]} args */
             handler: ([lock])=>{
-                locks.delete(lock);
-                clear(lock);
+                locks.delete(wholeAddress(lock));
+                clear(wholeAddress(lock));
                 return 0;
             },
         },
@@ -881,32 +883,32 @@ export function createSlimSync(host, enterCritical, enterSection){
             sig: 'VOID AcquireSRWLockExclusive(PSRWLOCK)',
             ...srwExport('acquireExclusive'),
             /** @param {number[]} args */
-            handler: ([lock])=>acquire(lock, true),
+            handler: ([lock])=>acquire(wholeAddress(lock), true),
         },
         AcquireSRWLockShared: {
             sig: 'VOID AcquireSRWLockShared(PSRWLOCK)',
             ...srwExport('acquireShared'),
             /** @param {number[]} args */
-            handler: ([lock])=>acquire(lock, false),
+            handler: ([lock])=>acquire(wholeAddress(lock), false),
         },
         TryAcquireSRWLockExclusive: {
             sig: 'BOOLEAN TryAcquireSRWLockExclusive(PSRWLOCK)',
             ...srwExport('tryExclusive'),
             /** @param {number[]} args */
-            handler: ([lock])=>(take(lock, true) ? 1 : 0),
+            handler: ([lock])=>(take(wholeAddress(lock), true) ? 1 : 0),
         },
         TryAcquireSRWLockShared: {
             sig: 'BOOLEAN TryAcquireSRWLockShared(PSRWLOCK)',
             ...srwExport('tryShared'),
             /** @param {number[]} args */
-            handler: ([lock])=>(take(lock, false) ? 1 : 0),
+            handler: ([lock])=>(take(wholeAddress(lock), false) ? 1 : 0),
         },
         ReleaseSRWLockExclusive: {
             sig: 'VOID ReleaseSRWLockExclusive(PSRWLOCK)',
             ...srwExport('releaseExclusive'),
             /** @param {number[]} args */
             handler: ([lock])=>{
-                release(lock, true);
+                release(wholeAddress(lock), true);
                 return 0;
             },
         },
@@ -915,7 +917,7 @@ export function createSlimSync(host, enterCritical, enterSection){
             ...srwExport('releaseShared'),
             /** @param {number[]} args */
             handler: ([lock])=>{
-                release(lock, false);
+                release(wholeAddress(lock), false);
                 return 0;
             },
         },
@@ -924,8 +926,8 @@ export function createSlimSync(host, enterCritical, enterSection){
             sig: 'VOID InitializeConditionVariable(PCONDITION_VARIABLE)',
             /** @param {number[]} args */
             handler: ([variable])=>{
-                conditions.delete(variable);
-                clear(variable);
+                conditions.delete(wholeAddress(variable));
+                clear(wholeAddress(variable));
                 return 0;
             },
         },
@@ -933,7 +935,7 @@ export function createSlimSync(host, enterCritical, enterSection){
             sig: 'VOID WakeConditionVariable(PCONDITION_VARIABLE)',
             /** @param {number[]} args */
             handler: ([variable])=>{
-                wakeSleepers(variable, 1);
+                wakeSleepers(wholeAddress(variable), 1);
                 return 0;
             },
         },
@@ -941,7 +943,7 @@ export function createSlimSync(host, enterCritical, enterSection){
             sig: 'VOID WakeAllConditionVariable(PCONDITION_VARIABLE)',
             /** @param {number[]} args */
             handler: ([variable])=>{
-                wakeSleepers(variable, Infinity);
+                wakeSleepers(wholeAddress(variable), Infinity);
                 return 0;
             },
         },
@@ -968,8 +970,8 @@ export function createSlimSync(host, enterCritical, enterSection){
             sig: 'VOID InitOnceInitialize(PINIT_ONCE)',
             /** @param {number[]} args */
             handler: ([pointer])=>{
-                onceWaiters.delete(pointer);
-                clear(pointer);
+                onceWaiters.delete(wholeAddress(pointer));
+                clear(wholeAddress(pointer));
                 return 0;
             },
         },
@@ -985,28 +987,30 @@ export function createSlimSync(host, enterCritical, enterSection){
                 + 'LPVOID *lpContext)',
             /** @param {number[]} args */
             handler: ([pointer, flags, pending, context])=>{
-                if ((flags & ~(INIT_ONCE_CHECK_ONLY | INIT_ONCE_ASYNC)) !== 0
-                    || flags === (INIT_ONCE_CHECK_ONLY | INIT_ONCE_ASYNC))
+                const once = wholeAddress(pointer);
+                const asked = flags >>> 0;
+                if ((asked & ~(INIT_ONCE_CHECK_ONLY | INIT_ONCE_ASYNC)) !== 0
+                    || asked === (INIT_ONCE_CHECK_ONLY | INIT_ONCE_ASYNC))
                 {
                     return refuse(ERROR_INVALID_PARAMETER);
                 }
-                const async = (flags & INIT_ONCE_ASYNC) !== 0;
-                const word = guest.ptr(pointer);
+                const async = (asked & INIT_ONCE_ASYNC) !== 0;
+                const word = guest.ptr(once);
                 const state = word & 3;
                 if (state === ONCE_DONE)
                 {
-                    writeBool(pending, 0);
-                    publishOnce(context, contextOf(word));
+                    writeBool(wholeAddress(pending), 0);
+                    publishOnce(wholeAddress(context), contextOf(word));
                     return 1;
                 }
-                if ((flags & INIT_ONCE_CHECK_ONLY) !== 0)
+                if ((asked & INIT_ONCE_CHECK_ONLY) !== 0)
                 {
                     return refuse(ERROR_GEN_FAILURE);
                 }
                 if (state === ONCE_FRESH)
                 {
-                    publishOnce(pointer, async ? ONCE_RUNNING_ASYNC : ONCE_RUNNING);
-                    writeBool(pending, 1);
+                    publishOnce(once, async ? ONCE_RUNNING_ASYNC : ONCE_RUNNING);
+                    writeBool(wholeAddress(pending), 1);
                     return 1;
                 }
                 if (async !== (state === ONCE_RUNNING_ASYNC))
@@ -1015,12 +1019,12 @@ export function createSlimSync(host, enterCritical, enterSection){
                 }
                 if (async)
                 {
-                    writeBool(pending, 1);
+                    writeBool(wholeAddress(pending), 1);
                     return 1;
                 }
-                return awaitOnce(pointer,
-                    { execute: false, pending,
-                        context: context });
+                return awaitOnce(once,
+                    { execute: false, pending: wholeAddress(pending),
+                        context: wholeAddress(context) });
             },
         },
 
@@ -1032,15 +1036,17 @@ export function createSlimSync(host, enterCritical, enterSection){
             sig: 'BOOL InitOnceComplete(LPINIT_ONCE, DWORD dwFlags, LPVOID lpContext)',
             /** @param {number[]} args */
             handler: ([pointer, flags, context])=>{
-                const failed = (flags & INIT_ONCE_INIT_FAILED) !== 0;
-                const async = (flags & INIT_ONCE_ASYNC) !== 0;
-                if ((flags & ~(INIT_ONCE_ASYNC | INIT_ONCE_INIT_FAILED)) !== 0
-                    || (failed && async) || (context & 3) !== 0
+                const once = wholeAddress(pointer);
+                const asked = flags >>> 0;
+                const failed = (asked & INIT_ONCE_INIT_FAILED) !== 0;
+                const async = (asked & INIT_ONCE_ASYNC) !== 0;
+                if ((asked & ~(INIT_ONCE_ASYNC | INIT_ONCE_INIT_FAILED)) !== 0
+                    || (failed && async) || (wholeAddress(context) & 3) !== 0
                     || (failed && context !== 0))
                 {
                     return refuse(ERROR_INVALID_PARAMETER);
                 }
-                const state = guest.u32(pointer) & 3;
+                const state = guest.u32(once) & 3;
                 if (state === ONCE_FRESH || state === ONCE_DONE)
                 {
                     return refuse(ERROR_GEN_FAILURE);
@@ -1049,7 +1055,7 @@ export function createSlimSync(host, enterCritical, enterSection){
                 {
                     return refuse(ERROR_INVALID_PARAMETER);
                 }
-                settle(pointer, !failed, context);
+                settle(once, !failed, wholeAddress(context));
                 return 1;
             },
         },

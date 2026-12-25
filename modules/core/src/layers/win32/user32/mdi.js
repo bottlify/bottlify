@@ -32,7 +32,7 @@
 
 import { frameOf } from './frame.js';
 import { userLayouts } from './structs.js';
-import { wholeAddress } from '../common/pointers.js';
+import { messageAddress, wholeAddress } from '../common/pointers.js';
 
 const WM_CREATE = 0x0001;
 const WM_DESTROY = 0x0002;
@@ -330,13 +330,13 @@ export function createMdi(options){
      * The MDIClient class's window procedure.
      *
      * @param {any} record @param {{ hwnd: number, message: number, wParam: number,
-     *     lParam: number }} message @param {unknown} [thread]
+     *     lParam: number, wide?: import('../common/pointers.js').WideParams }} message @param {unknown} [thread]
      * @returns {any}
      */
     const procedure = (record, message, thread)=>{
         const client = message.hwnd >>> 0;
         const wParam = message.wParam >>> 0;
-        const lParam = message.lParam;
+        const lParam = messageAddress(message);
         const state = clients.get(client);
         switch (message.message >>> 0){
             case WM_CREATE: {

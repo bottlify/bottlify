@@ -315,13 +315,15 @@ test('a 64-bit subclass is told apart by its whole id, and handed its data and m
                 return 0x7f000000;
             },
         });
-        const [ID, REF, L] = [0x7ff8123456789abdn, 0x7ff800000000000bn, 0x90000001];
+        const [ID, REF, L] = [0x7ff8123456789abdn, 0x7ff800000000000bn, 0x90000001n];
         assert.equal(await longCall(fns.SetWindowSubclass, [HWND, SUB_PROC, ID, REF]), 1n);
         assert.equal(await longCall(fns.GetWindowSubclass, [HWND, SUB_PROC, ID, OUT]), 1n);
         assert.equal(guest.u64(OUT), REF);
         assert.equal(await longCall(fns.GetWindowSubclass,
             [HWND, SUB_PROC, ID & 0xffffffffn, OUT]), 0n, 'the same low dword is another id');
         called.length = 0;
-        await /** @type {any} */ (dispatch)([HWND, WM_USER, 0x123456789, L]);
-        assert.deepEqual(called, [[SUB_PROC, [HWND, WM_USER, 0x123456789, L, ID, REF]]]);
+        const message = Object.assign([HWND, WM_USER, 0x123456789, Number(L)],
+            { high: [0, 0, 1, 0] });
+        await /** @type {any} */ (dispatch)(message);
+        assert.deepEqual(called, [[SUB_PROC, [HWND, WM_USER, 0x123456789n, L, ID, REF]]]);
     });

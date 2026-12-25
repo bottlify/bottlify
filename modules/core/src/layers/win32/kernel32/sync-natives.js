@@ -72,16 +72,16 @@ export function createSyncNatives(host){
 
     /** @param {number} address @param {number} value */
     const writeDwordIf = (address, value)=>{
-        if (address !== 0)
+        if ((address >>> 0) !== 0)
         {
             guest.set32(address, value);
         }
     };
     /** @param {number} address @param {number} value */
     const writeByteIf = (address, value)=>{
-        if (address !== 0)
+        if ((address >>> 0) !== 0)
         {
-            guest.set8(address, value);
+            guest.set8(wholeAddress(address), value);
         }
     };
 
@@ -93,12 +93,12 @@ export function createSyncNatives(host){
      * @returns {any | number}
      */
     const target = (handle, kind, right)=>{
-        const found = host.object(handle, kind);
+        const found = host.object(handle >>> 0, kind);
         if (!found)
         {
-            return host.object(handle) ? STATUS.OBJECT_TYPE_MISMATCH : STATUS.INVALID_HANDLE;
+            return host.object(handle >>> 0) ? STATUS.OBJECT_TYPE_MISMATCH : STATUS.INVALID_HANDLE;
         }
-        if (right !== undefined && !allows(kernel.handles.access(handle), right))
+        if (right !== undefined && !allows(kernel.handles.access(handle >>> 0), right))
         {
             return STATUS.ACCESS_DENIED;
         }
@@ -218,15 +218,15 @@ export function createSyncNatives(host){
         {
             return STATUS.INVALID_INFO_CLASS;
         }
-        if (length !== size)
+        if ((length >>> 0) !== size)
         {
             return STATUS.INFO_LENGTH_MISMATCH;
         }
-        if (buffer === 0)
+        if ((buffer >>> 0) === 0)
         {
             return STATUS.ACCESS_VIOLATION;
         }
-        guest.setBytes(buffer, record());
+        guest.setBytes(wholeAddress(buffer), record());
         writeDwordIf(returned, size);
         return STATUS.SUCCESS;
     };
@@ -260,11 +260,11 @@ export function createSyncNatives(host){
     const resources = new Map();
     /** @param {number} address */
     const resourceAt = address=>{
-        let found = resources.get(address);
+        let found = resources.get(address >>> 0);
         if (!found)
         {
             found = { active: 0, owner: null, shared: [], exclusive: [] };
-            resources.set(address, found);
+            resources.set(address >>> 0, found);
         }
         return found;
     };
@@ -337,7 +337,7 @@ export function createSyncNatives(host){
             return STATUS_INVALID_PARAMETER_1;
         }
         let keyed;
-        if (handle === 0)
+        if ((handle >>> 0) === 0)
         {
             systemKeyed ??= Object.assign(kernel.createEvent({ runOwned: true, manualReset: true,
                 signalled: true, name: 'CritSecOutOfMemoryEvent' }),
@@ -353,8 +353,8 @@ export function createSyncNatives(host){
             }
         }
         const other = keyed.keyed[side === 'waiting' ? 'releasing' : 'waiting'];
-        for (let at = other.findIndex((/** @type {any} */ entry)=>entry.key === key);
-            at >= 0; at = other.findIndex((/** @type {any} */ entry)=>entry.key === key))
+        for (let at = other.findIndex((/** @type {any} */ entry)=>entry.key === key >>> 0);
+            at >= 0; at = other.findIndex((/** @type {any} */ entry)=>entry.key === key >>> 0))
         {
             const [entry] = other.splice(at, 1);
             pairing.delete(entry.thread);
@@ -365,9 +365,9 @@ export function createSyncNatives(host){
         }
         /** @type {number | undefined} */
         let deadline;
-        if (timeout !== 0)
+        if ((timeout >>> 0) !== 0)
         {
-            const ms = dueInMs(guest.i64(timeout),
+            const ms = dueInMs(guest.i64(wholeAddress(timeout)),
                 kernel.clock.wallClock());
             if (ms <= 0)
             {
@@ -390,11 +390,11 @@ export function createSyncNatives(host){
         }
         const thread = host.currentThread();
         const queue = keyed.keyed[side];
-        queue.push({ thread, key });
+        queue.push({ thread, key: key >>> 0 });
         pairing.set(thread, queue);
         const park = ()=>{
             kernel.block(thread, `keyed event ${side === 'waiting' ? 'wait' : 'release'} `
-                + `0x${key.toString(16)}`, deadline === undefined ? undefined
+                + `0x${(key >>> 0).toString(16)}`, deadline === undefined ? undefined
                 : { deadline, result: STATUS.TIMEOUT });
             return host.park();
         };
@@ -406,7 +406,7 @@ export function createSyncNatives(host){
             sig: 'void RtlInitializeResource(PRTL_RWLOCK)',
             /** @param {number[]} args */
             handler: ([address])=>{
-                resources.set(address, { active: 0, owner: null, shared: [],
+                resources.set(wholeAddress(address), { active: 0, owner: null, shared: [],
                     exclusive: [] });
                 return 0;
             },
@@ -415,7 +415,7 @@ export function createSyncNatives(host){
             sig: 'void RtlDeleteResource(PRTL_RWLOCK)',
             /** @param {number[]} args */
             handler: ([address])=>{
-                resources.delete(address);
+                resources.delete(wholeAddress(address));
                 return 0;
             },
         },
@@ -625,12 +625,12 @@ export function createSyncNatives(host){
                 + 'LONG InitialCount, LONG MaximumCount)',
             /** @param {number[]} args */
             handler: ([out, , attributes, initial, maximum])=>{
-                if (maximum <= 0 || initial < 0 || initial > maximum)
+                if ((maximum | 0) <= 0 || (initial | 0) < 0 || (initial | 0) > (maximum | 0))
                 {
                     return STATUS.INVALID_PARAMETER;
                 }
                 return create('semaphore', out, attributes, named=>
-                    host.creates.semaphore(named, initial, maximum));
+                    host.creates.semaphore(named, initial | 0, maximum | 0));
             },
         },
         NtOpenSemaphore: {
@@ -690,7 +690,7 @@ export function createSyncNatives(host){
                 + 'ULONG Flags)',
             /** @param {number[]} args */
             handler: ([out, access, attributes, flags])=>{
-                if (flags !== 0)
+                if ((flags >>> 0) !== 0)
                 {
                     return STATUS.INVALID_PARAMETER;
                 }
@@ -762,25 +762,25 @@ export function createSyncNatives(host){
                 {
                     return timer;
                 }
-                if (dueTime === 0)
+                if (wholeAddress(dueTime) === 0)
                 {
                     return STATUS.ACCESS_VIOLATION;
                 }
-                if (period < 0)
+                if ((period | 0) < 0)
                 {
                     return STATUS.INVALID_PARAMETER_MIX;
                 }
                 const was = timer.signalled ? 1 : 0;
                 const due = kernel.timeNow() + dueInMs(
-                    guest.i64(dueTime), kernel.clock.wallClock());
+                    guest.i64(wholeAddress(dueTime)), kernel.clock.wallClock());
                 const thread = host.currentThread();
-                const fired = routine === 0 || !host.queueApc ? null : ()=>{
+                const fired = wholeAddress(routine) === 0 || !host.queueApc ? null : ()=>{
                     const filetime = BigInt(Math.floor(kernel.clock.wallClock()
                         + FILETIME_EPOCH_MS)) * 10000n;
-                    host.queueApc?.(thread, routine, [context,
+                    host.queueApc?.(thread, wholeAddress(routine), [wholeAddress(context),
                         Number(filetime & 0xffffffffn), Number(filetime >> 32n & 0xffffffffn)]);
                 };
-                kernel.armTimer(timer, due, period, fired);
+                kernel.armTimer(timer, due, period | 0, fired);
                 writeByteIf(previous, was);
                 return STATUS.SUCCESS;
             },

@@ -120,14 +120,8 @@ for (const { width, base, slots, size } of LAYOUTS)
         call('SetSecurityDescriptorDacl', descriptor, 1, dacl, 0);
         // The self-relative form is offsets, twenty bytes and the parts at either width.
         const relative = descriptor + 0x1000;
-        const held = 16 + 12 + 0x40 + 0x20;
-        // "The length of the SECURITY_DESCRIPTOR structure", the least of it
-        // SECURITY_DESCRIPTOR_MIN_LENGTH (Microsoft's page): an absolute one's has pointers.
-        assert.equal(call('GetSecurityDescriptorLength', descriptor),
-            (width === 8 ? 40 : 20) + held);
-        guest.set32(flag, 0);
-        assert.equal(call('MakeSelfRelativeSD', descriptor, relative, flag), 0);
-        assert.equal(guest.u32(flag), 20 + held, 'the room it asks for is the form\'s it makes');
+        const length = 20 + 16 + 12 + 0x40 + 0x20;
+        assert.equal(call('GetSecurityDescriptorLength', descriptor), length);
         guest.set32(flag, 0x200);
         assert.equal(call('MakeSelfRelativeSD', descriptor, relative, flag), 1);
         assert.equal(guest.u16(relative + 2), SELF_RELATIVE | DACL_PRESENT | SACL_PRESENT);

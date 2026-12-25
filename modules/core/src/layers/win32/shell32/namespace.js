@@ -459,7 +459,7 @@ export function createShellNamespace({ publish, allocate, guest, volume, documen
         { sig: 'HRESULT EnumObjects(HWND hwnd, SHCONTF grfFlags, IEnumIDList **ppenumIDList)',
             name: 'EnumObjects',
             invoke: (object, [, flags, out])=>handOut(
-                enumeratorObject(childrenOf(object.state.folder, flags), 0),
+                enumeratorObject(childrenOf(object.state.folder, flags >>> 0), 0),
                 IID_IENUMIDLIST, out) },
         /*
                  * HRESULT BindToObject(PCUIDLIST_RELATIVE pidl, LPBC, REFIID, void **ppv)
@@ -521,7 +521,7 @@ export function createShellNamespace({ publish, allocate, guest, volume, documen
         invoke: (object, [count, lists, inOut])=>{
             let mask = guest.u32(inOut);
             let shared = 0xffffffff;
-            for (let n = 0; n < count; n++)
+            for (let n = 0; n < (count >>> 0); n++)
             {
                 const list = guest.ptr(lists + n * guest.pointerSize);
                 const item = itemFor(itemsOf(guest, list).at(-1) ?? '');
@@ -583,7 +583,7 @@ export function createShellNamespace({ publish, allocate, guest, volume, documen
             name: 'Next',
             invoke: (object, [count, out, fetched])=>{
                 let n = 0;
-                while (n < count && object.state.at < object.state.items.length)
+                while (n < (count >>> 0) && object.state.at < object.state.items.length)
                 {
                     const list = listFor(object.state.items[object.state.at].text);
                     if (list === 0)
@@ -598,13 +598,13 @@ export function createShellNamespace({ publish, allocate, guest, volume, documen
                 {
                     guest.set32(fetched, n);
                 }
-                return n === count ? S_OK : S_FALSE;
+                return n === (count >>> 0) ? S_OK : S_FALSE;
             } },
         { sig: 'HRESULT Skip(ULONG celt)',
             name: 'Skip',
             invoke: (object, [count])=>{
                 object.state.at = Math.min(object.state.items.length,
-                    object.state.at + count);
+                    object.state.at + (count >>> 0));
                 return object.state.at < object.state.items.length ? S_OK : S_FALSE;
             } },
         { sig: 'HRESULT Reset(void)',

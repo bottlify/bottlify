@@ -148,7 +148,8 @@ export function createNvapiFunctions({ guest, card, addressOf, divergence }){
         nvapi_QueryInterface: {
             sig: 'void *nvapi_QueryInterface(unsigned int id)',
             convention: 'cdecl',
-            handler: ([id])=>{
+            handler: ([asked])=>{
+                const id = asked >>> 0;
                 const found = interfaces[id];
                 if (!found && !missing.has(id))
                 {

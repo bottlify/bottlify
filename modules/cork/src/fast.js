@@ -19,6 +19,7 @@
  */
 
 import { AF, CF, OF, PF, SF, ZF } from './decode/table.js';
+import { flagsDefined } from './decode/flag-word.js';
 import {
     MASK, Unsupported, addFlags, addressOf as stateAddress, condition, imulTruncated, logicFlags,
     shift, subFlags,
@@ -182,7 +183,7 @@ export function compileFast(instruction){
         };
     }
     const mask = MASK[size] ?? 0xffffffff;
-    const written = (instruction.flagsWritten & ~instruction.flagsUndefined) >>> 0;
+    const written = flagsDefined(instruction);
     /** @param {EvalState} state @param {number} flags @param {number} bits */
     const setFlags = (state, flags, bits)=>{
         state.eflags = (state.eflags & ~bits | flags & bits) >>> 0;

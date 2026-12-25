@@ -5,6 +5,7 @@
  */
 
 import { verifyGuestRange } from '../../../system/port.js';
+import { pointerArg } from '../common/pointers.js';
 
 /**
  * The RTL_BITMAP routines: a bitmap is { ULONG SizeOfBitMap; PULONG Buffer; },
@@ -93,7 +94,7 @@ export function createBitmapFunctions({ guest }){
         sig,
         /** @param {number[]} args */
         handler: args=>{
-            const header = args[0];
+            const header = pointerArg(args, 0);
             // Whole ULONGs, as the buffer is laid out in them, filled where
             // they lie: a size the buffer does not have faults where it ends.
             const bytes = Math.ceil(guest.u32(header) / 32) * 4;
@@ -108,10 +109,10 @@ export function createBitmapFunctions({ guest }){
         /** @param {number[]} args */
         handler: args=>{
             const [, start, count] = args;
-            const header = args[0];
-            if (count !== 0)
+            const header = pointerArg(args, 0);
+            if ((count >>> 0) !== 0)
             {
-                open(header).fill(start, count, on);
+                open(header).fill(start >>> 0, count >>> 0, on);
             }
             return 0;
         },
@@ -122,9 +123,10 @@ export function createBitmapFunctions({ guest }){
         sig,
         /** @param {number[]} args */
         handler: args=>{
-            const [, from, n] = args;
-            const header = args[0];
+            const [, start, count] = args;
+            const header = pointerArg(args, 0);
             const map = open(header);
+            const [from, n] = [start >>> 0, count >>> 0];
             if (from + n > map.size)
             {
                 return 0;
@@ -145,7 +147,7 @@ export function createBitmapFunctions({ guest }){
         sig,
         /** @param {number[]} args */
         handler: args=>{
-            const header = args[0];
+            const header = pointerArg(args, 0);
             const map = open(header);
             let count = 0;
             for (let n = 0; n < map.size; n++)
@@ -193,12 +195,12 @@ export function createBitmapFunctions({ guest }){
         /** @param {number[]} args */
         handler: args=>{
             const [, count, hint] = args;
-            const header = args[0];
+            const header = pointerArg(args, 0);
             const map = open(header);
-            const at = find(map, count, hint, on);
-            if (flip && at !== NOT_FOUND && count !== 0)
+            const at = find(map, count >>> 0, hint >>> 0, on);
+            if (flip && at !== NOT_FOUND && (count >>> 0) !== 0)
             {
-                map.fill(at, count, !on);
+                map.fill(at, count >>> 0, !on);
             }
             return at;
         },
@@ -235,14 +237,14 @@ export function createBitmapFunctions({ guest }){
         /** @param {number[]} args */
         handler: args=>{
             const [, , most, longest] = args;
-            const out = args[1];
-            const header = args[0];
+            const out = pointerArg(args, 1);
+            const header = pointerArg(args, 0);
             let runs = runsOf(open(header), on);
             if (longest & 0xff)
             {
                 runs = [...runs].sort((a, b)=>b[1] - a[1]);
             }
-            runs = runs.slice(0, most);
+            runs = runs.slice(0, most >>> 0);
             guest.set32s(out, runs.flat());
             return runs.length;
         },
@@ -254,9 +256,9 @@ export function createBitmapFunctions({ guest }){
         /** @param {number[]} args */
         handler: args=>{
             const from = args[1];
-            const startOut = args[2];
-            const header = args[0];
-            const [run] = runsOf(open(header), on, from);
+            const startOut = pointerArg(args, 2);
+            const header = pointerArg(args, 0);
+            const [run] = runsOf(open(header), on, from >>> 0);
             guest.set32(startOut, run ? run[0] : 0);
             return run ? run[1] : 0;
         },
@@ -267,8 +269,8 @@ export function createBitmapFunctions({ guest }){
         sig,
         /** @param {number[]} args */
         handler: args=>{
-            const startOut = args[1];
-            const header = args[0];
+            const startOut = pointerArg(args, 1);
+            const header = pointerArg(args, 0);
             const runs = runsOf(open(header), on);
             const best = runs.reduce((a, b)=>(b[1] > a[1] ? b : a), [0, 0]);
             if (runs.length > 0)
@@ -307,8 +309,8 @@ export function createBitmapFunctions({ guest }){
             sig: 'VOID RtlInitializeBitMap(PRTL_BITMAP, PULONG Buffer, ULONG SizeOfBitMap)',
             /** @param {number[]} args */
             handler: args=>{
-                guest.set32(args[0], args[2]);
-                guest.setPtr(args[0] + guest.pointerSize, args[1]);
+                guest.set32(pointerArg(args, 0), args[2]);
+                guest.setPtr(pointerArg(args, 0) + guest.pointerSize, pointerArg(args, 1));
                 return 0;
             },
         },
@@ -325,7 +327,7 @@ export function createBitmapFunctions({ guest }){
         RtlCheckBit: {
             sig: 'BOOLEAN RtlCheckBit(PRTL_BITMAP, ULONG BitPosition)',
             /** @param {number[]} args */
-            handler: args=>(open(args[0]).get(args[1]) ? 1 : 0),
+            handler: args=>(open(pointerArg(args, 0)).get(args[1] >>> 0) ? 1 : 0),
         },
         RtlNumberOfSetBits: number('ULONG RtlNumberOfSetBits(PRTL_BITMAP BitMapHeader)', true),
         RtlNumberOfClearBits: number('ULONG RtlNumberOfClearBits(PRTL_BITMAP BitMapHeader)', false),

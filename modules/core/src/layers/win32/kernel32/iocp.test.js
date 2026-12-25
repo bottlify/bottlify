@@ -235,8 +235,10 @@ test('a 64-bit caller\'s key and OVERLAPPED come back whole, eight bytes each', 
     // program keeps past 4 GiB; so is the OVERLAPPED in an image there.
     const { fns, memory } = setup({ pointerSize: 8 });
     const port = makePort(fns);
-    assert.equal(fns.PostQueuedCompletionStatus.handler(
-        [port, 7, 0x1_0000_2000, 0x1_0000_3000]), 1);
+    const args = Object.assign([port, 7, 0x2000, 0x3000], { high: [0, 0, 1, 1] });
+    // The bridge joins the declared address (lpOverlapped); the key is read whole.
+    args[3] = 0x1_0000_3000;
+    assert.equal(fns.PostQueuedCompletionStatus.handler(args), 1);
     const [bytes, key, overlapped] = [0x500, 0x508, 0x510];
     assert.equal(fns.GetQueuedCompletionStatus.handler([port, bytes, key, overlapped, 0]), 1);
     assert.equal(memory.dword(bytes), 7);

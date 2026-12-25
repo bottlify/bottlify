@@ -11,9 +11,8 @@
  * what these did.
  */
 
-import { wholeAddress } from '../common/pointers.js';
+import { passedOn, wholeAddress } from '../common/pointers.js';
 import { bothOf } from './text.js';
-import { WNDCLASSA } from '../../../system/layout.js';
 
 const MF_BYPOSITION = 0x400;
 const MF_ENABLED = 0x0;
@@ -152,7 +151,7 @@ export function createUiFunctions(host, { A, W }){
         {
             guest.setBytes(at, W.sz(`shell.${name}`));
         }
-        return kernel32('CreateSemaphoreW', [0, initial, SEMAPHORE_MOST,
+        return kernel32('CreateSemaphoreW', [0, initial >>> 0, SEMAPHORE_MOST,
             name === null ? 0 : at]);
     }, 0);
 
@@ -206,14 +205,14 @@ export function createUiFunctions(host, { A, W }){
             sig: 'UINT SHEnableMenuItem(HMENU hMenu, UINT wItemID, BOOL bEnable)',
             /** @param {number[]} args */
             handler: ([menu, id, enable])=>user32('EnableMenuItem', [menu, id,
-                enable !== 0 ? MF_ENABLED : MF_GRAYED]),
+                (enable | 0) !== 0 ? MF_ENABLED : MF_GRAYED]),
         },
 
         SHCheckMenuItem: {
             sig: 'DWORD SHCheckMenuItem(HMENU hMenu, UINT uID, BOOL bCheck)',
             /** @param {number[]} args */
             handler: ([menu, id, check])=>user32('CheckMenuItem', [menu, id,
-                check !== 0 ? MF_CHECKED : MF_UNCHECKED]),
+                (check | 0) !== 0 ? MF_CHECKED : MF_UNCHECKED]),
         },
 
         /** The submenu the item with that command id opens, or NULL. */
@@ -258,7 +257,7 @@ export function createUiFunctions(host, { A, W }){
         SHIsChildOrSelf: {
             sig: 'BOOL SHIsChildOrSelf(HWND hParent, HWND hChild)',
             /** @param {number[]} args */
-            handler: ([parent, child])=>(parent !== 0 && (parent === child
+            handler: ([parent, child])=>((parent >>> 0) !== 0 && ((parent >>> 0) === (child >>> 0)
                 || user32('IsChild', [parent, child]) !== 0) ? 0 : 1),
         },
 
@@ -273,7 +272,7 @@ export function createUiFunctions(host, { A, W }){
             handler: ([window, message, wParam, lParam, send])=>{
                 eachDescendant(window, child=>{
                     const wide = user32('IsWindowUnicode', [child]) !== 0;
-                    const name = `${send !== 0 ? 'SendMessage' : 'PostMessage'}${wide ? 'W'
+                    const name = `${(send | 0) !== 0 ? 'SendMessage' : 'PostMessage'}${wide ? 'W'
                         : 'A'}`;
                     user32(name, [child, message, wParam, lParam]);
                 });
@@ -320,36 +319,35 @@ export function createUiFunctions(host, { A, W }){
 
         /** The message to every top-level window, one that hangs passed over. */
         ...both('LRESULT SHSendMessageBroadcast(UINT uMsg, WPARAM wParam, LPARAM lParam)',
-            (suffix, [message, wParam, lParam])=>scratch(8, at=>{
+            (suffix, args)=>scratch(8, at=>{
                 // A DWORD_PTR the call writes: eight bytes in a 64-bit process.
                 guest.fill(at, 0, 8);
-                user32(`SendMessageTimeout${suffix}`, [HWND_BROADCAST, message, wParam, lParam,
-                    SMTO_ABORTIFHUNG, 15000, at]);
+                user32(`SendMessageTimeout${suffix}`, passedOn([HWND_BROADCAST, 0, 0, 0,
+                    SMTO_ABORTIFHUNG, 15000, at], args, { 1: 0, 2: 1, 3: 2 }));
                 return guest.u32(at);
             }, 0)),
 
         /** The class registered unless the instance has it already. */
         ...both('ATOM SHRegisterClass(WNDCLASSA *wndclass)', (suffix, [wndclass])=>{
-            if (wndclass === 0)
+            if ((wndclass >>> 0) === 0)
             {
                 return 0;
             }
-            const at = WNDCLASSA.at(guest.pointerSize);
-            const known = scratch(at.SIZE, out=>user32(`GetClassInfo${suffix}`,
-                [guest.ptr(wndclass + at.hInstance), guest.ptr(wndclass + at.lpszClassName),
-                    out]), 0);
+            // WNDCLASS: hInstance at 16, lpszClassName at 36.
+            const known = scratch(48, at=>user32(`GetClassInfo${suffix}`,
+                [guest.u32(wndclass + 16), guest.u32(wndclass + 36), at]), 0);
             return known !== 0 ? 1 : user32(`RegisterClass${suffix}`, [wndclass]);
         }),
 
         ...both('void SHUnregisterClasses(HINSTANCE hInst, LPCSTR *lppClasses, INT iCount)',
             (suffix, [instance, list, count])=>{
-                if (list === 0)
+                if ((list >>> 0) === 0)
                 {
                     return 0;
                 }
-                for (let at = 0; at < count; at++)
+                for (let at = 0; at < (count | 0); at++)
                 {
-                    user32(`UnregisterClass${suffix}`, [guest.ptr(list
+                    user32(`UnregisterClass${suffix}`, [guest.ptr(wholeAddress(list)
                 + at * guest.pointerSize), instance]);
                 }
                 return 0;
@@ -377,7 +375,7 @@ export function createUiFunctions(host, { A, W }){
             sig: 'BOOL IsOS(DWORD feature)',
             /** @param {number[]} args */
             handler: ([feature])=>{
-                const span = OS_YES.get(feature);
+                const span = OS_YES.get(feature >>> 0);
                 if (span === undefined)
                 {
                     return 0;
@@ -393,7 +391,7 @@ export function createUiFunctions(host, { A, W }){
             sig: 'HANDLE SHGlobalCounterCreate(REFGUID guid)',
             /** @param {number[]} args */
             handler: ([guid])=>{
-                if (guid === 0)
+                if ((guid >>> 0) === 0)
                 {
                     return 0;
                 }
@@ -446,14 +444,14 @@ export function createUiFunctions(host, { A, W }){
             sig: 'PVOID SHInterlockedCompareExchange(PVOID *dest, PVOID xchg, PVOID compare)',
             /** @param {number[]} args */
             handler: ([destination, exchange, compare])=>{
-                if (destination === 0)
+                if (wholeAddress(destination) === 0)
                 {
                     return 0;
                 }
                 const before = guest.ptr(destination);
-                if (before === compare)
+                if (before === wholeAddress(compare))
                 {
-                    guest.setPtr(destination, exchange);
+                    guest.setPtr(destination, wholeAddress(exchange));
                 }
                 return before;
             },
@@ -503,11 +501,11 @@ export function createUiFunctions(host, { A, W }){
         (suffix, [library, module, , resource, out, room])=>{
             const w = suffix === 'A' ? A : W;
             const name = w.read(resource);
-            if (name === null || out === 0 || room === 0)
+            if (name === null || (out >>> 0) === 0 || (room >>> 0) === 0)
             {
                 return E_INVALIDARG;
             }
-            const handle = module !== 0 ? module
+            const handle = (module >>> 0) !== 0 ? wholeAddress(module)
                 : kernel32(`GetModuleHandle${suffix}`, [library]);
             const path = handle === 0 ? null : scratch(520, at=>{
                 const length = kernel32('GetModuleFileNameW', [handle, at, 260]);
@@ -518,7 +516,7 @@ export function createUiFunctions(host, { A, W }){
                 return E_INVALIDARG;
             }
             const url = `res://${path}/${name}`;
-            if (url.length >= room)
+            if (url.length >= (room >>> 0))
             {
                 return E_INVALIDARG;
             }

@@ -27,6 +27,7 @@ import { bothOf, dwordBytes } from './text.js';
 import { applyScheme, escapeUrl, hashData, hashPeriod, hashWord, parseUrl, urlPart,
     URL_ESCAPE_AS_UTF8 } from './url-parts.js';
 import { verifyGuestRange } from '../../../system/port.js';
+import { wholeAddress } from '../common/pointers.js';
 
 const S_OK = 0;
 const S_FALSE = 1;
@@ -833,7 +834,7 @@ export function createUrlFunctions(host, { A, W }){
     const both = bothOf(A, W);
 
     /** @param {number} address */
-    const countAt = address=>(address === 0
+    const countAt = address=>((address >>> 0) === 0
         ? null : guest.u32(address));
 
     /**
@@ -847,7 +848,7 @@ export function createUrlFunctions(host, { A, W }){
      * @param {number} [success]
      */
     const answer = (width, text, buffer, count, room, success = S_OK)=>{
-        if (text.length < room && buffer !== 0)
+        if (text.length < room && (buffer >>> 0) !== 0)
         {
             guest.setBytes(buffer, width.sz(text));
             guest.set32(count, text.length);
@@ -912,15 +913,15 @@ export function createUrlFunctions(host, { A, W }){
             {
                 return E_INVALIDARG;
             }
-            const result = unescapeUrl(url, (flags & URL_DONT_ESCAPE_EXTRA_INFO) === 0,
+            const result = unescapeUrl(url, ((flags >>> 0) & URL_DONT_ESCAPE_EXTRA_INFO) === 0,
                 width.char);
-            if ((flags & URL_UNESCAPE_INPLACE) !== 0)
+            if (((flags >>> 0) & URL_UNESCAPE_INPLACE) !== 0)
             {
                 guest.setBytes(pointer, width.sz(result));
                 return S_OK;
             }
             const room = countAt(count);
-            if (output === 0 || room === null)
+            if ((output >>> 0) === 0 || room === null)
             {
                 return E_INVALIDARG;
             }
@@ -937,11 +938,11 @@ export function createUrlFunctions(host, { A, W }){
         (width, [pointer, output, count, flags])=>{
             const url = width.read(pointer);
             const room = countAt(count);
-            if (url === null || output === 0 || room === null || room === 0)
+            if (url === null || (output >>> 0) === 0 || room === null || room === 0)
             {
                 return E_INVALIDARG;
             }
-            return answer(width, canonicalizeUrl(url, flags, width.char), output, count,
+            return answer(width, canonicalizeUrl(url, flags >>> 0, width.char), output, count,
                 room);
         }),
 
@@ -959,8 +960,8 @@ export function createUrlFunctions(host, { A, W }){
             {
                 return E_INVALIDARG;
             }
-            return answer(width, combineUrl(from, to, flags, width.char), output, count,
-                output === 0 ? 0 : room);
+            return answer(width, combineUrl(from, to, flags >>> 0, width.char), output, count,
+                (output >>> 0) === 0 ? 0 : room);
         }),
 
         /**
@@ -985,7 +986,7 @@ export function createUrlFunctions(host, { A, W }){
         ...both('LPCSTR UrlGetLocation(PCSTR pszURL)', (width, [pointer])=>{
             const url = width.read(pointer);
             const at = url === null ? null : locationIndex(url);
-            return at === null ? 0 : pointer + at * width.unit;
+            return at === null ? 0 : (pointer >>> 0) + at * width.unit;
         }),
 
         /**
@@ -995,11 +996,11 @@ export function createUrlFunctions(host, { A, W }){
         ...both('HRESULT UrlApplyScheme(LPCSTR pszIn, LPSTR pszOut, LPDWORD pcchOut, '
             + 'DWORD dwFlags)', (width, [input, buffer, count, flags])=>{
             const url = width.read(input);
-            if (url === null || buffer === 0 || countAt(count) === null)
+            if (url === null || (buffer >>> 0) === 0 || countAt(count) === null)
             {
                 return E_INVALIDARG;
             }
-            const applied = applyScheme(url, flags);
+            const applied = applyScheme(url, flags >>> 0);
             return applied === null ? S_FALSE : counted(width, applied, buffer, count, S_OK);
         }),
 
@@ -1012,15 +1013,15 @@ export function createUrlFunctions(host, { A, W }){
             + 'DWORD dwFlags)', (width, [input, buffer, count, flags])=>{
             const url = width.read(input);
             const room = countAt(count);
-            if (url === null || buffer === 0 || room === null || room === 0)
+            if (url === null || (buffer >>> 0) === 0 || room === null || room === 0)
             {
                 return E_INVALIDARG;
             }
-            if (!width.wide && (flags & URL_ESCAPE_AS_UTF8) !== 0)
+            if (!width.wide && ((flags >>> 0) & URL_ESCAPE_AS_UTF8) !== 0)
             {
                 return E_NOTIMPL;
             }
-            return answer(width, escapeUrl(url, flags), buffer, count, room);
+            return answer(width, escapeUrl(url, flags >>> 0), buffer, count, room);
         }),
 
         /**
@@ -1033,11 +1034,11 @@ export function createUrlFunctions(host, { A, W }){
             + 'DWORD dwFlags)', (width, [input, buffer, count, part, flags])=>{
             const url = width.read(input);
             const room = countAt(count);
-            if (url === null || buffer === 0 || room === null || room === 0)
+            if (url === null || (buffer >>> 0) === 0 || room === null || room === 0)
             {
                 return E_INVALIDARG;
             }
-            const { kind, text } = urlPart(url, part, flags);
+            const { kind, text } = urlPart(url, part >>> 0, flags >>> 0);
             if (kind === 'none')
             {
                 return E_FAIL;
@@ -1062,18 +1063,19 @@ export function createUrlFunctions(host, { A, W }){
         ...both('HRESULT UrlHash(LPCSTR pszUrl, LPBYTE pbHash, DWORD cbHash)',
             (width, [input, out, size])=>{
                 const url = width.read(input);
-                if (url === null || out === 0 || size === 0 || size > 256)
+                if (url === null || (out >>> 0) === 0 || (size >>> 0) === 0 || (size >>> 0) > 256)
                 {
                     return E_INVALIDARG;
                 }
                 noteHashTable();
-                const period = Math.min(256, size);
+                const bytes = size >>> 0;
+                const period = Math.min(256, bytes);
                 if (period)
                 {
                     writeRecords(guest, out, period, chunk=>hashData(url, period, chunk), period);
-                    for (let used = period; used < size; used *= 2)
+                    for (let used = period; used < bytes; used *= 2)
                     {
-                        guest.copy(out + used, out, Math.min(used, size - used));
+                        guest.copy(out + used, out, Math.min(used, bytes - used));
                     }
                 }
                 return S_OK;
@@ -1087,33 +1089,37 @@ export function createUrlFunctions(host, { A, W }){
             sig: 'HRESULT HashData(const BYTE *pbData, DWORD cbData, LPBYTE pbHash, DWORD cbHash)',
             /** @param {number[]} args */
             handler: ([input, length, out, size])=>{
-                if (input === 0 || out === 0)
+                if (wholeAddress(input) === 0 || wholeAddress(out) === 0)
                 {
                     return E_INVALIDARG;
                 }
-                if (length === 0 || size === 0)
+                if ((length >>> 0) === 0 || (size >>> 0) === 0)
                 {
                     return S_OK;
                 }
                 noteHashTable();
-                verifyGuestRange(guest, out, size, 'write');
-                const overlap = input < out + size && out < input + length;
-                const period = hashPeriod(size, overlap,
-                    seed=>guest.foldBytes(input, length, hashWord, seed),
+                const bytes = size >>> 0;
+                const from = wholeAddress(input);
+                const target = wholeAddress(out);
+                const count = length >>> 0;
+                verifyGuestRange(guest, target, bytes, 'write');
+                const overlap = from < target + bytes && target < from + count;
+                const period = hashPeriod(bytes, overlap,
+                    seed=>guest.foldBytes(from, count, hashWord, seed),
                     (at, word)=>{
-                        if (size - at >= 4)
+                        if (bytes - at >= 4)
                         {
-                            guest.set32(out + at, word);
+                            guest.set32(target + at, word);
                             return;
                         }
-                        for (let i = 0; i < size - at; i++)
+                        for (let i = 0; i < bytes - at; i++)
                         {
-                            guest.set8(out + at + i, word >>> (8 * i) & 255);
+                            guest.set8(target + at + i, word >>> (8 * i) & 255);
                         }
                     });
-                for (let used = period; used < size; used *= 2)
+                for (let used = period; used < bytes; used *= 2)
                 {
-                    guest.copy(out + used, out, Math.min(used, size - used));
+                    guest.copy(target + used, target, Math.min(used, bytes - used));
                 }
                 return S_OK;
             },
@@ -1127,7 +1133,7 @@ export function createUrlFunctions(host, { A, W }){
          */
         ...both('HRESULT ParseURL(LPCSTR pcszURL, PARSEDURLA *ppu)', (width, [input, parsed])=>{
             const url = width.read(input);
-            if (url === null || parsed === 0 || countAt(parsed) !== PARSEDURL_SIZE)
+            if (url === null || (parsed >>> 0) === 0 || countAt(parsed) !== PARSEDURL_SIZE)
             {
                 return E_INVALIDARG;
             }
@@ -1141,7 +1147,7 @@ export function createUrlFunctions(host, { A, W }){
             const fields = new Uint8Array(20);
             fields.set(dwordBytes(input), 0);
             fields.set(dwordBytes(result.protocolLength), 4);
-            fields.set(dwordBytes(input + suffix * width.unit), 8);
+            fields.set(dwordBytes((input >>> 0) + suffix * width.unit), 8);
             fields.set(dwordBytes(url.length - suffix), 12);
             fields.set(dwordBytes(result.number), 16);
             guest.setBytes(parsed + 4, fields);
@@ -1188,7 +1194,7 @@ export function createUrlFunctions(host, { A, W }){
          */
         ...both('int UrlCompare(LPCSTR psz1, LPCSTR psz2, BOOL fIgnoreSlash)',
             (width, [first, second, ignoreSlash])=>{
-                const trim = (/** @type {string | null} */ url)=>(url !== null && ignoreSlash !== 0
+                const trim = (/** @type {string | null} */ url)=>(url !== null && (ignoreSlash | 0) !== 0
                 && url.endsWith('/') ? url.slice(0, -1) : url);
                 const a = trim(width.read(first));
                 const b = trim(width.read(second));
@@ -1209,7 +1215,7 @@ export function createUrlFunctions(host, { A, W }){
             /** @param {number[]} args */
             handler: ([pointer, out, room])=>{
                 const url = W.read(pointer);
-                if (url === null || out === 0 || room === 0)
+                if (url === null || wholeAddress(out) === 0 || (room >>> 0) === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -1219,8 +1225,8 @@ export function createUrlFunctions(host, { A, W }){
                     host.divergence?.('UrlFixupW', 'a mistyped scheme is not mended: the URL is'
                         + ' copied as it is');
                 }
-                guest.setBytes(out, W.sz(url.slice(0, room - 1)));
-                return url.length < room ? S_FALSE : E_POINTER;
+                guest.setBytes(out, W.sz(url.slice(0, (room >>> 0) - 1)));
+                return url.length < (room >>> 0) ? S_FALSE : E_POINTER;
             },
         },
     };

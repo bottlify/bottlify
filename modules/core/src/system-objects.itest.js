@@ -38,16 +38,19 @@ class Run {
         const worker = new Worker(FIXTURE);
         /** @type {(value?: any) => void} */
         let holding = ()=>{};
+        /** @type {(value?: any) => void} */
+        let opening = ()=>{};
         /** @type {(value: any) => void} */
         let finished = ()=>{};
         const held = new Promise(resolve=>{ holding = resolve; });
+        const opened = new Promise(resolve=>{ opening = resolve; });
         const done = new Promise((resolve, reject)=>{
             finished = resolve;
             worker.once('error', reject);
         });
         const names = join();
         ({ link } = await run.attach(worker, { extra: { ...options, names, at },
-            handlers: { objects, test: { holding,
+            handlers: { objects, test: { holding, opened: opening,
                 done: (/** @type {number} */ _id, /** @type {any} */ counts)=>
                     finished(counts) } } }));
         const serving = link.serve().catch(()=>{});
@@ -62,7 +65,7 @@ class Run {
             await serving;
         };
         worker.once('exit', ()=>{ ended = true; });
-        const process = { held, done, end, dispose };
+        const process = { held, opened, done, end, dispose };
         this.ends.push(async()=>{
             await end();
             dispose();
@@ -105,6 +108,8 @@ test('a process ended with a mutex held and a wait queued: the other is told, an
     const gone = await run.start({ id: 1, rounds: 0, hold: true });
     await gone.held;
     const other = await run.start({ id: 2, rounds: 0 });
+    // Before that the mutex goes with its last holder, and the other's is a new one.
+    await other.opened;
     await gone.end();
     // Its ranges are the run's again, and its objects are still its own here.
     const taken = Array.from({ length: 64 }, ()=>run.run.place(256));

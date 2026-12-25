@@ -59,9 +59,6 @@ export const CF = Object.freeze({
     DSPBITMAP: 0x82, DSPMETAFILEPICT: 0x83, DSPENHMETAFILE: 0x8e,
 });
 
-/** OLEINPLACEFRAMEINFO as oleidl.h declares it. */
-export const OLEINPLACEFRAMEINFO = struct([['cb', 'u32'], ['fMDIApp', 'u32'],
-    ['hwndFrame', 'handle'], ['haccel', 'handle'], ['cAccelEntries', 'u32']]);
 /** METAFILEPICT as wingdi.h declares it: hMF a handle, 8 bytes on 8 at 64 bits. */
 export const METAFILEPICT = struct([['mm', 'i32'], ['xExt', 'i32'], ['yExt', 'i32'],
     ['hMF', 'handle']]);
@@ -96,13 +93,15 @@ const READ_MAX = 1 << 20;
  * @property {(object: number, iid: string, thread: unknown) => Promise<number>} queryPointer
  *           QueryInterface: the pointer, which the caller releases, or 0.
  * @property {() => unknown} callerThread
+ * @property {<T>(thread: unknown, step: () => T) => T} answering  A step run as its call.
  * @property {() => any} currentThread
  * @property {(clsid: string, definition: import('./objects.js').ComClassDefinition)
  *     => import('./objects.js').ComObject | null} makeObject
  * @property {(object: import('./objects.js').ComObject, iid: string) => number} publish
- * @property {(clsid: string, outer: number, context: number, iid: string, out: number)
- *     => Promise<number>} createInstance  CoCreateInstance, the GUIDs lent.
- * @property {(medium: number) => number | Promise<number>} releaseMedium  ReleaseStgMedium.
+ * @property {(clsid: string, outer: number, context: number, iid: string, out: number,
+ *     thread: unknown) => Promise<number>} createInstance  CoCreateInstance, the GUIDs lent.
+ * @property {(medium: number, thread: unknown) => number | Promise<number>} releaseMedium
+ *           ReleaseStgMedium.
  * @property {(thread: any) => boolean} oleInitialized
  *           Whether the thread is inside OleInitialize, not only CoInitialize.
  * @property {{ root: (id: number) => any, open: (key: any, path: string) => any,
@@ -167,8 +166,16 @@ export function createOleUtil(env){
      * @param {unknown} [thread]
      * @returns {Promise<number | null>}
      */
-    const system = async(library, name, args, thread)=>
-        (await env.system?.(library, name, args, thread)) ?? null;
+    const system = async(library, name, args, thread)=>{
+        const answer = env.system?.(library, name, args, thread);
+        if (answer === null || answer === undefined)
+        {
+            return null;
+        }
+        // An address past 4 GiB (GlobalLock's) whole, a dword as the signed one it is.
+        const value = await answer;
+        return value >= 2 ** 32 ? value : value | 0;
+    };
 
     /** The formats said once to be beyond copying. @type {Set<string>} */
     const said = new Set();

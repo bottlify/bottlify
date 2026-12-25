@@ -80,6 +80,7 @@ too).
 | `--stands S` | off | with `--worker`, for a run that hangs (10 is a good S): after S seconds with no frame each thread of the page is stopped for a moment, twice, and the report says at its top where it stands (three times a run at most; 0, never): `ASLEEP` on which word of which address, what it holds, with what deadline and who asked for the wait; `MOVED, AND THE THREAD NOT WOKEN`, a lost ring; `runs, in $r00401000`, a program's own loop by its address; and what the engine says each thread of the program waits for. It works when the engine's own thread is what stands. A thread in its event loop is only said to be there: which message or `waitAsync` it waits for is not told, nor who is to ring a word. A long load is told too. A look stops the page's threads for some milliseconds and says for how many, each by its own clock; they are taken off the frames, but the engine's own longest turns and holds have them still: no run that measures is made with it |
 | `--cpu-profile-from S` | 0 | with `--cpu-profile`: the window starts S seconds into the run instead of at the start, so a scene is profiled without the load in front of it |
 | `--heap-profile [old]` | off | with `--cpu-profile`: the same workers' allocations sampled over the same window, garbage included (`old`: only what lived long enough to be promoted, the garbage a full collection is run for), as `game-<stamp>-heap-<n>.heapprofile` (the browser's Memory panel opens it) and the top allocating sites in the report; and every worker's heap read once a second for the whole run, `game-<stamp>-heap-usage.json` (`usedSize`, `totalSize`, and `backingStorageSize`, the array buffers outside the heap). A long collection pause is paid for by what was thrown away, which is what this shows |
+| `--heap-only` | off | with `--heap-profile`: the CPU profiler stays off, and the garbage is what a warm run makes. Starting it throws V8's compiled code away, and in a window after it the engine's functions make an object of every fraction they pass, tens of KB a frame a player never has |
 | `--as-shipped` | off | the sources run without the diagnostic instruments a shipped bundle leaves out, and without the translator's timings: what a run makes or costs is then a player's. Of the 311 MB of boxed numbers on Doom 3's engine thread in 125 s, 110 were the instruments'. What the report reads from them is absent or zero |
 | `--profile-load` | off | with `--cpu-profile`, its most: the window ends as the load does, ten seconds of play after its end, which tell it. The report's last line says whether the whole run ends the load there too: where it does not, the profile is not the load's |
 | `--copies` | off | every copy of shared memory (the guest's, the run's) into a buffer of our own, and back, counted by the line that made it in every worker and the page (`tools/lib/copy-probe.mjs`); the report lists each worker's largest sites |
@@ -221,6 +222,11 @@ redistributables into `to_install/vcredist/` (never committed) and unpacks them 
 engine's own cabinet and installer-database readers; without them every row is "not measured".
 The report is `to_install/vcredist/matrix/report.md`, or `--out DIR`. Run it after any change to
 activation contexts, the loader's search or a runtime the engine answers itself.
+
+`tools/checks/arg-bytes-audit.mjs <spec directory>` checks the bytes every stdcall
+entry of the win32 layer pops against Wine's export spec files kept locally:
+one argument too many moves the caller's stack a call at a time, and the
+program returns to nowhere far from the call that did it.
 
 ## [`frames.mjs`](frames.mjs): where a frame's time goes
 
@@ -604,6 +610,18 @@ so a missing draw in any other row is the browser's. Safari 26.6.2 is WRONG in d
 mesh written over a smaller one's indices after it is encoded, and right in e2, the same written
 before; Chrome 159 is right in all. The engine writes before it encodes for that (A331), and may
 stop once Safari is right in e.
+
+## `../webkit-probe/stencil-reference.html`: does a long pass keep its stencil reference
+
+One file, opened as it is or served (`?frames=N`, 30 by default). The reference is set once and each
+of 2,048 draws lights a cell of its own where the stencil equals it, so a dark cell is the number of
+a draw that compared with another. Each row does one thing more between its draws: indices, writes
+before the frame, pipelines, offsets, scissors, index buffers. The two rows named CHECK say whether
+it can answer. Two rows begin a new pass each 480 draws, and
+three ask the same of the viewport, the scissor and the blend constant. Chrome 159 is right in all.
+Safari 26.6.2 loses the reference from the 511th draw on wherever the indices are written before the
+frame, one set right before that draw too. The engine begins such a pass again itself (A361), and may
+stop once Safari is right in every row.
 
 ## `../webkit-probe/gpu-held.html`: what does a browser's graphics process keep of objects let go of
 

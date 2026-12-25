@@ -5,8 +5,8 @@
  */
 
 /**
- * A page of the program's that lies away from its home, drawn from and written over at once: no
- * hold is had there (`holdPages`), so it is copied as it is lent, and the program waits for nobody.
+ * A page of the program's that lies away from its home, drawn from and written over at once: it is
+ * held as one at its home is (`holdPages`), and the program waits for nobody.
  */
 
 import { test } from 'node:test';
@@ -83,7 +83,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
             }
             assert.equal(done, length);
         }
-        assert.match(holds.figures().refusedFor, /^away from home \d+$/);
+        assert.equal(holds.figures().refused, 0, 'a page away is held as any other');
         assert.deepEqual(lost, []);
     });
 }

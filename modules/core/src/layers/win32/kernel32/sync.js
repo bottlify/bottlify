@@ -7,6 +7,7 @@
 import { linkedAt } from '../../../system/x86.js';
 import { CRITICAL_SECTION, sectionCode } from './lock-code.js';
 import { INTERLOCKED, INTERLOCKED_64 } from './interlocked.js';
+import { createTimed } from './due-time.js';
 import { createSlimSync } from './slimsync.js';
 import { createSListFunctions } from './slist.js';
 import { FILE_OBJECT_KINDS, isStandardHandle, untagged } from './handle-tags.js';
@@ -77,7 +78,6 @@ const CS_FORCE_DEBUG_INFO = 0x10000000;
 const CS_UNLOCKED = -1;
 
 /** Waits with this timeout never give up. */
-const INFINITE = 0xffffffff;
 
 /** What a wait returns. WAIT_OBJECT_0 and WAIT_ABANDONED_0 are bases, not values. */
 const WAIT_OBJECT_0 = 0x00000000;
@@ -217,12 +217,12 @@ export function createSyncFunctions(host){
         wait: {
             sig: 'DWORD Wait(PCRITICAL_SECTION section, BOOL again)',
             /** @param {number[]} args */
-            handler: ([pointer, again])=>host.critical.wait(pointer, again === 1),
+            handler: ([pointer, again])=>host.critical.wait(wholeAddress(pointer), again === 1),
         },
         wake: {
             sig: 'VOID Wake(PCRITICAL_SECTION section)',
             /** @param {number[]} args */
-            handler: ([pointer])=>host.critical.wake(pointer),
+            handler: ([pointer])=>host.critical.wake(wholeAddress(pointer)),
         },
     };
     /** Where the 32-bit routines are. @type {{ enter: number, leave: number, tryEnter: number } | null} */
@@ -579,7 +579,7 @@ export function createSyncFunctions(host){
         const now = BigInt(Math.floor(kernel.clock.wallClock() + FILETIME_EPOCH_MS)) * 10000n;
         /** @param {number} address @param {bigint} value */
         const write = (address, value)=>{
-            if (address !== 0)
+            if ((address >>> 0) !== 0)
             {
                 guest.set64(wholeAddress(address), value);
             }
@@ -602,7 +602,7 @@ export function createSyncFunctions(host){
      */
     const onChildThread = (handle, name, address)=>{
         /** @type {import('./cross-process.js').ChildThread | null} */
-        const child = handle === CURRENT_THREAD ? null : object(handle, 'process-thread');
+        const child = (handle >>> 0) === CURRENT_THREAD ? null : object(handle, 'process-thread');
         if (!child)
         {
             return null;
@@ -700,6 +700,7 @@ export function createSyncFunctions(host){
         guest.set32(address + cs.SpinCount, spinCount);
     };
 
+    const deadline = createTimed(()=>kernel.timeNow());
     /**
      * Resolve the caller's array in place. User32 can wait for one more
      * object after the handles, without giving it a guest handle.
@@ -713,8 +714,10 @@ export function createSyncFunctions(host){
             host.setLastError?.(ERROR_INVALID_PARAMETER);
             return WAIT_FAILED;
         }
-        /** @type {any[]} */
-        const objects = [];
+        const thread = host.currentThread();
+        // A thread's own list, as it waits for one set at a time; not where it stands in a wait
+        // already, the call answered for it by another.
+        const objects = !thread || thread.waitSet ? [] : thread.asked ??= [];
         const array = wholeAddress(handles);
         let remote = false;
         for (let at = 0; at < total; at++)
@@ -740,11 +743,11 @@ export function createSyncFunctions(host){
             // child's thread as the one this process sets once the
             // child says it has ended.
             const kind = kernel.handles.typeOf(untagged(handle));
-            objects.push(kind === 'process' ? target.exited
+            objects[at] = kind === 'process' ? target.exited
                 : kind === 'process-thread'
                     ? threadEnd({ kernel, askChild: host.askChild }, target)
                     : FILE_OBJECT_KINDS.has(kind ?? '') ? alwaysReady()
-                        : target.waitable ?? target);
+                        : target.waitable ?? target;
             if (objects[at]?.remote)
             {
                 remote = true;
@@ -753,7 +756,13 @@ export function createSyncFunctions(host){
 
         if (input)
         {
-            objects.push(input);
+            objects[total] = input;
+        }
+        // Cut only where it is longer: emptied, it would be another list at every wait.
+        const several = total + (input ? 1 : 0);
+        if (objects.length !== several)
+        {
+            objects.length = several;
         }
 
         // A wait for all of a set may not name one object twice, under
@@ -771,8 +780,6 @@ export function createSyncFunctions(host){
                 }
             }
         }
-
-        const thread = host.currentThread();
 
         // Zero is a poll: it asks whether the set is ready now and
         // never blocks, so a program checking is not stopped by the
@@ -814,9 +821,7 @@ export function createSyncFunctions(host){
         // that waits a second for a worker and is told immediately that
         // the second elapsed never gives the worker a turn, so the loop
         // it is in cannot terminate however long it runs.
-        const timed = wait === INFINITE
-            ? undefined
-            : { deadline: kernel.timeNow() + wait, result: WAIT_TIMEOUT };
+        const timed = deadline(wait);
 
         if (waitAll)
         {
@@ -890,7 +895,7 @@ export function createSyncFunctions(host){
             sig: 'VOID ReinitializeCriticalSection(LPCRITICAL_SECTION lpCriticalSection)',
             /** @param {number[]} args */
             handler: ([pointer])=>{
-                initialise(pointer, 0);
+                initialise(wholeAddress(pointer), 0);
                 return 0;
             },
         },
@@ -903,7 +908,7 @@ export function createSyncFunctions(host){
             sig: 'VOID InitializeCriticalSection(LPCRITICAL_SECTION lpCriticalSection)',
             /** @param {number[]} args */
             handler: ([pointer])=>{
-                initialise(pointer, 0);
+                initialise(wholeAddress(pointer), 0);
                 return 0;
             },
         },
@@ -918,7 +923,7 @@ export function createSyncFunctions(host){
             sig: 'BOOL InitializeCriticalSectionAndSpinCount(LPCRITICAL_SECTION, DWORD)',
             /** @param {number[]} args */
             handler: ([pointer, spinCount])=>{
-                initialise(pointer, spinCount | 0);
+                initialise(wholeAddress(pointer), spinCount | 0);
                 return 1;
             },
         },
@@ -934,13 +939,13 @@ export function createSyncFunctions(host){
                 + 'DWORD Flags)',
             /** @param {number[]} args */
             handler: ([pointer, spinCount, flags])=>{
-                if ((flags & ~CS_FLAG_BITS) !== 0)
+                if (((flags >>> 0) & ~CS_FLAG_BITS) !== 0)
                 {
                     host.setLastError?.(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                initialise(pointer, spinCount & 0x00ffffff);
-                if ((flags & CS_FORCE_DEBUG_INFO) !== 0)
+                initialise(wholeAddress(pointer), spinCount & 0x00ffffff);
+                if (((flags >>> 0) & CS_FORCE_DEBUG_INFO) !== 0)
                 {
                     // RTL_CRITICAL_SECTION_DEBUG: 0x20 bytes, 0x30 with 64-bit pointers.
                     const debugSize = handleSize === 8 ? 0x30 : 0x20;
@@ -949,9 +954,9 @@ export function createSyncFunctions(host){
                     {
                         guest.fill(debug, 0, debugSize);
                         // CriticalSection, the pointer after Type and CreatorBackTraceIndex.
-                        guest.setPtr(debug + handleSize, pointer);
+                        guest.setPtr(debug + handleSize, wholeAddress(pointer));
                         // DebugInfo, the section's first field, which initialise set to -1.
-                        guest.setPtr(pointer, debug);
+                        guest.setPtr(wholeAddress(pointer), debug);
                     }
                 }
                 return 1;
@@ -967,7 +972,7 @@ export function createSyncFunctions(host){
             sig: 'DWORD SetCriticalSectionSpinCount(LPCRITICAL_SECTION, DWORD dwSpinCount)',
             /** @param {number[]} args */
             handler: ([pointer, spinCount])=>{
-                const at = pointer + cs.SpinCount;
+                const at = wholeAddress(pointer) + cs.SpinCount;
                 const previous = guest.u32(at);
                 guest.set32(at, spinCount | 0);
                 return previous;
@@ -994,9 +999,10 @@ export function createSyncFunctions(host){
             sig: 'VOID DeleteCriticalSection(LPCRITICAL_SECTION lpCriticalSection)',
             /** @param {number[]} args */
             handler: ([pointer])=>{
-                host.critical.forget(pointer);
-                guest.fill(pointer, 0, cs.SIZE);
-                guest.set32(pointer + cs.LockCount, CS_UNLOCKED);
+                const address = wholeAddress(pointer);
+                host.critical.forget(address);
+                guest.fill(address, 0, cs.SIZE);
+                guest.set32(address + cs.LockCount, CS_UNLOCKED);
                 return 0;
             },
         },
@@ -1094,8 +1100,8 @@ export function createSyncFunctions(host){
             /** @param {number[]} args */
             handler: ([handle, creation, exit, kernelTime, userTime])=>{
                 const CURRENT_PROCESS = 0xffffffff;
-                const child = handle === CURRENT_PROCESS ? null : object(handle, 'process');
-                if (handle !== CURRENT_PROCESS && !child)
+                const child = (handle >>> 0) === CURRENT_PROCESS ? null : object(handle, 'process');
+                if ((handle >>> 0) !== CURRENT_PROCESS && !child)
                 {
                     host.setLastError?.(ERROR_INVALID_HANDLE);
                     return 0;
@@ -1125,7 +1131,7 @@ export function createSyncFunctions(host){
                 idleTold = total - busy;
                 /** @param {number} address @param {number} ms */
                 const write = (address, ms)=>{
-                    if (address !== 0)
+                    if ((address >>> 0) !== 0)
                     {
                         guest.set64(wholeAddress(address), BigInt(Math.round(ms * 10000)));
                     }
@@ -1180,7 +1186,7 @@ export function createSyncFunctions(host){
             sig: 'BOOL GetThreadGroupAffinity(HANDLE hThread, PGROUP_AFFINITY GroupAffinity)',
             /** @param {number[]} args */
             handler: ([handle, out])=>{
-                if (out === 0)
+                if (wholeAddress(out) === 0)
                 {
                     host.setLastError?.(ERROR_INVALID_PARAMETER);
                     return 0;
@@ -1193,7 +1199,7 @@ export function createSyncFunctions(host){
                 }
                 const bytes = new Uint8Array(handleSize + 8);
                 new DataView(bytes.buffer).setUint32(0, processors.threadMask(thread) >>> 0, true);
-                guest.setBytes(out, bytes);
+                guest.setBytes(wholeAddress(out), bytes);
                 return 1;
             },
         },
@@ -1215,16 +1221,17 @@ export function createSyncFunctions(host){
                     return 0xffffffff;
                 }
                 const previous = thread.idealProcessor ?? 0;
-                if (ideal === maximumProcessors(guest.pointerSize))
+                const asked = wholeAddress(ideal);
+                if (asked === maximumProcessors(guest.pointerSize))
                 {
                     return previous;
                 }
-                if (ideal >= processors.count())
+                if (asked >= processors.count())
                 {
                     host.setLastError?.(ERROR_INVALID_PARAMETER);
                     return 0xffffffff;
                 }
-                thread.idealProcessor = ideal;
+                thread.idealProcessor = asked;
                 return previous;
             },
         },
@@ -1240,7 +1247,7 @@ export function createSyncFunctions(host){
             sig: 'BOOL GetThreadContext(HANDLE hThread, LPCONTEXT lpContext)',
             /** @param {number[]} args */
             handler: ([handle, out])=>{
-                const child = onChildThread(handle, 'GetThreadContext', out);
+                const child = onChildThread(handle, 'GetThreadContext', wholeAddress(out));
                 if (child !== null)
                 {
                     return child;
@@ -1261,18 +1268,18 @@ export function createSyncFunctions(host){
                 // from the context its exception carries: that is its context.
                 if (!mine && thread.debugStop)
                 {
-                    mergeContextGroups(guest, out, wholeAddress(thread.debugStop),
-                        out);
+                    mergeContextGroups(guest, wholeAddress(out), wholeAddress(thread.debugStop),
+                        wholeAddress(out));
                     return 1;
                 }
                 const answer = ()=>{
                     if (handleSize === 8)
                     {
-                        mine ? own.writeLong(out)
-                            : writeLongContext(out, thread);
+                        mine ? own.writeLong(wholeAddress(out))
+                            : writeLongContext(wholeAddress(out), thread);
                         return 1;
                     }
-                    writeThreadContext(out,
+                    writeThreadContext(wholeAddress(out),
                         mine ? host.registers?.() ?? {} : stoppedRegisters(thread), thread,
                         mine ? undefined : thread.context);
                     return 1;
@@ -1313,7 +1320,8 @@ export function createSyncFunctions(host){
                 NtContinue: {
                     sig: 'NTSTATUS NtContinue(PCONTEXT ContextRecord, BOOLEAN TestAlert)',
                     /** @param {number[]} args  `alert`: the APCs that wait run first */
-                    handler: ([at, alert])=>{
+                    handler: ([context, alert])=>{
+                        const at = wholeAddress(context);
                         if (at === 0 || !own.able())
                         {
                             return STATUS_ACCESS_VIOLATION;
@@ -1329,7 +1337,7 @@ export function createSyncFunctions(host){
              *     goes on, ntdll's status where ntdll asks
              */
             handler: ([handle, context, done = 1])=>{
-                const child = onChildThread(handle, 'SetThreadContext', context);
+                const child = onChildThread(handle, 'SetThreadContext', wholeAddress(context));
                 if (child !== null)
                 {
                     return child;
@@ -1345,7 +1353,7 @@ export function createSyncFunctions(host){
                 if (thread !== host.currentThread() && thread.debugStop)
                 {
                     mergeContextGroups(guest, wholeAddress(thread.debugStop),
-                        context);
+                        wholeAddress(context));
                     return 1;
                 }
                 if (kernel.ThreadState && thread.state === kernel.ThreadState.TERMINATED)
@@ -1356,7 +1364,7 @@ export function createSyncFunctions(host){
                 // The debug registers are the thread's to keep, its own
                 // included (`debug-registers.js`); a record that names nothing
                 // else is done once they are kept.
-                const at = context;
+                const at = wholeAddress(context);
                 if (namesOnlyDebug(guest, at))
                 {
                     setDebugRegisters(thread, /** @type {any} */ (debugGroupOf(guest, at)),
@@ -1368,7 +1376,7 @@ export function createSyncFunctions(host){
                     return own.goOn(at, 'SetThreadContext', done);
                 }
                 const apply = ()=>{
-                    replaceContext(thread, context);
+                    replaceContext(thread, at);
                     const debug = debugGroupOf(guest, at);
                     if (debug !== null)
                     {
@@ -1394,12 +1402,12 @@ export function createSyncFunctions(host){
                     host.setLastError?.(ERROR_INVALID_HANDLE);
                     return 0;
                 }
-                if (selector > 0xffff)
+                if ((selector >>> 0) > 0xffff)
                 {
                     host.setLastError?.(ERROR_INVALID_THREAD_ID);
                     return 0;
                 }
-                const index = selector & ~3;
+                const index = (selector >>> 0) & ~3;
                 /** @type {[number, number, number, number, boolean] | null} */
                 const descriptor = index === 0 ? [0, 0, 0, 0, false]
                     : index === (SELECTORS.CODE & ~3) ? [0, 0xfffff, 0x1b, 3, true]
@@ -1412,18 +1420,19 @@ export function createSyncFunctions(host){
                     return 0;
                 }
                 const [base, limit, type, dpl, pages] = descriptor;
+                const at = wholeAddress(out);
                 if (index === 0)
                 {
-                    guest.set64(out, 0);
+                    guest.set64(at, 0);
                     return 1;
                 }
-                guest.set16(out, limit);
-                guest.set16(out + 2, base);
-                guest.set8(out + 4, base >>> 16);
-                guest.set8(out + 5, type | dpl << 5 | 0x80);
+                guest.set16(at, limit);
+                guest.set16(at + 2, base);
+                guest.set8(at + 4, base >>> 16);
+                guest.set8(at + 5, type | dpl << 5 | 0x80);
                 // The high limit, 32-bit operands, and page granularity when flat.
-                guest.set8(out + 6, (limit >>> 16 & 0xf) | 0x40 | (pages ? 0x80 : 0));
-                guest.set8(out + 7, base >>> 24);
+                guest.set8(at + 6, (limit >>> 16 & 0xf) | 0x40 | (pages ? 0x80 : 0));
+                guest.set8(at + 7, base >>> 24);
                 return 1;
             },
         },
@@ -1496,7 +1505,7 @@ export function createSyncFunctions(host){
                 {
                     return 0;
                 }
-                kernel.exitThread(thread, code);
+                kernel.exitThread(thread, code >>> 0);
                 // Killing yourself does not return. Killing somebody else does,
                 // and says it worked.
                 return thread === host.currentThread() ? host.park(thread) : 1;

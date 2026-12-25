@@ -427,8 +427,8 @@ export function createMessageBoxFunctions({ host, call, procedure, measure, fram
             text: true,
             sig: 'int MessageBox(HWND hWnd, LPCTSTR lpText, LPCTSTR lpCaption, UINT uType)',
             handler: ([owner, words, caption, type], text)=>
-                messageBox(owner, text.optional(words, 0x10000) ?? '',
-                    captionAt(caption, text), type, text),
+                messageBox(owner, text.optional(wholeAddress(words), 0x10000) ?? '',
+                    captionAt(caption, text), type >>> 0, text),
         },
 
         /** The labels are the system's whatever language is asked for. */
@@ -436,8 +436,8 @@ export function createMessageBoxFunctions({ host, call, procedure, measure, fram
             text: true,
             sig: 'int MessageBoxEx(HWND, LPCTSTR, LPCTSTR, UINT uType, WORD wLanguageId)',
             handler: ([owner, words, caption, type], text)=>
-                messageBox(owner, text.optional(words, 0x10000) ?? '',
-                    captionAt(caption, text), type, text),
+                messageBox(owner, text.optional(wholeAddress(words), 0x10000) ?? '',
+                    captionAt(caption, text), type >>> 0, text),
         },
     });
 }

@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createCallbacks } from './callback.js';
-import { lookingForAnswer } from '../../../process/run-waits.js';
+import { answerSoon } from '../../../process/run-waits.js';
 import { stackByEsp } from '../../cpu/stack-pointer.fixture.js';
 
 /**
@@ -287,6 +287,22 @@ test('what the guest was last sent to run is kept for a failure report', ()=>{
         [{ entry: 0x401000, by: 'USER32.dll!DispatchMessageA', thread: 'main' }]);
 });
 
+test('of many routines the guest was sent to the last eight are kept, the oldest first', ()=>{
+    const worker = thread('main');
+    const { made } = callbacks([worker]);
+    made.reserve();
+    for (let sent = 1; sent <= 11; sent++)
+    {
+        made.call({ thread: worker, entry: sent, args: [], stackAtRest: 0x2ff000, by: 'a test' });
+        const kept = made.recentlyStarted().map((/** @type {any} */ one)=>one.entry);
+        assert.deepEqual(kept, Array.from({ length: Math.min(sent, 8) },
+            (_, at)=>sent - Math.min(sent, 8) + 1 + at));
+    }
+    const told = made.recentlyStarted();
+    made.call({ thread: worker, entry: 12, args: [], stackAtRest: 0x2ff000, by: 'a test' });
+    assert.equal(told[0].entry, 4, 'what was told is not written over');
+});
+
 test('a callback can be sent in with the registers its code reads before setting them', ()=>{
     // A funclet of an exception handler addresses its parent's locals through
     // EBP from its first instruction.
@@ -475,27 +491,18 @@ function oneThread(){
     const main = /** @type {any} */ ({ name: 'main', stackLimit: 0x200000, stackBase: 0x300000 });
     const { made } = callbacks([main]);
     made.reserve();
-    const looking = lookingForAnswer(made);
-    const answerSoon = async()=>{
-        let ticks = 0;
-        while (looking(main, ticks))
-        {
-            await Promise.resolve();
-            ticks++;
-        }
-        return ticks;
-    };
-    return { main, made, answerSoon, suspend: (/** @type {string} */ name)=>made.suspended(main,
+    const answered = answerSoon(made, ()=>false);
+    return { main, made, ticksTaken: ()=>answered(main), suspend: (/** @type {string} */ name)=>made.suspended(main,
         { name, restingStack: 0x2ff800, hostReturn: 0x401000 }) };
 }
 
 test('a call answered from outside is looked for in microtasks shortly, until it answers there'
     + ' or runs guest code', async()=>{
-    const { main, made, answerSoon, suspend } = oneThread();
+    const { main, made, ticksTaken, suspend } = oneThread();
     /** The microtasks a call that stays out is looked for. @param {string} name */
     const look = async name=>{
         suspend(name);
-        const ticks = await answerSoon();
+        const ticks = await ticksTaken();
         made.finish(main, 0);
         return ticks;
     };
@@ -505,13 +512,13 @@ test('a call answered from outside is looked for in microtasks shortly, until it
     // Served at once this time: the next is looked for as at first.
     suspend('ReadFile');
     void Promise.resolve().then(()=>made.finish(main, 0));
-    assert.equal(await answerSoon(), 1);
+    assert.equal(await ticksTaken(), 1);
     assert.equal(main.awaitingHost, false);
     assert.equal(await look('ReadFile'), 64);
 
     // A Present that sends a window message runs the window's procedure, however late.
     suspend('Present');
-    await answerSoon();
+    await ticksTaken();
     made.call({ thread: main, entry: 0x403000, args: [1], stackAtRest: 0x2ff100 });
     made.returned(main);
     made.finish(main, 0);
@@ -532,7 +539,7 @@ test('a call is answered in its turn as by a loop that waits for every one, but 
     steps: 1 + random(40) }));
     /** @param {boolean} remembers */
     const run = async remembers=>{
-        const { main, made, answerSoon, suspend } = oneThread();
+        const { main, made, ticksTaken, suspend } = oneThread();
         const inTurn = [];
         for (const { name, kind, steps } of calls)
         {
@@ -557,7 +564,7 @@ test('a call is answered in its turn as by a loop that waits for every one, but 
             {
                 made.noteAnswer(name, false);
             }
-            await answerSoon();
+            await ticksTaken();
             inTurn.push(!main.awaitingHost);
             while (!answer.made)
             {
@@ -681,8 +688,9 @@ test('a 64-bit routine is handed a negative argument sign-extended, any other ze
 
 test('a 64-bit routine is handed a quadword whole: an argument that came into the host whole', ()=>{
     // A pointer the program passed above 2 GiB - an LPARAM, a thread's
-    // parameter - reaches the host whole; handed back as a bigint it is
-    // the program's value again, not one widened by the sign of its low dword.
+    // parameter - reaches the host as a dword and its high half (`args.high`);
+    // handed back as a bigint it is the program's value again, not one
+    // widened by the sign of its low dword.
     /** @type {Map<number, number>} */
     const written = new Map();
     /** @type {any[]} */

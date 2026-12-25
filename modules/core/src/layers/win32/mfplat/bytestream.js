@@ -112,13 +112,13 @@ export function createByteStreams(kit, host, attributes, files){
         {
             return E_ACCESSDENIED;
         }
-        if (buffer === 0 && length !== 0)
+        if (buffer === 0 && (length >>> 0) !== 0)
         {
             return E_INVALIDARG;
         }
         return drive((function* (){
             const result = yield /** @type {FileCalls} */ (files).transfer(state.handle,
-                state.position, buffer, length, write);
+                state.position, buffer, length >>> 0, write);
             if ('error' in result)
             {
                 return fromWin32(result.error);

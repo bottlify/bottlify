@@ -14,6 +14,8 @@
  */
 
 import { u32Of } from './text.js';
+import { asCaller } from '../after-wait.js';
+import { wholeAddress } from '../common/pointers.js';
 import { signed } from '../../../system/signature.js';
 
 const ERROR_SUCCESS = 0;
@@ -62,8 +64,9 @@ const STGM_READWRITE = 0x2;
 /** The most of a value read for a Boolean; a longer one says neither yes nor no. */
 const BOOL_VALUE_LIMIT = 0x100;
 
+/** @typedef {Parameters<typeof asCaller>[0] & RegistryParts} RegistryHost */
 /**
- * @typedef {Object} RegistryHost
+ * @typedef {Object} RegistryParts
  * @property {import('../common/guest.js').Guest} guest
  * @property {() => Record<string, { handler: (args: number[]) => any }>} [advapi32]
  * @property {(bytes: number) => number} [allocate]
@@ -206,7 +209,7 @@ export function createRegistryHelpers(host){
     const getBool = width=>({
         /** @param {number[]} args */
         handler: ([subKey, value, ignoreUser, fallback])=>{
-            const roots = ignoreUser !== 0
+            const roots = (ignoreUser | 0) !== 0
                 ? [HKEY_LOCAL_MACHINE] : [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE];
             for (const root of roots)
             {
@@ -214,10 +217,10 @@ export function createRegistryHelpers(host){
                 if (read?.found)
                 {
                     const answer = booleanOf(read.type, read.data, width === 'W');
-                    return answer === null ? fallback !== 0 ? 1 : 0 : answer ? 1 : 0;
+                    return answer === null ? (fallback | 0) !== 0 ? 1 : 0 : answer ? 1 : 0;
                 }
             }
-            return fallback !== 0 ? 1 : 0;
+            return (fallback | 0) !== 0 ? 1 : 0;
         },
     });
 
@@ -240,7 +243,7 @@ export function createRegistryHelpers(host){
         /** @param {number[]} args */
         handler: ([key, subKey, value, mode])=>{
             const name = `SHOpenRegStream2${width}`;
-            if ((mode & (STGM_WRITE | STGM_READWRITE)) !== 0)
+            if (((mode >>> 0) & (STGM_WRITE | STGM_READWRITE)) !== 0)
             {
                 if (!refusedWrite)
                 {
@@ -284,21 +287,21 @@ export function createRegistryHelpers(host){
     });
 
     /**
-     * SHQueryValueEx for either spelling: RegQueryValueEx, but a REG_EXPAND_SZ
-     * value is answered expanded, as REG_SZ, and counted as the larger of
-     * what it is stored as and what it expands to (Wine's test_SHQueryValueEx).
+     * SHQueryValueEx for either spelling: RegQueryValueEx, a REG_EXPAND_SZ value answered expanded,
+     * as REG_SZ, and counted as the larger of the two (Wine's test_SHQueryValueEx).
      *
-     * @param {'A' | 'W'} width @param {number[]} args
+     * @param {'A' | 'W'} width @param {number[]} given @param {ReturnType<typeof asCaller>} [as]
      */
-    const queryValue = async(width, [key, value, , typeOut, data, sizeOut])=>{
+    const queryValue = async(width, given, as = asCaller(host))=>{
+        const [key, value, , typeOut, data, sizeOut] = given;
         const unit = width === 'W' ? 2 : 1;
         const call = async(/** @type {string} */ name, /** @type {number[]} */ args)=>
-            /** @type {number} */ (await host.advapi32?.()[name].handler(args)) >>> 0;
+            /** @type {number} */ (await as(()=>host.advapi32?.()[name].handler(args))) >>> 0;
         if (!host.allocate)
         {
             return ERROR_CALL_NOT_IMPLEMENTED;
         }
-        const room = sizeOut === 0 ? 0 : guest.u32(sizeOut);
+        const room = (sizeOut >>> 0) === 0 ? 0 : guest.u32(wholeAddress(sizeOut));
         const scratch = host.allocate(8);
         if (!scratch)
         {
@@ -330,7 +333,8 @@ export function createRegistryHelpers(host){
                     scratch + 4]);
                 const expand = host.library?.('KERNEL32.dll')?.[`ExpandEnvironmentStrings${width}`];
                 const length = status === ERROR_SUCCESS && expand
-                    ? /** @type {number} */ (await expand.handler([raw, expanded, EXPAND_ROOM]))
+                    ? /** @type {number} */ (await as(
+                        ()=>expand.handler([raw, expanded, EXPAND_ROOM])))
                         >>> 0
                     : 0;
                 if (length === 0)
@@ -338,15 +342,15 @@ export function createRegistryHelpers(host){
                     return status === ERROR_SUCCESS ? ERROR_CALL_NOT_IMPLEMENTED : status;
                 }
                 const needed = Math.max(stored, length * unit);
-                if (typeOut !== 0)
+                if ((typeOut >>> 0) !== 0)
                 {
                     guest.set32(typeOut, REG_SZ);
                 }
-                if (sizeOut !== 0)
+                if ((sizeOut >>> 0) !== 0)
                 {
                     guest.set32(sizeOut, needed);
                 }
-                if (data === 0)
+                if ((data >>> 0) === 0)
                 {
                     return ERROR_SUCCESS;
                 }
@@ -388,8 +392,8 @@ export function createRegistryHelpers(host){
     const getUSValue = width=>({
         /** @param {number[]} args */
         handler: ([subKey, value, typeOut, data, sizeOut, ignoreUser, fallback, fallbackSize])=>{
-            const room = sizeOut !== 0 ? guest.u32(sizeOut) : 0;
-            const roots = ignoreUser !== 0
+            const room = (sizeOut >>> 0) !== 0 ? guest.u32(wholeAddress(sizeOut)) : 0;
+            const roots = (ignoreUser | 0) !== 0
                 ? [HKEY_LOCAL_MACHINE] : [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE];
             for (const root of roots)
             {
@@ -398,15 +402,15 @@ export function createRegistryHelpers(host){
                 {
                     continue;
                 }
-                if (typeOut !== 0)
+                if ((typeOut >>> 0) !== 0)
                 {
                     guest.set32(typeOut, found.type);
                 }
-                if (sizeOut !== 0)
+                if ((sizeOut >>> 0) !== 0)
                 {
                     guest.set32(sizeOut, found.data.length);
                 }
-                if (data === 0)
+                if ((data >>> 0) === 0)
                 {
                     return ERROR_SUCCESS;
                 }
@@ -417,10 +421,10 @@ export function createRegistryHelpers(host){
                 guest.setBytes(data, found.data);
                 return ERROR_SUCCESS;
             }
-            if (fallback !== 0 && fallbackSize !== 0 && sizeOut !== 0
-                && data !== 0)
+            if ((fallback >>> 0) !== 0 && (fallbackSize >>> 0) !== 0 && (sizeOut >>> 0) !== 0
+                && (data >>> 0) !== 0)
             {
-                guest.copy(data, fallback, Math.min(fallbackSize, room));
+                guest.copy(data, wholeAddress(fallback), Math.min(fallbackSize >>> 0, room));
                 return ERROR_SUCCESS;
             }
             return ERROR_FILE_NOT_FOUND;
@@ -447,6 +451,7 @@ export function createRegistryHelpers(host){
             }
             try
             {
+                const as = asCaller(host);
                 const open = host.advapi32()[`RegOpenKeyEx${width}`];
                 const status = /** @type {number} */ (await open.handler([key, subKey, 0,
                     KEY_READ, out])) >>> 0;
@@ -457,11 +462,12 @@ export function createRegistryHelpers(host){
                 const handle = guest.u32(out);
                 try
                 {
-                    return await queryValue(width, [handle, value, 0, typeOut, data, sizeOut]);
+                    return await queryValue(width, [handle, value, 0, typeOut, data, sizeOut],
+                        as);
                 }
                 finally
                 {
-                    await host.advapi32().RegCloseKey.handler([handle]);
+                    await as(()=>host.advapi32?.().RegCloseKey.handler([handle]));
                 }
             }
             finally
@@ -561,16 +567,16 @@ export function createRegistryHelpers(host){
     const clsidKey = width=>({
         /** @param {number[]} args */
         handler: ([guid, value, user, create, out])=>{
-            if (guid === 0 || out === 0)
+            if ((guid >>> 0) === 0 || (out >>> 0) === 0)
             {
                 return E_INVALIDARG;
             }
-            const sub = value !== 0 ? guest.text(value, width === 'W', 0x1000)
+            const sub = (value >>> 0) !== 0 ? guest.text(wholeAddress(value), width === 'W', 0x1000)
                 : '';
             const named = guest.guid(guid);
             const path = `${CLSID_SETTINGS}${named}` + (sub ? `\\${sub}` : '');
-            const key = keyAt(user !== 0 ? HKEY_CURRENT_USER : HKEY_LOCAL_MACHINE, path,
-                create !== 0);
+            const key = keyAt((user | 0) !== 0 ? HKEY_CURRENT_USER : HKEY_LOCAL_MACHINE, path,
+                (create | 0) !== 0);
             guest.setPtr(out, key);
             return key === 0 ? E_FAIL : S_OK;
         },
@@ -586,7 +592,7 @@ export function createRegistryHelpers(host){
             const read = readValue('W', key, 0, value, 0x200);
             if (!read?.found || (read.type !== REG_SZ && read.type !== REG_EXPAND_SZ))
             {
-                return fallback;
+                return fallback | 0;
             }
             let text = '';
             for (let at = 0; at + 1 < read.data.length; at += 2)
@@ -599,7 +605,7 @@ export function createRegistryHelpers(host){
                 text += String.fromCharCode(code);
             }
             const number = /^\s*([-+]?\d+)/.exec(text);
-            return number ? Number.parseInt(number[1], 10) | 0 : fallback;
+            return number ? Number.parseInt(number[1], 10) | 0 : fallback | 0;
         },
     };
 
@@ -706,7 +712,7 @@ export function createRegistryHelpers(host){
             sig: 'HRESULT AssocCreate(CLSID clsid, REFIID riid, void **ppv)',
             /** @param {number[]} args */
             handler: args=>{
-                const out = args[5];
+                const out = wholeAddress(args[5]);
                 if (out === 0)
                 {
                     return E_INVALIDARG;
@@ -734,8 +740,8 @@ export function createRegistryHelpers(host){
             sig: 'BOOL AssocIsDangerous(LPCWSTR pszAssoc)',
             /** @param {number[]} args */
             handler: ([pointer])=>{
-                const text = pointer === 0 ? null
-                    : guest.wstr(pointer, 0x100 * 2) ?? null;
+                const text = wholeAddress(pointer) === 0 ? null
+                    : guest.wstr(wholeAddress(pointer), 0x100 * 2) ?? null;
                 if (text === null || text === '')
                 {
                     return 0;

@@ -734,9 +734,8 @@ export function createDirectMusic(host){
                 ids.DMUS_OBJ.CLASS | ids.DMUS_OBJ.NAME | ids.DMUS_OBJ.FILENAME);
             putGuid(block + OBJECTDESC.guidClass,
                 ids.CLSID_DIRECTSOUND_WAVE);
-            guest.writeWide(block + OBJECTDESC.wszFileName, file, ids.MAX_FILE);
-            guest.writeWide(block + OBJECTDESC.wszName, file.replace(/\.[^.]*$/, ''),
-                ids.MAX_NAME);
+            guest.writeWide(block + OBJECTDESC.wszFileName, file);
+            guest.writeWide(block + OBJECTDESC.wszName, file.replace(/\.[^.]*$/, ''));
             const riidAt = block + OBJECTDESC.SIZE;
             const outAt = riidAt + 16;
             putGuid(riidAt, ids.IID_DIRECTMUSIC_OBJECT);
@@ -791,8 +790,8 @@ export function createDirectMusic(host){
                         | (state.name ? ids.DMUS_OBJ.NAME : 0));
                     putGuid(out + OBJECTDESC.guidClass,
                         ids.CLSID_DIRECTSOUND_WAVE);
-                    guest.writeWide(out + OBJECTDESC.wszFileName, state.file, ids.MAX_FILE);
-                    guest.writeWide(out + OBJECTDESC.wszName, state.name, ids.MAX_NAME);
+                    guest.writeWide(out + OBJECTDESC.wszFileName, state.file);
+                    guest.writeWide(out + OBJECTDESC.wszName, state.name);
                     return S_OK;
                 }],
                 ['HRESULT SetDescriptor(LPDMUS_OBJECTDESC pDesc)', (object, [desc])=>{
@@ -803,12 +802,11 @@ export function createDirectMusic(host){
                     const valid = guest.u32(desc + OBJECTDESC.dwValidData);
                     if ((valid & ids.DMUS_OBJ.FILENAME) !== 0)
                     {
-                        object.state.file = guest.wstr(desc + OBJECTDESC.wszFileName,
-                            ids.MAX_FILE * 2);
+                        object.state.file = guest.wstr(desc + OBJECTDESC.wszFileName, 520);
                     }
                     if ((valid & ids.DMUS_OBJ.NAME) !== 0)
                     {
-                        object.state.name = guest.wstr(desc + OBJECTDESC.wszName, ids.MAX_NAME * 2);
+                        object.state.name = guest.wstr(desc + OBJECTDESC.wszName, 520);
                     }
                     return S_OK;
                 }],
@@ -2014,9 +2012,9 @@ export function createDirectMusic(host){
             const inMemory = (valid & ids.DMUS_OBJ.MEMORY) !== 0;
             return {
                 name: (valid & ids.DMUS_OBJ.NAME) !== 0
-                    ? guest.wstr(address + OBJECTDESC.wszName, ids.MAX_NAME * 2) : '',
+                    ? guest.wstr(address + OBJECTDESC.wszName, 128) : '',
                 filename: (valid & ids.DMUS_OBJ.FILENAME) !== 0
-                    ? guest.wstr(address + OBJECTDESC.wszFileName, ids.MAX_FILE * 2) : '',
+                    ? guest.wstr(address + OBJECTDESC.wszFileName, 520) : '',
                 memLength: inMemory ? guest.u32(address + OBJECTDESC.llMemLength)
                     + guest.u32(address + OBJECTDESC.llMemLength + 4) * 0x100000000 : 0,
                 memData: inMemory ? guest.ptr(address + OBJECTDESC.pbMemData) : 0,
@@ -2091,7 +2089,7 @@ export function createDirectMusic(host){
                     {
                         return E_POINTER;
                     }
-                    const wanted = guest.wstr(path, ids.MAX_FILE * 2);
+                    const wanted = guest.wstr(path, 520);
                     const changed = wanted !== searchDirectory;
                     searchDirectory = wanted;
                     return changed ? S_OK : S_FALSE;
@@ -2120,7 +2118,7 @@ export function createDirectMusic(host){
                 {
                     return E_INVALIDARG;
                 }
-                const name = guest.wstr(path, ids.MAX_FILE * 2);
+                const name = guest.wstr(path, 520);
                 return withLoadedFile(name, '', bytes=>finishLoad(iid, bytes, dirOf(name), out))
                     .then(code=>code ?? E_FAIL);
             }],

@@ -17,6 +17,7 @@
 
 import { publishEnumerator } from './enumerator.js';
 import { FORMATETC, STATDATA, STGMEDIUM, SLOT, createOleUtil } from './oleutil.js';
+import { wholeAddress } from '../common/pointers.js';
 
 const S_OK = 0;
 const E_OUTOFMEMORY = 0x8007000e | 0;
@@ -150,7 +151,7 @@ export function createAdviseFunctions(env){
             await env.callMethod(connection.sink, SINK.ON_DATA_CHANGE, [block, medium], thread);
             if (hr === S_OK)
             {
-                await env.releaseMedium(medium);
+                await env.releaseMedium(medium, thread);
             }
         });
     };
@@ -182,7 +183,7 @@ export function createAdviseFunctions(env){
             sig: 'HRESULT CreateDataAdviseHolder(LPDATAADVISEHOLDER *ppDAHolder)',
             /** @param {number[]} args */
             handler: ([out])=>{
-                if (out === 0)
+                if (wholeAddress(out) === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -227,15 +228,15 @@ export function createAdviseFunctions(env){
                                     const copy = guest.snapshot(format, F.SIZE);
                                     // The target device is the caller's; the copy keeps none.
                                     copy.fill(0, F.ptd, F.ptd + guest.pointerSize);
+                                    const thread = env.callerThread();
                                     const connection = await sinks.add(sink,
-                                        advf, copy);
+                                        advf >>> 0, copy);
                                     if (out_ !== 0)
                                     {
                                         guest.set32(out_, connection.id);
                                     }
                                     if ((advf & ADVF_PRIMEFIRST) !== 0 && data !== 0)
                                     {
-                                        const thread = env.callerThread();
                                         await tell(data, connection, thread);
                                         if ((advf & ADVF_ONLYONCE) !== 0)
                                         {
@@ -265,13 +266,13 @@ export function createAdviseFunctions(env){
                                     + 'dwReserved, DWORD advf)',
                                 name: 'SendOnDataChange',
                                 invoke: (_self, [data, , advf])=>
-                                    send(data, advf, env.callerThread()),
+                                    send(data, advf >>> 0, env.callerThread()),
                             },
                         ],
                     }],
                     lastRelease: ()=>sinks.clear(),
                     destroy: ()=>void sinks.clear(),
-                }, out);
+                }, wholeAddress(out));
             },
         },
 
@@ -283,7 +284,7 @@ export function createAdviseFunctions(env){
             sig: 'HRESULT CreateOleAdviseHolder(LPOLEADVISEHOLDER *ppOAHolder)',
             /** @param {number[]} args */
             handler: ([out])=>{
-                if (out === 0)
+                if (wholeAddress(out) === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -354,7 +355,7 @@ export function createAdviseFunctions(env){
                     }],
                     lastRelease: ()=>sinks.clear(),
                     destroy: ()=>void sinks.clear(),
-                }, out);
+                }, wholeAddress(out));
             },
         },
     };

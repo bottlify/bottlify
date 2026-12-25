@@ -22,14 +22,9 @@ import { compressedLength, inflateInto, unframe } from './record-frame.js';
  * @typedef {{ record: string, key: string, module: string }} StoredAt
  */
 
-/** @typedef {{ index: number, copies: number,
- *     region: Omit<import('./emit-built.js').BatchRegion, 'exportName'> }} TakenFunction
- *     its functions' indices in the module they were put into, `copies` -1 for none, and what
- *     its record says of it */
-
-/** What an emitter counts as it emits, and a function taken as it is was counted by once. */
-const COUNTED = Object.freeze({ unsupported: Object.freeze([]), refusals: Object.freeze([]),
-    relaxedReads: Object.freeze([]), x87RelaxedReads: 0 });
+/** @typedef {{ index: number, copies: number, words: Uint32Array }} TakenFunction
+ *     its functions' indices in the module they were put into, `copies` -1 for none, and the
+ *     words of its record */
 
 /** Whether two of a shape's values are alike, lists by what is in them.
  * @param {unknown} a @param {unknown} b @returns {boolean} */
@@ -37,7 +32,7 @@ export const same = (a, b)=>a === b || Array.isArray(a) && Array.isArray(b)
     && a.length === b.length && a.every((value, i)=>same(value, b[i]));
 
 /** Whether a record's function is what emitting the job would make.
- * @param {import('./cache.js').CachedRegion} record
+ * @param {import('./cache.js').StoredRegion} record
  * @param {import('./emit-built.js').RelinkJob} job */
 function isOf({ shape, entryTop }, job){
     return shape !== undefined && shape.hash === job.hash && entryTop === job.entryTop
@@ -168,11 +163,7 @@ export function storedFunctions(withBody){
                 m.functions.length = before;
             }
             return index < 0 ? 'no module' : { index,
-                copies: m.functions.length - before > 1 ? index + 1 : -1,
-                region: { .../** @type {any} */ (COUNTED), labels: record.labels, cut: record.cut,
-                    closed: record.closed ?? [], entryTop: record.entryTop,
-                    instructions: record.instructions,
-                    ...record.privateLabels ? { privateLabels: record.privateLabels } : {} } };
+                copies: m.functions.length - before > 1 ? index + 1 : -1, words: record.words };
         },
         /** Lets go of the module read last: a batch done, nothing of it is held. */
         release(){

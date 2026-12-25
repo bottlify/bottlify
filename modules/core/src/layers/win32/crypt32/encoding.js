@@ -24,6 +24,7 @@ import { createMd5, createSha1, createSha256, feedDigest } from '../crypto/diges
 import { derElement, oidContents, readGeneralNames } from '../crypto/x509.js';
 import { NAME_STR, nameToString, stringToName } from './names.js';
 import { blobBytes, certificateLayout, usagesAt } from './certificates.js';
+import { wholeAddress } from '../common/pointers.js';
 import { bufferPort, verifyGuestRange } from '../../../system/port.js';
 import { fromBase64, toBase64 } from '../../../system/base64.js';
 import { utf16z } from '../common/utf16.js';
@@ -364,9 +365,9 @@ export function createEncodingFunctions(host){
             {
                 return fail(ERROR_INVALID_PARAMETER);
             }
-            const limit = count === 0 ? 0x100000 : count;
+            const limit = (count >>> 0) === 0 ? 0x100000 : count >>> 0;
             const read = guest.text(pointer, wide, wide ? limit * 2 : limit);
-            const text = count === 0 ? read : read.slice(0, count);
+            const text = (count >>> 0) === 0 ? read : read.slice(0, count >>> 0);
             const found = stringToBinary(text, flags & 0xffff);
             if (!found)
             {
@@ -391,15 +392,17 @@ export function createEncodingFunctions(host){
         sig,
         /** @param {number[]} args */
         handler: ([pointer, length, flags, out, size])=>{
-            if (!size || (!pointer && length !== 0))
+            if (!size || (!pointer && (length >>> 0) !== 0))
             {
                 return fail(ERROR_INVALID_PARAMETER);
             }
-            if (length)
+            const count = length >>> 0;
+            const source = wholeAddress(pointer);
+            if (count)
             {
-                verifyGuestRange(guest, pointer, length);
+                verifyGuestRange(guest, source, count);
             }
-            const layout = binaryFormat(length, flags);
+            const layout = binaryFormat(count, flags);
             if (!layout)
             {
                 return fail(ERROR_INVALID_PARAMETER);
@@ -409,7 +412,8 @@ export function createEncodingFunctions(host){
                 guest.set32(size, layout.units + 1);
                 return out ? fail(ERROR_MORE_DATA) : 1;
             }
-            writeBinary(guest, pointer, length, out, wide, layout);
+            const target = wholeAddress(out);
+            writeBinary(guest, source, count, target, wide, layout);
             guest.set32(size, layout.units);
             return 1;
         },
@@ -429,7 +433,7 @@ export function createEncodingFunctions(host){
         sig,
         /** @param {number[]} args */
         handler: ([pointer, length, scope])=>{
-            if (length % CRYPTPROTECTMEMORY_BLOCK_SIZE !== 0 || !pointer)
+            if ((length >>> 0) % CRYPTPROTECTMEMORY_BLOCK_SIZE !== 0 || !pointer)
             {
                 return fail(ERROR_INVALID_PARAMETER);
             }
@@ -439,7 +443,7 @@ export function createEncodingFunctions(host){
             let previous = -1;
             /** @type {Uint8Array} */
             let stream;
-            guest.writeInto(pointer, length, (chunk, offset)=>{
+            guest.writeInto(pointer, length >>> 0, (chunk, offset)=>{
                 for (let at = 0; at < chunk.length;)
                 {
                     const block = (offset + at) >>> 5;
@@ -465,10 +469,10 @@ export function createEncodingFunctions(host){
     });
 
     /** An LPCSTR struct type for a report. @param {number} pointer */
-    const structName = pointer=>(pointer < 0x10000 ? String(pointer)
+    const structName = pointer=>(wholeAddress(pointer) < 0x10000 ? String(wholeAddress(pointer))
         : guest.cstr(pointer, 128));
     /** The struct type an LPCSTR names, or -1. @param {number} pointer */
-    const structOf = pointer=>(pointer < 0x10000 ? pointer
+    const structOf = pointer=>(wholeAddress(pointer) < 0x10000 ? wholeAddress(pointer)
         : STRUCT_OIDS.get(guest.cstr(pointer, 128)) ?? -1);
 
     /**
@@ -654,7 +658,7 @@ export function createEncodingFunctions(host){
             let text = '';
             try
             {
-                text = nameToString(blobBytes(guest, name), type);
+                text = nameToString(blobBytes(guest, name), type >>> 0);
             }
             catch (e){
                 if (!(e instanceof DerError))
@@ -663,8 +667,8 @@ export function createEncodingFunctions(host){
                 }
                 fail(CRYPT_E_ASN1_BADTAG);
             }
-            return !out || room === 0 ? text.length + 1
-                : guest.setText(out, text, wide, room) + 1;
+            return !out || (room >>> 0) === 0 ? text.length + 1
+                : guest.setText(out, text, wide, room >>> 0) + 1;
         },
     });
 
@@ -678,13 +682,13 @@ export function createEncodingFunctions(host){
                 return fail(ERROR_INVALID_PARAMETER);
             }
             const string = guest.text(text, wide, wide ? 0x10000 : 0x8000);
-            const kind = type & 0xffff;
+            const kind = (type >>> 0) & 0xffff;
             if (kind !== NAME_STR.X500 && kind !== NAME_STR.OID && kind !== NAME_STR.SIMPLE
                 && kind !== 0)
             {
                 return fail(ERROR_INVALID_PARAMETER);
             }
-            const parsed = stringToName(string, type);
+            const parsed = stringToName(string, type >>> 0);
             if ('error' in parsed)
             {
                 if (error !== 0)
@@ -731,9 +735,9 @@ export function createEncodingFunctions(host){
                     return fail(NTE_BAD_ALGID);
                 }
                 const digest = make();
-                if (length > 0)
+                if ((length >>> 0) > 0)
                 {
-                    guest.foldBytes(pointer, length, feedDigest, digest);
+                    guest.foldBytes(pointer, length >>> 0, feedDigest, digest);
                 }
                 return answerBytes(digest.digest(), out, size);
             },
@@ -754,7 +758,7 @@ export function createEncodingFunctions(host){
                 + 'PCRYPT_DECODE_PARA pDecodePara, void *pvStructInfo, DWORD *pcbStructInfo)',
             /** @param {number[]} args */
             handler: ([, structType, pointer, length, flags, , out, size])=>{
-                if (!pointer || !size && (flags
+                if (!pointer || !size && ((flags >>> 0)
                     & CRYPT_DECODE_ALLOC_FLAG) === 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
@@ -766,7 +770,7 @@ export function createEncodingFunctions(host){
                 {
                     build = type < 0 ? null
                         // A copy: what decode builds is written after an allocation.
-                        : decode(type, guest.snapshot(pointer, length));
+                        : decode(type, guest.snapshot(pointer, length >>> 0));
                 }
                 catch (e){
                     if (!(e instanceof DerError))
@@ -782,7 +786,7 @@ export function createEncodingFunctions(host){
                     return fail(ERROR_FILE_NOT_FOUND);
                 }
                 const size0 = build(0).length;
-                if ((flags & CRYPT_DECODE_ALLOC_FLAG) !== 0)
+                if (((flags >>> 0) & CRYPT_DECODE_ALLOC_FLAG) !== 0)
                 {
                     const block = host.localAlloc(size0);
                     guest.setBytes(block, build(block));
@@ -827,7 +831,7 @@ export function createEncodingFunctions(host){
                         `struct type ${structName(structType)} is not encoded`);
                     return fail(ERROR_FILE_NOT_FOUND);
                 }
-                if ((flags & CRYPT_ENCODE_ALLOC_FLAG) !== 0)
+                if (((flags >>> 0) & CRYPT_ENCODE_ALLOC_FLAG) !== 0)
                 {
                     const block = host.localAlloc(bytes.length);
                     guest.setBytes(block, bytes);
@@ -870,7 +874,7 @@ export function createEncodingFunctions(host){
             /** @param {number[]} args */
             handler: ([encoding, structType, pointer, length, flags, out, size])=>
                 functions.CryptDecodeObjectEx.handler([encoding, structType, pointer, length,
-                    flags & ~CRYPT_DECODE_ALLOC_FLAG, 0, out, size]),
+                    (flags >>> 0) & ~CRYPT_DECODE_ALLOC_FLAG, 0, out, size]),
         },
 
         /**
@@ -887,7 +891,7 @@ export function createEncodingFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                const make = HASH_ALGORITHMS.get(algorithm || CALG_SHA1);
+                const make = HASH_ALGORITHMS.get((algorithm >>> 0) || CALG_SHA1);
                 if (!make)
                 {
                     return fail(NTE_BAD_ALGID);

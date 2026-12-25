@@ -1186,7 +1186,7 @@ test('a thread parked on a host call is not a candidate for a turn', ()=>{
         skipTo: deadline=>{
             const jump = Math.max(0, deadline - clock);
             clock = deadline;
-            return jump;
+            return jump > 0;
         },
     });
 
@@ -1223,7 +1223,7 @@ test('a thread a timed wait wakes, pinned to an executor still opening, is waite
         skipTo: deadline=>{
             const jump = Math.max(0, deadline - clock);
             clock = deadline;
-            return jump;
+            return jump > 0;
         },
     });
     const main = sched.create({ entry: 0x1000, stackTop: 0x2000, tebAddress: 0, name: 'main' });
@@ -2048,6 +2048,7 @@ test('a thread of higher priority woken by the running one takes the processor a
     assert.equal(cpu.stops, 1);
     assert.equal(sched.runOnce().ran, worker, 'and the worker has the next turn');
     assert.equal(sched.diagnostics().preemptions, 1);
+    assert.deepEqual(sched.diagnostics().recentWakes, ['worker by main (running) preempting']);
 });
 
 test('a thread woken at the same priority or lower waits for the slice to end', ()=>{
@@ -2334,7 +2335,7 @@ function besideLong({ others, home, first = 'long', ms: length = 1000, fillerBes
         skipTo: (/** @type {number} */ deadline)=>{
             const skipped = Math.max(0, deadline - wall);
             wall += skipped;
-            return skipped;
+            return skipped > 0;
         } });
     const long = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'long' });
     long.home = home;
@@ -3779,4 +3780,31 @@ test('a wake counts its wait against the first strictly larger time bound', asyn
         sched.wake(thread);
     });
     assert.ok(made < 8, `${made} bytes a wake`);
+});
+
+test('a turn inside one long copy is no idle one, and the next is reckoned by what it moved', ()=>{
+    // One `rep movsd` that goes on: nothing retired, a whole budget of work done in a ms.
+    let ms = 0;
+    /** @type {number[]} */
+    const asked = [];
+    const cpu = { ...fakeCpu(), runSlice: (/** @type {number} */ max)=>{
+        asked.push(max);
+        ms += 1;
+        return 0;
+    }, sliceWork: ()=>asked[asked.length - 1] };
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 1000,
+        turnMs: 4, wall: ()=>ms });
+    for (const entry of [0x1000, 0x3000])
+    {
+        sched.create({ entry, stackTop: entry + 0x1000, tebAddress: 0, name: `${entry}` });
+    }
+    const turn = sched.runOnce();
+    assert.equal(turn.instructions, 0);
+    assert.equal(turn.worked, 1000);
+    for (let k = 0; k < 8; k++)
+    {
+        sched.runOnce();
+    }
+    assert.ok((asked.at(-1) ?? 0) > 2000, `asked ${asked.join()}`);
+    assert.equal(sched.diagnostics().overruns, 0);
 });

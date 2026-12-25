@@ -116,7 +116,7 @@ export function createRenderTargets(t){
             {
                 return S_OK;
             }
-            if (run === 0 || params === 0 || (measuring >>> 0) > 2)
+            if ((run >>> 0) === 0 || (params >>> 0) === 0 || (measuring >>> 0) > 2)
             {
                 return E_INVALIDARG;
             }
@@ -136,14 +136,14 @@ export function createRenderTargets(t){
                 if (box.right > box.left && box.bottom > box.top && state.bits !== 0)
                 {
                     const hr = t.withCoverage(analysis, box,
-                        coverage=>drawInto(state, box, coverage, color));
+                        coverage=>drawInto(state, box, coverage, color >>> 0));
                     if (hr !== S_OK)
                     {
                         return hr;
                     }
                 }
                 // The run's own box, wherever it falls against the target's.
-                if (boxOut !== 0)
+                if ((boxOut >>> 0) !== 0)
                 {
                     guest.set32s(boxOut, [b.left, b.top, b.right, b.bottom]);
                 }
@@ -170,7 +170,7 @@ export function createRenderTargets(t){
             } },
         { sig: 'HRESULT GetCurrentTransform(DWRITE_MATRIX*)',
             name: 'GetCurrentTransform', invoke: (o, [out])=>{
-                if (out === 0)
+                if ((out >>> 0) === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -180,13 +180,13 @@ export function createRenderTargets(t){
         /** Null for identity */
         { sig: 'HRESULT SetCurrentTransform(DWRITE_MATRIX const*)',
             name: 'SetCurrentTransform', invoke: (o, [at])=>{
-                o.state.transform = at === 0 ? [1, 0, 0, 1, 0, 0]
+                o.state.transform = (at >>> 0) === 0 ? [1, 0, 0, 1, 0, 0]
                     : Array.from({ length: 6 }, (_, i)=>guest.f32(at + i * 4));
                 return S_OK;
             } },
         { sig: 'HRESULT GetSize(SIZE*)',
             name: 'GetSize', invoke: (o, [out])=>{
-                if (out === 0)
+                if ((out >>> 0) === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -195,11 +195,11 @@ export function createRenderTargets(t){
             } },
         { sig: 'HRESULT Resize(UINT32 width, UINT32 height)',
             name: 'Resize', invoke: (o, [width, height])=>{
-                if (width === o.state.width && height === o.state.height)
+                if ((width >>> 0) === o.state.width && (height >>> 0) === o.state.height)
                 {
                     return S_OK;
                 }
-                return resize(o.state, width, height);
+                return resize(o.state, width >>> 0, height >>> 0);
             } },
     ] };
 

@@ -158,7 +158,7 @@ export function createLoaderFunctions({
             return STATUS.INVALID_PARAMETER;
         }
         const byAddress = (flags & GET_MODULE_HANDLE_EX_FROM_ADDRESS) !== 0;
-        const text = byAddress ? name : terminated(name, 2);
+        const text = byAddress ? name : terminated(wholeAddress(name), 2);
         const scratch = allocate(pointerSize);
         try
         {
@@ -234,7 +234,7 @@ export function createLoaderFunctions({
                 + 'PULONG DllCharacteristics, PUNICODE_STRING DllName, PVOID *DllHandle)',
             /** @param {number[]} args */
             handler: ([flags, , , name, out])=>{
-                if ((flags & ~(LDR_UNCHANGED_REFCOUNT | LDR_PIN)) !== 0
+                if (((flags >>> 0) & ~(LDR_UNCHANGED_REFCOUNT | LDR_PIN)) !== 0
                     || (flags & (LDR_UNCHANGED_REFCOUNT | LDR_PIN))
                         === (LDR_UNCHANGED_REFCOUNT | LDR_PIN))
                 {
@@ -251,7 +251,7 @@ export function createLoaderFunctions({
             sig: 'NTSTATUS LdrAddRefDll(ULONG Flags, PVOID BaseAddress)',
             /** @param {number[]} args */
             handler: ([flags, base])=>{
-                if ((flags & ~LDR_ADDREF_DLL_PIN) !== 0)
+                if (((flags >>> 0) & ~LDR_ADDREF_DLL_PIN) !== 0)
                 {
                     return STATUS.INVALID_PARAMETER;
                 }
@@ -288,21 +288,21 @@ export function createLoaderFunctions({
                 + 'PUNICODE_STRING DllName, PVOID *BaseAddress)',
             /** @param {number[]} args */
             handler: ([path, characteristics, name, out])=>{
-                if (out === 0 || name === 0)
+                if (wholeAddress(out) === 0 || wholeAddress(name) === 0)
                 {
                     return STATUS.INVALID_PARAMETER;
                 }
-                const asIs = characteristics !== 0
-                    && (guest.u32(characteristics) & LDR_DONT_RESOLVE_REFS) !== 0;
-                const flags = ((path & 1) !== 0 ? path & ~1 : 0)
+                const asIs = wholeAddress(characteristics) !== 0
+                    && (guest.u32(wholeAddress(characteristics)) & LDR_DONT_RESOLVE_REFS) !== 0;
+                const flags = ((path & 1) !== 0 ? wholeAddress(path) & ~1 : 0)
                     | (asIs ? DONT_RESOLVE_DLL_REFERENCES : 0);
-                const counted = terminated(name, 2);
+                const counted = terminated(wholeAddress(name), 2);
                 const asked = guest.wstr(counted, MAX_PATH_BYTES);
                 free(counted);
                 const fixed = /^([A-Za-z]:|[\\/]|\.\.?[\\/])/.test(asked);
                 /** Where it is looked for: as asked, or under each directory of the path. */
-                const places = (path & 1) !== 0 || path === 0 || fixed ? [asked]
-                    : guest.wstr(path, MAX_PATH_BYTES).split(';')
+                const places = (path & 1) !== 0 || wholeAddress(path) === 0 || fixed ? [asked]
+                    : guest.wstr(wholeAddress(path), MAX_PATH_BYTES).split(';')
                         .filter(directory=>directory !== '')
                         .map(directory=>`${directory.replace(/[\\/]+$/, '')}\\${asked}`);
                 /**
@@ -336,7 +336,7 @@ export function createLoaderFunctions({
                             return andThen(refused, then);
                         }
                         free(text);
-                        guest.setPtr(out, wholeAddress(base));
+                        guest.setPtr(wholeAddress(out), wholeAddress(base));
                         return STATUS.SUCCESS;
                     };
                     const base = flags !== 0
@@ -360,14 +360,14 @@ export function createLoaderFunctions({
             /** @param {number[]} args */
             handler: ([module, flags, out, unknown])=>{
                 const search = /** @type {any} */ (kernel32)[DLL_SEARCH_PATH];
-                if (out === 0 || unknown === 0 || !search)
+                if (wholeAddress(out) === 0 || wholeAddress(unknown) === 0 || !search)
                 {
                     return STATUS.INVALID_PARAMETER;
                 }
-                const named = module === 0 ? ''
-                    : guest.wstr(module, MAX_PATH_BYTES);
-                guest.setPtr(out, heapWide(search(named, flags).join(';')));
-                guest.setPtr(unknown, 0);
+                const named = wholeAddress(module) === 0 ? ''
+                    : guest.wstr(wholeAddress(module), MAX_PATH_BYTES);
+                guest.setPtr(wholeAddress(out), heapWide(search(named, flags >>> 0).join(';')));
+                guest.setPtr(wholeAddress(unknown), 0);
                 return STATUS.SUCCESS;
             },
         },
@@ -384,11 +384,11 @@ export function createLoaderFunctions({
                     + 'PLDR_DLL_NOTIFICATION_FUNCTION Callback, PVOID Context, PVOID *Cookie)',
                 /** @param {number[]} args */
                 handler: ([flags, callback, context, cookie])=>{
-                    if (flags !== 0 || callback === 0 || cookie === 0)
+                    if (flags !== 0 || wholeAddress(callback) === 0 || wholeAddress(cookie) === 0)
                     {
                         return STATUS.INVALID_PARAMETER;
                     }
-                    guest.setPtr(cookie, notifications.register(callback, context));
+                    guest.setPtr(wholeAddress(cookie), notifications.register(callback, context));
                     return STATUS.SUCCESS;
                 },
             },
@@ -399,7 +399,7 @@ export function createLoaderFunctions({
             LdrUnregisterDllNotification: {
                 sig: 'NTSTATUS LdrUnregisterDllNotification(PVOID Cookie)',
                 /** @param {number[]} args */
-                handler: ([cookie])=>(notifications.unregister(cookie)
+                handler: ([cookie])=>(notifications.unregister(wholeAddress(cookie))
                     ? STATUS.SUCCESS : STATUS.DLL_NOT_FOUND),
             },
         } : {},
@@ -409,9 +409,9 @@ export function createLoaderFunctions({
             sig: 'void RtlReleasePath(PWSTR Path)',
             /** @param {number[]} args */
             handler: ([path])=>{
-                if (path !== 0)
+                if (wholeAddress(path) !== 0)
                 {
-                    free(path);
+                    free(wholeAddress(path));
                 }
                 return 0;
             },
@@ -423,11 +423,11 @@ export function createLoaderFunctions({
                 + 'ULONG Ordinal, PVOID *Address)',
             /** @param {number[]} args */
             handler: ([base, name, ordinal, out])=>{
-                if (out === 0)
+                if (wholeAddress(out) === 0)
                 {
                     return STATUS.INVALID_PARAMETER;
                 }
-                const text = name === 0 ? 0 : terminated(name, 1);
+                const text = wholeAddress(name) === 0 ? 0 : terminated(wholeAddress(name), 1);
                 /** @param {number} found */
                 const answer = found=>{
                     if (text !== 0)
@@ -435,7 +435,7 @@ export function createLoaderFunctions({
                         free(text);
                     }
                     const address = wholeAddress(found);
-                    guest.setPtr(out, address);
+                    guest.setPtr(wholeAddress(out), address);
                     if (address !== 0)
                     {
                         return STATUS.SUCCESS;
@@ -467,31 +467,31 @@ export function createLoaderFunctions({
             handler: ([flags, disposition, cookie])=>{
                 // Both answers are cleared before anything is judged, a
                 // refusal's included.
-                if (disposition !== 0)
+                if (wholeAddress(disposition) !== 0)
                 {
-                    guest.set32(disposition, 0);
+                    guest.set32(wholeAddress(disposition), 0);
                 }
-                if (cookie !== 0)
+                if (wholeAddress(cookie) !== 0)
                 {
-                    guest.setPtr(cookie, 0);
+                    guest.setPtr(wholeAddress(cookie), 0);
                 }
-                if ((flags & ~(LDR_LOCK_RAISE_ON_ERRORS | LDR_LOCK_TRY_ONLY)) !== 0)
+                if (((flags >>> 0) & ~(LDR_LOCK_RAISE_ON_ERRORS | LDR_LOCK_TRY_ONLY)) !== 0)
                 {
                     return STATUS_INVALID_PARAMETER_1;
                 }
-                if ((flags & LDR_LOCK_TRY_ONLY) !== 0 && disposition === 0)
+                if ((flags & LDR_LOCK_TRY_ONLY) !== 0 && wholeAddress(disposition) === 0)
                 {
                     return STATUS_INVALID_PARAMETER_2;
                 }
-                if (cookie === 0)
+                if (wholeAddress(cookie) === 0)
                 {
                     return STATUS_INVALID_PARAMETER_3;
                 }
-                if (disposition !== 0)
+                if (wholeAddress(disposition) !== 0)
                 {
-                    guest.set32(disposition, LDR_LOCK_ACQUIRED);
+                    guest.set32(wholeAddress(disposition), LDR_LOCK_ACQUIRED);
                 }
-                guest.setPtr(cookie, ++locks);
+                guest.setPtr(wholeAddress(cookie), ++locks);
                 return STATUS.SUCCESS;
             },
         },
@@ -501,7 +501,7 @@ export function createLoaderFunctions({
             sig: 'NTSTATUS LdrUnlockLoaderLock(ULONG Flags, ULONG_PTR Cookie)',
             /** @param {number[]} args */
             handler: ([flags, cookie])=>{
-                if ((flags & ~LDR_LOCK_RAISE_ON_ERRORS) !== 0)
+                if (((flags >>> 0) & ~LDR_LOCK_RAISE_ON_ERRORS) !== 0)
                 {
                     return STATUS_INVALID_PARAMETER_1;
                 }
@@ -514,7 +514,7 @@ export function createLoaderFunctions({
             sig: 'NTSTATUS LdrSetDllDirectory(PUNICODE_STRING Directory)',
             /** @param {number[]} args */
             handler: ([directory])=>{
-                const text = terminated(directory, 2);
+                const text = terminated(wholeAddress(directory), 2);
                 try
                 {
                     kernel32.SetDllDirectoryW.handler([text]);
@@ -535,21 +535,22 @@ export function createLoaderFunctions({
             sig: 'NTSTATUS LdrGetDllDirectory(PUNICODE_STRING Directory)',
             /** @param {number[]} args */
             handler: ([directory])=>{
-                const room = guest.u16(directory + 2) >>> 1;
+                const string = wholeAddress(directory);
+                const room = guest.u16(string + 2) >>> 1;
                 const needed = kernel32.GetDllDirectoryW.handler([0, 0]) >>> 0;
                 if (needed > room)
                 {
                     // Told the bytes it needs, its terminator counted, and
                     // left an empty string, as Windows answers.
-                    guest.set16(directory, needed * 2);
+                    guest.set16(string, needed * 2);
                     if (room > 0)
                     {
-                        guest.set16(guest.ptr(directory + BUFFER), 0);
+                        guest.set16(guest.ptr(string + BUFFER), 0);
                     }
                     return STATUS.BUFFER_TOO_SMALL;
                 }
-                guest.set16(directory, (needed - 1) * 2);
-                kernel32.GetDllDirectoryW.handler([room, guest.ptr(directory + BUFFER)]);
+                guest.set16(string, (needed - 1) * 2);
+                kernel32.GetDllDirectoryW.handler([room, guest.ptr(string + BUFFER)]);
                 return STATUS.SUCCESS;
             },
         },

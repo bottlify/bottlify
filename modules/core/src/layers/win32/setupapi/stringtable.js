@@ -245,14 +245,14 @@ export function createStringTableFunctions(host){
         StringTableInitialize: stdcall('HSTRING_TABLE StringTableInitialize(void)', ()=>create(0)),
 
         StringTableInitializeEx: stdcall('HSTRING_TABLE StringTableInitializeEx('
-            + 'DWORD MaxExtraDataSize, DWORD Reserved)', ([extraSize])=>create(extraSize)),
+            + 'DWORD MaxExtraDataSize, DWORD Reserved)', ([extraSize])=>create(extraSize >>> 0)),
 
         StringTableDestroy: stdcall('VOID StringTableDestroy(HSTRING_TABLE hStringTable)',
             ([table])=>{
-                if (tables.delete(table))
+                if (tables.delete(table >>> 0))
                 {
                     host.free(guest.u32(table + TABLE.DATA));
-                    host.free(table);
+                    host.free(table >>> 0);
                 }
                 return 0;
             }),
@@ -260,7 +260,7 @@ export function createStringTableFunctions(host){
         /** Every string, the same ids */
         StringTableDuplicate: stdcall('HSTRING_TABLE StringTableDuplicate('
             + 'HSTRING_TABLE hStringTable)', ([table])=>{
-            if (!tables.has(table))
+            if (!tables.has(table >>> 0))
             {
                 return 0;
             }
@@ -286,11 +286,11 @@ export function createStringTableFunctions(host){
         /** -1 for none */
         StringTableLookUpString: stdcall('DWORD StringTableLookUpString(HSTRING_TABLE, '
             + 'LPWSTR String, DWORD dwFlags)', ([table, text, flags])=>{
-            if (!tables.has(table) || !text)
+            if (!tables.has(table >>> 0) || !text)
             {
                 return 0xffffffff;
             }
-            return find(table, inputText(text), flags) || 0xffffffff;
+            return find(table >>> 0, inputText(text), flags) || 0xffffffff;
         }),
 
         /**
@@ -300,11 +300,11 @@ export function createStringTableFunctions(host){
         StringTableLookUpStringEx: stdcall('DWORD StringTableLookUpStringEx(HSTRING_TABLE, '
             + 'LPWSTR String, DWORD dwFlags, LPVOID lpExtraData, '
             + 'DWORD dwReserved)', ([table, text, flags, extra, size])=>{
-            if (!tables.has(table) || !text)
+            if (!tables.has(table >>> 0) || !text)
             {
                 return 0xffffffff;
             }
-            const entry = find(table, inputText(text), flags);
+            const entry = find(table >>> 0, inputText(text), flags);
             if (!entry)
             {
                 return 0xffffffff;
@@ -316,29 +316,29 @@ export function createStringTableFunctions(host){
         /** In the table's own data */
         StringTableStringFromId: stdcall('LPWSTR StringTableStringFromId(HSTRING_TABLE, '
             + 'DWORD dwId)', ([table, id])=>{
-            return entryAt(table, id);
+            return entryAt(table, id >>> 0);
         }),
 
         /** More than the table carries is a failure. */
         StringTableGetExtraData: stdcall('BOOL StringTableGetExtraData(HSTRING_TABLE, DWORD dwId, '
             + 'LPVOID lpExtraData, DWORD dwExtraDataSize)', ([table, id, extra, size])=>{
-            const entry = entryAt(table, id);
-            if (!entry || size > guest.u32(table + TABLE.EXTRA))
+            const entry = entryAt(table, id >>> 0);
+            if (!entry || (size >>> 0) > guest.u32(table + TABLE.EXTRA))
             {
                 return 0;
             }
-            extraOut(table, entry, extra, size);
+            extraOut(table >>> 0, entry, extra, size);
             return 1;
         }),
 
         StringTableSetExtraData: stdcall('BOOL StringTableSetExtraData(HSTRING_TABLE, DWORD dwId, '
             + 'LPVOID lpExtraData, DWORD dwExtraDataSize)', ([table, id, extra, size])=>{
-            const entry = entryAt(table, id);
-            if (!entry || size > guest.u32(table + TABLE.EXTRA) || !extra)
+            const entry = entryAt(table, id >>> 0);
+            if (!entry || (size >>> 0) > guest.u32(table + TABLE.EXTRA) || !extra)
             {
                 return 0;
             }
-            guest.copy(extraAt(table, entry), extra, size);
+            guest.copy(extraAt(table >>> 0, entry), extra, size >>> 0);
             return 1;
         }),
     };

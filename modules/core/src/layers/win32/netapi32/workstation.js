@@ -70,7 +70,7 @@ export function createWorkstationFunctions(host){
      * @param {number} pointer
      */
     const serverName = pointer=>(pointer === 0 ? ''
-        : guest.wstr(pointer, 256 * 2).replace(/^\\\\/, ''));
+        : guest.wstr(pointer, 512).replace(/^\\\\/, ''));
 
     return {
         NetApiBufferAllocate: {
@@ -81,7 +81,7 @@ export function createWorkstationFunctions(host){
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                const at = allocate(bytes);
+                const at = allocate(bytes >>> 0);
                 guest.setPtr(out, at);
                 return at === 0 ? ERROR_NOT_ENOUGH_MEMORY : NERR_SUCCESS;
             },
