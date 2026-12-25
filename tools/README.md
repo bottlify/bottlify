@@ -277,26 +277,124 @@ From `node tools/run/jsc-owners.mjs --bun <bun 1.5.0 from npm> --bundle doom3 --
 
 ```
 Mozilla/5.0 (X11; Ubuntu; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15
-   20 s   1000 MB, frame 148
-   40 s   1116 MB, frame 296
-   60 s   1489 MB, frame 303
-   80 s   1547 MB, frame 325
-  100 s   1483 MB, frame 354
-  121 s   1615 MB, frame 359
-  141 s   1635 MB, frame 359
-  161 s   1831 MB, frame 359
-  181 s   1875 MB, frame 379
-at the end, MB: machine code 225, files 149; unnamed, by the size of the mapping: over 256 MB (the bottle) 518, 16 to 256 156, 1 to 16 310, under 1 512
-wasm held: 52.7 MB in 69 modules, 2183 regions; with what is let go of and not yet collected 86.7
-heap 0x7fc7cd68c0f8: 59 collections, 20 full; 67.3 MB of cells alive at the last full one, 64.1 made between two at the most; pauses 1152 ms in all, 72 the longest
-heap 0x7fc74abaa0f8: 23 collections, 12 full; 9.6 MB of cells alive at the last full one, 7.9 made between two at the most; pauses 410 ms in all, 49 the longest
-heap 0x7fc73494c0f8: 139 collections, 59 full; 5.2 MB of cells alive at the last full one, 58.2 made between two at the most; pauses 2701 ms in all, 213 the longest
-heap 0x7fc7cd4000f8: 3 collections, 2 full; 1.2 MB of cells alive at the last full one, 1.6 made between two at the most; pauses 7 ms in all, 2 the longest
-heap 0x7fc7cd6e00f8: 2 collections, 1 full; 0.5 MB of cells alive at the last full one, 0.5 made between two at the most; pauses 2 ms in all, 1 the longest
+   20 s    820 MB, frame 34
+   40 s   1069 MB, frame 185
+   60 s   1191 MB, frame 196
+   80 s   1347 MB, frame 229
+  100 s   1373 MB, frame 249
+  120 s   1419 MB, frame 322
+  141 s   1548 MB, frame 359
+  161 s   1625 MB, frame 413
+  181 s   1752 MB, frame 601
+at the end, MB: machine code 174, files 145; unnamed, by the size of the mapping: over 256 MB (the bottle) 422, 16 to 256 113, 1 to 16 336, under 1 564
+the program's memory: 421 MB in, 124 of it pages of zeros; its disk: 468 MB written, 520 read
+wasm held: not measured
+heap 0x7fe6e368c0f8: 47 collections, 18 full; 61.4 MB of cells alive at the last full one, 110.9 made between two at the most; pauses 1015 ms in all, 107 the longest
+heap 0x7fe662bbd0f8: 28 collections, 13 full; 26.8 MB of cells alive at the last full one, 79.2 made between two at the most; pauses 535 ms in all, 43 the longest
+heap 0x7fe6452140f8: 141 collections, 61 full; 5.1 MB of cells alive at the last full one, 72.2 made between two at the most; pauses 2717 ms in all, 112 the longest
+heap 0x7fe6e34000f8: 2 collections, 1 full; 1.1 MB of cells alive at the last full one, 1.6 made between two at the most; pauses 5 ms in all, 2 the longest
+heap 0x7fe6e36ac0f8: 2 collections, 1 full; 0.6 MB of cells alive at the last full one, 0.5 made between two at the most; pauses 2 ms in all, 1 the longest
 no losses
 ```
 
-From `node tools/run/webkit.mjs doom3 --seconds 180 --every 20 --memory 512 --args '+set com_skipIntroVideos 1 +set r_fullscreen 0 +map game/demo_mc_underground' --gc, Doom 3's demo in its first level, WebKitGTK 2.52.6, dist of 549f04d74 with Cellar e1c50ba5, a 4-core Linux VM with a browser's test beside it, 2026-12-24`. The rows are the page's process, resident, with the frames the program has shown. The last reading is taken apart by what its mappings are: WebKit's allocator names none, so what is not a file, machine code or the bottle goes by the mapping's size; the JavaScript heaps, wasm's own tables and the engine's notes on our code are all in it. Real modules cost 2.6 bytes of the tab a byte of wasm compiled and 7.5 once all of it had run. With --gc a heap is a thread: `alive` small and `made` small mean garbage is not what fills the tab, and pauses are the engine's own. The run asks our engine for nothing until its last reading is taken. Switches of the engine go by the environment (JSC_useDFGJIT=0, JSC_useOMGJIT=0; without JSC_useBBQJIT the modules do not compile). Not in it: WebGPU, the GPU's process, OPFS, and how macOS compresses pages. Two runs differ by some 150 MB, and by how far the program came: set the frames beside.
+From `node tools/run/webkit.mjs doom3 --seconds 180 --every 20 --dist <549f04d74's> --args '+set com_skipIntroVideos 1 +set r_fullscreen 0 +map game/demo_mc_underground' --gc, Doom 3's demo in its first level, a bottle of 512 MB, WebKitGTK 2.52.6, the minified dist of 549f04d74 with Cellar e1c50ba5, a 4-core Linux VM, 2026-12-25; the page answered after the tool had stopped waiting for its wasm, which it now waits longer for`. The rows are the page's process, resident, with the frames the program has shown. The last reading is taken apart by what its mappings are: WebKit's allocator names none, so what is not a file, machine code or the bottle goes by the mapping's size; the JavaScript heaps, wasm's own tables and the engine's notes on our code are all in it. A byte of wasm held costs the tab some 3.9 in a game (webkit-holds.mjs), 2.6 compiled and never run, 7.5 where all of it is hot. The program's memory is told apart: a page of zeros in it costs what any page does, and WebKit writes them itself over all that a memory grows by. With --gc a heap is a thread: the log has a line for a collection that was, none for one that does not come, so what was made since the last is in neither figure: the engine puts a collection off by the length of every buffer alive. The run asks our engine for nothing until its last reading is taken. Switches of the engine go by the environment (JSC_useDFGJIT=0, JSC_useOMGJIT=0; without JSC_useBBQJIT the modules do not compile). Not in it: WebGPU, the GPU's process, a disk's speed (its files are the tool's, hundreds of times slower than Chrome's own), and how macOS compresses pages. Two runs differ by some 150 MB, and by how far the program came: set the frames beside.
+
+### Whose is the memory of a program's tab in WebKit, by the function that asked for it: our JavaScript, its compilers, wasm's records, machine code?
+
+[`run/webkit-holds.mjs`](run/webkit-holds.mjs): `node tools/run/webkit-holds.mjs <bundle-id> --symbols DIR [--seconds 180] [--args '...'] [--dist DIR] [--memory MB] [--cork JSON] [--places 3] [--stacks FILE]`
+
+```
+Mozilla/5.0 (X11; Ubuntu; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15
+at 182 s, frame 579, with the system's malloc
+the program's memory 433.2 MB, 125.1 of it zeros; files 254.4, the ledger's own among them
+asked of malloc (counted exactly: 1063.9): 1045.3 MB
+  370.3 MB    45116  JavaScript: the heap's cells
+                       271.7  tryMemalign < JSC::MarkedBlock::tryCreate
+  123.9 MB    30967  wasm: interpreter, a function's metadata
+                       121.2  VectorBuffer < Vector
+  117.9 MB    44077  wasm: module, its description and bytes
+                       107.4  reserveCapacity < expandCapacity
+  111.6 MB   988009  JavaScript: other
+                        39.3  tryZeroedMalloc < JSC::JSArrayBufferView::ConstructionContext::ConstructionContext
+   95.9 MB   259927  JavaScript: FTL, a compile's own
+                        77.9  create < FixedVector
+   54.4 MB   247350  JavaScript: a function's bytecode and profile
+                        22.9  JSC::UnlinkedMetadataTable::finalize < JSC::UnlinkedCodeBlockGenerator::finalize
+   33.8 MB   202516  wasm: OMG, a compile's own
+                         7.5  expandCapacity < appendSlowCase
+   32.5 MB   127563  JavaScript: DFG, a compile's own
+                        13.0  createFromVector < FixedVector
+   32.2 MB    67265  the page (WebCore, WebKit)
+                        13.7  VectorBuffer < Vector
+   16.9 MB    23869  wasm: BBQ, a compile's own
+                        14.7  create < FixedVector
+   13.9 MB     6932  JavaScript: array buffers
+                        11.2  tryMalloc < JSC::ArrayBufferContents::tryAllocate
+   10.7 MB    29484  JavaScript: baseline, a compile's own
+                         5.3  JITCodeMap < finalize
+    6.6 MB    35987  wasm: BBQ, kept of a function
+                         4.2  create < JSC::Wasm::BBQCallee::addJumpTable
+    6.3 MB    77982  JavaScript: inline caches
+                         5.3  JSC::InlineCacheHandler::createPreCompiled < JSC::InlineCacheCompiler::compileOneAccessCaseHandler::$_0::operator_
+    4.3 MB    47820  JavaScript: shapes of objects
+                         1.7  zeroedMalloc < zeroedMalloc
+    2.9 MB    18201  wasm: interpreter, a compile's own
+                         2.4  create < JSC::Wasm::IPIntPlan::compileFunction
+    2.6 MB     2392  JavaScript: the collector's own
+                         1.7  create < JSC::WeakSet::addAllocator
+    1.8 MB    48145  JavaScript: source and its parse
+                         1.1  createUninitializedInternalNonEmpty < createInternal
+    1.5 MB     5002  wasm: a module's functions list
+                         1.0  create < FixedVector
+    1.3 MB    33935  wasm: instances and their JavaScript objects
+                         0.6  tryMalloc < tryMalloc
+    1.2 MB     5365  the page's libraries
+                         0.3  sk_malloc_flags < libfreetype.so.6.20.1
+    0.8 MB    30053  wasm: a compiler, a compile's own
+                         0.7  createWithoutCopying < create
+    0.8 MB     8430  wasm: OMG, kept of a function
+                         0.7  createFromVector < JSC::Wasm::OptimizingJITCallee::setEntrypoint
+    0.6 MB    15164  wasm: module, a compile's own
+                         0.4  tryMalloc < tryMalloc
+    0.5 MB        1  wasm: tables
+                         0.5  JSC::Wasm::Table::grow < JSC::JSWebAssemblyTable::grow
+    0.1 MB     1794  messages between WebKit's processes
+                         0.1  WorkQueueBase < IPC::Connection::Connection
+    0.1 MB      513  JavaScript: regular expressions, a compile's own
+                         0.1  reserveCapacity < appendVector
+    0.1 MB        1  wasm: memory
+                         0.1  call_once < JSC::BufferMemoryHandle::nullBasePointer
+machine code: 182.7 MB
+  108.6 MB     3679  wasm: BBQ, a compile's own
+                       108.6  JSC::Wasm::BBQPlan::work < JSC::Wasm::Worklist::Thread::work
+   31.3 MB     1415  wasm: OMG, a compile's own
+                        31.3  JSC::Wasm::OMGPlan::work < JSC::Wasm::Worklist::Thread::work
+   28.2 MB     7586  JavaScript: baseline, a compile's own
+                        28.2  JSC::JIT::compileAndLinkWithoutFinalizing < JSC::BaselineJITPlan::compileInThreadImpl
+    6.5 MB     3486  JavaScript: FTL, a compile's own
+                         6.1  JSC::FTL::compile < JSC::DFG::Plan::compileInThreadImpl
+    6.5 MB     3598  JavaScript: DFG, a compile's own
+                         6.5  JSC::DFG::SpeculativeJIT::compileFunction < JSC::DFG::Plan::compileInThreadImpl
+    0.6 MB     3496  wasm: thunks in and out
+                         0.5  JSC::Wasm::wasmToJS < JSC::Wasm::EntryPlan::generateWasmToJSStubs
+    0.6 MB     2489  JavaScript: other
+                         0.4  operationCompileOSRExit < code]
+    0.2 MB      223  JavaScript: regular expressions, a compile's own
+                         0.2  JSC::Yarr::YarrGenerator::compile < JSC::Yarr::jitCompile
+    0.1 MB     1036  JavaScript: inline caches
+                         0.1  JSC::InlineCacheCompiler::compile < JSC::StructureStubInfo::addAccessCase
+    0.0 MB       25  the page (WebCore, WebKit)
+                         0.0  WebCore::SelectorCompiler::SelectorCodeGenerator::compile < WebCore::SelectorCompiler::compileSelector
+    0.0 MB        7  wasm: types
+                         0.0  JSC::Wasm::FunctionSignature::jsToWasmICEntrypoint < jsCallICEntrypoint
+    0.0 MB        3  wasm: a compiler, a compile's own
+                         0.0  call_once < createJSToWasmJITShared
+    0.0 MB       14  JavaScript: a function's bytecode and profile
+                         0.0  JSC::LLInt::generateThunkWithJumpToPrologue < call_once
+no losses
+```
+
+From `node tools/run/webkit-holds.mjs doom3 --symbols DIR --seconds 180 --dist <549f04d74's> --args '+set com_skipIntroVideos 1 +set r_fullscreen 0 +map game/demo_mc_underground' --places 1, the run of webkit.mjs's sample again, 2026-12-25`. Rows are what was asked for and is held at one moment, the process standing still; the first line's exact count checks the estimate, small pieces being drawn. The system's malloc keeps about as much again for itself, which is not in the table and not Safari's; the run goes slower for it, so compare tables with tables, never with webkit.mjs's megabytes. `a compile's own` holds much that stays after the compile (stack maps, exits): the allocation is told by who made it, not by who keeps it. The heap's cells are blocks, live cells and dead alike. Of the array buffers some are the stand-in card's. Two runs reach different places of the program: set the frames beside.
 
 ### How does a dialog's text look on 32 and on 8 bits as the engine draws it, beside smoothed glyphs laid on whole pixels and a plain cut; and does any letter lose its ink unsmoothed?
 
@@ -1597,6 +1695,8 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`lib/png.mjs`](lib/png.mjs) - Pixels as a PNG - a frame opaque as the page shows it, a texture with its alpha - for game.mjs, install-watch.mjs and the live snapshot
 - [`lib/timeout-report.mjs`](lib/timeout-report.mjs) - What a run that did not answer leaves, for game.mjs and drive
 - [`lib/thread-window.mjs`](lib/thread-window.mjs) - A --series window by thread and executor, for game.mjs
+- [`lib/webkit-disk.mjs`](lib/webkit-disk.mjs) - A disk for a page in WebKitGTK, whose build has no synchronous file handles: the tool's own server keeps the file
+- [`lib/webkit-owners.mjs`](lib/webkit-owners.mjs) - Whose memory a stack of WebKit's asked for, by the names of its frames
 
 ### `fixtures/`
 
