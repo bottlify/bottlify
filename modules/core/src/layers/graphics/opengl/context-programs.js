@@ -115,6 +115,8 @@ export function installProgramCalls(context, kernel){
      * @type {Map<number, number>}
      */
     const envVersions = new Map([[GL.VERTEX_PROGRAM_ARB, 0], [GL.FRAGMENT_PROGRAM_ARB, 0]]);
+    /** The parameters written, whatever they held, and programs let go of (`parametersWritten`). */
+    let written = 0;
     /** The default object of each target: what a binding of zero draws with. */
     /** @type {Map<number, import('./objects.js').ProgramObject>} */
     const defaults = new Map([
@@ -147,6 +149,9 @@ export function installProgramCalls(context, kernel){
             : kernel.shareGroup().programs.objects.get(name) ?? defaults.get(target);
     };
 
+    // How often one was written here, for whoever keeps a copy: a run may be played without its
+    // writes, so what this context holds does not say. A property, which a recording sends not.
+    Object.defineProperty(context, 'parametersWritten', { get: ()=>written });
     Object.assign(kernel.side, {
         programs: {
             bindings,
@@ -314,6 +319,7 @@ export function installProgramCalls(context, kernel){
                     continue;
                 }
                 group.programs.remove(name);
+                written++;
                 for (const [target, bound] of bindings)
                 {
                     if (bound === name)
@@ -441,6 +447,7 @@ export function installProgramCalls(context, kernel){
             if (enter('glProgramEnvParameter4fARB', target, index, values)
                 && checkIndex(index, file) && file)
             {
+                written++;
                 // The version is what tells the uniform cache in gpu.js a file that moved from
                 // one written over with what it held, as a program does before most draws.
                 if (putParameter(file, index * 4, values))
@@ -461,6 +468,7 @@ export function installProgramCalls(context, kernel){
                 && checkIndex(index, program?.local))
             {
                 const object = /** @type {import('./objects.js').ProgramObject} */ (program);
+                written++;
                 if (putParameter(object.local, index * 4, values))
                 {
                     object.localVersion++;

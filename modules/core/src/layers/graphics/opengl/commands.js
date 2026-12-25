@@ -52,7 +52,7 @@ import { GL_MIRRORS } from '../seam/routines/command.js';
 import { GL } from './constants.js';
 import { indicesAsTheyLie } from './gpu-layout.js';
 import { indexKind } from './kept-ranges.js';
-import { PROOFS } from './proofs.js';
+import { PROOFS, REPEATS } from './proofs.js';
 
 /** @param {number} word */
 const asBoolean = word=>((word & 0xff) !== 0 ? 1 : 0);
@@ -690,7 +690,7 @@ function addProofs(){
     for (const [name, entry] of Object.entries(TABLE))
     {
         // A name of its own though the entry is another's: the proofs are by name.
-        TABLE[name] = Object.assign({ ...entry, proof: PROOFS[name] },
+        TABLE[name] = Object.assign({ ...entry, proof: PROOFS[name], repeats: REPEATS[name] },
             ...KNOWN.filter(([names])=>names.test(name)).map(([, known])=>known));
     }
 }
