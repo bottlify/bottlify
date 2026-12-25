@@ -1091,9 +1091,11 @@ export function blockFields(layout){
  * @returns {import('../../../core/src/layers/cpu/engine.js').StateLayout}
  */
 export function executorLayout(layout, base, index = 1){
-    if (base % PAGE !== 0 || base < layout.tables + tablesSize(layout))
+    // In a run's memory it lies anywhere the first's do not.
+    if (base % PAGE !== 0 || base + PAGE < Tables.OWN || (base < layout.tables + tablesSize(layout)
+        && base + executorBytes(layout) > Math.min(statePageOf(layout), layout.tables)))
     {
-        throw new Error(`layout: an executor's page at ${base} is not one past the first's`);
+        throw new Error(`layout: an executor's page at ${base} is in the first's, or no page`);
     }
     /** @type {Record<string, any>} */
     const fields = { ...layout };

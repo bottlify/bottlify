@@ -61,6 +61,8 @@ start: take two and subtract. The ones that answered most:
 
 | name | answers |
 | --- | --- |
+| `parallel` | how much of its slices' time a process ran with 0, 1, 2, 3 or more other threads ready to compute (`ms`), and the most of any five seconds together (`most`): what an executor more could take off it; the report's "two threads ready to compute at once" |
+| `executorNeed` | when an executor was opened by need or let go, and by what share of the window (`changes`), how many came back within a minute (`soonAgain`: more than 0 says the rule swings), and the threads that ran whole windows with no call into the host (`spun`): a spinner can have one opened for nothing |
 | `sharedTime` | with several executors, where the process's own thread went: its slices (`hereMs`), answering the others (`answerMs`), waiting with nothing to run (`waitMs`), between turns (`betweenMs`); and of the others' slices the time held (`heldMs`) and the gaps to their next (`gapMs`) |
 | `spent` | the same from each executor's side: its slices, its traps and faults, and what waiting for their answers took |
 | `runCache` | the run's cache: `holdMsPeak` is the longest it held the engine's thread, by what for; `roomAsked`, `roomRefused`, `cooled` and `raised` say it is short of room |

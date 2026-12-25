@@ -94,7 +94,7 @@ for (const [tier, bits] of /** @type {[string, 32 | 64][]} */ ([['translated', 3
             {
                 await run.attach(worker, { extra: { stop, kept, tier, code: CODE,
                     engineUrl: new URL('../../../../../cork/src/index.js', import.meta.url).href,
-                    config: { ...config, executor: 1, slotAt: host.slotAt() } } });
+                    config: { ...config, executor: 1, ...host.makeRoomFor(1) } } });
                 assert.equal(await ends, 'ready');
                 let landed = 0;
                 for (let k = 0; k < HOLDS; k++)

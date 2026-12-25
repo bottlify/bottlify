@@ -661,6 +661,10 @@ export function createGraphicsModule(){
                 })
                 : null;
             state.remote = remote;
+            if (remote)
+            {
+                win32.whenHeapFull(()=>remote.takeBack());
+            }
             const workerLink = remote ? (device?.link ?? config?.clientLink)?.link ?? null : null;
             /** The APIs the worker has, or is loading, what plays them. @type {Set<string>} */
             const inWorker = new Set();

@@ -20,10 +20,11 @@ without it a title's films do not play. The title scenarios need a bundle under
 repository; without one they say so and stop. A bundle mounts at `C:\App` in
 the guest, its files directly in that directory.
 
-> **`oneRun: false` is the slow road: a bottle under 512 MB.** Its memory has no one run, every
+> **`oneRun: false` is the slow road: a small bottle.** Its memory has no one run, every
 > access of 32-bit code reads the frame table, and a program that does little else ran 1.45 times
-> slower (24.12.2026, node and Chromium alike). Measure speed at `--memory 1024`, or at both, and
-> never set a figure from one road beside one from the other. The report's cork section says which.
+> slower (24.12.2026, node and Chromium alike). The report's cork section says which road a run was
+> on and the size from which a bottle has the fast one (`flatBytesOf` in core's app.js); never set
+> a figure from one road beside one from the other.
 
 ## [`game.mjs`](game.mjs): a title, a run, a report
 
@@ -404,7 +405,9 @@ Reading it:
   was written of the `surfaceBytes` that went up (too low where `boxless` is not 0).
 - Whose the run cache's rooms are: `workerHeld` on the graphics line is the graphics worker's, by
   who asked for them (its roots' and its backend's), and `heldByName` on the cache line the
-  program's thread's; each with the most it came to. `texelsHeld` is the texels a device keeps past
+  program's thread's; each with the most it came to. `reserve` at its end is the room
+  the worker gives up where a frame's is refused, how many times it had to, and how many waits of
+  up to a second brought no room (one a frame at most): more than a few, and the bottle is too full. `texelsHeld` is the texels a device keeps past
   the call that gave them: an oldest one thousands of puts ago is one no frame will let go of.
 - What Direct3D 10 and 11 resources hold in the bottle, by kind: `d3d10Held` on the graphics line
   for the side that draws, and `heldByName` on the cache line (`d3d10/resource/<kind>`) for the
