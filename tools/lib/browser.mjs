@@ -139,6 +139,25 @@ function limitMemory(proc){
 export const BACKGROUND_OFF = Object.freeze(['--disable-renderer-backgrounding',
     '--disable-backgrounding-occluded-windows', '--disable-background-timer-throttling']);
 
+/**
+ * V8's switches every browser here is started with. Chrome for Testing runs with Google's field
+ * trials on, and one, turbolev, makes a number in the heap at each `performance.now()`: 115 bytes
+ * a step of a still scene's engine, where V8 as it ships has 20.
+ */
+const V8_DEFAULTS = '--no-turbolev';
+
+/**
+ * A launch's flags with those of V8 in one `--js-flags`, as a browser hears only the last: the
+ * defaults first, so that a caller may say otherwise (`--turbolev`).
+ * @param {string[]} flags
+ */
+export function withV8Defaults(flags){
+    const own = flags.filter(flag=>flag.startsWith('--js-flags='))
+        .map(flag=>flag.slice('--js-flags='.length));
+    return [...flags.filter(flag=>!flag.startsWith('--js-flags=')),
+        `--js-flags=${[V8_DEFAULTS, ...own].join(' ')}`];
+}
+
 const INSTALLED = [
     'C:/Program Files/Google/Chrome/Application/chrome.exe',
     'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe',
@@ -410,6 +429,8 @@ function start(browser, flags, headed = false, profileDir){
         // (five of them, 137 MB each, in one Doom 3 run's renderer count).
         rmSync(join(profileRoot, 'Default', 'Sessions'), { recursive: true, force: true });
     }
+    const asked = withV8Defaults(flags);
+    console.error(`browser flags of V8: ${asked.at(-1)?.slice('--js-flags='.length)}`);
     const proc = spawn(
         browser,
         [
@@ -438,7 +459,7 @@ function start(browser, flags, headed = false, profileDir){
             // The browser's own log, its renderer's and GPU process's among
             // it, into a file: what a crash of the page leaves nowhere else.
             ...process.env.CDP_TEST_CHROME_LOG ? ['--enable-logging=stderr', '--v=0'] : [],
-            ...flags,
+            ...asked,
             `--user-data-dir=${profileRoot}`,
             '--remote-debugging-port=0',
             'about:blank',
