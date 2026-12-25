@@ -810,6 +810,8 @@ export function createBackend(options){
         }
         return sizing;
     };
+    /** What a compute pass is begun with, written over for each. */
+    const COMPUTE = { label: '' };
     /** Each location's colour attachment, written over by the next pass. @type {any[]} */
     const passAttachments = [];
     /**
@@ -1427,12 +1429,20 @@ export function createBackend(options){
         dispatch(work){
             closeCurrentPass();
             uploads.ran();
+            COMPUTE.label = work.label ?? 'dispatch';
             const pass = /** @type {any} */ (encoder)
-                .beginComputePass({ label: work.label ?? 'dispatch' });
+                .beginComputePass(COMPUTE);
             pass.setPipeline(work.pipeline);
-            (work.groups ?? [{ layout: work.layout, entries: work.entries ?? [] }])
-                .forEach((group, slot)=>pass.setBindGroup(slot,
-                    cache.get(group.layout, group.entries, work.label)));
+            for (let slot = 0; slot < (work.groups?.length ?? 0); slot++)
+            {
+                const { layout, entries } = /** @type {NonNullable<typeof work.groups>} */ (
+                    work.groups)[slot];
+                pass.setBindGroup(slot, cache.get(layout, entries, work.label));
+            }
+            if (!work.groups)
+            {
+                pass.setBindGroup(0, cache.get(work.layout, work.entries ?? [], work.label));
+            }
             if (Array.isArray(work.grid))
             {
                 pass.dispatchWorkgroups(work.grid[0], work.grid[1], work.grid[2]);

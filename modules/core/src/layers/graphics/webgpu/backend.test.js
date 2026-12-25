@@ -12,6 +12,9 @@ import { createFakeDevice } from './internal/checked-device.fixture.js';
 import { testScratch } from '../../cache/testing.fixture.js';
 import { bytesMadeIn } from '../opengl/allocation-by-file.fixture.js';
 
+/** A layout of one buffer. */
+const ONE_BUFFER = [{ binding: 0, visibility: 3, buffer: { type: 'uniform' } }];
+
 // The clock's numbers, which only a build with diagnostics makes, are V8's own where `now`
 // is not taken into its callers. And in the last compiler's code the sampling profiler misses
 // most of what a pass makes: a closure at each went unseen here while the heap grew by it.
@@ -233,7 +236,7 @@ test('a pass sends a buffer or a group it already holds once, and binds again in
         // it again for each draw; the pass already holds it, and every call is
         // a trip into the browser.
         const { gpu, backend } = harness();
-        const layout = backend.createBindGroupLayout({ entries: [] });
+        const layout = backend.createBindGroupLayout({ entries: ONE_BUFFER });
         const view = {};
         const vertices = gpu.device.createBuffer({ size: 64, usage: 0x20 });
         const indices = gpu.device.createBuffer({ size: 64, usage: 0x10 });
@@ -275,7 +278,7 @@ test('the binding cache survives a pass boundary and a frame boundary', ()=>{
     // bound in every pass after it. A group per draw per frame was a
     // descriptor churn the device did not always keep up with.
     const { gpu, backend } = harness();
-    const layout = backend.createBindGroupLayout({ entries: [] });
+    const layout = backend.createBindGroupLayout({ entries: ONE_BUFFER });
     const view = {};
     const entries = ()=>[{ binding: 0, resource: view }];
 
@@ -294,7 +297,7 @@ test('the binding cache survives a pass boundary and a frame boundary', ()=>{
 
 test('two draws in one pass with different uniform blocks share a group at two offsets', ()=>{
     const { gpu, backend } = harness();
-    const layout = backend.createBindGroupLayout({ entries: [] });
+    const layout = backend.createBindGroupLayout({ entries: ONE_BUFFER });
 
     const frame = backend.beginFrame();
     const pass = frame.beginPass({ target: target(backend) });
@@ -726,7 +729,7 @@ test('the snapshot is deep enough to find a regression that is not in the top ro
     const { backend } = harness();
     const vertices = backend.createDynamicBuffer({ size: 4096, usage: 0x2c, label: 'vertices' });
     const indices = backend.createDynamicBuffer({ size: 1024, usage: 0x2c, label: 'indices' });
-    const layout = backend.createBindGroupLayout({ entries: [] });
+    const layout = backend.createBindGroupLayout({ entries: ONE_BUFFER });
 
     for (let index = 0; index < 2; index++){
         const frame = backend.beginFrame();
@@ -1126,7 +1129,9 @@ test('a group bound again from what the last binding at its index named is the g
             return (state >>> 8) % n;
         };
         const { gpu, backend } = harness();
-        const layouts = [0, 1, 2].map(()=>backend.createBindGroupLayout({ entries: [] }));
+        // What each is for is not said: the groups are of every length.
+        const layouts = [0, 1, 2].map(()=>backend.createBindGroupLayout(
+            /** @type {any} */ ({ label: 'any' })));
         const views = Array.from({ length: 4 }, (_, index)=>({ kind: 'view', index }));
         const samplers = Array.from({ length: 3 }, (_, index)=>({ kind: 'sampler', index }));
         // A renderer's lists of uniform entries, one per length, written over
