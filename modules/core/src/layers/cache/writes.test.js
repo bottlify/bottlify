@@ -10,6 +10,7 @@ import { cacheSpace, joinedSpace } from './module.js';
 import { cacheWrites, largeRooms } from './writes.js';
 import { createScratches } from './scratch.js';
 import { testCache } from './testing.fixture.js';
+import { bytesPerCall } from '../../../../../tools/fixtures/allocation.mjs';
 
 test('a hold cannot replace the room an executor is writing', async()=>{
     const space = (await testCache()).space('records');
@@ -351,3 +352,26 @@ test('a room over a mebibyte is counted by its name, asked by any road, and wher
         assert.ok(largeRooms().split('; ').length <= 65, 'names without end are one');
         assert.match(counted('others') ?? '', /^others \d+: largest 2\.00 MiB$/);
     });
+
+test('bodies written each under a name of its own leave nothing behind for the names', async()=>{
+    // Names made before: what is counted is the writes' own.
+    const names = Array.from({ length: 20_000 }, (_, k)=>`blocks/${k}`);
+    const view = new Uint8Array(16);
+    const writes = cacheWrites(/** @type {any} */ ({ reserve: ()=>view, commit: ()=>true,
+        abandon: ()=>{} }), 0);
+    let next = 0;
+    const fill = ()=>{};
+    const bytes = await bytesPerCall(()=>{
+        writes.write(names[next], 16, fill);
+        next = (next + 1) % names.length;
+    });
+    assert.ok(bytes < 16, `${bytes} bytes a body`);
+    // Another's name stands though one never held is let go of, and frees at its own end.
+    const [first, second] = [writes.room('a', 16), writes.room('b', 16)];
+    assert.ok(first && second);
+    first.done(true);
+    assert.equal(first.done(true), false, 'done once');
+    assert.equal(writes.room('b', 16), false, 'still being written');
+    second.done(true);
+    assert.ok(writes.room('b', 16));
+});

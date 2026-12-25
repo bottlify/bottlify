@@ -4,13 +4,12 @@
  * See LICENSE for details
  */
 
-import { NamesHeld } from '../../system/names-held.js';
-
 /** @typedef {import('@bottlify/cellar').Reader} Reader */
 /** @typedef {{ view: Uint8Array, done: (written: boolean) => boolean }} CacheRoom */
 
-/** Spaces on one reader can reach the same whole name.
- * @type {WeakMap<Reader, NamesHeld<true>>} */
+/** The names being written, a few at once: a list, as each body of a load has a name of its own
+ * and a table of them grew and was swept. Spaces on one reader can reach the same whole name.
+ * @type {WeakMap<Reader, string[]>} */
 const reservations = new WeakMap();
 
 /** A room longer than this has to be found in one piece, which a cache nearly full may not have
@@ -56,15 +55,28 @@ export const largeRooms = ()=>[...large].sort(([, one], [, two])=>two.largest - 
  * @param {Reader} reader @param {number} flags
  */
 export function cacheWrites(reader, flags){
-    const out = reservations.get(reader) ?? new NamesHeld();
+    const out = reservations.get(reader) ?? [];
     reservations.set(reader, out);
     /** @param {string} body */
+    const over = body=>{
+        const at = out.indexOf(body);
+        if (at < 0)
+        {
+            return;
+        }
+        const last = /** @type {string} */ (out.pop());
+        if (at < out.length)
+        {
+            out[at] = last;
+        }
+    };
+    /** @param {string} body */
     const begin = body=>{
-        if (out.get(body))
+        if (out.includes(body))
         {
             return false;
         }
-        out.set(body, true);
+        out.push(body);
         return true;
     };
     /**
@@ -87,7 +99,7 @@ export function cacheWrites(reader, flags){
         {
             if (!view)
             {
-                out.delete(body);
+                over(body);
             }
             if (length > LARGE)
             {
@@ -115,7 +127,7 @@ export function cacheWrites(reader, flags){
         }
         finally
         {
-            out.delete(body);
+            over(body);
         }
     };
     /**
@@ -173,7 +185,7 @@ export function cacheWrites(reader, flags){
             }
             finally
             {
-                out.delete(body);
+                over(body);
                 if (bytes.byteLength > LARGE)
                 {
                     countLarge(body, bytes.byteLength, kept);
