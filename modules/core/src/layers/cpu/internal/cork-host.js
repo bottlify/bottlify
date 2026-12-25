@@ -6176,6 +6176,9 @@ export function createCorkHost(config){
         newCodeBytes: ()=>runtime.newCodeBytes?.() ?? 0,
         /** Where the program ran lately here (`warm`). @returns {number[]} */
         enteredLately: ()=>runtime.enteredLately?.() ?? [],
+        /** What a slice begins with: the code others wrote and what they learned of the program,
+         * by which code is made. Before any is asked for ahead (`warm`), or it all goes then. */
+        takeCodeWrites: ()=>runtime.takeCodeWrites(),
         /** Asks for a region before it is run. @param {number} entry @param {number} top */
         warm: (entry, top)=>(runtime.warm ? runtime.warm(entry, top) : false),
         regionCount: ()=>runtime.regionCount?.() ?? 0,
