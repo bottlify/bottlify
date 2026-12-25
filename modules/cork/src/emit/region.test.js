@@ -1598,7 +1598,7 @@ test('a point keeps each local of the state apart: a placed ebx, long mode\'s si
             const context = prepareModule(new ModuleBuilder(), layout,
                 { simd: true, tailCalls: true }, {}, { hash: true, callReturn: true });
             const emitter = new RegionEmitter(context, region);
-            assert.equal(emitter.pathStores, asked.bits !== 64);
+            assert.ok(emitter.pathStores);
             const { range, regLocal } = emitter.width;
             const { kind, res, op1, op2, cin, flags } = Local;
             const locals = [...regLocal, kind, res, op1, op2, cin, flags];

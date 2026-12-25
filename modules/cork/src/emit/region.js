@@ -436,6 +436,19 @@ class RegisterTable {
     }
 }
 
+/** Where the count of a mask's ways out is in the table of them (`planPaths`), the mask's own
+ * slot taken at first. @param {{ [at: number]: number }} ways @param {number} slots  a power of
+ * two @param {number} mask */
+function waysOf(ways, slots, mask){
+    let slot = Math.imul(mask, 0x9e3779b1) >>> 1 & slots - 1;
+    while (ways[2 * slot] !== 0 && ways[2 * slot] !== (mask + 1 | 0))
+    {
+        slot = slot + 1 & slots - 1;
+    }
+    ways[2 * slot] = mask + 1;
+    return 2 * slot + 1;
+}
+
 /** The controls an emitter has open, innermost last: for each its id (`controlId`) and what
  * `OPEN_AT` and `OPEN_BY` held for that id before it. */
 export class Controls {
@@ -2324,11 +2337,10 @@ export class RegionEmitter extends Reused {
         this.callSites = this.kept.callSites;
         /**
          * Whether the ways out store what a way to them wrote and a call's return
-         * reloads what is read after it (`planPaths`): the 32-bit translator's
-         * calls as wasm calls.
+         * reloads what is read after it (`planPaths`): where calls are wasm calls.
          */
         this.pathStores = context.callReturn === true && context.hash === true
-            && this.width.bits === 32 && this.callReturn;
+            && this.callReturn;
         /**
          * Whether the record may stay in the state block until something reads
          * it (`recordHere`): where a region would load its fields - at its
@@ -3008,20 +3020,23 @@ export class RegionEmitter extends Reused {
         /** @type {number[] | undefined} */
         let privateLabels;
         /** @type {number[]} */
-        const labels = [];
+        const labels = new Array(2 * blocks.length);
+        let named = 0;
         for (let at = 0; at < blocks.length; at++)
         {
             // Several copies can share an address. Only the original can own an entry.
             const { start } = blocks[at];
             if (start < SITE)
             {
-                labels.push(start, this.entryLabel(at));
+                labels[named++] = start;
+                labels[named++] = this.entryLabel(at);
             }
             else if (this.context.check)
             {
                 (privateLabels ??= []).push(this.entryLabel(at), guestOf(start));
             }
         }
+        labels.length = named;
         let cut = this.labelsOf(this.unknownBlocks(), null);
         cut = this.labelsOf(this.shapedBlocks(), cut);
         cut = this.labelsOf(this.closed, cut);
@@ -4588,23 +4603,23 @@ export class RegionEmitter extends Reused {
     /** The locals the ways out store that the body writes: the registers the parameters do
      * not carry, the record's fields and the flags word. @param {Body} main */
     storedOf(main){
-        const { recordFields, width } = this;
-        const { regLocal } = width;
-        const all = i32Table(regLocal.length + recordFields.length + 1);
+        const { recordFields, width: { regLocal } } = this;
+        const most = regLocal.length + recordFields.length + 1;
+        const localAt = (/** @type {number} */ k)=>(k < regLocal.length ? regLocal[k]
+            : recordFields[k - regLocal.length]?.local ?? Local.flags);
+        const isStored = (/** @type {number} */ local)=>this.pathStored(local) && main.writes(local);
         let count = 0;
-        for (let k = 0; k < all.length; k++)
+        for (let k = 0; k < most; k++)
         {
-            const local = k < regLocal.length ? regLocal[k]
-                : recordFields[k - regLocal.length]?.local ?? Local.flags;
-            if (this.pathStored(local) && main.writes(local))
-            {
-                all[count++] = local;
-            }
+            count += isStored(localAt(k)) ? 1 : 0;
         }
         const stored = i32Table(count);
-        for (let k = 0; k < count; k++)
+        for (let k = 0, at = 0; k < most; k++)
         {
-            stored[k] = all[k];
+            if (isStored(localAt(k)))
+            {
+                stored[at++] = localAt(k);
+            }
         }
         return stored;
     }
@@ -4679,21 +4694,12 @@ export class RegionEmitter extends Reused {
         // slot, a mask one more than it is, so that 0 is a free one.
         const slots = 1 << 33 - Math.clz32(this.exitWords / EXIT_WORDS + 1);
         const ways = wordTable(2 * slots);
-        const slotOf = (/** @type {number} */ mask)=>{
-            let slot = Math.imul(mask, 0x9e3779b1) >>> 1 & slots - 1;
-            while (ways[2 * slot] !== 0 && ways[2 * slot] !== (mask + 1 | 0))
-            {
-                slot = slot + 1 & slots - 1;
-            }
-            ways[2 * slot] = mask + 1;
-            return 2 * slot + 1;
-        };
         for (let row = 0; row < this.exitWords; row += EXIT_WORDS)
         {
             const need = this.dirtyAt(exits.get(row + POINT), false, onEntry,
                 exits.get(row + EMPTY_RECORD) !== 0);
             exits.set(row + LINK, need);
-            ways[slotOf(need)]++;
+            ways[waysOf(ways, slots, need)]++;
         }
         // Keep the most frequent masks in stable order. A negative count
         // marks a mask already considered, including the mandatory first one.
@@ -4702,18 +4708,18 @@ export class RegionEmitter extends Reused {
         this.kindMasks = masks;
         masks[0] = all;
         let kinds = 1;
-        ways[slotOf(all)] *= -1;
+        ways[waysOf(ways, slots, all)] *= -1;
         for (let row = 0; row < this.exitWords; row += EXIT_WORDS)
         {
             const need = exits.get(row + LINK);
-            const count = ways[slotOf(need)];
+            const count = ways[waysOf(ways, slots, need)];
             if (count <= 0)
             {
                 continue;
             }
-            ways[slotOf(need)] = -count;
+            ways[waysOf(ways, slots, need)] = -count;
             let at = kinds;
-            while (at > 1 && count > -ways[slotOf(masks[at - 1])])
+            while (at > 1 && count > -ways[waysOf(ways, slots, masks[at - 1])])
             {
                 if (at < most)
                 {
