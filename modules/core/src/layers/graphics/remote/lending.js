@@ -775,10 +775,13 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
  */
 
 /**
- * @typedef {Object} BorrowerSide @property {ReturnType<typeof createWriteStamps>} stamps
+ * @typedef {{ copy: CopySpan } & BorrowerPlaces} BorrowerSide
+ */
+
+/**
+ * @typedef {Object} BorrowerPlaces @property {ReturnType<typeof createWriteStamps>} stamps
  * @property {ReturnType<typeof openBorrower>} lends  Cellar's reading side, by places
  * @property {(address: number, length: number) => number} placed  a span's place, or -1
- * @property {CopySpan} copy  a span as the memory lies
  * @property {(end: number) => Uint8Array} memory  the lending's memory, as far as `end` at least
  * @property {number} from  where the program's memory begins in the lending's
  * @property {(end: number) => Uint8Array} past  the same from `from` on: a place a small number
