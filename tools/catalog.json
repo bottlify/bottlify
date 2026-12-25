@@ -186,6 +186,24 @@
    "read": "The first line is exact: what the heap grew by, and Bun's own count of every object made a step, by kind, its collections off. A place's figure is how often the expression that makes the object was reached, so places add up to more than was made only where the optimising compiler left some out: the kind's line says both. By weight, the bytes of one are reckoned by its kind, not measured. JSLexicalEnvironment is the scope of a closure, made at each call of a function whose closure catches a variable, reached or not; the cure is the rare road in a function of its own. What the engine's own built-ins make (a promise's reactions, a rope of two strings) is in the kinds and at no place. fake-device*.fixture.js is the stand-in GPU's, not ours. The engine's thread alone: executors and the graphics worker are not counted."
   },
   {
+   "path": "tools/run/jsc-bytes.mjs",
+   "category": "run",
+   "kind": "instrument",
+   "browser": false,
+   "question": "How many bytes does one call of a function leave for the collector in JavaScriptCore, Safari's engine?",
+   "command": "node tools/run/jsc-bytes.mjs --bun PATH MODULE [--calls 1000000]",
+   "tests": [
+    "tools/run/jsc-bytes.test.js"
+   ],
+   "parts": [
+    "tools/run/jsc-bytes-run.mjs",
+    "tools/run/jsc-bytes/"
+   ],
+   "sample": "    32.0 bytes a call,    35 collections  control: an object kept\n     0.0 bytes a call,     0 collections  control: nothing\n     0.0 bytes a call,     0 collections  applied\n     0.0 bytes a call,     0 collections  fraction\n    55.1 bytes a call,    61 collections  keyInAndOut\n     0.0 bytes a call,     0 collections  restParameter\n    32.0 bytes a call,    36 collections  spreadCall",
+   "source": "node tools/run/jsc-bytes.mjs --bun <bun 1.4.4> tools/run/jsc-bytes/ways.mjs, a million calls each, the same to half a byte in two runs, a 4-core Linux VM with a test suite on it, 2026-12-25",
+   "read": "Every function a module exports, called twice as often as counted first, then counted between two whole collections by what the engine's log says each of them found allocated. The two controls have to read as an object and as nothing, or nothing is measured. The figure is of compiled code: a call reached a few times a frame runs long before that and may make what the compiler leaves out (a rest parameter reads 0 here). A list spread into a call is made again, applied it is not. Bytes held outside the heap, a typed array's, are in the figure as the engine counts them."
+  },
+  {
    "path": "tools/run/map-keys.mjs",
    "category": "run",
    "kind": "instrument",
