@@ -1673,6 +1673,20 @@ function describe(result, context, calls, symbols){
             say(`    OpenGL host time, estimated: playing the ring ${graphics.openglMs.ring} ms,`
                 + ` the calls ${graphics.openglMs.calls} ms`);
         }
+        // A host call's time holds the guest's calls before it, which it played first: a cheap
+        // call after many draws reads as a dear one.
+        const { playedFor, hostMaps, rings } = graphics.direct3d10 ?? {};
+        if (playedFor)
+        {
+            const dear = Object.entries(playedFor).sort((a, b)=>b[1].playedMs - a[1].playedMs);
+            say('    Direct3D 10 and 11, in the time of a host call the calls before it, played on'
+                + ` its way in: ${dear.slice(0, 12).map(([name, { calls: count, playedMs }])=>
+                    `${name} ${count} ${playedMs} ms`).join(', ') || 'none'}`);
+            say(`    maps the host made: ${Object.entries(hostMaps).sort((a, b)=>
+                b[1].maps - a[1].maps).map(([kind, { maps, bytes }])=>
+                `${kind} ${maps} of ${Math.round(bytes / maps)} bytes`).join(', ') || 'none'}`);
+            say(`    their rings, and why a dynamic buffer's map left the guest: ${rings}`);
+        }
         if (graphics.sentToWorker)
         {
             const { batches, bytes, ms, fences, fenceMs, openFlushes } = graphics.sentToWorker;

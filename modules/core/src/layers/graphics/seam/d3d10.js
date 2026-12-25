@@ -887,6 +887,11 @@ export function updateSpan(packed, depth, rowPitch, depthPitch){
     return depthPitch * (depth - 1) + rowPitch * (packed.rows - 1) + packed.rowPitch;
 }
 
+/** What a report calls a mapped resource, its usage and the map, by their numbers. */
+const RESOURCE_NAMES = ['', 'buffer', '1D', '2D', '3D'];
+const USAGE_NAMES = ['default', 'immutable', 'dynamic', 'staging'];
+const MAP_NAMES = ['', 'READ', 'WRITE', 'READ_WRITE', 'WRITE_DISCARD', 'WRITE_NO_OVERWRITE'];
+
 /** What a device makes, says of itself or of what it made, and what a program keeps on either. */
 const APART = new Set(['GetPrivateData', 'SetPrivateData', 'SetPrivateDataInterface', 'GetDevice',
     'GetDesc', 'GetDesc1', 'GetType', 'GetResource', 'GetDataSize', 'GetFeatureLevel',
@@ -949,10 +954,35 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
      * may name the object.
      */
     const syncRings = ()=>{
+        let spent = 0;
         for (const ring of rings)
         {
-            ring.sync();
+            spent += ring.sync();
         }
+        return spent;
+    };
+    /**
+     * Of each call the host makes, by name: how many, and the milliseconds of them that were the
+     * guest's calls before it, played on its way in, and none of its own.
+     *
+     * @type {Map<string, { calls: number, playedMs: number }>}
+     */
+    const playedFor = new Map();
+    /** The maps the host made: how many and of how many bytes, by what was mapped and how.
+     * @type {Map<string, { maps: number, bytes: number }>} */
+    const hostMaps = new Map();
+    /** @param {any} resource @param {number} mapType @param {number} bytes */
+    const countMap = (resource, mapType, bytes)=>{
+        if (import.meta.BOTTLIFY_DIAGNOSTICS === false)
+        {
+            return;
+        }
+        const kind = `${RESOURCE_NAMES[resource.dimension] ?? '?'} ${
+            USAGE_NAMES[resource.desc?.Usage] ?? '?'} ${MAP_NAMES[mapType] ?? '?'}`;
+        const held = hostMaps.get(kind) ?? { maps: 0, bytes: 0 };
+        hostMaps.set(kind, held);
+        held.maps++;
+        held.bytes += bytes;
     };
     /**
      * Each method of a map, after the rings are played where it meets what they do
@@ -961,11 +991,21 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
      * @template {Record<string, any>} T @param {T} implemented @returns {T}
      */
     const synced = implemented=>/** @type {T} */ (Object.fromEntries(Object.entries(implemented)
-        .map(([name, method])=>[name, typeof method !== 'function' || apartFromRings(name) ? method
-            : heldToSlots(name, (/** @type {any} */ target, /** @type {number[]} */ args)=>{
-                syncRings();
+        .map(([name, method])=>{
+            if (typeof method !== 'function' || apartFromRings(name))
+            {
+                return [name, method];
+            }
+            const held = playedFor.get(name) ?? { calls: 0, playedMs: 0 };
+            playedFor.set(name, held);
+            /** @param {any} target @param {number[]} args */
+            const made = (target, args)=>{
+                held.calls++;
+                held.playedMs += syncRings();
                 return method(target, args);
-            }, detail=>divergence?.('Direct3D', detail))])));
+            };
+            return [name, heldToSlots(name, made, detail=>divergence?.('Direct3D', detail))];
+        })));
     /**
      * An interface whose methods the host makes after the rings are played.
      *
@@ -2310,6 +2350,8 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
          *     pData?: number }} */
         const held = {};
         const made = resource.Map(subresource, mapType, flags, held);
+        countMap(resource, mapType, resource.dimension === D3D10_RESOURCE_DIMENSION.BUFFER
+            ? resource.desc.ByteWidth : held.depthPitch ?? held.data?.length ?? 0);
         // A device drawn elsewhere answers a read map of a staging resource
         // when its bytes arrive: the map is finished then.
         return typeof made?.then === 'function'
@@ -5311,6 +5353,11 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
             rings: [...rings].map(ring=>ring.counters()),
             // Maps of buffers the guest cannot map, by their usage.
             unattachedMaps: { ...unattachedMaps },
+            // What the calls that reached the host spent on those before them (`playedFor`).
+            playedFor: Object.fromEntries([...playedFor].filter(([, { calls }])=>calls > 0)
+                .map(([name, { calls, playedMs }])=>[name, { calls,
+                    playedMs: Math.round(playedMs) }])),
+            hostMaps: Object.fromEntries(hostMaps),
         }),
     };
 }
