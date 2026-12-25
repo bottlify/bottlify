@@ -836,6 +836,7 @@ export function createBackend(options){
         depthStencilAttachment: undefined, occlusionQuerySet: undefined,
         timestampWrites: undefined };
 
+    const BLEND_AGAIN = { r: 0.5, g: 0.5, b: 0.5, a: 0.5 };
     const TIME_AGAIN = { querySet: /** @type {any} */ (null), endOfPassWriteIndex: 1 };
     /** The depth attachment of a pass begun again: what the part before it left. */
     const DEPTH_AGAIN = { view: /** @type {any} */ (null), depthReadOnly: false,
@@ -843,9 +844,6 @@ export function createBackend(options){
         depthStoreOp: /** @type {string | undefined} */ (undefined),
         stencilLoadOp: /** @type {string | undefined} */ (undefined),
         stencilStoreOp: /** @type {string | undefined} */ (undefined) };
-
-    /** What `setBlendColour` hands over; fractions from the start, so that its fields hold numbers. */
-    const BLEND = { r: 0.5, g: 0.5, b: 0.5, a: 0.5 };
 
     /**
      * An open pass: what each slot and group holds now, so that the same set again is no
@@ -873,8 +871,8 @@ export function createBackend(options){
             this.indexBound = null;
             this.indexFormat = '';
             this.indexOffset = -1;
-            /** The D3DCOLOR it blends by, where it was given one. @type {number | null} */
-            this.blendColour = null;
+            /** The colour it blends by, no number until it is given one. */
+            this.blendNow = new Float64Array(4).fill(NaN);
             /** @type {any[]} */
             this.groupsBound = [];
             /** @type {number[][]} */
@@ -886,7 +884,6 @@ export function createBackend(options){
             /** The occlusion query open, by its slot, -1 for none. */
             this.query = -1;
             this.reference = 0;
-            this.blends = false;
             /** What the browser was given last: the viewport's six and the scissor's four. */
             this.view = [0, 0, 0, 0, 0, 1];
             this.clip = [0, 0, 0, 0];
@@ -905,12 +902,11 @@ export function createBackend(options){
             this.indexed = 0;
             this.query = -1;
             this.reference = 0;
-            this.blends = false;
             this.raw = raw;
             this.target = target;
             this.occlusion = occlusion;
             this.viewportNow = null;
-            this.blendColour = null;
+            this.blendNow.fill(NaN);
             return this;
         }
 
@@ -981,7 +977,16 @@ export function createBackend(options){
             raw.setViewport(view[0], view[1], view[2], view[3], view[4], view[5]);
             raw.setScissorRect(clip[0], clip[1], clip[2], clip[3]);
             raw.setStencilReference(this.reference);
-            this.blends && raw.setBlendConstant(BLEND);
+            const blend = this.blendNow;
+            // No number: it was given none, and has the zeros a new pass has.
+            if (!Number.isNaN(blend[0]))
+            {
+                BLEND_AGAIN.r = blend[0];
+                BLEND_AGAIN.g = blend[1];
+                BLEND_AGAIN.b = blend[2];
+                BLEND_AGAIN.a = blend[3];
+                raw.setBlendConstant(BLEND_AGAIN);
+            }
             this.pipeline && raw.setPipeline(this.pipeline);
             for (let at = 0; at < this.groupsBound.length; at++)
             {
@@ -1088,33 +1093,17 @@ export function createBackend(options){
          * @param {{ r: number, g: number, b: number, a: number }} color
          */
         setBlendConstant(color){
-            this.blendColour = null;
-            this.blends = true;
-            BLEND.r = color.r;
-            BLEND.g = color.g;
-            BLEND.b = color.b;
-            BLEND.a = color.a;
-            this.raw.setBlendConstant(BLEND);
-        }
-
-        /**
-         * The same given as a D3DCOLOR, which every draw that blends by it names: set where the
-         * pass has another, in one object written over, since WebGPU reads it at the call.
-         *
-         * @param {number} argb
-         */
-        setBlendColour(argb){
-            if (this.blendColour === argb)
+            const blend = this.blendNow;
+            if (blend[0] === color.r && blend[1] === color.g && blend[2] === color.b
+                && blend[3] === color.a)
             {
                 return;
             }
-            this.blendColour = argb;
-            this.blends = true;
-            BLEND.r = (argb >>> 16 & 0xff) / 255;
-            BLEND.g = (argb >>> 8 & 0xff) / 255;
-            BLEND.b = (argb & 0xff) / 255;
-            BLEND.a = (argb >>> 24) / 255;
-            this.raw.setBlendConstant(BLEND);
+            blend[0] = color.r;
+            blend[1] = color.g;
+            blend[2] = color.b;
+            blend[3] = color.a;
+            this.raw.setBlendConstant(color);
         }
 
         /**

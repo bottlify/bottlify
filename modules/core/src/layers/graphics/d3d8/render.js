@@ -2987,7 +2987,7 @@ const CONSTANT_FACTORS = new Set([14, 15]);
  * carries none, and the pass keeps whatever the last one set.
  *
  * @param {any} model
- * @returns {{ blendConstant?: number }}
+ * @returns {{ blendConstant?: { r: number, g: number, b: number, a: number } }}
  */
 function blendConstantOf(model){
     const rs = (/** @type {number} */ state)=>model.renderStates.get(state) ?? 0;
@@ -2998,9 +2998,14 @@ function blendConstantOf(model){
     const separate = rs(D3DRS9.SEPARATEALPHABLENDENABLE) !== 0;
     const factors = [rs(D3DRS.SRCBLEND), rs(D3DRS.DESTBLEND),
         ...(separate ? [rs(D3DRS9.SRCBLENDALPHA), rs(D3DRS9.DESTBLENDALPHA)] : [])];
-    return factors.some(factor=>CONSTANT_FACTORS.has(factor))
-        ? { blendConstant: (model.renderStates.get(D3DRS9.BLENDFACTOR) ?? 0xffffffff) >>> 0 }
-        : {};
+    if (!factors.some(factor=>CONSTANT_FACTORS.has(factor)))
+    {
+        return {};
+    }
+    // As WebGPU takes it: 32 bits read out of a state at every draw are an object each time.
+    const argb = model.renderStates.get(D3DRS9.BLENDFACTOR) ?? 0xffffffff;
+    return { blendConstant: { r: (argb >>> 16 & 0xff) / 255, g: (argb >>> 8 & 0xff) / 255,
+        b: (argb & 0xff) / 255, a: (argb >>> 24) / 255 } };
 }
 
 /** The stencil render states, the same numbers in Direct3D 8 and 9. */
@@ -13201,10 +13206,9 @@ export function createRenderer(options){
         {
             pass.setStencilReference(stencil.ref);
         }
-        const constant = command.state?.blendConstant;
-        if (constant !== undefined)
+        if (command.state?.blendConstant !== undefined)
         {
-            pass.setBlendColour(constant);
+            pass.setBlendConstant(command.state.blendConstant);
         }
     }
 

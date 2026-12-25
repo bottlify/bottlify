@@ -102,7 +102,6 @@ function frameOf({ backend }, kit, next){
                 ()=>pass.setScissor({ x: next(40), y: next(40), width: 40, height: 40 }),
                 ()=>pass.setStencilReference(of([0, 1, 1, 128])),
                 ()=>pass.setBlendConstant({ r: next(2), g: 0.25, b: 0, a: 1 }),
-                ()=>pass.setBlendColour(next(1 << 24)),
                 ()=>pass.draw(3 + next(3)),
                 ()=>pass.drawIndirect(kit.buffers[2], 20 * next(3), next(2) === 0),
                 ...occlusion ? [()=>{
