@@ -25,11 +25,33 @@ import { createSharedRunner64 } from '../testing/shared-runner64.js';
 /** @param {WebAssembly.Memory} memory @param {any} layout */
 const shared = (memory, layout)=>createSharedRunner64({ memory, layout });
 
+/** The regions compared, those made for a stack that is named and those for none. */
+const met = { held: 0, rebased: 0 };
+/**
+ * `compare` over the emitter's two variants, a thread's stack named and none: a game runs the
+ * second where esp has left its stack. The counts are of the one that did worse.
+ *
+ * @param {any[]} cases @param {NonNullable<Parameters<typeof compare>[1]>} options
+ */
+function compareBoth(cases, options){
+    const [held, none] = [true, false].map(stackRun=>
+        compare(cases, { ...options, stackRun }));
+    met.held += held.stats.regions - held.stats.rebased;
+    met.rebased += none.stats.rebased;
+    return { failures: [...held.failures, ...none.failures.map(one=>`no stack named: ${one}`)],
+        exits: Math.min(held.exits, none.exits),
+        stats: { regions: Math.min(held.stats.regions, none.stats.regions),
+            translated: Math.min(held.stats.translated, none.stats.translated),
+            exits: Math.max(held.stats.exits, none.stats.exits),
+            interpreted: Math.max(held.stats.interpreted, none.stats.interpreted) } };
+}
+
 test('long-mode regions of the shared emitter do what the interpreter does on the'
     + ' corpus', ifRoom(()=>{
     for (const budget of [7, 100000])
     {
-        const { failures, exits, stats } = compare(CORPUS.cases, { budget, makeRunner: shared });
+        const { failures, exits, stats } = compareBoth(CORPUS.cases,
+            { budget, makeRunner: shared });
         assert.deepEqual(failures.slice(0, 20), [], `${failures.length} differences`);
         assert.ok(exits > CORPUS.cases.length * 0.9, `${exits} cases ran to their exit`);
         assert.ok(stats.translated > 5000, JSON.stringify(stats));
@@ -67,7 +89,7 @@ test('width edges of shifts run in the shared emitter\'s regions as interpreted'
         'd2e0', 'd2fc', '41d2e1', // al, ah, r9b
         '40d2e6', // sil
     ], [0, 1, 7, 8, 15, 16, 17, 31, 32, 33, 63, 64, 65]);
-    const { failures, stats } = compare(cases, { budget: 7, makeRunner: shared });
+    const { failures, stats } = compareBoth(cases, { budget: 7, makeRunner: shared });
     assert.deepEqual(failures.slice(0, 20), [], `${failures.length} differences`);
     assert.ok(stats.translated >= cases.length, JSON.stringify(stats));
 }));
@@ -86,7 +108,7 @@ test('a block entered inside its region tests a window its register has moved 4 
         regs[10] = (CORPUS.codeAt + first.length / 2).toString(16);
         regs[15] = '8';
         // Each turn but the first comes to `second` by jmp r10, rbx 4 GiB past the window.
-        const { failures, stats } = compare([{ ...one, text: 'moved 4 GiB', regs,
+        const { failures, stats } = compareBoth([{ ...one, text: 'moved 4 GiB', regs,
             code: `${first}${second}${raise}41ffe2` }], { budget: 100000,
             makeRunner: (memory, layout)=>createSharedRunner64({ memory, layout, inside: true }) });
         assert.deepEqual(failures, []);
@@ -102,7 +124,7 @@ test('width edges of rotations run in the shared emitter\'s regions as interpret
     ], [0, 1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65]).flatMap(one=>[one,
         // The carry in set: rcl and rcr take it into the value.
         { ...one, text: `${one.text} stc`, code: `f9${one.code}` }]);
-    const { failures, stats } = compare(cases, { budget: 7, makeRunner: shared });
+    const { failures, stats } = compareBoth(cases, { budget: 7, makeRunner: shared });
     assert.deepEqual(failures.slice(0, 20), [], `${failures.length} differences`);
     assert.ok(stats.translated >= cases.length, JSON.stringify(stats));
 }));
@@ -124,7 +146,7 @@ test('width edges of multiplies and divides run in the shared emitter\'s regions
         ], counts, ['', '31d2', '4899', 'b86400000031d2', '48c7c09cffffff4899', '99']);
         for (const cases of [multiplies, divides])
         {
-            const { failures, stats } = compare(cases, { budget: 7, makeRunner: shared });
+            const { failures, stats } = compareBoth(cases, { budget: 7, makeRunner: shared });
             assert.deepEqual(failures.slice(0, 20), [], `${failures.length} differences`);
             assert.ok(stats.translated >= cases.length, JSON.stringify(stats));
         }
@@ -142,7 +164,7 @@ test('width edges of moves, scans, swaps and widenings run in the shared emitter
         '0f94c0', '410f95c0', '400f9cc6', '0f97c4', // sete al, setne r8b, setl sil, seta ah
     ], [0, 1, 0x80, 0x8000, 0x80000000, 0x100000000, -1, -0x8000000000000000n],
     ['', '4885c9', '31c0', 'b8feffffff', '66b8fe80']);
-    const { failures, stats } = compare(cases, { budget: 7, makeRunner: shared });
+    const { failures, stats } = compareBoth(cases, { budget: 7, makeRunner: shared });
     assert.deepEqual(failures.slice(0, 20), [], `${failures.length} differences`);
     assert.ok(stats.translated >= cases.length, JSON.stringify(stats));
 }));
@@ -159,7 +181,7 @@ test('a float compare or a bit test fused with its branch over stores and arithm
     const codes = compares.flatMap(first=>between.flatMap(standing=>conditions.map(cc=>
         `f30f2ac1f30f2acb${first}${standing}${cc}0383c20101d8`)));
     const cases = edges(codes, [0, 1, 7, -1, 0x7fffffff, 0x100000000]);
-    const { failures, stats } = compare(cases, { budget: 7, makeRunner: shared });
+    const { failures, stats } = compareBoth(cases, { budget: 7, makeRunner: shared });
     assert.deepEqual(failures.slice(0, 20), [], `${failures.length} differences`);
     assert.ok(stats.translated >= cases.length, JSON.stringify(stats));
 }));
@@ -175,7 +197,7 @@ test('a compare whose result its branch leaves unmade has the flags it makes on 
         -0x8000000000000000n, 0x7fffffffffffffffn, 0xfedcba9876543210n]);
     for (const budget of [1, 7])
     {
-        const { failures, stats } = compare(cases, { budget, makeRunner: shared });
+        const { failures, stats } = compareBoth(cases, { budget, makeRunner: shared });
         assert.deepEqual(failures.slice(0, 20), [], `${failures.length} differences`);
         assert.ok(stats.translated >= cases.length, JSON.stringify(stats));
     }
@@ -187,7 +209,7 @@ test('lea under the address-size prefix keeps the address\'s low 32 bits in the 
         '67488d0408', '67488d40f0', '678d0408', '674c8d0410', '67488d8401ffffff7f', // lea r, [e..]
         '67668d0408', '488d0408', // lea ax, [eax + ecx]; lea rax, [rax + rcx]
     ], [0, 1, 0x7fffffff, 0xffffffff, 0x100000000, -1]);
-    const { failures, stats } = compare(cases, { budget: 7, makeRunner: shared });
+    const { failures, stats } = compareBoth(cases, { budget: 7, makeRunner: shared });
     assert.deepEqual(failures.slice(0, 20), [], `${failures.length} differences`);
     assert.ok(stats.translated >= cases.length, JSON.stringify(stats));
 }));
@@ -204,7 +226,7 @@ test('leave and indirect jumps and calls run in the shared emitter\'s regions as
         '48b8ffffffff0000000050c3', // ret to the window's last byte
         'e800000000480fba2c2420c3', // call; bts qword [rsp], 32; ret: the call's address + 4 GiB
     ], [0], ['', '4885c9']);
-    const { failures, stats } = compare(cases, { budget: 7, makeRunner: shared });
+    const { failures, stats } = compareBoth(cases, { budget: 7, makeRunner: shared });
     assert.deepEqual(failures.slice(0, 20), [], `${failures.length} differences`);
     assert.ok(stats.translated >= cases.length, JSON.stringify(stats));
 }));
@@ -217,7 +239,7 @@ test('a predicted call past the 4 GiB window faults as interpreted', ifRoom(()=>
         ({ ...one, text: `far call ${i}`, code: FAR_CALL }));
     for (const budget of [7, 100000])
     {
-        const { failures, exits, stats } = compare(cases, { budget,
+        const { failures, exits, stats } = compareBoth(cases, { budget,
             makeRunner: (memory, layout)=>createSharedRunner64({ memory, layout, callTargets }) });
         assert.deepEqual(failures.slice(0, 20), [], `budget ${budget}`);
         assert.equal(exits, 0, 'every program faults past the window');
@@ -236,7 +258,7 @@ test('SIMD moves and conversions of quadword general operands run in the shared 
         'f20f2cc0', 'f30f2dc0', // the dword forms
     ], [0, 1, -1, 0x7fffffff, 0x80000000, 0x7fffffffffffffffn, -0x8000000000000000n, 12345678901n],
     ['', 'f2480f2ac1', 'f3480f2ac1', '66480f6ec1', '48b800000000000000c3', '48b80000000000f04743']);
-    const { failures, stats } = compare(cases, { budget: 7, makeRunner: shared });
+    const { failures, stats } = compareBoth(cases, { budget: 7, makeRunner: shared });
     assert.deepEqual(failures.slice(0, 20), [], `${failures.length} differences`);
     assert.ok(stats.translated >= cases.length, JSON.stringify(stats));
 }));
@@ -249,7 +271,7 @@ test('bit tests run in the shared emitter\'s regions as interpreted', ifRoom(()=
         '480fa30c24', '0fab0c24', '660fb30c24', '480fbb0c24', // bit strings from [rsp]
         '480fba242405', '0fba2c241f', // bt [rsp], imm
     ], [0, 1, 31, 32, 63, 64, 100, -1, -64, -65, -0x1000]);
-    const { failures, stats } = compare(cases, { budget: 7, makeRunner: shared });
+    const { failures, stats } = compareBoth(cases, { budget: 7, makeRunner: shared });
     assert.deepEqual(failures.slice(0, 20), [], `${failures.length} differences`);
     assert.ok(stats.translated >= cases.length, JSON.stringify(stats));
     // Every bit string lies in the data around rsp: none leaves for the interpreter.
@@ -263,7 +285,7 @@ test('switches run in the shared emitter\'s regions as interpreted, their index 
             code })));
     for (const budget of [7, 100000])
     {
-        const { failures, exits, stats } = compare(cases, { budget, makeRunner: shared });
+        const { failures, exits, stats } = compareBoth(cases, { budget, makeRunner: shared });
         assert.deepEqual(failures.slice(0, 20), [], `budget ${budget}`);
         assert.equal(exits, cases.length);
         assert.ok(stats.translated > stats.interpreted, JSON.stringify(stats));
@@ -273,7 +295,7 @@ test('switches run in the shared emitter\'s regions as interpreted, their index 
 test('a switch whose table read writes its index over keeps its cases in its region', ifRoom(()=>{
     const cases = CORPUS.cases.slice(0, 4).map((/** @type {any} */ one, /** @type {number} */ i)=>
         ({ ...one, text: `overwritten ${i}`, code: OVERWRITTEN_SWITCH }));
-    const { failures, exits, stats } = compare(cases, { budget: 100000, makeRunner: shared });
+    const { failures, exits, stats } = compareBoth(cases, { budget: 100000, makeRunner: shared });
     assert.deepEqual(failures.slice(0, 20), [], `${failures.length} differences`);
     assert.equal(exits, cases.length);
     // One region a program: a case picked by the target, not by the register the
@@ -289,7 +311,7 @@ test('seeded long programs run in the shared emitter\'s regions as interpreted',
     for (const [cases, budget] of /** @type {const} */ ([[straight, 7], [loops, 7],
         [loops, 1000]]))
     {
-        const { failures, exits, stats } = compare(cases, { budget, makeRunner: shared });
+        const { failures, exits, stats } = compareBoth(cases, { budget, makeRunner: shared });
         assert.ok(exits > cases.length * 0.6, `${exits} programs ran to their exit`);
         assert.deepEqual(failures.slice(0, 20), [], `${failures.length} differences`);
         assert.ok(stats.translated > 0, JSON.stringify(stats));
@@ -302,7 +324,7 @@ test('loops whose accesses move by a stride run as interpreted, to the turn a pa
     const cases = loopCases(false);
     for (const budget of [7, 100000])
     {
-        const { failures, stats } = compare(cases, { budget, makeRunner: shared });
+        const { failures, stats } = compareBoth(cases, { budget, makeRunner: shared });
         assert.deepEqual(failures.slice(0, 20), [], `budget ${budget}`);
         assert.ok(stats.translated > stats.interpreted, JSON.stringify(stats));
     }
@@ -391,7 +413,7 @@ test('a non-temporal store with REX.W stores its quadword whole, in the shared e
     // a large block, whose regions were refused whole while the store was
     // read as a dword's.
     const cases = edges(['480fc313', '0fc313', '4c0fc35308'], [0]);
-    const { failures, stats } = compare(cases, { budget: 7, makeRunner: shared });
+    const { failures, stats } = compareBoth(cases, { budget: 7, makeRunner: shared });
     assert.deepEqual(failures.slice(0, 20), [], `${failures.length} differences`);
     assert.ok(stats.translated >= cases.length, JSON.stringify(stats));
 }));
@@ -402,7 +424,29 @@ test('an explicit-length string compare reads its lengths as dwords, or with REX
     // their high halves set, then small, negative and past the element count.
     const cases = edges(['660f3a61c10c', '66480f3a61c10c', '660f3a60c118'], [0],
         ['', 'b805000000ba03000000', '48c7c0f6ffffff48c7c2feffffff', 'b828000000ba11000000']);
-    const { failures, stats } = compare(cases, { budget: 7, makeRunner: shared });
+    const { failures, stats } = compareBoth(cases, { budget: 7, makeRunner: shared });
     assert.deepEqual(failures.slice(0, 20), [], `${failures.length} differences`);
     assert.ok(stats.translated >= cases.length, JSON.stringify(stats));
+}));
+
+test('with no stack named, rsp past the 4 GiB window faults where the interpreter does, an open'
+    + ' page under its low half', ifRoom(()=>{
+    // pop rax; push rax; mov rax, [rsp+8]; mov [rsp+8], rax; ret: each alone in its block, so no
+    // group's test covers it.
+    for (const [space, past] of [[undefined, 2 ** 32], [2 ** 33, 2 ** 33]])
+    {
+        const regs = [...CORPUS.cases[0].regs];
+        regs[4] = (past + CORPUS.dataAt + 0x1000).toString(16);
+        const cases = ['58', '50', '488b442408', '4889442408', 'c3'].map(code=>({
+            ...CORPUS.cases[0], text: `rsp past the window: ${code}`, code, regs }));
+        const { failures, exits, stats } = compare(cases, { budget: 7, makeRunner: shared,
+            space, stackRun: false });
+        assert.deepEqual(failures, []);
+        assert.equal(exits, 0, 'each faults');
+        assert.ok(stats.rebased >= cases.length, JSON.stringify(stats));
+    }
+}));
+
+test('regions were compared with a stack named and with none', ifRoom(()=>{
+    assert.ok(met.held > 1000 && met.rebased > 1000, JSON.stringify(met));
 }));

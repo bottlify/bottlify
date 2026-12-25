@@ -736,7 +736,8 @@ export function run(m, translated, budget = 7){
  *     makeRunner?: MakeRunner | null, ramSize?: number, closed?: number[], space?: number,
  *     high?: number, codeHigh?: number, processors?: number, lowBlock?: boolean,
  *     tierHot?: number, features?: Record<string, boolean>, apart?: number,
- *     unmapped?: boolean, memory64?: boolean, framesClosed?: boolean }} [options]
+ *     unmapped?: boolean, memory64?: boolean, framesClosed?: boolean, stackRun?: boolean }}
+ *     [options]
  *     `budget`: each translated run's; `closed` both machines'; the rest the translated
  *     machine's (`machine`)
  */
