@@ -2570,6 +2570,7 @@ export function createHarness(canvas, how = {}){
             compressedTextures: graphics.seam?.compressedTextures ?? null,
             // Of OpenGL's host time, what playing each call's ring took and
             // what the calls themselves did; and what posting the batches took.
+            openglDrawsLeft: graphics.seam?.openglDrawsLeft ?? null,
             openglMs: graphics.seam ? { ring: graphics.seam.openglRingMs,
                 calls: graphics.seam.openglCallMs } : null,
             // Whose time a host call's was, and what it mapped (`seam/d3d10.js`).

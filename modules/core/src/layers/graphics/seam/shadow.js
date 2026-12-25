@@ -304,6 +304,7 @@ export function wordsInPlace(memory, address, length){
  * @param {(records: ByteSource) => number} deps.take  makes the calls, says how many
  * @param {(detail: string) => void} deps.refuse
  * @param {number} [deps.bytes]  the ring's size, `COMMAND_RING_BYTES` unless given
+ * @param {number} [deps.slack]  more than its longest record, `COMMAND_SLACK` unless given
  * @param {() => Uint8Array | null} [deps.shared]  the RAM over shared memory, byte 0 at
  *     address 0 (the memory layer's `shared`): the block and the ring read where they
  *     lie, the records handed on as the RAM's own bytes
@@ -313,7 +314,7 @@ export function wordsInPlace(memory, address, length){
  */
 export function createCommandReader(deps){
     const { block, ring, guest, take, refuse,
-        bytes = COMMAND_RING_BYTES } = deps;
+        bytes = COMMAND_RING_BYTES, slack = COMMAND_SLACK } = deps;
     /**
      * Where the block and the ring lie in shared memory, each whole and held there, or both are
      * read through the memory: a window of the memory per word read was the largest share of the
@@ -483,7 +484,7 @@ export function createCommandReader(deps){
                 taken += takeSpan(whole * 4);
             }
             tail += whole * 4;
-            const over = tail === head && head > bytes - COMMAND_SLACK;
+            const over = tail === head && head > bytes - slack;
             if (over || tail - cleared >= CLEARED_AT_ONCE)
             {
                 guest.fill(ring + cleared, 0, tail - cleared);

@@ -428,14 +428,14 @@ flowchart TB
   storage, whose written pages the host takes in its turn (decision A74). Every other buffer
   has a block too, with no storage, for its whole updates: an `UpdateSubresource` of a buffer
   with no box, up to 4 KiB, is a record carrying the bytes, copied as the call is made.
-- **OpenGL's command ring.** A context's state calls, buffer data up to 16 KiB and its draws
+- **OpenGL's command ring.** A context's state calls, buffer data up to 72 KiB and its draws
   go into a ring of a megabyte in the context's block, found through the calling thread's TEB
   (`graphics/opengl/commands.js`, `seam/routines/command.js`), and the host plays it on its
   way into any other GL call and between the engine's turns, as Direct3D 9's (`drainRings`),
   after those of the contexts that share its objects. A draw (`glDrawArrays`, `glDrawElements`,
   `glDrawRangeElementsEXT`) is the guest's while every array enabled is a buffer object's: one
   of the program's memory would be read when the ring is played, after the program may have
-  written it again. Its indices, up to 16 KiB, are copied when no element buffer is bound. The
+  written it again. Its indices, up to 72 KiB, are copied when no element buffer is bound. The
   routines that bind buffers, set pointers and enable arrays keep what the draw's routine
   checks in the block (`GL_BLOCK`), and the host writes the context's own after each of its
   entries (`drawSources`); a draw played under another state is said. The routines also say

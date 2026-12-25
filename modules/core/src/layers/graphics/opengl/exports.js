@@ -70,8 +70,8 @@ import { imageBytes, unpackImage } from './texture.js';
 import { packImage } from './context-pixels.js';
 import { createCommandReader, placeCommandRing } from '../seam/shadow.js';
 import { TEB_GL_CONTEXT } from '../seam/routines/assemble.js';
-import { DEVICE_RING_BYTES, GL_BLOCK, GL_BOUND, GL_DOUBT, GL_POINTERS,
-    GL_PROOFS, GL_REPEATS } from '../seam/block.js';
+import { COMMAND_SLACK, DEVICE_RING_BYTES, GL_BLOCK, GL_BOUND, GL_DOUBT, GL_POINTERS,
+    GL_PROOFS, GL_RECORD_BYTES, GL_REPEATS } from '../seam/block.js';
 import { verifyWords } from './block-words.js';
 import { keepStore } from '../seam/routines/proof.js';
 import { createDrawsLeft, isDraw } from './draws-left.js';
@@ -871,6 +871,7 @@ export function createOpengl(services){
         placeCommandRing(block, ring, services.guest, DEVICE_RING_BYTES);
         const reader = createCommandReader({
             block, ring, guest: services.guest, bytes: DEVICE_RING_BYTES,
+            slack: GL_RECORD_BYTES + COMMAND_SLACK,
             shared: services.sharedMemory, placedRun: services.placedRun,
             unpinRun: services.unpinRun,
             take: records=>{

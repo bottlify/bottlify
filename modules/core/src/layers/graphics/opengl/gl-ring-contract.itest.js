@@ -35,7 +35,7 @@ import { createCorkHost } from '../../cpu/internal/cork-host.js';
 import { runToHalt } from '../../cpu/internal/halt.fixture.js';
 import * as cork from '../../../../../cork/src/index.js';
 import { TEB_GL_CONTEXT } from '../seam/routines/assemble.js';
-import { GL_BLOCK, GL_DOUBT } from '../seam/block.js';
+import { GL_BLOCK, GL_DOUBT, GL_RECORD_BYTES as MOST } from '../seam/block.js';
 import { commandCode } from '../seam/routines/command.js';
 import { isDraw, whyLeft } from './draws-left.js';
 import { GL_COMMANDS } from './commands.js';
@@ -661,6 +661,8 @@ const COPIED = gl=>{
 
 const SHORTS = Uint8Array.of(0, 0, 1, 0, 2, 0);
 const BYTES = Uint8Array.of(0, 1, 2);
+/** So many bytes of shorts that name the three vertices in turn. @param {number} bytes */
+const cornersOf = bytes=>Uint8Array.from({ length: bytes }, (unused, i)=>SHORTS[i % 6]);
 const INTS = [0, 1, 2];
 
 /** @param {number} count */
@@ -974,10 +976,10 @@ const CASES = {
             data: SHORTS, before: drawable(), error: GL.INVALID_VALUE },
         { label: 'a type there is not', args: [GL.TRIANGLES, 3, GL.FLOAT, 'data'],
             data: SHORTS, before: drawable(), error: GL.INVALID_ENUM },
-        { label: 'the most a record copies', args: [GL.TRIANGLES, 8192, GL.UNSIGNED_SHORT,
-            'data'], data: new Uint8Array(16384), before: drawable(), error: GL.NO_ERROR },
-        { label: 'an index past it', args: [GL.TRIANGLES, 8193, GL.UNSIGNED_SHORT, 'data'],
-            data: new Uint8Array(16386), before: drawable(), error: GL.NO_ERROR },
+        { label: 'the most a record copies', args: [GL.TRIANGLES, MOST / 2, GL.UNSIGNED_SHORT,
+            'data'], data: cornersOf(MOST), before: drawable(), error: GL.NO_ERROR },
+        { label: 'an index past it', args: [GL.TRIANGLES, MOST / 2 + 1, GL.UNSIGNED_SHORT,
+            'data'], data: cornersOf(MOST + 2), before: drawable(), error: GL.NO_ERROR },
     ],
     glDrawRangeElementsEXT: [
         { label: 'shorts of the program\'s memory', args: [GL.TRIANGLES, 0, 2, 3,
@@ -1009,11 +1011,11 @@ const CASES = {
             before: buffer() },
         { label: 'no store, with data', args: [GL.ARRAY_BUFFER, 0, 'data', GL.STATIC_DRAW],
             data: [1], before: buffer() },
-        { label: 'the most a record holds', args: [GL.ARRAY_BUFFER, 16384, 'data',
-            GL.STREAM_DRAW], data: Uint8Array.from({ length: 16384 }, (unused, i)=>i * 7),
+        { label: 'the most a record holds', args: [GL.ARRAY_BUFFER, MOST, 'data',
+            GL.STREAM_DRAW], data: Uint8Array.from({ length: MOST }, (unused, i)=>i * 7),
         before: buffer() },
-        { label: 'a byte past it', args: [GL.ARRAY_BUFFER, 16385, 'data', GL.STREAM_DRAW],
-            data: Uint8Array.from({ length: 16385 }, (unused, i)=>i * 3), before: buffer() },
+        { label: 'a byte past it', args: [GL.ARRAY_BUFFER, MOST + 1, 'data', GL.STREAM_DRAW],
+            data: Uint8Array.from({ length: MOST + 1 }, (unused, i)=>i * 3), before: buffer() },
         { label: 'a store past it with no data',
             args: [GL.ARRAY_BUFFER, 100000, 0, GL.STATIC_DRAW], before: buffer() },
         { label: 'a negative size', args: [GL.ARRAY_BUFFER, -1, 0, GL.STATIC_DRAW],
@@ -1038,9 +1040,9 @@ const CASES = {
         { label: 'the whole store', args: [GL.ARRAY_BUFFER, 0, 32, 'data'],
             data: Uint8Array.from({ length: 32 }, (unused, i)=>255 - i), before: buffer() },
         { label: 'the whole of the largest store a record holds',
-            args: [GL.ARRAY_BUFFER, 0, 16384, 'data'],
-            data: Uint8Array.from({ length: 16384 }, (unused, i)=>i * 5),
-            before: buffer(16384) },
+            args: [GL.ARRAY_BUFFER, 0, MOST, 'data'],
+            data: Uint8Array.from({ length: MOST }, (unused, i)=>i * 5),
+            before: buffer(MOST) },
         { label: 'nothing', args: [GL.ARRAY_BUFFER, 4, 0, 'data'], data: [1],
             before: buffer() },
         { label: 'past the end', args: [GL.ARRAY_BUFFER, 30, 5, 'data'], data: [1, 2],
@@ -1751,6 +1753,21 @@ test('a ring that fills leaves the call to the host after the ones before it, an
         assert.ok(trapped < 30, `${trapped} of 306 calls left to the host: the ring started over`);
         assert.deepEqual(answers.slice(1), [GL.INVALID_ENUM, GL.NO_ERROR]);
     });
+
+test('a ring of the longest records starts over too, though none of them fits its end', ()=>{
+    // Fourteen fill it but for 67 KiB, where a record of a shorter kind would still go.
+    const steps = /** @type {Step[]} */ ([
+        { ring: 'glBindBufferARB', args: [GL.ARRAY_BUFFER, 1], expect: 'taken' },
+        { ring: 'glBufferDataARB', args: [GL.ARRAY_BUFFER, MOST, 0, GL.DYNAMIC_DRAW],
+            expect: 'taken' },
+        ...Array.from({ length: 100 }, (unused, i)=>({ ring: 'glBufferSubDataARB',
+            args: [GL.ARRAY_BUFFER, i, 70_001, 'data'],
+            data: Uint8Array.from({ length: 70_001 }, (none, k)=>k * 3 + i) })),
+        { host: 'glGetBufferSubDataARB', args: [GL.ARRAY_BUFFER, 0, 4096, 'out'], out: 4096 }]);
+    const { wrong, trapped } = sequence(steps);
+    assert.deepEqual(wrong, []);
+    assert.ok(trapped > 1 && trapped < 9, `${trapped} of 100 left to the host`);
+});
 
 test('with no context current the routine leaves the call to the host, which does nothing, '
     + 'and a context is its own thread\'s', ()=>{
@@ -2863,14 +2880,15 @@ test('the report says why each draw was left to the host, a ring full too',
             { ring: 'glBufferDataARB',
                 args: [GL.ARRAY_BUFFER, 16384, 0, GL.STATIC_DRAW] }, { host: 'glFlush' },
             ...new Array(63).fill(filler), draw,
-            { ...draw, args: [GL.TRIANGLES, 8196, GL.UNSIGNED_SHORT, 'data'],
-                data: new Uint8Array(16392) },
+            { ...draw, args: [GL.TRIANGLES, MOST / 2 + 3, GL.UNSIGNED_SHORT, 'data'],
+                data: new Uint8Array(MOST + 6) },
             { ring: 'glBindBufferARB', args: [GL.ARRAY_BUFFER, 0] },
             { make: drawable({ client: true }) }, { host: 'glFlush' }, draw]);
         assert.deepEqual(wrong, []);
         assert.equal(trapped, 3);
         assert.deepEqual(drawsLeft, {
             'glDrawElements: the ring full': { calls: 1, elements: 8190 },
-            'glDrawElements: more indices than a record takes': { calls: 1, elements: 8196 },
+            'glDrawElements: more indices than a record takes': { calls: 1,
+                elements: MOST / 2 + 3 },
             'glDrawElements: an array in the program\'s memory': { calls: 1, elements: 8190 } });
     });

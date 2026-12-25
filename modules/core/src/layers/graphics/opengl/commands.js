@@ -46,7 +46,7 @@ import {
     commandSet, commandWord, placedRecords, recordWords, walkWords, wordBase,
 } from '../d3d8/commands.js';
 import { lastingSpanWords, SpanWords } from '../internal/span-words.js';
-import { COMMAND } from '../seam/block.js';
+import { COMMAND, GL_RECORD_BYTES } from '../seam/block.js';
 import { BytePieces, ByteWindow, GuestSpan } from '../internal/guest-span.js';
 import { GL_MIRRORS } from '../seam/routines/command.js';
 import { GL } from './constants.js';
@@ -269,15 +269,6 @@ const matrix = method=>({
     make: (context, c)=>context[method](c.first('floats', 16)),
 });
 
-/**
- * The most a buffer's data copies into a record; past it the host reads the
- * program's memory itself, as it does without a ring.
- */
-const BUFFER_BYTES = 16 * 1024;
-
-/** And the most of a draw's indices: no more than the ring's slack (`COMMAND_SLACK`). */
-const ELEMENT_BYTES = 16 * 1024;
-
 /** What a ring's records name of objects: nothing, OpenGL's names being numbers. */
 const NO_OBJECTS = /** @type {readonly any[]} */ (Object.freeze([]));
 
@@ -446,7 +437,7 @@ const TABLE = {
             context.glDrawArrays(c.arg(0) >>> 0, c.arg(1) | 0, c.arg(2) | 0);
         } },
     glDrawElements: { args: 4, kept: true,
-        elements: { count: 1, type: 2, indices: 3, most: ELEMENT_BYTES },
+        elements: { count: 1, type: 2, indices: 3, most: GL_RECORD_BYTES },
         make: (context, c)=>{
             if (elementsPassedOn(context, c, c.arg(1) | 0, c.arg(2) >>> 0))
             {
@@ -456,7 +447,7 @@ const TABLE = {
                 ringed(context, c, 'glDrawElements', 1, 2, 3));
         } },
     glDrawRangeElementsEXT: { args: 6, kept: true,
-        elements: { count: 3, type: 4, indices: 5, most: ELEMENT_BYTES },
+        elements: { count: 3, type: 4, indices: 5, most: GL_RECORD_BYTES },
         make: (context, c)=>{
             if (c.arg(2) >>> 0 >= c.arg(1) >>> 0
                 && elementsPassedOn(context, c, c.arg(3) | 0, c.arg(4) >>> 0))
@@ -469,11 +460,11 @@ const TABLE = {
         } },
     // --- buffer data: the bytes copied, up to what a record holds ---
     glBufferDataARB: { args: 4, pointer: 2, nullable: 'any', kept: true,
-        count: { arg: 1, shift: 0, most: BUFFER_BYTES },
+        count: { arg: 1, shift: 0, most: GL_RECORD_BYTES },
         make: (context, c)=>context.glBufferDataARB(c.arg(0) >>> 0, c.arg(1) | 0,
             c.arg(2) === 0 ? null : c.window(c.arg(1)), c.arg(3) >>> 0) },
     glBufferSubDataARB: { args: 4, pointer: 3,
-        count: { arg: 2, shift: 0, most: BUFFER_BYTES },
+        count: { arg: 2, shift: 0, most: GL_RECORD_BYTES },
         make: (context, c)=>context.glBufferSubDataARB(c.arg(0) >>> 0, c.arg(1) | 0,
             c.arg(2) | 0, c.window(c.arg(2))) },
     // --- matrices ---
