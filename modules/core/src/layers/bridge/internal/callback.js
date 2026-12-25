@@ -789,8 +789,8 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
             // A 64-bit routine's answer is RAX whole, which the sentinel's stub
             // kept in RCX: its high half goes beside the dword, for a caller
             // that hands the answer on (an LRESULT).
-            frame.settle(cpu.readReg32('ecx') | 0, cpu.bits() === 64 && cpu.readReg64
-                ? Number(BigInt.asUintN(32, cpu.readReg64('rcx') >> 32n)) : undefined);
+            frame.settle(cpu.readReg32('ecx') | 0, cpu.bits() === 64 && cpu.readRegHalf
+                ? cpu.readRegHalf('rcx', true) >>> 0 : undefined);
             return true;
         },
 
@@ -836,8 +836,9 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
             const call = finishCall(thread);
             if (cpu.bits() === 64)
             {
-                cpu.writeReg64('rax', BigInt.asUintN(64, typeof returnValue === 'bigint'
-                    ? returnValue : BigInt(returnValue | 0)));
+                typeof returnValue === 'bigint'
+                    ? cpu.writeReg64('rax', BigInt.asUintN(64, returnValue))
+                    : cpu.writeRegHalves('rax', returnValue | 0, (returnValue | 0) >> 31);
             }
             else
             {

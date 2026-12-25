@@ -16,10 +16,10 @@
 import { heapStats } from 'bun:jsc';
 import { readFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { countedPlaces } from '../lib/jsc-places.mjs';
+import { countLists, countedPlaces } from '../lib/jsc-places.mjs';
 
-const [root, name, settle, seconds] = process.argv.slice(2);
-const counters = new Float64Array(1 << 20);
+const [root, name, settle, seconds, args = ''] = process.argv.slice(2);
+const counters = countLists(new Float64Array(1 << 20));
 /** @type {any} */ (globalThis).jscPlaces = counters;
 let given = 0;
 /** @type {(import('../lib/jsc-places.mjs').Place & { file: string })[]} */
@@ -44,7 +44,10 @@ const MEGABYTES = 16;
 const { createFakeDevice } = await import(`${root}/modules/core/src/layers/graphics/webgpu/`
     + 'internal/fake-device.fixture.js');
 const loads = name === 'unpack';
-const program = loads ? { program: ()=>loadProgram({ megabytes: MEGABYTES }) } : ENDLESS[name];
+/** A program from a file, whole: its run is the step. */
+const own = name.endsWith('.exe');
+const program = own ? { program: ()=>new Uint8Array(readFileSync(name)) }
+    : loads ? { program: ()=>loadProgram({ megabytes: MEGABYTES }) } : ENDLESS[name];
 const files = loads ? await countedBundle({ [FILES.level]: patterned(MEGABYTES << 20),
     [FILES.textures]: patterned(MEGABYTES << 20) }, { local: false, store: false }) : null;
 const gpu = createFakeDevice({ workDone: true, quiet: true, empty: true });
@@ -52,17 +55,20 @@ setInterval(()=>gpu.finish(), 1);
 Object.assign(gpu.device, { queue: gpu.queue, features: new Set(),
     createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }) });
 const app = await createApp({ executable: program.program(), imagePath: 'C:\\step.exe',
+    commandLine: `C:\\step.exe ${args}`,
     ...program.windows ? { windows: program.windows } : {},
     ...files ? { bundle: files.bundle } : {},
     device: { device: gpu.device, queue: gpu.queue, screen: gpu.screen, canvas: gpu.canvas,
         adapter: { vendor: 'fake', architecture: '', description: 'stand-in' } } });
 let ended = '';
+/** Whether it is measured from its start to its end, not once settled. */
+const whole = loads || own;
 const run = ()=>app.run({ maxTurns: Infinity }).then((/** @type {number} */ code)=>{
-    ended = loads && code === 0 ? '' : `it exited ${code}`;
+    ended = whole && code === 0 ? '' : `it exited ${code}`;
 }, (/** @type {Error} */ e)=>{
     ended = e.message;
 });
-if (!loads)
+if (!whole)
 {
     void run();
     await sleep(Number(settle) * 1000);
@@ -80,7 +86,7 @@ const held = ()=>{
     return { bytes: heapCapacity - extraMemorySize, kinds: objectTypeCounts };
 };
 const from = { steps: steps(), counters: counters.slice(), made: held(), at: performance.now() };
-await (loads ? run() : sleep(Number(seconds) * 1000));
+await (whole ? run() : sleep(Number(seconds) * 1000));
 const took = (performance.now() - from.at) / 1000;
 const made = held();
 const now = counters.slice();
@@ -92,7 +98,8 @@ if (ended !== '')
 }
 console.log(JSON.stringify({
     calls: to.calls - from.steps.calls, turns: to.turns - from.steps.turns,
-    frames: to.frames - from.steps.frames, megabytes: loads ? MEGABYTES : 0, seconds: took,
+    frames: to.frames - from.steps.frames, megabytes: loads ? MEGABYTES : 0, runs: own ? 1 : 0,
+    seconds: took,
     bytes: made.bytes - from.made.bytes,
     made: Object.fromEntries(Object.entries(made.kinds).map(([kind, count])=>
         [kind, count - (from.made.kinds[kind] ?? 0)])),

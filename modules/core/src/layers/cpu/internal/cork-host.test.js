@@ -3481,6 +3481,15 @@ test('long mode retries even a low address by its page fault when its frame is a
         assert.ok(h.halted());
         assert.equal(h.fault(), null);
         assert.equal(h.readReg64('rax'), 0x5an);
+        for (const whole of [0x8000000180000002n, 0x7fffffff00000001n, 0xffffffffffffffffn])
+        {
+            h.writeReg64('r11', whole);
+            assert.equal(BigInt(h.readRegHalf('r11', true) >>> 0) << 32n
+                | BigInt(h.readRegHalf('r11', false) >>> 0), whole);
+            h.writeRegHalves('r12', h.readRegHalf('r11', false), h.readRegHalf('r11', true));
+            assert.equal(h.readReg64('r12'), whole);
+        }
+        assert.throws(()=>h.readRegHalf('r16', true), /Unknown register/);
         assert.equal(faults, 1, 'the host reopened the faulting address before retrying');
     });
 
