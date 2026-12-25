@@ -87,6 +87,7 @@ test('asctime is the fixed 25-character form from the fields themselves, or none
     assert.equal(text, 'Thu Jul 03 12:34:56 2003\n');
     assert.equal(text?.length, 25, 'callers index into this');
     assert.equal(asctime({ ...tm, wday: 3 }), 'Wed Jul 03 12:34:56 2003\n');
+    assert.equal(asctime(tm, ' '), 'Thu Jul  3 12:34:56 2003\n', 'the universal runtime\'s');
     assert.equal(asctime({ ...tm, year: 8100 }), 'Thu Jul 03 12:34:56 :000\n');
     assert.equal(asctime({ ...tm, year: 264100 }), 'Thu Jul 03 12:34:56 :000\n');
     assert.equal(asctime({ ...tm, wday: 7 }), null);

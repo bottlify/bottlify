@@ -33,7 +33,7 @@ import { SYSTEM_ERRORS } from './errors.js';
 import { cdecl, VARIADIC_SLOTS } from './cdecl.js';
 import { STANDARD_SCAN } from './scan.js';
 import { PRINT_STYLE } from './format.js';
-import { O_CREAT, S_PERMISSIONS } from './io.js';
+import { S_PERMISSIONS } from './io.js';
 import { fileLayout } from './stdio.js';
 import { STANDARD_TIME_FORMATS } from './time.js';
 import { UNIVERSAL_CXX } from './classes.js';
@@ -515,7 +515,11 @@ export function createUcrtbaseFunctions(crt, host){
                 {
                     return -1;
                 }
-                guest.fill(table, 0, 3 * pointer);
+                // One already holding functions is left as it is.
+                if (guest.ptr(wholeAddress(table)) === guest.ptr(wholeAddress(table) + 2 * pointer))
+                {
+                    guest.fill(table, 0, 3 * pointer);
+                }
                 return 0;
             },
         },
@@ -904,15 +908,9 @@ export function createUcrtbaseFunctions(crt, host){
             ['_wsopen_dispatch', 'wchar_t', '_wsopen_s']].map(([name, unit, open])=>[name,
             cdecl(`errno_t ${name}(const ${unit} *path, int oflag, int shflag, int pmode, int *fd, `
                 + 'int secure)', ([path, oflag, shflag, pmode, fd, secure])=>{
-                // A file made for other permissions than to read and write, refused by the
-                // secure forms alone.
-                if (secure !== 0 && (oflag & O_CREAT) !== 0 && (pmode & ~S_PERMISSIONS) !== 0
-                    && wholeAddress(fd) !== 0)
-                {
-                    guest.set32(fd, -1);
-                    return fail(EINVAL);
-                }
-                return crt[open].handler([fd, path, oflag, shflag, pmode]);
+                // Its check of the permissions is the secure forms' alone.
+                return crt[open].handler([fd, path, oflag, shflag,
+                    secure !== 0 ? pmode : pmode & S_PERMISSIONS]);
             })])),
 
         // strftime and its kin with C99's conversions, which msvcrt's refuse.

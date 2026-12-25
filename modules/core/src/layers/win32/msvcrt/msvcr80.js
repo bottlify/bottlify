@@ -21,7 +21,7 @@ import { createByteSwaps } from './bits.js';
 import { guestEntry } from './guest-code.js';
 import { LATER_PRINTERS } from './functions.js';
 import { LATER_HEAP } from './heap.js';
-import { IOINFO_EXPORT, IOINFO_LAYOUTS, settle } from './io.js';
+import { IOINFO_EXPORT, IOINFO_LAYOUTS, O_CREAT, S_PERMISSIONS, settle } from './io.js';
 import { INVALID_CRUNTIME_PARAMETER, INVALID_PARAMETERS, createInvalidParameterRuntime,
     watchedExports } from './invalid-parameter.js';
 import * as inGuest from './inguest.js';
@@ -150,7 +150,9 @@ export function createMsvcr80Functions(crt, host){
                 return fail(EINVAL);
             }
             guest.set32(out, -1);
-            if (wholeAddress(path) === 0)
+            // A file made for other permissions than to read and write is refused here alone.
+            if (wholeAddress(path) === 0
+                || (flags & O_CREAT) !== 0 && (mode & ~S_PERMISSIONS) !== 0)
             {
                 return fail(EINVAL);
             }

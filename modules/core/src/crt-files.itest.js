@@ -131,11 +131,12 @@ for (const bits of /** @type {const} */ ([32, 64]))
             ]));
 
         test(`descriptors sized, masked and described: ${title}`, { timeout: 60_000 },
-            t=>agrees(t, bits, wide, { fd: 8, record: 600, mask: 8 }, STRINGS, [
+            t=>agrees(t, bits, wide, { fd: 8, other: 8, record: 600, mask: 8 }, STRINGS, [
                 [EINVAL, '_sopen_dispatch _wsopen_dispatch', 'fresh', O_RDWR_CREAT, 0x40, 0xff,
                     'fd', 1],
                 [0, '_sopen_dispatch _wsopen_dispatch', 'fresh', O_RDWR_CREAT, 0x40, 0xff, 'fd', 0],
                 [0, '_chsize_s', { of: 'fd' }, 100, ...bits === 32 ? [0] : []],
+                [EINVAL, '_sopen_s _wsopen_s', 'other', 'fresh', O_RDWR_CREAT, 0x40, 0xff],
                 [0, '_commit', { of: 'fd' }],
                 [EBADF, '_chsize_s', 77, 100, ...bits === 32 ? [0] : []],
                 [DWORD, '_commit', 77],

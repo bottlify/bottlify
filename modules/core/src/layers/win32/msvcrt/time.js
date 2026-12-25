@@ -333,9 +333,10 @@ function breakDown(seconds, isdst = 0){
  * out of its range, a day the month has not, or a year before 1900.
  *
  * @param {BrokenDown} tm
+ * @param {'0' | ' '} [day]  What leads a day of the month of one figure.
  * @returns {string | null}
  */
-export function asctime(tm){
+export function asctime(tm, day = '0'){
     if (tm.wday < 0 || tm.wday > 6 || tm.mon < 0 || tm.mon > 11 || tm.year < 0
         || tm.mday < 1 || tm.mday > daysIn(tm.year + 1900, tm.mon)
         || tm.hour < 0 || tm.hour > 23 || tm.min < 0 || tm.min > 59 || tm.sec < 0 || tm.sec > 59)
@@ -346,7 +347,8 @@ export function asctime(tm){
     const digits = [Math.floor(year / 1000), Math.floor(year / 100) % 10,
         Math.floor(year / 10) % 10, year % 10].map(value=>String.fromCharCode(0x30 + value & 0xff))
         .join('');
-    return `${DAYS[tm.wday].slice(0, 3)} ${MONTHS[tm.mon].slice(0, 3)} ${pad(tm.mday)}`
+    return `${DAYS[tm.wday].slice(0, 3)} ${MONTHS[tm.mon].slice(0, 3)} `
+        + String(tm.mday).padStart(2, day)
         + ` ${pad(tm.hour)}:${pad(tm.min)}:${pad(tm.sec)} ${digits}\n`;
 }
 
@@ -1013,17 +1015,17 @@ export function createTimeFunctions(host){
      * two share; null for a time localtime refuses. `WIDE`: _wctime's,
      * UTF-16 into the buffer it shares with _wasctime.
      *
-     * @param {string} sig
+     * @param {'0' | ' '} day @param {string} sig
      * @param {(pointer: number) => ReturnType<typeof localtimeOf>} timeAt
      * @param {typeof NARROW} [form]
      */
-    const textOf = (sig, timeAt, form = NARROW)=>({
+    const textOf = (day, sig, timeAt, form = NARROW)=>({
         sig,
         convention: 'cdecl',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [pointer])=>{
             const tm = wholeAddress(pointer) === 0 ? null : timeAt(pointer);
-            const text = tm ? asctime(tm) : null;
+            const text = tm ? asctime(tm, day) : null;
             if (text === null)
             {
                 fail(EINVAL);
@@ -1038,11 +1040,11 @@ export function createTimeFunctions(host){
     /**
      * The secure ctime and asctime: into a buffer of at least 26 characters.
      *
-     * @param {string} sig
+     * @param {'0' | ' '} day @param {string} sig
      * @param {(pointer: number) => ReturnType<typeof localtimeOf>} timeAt  the time it names
      * @param {typeof NARROW} [form]
      */
-    const textInto = (sig, timeAt, form = NARROW)=>({
+    const textInto = (day, sig, timeAt, form = NARROW)=>({
         sig,
         convention: 'cdecl',
         /** @param {number[]} args */
@@ -1057,7 +1059,7 @@ export function createTimeFunctions(host){
                 return fail(EINVAL);
             }
             const tm = timeAt(pointer);
-            const text = tm ? asctime(tm) : null;
+            const text = tm ? asctime(tm, day) : null;
             if (text === null)
             {
                 return fail(EINVAL);
@@ -1245,6 +1247,50 @@ export function createTimeFunctions(host){
         }
         : {};
 
+    /**
+     * ctime, asctime and their kin, a day of one figure led by a `0`, msvcrt's, or by the space
+     * C asks for, the universal runtime's.
+     *
+     * @param {'0' | ' '} day @returns {Record<string, any>}
+     */
+    const datesTold = day=>{
+        // The bare names' time_t is the process's.
+        const own = pointerSize === 8 ? local64 : local32;
+        return {
+            ctime: textOf(day, 'char *ctime(const time_t *sourceTime)', own),
+            _ctime32: textOf(day, 'char *_ctime32(const __time32_t *sourceTime)', local32),
+            _ctime64: textOf(day, 'char *_ctime64(const __time64_t *sourceTime)', local64),
+            _wctime: textOf(day, 'wchar_t *_wctime(const time_t *sourceTime)', own, WIDE),
+            _wctime32: textOf(day,
+                'wchar_t *_wctime32(const __time32_t *sourceTime)', local32, WIDE),
+            _wctime64: textOf(day,
+                'wchar_t *_wctime64(const __time64_t *sourceTime)', local64, WIDE),
+            _ctime32_s: textInto(day,
+                'errno_t _ctime32_s(char *buffer, size_t numberOfElements, '
+                    + 'const __time32_t *sourceTime)', local32),
+            _ctime64_s: textInto(day,
+                'errno_t _ctime64_s(char *buffer, size_t numberOfElements, '
+                    + 'const __time64_t *sourceTime)',
+                local64),
+            _wctime32_s: textInto(day,
+                'errno_t _wctime32_s(wchar_t *buffer, size_t numberOfElements, '
+                    + 'const __time32_t *sourceTime)', local32, WIDE),
+            _wctime64_s: textInto(day,
+                'errno_t _wctime64_s(wchar_t *buffer, size_t numberOfElements, '
+                    + 'const __time64_t *sourceTime)', local64, WIDE),
+
+            /** Null and EINVAL for a struct it refuses */
+            asctime: textOf(day, 'char *asctime(const struct tm *)', readTm),
+            _wasctime: textOf(day, 'wchar_t *_wasctime(const struct tm *)', readTm, WIDE),
+            asctime_s: textInto(day,
+                'errno_t asctime_s(char *buffer, size_t numberOfElements, const struct tm *)',
+                readTm),
+            _wasctime_s: textInto(day,
+                'errno_t _wasctime_s(wchar_t *buffer, size_t numberOfElements, const struct tm *)',
+                readTm, WIDE),
+        };
+    };
+
     return {
         // A 32-bit runtime's time_t is the 32-bit one.
         ...(difftime32 && difftime64
@@ -1321,34 +1367,7 @@ export function createTimeFunctions(host){
             handler: (/** @type {number[]} */ [block])=>mkgmtime32(block) | 0,
         },
 
-        ctime: textOf('char *ctime(const time_t *sourceTime)', local32),
-        _ctime32: textOf('char *_ctime32(const __time32_t *sourceTime)', local32),
-        _ctime64: textOf('char *_ctime64(const __time64_t *sourceTime)', local64),
-        _wctime: textOf('wchar_t *_wctime(const time_t *sourceTime)', local32, WIDE),
-        _wctime32: textOf('wchar_t *_wctime32(const __time32_t *sourceTime)', local32, WIDE),
-        _wctime64: textOf('wchar_t *_wctime64(const __time64_t *sourceTime)', local64, WIDE),
-        _ctime32_s: textInto(
-            'errno_t _ctime32_s(char *buffer, size_t numberOfElements, '
-                + 'const __time32_t *sourceTime)', local32),
-        _ctime64_s: textInto(
-            'errno_t _ctime64_s(char *buffer, size_t numberOfElements, '
-                + 'const __time64_t *sourceTime)',
-            local64),
-        _wctime32_s: textInto(
-            'errno_t _wctime32_s(wchar_t *buffer, size_t numberOfElements, '
-                + 'const __time32_t *sourceTime)', local32, WIDE),
-        _wctime64_s: textInto(
-            'errno_t _wctime64_s(wchar_t *buffer, size_t numberOfElements, '
-                + 'const __time64_t *sourceTime)', local64, WIDE),
-
-        /** Null and EINVAL for a struct it refuses */
-        asctime: textOf('char *asctime(const struct tm *)', readTm),
-        _wasctime: textOf('wchar_t *_wasctime(const struct tm *)', readTm, WIDE),
-        asctime_s: textInto(
-            'errno_t asctime_s(char *buffer, size_t numberOfElements, const struct tm *)', readTm),
-        _wasctime_s: textInto(
-            'errno_t _wasctime_s(wchar_t *buffer, size_t numberOfElements, const struct tm *)',
-            readTm, WIDE),
+        ...datesTold('0'),
 
         /**
          * A result that does not fit is not truncated: the buffer is left
@@ -1381,6 +1400,7 @@ export function createTimeFunctions(host){
 
         // The universal runtime's, which knows C99's conversions too.
         [STANDARD_TIME_FORMATS]: {
+            ...datesTold(' '),
             strftime: strftimeEntry(
                 'size_t strftime(char *dest, size_t max, const char *format, '
                     + 'const struct tm *broken)',
@@ -1559,8 +1579,6 @@ export function createTimeFunctions(host){
                 'struct tm *localtime(const time_t *sourceTime)',
                 time64At, localtimeOf),
             gmtime: intoStatic('struct tm *gmtime(const time_t *sourceTime)', time64At, gmtime64),
-            ctime: textOf('char *ctime(const time_t *sourceTime)', local64),
-            _wctime: textOf('wchar_t *_wctime(const time_t *sourceTime)', local64, WIDE),
             _ftime: timeb('void _ftime(struct _timeb *result)', true),
             ...difftime64 ? { difftime: difftime64 } : {},
             ...host.setRegisters ? {

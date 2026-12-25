@@ -12,6 +12,7 @@ import { fakeHandles, fakeMemory, fakeVolume } from './harness.test.js';
 import { guestWindow } from './guest-window.fixture.js';
 import { heapGuest } from '../common/guest.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
+import { EEXIST, EINVAL } from './globals.js';
 
 // The volume fake lives with the rest of the harness; other layers' tests
 // import it from here.
@@ -95,6 +96,26 @@ test('a file that is not there is null to open for reading, and made to open for
     assert.equal(fns.ftell.handler([again]), 10);
     fns.fclose.handler([again]);
     assert.equal(String.fromCharCode(...files.files['C:\\new.txt']), 'hellohello');
+});
+
+test('x makes a file that must not be there, and goes with a w alone', ()=>{
+    const { memory, files, fns, errno } = build();
+    const path = memory.put('C:\\new.txt');
+    const open = (/** @type {string} */ mode)=>fns.fopen.handler([path, memory.put(mode)]);
+    for (const mode of ['wx', 'w+x', 'wbx'])
+    {
+        const stream = open(mode);
+        assert.notEqual(stream, 0, mode);
+        fns.fclose.handler([stream]);
+        assert.equal(open(mode), 0, `${mode} over a file`);
+        assert.equal(errno.at(-1), EEXIST);
+        delete files.files['C:\\new.txt'];
+    }
+    for (const mode of ['rx', 'ax', 'xw'])
+    {
+        assert.equal(open(mode), 0, mode);
+        assert.equal(errno.at(-1), EINVAL);
+    }
 });
 
 test('a temporary file is in the root of the drive, not in the program\'s folder', ()=>{
@@ -258,7 +279,6 @@ test('fopen and fclose say why they failed in errno', ()=>{
     // tests, test_fopen_fclose_fcloseall).
     const { memory, fns, errno } = build();
     const ENOENT = 2;
-    const EINVAL = 22;
 
     assert.equal(fns.fopen.handler([memory.put('C:\\none.txt'), memory.put('r')]), 0);
     assert.deepEqual(errno.splice(0), [ENOENT]);
@@ -597,7 +617,6 @@ test('fgetpos and fsetpos refuse a null argument, and fsetpos a position before 
     const { memory, fns, open, errno } = runtime({ 'C:\\data.bin': 'abc' });
     const file = open('C:\\data.bin', 'rb');
     const pos = memory.allocate(8);
-    const EINVAL = 22;
 
     assert.notEqual(fns.fgetpos.handler([file, 0]), 0);
     assert.notEqual(fns.fgetpos.handler([0, pos]), 0);

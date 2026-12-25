@@ -140,13 +140,14 @@ const CCS = new Map([['unicode', O_WTEXT], ['utf-8', O_U8TEXT], ['utf-16le', O_U
  * The mode string, read as the runtime reads it: the first letter says what,
  * `+` widens it, and `b` or `t` names the translation; neither leaves it to
  * the runtime's `_fmode`. `D` makes the file temporary, removed when the
- * stream closes. After a comma, `ccs=` names a Unicode translation --
+ * stream closes. `x` after a `w` is C11's: the file must not be there; elsewhere it
+ * is no mode. After a comma, `ccs=` names a Unicode translation --
  * UNICODE, UTF-8 or UTF-16LE -- which `b` overrides (Wine's msvcrt
  * test_fopen_s); anything else there makes it no mode at all.
  *
  * @param {string} mode
  * @returns {{ read: boolean, write: boolean, create: boolean, truncate: boolean,
- *            append: boolean, flags: number, text: boolean | null,
+ *            append: boolean, exclusive?: boolean, flags: number, text: boolean | null,
  *            temporary: boolean, sequential: boolean, unicode: number } | null}
  */
 function parseMode(mode){
@@ -164,13 +165,18 @@ function parseMode(mode){
     // 'S' asks for sequential access and 'R' for random; the first said wins.
     const sequential = /[SR]/.exec(rest)?.[0] === 'S';
     const unicode = text === false ? 0 : ccs;
+    const exclusive = rest.includes('x');
+    if (exclusive && mode[0] !== 'w')
+    {
+        return null;
+    }
     switch (mode[0]){
         case 'r':
             return { read: true, write: plus, create: false, truncate: false, append: false,
                 flags: plus ? IORW : IOREAD, text, temporary, sequential, unicode };
         case 'w':
             return { read: plus, write: true, create: true, truncate: true, append: false,
-                flags: plus ? IORW : IOWRT, text, temporary, sequential, unicode };
+                exclusive, flags: plus ? IORW : IOWRT, text, temporary, sequential, unicode };
         case 'a':
             return { read: plus, write: true, create: true, truncate: false, append: true,
                 flags: plus ? IORW : IOWRT, text, temporary, sequential, unicode };
