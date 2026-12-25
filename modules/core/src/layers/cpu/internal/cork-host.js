@@ -105,11 +105,12 @@ const PAGE_HELD = PAGE_INACCESSIBLE | PAGE_NO_EXECUTE;
 const RUN_WHOLE = 0;
 const RUN_AWAY = 1;
 const RUN_LEFT = 2;
-/** How often a run some page of which was away is asked whether all are there. */
+/** How often a run some page of which was away is asked whether all are there, and granted. */
 const GATHER_MS = 1000;
 /** The vector a region leaves with before an instruction it would fault at or store into code
  * by (`HELD` in cork's emit/memory.js). */
 const LEFT_HELD = 1;
+const GATHERED_MOST = 4;
 /** Of the homes others have, the pieces a report names. */
 const LARGEST_KEPT = 8;
 /** Why a process's code leaves its run (`leftFor`): a host mapped a frame past it, unless this
@@ -3127,22 +3128,20 @@ export function createCorkHost(config){
             runtime.runTop?.(top * 0x10000);
         }
     };
-    /** When a page of the run was last found away, and whether it stays so for good. */
+    /** When a page of the run was last found away, and how often none was again. */
     let awaySince = 0;
-    let awayForGood = false;
+    let gathered = 0;
     /**
-     * Has the run read without a look at its pages again, where all of it has come back: once, and
-     * not where one was ever put out for want of RAM. Such a run puts out more, and as a page
-     * goes all the code that looks at none is made anew.
+     * Has the run read without a look at its pages again, where all of it has come back: asked
+     * once a second and granted a few times, as each change has its code translated anew.
      */
     const gatherRun = ()=>{
-        if (runSeen !== RUN_AWAY || awayForGood || executor !== 0 || now() - awaySince < GATHER_MS)
+        if (runSeen === RUN_AWAY && executor === 0 && gathered < GATHERED_MOST
+            && now() - awaySince >= GATHER_MS)
         {
-            return;
+            awaySince = now();
+            gathered += /** @type {NonNullable<typeof frames>} */ (frames).becomeWhole() ? 1 : 0;
         }
-        const opened = /** @type {NonNullable<typeof frames>} */ (frames);
-        awaySince = now();
-        awayForGood = opened.figures().evictions > 0 || opened.becomeWhole();
     };
     /**
      * Has the translator read the space's run as it may be read now: whether that changed

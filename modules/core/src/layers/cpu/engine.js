@@ -938,7 +938,7 @@ export function engineContractProblem(engineModule, url){
  * @property {() => void} [readsFaulted]  The program faulted on a page it cannot reach: translated
  *     reads test their pages from now on (`checkReads` left unset).
  * @property {() => void} [runWhole]  Every frame mapped in the space's run has its memory and
- *     keeps it: reads translated from here on test no page until `readsFaulted`.
+ *     keeps it: translated reads test no page until `readsFaulted`.
  * @property {() => void} [runHoled]  A page of the space's run may be away: its reads test their
  *     pages until `runWhole` is told again.
  * @property {(bytes: number) => void} [runTop]  How many of its bytes the space's run holds now:

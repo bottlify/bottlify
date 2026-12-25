@@ -340,9 +340,8 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
             flatPageClosed();
         }
     };
-    /** Everything mapped in the run has its memory, and will: what is made from here on tests no
-     * page. What was made before the first word of it goes; what tests them since a page was
-     * away is right still, and stays: made again, a game's whole code was. */
+    /** Everything mapped in the run has its memory, and will: the regions that test their
+     * reads or the stack for it go. */
     const runWhole = ()=>{
         if (!holed)
         {
@@ -350,11 +349,8 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
         }
         holed = false;
         const { holed: gone } = counts.readSwitchesBy;
-        if (gone.switched > 0)
-        {
-            gone.returned++;
-        }
-        else if (!mapped)
+        gone.returned += gone.switched > 0 ? 1 : 0;
+        if (!mapped)
         {
             dropWhere(record=>!readsChecked && !record.wrapped || record.loose !== loose);
         }
