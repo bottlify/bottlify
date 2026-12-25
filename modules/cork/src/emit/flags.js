@@ -108,8 +108,10 @@ export const I64 = Object.freeze({
 const SIGN_64 = 1n << 63n;
 
 /** The sign bit and the mask by width code. */
-const SIGN_BITS = [0x80, 0x8000, 0x80000000];
-const MASKS = [0xff, 0xffff, 0xffffffff];
+// Signed, as an i32 constant is written: past 2^31 a number read out of the list is one made
+// on the heap at each read.
+const SIGN_BITS = [0x80, 0x8000, 0x80000000 | 0];
+const MASKS = [0xff, 0xffff, -1];
 
 /**
  * The locals a region function keeps the record in, by index; the emitter
