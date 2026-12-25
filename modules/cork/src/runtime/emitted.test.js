@@ -355,6 +355,8 @@ const EMITTED = {
     302: '33c0b4116ae1d266',
     // Where the flags are known dead past a way out, of the record its kind alone is stored: none.
     303: '5eea88a9f0419b96',
+    // At 64 bits too a way out stores what a way to it wrote, and the record waits in the block.
+    304: '22aca5e57ac6a233',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */
@@ -428,6 +430,13 @@ function digest(){
         code: [0x48, 0x8d, 0x15, 0x19, 0, 0, 0, 0x83, 0xe1, 0x01, 0x48, 0x63, 0x0c, 0x8a, 0x48,
             0x01, 0xd1, 0xff, 0xe1, 0xff, 0xc0, 0xf4, 0xff, 0xc0, 0xf4, 0, 0, 0, 0, 0, 0, 0,
             0xf3, 0xff, 0xff, 0xff, 0xf6, 0xff, 0xff, 0xff] }).wasm);
+    // Long mode's calls as wasm calls, an upper register and the flags written on one way to
+    // the call alone: test rax, rax; jz C; mov r12, rbx; sub rbx, rcx; C: call F; add r12, rax;
+    // ret; F: ret.
+    hash.update('paths64:').update(regionModule({ at: 0x1000, bits: 64, hostFeatures: FEATURES,
+        hash: true, callReturn: true, looseStacks: true,
+        code: [0x48, 0x85, 0xc0, 0x74, 0x06, 0x49, 0x89, 0xdc, 0x48, 0x29, 0xcb, 0xe8, 4, 0, 0, 0,
+            0x49, 0x01, 0xc4, 0xc3, 0xc3] }).wasm);
     // A direct call to an import thunk, formed as the call through its slot (`thunkCall`):
     // call 0x1010; hlt; at 0x1010 jmp [0x1100], whose slot names 0x1200: mov eax, [ecx+8]; ret.
     // Formed in from the slot, and with a callee too large to form in, as a wasm call.

@@ -14,7 +14,7 @@ import assert from 'node:assert/strict';
 import { memoryTranslationStore } from './cache.js';
 import { formOptionsOf, formingKey } from './form-options.js';
 import { runtimeSettings } from './settings.js';
-import { REGION_BLOCKS } from '../region.js';
+import { EXIT_KINDS, REGION_BLOCKS } from '../region.js';
 import { machine, translateUntil } from '../testing/seeded-pieces.js';
 
 const CODE = 0x2000;
@@ -111,4 +111,20 @@ test('a key says in a few letters that a host has functions of its own', ()=>{
     assert.ok(keyOf(own).length < 32, keyOf(own));
     assert.notEqual(keyOf(own), keyOf(own.slice(1)));
     assert.equal(keyOf(own), keyOf(own.map(one=>({ ...one }))));
+});
+
+test('long mode\'s ways out share as many groups of stores as the engine has them, and a record'
+    + ' of another number is another key', ()=>{
+    const layout = /** @type {any} */ ({ bits: 64 });
+    const of = (/** @type {object} */ config)=>{
+        const options = formOptionsOf(runtimeSettings(config), layout);
+        return { kinds: options.exitKinds, key: formingKey(options, layout) };
+    };
+    const [usual, safari, asked] = [{}, { engine: 'JavaScriptCore' },
+        { engine: 'JavaScriptCore', longExitKinds: 5 }].map(of);
+    assert.deepEqual([usual.kinds, safari.kinds, asked.kinds], [EXIT_KINDS, 2, 5]);
+    assert.equal(usual.key, '');
+    assert.equal(new Set([usual, safari, asked].map(({ key })=>key)).size, 3);
+    assert.equal('exitKinds' in formOptionsOf(runtimeSettings({}),
+        /** @type {any} */ ({ bits: 32 })), false, 'a 32-bit region has the one number');
 });

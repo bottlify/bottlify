@@ -21,7 +21,7 @@
 import { digestOfText } from '../hash.js';
 import { emitRegion, finishModule, prepareModule } from '../emit/region.js';
 import { DecodeWorkspace } from '../decode/decoder.js';
-import { formRegion, formShared, formationOf, formedWith } from '../region.js';
+import { EXIT_KINDS, formRegion, formShared, formationOf, formedWith } from '../region.js';
 import { ModuleBuilder } from '../wasm/encoder.js';
 import { RowWriter } from './batch-rows.js';
 import { FIRST_CALL_BYTES, copiesOf } from './compiled-ahead.js';
@@ -68,7 +68,8 @@ function contextKey(layout, features, options, leaveOut){
         options.looseStacks === true,
         options.checkReads === true, options.flat === true, options.expansion != null,
         options.crossTailCalls !== false, [...leaveOut].sort(),
-        ...options.watchWrites ? ['watchWrites'] : []])
+        ...options.watchWrites ? ['watchWrites'] : [],
+        ...(options.exitKinds ?? EXIT_KINDS) !== EXIT_KINDS ? [`kinds${options.exitKinds}`] : []])
         + (options.checkTransfers ? '/' + TRANSFER_CHECKS_VARIANT : '');
 }
 
@@ -111,6 +112,7 @@ function optionsOf(text){
  *     precise?: boolean, profileCalls?: boolean, resume?: boolean,
  *     atomic?: boolean,
  *     callReturn?: boolean, crossTailCalls?: boolean, firstCallBytes?: number,
+ *     exitKinds?: number,
  *     looseStacks?: boolean, checkReads?: boolean, flat?: boolean, watchWrites?: boolean,
  *     memory?: { shared?: boolean, maxPages?: number },
  *     expansion?: import('../emit/region.js').ExpansionNote | null,
@@ -193,6 +195,7 @@ function emitJobs(count, jobAt, layout, features, options, replay = undefined){
         watchWrites: options.watchWrites === true,
         flat: options.flat === true,
         crossTailCalls: options.crossTailCalls !== false,
+        exitKinds: options.exitKinds,
         leaveOut,
         expansion: options.expansion ?? null,
         ...(options.trapPort === undefined ? {} : { trapPort: options.trapPort }),

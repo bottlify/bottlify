@@ -161,9 +161,9 @@ for (const bits of /** @type {const} */ ([32, 64]))
                 return ops.slice(call).filter(({ op, value = 0 })=>(op === 0x28 || op === 0x29)
                     && value >= at && value < at + 32).length;
             };
-            // At 32 bits `cin` alone: the way out at hlt stores it beside a `sub`'s record,
-            // which has no use for it.
-            assert.equal(reloads([]), bits === 32 ? 1 : 0);
+            // `cin` alone: the way out at hlt stores it beside a `sub`'s record, which has no
+            // use for it.
+            assert.equal(reloads([]), 1);
             assert.ok(reloads([0x11, 0xd8]) > 0, 'adc eax, ebx reads the carry the callee left');
         });
 }

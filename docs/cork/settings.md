@@ -128,6 +128,7 @@ default is the product's.
 | `volatileWindowMs` | 100 | The window those writes are counted in. |
 | `volatileHoldMs` | 2000 | How long a page is left to the interpreter, twice as long each time it is left again. |
 | `maxRegionBlocks` | 128 | Blocks of the largest region. |
+| `longExitKinds` | 8 | In long mode, the groups of stores a region's ways out share, each way taking the least that holds what it needs: fewer are less wasm and more stores. |
 | `leafBytes` | 512 | Bytes of a leaf callee formed in. |
 | `coldReach` | 4096 | Bytes a callee's conditional branch may reach and still be followed; a farther one is a way out to cold code, not part of the callee (0: every branch followed). |
 | `reformWait` | 2^16 | Translated instructions from a region's first forming again for its calls to the next, four times as many from each to the one after; its calls due meanwhile are formed in together (0: each as it is due). |
