@@ -1085,6 +1085,11 @@ for (const bits of /** @type {const} */ ([32, 64]))
         // The frame beside it, at its home, was let go of with it: no page of either stays pinned.
         assert.equal(h.frames().release(data, 0x1000), false);
         assert.equal(h.frames().release(data + 0x10000, 0x1000), false);
+        // Pinned, a frame given back stayed as it was, and the next block found its bytes.
+        h.unback(data, data + 0x20000);
+        h.frames().settle();
+        assert.equal(h.back(data, data + 0x20000), true);
+        assert.deepEqual([...h.readPhysical(data, 2)], [0, 0]);
     });
 }
 
@@ -2680,7 +2685,8 @@ test('an access to a page held again each time it is let go of is a fault after 
     h.runSlice(1000);
     assert.equal(asked, 20);
     assert.equal(h.fault()?.address, 0x200000);
-    assert.match(lost.join(), /page 0x200000 was held again each time/);
+    assert.equal(lost.length, 1, lost.join('; '));
+    assert.match(lost[0], /page 0x200000 was held again each time/);
 });
 
 test('an ask of another executor the handler puts off is asked again at the guest\'s next back'
@@ -4746,7 +4752,8 @@ test('aligned and block writes keep their byte count past four gigabytes', async
     assert.ok(bytes < 16, `${bytes} bytes a pair of stores`);
 });
 
-test('the translator is told whether the browser keeps one code for a module\'s bytes', t=>{
+test('the translator is told whether the browser keeps one code for a module\'s bytes, and of'
+    + ' JavaScriptCore by name', t=>{
     const told = (/** @type {string} */ agent)=>{
         t.mock.getter(globalThis, 'navigator', ()=>({ userAgent: agent }));
         /** @type {any} */
@@ -4756,11 +4763,33 @@ test('the translator is told whether the browser keeps one code for a module\'s 
             return engine.createEngine(env);
         } } });
         t.mock.restoreAll();
-        return config.codeByBytes;
+        return [config.codeByBytes, config.engine];
     };
-    assert.equal(told('Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko)'
-        + ' Chrome/140.0.0.0 Safari/537.36'), true);
-    assert.equal(told('Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15'
-        + ' (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1'), false);
-    assert.equal(told('Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0'), false);
+    assert.deepEqual(told('Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko)'
+        + ' Chrome/140.0.0.0 Safari/537.36'), [true, undefined]);
+    assert.deepEqual(told('Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15'
+        + ' (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1'), [false, 'JavaScriptCore']);
+    assert.deepEqual(told('Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0'),
+        [false, undefined]);
+});
+
+test('a program that runs untranslated for a while is told of, one translated is not', async()=>{
+    // L: inc eax; jmp L
+    const LOOP = Uint8Array.of(0x40, 0xeb, 0xfd);
+    for (const translate of [false, true])
+    {
+        const h = host({ cork: { timings: true, translate } });
+        h.writePhysical(0x20000, LOOP);
+        h.writeReg32('eip', 0x20000);
+        h.runSlice(1);
+        h.cork().noteHot(0x20000, 0);
+        await h.cork().translatePending();
+        for (const began = performance.now(); performance.now() - began < 200;)
+        {
+            h.runSlice(100_000);
+        }
+        const { stretches } = /** @type {any} */ (h.corkDiagnostics());
+        assert.equal(stretches.length, translate ? 0 : 1);
+        assert.ok(translate || stretches[0].ms >= 100 && stretches[0].interpreted > 1000);
+    }
 });

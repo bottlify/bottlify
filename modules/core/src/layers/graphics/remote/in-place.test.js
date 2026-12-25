@@ -14,10 +14,10 @@ import { createBorrower, createLender } from './lending.js';
 import { lendingOver } from './lending.fixture.js';
 import { createWriteStamps } from './write-stamps.js';
 import { createPort, verifyGuestRange } from '../../../system/port.js';
+import { liesIn } from '../../../system/buffer-now.js';
 import { GuestSpan } from '../internal/guest-span.js';
 import { GL } from '../opengl/constants.js';
 import { indexBounds } from '../opengl/gpu-layout.js';
-import { liesIn } from '../../../system/buffer-now.js';
 
 /**
  * A RAM of `length` bytes whose first byte is guest address `base` in a run's memory,

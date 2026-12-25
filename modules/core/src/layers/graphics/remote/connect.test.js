@@ -521,7 +521,7 @@ test('on the run\'s link a frame read back comes as its place in the run\'s memo
 });
 
 test('on the run\'s link the worker\'s GPU lost, a frame refused and one unshown are each a loss'
-    + ' here', async()=>{
+    + ' here, an answer owed for long a word', async()=>{
     const worker = fakeWorker();
     const linked = linkedWorker();
     /** @type {any[][]} */
@@ -532,11 +532,13 @@ test('on the run\'s link the worker\'s GPU lost, a frame refused and one unshown
     try
     {
         linked.worker.tell('display', 'unshown', ['a frame of 64 bytes found no room']);
+        linked.worker.tell('display', 'late', ['the GPU has owed a pipeline for 5 s']);
         linked.worker.tell('display', 'refused', ['Invalid CommandBuffer', 256]);
         linked.worker.tell('display', 'lost', ['unknown', 'the adapter went away', ['buffer 1']]);
         linked.link.link.pump();
         assert.deepEqual(said, [
             ['graphics', 'a frame of 64 bytes found no room', 'loss'],
+            ['graphics', 'the GPU has owed a pipeline for 5 s'],
             ['graphics', 'the GPU refused a frame: Invalid CommandBuffer (x256)', 'loss'],
             ['graphics', 'the GPU device was lost (unknown): the adapter went away; last made:'
                 + ' buffer 1', 'loss'],

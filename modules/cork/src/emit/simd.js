@@ -1446,15 +1446,18 @@ function emitExtension(e, instruction, flagsLive){
         }
         case 'pextrb': case 'pextrw': case 'pextrd': case 'extractps':
         {
-            const size = op === 'pextrb' ? 1 : op === 'pextrw' ? 2 : 4;
+            // pextrd of a quadword is pextrq, as pinsrd below is pinsrq.
+            const size = op === 'pextrb' ? 1 : op === 'pextrw' ? 2
+                : op === 'pextrd' ? dst.size : 4;
             const lane = /** @type {number} */ (imm.value) & (16 / size - 1);
             const extract = size === 1 ? SIMD.i8x16ExtractLaneU : size === 2
-                ? SIMD.i16x8ExtractLaneU : SIMD.i32x4ExtractLane;
+                ? SIMD.i16x8ExtractLaneU : size === 8 ? SIMD.i64x2ExtractLane
+                    : SIMD.i32x4ExtractLane;
             if (dst.kind === 'reg')
             {
                 readV(e, src, 16);
                 laneOp(extract, lane);
-                writeReg(e, /** @type {number} */ (dst.reg), 4, false);
+                writeReg(e, /** @type {number} */ (dst.reg), size === 8 ? 8 : 4, false);
                 return true;
             }
             prepareAddress(e, dst, true);
@@ -1462,17 +1465,19 @@ function emitExtension(e, instruction, flagsLive){
             b.localGet(Local.addr);
             readV(e, src, 16);
             b.simdMem(size === 1 ? SIMD.store8Lane : size === 2 ? SIMD.store16Lane
-                : SIMD.store32Lane, { ...ram(e), align: 0, lane });
+                : size === 8 ? SIMD.store64Lane : SIMD.store32Lane,
+            { ...ram(e), align: 0, lane });
             return true;
         }
         case 'pinsrb': case 'pinsrd':
         {
-            const size = op === 'pinsrb' ? 1 : 4;
+            const size = op === 'pinsrb' ? 1 : src.size;
             const lane = /** @type {number} */ (imm.value) & (16 / size - 1);
             prepareAddress(e, src);
             readV(e, dst, 16);
             readOp(e, src);
-            laneOp(size === 1 ? SIMD.i8x16ReplaceLane : SIMD.i32x4ReplaceLane, lane);
+            laneOp(size === 1 ? SIMD.i8x16ReplaceLane : size === 8 ? SIMD.i64x2ReplaceLane
+                : SIMD.i32x4ReplaceLane, lane);
             writeV(e, dst, null);
             return true;
         }
@@ -1745,7 +1750,8 @@ function stringCompare(e, instruction, flagsLive){
 // --- operand access ---
 
 /** The SSE instructions whose 16-byte memory operand need not be aligned. */
-const UNALIGNED = new Set(['movups', 'movupd', 'movdqu', 'lddqu']);
+const UNALIGNED = new Set(['movups', 'movupd', 'movdqu', 'lddqu', 'pcmpestri', 'pcmpestrm',
+    'pcmpistri', 'pcmpistrm']);
 
 /**
  * Computes a memory operand's address into `addr` (`prepare`, long mode's

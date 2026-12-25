@@ -188,6 +188,7 @@ const OWN_CODE = {
     'MSI.dll': {
         code: ()=>together(
             import('./msi/functions.js'),
+            import('./msi/machine.js'),
             import('./msi/ordinals.js')),
         ordinals: (/** @type {any} */ code)=>code.MSI_ORDINALS,
     },

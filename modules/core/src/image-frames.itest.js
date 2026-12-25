@@ -94,6 +94,99 @@ for (const seed of [2, 3])
         });
 }
 
+test('each executor tells its runtime of an image by one word, gone with the image', async()=>{
+    const { file } = syntheticImage(2);
+    const image = parsePe(file, { wide: true });
+    const base = 0x40000000;
+    const { length } = layOutWhole(file, base);
+    const run = await createMemory({ memory: { hot: RAM } });
+    /** @type {Set<string>} */
+    const cold = new Set();
+    const { cacheSpace: blocks, commit } = blocksOf(file, cold);
+    /** @type {any[]} */
+    const opened = [];
+    const cacheSpace = (/** @type {string} */ name, /** @type {any} */ options)=>{
+        opened.push([name, options]);
+        return { ...blocks(), look: ()=>null, put: ()=>true };
+    };
+    const first = host({ run, cacheSpace, warmBody: ()=>false,
+        cacheIndex: ()=>({ memory: run.memory, root: 64 }) });
+    const other = host({ run, cacheSpace, executor: 1, ...first.makeRoomFor(1),
+        cacheIndex: ()=>({ memory: run.memory, root: 64 }) });
+    /** @type {any[]} */
+    const [here, there] = [[], []];
+    first.cork().imageMapped = (/** @type {any} */ told)=>here.push(told);
+    other.cork().imageMapped = (/** @type {any} */ told)=>there.push(told);
+    const place = { space: 'blocks', prefix: 'f/', firstBlock: 0, blockSize: BLOCK,
+        size: file.length };
+    const layout = imageLayout(image, base, file.length);
+    const map = (/** @type {boolean} */ whole)=>{
+        assert.equal(first.mapFile(base, base + length, { layout, place }, whole), true);
+        other.readPhysical(base, 16);
+    };
+    map(true);
+    const [one, seen] = [here[0], there[0]];
+    assert.deepEqual([one.from, one.end, one.place], [base, base + layout.size, place]);
+    assert.deepEqual([seen.from, seen.end, seen.place, seen.bring],
+        [base, base + layout.size, place, undefined], 'only the process\'s has it scanned');
+    assert.ok(opened.some(([name, options])=>name === 'code-maps' && options.disk === 'kept'));
+    Atomics.store(seen.words, seen.at, 1);
+    assert.equal(Atomics.load(one.words, one.at), 1, 'one word for both');
+    cold.add('f/1');
+    const came = one.bring('f/1');
+    commit('f/1');
+    assert.equal(await came, true, 'a block another thread fetches is waited for');
+    // The last frame of it, its word still held: what the image left is no other's.
+    const frames = Math.ceil(length / 0x10000);
+    first.unback(base, base + frames * 0x10000);
+    assert.deepEqual([one.live(), seen.live()], [false, false]);
+    map(true);
+    assert.equal(Atomics.load(here[1].words, here[1].at), 0, 'nothing known of the next');
+    assert.deepEqual([one.live(), here[1].live(), there[1].live()], [false, true, true]);
+    first.unback(base, base + frames * 0x10000);
+    map(false);
+    assert.equal(here.length, 2, 'a view of a file is no image that runs');
+});
+
+test('a frame of an image is told apart as it is made the program\'s, by any executor', async()=>{
+    const { file } = syntheticImage(2);
+    const image = parsePe(file, { wide: true });
+    const base = 0x40000000;
+    const run = await createMemory({ memory: { hot: RAM } });
+    const { cacheSpace } = blocksOf(file);
+    const first = host({ run, cacheSpace });
+    const other = host({ run, cacheSpace, executor: 1, ...first.makeRoomFor(1) });
+    /** @type {any} */
+    let told;
+    first.cork().imageMapped = (/** @type {any} */ one)=>{
+        told = one;
+    };
+    // Six frames of the file, the last of them writable from the start.
+    const size = 0x60000;
+    const layout = { ...imageLayout(image, base, file.length), size, delta: 0,
+        relocations: null, imageBaseAt: -1, runs: /** @type {[number, number, number][]} */ (
+            [[0, 0, Math.min(size, file.length)]]),
+        writable: /** @type {[number, number][]} */ ([[0x50000, 0x60000]]) };
+    const map = ()=>assert.equal(first.mapFile(base, base + size, { layout,
+        place: { space: 'blocks', prefix: 'f/', firstBlock: 0, blockSize: BLOCK,
+            size: file.length } }, true), true);
+    const changed = ()=>Array.from({ length: 6 }, (_, frame)=>{
+        const at = base / 0x10000 + frame;
+        return Number(Atomics.load(told.changed, at >>> 5)) >>> (at & 31) & 1;
+    });
+    map();
+    first.readPhysical(base, size);
+    other.readPhysical(base, size);
+    assert.deepEqual(changed(), [0, 0, 0, 0, 0, 1], 'read, it is the file\'s still');
+    first.own(base + 0x11000, base + 0x12000);
+    assert.deepEqual(changed(), [0, 1, 0, 0, 0, 1], 'made writable, before any write');
+    other.writePhysical(base + 0x30010, Uint8Array.of(1));
+    assert.deepEqual(changed(), [0, 1, 0, 1, 0, 1], 'written by the other executor\'s host');
+    first.unback(base, base + size);
+    map();
+    assert.deepEqual(changed(), [0, 0, 0, 0, 0, 1], 'another image there begins anew');
+});
+
 // The image's relocations gone cold in the run's cache when another executor first
 // faults a frame of it: brought back through the process (`warmBody`), as any cold
 // block of the image is. The executor threw "the relocations of the image are not here
@@ -242,25 +335,35 @@ for (const seed of [2, 3])
 // A frame a program's own access touches while every page of the run is taken: the slice ends and
 // its thread waits, others running meanwhile; it goes on once a page came. One that never comes is
 // a loss said and the access's fault, not a wait for ever.
-for (const { comes, executor } of [{ comes: true, executor: 0 }, { comes: false, executor: 0 },
-    { comes: false, executor: 1 }])
+// A program that handles the fault, by its own code or by none, has the page if one came since.
+for (const { comes, executor, handled = null } of [{ comes: true, executor: 0 },
+    { comes: false, executor: 0 }, { comes: false, executor: 1 },
+    ...[0, 1].flatMap(on=>[0x20000n, 0x20100n].map(to=>
+        ({ comes: false, executor: on, handled: to })))])
 {
     test(`a program's access that finds no page for its frame waits for one${comes ? ''
-        : ', not for ever'}, executor ${executor}`, async()=>{
+        : ', not for ever'}, executor ${executor}${handled === null ? ''
+        : `, the fault handled at 0x${handled.toString(16)}`}`, async()=>{
         const { file } = syntheticImage(3);
         const base = 0x40000000;
         const layout = imageLayout(parsePe(file, { wide: true }), base, file.length);
         const run = await createMemory({ memory: { hot: RAM } });
         /** @type {string[]} */
         const losses = [];
+        /** Each wait of a second or more says once that the run stands. @type {string[]} */
+        const stands = [];
         const first = host({ run, cacheSpace: blocksOf(file, new Set()).cacheSpace, bits: 64,
-            space: 2 ** 34, onLoss: (/** @type {string} */ detail)=>losses.push(detail) });
+            space: 2 ** 34, onLoss: (/** @type {string} */ detail)=>losses.push(detail),
+            onStands: (/** @type {string} */ detail)=>stands.push(detail) });
         const end = base + Math.ceil(layout.size / 0x10000) * 0x10000;
         assert.equal(first.mapFile(base, end, { layout, place: { space: 'blocks', prefix: 'f/',
             firstBlock: 0, blockSize: BLOCK, size: file.length } }, true), true);
         assert.equal(first.back(0x20000, 0x30000), true, 'the code frame');
         // mov eax, [base + 0x40]; hlt
         first.writePhysical(0x20000, Uint8Array.of(0x8b, 0x04, 0x25, 0x40, 0, 0, 0x40, 0xf4));
+        // Three nops, and the access again.
+        first.writePhysical(0x20100, Uint8Array.of(0x90, 0x90, 0x90, 0xe9, 0xf8, 0xfe, 0xff,
+            0xff)); // jmp 0x20000
         first.writeReg64('rip', 0x20000n);
         // Its own tables are had before the pages are taken.
         const room = executor === 0 ? null : first.makeRoomFor(executor);
@@ -280,8 +383,17 @@ for (const { comes, executor } of [{ comes: true, executor: 0 }, { comes: false,
         // An executor of its own thread has nothing else to run: it stands and waits.
         const runs = executor === 0 ? first : host({ run, bits: 64, space: 2 ** 34,
             cacheSpace: blocksOf(file, new Set()).cacheSpace, executor, ...room,
-            onLoss: (/** @type {string} */ detail)=>losses.push(detail) });
+            onLoss: (/** @type {string} */ detail)=>losses.push(detail),
+            onStands: (/** @type {string} */ detail)=>stands.push(detail) });
         runs.writeReg64('rip', 0x20000n);
+        if (handled !== null)
+        {
+            runs.onFault(()=>{
+                taken.splice(0).forEach(at=>run.give(at));
+                runs.writeReg64('rip', handled);
+                return true;
+            });
+        }
         let parked = 0;
         while (!runs.halted() && runs.fault() === null && performance.now() - from < 60_000)
         {
@@ -297,16 +409,18 @@ for (const { comes, executor } of [{ comes: true, executor: 0 }, { comes: false,
                 await coming;
             }
         }
-        assert.ok(executor === 1 ? performance.now() - from >= 9000 : parked >= 2,
-            `it waited, parked ${parked} times`);
-        assert.equal(runs.fault() === null, comes);
+        assert.ok(comes || performance.now() - from >= 9000, 'it waited');
+        assert.equal(stands.length, comes ? 0 : 1, `one wait: ${stands.join('; ')}`);
+        assert.ok(executor === 1 || parked >= 2, `parked ${parked} times`);
+        const had = comes || handled !== null;
+        assert.equal(runs.fault() === null, had);
         assert.equal(losses.length, comes ? 0 : 1, losses.join('; '));
-        if (comes)
+        if (had)
         {
-            assert.equal(first.readReg32('eax'), new DataView(layOutWhole(file, base).buffer)
+            assert.equal(runs.readReg32('eax'), new DataView(layOutWhole(file, base).buffer)
                 .getUint32(0x40, true), 'the image as it is laid out');
         }
-        else
+        if (!comes)
         {
             assert.match(losses[0], /no page|brought back/);
         }

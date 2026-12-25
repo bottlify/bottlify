@@ -190,6 +190,7 @@ export function createRelink(state){
             return false;
         }
         adopting = rt.relinkedElsewhere(waiting, store).then(({ waiting: moved, left })=>{
+            rt.stretches?.event(`${moved.length} regions to modules another executor relinked`);
             if (moved.length > 0)
             {
                 rt.publishLater(moved);
@@ -346,8 +347,10 @@ export function createRelink(state){
         || rt.corkRetired - rt.modulePublishedAt >= settings.relinkQuiet;
     /** Whether a relink waits for a translator alone. */
     const relinkDue = ()=>relinkQueue !== null || relinkGathered() && relinkQuiet();
-    /** Whether a region waits to be formed again with its calls' callees. */
-    const reformDue = ()=>callsDue.size > 0 || reformsWanted.size > 0;
+    /** Whether a region waits to be formed again with its calls' callees, and need not wait
+     * longer. */
+    const reformDue = ()=>callsDue.size > 0
+        || reformsWanted.size > 0 && rt.corkRetired >= reformsRipe;
 
     /**
      * Where another executor's relink is in the store, what it covers here moves to it now,
@@ -380,6 +383,48 @@ export function createRelink(state){
         return true;
     };
 
+    /** The relink under way as it began (`relinkWave`), null with none. @type {{ from: number,
+     *     regions: number, modules: number, mixed: number } | null} */
+    let wave = null;
+    /** A relink begins: what is held, how many old modules its regions leave, and how many of
+     * those have hot and cold both. @param {RegionRecord[]} hot @param {RegionRecord[]} cold */
+    const waveBegins = (hot, cold)=>{
+        const hotIn = new Set(hot.map(record=>record.held));
+        const coldIn = new Set(cold.map(record=>record.held));
+        rt.stretches?.event(`relink begins, ${hot.length + cold.length} regions`);
+        rt.heldMost = rt.heldBytes;
+        wave = { from: rt.heldBytes, regions: hot.length + cold.length,
+            modules: new Set([...hotIn, ...coldIn]).size,
+            mixed: [...hotIn].filter(module=>coldIn.has(module)).length };
+        const took = counts.relinkTook;
+        for (const module of new Set([...hotIn, ...coldIn]))
+        {
+            const ran = module === undefined ? 0
+                : [...module.records].filter(({ entry })=>rt.entered.lately(entry)).length;
+            const held = module?.records.size ?? 0;
+            const bytes = module?.bytes ?? 0;
+            took.modules++;
+            took.regions += held;
+            took.bytes += bytes;
+            took.idleRegions += held - ran;
+            took.idleModules += ran === 0 ? 1 : 0;
+            took.idleBytes += ran === 0 ? bytes : 0;
+        }
+    };
+    /** The relink over, its last chunk applied: said where none grew more. */
+    const waveOver = ()=>{
+        if (wave === null)
+        {
+            return;
+        }
+        const { from, most } = counts.relinkWave;
+        if (rt.heldMost - wave.from >= most - from)
+        {
+            Object.assign(counts.relinkWave, wave, { most: rt.heldMost, after: rt.heldBytes });
+        }
+        wave = null;
+    };
+
     /**
      * One step of a relink, when the translator is otherwise idle: once enough
      * batch modules have gathered and none has come for `relinkQuiet` instructions
@@ -397,6 +442,7 @@ export function createRelink(state){
         }
         if (relinkQueue === null)
         {
+            waveOver();
             if (mergeStep(store))
             {
                 return true;
@@ -407,7 +453,7 @@ export function createRelink(state){
             }
             if (!relinkGathered())
             {
-                return false;
+                return lightenStep(store);
             }
             // Not while the program is still reaching new code: every region is
             // emitted and compiled a second time, and runs in the engine's baseline
@@ -430,16 +476,29 @@ export function createRelink(state){
                 }
                 claimed = true;
             }
+            if (store !== null && !settings.relinkUnrun)
+            {
+                const unentered = [...regions].filter(({ linked, entry })=>!linked
+                    && !rt.entered.ever(entry) && !rt.cameTo.has(entry));
+                rt.letGoUnrun(unentered);
+                counts.unrunLetGo += unentered.length;
+            }
             // A single visit during load should not pin code to a busy loop.
             const waiting = [...regions].filter(record=>!record.linked);
             foldHeat(waiting, false);
             const hot = waiting.filter(record=>(record.heat ?? 0) > 1)
                 .sort((a, b)=>(b.heat ?? 0) - (a.heat ?? 0));
             const cold = waiting.filter(record=>(record.heat ?? 0) <= 1);
+            const each = Math.min(settings.relinkCold, settings.relinkRegions);
+            // What ran lately apart from what did not: a module goes whole or stays, and one
+            // region entered now and then kept a load's code with it.
+            const lately = (/** @type {RegionRecord} */ { entry })=>rt.entered.lately(entry);
             /** @param {(record: RegionRecord) => boolean} left */
             const queue = left=>[...chunksOf(byModule(hot.filter(left)), settings.relinkRegions),
-                ...chunksOf(byModule(cold.filter(left)),
-                    Math.min(settings.relinkCold, settings.relinkRegions))];
+                ...chunksOf(byModule(cold.filter(record=>left(record) && lately(record))), each),
+                ...chunksOf(byModule(cold.filter(record=>left(record) && !lately(record))),
+                    each)];
+            waveBegins(hot, cold);
             rt.modulesSinceRelink = 0;
             quietElsewhere = false;
             adoptionLeft = false;
@@ -665,6 +724,49 @@ export function createRelink(state){
         return relinkChunk(chunk, store);
     };
 
+    /** The fewest dead functions gathered modules are built again for. */
+    const DEAD_LEAST = 16;
+    /** Translated instructions between two looks for them, and what was retired at the last. */
+    const DEAD_EVERY = 1 << 26;
+    let deadAt = 0;
+    /**
+     * The regions of gathered modules with many functions no region has any more, gathered into
+     * one without them: each module is built again only for as much as was let go of in it.
+     * With one executor: several run one module, and what one built anew would be held beside it.
+     *
+     * @param {any} store @returns {boolean} whether a chunk was taken this call
+     */
+    const lightenStep = store=>{
+        if (!(settings.deadShare > 0) || codeShared !== null
+            || rt.corkRetired - deadAt < DEAD_EVERY || !translatorReady() || !relinkQuiet())
+        {
+            return false;
+        }
+        deadAt = rt.corkRetired;
+        /** @type {RegionRecord[]} */
+        const chunk = [];
+        let dead = 0;
+        for (const { functions, records } of rt.heldModules.values())
+        {
+            const gone = functions - records.size;
+            if (gone < settings.deadShare * functions || chunk.length + records.size
+                > settings.relinkRegions || ![...records].every(record=>record.linked))
+            {
+                continue;
+            }
+            chunk.push(...records);
+            dead += gone;
+        }
+        if (dead < DEAD_LEAST)
+        {
+            return false;
+        }
+        counts.lightened.steps++;
+        counts.lightened.regions += chunk.length;
+        counts.lightened.dead += dead;
+        return relinkChunk(chunk, store);
+    };
+
     // Samples of one call before its callees are looked at: sixteen come in
     // a reading at most, the last calls of a slice.
     const PREDICT_AFTER = settings.predictAfter;
@@ -687,12 +789,40 @@ export function createRelink(state){
     // taken in - every call of it left the region (vcall: 569 k transfers in place of 74,
     // by the order the workloads ran in).
     const REFORMS = 3;
+    /** The blocks up to which a region is formed again only for a call to be sampled no more. */
+    const QUIET_BLOCKS = 16;
     // Readings a call's samples are kept for unless it is due by then: a
     // region formed again is built, compiled and run on the baseline tier
     // again, which only a call hot now pays back, not one that gathers its
     // samples a few at a time over a long run.
     const CALL_WINDOW = settings.callWindow;
     let readings = 0;
+    /**
+     * The calls a look at gave nothing to: by page and address, until when their samples are
+     * passed over (`corkRetired`) and how long that was. Looked at again each forty-eight
+     * samples, those of a scene that stands were work and garbage for as long as it stood. A
+     * region published on the page wakes them (`wakeCalls`).
+     * @type {Map<number, Map<number, { until: number, wait: number }>>}
+     */
+    const resting = new Map();
+    /** @param {number} site */
+    const restCall = site=>{
+        if (settings.reformWait === 0)
+        {
+            return;
+        }
+        const page = site >>> 12;
+        const calls = resting.get(page) ?? new Map();
+        resting.set(page, calls);
+        const one = calls.get(site) ?? { until: 0, wait: settings.reformWait / 4 };
+        one.wait *= 4;
+        one.until = rt.corkRetired + one.wait;
+        calls.set(site, one);
+    };
+    /** @param {number} page */
+    const wakeCalls = page=>{
+        resting.delete(page);
+    };
     const profileAt = settings.callTargets === true && table !== null
         ? layout.callProfile ?? -1 : -1;
     /**
@@ -735,6 +865,10 @@ export function createRelink(state){
         {
             const site = words.getUint32(profileAt + 8 + i * 8, true);
             if (site === 0)
+            {
+                continue;
+            }
+            if (rt.corkRetired < (resting.get(site >>> 12)?.get(site)?.until ?? 0))
             {
                 continue;
             }
@@ -781,6 +915,17 @@ export function createRelink(state){
      *     added: Map<number, number[]>, quiet: Set<number> }>}
      */
     const reformsWanted = new Map();
+    /** When the first of them may be formed (`reformAfter`), by what was retired. */
+    let reformsRipe = 0;
+    /** Whether a region is formed again for what it wants: never for a call to be quiet alone,
+     * unless it is small - every other forming again of Doom 3's was for no more than that.
+     * @param {RegionRecord} record */
+    const gainsBy = record=>settings.reformWait === 0 || (record.blocks ?? 0) <= QUIET_BLOCKS
+        || (reformsWanted.get(record)?.added.size ?? 0) > 0;
+    /** @param {RegionRecord} record */
+    const ripeAt = record=>(gainsBy(record) ? record.reformAfter ?? 0 : Infinity);
+    /** @param {RegionRecord} record */
+    const ripe = record=>rt.corkRetired >= ripeAt(record);
 
     /**
      * The callees a region could not take, by call, with why: kept by it and the one that
@@ -863,14 +1008,19 @@ export function createRelink(state){
      */
     const reformStep = store=>{
         // A part left from the last batch is due even without new samples.
-        if (callsDue.size === 0 && reformsWanted.size === 0)
+        if (!reformDue())
         {
             return false;
         }
         const wanted = reformsWanted;
+        let ready = 0;
+        for (const record of wanted.keys())
+        {
+            ready += ripe(record) ? 1 : 0;
+        }
         for (const site of callsDue)
         {
-            if (wanted.size >= settings.batchRegions)
+            if (ready >= settings.batchRegions)
             {
                 break;
             }
@@ -905,6 +1055,7 @@ export function createRelink(state){
                 counts.predictNoShare++;
             }
             let placed = false;
+            let gains = false;
             let out = false;
             let quieted = false;
             for (const record of spanning)
@@ -941,9 +1092,17 @@ export function createRelink(state){
                     // gives them: which were sampled first is the readings'.
                     one.targets.set(site, [...had, ...added].sort((a, b)=>a - b));
                     one.added.set(site, added);
+                    one.quiet.delete(site);
                 }
+                const before = wanted.has(record) && ripe(record);
                 wanted.set(record, one);
+                ready += !before && ripe(record) ? 1 : 0;
                 placed = true;
+                gains ||= gainsBy(record);
+            }
+            if (!gains)
+            {
+                restCall(site);
             }
             if (!placed)
             {
@@ -974,18 +1133,21 @@ export function createRelink(state){
         // step. Formed in one call, a batch of them held the thread for thirty milliseconds.
         const until = !apart && rt.holding() ? performance.now() + rt.creditNow() : Infinity;
         let tried = 0;
+        reformsRipe = Infinity;
         for (const [record, { targets, added, quiet }] of wanted)
         {
-            if (tried > 0 && performance.now() >= until)
+            if (!regions.has(record))
             {
-                break;
+                wanted.delete(record);
+                continue;
+            }
+            if (!ripe(record) || tried > 0 && performance.now() >= until)
+            {
+                reformsRipe = Math.min(reformsRipe, ripeAt(record));
+                continue;
             }
             tried++;
             wanted.delete(record);
-            if (!regions.has(record))
-            {
-                continue;
-            }
             const one = formedAnew(record, { targets: [...targets], added: [...added],
                 worth: quiet.size > 0, stops: record.stops, bases: record.bases },
             { copies: record.copies === true, sites: [...added.keys(), ...quiet],
@@ -1086,6 +1248,7 @@ export function createRelink(state){
                 ahead: chunk.flatMap(({ entry }, at)=>(rt.entered.lately(entry) ? [`r${at}`]
                     : [])) };
             rt.postBatch(translator, pending, relink, transfer);
+            rt.stretches?.event(`chunk out, ${chunk.length} regions`);
             return true;
         }
         const relinkedAt = performance.now();
@@ -1098,6 +1261,7 @@ export function createRelink(state){
         return true;
     };
     return {
+        wakeCalls,
         pagesFor,
         sweepHeat: ()=>foldHeat(regions, true),
         relinkStep,

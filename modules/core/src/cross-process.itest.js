@@ -17,7 +17,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from './app.js';
+import { parsePe, readImports, rvaToFileOffset } from './layers/loader/internal/pe.js';
 import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
+import { at as addressOf, held, widthProgram } from '../../../tools/fixtures/width-program.mjs';
 
 /** @param {number} value */
 const u32 = value=>[value & 255, value >>> 8 & 255, value >>> 16 & 255, value >>> 24 & 255];
@@ -381,6 +383,81 @@ test('a child made suspended has nothing of the loader\'s in its process block u
             assert.equal(code & 0xff, 0b111, 'and all of it there once it runs');
         }
     });
+
+/** Where winnt.h and winternl.h lay out what a parent reads of a child not yet run. */
+const LAYOUTS = /** @type {const} */ ({
+    32: { startup: 68, flags: 0, integer: 0x10002, start: 0xb0, given: 0xa4,
+        imageBase: 0x08, loader: [0x0c, 0x18, 0xa0, 0x1f0, 0x1f4] },
+    64: { startup: 104, flags: 0x30, integer: 0x100002, start: 0x80, given: 0x88,
+        imageBase: 0x10, loader: [0x18, 0x1c, 0x30, 0x34, 0x110, 0x114, 0x2e8, 0x2ec, 0x2f0,
+            0x2f4] },
+});
+
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test(`a thread not yet run shows its start and parameter, a child its file (${bits} bits)`,
+        { timeout: 180000 }, async t=>{
+            // Wine's process.c test_SuspendProcessState and test_SuspendProcessNewThread.
+            const layout = LAYOUTS[bits];
+            const width = bits / 8;
+            const image = widthProgram(bits, { imports: { 'KERNEL32.dll': ['ExitProcess'] } },
+                w=>{
+                    w.put(0xbf, ...u32(7)); // mov edi, 7
+                    w.exit();
+                });
+            const file = parsePe(image, { wide: bits === 64 });
+            const slot = readImports(image, file)[0].entries[0].iatRva;
+            const unbound = new DataView(image.buffer, image.byteOffset)
+                .getUint32(rvaToFileOffset(file, slot), true);
+            const parent = widthProgram(bits, {
+                imports: { 'KERNEL32.dll': ['CreateProcessA', 'CreateThread', 'GetThreadContext',
+                    'ReadProcessMemory', 'ResumeThread', 'WaitForSingleObject',
+                    'GetExitCodeProcess', 'ExitProcess'] },
+                data: { startup: [...u32(layout.startup), ...new Array(100).fill(0)], info: 24,
+                    context: 0x4d0, thread: 8, peb: 8, block: 0x300, slot: 8, code: 8, made: 8,
+                    begun: 8, routine: 8 },
+                text: { command: 'C:\\App\\child.exe' },
+                routines: { idle: { args: 1, body: ()=>{} } },
+            }, w=>{
+                w.call('CreateProcessA', [0, addressOf('command'), 0, 0, 0, CREATE_SUSPENDED, 0, 0,
+                    addressOf('startup'), addressOf('info')]);
+                w.copy('info', width, 'thread');
+                w.store('context', layout.flags, layout.integer);
+                w.call('GetThreadContext', [held('thread'), addressOf('context')]);
+                w.foldWord('context', layout.start);
+                w.copy('context', layout.given, 'peb');
+                w.call('ReadProcessMemory', [held('info'), held('peb'),
+                    addressOf('block'), 0x300, 0]);
+                w.foldWord('block', layout.imageBase);
+                layout.loader.forEach(offset=>w.foldWord('block', offset));
+                w.call('ReadProcessMemory', [held('info'), file.imageBase + slot, addressOf('slot'),
+                    width, 0]);
+                w.foldWord('slot', 0);
+                w.foldWord('slot', 4);
+                w.call('ResumeThread', [held('thread')]);
+                w.call('WaitForSingleObject', [held('info'), 0xffffffff]);
+                w.call('GetExitCodeProcess', [held('info'), addressOf('code')]);
+                w.foldWord('code', 0);
+                w.call('CreateThread', [0, 0, addressOf('idle'), 0x1234, CREATE_SUSPENDED, 0]);
+                w.keep('made');
+                w.call('GetThreadContext', [held('made'), addressOf('context')]);
+                w.foldWord('context', layout.given);
+                w.copy('context', layout.start, 'begun');
+                w.address('idle');
+                w.keep('routine');
+                w.foldSame('begun', 'routine');
+                w.exit();
+            });
+            const seen = [file.imageBase + file.entryPointRva, file.imageBase,
+                ...layout.loader.map(()=>0), unbound, 0, 7, 0x1234, 1];
+            const folded = seen.reduce((fold, value)=>(Math.imul(fold, 31) + value) >>> 0, 0);
+            for (const concurrency of /** @type {const} */ ([1, 2]))
+            {
+                const { code } = await observed(parent, concurrency, false, t, image);
+                assert.equal(code >>> 0, folded, `${concurrency} at a time`);
+            }
+        });
+}
 
 test('a thread a parent makes in its child runs there, and is waited on and read from here',
     { timeout: 180000 }, async t=>{
