@@ -3440,8 +3440,12 @@ export function createCorkHost(config){
     let runLeft = null;
     /** What every runtime of this host is made with: the image's code block's, and the
      * one below 4 GiB of a space (`lowLayout`) with its own layout. */
+    const { does, goesOn: doesAgain } = config;
     const engineEnv = {
         writeWatch: trace?.report,
+        // Making code holds this thread however it was asked for: at a turn, by a timer of the
+        // translator's or as a worker's answer came.
+        ...does && doesAgain ? { work: { begins: ()=>does(Doing.FORM), ends: doesAgain } } : {},
         memory,
         layout: spaceRun === null ? layout : engine.inRun(layout, spaceRun),
         ...(features === undefined ? {} : { features }),
@@ -3547,11 +3551,8 @@ export function createCorkHost(config){
     /** An idle translator returns the same promise. One handler sees its answer.
      * @type {Promise<number> | undefined} */
     let observed;
-    const { does = ()=>0, goesOn: doesAgain = ()=>{} } = config;
     const formPending = ()=>{
-        const was = does(Doing.FORM);
         const batch = runtime.translatePending();
-        doesAgain(was);
         if (batch !== observed)
         {
             batch.catch(formingFailed);

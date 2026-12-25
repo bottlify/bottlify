@@ -133,6 +133,8 @@ async function unlessStalled(fetch, offset, places, stallMs, { filled, version, 
 
 /** How much further a range is to be for its line to be one that works, only broken. */
 const STEP_BYTES = 256 << 10;
+/** Nobody asked what holds the thread (`work`). */
+const NOT_TOLD = Object.freeze({ begins: ()=>0, ends: ()=>{} });
 
 /**
  * A range fetch that survives the network going away for a moment. A bundle's range is
@@ -559,11 +561,12 @@ const readAtOnce = spec=>spec.local === true && spec.fetch.now !== undefined;
  *
  * @param {any} deps  `framesOf`: the engine's codec (`recordFramesOf`), whose inflate reads a
  *     block of a bundle on this device before the read returns; `openWorker`:
- *     `createUnpacker`'s `open`
+ *     `createUnpacker`'s `open`; `work`: told as bytes that came begin to be checked and placed
+ *     on this thread, and as they are
  * @returns {Promise<MountedBundle | null>}
  */
 export async function mountBundle({ options, events, translationStore, home, framesOf,
-    openWorker })
+    openWorker, work = NOT_TOLD })
 {
     // A run with no bundle of its own - an installer writing its whole
     // volume - may still stand on layers (`layers`): a setup whose wizard is
@@ -628,7 +631,7 @@ export async function mountBundle({ options, events, translationStore, home, fra
     // One bundle that fails fails the run: the others stop waiting for its
     // cache's name, and those already mounted stop fetching and close theirs.
     const outcomes = await Promise.allSettled(specs.map(one=>mountOneBundle({ ...one,
-        opened, home, frames, openWorker, untimed: isVirtual(options),
+        opened, home, frames, openWorker, work, untimed: isVirtual(options),
         // A layer's events say whose they are.
         events: one.layer ? { emit: (/** @type {string} */ name, /** @type {any} */ payload)=>
             events.emit(name, { ...payload, layer: one.id }) } : events,
@@ -803,6 +806,7 @@ function missesNamed(source, layer){
  *     opened: (name: string) => Promise<void>, untimed?: boolean,
  *     home: import('../layers/filesystem/internal/bundle/cache.js').BlocksHome,
  *     openWorker?: typeof import('../system/open-worker.js').openWorker,
+ *     work?: { begins: () => number, ends: (was: number) => void },
  *     frames: import('../layers/cpu/engine.js').RecordFrames | null }} deps
  *     `spec`: the bundle's options. `opened`: told this bundle's cache's
  *     name once its index is read, and waited on before the cache is opened.
@@ -813,7 +817,7 @@ function missesNamed(source, layer){
  */
 async function mountOneBundle(deps){
     const { spec, id, layer, events, translationStore, opened, home, frames,
-        openWorker, untimed = false } = deps;
+        openWorker, work = NOT_TOLD, untimed = false } = deps;
     // Everything below fetches through this, the index included: the first
     // range of the run is as exposed to a dropped connection as the last.
     const retrying = retryingFetch({
@@ -1308,15 +1312,23 @@ async function mountOneBundle(deps){
                 }
                 return null;
             }, { left, filled: place=>{
-                const one = placed.get(place);
-                const wrong = damage(one);
-                if (wrong !== null)
+                const was = work.begins();
+                try
                 {
-                    throw new Error(wrong);
+                    const one = placed.get(place);
+                    const wrong = damage(one);
+                    if (wrong !== null)
+                    {
+                        throw new Error(wrong);
+                    }
+                    // Its room is the program's to read from here on.
+                    places[place] = one.block.packed;
+                    land(one);
                 }
-                // Its room is the program's to read from here on.
-                places[place] = one.block.packed;
-                land(one);
+                finally
+                {
+                    work.ends(was);
+                }
             } });
             landings.filter(waitsYet).forEach(land);
             await Promise.all(landings.map(one=>one.landing));

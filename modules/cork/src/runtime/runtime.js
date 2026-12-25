@@ -706,6 +706,7 @@ export function createCorkRuntime(env){
 
         /** @type {() => Promise<number>} */
         translatePending(){
+            const was = rt.work.begins();
             try
             {
                 liftVolatile();
@@ -721,6 +722,10 @@ export function createCorkRuntime(env){
             catch (e){
                 rt.relinkEnded();
                 return Promise.reject(e);
+            }
+            finally
+            {
+                rt.work.ends(was);
             }
         },
         invalidatePage,

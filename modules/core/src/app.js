@@ -6,6 +6,7 @@
 
 import { gpuFacts } from './layers/graphics/webgpu/features.js';
 import { ByteRange, roomDenied } from './system/byte-range.js';
+import { Doing } from './system/doing.js';
 import { Walked } from './system/walked.js';
 import { createRunCursor, visibleCursor } from './cursor.js';
 import { createJsSampler } from './host/js-samples.js';
@@ -2397,7 +2398,8 @@ async function buildApp(options){
     blocks = options.system?.bundle
         ?? await mountBundle({ options, events, translationStore,
             home: /** @type {any} */ (options.cache).home,
-            framesOf: ()=>recordFramesOf(options.cork) });
+            framesOf: ()=>recordFramesOf(options.cork),
+            work: { begins: ()=>cpu.does(Doing.BUNDLE), ends: cpu.goesOn } });
     if (options.system && blocks)
     {
         options.system.bundle = blocks;

@@ -81,6 +81,7 @@ const doingNamed = (word, names)=>{
         case Doing.FORM: return 'making code';
         case Doing.CHOOSE: return 'between two turns';
         case Doing.SLEEP: return 'asleep';
+        case Doing.BUNDLE: return 'the bundle\'s bytes as they came';
         default: return `not known (${word})`;
     }
 };

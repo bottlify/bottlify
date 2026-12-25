@@ -153,6 +153,8 @@ export function engineContractProblem(engineModule, url){
  *
  * @typedef {Object} EngineEnv
  * @property {() => WriteWatch} [writeWatch]  Shared by the process's executors.
+ * @property {{ begins: () => number, ends: (was: number) => void }} [work]  Told as making code
+ *     begins on this thread, whoever asked for it, and as it ends, with what the first answered.
  * @property {CheckStackStores} [onStackChecks]  Notify the image once, before the
  *     low block retires its own unchecked stack translations.
  * @property {() => void} [onFramesMapped]  Told as the executor's code reads the frame table
