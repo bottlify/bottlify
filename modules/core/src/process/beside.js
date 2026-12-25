@@ -614,9 +614,25 @@ export function processesBeside(deps){
             answering = link.serve();
             // It may hold a frame busy that this thread waits for the page of: every wait here
             // answers what it asks of the page file and the cache.
-            unserve = serveWhileWaiting(()=>{
+            const waits = serveWhileWaiting(()=>{
                 link.closed() || link.pump(WORDS_ONLY);
             }, { bell: link.bell.memory });
+            // A hunt's: `serve` sleeps till the process rings, with no end of its own. A call this
+            // look finds waited for a ring that did not come, or came within the look's turn.
+            const look = setInterval(()=>{
+                const found = link.closed() ? 0 : link.pump(WORDS_ONLY);
+                if (found > 0)
+                {
+                    looksFound++;
+                    console.error(`link look: ${found} call(s) of process ${request.id} in place`
+                        + ` found asleep, ${looksFound} time(s)`);
+                }
+            }, LINK_LOOK_MS);
+            let looksFound = 0;
+            unserve = ()=>{
+                clearInterval(look);
+                waits();
+            };
             // Private bytes are sent. A run range waits for process.built.
             image.executable = undefined;
             image.transfer = undefined;
@@ -1436,6 +1452,8 @@ function settled(){
  * index lacks asked for. Every other request of it, which might, is a record, and is not run.
  */
 const WORDS_ONLY = { words: true };
+/** How often the hunt's look is made at a process's calls. */
+const LINK_LOOK_MS = 1000;
 /** What a process Windows found no memory for ends with (STATUS_NO_MEMORY). */
 const STATUS_NO_MEMORY = 0xc0000017;
 
