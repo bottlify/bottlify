@@ -24,6 +24,9 @@
  * `--fake-gpu`: a card that takes every call and draws nothing (`lib/fake-gpu.mjs`), for a machine
  * with none: a level is reached there, and its speed and the card's memory are nobody's.
  *
+ * With `"cork": { "emitRust": true }` a run says what the emitter in Rust took and why it left the
+ * rest (`"counted"`: the JavaScript alone by the same clock, the other arm).
+ *
  * It listens on this machine only, as every server here: a phone needs https for shared memory, by
  * whatever passes it on. Each run is a file of lines in the folder, `runs.json` how each ended; a
  * stand started again on a folder goes on. One tab at a time: a second one's asking reads as a
@@ -34,6 +37,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { REPO_ROOT, isMain, option } from '../lib/common.mjs';
+import { describeEmitters } from '../lib/run-report.mjs';
 import { tickScript } from '../lib/thread-ticks.mjs';
 import { fakeGpuModule } from '../lib/fake-gpu.mjs';
 import { serveStatic } from '../lib/server.mjs';
@@ -54,7 +58,7 @@ const LEFT_MOST = 20;
  *     mount?: any, address?: string, seconds?: number, times?: number,
  *     loadMost?: number, fresh?: boolean }} Asked
  * @typedef {{ asked: number, time: number, end: string | null, last: any, ledger: any,
- *     before?: any, read?: Record<string, number>, told?: number,
+ *     before?: any, read?: Record<string, number>, emitters?: any, told?: number,
  *     heard?: number, silentMs?: number, hidden?: boolean,
  *     ticks?: Record<string, import('../lib/thread-ticks.mjs').Ticks> }} Run  `end`: null while it
  *     is under way, `last`: its last line, `ledger`: the last it told, `before`: the one before
@@ -131,6 +135,7 @@ export function standQueue(asked, runs = []){
             }
             of.told = line.second ? line.t : of.told;
             of.ticks = line.ticks ?? of.ticks;
+            of.emitters = line.emitters ?? of.emitters;
             of.hidden = line.visible === undefined ? of.hidden : !line.visible;
             of.end = line.end ?? null;
             return true;
@@ -185,7 +190,8 @@ export const describeRuns = (asked, runs)=>runs.map(run=>{
         (last.t / 1000).toFixed(0)} s${why}; ${describeLedger(ledger)}${describeAge(run)}${
         describeTicks(run.ticks)}${
         end === 'fallen' ? `${describeLastSecond(run)}; the page was back ${
-            ((run.silentMs ?? 0) / 1000).toFixed(1)} s after its last line` : ''}`;
+            ((run.silentMs ?? 0) / 1000).toFixed(1)} s after its last line` : ''}${
+        describeEmitters(run).map(line=>`\n    ${line}`).join('')}`;
 }).join('\n');
 
 /** @param {string[]} argv */

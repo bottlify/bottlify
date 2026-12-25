@@ -113,6 +113,32 @@ export function describeCodeMarks(cork){
 }
 
 /**
+ * What each emitter took on the translation workers (cork's `emitRust`): of the regions and their
+ * code's bytes the Rust's share, the time of both, and what the JavaScript had left to it by the
+ * layers a region needs and by the first thing the Rust refused it for.
+ *
+ * @param {any} cork  a runtime's diagnostics
+ * @returns {string[]}
+ */
+export function describeEmitters(cork){
+    if (cork?.emitters === undefined)
+    {
+        return [];
+    }
+    const { taken, left, why, layers } = cork.emitters;
+    /** @param {'regions' | 'bytes'} what */
+    const share = what=>`${taken[what]} of ${taken[what] + left[what]} ${what} (${(100
+        * taken[what] / Math.max(1, taken[what] + left[what])).toFixed(1)} %)`;
+    /** @param {Record<string, number>} counts */
+    const listed = counts=>Object.entries(counts).sort((one, two)=>two[1] - one[1])
+        .map(([name, times])=>`${name} ${times}`).join(', ') || 'nothing';
+    return [`emitted by the Rust: ${share('regions')}, ${share('bytes')} in ${taken.ms.toFixed(1)}`
+        + ` ms; by the JavaScript in ${left.ms.toFixed(1)} ms`,
+    `left, by the layers a region needs: ${listed(layers)}`,
+    `left, by the first refusal: ${listed(why)}`];
+}
+
+/**
  * What an executor took of the translations stored before it, in one line: its hits and
  * misses, and the regions it cut out of stored batches rather than take those whole.
  *

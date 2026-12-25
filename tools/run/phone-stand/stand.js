@@ -10,7 +10,7 @@
  * a fall the browser opens the address again, and the server knows a run that had no end.
  */
 
-import { formatsOf, ledgerOf, readSince, sumOf } from './ledger.js';
+import { emittersOf, formatsOf, ledgerOf, readSince, sumOf } from './ledger.js';
 import { settingsOf } from '../play/modes.js';
 import { listenToTicks } from '../../lib/thread-ticks.mjs';
 import { openingOf } from '../../lib/run-opening.mjs';
@@ -127,6 +127,8 @@ function follow(seen){
     const readBefore = new Map();
     /** @type {string[] | undefined} */
     let formats;
+    /** @type {any} */
+    let emitters;
     let answeredAt = 0;
     let asking = false;
     const ask = async()=>{
@@ -143,6 +145,7 @@ function follow(seen){
             ledger = ledgerOf(told, memory?.buffer.byteLength ?? null);
             read = readSince(told, readBefore);
             formats = formatsOf(told);
+            emitters = emittersOf(told);
             answeredAt = performance.now();
         }
         catch (e){
@@ -173,7 +176,7 @@ function follow(seen){
         }
         const age = ledger ? Math.round(performance.now() - answeredAt) : null;
         line({ second: seconds.length, frames: now.frames, files: now.files ?? null, ledger,
-            ledgerAge: age, read, ticks: ticks.read(),
+            ledgerAge: age, read, ticks: ticks.read(), emitters,
             ...formats && seconds.length % FORMATS_S === 0
                 ? { formats } : {}, wrong: [...wrong.values()].reduce((sum, one)=>sum + one, 0) });
         show(`${document.title}\n${stage}, ${seconds.length} s, ${now.frames} frames\n${
