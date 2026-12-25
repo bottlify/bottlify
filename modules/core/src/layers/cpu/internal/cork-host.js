@@ -1589,11 +1589,10 @@ export function createCorkHost(config){
         return wait;
     };
     /**
-     * `call` of the space's frames, given `a`, `b` and `c`, `later` for want of pages, asked again
-     * through the run's one way to room (Cellar's `withRoom`), outside the section: its answer, or
-     * the refusal's words where no page came. `filling` ends the wait at once: no page brings a
-     * source's bytes, and those that come through this thread's event loop never come while it
-     * waits.
+     * `call(a, b, c)` of the space's frames, `later` for want of pages, asked again through the
+     * run's one way to room (Cellar's `withRoom`), outside the section: its answer, or the
+     * refusal's words. `filling` ends the wait: no page brings a source's bytes, nor does this
+     * thread's event loop while it waits.
      *
      * @template {string} Answer @template A, B, C
      * @param {number} wanted  pages @param {(a: A, b: B, c: C) => Answer} call
