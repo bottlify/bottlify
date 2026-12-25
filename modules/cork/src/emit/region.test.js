@@ -16,7 +16,7 @@ import { formRegion, inlineReturns } from '../region.js';
 import { regionModule } from '../region-module.js';
 import { Body, EMPTY, ModuleBuilder, ValType, leb128s64 } from '../wasm/encoder.js';
 import { LocalSet } from '../wasm/local-set.js';
-import { ownLayout } from '../runtime/layout.js';
+import { ownLayout, placedLayout, sharedLayout } from '../runtime/layout.js';
 import { blockState, interpret } from '../interp.js';
 import {
     Controls, Exit, Local, RegionEmitter, emitRegion, entrySwitch, planFlags, planStructure,
@@ -1158,6 +1158,38 @@ test('a function no jump of which goes back to its dispatch has no loop for it',
     assert.equal(loopsOf(COUNTDOWN), 1);
     // test al, 1; jz M; L: inc edx; M: dec ecx; jnz L; hlt - a loop of two ways in is the dispatch.
     assert.equal(loopsOf([0xa8, 0x01, 0x74, 0x01, 0x42, 0x49, 0x75, 0xfc, 0xf4]), 1);
+});
+
+test('a function reads each place its instance is given once, as it is entered', ()=>{
+    const features = { simd: true, tailCalls: true, defaultNaNNegative: false };
+    // mov ecx, 5; L: mov eax, [ebx]; push eax; fld1; fstp st0; dec ecx; jnz L; ret
+    const program = [0xb9, 5, 0, 0, 0, 0x8b, 0x03, 0x50, 0xd9, 0xe8, 0xdd, 0xd8, 0xff, 0xc9,
+        0x75, 0xf5, 0xc3];
+    for (const bits of /** @type {const} */ ([32, 64]))
+    {
+        const own = ownLayout({ ramSize: 1 << 22, ramBase: 0, stateAt: 1 << 22,
+            hashSlots: 1 << 16, ...bits === 64 ? { bits, space: 2 ** 33 } : {} });
+        for (const layout of [placedLayout(own), placedLayout(sharedLayout(own))])
+        {
+            const m = new ModuleBuilder();
+            const context = prepareModule(m, layout, features, {}, { hash: true });
+            const region = formRegion(address=>program[address - CODE] ?? 0xf4, CODE,
+                bits === 64 ? { mode: MODE_64 } : {});
+            const { functionIndex, copiesIndex } = emitRegion(context, region, { entryTop: 0 });
+            for (const index of [functionIndex, copiesIndex].filter(at=>at >= 0))
+            {
+                const { locals } = m.functions[index - m.importedFunctions];
+                const code = Uint8Array.from([...locals, ...m.bodyOf(index)]);
+                const ops = [...instructionsOf(code)];
+                const reads = ops.flatMap(({ op, at }, k)=>
+                    (op === 0x23 ? [{ global: code[at + 1], k }] : []));
+                assert.equal(new Set(reads.map(({ global })=>global)).size, reads.length,
+                    `${bits} bits: ${reads.map(({ global })=>global)}`);
+                // Each into a local, before anything else.
+                reads.forEach(({ k }, i)=>assert.ok(k === 2 * i && ops[k + 1].op === 0x21));
+            }
+        }
+    }
 });
 
 test('only the blocks a way in from outside reaches before a loop\'s head are copied: the rest'

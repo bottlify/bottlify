@@ -335,6 +335,8 @@ const EMITTED = {
     280: '7eca19c25e167776',
     // An if of a branch alone is a br_if.
     283: '2e6d50784a96c30b',
+    // A region's function reads each place its instance is given once.
+    291: '684d6296a525ccd1',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

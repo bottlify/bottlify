@@ -48,8 +48,8 @@
 import { CF, DF, PF, ZF, ARITH_FLAGS } from '../decode/table.js';
 import { flagsApart, flagsChanged, flagsDefined, flagsRead, flagsUndefined, flagsWritten }
     from '../decode/flag-word.js';
-import { Body, EMPTY, ModuleBuilder, ValType, leb128Length, signedLength, tableEnd, tableStart }
-    from '../wasm/encoder.js';
+import { Body, EMPTY, ModuleBuilder, RANGE_GLOBAL, ValType, leb128Length, signedLength, tableEnd,
+    tableStart } from '../wasm/encoder.js';
 import { localSet } from '../wasm/local-set.js';
 import {
     ARITH, CARRY_IN_WORD, I32, I64, Kind, MASKS, RECORD_ABSENT, eagerFlagsOf, emitCondition,
@@ -331,7 +331,7 @@ const LOCAL_USES = { scratch: 0, second: 5, whole: 10, address: 11, to: 12, from
     runAt: 14, runEnd: 15, runDelta: 16, stackLimit: 17, stackMissed: 18, frameEntry: 19,
     fixedBits: 20, frameMiss: 21, frameWhy: 22, pageLow: 23, pageHigh: 24, openPage: 25,
     pagesShut: 26, runAway: 27, crtSize: 28, stackFrom: 29, stackRoom: 30, runTop: 31,
-    switchIndex: 32, stackWas: 33 };
+    switchIndex: 32, stackWas: 33, rangeBase: 34, stateBase: 35, tablesBase: 36 };
 
 /** The mark of the region's end, before its epilogue (`markBlock`). */
 export const BLOCK_MARK_END = 0xfff;
@@ -1799,7 +1799,7 @@ const TAIL_WORDS = 5;
 const FIX_AT = 0, FIX_KIND = 1, FIX_HOW = 2, FIX_POINT = 3, FIX_BLOCK = 4, FIX_SITE = 5;
 const FIX_WORDS = 6;
 const FIX_EXIT = 0, FIX_LOAD = 1, FIX_STORE = 2, FIX_OPEN = 3, FIX_KINDS = 4, FIX_RECORD = 5;
-const FIX_FRAMES = 6, FIX_FIXED = 7, FIX_STACK = 8, FIX_DELTA = 9;
+const FIX_FRAMES = 6, FIX_FIXED = 7, FIX_STACK = 8, FIX_DELTA = 9, FIX_BASES = 10;
 /** All the registers, or those the parameters do not carry; the x87's; the record's fields and
  * the flags word; past the kinds' own stores (`storeCarriedState`); a stack check's window
  * at the function's entry, at a proof, or back from a guest call. */
@@ -2218,6 +2218,7 @@ export class RegionEmitter extends Reused {
         this.frames = context.flat === true ? null : new FrameAccess(this);
         this.b.frames = this.frames;
         this.b.range = this.width.range ?? -1;
+        this.b.bases = this;
         /** A memory64's (`Body.memory64`): a store's values held in the frames' scratch. */
         this.memory64 = this.layout.address !== 'i64' ? null : wideMemoryOf(this);
         this.b.memory64 = this.memory64;
@@ -2243,7 +2244,9 @@ export class RegionEmitter extends Reused {
         this.fixedFrames = spareMap();
         /** By frame, the pages its fixed accesses reach (`fixedFrameMiss`). @type {Map<number, Set<number>>} */
         this.fixedPages = spareMap();
-        this.lazyLocals = wordTable(LOCAL_USES.stackWas + 1, -1);
+        /** Whether the locals of the places the instance is given are set (`heldBase`). */
+        this.basesHeld = false;
+        this.lazyLocals = wordTable(LOCAL_USES.tablesBase + 1, -1);
         /** Flat over a run, the end of what the code reads at addresses of its own, looked
          * at once as the function is entered (`reaches`): 0 where it looks at each. */
         this.fixedReach = 0;
@@ -3077,6 +3080,7 @@ export class RegionEmitter extends Reused {
             this.emitCopies(memoryPlan);
             memoryPlan?.resetLocals();
         }
+        this.deferred.push(b.length, FIX_BASES);
         this.prologue();
         this.deferred.push(b.length, FIX_OPEN);
         this.open('out', EMPTY);
@@ -3838,6 +3842,7 @@ export class RegionEmitter extends Reused {
         b.space = this.space;
         b.frames = this.frames;
         b.range = this.width.range ?? -1;
+        b.bases = this;
         b.memory64 = this.memory64;
         const { rows } = deferred;
         const sites = this.callSites.kept;
@@ -3897,6 +3902,9 @@ export class RegionEmitter extends Reused {
                     break;
                 case FIX_RECORD:
                     this.fillRecord();
+                    break;
+                case FIX_BASES:
+                    this.fillBases();
                     break;
                 case FIX_DELTA:
                     this.fillStackDelta();
@@ -4119,6 +4127,44 @@ export class RegionEmitter extends Reused {
         b.i32const(below).op(I32.sub);
         atState(context, b).loadAt('i32', stackLo).op(I32.sub).localGet(limit).op(I32.gtU)
             .op(I32.or);
+    }
+
+    /**
+     * The local that holds one of the places the instance is given, set as the function is
+     * entered (`fillBases`): V8's first compiler loads a global from memory at each of the
+     * hundred reads of a function, twice for a load; the optimising one makes the same code.
+     * What only the fixups read, none before them, is read where it is.
+     * @param {number} global  its index
+     */
+    heldBase(global){
+        const { stateBase, tablesBase } = this.context;
+        const use = global === stateBase ? 'stateBase' : global === tablesBase ? 'tablesBase'
+            : 'rangeBase';
+        return this.basesHeld ? this.lazyLocals[LOCAL_USES[use]] : this.lazyLocal(
+            use === 'rangeBase' && this.layout.address === 'i64' ? ValType.i64 : ValType.i32, use);
+    }
+
+    /** Sets the locals of the places read so far, before all else. */
+    fillBases(){
+        const { b, context, lazyLocals } = this;
+        this.basesHeld = true;
+        const { stateBase = -1, tablesBase = -1 } = context;
+        const range = lazyLocals[LOCAL_USES.rangeBase];
+        const state = lazyLocals[LOCAL_USES.stateBase];
+        const tables = lazyLocals[LOCAL_USES.tablesBase];
+        if (range >= 0)
+        {
+            b.ranged = true;
+            b.globalGet(RANGE_GLOBAL).localSet(range);
+        }
+        if (state >= 0)
+        {
+            b.globalGet(stateBase).localSet(state);
+        }
+        if (tables >= 0)
+        {
+            b.globalGet(tablesBase).localSet(tables);
+        }
     }
 
     /** Each fixed frame's delta without its entry's bits; whether one may not be taken,
