@@ -27,9 +27,11 @@ const FIRST_BYTES = 64 << 10;
 const MOST_BYTES = 1 << 20;
 /** A copy's rows lie at multiples of this, and so each upload's first byte does. */
 const ROW_ALIGNMENT = 256;
+/** The blocks of an upload's largest piece of texels, 256 KB (`opengl/gpu.js`), at four to one. */
+const BLOCKS_BYTES = 64 << 10;
 const LABEL = Object.freeze({ label: 'uploads' });
 
-/** @typedef {{ buffer: any, bytes: Uint8Array, mapped: boolean }} Staging */
+/** @typedef {{ buffer: any, bytes: Uint8Array, words: Uint32Array, mapped: boolean }} Staging */
 
 /**
  * @param {Object} options
@@ -38,9 +40,12 @@ const LABEL = Object.freeze({ label: 'uploads' });
  * @param {any} options.queue  one without `onSubmittedWorkDone` cannot say what it has done:
  *     its uploads go by the piece, and nothing waits
  * @param {number} [options.atMost]
- * @param {number} [options.usage]  the staging buffers'
+ * @param {number} [options.usage]  the staging buffers' @param {number} [options.blocksUsage]
+ * @param {() => void} [options.onLetGo]  the buffers written since the last submit go
  */
-export function createUploads({ device, queue, ends, atMost = UPLOADS_AT_MOST, usage = 0 }){
+export function createUploads({ device, queue, ends, atMost = UPLOADS_AT_MOST, usage = 0,
+    blocksUsage = 0, onLetGo = ()=>{} })
+{
     const piece = Math.max(1, Math.floor(atMost / PIECES));
     /** What the copies made between frames are encoded into, null with none. @type {any} */
     let encoder = null;
@@ -51,9 +56,13 @@ export function createUploads({ device, queue, ends, atMost = UPLOADS_AT_MOST, u
     const stagings = [];
     let used = 0;
     let next = FIRST_BYTES;
+    /** Where the texels encoded since the last submit become blocks, each upload's in turn, and
+     * those it outgrew. @type {any[]} */
+    const encoded = [];
     /** Where an upload's bytes go, filled again by the next. */
     const place = { buffer: /** @type {any} */ (null), offset: 0,
-        bytes: /** @type {Uint8Array} */ (new Uint8Array(0)) };
+        bytes: /** @type {Uint8Array} */ (new Uint8Array(0)),
+        words: /** @type {Uint32Array} */ (new Uint32Array(0)) };
     /** Bytes handed over since the last submit, and those submitted and not done. */
     let loose = 0;
     let flying = 0;
@@ -116,6 +125,12 @@ export function createUploads({ device, queue, ends, atMost = UPLOADS_AT_MOST, u
             stagings[k].buffer.destroy();
         }
         stagings.length = 0;
+        for (let k = 0; k < encoded.length; k++)
+        {
+            encoded[k].destroy();
+        }
+        encoded.length = 0;
+        onLetGo();
         used = 0;
         next = FIRST_BYTES;
     };
@@ -147,16 +162,19 @@ export function createUploads({ device, queue, ends, atMost = UPLOADS_AT_MOST, u
             let open = stagings.at(-1);
             if (!open?.mapped || used + bytes > open.bytes.length)
             {
-                const size = Math.max(bytes, next);
+                const size = Math.ceil(Math.max(bytes, next) / 4) * 4;
                 next = Math.min(next * 2, MOST_BYTES);
                 const buffer = device.createBuffer({ label: 'staging:uploads', size, usage,
                     mappedAtCreation: true });
-                open = { buffer, bytes: new Uint8Array(buffer.getMappedRange()), mapped: true };
+                const range = buffer.getMappedRange();
+                open = { buffer, bytes: new Uint8Array(range), words: new Uint32Array(range),
+                    mapped: true };
                 stagings.push(open);
                 used = 0;
             }
             place.buffer = open.buffer;
             place.bytes = open.bytes;
+            place.words = open.words;
             place.offset = used;
             used += Math.ceil(bytes / ROW_ALIGNMENT) * ROW_ALIGNMENT;
             return place;
@@ -172,6 +190,28 @@ export function createUploads({ device, queue, ends, atMost = UPLOADS_AT_MOST, u
             encoder.copyBufferToTexture(source, destination, size);
             copies++;
             overtaken ||= direct;
+        },
+        /**
+         * A buffer of the GPU's for `bytes` of blocks, one for all uploads till the next submit:
+         * each is copied out of it before the next is written.
+         *
+         * @param {number} bytes
+         */
+        blocks(bytes){
+            const open = encoded.at(-1);
+            if (open !== undefined && open.size >= bytes)
+            {
+                return open;
+            }
+            const buffer = device.createBuffer({ label: 'staging:blocks',
+                size: Math.max(bytes, BLOCKS_BYTES), usage: blocksUsage });
+            encoded.push(buffer);
+            return buffer;
+        },
+        /** What the copies made between frames are encoded into, for a pass before one. */
+        commands(){
+            encoder ??= device.createCommandEncoder(LABEL);
+            return encoder;
         },
         /** Before a write straight to the queue: what was copied before it goes before it. */
         ahead(){
