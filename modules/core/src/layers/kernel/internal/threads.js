@@ -3597,6 +3597,28 @@ export function createScheduler(options){
         },
 
         /**
+         * Whether the thread of a TEB is known to stand outside every `atomicCode` routine: it
+         * runs nowhere, and stopped at an instruction of its own. One that waits for a frame
+         * of the program's memory may stand inside. Asked between this executor's turns, or
+         * by another thread's call.
+         *
+         * @param {number} teb
+         */
+        standsOutside(teb){
+            const thread = threads.find(one=>one.tebAddress === teb
+                && one.state !== ThreadState.TERMINATED);
+            // While another executor's call is answered the processor's registers are the
+            // asker's, and this executor's own thread's lie there.
+            if (!thread || placedElsewhere(thread) || thread === onProcessor?.thread
+                || (thread === current && inSlice))
+            {
+                return false;
+            }
+            const eip = thread === current ? cpu.eip() : thread.context?.eip;
+            return eip !== undefined && !insideAtomic(eip >>> 0);
+        },
+
+        /**
          * The host call `thread` is making is answered by another process of
          * the run: on Windows a wait on that process, during which every other
          * ready thread runs. So its answer puts it among the ready threads
