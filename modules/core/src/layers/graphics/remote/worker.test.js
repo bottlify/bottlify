@@ -110,9 +110,6 @@ const linked = (over = lent)=>{
     return linking;
 };
 
-/** The roots made here, numbered as the program's thread numbers them. */
-let rootsMade = 0;
-
 /**
  * A root made through a way in -- the worker's own messages, or a client's
  * port -- over rings of its own, and the sender that records for it.
@@ -122,15 +119,14 @@ let rootsMade = 0;
 function rootOn(send, data){
     const rings = { calls: createRingMemory({ capacity: CALLS_BYTES, align: 8 }),
         replies: createRingMemory({ capacity: REPLIES_BYTES, align: 8 }) };
-    const id = ++rootsMade;
     // Every root lends what it hands over: from the run here, unless the test names its own.
     const lending = data.lending ?? { lending: rootLending(), frames: -1 };
     const memory = data.memory ?? runBytes;
-    send({ ...data, type: 'root', id, rings, memory, lending });
-    const sender = Object.assign(createSender({ rings, framesAhead: 100,
+    send({ ...data, type: 'root', rings, memory, lending });
+    const sender = createSender({ rings, framesAhead: 100,
         lending: { lending: lending.lending, identity: lent.run.identity,
             ramAt: data.lending ? memory.byteOffset : 0, ramBytes: memory.length,
-            frames: lending.frames } }), { id });
+            frames: lending.frames } });
     open.add(sender);
     return sender;
 }
@@ -210,7 +206,7 @@ test('a root whose rings were placed in the run\'s memory gives them back when i
     const used = ()=>run.figures().places.small.used + run.figures().places.runBytes;
     const before = used();
     const { places, ...rings } = placeRings(run);
-    scope.onmessage({ data: { type: 'root', id: ++rootsMade, api: 'd3d9', options: {},
+    scope.onmessage({ data: { type: 'root', api: 'd3d9', options: {},
         places,
         memory: new Uint8Array(run.memory.buffer),
         lending: { lending: placeLending(run), frames: -1 } } });
@@ -230,8 +226,7 @@ function linkedSender(link, source){
     const { places, ...rings } = placeRings(run, { calls: 65536, replies: 65536 });
     const lending = rootLending();
     const { at, slots, stash } = lending;
-    const id = ++rootsMade;
-    link.tell('graphics', 'root', [{ id, api: 'd3d9', options: {}, places, source,
+    link.tell('graphics', 'root', [{ api: 'd3d9', options: {}, places, source,
         memory: { at: 0, length: run.memory.buffer.byteLength },
         lending: { at, slots, stash, frames: -1 } }]);
     const sender = createSender({ rings, lending: { lending, identity: run.identity,
@@ -1662,34 +1657,24 @@ test('roots opened and closed every way leave nothing open: every ring closed, b
     assert.equal(told.length, before, 'a closed root sends nothing more');
 });
 
-test('a batch sent after the guest\'s memory grew waits for the longer view, told on the run\'s'
-    + ' link, and is played once it has come', async()=>{
+// A root is still being made when its first batches come, and the memory's growth among them.
+test('a frame sent after the guest\'s memory grew is played with nothing else told of it, its root'
+    + ' ready or not', async()=>{
     const { scope, told, linking } = await openedWorker();
     const memory = new Uint8Array(new SharedArrayBuffer(1 << 16));
     const sender = rootOn(data=>scope.onmessage({ data }), { api: 'd3d9', options: {}, memory });
     try
     {
+        const frames = ()=>told.filter(message=>message.type === 'frame').length;
+        sender.grew(0, 1 << 17);
         const on = deviceOn(sender);
         await on.frame();
         await settle();
-        const frames = ()=>told.filter(message=>message.type === 'frame').length;
         assert.equal(frames(), 1);
-        sender.grew(1);
-        const held = on.frame();
-        await settle();
-        assert.equal(frames(), 1, 'the frame after the mark waits');
-        // Its place in the run's memory, which a lending root's RAM lies in.
-        linking.shows.tell('graphics', 'memory', [sender.id, 0, 1 << 17, 1]);
-        await held;
-        await settle();
-        assert.equal(frames(), 2, 'and is played once the view has come');
-        // A view that came before its mark lets the mark pass at once.
-        linking.shows.tell('graphics', 'memory', [sender.id, 0, 1 << 17, 2]);
-        await settle();
-        sender.grew(2);
+        sender.grew(0, 1 << 18);
         await on.frame();
         await settle();
-        assert.equal(frames(), 3);
+        assert.equal(frames(), 2);
     }
     finally
     {
@@ -1697,31 +1682,6 @@ test('a batch sent after the guest\'s memory grew waits for the longer view, tol
         await linking.close();
     }
 });
-
-// A memory that grows with the frames it is given (a space) grows while a root is still
-// being made: the view sent then is the root's once it is made, not lost.
-test('a view of the grown memory sent before its root is ready is given to the root when it is',
-    async()=>{
-        const { scope, told, linking } = await openedWorker();
-        const memory = new Uint8Array(new SharedArrayBuffer(1 << 16));
-        const sender = rootOn(data=>scope.onmessage({ data }), { api: 'd3d9', options: {},
-            memory });
-        try
-        {
-            linking.shows.tell('graphics', 'memory', [sender.id, 0, 1 << 17, 1]);
-            sender.grew(1);
-            const on = deviceOn(sender);
-            await on.frame();
-            await settle();
-            assert.equal(told.filter(message=>message.type === 'frame').length, 1,
-                'the frame after the mark is played');
-        }
-        finally
-        {
-            sender.close();
-            await linking.close();
-        }
-    });
 
 // A space's memory grows as a call takes memory (a device's surfaces, a texture's levels),
 // in the middle of the call's record: the batch is not sent with half a record, or the
@@ -1732,16 +1692,13 @@ test('a texture made while the guest memory grows is played whole, its memory wi
         const memory = new Uint8Array(new SharedArrayBuffer(1 << 16));
         const sender = rootOn(data=>scope.onmessage({ data }), { api: 'd3d9', options: {},
             memory });
-        let grown = 0;
         let next = 0x10000;
         try
         {
             const on = deviceOn(sender, { allocate: (/** @type {number} */ bytes)=>{
                 const address = next;
                 next += Math.ceil(bytes / 0x1000) * 0x1000;
-                grown++;
-                linking.shows.tell('graphics', 'memory', [sender.id, 0, next, grown]);
-                sender.grew(grown);
+                sender.grew(0, next);
                 return address;
             } });
             /** @type {{ texture?: any }} */
