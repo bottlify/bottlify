@@ -31,6 +31,7 @@ import { WRITTEN_SPANS, pageMarksOf, writtenSpans } from '../webgpu/internal/cha
 import { createDrawCheck } from './draw-check.js';
 import { D3D_COUNTS, failed as refusing } from './counted.js';
 import { loseToRoom, lostCalls, playedCall, refusedRoom } from '../internal/lost-rooms.js';
+import { createBlockSizes } from '../internal/block-sizes.js';
 import { NumberList } from '../internal/number-list.js';
 import { sizedList } from '../internal/sized-list.js';
 import { createInPlace } from './in-place.js';
@@ -3789,8 +3790,8 @@ export function playedInPlace(make, { write, borrower, pointerSize = 4, takesIn 
     const memory = borrower.reading?.(inPlace) ?? inPlace;
     /** @type {ReturnType<typeof createPlayer> | null} */
     let player = null;
-    /** The blocks of the played side's objects, their bytes by address. @type {Map<number, number>} */
-    const sizes = new Map();
+    /** Of the played side's objects' blocks. */
+    const sizes = createBlockSizes();
     const root = make({
         guest: createPort(memory, pointerSize),
         watch: memory.watch,
@@ -3804,8 +3805,7 @@ export function playedInPlace(make, { write, borrower, pointerSize = 4, takesIn 
         },
         // What was lent of it and not read nobody reads now: its block waits for that.
         free: address=>{
-            memory.renewed(address, sizes.get(address) ?? 0);
-            sizes.delete(address);
+            memory.renewed(address, sizes.take(address));
         },
     });
     const live = createPlayer({ root, lend: memory, counting, lose, lostAnswer });

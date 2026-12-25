@@ -111,8 +111,8 @@ const app = await createApp({ executable: scenario.program(), imagePath: 'C:\\st
     ...(scenario.windows ? { windows: /** @type {any} */ (scenario.windows) } : {}),
     ...(scenario.heard ? { audio: { drained: true, sampleRate: RATE } } : {}),
     ...(scenario.cores ? { cpu: { cores: scenario.cores,
-        // One with no thread is closed after some 20 s, which the longest windows live to see.
-        executorIdleMs: 2 ** 31 - 1 }, cork: { config: { workerUrl:
+        // One not needed is closed after some 30 s, which the longest windows live to see.
+        executorNeed: { closeAfter: Infinity } }, cork: { config: { workerUrl:
         new URL('../../modules/cork/src/runtime/translator.worker.js', import.meta.url).href } } }
         : {}),
     device: { device: gpu.device, queue: gpu.queue, screen: gpu.screen, canvas: gpu.canvas,

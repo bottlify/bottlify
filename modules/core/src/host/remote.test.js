@@ -1253,6 +1253,48 @@ test('visibility reaches the engine as pacing, never as an event', async()=>{
     }
 });
 
+test('a page that goes for good destroys its device and ends nothing; one kept to come back to does'
+    + ' neither',
+async()=>{
+    const global = /** @type {any} */ (globalThis);
+    const { document } = global;
+    /** @type {Set<(event: any) => void>} */
+    const leaving = new Set();
+    global.document = { hidden: false, addEventListener(){}, removeEventListener(){},
+        defaultView: {
+            addEventListener: (/** @type {string} */ name, /** @type {any} */ fn)=>
+                void (name === 'pagehide' && leaving.add(fn)),
+            removeEventListener: (/** @type {string} */ name, /** @type {any} */ fn)=>
+                leaving.delete(fn),
+        } };
+    try
+    {
+        const { remote, app, built } = await connect();
+        await settled();
+        let destroyed = 0;
+        let disposed = 0;
+        const { dispose } = app;
+        app.dispose = ()=>{
+            disposed++;
+            return dispose?.call(app);
+        };
+        built().device.device.destroy = ()=>destroyed++;
+        assert.equal(leaving.size, 1);
+        leaving.forEach(fn=>fn({ persisted: true }));
+        await settled();
+        assert.deepEqual([disposed, destroyed], [0, 0], 'kept to come back to');
+        leaving.forEach(fn=>fn({ persisted: false }));
+        await settled();
+        assert.deepEqual([disposed, destroyed], [0, 1], 'the browser ends the run');
+        await remote.dispose();
+        assert.equal(leaving.size, 0);
+    }
+    finally
+    {
+        global.document = document;
+    }
+});
+
 test('a refused start lets go of the keeper, the visibility listener and the engine', async()=>{
     const global = /** @type {any} */ (globalThis);
     const { document, Worker } = global;
@@ -1722,8 +1764,8 @@ async function drawingThreads(t, how, deps){
 
 for (const { how, dies, said } of [
     { how: 'keeps a part of its run open', dies: false,
-        said: /did not leave its run, and is ended with the canvas: .*an end of a lending/ },
-    { how: 'died', dies: true, said: /did not leave its run, and is ended with the canvas: / },
+        said: /did not leave its run, and is ended with it: .*an end of a lending/ },
+    { how: 'died', dies: true, said: /did not leave its run, and is ended with it: / },
 ])
 {
     test(`a graphics worker with the canvas that ${how} is ended, and the next start says why`,
