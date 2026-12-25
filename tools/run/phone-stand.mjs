@@ -11,14 +11,18 @@
  * answers at which megabyte of our own ledger, and at which stage of a load, a phone falls.
  *
  *     node tools/run/phone-stand.mjs QUEUE.json [--bundles bundles] [--port 8099] [--out DIR]
+ *         [--fake-gpu]
  *
  * The queue: `{ "runs": [{ "name": "...", "build": "DIR of core.js", "bundle": "doom3",
- * "args": "+map ...", "address": "cores=1&memory=512&translationStore=0", "cork": {}, "app": {},
- * "seconds": 60, "loadMost": 600, "times": 3, "fresh": false }] }`. `address` is the player's
- * page's (`play/modes.js`), a name not known refused; `cork` the translator's settings, `app`
- * createApp's own, each over the address; `seconds` how long after the level begins, `loadMost`
- * how long it has to come to it; `fresh` the origin's storage emptied first. A folder is from the
- * queue's own.
+ * "args": "+map ...", "address": "mode=launcher&cores=1&memory=512", "cork": {}, "app": {},
+ * "mount": {}, "seconds": 60, "loadMost": 600, "times": 3, "fresh": false }] }`. `address` is the
+ * player's page's (`play/modes.js`, which has the launcher's own options as a mode), a name not
+ * known refused; `cork` the translator's settings, `app` createApp's own, `mount` its bundle's,
+ * each over the address; `seconds` how long after the level begins, `loadMost` how long it has to
+ * come to it; `fresh` the origin's storage emptied first. A folder is from the queue's own.
+ *
+ * `--fake-gpu`: a card that takes every call and draws nothing (`lib/fake-gpu.mjs`), for a machine
+ * with none: a level is reached there, and its speed and the card's memory are nobody's.
  *
  * It listens on this machine only, as every server here: a phone needs https for shared memory, by
  * whatever passes it on. Each run is a file of lines in the folder, `runs.json` how each ended; a
@@ -30,6 +34,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { REPO_ROOT, isMain, option } from '../lib/common.mjs';
+import { fakeGpuModule } from '../lib/fake-gpu.mjs';
 import { serveStatic } from '../lib/server.mjs';
 import { ensureEntry } from './play.mjs';
 import { settingsOf } from './play/modes.js';
@@ -43,7 +48,7 @@ const LEFT_MOST = 20;
 
 /**
  * @typedef {{ name: string, build: string, bundle: string, args?: string, cork?: any, app?: any,
- *     address?: string, seconds?: number, times?: number,
+ *     mount?: any, address?: string, seconds?: number, times?: number,
  *     loadMost?: number, fresh?: boolean }} Asked
  * @typedef {{ asked: number, time: number, end: string | null, last: any, ledger: any,
  *     before?: any, read?: Record<string, number>, hidden?: boolean }} Run  `end`: null while it is
@@ -201,7 +206,11 @@ async function main(argv){
     /** @param {number} run */
     const fileOf = run=>join(out, `${String(run).padStart(3, '0')}-${
         asked[queue.runs[run].asked].name.replace(/[^\w.-]+/g, '-')}.jsonl`);
+    const before = argv.includes('--fake-gpu') ? join(out, 'fake-gpu.js') : null;
+    before && writeFileSync(before, await fakeGpuModule());
     const server = await serveStatic({ sandboxDir: PAGE,
+        script: (path, code)=>(before && /^\/build\/.*worker\.js$/.test(path)
+            ? `import '/fake-gpu.js';${code}` : code),
         srcDir: join(REPO_ROOT, 'modules', 'core', 'src'), coi: true,
         port: Number(option(argv, '--port', '8099')),
         extra: [{ prefix: '/bundles/', root: bundles },
@@ -227,6 +236,10 @@ async function main(argv){
                     (line.begin || line.end) && save();
                 }
                 return { json: { taken } };
+            }
+            if (before && pathname === '/fake-gpu.js')
+            {
+                return { file: before };
             }
             return /^\/(?:run\/\d+)?$/.test(pathname) ? { file: join(PAGE, 'index.html') } : null;
         } });

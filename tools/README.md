@@ -483,7 +483,7 @@ machine's data. Run `node tools/run/safari-memory.mjs [<bundle-id>] [--memory 51
 
 ### At which megabyte of our own ledger, and at which stage of a load, does a phone close the tab, by build and settings, with nobody looking? Its page plays a queue of runs by itself and tells a line a second
 
-[`run/phone-stand.mjs`](run/phone-stand.mjs): `node tools/run/phone-stand.mjs QUEUE.json [--bundles bundles] [--port 8099] [--out DIR]`
+[`run/phone-stand.mjs`](run/phone-stand.mjs): `node tools/run/phone-stand.mjs QUEUE.json [--bundles bundles] [--port 8099] [--out DIR] [--fake-gpu]`
 
 ```
 gdi 1: fallen, first frame at 8 s; told 264 MB: memory 264 (cache 1), modules 0, card's buffers - and textures -

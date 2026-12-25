@@ -52,6 +52,20 @@ test('an address sets a run, each parameter over its mode, and one not known is 
     assert.throws(()=>of('core=1'), /no setting "core"; there are: mode, cores/);
     assert.throws(()=>of('cores=one'), /cores=one is no number/);
     assert.deepEqual(settingsOf(new URLSearchParams('bottle=a'), ['bottle']).options, {});
+    assert.throws(()=>of('screen=big'), /screen=big is no size/);
+});
+
+test('the launcher\'s mode gives what it gives, and each of it may be said otherwise', ()=>{
+    const of = (/** @type {string} */ address)=>settingsOf(new URLSearchParams(address));
+    const { options, mount, sound, network } = of('mode=launcher&cores=1&memory=512');
+    assert.deepEqual(options, { cpu: { cores: 1 }, memorySize: 536870912, concurrency: 2,
+        windows: 'auto', gpuProfile: 'host', machine: 'x86', graphics: { driverRules: 'current' },
+        maxFps: 60, quantum: 100000, screen: { width: 1024, height: 768, bitsPerPixel: 32 } });
+    assert.deepEqual([mount, sound, network], [{ prefetch: false }, true, true]);
+    const other = of('mode=launcher&concurrency=1&sound=0&prefetch=1');
+    assert.deepEqual([other.options.concurrency, other.sound, other.mount],
+        [1, false, { prefetch: true }]);
+    assert.deepEqual([of('').mount, of('').sound], [{}, undefined]);
 });
 
 test('the program\'s image comes out of the bundle beside it, once', async()=>{

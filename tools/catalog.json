@@ -328,7 +328,7 @@
    "kind": "instrument",
    "browser": true,
    "question": "At which megabyte of our own ledger, and at which stage of a load, does a phone close the tab, by build and settings, with nobody looking? Its page plays a queue of runs by itself and tells a line a second",
-   "command": "node tools/run/phone-stand.mjs QUEUE.json [--bundles bundles] [--port 8099] [--out DIR]",
+   "command": "node tools/run/phone-stand.mjs QUEUE.json [--bundles bundles] [--port 8099] [--out DIR] [--fake-gpu]",
    "tests": [
     "tools/run/phone-stand.test.js"
    ],

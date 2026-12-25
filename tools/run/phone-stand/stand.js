@@ -179,20 +179,33 @@ async function play(asked){
     const executable = new Uint8Array(await (await fetch(`${base}/entry`)).arrayBuffer());
     enter('engine loaded');
     const build = `/build/${asked.build}`;
-    const { createApp, createLogReader } = await import(`${build}/core.js`);
+    const { createApp, createLogReader, openSpeaker } = await import(`${build}/core.js`);
     const root = /^c:\\(.*)$/i.exec(manifest.root ?? '');
     const prefix = root ? root[1].replace(/\\+$/, '') : 'App';
     const imagePath = `C:\\${prefix ? `${prefix}\\` : ''}${manifest.entry}`;
     enter('app made');
-    const { cork, options } = settingsOf(new URLSearchParams(location.search));
-    const settings = { ...options, ...asked.app, cork: { config: { ...cork, ...asked.cork } } };
-    line({ settings });
+    const { cork, options, mount, sound, network } = settingsOf(
+        new URLSearchParams(location.search));
+    // A phone starts it at a touch of this very page: with nobody there the run says it had none.
+    const speaker = sound ? openSpeaker({ worklet: `${build}/worklet.js` }) : null;
+    const { running = false, reason = '' } = await speaker?.ready() ?? {};
+    speaker && !running && note(`no sound: ${reason}`);
+    // No relay is behind it: the program has a network and nobody on it.
+    const relay = network ? { network: { room: 'stand',
+        module: new URL('/modules/networking/src/client/index.js', location.href).href,
+        url: `${location.origin.replace(/^http/, 'ws')}/relay` } } : {};
+    const settings = { ...options, ...relay,
+        ...running ? { audio: speaker.audioOptions() } : {}, ...asked.app,
+        cork: { config: { ...cork, ...asked.cork } } };
+    line({ settings, mount: { ...mount, ...asked.mount } });
     app = await createApp({ canvas, executable, transfer: [executable.buffer], imagePath,
         bundle: { url: `${base}/bundle.btl`, id: asked.bundle, prefix,
-            indexSha256: manifest.bundle?.indexSha256 },
+            indexSha256: manifest.bundle?.indexSha256, ...mount,
+            ...asked.mount },
         storage: 'opfs', id: asked.bundle,
         ...asked.args ? { commandLine: `"${imagePath}" ${asked.args}` } : {},
         ...settings });
+    running && speaker.connect(app);
     app.on('message-box', (/** @type {any} */ box)=>app.answerMessageBox(box.id,
         box.defaultButton));
     app.on('loss', (/** @type {any} */ { api, detail })=>note(`${api}: ${detail}`));

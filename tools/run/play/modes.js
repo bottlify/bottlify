@@ -22,6 +22,7 @@
  * @property {string} what            One line on what the mode is for.
  * @property {number} [cores]
  * @property {Record<string, unknown>} [cork]
+ * @property {string} [address]  What it sets by the names an address has (`settingsOf`).
  */
 
 /** @type {Record<string, Mode>} */
@@ -33,6 +34,11 @@ export const MODES = {
     multi4: { what: 'four cores', cores: 4 },
     checked: { what: 'translated reads test their pages from the start, not from the first fault',
         cork: { checkReads: true } },
+    // bottlify-ui 1ceaa35, src/engine/run-options.js and src/settings.js, nothing set by hand. The
+    // desktop's picture and the media decoder, which are the launcher's own, are not here.
+    launcher: { what: 'what the launcher hands createApp for a bottle nobody has set up',
+        address: 'concurrency=2&windows=auto&gpu=host&machine=x86&driverRules=current&maxFps=60'
+            + '&quantum=100000&prefetch=0&screen=1024x768&sound=1&network=1' },
 };
 
 /**
@@ -69,7 +75,8 @@ export function hotBytesOf(mib){
 
 /** The parameters of a page's address that set a run, past those that name what is played. */
 const SETTINGS = ['mode', 'cores', 'executors', 'memory', 'cacheHot', 'cork', 'translationStore',
-    'drive', 'graphics', 'concurrency'];
+    'drive', 'graphics', 'concurrency', 'windows', 'gpu', 'machine', 'driverRules', 'maxFps',
+    'quantum', 'prefetch', 'screen', 'sound', 'network'];
 
 /**
  * What a run is measured under, from a page's address: a named `mode`, and past it, each over the
@@ -78,21 +85,28 @@ const SETTINGS = ['mode', 'cores', 'executors', 'memory', 'cacheHot', 'cork', 't
  * space of the run's cache in memory at most; `cork={"checkReads":true}`, the translator's
  * settings; `translationStore=0`, no translation kept or read; `drive=0`, host calls written as
  * steps run through promises (`driveGuestCalls`); `graphics=canvas`, `pixels` or `off`, where
- * frames are drawn and shown; `concurrency=2`, every process in a worker of its own.
+ * frames are drawn and shown; `concurrency=2`, every process in a worker of its own;
+ * `windows`, `gpu` (`gpuProfile`), `machine`, `driverRules`, `maxFps` and `quantum` as createApp
+ * has them; `screen=1024x768`, the display; `prefetch=0`, no copy of the bundle in the background;
+ * `sound=0|1` and `network=0|1`, which are the page's to open (`sound`, `network` of the answer).
  *
- * @param {URLSearchParams} query
+ * @param {URLSearchParams} asked
  * @param {string[]} [others]  the names the page reads itself; any other is refused, as a run
  *     that did not have what it was asked for is told for one that had
  * @returns {{ mode: Mode & { name: string }, cores?: number, cork: Record<string, unknown>,
- *     options: Record<string, any> }}  `options`: createApp's, the translator's settings among them
+ *     options: Record<string, any>, mount: Record<string, any>, sound?: boolean,
+ *     network?: boolean }}  `options`: createApp's, the translator's settings among them;
+ *     `mount`: its bundle's
  */
-export function settingsOf(query, others = []){
-    const unknown = [...query.keys()].filter(name=>![...SETTINGS, ...others].includes(name));
+export function settingsOf(asked, others = []){
+    const unknown = [...asked.keys()].filter(name=>![...SETTINGS, ...others].includes(name));
     if (unknown.length > 0)
     {
         throw new Error(`no setting "${unknown.join('", "')}"; there are: ${SETTINGS.join(', ')}`);
     }
-    const mode = modeOf(query.get('mode'));
+    const mode = modeOf(asked.get('mode'));
+    const query = new URLSearchParams(mode.address);
+    asked.forEach((value, name)=>query.set(name, value));
     const number = (/** @type {string} */ name)=>{
         const value = Number(query.get(name) ?? 0);
         if (!(value >= 0))
@@ -103,16 +117,34 @@ export function settingsOf(query, others = []){
     };
     const cores = number('cores') || number('executors') || mode.cores;
     const [memory, concurrency] = [number('memory'), number('concurrency')];
+    /** Whether a parameter is on, undefined where it is not said. @param {string} name */
+    const on = name=>(query.has(name) ? query.get(name) !== '0' : undefined);
+    const [, width, height] = /^(\d+)x(\d+)$/.exec(query.get('screen') ?? '') ?? [];
+    if (query.has('screen') && !width)
+    {
+        throw new Error(`screen=${query.get('screen')} is no size (1024x768)`);
+    }
+    /** @param {string} name @param {string} [option]  createApp's name for it */
+    const text = (name, option = name)=>(query.get(name) ? { [option]: query.get(name) } : {});
     const [cacheHot, graphics] = [query.get('cacheHot'), query.get('graphics')];
     const cork = { ...mode.cork, ...JSON.parse(query.get('cork') ?? '{}'),
         ...query.get('translationStore') === '0' ? { store: null } : {} };
-    return { mode, cores, cork, options: {
-        ...cores ? { cpu: { cores } } : {},
-        ...memory ? { memorySize: memory * 1048576 } : {},
-        ...cacheHot ? { cache: { hotMost: hotBytesOf(JSON.parse(cacheHot)) } } : {},
-        ...Object.keys(cork).length > 0 ? { cork: { config: cork } } : {},
-        ...query.get('drive') === '0' ? { driveGuestCalls: false } : {},
-        ...concurrency ? { concurrency } : {},
-        ...graphics ? { device: { graphicsWorker: graphics === 'off' ? false : graphics } } : {},
-    } };
+    const prefetch = on('prefetch');
+    return { mode, cores, cork, sound: on('sound'), network: on('network'),
+        mount: prefetch === undefined ? {} : { prefetch }, options: {
+            ...cores ? { cpu: { cores } } : {},
+            ...memory ? { memorySize: memory * 1048576 } : {},
+            ...cacheHot ? { cache: { hotMost: hotBytesOf(JSON.parse(cacheHot)) } } : {},
+            ...Object.keys(cork).length > 0 ? { cork: { config: cork } } : {},
+            ...query.get('drive') === '0' ? { driveGuestCalls: false } : {},
+            ...concurrency ? { concurrency } : {},
+            ...text('windows'), ...text('gpu', 'gpuProfile'), ...text('machine'),
+            ...query.has('driverRules') ? { graphics: text('driverRules') } : {},
+            ...query.has('maxFps') ? { maxFps: number('maxFps') } : {},
+            ...query.has('quantum') ? { quantum: number('quantum') } : {},
+            ...width ? { screen: { width: Number(width), height: Number(height),
+                bitsPerPixel: 32 } } : {},
+            ...graphics ? { device: {
+                graphicsWorker: graphics === 'off' ? false : graphics } } : {},
+        } };
 }
