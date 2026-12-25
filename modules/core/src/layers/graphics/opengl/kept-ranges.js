@@ -24,9 +24,9 @@ import { GL } from './constants.js';
  * Client indices a command ring's draw names by the program's address: `copy`, the
  * records holding the record's copy from `from`, for the drawing side to take; without
  * it, the copy that side keeps. Never the program's memory itself, which may have been
- * written since the look.
+ * written since the look. `taken`: the range, once the record's turn came.
  *
- * @typedef {{ at: number, copy?: ByteSource, from: number }} RingIndices
+ * @typedef {{ at: number, copy?: ByteSource, from: number, taken?: KeptRange | null }} RingIndices
  */
 
 /** The bytes of client ranges each side keeps, past which the least recently drawn go. */
@@ -80,10 +80,11 @@ export const keptLooks = ()=>looks;
  * @typedef {{ (kind: string, address: number, length: number, ring?: RingIndices | null):
  *     KeptRange,
  *     stillAt: (kind: string, address: number, length: number, since: number)
- *         => 'kept' | 'handed' | 'written' | null }} Keep
+ *         => 'kept' | 'handed' | 'written' | null, doubt: () => void }} Keep
  *     a range a draw reads as `kind`, with its `bytes` where the drawing side is to take
  *     them (always, on the recording), null where it binds its own copy; a ring's draw gives
- *     `ring`, is not looked at, and is answered the copy it hands, if any.
+ *     `ring`, not looked at, and is answered its copy. `doubt`: the other side lacks a range,
+ *     so each is handed again at its next draw
  */
 
 /**
@@ -300,7 +301,13 @@ export function createKeptRanges(guest, take, watchWrites = null){
         entry.at = ring.from;
         return entry;
     };
-    return Object.assign(keep, { stillAt });
+    const doubt = ()=>{
+        for (let range = kept.oldest(); range; range = range.newer)
+        {
+            range.stale = true;
+        }
+    };
+    return Object.assign(keep, { stillAt, doubt });
 }
 
 /** Records in the order they were appended, chained through themselves. */

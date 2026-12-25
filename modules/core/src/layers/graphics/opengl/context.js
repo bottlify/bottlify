@@ -753,6 +753,7 @@ export function createGlContext(options = {}){
         // assembling and lighting each vertex here held the program's thread
         // on every draw.
         keep: options.keep ?? null,
+        takeKept: gpu?.takeKept ?? null,
         drawArrays: gpu
             ? request=>(compiling || !attached
                 ? false

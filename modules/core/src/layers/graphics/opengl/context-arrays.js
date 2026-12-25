@@ -2457,21 +2457,27 @@ export function installArrayCalls(context, kernel){
         },
 
         /**
-         * Keeps the indices of a ring's draw made by the twin alone, as the twin does.
+         * Takes the indices of a ring's draw into the kept ranges, on both sides at the record's
+         * turn: a draw may be left before it reaches its renderer, or be the twin's alone.
          *
          * @param {number} count @param {number} type @param {number} address
          * @param {ByteSource | undefined} copy  the run, where the draw hands its copy, and
          *     where in it @param {number} from
+         * @returns {import('./kept-ranges.js').KeptRange | null}
          */
         keepRing(count, type, address, copy, from){
-            if (kernel.keep && kernel.twinDraws())
+            if (!kernel.keep || !kernel.gpuBacked())
             {
-                RING_KEPT.at = address;
-                RING_KEPT.copy = copy;
-                RING_KEPT.from = from;
-                kernel.keep(indexKind(type), address, count * componentBytes(type), RING_KEPT);
-                RING_KEPT.copy = undefined;
+                return null;
             }
+            RING_KEPT.at = address;
+            RING_KEPT.copy = copy;
+            RING_KEPT.from = from;
+            const range = kernel.keep(indexKind(type), address, count * componentBytes(type),
+                RING_KEPT);
+            RING_KEPT.copy = undefined;
+            kernel.takeKept?.(range, type, count);
+            return range;
         },
 
         /**

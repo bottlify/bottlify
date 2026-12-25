@@ -67,6 +67,8 @@
  *           A draw straight from the arrays, when a renderer takes them as
  *           they lie: true when it did, false when the vertices are to be
  *           assembled here instead. Null in a build that draws on the processor.
+ * @property {((range: import('./kept-ranges.js').KeptRange, type: number, count: number)
+ *     => void) | null} takeKept  a range of indices handed is copied to the device
  * @property {((texture: import('./objects.js').TextureObject, level: number, face: number,
  *             xoffset: number, yoffset: number, x: number, y: number, width: number,
  *             height: number) => void) | null} copyToTexture

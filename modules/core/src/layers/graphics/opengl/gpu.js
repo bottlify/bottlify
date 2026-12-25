@@ -326,6 +326,7 @@ const ASTC_FORMATS = Object.freeze({
  * @property {any} backend
  * @property {(descriptor: any) => any} createSampler
  * @property {(detail: string, severity?: 'loss') => void} [divergence]
+ * @property {() => void} [unkept]  told that a client range a draw was named is not here
  * @property {boolean} [dumpDraws]  describe every draw of the last frame
  * @property {number} [dumpEvery]  the same for every this-many-th frame, the last
  *           `DUMPS_KEPT` of them kept (`diagnostics().dumps`)
@@ -1148,6 +1149,8 @@ export function createGpuRenderer(services){
         // Lists not scanned, their draws taken to read their buffers whole (`readsWhole`).
         rangesWhole: 0,
         indexScansBuilt: 0, indexScansReused: 0, keptUploads: 0, keptReused: 0,
+        // Frames in which a draw was named a client range this side did not have (`unkept`).
+        rangesLacked: 0,
         // Two draws joined into the one draw call their combined range reads
         // exactly as.
         merged: 0,
@@ -5096,6 +5099,12 @@ export function createGpuRenderer(services){
         const target = targetOf(surfaces, scene.target ?? null, recordingOf(context));
         if (!target)
         {
+            // With attachments and none drawn into, there is nothing to see.
+            if (scene.target?.fbo.attachments.size === 0)
+            {
+                lose('a draw into a framebuffer object with no attachments ran nothing: what its'
+                    + ' shaders write elsewhere is lost');
+            }
             return;
         }
         if (scene.cull && scene.cull.mode === GL.FRONT_AND_BACK && topology === 'triangle-list')
@@ -6425,40 +6434,62 @@ export function createGpuRenderer(services){
         const bytes = entry.bytes;
         if (bytes)
         {
-            if (!entry.buffer)
-            {
-                const size = keptSize(entry.length);
-                const buffer = spareKept(size) ?? backend.createDynamicBuffer({
-                    size,
-                    usage: BufferUsage.VERTEX | BufferUsage.INDEX | BufferUsage.STORAGE
-                        | BufferUsage.COPY_DST | CHECK_USAGE,
-                    label: 'gl-kept-client-range', keep: false, gpuOnly: true });
-                entry.buffer = buffer;
-                entry.drop = letGoOfKept;
-            }
             try
             {
+                if (!entry.buffer)
+                {
+                    const size = keptSize(entry.length);
+                    entry.buffer = spareKept(size) ?? backend.createDynamicBuffer({
+                        size,
+                        usage: BufferUsage.VERTEX | BufferUsage.INDEX | BufferUsage.STORAGE
+                            | BufferUsage.COPY_DST | CHECK_USAGE,
+                        label: 'gl-kept-client-range', keep: false, gpuOnly: true });
+                    entry.drop = letGoOfKept;
+                }
                 entry.buffer.replace(bytes, entry.at, entry.length);
             }
             catch (e){
                 // Failed uploads must be retried even without a new client write.
                 entry.stale = true;
+                lackedRange();
                 throw e;
             }
+            entry.stale = false;
             stats.keptUploads++;
         }
         else
         {
             stats.keptReused++;
         }
-        if (!entry.buffer)
+        return boundKept(entry, bound);
+    };
+    /**
+     * A kept range's copy bound; false where there is none of what it was last handed, which the
+     * side that hands them is told of.
+     *
+     * @param {import('./kept-ranges.js').KeptRange} entry
+     * @param {{ gpu: any, offset: number }} bound
+     */
+    const boundKept = (entry, bound)=>{
+        if (!entry.buffer || entry.stale)
         {
+            lackedRange();
             return false;
         }
         entry.buffer.markRead();
         bound.gpu = entry.buffer.gpu;
         bound.offset = 0;
         return true;
+    };
+    /** The frame a range was last found lacking in, said once for all of its draws. */
+    let lackedIn = -1;
+    const lackedRange = ()=>{
+        if (lackedIn !== stats.frames)
+        {
+            lackedIn = stats.frames;
+            stats.rangesLacked++;
+            services.unkept?.();
+        }
     };
 
     /**
@@ -6470,15 +6501,28 @@ export function createGpuRenderer(services){
      */
     const keptIndices = request=>{
         const indices = /** @type {NonNullable<DrawRequest['indices']>} */ (request.indices);
+        const taken = indices.ring?.taken;
+        if (taken)
+        {
+            return boundKept(taken, indicesNow) ? /** @type {any} */ (taken) : null;
+        }
         const entry = /** @type {NonNullable<DrawRequest['keep']>} */ (request.keep)(
             indexKind(indices.type), indices.offset, indices.length ?? 0, indices.ring);
-        const bytes = entry.bytes;
-        if (bytes)
+        return takeKept(entry, indices.type, request.count) ? /** @type {any} */ (entry) : null;
+    };
+    /**
+     * A range of indices as `keep` answered it: copied where it was handed, with the bounds of
+     * its indices, which last as long as the copy.
+     *
+     * @param {import('./kept-ranges.js').KeptRange} entry @param {number} type
+     * @param {number} count
+     */
+    const takeKept = (entry, type, count)=>{
+        if (entry.bytes)
         {
-            indexBounds(bytes, indices.type, request.count, entry.at, /** @type {any} */ (entry));
+            indexBounds(entry.bytes, type, count, entry.at, /** @type {any} */ (entry));
         }
-        // The bounds last as long as the range's device copy.
-        return keptCopy(entry, indicesNow) ? /** @type {any} */ (entry) : null;
+        return keptCopy(entry, indicesNow);
     };
 
     /** The vertices the draw being laid out reaches. */
@@ -6680,7 +6724,6 @@ export function createGpuRenderer(services){
                 return false;
             }
         }
-        const drawn = scene();
         if (request.indices?.bytes === null && !keptList)
         {
             lose(`a draw's indices at 0x${request.indices.offset.toString(16)} were neither`
@@ -6696,6 +6739,38 @@ export function createGpuRenderer(services){
             ? whole ? scanIndices(/** @type {Uint8Array} */ (request.indices.bytes),
                 request.indices.type, request.count, SCANNED, request.indices.from, false)
                 : scannedIndicesFor(request.indices, request.count) : null;
+        // The client ranges are taken before the draw may be left for what its programs are: the
+        // side that does not draw counts them taken, and hands them no more until written.
+        const instances = request.instances ?? 1;
+        if (instances === 0)
+        {
+            return true;
+        }
+        const baseInstance = request.baseInstance ?? 0;
+        const { min, max } = vertexRange(request, keptList ?? split ?? scanned,
+            rangeNow);
+        // A draw inside a locked range reads the whole range, once an epoch
+        // and frame: the passes of a surface drawn from it bind that copy.
+        const lock = lockedFor(request, min, max);
+        const from = firstClientVertex(layout.slots, lock?.first ?? min);
+        /**
+         * What a dumped draw reads, checked against the GPU after the frame: the
+         * program's bytes at the call - its memory as this side reads it, a buffer
+         * object's store - beside where the GPU has them.
+         *
+         * @type {CheckedRange[] | null}
+         */
+        const checks = dumpDraws && checking
+            && recordingOf(context).checked < CHECKED_FRAME_BYTES ? [] : null;
+        // Lists of each length, filled again for the next draw: its command keeps its own.
+        /** @type {{ gpu: any, offset: number }[]} */
+        const slots = slotLists[layout.slots.length] ??= new Array(layout.slots.length);
+        for (let index = 0; index < layout.slots.length; index++)
+        {
+            slots[index] = slotBound(context, request, layout.slots[index], from, index,
+                lock, instances, baseInstance, min, max, checks, whole);
+        }
+        const drawn = scene();
         // A geometry shader reads each primitive's vertices whole, adjacent
         // ones included, in the order it takes them.
         const geometryLayout = drawn.programs.glsl?.linked.geometryLayout ?? null;
@@ -6742,35 +6817,6 @@ export function createGpuRenderer(services){
         {
             // Too few vertices for one of its primitives: nothing is drawn.
             return true;
-        }
-        const instances = request.instances ?? 1;
-        if (instances === 0)
-        {
-            return true;
-        }
-        const baseInstance = request.baseInstance ?? 0;
-        const { min, max } = vertexRange(request, keptList ?? split ?? scanned,
-            rangeNow);
-        // A draw inside a locked range reads the whole range, once an epoch
-        // and frame: the passes of a surface drawn from it bind that copy.
-        const lock = lockedFor(request, min, max);
-        const from = firstClientVertex(layout.slots, lock?.first ?? min);
-        /**
-         * What a dumped draw reads, checked against the GPU after the frame: the
-         * program's bytes at the call - its memory as this side reads it, a buffer
-         * object's store - beside where the GPU has them.
-         *
-         * @type {CheckedRange[] | null}
-         */
-        const checks = dumpDraws && checking
-            && recordingOf(context).checked < CHECKED_FRAME_BYTES ? [] : null;
-        // Lists of each length, filled again for the next draw: its command keeps its own.
-        /** @type {{ gpu: any, offset: number }[]} */
-        const slots = slotLists[layout.slots.length] ??= new Array(layout.slots.length);
-        for (let index = 0; index < layout.slots.length; index++)
-        {
-            slots[index] = slotBound(context, request, layout.slots[index], from, index,
-                lock, instances, baseInstance, min, max, checks, whole);
         }
         /** @type {{ gpu: any, offset: number, format: string, count: number } | null} */
         let indices = null;
@@ -8617,6 +8663,7 @@ export function createGpuRenderer(services){
         draw: drawAssembled,
         drawImmediate,
         copyToTexture,
+        takeKept,
         copyImage,
 
         /**

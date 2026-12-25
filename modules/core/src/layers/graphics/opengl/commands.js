@@ -295,7 +295,7 @@ const HEADER = COMMAND.ARGS >>> 2;
  * @type {import('../d3d8/commands.js').CommandArgs & {
  *     records: import('../internal/guest-span.js').ByteSource, from: number,
  *     all: import('../d3d8/commands.js').CommandWords, at: number, arguments: number,
- *     handed: boolean }}
+ *     handed: boolean, taken: import('./kept-ranges.js').KeptRange | null }}
  */
 const AT_ADDRESS = /** @type {any} */ ({
     records: NO_RECORDS,
@@ -305,6 +305,7 @@ const AT_ADDRESS = /** @type {any} */ ({
     arguments: 0,
     bytes: 0,
     handed: false,
+    taken: null,
     /** @param {number} index */
     arg: index=>commandWord(AT_ADDRESS.all, AT_ADDRESS.at + HEADER + index),
     /** @param {number} bytes */
@@ -345,6 +346,7 @@ const ringed = (context, c, name, count, type, indices)=>{
     AT_INDICES.at = c.arg(indices) >>> 0;
     AT_INDICES.copy = AT_ADDRESS.handed ? AT_ADDRESS.records : undefined;
     AT_INDICES.from = dataOf();
+    AT_INDICES.taken = AT_ADDRESS.taken;
     return AT_INDICES;
 };
 
@@ -360,7 +362,7 @@ const elementsPassedOn = (context, c, count, type)=>c !== AT_ADDRESS
 
 /** What `ringed` hands a draw by address, filled again by the next. */
 const AT_INDICES = /** @type {import('./kept-ranges.js').RingIndices} */ ({ at: 0,
-    copy: undefined, from: 0 });
+    copy: undefined, from: 0, taken: null });
 
 const VERTEX = [0, 0, 0, 1];
 const COLOUR = [0, 0, 0, 1];
@@ -1025,16 +1027,6 @@ export function playPieces(context, pieces, copies, refused, passed = null){
                     refused);
             continue;
         }
-        if (passed !== null)
-        {
-            // Not drawn here; the list of kept ranges is both sides'.
-            context.keepRing(commandWord(all, at + HEADER + elements.count) | 0,
-                commandWord(all, at + HEADER + elements.type) >>> 0,
-                commandWord(all, at + HEADER + elements.indices) >>> 0,
-                how === RING_HANDED ? records : undefined, from + (HEADER + entry.args) * 4);
-            made++;
-            continue;
-        }
         AT_ADDRESS.records = records;
         AT_ADDRESS.from = from;
         AT_ADDRESS.all = all;
@@ -1044,11 +1036,22 @@ export function playPieces(context, pieces, copies, refused, passed = null){
         AT_ADDRESS.handed = how === RING_HANDED;
         try
         {
-            /** @type {Function} */ (entry.make)(context, AT_ADDRESS);
+            // The list of kept ranges is both sides': what is handed is taken here, whatever
+            // becomes of the draw, which the engine leaves to its twin.
+            AT_ADDRESS.taken = context.keepRing(
+                commandWord(all, at + HEADER + elements.count) | 0,
+                commandWord(all, at + HEADER + elements.type) >>> 0,
+                commandWord(all, at + HEADER + elements.indices) >>> 0,
+                AT_ADDRESS.handed ? records : undefined, dataOf());
+            if (passed === null)
+            {
+                /** @type {Function} */ (entry.make)(context, AT_ADDRESS);
+            }
         }
         catch (e){
             loseToRoom(e);
         }
+        AT_ADDRESS.taken = AT_INDICES.taken = null;
         AT_ADDRESS.records = NO_RECORDS;
         AT_ADDRESS.all = NO_WORDS;
         AT_INDICES.copy = undefined;
