@@ -18,7 +18,7 @@
 import { bufferReaching } from '@bottlify/cellar';
 import { neededBy, reportingWrites, writeInput } from './store-writes.js';
 import { cacheSpace, joinedReader, joinedSpace } from '../../cache/module.js';
-import { asFramed, namesUnder } from './translation-store.js';
+import { asFramed, hotIn, namesUnder } from './translation-store.js';
 
 /**
  * The names of the run's cache the process puts those records under, read by
@@ -509,6 +509,7 @@ export function storeClient({ call, tell }, frames){
             store.recordIndex = joined.shared;
             store.nameOf = nameOf;
             store.warm = key=>call('warm', [key]).catch(()=>false);
+            store.hot = hotIn(reader, nameOf);
         },
     };
 }
