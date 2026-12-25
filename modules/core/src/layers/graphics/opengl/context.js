@@ -2557,7 +2557,7 @@ export function createGlContext(options = {}){
      * @type {Map<number, import('./state.js').StateRecord>}
      */
     const extStencilBack = new Map([...STENCIL_FACE_QUERIES.values()].map(query=>
-        [query, { ...record(query), values: stateList(record(query).values), counted: false }]));
+        [query, { ...record(query), values: stateList(record(query).values), counted: null }]));
     kernel.side.extStencilBack = extStencilBack;
 
     /**
