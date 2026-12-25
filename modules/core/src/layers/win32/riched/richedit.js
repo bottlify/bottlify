@@ -13,9 +13,10 @@
  * is the multi-line edit with what a rich edit adds to its messages: text
  * streamed in through the program's own callback, in RTF or plain, read as the
  * characters it says; the ranges and selections given as CHARRANGE; a
- * background of its own instead of the parent's colour. The formatting -- the
- * fonts, the bold, the colours -- is read past and not shown: every character
- * is in the control's one font, and streamed out in one.
+ * background of its own instead of the parent's colour. The formats a program
+ * gives characters and paragraphs are kept and answered (`formats.js`), and the
+ * links in the text found, but not shown: every character is drawn in the
+ * control's one font. What RTF says of them is read past, and streamed out in one.
  */
 
 import { struct } from '../../../system/layout.js';
@@ -23,6 +24,12 @@ import { guestFields } from '../../../system/port.js';
 import { byteAt, guestInput } from '../kernel32/byte-input.js';
 import { ansiByteOf, ansiUnit } from '../kernel32/locale.js';
 import { readToEnd } from '../common/stream-read.js';
+import {
+    CHAR_FORMAT, PARA_FORMAT, changedCharacters, formatOfFont, formatOfStyle, readFormat,
+    writeFormat,
+} from './format-structures.js';
+import { TextFormats } from './formats.js';
+import { wordEnd, wordStart } from './links.js';
 
 /** The classes, as riched32 (1.0), riched20 (2.0 and 3.0) and msftedit (4.1) name them. */
 export const RICHEDIT_CLASSES = ['RichEdit', 'RichEdit20A', 'RichEdit20W', 'RICHEDIT50W'];
@@ -54,7 +61,9 @@ const EM_STREAMOUT = WM_USER + 74;
 const EM_GETTEXTRANGE = WM_USER + 75;
 const EM_AUTOURLDETECT = WM_USER + 91;
 const EM_GETTEXTLENGTHEX = WM_USER + 95;
-const WM_SETTEXT = 0x000c;
+const EM_GETMODIFY = 0x00b8;
+const WM_SETFONT = 0x0030;
+const EM_SETFONTSIZE = WM_USER + 223;
 const WM_PAINT = 0x000f;
 const WM_COMMAND = 0x0111;
 /** EM_SETEVENTMASK's ENM_UPDATE, and the notification it asks for. */
@@ -83,6 +92,19 @@ const editStream = struct([['dwCookie', 'iptr'], ['dwError', 'u32'], ['pfnCallba
     { pack: 4 });
 const textRange = struct([['cpMin', 'i32'], ['cpMax', 'i32'], ['lpstrText', 'ptr']],
     { pack: 4 });
+/** EM_SETCHARFORMAT's and EM_GETCHARFORMAT's wParam; 0 is the control's own format. */
+const [SCF_SELECTION, SCF_WORD, SCF_ALL] = [1, 2, 4];
+/** What a font set for a script (SCF_ASSOCIATEFONT, SCF_ASSOCIATEFONT2) is asked by. */
+const SCF_ASSOCIATED = 0x50;
+/** EM_SETPARAFORMAT's wParam for the control's own format, from version 4.1. */
+const SPF_SETDEFAULT = 4;
+const E_INVALIDARG = 0x80070057;
+/** GetSystemDefaultLCID's, the language of a text nobody gave one. */
+const LCID_EN_US = 0x0409;
+/** The system font, of a control with nothing to draw on. */
+const SYSTEM_FONT = { faceName: 'System', em: 13, dpi: 96, weight: 700, italic: 0, underline: 0,
+    strikeOut: 0, charSet: 0, pitchAndFamily: 0 };
+
 /** How much of the stream one call of the callback is offered room for. */
 const STREAM_CHUNK = 4096;
 
@@ -309,21 +331,62 @@ export function textToRtf(text, ended){
         + `\\pard\\f0\\fs17 ${body}${ended ? '\\par\r\n' : ''}}\r\n\0`;
 }
 
+const TWIPS_PER_POINT = 20;
+/** The most points a character's size may be: richedit.h's yHeightCharPtsMost. */
+const MOST_POINTS = 1638;
+/**
+ * What sizes go by, up to each: single points, twos, and the sizes past them; tens after 80
+ * (EM_SETFONTSIZE, and Wine's editor tests for where each begins).
+ */
+const SIZE_STEPS = [[12, 1], [28, 2], [36, 8], [48, 12], [72, 24], [80, 8]];
+
+/**
+ * A size in points once so many were added: brought to a size there is, away from what it was.
+ *
+ * @param {number} size @param {number} points
+ */
+export function sizeAfter(size, points){
+    const asked = Math.max(1, Math.min(MOST_POINTS, size + points));
+    let start = 0;
+    let step = 10;
+    for (const [end, by] of SIZE_STEPS)
+    {
+        if (asked <= end)
+        {
+            step = by;
+            break;
+        }
+        start = end;
+    }
+    const steps = (asked - start) / step;
+    return points === 0 ? size : Math.min(MOST_POINTS,
+        start + (points > 0 ? Math.ceil(steps) : Math.floor(steps)) * step);
+}
+
 /**
  * The rich edit classes, each the multi-line edit with a rich edit's own
  * messages answered first.
  *
  * @param {import('../user32/controls.js').ControlHost & {
  *     call?: (entry: number, args: number[], thread?: unknown) => number | Promise<number> }} host
- * @param {Pick<import('../user32/controls.js').ControlToolkit, 'stateOf' | 'editProc'>} toolkit
+ * @param {Pick<import('../user32/controls.js').ControlToolkit,
+ *     'stateOf' | 'editProc' | 'replaceText' | 'rememberUndo'>} toolkit
  * @returns {{ name: string, procedure: any, atom: number }[]}
  */
 export function createRichEditControls(host, toolkit){
     const edit = toolkit.editProc;
-    const { stateOf } = toolkit;
+    const { stateOf, replaceText, rememberUndo } = toolkit;
     const { guest } = host;
     const EDITSTREAM = editStream.at(guest.pointerSize);
     const TEXTRANGE = textRange.at(guest.pointerSize);
+
+    /** From where to where, whichever end the caret is at. @param {any} state */
+    const selectionOf = ({ selStart = 0, selEnd = 0 })=>[Math.min(selStart, selEnd),
+        Math.max(selStart, selEnd)];
+
+    /** The character format a control has by its font. @param {any} record */
+    const ownFormat = record=>formatOfFont(host.draw?.describeFont?.(record.font ?? 0)
+        ?? SYSTEM_FONT, LCID_EN_US);
 
     /** @param {any} value @param {(answer: any) => any} then */
     const after = (value, then)=>(typeof value?.then === 'function'
@@ -378,14 +441,14 @@ export function createRichEditControls(host, toolkit){
         const state = stateOf(record);
         if (selection)
         {
-            const from = Math.min(state.selStart ?? 0, state.selEnd ?? 0);
-            const to = Math.max(state.selStart ?? 0, state.selEnd ?? 0);
-            record.title = record.title.slice(0, from) + text + record.title.slice(to);
+            const [from, to] = selectionOf(state);
+            replaceText(record, from, to, text);
             state.selStart = state.selEnd = from + text.length;
         }
         else
         {
             record.title = text;
+            state.formats.filled(text);
             state.selStart = state.selEnd = 0;
             state.firstLine = 0;
         }
@@ -431,6 +494,11 @@ export function createRichEditControls(host, toolkit){
         }
         const chosen = (format & SFF_SELECTION) !== 0;
         const rtf = (format & SF_RTF) !== 0;
+        if (rtf)
+        {
+            host.divergence?.('EM_STREAMIN', 'the text of the RTF has the control\'s own format:'
+                + ' what the document says of fonts and paragraphs is not kept');
+        }
         let text;
         try
         {
@@ -463,8 +531,7 @@ export function createRichEditControls(host, toolkit){
         }
         const state = stateOf(record);
         const chosen = (format & SFF_SELECTION) !== 0;
-        const from = Math.min(state.selStart ?? 0, state.selEnd ?? 0);
-        const to = Math.max(state.selStart ?? 0, state.selEnd ?? 0);
+        const [from, to] = selectionOf(state);
         const text = (chosen ? record.title.slice(from, to) : record.title)
             .replace(/\r\n|\r|\n/g, '\r\n');
         const rtf = (format & SF_RTF) !== 0;
@@ -513,6 +580,102 @@ export function createRichEditControls(host, toolkit){
     };
 
     /**
+     * EM_SETCHARFORMAT: the control's own format, that of all its text, or that of its selection
+     * - of the words it touches with SCF_WORD, of what is typed next where it is empty.
+     *
+     * @param {any} record @param {number} where @param {number} address
+     */
+    const setCharacters = (record, where, address)=>{
+        const change = readFormat(guest, CHAR_FORMAT, address);
+        if (!change)
+        {
+            return 0;
+        }
+        const state = stateOf(record);
+        /** @type {{ formats: TextFormats }} */
+        const { formats } = state;
+        host.divergence?.('EM_SETCHARFORMAT', 'the format is kept and answered, and the text'
+            + ' drawn in the control\'s one font');
+        if ((where & SCF_ASSOCIATED) !== 0 && where <= 0xffff)
+        {
+            host.divergence?.('EM_SETCHARFORMAT', 'a font is not kept for a script');
+            return 0;
+        }
+        const chosen = where & (SCF_SELECTION | SCF_WORD | SCF_ALL);
+        if (chosen === 0)
+        {
+            formats.changeOwnCharacter(change);
+            return 1;
+        }
+        let [from, to] = selectionOf(state);
+        if ((chosen & SCF_ALL) !== 0)
+        {
+            [from, to] = [0, Infinity];
+        }
+        else if ((chosen & SCF_WORD) !== 0)
+        {
+            [from, to] = [wordStart(record.title, from), wordEnd(record.title, to)];
+        }
+        else if (from === to)
+        {
+            formats.nextTyped(record.title, from, was=>changedCharacters(was, change));
+            return 1;
+        }
+        rememberUndo(record);
+        formats.characters(from, to, was=>changedCharacters(was, change));
+        state.modified = true;
+        return 1;
+    };
+
+    /**
+     * EM_SETFONTSIZE: each size there is in the selection made so many points larger, or what is
+     * typed next.
+     *
+     * @param {any} record @param {number} points
+     */
+    const growCharacters = (record, points)=>{
+        /** @type {{ formats: TextFormats }} */
+        const { formats } = stateOf(record);
+        const [from, to] = selectionOf(stateOf(record));
+        /** @param {import('./format-structures.js').Format} was */
+        const grown = was=>({ ...was,
+            yHeight: sizeAfter(was.yHeight / TWIPS_PER_POINT, points) * TWIPS_PER_POINT });
+        if (from === to)
+        {
+            formats.nextTyped(record.title, from, grown);
+            return 1;
+        }
+        rememberUndo(record);
+        formats.characters(from, to, grown);
+        return 1;
+    };
+
+    /**
+     * EM_SETPARAFORMAT, for the paragraphs the selection touches.
+     *
+     * @param {any} record @param {number} where @param {number} address
+     */
+    const setParagraphs = (record, where, address)=>{
+        const change = readFormat(guest, PARA_FORMAT, address);
+        if (!change)
+        {
+            return 0;
+        }
+        const state = stateOf(record);
+        host.divergence?.('EM_SETPARAFORMAT', 'the format is kept and answered, and the text'
+            + ' drawn from the left without it');
+        if (where === SPF_SETDEFAULT)
+        {
+            state.formats.changeOwnParagraph(change);
+            return 1;
+        }
+        rememberUndo(record);
+        const [from, to] = selectionOf(state);
+        state.formats.paragraphsOf(record.title, from, to, change);
+        return 1;
+    };
+
+    /**
      * EM_SETSEL. A selection to -1, or past the text, takes the last paragraph's end with it,
      * which the text itself does not hold.
      *
@@ -534,6 +697,7 @@ export function createRichEditControls(host, toolkit){
         const state = stateOf(record);
         // Painted in its own background, not one its parent is asked for.
         state.richBackground ??= host.sysColor(COLOR_WINDOW);
+        state.formats ??= new TextFormats(ownFormat(record), formatOfStyle(record.style ?? 0));
         // Its scroll bars show only while there is something to scroll.
         state.rich = true;
         const { wParam, lParam } = message;
@@ -564,13 +728,12 @@ export function createRichEditControls(host, toolkit){
                 return edit(record, { ...message, message: EM_LIMITTEXT, wParam: lParam,
                     lParam: 0 }, thread);
             case EM_EXGETSEL:
-                guest.set32(lParam, Math.min(state.selStart ?? 0, state.selEnd ?? 0));
-                guest.set32(lParam + 4, Math.max(state.selStart ?? 0, state.selEnd ?? 0));
+                selectionOf(state).forEach((at, i)=>guest.set32(lParam + i * 4, at));
                 return 0;
             case EM_EXSETSEL:
                 return after(choose(record, { ...message, wParam: guest.u32(lParam),
                     lParam: guest.u32(lParam + 4) }, thread),
-                ()=>Math.max(state.selStart ?? 0, state.selEnd ?? 0));
+                ()=>selectionOf(state)[1]);
             case EM_EXLINEFROMCHAR:
                 return edit(record, { ...message, message: EM_LINEFROMCHAR, wParam: lParam,
                     lParam: 0 }, thread);
@@ -606,14 +769,42 @@ export function createRichEditControls(host, toolkit){
             case EM_GETOPTIONS:
                 return state.options ?? 0;
             case EM_SETCHARFORMAT:
+                return setCharacters(record, wParam >>> 0, lParam);
+            case EM_GETCHARFORMAT: {
+                const { format, mask } = (wParam & SCF_SELECTION) === 0
+                    ? { format: state.formats.character, mask: 0xffffffff }
+                    : state.formats.charactersIn(record.title, ...selectionOf(state));
+                return writeFormat(guest, CHAR_FORMAT, lParam, format, mask);
+            }
+            case EM_SETFONTSIZE:
+                return growCharacters(record, wParam | 0);
             case EM_SETPARAFORMAT:
+                return setParagraphs(record, wParam >>> 0, lParam);
+            case EM_GETPARAFORMAT: {
+                const { format, mask } = state.formats.paragraphsIn(record.title,
+                    ...selectionOf(state));
+                return writeFormat(guest, PARA_FORMAT, lParam, format, mask);
+            }
+            case EM_AUTOURLDETECT:
+                // Kinds of links besides (AURL_) are Windows 8's.
+                if ((wParam >>> 0) > 1)
+                {
+                    return E_INVALIDARG;
+                }
+                state.formats.detecting = wParam !== 0;
+                return 0;
             case EM_SETTARGETDEVICE:
                 return 1;
-            case EM_GETCHARFORMAT:
-            case EM_GETPARAFORMAT:
             case EM_HIDESELECTION:
-            case EM_AUTOURLDETECT:
                 return 0;
+            case EM_GETMODIFY:
+                // Where the edit says 1 the rich edit says TRUE of all bits.
+                return after(edit(record, message, thread), changedText=>(changedText ? -1 : 0));
+            case WM_SETFONT:
+                return after(edit(record, message, thread), answered=>{
+                    state.formats.character = ownFormat(record);
+                    return answered;
+                });
             case WM_PAINT:
                 // With ENM_UPDATE the parent hears EN_UPDATE before every redraw,
                 // a scroll's too: an installer's licence page reads the box's
@@ -623,7 +814,6 @@ export function createRichEditControls(host, toolkit){
                         ((EN_UPDATE << 16 | record.id & 0xffff) >>> 0), record.hwnd, thread),
                     ()=>edit(record, message, thread))
                     : edit(record, message, thread);
-            case WM_SETTEXT:
             default:
                 return edit(record, message, thread);
         }
@@ -632,7 +822,11 @@ export function createRichEditControls(host, toolkit){
     return RICHEDIT_CLASSES.map((name, index)=>({
         name, atom: RICHEDIT_ATOM + index,
         /** @param {any} record @param {any} message @param {unknown} [thread] */
-        procedure: (record, message, thread)=>answer(record, message, thread,
-            name.endsWith('W') ? guest.W : guest.A),
+        procedure: (record, message, thread)=>after(answer(record, message, thread,
+            name.endsWith('W') ? guest.W : guest.A), answered=>{
+            // A format waiting for what is typed next goes as the caret does.
+            stateOf(record).formats?.selected(...selectionOf(stateOf(record)));
+            return answered;
+        }),
     }));
 }

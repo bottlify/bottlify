@@ -577,6 +577,9 @@ const OPAQUE = 2;
  *     to a rectangle while a control paints; answers what `unclip` puts back.
  * @property {(hdc: number, saved: number) => void} [unclip]
  * @property {(hdc: number, font: number) => boolean} [selectFont]
+ * @property {(font: number) => (import('../gdi32/structs.js').LogFontFields
+ *     & { em: number, dpi: number }) | null} [describeFont]
+ *           What a font was made as, the system font for 0; `em` its character height in pixels.
  * @property {(hdc: number, x: number, y: number, bitmap: number, width?: number,
  *     height?: number, blended?: boolean) => boolean} bitmap  Stretched to a size when one is
  *     given; `blended`, by its alpha.
@@ -2133,6 +2136,18 @@ export function createControlProcedures(host){
     };
 
     /**
+     * The one way a part of an edit's text gives way to another: a rich edit's formats
+     * (`riched/formats.js`) follow it here.
+     *
+     * @param {any} record @param {number} from @param {number} to @param {string} text
+     */
+    const replaceText = (record, from, to, text)=>{
+        const before = record.title;
+        record.title = before.slice(0, from) + text + before.slice(to);
+        editState(record).formats?.replaced(before, record.title, from, to);
+    };
+
+    /**
      * Replaces the selection with text, keeps within the limit, moves the
      * caret past what was inserted, and tells the parent: EN_UPDATE, EN_CHANGE,
      * and EN_MAXTEXT when the limit cut the text short.
@@ -2145,13 +2160,19 @@ export function createControlProcedures(host){
         const to = Math.max(state.selStart, state.selEnd);
         const room = state.limit - (record.title.length - (to - from));
         const inserted = text.slice(0, Math.max(0, room));
-        record.title = record.title.slice(0, from) + inserted + record.title.slice(to);
+        replaceText(record, from, to, inserted);
         state.selStart = state.selEnd = from + inserted.length;
         state.modified = true;
         host.invalidate(record);
         return after(notify(record, EN_UPDATE, thread), ()=>after(
             notify(record, EN_CHANGE, thread),
             ()=>(inserted.length < text.length ? notify(record, EN_MAXTEXT, thread) : 0)));
+    };
+
+    /** What an undo puts back. @param {any} record */
+    const heldNow = record=>{
+        const { selStart, selEnd, formats } = editState(record);
+        return { text: record.title, selStart, selEnd, formats: formats?.remember() };
     };
 
     /**
@@ -2166,7 +2187,7 @@ export function createControlProcedures(host){
         const state = editState(record);
         if (!typing || !state.typingRun)
         {
-            state.undo = { text: record.title, selStart: state.selStart, selEnd: state.selEnd };
+            state.undo = heldNow(record);
         }
         state.typingRun = typing;
     };
@@ -2184,9 +2205,10 @@ export function createControlProcedures(host){
         {
             return 0;
         }
-        state.undo = { text: record.title, selStart: state.selStart, selEnd: state.selEnd };
+        state.undo = heldNow(record);
         state.typingRun = false;
         record.title = before.text;
+        state.formats?.restore(before.formats);
         state.selStart = before.selStart;
         state.selEnd = before.selEnd;
         state.modified = true;
@@ -2717,6 +2739,7 @@ export function createControlProcedures(host){
             case WM_SETTEXT: {
                 const address = messageAddress(message);
                 record.title = address === 0 ? '' : guest.cstr(address, MAX_TEXT);
+                state.formats?.filled(record.title);
                 state.selStart = state.selEnd = 0;
                 state.firstLine = 0;
                 state.modified = false;
@@ -5544,7 +5567,7 @@ export function createControlProcedures(host){
             color, glyph, edge, buttonEdge, sunkenEdge, etchedFrame, drawText,
             clientRect, stateOf, notify, controlColor, background, painting,
             common, disabled, scrollOf, keepBar, itemHeight,
-            paintScrollBar, scrollHit, shrink, contains, editProc,
+            paintScrollBar, scrollHit, shrink, contains, editProc, replaceText, rememberUndo,
         },
     };
 }

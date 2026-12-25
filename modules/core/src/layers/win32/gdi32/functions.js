@@ -5908,6 +5908,24 @@ export function createGdiFunctions(host){
                 faceName: fields.faceName,
             })),
 
+            /**
+             * What a font was made as, with its character height in pixels at the display's
+             * logical resolution: a rich edit's own format is its font's. The system font for
+             * 0, null for a handle that is no font.
+             *
+             * @param {number} handle
+             */
+            describeFont(handle){
+                const font = handle === 0 ? stockObject(SYSTEM_FONT) : handle;
+                const object = objects.get(font);
+                if (object?.type !== 'font')
+                {
+                    return null;
+                }
+                const { height, internalLeading } = currentMetrics({ font });
+                return { ...object.attributes, em: height - internalLeading, dpi: LOGICAL_DPI };
+            },
+
             /** @param {number} handle */
             deleteFont: handle=>table.DeleteObject.handler([handle]) === 1,
 

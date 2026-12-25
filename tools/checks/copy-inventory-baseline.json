@@ -1831,6 +1831,9 @@
    "guest read use": 1,
    "host -> guest (writeMemory)": 1
   },
+  "src/layers/win32/riched/format-structures.js": {
+   "guest -> host, string": 1
+  },
   "src/layers/win32/riched/richedit.js": {
    "guest -> host, string": 3
   },
