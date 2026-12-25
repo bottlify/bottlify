@@ -894,10 +894,28 @@ export function createFakeDevice(options = {}){
         // which is the ordering a read-back at the end of a frame relies on.
         /** @type {(() => void)[]} */
         const deferred = [];
-        encoder.beginRenderPass = (/** @type {any} */ passDescriptor)=>
-            beginRenderPass(passDescriptor, deferred, encoder);
+        /** The render pass not ended yet: only its own commands may be encoded. @type {any} */
+        let open = null;
+        const closed = (/** @type {string} */ what)=>{
+            if (open)
+            {
+                refuse(`${what}: the encoder's render pass is not ended`);
+            }
+        };
+        encoder.beginRenderPass = (/** @type {any} */ passDescriptor)=>{
+            closed('beginRenderPass');
+            const pass = beginRenderPass(passDescriptor, deferred, encoder);
+            const { end } = pass;
+            pass.end = ()=>{
+                open = null;
+                end();
+            };
+            open = pass;
+            return pass;
+        };
         /** @param {any} from @param {any} to @param {any} extent */
         encoder.copyBufferToTexture = (from, to, extent)=>{
+            closed('copyBufferToTexture');
             // The dictionaries are read at the call, as a browser reads them: the caller may
             // fill them again for its next copy.
             const source = { ...from };
@@ -920,6 +938,7 @@ export function createFakeDevice(options = {}){
         }
         /** A compute pass: its pipeline, its group, and its grid, recorded. @param {any} label */
         encoder.beginComputePass = label=>{
+            closed('beginComputePass');
             const pass = object('computePass', { descriptor: label });
             /** @type {any} */
             let pipeline = null;
@@ -927,14 +946,25 @@ export function createFakeDevice(options = {}){
             let group = null;
             /** @type {any[]} every group, by its number */
             const groups = [];
+            /** @type {number[]} the first group's dynamic offsets, as they were bound */
+            let offsets = [];
             pass.setPipeline = (/** @type {any} */ next)=>{
                 pipeline = next;
             };
-            pass.setBindGroup = (/** @type {number} */ index, /** @type {any} */ next)=>{
+            pass.setBindGroup = (/** @type {number} */ index, /** @type {any} */ next,
+                /** @type {number[]} */ at = [])=>
+            {
                 groups[index] = next;
+                offsets = index === 0 ? [...at] : offsets;
                 group = groups[0] ?? next;
             };
             pass.dispatchWorkgroups = (/** @type {number[]} */ ...grid)=>{
+                const program = options.programs?.[pipeline?.descriptor?.label];
+                if (program && !empty)
+                {
+                    const bound = { group: groups[0], offsets };
+                    deferred.push(()=>program(bound));
+                }
                 calls.push({ op: 'dispatchWorkgroups', encoder, pipeline, group,
                     groups: [...groups], grid });
             };
@@ -1043,7 +1073,7 @@ export function createFakeDevice(options = {}){
      */
     const createBuffer = descriptor=>{
         const mappable = (descriptor.usage & (MAP_READ | MAP_WRITE)) !== 0;
-        const buffer = object('createBuffer', { descriptor,
+        const buffer = object('createBuffer', { descriptor, size: descriptor.size,
             bytes: !empty || mappable || descriptor.mappedAtCreation
                 ? new Uint8Array(ownedBuffer(FAKE_BUFFER, descriptor.size)) : null });
         // In a task of its own, as a browser's: what is chained to one map is over before a map
@@ -1143,11 +1173,13 @@ export function createFakeDevice(options = {}){
             return recorder('createRenderPipeline')(descriptor);
         },
         /** @param {any} descriptor */
-        createComputePipelineAsync: async descriptor=>{
+        createComputePipeline: descriptor=>{
             const made = object('createComputePipeline', { descriptor });
             calls.push({ op: 'createComputePipeline', createComputePipeline: made, descriptor });
             return made;
         },
+        /** @param {any} descriptor */
+        createComputePipelineAsync: async descriptor=>device.createComputePipeline(descriptor),
         // Recorded under the same name, so a test counts pipelines one way.
         // `options.refusePipeline` names the validation message a descriptor
         // is refused with, for a test of a build that fails;
