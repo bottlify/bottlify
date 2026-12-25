@@ -717,6 +717,18 @@
    "kind": "instrument"
   },
   {
+   "path": "tools/translator/stretch-function.mjs",
+   "category": "translator",
+   "browser": false,
+   "question": "What does one function of a game cost, called alone from a recorded stretch: how fast is it warm, and is it the processor's cache or the way control goes that slows it?",
+   "command": "node tools/translator/stretch-function.mjs FILE ENTRY... [--from CROSSING] [--seconds 5] [--cold MB] [--ways] [--root TREE] [--cork JSON] (FILE from game.mjs --stretch, ENTRY a function's first byte in hex)",
+   "tests": [],
+   "sample": "0x84b500: 3741564 instructions a call, 449 pages written, 1 calls a round, 648 rounds: 1352 M a second, 0.74 ns an instruction; the first 14 M a second, 73.76 ns an instruction\n  by turns: 1140 M a second, 0.88 ns an instruction; after 64 MB of others': 1019 M a second, 0.98 ns an instruction\n  by the thousand: JUMP_LOOP 12.1, CALL_FORMED 2.7, RET_FORMED 2.6, RET_TO_CALL 2.3, CALL_LINKED 2.3, JUMP_DISPATCH 1.9, CALL_REL 1.6, APART_UNPREDICTED 0.9, CALL_INDIRECT 0.9, TRANSFER 0.8\n0x1117c00: not measured: 0x1117c00 called again: it faults at 0x1117c38 for 0x3a",
+   "source": "stretch-function.mjs ss.stretch 84b500 1117c00 --seconds 5 --cold 64 --ways, a step of the physics in the System Shock demo's standing scene (x64, Unity 5.4), recorded in headless Chrome over the fake GPU, node 24.22.3, 4 cores of a Xeon at 2.8 GHz, 2026-12-25; the ways below 0.8 left out",
+   "read": "The stretch is played to the first entry past `--from`, and the function called from there with the registers and the memory it had; what a round wrote is put back before the next. A short one is called many times a round, by a loop of the guest's own whose instructions are not counted but whose time is in it, and what one call wrote the next finds. The figure is the middle round of the last half; the first round is of code just made. V8 is long in warming: a large function wants `--seconds 20`. Compare what is as warm: `--cold` plays its two arms by turns for that. The same function in the same tree may go at half its speed for a whole process with the same machine code by its sizes, so run it three times and more before a figure is believed. A function that calls the system, or that cannot be called twice over its own memory, is `not measured`, and why; try another entry with `--from`, or a caller of it. The record is the game's own code and data: never into the repository.",
+   "kind": "instrument"
+  },
+  {
    "path": "tools/translator/stretch-trim.mjs",
    "category": "translator",
    "browser": false,
@@ -2582,6 +2594,17 @@
    "question": "A tree's bare cpu host, made to play a recorded stretch of a run.",
    "command": "",
    "tests": []
+  },
+  {
+   "path": "tools/lib/stretch-function.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "One function of a recorded stretch called alone, from the registers and memory it had at an entry, by a loop of the guest's own",
+   "command": "",
+   "tests": [
+    "tools/lib/stretch-function.test.js"
+   ]
   },
   {
    "path": "tools/lib/by-turns.mjs",
