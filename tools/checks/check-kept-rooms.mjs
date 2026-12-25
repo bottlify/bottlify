@@ -37,10 +37,7 @@ const SCRATCHES = /(?:scratch|room|staging|building|converted|decoded)$/i;
 /** Views kept that need no telling, by file: how many, and why. @type {Record<string, [number, string]>} */
 const ALLOWED = {
     'layers/cpu/internal/context.js': [1, 'a program without a run\'s memory, a test\'s'],
-    'layers/graphics/opengl/context-arrays.js': [1, 'OpenGL\'s owners, told by a change of theirs'],
-    'layers/graphics/opengl/context-glsl.js': [4, 'the same'],
-    'layers/graphics/opengl/context.js': [1, 'the same'],
-    'layers/graphics/opengl/immediate.js': [2, 'the same'],
+    'layers/graphics/opengl/immediate.js': [2, 'both made again as the hold is `renewed`'],
 };
 
 /** @param {ts.Node} node @returns {ts.Node} */

@@ -7,7 +7,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createOpengl } from '../opengl/exports.js';
-import { GL } from '../opengl/constants.js';
+import { GL, PFD } from '../opengl/constants.js';
+import { TEX } from '../opengl/formats.js';
+import { PIXEL_FORMATS } from '../opengl/pixelformat.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { createReceiver, createSender } from './channel.js';
@@ -531,3 +533,89 @@ test('a batch that filled a recording is given back once it is sent, and where s
             assert.equal(given, 2, 'and the next batch waits for nothing');
         }
     });
+
+/**
+ * A texture drawn into the bitmap of a memory DC, sized or not, given whole and in part, and
+ * the bitmap at glFinish: a context there is the engine's own to draw, whatever draws windows.
+ *
+ * @param {number} internal
+ * @param {(shared: Awaited<ReturnType<typeof sharedGuest>>) =>
+ *     ((factory: any, services: any) => any)} [remote]
+ * @returns {Promise<number[]>}
+ */
+async function bitmapThrough(internal, remote){
+    const shared = await sharedGuest({ ramBytes: 0x40000 });
+    const bytes = shared.ram;
+    /** @type {string[]} */
+    const lost = [];
+    const SIDE = 4;
+    const surface = { width: SIDE, height: SIDE, bitCount: 32, pitch: SIDE * 4, topDown: true,
+        bytes: new Uint8Array(SIDE * SIDE * 4).fill(0xcd), offset: 0 };
+    let next = 0x20000;
+    const gpu = createFakeDevice();
+    const backend = createBackend({ scratches: testScratch, device: gpu.device, queue: gpu.queue,
+        presentTo: ()=>{}, now: ()=>0 });
+    const opengl = createOpengl({ run: glRun, guest: shared.guest, holds: roomy.api.hold,
+        scratch: { allocate: size=>(next += size + 15 & ~15) - (size + 15 & ~15) },
+        screen: ()=>({ width: 16, height: 16 }), present: ()=>{}, backend: ()=>backend,
+        createSampler: descriptor=>({ kind: 'sampler', descriptor }), frameQueued: ()=>null,
+        describeDrawable: hdc=>(hdc === 0x20 ? { key: 'dc:0x20', width: SIDE, height: SIDE,
+            memory: true } : { key: 'window', width: 16, height: 16 }),
+        bitmapSurface: hdc=>(hdc === 0x20 ? { bitmap: 0x100, surface } : null),
+        divergence: (_, detail, severity)=>void (severity === 'loss' && lost.push(detail)),
+        remote: remote && remote(shared) });
+    const table = /** @type {Record<string, { handler: (args: number[]) => any }>} */ (
+        opengl.table);
+    /** @param {string} name @param {number[]} args */
+    const gl = (name, ...args)=>table[name].handler(args);
+    const format = 1 + PIXEL_FORMATS.findIndex(one=>
+        (one.dwFlags & PFD.DRAW_TO_BITMAP) !== 0 && one.cColorBits === 32);
+    assert.equal(gl('wglSetPixelFormat', 0x20, format, 0), 1);
+    const onBitmap = gl('wglCreateContext', 0x20);
+    assert.equal(gl('wglMakeCurrent', 0x20, onBitmap), 1);
+    shared.writing(0x1000, 0x100);
+    await gl('glReadPixels', 0, 0, 1, 1, GL.RGBA, GL.UNSIGNED_BYTE, 0x10c0);
+    assert.deepEqual([...bytes.subarray(0x10c0, 0x10c3)], [0xcd, 0xcd, 0xcd],
+        'its buffer starts as the bitmap');
+    bytes.fill(0xff, 0x1000, 0x1040);
+    for (let k = 0; k < 16; k++)
+    {
+        bytes.set([200, 100, 50, 255], 0x1000 + k * 4);
+    }
+    bytes.set([10, 20, 30, 255], 0x1080);
+    gl('glBindTexture', GL.TEXTURE_2D, 1);
+    gl('glTexParameteri', GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.NEAREST);
+    gl('glTexParameteri', GL.TEXTURE_2D, GL.TEXTURE_MAG_FILTER, GL.NEAREST);
+    gl('glTexImage2D', GL.TEXTURE_2D, 0, internal, 4, 4, 0, GL.RGBA, GL.UNSIGNED_BYTE, 0x1000);
+    gl('glTexSubImage2D', GL.TEXTURE_2D, 0, 0, 0, 1, 1, GL.RGBA, GL.UNSIGNED_BYTE, 0x1080);
+    gl('glEnable', GL.TEXTURE_2D);
+    const word = (/** @type {number} */ value)=>new Uint32Array(Float32Array.of(value).buffer)[0];
+    gl('glBegin', GL.QUADS);
+    for (const [x, y] of [[0, 0], [1, 0], [1, 1], [0, 1]])
+    {
+        gl('glTexCoord2f', word(x), word(y));
+        gl('glVertex2f', word(x * 2 - 1), word(y * 2 - 1));
+    }
+    gl('glEnd');
+    await gl('glFinish');
+    assert.equal(await gl('glGetError'), GL.NO_ERROR);
+    // Shared with a window's, whose textures the worker alone has the texels of: said.
+    assert.equal(gl('wglSetPixelFormat', 0x900d, 1, 0), 1);
+    const inWindow = gl('wglCreateContext', 0x900d);
+    lost.length = 0;
+    assert.equal(gl('wglShareLists', onBitmap, inWindow), 1);
+    assert.equal(lost.length, remote ? 1 : 0, lost.join('; '));
+    return [...surface.bytes];
+}
+
+for (const [name, internal] of Object.entries({ RGBA: GL.RGBA, RGBA8: GL.RGBA8,
+    RGBA16F: TEX.RGBA16F }))
+{
+    test(`a ${name} texture is drawn into a memory DC's bitmap wherever the windows are drawn`,
+        async()=>{
+            const here = await bitmapThrough(internal);
+            // The rectangle at the texture's first corner, the bitmap's last row.
+            assert.deepEqual(here.slice(48, 56), [30, 20, 10, 255, 50, 100, 200, 255]);
+            assert.deepEqual(await bitmapThrough(internal, loopback), here);
+        });
+}

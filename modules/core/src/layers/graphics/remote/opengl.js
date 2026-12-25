@@ -81,6 +81,8 @@ export function recordedOpengl(factory, services, transport, holdPages){
         // whole of it; these would add what only lacking a renderer makes
         // them say.
         divergence: undefined,
+        // But a run left half made is this side's own.
+        ownLoss: services.divergence,
         // What the contexts read and write there the played side is told of.
         guest: guest && createPort(observed(guest, {
             read: (address, length)=>recording?.read(address, length),
@@ -101,7 +103,8 @@ export function recordedOpengl(factory, services, transport, holdPages){
         // Contexts given no memory of the program's read none.
         guest: /** @type {import('../../../system/port.js').Port} */ (guest),
         transport,
-        answered: (_, name)=>ANSWERED.has(name),
+        // A context on a memory DC is drawn here, and answers for itself.
+        answered: (target, name)=>ANSWERED.has(name) && target.keepsTexels !== true,
         answers: ANSWERED,
         counting: GL_COUNTS,
         readsAs: glReadsAs,

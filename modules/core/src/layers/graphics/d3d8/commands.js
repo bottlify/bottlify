@@ -83,16 +83,20 @@ const first = (kind, length)=>{
     return /** @type {any} */ (firsts[kind][length] ??= all.subarray(0, length));
 };
 
+/** Said of a run whose walk met no record: no call from there on was made. */
+export const LEFT_UNMADE = 'a command ring held a record its routines could not have written: the'
+    + ' rest of its run was not made';
+
 /**
  * The guest was told D3D_OK as it made the record. A refusal here means
- * the checks on the two sides disagree.
- * @param {(key: string, detail: string) => void} report
+ * the checks on the two sides disagree; a record that is none loses the run's rest.
+ * @param {(key: string, detail: string, severity?: 'loss') => void} report
  */
 export function commandRefusals(report){
     /** @param {string} name @param {number} hr */
-    return (name, hr)=>report(`commands:${name}`, name === 'commands'
-        ? 'a command ring held a record its routines could not have written'
-        : `${name} made in the guest was answered D3D_OK; the device answers ${hr.toString(16)}`);
+    return (name, hr)=>(name === 'commands' ? report('commands:commands', LEFT_UNMADE, 'loss')
+        : report(`commands:${name}`, `${name} made in the guest was answered D3D_OK; the device`
+            + ` answers ${hr.toString(16)}`));
 }
 
 /**
@@ -240,31 +244,31 @@ export function commandWord(all, index){
 const withinOf = records=>(records instanceof GuestSpan && records.within !== null
     && (records.within.byteOffset + records.place) % 4 === 0 ? records.within : null);
 
+/** @typedef {{ all: CommandWords, first: number }} RunWords */
+
 /**
- * The words a run's records are read from: their buffer's one view where they lie
- * aligned in it, from `wordBase`; otherwise their own, from 0. A view made per run was
- * most of what a played run allocated of its own.
+ * A run's words, and where among them its first is: the two are asked together, since each is
+ * right by the other alone. Their buffer's one view where they lie aligned in it, else the
+ * walker's own (`near`), from 0: a view made per run was most of what a played run made. The
+ * answer is made anew: one kept here would hold the memory of a program that has gone.
  *
- * @param {ByteSource} records @returns {CommandWords}
+ * @param {ByteSource} records @param {SpanWords} near @returns {RunWords}
  */
-export function recordWords(records){
+export function runWords(records, near){
     const within = withinOf(records);
     if (within !== null)
     {
-        return wordsOf(within.buffer);
+        return { all: wordsOf(within.buffer),
+            first: (within.byteOffset + /** @type {GuestSpan} */ (records).place) / 4 };
     }
-    return !(records instanceof GuestSpan) && (records.byteOffset & 3) === 0
-        ? wordsOf(records.buffer) : commandWords(records);
+    if (records instanceof GuestSpan)
+    {
+        return { all: near.of(records), first: 0 };
+    }
+    return (records.byteOffset & 3) === 0
+        ? { all: wordsOf(records.buffer), first: records.byteOffset / 4 }
+        : { all: commandWords(records), first: 0 };
 }
-
-/**
- * `recordWords` for a walk of the records: those in guest memory through `near`, the
- * walker's own while it lasts.
- *
- * @param {ByteSource} records @param {SpanWords} near @returns {CommandWords}
- */
-export const walkWords = (records, near)=>(records instanceof GuestSpan
-    && withinOf(records) === null ? near.of(records) : recordWords(records));
 
 /**
  * Whether the records' first `length` bytes lie together, `into` then told where: as signed
@@ -278,7 +282,7 @@ export const placedRecords = (records, length, into)=>{
     if (within !== null)
     {
         into.words = intsOf(within.buffer);
-        into.at = wordBase(records);
+        into.at = (within.byteOffset + /** @type {GuestSpan} */ (records).place) / 4;
         return true;
     }
     if (records instanceof GuestSpan)
@@ -293,17 +297,6 @@ export const placedRecords = (records, length, into)=>{
     into.at = records.byteOffset / 4;
     return true;
 };
-
-/** Where a run's first word lies in its `recordWords`. @param {ByteSource} records */
-export function wordBase(records){
-    const within = withinOf(records);
-    if (within !== null)
-    {
-        return (within.byteOffset + /** @type {GuestSpan} */ (records).place) / 4;
-    }
-    return !(records instanceof GuestSpan) && (records.byteOffset & 3) === 0
-        ? records.byteOffset >>> 2 : 0;
-}
 
 /** The state blocks a run that applies none does. @type {readonly number[]} */
 const NO_TOKENS = Object.freeze([]);
@@ -366,8 +359,7 @@ export function commandSet(slots, table){
      * @returns {any[]}
      */
     const commandObjects = (records, objectAt, each = null, lists = [])=>{
-        const all = walkWords(records, WALKED);
-        const base = wordBase(records);
+        const { all, first: base } = runWords(records, WALKED);
         const last = base + (records.byteLength >>> 2);
         let count = 0;
         let at = base;
@@ -416,11 +408,11 @@ export function commandSet(slots, table){
      * @returns {readonly number[]}
      */
     const tokensApplied = records=>{
-        const all = walkWords(records, WALKED);
-        const last = wordBase(records) + (records.byteLength >>> 2);
+        const { all, first: base } = runWords(records, WALKED);
+        const last = base + (records.byteLength >>> 2);
         /** @type {number[] | null} */
         let tokens = null;
-        let at = wordBase(records);
+        let at = base;
         while (at < last)
         {
             const entry = bySlot[commandWord(all, at)];

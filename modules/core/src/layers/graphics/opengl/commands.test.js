@@ -22,6 +22,8 @@ import { argBytesOf } from '../../../system/signature.js';
 import { glRun } from './run.fixture.js';
 import { ByteWindow, GuestSpan } from '../internal/guest-span.js';
 import { createGlContext } from './context.js';
+import { createOpenglRoot } from './root.js';
+import { LEFT_UNMADE } from '../d3d8/commands.js';
 import { createModelRenderer } from './gpu-model.js';
 import { createPort, observed } from '../../../system/port.js';
 import { settledBytes } from './allocation.fixture.js';
@@ -854,5 +856,23 @@ test('a run with a long draw named by its address makes every call after it, how
                     [GL.ARRAY_BUFFER, 5]]], `${name}, ${how === RING_KEPT ? 'kept' : 'handed'}`);
             }
         }
+    }
+});
+
+test('a run whose rest is left unmade is a loss, said by a root whose twin draws as well', ()=>{
+    for (const model of [false, true])
+    {
+        /** @type {any[]} */
+        const said = [];
+        const tell = (/** @type {any[]} */ ...what)=>void said.push(what);
+        const root = createOpenglRoot({ run: glRun, holds: roomy.api.hold, model,
+            ...model ? { ownLoss: tell } : { divergence: tell } });
+        const context = root.CreateContext({});
+        const clear = [GL_COMMANDS.commandSlot('glClearStencil'), 12, 7];
+        const words = Uint32Array.from([...clear, 0xffff, 12, 0, ...clear]);
+        playRing(context, new Uint8Array(words.buffer), 0, { kept: 0, handed: 0, written: 0 });
+        assert.deepEqual([...context.glGetIntegerv(GL.STENCIL_CLEAR_VALUE) ?? []], [7]);
+        assert.deepEqual(said, [[LEFT_UNMADE, 'loss']]);
+        root.close();
     }
 });

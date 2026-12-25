@@ -412,6 +412,11 @@ export function installPixelCalls(context, kernel){
                 setError(GL.INVALID_ENUM);
                 return null;
             }
+            if (!kernel.keepTexels)
+            {
+                // The twin that draws reads its device, and answers.
+                return null;
+            }
             if (onDevice)
             {
                 const pack = packState();

@@ -18,6 +18,7 @@ import { createCorkHost } from './layers/cpu/internal/cork-host.js';
 import { createWriteClock } from './layers/cpu/internal/write-clock.js';
 import { createMemory } from '@bottlify/cellar';
 import { spaceLending } from './layers/graphics/remote/lending.fixture.js';
+import { placeOf } from './layers/graphics/remote/lending.js';
 import { TEB_GL_CONTEXT } from './layers/graphics/seam/routines/assemble.js';
 import { commandCode } from './layers/graphics/seam/routines/command.js';
 import { createBackend } from './layers/graphics/webgpu/backend.js';
@@ -440,10 +441,36 @@ async function idle(gpu){
 
 /**
  * Where the contexts draw: on the processor, on a device, or on a device in a
- * graphics worker -- a recorded root here and its twin played at once.
+ * graphics worker -- a recorded root here and its twin played at once; `placed`, the ring
+ * read there where it lies in the shared RAM, as a process's is, and not by its address.
  *
- * @typedef {'processor' | 'device' | 'worker'} Mode
+ * @typedef {'processor' | 'device' | 'worker' | 'placed'} Mode
  */
+/** @param {Mode} mode */
+export const byWorker = mode=>mode === 'worker' || mode === 'placed';
+
+/**
+ * What a ring's reader is given to read it by its place: the RAM, and where in it a span lies
+ * by the frame table, pinned there. `late`: how often it is told of no place first, as of frames
+ * that lie apart or would not pin; the reader asks again each time its ring starts over.
+ *
+ * @param {ReturnType<typeof createCorkHost>} host @param {number} [late]
+ */
+export const ringInPlace = (host, late = 0)=>({
+    sharedMemory: ()=>host.ramView(),
+    placedRun: (/** @type {number} */ address, /** @type {number} */ length)=>{
+        if (late-- > 0)
+        {
+            return -1;
+        }
+        assert.equal(host.pinRun(address, address + length), true, 'pinned');
+        const at = placeOf(host.ramView(), host.framesAt(), 0, address, length);
+        assert.ok(at >= 0, 'whole in the RAM');
+        return at;
+    },
+    unpinRun: (/** @type {number} */ address, /** @type {number} */ length)=>
+        void host.unpinRun(address, address + length),
+});
 
 /**
  * The two libraries over one machine's memory: `direct` with no TEB, so every
@@ -535,7 +562,8 @@ export const pair = (processor, mode)=>{
                 createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler',
                     id: `sampler-${JSON.stringify(descriptor)}`, descriptor }),
             } : {}),
-            ...(mode === 'worker' ? {
+            ...(mode === 'placed' ? ringInPlace(host) : {}),
+            ...(byWorker(mode) ? {
                 remote: (/** @type {any} */ factory, /** @type {any} */ services)=>{
                     /** The engine's own root, its contexts kept in the order made. @param {any} given */
                     const own = given=>{
@@ -1344,7 +1372,7 @@ export function generate(seed, length, shared, indices = false){
  *     `stands` false: every thread is said to run
  */
 async function play(engine, steps, shared, mode, turn = null, { held = false, stands = true } = {}){
-    const processor = machine(engine, mode === 'worker'
+    const processor = machine(engine, byWorker(mode)
         ? await createMemory({ memory: { hot: 128 << 20 } }) : null);
     const { direct, ring, calling } = pair(processor, mode);
     calling.stands = stands;

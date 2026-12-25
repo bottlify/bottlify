@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHive } from '../advapi32/registry.js';
 import { ENUM_KEY, createDeviceStore, interfacePath } from './devices.js';
-import { VIDEO_CARDS, videoCard, videoDeviceId } from '../devices.js';
+import { videoCard, videoDeviceId } from '../devices.js';
 
 const HKEY_LOCAL_MACHINE = 0x80000002;
 const GUID = '{6a55b5a4-3f65-11db-b704-0011955c2bdb}';
@@ -87,8 +87,9 @@ test('a machine shown as another card has that one alone, and the program\'s own
     devices.createPhantom(mine, GUID);
     const display = ()=>devices.allInstances().filter(id=>id.startsWith('PCI\\')).sort();
     assert.deepEqual(display(), [videoDeviceId(videoCard()), mine].sort());
-    for (const card of [VIDEO_CARDS.sm2, VIDEO_CARDS.sm4, videoCard({ vendor: 'nvidia' })])
+    for (const shown of [{ profile: 'sm2' }, { profile: 'sm4' }, { vendor: 'nvidia' }])
     {
+        const card = videoCard(shown);
         createDeviceStore(hive).seedMachine(card);
         assert.deepEqual(display(), [videoDeviceId(card), mine].sort());
         const driver = /** @type {any} */ (hive.open(

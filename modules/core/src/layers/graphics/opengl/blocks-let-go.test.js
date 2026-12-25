@@ -10,7 +10,7 @@
  * whole mip chains - drawn, written in part, given again, copied between,
  * read back as blocks and as texels - run with the blocks kept (the reference) and let go. Every
  * answer, every loss and what the device holds of every level at the end must
- * be the same.
+ * be the same. So must a device with ASTC and no BC, whose levels are those blocks as ASTC's.
  */
 
 import { test } from 'node:test';
@@ -20,6 +20,7 @@ import { GL } from './constants.js';
 import { createGlContext } from './context.js';
 import { createGpuRenderer } from './gpu.js';
 import { createBackend } from '../webgpu/backend.js';
+import { blocksToAstc } from '../webgpu/internal/astc.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { openRunCache } from '../../../process/run-cache.js';
@@ -56,10 +57,11 @@ const digest = bytes=>(bytes ? `${bytes.length}:${createHash('sha1').update(byte
  * device holds of every level at the end.
  *
  * @param {number} seed @param {boolean} keepBlocks
+ * @param {'bc' | 'astc'} [family]  the blocks the device takes
  */
-async function run(seed, keepBlocks){
+async function run(seed, keepBlocks, family = 'bc'){
     const next = random(seed);
-    const fake = createFakeDevice({ features: ['texture-compression-bc'] });
+    const fake = createFakeDevice({ features: [`texture-compression-${family}`] });
     const backend = createBackend({ scratches: testScratch,
         device: fake.device, queue: fake.queue, presentTo: ()=>{} });
     // The root's names in the run's cache, where a frame's uploads wait for its replay.
@@ -77,7 +79,8 @@ async function run(seed, keepBlocks){
                 losses.push(detail);
             }
         },
-        compressedTextures: true,
+        compressedTextures: family === 'bc',
+        astcTextures: family === 'astc',
         keepBlocks,
         holds: roomy.api.hold,
         texelCache: texels,
@@ -87,11 +90,26 @@ async function run(seed, keepBlocks){
     gl.attach({ width: 8, height: 8, doubleBuffered: true, depthBits: 24 });
     /** @param {number} n */
     const bytes = n=>new Uint8Array(n).map(()=>next() & 0xff);
+    /** Blocks, DXT1's of four stops: of three, but for a few, a level goes decoded to ASTC.
+     * @param {number} n @param {number} block */
+    const blocksOf = (n, block)=>{
+        const made = bytes(n);
+        if (block !== 8)
+        {
+            return made;
+        }
+        for (let at = 0; at < n && next() % 200 !== 0; at += 8)
+        {
+            made[at + 1] |= 0x80;
+            made[at + 3] &= 0x7f;
+        }
+        return made;
+    };
     /** @param {number} format @param {number} block @param {number} side @param {number} level */
     const give = (format, block, side, level)=>{
         const size = levelBytes(side, block);
         gl.glCompressedTexImage2DARB(GL.TEXTURE_2D, level, format, side, side, 0, size,
-            bytes(size));
+            blocksOf(size, block));
     };
     const names = gl.glGenTextures(3 + next() % 3);
     const made = names.map((/** @type {number} */ name)=>{
@@ -126,7 +144,7 @@ async function run(seed, keepBlocks){
                 const size = levelBytes(width, one.block) / Math.ceil(width / 4)
                     * Math.ceil(width / 4) * Math.ceil(height / 4) / Math.ceil(width / 4);
                 gl.glCompressedTexSubImage2DARB(GL.TEXTURE_2D, level, x, y, width, height,
-                    one.format, size, bytes(size));
+                    one.format, size, blocksOf(size, one.block));
             }
             else if (act === 1)
             {
@@ -171,6 +189,8 @@ async function run(seed, keepBlocks){
     // What the device holds of every level of every texture that is still the program's.
     /** @type {string[]} */
     const held = [];
+    /** @type {Map<string, { format: string, blocks: Uint8Array }>} */
+    const levels = new Map();
     for (const texture of fake.calls.filter(call=>call.op === 'createTexture')
         .map(call=>call.texture))
     {
@@ -179,13 +199,15 @@ async function run(seed, keepBlocks){
             for (const [key, blocks] of [...texture.blocks].sort())
             {
                 held.push(`${texture.descriptor.label} ${key} ${digest(blocks)}`);
+                levels.set(`${texture.descriptor.label} ${key}`,
+                    { format: texture.descriptor.format, blocks });
             }
         }
     }
     const stats = /** @type {any} */ (renderer.diagnostics());
     await texels.close();
     runCache.close();
-    return { answers, losses, held, blocksLetGo: stats.blocksLetGo,
+    return { answers, losses, held, levels, errors: fake.errors, blocksLetGo: stats.blocksLetGo,
         readBacks: fake.calls.filter(call=>call.op === 'copyTextureToBuffer').length };
 }
 
@@ -206,4 +228,82 @@ test('gate: S3TC textures answer and reach the device the same with their blocks
     }
     assert.ok(letGo > 0, `${letGo} bytes of blocks let go`);
     assert.ok(readBacks > 0, `${readBacks} levels read back from the device`);
+});
+
+test('gate: on a device with ASTC and no BC they answer the same, and it holds the same blocks as '
+    + 'ASTC\'s', { timeout: 240_000 }, async()=>{
+    const kinds = /** @type {const} */ ({ 'bc1-rgba-unorm': 'dxt1', 'bc2-rgba-unorm': 'dxt3',
+        'bc3-rgba-unorm': 'dxt5' });
+    /** @type {Record<string, number>} */
+    const compared = { dxt1: 0, dxt3: 0, dxt5: 0, decoded: 0 };
+    for (let seed = 1; seed <= 12; seed++)
+    {
+        const bc = await run(seed, true);
+        const astc = await run(seed, true, 'astc');
+        assert.deepEqual(astc.errors, []);
+        assert.deepEqual(astc.answers, bc.answers, `seed ${seed}: the answers`);
+        assert.deepEqual(astc.losses, bc.losses, `seed ${seed}: the losses`);
+        for (const [level, { format, blocks }] of bc.levels)
+        {
+            const got = astc.levels.get(level);
+            const kind = kinds[/** @type {keyof typeof kinds} */ (format)];
+            if (!got)
+            {
+                assert.equal(kind, 'dxt1', 'only a fourth colour is decoded');
+                compared.decoded++;
+                continue;
+            }
+            const count = blocks.length / (kind === 'dxt1' ? 8 : 16);
+            const words = new Uint32Array(count * 4);
+            blocksToAstc(kind, blocks, 0, words, 0, count);
+            assert.deepEqual(got.blocks, new Uint8Array(words.buffer), `seed ${seed}: ${level}`);
+            compared[kind]++;
+        }
+    }
+    for (const [kind, levels] of Object.entries(compared))
+    {
+        assert.ok(levels > 10, `${kind}: ${levels} levels`);
+    }
+});
+
+test('a texture whose base is no whole number of blocks answers its blocks once drawn with, and a'
+    + ' copy out of it finds them', async()=>{
+    const fake = createFakeDevice({ features: ['texture-compression-bc'] });
+    const backend = createBackend({ scratches: testScratch, device: fake.device,
+        queue: fake.queue, presentTo: ()=>{} });
+    /** @type {string[]} */
+    const losses = [];
+    const lose = (/** @type {string} */ detail, /** @type {string} */ severity = '')=>
+        void (severity === 'loss' && losses.push(detail));
+    const renderer = createGpuRenderer({ backend, compressedTextures: true, divergence: lose,
+        createSampler: descriptor=>({ kind: 'sampler', descriptor }),
+        texelCache: roomy.api.owner('texels'), holds: roomy.api.hold });
+    /** @type {any} */
+    const gl = createGlContext({ run: glRun, holds: roomy.api.hold, gpu: renderer,
+        divergence: lose });
+    gl.attach({ width: 8, height: 8, doubleBuffered: true, depthBits: 24 });
+    const DXT5 = GL.COMPRESSED_RGBA_S3TC_DXT5_EXT;
+    const blocks = Uint8Array.from({ length: levelBytes(6, 16) }, (_, k)=>k * 37 & 255);
+    gl.glEnable(GL.TEXTURE_2D);
+    for (const [name, bytes] of /** @type {[number, Uint8Array][]} */ ([[1, blocks],
+        [2, new Uint8Array(blocks.length)]]))
+    {
+        gl.glBindTexture(GL.TEXTURE_2D, name);
+        gl.glTexParameteri(GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.NEAREST);
+        gl.glCompressedTexImage2DARB(GL.TEXTURE_2D, 0, DXT5, 6, 6, 0, bytes.length, bytes);
+        gl.glBegin(GL.TRIANGLES);
+        [[-1, -1], [1, -1], [-1, 1]].forEach(([x, y])=>gl.glVertex2f(x, y));
+        gl.glEnd();
+        renderer.present(gl);
+        await renderer.settled();
+    }
+    gl.glCopyImageSubData(1, GL.TEXTURE_2D, 0, 0, 0, 0, 2, GL.TEXTURE_2D, 0, 0, 0, 0, 6, 6, 1);
+    for (const name of [1, 2])
+    {
+        gl.glBindTexture(GL.TEXTURE_2D, name);
+        const answer = await gl.glGetCompressedTexImageARB(GL.TEXTURE_2D, 0);
+        assert.equal(gl.glGetError(), GL.NO_ERROR);
+        assert.deepEqual([...answer], [...blocks], `texture ${name}`);
+    }
+    assert.deepEqual(losses, []);
 });

@@ -899,6 +899,7 @@ export function createGraphicsModule(){
                     // draws: kept blocks are four to eight times less to upload
                     // and to hold, and spare the program decoding every texture.
                     compressedTextures: blocksFor(caps).on,
+                    astcTextures: blocksFor(caps).astc,
                     videoMemory: card.memory,
                     // Asked for only when this build has a GPU, as Direct3D 9's
                     // is: a device made in a headless assembly still keeps and
@@ -959,6 +960,7 @@ export function createGraphicsModule(){
                     // The answer Direct3D 8 gets. DXT is legal whatever it is
                     // (CheckDeviceFormat): a device told no decodes the blocks.
                     compressedTextures: blocksFor(caps).on,
+                    astcTextures: blocksFor(caps).astc,
                     videoMemory: card.memory,
                     backend: device && !remote ? api.backend() : undefined,
                     // Nothing drawn on purpose: an occlusion query answers that
@@ -1762,9 +1764,10 @@ export function createGraphicsModule(){
              * GDI's own drawing, for the device contexts win32 keeps: the
              * engine a context is bound to, and the pixels a context draws
              * into -- a bitmap's own bytes in guest memory for a memory
-             * context, a view of the desktop for a context over a window.
+             * context, a view of the desktop for a context over a window. One for the
+             * layer's life: it is asked for at every text's width and every paint pass.
              */
-            const drawingOfGdi = {
+            const gdi = {
                 /** @param {{ objects: any, metrics: (font: number) => any }} options */
                 create: options=>createGdiDrawing({ ...options, fonts }),
                 /**
@@ -1939,7 +1942,6 @@ export function createGraphicsModule(){
                 /** Whether a ramp set reaches the picture at all. */
                 appliesGamma: ()=>displayGamma.applies(),
             };
-            const gdiDrawing = ()=>drawingOfGdi;
 
             // The figures a live view follows, into the log's tables once a
             // frame (`figures.js`). A device in the graphics worker says its own
@@ -2025,7 +2027,7 @@ export function createGraphicsModule(){
                  */
                 drainRings: ()=>state.seam?.drainRings?.(RING_DRAIN_BYTES),
 
-                gdiDrawing: guarded('gdiDrawing', gdiDrawing),
+                gdiDrawing: guarded('gdiDrawing', ()=>gdi),
             };
         },
 

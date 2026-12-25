@@ -6,15 +6,15 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { D3D8_COMMANDS, commandWord, recordWords, wordBase } from './commands.js';
+import { D3D8_COMMANDS, commandWord, runWords } from './commands.js';
 import { GuestSpan } from '../internal/guest-span.js';
+import { SpanWords } from '../internal/span-words.js';
 
 test('records at the end of a memory of 4 GiB are read as those of any other', ()=>{
     const { buffer } = new WebAssembly.Memory({ initial: 0x10000, maximum: 0x10000, shared: true });
     const records = new Uint8Array(buffer, 2 ** 32 - 16, 16);
     new Uint32Array(buffer, records.byteOffset, 4).set([1, 2, 3, 0xffffffff]);
-    const words = recordWords(records);
-    const base = wordBase(records);
+    const { all: words, first: base } = runWords(records, new SpanWords());
     assert.deepEqual([0, 1, 2, 3].map(index=>commandWord(words, base + index)),
         [1, 2, 3, 0xffffffff]);
 

@@ -14,6 +14,7 @@
  * two are the same machine.
  */
 
+import { atan2 } from './host-math.js';
 import { isDoubleNaN, isSingleNaN, narrowNaN, widenNaN } from './nan-bits.js';
 
 /** Status word bits. */
@@ -1368,7 +1369,7 @@ function stepX87(instruction, state, address){
         {
             const t1 = guard(state, TWO_SOURCES[0][1], false);
             operandWords(state, 1, 0);
-            putResult(state, 1, Math.atan2(stOf(state, 1), stOf(state, 0)), t1);
+            putResult(state, 1, atan2(stOf(state, 1), stOf(state, 0)), t1);
             popOf(state, 1);
             return true;
         }

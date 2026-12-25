@@ -70,7 +70,6 @@
   "inGuest"
  ],
  "modules/core/src/layers/audio/dsound/seam.js": [
-  "(anonymous)",
   "CreateInstance",
   "CreateSoundBuffer",
   "DuplicateSoundBuffer",
@@ -975,9 +974,6 @@
  ],
  "modules/core/src/layers/graphics/webgpu/backend.js": [
   "(anonymous)"
- ],
- "modules/core/src/layers/graphics/webgpu/internal/astc.js": [
-  "a list to change over"
  ],
  "modules/core/src/layers/graphics/webgpu/internal/fixedfunction.js": [
   "bordered",
@@ -1996,9 +1992,6 @@
  "modules/cork/src/runtime/first-asked.js": [
   "(anonymous)",
   "bytesOf"
- ],
- "modules/cork/src/runtime/first-batch.js": [
-  "known"
  ],
  "modules/cork/src/runtime/first-form.js": [
   "formFirst"

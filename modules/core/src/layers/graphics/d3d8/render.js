@@ -90,6 +90,7 @@ import {
     readsNormal, tailOf, coordinateTransformOf, vertexTailOf,
 } from '../webgpu/internal/fixedfunction.js';
 import { FOG_SOURCE, fogSourceOf, pipelineKey } from '../webgpu/internal/pipeline.js';
+import { ASTC_BLOCKS, hasFourthColour } from '../webgpu/internal/astc.js';
 import { createWordTable } from '../webgpu/internal/word-table.js';
 import { createPipelineWaits } from '../webgpu/internal/pipeline-waits.js';
 import { COMMAND_BYTES, RECORDING_BYTES } from '../internal/recorded.js';
@@ -403,16 +404,15 @@ export function screenExtent(draw){
 /**
  * A D3DCOLOR (A8R8G8B8 as one DWORD) as the four floats a shader reads.
  *
- * @param {number} dword
+ * @param {number} dword @param {{ r: number, g: number, b: number, a: number }} [into]
  * @returns {{ r: number, g: number, b: number, a: number }}
  */
-export function colorToFloats(dword){
-    return {
-        r: ((dword >>> 16) & 0xff) / 255,
-        g: ((dword >>> 8) & 0xff) / 255,
-        b: (dword & 0xff) / 255,
-        a: (dword >>> 24) / 255,
-    };
+export function colorToFloats(dword, into = { r: 0.5, g: 0.5, b: 0.5, a: 0.5 }){
+    into.r = ((dword >>> 16) & 0xff) / 255;
+    into.g = ((dword >>> 8) & 0xff) / 255;
+    into.b = (dword & 0xff) / 255;
+    into.a = (dword >>> 24) / 255;
+    return into;
 }
 
 /**
@@ -1052,14 +1052,15 @@ function atiBlocks(format, width, height, out){
  * @param {string} format
  * @returns {string[]}
  */
-export const srgbViewFormats = format=>(/^(rgba8unorm|bgra8unorm|bc[1237]-rgba-unorm)$/.test(format)
-    ? [`${format}-srgb`] : []);
+export const srgbViewFormats = format=>(
+    /^(rgba8unorm|bgra8unorm|bc[1237]-rgba-unorm|astc-4x4-unorm)$/.test(format)
+        ? [`${format}-srgb`] : []);
 
 /**
  * @param {number} format  D3DFMT
  * @param {number} width @param {number} height  the surface's base level
- * @param {boolean} compressedTextures  whether the device keeps BC blocks at all;
- *           off, every level decodes to `COLOR_FORMAT` regardless of alignment
+ * @param {boolean | 'astc'} compressedTextures  whether the device keeps BC blocks, or ASTC's made
+ *           of them; off, every level decodes to `COLOR_FORMAT` regardless of alignment
  * @param {boolean} [float32]  whether the device keeps 32-bit floats whole
  * @returns {string} the WebGPU format a surface of it is created as
  */
@@ -1082,7 +1083,7 @@ export function gpuFormatOf(format, width, height, compressedTextures, float32 =
     {
         const compressed = COMPRESSED_FORMAT[format];
         return compressed && compressedTextures && blockAligned(width, height)
-            ? compressed
+            ? compressedTextures === 'astc' ? ASTC_BLOCKS : compressed
             : COLOR_FORMAT;
     }
     const depth = DEPTH_FORMAT[format];
@@ -1092,6 +1093,9 @@ export function gpuFormatOf(format, width, height, compressedTextures, float32 =
     }
     return depth;
 }
+
+/** Whether a surface of a format is of blocks. @param {string} format */
+const keepsBlocksOf = format=>/^(bc|astc)/.test(format);
 
 /** @param {string} format a WebGPU depth format */
 const hasStencil = format=>format.endsWith('stencil8');
@@ -1510,6 +1514,33 @@ function stageConstantsOf(model){
  * A frame's commands, in a list kept with its arena: an array emptied by its length gives
  * its storage back, and grew a new one every frame.
  */
+/**
+ * A pass a frame records, the frame's arena's and written over by a later one: its colour to
+ * clear to and its depth attachment with it.
+ */
+const blankPass = ()=>({ kind: 'pass', target: /** @type {any} */ (null),
+    depth: /** @type {any} */ (null), extra: /** @type {any} */ (undefined),
+    clearColor: /** @type {any} */ (undefined), clearValue: /** @type {any} */ (undefined),
+    colour: { r: 0.5, g: 0.5, b: 0.5, a: 0.5 }, clear: false,
+    clearDepth: /** @type {number | undefined} */ (undefined),
+    clearStencil: /** @type {number | undefined} */ (undefined),
+    depthStencilAttachment: /** @type {any} */ (undefined), attachment: blankAttachment(),
+    readsDepth: false, occlusion: false, targetId: /** @type {string | undefined} */ (undefined) });
+const blankAttachment = ()=>({ view: /** @type {any} */ (null),
+    depthReadOnly: /** @type {boolean | undefined} */ (undefined),
+    depthLoadOp: /** @type {string | undefined} */ (undefined),
+    depthStoreOp: /** @type {string | undefined} */ (undefined), depthClearValue: 0.5,
+    stencilReadOnly: /** @type {boolean | undefined} */ (undefined),
+    stencilLoadOp: /** @type {string | undefined} */ (undefined),
+    stencilStoreOp: /** @type {string | undefined} */ (undefined), stencilClearValue: 0 });
+/** Holds none of the surfaces it named. @param {ReturnType<typeof blankPass>} pass */
+const emptyPass = pass=>{
+    pass.target = pass.depth = pass.attachment.view = null;
+    pass.extra = pass.depthStencilAttachment = undefined;
+};
+/** What a clear of a whole target clears it to, until the pass has it. */
+const CLEARED = { r: 0.5, g: 0.5, b: 0.5, a: 0.5 };
+
 class CommandList {
     constructor(){
         /** @type {any[]} The first `length` are the frame's. */
@@ -3507,6 +3538,8 @@ const CLEAR_STRIDE = 20;
  *     so this is what lets the same draw be removed from two runs and the
  *     frames compared -- which is the only way to see what one draw paints.
  * @property {boolean} [compressedTextures]
+ * @property {boolean} [astcTextures]  the device samples ASTC and not BC: DXT is kept as blocks of
+ *     it, but a texture with a texel of DXT1's fourth colour (`webgpu/internal/astc.js`)
  *     Whether a DXT surface uploads as BC blocks (true, when its base is also
  *     block-aligned) or decodes to `bgra8unorm` (false, the default). Never
  *     whether a DXT surface may be created -- that is the device's to say.
@@ -3755,6 +3788,8 @@ export function createRenderer(options){
     const rooms = { rows: scratchOf('d3d/rows'), widened: scratchOf('d3d/widened'),
         decoded: scratchOf('d3d/decoded') };
     const passing = Object.values(rooms);
+    /** @param {typeof passing[number]} room */
+    const roomShown = room=>room.shown();
     /** The key of the next upload kept in the store: each upload its own. */
     let keptUploads = 0;
     // One id or several, comma-separated: a picture painted by a family of
@@ -3785,7 +3820,8 @@ export function createRenderer(options){
     /** How many texture stages a fixed-function draw keeps (`app.debug.stageLimit`), -1 all. */
     const stageLimit = ()=>(typeof liveDump?.stageLimit === 'number' ? liveDump.stageLimit : -1);
     const probeTexture = options.probeTexture ?? null;
-    const compressedTextures = options.compressedTextures === true;
+    const compressedTextures = options.compressedTextures === true
+        || (options.astcTextures === true ? 'astc' : false);
     // A device made with `clip-distances` clips by the distances a vertex
     // stage gives it; every other draws a clipped primitive's fragments and
     // discards the ones a plane cuts away.
@@ -3936,9 +3972,29 @@ export function createRenderer(options){
      * its set goes to, and the counts it holds a part of. Null in a frame
      * that counts nothing.
      *
-     * @type {{ slots: any[], areas: number[], touched: Set<any> } | null}
+     * @type {ReturnType<typeof countedFrame> | null}
      */
     let frameOcclusion = null;
+    /** Which count each slot of a frame goes to and the pixels its draw could reach, `used` of
+     *  them; and the counts it holds a part of, once each, `touching` of them. */
+    const countedFrame = ()=>({ slots: /** @type {any[]} */ ([]), areas: /** @type {number[]} */ ([]),
+        used: 0, touched: /** @type {any[]} */ ([]), touching: 0 });
+    /** Those whose counts are back, for the frames to come. @type {ReturnType<typeof countedFrame>[]} */
+    const countedFrames = [];
+    /** @param {ReturnType<typeof countedFrame>} frame  its counts told, or none in it */
+    const doneCounting = frame=>{
+        for (let slot = 0; slot < frame.used; slot++)
+        {
+            frame.slots[slot] = null;
+        }
+        for (let index = 0; index < frame.touching; index++)
+        {
+            frame.touched[index].countedIn = null;
+            frame.touched[index] = null;
+        }
+        frame.used = frame.touching = 0;
+        countedFrames.push(frame);
+    };
     /**
      * The pixels a draw can touch where replay stands: its target's, narrowed by the
      * viewport and then the scissor (which is recorded cut to the viewport).
@@ -3969,16 +4025,19 @@ export function createRenderer(options){
         {
             options.storeCount?.(count.guest.block, count.guest.measurement, count.total);
         }
-        count.resolve(count.total);
+        count.resolve?.(count.total);
         options.occlusionCounted?.();
         if (count.endedAt !== null && count.replayedAt !== null)
         {
-            const origin = typeof performance === 'undefined' ? 0 : performance.timeOrigin;
-            occlusionTrace.push([origin + count.endedAt, origin + count.replayedAt,
-                origin + clock()]);
-            if (occlusionTrace.length > 64)
+            if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
             {
-                occlusionTrace.shift();
+                const origin = typeof performance === 'undefined' ? 0 : performance.timeOrigin;
+                occlusionTrace.push([origin + count.endedAt, origin + count.replayedAt,
+                    origin + clock()]);
+                if (occlusionTrace.length > 64)
+                {
+                    occlusionTrace.shift();
+                }
             }
             const toReplay = count.replayedAt - count.endedAt;
             const gpu = clock() - count.replayedAt;
@@ -3991,13 +4050,16 @@ export function createRenderer(options){
     };
     /** @returns {any} a count a BEGIN, or an END with no BEGIN, starts */
     const occlusionCount = ()=>{
-        /** @type {any} */
-        const count = { total: 0, outstanding: 0, ended: false, value: null, recording: null,
-            endedAt: null, replayedAt: null };
-        count.settled = new Promise(resolve=>{
+        return { total: 0, outstanding: 0, ended: false, value: null, recording: null,
+            endedAt: null, replayedAt: null, countedIn: null, settled: null, resolve: null };
+    };
+    /** When a count is there, for a program that waits for it: made for one that asks.
+     * @param {any} count */
+    const whenSettled = count=>{
+        count.settled ??= new Promise(resolve=>{
             count.resolve = resolve;
         });
-        return count;
+        return count.settled;
     };
     /** @type {Map<string, any>} one blank texture per dimension a binding may want */
     const placeholders = new Map();
@@ -6025,8 +6087,9 @@ export function createRenderer(options){
                 surfaces.set(surface, made);
                 return made;
             }
-            const format = gpuFormatOf(desc.Format, desc.Width, desc.Height, compressedTextures,
-                float32);
+            // ASTC's blocks are a texture's alone: whether DXT1's fourth colour comes is not known.
+            const format = gpuFormatOf(desc.Format, desc.Width, desc.Height,
+                compressedTextures === true, float32);
             made = backend.createSurface({
                 width: desc.Width,
                 height: desc.Height,
@@ -6051,14 +6114,12 @@ export function createRenderer(options){
         if (dirtyTargets.delete(surface))
         {
             const desc = describe(surface);
-            const keepsBlocks = COMPRESSED_FORMAT[desc.Format] !== undefined && compressedTextures
-                && blockAligned(desc.Width, desc.Height);
             uploadTexels(made, {
                 format: made.format,
                 mipLevel: 0,
                 width: desc.Width,
                 height: desc.Height,
-            }, true, surface.base, desc.Format, surface.pitch, keepsBlocks);
+            }, true, surface.base, desc.Format, surface.pitch, keepsBlocksOf(made.format));
         }
         return made;
     };
@@ -6246,6 +6307,7 @@ export function createRenderer(options){
         keepsBlocks = false, inspect = null)=>
     {
         const { width, height, mipLevel } = upload;
+        const blocks = upload.format === ASTC_BLOCKS ? S3TC_OF[format] : undefined;
         const rows = height * (upload.depth ?? 1);
         const info = FORMAT_INFO[format];
         const wide = info.wide;
@@ -6292,7 +6354,7 @@ export function createRenderer(options){
             }
             (frame.texels ??= []).push(key);
             frame.bytes += length;
-            frame.commands.push({ kind: 'upload', surface, ...upload, key });
+            frame.commands.push({ kind: 'upload', surface, ...upload, blocks, key });
             return;
         }
         /** @param {Uint8Array} data @param {number} top @param {number} tall */
@@ -6303,6 +6365,7 @@ export function createRenderer(options){
             width: upload.width,
             height: tall,
             data,
+            blocks,
             ...(upload.layer || upload.x || top ? { origin: { x: upload.x ?? 0,
                 y: top, z: upload.layer ?? 0 } } : {}),
             ...(upload.depth ? { depthOrArrayLayers: upload.depth } : {}),
@@ -6894,6 +6957,43 @@ export function createRenderer(options){
     };
 
     /**
+     * Whether a level to go up has a texel of DXT1's fourth colour, which ASTC's blocks have no
+     * place for.
+     *
+     * @param {any} texture @param {any} record
+     */
+    const givenFourthColour = (texture, record)=>{
+        for (const subresource of record.dirtyLevels)
+        {
+            const level = subresource % record.levels;
+            const base = texture.levelBase(Math.floor(subresource / record.levels), level);
+            if (hasFourthColour(texelsFrom(base, record.format, levelExtent(record.width, level),
+                levelExtent(record.height, level), undefined, false, 4, true)))
+            {
+                return true;
+            }
+        }
+        return false;
+    };
+    /** A texture kept as texels for good: one of blocks goes, and all it held goes up again.
+     * @param {any} record */
+    const decodedFromNow = record=>{
+        record.decoded = true;
+        if (record.gpu)
+        {
+            retiring.push(record.gpu);
+            record.gpu = null;
+            record.levelSurfaces = undefined;
+            record.dirty = true;
+            contentVersion++;
+            for (let subresource = 0; subresource < record.levels * record.faces; subresource++)
+            {
+                record.dirtyLevels.add(subresource);
+            }
+        }
+    };
+
+    /**
      * The GPU texture behind a d3d8 texture, with level zero uploaded if the
      * program has written it since the last draw that read it.
      *
@@ -6913,10 +7013,16 @@ export function createRenderer(options){
                 usage: TextureUsage.TEXTURE_BINDING | TextureUsage.COPY_DST });
             return record;
         }
+        if (compressedTextures === 'astc' && record.dirtyLevels.size > 0
+            && record.decoded !== true && S3TC_OF[record.format] === 'dxt1'
+            && givenFourthColour(texture, record))
+        {
+            decodedFromNow(record);
+        }
         if (!record.gpu)
         {
             const format = gpuFormatOf(record.format, record.width, record.height,
-                compressedTextures, float32);
+                record.decoded !== true && compressedTextures, float32);
             record.gpu = backend.createSurface({
                 width: record.width,
                 height: record.height,
@@ -6948,14 +7054,12 @@ export function createRenderer(options){
                 || (record.usedIn !== undefined && record.usedIn >= submittedFrames);
             frameStats.uploads++;
             record.uploads = (record.uploads || 0) + 1;
-            const gpuFormat = gpuFormatOf(record.format, record.width, record.height,
-                compressedTextures, float32);
+            const gpuFormat = record.gpu.format;
             // The base level's size, not each mip's, decides the whole
             // texture's path: WebGPU already refused (and gpuFormatOf already
             // fell back) on the base alone, so every level -- mips round down
             // further still -- follows the same choice.
-            const keepsBlocks = COMPRESSED_FORMAT[record.format] !== undefined
-                && compressedTextures && blockAligned(record.width, record.height);
+            const keepsBlocks = keepsBlocksOf(gpuFormat);
             for (const subresource of [...record.dirtyLevels].sort((left, right)=>left - right))
             {
                 const level = subresource % record.levels;
@@ -7088,10 +7192,7 @@ export function createRenderer(options){
      * of. What the frames being recorded and replayed hold is in none of them.
      */
     const settleRooms = ()=>{
-        for (const room of passing)
-        {
-            room.shown();
-        }
+        passing.forEach(roomShown);
         for (let at = arenas.length - 1; at >= 0; at--)
         {
             if (++arenas[at].idle > SETTLE_FRAMES)
@@ -7104,7 +7205,8 @@ export function createRenderer(options){
     };
     const madeArena = ()=>{
         const arena = Object.assign(createUniformArena(1 << 16, holds),
-            { draws: /** @type {any[]} */ ([]), commands: new CommandList() });
+            { draws: /** @type {any[]} */ ([]), commands: new CommandList(),
+                passes: /** @type {ReturnType<typeof blankPass>[]} */ ([]), passesTaken: 0 });
         madeArenas.push(arena);
         return arena;
     };
@@ -7205,6 +7307,10 @@ export function createRenderer(options){
             const arena = arenas.pop() ?? madeArena();
             arena.reset();
             arena.commands.clear();
+            for (; arena.passesTaken > 0; arena.passesTaken--)
+            {
+                emptyPass(arena.passes[arena.passesTaken - 1]);
+            }
             recording = {
                 commands: arena.commands, pending: null, pipelineCount: 0,
                 pass: null, viewport: null,
@@ -7429,10 +7535,22 @@ export function createRenderer(options){
         model.extraTargets?.forEach(drawsInto);
         const depth = depthFor(model, target);
         const extra = extraSurfacesOf(model, target);
-        const pass = { kind: 'pass', target, depth, extra, clearColor, clearDepth, clearStencil,
-            clear: clearColor !== undefined, clearValue: clearColor,
-            depthStencilAttachment: undefined, readsDepth: false,
-            targetId: liveDump ? textures.get(model.renderTarget)?.id ?? '' : undefined };
+        const { arena } = frame;
+        const pass = arena.passes[arena.passesTaken++] ??= blankPass();
+        pass.target = target;
+        pass.depth = depth;
+        pass.extra = extra;
+        pass.clearColor = pass.clearValue = undefined;
+        pass.clear = clearColor !== undefined;
+        if (clearColor !== undefined)
+        {
+            pass.clearColor = pass.clearValue = Object.assign(pass.colour, clearColor);
+        }
+        pass.clearDepth = clearDepth;
+        pass.clearStencil = clearStencil;
+        pass.depthStencilAttachment = undefined;
+        pass.readsDepth = false;
+        pass.targetId = liveDump ? textures.get(model.renderTarget)?.id ?? '' : undefined;
         frame.commands.push(pass);
         frame.pass = pass;
         frame.viewport = null;
@@ -9397,9 +9515,11 @@ export function createRenderer(options){
         pass.endOcclusionQuery();
         occlusion.slots[slot] = countingQuery;
         occlusion.areas[slot] = drawArea;
-        if (!occlusion.touched.has(countingQuery))
+        occlusion.used = slot + 1;
+        if (countingQuery.countedIn !== occlusion)
         {
-            occlusion.touched.add(countingQuery);
+            countingQuery.countedIn = occlusion;
+            occlusion.touched[occlusion.touching++] = countingQuery;
             countingQuery.outstanding++;
         }
     };
@@ -11550,7 +11670,7 @@ export function createRenderer(options){
             const entry = textures.get(resource);
             const { format } = entry ?? { format: describe(resource).Format };
             const { width, height, levels } = share.size;
-            const stored = gpuFormatOf(format, width, height, compressedTextures, float32);
+            const stored = gpuFormatOf(format, width, height, compressedTextures === true, float32);
             const descriptor = { width, height, format: stored,
                 viewFormats: srgbViewFormats(stored),
                 ...narrowed(format), mipLevelCount: levels, label: 'shared',
@@ -11649,6 +11769,16 @@ export function createRenderer(options){
             if (!onGpu(source) || !onGpu(destination))
             {
                 return false;
+            }
+            // DXT1 has two forms on a device of ASTC, and what a copy brings is in no guest memory
+            // to be sent again in the other: a texture is of texels from its first copy on.
+            for (const surface of compressedTextures === 'astc' ? [source, destination] : [])
+            {
+                const given = textures.get(surface);
+                if (given && given.decoded !== true && S3TC_OF[given.format] === 'dxt1')
+                {
+                    decodedFromNow(given);
+                }
             }
             const from = surfaceFor(source);
             const into = surfaceFor(destination);
@@ -11874,7 +12004,7 @@ export function createRenderer(options){
             {
                 this.submit();
             }
-            return { state: 'pending', settled: count.settled };
+            return { state: 'pending', settled: whenSettled(count) };
         },
 
         /** @returns {Promise<void>} settled when this frame has been submitted */
@@ -12034,7 +12164,8 @@ export function createRenderer(options){
             if (full || (areas.length === 1 && areas[0].x1 <= 0 && areas[0].y1 <= 0
                 && areas[0].x2 >= target.Width && areas[0].y2 >= target.Height && !widerDepth))
             {
-                const value = (flags & D3DCLEAR.TARGET) !== 0 ? colorToFloats(color) : undefined;
+                const value = (flags & D3DCLEAR.TARGET) !== 0 ? colorToFloats(color, CLEARED)
+                    : undefined;
                 // Under D3DRS_SRGBWRITEENABLE the clear's colour is encoded as
                 // a draw's is (Wine's d3d9 clear_test: 0x7f clears as 0xbb);
                 // the pass clears the target's plain view, so it is encoded
@@ -12902,24 +13033,28 @@ export function createRenderer(options){
      * next frame replays meanwhile, and a count is settled once every frame it counted in has.
      *
      * @param {() => Promise<number[]>} counted
-     * @param {{ slots: any[], areas: number[], touched: Set<any> }} occlusion
+     * @param {ReturnType<typeof countedFrame>} occlusion
      */
-    function countLater(counted, { slots, areas, touched }){
+    function countLater(counted, occlusion){
         counted().then(samples=>{
-            samples.forEach((value, slot)=>{
-                if (slots[slot])
-                {
-                    slots[slot].total += countedSamples(value, areas[slot] ?? 0);
-                }
-            });
-            for (const count of touched)
+            for (let slot = 0; slot < samples.length; slot++)
             {
+                if (occlusion.slots[slot])
+                {
+                    occlusion.slots[slot].total += countedSamples(samples[slot],
+                        occlusion.areas[slot]);
+                }
+            }
+            for (let index = 0; index < occlusion.touching; index++)
+            {
+                const count = occlusion.touched[index];
                 count.outstanding--;
                 if (count.ended && count.outstanding === 0)
                 {
                     settleOcclusion(count);
                 }
             }
+            doneCounting(occlusion);
         }).catch(failure);
     }
 
@@ -13083,8 +13218,7 @@ export function createRenderer(options){
         // and then every pass of it can: a BEGIN may land in any of them.
         const counts = again === null && (countingQuery !== null
             || recorded.occlusion);
-        /** @type {{ slots: any[], areas: number[], touched: Set<any> } | null} */
-        const occlusion = counts ? { slots: [], areas: [], touched: new Set() } : null;
+        const occlusion = counts ? countedFrames.pop() ?? countedFrame() : null;
         frameOcclusion = occlusion;
         /** @type {(() => Promise<number[]>) | null} */
         let counted = null;
@@ -13098,7 +13232,7 @@ export function createRenderer(options){
         {
             replayInto(frame, recorded, surface,
                 again?.cut ?? -1);
-            if (occlusion && occlusion.touched.size > 0)
+            if (occlusion && occlusion.touching > 0)
             {
                 counted = frame.occlusionResults();
             }
@@ -13178,6 +13312,10 @@ export function createRenderer(options){
         if (counted && occlusion)
         {
             countLater(counted, occlusion);
+        }
+        else if (occlusion)
+        {
+            doneCounting(occlusion);
         }
         return read && checks ? readChecks(recorded, checks, read, shot) : shot?.();
     }
@@ -13282,6 +13420,7 @@ export function createRenderer(options){
             width: command.width,
             height: command.height,
             data,
+            blocks: command.blocks,
             staging: true,
             ...(command.layer || command.x || command.y ? { origin: { x: command.x ?? 0,
                 y: command.y ?? 0, z: command.layer ?? 0 } } : {}),
@@ -13296,9 +13435,8 @@ export function createRenderer(options){
      * @param {any} frame @param {any} descriptor
      */
     function countingPass(frame, descriptor){
-        return frame.beginPass(frameOcclusion
-            ? { ...descriptor, occlusion: true }
-            : descriptor);
+        descriptor.occlusion = frameOcclusion !== null;
+        return frame.beginPass(descriptor);
     }
 
     /**
@@ -13682,7 +13820,7 @@ export function createRenderer(options){
                 // The target as this draw left it. The copy closes the pass,
                 // so one that keeps what is there is opened for the rest.
                 command.check.snapshot = frame.snapshot(opened.target);
-                if (command.check.sampled && !String(command.check.sampled.format).startsWith('bc'))
+                if (command.check.sampled && !keepsBlocksOf(String(command.check.sampled.format)))
                 {
                     command.check.sampledShot = frame.snapshot(command.check.sampled);
                 }
@@ -13955,26 +14093,22 @@ export function createRenderer(options){
 
     /** @param {any} command a pass command with a depth target @param {boolean} load */
     function depthAttachment(command, load){
-        if (command.readsDepth)
-        {
-            return { view: command.depth.view, depthReadOnly: true,
-                ...hasStencil(command.depth.format) ? { stencilReadOnly: true } : {} };
-        }
-        const depth = load ? undefined : command.clearDepth;
-        const stencil = load ? undefined : command.clearStencil;
-        /** @type {any} */
-        const attachment = {
-            view: command.depth.view,
-            depthLoadOp: depth === undefined ? 'load' : 'clear',
-            depthStoreOp: 'store',
-            depthClearValue: depth === undefined ? 1 : depth,
-        };
-        if (hasStencil(command.depth.format))
-        {
-            attachment.stencilLoadOp = stencil === undefined ? 'load' : 'clear';
-            attachment.stencilStoreOp = 'store';
-            attachment.stencilClearValue = stencil === undefined ? 0 : stencil;
-        }
+        // What is not said is undefined, which WebGPU reads as absent.
+        const { attachment } = command;
+        const reads = command.readsDepth;
+        const depth = load || reads ? undefined : command.clearDepth;
+        const stencil = load || reads ? undefined : command.clearStencil;
+        const stencilled = hasStencil(command.depth.format);
+        attachment.view = command.depth.view;
+        attachment.depthReadOnly = reads ? true : undefined;
+        attachment.depthLoadOp = reads ? undefined : depth === undefined ? 'load' : 'clear';
+        attachment.depthStoreOp = reads ? undefined : 'store';
+        attachment.depthClearValue = depth === undefined ? 1 : depth;
+        attachment.stencilReadOnly = reads && stencilled ? true : undefined;
+        attachment.stencilLoadOp = reads || !stencilled ? undefined
+            : stencil === undefined ? 'load' : 'clear';
+        attachment.stencilStoreOp = reads || !stencilled ? undefined : 'store';
+        attachment.stencilClearValue = stencil === undefined ? 0 : stencil;
         return attachment;
     }
 }

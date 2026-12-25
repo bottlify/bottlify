@@ -262,7 +262,10 @@ async function openGL(refuse, reserved){
     /** @type {string[]} */
     const lost = [];
     const { drawn } = await glTraffic({ textures: 4, frames: FRAMES, stillBytes: 1 << 14,
-        texelCache: rooms.services.texelCache, rooms: { scratches: rooms.backendScratches,
+        // The store takes no level: one it took would free its room between turns, and the asks
+        // would come in another order each run.
+        texelCache: /** @type {any} */ ({ ...rooms.services.texelCache, ask: async()=>false }),
+        rooms: { scratches: rooms.backendScratches,
             holds: rooms.services.holds, lose: losses(lost).bind(null, 'OpenGL') } });
     // Its images and stores are the load; the frames ask for the backend's alone.
     const load = rooms.asked.findIndex(key=>key.startsWith('backend/'));

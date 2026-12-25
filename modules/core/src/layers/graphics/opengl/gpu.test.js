@@ -9,6 +9,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ByteWindow, GuestSpan } from '../internal/guest-span.js';
 import { GL } from './constants.js';
+import { ownBytes } from './objects.js';
+import { decodeS3tc } from './texture.js';
 import { FRAGMENT_PROGRAM_BINDING, VERTEX_PROGRAM_BINDING } from './arb-wgsl.js';
 import { createGlContext } from './context.js';
 import { STILL_FRAMES, createGpuRenderer, describeSnapshot } from './gpu.js';
@@ -17,7 +19,7 @@ import { COPY_UNIFORM_FLOATS, UNIFORM } from './wgsl.js';
 import { createBackend } from '../webgpu/backend.js';
 import { holdReads } from '../webgpu/internal/held-reads.fixture.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
-import { dxt1ToAstc } from '../webgpu/internal/astc.js';
+import { BLOCK_BYTES, blocksToAstc } from '../webgpu/internal/astc.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { glRun } from './run.fixture.js';
@@ -73,7 +75,7 @@ function rig(services = {}, kept = false, fake = {}){
     const renderer = createGpuRenderer({
         backend,
         createSampler: descriptor=>({ kind: 'sampler', descriptor }),
-        texelCache: roomy.api.owner('texels'),
+        texelCache: roomy.api.owner('texels'), holds: roomy.api.hold,
         divergence: detail=>divergences.push(detail),
         ...services,
     });
@@ -1227,7 +1229,8 @@ test('a DXT5 level reaches the upload decoded, its alpha per texel intact', asyn
     context.glEnd();
     await r.swap();
 
-    assert.equal(level.compressed, null, 'the blocks let go once the device holds their texels');
+    assert.deepEqual([...level.compressed.bytes], [...block],
+        'the blocks kept, which the device has only decoded');
     const upload = r.gpu.of('writeTexture').find(w=>w.destination.origin.z === 0
         && w.destination.origin.x === 0);
     assert.ok(upload, 'the level was uploaded');
@@ -1402,31 +1405,46 @@ const drawCompressed = async(r, format, block)=>{
 /** A four-stop DXT1 block: its first endpoint the greater. */
 const FOUR_STOP_DXT1 = Uint8Array.of(0x00, 0xf8, 0x1f, 0x00, 0x1b, 0x6c, 0xb1, 0xe4);
 
-test('on a device with ASTC and no BC a DXT1 texture travels as ASTC blocks', async()=>{
-    const r = rig({ astcTextures: true });
-    const surface = await drawCompressed(r, GL.COMPRESSED_RGB_S3TC_DXT1_EXT, FOUR_STOP_DXT1);
-    assert.equal(surface.descriptor.format, 'astc-4x4-unorm');
-    assert.equal(surface.descriptor.usage & r.backend.TextureUsage.RENDER_ATTACHMENT, 0,
-        'a compressed surface never asks for a render attachment');
-    assert.equal(r.gpu.of('writeTexture').length, 0, 'nothing went up decoded');
-    const expected = /** @type {Uint8Array} */ (dxt1ToAstc(FOUR_STOP_DXT1, 4, 4));
-    const staged = r.gpu.of('unmap').find(w=>w.bytes.length >= 16
-        && w.bytes.subarray(0, 16).every((/** @type {number} */ byte, /** @type {number} */ at)=>
-            byte === expected[at]));
-    assert.ok(staged, 'the transcoded block travelled through staging');
-    assert.ok(r.gpu.of('copyBufferToTexture').find(c=>c.destination.texture === surface.texture),
-        'and was copied into the ASTC surface');
-    assert.deepEqual(r.renderer.diagnostics().transcoded,
-        { levels: 1, blockBytes: 8, astcBytes: 16 });
-    assert.equal(r.renderer.diagnostics().decoded.levels, 0);
+test('on a device with ASTC and no BC a texture of any S3TC format is of ASTC blocks', async()=>{
+    const alpha = Uint8Array.of(0x10, 0xf0, 0x88, 0xc6, 0xfa, 0x88, 0xc6, 0xfa);
+    const both = new Uint8Array(16);
+    both.set(alpha);
+    both.set(FOUR_STOP_DXT1, 8);
+    for (const [format, kind, block] of
+        /** @type {[number, import('../webgpu/internal/astc.js').BlockKind, Uint8Array][]} */ ([
+            [GL.COMPRESSED_RGB_S3TC_DXT1_EXT, 'dxt1', FOUR_STOP_DXT1],
+            [GL.COMPRESSED_RGBA_S3TC_DXT1_EXT, 'dxt1', FOUR_STOP_DXT1],
+            [GL.COMPRESSED_RGBA_S3TC_DXT3_EXT, 'dxt3', both],
+            [GL.COMPRESSED_RGBA_S3TC_DXT5_EXT, 'dxt5', both],
+        ]))
+    {
+        const r = rig({ astcTextures: true });
+        const surface = await drawCompressed(r, format, block);
+        assert.equal(surface.descriptor.format, 'astc-4x4-unorm');
+        assert.equal(surface.descriptor.usage & r.backend.TextureUsage.RENDER_ATTACHMENT, 0,
+            'a compressed surface never asks for a render attachment');
+        assert.equal(r.gpu.of('writeTexture').length, 0, 'nothing went up decoded');
+        const words = new Uint32Array(4);
+        blocksToAstc(kind, block, 0, words, 0, 1);
+        const expected = new Uint8Array(words.buffer);
+        const staged = r.gpu.of('unmap').find(w=>w.bytes.length >= 16
+            && w.bytes.subarray(0, 16).every((/** @type {number} */ byte,
+                /** @type {number} */ at)=>byte === expected[at]));
+        assert.ok(staged, `${kind}: the transcoded block travelled through staging`);
+        assert.ok(r.gpu.of('copyBufferToTexture').find(c=>
+            c.destination.texture === surface.texture), 'and was copied into the ASTC surface');
+        assert.deepEqual(r.renderer.diagnostics().transcoded,
+            { levels: 1, blockBytes: BLOCK_BYTES[kind], astcBytes: 16 });
+        assert.equal(r.renderer.diagnostics().decoded.levels, 0);
+    }
 });
 
-test('a DXT1 texture with a texel of a block\'s fourth colour, or DXT5, goes up decoded',
+test('a DXT1 texture with a texel of a block\'s fourth colour goes up decoded',
     async()=>{
         const fourth = Uint8Array.of(0x1f, 0x00, 0x00, 0xf8, 0x03, 0x00, 0x00, 0x00);
         for (const [format, block] of /** @type {[number, Uint8Array][]} */ ([
             [GL.COMPRESSED_RGBA_S3TC_DXT1_EXT, fourth],
-            [GL.COMPRESSED_RGBA_S3TC_DXT5_EXT, new Uint8Array(16).fill(7)],
+            [GL.COMPRESSED_RGB_S3TC_DXT1_EXT, fourth],
         ]))
         {
             const r = rig({ astcTextures: true });
@@ -3871,8 +3889,10 @@ test('on a device a DXT level is decoded for each read and a sub-image on it is 
     context.glEnable(GL.TEXTURE_2D);
     drawUnswapped(context);
     await r.swap();
-    assert.deepEqual([level.texels, level.compressed], [null, null],
-        'once on the device, neither texels nor blocks are held here');
+    assert.equal(ownBytes(level, 'texels') instanceof Uint8Array, false,
+        'once on the device, no texels are held here');
+    assert.deepEqual([...level.compressed.bytes], [...new Uint8Array(16).fill(7)],
+        'and the blocks are, which it has only decoded');
 
     context.glTexSubImage2D(GL.TEXTURE_2D, 0, 0, 0, 1, 1, GL.RGBA, GL.UNSIGNED_BYTE,
         Uint8Array.from([1, 2, 3, 4]));
@@ -3882,8 +3902,12 @@ test('on a device a DXT level is decoded for each read and a sub-image on it is 
     drawUnswapped(context);
     await r.swap();
     const sent = r.gpu.of('writeTexture').slice(uploads);
-    assert.deepEqual(sent.map(rowsOf), [[1, 2, 3, 4], [5, 6, 7, 8]],
-        'the written texels alone reach the device, over the decoded blocks it holds');
+    const written = /** @type {Uint8Array} */ (decodeS3tc(new Uint8Array(16).fill(7),
+        GL.COMPRESSED_RGBA_S3TC_DXT5_EXT, 4, 4));
+    written.set([1, 2, 3, 4], 0);
+    written.set([5, 6, 7, 8], 60);
+    assert.deepEqual(sent.map(rowsOf), [[...written]],
+        'the texels written reach the device, what lies between them as the blocks have it');
     assert.deepEqual(r.divergences.filter(d=>/let go|lost/.test(d)), []);
 });
 
@@ -3913,9 +3937,10 @@ test('a context whose twin draws keeps no texture data, only its shapes', ()=>{
         'what a query asks of the level is still known');
 
     context.glBindTexture(GL.TEXTURE_2D, 1);
-    const read = context.glGetTexImage(GL.TEXTURE_2D, 0, GL.RGBA, GL.UNSIGNED_BYTE);
-    assert.deepEqual([...read.subarray(0, 4)], [0, 0, 0, 0]);
-    assert.ok(divergences.some(d=>/glGetTexImage .*read black/.test(d)), 'and says so');
+    assert.equal(context.glGetTexImage(GL.TEXTURE_2D, 0, GL.RGBA, GL.UNSIGNED_BYTE), null,
+        'the twin has the image, and answers');
+    assert.equal(context.glGetError(), GL.NO_ERROR);
+    assert.deepEqual(divergences, []);
 });
 
 test('a level let go is carried on the device when its texture is given more levels', async()=>{
