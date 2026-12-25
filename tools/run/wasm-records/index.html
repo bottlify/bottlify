@@ -1,0 +1,62 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>what a constant costs</title>
+<p id="says">Open it with #locals or #constants.</p>
+<script type="module">
+/** `count` instructions, each dropped, in functions of a thousand: compiled and never run. */
+function moduleOf(count, instruction)
+{
+    const unsigned = x=>{
+        const out = [];
+        for (; x > 127; x >>>= 7)
+        {
+            out.push(x & 127 | 128);
+        }
+        return [...out, x];
+    };
+    const functions = count / 1000;
+    const one = [0, ...Array.from({ length: 1000 }, ()=>[...instruction, 0x1a]).flat(), 0x0b];
+    const body = [...unsigned(one.length), ...one];
+    const declared = [...unsigned(functions), ...Array(functions).fill(0)];
+    const code = unsigned(functions);
+    const start = [0, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+        1, 5, 1, 0x60, 1, 0x7f, 0, // (func (param i32))
+        3, ...unsigned(declared.length), ...declared,
+        10, ...unsigned(code.length + functions * body.length), ...code];
+    const bytes = new Uint8Array(start.length + functions * body.length);
+    bytes.set(start);
+    for (let i = 0; i < functions; i++)
+    {
+        bytes.set(body, start.length + i * body.length);
+    }
+    return bytes;
+}
+
+const says = text=>{
+    document.getElementById('says').textContent = text;
+    document.title = text;
+};
+/** Three bytes each, so both modules are of one size: local 0 written long, and 1000. */
+const INSTRUCTIONS = { locals: [0x20, 0x80, 0x00], constants: [0x41, 0xe8, 0x07] };
+const arm = location.hash.slice(1);
+if (Object.hasOwn(INSTRUCTIONS, arm))
+{
+    globalThis.kept = [];
+    for (let made = 0; made < 8; made++)
+    {
+        kept.push(new WebAssembly.Module(moduleOf(1e6, INSTRUCTIONS[arm])));
+        says(`${arm}: ${made + 1} of 8`);
+        await new Promise(done=>setTimeout(done, 200));
+    }
+    // Garbage as any page makes, so that the modules' own bytes are let go of.
+    for (let round = 0; round < 6; round++)
+    {
+        for (let i = 0; i < 200; i++)
+        {
+            new Array(1e5).fill(i);
+        }
+        await new Promise(done=>setTimeout(done, 1500));
+    }
+    says(`${arm}: done, ${kept.length} modules held`);
+}
+</script>

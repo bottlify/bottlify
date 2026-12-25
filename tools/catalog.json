@@ -224,17 +224,18 @@
    "category": "run",
    "kind": "instrument",
    "browser": false,
-   "question": "Does a WebKit, a Safari on a Mac too, keep wasm code that better code took the place of while a thread of the page sleeps?",
-   "command": "node tools/run/replaced-code.mjs [--runs 1] | --serve [--port 8123]",
+   "question": "What does a WebKit, a Safari on a Mac too, hold of wasm: code that better code took the place of while a thread sleeps, and a record for each constant?",
+   "command": "node tools/run/replaced-code.mjs [code | records] [--runs 1] | --serve [--port 8123]",
    "parts": [
-    "tools/run/replaced-code/"
+    "tools/run/replaced-code/",
+    "tools/run/wasm-records/"
    ],
    "tests": [
     "tools/run/replaced-code.test.js"
    ],
-   "sample": "machine code at the end, MB: 0.2 alone, 8.7 with a worker asleep: replaced code is kept while a thread sleeps",
-   "source": "`node tools/run/replaced-code.mjs` in WebKitGTK 2.52.6 on Linux",
-   "read": "48 modules of 10 functions, 8 MB of first code, each let go of. Alone, all of it is freed. With one worker asleep in Atomics.wait it stays: no thread of a page may go without a collection of its own."
+   "sample": "machine code at the end, MB: 0.2 alone, 8.7 beside: replaced code is kept while a thread sleeps\nprivate memory at the end, MB: 54.0 locals, 94.3 constants: a constant has a record",
+   "source": "`node tools/run/replaced-code.mjs code`, then `records`, in WebKitGTK 2.52.6 on Linux",
+   "read": "48 modules of 10 functions, 8 MB of first code, each let go of. Alone, all of it is freed. With one worker asleep in Atomics.wait it stays: no thread of a page may go without a collection of its own. The second page holds two modules of one length, 8 million instructions each: 38 MB apart are five bytes a constant, and none is an engine that keeps no record of it."
   },
   {
    "path": "tools/run/webkit.mjs",

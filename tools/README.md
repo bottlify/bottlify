@@ -271,15 +271,16 @@ the price of 35.1 MB of wasm let go of: 66 MB of malloc (1.9 a byte), 1 MB of ma
 
 From `node tools/run/jsc-owners.mjs --bun <bun 1.5.0 from npm> --bundle doom3 --calls 340000 --args '+set com_skipIntroVideos 1 +set r_fullscreen 0 +map game/demo_mc_underground', Doom 3's demo as its level begins, on 22530b96b with Cellar e1c50ba5, a 4-core Linux VM, 2026-12-24 (the checkout's path shortened)`. Three readings at one place of the program. From `as it stopped` to `collected` is garbage; from there to `its modules let go of` is what the translated code cost, which the last line gives a byte of wasm. The parts of a reading add up to what is resident. `alive` far over `held` is modules a relink replaced and nothing collected. Extra is what JavaScriptCore counts as alive outside its heap and puts its collections off by: twice the bottle at rest, and once more for every older length of it something still holds. Two arms are compared at the same --calls, never at the same second; one run differs from the next by some 50 MB. No page, no network and no GPU are in it, and Linux is not macOS.
 
-### Does a WebKit, a Safari on a Mac too, keep wasm code that better code took the place of while a thread of the page sleeps?
+### What does a WebKit, a Safari on a Mac too, hold of wasm: code that better code took the place of while a thread sleeps, and a record for each constant?
 
-[`run/replaced-code.mjs`](run/replaced-code.mjs): `node tools/run/replaced-code.mjs [--runs 1] | --serve [--port 8123]`
+[`run/replaced-code.mjs`](run/replaced-code.mjs): `node tools/run/replaced-code.mjs [code | records] [--runs 1] | --serve [--port 8123]`
 
 ```
-machine code at the end, MB: 0.2 alone, 8.7 with a worker asleep: replaced code is kept while a thread sleeps
+machine code at the end, MB: 0.2 alone, 8.7 beside: replaced code is kept while a thread sleeps
+private memory at the end, MB: 54.0 locals, 94.3 constants: a constant has a record
 ```
 
-From ``node tools/run/replaced-code.mjs` in WebKitGTK 2.52.6 on Linux`. 48 modules of 10 functions, 8 MB of first code, each let go of. Alone, all of it is freed. With one worker asleep in Atomics.wait it stays: no thread of a page may go without a collection of its own.
+From ``node tools/run/replaced-code.mjs code`, then `records`, in WebKitGTK 2.52.6 on Linux`. 48 modules of 10 functions, 8 MB of first code, each let go of. Alone, all of it is freed. With one worker asleep in Atomics.wait it stays: no thread of a page may go without a collection of its own. The second page holds two modules of one length, 8 million instructions each: 38 MB apart are five bytes a constant, and none is an engine that keeps no record of it.
 
 ### How much memory does a program's tab take in WebKit, Safari's engine, without a Mac: over time, of what, and whose JavaScript heap grows?
 
