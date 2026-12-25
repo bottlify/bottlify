@@ -5,10 +5,10 @@
  */
 
 import { openedRights } from './kernel32/access.js';
-import { compileSpace } from './d3dx9/compile-cache.js';
+import { compileSpace } from './d3dx9/compile-space.js';
 import { createConsoleFunctions } from './kernel32/console.js';
 import { processInformationLayout, startupInfoLayout } from './kernel32/startup-info.js';
-import { createThreadingFunctions, listProcesses } from './kernel32/threading.js';
+import { WAIT_IN_GUEST, createThreadingFunctions, listProcesses } from './kernel32/threading.js';
 import { createFiberFunctions } from './kernel32/fibers.js';
 import { createFiberLocalStorage } from './kernel32/fls.js';
 import { createNamedObjects, createRemoteNamedObjects } from './kernel32/named-objects.js';
@@ -21,7 +21,7 @@ import {
 } from './kernel32/heap.js';
 import { createProcessFunctions, createThreadState, PERFORMANCE_FREQUENCY }
     from './kernel32/process.js';
-import { SKIP_THREAD_ATTACH, TEB, blockLayouts } from './kernel32/teb.js';
+import { SKIP_THREAD_ATTACH, blockLayouts } from './kernel32/teb.js';
 import { createModuleFunctions } from './kernel32/modules.js';
 import { CLOSE_HANDLE, createFileFunctions, searchDirectories, withSystemLibraries }
     from './kernel32/files.js';
@@ -130,7 +130,6 @@ import { registerMsxmlClasses } from './msxml/dom.js';
 import { browserClasses } from './ieframe/classes.js';
 import { formatToString } from './msvcrt/format.js';
 import { createProgramFunctions } from './programs/functions.js';
-import { engineMachine } from './msi/machine.js';
 import { SERVE_CUSTOM_ACTIONS } from './msi/serve.js';
 import { PROGRAMS_LIBRARY, systemProgramAt, systemProgramImage } from './programs/table.js';
 import { createEventLogFunctions } from './advapi32/eventlog.js';
@@ -637,7 +636,8 @@ export function createWin32Module(){
             // the kernel runs its threads on -- and its affinity: one record,
             // which every interface that counts or sets them asks at the call.
             const processors = createProcessors(
-                /** @type {import('./kernel32/processor.js').ProcessorKernel} */ (kernel));
+                /** @type {import('./kernel32/processor.js').ProcessorKernel} */ (kernel),
+                ()=>bridge.park());
             /**
              * A thread made here starts on its process's processors, and with a
              * block of its own, made by whoever owns the process's, which win32
@@ -654,21 +654,19 @@ export function createWin32Module(){
                 // waiting for the answer (`debug-events.js`).
                 debuggerNow()?.report({ code: DEBUG_EVENT.CREATE_THREAD,
                     threadId: thread?.id >>> 0,
-                    start: (thread?.start ?? thread?.entry ?? 0) >>> 0 });
+                    start: wholeAddress(thread?.start ?? thread?.entry ?? 0) });
             };
             /**
              * A debugger's break into this process: a thread of its own that
              * runs DbgUiRemoteBreakin, whose DbgBreakPoint the debugger hears
              * from it and whose frame ends the thread when the debugger
-             * declines it (DebugBreakProcess, and the last of an attach). A
-             * 64-bit process's thread runs DbgBreakPoint itself.
+             * declines it (DebugBreakProcess, and the last of an attach).
              *
              * @returns {number}
              */
             const breakIn = ()=>{
                 const kernel32 = libraries['KERNEL32.dll'];
-                const at = modules.find('ntdll.dll')?.addressOf?.(pointerSize === 8
-                    ? 'DbgBreakPoint' : 'DbgUiRemoteBreakin') ?? 0;
+                const at = modules.find('ntdll.dll')?.addressOf?.('DbgUiRemoteBreakin') ?? 0;
                 const made = at === 0 ? 0
                     : kernel32.CreateThread.handler([0, 0, at, 0, 0, 0]) >>> 0;
                 if (made === 0)
@@ -2716,6 +2714,10 @@ export function createWin32Module(){
                 commitGuard: (/** @type {number} */ page)=>Boolean(/** @type {any} */ (
                     libraries['KERNEL32.dll'])?.[GUARD_PAGES]?.commitGuard(page)),
             };
+            /** The debugger both dispatchers tell of an exception (`debug-stop.js`). */
+            const hearsDebugger = config?.debugger ? { debugged: ()=>debuggerNow() !== null,
+                debugReport: (/** @type {any} */ report)=>
+                    /** @type {any} */ (debuggerEar).report(report) } : {};
             const seh = createSeh({
                 guest,
                 isMapped,
@@ -2744,9 +2746,7 @@ export function createWin32Module(){
                 /** @param {string} text */
                 trace: text=>trace(text),
                 // Its debugger, when its parent debugs it (`debug-events.js`).
-                ...config?.debugger ? { debugReport: (/** @type {any} */ report)=>
-                    /** @type {any} */ (debuggerEar).report(report), debugged: ()=>debuggerNow() !== null }
-                    : {},
+                ...hearsDebugger,
                 // What Windows does once nothing handled an exception and the
                 // last-chance filter declined it: the process ends, with the
                 // exception's code as its exit code.
@@ -2798,6 +2798,7 @@ export function createWin32Module(){
                 ? createSeh64({
                     guest,
                     unwinder,
+                    ...hearsDebugger,
                     longState: ()=>cpuRegisters.long(),
                     drive: steps=>bridge.drive(steps),
                     vectored: seh.vectored,
@@ -3877,20 +3878,17 @@ export function createWin32Module(){
                 breakIn,
                 terminateChild: (/** @type {any} */ child, /** @type {number} */ code)=>
                     config?.terminate?.(child, code) === true,
-                // DbgSsReserved[1] of the calling thread's block; a 64-bit
-                // thread's has no slot here yet, and keeps none.
+                // DbgSsReserved[1] of the calling thread's block.
                 threadDebugObject: {
                     get: ()=>{
-                        const block = pointerSize === 8 ? 0
-                            : kernel.currentThread()?.tebAddress ?? 0;
-                        return block === 0 ? 0 : guest.u32(block + TEB.DEBUG_OBJECT);
+                        const block = kernel.currentThread()?.tebAddress ?? 0;
+                        return block === 0 ? 0 : guest.u32(block + blocks.teb.DEBUG_OBJECT);
                     },
                     set: (/** @type {number} */ handle)=>{
-                        const block = pointerSize === 8 ? 0
-                            : kernel.currentThread()?.tebAddress ?? 0;
+                        const block = kernel.currentThread()?.tebAddress ?? 0;
                         if (block !== 0)
                         {
-                            guest.set32(block + TEB.DEBUG_OBJECT, handle);
+                            guest.setPtr(block + blocks.teb.DEBUG_OBJECT, handle);
                         }
                     },
                 },
@@ -4000,6 +3998,8 @@ export function createWin32Module(){
                         setLastErrorFor: setErrorOn,
                         setLastError: setError,
                         namedObjects,
+                        processors,
+                        queuedWord: address=>apcs.mirror(address),
                         close: handle=>closeHandle(handle),
                         currentThread: ()=>kernel.currentThread(),
                         park: (/** @type {any} */ thread)=>bridge.park(thread),
@@ -4160,11 +4160,6 @@ export function createWin32Module(){
                         /** @param {number} milliseconds */
                         sleep: milliseconds=>kernel.sleep(kernel.currentThread(), milliseconds),
                         park: ()=>bridge.park(),
-                        // The caller gives up its turn and is woken at once with
-                        // `result`: the scheduler chooses its processor again.
-                        /** @param {string} reason @param {number} result */
-                        reschedule: (reason, result)=>kernel.block(kernel.currentThread(), reason,
-                            { deadline: kernel.clock.virtualTime(), result }),
                         // Sleep(0): the rest of the turn to another thread ready to
                         // run, one of lower priority too (decisions.md A314); false,
                         // and nothing given, when there is none. The caller sits out
@@ -5661,7 +5656,7 @@ export function createWin32Module(){
 
                 // The Windows Installer: packages read where they lie and
                 // installed from their own tables, in this process.
-                'MSI.dll': ({ createMsiFunctions })=>createMsiFunctions({
+                'MSI.dll': ({ createMsiFunctions, engineMachine })=>createMsiFunctions({
                     guest,
                     /** @param {number} bytes */
                     allocate: bytes=>heap.allocate(bytes),
@@ -7076,6 +7071,16 @@ export function createWin32Module(){
                 };
             }
 
+            // The waits whose exports are the alertable ones' or a set's: on one object they
+            // are answered where WaitForSingleObject is.
+            const waitInGuest = /** @type {any} */ (libraries['KERNEL32.dll'])[WAIT_IN_GUEST];
+            for (const name of ['WaitForSingleObjectEx', 'WaitForMultipleObjects',
+                'WaitForMultipleObjectsEx'])
+            {
+                const entry = libraries['KERNEL32.dll'][name];
+                libraries['KERNEL32.dll'][name] = { ...entry, ...waitInGuest(name, entry) };
+            }
+
             // The runtime before msvcrt, built from it: the same entries under the
             // same names, and its own few beside them.
             // As msvcrt stood before its second names: what crtdll is made from.
@@ -7210,6 +7215,7 @@ export function createWin32Module(){
                 dllNotifications: modules.dllNotifications,
                 processShutdown,
                 crt: libraries['msvcrt.dll'],
+                guardedCall: callGuarded,
                 exportAddress: (/** @type {string} */ library, /** @type {string} */ name)=>
                     /** @type {any} */ (modules.find(library))?.addressOf?.(name) ?? 0,
                 teb: ()=>kernel.currentThread()?.tebAddress ?? 0,

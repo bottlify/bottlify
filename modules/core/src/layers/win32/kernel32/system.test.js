@@ -1420,6 +1420,45 @@ test('GetLogicalProcessorInformationEx answers records of their own sizes, one k
     assert.equal(fns.GetLogicalProcessorInformationEx.handler([9, 0x400, 0x200]), 0);
 });
 
+test('a 64-bit process reads the machine\'s processors in records of its own width', ()=>{
+    const host = { ...fakeHost(0x4000, 8), pointerSize: 8 };
+    const fns = createSystemFunctions({ ...host,
+        processors: testProcessors({ processors: ()=>4 }) });
+    const { view } = host;
+    view.setUint32(0x200, 0, true);
+    fns.GetLogicalProcessorInformation.handler([0, 0x200]);
+    assert.equal(view.getUint32(0x200, true), 22 * 32);
+    assert.equal(fns.GetLogicalProcessorInformation.handler([0x400, 0x200]), 1);
+    const records = Array.from({ length: 22 }, (_, index)=>0x400 + index * 32);
+    assert.deepEqual(records.filter(at=>view.getUint32(at + 8, true) === 0)
+        .map(at=>view.getBigUint64(at, true)), [1n, 2n, 4n, 8n], 'a core each');
+    // The union lies on eight bytes: level, ways, line, size and type of the first cache.
+    const cache = 0x400 + 32 + 16;
+    assert.deepEqual([view.getUint8(cache), view.getUint8(cache + 1),
+        view.getUint16(cache + 2, true), view.getUint32(cache + 4, true),
+        view.getUint32(cache + 8, true)], [1, 8, 64, 32 << 10, 2]);
+
+    // The extended form: core, cache, package, node and group, by winnt.h's sizes.
+    const SIZES = [48, 48, 56, 48, 80];
+    const MASK_AT = [32, 32, 40, 32, 72];
+    view.setUint32(0x200, 0x2000, true);
+    assert.equal(fns.GetLogicalProcessorInformationEx.handler([0xffff, 0x400, 0x200]), 1);
+    const end = 0x400 + view.getUint32(0x200, true);
+    const seen = new Set();
+    let cores = 0n;
+    for (let at = 0x400; at < end; at += view.getUint32(at + 4, true))
+    {
+        const kind = view.getUint32(at, true);
+        seen.add(kind);
+        assert.equal(view.getUint32(at + 4, true), SIZES[kind], `kind ${kind}`);
+        const mask = view.getBigUint64(at + MASK_AT[kind], true);
+        cores += kind === 0 ? mask : 0n;
+        assert.ok(kind === 0 || kind === 2 || mask === 15n, `kind ${kind} holds them all`);
+    }
+    assert.equal(cores, 15n);
+    assert.deepEqual([...seen].sort(), [0, 1, 2, 3, 4]);
+});
+
 test('GetSystemInfo bounds a 64-bit process\'s addresses by its memory, in quadwords', ()=>{
     // A 64-bit program on 4 GiB is large-address aware: Windows answers
     // 0xFFFEFFFF there, the last byte below the 64 KiB kept off the top.

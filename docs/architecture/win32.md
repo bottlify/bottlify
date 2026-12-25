@@ -272,9 +272,10 @@ sequenceDiagram
   the program runs itself, with no trap, at cork's speed; only what they cannot handle goes to the
   bridge. Some are written as x86: msvcrt's and kernel32's functions a program calls most, among
   them the interlocked calls, critical sections, slim reader/writer locks, one-time
-  initialisation, a 64-bit process's SLists, the heap's small blocks (up to 1 KiB), and events,
+  initialisation, SLists, the heap's small blocks (up to 1 KiB), and events,
   mutexes and semaphores nobody waits on. An event has a word of its own in program memory:
-  SetEvent and ResetEvent change it and WaitForSingleObject takes a signalled one with
+  SetEvent and ResetEvent change it and a wait on it alone (WaitForSingleObject,
+  WaitForMultipleObjects of one handle, and their Ex forms) takes a signalled one with
   `lock cmpxchg`, and a poll of one that is not
   signalled times out there, so a thread on another executor handing work to another, or polling
   for it, does not wait for the process's executor to answer. The host takes the word over (one
@@ -283,7 +284,9 @@ sequenceDiagram
   which the host takes over as soon as anyone waits, the mutex is abandoned or the host otherwise
   touches it. With several executors a wait looks at a mutex another thread holds some thousands
   of times before the host queues it: its owner may be running beside it, and a queued thread is
-  given the mutex while off the processor. A semaphore's count is taken and given back so too. All of these run in 32-bit and
+  given the mutex while off the processor. A semaphore's count is taken and given back so too.
+  An alertable wait asks the host while any thread has a routine queued (QueueUserAPC), as it
+  runs before the object is looked at. All of these run in 32-bit and
   64-bit processes alike. Sleep(0) answers in the guest while no thread waits to run, read from a count the scheduler
   keeps. With `win32.userWords` user32 has words of its own there, off by default as a game
   drew fewer frames with them. GetCursorPos reads the cursor from a word the host writes at each move, into a POINT on the

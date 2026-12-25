@@ -409,6 +409,7 @@ export function createKernelModule(){
                 // spread, unless a debugging run concentrates them.
                 placement: config?.placement === 'concentrate' ? 'concentrate' : null,
                 needRule: { ...NEED_RULE, ...config?.needRule },
+                fillerBeside: config?.fillerBeside,
                 // The guest's Sleep reads it (`mirrorReady`).
                 readyChanged: (/** @type {number} */ count)=>{
                     if (state.readyWord !== 0)
@@ -614,8 +615,8 @@ export function createKernelModule(){
                     {
                         // The x64 frame: the return address alone, with the 32
                         // bytes of home space a caller leaves above it, and RSP
-                        // eight past a multiple of sixteen, as after a call. The
-                        // parameter goes in RCX (below), the start in RDX.
+                        // eight past a multiple of sixteen, as after a call; what it
+                        // begins with goes in RCX and RDX (below).
                         top = (top & ~15) - 0x28;
                         memory.fillBytes(top, 0, 0x28);
                         memory.writeU32(top, returnTo ?? cpu.parkAddress());
@@ -644,16 +645,23 @@ export function createKernelModule(){
                     cpu.setContextStack(thread.context, base, region);
                     if (long)
                     {
-                        thread.context.reg32[1] = parameter | 0;
-                        thread.context.reg32[2] = (start ?? 0) | 0;
-                        const routine = start ?? 0;
-                        if (parameter >= 2 ** 32 || routine >= 2 ** 32)
+                        // RCX the start routine and RDX its parameter, as Windows leaves
+                        // them for RtlUserThreadStart (a first thread's: the image's entry
+                        // point and its process block); entered at once, a routine finds
+                        // its parameter in RCX.
+                        const routine = first?.entry ?? start;
+                        const given = first?.block ?? parameter;
+                        const [rcx, rdx] = routine === undefined ? [given, 0] : [routine, given];
+                        thread.context.reg32[1] = rcx | 0;
+                        thread.context.reg32[2] = rdx | 0;
+                        thread.context.reg32[5] = 0;
+                        if (rcx >= 2 ** 32 || rdx >= 2 ** 32)
                         {
                             // Whole: a parameter or a start routine a 64-bit
                             // program keeps past 4 GiB is not its low dword.
                             const gpr = /** @type {bigint[]} */ ([]);
-                            gpr[1] = BigInt(wholeAddress(parameter));
-                            gpr[2] = BigInt(wholeAddress(routine));
+                            gpr[1] = BigInt(wholeAddress(rcx));
+                            gpr[2] = BigInt(wholeAddress(rdx));
                             cpu.setContextLong(thread.context, { gpr });
                         }
                     }

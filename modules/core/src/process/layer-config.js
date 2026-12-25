@@ -132,6 +132,8 @@ export async function layerConfig(deps){
             placement: options.cpu?.placement,
             // When one executor more is opened and one let go, in place of the kernel's rule.
             needRule: options.cpu?.executorNeed,
+            // False leaves a thread that fills an executor on the process's own.
+            fillerBeside: options.cpu?.fillerBeside,
             // Every thread gets the stack the image was linked to expect, the
             // way Windows does -- not a fixed small one. A program that recurses
             // in a worker thread, or builds a large structure on its stack,

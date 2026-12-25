@@ -5,11 +5,12 @@
  */
 
 /**
- * The run's two non-cryptographic hashes, written once: FNV-1a, 32 bits, for
- * a name or a key told apart from others in a table, and CRC-32, for damage
- * found in bytes. Each takes the hash it continues from, so a caller that
- * mixes several pieces passes one's answer to the next and none of them makes
- * an array or a string to join them.
+ * The run's non-cryptographic hashes, written once: FNV-1a, 32 bits, for
+ * a name or a key told apart from others in a table, a second one beside it for
+ * a key told apart by both, and CRC-32, for damage found in bytes. FNV-1a and
+ * CRC-32 take the hash they continue from, so a caller that mixes several
+ * pieces passes one's answer to the next and none of them makes an array or a
+ * string to join them.
  *
  * Several answers are kept where something outside the call compares them -
  * record names on OPFS, bundle CRCs, RtlComputeCrc32, the names a guest
@@ -101,6 +102,23 @@ export function fnv1aString(text, hash = FNV_OFFSET){
     for (let at = 0; at < text.length; at++)
     {
         h = Math.imul(h ^ text.charCodeAt(at), FNV_PRIME);
+    }
+    return h >>> 0;
+}
+
+/**
+ * A hash of a string's UTF-16 units that knows nothing of its FNV-1a, for a key told apart by
+ * both: FNV-1a from another start is no second hash, as its low bits move with the first's.
+ *
+ * @param {string} text
+ * @returns {number} unsigned
+ */
+export function mixedString(text){
+    let h = 0x2545f491;
+    for (let at = 0; at < text.length; at++)
+    {
+        h = Math.imul(h ^ text.charCodeAt(at), 0x5bd1e995);
+        h ^= h >>> 15;
     }
     return h >>> 0;
 }

@@ -655,7 +655,7 @@
  "modules/core/src/layers/win32/kernel32/reparse.js": 1,
  "modules/core/src/layers/win32/kernel32/resource-update.js": 2,
  "modules/core/src/layers/win32/kernel32/resources.js": 3,
- "modules/core/src/layers/win32/kernel32/seh.js": 11,
+ "modules/core/src/layers/win32/kernel32/seh.js": 10,
  "modules/core/src/layers/win32/kernel32/seh64.js": 9,
  "modules/core/src/layers/win32/kernel32/shared-data.js": 2,
  "modules/core/src/layers/win32/kernel32/shared-views.js": 2,

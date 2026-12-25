@@ -41,7 +41,7 @@
 <div id="status"></div>
 <script type="module">
 import { createApp, openSpeaker } from '/bottlify/core.js';
-import { MODES, modeOf } from '/modes.js';
+import { MODES, hotBytesOf, modeOf } from '/modes.js';
 
 const query = new URLSearchParams(location.search);
 const id = query.get('bottle');
@@ -54,6 +54,8 @@ const cores = Number(query.get('cores') ?? query.get('executors') ?? 0) || mode.
     || undefined;
 // `memory=512`: the program's RAM in MiB (`memorySize`), the engine's own default without it.
 const memorySize = Number(query.get('memory') ?? 0) * 1048576 || undefined;
+// `cacheHot={"blocks":16,"texels":8}`: MiB of a space of the run's cache in memory at most.
+const cacheHot = query.has('cacheHot') ? hotBytesOf(JSON.parse(query.get('cacheHot'))) : null;
 const corkConfig = query.has('cork')
     ? { ...mode.cork, ...JSON.parse(query.get('cork')) } : mode.cork ?? null;
 // `drive=0`: host calls written as steps run through promises, a turn for each
@@ -145,6 +147,7 @@ async function play(){
         id,
         ...cores ? { cpu: { cores } } : {},
         ...memorySize ? { memorySize } : {},
+        ...cacheHot ? { cache: { hotMost: cacheHot } } : {},
         ...corkConfig ? { cork: { config: corkConfig } } : {},
         ...drive ? {} : { driveGuestCalls: false },
         ...concurrency ? { concurrency } : {},
