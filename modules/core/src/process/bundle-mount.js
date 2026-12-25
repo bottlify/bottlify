@@ -898,11 +898,6 @@ async function mountOneBundle(deps){
     const unpacker = untimed ? null : createUnpacker({
         memory: home.join().shared.memory, place: bytes=>cache.desk(bytes),
         give: ()=>cache.deskOver(), open: openWorker });
-    const { url } = spec.fetch;
-    if (unpacker !== null && url !== undefined)
-    {
-        apart = (offset, places, watch)=>unpacker.bring(url, offset, places, watch);
-    }
 
     // The index is deflated, and opening is asynchronous anyway, so it may use
     // the decoder a guest read cannot.
@@ -923,6 +918,12 @@ async function mountOneBundle(deps){
         // until its packs go for room.
         name: blockCacheName(id, bundle.fingerprint),
         blockCount: bundle.blockCount });
+    // The unpacker's words lie in the cache: what was fetched before it came here.
+    const { url } = spec.fetch;
+    if (unpacker !== null && url !== undefined)
+    {
+        apart = (offset, places, watch)=>unpacker.bring(url, offset, places, watch);
+    }
 
     // A stored block on this device needs no second copy in the cache.
     const now = frames && readAtOnce(spec) ? spec.fetch.now : undefined;
