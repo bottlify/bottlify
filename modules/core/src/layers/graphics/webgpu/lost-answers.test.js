@@ -115,3 +115,27 @@ test('a shader whose messages never come is let go of once the device is lost', 
     r.lose({ reason: 'unknown', message: 'gone' });
     assert.equal(await settles(waited), true);
 });
+
+test('uploads whose end never comes are said, and let go of once the device is lost', async()=>{
+    /** @type {any} */
+    const gpu = createFakeDevice();
+    /** @type {(info: { reason: string, message: string }) => void} */
+    let lose = ()=>{};
+    gpu.device.lost = new Promise(resolve=>{
+        lose = resolve;
+    });
+    gpu.queue.onSubmittedWorkDone = ()=>NEVER;
+    /** @type {string[]} */
+    const late = [];
+    const backend = createBackend({ scratches: testScratch, device: gpu.device,
+        queue: gpu.queue, presentTo: ()=>{}, uploadsAtMost: 64, answersLateAfter: 50,
+        late: detail=>late.push(detail) });
+    backend.uploadTexture({ texture: gpu.device.createTexture({ size: [8, 8], usage: 6,
+        format: 'rgba8unorm' }), width: 8, height: 8, bytesPerRow: 32, rows: 8, mipLevel: 0,
+    data: new Uint8Array(256), format: 'rgba8unorm' });
+    const room = backend.uploadRoom();
+    assert.equal(await settles(room), false, 'more is under way than may be');
+    assert.match(late.join(), /owed the end of the uploads/);
+    lose({ reason: 'unknown', message: 'gone' });
+    assert.equal(await settles(room), true);
+});

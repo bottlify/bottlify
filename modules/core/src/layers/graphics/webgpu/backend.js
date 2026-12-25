@@ -157,7 +157,8 @@ export function createBackend(options){
     // The GPU's own time per pass, where the device can stamp it.
     const gpuTimer = createGpuTimer({ device, run: options.run,
         enabled: import.meta.BOTTLIFY_DIAGNOSTICS !== false });
-    const answers = createDeviceAnswers({ lost: device.lost, say: options.late });
+    const answers = createDeviceAnswers({ lost: device.lost, say: options.late,
+        after: options.answersLateAfter });
     const shaders = createShaderCache({ device, answers });
     /** @param {any} descriptor @returns {Promise<any>} */
     const renderPipeline = descriptor=>answers.of(device.createRenderPipelineAsync(descriptor),
@@ -553,7 +554,7 @@ export function createBackend(options){
         return carries.finish();
     };
     /** The texture uploads made between frames, and how many bytes of them are under way. */
-    const uploads = createUploads({ device, queue, atMost: options.uploadsAtMost,
+    const uploads = createUploads({ device, queue, answers, atMost: options.uploadsAtMost,
         usage: BufferUsage.COPY_SRC | BufferUsage.COPY_DST });
     /**
      * When each surface was last written, and when each frame was presented.

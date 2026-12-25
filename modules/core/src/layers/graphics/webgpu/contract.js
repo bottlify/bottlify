@@ -151,6 +151,7 @@
  *     the screen shows a surface presented where it lies
  * @property {()=>number} [now]            clock for the frame profiler
  * @property {(detail: string) => void} [late]  told once of an answer the device owes for long
+ * @property {number} [answersLateAfter]   how long that is, in milliseconds
  * @property {number} [frameHistory]       how many frame records to keep
  * @property {Pick<import('@bottlify/cellar').MemoryHandle, 'memory' | 'place' | 'give'>} [run]
  *     the run the device opens in. Pass timing places its history here at open, before a
