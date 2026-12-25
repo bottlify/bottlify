@@ -1,0 +1,174 @@
+# What our JavaScript makes in WebKitGTK 2.52.6, MB told to each heap: cloud/graphics 0d6899d6b as shipped, Cellar a35864f, Call of Duty 4 bog_a, 1024 MB, flatSpace false, cold, 270 s, 10568 frames, the stand's disk and card mended, one run under webkit-made.mjs --names; compiled code apart.
+# Columns: all, 0-110 s, 110-170 s, 200-270 s (play, 3089 frames to 268 s), owner, kinds, function < its caller. 'stand' is the test page's disk, card and not the product.
+
+thread 19841	all 1668.9	0-110 s: 1575.0	110-170 s: 39.1	200-270 s: 39.5	of it the stand's 1230.2 (1224.7, 2.7, 2.3)
+by owner	core 217.5/19.6/19.9	cellar 31.4/5.5/5.9	graphics 32.8/5.7/6.5	cork 68.5/5.6/4.9	direct3d 0.1/0.0/0.0	stand 1224.7/2.7/2.3
+916.4	914.8	0.9	0.7	stand	typed array 915.8, array 0.6	STAND write < write
+159.6	155.7	1.8	1.5	stand	array 159.4, string 0.1, typed array 0.0	STAND ask < read
+145.7	145.7	0.0	0.0	stand	typed array 145.6, string 0.0, array 0.0	STAND write < write layers/filesystem/internal/opfs-disk.js:50
+22.1	20.4	1.0	0.6	core	compiled code	interpreted: compiled code
+9.7	9.7	0.0	0.0	core	compiled code 5.8, typed array 1.1, other 0.8	readCall layers/bridge/internal/dispatch.js:1132 < entry layers/bridge/internal/dispatch.js:1919
+9.7	9.7	0.0	0.0	graphics	object 7.6, array 1.1, butterfly 0.9	(no name) layers/graphics/d3d9/shader.js:124 < parseShader layers/graphics/d3d9/shader.js:376
+8.7	8.7	0.0	0.0	core	typed array	interpreted: typed array
+8.6	8.6	0.0	0.0	core	typed array 2.9, object 2.2, promise 2.0	(no name) < pour bundle-fetch.js:115
+8.2	2.9	2.0	2.3	core	object 8.1, compiled code 0.1, other 0.0	(no name) layers/bridge/module.js:619 < runEnd layers/cpu/internal/cork-host.js:3220
+8.0	8.0	0.0	0.0	core	typed array 7.3, array 0.6, function 0.0	Iv < placesFrom bundle-fetch.js:83
+6.7	6.7	0.0	0.0	stand	array 6.7, string 0.0, other 0.0	STAND ask < with cellar/reader.js:1536
+6.7	0.8	2.3	2.5	core	iterator 6.7, compiled code 0.0, array 0.0	recordOf layers/memory/internal/page-holds.js:138 < copiedInstead layers/memory/internal/page-holds.js:199
+6.0	1.4	1.5	2.4	core	array 3.7, object 1.1, compiled code 0.5	readCall layers/bridge/internal/dispatch.js:1132 < (no name) layers/bridge/module.js:619
+5.8	1.7	1.5	1.8	graphics	butterfly 5.8, compiled code 0.0	GetLightEnable layers/graphics/d3d9/device.js:3404 < makeRun layers/graphics/d3d8/commands.js:533
+5.8	5.6	0.1	0.1	core	other	interpreted: other
+5.0	2.2	1.1	1.0	core	butterfly 1.6, object 1.3, iterator 1.2	handler layers/win32/user32/system.js:4149 < readCall layers/bridge/internal/dispatch.js:1132
+4.5	2.8	0.7	0.8	core	promise	interpreted: promise
+4.5	4.5	0.0	0.0	core	compiled code 1.8, other 1.2, butterfly 0.9	moduleEvaluation < moduleEvaluation
+4.4	3.7	0.7	0.0	cork	butterfly 1.6, object 1.4, iterator 1.0	sendBlocks cork/runtime/store.js:652
+4.2	4.2	0.0	0.0	core	typed array 1.8, promise 1.4, object 0.9	(no name) < (no name)
+3.9	3.8	0.1	0.0	cork	butterfly 1.6, scope 1.0, object 0.4	applyBuilt cork/runtime/publish.js:147 < place cork/runtime/publish.js:831
+3.8	3.8	0.0	0.0	cellar	typed array 3.5, compiled code 0.2, string 0.0	writeOut cellar/keeper.js:5277 < forgetDisk cellar/keeper.js:5324
+3.6	3.6	0.0	0.0	core	other 1.8, promise 0.9, function 0.7	pour bundle-fetch.js:115 < Iv
+3.3	3.2	0.0	0.0	core	typed array	from layers/filesystem/internal/paths.js:323 < from layers/filesystem/internal/paths.js:323
+3.3	3.2	0.0	0.0	core	butterfly	interpreted: butterfly
+3.2	2.6	0.0	0.7	core	compiled code 3.0, other 0.1, string 0.0	from < finishBatch cork/runtime/publish.js:1050
+3.1	1.0	0.8	0.9	graphics	butterfly 3.1, object 0.0	weigh layers/graphics/webgpu/ledger.js:156 < follow layers/graphics/webgpu/ledger.js:309
+3.1	3.1	0.0	0.0	core	iterator 1.9, object 1.2, compiled code 0.0	readCString layers/memory/internal/accessors.js:862 < recordOf layers/memory/internal/page-holds.js:138
+3.0	2.7	0.0	0.2	cork	butterfly 1.9, compiled code 1.0, other 0.1	finishBatch cork/runtime/publish.js:1050 < formOn cork/runtime/forming.js:449
+2.8	2.8	0.0	0.0	core	function	interpreted: function
+2.8	1.1	0.6	0.6	core	object 1.1, scope 0.9, function 0.4	createTexture < createTexture layers/graphics/webgpu/ledger.js:357
+2.7	2.7	0.0	0.0	graphics	iterator 1.0, array 0.9, butterfly 0.7	parseShader layers/graphics/d3d9/shader.js:376 < reportRefusedFormat layers/graphics/d3d9/device.js:5574
+2.5	0.6	0.4	1.2	graphics	object 1.5, butterfly 0.4, array 0.4	showNow layers/graphics/webgpu/internal/run-screen.js:267 < show layers/graphics/webgpu/internal/run-screen.js:629
+2.5	2.5	0.0	0.0	core	string	interpreted: string
+2.4	2.4	0.0	0.0	core	compiled code 1.0, butterfly 0.4, object 0.3	map
+2.4	0.8	0.2	0.9	core	scope 0.9, compiled code 0.9, function 0.3	run
+2.3	2.3	0.0	0.0	cork	butterfly 2.3, compiled code 0.0, array 0.0	uncoverKeys cork/runtime/translators.js:142 < publishOn cork/runtime/publish.js:995
+2.3	1.2	0.6	0.5	cellar	typed array 2.1, compiled code 0.2, function 0.0	gather cellar/keeper.js:7486 < drop cellar/keeper.js:8300
+2.2	2.1	0.0	0.0	cork	butterfly 2.2, compiled code 0.0, other 0.0	cover cork/runtime/translators.js:134 < onWorkerResults cork/runtime/translators.js:321
+2.1	0.1	0.6	0.9	cellar	typed array	lookAsync cellar/bell.js:1027 < waitAsync cellar/bell.js:1327
+
+thread 19868	all 170.0	0-110 s: 156.8	110-170 s: 7.7	200-270 s: 3.6	of it the stand's 0.0 (0.0, 0.0, 0.0)
+by owner	core 17.7/0.9/0.6	cork 137.3/6.4/2.7	cellar 1.8/0.5/0.3
+59.7	55.4	3.0	1.0	cork	butterfly 59.1, compiled code 0.4, function 0.1	formAll cork/runtime/first-batch.js:154 < formBatch cork/runtime/first-batch.js:112
+4.8	4.6	0.1	0.1	cork	butterfly 2.1, object 1.1, array 0.8	constructor cork/emit/region.js:1856 < emitRegion cork/emit/region.js:1385
+3.6	3.0	0.3	0.2	core	array	interpreted: array
+3.2	3.0	0.2	0.1	core	compiled code	interpreted: compiled code
+3.1	3.1	0.0	0.0	core	compiled code 2.7, other 0.1, string 0.1	from
+2.9	2.9	0.0	0.0	cork	butterfly 1.6, array 0.5, object 0.3	emit cork/emit/region.js:2744 < emitRegion cork/emit/region.js:1385
+2.6	2.4	0.1	0.1	cork	compiled code 2.3, other 0.1, scope 0.1	emitInstructions cork/emit/region.js:6900 < emitBlockCode cork/emit/region.js:6286
+2.5	2.5	0.0	0.0	cork	typed array	take cork/runtime/batch-rooms.js:61 < encode cork/wasm/encoder.js:1833
+2.3	1.4	0.5	0.3	cellar	compiled code 1.7, other 0.1, object 0.1	(no name) cellar/index.js:1 < (no name) modules/core/dist/cork/layer:/tmp/claude-0/s/664737536574/scratchpad/z0d6899d6bm/cork/runtime/stored-functions.js:1
+2.0	2.0	0.0	0.0	cork	scope 0.9, compiled code 0.4, object 0.2	emitForm cork/emit/x87.js:2741 < emitX87 cork/emit/x87.js:2628
+1.6	1.2	0.2	0.1	cork	compiled code 1.5, butterfly 0.1, array 0.1	build cork/emit/memory.js:2145 < (no name) cork/emit/memory.js:1629
+1.6	1.6	0.0	0.0	cork	butterfly 1.5, compiled code 0.0, scope 0.0	formAll cork/runtime/first-batch.js:154
+1.4	1.4	0.0	0.0	core	object 0.6, butterfly 0.6, iterator 0.1	performIteration < emitRegion cork/emit/region.js:1385
+1.4	1.3	0.0	0.0	cork	compiled code 0.6, object 0.6, array 0.1	run cork/region.js:3112 < formRegion cork/region.js:2304
+1.3	1.1	0.1	0.0	core	other	interpreted: other
+1.3	0.7	0.3	0.1	cork	compiled code 1.1, array 0.0, object 0.0	emitJobs cork/runtime/emit-built.js:225 < relinkBatch cork/runtime/emit-built.js:443
+1.2	1.1	0.1	0.0	cork	other 0.5, array 0.3, object 0.3	compileFunctions cork/runtime/compiled-ahead.js:101 < (no name) cellar/index.js:1
+1.2	0.7	0.3	0.1	cork	compiled code 1.1, object 0.1, other 0.0	prepareModule cork/emit/region.js:675 < emitJobs cork/runtime/emit-built.js:225
+1.2	1.0	0.2	0.0	cork	compiled code 1.1, other 0.0, iterator 0.0	emitInstruction cork/emit/integer.js:539 < emitInstructions cork/emit/region.js:6900
+1.2	0.8	0.2	0.1	cork	compiled code 1.1, butterfly 0.1, other 0.0	(no name) cork/emit/memory.js:1629 < optionalTables cork/emit/workspace.js:273
+1.0	1.0	0.0	0.0	cork	compiled code 0.7, function 0.3, other 0.0	emitX87 cork/emit/x87.js:2628 < emitInstructions cork/emit/region.js:6900
+1.0	1.0	0.0	0.0	cork	object 0.4, iterator 0.3, array 0.2	fillFrames cork/emit/region.js:3819 < fillDeferred cork/emit/region.js:3548
+1.0	0.4	0.3	0.3	cork	compiled code 0.9, other 0.1, butterfly 0.0	(no name) modules/core/dist/cork/layer:/tmp/claude-0/s/664737536574/scratchpad/z0d6899d6bm/cork/runtime/stored-functions.js:1
+0.9	0.9	0.0	0.0	cork	scope 0.9, compiled code 0.0, other 0.0	guard cork/emit/x87.js:4245 < emitForm cork/emit/x87.js:2741
+0.9	0.9	0.0	0.0	cork	scope 0.9, compiled code 0.1	loadFloat cork/emit/x87.js:4721 < emitForm cork/emit/x87.js:2741
+0.9	0.9	0.0	0.0	cork	butterfly 0.4, array 0.4, iterator 0.0	flatOf cork/runtime/emit-built.js:130 < (no name) cork/runtime/emit-built.js:275
+0.9	0.9	0.0	0.0	cork	scope 0.4, function 0.2, compiled code 0.1	emitForm cork/emit/simd.js:138 < emitSimd cork/emit/simd.js:94
+0.9	0.9	0.0	0.0	cork	butterfly 0.5, scope 0.2, function 0.1	fixedFrameDelta cork/emit/region.js:2589 < armFixed cork/emit/memory.js:4229
+0.9	0.8	0.0	0.0	cork	object 0.4, compiled code 0.2, string 0.2	(no name) cork/runtime/emit-built.js:275 < from
+0.8	0.8	0.0	0.0	cork	butterfly 0.4, object 0.3, array 0.1	constructor cork/wasm/encoder.js:324 < layout cork/wasm/encoder.js:1636
+0.8	0.8	0.0	0.0	cork	iterator	stackRunLength cork/emit/integer.js:2704 < stackRun cork/emit/integer.js:2664
+0.8	0.8	0.0	0.0	cork	object 0.6, iterator 0.1, array 0.1	fixedFrameMiss cork/emit/memory.js:4250 < fillFrames cork/emit/region.js:3819
+0.8	0.8	0.0	0.0	cork	compiled code 0.4, butterfly 0.3, other 0.0	emitBlockCode cork/emit/region.js:6286 < emitRange cork/emit/region.js:5686
+0.8	0.8	0.0	0.0	cork	compiled code 0.6, function 0.1, other 0.0	emitSimd cork/emit/simd.js:94 < emitInstructions cork/emit/region.js:6900
+0.7	0.4	0.2	0.1	cork	compiled code 0.7, array 0.0, scope 0.0	finishModule cork/emit/region.js:900 < emitJobs cork/runtime/emit-built.js:225
+0.7	0.7	0.0	0.0	cork	function 0.4, array 0.1, butterfly 0.1	trackTables cork/emit/x87.js:398 < trackRegion cork/emit/x87.js:375
+0.7	0.7	0.0	0.0	cork	butterfly 0.2, compiled code 0.1, object 0.1	layoutBlocks cork/emit/region.js:8013 < constructor cork/emit/region.js:1856
+0.7	0.7	0.0	0.0	core	typed array	interpreted: typed array
+0.7	0.7	0.0	0.0	cork	butterfly 0.5, array 0.1, object 0.0	constructor cork/emit/memory.js:1354 < (no name) cork/emit/memory.js:1629
+0.6	0.6	0.0	0.0	cork	scope 0.3, array 0.3, function 0.1	armFixed cork/emit/memory.js:4229 < checkAccess cork/emit/memory.js:298
+
+thread 19851	all 94.0	0-110 s: 57.9	110-170 s: 13.9	200-270 s: 15.3	of it the stand's 6.4 (6.3, 0.0, 0.0)
+by owner	core 18.8/5.7/4.8	graphics 28.7/6.2/8.4	cellar 4.0/2.0/2.1	stand 6.3/0.0/0.0
+10.0	10.0	0.0	0.0	graphics	object 7.7, array 1.2, butterfly 1.0	operandOf layers/graphics/d3d9/shader.js:211 < parseShader layers/graphics/d3d9/shader.js:422
+6.4	6.3	0.0	0.0	stand	array 6.3, scope 0.0, object 0.0	STAND createBuffer < openLedger layers/graphics/webgpu/ledger.js:393
+5.8	1.7	1.5	1.8	graphics	butterfly 5.8, compiled code 0.0, other 0.0	SetTexture layers/graphics/d3d9/device.js:3416 < (no name) layers/graphics/d3d8/commands.js:58
+5.2	1.7	1.6	1.1	core	butterfly 3.2, scope 0.7, object 0.5	hold layers/cache/module.js:468 < (no name) layers/graphics/remote/worker.js:704
+4.8	4.8	0.0	0.0	core	compiled code	interpreted: compiled code
+4.7	1.3	1.1	1.7	graphics	scope 1.4, promise 0.9, function 0.8	readPixels layers/graphics/remote/worker.js:691 < send layers/graphics/remote/worker.js:653
+3.2	0.8	0.9	1.0	core	butterfly 3.2, compiled code 0.0	play system/buffers.js:1 < playCall layers/graphics/remote/channel.js:1726
+2.9	0.9	0.8	0.9	core	butterfly 2.9, compiled code 0.0, other 0.0	release layers/cache/module.js:478 < watchShown layers/graphics/remote/worker.js:528
+2.9	2.9	0.0	0.0	core	compiled code 2.1, butterfly 0.4, other 0.1	play system/buffers.js:1 < createPlayer layers/graphics/remote/replay.js:3379
+2.8	2.8	0.0	0.0	graphics	iterator 1.0, array 1.0, butterfly 0.7	parseShader layers/graphics/d3d9/shader.js:422 < createShaderObject layers/graphics/d3d9/device.js:5586
+2.7	0.1	0.9	1.0	cellar	typed array 1.5, promise 1.2, compiled code 0.0	waitForAsync cellar/bell.js:839 < goOn layers/graphics/remote/ring.js:973
+2.6	0.7	0.7	0.8	graphics	object 2.6, compiled code 0.0	beginPass layers/graphics/d3d8/render.js:7418 < clear layers/graphics/d3d8/render.js:11982
+2.4	0.7	0.6	0.7	core	butterfly 2.4, compiled code 0.0	finish layers/cache/writes.js:97 < release layers/cache/module.js:478
+2.3	0.9	0.6	0.6	graphics	promise 2.3, compiled code 0.0, other 0.0	goOn layers/graphics/remote/ring.js:973
+1.6	0.5	0.6	0.1	core	butterfly 1.6, compiled code 0.0	reserve layers/cache/writes.js:73 < hold layers/cache/writes.js:187
+1.6	0.5	0.4	0.4	graphics	butterfly 0.6, object 0.6, array 0.3	present layers/graphics/remote/worker.js:567 < end layers/graphics/webgpu/backend.js:1779
+1.6	0.2	0.2	1.1	graphics	typed array 0.7, scope 0.4, object 0.2	(no name) layers/graphics/remote/worker.js:704
+1.5	0.7	0.7	0.1	core	function 0.7, promise 0.4, scope 0.3	(no name) < readPixels layers/graphics/remote/worker.js:691
+1.5	0.6	0.3	0.4	graphics	scope 0.6, promise 0.4, butterfly 0.2	present layers/graphics/d3d8/render.js:12482 < presentChain layers/graphics/d3d9/device.js:2703
+1.4	0.1	0.6	0.6	cellar	typed array 0.8, promise 0.6	waitForAsync cellar/bell.js:839 < watchShown layers/graphics/remote/worker.js:528
+1.2	1.2	0.0	0.0	core	other	interpreted: other
+1.1	0.6	0.3	0.0	core	scope 0.7, object 0.4, function 0.1	hold layers/cache/writes.js:187 < hold layers/cache/module.js:468
+0.9	0.9	0.0	0.0	graphics	compiled code 0.7, object 0.0, scope 0.0	(no name) layers/graphics/d3d8/commands.js:58 < leave layers/graphics/internal/span-words.js:72
+0.9	0.9	0.0	0.0	cellar	typed array 0.9, compiled code 0.0	lookAsync cellar/bell.js:1027 < waitForAsync cellar/bell.js:839
+0.8	0.3	0.2	0.2	graphics	promise 0.7, compiled code 0.0	watchShown layers/graphics/remote/worker.js:528 < send layers/graphics/remote/worker.js:653
+0.8	0.3	0.3	0.0	cellar	typed array 0.8, compiled code 0.0	nextTurn cellar/bell.js:1387 < turn cellar/bell.js:1361
+0.7	0.2	0.2	0.1	graphics	object	depthAttachment layers/graphics/d3d8/render.js:13954 < openPass layers/graphics/d3d8/render.js:13414
+0.7	0.7	0.0	0.0	cellar	promise 0.7, compiled code 0.0	sleptAsync cellar/bell.js:928 < waitForAsync cellar/bell.js:839
+0.6	0.6	0.0	0.0	core	typed array 0.6, scope 0.0, compiled code 0.0	from < GetFunction layers/graphics/d3d9/shader.js:647
+0.6	0.6	0.0	0.0	core	function	interpreted: function
+0.6	0.0	0.0	0.6	core	butterfly 0.5, typed array 0.0, other 0.0	reserve layers/cache/writes.js:73 < hold layers/cache/module.js:468
+0.6	0.6	0.0	0.0	graphics	object	versionOf layers/graphics/d3d9/shader.js:146 < operandOf layers/graphics/d3d9/shader.js:211
+0.6	0.6	0.0	0.0	cellar	scope 0.6, compiled code 0.0	sleepOver cellar/bell.js:980
+0.6	0.2	0.2	0.1	cellar	typed array 0.5, compiled code 0.0	keep cellar/reader.js:1017 < reserve layers/cache/writes.js:73
+0.5	0.2	0.1	0.1	graphics	scope	present layers/graphics/remote/channel.js:1708 < playCall layers/graphics/remote/channel.js:1726
+0.5	0.5	0.0	0.0	graphics	butterfly 0.2, scope 0.1, function 0.1	explicitCount layers/graphics/d3d9/device.js:1446 < createShaderObject layers/graphics/d3d9/device.js:5586
+0.4	0.2	0.1	0.0	graphics	scope 0.4, compiled code 0.0	beginFrame layers/graphics/remote/worker.js:406 < play layers/graphics/d3d8/render.js:13074
+0.4	0.1	0.1	0.2	graphics	object 0.4, compiled code 0.0, other 0.0	drawIndexedPrimitive layers/graphics/d3d8/render.js:12228 < DrawIndexedPrimitive layers/graphics/d3d9/device.js:4176
+0.4	0.1	0.1	0.2	graphics	iterator	reset layers/graphics/d3d8/render.js:1616 < ensureFrame layers/graphics/d3d8/render.js:7195
+0.4	0.1	0.1	0.1	graphics	iterator 0.4, compiled code 0.0	settleRooms layers/graphics/d3d8/render.js:7083 < present layers/graphics/d3d8/render.js:12482
+
+thread 19821	all 12.9	0-110 s: 7.7	110-170 s: 2.0	200-270 s: 2.2	of it the stand's 6.3 (1.8, 1.7, 1.9)
+by owner	core 5.7/0.2/0.2	cellar 0.2/0.1/0.1	stand 1.8/1.7/1.9
+6.3	1.7	1.7	1.9	stand	array 6.3, compiled code 0.0	STAND read < (no name)
+2.9	2.9	0.0	0.0	core	promise	interpreted: promise
+1.3	1.3	0.0	0.0	core	compiled code	interpreted: compiled code
+0.4	0.4	0.0	0.0	core	other	interpreted: other
+0.3	0.3	0.0	0.0	core	function	interpreted: function
+0.1	0.1	0.0	0.0	cellar	function 0.1, typed array 0.0, object 0.0	openTable cellar/table.js:213 < (no name) layers/log/internal/profiler.js:1
+0.1	0.1	0.0	0.0	core	compiled code 0.1, other 0.0, scope 0.0	moduleEvaluation < moduleEvaluation
+0.1	0.1	0.0	0.0	core	string	interpreted: string
+0.1	0.0	0.0	0.1	cellar	function 0.0, scope 0.0, object 0.0	openTable cellar/table.js:213 < (no name)
+0.1	0.0	0.1	0.0	cellar	function 0.0, scope 0.0, typed array 0.0	openTable cellar/table.js:213 < recent layers/log/internal/reader.js:287
+0.1	0.1	0.0	0.0	core	butterfly	interpreted: butterfly
+0.1	0.1	0.0	0.0	core	butterfly 0.0, compiled code 0.0, promise 0.0	(no name)
+0.1	0.0	0.0	0.0	core	typed array 0.0, butterfly 0.0, function 0.0	Sides < OneWriter
+0.1	0.0	0.0	0.0	core	promise 0.1, object 0.0	say < (no name)
+0.1	0.1	0.0	0.0	core	array	interpreted: array
+0.1	0.0	0.0	0.0	core	compiled code 0.0, object 0.0, string 0.0	(no name) layers/log/internal/profiler.js:1 < (no name)
+0.1	0.0	0.0	0.0	core	scope 0.0, object 0.0, compiled code 0.0	openFrameClock < (no name)
+0.1	0.1	0.0	0.0	core	typed array	interpreted: typed array
+0.1	0.0	0.0	0.0	core	array 0.0, typed array 0.0	grown < (no name)
+0.0	0.0	0.0	0.0	core	typed array 0.0, compiled code 0.0	(no name) < read
+0.0	0.0	0.0	0.0	core	butterfly 0.0, function 0.0, object 0.0	from < openTable cellar/table.js:213
+0.0	0.0	0.0	0.0	core	butterfly	ensureRegistered < (no name)
+0.0	0.0	0.0	0.0	core	object 0.0, butterfly 0.0, compiled code 0.0	openJournal < openFrameClock
+0.0	0.0	0.0	0.0	core	function 0.0, string 0.0, compiled code 0.0	link < link
+0.0	0.0	0.0	0.0	core	object 0.0, compiled code 0.0, other 0.0	OneWriter < openJournal
+0.0	0.0	0.0	0.0	cellar	iterator 0.0, function 0.0	namesWord cellar/table.js:143 < openTable cellar/table.js:213
+0.0	0.0	0.0	0.0	core	scope	interpreted: scope
+0.0	0.0	0.0	0.0	core	array	(no name) < Sides
+0.0	0.0	0.0	0.0	core	promise 0.0, scope 0.0	requestInstantiate < (no name)
+0.0	0.0	0.0	0.0	cellar	compiled code 0.0, other 0.0	take cellar/codec.js:825
+0.0	0.0	0.0	0.0	core	object 0.0, compiled code 0.0	moduleEvaluation
+0.0	0.0	0.0	0.0	core	iterator	interpreted: iterator
+0.0	0.0	0.0	0.0	cellar	compiled code 0.0, typed array 0.0	put cellar/codec.js:540
+0.0	0.0	0.0	0.0	core	typed array	wordsOf < OneWriter
+0.0	0.0	0.0	0.0	core	iterator	arrayIteratorNextHelper < from
+0.0	0.0	0.0	0.0	cellar	object	row cellar/table.js:376 < (no name)
+0.0	0.0	0.0	0.0	core	butterfly	(no name) < OneWriter
+0.0	0.0	0.0	0.0	cellar	compiled code 0.0, scope 0.0	put cellar/codec.js:540 < put cellar/codec.js:540
+0.0	0.0	0.0	0.0	core	scope 0.0, promise 0.0	requestFetch < (no name)
+0.0	0.0	0.0	0.0	core	array 0.0, compiled code 0.0	copyFor < (no name)
