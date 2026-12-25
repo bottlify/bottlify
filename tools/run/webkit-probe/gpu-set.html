@@ -10,8 +10,12 @@
   the system holds for the page is read outside, before and after each button; the difference
   over our sum is padding, by kind.
 
+  And what it keeps for writes by the frame, which are none of our objects: the same bytes put
+  there by one way of writing at a time, each frame, and used in that frame.
+
   By address: ?do=bc1,kept makes those in order and stands still (document.title says the state,
-  window.answer the sums). One file, which opens from the disk.
+  window.answer the sums); a way of writing there runs &seconds=60, then stops. One file, which
+  opens from the disk.
 -->
 <html lang="en">
 <head>
@@ -34,6 +38,18 @@
   take the next. The gain over "by our count" is what the browser and the driver add to that
   kind. Reload between two kinds if letting go does not bring the figure back.</p>
 <div id="steps"></div>
+<h2>Writes by the frame</h2>
+<p>Which way of writing makes the browser keep buffers of its own? 1. Reload the page, take
+  <code>vmmap</code> of the browser's GPU process and of the tab, and count the regions of
+  <b>2,112 KB, 1,024 KB and 260 KB</b>. 2. Press one way, keep the tab in front, and count again
+  after a minute. 3. "Stop", wait ten seconds, count: what is left is kept for the next write.
+  4. "Let go of all" (<code>destroy()</code>), or "Forget all" (no <code>destroy()</code>, only no
+  name for them), count. Then reload and take the next way. The way after which the regions are
+  there is theirs. "One write of 200 KB", "200 writes of 1 KB" and "through a staging buffer" put
+  the same bytes there each frame, so what parts them is the way alone. Every way first makes what
+  it writes into and a buffer it is copied to: both are in our count, held till let go of.</p>
+<div id="ways"></div>
+<p id="frames"></p>
 <canvas id="canvas" width="800" height="600"></canvas>
 <pre id="out"></pre>
 <script type="module">
@@ -140,6 +156,25 @@ const BUFFERS = {
         [30720, 1], [32768, 465], [3328, 3], [3584, 2], [36, 1], [384, 2], [393216, 1],
         [4096, 2], [448, 1], [4608, 4], [48, 1], [5120, 1], [576, 1], [60, 2], [6144, 2],
         [640, 1], [704, 2], [768, 4], [832, 2], [88, 1], [896, 3], [9216, 2], [96, 1], [960, 2]],
+};
+
+/** Bytes to a KB. */
+const KB = 1024;
+/** Ways of writing by the frame: `writes` of `bytes` each, by `how`. */
+const WAYS = {
+    'write-4m': { text: '(a) one writeBuffer of 4 MB', how: 'buffer', writes: 1, bytes: 4096 * KB },
+    'write-200x1k': { text: '(b) 200 writeBuffer of 1 KB', how: 'buffer', writes: 200, bytes: KB },
+    'write-1000x200': { text: '(c) 1,000 writeBuffer of 200 bytes', how: 'buffer', writes: 1000,
+        bytes: 200 },
+    'write-2m': { text: '(d) one writeBuffer of 2 MB', how: 'buffer', writes: 1, bytes: 2048 * KB },
+    'texture-512': { text: '(e) one writeTexture of 512 x 512 rgba8', how: 'texture', writes: 1,
+        bytes: 1024 * KB },
+    'write-200k': { text: '(f) one writeBuffer of 200 KB', how: 'buffer', writes: 1,
+        bytes: 200 * KB },
+    'staging-200k': { text: '(g) 200 KB through a mapped staging buffer', how: 'staging', writes: 1,
+        bytes: 200 * KB },
+    'levels-200x64k': { text: '(h) 200 levels of 64 KB, a staging buffer each', how: 'levels',
+        writes: 200, bytes: 64 * KB },
 };
 
 const out = document.getElementById('out');
@@ -284,9 +319,10 @@ try
         for (const [kind, objects] of held)
         {
             count += objects.length;
-            bytes += objects.length / kindCount(kind) * kindBytes(kind);
+            bytes += kind in WAYS ? objects.reduce((sum, { ours })=>sum + ours, 0)
+                : objects.length / kindCount(kind) * kindBytes(kind);
         }
-        window.answer = { count, bytes, refused, kinds: Object.fromEntries([...held].map(
+        window.answer = { ...window.answer, count, bytes, refused, kinds: Object.fromEntries([...held].map(
             ([kind, objects])=>[kind, objects.length])) };
         return `held by our count: ${count} objects, ${MB(bytes)}; ${refused} refused`;
     };
@@ -303,8 +339,172 @@ try
         }).catch(e=>say(`${name}: FAILED ${e?.message ?? e}`));
         return busy;
     };
+    /** The way that writes now. @type {{ stop: boolean, over: Promise<void> } | null} */
+    let writing = null;
+    const stopped = async()=>{
+        if (writing)
+        {
+            writing.stop = true;
+            await writing.over;
+        }
+    };
+    /** What a way writes into, held as the others' objects are; `ours`, its bytes. */
+    const ourOwn = (name, object, ours)=>{
+        held.set(name, [...held.get(name) ?? [], Object.assign(object, { ours })]);
+        return object;
+    };
+    const [MAP_WRITE, MAP_READ, COPY_SRC, COPY_DST] = [0x02, 0x01, 0x04, 0x08];
+    /** A texture's COPY_SRC and COPY_DST, numbered apart from a buffer's. */
+    const TEXTURE_COPIES = 0x01 | 0x02;
+    /** A copy into a buffer starts and is long by four bytes. */
+    const wholeWords = bytes=>Math.ceil(bytes / 4) * 4;
+    /**
+     * One frame of a way: its writes, then a copy of all they wrote into `sink`, which is what
+     * uses them. Each frame's bytes are others: `from` in the pattern moves.
+     */
+    const wayOf = (name, { how, writes, bytes })=>{
+        const size = writes * bytes;
+        const buffer = (bytesOf, usage)=>ourOwn(name, device.createBuffer({ size: bytesOf, usage }),
+            bytesOf);
+        const sink = buffer(wholeWords(size), COPY_SRC | COPY_DST);
+        const target = how === 'buffer' || how === 'staging'
+            ? buffer(wholeWords(size), COPY_SRC | COPY_DST) : null;
+        // A level of rgba8 by its bytes: 512 texels a side for 1 MB, 128 for 64 KB.
+        const side = Math.sqrt(bytes / 4);
+        const textures = target ? [] : Array.from({ length: writes }, ()=>ourOwn(name,
+            device.createTexture({ size: [side, side], format: 'rgba8unorm',
+                usage: TEXTURE_COPIES }), bytes));
+        const row = { bytesPerRow: side * 4, rowsPerImage: side };
+        /** Staging buffers mapped and free. */
+        const free = [];
+        const frame = async from=>{
+            const encoder = device.createCommandEncoder();
+            const passing = [];
+            let staging = null;
+            if (how === 'staging')
+            {
+                staging = free.pop() ?? buffer(size, MAP_WRITE | COPY_SRC);
+                staging.mapState === 'mapped' || await staging.mapAsync(2);
+                new Uint8Array(staging.getMappedRange()).set(pattern.subarray(from, from + size));
+                staging.unmap();
+                encoder.copyBufferToBuffer(staging, 0, target, 0, size);
+            }
+            for (let k = 0; k < writes && how !== 'staging'; k++)
+            {
+                const at = from + k * bytes;
+                if (how === 'buffer')
+                {
+                    queue.writeBuffer(target, k * bytes, pattern, at, bytes);
+                }
+                else if (how === 'texture')
+                {
+                    queue.writeTexture({ texture: textures[k] }, pattern,
+                        { offset: at, ...row }, [side, side]);
+                }
+                else
+                {
+                    const own = device.createBuffer({ size: bytes, usage: COPY_SRC,
+                        mappedAtCreation: true });
+                    // The pattern is 8 MB and a frame's levels 12.5: from its start again.
+                    const begin = at % (pattern.length - bytes);
+                    new Uint8Array(own.getMappedRange()).set(
+                        pattern.subarray(begin, begin + bytes));
+                    own.unmap();
+                    encoder.copyBufferToTexture({ buffer: own, ...row }, { texture: textures[k] },
+                        [side, side]);
+                    passing.push(own);
+                }
+            }
+            target ? encoder.copyBufferToBuffer(target, 0, sink, 0, wholeWords(size))
+                : textures.forEach((texture, k)=>encoder.copyTextureToBuffer({ texture },
+                    { buffer: sink, offset: k * bytes, ...row }, [side, side]));
+            queue.submit([encoder.finish()]);
+            passing.forEach(own=>own.destroy());
+            staging?.mapAsync(2).then(()=>free.push(staging), ()=>{});
+        };
+        /** Whether the last frame's first and last written bytes are in the sink. */
+        const arrived = async from=>{
+            const read = device.createBuffer({ size: wholeWords(size),
+                usage: MAP_READ | COPY_DST });
+            const encoder = device.createCommandEncoder();
+            encoder.copyBufferToBuffer(sink, 0, read, 0, wholeWords(size));
+            queue.submit([encoder.finish()]);
+            await read.mapAsync(1);
+            const there = new Uint8Array(read.getMappedRange());
+            const last = from + (writes - 1) * bytes;
+            const begin = how === 'levels' ? last % (pattern.length - bytes) : last;
+            const is = [0, bytes - 1].every(k=>there[k] === pattern[from + k]
+                && there[size - bytes + k] === pattern[begin + k]);
+            read.destroy();
+            return is;
+        };
+        return { size, frame, arrived };
+    };
+    const framesLine = document.getElementById('frames');
+    /** Writes by the frame until stopped, or for so many seconds. */
+    const write = (name, seconds = Infinity)=>{
+        busy = busy.then(async()=>{
+            await stopped();
+            const way = WAYS[name];
+            const { size, frame, arrived } = wayOf(name, way);
+            const now = { stop: false, over: Promise.resolve() };
+            writing = now;
+            const began = performance.now();
+            const made = { way: name, frames: 0, writes: 0, bytes: 0, seconds: 0 };
+            const told = ()=>{
+                made.seconds = (performance.now() - began) / 1000;
+                window.answer = { ...window.answer, writes: { ...made } };
+                framesLine.textContent = `${way.text}: ${made.frames} frames, ${made.writes}`
+                    + ` writes, ${MB(made.bytes)} in ${made.seconds.toFixed(0)} s`;
+            };
+            const loop = async()=>{
+                let from = 0;
+                let ahead = Promise.resolve();
+                for (let shownAt = 0; !now.stop
+                    && performance.now() - began < seconds * 1000;)
+                {
+                    await new Promise(requestAnimationFrame);
+                    // As a game's frames: two on the GPU at the most.
+                    await ahead;
+                    from = made.frames % 4096 * 4;
+                    await frame(from);
+                    ahead = queue.onSubmittedWorkDone();
+                    made.frames++;
+                    made.writes += way.writes;
+                    made.bytes += size;
+                    if (performance.now() - shownAt > 1000)
+                    {
+                        shownAt = performance.now();
+                        told();
+                    }
+                }
+                await queue.onSubmittedWorkDone();
+                told();
+                const is = made.frames > 0 && await arrived(from);
+                window.answer.writes.arrived = is;
+                say(`${name}: stopped, ${is ? 'its bytes were there'
+                    : 'ITS BYTES WERE NOT THERE'}. ${total()}`);
+            };
+            say(`${name}: writing. ${total()}`);
+            now.over = loop().catch(e=>say(`${name}: FAILED ${e?.message ?? e}`)).then(()=>{
+                writing = writing === now ? null : writing;
+            });
+            seconds < Infinity && await now.over;
+        });
+        return busy;
+    };
+    /** No destroy(): what a page that only forgets its objects leaves to the browser. */
+    const forgotten = ()=>{
+        busy = busy.then(async()=>{
+            await stopped();
+            held.clear();
+            say(`forgot all, destroyed nothing. ${total()}`);
+        });
+        return busy;
+    };
     const gone = ()=>{
         busy = busy.then(async()=>{
+            await stopped();
             held.forEach(objects=>objects.forEach(one=>one.destroy()));
             held.clear();
             context?.unconfigure();
@@ -319,11 +519,11 @@ try
     const steps = [['all', [...textures, ...buffers, 'canvas']], ['textures', textures],
         ['buffers', buffers], ['canvas', ['canvas']],
         ...[...textures, ...buffers].map(kind=>[kind, [kind]])];
-    const button = (text, press)=>{
+    const button = (text, press, into = 'steps')=>{
         const made = document.createElement('button');
         made.textContent = text;
         made.onclick = press;
-        document.getElementById('steps').append(made);
+        document.getElementById(into).append(made);
     };
     for (const [name, kinds] of steps)
     {
@@ -332,12 +532,22 @@ try
             MB(counted.reduce((sum, kind)=>sum + kindBytes(kind), 0))}`, ()=>go(name, kinds));
     }
     button('Let go of all', gone);
+    for (const [name, { text }] of Object.entries(WAYS))
+    {
+        button(text, ()=>write(name), 'ways');
+    }
+    button('Stop', stopped, 'ways');
+    button('Let go of all', gone, 'ways');
+    button('Forget all', forgotten, 'ways');
     const { vendor, architecture } = adapter.info ?? {};
     say(`ready: ${vendor} ${architecture}, BC formats ${blocks ? 'there' : 'ABSENT'}`);
     const known = new Map(steps);
-    for (const name of (new URLSearchParams(location.search).get('do') ?? '').split(','))
+    const asked = new URLSearchParams(location.search);
+    for (const name of (asked.get('do') ?? '').split(','))
     {
-        await (name === 'gone' ? gone() : known.has(name) ? go(name, known.get(name)) : null);
+        await (name === 'gone' ? gone() : name === 'forgotten' ? forgotten()
+            : name in WAYS ? write(name, Number(asked.get('seconds') ?? 60))
+                : known.has(name) ? go(name, known.get(name)) : null);
     }
 }
 catch (e){

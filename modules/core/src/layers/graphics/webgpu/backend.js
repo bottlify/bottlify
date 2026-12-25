@@ -11,6 +11,7 @@ import { createBindingCache, createUniformPool, dynamicOffsetsOf } from './inter
 import { ABSENT_PROFILER, createProfiler } from './internal/profiler.js';
 import { createGpuTimer } from './internal/gputime.js';
 import { createShaderCache } from './internal/shaders.js';
+import { createBlockEncoder } from './internal/block-encoder.js';
 import { blockInfo, createTextureUploader } from './internal/textures.js';
 import { checkExtent, fullTarget, viewportState } from './internal/viewport.js';
 import { createPipelineCache, pipelineDescriptor } from './internal/pipeline.js';
@@ -553,10 +554,15 @@ export function createBackend(options){
         }
         return carries.finish();
     };
+    const blockEncoder = createBlockEncoder(device);
     /** The texture uploads made between frames, and how many bytes of them are under way. */
     const uploads = createUploads({ device, queue, atMost: options.uploadsAtMost,
         ends: answers.counted('the end of the uploads'),
-        usage: BufferUsage.COPY_SRC | BufferUsage.COPY_DST });
+        // Read by the pass that makes blocks of texels too, with their head.
+        usage: BufferUsage.COPY_SRC | BufferUsage.COPY_DST | BufferUsage.STORAGE
+            | BufferUsage.UNIFORM,
+        blocksUsage: BufferUsage.COPY_SRC | BufferUsage.STORAGE,
+        onLetGo: blockEncoder.forget });
     /**
      * When each surface was last written, and when each frame was presented.
      *
@@ -632,6 +638,12 @@ export function createBackend(options){
             uploads.handed(record.bytes, openFrame !== null && !openFrame.ended);
         },
         staging: uploads.staging,
+        encodeBlocks: (staging, request, columns, rows, pitch, outPitch)=>{
+            const blocks = uploads.blocks(rows * outPitch);
+            blockEncoder.encode(openFrame && !openFrame.ended ? openFrame.betweenPasses()
+                : uploads.commands(), staging, blocks, request, columns, rows, pitch, outPitch);
+            return blocks;
+        },
         // In a frame a copy keeps its place among the draws; between frames it goes ahead of
         // the next.
         encodeCopy: (source, destination, size, direct)=>{
@@ -1319,6 +1331,12 @@ export function createBackend(options){
         index: 0,
         ended: true,
         stagingBuffers,
+
+        /** The frame's encoder with no pass open, for a pass of the caller's own. */
+        betweenPasses(){
+            closeCurrentPass();
+            return encoder;
+        },
 
         /** @param {any} source @param {any} destination @param {any} size */
         encodeCopy(source, destination, size){

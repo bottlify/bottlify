@@ -6,6 +6,7 @@
 
 import { toHalf } from '../../../../system/floats.js';
 import { noteBuffer, ownedBuffer } from '../../../../system/buffers.js';
+import { PassRules, blocksRefusal, createStillFrames } from './fake-device-still.fixture.js';
 import { blockInfo } from './textures.js';
 
 /** The fake GPU's own memory, named for a run whose buffers are listed (`system/buffers.js`). */
@@ -44,6 +45,9 @@ const KEPT_FORMATS = /** @type {Record<string, number>} */ ({
     rgba32float: 16,
     r8unorm: 1, rgba16uint: 8,
 });
+
+/** The side of a copy that is no texture. */
+const NOWHERE = Object.freeze({});
 
 /** GPUBufferUsage's two that let a program map a buffer. */
 const MAP_READ = 1;
@@ -283,14 +287,6 @@ export function pipelineRefusal(descriptor, features){
     return null;
 }
 
-/** @type {readonly any[]} */
-const NO_ENTRIES = Object.freeze([]);
-
-/** @param {any} face  whether a stencil face's operations write the stencil */
-const writesFace = face=>!!face && ((face.failOp !== undefined && face.failOp !== 'keep')
-    || (face.depthFailOp !== undefined && face.depthFailOp !== 'keep')
-    || (face.passOp !== undefined && face.passOp !== 'keep'));
-
 /**
  * @param {{ compilationMessages?: Record<string, any[]>,
  *           refusePipeline?: (descriptor: any) => string | null | undefined,
@@ -489,20 +485,12 @@ export function createFakeDevice(options = {}){
      * @param {{ width: number, height: number }} size
      */
     const moveTexels = (from, to, size)=>{
-        // WebGPU: a compressed texture is copied in whole blocks - its origin and the
-        // copy's extent multiples of the block, a level of 2x2 or 1x1 as its 4x4 block.
         const extent = extentOf(size);
-        for (const side of [from, to])
+        const broken = blocksRefusal(from, to, size);
+        if (broken !== null)
         {
-            if (side.texture?.blocks && ((side.origin?.x ?? 0) % 4 !== 0
-                || (side.origin?.y ?? 0) % 4 !== 0 || extent.width % 4 !== 0
-                || extent.height % 4 !== 0))
-            {
-                refuse(`a copy of ${side.texture.descriptor.format} is not in whole blocks:`
-                    + ` ${extent.width}x${extent.height} at ${side.origin?.x ?? 0},`
-                    + `${side.origin?.y ?? 0}`);
-                return;
-            }
+            refuse(broken);
+            return;
         }
         if (empty)
         {
@@ -648,36 +636,6 @@ export function createFakeDevice(options = {}){
     };
 
     /**
-     * The mip levels and array layers a view reaches, as WebGPU defaults them:
-     * from its base to the texture's last.
-     *
-     * @param {any} view
-     */
-    const rangeOf = view=>{
-        const made = view.texture.descriptor ?? {};
-        const asked = view.viewDescriptor ?? {};
-        const level = asked.baseMipLevel ?? 0;
-        const layer = asked.baseArrayLayer ?? 0;
-        const layers = made.size?.depthOrArrayLayers ?? made.size?.[2] ?? 1;
-        return {
-            level, levels: asked.mipLevelCount ?? (made.mipLevelCount ?? 1) - level,
-            layer, layers: asked.arrayLayerCount ?? layers - layer,
-        };
-    };
-
-    /** Whether two views of a texture share a subresource. @param {any} a @param {any} b */
-    const overlaps = (a, b)=>{
-        if (a.texture !== b.texture)
-        {
-            return false;
-        }
-        const one = rangeOf(a);
-        const other = rangeOf(b);
-        return one.level < other.level + other.levels && other.level < one.level + one.levels
-            && one.layer < other.layer + other.layers && other.layer < one.layer + one.layers;
-    };
-
-    /**
      * @param {any} given  read at the call, as WebGPU reads it: the caller may write it over
      * @param {(() => void)[]} deferred  the encoder's, run at submit
      * @param {any} encoder
@@ -685,40 +643,16 @@ export function createFakeDevice(options = {}){
     const beginRenderPass = (given, deferred, encoder)=>{
         const descriptor = quiet ? given : passDictionary(given);
         const pass = object('pass', { descriptor });
-        // The levels and layers this pass writes: a bind group whose view
-        // reaches one of them uses it both ways in one synchronisation scope.
-        // WebGPU tells them apart by subresource, so a pass that draws a level
-        // from the one above it is not this.
-        // A depth attachment read-only in every aspect it has is read, not
-        // written, and may be sampled in the same pass; one read-only in its
-        // depth alone may be sampled through its depth (a depth-only view), the
-        // stencil written still, an aspect being a subresource of its own.
-        const depthAttachment = descriptor.depthStencilAttachment;
-        const depthFormat = depthAttachment?.view?.texture?.format ?? '';
-        const depthReadOnly = depthAttachment?.depthReadOnly === true;
-        const stencilReadOnly = depthAttachment?.stencilReadOnly === true;
-        const readOnly = depthReadOnly && (stencilReadOnly || !STENCIL_FORMATS.has(depthFormat));
-        const written = [...(descriptor.colorAttachments ?? []), readOnly ? null : depthAttachment]
-            .map(attachment=>attachment?.view).filter(view=>view?.texture);
-        // A read-only aspect takes no load or store operation.
-        if (((depthReadOnly && (depthAttachment.depthLoadOp || depthAttachment.depthStoreOp))
-            || (stencilReadOnly && (depthAttachment.stencilLoadOp
-                || depthAttachment.stencilStoreOp))) && !encoder.invalid)
-        {
-            encoder.invalid = true;
-            refuse('A read-only depth or stencil aspect is given a load or store operation.');
-        }
-        // Every attachment one size, as WebGPU refuses the frame otherwise.
-        const sizes = written.filter(view=>view.texture.descriptor?.size).map(view=>{
-            const { width, height } = extentOf(view.texture.descriptor.size);
-            const level = view.viewDescriptor?.baseMipLevel ?? 0;
-            return `${Math.max(1, width >> level)}x${Math.max(1, height >> level)}`;
-        });
-        if (new Set(sizes).size > 1 && !encoder.invalid)
-        {
-            encoder.invalid = true;
-            refuse(`Attachments of different sizes (${sizes.join(', ')}) in one pass.`);
-        }
+        const rules = new PassRules();
+        /** The first thing a device refuses the whole command buffer for. @param {string | null} why */
+        const hold = why=>{
+            if (why !== null && !encoder.invalid)
+            {
+                encoder.invalid = true;
+                refuse(why);
+            }
+        };
+        hold(rules.begin(descriptor));
         for (const attachment of descriptor.colorAttachments ?? [])
         {
             // A location left empty is a null, as WebGPU takes it.
@@ -792,74 +726,12 @@ export function createFakeDevice(options = {}){
                             one.binding === entry.binding)?.range ?? null,
                         resource: entry.resource }))) }));
         };
-        /** @type {Set<number>} */
-        const vertexSlots = new Set();
         pass.setPipeline = (/** @type {any} */ pipeline)=>{
             bound = pipeline;
-            const stencil = pipeline?.descriptor?.depthStencil;
-            const writesStencil = (stencil?.stencilWriteMask ?? 0xffffffff) !== 0
-                && (writesFace(stencil?.stencilFront) || writesFace(stencil?.stencilBack));
-            if (((depthReadOnly && stencil?.depthWriteEnabled)
-                || (stencilReadOnly && writesStencil)) && !encoder.invalid)
-            {
-                encoder.invalid = true;
-                refuse('The pipeline writes a depth or stencil aspect the pass has read-only.');
-            }
+            hold(rules.pipeline(pipeline));
             record('setPipeline', { pipeline });
         };
-        // WebGPU's rule a renderer has to keep: every vertex buffer slot the
-        // pipeline reads has a buffer set before the draw, which a real
-        // device refuses the frame over and this one refuses too.
-        const slotsSet = ()=>{
-            const wanted = bound?.descriptor?.vertex?.buffers?.length ?? 0;
-            for (let slot = 0; slot < wanted; slot++)
-            {
-                if (!vertexSlots.has(slot) && !encoder.invalid)
-                {
-                    encoder.invalid = true;
-                    refuse(`Vertex buffer slot ${slot} required by the pipeline was not set.`);
-                }
-            }
-        };
-        /**
-         * The entry of a group that samples a view this pass writes, if any: loops, so that
-         * a quiet device makes nothing a draw (`quiet`).
-         * @param {any} group
-         */
-        const sampledWritten = group=>{
-            const entries = group?.entries ?? NO_ENTRIES;
-            for (let e = 0; e < entries.length; e++)
-            {
-                const resource = entries[e].resource;
-                if (!resource?.texture)
-                {
-                    continue;
-                }
-                for (let w = 0; w < written.length; w++)
-                {
-                    const view = written[w];
-                    if (overlaps(view, resource) && !(view === depthAttachment?.view
-                        && ((depthReadOnly && resource.viewDescriptor?.aspect === 'depth-only')
-                            || (stencilReadOnly
-                                && resource.viewDescriptor?.aspect === 'stencil-only'))))
-                    {
-                        return entries[e];
-                    }
-                }
-            }
-            return undefined;
-        };
-        /** @param {any} group */
-        const refuseSampled = group=>{
-            const both = sampledWritten(group);
-            if (both && !encoder.invalid)
-            {
-                encoder.invalid = true;
-                refuse(`[Texture "${both.resource.texture.descriptor?.label ?? ''}"] usage`
-                    + ' (TextureBinding|RenderAttachment) includes writable usage and another'
-                    + ' usage in the same synchronization scope.');
-            }
-        };
+        const slotsSet = ()=>hold(rules.draw());
         // A dynamic binding resolves to the byte range the shader would read:
         // the offsets arrive in binding order, and the resource names the
         // buffer and the block's declared size. Recording that, not only the
@@ -872,7 +744,11 @@ export function createFakeDevice(options = {}){
          */
         pass.setBindGroup = (index, group, offsets)=>{
             stats.bindGroups++;
-            refuseSampled(group);
+            hold(rules.group(group));
+            if (quiet)
+            {
+                return;
+            }
             const dynamic =/** @type {any[]} */ (group?.entries ?? [])
                 .filter(entry=>entry.resource && entry.resource.buffer)
                 .sort((left, right)=>left.binding - right.binding);
@@ -910,7 +786,7 @@ export function createFakeDevice(options = {}){
         };
         /** @param {number} slot @param {any} buffer @param {number} offset */
         pass.setVertexBuffer = (slot, buffer, offset)=>{
-            vertexSlots.add(slot);
+            rules.vertexBuffer(slot);
             record('setVertexBuffer', { slot, buffer, offset });
         };
         /** @type {any} */
@@ -949,16 +825,12 @@ export function createFakeDevice(options = {}){
         {
             // What a draw sets, checked as above and logged nowhere: a run measuring the
             // engine's garbage over this device sees none of the device's.
-            pass.setBindGroup = (/** @type {number} */ _index, /** @type {any} */ group)=>{
-                stats.bindGroups++;
-                refuseSampled(group);
-            };
             pass.setViewport = ()=>{};
             pass.setScissorRect = ()=>{};
             pass.setStencilReference = ()=>{};
             pass.setBlendConstant = ()=>{};
             pass.setVertexBuffer = (/** @type {number} */ slot)=>{
-                vertexSlots.add(slot);
+                rules.vertexBuffer(slot);
             };
             pass.setIndexBuffer = ()=>{};
             pass.draw = ()=>{
@@ -1022,10 +894,28 @@ export function createFakeDevice(options = {}){
         // which is the ordering a read-back at the end of a frame relies on.
         /** @type {(() => void)[]} */
         const deferred = [];
-        encoder.beginRenderPass = (/** @type {any} */ passDescriptor)=>
-            beginRenderPass(passDescriptor, deferred, encoder);
+        /** The render pass not ended yet: only its own commands may be encoded. @type {any} */
+        let open = null;
+        const closed = (/** @type {string} */ what)=>{
+            if (open)
+            {
+                refuse(`${what}: the encoder's render pass is not ended`);
+            }
+        };
+        encoder.beginRenderPass = (/** @type {any} */ passDescriptor)=>{
+            closed('beginRenderPass');
+            const pass = beginRenderPass(passDescriptor, deferred, encoder);
+            const { end } = pass;
+            pass.end = ()=>{
+                open = null;
+                end();
+            };
+            open = pass;
+            return pass;
+        };
         /** @param {any} from @param {any} to @param {any} extent */
         encoder.copyBufferToTexture = (from, to, extent)=>{
+            closed('copyBufferToTexture');
             // The dictionaries are read at the call, as a browser reads them: the caller may
             // fill them again for its next copy.
             const source = { ...from };
@@ -1048,6 +938,7 @@ export function createFakeDevice(options = {}){
         }
         /** A compute pass: its pipeline, its group, and its grid, recorded. @param {any} label */
         encoder.beginComputePass = label=>{
+            closed('beginComputePass');
             const pass = object('computePass', { descriptor: label });
             /** @type {any} */
             let pipeline = null;
@@ -1055,14 +946,25 @@ export function createFakeDevice(options = {}){
             let group = null;
             /** @type {any[]} every group, by its number */
             const groups = [];
+            /** @type {number[]} the first group's dynamic offsets, as they were bound */
+            let offsets = [];
             pass.setPipeline = (/** @type {any} */ next)=>{
                 pipeline = next;
             };
-            pass.setBindGroup = (/** @type {number} */ index, /** @type {any} */ next)=>{
+            pass.setBindGroup = (/** @type {number} */ index, /** @type {any} */ next,
+                /** @type {number[]} */ at = [])=>
+            {
                 groups[index] = next;
+                offsets = index === 0 ? [...at] : offsets;
                 group = groups[0] ?? next;
             };
             pass.dispatchWorkgroups = (/** @type {number[]} */ ...grid)=>{
+                const program = options.programs?.[pipeline?.descriptor?.label];
+                if (program && !empty)
+                {
+                    const bound = { group: groups[0], offsets };
+                    deferred.push(()=>program(bound));
+                }
                 calls.push({ op: 'dispatchWorkgroups', encoder, pipeline, group,
                     groups: [...groups], grid });
             };
@@ -1171,7 +1073,7 @@ export function createFakeDevice(options = {}){
      */
     const createBuffer = descriptor=>{
         const mappable = (descriptor.usage & (MAP_READ | MAP_WRITE)) !== 0;
-        const buffer = object('createBuffer', { descriptor,
+        const buffer = object('createBuffer', { descriptor, size: descriptor.size,
             bytes: !empty || mappable || descriptor.mappedAtCreation
                 ? new Uint8Array(ownedBuffer(FAKE_BUFFER, descriptor.size)) : null });
         // In a task of its own, as a browser's: what is chained to one map is over before a map
@@ -1271,11 +1173,13 @@ export function createFakeDevice(options = {}){
             return recorder('createRenderPipeline')(descriptor);
         },
         /** @param {any} descriptor */
-        createComputePipelineAsync: async descriptor=>{
+        createComputePipeline: descriptor=>{
             const made = object('createComputePipeline', { descriptor });
             calls.push({ op: 'createComputePipeline', createComputePipeline: made, descriptor });
             return made;
         },
+        /** @param {any} descriptor */
+        createComputePipelineAsync: async descriptor=>device.createComputePipeline(descriptor),
         // Recorded under the same name, so a test counts pipelines one way.
         // `options.refusePipeline` names the validation message a descriptor
         // is refused with, for a test of a build that fails;
@@ -1438,6 +1342,40 @@ export function createFakeDevice(options = {}){
             return screenTexture;
         },
     };
+
+    if (quiet && empty)
+    {
+        // A standing frame of a run that measures makes nothing here.
+        const still = createStillFrames({ stats, refuse });
+        device.createCommandEncoder = still.createCommandEncoder;
+        const { writeBuffer } = queue;
+        queue.writeBuffer = (buffer, bufferOffset, data, dataOffset = 0, size = undefined)=>{
+            if (buffer.bytes || buffer.destroyed)
+            {
+                writeBuffer(buffer, bufferOffset, data, dataOffset, size);
+                return;
+            }
+            const unit = data.BYTES_PER_ELEMENT ?? 1;
+            stats.writes++;
+            stats.written += size === undefined ? data.byteLength - dataOffset * unit : size * unit;
+        };
+        queue.writeTexture = (destination, data, _layout, size)=>{
+            stats.textureWrites++;
+            stats.texels += data.byteLength;
+            const broken = blocksRefusal(NOWHERE, destination, size);
+            broken !== null && refuse(broken);
+        };
+        queue.submit = buffers=>{
+            stats.submits++;
+            still.submitted(buffers);
+            work.submitted++;
+        };
+        const whole = screenTexture.createView();
+        const { createView } = screenTexture;
+        screenTexture.createView = (/** @type {any} */ viewDescriptor)=>
+            (viewDescriptor === undefined ? whole : createView(viewDescriptor));
+        screen.getCurrentTexture = ()=>screenTexture;
+    }
 
     return {
         device,

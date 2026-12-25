@@ -45,6 +45,7 @@
  * @property {(desc: any)=>any} createShaderModule
  * @property {(desc: any)=>any} createRenderPipeline
  * @property {(desc: any)=>Promise<any>} createRenderPipelineAsync
+ * @property {(desc: any)=>any} [createComputePipeline]
  * @property {(desc: any)=>Promise<any>} [createComputePipelineAsync]
  * @property {(desc?: any)=>GpuCommandEncoderLike} createCommandEncoder
  * @property {(desc: any)=>any} createQuerySet

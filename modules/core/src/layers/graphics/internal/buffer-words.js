@@ -25,6 +25,20 @@ export function wordsOf(buffer){
     return view;
 }
 
+/** @type {WeakMap<ArrayBufferLike, Uint16Array>} */
+const bufferHalves = new WeakMap();
+
+/** The same view of words of 16 bits. @param {ArrayBufferLike} buffer */
+export function halvesOf(buffer){
+    let view = bufferHalves.get(buffer);
+    if (view === undefined)
+    {
+        view = new Uint16Array(buffer, 0, Math.floor(buffer.byteLength / 2));
+        bufferHalves.set(buffer, view);
+    }
+    return view;
+}
+
 /** @type {WeakMap<ArrayBufferLike, Int32Array>} */
 const bufferInts = new WeakMap();
 

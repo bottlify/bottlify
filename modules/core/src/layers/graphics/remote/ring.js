@@ -69,22 +69,23 @@ export const SAMPLE_WORDS = FRAME.LAST + LAST_FRAME_COLUMNS.length;
 /**
  * A single doorbell wakes the sender for space in the call ring or a new reply.
  * The worker gives back both rings and the optional write grant when the root ends.
- * @param {{ memory: WebAssembly.Memory, place: (bytes: number) => number,
+ * @param {{ memory: WebAssembly.Memory,
+ *     place: (bytes: number, options?: { name?: string }) => number,
  *     give: (at: number) => void }} run
  * @param {{ calls?: number, replies?: number, write?: boolean }} [capacity]
  */
 export function placeRings(run, { calls = CALLS_BYTES, replies = REPLIES_BYTES,
     write = false } = {})
 {
-    const callsAt = run.place(ringBytes({ capacity: calls }));
+    const callsAt = run.place(ringBytes({ capacity: calls }), CALLS_NAME);
     let repliesAt = -1;
     let writeAt = -1;
     try
     {
-        repliesAt = run.place(ringBytes({ capacity: replies }));
+        repliesAt = run.place(ringBytes({ capacity: replies }), SAID_NAME);
         if (write)
         {
-            writeAt = run.place(WRITE_BYTES);
+            writeAt = run.place(WRITE_BYTES, SAID_NAME);
             new Uint8Array(bufferReaching(run.memory, writeAt + WRITE_BYTES), writeAt, WRITE_BYTES)
                 .fill(0);
         }
@@ -155,6 +156,10 @@ export const KIND = Object.freeze({
     PASSED: 7,
     FOLLOWS: 8,
 });
+
+/** What a report says the pages of a root's rings are (Cellar's `place`). */
+const CALLS_NAME = Object.freeze({ name: 'calls' });
+const SAID_NAME = Object.freeze({ name: 'said' });
 
 /**
  * The bytes of a root's ring of calls: a record is held whole in up to half of
@@ -765,7 +770,7 @@ export function openRingIn(memory, take, run = null, identity = run?.identity){
                     throw e;
                 }
                 const bytes = e.exact ? e.need : Math.max(e.need, gatherBytes * 2, ring.capacity);
-                const at = run.place(bytes);
+                const at = run.place(bytes, CALLS_NAME);
                 try
                 {
                     ring.gatherInto({ memory: run.memory, at, bytes });

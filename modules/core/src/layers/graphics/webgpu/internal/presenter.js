@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-import { atRunsEnd } from '../../../../system/run-scratch.js';
+import { halvesOf, wordsOf } from '../../internal/buffer-words.js';
 import { createPacer } from './pacer.js';
 import { createFrameLatency } from './latency.js';
 import { FORMAT, createRunScreen, rectBytes } from './run-screen.js';
@@ -90,28 +90,6 @@ const six = value=>(value << 2) | (value >>> 4);
  *     composed once a frame, not at every draw of the burst.
  */
 
-/**
- * Whole-buffer views, kept while the buffer they view is the one asked of:
- * a surface is expanded a row at a time out of one memory into one target,
- * and a view made for every row would cost what it saves.
- */
-const views = {
-    /** @type {ArrayBufferLike | null} */ in16Of: null,
-    /** @type {Uint16Array<ArrayBufferLike>} */ in16: new Uint16Array(0),
-    /** @type {ArrayBufferLike | null} */ in32Of: null,
-    /** @type {Uint32Array<ArrayBufferLike>} */ in32: new Uint32Array(0),
-    /** @type {ArrayBufferLike | null} */ outOf: null,
-    /** @type {Uint32Array<ArrayBufferLike>} */ out: new Uint32Array(0),
-    // A row gathered of two pieces is read out of the target, between rows of the other memory.
-    /** @type {ArrayBufferLike | null} */ gathered16Of: null,
-    /** @type {Uint16Array<ArrayBufferLike>} */ gathered16: new Uint16Array(0),
-};
-atRunsEnd(()=>{
-    views.in16Of = views.in32Of = views.outOf = views.gathered16Of = null;
-    views.in16 = views.gathered16 = new Uint16Array(0);
-    views.in32 = views.out = new Uint32Array(0);
-});
-
 /** A 5-6-5 pixel as its B, G, R, A word, for every pixel there is; made when first needed. */
 let wide565 = new Uint32Array(0);
 
@@ -147,34 +125,6 @@ const paletteWords = palette=>{
     return palettes.words;
 };
 
-/** @param {ArrayBufferLike} buffer */
-const words32Of = buffer=>{
-    if (views.in32Of !== buffer)
-    {
-        views.in32Of = buffer;
-        views.in32 = new Uint32Array(buffer, 0, Math.floor(buffer.byteLength / 4));
-    }
-    return views.in32;
-};
-/** @param {ArrayBufferLike} buffer */
-const words16Of = buffer=>{
-    if (views.in16Of !== buffer)
-    {
-        views.in16Of = buffer;
-        views.in16 = new Uint16Array(buffer, 0, Math.floor(buffer.byteLength / 2));
-    }
-    return views.in16;
-};
-/** @param {ArrayBufferLike} buffer */
-const gathered16Of = buffer=>{
-    if (views.gathered16Of !== buffer)
-    {
-        views.gathered16Of = buffer;
-        views.gathered16 = new Uint16Array(buffer, 0, Math.floor(buffer.byteLength / 2));
-    }
-    return views.gathered16;
-};
-
 /**
  * `expandRow` over words: four bytes of the target at a time, read from the
  * row by its own width. The platforms this runs on are little-endian, which
@@ -186,15 +136,10 @@ const gathered16Of = buffer=>{
  * @param {number} toAt  the target's first word, in its buffer
  */
 function expandWords(row, width, bitCount, palette, out, inAt, toAt){
-    if (views.outOf !== out.buffer)
-    {
-        views.outOf = out.buffer;
-        views.out = new Uint32Array(out.buffer, 0, Math.floor(out.buffer.byteLength / 4));
-    }
-    const target = views.out;
+    const target = wordsOf(out.buffer);
     if (bitCount === 32)
     {
-        const source = row.buffer === out.buffer ? target : words32Of(row.buffer);
+        const source = wordsOf(row.buffer);
         const from = inAt >>> 2;
         for (let x = 0; x < width; x++)
         {
@@ -213,8 +158,7 @@ function expandWords(row, width, bitCount, palette, out, inAt, toAt){
                     | (six((word >>> 5) & 0x3f) << 8) | five(word & 0x1f)) >>> 0;
             }
         }
-        const source = row.buffer === out.buffer ? gathered16Of(out.buffer)
-            : words16Of(row.buffer);
+        const source = halvesOf(row.buffer);
         const from = inAt >>> 1;
         for (let x = 0; x < width; x++)
         {
