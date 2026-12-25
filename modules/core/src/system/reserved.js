@@ -12,10 +12,10 @@ const LEAST = 4 * MIB;
 const SHARE = 64;
 
 /**
- * The most bytes a part of the engine takes in the run's memory, a power of two: the graphics'
- * stash (`placeLending`), the sound's arena (`outputMemory`), each by steps as it fills. Pages
- * placed are the bottle's whether they are written or not, so it is a share of it. Neither refuses
- * what is more: a copy waits for its reader, a sound plays through the queue.
+ * The bytes a part of the engine sets aside in the run's memory for its life, a power of two: the
+ * graphics' stash (`placeLending`), the sound's arena (`outputMemory`). Pages placed are the
+ * bottle's whether they are written or not, so it is a share of it. Neither refuses what is more:
+ * a copy waits for its reader, a sound plays through the queue.
  *
  * @param {{ hot: number }} run
  */
