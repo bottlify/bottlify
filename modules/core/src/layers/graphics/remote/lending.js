@@ -64,7 +64,7 @@ const WHOLE = Object.freeze({});
  * A lend made ahead of the call that reads it may never be read, so its claim must not
  * wait for a read: the room for its copy is taken at the lend (Cellar's `room`). Temporary, till
  * the Cellar core takes has `readBegun`: in one room and never in pieces, so one no single room
- * holds is refused and fenced (`roadmap/decisions.md` A347).
+ * holds is refused and fenced (`roadmap/decisions.md` A349).
  */
 const AHEAD = Object.freeze({ room: true });
 
