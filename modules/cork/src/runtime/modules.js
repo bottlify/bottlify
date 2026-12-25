@@ -15,6 +15,7 @@ import { buildHelpersModule } from '../emit/helpers.js';
 import { trimBodyBuffers } from '../wasm/encoder.js';
 import { tellsCollected, whenCollected } from './collected.js';
 import { createGoneRegions } from './gone-regions.js';
+import { RowList } from './row-list.js';
 import { createWeakInstances } from './weak-instances.js';
 import { sharedModulesOf } from './shared-modules.js';
 
@@ -32,21 +33,11 @@ const WORK_INSTRUCTIONS_PER_MS = 1e6;
 /** A batch's or a relink's export of each region's function (`emit-built.js`). */
 const REGION_EXPORT = /^r\d+$/;
 
-/**
- * The region functions a module exports, read from its instance or its compiled module.
- * @param {WebAssembly.Instance | WebAssembly.Module} module
- */
-function regionFunctions(module){
+/** The region functions an instance exports: asked of the compiled module, the engine makes a
+ * list of its exports, an object each. @param {WebAssembly.Instance} instance */
+function regionFunctions(instance){
     let count = 0;
-    if (module instanceof WebAssembly.Module)
-    {
-        for (const { name, kind } of WebAssembly.Module.exports(module))
-        {
-            count += kind === 'function' && REGION_EXPORT.test(name) ? 1 : 0;
-        }
-        return count;
-    }
-    for (const name in module.exports)
+    for (const name in instance.exports)
     {
         count += REGION_EXPORT.test(name) ? 1 : 0;
     }
@@ -77,14 +68,14 @@ function countCollected(lives, of){
  */
 export function createModules(state){
     const rt = /** @type {import('./state.js').State} */ (state);
-    const { baseGlobals, clock, entries, imports, layout, leaveOut, memory, resumable,
-        settings, sharedMemory, sharesStore, table
+    const { baseGlobals, clock, emitWidth, entries, imports, layout, leaveOut, memory,
+        rangeParam, resumable, settings, sharedMemory, sharesStore, table
     } = /** @type {import('./state.js').Base} */ (state);
     const { counts, refused } = rt;
     /** The runtime's own work as a clock, in milliseconds (`WORK_INSTRUCTIONS_PER_MS`). */
     const workMs = ()=>rt.corkRetired / WORK_INSTRUCTIONS_PER_MS;
     /** Whether regions are entered through a doorstep (`addDoorstep`). */
-    const enters = layout.bits === 64 && table !== null && settings.doorstep !== false;
+    const enters = table !== null && settings.doorstep !== false;
     /**
      * What every region module is given: the runtime's memory, table and host calls, `Math`'s
      * functions, and the helpers, a module of their own over this memory. One object for all,
@@ -97,7 +88,7 @@ export function createModules(state){
         {
             const helpers = new WebAssembly.Module(
                 /** @type {Uint8Array<ArrayBuffer>} */ (buildHelpersModule(layout, sharedMemory,
-                    enters)));
+                    enters ? { width: emitWidth, range: rangeParam } : null)));
             given = { env: { memory, rdtsc: imports.rdtsc ?? (()=>{}), ...mathImports(),
                 trap: /** @type {WebAssembly.ImportValue} */ (imports.trap),
                 ...new WebAssembly.Instance(helpers,
@@ -120,8 +111,8 @@ export function createModules(state){
     const placedOf = new WeakMap();
     /** The placed modules with running regions. @type {Set<Placed>} */
     const placedLive = new Set();
-    /** The running region at each table index. @type {Map<number, RegionRecord>} */
-    const recordAt = new Map();
+    /** The running region at each table index. */
+    const recordAt = new RowList(/** @type {RegionRecord | undefined} */ (undefined));
     /** @type {Map<WebAssembly.Instance, Held>} */
     const heldModules = new Map();
     let heldBytes = 0;
@@ -145,6 +136,8 @@ export function createModules(state){
     /** Each instance's wasm bytes, and the store key its batch is kept under.
      * @type {WeakMap<WebAssembly.Instance, number>} */
     const instanceBytes = new WeakMap();
+    /** @type {WeakMap<WebAssembly.Instance, number>} */
+    const instanceFunctions = new WeakMap();
     /** @type {WeakMap<WebAssembly.Instance, string>} */
     const instanceKeys = new WeakMap();
     /** A module compiled off the thread, by its bytes. @type {WeakMap<WebAssembly.Module, number>} */
@@ -268,7 +261,7 @@ export function createModules(state){
             return;
         }
         table?.set(index, null);
-        recordAt.delete(index);
+        recordAt.set(index, undefined);
         record.table = -1;
         if (record.module === undefined)
         {
@@ -295,7 +288,7 @@ export function createModules(state){
             if (placed)
             {
                 index = placed.base + Number(name.slice(1));
-                if (index !== record.table && recordAt.has(index))
+                if (index !== record.table && recordAt.get(index) !== undefined)
                 {
                     placed = undefined;
                 }
@@ -312,9 +305,9 @@ export function createModules(state){
             table.set(index, fn);
             rt.transferChecks?.bind(fn, record.entry);
         }
-        for (const slot of record.slots)
+        for (let i = 0; i < record.slots.length; i++)
         {
-            entries.retable(slot, fn, index);
+            entries.retable(record.slots[i], fn, index);
         }
         if (index !== record.table)
         {
@@ -382,7 +375,7 @@ export function createModules(state){
                     ? rt.codeShared?.holdModule(runs) ?? null : null;
                 const charged = sharedKey !== undefined ? 0
                     : chargeFor(whole === 'paid' ? partOf(bytes) : bytes);
-                const functions = regionFunctions(instance);
+                const functions = instanceFunctions.get(instance) ?? regionFunctions(instance);
                 held = { instance, bytes, functions, records: new Set(), ran: rt.corkRetired,
                     ranAt: workMs(), keepUntil: 0, wentTimes: 0, charged, sharedKey,
                     wholeKey: whole === null ? undefined : runs,
@@ -531,10 +524,33 @@ export function createModules(state){
     /** What a module another executor pays for costs this one. @param {number} bytes */
     const partOf = bytes=>Math.ceil(bytes / settings.sharedModulePart);
     let chargesAt = 0;
-    /**
-     * The whole charge of a module taken up where the executor that paid for its code let it
-     * go: at most a second later, and one of those that run it still.
-     */
+    /** The whole charge of a module, where the executor that paid for its code let it go.
+     * @param {Held} held */
+    const takeUpCharge = held=>{
+        if (!held.elsewhere || !(/** @type {NonNullable<typeof rt.codeShared>} */ (rt.codeShared))
+            .payForModule(/** @type {string} */ (held.wholeKey)))
+        {
+            return;
+        }
+        setElsewhere(held, false);
+        if (held.sharedKey !== undefined)
+        {
+            // The store's holder on this thread pays.
+            return;
+        }
+        const rest = chargeFor(held.bytes - held.charged);
+        if (heldModules.has(held.instance))
+        {
+            held.charged += rest;
+        }
+        else
+        {
+            // Room for it was made of the module itself.
+            settings.charge?.give(rest);
+        }
+    };
+    /** Such charges taken up at most a second later, by one of those that run the module still.
+     * One let go on the way is not come to: no copy of the list is made for it. */
     const takeUpCharges = ()=>{
         const now = rt.nowMs();
         if (rt.codeShared === null || now - chargesAt < 1000)
@@ -542,29 +558,7 @@ export function createModules(state){
             return;
         }
         chargesAt = now;
-        for (const held of [...heldModules.values()])
-        {
-            if (held.elsewhere && heldModules.has(held.instance)
-                && rt.codeShared.payForModule(/** @type {string} */ (held.wholeKey)))
-            {
-                setElsewhere(held, false);
-                if (held.sharedKey !== undefined)
-                {
-                    // The store's holder on this thread pays.
-                    continue;
-                }
-                const rest = chargeFor(held.bytes - held.charged);
-                if (heldModules.has(held.instance))
-                {
-                    held.charged += rest;
-                }
-                else
-                {
-                    // Room for it was made of the module itself.
-                    settings.charge?.give(rest);
-                }
-            }
-        }
+        heldModules.forEach(takeUpCharge);
     };
     /**
      * Lets modules go until `bytes` more fit under `cacheBytes`: those gone
@@ -724,21 +718,22 @@ export function createModules(state){
             {
                 share(shareAs, compiled, bytes);
             }
+            /** @type {WebAssembly.Instance} */
+            const instance = new WebAssembly.Instance(compiled, importsOf(()=>instance));
+            const functions = regionFunctions(instance);
             if (!counted.has(compiled))
             {
                 counted.add(compiled);
-                const functions = regionFunctions(compiled);
                 lives.compiled++;
                 lives.functions += functions;
                 lives.bytes += bytes;
                 whenCollected(compiled, countCollected, lives, { functions, bytes });
             }
-            /** @type {WebAssembly.Instance} */
-            const instance = new WebAssembly.Instance(compiled, importsOf(()=>instance));
             counts.modules++;
             lives.instances++;
             whenCollected(instance, countCollected, lives, null);
             instanceBytes.set(instance, bytes);
+            instanceFunctions.set(instance, functions);
             sources?.set(instance, compiled);
             placeModule(instance);
             return instance;
@@ -798,7 +793,7 @@ export function createModules(state){
     return {
         /** What `lives` counts, or null where the engine tells no collection. */
         moduleLives: ()=>(tellsCollected ? { ...lives } : null),
-        /** Long mode's way into a region by its place in the table, or null (`enterRegion`). */
+        /** The way into a region by its place in the table, or null (`enterRegion`). */
         doorstep: ()=>(enters ? /** @type {(label: number, budget: number, index: number) => number} */
             (allImports().env.enter) : null),
         bindFunction,

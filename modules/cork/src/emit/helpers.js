@@ -25,7 +25,6 @@
 
 import { Body, ValType, ModuleBuilder } from '../wasm/encoder.js';
 import { helperMemory } from './bases.js';
-import { widthOf } from './width.js';
 import { addMaterialiseHelper } from './flags.js';
 import {
     addBcdHelper, addF80Helpers, addInvalidHelper, addRemainderHelper, addRoundHelper,
@@ -66,17 +65,26 @@ function defineHelpers(m, layout, shared = false){
 }
 
 /**
+ * How a region is handed what its parameters carry past the label and the budget: the width its
+ * code is of, and where the process's range lies, for one that carries it (`Width.range`).
+ * @typedef {{ width: import('./width.js').Width, range?: number | bigint }} Entry
+ */
+
+/**
  * `enter(label, budget, index)`: the region function at `index` of the table, handed the
- * registers a transfer carries as the state block has them. Long mode's are quadwords, and
- * from JavaScript each is a bigint, four objects at every entry (`enterRegion`).
+ * registers a transfer carries as the state block has them. From JavaScript each number past
+ * 30 bits is an object in Chrome, and each quadword a bigint, at every entry (`enterRegion`).
  *
  * @param {ModuleBuilder} m
  * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
+ * @param {Entry} entry
  */
-function addDoorstep(m, layout){
+function addDoorstep(m, layout, { width: { carried, regType, slot }, range }){
     const i32 = ValType.i32;
-    const { carried, regType, slot } = widthOf(layout);
-    const region = m.type({ params: [i32, i32, ...carried.map(()=>regType)], results: [i32] });
+    const load = regType === ValType.i64 ? 'i64' : 'i32';
+    const region = m.type({ params: [i32, i32, ...carried.map(()=>regType),
+        ...range === undefined ? [] : [typeof range === 'bigint' ? ValType.i64 : i32]],
+    results: [i32] });
     const b = new Body();
     /** @type {number[]} */
     const locals = [];
@@ -84,7 +92,15 @@ function addDoorstep(m, layout){
     b.localGet(0).localGet(1);
     for (const register of carried)
     {
-        b.i32const(0).loadAt('i64', layout.regs + register * slot);
+        b.i32const(0).loadAt(load, layout.regs + register * slot);
+    }
+    if (typeof range === 'bigint')
+    {
+        b.i64const(range);
+    }
+    else if (range !== undefined)
+    {
+        b.i32const(range | 0);
     }
     b.localGet(2).callIndirect(region);
     return m.function(m.type({ params: [i32, i32, i32], results: [i32] }), locals, b);
@@ -95,17 +111,17 @@ function addDoorstep(m, layout){
  *
  * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
  * @param {{ shared?: boolean, maxPages?: number }} [memory]  how the memory is imported
- * @param {boolean} [doorstep]  `enter` too (`addDoorstep`), over the regions' function table
+ * @param {Entry | null} [entry]  `enter` too (`addDoorstep`), over the regions' function table
  * @returns {Uint8Array}
  */
-export function buildHelpersModule(layout, memory = {}, doorstep = false){
+export function buildHelpersModule(layout, memory = {}, entry = null){
     const m = new ModuleBuilder();
     m.importMemory('env', 'memory', { min: 1, max: memory.maxPages, shared: memory.shared,
         index64: layout.address === 'i64' });
-    if (doorstep)
+    if (entry !== null)
     {
         m.importTable('env', 'table', 0);
-        m.exportFunction('enter', addDoorstep(m, layout));
+        m.exportFunction('enter', addDoorstep(m, layout, entry));
     }
     const helpers = defineHelpers(m, layout, memory.shared === true);
     for (const name of HELPER_NAMES)

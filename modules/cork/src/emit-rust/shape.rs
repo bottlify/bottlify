@@ -30,9 +30,10 @@ pub enum Kind {
     Hlt,
     /// Where forming stopped: the code goes on past it.
     Cut,
-    /// To the host, which comes back past it; a `loop` or `jecxz`; an instruction the processor
-    /// faults on; bytes that are none. A region with one is formed here and emitted by the other.
+    /// To the host, by a write to its port, which comes back past it.
     Trap,
+    /// A `loop` or `jecxz`; an instruction the processor faults on; bytes that are none. A region
+    /// with one is formed here and emitted by the other.
     Loop,
     Fault,
     Refused,
@@ -129,7 +130,7 @@ impl Region {
                 .for_each(|&target| to(target)),
             Kind::Indirect if block.exit.table > 0 => self.targets(block).iter()
                 .for_each(|&target| to(target)),
-            Kind::Call => to(block.exit.next),
+            Kind::Call | Kind::Trap => to(block.exit.next),
             Kind::Indirect if block.exit.calls => to(block.exit.next),
             _ => {}
         }

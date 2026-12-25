@@ -12,7 +12,7 @@ use crate::arena::{Arena, Vek, T};
 use crate::body::{bit, leb_length, op, signed_length, table_end, table_start, Body, Locals, EMPTY, F32, F64,
     I32, I64, LOAD, LOAD_8U, STORE, STORE_8};
 use crate::config::Config;
-use crate::decode::{Ins, ARITH_FLAGS, CF, DF, IMM, MEM, REG};
+use crate::decode::{Ins, ARITH_FLAGS, CF, DF, IMM, MEM, REG, Operand};
 use crate::edges::{calls_out, lay_out, returns_of, Edges, Index, Layout, Paths, Returns, FLAGS as FLOW,
     JUMP, RESET, TEST as TESTS};
 use crate::flags::{self, emit_condition, emit_flag, eager_flags_of, Record, CARRY_IN_WORD};
@@ -36,12 +36,15 @@ pub mod local {
     pub const OP2: u32 = 13;
     pub const CIN: u32 = 14;
     pub const FLAGS: u32 = 15;
+    /// The budget the run began with.
+    pub const ORIGIN: u32 = 16;
     pub const EIP: u32 = 17;
     pub const T0: u32 = 18;
     pub const T1: u32 = 19;
     pub const T2: u32 = 20;
     pub const ADDR: u32 = 21;
     pub const T64: u32 = 22;
+    pub const T64B: u32 = 23;
     pub const COUNT: u32 = 24;
     /// Two doubles for a result's rounding.
     pub const D0: u32 = 27;
@@ -112,6 +115,7 @@ pub mod name {
     pub const WINDOW_HELD: u32 = 6;
     pub const SWITCH_OUT: u32 = 7;
     pub const SHAPED: u32 = 8;
+    pub const SWITCH_PAST: u32 = 9;
     const EACH: u32 = 1024;
     pub const ENTRY: u32 = EACH;
     /// A block's code, and its entry's tests before it.
@@ -143,6 +147,7 @@ const PREVIOUS_IP: u32 = 36;
 const EFLAGS: u32 = 40;
 const FLAG_RECORD: u32 = 44;
 const COUNTER: u32 = 344;
+pub const FS_BASE: u32 = 340;
 const ORIGIN: u32 = 488;
 const STACK_LO: u32 = 492;
 const STACK_HI: u32 = 496;
@@ -150,6 +155,7 @@ const STACK_SAFE: u32 = 500;
 const STACK_ROOM: u32 = 504;
 const STACK_SLACK: i32 = 0x10000;
 const NULL_RANGE: i64 = 0x10000;
+pub const TSC: u32 = 2064;
 
 /// The stack pointer's local.
 const ESP: u32 = 6;
@@ -238,6 +244,8 @@ enum Stores {
     /// Not planned yet.
     Way,
     Return,
+    /// All the function writes, where the host runs in the middle of it.
+    Full,
     Bits(u32),
 }
 
@@ -301,8 +309,9 @@ enum Fix {
     Fixed,
     StackEntry,
     StackProof,
-    /// After a call that came back to a block, or to none it knows.
+    /// After a call that came back to a block, or to none it knows; and after the host's.
     StackCall(i32),
+    StackHost(i32),
     Delta,
 }
 
@@ -449,6 +458,8 @@ pub struct Emitter<'a> {
     flags_after_of: i32,
     pub flags_after: u32,
     pub pending: Option<Record>,
+    /// The blocks that may leave for their own start.
+    leaving: Vek<i32>,
     hint: Option<Option<Record>>,
     result_owed: Option<u8>,
     pub owes_result: bool,
@@ -539,13 +550,18 @@ pub fn translate_formed(arena: &mut Arena, config: Config, words: T<u32>, code: 
     let labels = e.entry_labels();
     // What no way in from outside has: the loops' blocks where there are no copies, their labels
     // and addresses.
-    let mut closed: Vek<u32> = e.arena.list(2 * e.copy_index.len());
+    let mut closed: Vek<u32> = e.arena.list(4 * e.region.blocks.len());
     for at in 0..e.copy_index.len() {
         let start = e.region.blocks[at].start;
         if e.copy_index[at] == CLOSED {
             closed.push(at as u32);
             closed.push(if start < SITE { start as u32 } else { u32::MAX });
         }
+    }
+    for &at in e.leaving.items() {
+        let label = e.entry_label(at as usize);
+        closed.push(label as u32);
+        closed.push(u32::MAX);
     }
     // Nor what is compiled for an x87 stack the entry does not have, or none known.
     let mut cut: Vek<u32> = e.arena.list(e.region.blocks.len());
@@ -692,7 +708,7 @@ fn touch(one: &Ins) -> Touched {
 fn owes_bytes(one: &Ins) -> bool {
     (matches!(one.op, MOV | MOVZX | MOVSX | LEA | ADD | SUB | AND | OR | XOR | CMP | TEST | INC
         | DEC | NOT | NEG | PUSH | NOP | JMP | JCC)
-        || matches!(one.op, SHL | SHR | SAR) && one.ops[1].kind == IMM) && !one.rep
+        || matches!(one.op, SHL | SHR | SAR) && one.ops[1].kind == IMM) && !one.rep && !one.lock
 }
 
 fn writes_low(one: &Ins) -> bool {
@@ -703,7 +719,7 @@ fn writes_low(one: &Ins) -> bool {
 fn live_before(one: &Ins, after: u32) -> u32 {
     match one.shift_count() {
         0 => after,
-        count => after & !killed_by(one, count) | one.r as u32,
+        count => after & !killed_by(one, count) | one.reads(),
     }
 }
 
@@ -725,7 +741,7 @@ fn plan_flags(arena: &mut Arena, region: &Region, edges: &Edges, sources: &Sourc
             if shift != 0 {
                 let kill = killed_by(one, shift);
                 killed[i] |= kill;
-                read[i] = read[i] & !kill | one.r as u32;
+                read[i] = read[i] & !kill | one.reads();
             }
         }
     }
@@ -767,6 +783,9 @@ fn plan_flags(arena: &mut Arena, region: &Region, edges: &Edges, sources: &Sourc
 
 /// Whether an instruction puts the stack pointer elsewhere than a small step away.
 fn moves_stack_anywhere(one: &Ins) -> bool {
+    if one.op == LEAVE || matches!(one.op, XCHG | XADD) && is_pointer(&one.ops[1]) {
+        return true;
+    }
     if matches!(one.op, PUSH | CALL | RET) || !is_stack_pointer(one) {
         return false;
     }
@@ -782,7 +801,7 @@ fn moves_stack_anywhere(one: &Ins) -> bool {
 /// Whether it puts the pointer back by the frame's.
 fn lets_frame_go(one: &Ins) -> bool {
     let (to, from) = (&one.ops[0], &one.ops[1]);
-    one.n > 1 && to.kind == REG && to.size != 2 && match one.op {
+    one.op == LEAVE || one.n > 1 && to.kind == REG && to.size != 2 && match one.op {
         MOV => from.kind == REG && from.reg == 5,
         LEA => from.kind == MEM && from.base == 5 && from.index < 0,
         _ => false,
@@ -799,7 +818,11 @@ fn record_takes(must: Locals, written: Locals, local: u32) -> bool {
 }
 
 fn is_stack_pointer(one: &Ins) -> bool {
-    one.n > 0 && one.ops[0].kind == REG && one.ops[0].reg == 4 && one.ops[0].size >= 2
+    one.n > 0 && is_pointer(&one.ops[0])
+}
+
+fn is_pointer(operand: &Operand) -> bool {
+    operand.kind == REG && operand.reg == 4 && operand.size >= 2
 }
 
 /// How far a block's accesses reach by the stack pointer it is entered with, and after the
@@ -828,7 +851,8 @@ fn stack_window(code: &[Ins]) -> Option<StackWindow> {
         if one.op != HLT {
             values.effect(one);
         }
-        if !matches!(one.op, PUSH | POP | CALL | RET) && !is_stack_pointer(one) {
+        if !matches!(one.op, PUSH | POP | CALL | RET | LEAVE) && !is_stack_pointer(one)
+            && !(matches!(one.op, XCHG | XADD | CMPXCHG) && is_pointer(&one.ops[1])) {
             values.sym[4] = sym;
             values.delta[4] = delta;
         }
@@ -860,7 +884,7 @@ fn stack_window(code: &[Ins]) -> Option<StackWindow> {
 fn record_at_end(code: &[Ins]) -> Option<Record> {
     let one = code.iter().rev().find(|one| one.changed() != 0)?;
     let kind = match one.op {
-        ADD => flags::ADD,
+        ADD | XADD => flags::ADD,
         ADC => flags::ADC,
         SUB | CMP => flags::SUB,
         SBB => flags::SBB,
@@ -912,6 +936,7 @@ impl<'a> Emitter<'a> {
             .filter(|operand| operand.kind == MEM && operand.base < 0 && operand.index < 0).count();
         let has_fixed = !cfg.fixed_loose && if cfg.flat { fixed(1) >= 3 } else { fixed(0) > 0 };
         let (copy_index, copies) = copies_of(arena, &region, &layout, copied, cfg.hash);
+        let leaving = arena.list(region.blocks.len());
         let why = if plan.past { (Why::Room, 0) } else { (Why::Emitted, 0) };
         Emitter {
             module: Module::new(arena),
@@ -989,6 +1014,7 @@ impl<'a> Emitter<'a> {
             flags_after_of: -1,
             flags_after: ARITH_FLAGS | DF,
             pending: None,
+            leaving,
             hint: None,
             result_owed: None,
             owes_result: false,
@@ -1557,12 +1583,16 @@ impl<'a> Emitter<'a> {
 
     /// Tests, once a call came back, that the frames the function assumes serve it still.
     fn check_frames_after(&mut self, next: u64) {
+        let block = self.layout.edges.get(next);
+        self.check_frames_past(next, Fix::StackCall(block));
+    }
+
+    fn check_frames_past(&mut self, next: u64, proof: Fix) {
         if self.cfg.flat {
             return;
         }
         let stack = !self.stack_rebased && (self.stack_low != 0 || self.stack_high != 0);
-        let block = self.layout.edges.get(next);
-        for (asked, fix, vector) in [(stack, Fix::StackCall(block), STACK_FRAME_MISS),
+        for (asked, fix, vector) in [(stack, proof, STACK_FRAME_MISS),
             (self.has_fixed, Fix::Fixed, FIXED_FRAME_MISS)] {
             if asked {
                 self.defer(fix);
@@ -1806,9 +1836,9 @@ impl<'a> Emitter<'a> {
                 Fix::Exit(_) => {}
                 Fix::Bases => self.fill_bases(),
                 Fix::Record => self.fill_record(),
-                Fix::StackEntry => self.fill_stack_check(windows.as_ref(), None),
-                Fix::StackProof => self.fill_stack_check(None, None),
-                Fix::StackCall(block) => self.fill_stack_check(None, Some(block)),
+                Fix::StackEntry => self.fill_stack_check(windows.as_ref(), fix),
+                Fix::StackProof | Fix::StackCall(_) | Fix::StackHost(_) =>
+                    self.fill_stack_check(None, fix),
                 Fix::Fixed if self.fixed_reach > 0 => {
                     let past = (self.fixed_reach - WIDEST - NULL_RANGE).max(0);
                     self.b.i32(past as i32);
@@ -2026,7 +2056,8 @@ impl<'a> Emitter<'a> {
             if fix == Fix::Frames || fix == Fix::Fixed && self.fixed_frames.n > 0 {
                 self.lazy(lazy::FIXED_BITS);
             }
-            if matches!(fix, Fix::StackEntry | Fix::StackProof | Fix::StackCall(_))
+            if matches!(fix, Fix::StackEntry | Fix::StackProof | Fix::StackCall(_)
+                | Fix::StackHost(_))
                 && self.uses_stack_delta {
                 if fix == Fix::StackEntry {
                     let entries = self.entry_windows();
@@ -2072,21 +2103,29 @@ impl<'a> Emitter<'a> {
 
     /// Pushes whether the stack's frame may not serve every access the region makes by the
     /// pointer: the pointer as the function is entered (`windows`), or as it was just put.
-    ///  After a call (`called`) it is the pointer the caller left, or one not known.
-    fn fill_stack_check(&mut self, windows: Option<&Windows>, called: Option<i32>) {
+    /// After a call it is the pointer the caller left, or one not known; after the host's, the
+    /// one the block expects.
+    fn fill_stack_check(&mut self, windows: Option<&Windows>, how: Fix) {
         if !self.uses_stack_delta {
             self.b.i32(0);
             return;
         }
         let (mut low, mut high) = (-self.stack_low, self.stack_high);
-        if let Some(block) = called {
-            if block >= 0 && self.stack_reached[block] {
-                self.fill_return_check(self.stack_offset[block]);
+        if let Fix::StackCall(block) | Fix::StackHost(block) = how {
+            let known = block >= 0 && self.stack_reached[block];
+            let offset = if known { self.stack_offset[block] } else { 0 };
+            if known && how == Fix::StackCall(block) {
+                self.fill_return_check(offset);
                 return;
             }
-            low = self.stack_high - self.stack_low;
-            high = low;
-        } else if self.holds_bounds && windows.is_some() {
+            if known {
+                (low, high) = (offset + low, high - offset);
+            } else {
+                low += high;
+                high = low;
+            }
+        }
+        if self.holds_bounds && matches!(how, Fix::StackEntry | Fix::StackHost(_)) {
             self.hold_stack_bounds();
         }
         let reach = windows.map_or(low.max(high), |windows| windows.reach);
@@ -2369,6 +2408,7 @@ impl<'a> Emitter<'a> {
             };
             let bits = match point.stores {
                 Stores::Bits(bits) => bits,
+                Stores::Full => stores_of(masks[0]),
                 _ => stores_of(self.dirty_at(&point, true, stored, on_entry)),
             };
             self.points[k].stores = Stores::Bits(bits);
@@ -3005,7 +3045,7 @@ impl<'a> Emitter<'a> {
         let mut keeps = |s: i32, registers: u32| {
             if changed[s] == -2 {
                 let code = region.code(&blocks[s]);
-                changed[s] = if code.iter().any(|one| matches!(one.op, CALL | HLT)) { -1 }
+                changed[s] = if code.iter().any(|one| matches!(one.op, CALL | HLT | OUT)) { -1 }
                     else { registers_changed(code) as i64 };
             }
             changed[s] != -1 && changed[s] as u32 & registers == 0
@@ -3066,7 +3106,7 @@ impl<'a> Emitter<'a> {
         let ways = self.layout.edges.lists(self.arena, FLOW, true);
         let blocks = self.region.blocks;
         let region = self.region;
-        let stops = |t: i32| region.code(&blocks[t]).iter().any(|one| one.op == HLT);
+        let stops = |t: i32| region.code(&blocks[t]).iter().any(|one| matches!(one.op, HLT | OUT));
         for t in 0..count {
             let at = t as i32;
             if !interior(self.copied(at)) || self.layout.loops[t] >= 0
@@ -3543,6 +3583,11 @@ impl<'a> Emitter<'a> {
                     self.go_on(not_taken, falls);
                     return;
                 }
+                if falls >= 0 && self.fuses_switch(block, falls) {
+                    self.charge();
+                    self.emit_fused_switch(taken, not_taken, falls);
+                    return;
+                }
                 if self.count_into(taken) == 0 && self.count_into(not_taken) == 0 {
                     self.charge();
                 }
@@ -3554,6 +3599,10 @@ impl<'a> Emitter<'a> {
                 self.pay_result_for(not_taken);
                 self.go_on(not_taken, falls);
             }
+            Kind::Trap => {
+                self.charge();
+                self.jump_to(block.exit.next);
+            }
             Kind::Cut => {
                 self.charge();
                 self.exit_at(block.exit.next, exit::UNTRANSLATED, 0);
@@ -3561,6 +3610,83 @@ impl<'a> Emitter<'a> {
             // The others left with their instruction.
             _ => self.nope(Why::Shape, block.start as u32),
         }
+    }
+
+    /// Whether a block's bound test is that of the switch it falls into, the jump alone there,
+    /// so that one `br_table` does for both.
+    fn fuses_switch(&self, block: &Block, falls: i32) -> bool {
+        const ABOVE: u8 = 7;
+        let next = &self.region.blocks[falls];
+        let code = self.region.code(block);
+        if self.x87.active || next.exit.table == 0 || next.count != 1 || code.len() < 2 {
+            return false;
+        }
+        let table = self.region.tables[next.exit.table - 1];
+        let (compare, branch) = (&code[code.len() - 2], &code[code.len() - 1]);
+        let (into, by) = (&compare.ops[0], &compare.ops[1]);
+        branch.op == JCC && branch.cc == ABOVE && compare.op == CMP
+            && table.address as u64 + 4 * table.count as u64 <= self.fixed_end()
+            && into.is_reg(4) && into.reg == table.index as i8 && by.kind == IMM
+            && by.value as u64 + 1 == table.count as u64
+            && self.region.entries(next.exit.table).iter()
+                .any(|&entry| self.layout.edges.get(entry as u64) >= 0)
+    }
+
+    /// Where the addresses of the code's own the guest's memory holds end.
+    pub fn fixed_end(&self) -> u64 {
+        if self.cfg.flat { self.cfg.ram_size as u64 } else { 1 << 32 }
+    }
+
+    fn emit_fused_switch(&mut self, taken: u64, not_taken: u64, falls: i32) {
+        let number = self.region.blocks[falls].exit.table;
+        let table = self.region.tables[number - 1];
+        let region = self.region;
+        let entries = region.entries(number);
+        let edges = self.layout.edges;
+        let here = |entry: u32| edges.get(entry as u64) >= 0;
+        self.open(name::SWITCH_OUT, EMPTY);
+        self.open(name::SWITCH_PAST, EMPTY);
+        for k in (0..entries.iter().filter(|&&entry| here(entry)).count()).rev() {
+            self.open(name::ENTRY + k as u32, EMPTY);
+        }
+        let mut depths = self.arena.room(entries.len());
+        let mut arm = 0;
+        for (i, &entry) in entries.iter().enumerate() {
+            depths[i] = self.depth_of(if here(entry) { arm += 1; name::ENTRY + arm - 1 }
+                else { name::SWITCH_OUT }) as i32;
+        }
+        let index = self.register(table.index as i8);
+        let past = self.depth_of(name::SWITCH_PAST);
+        self.b.get(index).br_table(depths.items(), past as i32);
+        for (i, &entry) in entries.iter().enumerate() {
+            if !here(entry) {
+                continue;
+            }
+            self.close();
+            let address = table.address.wrapping_add(4 * i as u32);
+            if !self.cfg.fixed_loose && !self.cfg.flat && self.armed < 0
+                && address & 0xffff <= 0xfffc {
+                self.armed = self.fixed_frame_delta(address, 4);
+            }
+            self.b.i32(address as i32);
+            self.load_guest(LOAD, self.cfg.ram_base);
+            self.b.i32(entry as i32).op(op::EQ);
+            self.open_if(name::ANY, EMPTY);
+            // The switch's jump, retired here.
+            self.b.get(local::BUDGET).i32(1).op(op::SUB).set(local::BUDGET);
+            self.pay_result_for(entry as u64);
+            self.jump_to(entry as u64);
+            self.close();
+            let on = self.depth_of(name::SWITCH_OUT);
+            self.b.br(on);
+        }
+        self.close();
+        self.pay_result_for(taken);
+        self.jump_to(taken);
+        self.close();
+        self.pay_result_for(not_taken);
+        self.freeze_kill();
+        self.fall_into(falls);
     }
 
     fn push_branch_condition(&mut self, block: &Block) {
@@ -3677,6 +3803,63 @@ impl<'a> Emitter<'a> {
         self.b.i32(guest_of(eip) as i32).set(local::EIP);
         let live = self.flags_live_at(eip);
         self.exit_with_kind(kind, vector, live, Pushed::Nothing);
+    }
+
+    /// Leaves for the current instruction itself, which another runs. A block that begins with it
+    /// has run nothing then, and is no way in: entered there it would leave for its own start.
+    pub fn exit_before(&mut self, kind: u32, vector: u32) {
+        if kind == exit::UNTRANSLATED && vector != RARE
+            && self.block_retired - self.block_carried == 1
+            && !self.leaving.items().contains(&(self.block_index as i32)) {
+            self.leaving.push(self.block_index as i32);
+        }
+        let eip = self.current().eip as u64;
+        self.block_retired -= 1;
+        self.exit_at(eip, kind, vector);
+        self.block_retired += 1;
+    }
+
+    /// Calls the host with eax, the state whole in the state block and taken back after it, and
+    /// goes on past the instruction unless the host put the program elsewhere.
+    pub fn call_host(&mut self) {
+        if self.x87.active {
+            // The handler may leave another stack than the code after it is for.
+            self.nope(Why::Shape, self.current().eip);
+            return;
+        }
+        const END_TURN: i32 = 2;
+        let next = self.current().next();
+        self.charge();
+        self.b.i32(next as i32).set(local::EIP);
+        let point = if self.cfg.hash { self.note_point(Stores::Full, false) } else { -1 };
+        self.defer(Fix::Store { regs: Regs::All, chained: false, site: -1, point });
+        self.store_ip();
+        self.b.get(local::BUDGET).set(local::ORIGIN);
+        self.store_state(local::BUDGET, ORIGIN);
+        self.b.i32(0).set(local::MMX_TOUCHED).i32(0).set(local::STALE);
+        let eax = self.register(0);
+        self.b.get(eax).call(self.cfg.trap).set(local::T1);
+        self.defer(Fix::Load { regs: Regs::None, record: true, site: -1 });
+        self.pending = None;
+        self.defer(Fix::Load { regs: Regs::All, record: false, site: -1 });
+        if !self.cfg.flat {
+            self.load_stack_delta();
+            self.defer(Fix::Frames);
+        }
+        self.b.get(local::T1);
+        self.open_guard(name::ANY);
+        self.at_state(EIP).set(local::EIP);
+        self.b.get(local::T1).i32(END_TURN).op(op::EQ);
+        self.open_if(name::ANY, EMPTY);
+        self.push_state();
+        self.at_state(ORIGIN).get(local::BUDGET).op(op::SUB);
+        let origin = self.cfg.state + ORIGIN;
+        self.b.at(STORE, origin).i32(0).set(local::BUDGET);
+        self.close();
+        self.exit_dynamic(exit::UNTRANSLATED);
+        self.close();
+        let block = self.layout.edges.get(next as u64);
+        self.check_frames_past(next as u64, Fix::StackHost(block));
     }
 
     /// The block an address of the current block's own copy is.

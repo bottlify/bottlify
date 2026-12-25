@@ -138,12 +138,14 @@ impl<E: Copy> T<E> {
 impl<E: Copy, I: Place> Index<I> for T<E> {
     type Output = E;
     #[inline(always)]
+    #[track_caller]
     fn index(&self, at: I) -> &E {
         &self.items()[at.at()]
     }
 }
 impl<E: Copy, I: Place> IndexMut<I> for T<E> {
     #[inline(always)]
+    #[track_caller]
     fn index_mut(&mut self, at: I) -> &mut E {
         &mut self.items_mut()[at.at()]
     }
@@ -167,6 +169,7 @@ impl<E: Copy> Vek<E> {
     }
 
     #[inline(always)]
+    #[track_caller]
     pub fn push(&mut self, item: E) -> usize {
         self.t[self.n] = item;
         self.n += 1;
@@ -181,12 +184,14 @@ impl<E: Copy> Vek<E> {
 impl<E: Copy, I: Place> Index<I> for Vek<E> {
     type Output = E;
     #[inline(always)]
+    #[track_caller]
     fn index(&self, at: I) -> &E {
         &self.t[at]
     }
 }
 impl<E: Copy, I: Place> IndexMut<I> for Vek<E> {
     #[inline(always)]
+    #[track_caller]
     fn index_mut(&mut self, at: I) -> &mut E {
         &mut self.t[at]
     }

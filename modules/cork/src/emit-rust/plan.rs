@@ -9,7 +9,7 @@
 //! into windows, and a loop's accesses into streams.
 
 use crate::arena::{Arena, Vek, T};
-use crate::decode::{Ins, Operand, IMM, MEM, REG, REL};
+use crate::decode::{Ins, Operand, IMM, MEM, REG, REL, NONE};
 use crate::edges::{Edges, RESET, WINDOW};
 use crate::shape::{Kind, Region};
 use crate::tables::*;
@@ -93,14 +93,40 @@ impl Values {
                 }
                 return;
             }
+            POP if dst.kind == REG && dst.size != 4 || dst.kind == MEM => {
+                (0..REGS as i8).for_each(|r| self.bump(r));
+                return;
+            }
+            LEAVE if one.size == 4 => {
+                self.copy(4, 5, 4);
+                self.bump(5);
+                return;
+            }
+            XCHG if whole && src.is_reg(4) => {
+                let (a, b) = (dst.reg as usize, src.reg as usize);
+                (self.sym[a], self.sym[b]) = (self.sym[b], self.sym[a]);
+                (self.delta[a], self.delta[b]) = (self.delta[b], self.delta[a]);
+                return;
+            }
+            CDQ | CWDE => {
+                self.bump(if one.op == CDQ { 2 } else { 0 });
+                return;
+            }
+            IMUL if one.n > 1 => {}
+            IMUL | MUL | DIV | IDIV | RDTSC => {
+                self.bump(0);
+                self.bump(2);
+                return;
+            }
+            CLD | STD => return,
             // What the planner has no word for may have done anything.
-            SAL | HLT => {
+            SAL | HLT | OUT | LEAVE | XCHG | XADD | CMPXCHG | BTS | BTR | BTC => {
                 (0..REGS as i8).for_each(|r| self.bump(r));
                 return;
             }
             _ => {}
         }
-        if dst.kind == REG && !matches!(one.op, CMP | TEST | NOP) {
+        if dst.kind == REG && !matches!(one.op, CMP | TEST | NOP | BT) {
             self.bump(dst.reg);
         }
     }
@@ -116,6 +142,8 @@ pub fn registers_changed(code: &[Ins]) -> u32 {
 
 // An access's descriptor: where its address is, whether it stores, whether a push follows it.
 const STACK: u8 = 1;
+/// The frame `leave` lets go of.
+const SAVED: u8 = 2;
 const OPERAND: u8 = 3;
 const STORE: u8 = 64;
 const PUSH_AFTER: u8 = 128;
@@ -129,6 +157,7 @@ fn access_of(one: &Ins) -> u8 {
     match op {
         CALL if dst.kind == REL || dst.kind == REG => return STACK | STORE,
         RET => return STACK,
+        LEAVE => return if one.narrow { 0 } else { SAVED },
         PUSH if one.size == 4 && (dst.kind == IMM || dst.is_reg(4)) => return STACK | STORE,
         POP if dst.is_reg(4) => return STACK,
         _ => {}
@@ -136,7 +165,7 @@ fn access_of(one: &Ins) -> u8 {
     let Some(at) = one.ops[..one.n as usize].iter().position(|operand| operand.kind == MEM) else {
         return 0;
     };
-    if one.rep {
+    if one.rep || one.lock || one.ops[at].fs {
         return 0;
     }
     let source = OPERAND + at as u8;
@@ -146,14 +175,14 @@ fn access_of(one: &Ins) -> u8 {
     if at == 0 {
         return match op {
             SHL | SHR | SAR if one.shift_count() == 0 => 0,
-            MOV | ADD | SUB | ADC | SBB | AND | OR | XOR | INC | DEC | NOT | NEG | SHL | SHR
-                | SAR => source | STORE,
+            MOV | SETCC | ADD | SUB | ADC | SBB | AND | OR | XOR | INC | DEC | NOT | NEG | SHL
+                | SHR | SAR | ROL | ROR | SHLD | SHRD => source | STORE,
             CMP | TEST => source,
             _ => 0,
         };
     }
     let reads = matches!(op, MOV | MOVZX | MOVSX | ADD | SUB | ADC | SBB | AND | OR | XOR | CMP
-        | TEST | IMUL);
+        | TEST | IMUL | BSF | BSR | CMOVCC);
     if at == 1 && reads { source } else { 0 }
 }
 
@@ -165,11 +194,11 @@ pub fn reads_only(one: &Ins) -> bool {
 }
 
 fn group_accesses_of(one: &Ins) -> u8 {
-    if !one.memory && !matches!(one.op, PUSH | POP | CALL | RET) {
+    if !one.memory && !matches!(one.op, PUSH | POP | CALL | RET | LEAVE) {
         return 0;
     }
     if matches!(one.op, PUSH | CALL | JMP) && one.ops[0].kind == MEM && one.ops[0].size == 4
-        && !one.narrow {
+        && !one.narrow && !one.ops[0].fs {
         return if one.op == JMP { OPERAND } else { OPERAND | PUSH_AFTER };
     }
     access_of(one)
@@ -178,7 +207,8 @@ fn group_accesses_of(one: &Ins) -> u8 {
 /// The operand an access is by, or none for the stack's own.
 fn operand_of(one: &Ins, descriptor: u8, k: usize) -> Option<&Operand> {
     let source = descriptor & (STORE - 1);
-    if k > 0 || source == STACK { None } else { Some(&one.ops[(source - OPERAND) as usize]) }
+    const FRAME: Operand = Operand { kind: MEM, size: 4, base: 5, ..NONE };
+    if k > 0 || source == STACK { None } else if source == SAVED { Some(&FRAME) } else { Some(&one.ops[(source - OPERAND) as usize]) }
 }
 
 struct Where {
@@ -978,7 +1008,7 @@ impl Planner<'_> {
                 }
                 let mut c = p;
                 while c >= 0 && c != from && !self.region.code(&self.region.blocks[c]).iter()
-                    .any(|one| matches!(one.op, CALL | HLT) || is_x87(one)) {
+                    .any(|one| matches!(one.op, CALL | HLT | OUT) || is_x87(one)) {
                     c = self.plan.inherit[c];
                 }
                 if c == from {
@@ -1124,7 +1154,7 @@ impl Planner<'_> {
                 if all {
                     flags |= operand_of(&one, descriptor, 0)
                         .map_or(4, |operand| operand.size as u32) << SIZE;
-                    if same && !matches!(one.op, PUSH | POP | CALL | RET) {
+                    if same && !matches!(one.op, PUSH | POP | CALL | RET | LEAVE) {
                         flags |= DELTA;
                         check = group;
                     }

@@ -720,10 +720,8 @@ impl Former {
 
 /// The forms of the slice's operations it leaves out.
 pub fn outside(one: &Ins) -> bool {
-    let kind = one.ops[0].kind;
     match one.op {
-        IMUL => one.n == 1,
-        PUSH | POP => kind == MEM || one.narrow,
+        OUT => one.opcode != 0xef || one.ops[1].size != 4,
         CALL | JMP | RET | JCC => one.narrow || one.rep && one.op != RET,
         _ => false,
     }

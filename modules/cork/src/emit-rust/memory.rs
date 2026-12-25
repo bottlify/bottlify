@@ -148,13 +148,13 @@ impl Emitter<'_> {
 
     /// The address an operand has whatever the registers hold, or -1.
     fn fixed_address(operand: &Operand) -> i64 {
-        if operand.base >= 0 || operand.index >= 0 { -1 } else { operand.value as i64 }
+        if operand.base >= 0 || operand.index >= 0 || operand.fs { -1 } else { operand.value as i64 }
     }
 
     /// An operand's place by the stack pointer, where the plan answers for the access.
     fn stack_offset(&self, operand: &Operand) -> Option<u32> {
         let disp = operand.disp();
-        (operand.on_stack() && self.selected().size() > 0 && (0..0x10000).contains(&disp))
+        (operand.on_stack() && !operand.fs && self.selected().size() > 0 && (0..0x10000).contains(&disp))
             .then_some(disp as u32)
     }
 
@@ -163,7 +163,7 @@ impl Emitter<'_> {
         if operand.kind != MEM {
             return;
         }
-        self.stack_next = operand.on_stack();
+        self.stack_next = operand.on_stack() && !operand.fs;
         self.fixed_next = Self::fixed_address(operand);
         self.shared = options.through && self.shares_base(operand);
         if self.shared && self.address_unasked(operand.size, options.store) {
@@ -200,7 +200,7 @@ impl Emitter<'_> {
     /// Whether an access of the run's flat code pushes its base again in place of the address
     /// local, so that accesses by one base are seen to be.
     fn shares_base(&self, operand: &Operand) -> bool {
-        self.cfg.flat && self.selected().size() > 0 && operand.size <= 8
+        self.cfg.flat && self.selected().size() > 0 && operand.size <= 8 && !operand.fs
             && (operand.base >= 0 || operand.index >= 0)
             && (operand.base != 4 || operand.index >= 0
                 || (0..NULL_RANGE).contains(&operand.disp()))
@@ -762,6 +762,8 @@ pub fn stores_any(plan: &LoopPlan) -> bool {
 /// Whether a loop's instructions only read memory and count, none left to the host.
 pub fn reads_alone(code: &[Ins]) -> bool {
     use crate::tables::*;
-    code.iter().all(|one| !one.rep && matches!(one.op, MOV | MOVZX | MOVSX | ADD | SUB | ADC | SBB
-        | AND | OR | XOR | CMP | TEST | INC | DEC | NEG | NOT | LEA | SHL | SHR | SAR | IMUL | JCC))
+    code.iter().all(|one| !one.rep && !one.lock && !one.ops.iter().any(|operand| operand.fs)
+        && (one.op != IMUL || one.n > 0) && matches!(one.op, MOV | MOVZX | MOVSX | ADD | SUB | ADC | SBB
+        | AND | OR | XOR | CMP | TEST | INC | DEC | NEG | NOT | LEA | SHL | SHR | SAR | ROL | ROR | IMUL
+        | JCC))
 }

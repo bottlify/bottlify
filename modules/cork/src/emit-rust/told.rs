@@ -68,9 +68,24 @@ pub fn read_formed(arena: &mut Arena, words: T<u32>, code: T<u8>) -> Result<Regi
             6 => Kind::Ret,
             7 => Kind::Hlt,
             8 => Kind::Cut,
+            9 => Kind::Trap,
             _ => return Err((Why::Forming, start)),
         };
         let after = next();
+        if told & STUB != 0 {
+            // The call as it is made: through the slot, at its own address and of its length.
+            let slot = next();
+            let bytes = [0xff, 0x15, slot as u8, (slot >> 8) as u8, (slot >> 16) as u8,
+                (slot >> 24) as u8];
+            let last = ins.n - 1;
+            let held = ins[last];
+            let through = decode(&mut |address| bytes[address.wrapping_sub(held.eip) as usize % 6],
+                held.eip);
+            let Decoded::One(through) = through else {
+                return Err((Why::Undecodable, held.eip));
+            };
+            ins[last] = Ins { length: held.length, stub: true, ..through };
+        }
         let held = next();
         let place = targets.n as u32;
         for _ in 0..held {
@@ -108,6 +123,7 @@ pub fn read_formed(arena: &mut Arena, words: T<u32>, code: T<u8>) -> Result<Regi
 /// Beside an exit's kind: what the run was seen to do there.
 const PREDICTED: u32 = 0x100;
 const QUIET: u32 = 0x200;
+const STUB: u32 = 0x400;
 
 /// The words `read_formed` reads, of a region formed here.
 pub fn tell(arena: &mut Arena, region: &Region) -> Vek<u32> {
