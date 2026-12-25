@@ -2211,11 +2211,12 @@ test('a shared turn is counted in the same interval it contributes to the total'
  *     priority?: number }} Other  What it does
  *     in ms, a `wait` of 0 for one that never waits; its work may be another at each visit. One
  *     `handed` waits for the long thread, which wakes it at each of its calls into the host.
- * @param {{ others: Other[], home: number, first?: 'long' | 'others' | 'none', ms?: number }} how
+ * @param {{ others: Other[], home: number, first?: 'long' | 'others' | 'none', ms?: number,
+ *     fillerBeside?: boolean, setUp?: (long: any) => void }} how
  *     The long thread's home; the others' is this executor. `first`: who runs before the rest
  *     begin, the long one for a ms, the others for a tenth of the time, so their visits are known.
  */
-function besideLong({ others, home, first = 'long', ms: length = 1000 }){
+function besideLong({ others, home, first = 'long', ms: length = 1000, fillerBeside, setUp }){
     const PER_MS = 800_000;
     let wall = 0;
     let slept = false;
@@ -2305,7 +2306,7 @@ function besideLong({ others, home, first = 'long', ms: length = 1000 }){
     /** @type {any} */
     const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 100_000,
         soloQuantum: 1_000_000, turnMs: 0.25, quantumMs: 5, boostMs: 62.5,
-        wall: ()=>wall, now: ()=>wall,
+        fillerBeside, wall: ()=>wall, now: ()=>wall,
         // Nothing to run anywhere: the clock goes to the next deadline.
         skipTo: (/** @type {number} */ deadline)=>{
             const skipped = Math.max(0, deadline - wall);
@@ -2314,6 +2315,7 @@ function besideLong({ others, home, first = 'long', ms: length = 1000 }){
         } });
     const long = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'long' });
     long.home = home;
+    setUp?.(long);
     if (first === 'others')
     {
         sched.block(long, 'its start', { deadline: length / 10 });
@@ -2355,7 +2357,8 @@ function besideLong({ others, home, first = 'long', ms: length = 1000 }){
     {
         sched.runOnce();
     }
-    return { placements, fromSleep, hereMs, long: did.get(long) ?? 0,
+    return { placements, fromSleep, hereMs, on: sched.processorOf(long),
+        fills: sched.diagnostics().fills, long: did.get(long) ?? 0,
         recalls: sched.diagnostics().recalls,
         other: [...visits.keys()].reduce((sum, thread)=>sum + (did.get(thread) ?? 0), 0) };
 }
@@ -2395,6 +2398,26 @@ test('a long thread elsewhere that hands work to a helper here is not called bac
             }
         }
     }
+});
+
+test('a thread that fills an executor lives beside the process\'s own, the short ones here', ()=>{
+    const others = [{ work: 0.5, wait: 5, priority: 1 }, { work: 0.1, wait: 1, handed: true }];
+    const beside = besideLong({ home: 0, ms: 10_000, others });
+    assert.deepEqual(beside.fills, { thread: 'long', on: 1, moves: 1 });
+    assert.ok(beside.hereMs < 5000, `${beside.hereMs} ms of ten seconds here, till it is found`);
+    assert.ok(beside.long > 9400, `it ran ${beside.long} ms, no longer behind its visitors`);
+    const here = besideLong({ home: 0, ms: 10_000, others, fillerBeside: false });
+    assert.equal(here.fills.thread, null);
+    assert.ok(here.long < beside.long - 250, `${here.long} ms behind them, ${beside.long} beside`);
+
+    // Its mask goes before, one that calls the host too often stays, and of two none is moved.
+    const bound = besideLong({ home: 0, ms: 6000, others, setUp: long=>{
+        long.affinityMask = 1;
+    } });
+    assert.equal(bound.on, 0, 'on the processor it asked for');
+    const two = besideLong({ home: 0, ms: 6000, others: [{ work: 1, wait: 0 }] });
+    assert.equal(two.fills.moves, 0);
+    assert.ok(two.long > 4500 && two.other > 4500, `${two.long} and ${two.other} ms`);
 });
 
 test('it is the visitor that goes when a long thread that runs here waits for it no longer', ()=>{
