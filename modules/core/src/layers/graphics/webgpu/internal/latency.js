@@ -115,8 +115,10 @@ export function createFrameLatency(options = {}){
         if (timesHeld === room)
         {
             const wider = new Float64Array(times.length * 2);
-            wider.set(times.subarray(oldestAt * 2));
-            wider.set(times.subarray(0, oldestAt * 2), times.length - oldestAt * 2);
+            for (let at = 0; at < times.length; at++)
+            {
+                wider[at] = times[(oldestAt * 2 + at) % times.length];
+            }
             times = wider;
             oldestAt = 0;
         }

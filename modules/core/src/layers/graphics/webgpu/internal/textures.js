@@ -201,7 +201,7 @@ export function repackRows(staging, at, data, offset, rows, bytesPerRow, aligned
         const words = wordsOf(data.buffer);
         for (let row = 0; row < rows; row++)
         {
-            putWords(staging.words, into + row * alignedBytesPerRow >>> 2, words,
+            rowOver(staging.words, into + row * alignedBytesPerRow >>> 2, words,
                 (from + row * bytesPerRow) / 4, bytesPerRow >>> 2);
         }
         return;
@@ -217,7 +217,7 @@ export function repackRows(staging, at, data, offset, rows, bytesPerRow, aligned
  * @param {Uint32Array} into @param {number} at @param {Uint32Array} from @param {number} start
  * @param {number} count
  */
-function putWords(into, at, from, start, count){
+function rowOver(into, at, from, start, count){
     for (let k = 0; k < count; k++)
     {
         into[at + k] = from[start + k];
