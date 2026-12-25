@@ -40,3 +40,25 @@ test('a hold and its opening walk the readers and make no object', async()=>{
     assert.ok(opened > HOLDS / 2, `${opened} opened`);
     assert.ok(made < 8, `${made} bytes a hold`);
 });
+
+test('a hold read and opened before the next is asked for makes no object', async()=>{
+    // As a program that lends one range at a time: each is the last made when it opens.
+    const HOLDS = 5000;
+    let read = 0;
+    const holds = createPageHolds({ close: ()=>true, lost: assert.fail, open: ()=>{} });
+    /** @type {import('./page-holds.js').PageReader} */
+    const reader = { reads: ()=>-1, kindOf: ()=>'x', claim: ()=>true, closed: ()=>false,
+        readsInPlace: lend=>lend >= read };
+    let lend = 0;
+    const made = await settledBytes(()=>{
+        for (let k = 0; k < HOLDS; k++)
+        {
+            const hold = holds.hold(0x400000 + (k & 255) * 8192, 8192, reader);
+            /** @type {{ lend: number }} */ (hold).lend = lend++;
+            read = lend;
+            reader.look?.();
+        }
+    }, 0) / HOLDS;
+    assert.equal(holds.figures().holds, 0);
+    assert.ok(made < 8, `${made} bytes a hold`);
+});
