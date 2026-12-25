@@ -1,7 +1,7 @@
 {
  "32": {
   "regions": 207,
-  "made": 19496,
+  "made": 19488,
   "by": {
    "decode/decoder.js decodeAt": 658,
    "decode/decoder.js imm": 19,
@@ -32,9 +32,9 @@
    "emit/region.js fixedFrameDelta": 41,
    "emit/region.js headsOf": 92,
    "emit/region.js inOrder": 68,
-   "emit/region.js labelsOf": 49,
+   "emit/region.js labelsOf": 46,
    "emit/region.js prepareModule": 176,
-   "emit/region.js shapedBlocks": 16,
+   "emit/region.js shapedBlocks": 11,
    "emit/region.js spareMap": 41,
    "emit/region.js structureOf": 2,
    "emit/workspace.js bytesAt": 337,
@@ -90,10 +90,10 @@
    "wasm/encoder.js toBytes": 176,
    "wasm/encoder.js useImports": 88
   },
-  "room": 23300,
+  "room": 23043,
   "rooms": {
    "emit/memory.js planLoop": 1904,
-   "emit/region.js shapedBlocks": 569,
+   "emit/region.js shapedBlocks": 312,
    "region.js copy": 911,
    "region.js returnsOf": 1539,
    "region.js run": 784,
@@ -230,7 +230,7 @@
  },
  "forms32": {
   "regions": 9578,
-  "made": 3090432,
+  "made": 3090016,
   "by": {
    "decode/decoder.js decodeAt": 123066,
    "decode/decoder.js imm": 2086,
@@ -279,14 +279,14 @@
    "emit/region.js fixedFrameDelta": 811,
    "emit/region.js headsOf": 136,
    "emit/region.js inOrder": 44,
-   "emit/region.js labelsOf": 1196,
+   "emit/region.js labelsOf": 988,
    "emit/region.js movesStackAnywhere": 6,
    "emit/region.js noteRefusal": 420,
    "emit/region.js pass": 9578,
    "emit/region.js prepareModule": 47890,
    "emit/region.js rejoinAt": 9646,
    "emit/region.js shapeCut": 136,
-   "emit/region.js shapedBlocks": 662,
+   "emit/region.js shapedBlocks": 454,
    "emit/region.js slot": 9578,
    "emit/region.js spareMap": 1589,
    "emit/region.js spareSet": 534,
@@ -337,10 +337,10 @@
    "wasm/features.js features": 153248,
    "wasm/features.js validates": 19156
   },
-  "room": 5663679,
+  "room": 5660143,
   "rooms": {
    "emit/region.js entryKinds": 3570,
-   "emit/region.js shapedBlocks": 11254,
+   "emit/region.js shapedBlocks": 7718,
    "wasm/encoder.js appendUnsigned": 1817655,
    "wasm/encoder.js defined": 488478,
    "wasm/encoder.js exportFunction": 162826,
