@@ -353,6 +353,8 @@ export function remoteVolume(ask, memory = null, tell = null){
             drive.read = (/** @type {string[]} */ components, /** @type {number} */ offset,
                 /** @type {number} */ length)=>kept.read(components, offset, length);
         }
+        // The node itself is the system's side's: its spelled answer, which is kept here.
+        drive.peek = drive.stat;
         // The run's thread fetches a block meanwhile, so a wait here always ends.
         drive.placeOf = (/** @type {any[]} */ ...args)=>{
             const place = call('placeOf', args);

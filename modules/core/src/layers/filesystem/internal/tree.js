@@ -897,6 +897,14 @@ export function createOverlay({
         },
 
         /**
+         * What an open asks of a name, the node itself: `stat` spells out all there is.
+         *
+         * @param {string[]} components
+         * @returns {{ readonly path: string, readonly directory: boolean } | null}
+         */
+        peek: components=>find(components),
+
+        /**
          * @param {string[]} components
          * @returns {Entry | null}
          */

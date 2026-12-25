@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Disposition, SeekFrom, createFileTable } from './handles.js';
+import { Disposition, SeekFrom, createFileTable, createSharing } from './handles.js';
 import { createMemoryStore } from './memory-store.fixture.js';
 import { createOverlay } from './tree.js';
 
@@ -248,4 +248,22 @@ test('the report says which files a run read, and how much of each', ()=>{
     const entry = Object.entries(byPath).find(([path])=>path.endsWith('Data.BIN'));
     assert.ok(entry, 'the file that was read is named in the report');
     assert.equal(entry[1], '2 opens, 5 bytes');
+});
+
+test('a file renamed onto a name another\'s opens still go by keeps both files\' terms', ()=>{
+    const sharing = createSharing();
+    const terms = (/** @type {string} */ key, /** @type {boolean} */ write)=>({ key, path: key,
+        access: { read: true, write }, share: { read: true, write: false } });
+    const reader = sharing.admit(terms('c:b', false));
+    const writer = sharing.admit(terms('c:a', true));
+    sharing.moved?.({ tree: null, from: 'c:a', to: 'c:b', components: ['b'], path: 'C:\\b' });
+    assert.equal(sharing.isOpen('c:a'), false);
+    assert.throws(()=>sharing.admit(terms('c:b', false)), { code: 'SHARING_VIOLATION' });
+    sharing.release(writer);
+    const another = sharing.admit(terms('c:b', false));
+    sharing.release(reader);
+    sharing.release(reader);
+    assert.equal(sharing.isOpen('c:b'), true);
+    sharing.release(another);
+    assert.equal(sharing.isOpen('c:b'), false);
 });
