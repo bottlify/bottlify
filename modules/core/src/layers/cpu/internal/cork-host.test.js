@@ -1724,6 +1724,36 @@ async function flatHost(code, cork = {}, config = {}){
 // mov eax, [ebx]; hlt
 const READ = [0x8b, 0x03, 0xf4];
 
+test('a change of how code is made leaves its pages as ones no store wrote', async()=>{
+    const { h } = await flatHost(READ);
+    // Over a page's edge: test eax, eax; jz next; hlt, and next, on the page after: inc eax; hlt
+    const at = 0x24ff0, next = 0x25000;
+    h.writePhysical(at, Uint8Array.of(0x85, 0xc0, 0x74, next - at - 4, 0xf4));
+    h.writePhysical(next, Uint8Array.of(0x40, 0xf4));
+    const cork = h.cork();
+    // Run once, as a way never taken is left out of a region.
+    h.writeReg32('eax', 0);
+    h.writeReg32('eip', at);
+    h.runSlice(100);
+    assert.equal(h.readReg32('eax'), 1);
+    const translate = async()=>{
+        cork.noteHot(at, 0);
+        await cork.translatePending();
+    };
+    for (let change = 0; change < 4; change++)
+    {
+        await translate();
+        cork.runHoled();
+        await translate();
+        cork.runWhole();
+    }
+    await translate();
+    const record = cork.recordOf(cork.entryOf(at, 0));
+    assert.ok(record !== undefined && cork.recordOf(cork.entryOf(next, 0)) === record,
+        'a region runs on over the page\'s edge');
+    assert.equal(h.corkDiagnostics().invalidations, 0, 'nothing was written');
+});
+
 /**
  * A host with a page of the run's homes and one past them backed, a store translated.
  *
