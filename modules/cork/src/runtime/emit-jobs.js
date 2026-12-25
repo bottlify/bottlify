@@ -45,8 +45,9 @@ import { RECORD_ROOM, TRANSFER_CHECKS_VARIANT } from './cache.js';
 
 /**
  * `options`: what its functions were emitted under besides their regions, hashed (`optionsOf`);
- * `how`: of a relink, whence each job's function came: `taken`, or `emitted: ` and why.
- * @typedef {BuiltModule & { options: string, how?: string[] }} BuiltBatch
+ * `how`: of a relink, whence each job's function came: `taken`, or `emitted: ` and why;
+ * `roomGrew`: a region failed for want of room, which its translator has now (`growRust`).
+ * @typedef {BuiltModule & { options: string, how?: string[], roomGrew?: boolean }} BuiltBatch
  */
 
 /**
@@ -211,6 +212,10 @@ function emitJobs(emitRegion, count, jobAt, layout, features, options, replay = 
     };
     /** @type {import('./compiled-ahead.js').Body[]} */
     const bodies = [];
+    /** What the emitter is told of each region: one for them all.
+     * @type {NonNullable<Parameters<EmitRegion>[2]>} */
+    const told = { entryTop: 0, checked: false, copies: false, precision: undefined,
+        floats: false, frameFallback: 0, ownWindows: false };
     /** @param {number} index */
     const emit = index=>{
         options.progress?.(index);
@@ -236,9 +241,13 @@ function emitJobs(emitRegion, count, jobAt, layout, features, options, replay = 
             }
             else
             {
-                const told = { entryTop, checked: checked === true, copies: copies === true,
-                    precision, floats: floats === true, frameFallback: frameFallback || 0,
-                    ownWindows: ownWindows === true };
+                told.entryTop = entryTop;
+                told.checked = checked === true;
+                told.copies = copies === true;
+                told.precision = precision;
+                told.floats = floats === true;
+                told.frameFallback = frameFallback || 0;
+                told.ownWindows = ownWindows === true;
                 const apart = replay?.emit?.(index, context, told) ?? null;
                 const region = apart !== null ? null
                     : 'region' in job ? job.region : replay?.form(index);
@@ -254,7 +263,8 @@ function emitJobs(emitRegion, count, jobAt, layout, features, options, replay = 
                     /** @type {import('../region.js').Region} */ (region), told);
                 functionIndex = translation.functionIndex;
                 copiesIndex = translation.copiesIndex;
-                rows.emitted(index, translation);
+                translation.writeRow !== undefined ? translation.writeRow(rows, index)
+                    : rows.emitted(index, translation);
             }
             const exportName = exportNameOf(index);
             m.exportFunction(exportName, functionIndex);

@@ -148,6 +148,9 @@ function connection(emitting, send, loan = null){
     /** The trial emitter its runtime gave a place (`emitRust`), asked at its batches alone.
      * @type {ReturnType<typeof import('../emit-rust-told.js').rustEmitter> | null} */
     let rust = null;
+    /** Has it lie elsewhere, for a region found no room (`growRust`).
+     * @type {((place: { at: number, bytes: number }) => void) | null} */
+    let lay = null;
     /** The workspace its runtime gave (`placeWorkerWorkspace`).
      * @type {{ memory: WebAssembly.Memory, at: number, bytes: number } | null} */
     let workspace = null;
@@ -209,7 +212,11 @@ function connection(emitting, send, loan = null){
             }
             const { memory } = workspace;
             emitting.load().then(({ rustEmitter })=>{
-                rust = rustEmitter(memory, asked.at, { ...asked, room: asked.bytes });
+                lay = place=>{
+                    rust = rustEmitter(memory, place.at, { ...asked, room: place.bytes,
+                        module: rust?.rust.module });
+                };
+                lay(asked);
             }).catch(e=>console.error('cork: no emitter in Rust:', e)).then(loaded);
             return;
         }
@@ -258,6 +265,7 @@ function connection(emitting, send, loan = null){
                 throw new Error('cork: no workspace for this translator');
             }
             placeWorkerWorkspace(workspace.memory, workspace.at, workspace.bytes);
+            data.rust !== undefined && lay?.(data.rust);
             emitting.first(rust?.emitter ?? null);
             const asked = readRequest(words, data.record, setup.form);
             const forms = rust?.forms ? rust : null;

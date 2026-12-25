@@ -72,10 +72,16 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
     core::arch::wasm32::unreachable()
 }
 
-/// Leaves a region whose tables pass the room, from wherever that is met: JavaScript reads why.
+/// Leaves a region whose tables pass the room.
 #[cold]
 pub(crate) fn out_of_room() -> ! {
-    unsafe { (*addr_of_mut!(OUT))[0] = Why::Room as u32 };
+    leave(Why::Room)
+}
+
+/// Leaves a region from wherever it is being made: JavaScript reads why.
+#[cold]
+pub(crate) fn leave(why: Why) -> ! {
+    unsafe { (*addr_of_mut!(OUT))[0] = why as u32 };
     core::arch::wasm32::unreachable()
 }
 
@@ -94,6 +100,8 @@ pub enum Why {
     Shape = 4,
     /// A table past its room.
     Room = 5,
+    /// More ways out of a function than are noted (`EXITS_MOST`).
+    Ways = 6,
 }
 
 /// The answer's words, which JavaScript reads: why, the place it was refused

@@ -18,19 +18,23 @@ import { FrameFallback } from './emit/module.js';
 import { NONE_WRITTEN } from './wasm/encoder.js';
 import { Tables, mmuAt, pageFlagsAt, usedAt } from './runtime/layout.js';
 import { shutTo } from './runtime/pages.js';
+import { CLOSED, CUT, LABELS, PRIVATE } from './runtime/record-words.js';
 
 /** Contexts the Rust has no code for: each asks something of every access or call. */
 const LEFT = Object.freeze(['undo',
     'blockProfile', 'countTransfers', 'markBlocks', 'expansion']);
+/** The configuration's words of a region's own (`Config::of`): the module's next function, and the
+ * x87 top it is entered at. */
+const FIRST = 17, ENTRY_TOP = 22;
 /** What a function's words are, from the answer's sixteenth. */
 const FUNCTIONS = 16, FUNCTION_WORDS = 8;
 /** The last reason, for which a region is tried once more with tables three times over. */
 const ROOM = 'room', ROOMY = 1 << 15;
 const NO_COUNTS = new Map();
-const NO_LABELS = new Set();
 
 /** @typedef {import('./emit/region.js').ModuleContext} Context */
 /** @typedef {import('./region.js').Region} Region */
+/** @typedef {import('./emit/region.js').Translation} Translation */
 /** @typedef {NonNullable<Parameters<typeof import('./emit/region.js').emitRegion>[2]>}
  *     EmitOptions */
 
@@ -84,6 +88,68 @@ function layerOf({ op, operands, prefixes, helper, thunk }){
                     : prefixes.lock || /^(xchg|xadd|cmpxchg)/.test(op) ? 'locked' : '';
 }
 
+/** What the Rust answered of the region it emitted last, read where it lies: one a thread, good
+ * until the next is asked for: of a `Translation` what a batch reads (`emit-jobs.js`). */
+class Made {
+    /** @param {Uint32Array} words  the answer's @param {Uint32Array} view  the memory */
+    constructor(words, view){
+        this.words = words;
+        this.view = view;
+        this.functionIndex = 0;
+        this.copiesIndex = -1;
+        this.entryTop = 0;
+        /** Whether its transfers are checked, which its own labels are told for. */
+        this.checks = false;
+    }
+
+    get x87RelaxedReads(){ return this.words[37]; }
+
+    /** @returns {ReadonlyMap<string, number>} */
+    get relaxedReads(){
+        const { words, view } = this;
+        const from = words[12] >>> 2;
+        return words[13] === 0 ? NO_COUNTS
+            : new Map(Array.from({ length: words[13] }, (_, k)=>[
+                opcodeText(view[from + 2 * k]), view[from + 2 * k + 1]]));
+    }
+
+    #refused(){
+        const { words, view } = this;
+        return words[Answer.REFUSALS_LENGTH] === 0 ? NONE_REFUSED
+            : refusedOf(view, words[Answer.REFUSALS] >>> 2, words[Answer.REFUSALS_LENGTH]);
+    }
+
+    get unsupported(){ return this.#refused().unsupported; }
+    get refusals(){ return this.#refused().refusals; }
+
+    /** Its row, straight from the answer's words (`RowWriter.emitted`).
+     * @param {import('./runtime/batch-rows.js').RowWriter} rows @param {number} row */
+    writeRow(rows, row){
+        const { words, view } = this;
+        rows.begun(row, this.entryTop, words[Answer.INSTRUCTIONS]);
+        rows.pairsThere(LABELS, view, words[Answer.LABELS] >>> 2, words[Answer.LABELS_LENGTH] / 2);
+        const cut = words[34] >>> 2, pairs = words[32] >>> 2;
+        for (let k = 0; k < words[35]; k++)
+        {
+            rows.once(CUT, view[cut + k]);
+        }
+        for (let k = 0; k < words[33]; k += 2)
+        {
+            rows.once(CUT, view[pairs + k]);
+        }
+        for (let k = 1; k < words[33]; k += 2)
+        {
+            view[pairs + k] !== 0xffffffff && rows.once(CLOSED, view[pairs + k]);
+        }
+        const apart = this.checks ? words[Answer.PRIVATE_LENGTH] : 0;
+        apart > 0 && rows.pairsThere(PRIVATE, view, words[Answer.PRIVATE] >>> 2, apart / 2);
+        if (words[Answer.REFUSALS_LENGTH] + words[13] + words[37] > 0)
+        {
+            rows.counted(row, this);
+        }
+    }
+}
+
 /**
  * The Rust as the emitter a thread asks first (`emitFirstBy`), and what came of it.
  * @param {typeof import('./emit-rust-told.js').tellRegion | null} tell  for one formed here
@@ -106,48 +172,67 @@ export function rustEmitterBy(tell, memory, place, { room, module, counts = fals
     /** @param {Map<string, number>} map @param {string} name */
     const note = (map, name)=>map.set(name, (map.get(name) ?? 0) + 1);
 
+    const answer = new Made(words, view);
+    /** The module whose configuration the words are, and whether by the frame table (`tabled`). */
+    let configured = /** @type {any} */ (null), byTable = false;
+    /** The flags of a region's own. */
+    let common = 0;
     /** @param {any} context @param {EmitOptions} options */
     const configure = (context, options)=>{
         const { frameFallback = 0, entryTop = 0, checked, precision = context.wide ? 'wide'
             : context.narrow ? 'narrow' : 'mixed' } = options;
         const tabled = context.flat === true && (frameFallback & FrameFallback.TABLE) !== 0;
-        const flat = context.flat === true && !tabled;
-        const layout = tabled ? context.given : context.layout;
-        const placed = layout.placed === true;
-        const { math } = context;
-        const topology = topologyOf(layout);
-        view.set([(flat ? 1 : 0) | (context.hash ? 2 : 0) | (context.looseStacks ? 4 : 0)
-            | (!flat && context.given.runBase !== undefined ? 8 : 0) | (placed ? 16 : 0)
-            | (frameFallback & FrameFallback.STACK ? 32 : 0)
-            | (frameFallback & FrameFallback.FIXED ? 64 : 0) | (context.moved === true ? 128 : 0)
+        if (context !== configured || tabled !== byTable)
+        {
+            configureModule(context, tabled);
+            configured = context;
+            byTable = tabled;
+        }
+        view[config] = common | (frameFallback & FrameFallback.STACK ? 32 : 0)
+            | (frameFallback & FrameFallback.FIXED ? 64 : 0)
             | (checked ? 256 : 0) | (precision === 'wide' ? 512 : 0)
             | (precision === 'narrow' ? 1024 : 0)
-            | (context.features.defaultNaNNegative ? 0 : 2048)
             | (precision === 'narrow' && options.floats ? 4096 : 0)
+            | (frameFallback & FrameFallback.CLOSED ? 1 << 24 : 0)
+            | (options.ownWindows === true ? 1 << 25 : 0);
+        view[config + FIRST] = context.m.nextFunction;
+        view[config + ENTRY_TOP] = entryTop;
+    };
+
+    /** The words a module's regions have in common. @param {any} context
+     * @param {boolean} tabled  regions of a flat module that read the frame table */
+    const configureModule = (context, tabled)=>{
+        const flat = context.flat === true && !tabled;
+        const layout = tabled ? context.given : context.layout;
+        const { math } = context;
+        const topology = topologyOf(layout);
+        common = (flat ? 1 : 0) | (context.hash ? 2 : 0) | (context.looseStacks ? 4 : 0)
+            | (!flat && context.given.runBase !== undefined ? 8 : 0)
+            | (layout.placed === true ? 16 : 0) | (context.moved === true ? 128 : 0)
+            | (context.features.defaultNaNNegative ? 0 : 2048)
             | (context.atomic === true ? 8192 : 0) | (context.features.tailCalls ? 16384 : 0)
             | (context.checkReads === true ? 1 << 16 : 0)
             | (context.watchWrites === true ? 1 << 17 : 0) | (layout.shared === true ? 1 << 18 : 0)
             | (context.features.armHost === true ? 1 << 19 : 0)
             | (context.features.armHost ?? !context.features.defaultNaNNegative ? 1 << 20 : 0)
-            | (frameFallback & FrameFallback.CLOSED ? 1 << 24 : 0)
-            | (options.ownWindows === true ? 1 << 25 : 0) | leftOut(context.leaveOut)
-            | (context.precise === true ? 1 << 29 : 0),
-        layout.ramBase, layout.ramSize, pageFlagsAt(layout), mmuAt(layout), usedAt(layout),
-        layout.tables + Tables.STALE_LOW, layout.regs, (layout.runTop ?? 0) - layout.regs,
-        context.stateBase ?? 0, context.tablesBase ?? 0, context.materialise, context.codeHit,
-        context.spanHit, context.windowHit, context.transfer ?? 0, context.guestCall ?? 0,
-        context.m.nextFunction, tabled ? shutTo(layout, false) : context.shut, context.entered,
-        context.sampledCall ?? 0, context.profileCalls ? layout.callProfile : 0,
-        entryTop, context.f80ToF64, context.f64ToF80, context.f64ToBcd, context.round,
-        context.remainder, math.sin, math.cos, math.tan, math.atan2, math.exp2m1, math.log2,
-        math.log1p, context.trapPort ?? 0,
-        context.trap ?? 0xffffffff, context.rdtsc,
-        layout.interrupt === undefined ? 0 : layout.interrupt - layout.regs,
-        context.frameEntry, layout.lockWord ?? 0, context.check?.hook ?? 0,
-        context.check?.caller ?? 0, math.libm, context.x87Invalid,
-        topology.processors | topology.processor << 8,
-        layout.apic !== undefined ? layout.apic - layout.regs
-            : context.stateBase !== undefined ? 0xffffffff : 0],
+            | leftOut(context.leaveOut) | (context.precise === true ? 1 << 29 : 0);
+        view.set([common,
+            layout.ramBase, layout.ramSize, pageFlagsAt(layout), mmuAt(layout), usedAt(layout),
+            layout.tables + Tables.STALE_LOW, layout.regs, (layout.runTop ?? 0) - layout.regs,
+            context.stateBase ?? 0, context.tablesBase ?? 0, context.materialise, context.codeHit,
+            context.spanHit, context.windowHit, context.transfer ?? 0, context.guestCall ?? 0,
+            0, tabled ? shutTo(layout, false) : context.shut, context.entered,
+            context.sampledCall ?? 0, context.profileCalls ? layout.callProfile : 0,
+            0, context.f80ToF64, context.f64ToF80, context.f64ToBcd, context.round,
+            context.remainder, math.sin, math.cos, math.tan, math.atan2, math.exp2m1, math.log2,
+            math.log1p, context.trapPort ?? 0,
+            context.trap ?? 0xffffffff, context.rdtsc,
+            layout.interrupt === undefined ? 0 : layout.interrupt - layout.regs,
+            context.frameEntry, layout.lockWord ?? 0, context.check?.hook ?? 0,
+            context.check?.caller ?? 0, math.libm, context.x87Invalid,
+            topology.processors | topology.processor << 8,
+            layout.apic !== undefined ? layout.apic - layout.regs
+                : context.stateBase !== undefined ? 0xffffffff : 0],
         config);
     };
 
@@ -229,32 +314,11 @@ export function rustEmitterBy(tell, memory, place, { room, module, counts = fals
         const functionIndex = two && inHash ? m.reserveFunction(context.regionType) : -1;
         const copiesIndex = two ? take(context, 0, undefined) : -1;
         const own = take(context, two ? 1 : 0, functionIndex < 0 ? undefined : functionIndex);
-        const labels = listed(view, words[Answer.LABELS] >>> 2, words[Answer.LABELS_LENGTH]);
-        const relaxed = words[12] >>> 2;
-        const cut = words[33] + words[35] === 0 ? NO_LABELS : new Set(view.subarray(
-            words[34] >>> 2, (words[34] >>> 2) + words[35]));
-        const closed = words[33] === 0 ? NO_LABELS : new Set();
-        for (let k = 0; k < words[33]; k += 2)
-        {
-            const pair = (words[32] >>> 2) + k;
-            cut.add(view[pair]);
-            if (view[pair + 1] !== 0xffffffff)
-            {
-                closed.add(view[pair + 1]);
-            }
-        }
-        const { unsupported, refusals } = words[Answer.REFUSALS_LENGTH] === 0 ? NONE_REFUSED
-            : refusedOf(view, words[Answer.REFUSALS] >>> 2, words[Answer.REFUSALS_LENGTH]);
-        const apart = context.check === undefined ? 0 : words[Answer.PRIVATE_LENGTH];
-        return { functionIndex: own, copiesIndex, labels, unsupported, refusals,
-            ...apart > 0 ? { privateLabels: listed(view, words[Answer.PRIVATE] >>> 2, apart) } : {},
-            relaxedReads: words[13] === 0 ? NO_COUNTS
-                : new Map(Array.from({ length: words[13] }, (_, k)=>[
-                    opcodeText(view[relaxed + 2 * k]), view[relaxed + 2 * k + 1]])),
-            instructions: words[Answer.INSTRUCTIONS], cut, closed, entryTop,
-            loops: words[Answer.LOOPS], x87Guards: words[36],
-            x87RelaxedReads: words[37], fusedCompares: words[Answer.FUSED],
-            folds: words[Answer.FOLDS], stackProofs: words[Answer.STACK_PROOFS] | 0 };
+        answer.functionIndex = own;
+        answer.copiesIndex = copiesIndex;
+        answer.entryTop = entryTop;
+        answer.checks = context.check !== undefined;
+        return answer;
     };
 
     const former = createRustFormer(rust, told.formed, why=>{
@@ -263,7 +327,7 @@ export function rustEmitterBy(tell, memory, place, { room, module, counts = fals
     });
 
     /** @param {any} context @param {Region | null} region @param {number} length  of its code
-     * @param {EmitOptions} options */
+     * @param {EmitOptions} options @returns {Translation | null} */
     const counted = (context, region, length, options)=>{
         const began = performance.now();
         const made = counts ? 'counted' : emit(context, region, options);
@@ -276,7 +340,7 @@ export function rustEmitterBy(tell, memory, place, { room, module, counts = fals
         told.taken.regions++;
         told.taken.bytes += length;
         told.taken.ms += performance.now() - began;
-        return made;
+        return /** @type {Translation} */ (/** @type {unknown} */ (made));
     };
 
     /** @type {import('./emit/region.js').Emitter} */

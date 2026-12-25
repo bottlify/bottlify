@@ -9,10 +9,12 @@
  * tell it with their batches and a runtime adds it up.
  */
 
-/** The bytes a worker's emitter lies in, touched as far as a region needs, and the least given:
- * 200 KB are its own, its tables up to 544 KB for a region of the corpus, 5.5 MB for one of 4,800
- * instructions. At 1 MB Doom 3 left 150 regions, at 4 none (2026-12-25). */
-export const RUST_BYTES = 8 << 20, RUST_LEAST = 1 << 20;
+/** The bytes a worker's emitter lies in at first, and the most. They are the program's memory, so a
+ * worker has twice as many only once a region found no room (`growRust`): 200 KB are its own, its
+ * tables take up to 544 KB for a region of the corpus and 5.5 MB for one of 4,800 instructions. */
+export const RUST_BYTES = 1 << 20, RUST_MOST = 8 << 20;
+/** Why a region was left for want of room (`WHY` of `emit-rust.js`). */
+export const NO_ROOM = 'room';
 
 /** Where a worker's emitter lies and how it is asked (`rustEmitter`).
  * @typedef {{ at: number, bytes: number, counts: boolean, layers: boolean,
@@ -21,7 +23,7 @@ export const RUST_BYTES = 8 << 20, RUST_LEAST = 1 << 20;
 const none = ()=>({ regions: 0, bytes: 0, ms: 0 });
 /** By emitter its regions, their code's bytes and the time, and the same of the forming in Rust;
  * by why, and by the layers a region lacks, how many the Rust left. */
-export const noEmitters = ()=>({ taken: none(), left: none(), formed: none(),
+export const noEmitters = ()=>({ taken: none(), left: none(), formed: none(), grown: 0,
     why: /** @type {Record<string, number>} */ ({}),
     layers: /** @type {Record<string, number>} */ ({}) });
 

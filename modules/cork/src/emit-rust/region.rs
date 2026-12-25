@@ -2483,6 +2483,9 @@ impl<'a> Emitter<'a> {
             },
         };
         let zeroed = if emptied { RECORD_BITS as u16 } else { 0 };
+        if self.points.n == POINTS_MOST {
+            crate::leave(Why::Ways);
+        }
         self.points.push(Point { must: point.must | zeroed, ..point }) as i32
     }
 
@@ -4380,6 +4383,9 @@ impl<'a> Emitter<'a> {
         let point = if self.comes_back { self.note_point(Stores::Way, emptied) } else { -1 };
         let at = self.b.place() as u32;
         let depth = self.depth_of(name::OUT);
+        if self.exits.n == EXITS_MOST {
+            crate::leave(Why::Ways);
+        }
         let row = self.exits.push(Out { at, depth, code, emptied, point, entry: 0, link: 0 });
         self.deferred.push((at, Fix::Exit(row as u32)));
     }
