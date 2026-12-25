@@ -18,7 +18,7 @@ import { placeTestWorkspace } from '../testing/workspace.fixture.js';
 
 before(placeTestWorkspace);
 
-/** Regions the Rust takes, `inc eax; ret` and a loop, and one it leaves, `fbld; ret`. */
+/** Regions the Rust takes, `inc eax; ret` and a loop, and one it leaves, `fbld [eax]; ret`. */
 const CODE = [[0x40, 0xc3], [0x49, 0x75, 0xfd, 0xc3], [0xdf, 0x20, 0xc3]];
 
 test('a worker given the emitter in Rust answers the same module, and what each emitted',

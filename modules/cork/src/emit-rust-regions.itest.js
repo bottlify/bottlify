@@ -20,7 +20,7 @@ import { emitFirstBy } from './emit/region.js';
 import { formRegion } from './region.js';
 import { emitBatch } from './runtime/emit-built.js';
 import { batchOptions, LEAST, memory, SETS } from './testing/emit-rust.fixture.js';
-import { VECTOR_OPS, integerProgram } from './testing/integer-programs.js';
+import { MMX_OPS, VECTOR_OPS, integerProgram } from './testing/integer-programs.js';
 import { placeTestWorkspace } from './testing/workspace.fixture.js';
 
 /** Regions a batch, as one of a loading program has. */
@@ -30,6 +30,8 @@ const SEEDS = 200;
 const X87_SEEDS = 1500;
 /** Programs with SSE's: enough that each operation is met. */
 const SIMD_SEEDS = 3000;
+/** Programs with MMX's. */
+const MMX_SEEDS = 2000;
 
 before(placeTestWorkspace);
 
@@ -252,4 +254,31 @@ test('seeded SSE programs, on hosts of either NaN and either kind: every one tak
     emitFirstBy(null);
     sameByRust(asked, asked.map(emit=>emit()));
     assert.deepEqual(VECTOR_OPS.filter(op=>!met.has(op)), []);
+});
+
+test('seeded MMX programs, alone and beside the x87\'s and SSE\'s: every one taken, the same', ()=>{
+    const sets = SEEDED.map(batchOptions);
+    const met = new Set();
+    let both = 0;
+    const asked = Array.from({ length: MMX_SEEDS }, (_, seed)=>{
+        // Few beside much x87 code: an `emms` with no MMX register in the region.
+        const code = integerProgram(seed + 1, undefined, [0, 0.3, 0.75][seed % 3],
+            seed % 4 === 0 ? 0.2 : 0, seed % 5 === 0 ? 0.3 : 0, [0.3, 0.6, 0.06][seed % 3]);
+        const region = formRegion(address=>code[address - 0x80000] ?? 0xf4, 0x80000);
+        const all = region.blocks.flatMap(({ instructions })=>instructions);
+        all.forEach(({ op })=>met.add(op));
+        both += Number(all.some(({ op })=>/^f/.test(op))
+            && all.some(({ operands })=>operands.some(({ kind })=>kind === 'mm')));
+        const { layout, features, options, job } = sets[seed % sets.length];
+        return ()=>{
+            const { module, rows, bodies } = emitBatch([{ region, ...job, copies: seed % 2 === 0,
+                entryTop: (seed >> 1) % 8, checked: seed % 5 < 2, floats: true,
+                precision: seed % 2 ? 'narrow' : 'mixed' }], layout, features, options);
+            return { module: Buffer.from(module), rows: structuredClone(rows), bodies };
+        };
+    });
+    emitFirstBy(null);
+    sameByRust(asked, asked.map(emit=>emit()));
+    assert.deepEqual(MMX_OPS.filter(op=>!met.has(op)), []);
+    assert.ok(both > MMX_SEEDS / 4, `${both} programs with both of the registers' views`);
 });

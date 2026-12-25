@@ -9,8 +9,9 @@
 //! the empty mask left unwritten while they are known, a way out's and an edge's moves.
 //!
 //! Compiled for single precision its arithmetic may be in floats (`Singles`), where what comes
-//! out is what the processor makes. Left to the other emitter: exact exceptions (`precise`) and
-//! MMX in the same region.
+//! out is what the processor makes. A region with MMX in it (`mixed`) keeps the registers' two
+//! views, a double and an i64, equal at every write. Left to the other emitter: exact
+//! exceptions (`precise`).
 
 use crate::arena::{Arena, T};
 use crate::body::{op, Access, EMPTY, F32, F64, I32, I64, LOAD, LOAD_16U, LOAD_I64, STORE, STORE_16,
@@ -168,6 +169,9 @@ pub struct X87State {
     pub plan: Option<Analysis>,
     /// The first of the eight registers' locals; three scratch ones and a compare's two follow.
     base: u32,
+    /// With MMX in the region, the registers its instructions wrote last, a bit each: the code
+    /// reads it nowhere, but it is in the bytes both emitters write.
+    form: u32,
     /// The local of the exact quadwords' marks as the code runs, or -1, and the quadwords'.
     marks: i32,
     shadow: u32,
@@ -199,7 +203,7 @@ impl X87State {
     /// Of a region planned so, no function of it begun.
     pub fn of(plan: Option<Analysis>) -> Self {
         X87State {
-            active: plan.is_some(), plan, base: 0, marks: -1, shadow: 0, precision_in: T::none(),
+            active: plan.is_some(), plan, base: 0, form: 0, marks: -1, shadow: 0, precision_in: T::none(),
             carried: T::none(), current: NO_STATE, landed: NO_STATE, stack: NOTHING,
             known: UNKNOWN, checked_precision: -1, exact: 0, exact_nan: 0, compare: None,
             singles: NO_SINGLES, single: [-1; 8], float_scratch: [-1; 3], floats_in: T::none(),
@@ -286,7 +290,13 @@ const LOADED_REACH: usize = 16;
 /// took it or wrote its register over: the processor quiets a signalling NaN as it loads it.
 fn loaded_leaves(code: &[Ins], at: usize, mut state: State, held: i32) -> bool {
     let mine = 1 << held;
-    for next in code.iter().skip(at + 1).take(LOADED_REACH).filter(|one| is_x87(one)) {
+    for next in code.iter().skip(at + 1).take(LOADED_REACH) {
+        if next.mmx {
+            return true;
+        }
+        if !is_x87(next) {
+            continue;
+        }
         let (dst, src) = (&next.ops[0], &next.ops[1]);
         let top = is_in(mine, state, 0);
         let into = if dst.kind == ST { dst.reg as i32 } else { 0 };
@@ -332,12 +342,15 @@ impl Emitter<'_> {
         };
         self.x87.base = self.new_local(F64);
         (1..13).for_each(|_| { self.new_local(F64); });
+        if self.mixed() {
+            self.x87.form = self.new_local(I32);
+        }
         if plan.facts.exact {
             self.x87.marks = self.new_local(I32) as i32;
             self.x87.shadow = self.new_local(I64);
             (1..8).for_each(|_| { self.new_local(I64); });
         }
-        if self.cfg.floats {
+        if self.cfg.floats && !self.mixed() {
             let (region, edges, returns) = (self.region, self.layout.edges, self.returns);
             self.x87.floats_in = plan_floats(self.arena, &region, &edges, &returns, &plan);
         }
@@ -348,9 +361,11 @@ impl Emitter<'_> {
         if self.cfg.wide || self.cfg.narrow {
             let (region, index) = (self.region, self.layout.edges.original);
             self.x87.precision_in =
-                plan_precision(self.arena, &region, &index, &plan, self.cfg.hash);
+                plan_precision(self.arena, &region, &index, &plan, self.comes_back);
         }
-        self.x87.carried = plan_carried(self.arena, &plan);
+        if !self.mixed() {
+            self.x87.carried = plan_carried(self.arena, &plan);
+        }
     }
 
     fn x87_plan(&self) -> Analysis {
@@ -411,20 +426,24 @@ impl Emitter<'_> {
         self.load_word(CONTROL);
         self.b.set(local::X87_CONTROL);
         self.b.i32(0).set(local::X87_DIRTY);
+        if self.mixed() {
+            // All of them, an empty one too: MMX holds the whole stack.
+            self.b.i32(0).set(self.x87.form);
+            self.load_doubles(|_| true);
+        }
+    }
+
+    /// Whether the region has both the x87's instructions and MMX's.
+    pub fn mixed(&self) -> bool {
+        self.x87.active && self.mmx.any()
     }
 
     /// Loads the registers `named` answers for, each of which the function uses.
     pub fn x87_load(&mut self, named: impl Fn(u32) -> bool) {
-        if !self.x87.active {
+        if !self.x87.active || self.mixed() {
             return;
         }
-        for k in 0..8 {
-            let register = self.x87.base + k;
-            if named(register) {
-                let offset = self.cfg.state + REGISTERS + 16 * k;
-                self.push_state().at(LOAD_F64, offset).set(register);
-            }
-        }
+        self.load_doubles(named);
         if self.x87.marks >= 0 {
             self.load_word(EXACT);
             self.b.set(self.x87.marks as u32);
@@ -432,6 +451,16 @@ impl Emitter<'_> {
                 let offset = self.cfg.state + REGISTERS + 16 * k + 8;
                 let shadow = self.x87.shadow + k;
                 self.push_state().at(LOAD_I64, offset).set(shadow);
+            }
+        }
+    }
+
+    fn load_doubles(&mut self, named: impl Fn(u32) -> bool) {
+        for k in 0..8 {
+            let register = self.x87.base + k;
+            if named(register) {
+                let offset = self.cfg.state + REGISTERS + 16 * k;
+                self.push_state().at(LOAD_F64, offset).set(register);
             }
         }
     }
@@ -909,7 +938,11 @@ impl Emitter<'_> {
             self.block_retired += 1;
             self.x87.checked_precision = block;
         }
-        let safe = mask_safe(one.op);
+        let mixed = self.mixed();
+        if mixed {
+            self.x87.stack = NOTHING;
+        }
+        let safe = mask_safe(one.op) && !mixed;
         if !safe || self.x87.known.block != block {
             self.x87_flush(true, 0, false);
             self.x87.known = Known { block, top: top_of(state), ..UNKNOWN };
@@ -917,7 +950,7 @@ impl Emitter<'_> {
         if self.x87.singles.block != block {
             self.x87.singles = Singles { block, ..NO_SINGLES };
         }
-        let in_floats = self.cfg.floats && takes_floats(&one, state, self.x87.singles.floats);
+        let in_floats = self.cfg.floats && !mixed && takes_floats(&one, state, self.x87.singles.floats);
         if !in_floats && !matches!(one.op, FXCH | FWAIT | FNOP | FNSTSW | FNSTCW | FLDCW) {
             self.leave_floats();
         }
@@ -1169,6 +1202,7 @@ impl Emitter<'_> {
                     self.b.get(from);
                     self.or_indefinite(cx);
                     self.b.set(to);
+                    self.wrote(cx, i);
                     self.mark_register(cx, cx.top() + i, true);
                     self.copy_exact(cx, cx.local(0), cx.local(i));
                 } else {
@@ -1200,7 +1234,10 @@ impl Emitter<'_> {
                 self.pop(cx);
             }
             // The tracker relabels the two registers' locals, which costs no code.
-            FXCH => self.guard(cx, true),
+            FXCH => {
+                self.guard(cx, true);
+                self.exchange_views(cx, src.reg as i32);
+            }
             FFREE | FFREEP => {
                 let k = (cx.top() + dst.reg as i32) & 7;
                 self.b.get(local::X87_EMPTY).i32(1 << k).op(op::OR).set(local::X87_EMPTY);
@@ -1218,6 +1255,7 @@ impl Emitter<'_> {
                 self.b.get(top).op(if one.op == FABS { f64s::ABS } else { f64s::NEG });
                 self.or_indefinite(cx);
                 self.b.set(top);
+                self.wrote(cx, 0);
             }
             FSQRT => {
                 self.guard(cx, false);
@@ -1230,6 +1268,7 @@ impl Emitter<'_> {
                 self.by_precision();
                 self.or_indefinite(cx);
                 self.b.set(top);
+                self.wrote(cx, 0);
             }
             FLDCW => {
                 let word = if one.n > 1 { src } else { dst };
@@ -1246,6 +1285,7 @@ impl Emitter<'_> {
                 self.host_nan(top, None);
                 self.or_indefinite(cx);
                 self.b.set(top);
+                self.wrote(cx, 0);
             }
             FSCALE => self.scale(cx),
             FXTRACT => self.extract(cx),
@@ -1264,6 +1304,7 @@ impl Emitter<'_> {
                 }
                 self.or_indefinite(cx);
                 self.b.set(to);
+                self.wrote(cx, two as i32);
                 self.pop_times(cx, two as i32);
             }
             FYL2X | FYL2XP1 => {
@@ -1285,6 +1326,7 @@ impl Emitter<'_> {
                 self.own_nan(other, Some(spare));
                 self.or_indefinite(cx);
                 self.b.set(other);
+                self.wrote(cx, 1);
                 self.pop_times(cx, 1);
             }
             FPREM | FPREM1 => self.remainder(cx),
@@ -1319,6 +1361,7 @@ impl Emitter<'_> {
                 self.b.op(op::SELECT);
                 self.or_indefinite(cx);
                 self.b.set(top);
+                self.wrote(cx, 0);
                 if !cx.clear {
                     self.mark_register(cx, cx.top(), true);
                 }
@@ -1422,6 +1465,7 @@ impl Emitter<'_> {
             self.placed_address();
             let register = self.x87.base + slot_of(cx.state, k) as u32;
             self.b.call(self.cfg.f80_to_f64).set(register);
+            self.sync_mm(cx.state, k);
         }
         self.b.i32(0xff).set(local::X87_DIRTY);
     }
@@ -1462,6 +1506,7 @@ impl Emitter<'_> {
         self.host_nan(mine, Some(theirs));
         self.or_indefinite(cx);
         self.b.set(into);
+        self.wrote(cx, target_of(&one));
         self.pop(cx);
     }
 
@@ -1661,6 +1706,7 @@ impl Emitter<'_> {
         self.own_nan(top, Some(by));
         self.or_indefinite(cx);
         self.b.set(top);
+        self.wrote(cx, 0);
     }
 
     fn extract(&mut self, cx: &mut Form) {
@@ -1702,6 +1748,7 @@ impl Emitter<'_> {
         self.b.get(exponent);
         self.or_indefinite(cx);
         self.b.set(top);
+        self.wrote(cx, 0);
         self.b.get(value);
         self.push_checked(cx);
     }
@@ -1725,6 +1772,7 @@ impl Emitter<'_> {
             _ => math::SIN,
         };
         self.b.get(value).call(self.cfg.math[first]).set(top);
+        self.wrote(cx, 0);
         if pushes {
             if one.op == FSINCOS {
                 self.b.get(value).call(self.cfg.math[math::COS]);
@@ -1742,6 +1790,7 @@ impl Emitter<'_> {
         self.host_nan(top, None);
         self.or_indefinite(cx);
         self.b.tee(value).set(top);
+        self.wrote(cx, 0);
         if pushes {
             self.b.get(value);
             self.push_top(cx);
@@ -1797,6 +1846,7 @@ impl Emitter<'_> {
         self.b.get(local::X87_STATUS).i32(!status::CONDITION).op(op::AND).get(local::T0)
             .op(op::OR).set(local::X87_STATUS);
         self.close();
+        self.wrote(cx, 0);
     }
 
     /// Whether a local's double is a signalling NaN.
@@ -1979,6 +2029,71 @@ impl Emitter<'_> {
         known.empty = if full { known.empty & !bit } else { known.empty | bit };
     }
 
+    /// ST(i) was written: with MMX in the region it is marked, and its other view made the same.
+    fn wrote(&mut self, cx: &Form, i: i32) {
+        if self.mixed() {
+            let physical = (cx.top() + i) & 7;
+            self.b.get(local::X87_DIRTY).i32(1 << physical).op(op::OR).set(local::X87_DIRTY);
+            self.sync_mm(cx.state, physical);
+        }
+    }
+
+    /// Makes a physical register's MMX view its double's bits.
+    fn sync_mm(&mut self, state: State, physical: i32) {
+        if self.mixed() {
+            let register = self.x87.base + slot_of(state, physical) as u32;
+            let (view, form) = (self.mmx.local(physical), self.x87.form);
+            self.b.get(register).op(f64s::BITS).set(view);
+            self.b.get(form).i32(!(1 << physical)).op(op::AND).set(form);
+        }
+    }
+
+    /// Makes a physical register's double the bits an MMX instruction has just written.
+    pub fn sync_double(&mut self, physical: i32) {
+        if !self.mixed() || self.x87.current < 0 {
+            return;
+        }
+        let register = self.x87.base + slot_of(self.x87.current, physical) as u32;
+        let (view, form) = (self.mmx.local(physical), self.x87.form);
+        self.b.get(view).op(f64s::FROM_BITS).set(register);
+        self.b.get(form).i32(1 << physical).op(op::OR).set(form);
+    }
+
+    /// Before the stack is put in the MMX state, or out of it: what the block knows written.
+    pub fn x87_forget(&mut self) {
+        self.write_singles();
+        self.x87.singles = NO_SINGLES;
+        self.x87_flush(true, 0, false);
+        self.x87.known.block = -1;
+        self.x87.stack = NOTHING;
+        self.x87.exact = 0;
+        self.x87.exact_nan = 0;
+    }
+
+    /// The stack as an MMX instruction leaves it: its top at zero, the registers where they are.
+    pub fn x87_top_zero(&mut self) {
+        if self.x87.current >= 0 {
+            self.x87.current = with_top(self.x87.current, 0);
+        }
+    }
+
+    /// An exchange with MMX in the region: the two registers' other views change places too.
+    fn exchange_views(&mut self, cx: &Form, i: i32) {
+        if !self.mixed() {
+            return;
+        }
+        let (a, c) = (cx.top(), (cx.top() + i) & 7);
+        let (first, other, form) = (self.mmx.local(a), self.mmx.local(c), self.x87.form);
+        let both = 1 << a | 1 << c;
+        self.b.get(local::X87_DIRTY).i32(both).op(op::OR).set(local::X87_DIRTY);
+        self.b.get(first).set(local::T64).get(other).set(first).get(local::T64).set(other);
+        for (at, into) in [(a, local::T1), (c, local::T2)] {
+            self.b.get(form).i32(at).op(op::SHR_U).i32(1).op(op::AND).set(into);
+        }
+        self.b.get(form).i32(!both).op(op::AND).get(local::T1).i32(c).op(op::SHL).op(op::OR)
+            .get(local::T2).i32(a).op(op::SHL).op(op::OR).set(form);
+    }
+
     fn set_top(&mut self, cx: &Form, top: i32) {
         if cx.safe {
             self.x87.known.top = top & 7;
@@ -1993,6 +2108,7 @@ impl Emitter<'_> {
         let into = self.st(cx, -1);
         self.b.set(into);
         self.mark_register(cx, cx.top() - 1, true);
+        self.wrote(cx, -1);
         self.set_top(cx, cx.top() - 1);
     }
 
@@ -2047,7 +2163,8 @@ impl Emitter<'_> {
         if !cx.safe {
             self.x87.known.block = -1;
         }
-        self.x87.stack = advance(self.x87.stack, &cx.used, cx.top());
+        self.x87.stack = if self.mixed() { NOTHING }
+            else { advance(self.x87.stack, &cx.used, cx.top()) };
         if self.x87.marks < 0 {
             return;
         }
@@ -2128,6 +2245,7 @@ impl Emitter<'_> {
                 self.indefinite();
                 let register = self.st(cx, i);
                 self.b.set(register);
+                self.sync_mm(cx.state, (top + i) & 7);
                 self.close();
             }
         }
@@ -2227,11 +2345,13 @@ pub mod math {
 }
 
 /// The plan of a region's x87, where it has any.
-pub fn plan_of(arena: &mut Arena, region: &Region, cfg: &Config) -> Option<Analysis> {
+pub fn plan_of(arena: &mut Arena, region: &Region, cfg: &Config, comes_back: bool)
+    -> Option<Analysis>
+{
     let facts = facts_of(region);
     facts.active.then(|| {
         // Of the blocks in the order they are written.
         let index = Index::over(arena, region.blocks);
-        analyse(arena, region, &index, facts, cfg.entry_top as i32, cfg.checked, cfg.hash)
+        analyse(arena, region, &index, facts, cfg.entry_top as i32, cfg.checked, comes_back)
     })
 }

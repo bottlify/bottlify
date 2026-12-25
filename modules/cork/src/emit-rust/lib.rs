@@ -28,6 +28,7 @@ mod form;
 mod integer;
 mod locked;
 mod memory;
+mod mmx;
 mod module;
 mod packed;
 mod plan;

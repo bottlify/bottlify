@@ -232,7 +232,7 @@ fn register(index: u32, size: u8) -> Operand {
 pub fn decode<R: FnMut(u32) -> u8>(read: &mut R, eip: u32) -> Decoded {
     let mut c = Cursor { read, from: eip, at: eip, long: false, modrm: -1 };
     let (mut lock, mut rep, mut repne, mut narrow, mut near) = (false, false, false, false, false);
-    let (mut segment, mut fs) = (false, false);
+    let (mut segment, mut fs, mut told) = (false, false, false);
     let mut opcode = c.next();
     loop {
         match opcode {
@@ -241,8 +241,8 @@ pub fn decode<R: FnMut(u32) -> u8>(read: &mut R, eip: u32) -> Decoded {
             0xf0 => lock = true,
             0xf2 => (repne, rep) = (true, false),
             0xf3 => (rep, repne) = (true, false),
-            0x26 | 0x2e | 0x36 | 0x3e => (segment, fs) = (false, false),
-            0x64 | 0x65 => (segment, fs) = (opcode == 0x65, opcode == 0x64),
+            0x26 | 0x2e | 0x36 | 0x3e => (segment, fs, told) = (false, false, true),
+            0x64 | 0x65 => (segment, fs, told) = (opcode == 0x65, opcode == 0x64, true),
             _ => break,
         }
         if c.long {
@@ -311,7 +311,8 @@ pub fn decode<R: FnMut(u32) -> u8>(read: &mut R, eip: u32) -> Decoded {
     let mut memory = false;
     let mut mmx = text == 0x177;
     let mut main = 0;
-    let mut odd = near || repne;
+    // Its store is at edi, in a segment no operand tells.
+    let mut odd = near || repne || row.op == MASKMOVQ && told;
     for k in 0..row.n as usize {
         let form = row.forms[k];
         let size = sized(form);
