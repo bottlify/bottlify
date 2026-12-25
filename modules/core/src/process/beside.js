@@ -741,7 +741,7 @@ export function processesBeside(deps){
     };
 
     /** The code the last of the run's processes beside another exited with. */
-    let lastBesideCode = 0;
+    let lastBesideCode = /** @type {number | null} */ (null);
     /**
      * Tells the pacing the run shares how many machines take turns on this
      * thread: one of several may not block the thread to wait, which would
@@ -1001,7 +1001,8 @@ export function processesBeside(deps){
      * @param {any} parent @param {any} request
      */
     const startBeside = (parent, request)=>{
-        if (inWorker())
+        // A child it debugs stays beside it, where its events reach it.
+        if (inWorker() && !request.debugged)
         {
             startAcross({
                 readImage: path=>parent.readImage(path, true),
@@ -1013,7 +1014,6 @@ export function processesBeside(deps){
         // the run start its child, which counts the workers; it plays into
         // the run's output where this process does.
         const processesAcross = options.system?.processes;
-        // A child it debugs stays beside it, where its events reach it.
         if (processesAcross && !request.debugged)
         {
             // Known before it is asked for: the run may ask for the position of
@@ -1301,16 +1301,18 @@ export function processesBeside(deps){
          * write before they stop is its to keep. A launcher that started its game and went
          * is not the end of the run: the game is.
          *
-         * @returns {Promise<boolean>}  whether a process it started went on after it
+         * @returns {Promise<number | null>}  the code of the last process that ended after it,
+         *     a server's not among them; null for none
          */
         const over = async()=>{
             // Run out: nothing it holds wakes another process now.
             standing.delete(line.current);
             if (!line.main || nested)
             {
-                return false;
+                return null;
             }
-            let left = false;
+            // One that ended before it, or a server it leaves, is not what the run ends with.
+            lastBesideCode = null;
             // A step that fails keeps neither the next from its turn nor the program's own
             // fault from whoever ran it.
             await teardown([
@@ -1323,14 +1325,13 @@ export function processesBeside(deps){
                     }
                 },
                 async()=>{
-                    left = besides.size > 0;
                     while (besides.size > 0)
                     {
                         await Promise.allSettled([...besides]);
                     }
                 },
             ], e=>events.emit('error', { reason: 'teardown', error: e }));
-            return left;
+            return lastBesideCode;
         };
         /** @type {number} */
         let code;
@@ -1347,11 +1348,8 @@ export function processesBeside(deps){
             }
             throw e;
         }
-        if (await over())
-        {
-            // Its code is the run's.
-            code = lastBesideCode;
-        }
+        // What it left running is the run's program after it.
+        code = await over() ?? code;
         if (line.main && !nested)
         {
             noticeExit(code);
@@ -1402,8 +1400,9 @@ export function processesBeside(deps){
         {
             throw failure;
         }
-        noticeExit(lastBesideCode);
-        return lastBesideCode;
+        const code = lastBesideCode ?? 0;
+        noticeExit(code);
+        return code;
     };
 
     return {
