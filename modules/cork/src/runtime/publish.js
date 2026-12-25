@@ -203,6 +203,12 @@ export function createPublish(state, onPublished){
             // Every block leaves at once (an instruction the other executor's
             // first): nothing to enter, nothing to keep.
             counts.publishMs += clock() - publishAt;
+            if (region.bytes === 0)
+            {
+                // Formed while its page was shut, open by now.
+                askAgain(one);
+                return 0;
+            }
             barrenAdd(eip, top, 'every block cut');
             return 0;
         }
