@@ -141,9 +141,19 @@ impl Values {
                 self.bump(2);
                 return;
             }
-            CLD | STD => return,
+            CLD | STD | CLC | STC | CMC | SAHF => return,
+            CRT => {
+                let routine = &ROUTINES[one.routine().kind as usize];
+                (0..REGS as i8).filter(|r| routine.writes >> r & 1 != 0).for_each(|r| self.bump(r));
+                self.delta[4] += routine.pops as i64;
+                return;
+            }
+            PUSHF | POPF if !one.narrow => {
+                self.delta[4] += if one.op == PUSHF { -4 } else { 4 };
+                return;
+            }
             // What the planner has no word for may have done anything.
-            _ if matches!(one.op, SAL | HLT | OUT | LEAVE | XCHG | XADD | CMPXCHG | CMPXCHG8B
+            _ if matches!(one.op, SAL | HLT | OUT | LEAVE | XCHG | XADD | CMPXCHG | CMPXCHG8B | PUSHF | POPF | PUSHAD | POPAD | LAHF
                 | BTS | BTR | BTC)
                 || (SIMD.contains(&one.op) || MMX.contains(&one.op)) && !simd::is_followed(one) => {
                 (0..REGS as i8).for_each(|r| self.bump(r));

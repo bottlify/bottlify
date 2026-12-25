@@ -15,7 +15,7 @@
 
 use crate::arena::{Arena, T};
 use crate::body::{op, Access, EMPTY, F32, F64, I32, I64, LOAD, LOAD_16U, LOAD_I64, STORE, STORE_16,
-    STORE_I64};
+    STORE_I64, STORE_F64};
 use crate::config::Config;
 use crate::decode::{Ins, Operand, ARITH_FLAGS, CF, IMM, MEM, PF, REG, X87 as ST, ZF};
 use crate::edges::Index;
@@ -89,7 +89,6 @@ const LOAD_16S: Access = Access(0x2e, 1);
 const LOAD_I64_16S: Access = Access(0x32, 1);
 const LOAD_I64_32S: Access = Access(0x34, 2);
 pub const STORE_F32: Access = Access(0x38, 2);
-pub const STORE_F64: Access = Access(0x39, 3);
 
 /// The state block's x87: the registers, sixteen bytes each, an exact quadword in the second
 /// eight; the top and the empty mask side by side, the words, the exact quadwords' marks.
@@ -372,7 +371,7 @@ impl Emitter<'_> {
         }
     }
 
-    fn x87_plan(&self) -> Analysis {
+    pub fn x87_plan(&self) -> Analysis {
         self.x87.plan.unwrap_or_else(|| unreachable!())
     }
 
@@ -445,7 +444,7 @@ impl Emitter<'_> {
 
     /// Whether the region has both the x87's instructions and MMX's.
     pub fn mixed(&self) -> bool {
-        self.x87.active && self.mmx.any()
+        self.x87.active && self.mmx.any() && !self.cfg.leaves[1]
     }
 
     /// Loads the registers `named` answers for, each of which the function uses.
@@ -881,6 +880,11 @@ impl Emitter<'_> {
     }
 
     /// After a call: the registers are in their own locals, and the callee is to have left the top.
+    /// The top the code being emitted has, or -1 where none is known.
+    pub fn x87_current_top(&self) -> i32 {
+        if self.x87.active && self.x87.current != NO_STATE { top_of(self.x87.current) } else { -1 }
+    }
+
     pub fn x87_after_call(&mut self, next: u64, top: i32) {
         let Some(plan) = self.x87.plan else {
             return;
@@ -2045,6 +2049,9 @@ impl Emitter<'_> {
         if one.ops[0].kind != REG {
             return true;
         }
+        if next.op == SAHF {
+            return false;
+        }
         let (target, mask) = (&next.ops[0], &next.ops[1]);
         if matches!(next.op, TEST | AND) && target.kind == REG && target.reg == 0
             && mask.kind == IMM {
@@ -2417,7 +2424,12 @@ pub mod math {
 pub fn plan_of(arena: &mut Arena, region: &Region, cfg: &Config, comes_back: bool)
     -> Option<Analysis>
 {
-    let facts = facts_of(region);
+    let mut facts = facts_of(region);
+    facts.active &= !cfg.leaves[0];
+    if cfg.leaves[1] && facts.mixed {
+        facts.mixed = false;
+        facts.exact = moves_quadwords(region);
+    }
     facts.active.then(|| {
         // Of the blocks in the order they are written.
         let index = Index::over(arena, region.blocks);

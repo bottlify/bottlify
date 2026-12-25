@@ -21,6 +21,7 @@
 mod arena;
 mod body;
 mod config;
+mod crt;
 mod decode;
 mod edges;
 mod flags;
@@ -97,7 +98,7 @@ pub enum Why {
 
 /// The answer's words, which JavaScript reads: why, the operation or the place it was refused
 /// at, the module's place and length, then the summary.
-const ANSWER: usize = 41;
+const ANSWER: usize = 43;
 static mut OUT: [u32; ANSWER] = [0; ANSWER];
 static mut ARENA: Arena = Arena::new();
 /// The same of the region formed last, that region, and where the room past it begins.

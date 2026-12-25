@@ -32,8 +32,11 @@ pub const PF: u32 = 1 << 2;
 pub const AF: u32 = 1 << 4;
 pub const ZF: u32 = 1 << 6;
 pub const SF: u32 = 1 << 7;
+pub const TF: u32 = 1 << 8;
 pub const DF: u32 = 1 << 10;
 pub const OF: u32 = 1 << 11;
+/// What a program may write of the flags (`USER_FLAGS`): NT, AC and ID too.
+pub const USER_FLAGS: u32 = CF | PF | AF | ZF | SF | TF | DF | OF | 1 << 14 | 1 << 18 | 1 << 21;
 pub const ARITH_FLAGS: u32 = CF | PF | AF | ZF | SF | OF;
 
 /// An operand: a register and whether its high byte, an address, a value or a target.
@@ -100,13 +103,41 @@ pub struct Ins {
     pub r: u16,
     pub w: u16,
     pub u: u16,
-    /// Its opcode: the byte, 256 more after 0f, and a group's row and one from bit 9; an x87
-    /// one's with bit 15, the first byte's low three bits and the second byte.
+    /// Its opcode: the byte, 256 more after 0f, and from bit 9 a group's row and one, or 9 and 10
+    /// for the bytes after 0f 38 and 0f 3a; from bit 13 the prefix that names it, 66, f3 or f2; an
+    /// x87 one's with bit 15, the first byte's low three bits and the second byte.
     pub opcode: u16,
     pub ops: [Operand; 3],
 }
 
+/// A runtime routine a call is made as (`crt.rs`): which, how many instructions were formed before
+/// it, the word the runtime set for it, and the import's slot it was found through, if any.
+#[derive(Clone, Copy)]
+pub struct Routine {
+    pub kind: u8,
+    pub lead: u8,
+    pub word: u32,
+    pub slot: u32,
+    pub target: u32,
+}
+
 impl Ins {
+    /// The routine as an instruction in the place of `call`: what it is lies in its operands'
+    /// room, which it has none of.
+    pub fn of_routine(call: &Ins, length: u8, routine: Routine) -> Ins {
+        let told = Operand { size: routine.lead, reg: routine.kind as i8, value: routine.word, ..NONE };
+        let slot = Operand { value: routine.slot, ..NONE };
+        let target = Operand { value: routine.target, ..NONE };
+        Ins { op: CRT, length, n: 0, memory: false, r: 0, w: 0, u: ARITH_FLAGS as u16, faults: 0,
+            ops: [told, slot, target], ..*call }
+    }
+
+    pub fn routine(&self) -> Routine {
+        let [told, slot, target] = &self.ops;
+        Routine { kind: told.reg as u8, lead: told.size, word: told.value, slot: slot.value,
+            target: target.value }
+    }
+
     pub fn operands(&self) -> &[Operand] {
         &self.ops[..self.n as usize]
     }
@@ -276,6 +307,7 @@ pub fn decode<R: FnMut(u32) -> u8>(read: &mut R, eip: u32) -> Decoded {
         if second == 0x38 || second == 0x3a {
             let third = c.next();
             z = third & 7;
+            text = 256 | third as u16 | if second == 0x38 { 9 } else { 10 } << 9;
             entry = if second == 0x38 { THREE_38[third as usize] } else { THREE_3A[third as usize] };
             sized = second == 0x38 && (third == 0xf0 || third == 0xf1);
         } else {
@@ -284,6 +316,7 @@ pub fn decode<R: FnMut(u32) -> u8>(read: &mut R, eip: u32) -> Decoded {
         if entry & 0xc000 == 0x8000 {
             let key = if rep { 2 } else if repne { 3 } else if narrow && !sized { 1 } else { 0 };
             entry = PREFIXED[(entry & 0x3fff) as usize][key];
+            text |= (key as u16) << 13;
             if key != 0 {
                 (rep, repne) = (false, false);
                 if !sized {

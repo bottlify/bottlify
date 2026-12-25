@@ -11,6 +11,7 @@
  * mix the two.
  */
 
+import { RUNTIME_HELPERS, kindOfRoutine, routineKinds } from './helpers.js';
 import { Answer, WHY, createRustEmitter } from './emit-rust.js';
 import { OPERATIONS, OWN } from './emit-rust.bytes.js';
 import { FrameFallback } from './emit/region.js';
@@ -23,7 +24,7 @@ const KINDS = new Map([['fallthrough', 1], ['jcc', 2], ['jump', 3], ['call', 4],
     ['ret', 6], ['hlt', 7], ['cut', 8], ['refused', 8],
     ['trap', 9]]);
 /** Contexts the Rust has no code for: each asks something of every access or call. */
-const LEFT = Object.freeze(['undo', 'check',
+const LEFT = Object.freeze(['undo',
     'blockProfile', 'countTransfers', 'markBlocks', 'expansion']);
 /** What a function's words are, from the answer's sixteenth. */
 const FUNCTIONS = 16, FUNCTION_WORDS = 8;
@@ -36,6 +37,48 @@ const NO_LABELS = new Set();
 /** @typedef {import('./region.js').Region} Region */
 /** @typedef {NonNullable<Parameters<typeof import('./emit/region.js').emitRegion>[2]>}
  *     EmitOptions */
+
+/** The classes a run may leave out, as bits from the 26th. @param {Set<string>} classes */
+const leftOut = classes=>(classes.size === 0 ? 0 : (classes.has('x87') ? 1 << 26 : 0)
+    | (classes.has('mmx') ? 1 << 27 : 0) | (classes.has('sse') ? 1 << 28 : 0));
+
+/** By kind, the number the Rust knows a runtime routine by (`ROUTINES` of `tables.rs`). */
+const ROUTINES = new Map([...routineKinds(RUNTIME_HELPERS).keys()].map((kind, at)=>[kind, at]));
+/** @type {number[][]} */
+const NO_ROUTINES = [];
+
+/** The calls of a block made as runtime routines (`helperInstructions`), five words each: the
+ * address, which, its word, and the slot and the target of one an import led to; null where one
+ * is not of the Rust's table.
+ * @param {import('./decode/decoder.js').Instruction[]} instructions */
+function routinesOf(instructions){
+    let calls = NO_ROUTINES;
+    for (let k = 0; k < instructions.length; k++)
+    {
+        const { helper, thunk, eip } = instructions[k];
+        if (helper === undefined || thunk !== undefined)
+        {
+            continue;
+        }
+        // All that is formed for the call: at its address, the last of its length.
+        let end = k;
+        while (instructions[end].length === 0)
+        {
+            end++;
+        }
+        const { crt, crtPrecise, crtWord = 0, crtSlot = 0, crtTarget = 0 } =
+            instructions.slice(k, end + 1).find(({ op })=>op === 'crt') ?? {};
+        const kind = ROUTINES.get(kindOfRoutine(crt ?? helper.name, crtPrecise));
+        if (kind === undefined || (crt === 'gscookie' || crt === 'ftol2sse') && crtWord === 0)
+        {
+            return null;
+        }
+        calls = calls === NO_ROUTINES ? [] : calls;
+        calls.push([eip, kind, crtWord, crtSlot, crtTarget]);
+        k = end;
+    }
+    return calls;
+}
 
 /** Why the Rust has no code for a context, or null. @param {any} context */
 function leftFor(context){
@@ -50,10 +93,6 @@ function leftFor(context){
         || given.runBase === undefined && context.flat === true)
     {
         return 'layout';
-    }
-    if (context.leaveOut.size > 0)
-    {
-        return 'leaveOut';
     }
     if (!context.features.simd || context.hash && context.callReturn !== true)
     {
@@ -132,8 +171,8 @@ export function rustEmitter(memory, place, { room, module, counts = false, layer
             | (context.features.armHost === true ? 1 << 19 : 0)
             | (context.features.armHost ?? !context.features.defaultNaNNegative ? 1 << 20 : 0)
             | (frameFallback & FrameFallback.CLOSED ? 1 << 24 : 0)
-            | (options.ownWindows === true ? 1 << 25 : 0)
-            | (context.precise === true ? 1 << 26 : 0),
+            | (options.ownWindows === true ? 1 << 25 : 0) | leftOut(context.leaveOut)
+            | (context.precise === true ? 1 << 29 : 0),
         layout.ramBase, layout.ramSize, pageFlagsAt(layout), mmuAt(layout), usedAt(layout),
         layout.tables + Tables.STALE_LOW, layout.regs, (layout.runTop ?? 0) - layout.regs,
         context.stateBase ?? 0, context.tablesBase ?? 0, context.materialise, context.codeHit,
@@ -145,7 +184,8 @@ export function rustEmitter(memory, place, { room, module, counts = false, layer
         math.log1p, context.trapPort ?? 0,
         context.trap ?? 0, context.rdtsc,
         layout.interrupt === undefined ? 0 : layout.interrupt - layout.regs,
-        context.frameEntry, layout.lockWord ?? 0, context.x87Invalid],
+        context.frameEntry, layout.lockWord ?? 0, context.check?.hook ?? 0,
+        context.check?.caller ?? 0, math.libm, context.x87Invalid],
         config);
     };
 
@@ -165,13 +205,12 @@ export function rustEmitter(memory, place, { room, module, counts = false, layer
             {
                 return `exit: ${exit.kind}`;
             }
-            for (let k = 0; k < instructions.length; k++)
+            const calls = routinesOf(instructions);
+            if (calls === null)
             {
-                if (instructions[k].helper !== undefined && instructions[k].thunk === undefined)
-                {
-                    return 'a routine';
-                }
+                return 'a routine';
             }
+            count += calls.length === 0 ? 0 : 1 + 5 * calls.length;
             if (exit.kind === 'trap' && context.trap === undefined)
             {
                 return 'exit: trap';
@@ -189,11 +228,19 @@ export function rustEmitter(memory, place, { room, module, counts = false, layer
         {
             const last = instructions[instructions.length - 1];
             const stub = last?.thunk === undefined ? undefined : last;
+            const calls = /** @type {number[][]} */ (routinesOf(instructions));
             view[word++] = start;
             view[word++] = end;
             view[word++] = /** @type {number} */ (KINDS.get(exit.kind)) | (exit.predicted ? 0x100 : 0)
-                | (exit.quiet ? 0x200 : 0) | (stub === undefined ? 0 : 0x400) | coldOf(exit);
+                | (exit.quiet ? 0x200 : 0) | (stub === undefined ? 0 : 0x400) | coldOf(exit)
+                | (calls.length === 0 ? 0 : 0x800);
             view[word++] = exit.next;
+            if (calls.length > 0)
+            {
+                view[word++] = calls.length;
+                view.set(calls.flat(), word);
+                word += 5 * calls.length;
+            }
             if (stub !== undefined)
             {
                 view[word++] = /** @type {number} */ (stub.operands[0].disp);
@@ -314,7 +361,9 @@ export function rustEmitter(memory, place, { room, module, counts = false, layer
         }
         const { unsupported, refusals } = words[Answer.REFUSALS_LENGTH] === 0 ? NONE_REFUSED
             : refusedOf(view, words[Answer.REFUSALS] >>> 2, words[Answer.REFUSALS_LENGTH]);
+        const apart = context.check === undefined ? 0 : words[Answer.PRIVATE_LENGTH];
         return { functionIndex: own, copiesIndex, labels, unsupported, refusals,
+            ...apart > 0 ? { privateLabels: listed(view, words[Answer.PRIVATE] >>> 2, apart) } : {},
             relaxedReads: words[13] === 0 ? NO_COUNTS
                 : new Map(Array.from({ length: words[13] }, (_, k)=>[
                     opcodeText(view[relaxed + 2 * k]), view[relaxed + 2 * k + 1]])),
@@ -374,7 +423,7 @@ const hex = byte=>byte.toString(16).padStart(2, '0');
 
 /** Why an instruction was left out (`Refused` of `region.rs`), and the ways its block is come to
  * (`entryKinds` of `region.js`), by their bits. */
-const REFUSED = ['step-null', 'no-known-state'];
+const REFUSED = ['step-null', 'no-known-state', 'no-lowering'];
 const WAYS = ['region-entry', 'call-return', 'fall-through', 'branch-target'];
 const NONE_REFUSED = { unsupported: NO_COUNTS, refusals: NO_COUNTS };
 
@@ -395,14 +444,20 @@ function refusedOf(view, at, count){
     return { unsupported, refusals };
 }
 
+/** By an opcode's bits from the 13th and from the 9th (`Ins.opcode` of `decode.rs`). */
+const PREFIXES = ['', '66 ', 'f3 ', 'f2 '];
+/** @type {Record<number, string>} */
+const MAPS = { 9: '38 ', 10: '3a ' };
+
 /** An opcode as the decoder names it. @param {number} opcode */
 function opcodeText(opcode){
     if (opcode & 0x8000)
     {
         return `${hex(0xd8 | opcode >> 8 & 7)} ${hex(opcode & 255)}`;
     }
-    return `${opcode & 256 ? '0f ' : ''}${hex(opcode & 255)}${
-        opcode >> 9 ? ` /${(opcode >> 9) - 1}` : ''}`;
+    const map = opcode >> 9 & 15;
+    const start = `${PREFIXES[opcode >> 13]}${opcode & 256 ? '0f ' : ''}${MAPS[map] ?? ''}`;
+    return `${start}${hex(opcode & 255)}${map > 0 && map < 9 ? ` /${map - 1}` : ''}`;
 }
 
 /** By its targets' places, those an exit left as cold. @param {any} exit */
