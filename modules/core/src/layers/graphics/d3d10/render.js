@@ -78,7 +78,8 @@ import { blendPart } from '../webgpu/internal/blend-part.js';
 import { passedSamples, reachableArea } from '../webgpu/internal/occlusion.js';
 import { createShaderTexts } from '../webgpu/internal/shader-text.js';
 import {
-    BINDING, BUFFER_VIEW_FORMATS, NO_PIXEL_SHADER, PACKED_TEXELS, STAGE, STORAGE_TEXTURE_FORMAT,
+    BINDING, BUFFER_VIEW_FORMATS, GEOMETRY_DRAW_BINDING,
+    NO_PIXEL_SHADER, PACKED_TEXELS, STAGE, STORAGE_TEXTURE_FORMAT,
     constantsAtOffsets, layoutKey, linkCompute,
     RETURN, linkDomain, linkGeometryDraw, linkProgram, normalized, ownEntries, translateShader,
 } from './wgsl.js';
@@ -3760,6 +3761,9 @@ export function createRenderer(services){
     };
     /** The state of the draw being recorded, filled anew at each: a draw keeps none of it. */
     const drawState = createDrawState();
+    /** What a geometry shader made of the draw being recorded; one kept copies it (`keptState`). */
+    const DRAWN_GEOMETRY = { shader: /** @type {any} */ (null), gs: /** @type {any} */ (null),
+        stage: /** @type {any} */ (null), stream: 0 };
 
     /** @param {any} state @returns {any} */
     const stateDesc = state=>{
@@ -4399,8 +4403,9 @@ export function createRenderer(services){
     /** What draws through a geometry shader and stream output are recorded with. */
     const geometryOf = ()=>{
         geometryPasses ??= createGeometry({
-            backend, BufferUsage, lose, diverge, computeFor, computed, idOf, translationOf,
-            bindingsFor: (stage, entries, uavs)=>bindingsFor(stage, entries, uavs),
+            backend, BufferUsage, records: drawRecords, lose, diverge, computeFor, computed, idOf,
+            translationOf,
+            bindingsFor: (stage, entries, uavs, run)=>bindingsFor(stage, entries, uavs, run),
             vertexLayouts: (inputLayout, program, strides)=>
                 vertexLayouts(inputLayout, program, strides),
             backingOf: resource=>backingOf(resource),
@@ -4414,8 +4419,9 @@ export function createRenderer(services){
     /** What draws through the tessellator are recorded with, made at the first. */
     const tessellationOf = ()=>{
         tessellation ??= createTessellation({
-            backend, BufferUsage, lose, computeFor, computed, idOf, translationOf,
-            bindingsFor: (stage, entries, uavs)=>bindingsFor(stage, entries, uavs),
+            backend, BufferUsage, records: drawRecords, lose, computeFor, computed, idOf,
+            translationOf,
+            bindingsFor: (stage, entries, uavs, run)=>bindingsFor(stage, entries, uavs, run),
             vertexLayouts: (inputLayout, program, strides)=>
                 vertexLayouts(inputLayout, program, strides),
             backingOf: resource=>backingOf(resource),
@@ -5698,13 +5704,37 @@ export function createRenderer(services){
     /**
      * A draw's pipeline once those of the passes before it are there.
      *
-     * @param {Promise<any>} pipeline @param {Promise<any>[]} waits
+     * @param {Promise<any>} pipeline @param {Promise<any>[]} waits @param {number} count
      */
-    const behindPasses = (pipeline, waits)=>Promise.all([pipeline, ...waits]).then(([one])=>one);
+    const behindPasses = (pipeline, waits, count)=>{
+        // All built, as at nearly every draw, it waits for itself alone.
+        for (let index = 0; index < count; index++)
+        {
+            if (settledPipelines.get(waits[index])?.status !== 'fulfilled')
+            {
+                return Promise.all([pipeline, ...waits.slice(0, count)]).then(([one])=>one);
+            }
+        }
+        return pipeline;
+    };
 
-    /** @param {any[]} each  a dispatch's layouts @param {any[]} groups  what each binds */
-    const groupsBound = (each, groups)=>each.map((layout, index)=>({ layout,
-        entries: groups[index] }));
+    /** What a pass of several groups is run with, written over: the backend keeps none of it. */
+    const WORK = { pipeline: /** @type {any} */ (null),
+        groups: /** @type {{ layout: any, entries: any[] }[]} */ ([]),
+        grid: /** @type {any} */ (null), label: '' };
+    /** Its lists of groups, by their length. @type {(typeof WORK)['groups'][]} */
+    const WORK_GROUPS = [];
+    /** @param {any[]} each  a pass's layouts @param {any[][]} entries  what each group binds */
+    const workGroups = (each, entries)=>{
+        const groups = WORK_GROUPS[each.length] ??= Array.from(each,
+            ()=>({ layout: null, entries: [] }));
+        for (let slot = 0; slot < each.length; slot++)
+        {
+            groups[slot].layout = each[slot];
+            groups[slot].entries = entries[slot];
+        }
+        return groups;
+    };
 
     /**
      * A draw into the targets' layer `layerPass` names, or into their first where its primitives
@@ -5863,8 +5893,15 @@ export function createRenderer(services){
         // An indirect draw's first instance is on the GPU: its
         // per-instance streams are read by the vertex stage from there.
         state.indirect = !!draw.indirect && !tessellated && !drawnGeometry;
-        state.geometry = drawnGeometry ? { shader: geometryShader, gs: geometry.gs,
-            stage: geometry.stage, stream: drawnGeometry.stream } : null;
+        state.geometry = null;
+        if (drawnGeometry)
+        {
+            state.geometry = DRAWN_GEOMETRY;
+            state.geometry.shader = geometryShader;
+            state.geometry.gs = geometry.gs;
+            state.geometry.stage = geometry.stage;
+            state.geometry.stream = drawnGeometry.stream;
+        }
         state.vsVariant = variantOf(tessellated ? pipeline.stages.ds
             : pipeline.stages.vs);
         state.psVariant = variantOf(pipeline.stages.ps, pipeline.pixelViews ?? NO_VIEWS);
@@ -5965,7 +6002,13 @@ export function createRenderer(services){
         {
             command.pixelStage.put(BINDING.EARLY_DEPTH, early.view);
         }
-        command.bind(tessellated?.group, drawnGeometry?.group);
+        if (drawnGeometry)
+        {
+            command.madeStage.begin(1);
+            command.madeStage.putWhole(GEOMETRY_DRAW_BINDING.vertices, drawnGeometry.vertices,
+                drawnGeometry.bytes);
+        }
+        command.bind(tessellated?.group, drawnGeometry ? command.madeStage.list : null);
         syncTwins(false);
         tessellated?.commands.forEach(record);
         if (!pulling)
@@ -5977,7 +6020,8 @@ export function createRenderer(services){
         // Not drawn when a pass before it could not be built: its
         // arguments would be whatever the buffer last held.
         command.pipeline = tessellated || drawnGeometry
-            ? behindPasses(pipelineFor(state, key), (tessellated ?? geometry).waits)
+            ? behindPasses(pipelineFor(state, key), (tessellated ?? geometry).waits,
+                tessellated ? tessellated.waits.length : geometry.waiting)
             : pipelineFor(state, key);
         command.target = target;
         command.into(standIns ?? colour);
@@ -5986,7 +6030,7 @@ export function createRenderer(services){
         reads.clear();
         if (drawnGeometry)
         {
-            command.indexBuffer = drawnGeometry.indexBuffer;
+            command.indices(drawnGeometry.indices, 'uint32', 0);
         }
         else if (indexBacking?.gpu && indexFormat)
         {
@@ -6028,8 +6072,11 @@ export function createRenderer(services){
         command.indexCount = drawnGeometry ? 0 : tessellated ? null : draw.indexCount ?? null;
         command.startIndex = drawnGeometry ? 0 : draw.startIndex ?? 0;
         command.baseVertex = drawnGeometry ? 0 : draw.baseVertex ?? 0;
-        command.indirect = drawnGeometry ? drawnGeometry.args : tessellated ? tessellated.args
-            : indirect;
+        command.indirect = tessellated ? tessellated.args : indirect;
+        if (drawnGeometry)
+        {
+            command.counted(drawnGeometry.args, drawnGeometry.argsAt);
+        }
         record(command);
         if (copiedOut)
         {
@@ -7380,7 +7427,7 @@ export function createRenderer(services){
             if (pipeline.stages.gs?.shader && !pipeline.stages.gs.shader.passThrough)
             {
                 const parts = geometryOf().pieces(pipeline, draw);
-                if (parts.length > 1)
+                if (parts !== null)
                 {
                     for (const part of parts)
                     {
@@ -7447,7 +7494,10 @@ export function createRenderer(services){
                 {
                     tessellated?.commands.forEach(record);
                 }
-                geometry?.commands.forEach(record);
+                for (let index = 0; index < (geometry?.count ?? 0); index++)
+                {
+                    record(geometry.commands[index]);
+                }
                 if (geometryShader.passThrough
                     ? geometryShader.rasterizedStream === SO_NO_RASTERIZED_STREAM
                     : !geometry?.drawn)
@@ -7879,12 +7929,9 @@ export function createRenderer(services){
                 }
                 // A read back that never arrived leaves the host bytes as they
                 // were, rather than a map waiting for ever.
-                for (const command of recorded)
+                for (let index = 0; index < recorded.length; index++)
                 {
-                    if (command.deliver)
-                    {
-                        command.deliver(null);
-                    }
+                    recorded[index].deliver?.(null);
                 }
             }
             catch (e){
@@ -8146,11 +8193,17 @@ export function createRenderer(services){
                             || built.reason}`);
                         continue;
                     }
-                    frame.dispatch(command.groups
-                        ? { pipeline: built.value.gpu, grid: command.grid, label: command.label,
-                            groups: groupsBound(built.value.layouts, command.groups) }
-                        : { pipeline: built.value.gpu, layout: built.value.layout,
-                            entries: command.entries, grid: command.grid, label: 'd3d10:cs' });
+                    if (command.groups)
+                    {
+                        WORK.pipeline = built.value.gpu;
+                        WORK.groups = workGroups(built.value.layouts, command.groups);
+                        WORK.grid = command.grid;
+                        WORK.label = command.label;
+                        frame.dispatch(WORK);
+                        continue;
+                    }
+                    frame.dispatch({ pipeline: built.value.gpu, layout: built.value.layout,
+                        entries: command.entries, grid: command.grid, label: 'd3d10:cs' });
                     continue;
                 }
                 if (command.kind === 'depthWrite')
