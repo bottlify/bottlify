@@ -325,6 +325,8 @@ const EMITTED = {
     275: '9aa13d57947d0bd1',
     // A module imports the functions it calls and no other.
     276: '77859eddab2783c2',
+    // Flat code holds esp to its thread's stack where it moves it, not to the run.
+    277: '176ceb2f97bee55d',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */
