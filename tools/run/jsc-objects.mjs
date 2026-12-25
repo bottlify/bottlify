@@ -8,12 +8,13 @@
 /**
  * What objects a settled program has JavaScriptCore, Safari's engine, make on the engine's thread,
  * and where: the engine on Bun with its collections off, so that nothing made is lost, over a
- * program that never ends (`endless-programs.mjs`). By kind it is Bun's own count and exact. By
- * place it is how often each function and block ran (`lib/jsc-places.mjs`), what the optimising
- * compiler left out among it: a place counts only where the kind's exact figure bears it out.
+ * program that never ends (`endless-programs.mjs`), or over the whole of `unpack`, one that reads
+ * and unpacks megabytes and meets new code all along. By kind it is Bun's own count and exact. By
+ * place it is how often each expression that makes one ran (`lib/jsc-places.mjs`), what the
+ * optimising compiler left out among it: a place counts only where the kind's figure bears it out.
  *
  *     node tools/run/jsc-objects.mjs --bun PATH [--program files,gl] [--kind
- *         JSLexicalEnvironment,Function] [--top 12] [--root DIR] [--settle 2] [--seconds 1.5]
+ *         all|JSLexicalEnvironment,Function] [--top 12] [--root DIR] [--settle 2] [--seconds 1.5]
  */
 
 import { spawnSync } from 'node:child_process';
@@ -25,17 +26,48 @@ import { ENDLESS } from '../lib/endless-programs.mjs';
 const RUN = fileURLToPath(new URL('./jsc-objects-run.mjs', import.meta.url));
 
 /**
- * @typedef {{ calls: number, turns: number, frames: number, made: Record<string, number>,
- *     places: { kind: string, file: string, line: number, name: string, count: number }[] }} Run
+ * @typedef {{ kind: string, file: string, line: number, name: string, count: number }} Place
+ * @typedef {{ calls: number, turns: number, frames: number, megabytes: number, seconds: number,
+ *     bytes: number, made: Record<string, number>,
+ *     places: Place[] }} Run
  */
 
 /** What a run's figures are divided by: a frame, a thousand calls, a turn. @param {Run} run */
-export const stepOf = ({ calls, turns, frames })=>(frames > 10 ? { name: 'a frame', steps: frames }
-    : calls > 2000 ? { name: 'a 1000 calls', steps: calls / 1000 }
-        : { name: 'a turn', steps: turns });
+export const stepOf = ({ calls, turns, frames, megabytes })=>(megabytes > 0
+    ? { name: 'a MB read', steps: megabytes } : frames > 10 ? { name: 'a frame', steps: frames }
+        : calls > 2000 ? { name: 'a 1000 calls', steps: calls / 1000 }
+            : { name: 'a turn', steps: turns });
+
+/** Bytes of one of a kind, as Bun 1.4.5 makes a small one; `USUAL` for the others. */
+const BYTES = /** @type {Record<string, number>} */ ({ JSLexicalEnvironment: 56, Function: 32,
+    Object: 48, Array: 56, Uint8Array: 64, string: 32, Set: 312 });
+const USUAL = 48;
 
 /**
- * A run's lines: every kind's exact count a step, then the places of the kinds asked for.
+ * The heaviest places whatever the kind, and before them the heaviest files.
+ *
+ * @param {Place[]} places @param {number} steps @param {number} top @returns {string[]}
+ */
+function byWeight(places, steps, top){
+    const each = places.map(one=>({ ...one, weight: one.count * (BYTES[one.kind] ?? USUAL) }))
+        .sort((a, b)=>b.weight - a.weight);
+    /** @type {Map<string, number>} */
+    const files = new Map();
+    for (const { file, weight } of each)
+    {
+        files.set(file, (files.get(file) ?? 0) + weight);
+    }
+    const told = (/** @type {number} */ bytes)=>(bytes / 1024 / steps).toFixed(2).padStart(10);
+    return ['  by file, KB, the bytes of each reckoned by its kind:',
+        ...[...files].sort((a, b)=>b[1] - a[1]).slice(0, top)
+            .map(([file, bytes])=>`${told(bytes)}  ${file}`),
+        '  by place:', ...each.slice(0, top).map(({ kind, file, line, name, count, weight })=>
+            `${told(weight)}  ${(count / steps).toFixed(1)} ${kind} ${file}:${line} ${name}`)];
+}
+
+/**
+ * A run's lines: every kind's exact count a step, then the places of the kinds asked for, or by
+ * their weight whatever the kind (`all`).
  *
  * @param {string} program @param {Run} run @param {string[]} kinds @param {number} top
  */
@@ -48,9 +80,14 @@ export function objectLines(program, run, kinds, top){
     const made = Object.entries(run.made).map(([kind, count])=>
         /** @type {[string, number]} */ ([kind, count / steps]))
         .filter(([, each])=>each >= 0.05).sort((a, b)=>b[1] - a[1]);
-    return [`${program}, ${Math.round(steps)} steps, objects ${name}: ${
+    return [`${program}, ${Math.round(steps)} steps in ${run.seconds.toFixed(1)} s, ${
+        (run.bytes / 1024 / steps).toFixed(1)} KB ${name}, objects: ${
         made.slice(0, 14).map(([kind, each])=>`${kind} ${each.toFixed(1)}`).join(', ')}`,
     ...kinds.flatMap(kind=>{
+        if (kind === 'all')
+        {
+            return byWeight(run.places, steps, top);
+        }
         const all = run.places.filter(one=>one.kind === kind);
         const sum = all.reduce((total, one)=>total + one.count, 0) / steps;
         return [`  ${kind}: made ${((run.made[kind] ?? 0) / steps).toFixed(1)}, by place ${
@@ -80,9 +117,9 @@ if (isMain(import.meta.url))
     console.log(`Bun ${version?.stdout.trim()}, the engine of ${root}`);
     for (const program of programs)
     {
-        if (!ENDLESS[program])
+        if (program !== 'unpack' && !ENDLESS[program])
         {
-            fail(`--program ${program}: one of ${Object.keys(ENDLESS).join(', ')}`);
+            fail(`--program ${program}: one of unpack, ${Object.keys(ENDLESS).join(', ')}`);
         }
         const ran = spawnSync(bun, [RUN, root, program, String(number(argv, '--settle', 2)),
             String(number(argv, '--seconds', 1.5))], { encoding: 'utf8', cwd: REPO_ROOT,

@@ -6,8 +6,8 @@
 
 /**
  * Where JavaScriptCore, Safari's engine, makes objects in a source, and the source with a counter
- * at the start of every function and block: how often a place ran is how many it made
- * (`tools/run/jsc-objects.mjs`). The rules are Bun's own counts of small functions: a function
+ * at every function, block and expression that makes one: how often a place ran is how many it
+ * made (`tools/run/jsc-objects.mjs`). The rules are Bun's own counts of small functions: a function
  * whose closure catches a variable is given a scope at each call, reached or not, and one more
  * where it catches parameters and body constants both; a loop's caught variable is one a turn.
  */
@@ -18,11 +18,14 @@ import * as espree from 'espree';
 /** What an array's method answers a new list by. */
 const LISTS = new Set(['map', 'filter', 'slice', 'concat', 'splice', 'flatMap', 'from']);
 const NAMED = new Set(['Property', 'MethodDefinition', 'PropertyDefinition']);
+/** Where a function takes no name from what it is given to, so brackets change nothing of it. */
+const UNNAMED = new Set(['CallExpression', 'NewExpression', 'ConditionalExpression',
+    'LogicalExpression', 'ReturnStatement', 'ArrayExpression']);
 const NO_SCOPE = new Set(['module', 'global', 'class']);
 
 /**
- * A place that makes an object of `kind` each time counter `counter` moves. One inside a
- * condition of an expression is counted as if it were always reached.
+ * A place that makes an object of `kind` each time counter `counter` moves. A call in an optional
+ * chain is counted as its block is, as if always reached: brackets there would end the chain.
  *
  * @typedef {{ kind: string, line: number, name: string, counter: number }} Place
  */
@@ -87,15 +90,36 @@ export function countedPlaces(text, { counters, next }){
     const counted = new Map();
     /** @type {Map<any, string>} */
     const names = new Map();
-    /** @param {any} node @param {any} parent @param {string} within @param {number} counter */
-    const visit = (node, parent, within, counter)=>{
+    /** A counter that moves as the expression is reached. @param {any} node */
+    const around = node=>{
+        const own = next();
+        put.push([node.range[0], `(${counters}[${own}]++,`], [node.range[1], ')']);
+        return own;
+    };
+    /** @param {any} node @param {any} parent @param {string} within @param {number} counter
+     * @param {boolean} chained */
+    const visit = (node, parent, within, counter, chained)=>{
         const { line } = node.loc.start;
         const made = madeBy(node, parent);
+        const isFunction = /Function/.test(node.type);
+        chained = (chained && !isFunction) || node.type === 'ChainExpression';
+        if (counter >= 0 && ((made !== null && node.type !== 'RestElement'
+            && parent.type !== 'TaggedTemplateExpression'
+            && !(chained && node.type === 'CallExpression'))
+            || (isFunction && UNNAMED.has(parent.type) && parent.callee !== node)))
+        {
+            counter = around(node);
+        }
+        else if (counter >= 0 && parent.type === 'BlockStatement'
+            && node.type === 'VariableDeclaration')
+        {
+            counter = next();
+            put.push([node.range[0], `${counters}[${counter}]++;`]);
+        }
         if (made !== null && counter >= 0)
         {
             places.push({ kind: made, line, name: within, counter });
         }
-        const isFunction = /Function/.test(node.type);
         if (isFunction || (node.type === 'BlockStatement' && !counted.has(node)))
         {
             const own = next();
@@ -128,12 +152,12 @@ export function countedPlaces(text, { counters, next }){
             {
                 if (typeof child?.type === 'string' && child.loc)
                 {
-                    visit(child, node, within, counter);
+                    visit(child, node, within, counter, chained);
                 }
             }
         }
     };
-    visit(tree, null, 'the module', -1);
+    visit(tree, null, 'the module', -1, false);
     for (const scope of analyze(tree, { ecmaVersion: 2024, sourceType: 'module' }).scopes)
     {
         const block = /** @type {any} */ (scope.block);

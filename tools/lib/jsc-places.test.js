@@ -52,3 +52,25 @@ test('arrays, objects, views and expression bodies are counted where they stand'
     assert.equal(answer, 1);
     assert.deepEqual(made, { Uint8Array: 3, Array: 3, Object: 1, Function: 2 });
 });
+
+test('what is not reached is not counted: past a return, in a condition, after ??=', async()=>{
+    const { answer, made } = await madeBy(`export const run = ()=>{
+        const kept = {};
+        const tag = (parts, one)=>parts[0] + one;
+        const one = (a, list)=>{
+            kept.first ??= [a];
+            const long = a > 7 ? { a } : null;
+            if (a < 9) { return tag\`k\${a}\` + (list?.slice(1).map(b=>b).length ?? 0); }
+            const late = ()=>a;
+            return [late(), long];
+        };
+        let said = '';
+        for (let i = 0; i < 9; i++) { said += one(i, i === 0 ? [1, 2] : null); }
+        return said + one(9, null)[0] + one.name;
+    };`);
+    assert.equal(answer, 'k01k10k20k30k40k50k60k70k809one');
+    // The lists: kept, the one handed over, [late(), long], and the chain's two at nine blocks.
+    // The functions: tag, one, late, the chain's. The scopes: ten of `one`, and `run`'s for kept.
+    assert.deepEqual(made, { Object: 2 + 1, Array: 3 + 2 * 9, Function: 4, string: 9,
+        JSLexicalEnvironment: 11 });
+});
