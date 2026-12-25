@@ -16,9 +16,10 @@ import { bufferReaching, openWords, wordsBytes } from '@bottlify/cellar';
 export const SLOTS = 2;
 /** The words: the engine's count, the worker's, and whether the worker is there. */
 const [ASKED, ANSWERED, READY, FIRST] = [0, 1, 2, 3];
-/** A slot's: its state, the codec, where from (two), how long, where to (two), its length. */
-const SLOT_WORDS = 8;
-const [STATE, CODEC, FROM, PACKED, TO, LENGTH] = [0, 1, 2, 4, 5, 7];
+/** A slot's: its state, the codec, where from (two), how long, where to (two), its length,
+ * whether its checksum is known, and that. */
+const SLOT_WORDS = 10;
+const [STATE, CODEC, FROM, PACKED, TO, LENGTH, CHECKED, CRC] = [0, 1, 2, 4, 5, 7, 8, 9];
 /** A slot's states. */
 const [FREE, GIVEN, DONE] = [0, 1, 2];
 const COUNT = FIRST + SLOTS * SLOT_WORDS;
@@ -26,7 +27,12 @@ const HIGH = 2 ** 32;
 
 export const DESK_BYTES = wordsBytes({ count: COUNT });
 
-/** @typedef {{ codec: number, from: number, packed: number, to: number, length: number }} Job */
+/** Answered in a length's place: not unpacked, and the packed bytes are not what they should be. */
+export const [NOT_MADE, DAMAGED] = [-1, -2];
+
+/** `crc`: what the packed bytes' checksum is to be, null for one not checked.
+ * @typedef {{ codec: number, from: number, packed: number, to: number, length: number,
+ *     crc: number | null }} Job */
 
 /** @param {any} memory @param {number} at  `DESK_BYTES` there, zeros as the first side opens it */
 export function openDesk(memory, at){
@@ -49,19 +55,21 @@ export function openDesk(memory, at){
     };
     return {
         /** The engine's: slot `slot`, which is free, given `job`. @param {number} slot @param {Job} job */
-        give(slot, { codec, from, packed, to, length }){
+        give(slot, { codec, from, packed, to, length, crc }){
             words.store(wordOf(slot, CODEC), codec);
             setPlace(wordOf(slot, FROM), from);
             words.store(wordOf(slot, PACKED), packed);
             setPlace(wordOf(slot, TO), to);
             words.store(wordOf(slot, LENGTH), length);
+            words.store(wordOf(slot, CHECKED), crc === null ? 0 : 1);
+            words.store(wordOf(slot, CRC), (crc ?? 0) | 0);
             words.store(wordOf(slot, STATE), GIVEN);
             move(ASKED);
         },
         /** Whether the worker is there. */
         ready: ()=>words.load(READY) !== 0,
-        /** The length slot `slot` unpacked to, -1 for none, the slot free then; null while it
-         * is the worker's. @param {number} slot */
+        /** The length slot `slot` unpacked to, or `NOT_MADE` or `DAMAGED`, the slot free then;
+         * null while it is the worker's. @param {number} slot */
         taken(slot){
             if (words.load(wordOf(slot, STATE)) !== DONE)
             {
@@ -89,8 +97,10 @@ export function openDesk(memory, at){
         given: slot=>(words.load(wordOf(slot, STATE)) !== GIVEN ? null
             : { codec: words.load(wordOf(slot, CODEC)), from: placeAt(wordOf(slot, FROM)),
                 packed: words.load(wordOf(slot, PACKED)), to: placeAt(wordOf(slot, TO)),
-                length: words.load(wordOf(slot, LENGTH)) }),
-        /** Slot `slot` answered: the length made, or -1. @param {number} slot @param {number} made */
+                length: words.load(wordOf(slot, LENGTH)),
+                crc: words.load(wordOf(slot, CHECKED)) === 0 ? null
+                    : words.load(wordOf(slot, CRC)) >>> 0 }),
+        /** Slot `slot` answered: the length made, or why none. @param {number} slot @param {number} made */
         done(slot, made){
             words.store(wordOf(slot, LENGTH), made);
             words.store(wordOf(slot, STATE), DONE);

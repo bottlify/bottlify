@@ -293,7 +293,6 @@ function sessionUnder(blocks, seeded, reader){
                 return Promise.all([own.length > 0 ? session.fetch(own) : null,
                     rest.length > 0 ? blocks?.fetch(rest) : null]).then(()=>{});
             },
-            held: ()=>({ ...blocks?.held?.(), ...session.held() }),
             sessionReads: ()=>session.reads(),
         },
     };

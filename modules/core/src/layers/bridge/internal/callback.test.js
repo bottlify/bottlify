@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createCallbacks } from './callback.js';
-import { lookingForAnswer } from '../../../process/run-waits.js';
+import { answerSoon } from '../../../process/run-waits.js';
 import { stackByEsp } from '../../cpu/stack-pointer.fixture.js';
 
 /**
@@ -491,27 +491,18 @@ function oneThread(){
     const main = /** @type {any} */ ({ name: 'main', stackLimit: 0x200000, stackBase: 0x300000 });
     const { made } = callbacks([main]);
     made.reserve();
-    const looking = lookingForAnswer(made);
-    const answerSoon = async()=>{
-        let ticks = 0;
-        while (looking(main, ticks))
-        {
-            await Promise.resolve();
-            ticks++;
-        }
-        return ticks;
-    };
-    return { main, made, answerSoon, suspend: (/** @type {string} */ name)=>made.suspended(main,
+    const answered = answerSoon(made);
+    return { main, made, ticksTaken: ()=>answered(main), suspend: (/** @type {string} */ name)=>made.suspended(main,
         { name, restingStack: 0x2ff800, hostReturn: 0x401000 }) };
 }
 
 test('a call answered from outside is looked for in microtasks shortly, until it answers there'
     + ' or runs guest code', async()=>{
-    const { main, made, answerSoon, suspend } = oneThread();
+    const { main, made, ticksTaken, suspend } = oneThread();
     /** The microtasks a call that stays out is looked for. @param {string} name */
     const look = async name=>{
         suspend(name);
-        const ticks = await answerSoon();
+        const ticks = await ticksTaken();
         made.finish(main, 0);
         return ticks;
     };
@@ -521,13 +512,13 @@ test('a call answered from outside is looked for in microtasks shortly, until it
     // Served at once this time: the next is looked for as at first.
     suspend('ReadFile');
     void Promise.resolve().then(()=>made.finish(main, 0));
-    assert.equal(await answerSoon(), 1);
+    assert.equal(await ticksTaken(), 1);
     assert.equal(main.awaitingHost, false);
     assert.equal(await look('ReadFile'), 64);
 
     // A Present that sends a window message runs the window's procedure, however late.
     suspend('Present');
-    await answerSoon();
+    await ticksTaken();
     made.call({ thread: main, entry: 0x403000, args: [1], stackAtRest: 0x2ff100 });
     made.returned(main);
     made.finish(main, 0);
@@ -548,7 +539,7 @@ test('a call is answered in its turn as by a loop that waits for every one, but 
     steps: 1 + random(40) }));
     /** @param {boolean} remembers */
     const run = async remembers=>{
-        const { main, made, answerSoon, suspend } = oneThread();
+        const { main, made, ticksTaken, suspend } = oneThread();
         const inTurn = [];
         for (const { name, kind, steps } of calls)
         {
@@ -573,7 +564,7 @@ test('a call is answered in its turn as by a loop that waits for every one, but 
             {
                 made.noteAnswer(name, false);
             }
-            await answerSoon();
+            await ticksTaken();
             inTurn.push(!main.awaitingHost);
             while (!answer.made)
             {

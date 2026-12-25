@@ -11,7 +11,7 @@ import { MODE_64 } from '../decode/decoder.js';
 import { formRegion, releaseBlocks, waysOn } from '../region.js';
 import { createStore } from './store.js';
 import { createVariants } from './variants.js';
-import { StoredBlocks } from './stored-blocks.js';
+import { blocksOf } from './stored-blocks.fixture.js';
 import { keyOf } from './entries.js';
 import { ownLayout, pagesFor, tablesSize } from './layout.js';
 import { random } from '../testing/sequences.js';
@@ -125,7 +125,7 @@ test('resumed async lookups ask for the same keys as a fresh scan after publicat
         batch.push([key, at]);
         owners.set(key, keyOf(at + 16, Math.floor(next() * 8)));
     }
-    const bytes = StoredBlocks.fromMap(owners).bytes();
+    const bytes = blocksOf(owners).bytes();
     const inFlight = new Set();
     const state = { settings: { store: { get: async()=>bytes } }, found: {},
         emitLayout: { ramSize: 1 << 20 }, leaveOut: new Set(), counts: { askedBefore: 0 },
