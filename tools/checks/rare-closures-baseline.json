@@ -1255,9 +1255,7 @@
   "a list to set variables from",
   "a list to set variables from",
   "a list to set variables from",
-  "apiAreaOf",
   "describeBitmap",
-  "drawnAreaOf",
   "extTextOut",
   "handler",
   "handler",
@@ -1483,7 +1481,6 @@
   "encodeSingleByteInto",
   "enumerateFormats",
   "enumerateLocaleNames",
-  "handler",
   "handler",
   "handler",
   "handler",
@@ -1946,9 +1943,6 @@
   "fill",
   "withString"
  ],
- "modules/core/src/layers/win32/user32/frame.js": [
-  "shapeRects"
- ],
  "modules/core/src/layers/win32/user32/hooks.js": [
   "notify"
  ],
@@ -1982,7 +1976,6 @@
   "under"
  ],
  "modules/core/src/layers/win32/user32/messages.js": [
-  "postLocal",
   "takeInput"
  ],
  "modules/core/src/layers/win32/user32/msgbox.js": [
@@ -2010,7 +2003,6 @@
  ],
  "modules/core/src/layers/win32/user32/paint.js": [
   "(anonymous)",
-  "beginPaint",
   "cellOf",
   "drawState",
   "drawText",
@@ -2018,11 +2010,9 @@
   "handler",
   "handler",
   "handler",
-  "handler",
   "next",
   "paintNow",
-  "tabbedExtent",
-  "visibleArea"
+  "tabbedExtent"
  ],
  "modules/core/src/layers/win32/user32/rawinput.js": [
   "handler",
@@ -2031,8 +2021,6 @@
  "modules/core/src/layers/win32/user32/system.js": [
   "(anonymous)",
   "(anonymous)",
-  "a list to set variables from",
-  "a list to set variables from",
   "a list to set variables from",
   "an empty default of resourcePicture",
   "arrangeIconic",
@@ -2100,7 +2088,6 @@
   "adoptOrder",
   "an empty default of activate",
   "an empty default of afterChange",
-  "an empty default of sendAcross",
   "askActivate",
   "askMinMax",
   "askMouseHooks",

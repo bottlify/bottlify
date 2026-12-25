@@ -188,6 +188,8 @@ const MAX_PATH = 260;
 
 /**
  * @typedef {Object} ShellHost
+ * @property {() => any} [callerThread]  With `answering`, the bridge's: `afterWait`'s.
+ * @property {<T>(thread: any, work: () => T) => T} [answering]
  * @property {import('../common/guest.js').Guest} guest
  * @property {(address: number) => void} [free]
  *           Gives back what `allocate` gave: ILFree and SHFree.
@@ -1890,6 +1892,7 @@ export function createShellFunctions(host){
         ...createShellExtras({
             guest, allocate: host.allocate, free: host.free, library: host.library,
             publish: host.publish, divergence: host.divergence,
+            callerThread: host.callerThread, answering: host.answering,
         }, {
             /** @returns {Record<string, { handler: (args: number[]) => any }>} */
             get table(){
