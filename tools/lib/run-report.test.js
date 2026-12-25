@@ -45,12 +45,14 @@ test('what the other executors took off the first is told against one doing it a
     assert.match(describeTakenOff('the run', null), /by time not measured, by instructions not/);
 });
 
-test('when executors came by need and went is said with the share, and who spun', ()=>{
-    assert.deepEqual(describeNeed({ soonAgain: 0, spun: { render: 3, main: 40 }, changes: [
-        { atMs: 12_340, index: 1, opened: true, share: 0.41 },
-        { atMs: 95_000, index: 1, opened: false, share: 0.02 }] }), [
-        'executors by need: 1 asked for at 12.3 s (41 % waited), 1 let go at 95.0 s (2 % waited);'
-            + ' 0 back within a minute',
+test('when executors came by need and went is said with what was lost, and who spun', ()=>{
+    assert.deepEqual(describeNeed({ soonAgain: 0, spun: { render: 3, main: 40 }, lost: '0 9 13',
+        changes: [
+            { atMs: 12_340, index: 1, opened: true, lostMs: 1310 },
+            { atMs: 95_000, index: 1, opened: false, lostMs: 20 }] }), [
+        'executors by need: 1 asked for at 12.3 s, 1.3 s lost for want of it; 1 let go at'
+            + ' 95.0 s; 0 back within a minute',
+        '  lost for want of one as each second ended, in tenths of a second: 0 9 13',
         '  seconds a thread ran through with no call into the host: main 40, render 3']);
     assert.deepEqual(describeNeed({ soonAgain: 0, spun: {}, changes: [] }),
         ['executors by need: none asked for or let go; 0 back within a minute']);

@@ -27,9 +27,12 @@ const u32 = value=>[
     value & 0xff, (value >>> 8) & 0xff, (value >>> 16) & 0xff, (value >>> 24) & 0xff,
 ];
 
-/** An executor for each thread ready with none free: these tests need them open, not by need.
+/** An executor for each thread ready with none free: these tests need them open at no cost.
  * @param {number} cores */
-const atOnce = cores=>({ cores, eager: false, executorNeed: { openAfter: 0 } });
+const atOnce = cores=>({ cores, eager: false, executorNeed: { opening: 0 } });
+/** All of them open for the threads bound to them, which wait for theirs: a program of a tenth of a
+ * second is over before one opens by need. @param {number} cores */
+const forBound = cores=>({ cores, eager: true });
 const WORKER_OFFSET = 0x200;
 /** Cork's translators, in workers of their own. */
 const TRANSLATOR = new URL('../../cork/src/runtime/translator.worker.js', import.meta.url).href;
@@ -287,7 +290,7 @@ test('two threads computing open the executor they want, and run at once on it',
 });
 
 test('a process in a worker of its own opens the executors its threads want, as a launcher\'s'
-    + ' run with automatic cores does', async()=>{
+    + ' run with named cores does', async()=>{
     // Each thread pinned to a processor past the first: the run cannot end before
     // both opened, however slowly the machine opens a worker; one that cannot open
     // leaves its thread on the process's own executor, and the run ends with none.
@@ -315,9 +318,8 @@ test('a process in a worker of its own opens the executors its threads want, as 
         };
     });
     // Concurrency 2 puts the process in a worker that joined the run's memory, as
-    // the launcher runs every process; the cores are what an unnamed count gives.
-    const app = await createApp({ executable, cpu: atOnce(3),
-        concurrency: 2 });
+    // the launcher runs every process.
+    const app = await createApp({ executable, cpu: forBound(3), concurrency: 2 });
     try
     {
         assert.equal((await app.run({ timeoutMs: 60_000 })) >>> 0, 7);
@@ -408,7 +410,7 @@ test('an executor that runs no thread for its span is closed, and the thread tha
         };
     });
     const app = await createApp({ executable,
-        cpu: { cores: 2, eager: false, executorNeed: { windowMs: 50, closeAfter: 4 } } });
+        cpu: { ...forBound(2), executorNeed: { windowMs: 50, closeAfter: 4 } } });
     try
     {
         const ending = app.run({ timeoutMs: 60_000 });
@@ -457,7 +459,7 @@ test('a program that has committed all of its bottle goes on with no executor mo
         };
     });
     const app = await createApp({ executable, memorySize: 128 << 20, pageFile: false,
-        cpu: { cores: 2, eager: false } });
+        cpu: atOnce(2) });
     try
     {
         assert.equal((await app.run({ timeoutMs: 60_000 })) >>> 0, 500500);
@@ -657,7 +659,7 @@ test('a thread reads one time-stamp counter on every executor: never back, which
             worker: [...turn, 0xe9, ...u32(-(turn.length + 5) >>> 0)], // jmp turn
         };
     });
-    const app = await createApp({ executable, cpu: atOnce(2) });
+    const app = await createApp({ executable, cpu: { ...forBound(2), executorsAfterMs: 300 } });
     try
     {
         assert.equal((await app.run({ timeoutMs: 60_000 })) >>> 0, 0,
@@ -981,7 +983,7 @@ test('a launcher in a worker of its own whose executors fail under its threads s
             0x6a, 9, 0xff, 0x15, ...u32(iat('ExitProcess'))],
     });
     const app = await createApp({ executable: launcher, imagePath: 'C:\\launcher.exe',
-        cpu: { ...atOnce(3), executorWorker: new URL(
+        cpu: { ...forBound(3), executorWorker: new URL(
             './layers/cpu/internal/executor-failed.fixture.js', import.meta.url).href },
         concurrency: 2,
         storage: { load: async()=>({ files: [{ path: 'C:\\game.exe', bytes: game }] }) } });

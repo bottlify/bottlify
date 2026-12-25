@@ -400,7 +400,7 @@ export function describeSpoiled({ memoryDumps, cpuProfile, heapSnapshots }){
  * one that spins looks like one that computes, and may have had an executor for nothing.
  *
  * @param {{ soonAgain: number, changes: { atMs: number, index: number, opened: boolean,
- *     share: number }[], spun: Record<string, number> } | null | undefined} need
+ *     lostMs: number }[], spun: Record<string, number>, lost?: string } | null | undefined} need
  *     The scheduler's `executorNeed`.
  * @param {{ bytes: number, refused: number } | null} [room]  The cpu layer's `executorRoom`.
  * @returns {string[]}
@@ -411,11 +411,16 @@ export function describeNeed(need, room = null){
         return ['executors by need: not measured'];
     }
     const spun = Object.entries(need.spun).sort(([, left], [, right])=>right - left).slice(0, 4);
-    return [`executors by need: ${need.changes.map(({ atMs, index, opened, share })=>
-        `${index} ${opened ? 'asked for' : 'let go'} at ${(atMs / 1000).toFixed(1)} s (${
-            Math.round(share * 100)} % waited)`).join(', ') || 'none asked for or let go'}; ${
+    const changes = need.changes.map(({ atMs, index, opened, lostMs })=>{
+        const at = `at ${(atMs / 1000).toFixed(1)} s`;
+        const lost = `${(lostMs / 1000).toFixed(1)} s lost for want of it`;
+        return opened ? `${index} asked for ${at}, ${lost}` : `${index} let go ${at}`;
+    });
+    return [`executors by need: ${changes.join('; ') || 'none asked for or let go'}; ${
         need.soonAgain} back within a minute${room === null ? '' : `; their pages ${
         Math.round(room.bytes / 1048576)} MiB, none free for one ${room.refused} times`}`,
+    ...need.lost ? [`  lost for want of one as each second ended, in tenths of a second: ${
+        need.lost}`] : [],
     ...spun.length === 0 ? [] : [`  seconds a thread ran through with no call into the host: ${
         spun.map(([name, seconds])=>`${name} ${seconds}`).join(', ')}`]];
 }

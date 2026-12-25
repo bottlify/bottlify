@@ -47,7 +47,7 @@ for (const launched of [false, true])
         : 'started alone'}`, { timeout: 120_000 }, async t=>{
         const app = await createApp({ executable: launched ? launcher() : child,
             imagePath: launched ? 'C:\\App\\launcher.exe' : 'C:\\App\\child.exe',
-            cpu: { cores: 2, eager: false, executorNeed: { windowMs: 50 } },
+            cpu: { cores: 2, eager: false, executorNeed: { windowMs: 50, opening: 200 } },
             storage: { load: async()=>({
                 files: [{ path: 'C:\\App\\child.exe', bytes: child }] }) } });
         t.after(()=>app.dispose());

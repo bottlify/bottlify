@@ -3436,15 +3436,22 @@ Other hardware is not tried: `graphics.compressedTextures: false` is the way bac
 **A328. An executor is opened by need and let go by the lack of it, not by a thread's first wish.**
 One was asked for as soon as two threads were ready at once, or as the last run had them, and went
 only after ten seconds without one slice: a thread of a millisecond a second held a worker, its
-translator and its code for good. Now one more is asked for when, in several windows running, a
-thread stood ready while every open executor was busy for a good share of the window; one goes when
-for a long time next to nothing ran on it, nor the threads that live there: a hundredth of each
-second keeps it, a millisecond does not. It went at first when all were seldom busy at once, and a
-game's main thread that filled one lost it every half minute, a second of slow frames each time,
-while the process's own played the graphics between turns. A thread an affinity mask binds gets its
-own at once, `cpu.eager` opens all as before, and the most stays A326's. A thread that spins without a call into the host cannot be told from one that computes: it
-may have one opened for nothing, and the report names it. The share and the count of windows
-(`NEED_RULE`) are chosen and not measured yet. *2026-12-24.*
+translator and its code for good. Now one more is asked for once the time threads stood ready with
+every open executor busy comes to what an opening costs, 4 to 5 s of a game's load, what was lost
+fading over a minute; one goes when for a long time next to nothing ran on it, nor the threads that
+live there: a hundredth of each second keeps it, a millisecond does not. It went at first when all
+were seldom busy at once, and a game's main thread that filled one lost it every half minute, a
+second of slow frames each time, while the process's own played the graphics between turns. A thread
+an affinity mask binds had its own at once, and one game paid an opening at its second second for
+looking at each processor in turn; now, while no open executor plays a processor it names, it runs
+on the process's own by turns, told one of its mask by `cpuid` and GetCurrentProcessorNumber, and
+its waiting counts as any other's. Two bound to different processors so run in turn, not at once,
+until one is worth opening; `cpu.eager` opens all as before, and the most stays A326's. A thread
+that spins without a call into the host cannot be told from one that computes: it may have one
+opened for nothing, and the report names it. It asked at first for three seconds running of a third
+each, and forgot all at the first below: one game's burst at its start, two to five seconds long,
+opened one at 7 s in one start and none till 48 s in another. What an opening costs is measured, on
+two games; the fade is chosen. *2026-12-25.*
 
 **A329. User-mode scheduling is there in a 64-bit process and refuses.** Windows 7 to 10 on x64
 have kernel32's thirteen UMS functions. The engine does not let a program switch its own threads,
@@ -3520,5 +3527,5 @@ here (`HOST_BOUND`). Two that fill one each stay as they are. On the owner's mac
 one pair each, the first thread put there from its start: Doom 3 34 to 36 frames a second for 25 to
 27, System Shock 6.65 for 3.54. Whether another program loses by it is not measured:
 `cpu.fillerBeside: false` puts it back. Where executors open by need, as they do unless cores are
-named, its being kept waiting by its executor's other work is need too (`crowd`): nobody else stands
-ready in a game of one thread. *2026-12-25.*
+named, its being kept waiting by its executor's other work is lost time as a ready thread's is, in
+one count: nobody else stands ready in a game of one thread. *2026-12-25.*
