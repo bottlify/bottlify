@@ -179,6 +179,7 @@ export function createPageTable(memory, layout, shared = null){
     // granules -- a lost HAS_CODE left a store into the code unseen for good.
     let flagView = new Uint8Array(0);
     let flagWords = new Int32Array(0);
+    let flagHalves = new Uint16Array(0);
     let rangePairs = new Uint16Array(0);
     let words = new DataView(new ArrayBuffer(0));
     // A space's tables cover it whole (`spaceLayout`).
@@ -199,6 +200,7 @@ export function createPageTable(memory, layout, shared = null){
         const buffer = memory.buffer;
         flagView = new Uint8Array(buffer, pageFlagsAt(layout), spacePages);
         flagWords = new Int32Array(buffer, pageFlagsAt(layout), Math.floor(spacePages / 4));
+        flagHalves = new Uint16Array(buffer, pageFlagsAt(layout), Math.floor(spacePages / 2));
         rangePairs = new Uint16Array(buffer, codeRangesAt(layout), spacePages);
         words = new DataView(buffer);
     };
@@ -210,27 +212,27 @@ export function createPageTable(memory, layout, shared = null){
         return flagView;
     };
     /**
-     * Raises `flag` on pages [first, last], or takes it down: by the word, four pages at once.
-     * JavaScriptCore's last compiler leaves out a byte's `Atomics.or` or `and` whose answer
-     * nobody reads (tools/checks/check-byte-atomics.mjs): on Safari closed pages stood open.
+     * Raises `flag` on pages [first, last], or takes it down: by the half word, two pages at
+     * once. JavaScriptCore's last compiler leaves out a byte's `Atomics.or` or `and` whose answer
+     * nobody reads (tools/checks/check-byte-atomics.mjs): on Safari closed pages stood open. V8
+     * makes a number of a whole word's answer past 2^30, read or not: 12 bytes a call.
      *
      * @param {number} first @param {number} last @param {number} flag @param {boolean} up
      */
     const changeFlags = (first, last, flag, up)=>{
         flags();
-        const end = last >>> 2;
-        for (let word = first >>> 2; word <= end; word++)
+        const end = last >>> 1;
+        for (let half = first >>> 1; half <= end; half++)
         {
-            const from = word === first >>> 2 ? (first & 3) * 8 : 0;
-            const past = word === end ? (3 - (last & 3)) * 8 : 0;
-            const bits = Math.imul(flag, 0x01010101) & -1 << from & -1 >>> past;
+            const low = half === first >>> 1 && (first & 1) === 1 ? 0 : flag;
+            const high = half === end && (last & 1) === 0 ? 0 : flag << 8;
             if (up)
             {
-                Atomics.or(flagWords, word, bits);
+                Atomics.or(flagHalves, half, low | high);
             }
             else
             {
-                Atomics.and(flagWords, word, ~bits);
+                Atomics.and(flagHalves, half, ~(low | high) & 0xffff);
             }
         }
     };
