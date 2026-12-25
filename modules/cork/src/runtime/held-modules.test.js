@@ -345,7 +345,8 @@ for (const bits of /** @type {const} */ ([32, 64]))
                     lightened: { steps, regions, dead, idle } } = diagnostics(m);
                 held.push({ bytes: heldBytes, functions: heldFunctions });
                 assert.deepEqual({ steps, regions, dead, idle }, idleShare > 0
-                    ? { steps: 1, regions: RUNNING, dead: FUNCTIONS - RUNNING, idle: FUNCTIONS - RUNNING }
+                    ? { steps: 1, regions: RUNNING,
+                        dead: FUNCTIONS - RUNNING, idle: FUNCTIONS - RUNNING }
                     : { steps: 0, regions: 0, dead: 0, idle: 0 });
                 assert.deepEqual(all.map(there), all.map(k=>idleShare === 0 || k < RUNNING));
                 all.slice(RUNNING).forEach(k=>m.runtime.noteHot(at(k), 0, 64));
