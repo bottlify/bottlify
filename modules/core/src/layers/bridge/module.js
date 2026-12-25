@@ -1002,7 +1002,7 @@ export function createBridgeModule(){
                     }
                     record?.({
                         t: 'guest', entry: entry >>> 0, thread: runOn?.name,
-                        by: state.parking.chain().at(-1) ?? null, named: thread !== undefined,
+                        by: state.parking.innermost(), named: thread !== undefined,
                     });
                     return state.callbacks.call({
                         thread: runOn,
@@ -1010,7 +1010,7 @@ export function createBridgeModule(){
                         args,
                         // Which host call is sending the guest off, so a fault in
                         // what it runs has an author.
-                        by: state.parking.chain().at(-1) ?? 'somewhere',
+                        by: state.parking.innermost() ?? 'somewhere',
                         // Only a call still holding the processor describes this
                         // thread's stack; otherwise the thread's own suspended call
                         // is the record of where it came to rest.

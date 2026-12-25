@@ -124,6 +124,11 @@ class Parking {
         return frame && frame.thread === thread ? frame.freeStack : undefined;
     }
 
+    /** The name of the call being handled right now, or null: no list made of them all. */
+    innermost(){
+        return this.current()?.name ?? null;
+    }
+
     /** @returns {string[]} every call being handled, outermost first */
     chain(){
         return this.inFlight.slice(0, this.depth).map(frame=>/** @type {CallFrame} */ (frame).name);
