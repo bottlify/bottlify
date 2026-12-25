@@ -1380,12 +1380,18 @@ test('memory64 numbers the x87 store scratch before the frame checks in cached b
     try
     {
         const emitter = new RegionEmitter(context, region, { entryTop: 0 });
+        let asked = false;
+        // Asked as it is done with, and still whole: it keeps nothing for later.
+        emitter.giveBack = ()=>{
+            const count = emitter.localTypes.length;
+            const value = emitter.lazyLocal(ValType.f64, 'scratch');
+            const bits = emitter.lazyLocal(ValType.i32, 'fixedBits');
+            assert.equal(emitter.localTypes.length, count, 'both locals were already assigned');
+            assert.ok(value < bits);
+            asked = true;
+        };
         emitter.emit();
-        const count = emitter.localTypes.length;
-        const value = emitter.lazyLocal(ValType.f64, 'scratch');
-        const bits = emitter.lazyLocal(ValType.i32, 'fixedBits');
-        assert.equal(emitter.localTypes.length, count, 'both locals were already assigned');
-        assert.ok(value < bits);
+        assert.ok(asked);
     }
     finally
     {
