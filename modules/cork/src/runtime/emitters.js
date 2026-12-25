@@ -11,7 +11,7 @@
 
 /** The bytes a worker's emitter lies in, touched as far as a region needs, and the least given:
  * 200 KB are its own, its tables up to 544 KB for a region of the corpus, 5.5 MB for one of 4,800
- * instructions. */
+ * instructions. At 1 MB Doom 3 left 150 regions, at 4 none (2026-12-25). */
 export const RUST_BYTES = 8 << 20, RUST_LEAST = 1 << 20;
 
 /** Where a worker's emitter lies and how it is asked (`rustEmitter`).
