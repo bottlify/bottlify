@@ -438,8 +438,9 @@ function trackTables(region, entryTop, callReturn, guess, paths){
     seeds[0] = entry;
     /** @type {Map<number, number>} */
     const guarded = new Map();
+    // Where tops are guessed no block is ever cut.
     /** @type {Set<number>} */
-    const cut = new Set();
+    const cut = guess ? UNCUT : new Set();
     const tables = { blocks, first, to, returnOf, seed, seeds, seedCount: 1, cut, guarded,
         pending: wordTable(count), ends: wordTable(count), seen: u8Table(count),
         work: wordTable(2 * count) };
@@ -497,6 +498,9 @@ function trackTables(region, entryTop, callReturn, guess, paths){
     }
     return { states, cut, ends, guarded };
 }
+
+/** No block, for every region whose tops are guessed: nothing writes it. @type {Set<number>} */
+const UNCUT = new Set();
 
 /**
  * @typedef {{ blocks: import('../region.js').Region['blocks'], first: Words,
