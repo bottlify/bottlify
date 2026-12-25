@@ -710,6 +710,8 @@ export function openRingIn(memory, take, run = null, identity = run?.identity){
     let refusedAt = -1;
     /** Whether a record taken is kept past its call. */
     let held = false;
+    /** Whether `take` has a record: a drain made from inside it would be given the same one. */
+    let taking = false;
     /** What the serving loop waits on while a record is held. @type {(() => void) | null} */
     let resumed = null;
     /** @type {Promise<void> | null} */
@@ -806,14 +808,14 @@ export function openRingIn(memory, take, run = null, identity = run?.identity){
 
     /**
      * Takes the records there are, `most` at the most, until one is held:
-     * how many.
+     * how many. None from inside `take`, whose record is the ring's next still.
      *
      * @param {number} [most]
      * @returns {number}
      */
     const drain = (most = Infinity)=>{
         let count = 0;
-        while (!held && count < most)
+        while (!held && !taking && count < most)
         {
             if (gone)
             {
@@ -834,8 +836,17 @@ export function openRingIn(memory, take, run = null, identity = run?.identity){
             const tail = at + length - TAIL;
             const read = bytes === ring.bytes ? words : gatheredWords;
             const kind = read.getUint32(tail, true);
-            const taken = take(kind, bytes.buffer, bytes.byteOffset + at, length - TAIL,
-                read.getUint32(tail + 4, true), read.getFloat64(tail + 8, true), read);
+            let taken;
+            taking = true;
+            try
+            {
+                taken = take(kind, bytes.buffer, bytes.byteOffset + at, length - TAIL,
+                    read.getUint32(tail + 4, true), read.getFloat64(tail + 8, true), read);
+            }
+            finally
+            {
+                taking = false;
+            }
             if (gone)
             {
                 break;
@@ -905,6 +916,8 @@ export function openRingIn(memory, take, run = null, identity = run?.identity){
     return {
         drain,
         released,
+        /** Whether a record is being taken now: no other can be until it was. */
+        taking: ()=>taking,
 
         /** Gives back the record `take` kept, and goes on reading. */
         resume(){

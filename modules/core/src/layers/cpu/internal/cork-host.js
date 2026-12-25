@@ -515,6 +515,9 @@ export const reaching = (memory, end)=>bufferReaching(memory, end);
  *     process made: where its head lies, and its own range, `pages` pages from `page`
  * @property {(detail: string) => void} [onStands]  Told where an access of the program's has
  *     waited a second for a page of the run (`roomLater`)
+ * @property {(space: { host: any, frames: any, pages: any, memory: WebAssembly.Memory }) => void}
+ *     [whileOutside]  A gate's: told each time this thread left its section of the space's
+ *     frames for a wait, before it waits, when any frame not pinned may go
  * @property {(detail: string) => void} [onRunLeft]  Told once why a flat process's code reads
  *     the frame table from then on, all of it (`flatSpace`): one region that misses the run
  *     goes to the table alone and is not told
@@ -733,7 +736,7 @@ export function createCorkHost(config){
     // How long an interpreted slice may take: a test's own where it names one
     // (`EngineConfig`), so its slices are cut by instructions alone.
     const sliceMs = corkConfig?.sliceMs ?? SLICE_MS;
-    const toldOutside = corkConfig?.whileOutside ?? null;
+    const toldOutside = config.whileOutside ?? null;
     /** `wait` with `whileOutside` told first. @template T @param {() => T} wait */
     const toldBefore = wait=>()=>{
         toldOutside?.({ host, frames, pages: spacePages, memory: framesMemory });

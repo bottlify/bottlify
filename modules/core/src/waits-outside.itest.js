@@ -72,14 +72,19 @@ const WAITS = {
             sender.called(WAIT.NONE, 'Draw');
             sender.flush();
         }
+        assert.ok(sender.sent().waited > 0, 'the ring had no room');
         sender.close();
     } },
     'a ring with no room, for the program\'s bytes': { what: 'room', reads: true,
         call: ({ sender, guest })=>{
-            sender.writing();
-            sender.writer.value(new GuestSpan(guest, DATA, DATA_BYTES), ()=>undefined);
-            sender.called(WAIT.NONE, 'Upload');
-            sender.flush();
+            for (let call = 0; call < 2; call++)
+            {
+                sender.writing();
+                sender.writer.value(new GuestSpan(guest, DATA, DATA_BYTES), ()=>undefined);
+                sender.called(WAIT.NONE, 'Upload');
+                sender.flush();
+            }
+            assert.ok(sender.sent().waited > 0, 'the ring had no room');
             sender.close();
         } },
     'a device a routine holds': { what: 'lock', reads: false, call: ({ words, host })=>{
