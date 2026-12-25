@@ -146,7 +146,7 @@ export function programInPlaceOf(executable){
 export function systemProgramAt(path){
     // By its name first: most paths asked after name no program.
     const cut = Math.max(path.lastIndexOf('\\'), path.lastIndexOf('/'));
-    const program = SYSTEM_PROGRAMS.get(path.slice(cut + 1).trim().toLowerCase());
+    const program = SYSTEM_PROGRAMS.get(path.slice(cut + 1).trimEnd().toLowerCase());
     if (program === undefined)
     {
         return null;
