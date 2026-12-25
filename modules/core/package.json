@@ -96,6 +96,7 @@
     "src/layers/win32/cabinet/cabinet.js",
     "src/layers/win32/cabinet/lzx.js",
     "src/layers/win32/common/compound-writer.js",
+    "src/layers/win32/common/exports-since.js",
     "src/layers/win32/common/known-folders.js",
     "src/layers/win32/common/overlapped.js",
     "src/layers/win32/common/pointers.js",

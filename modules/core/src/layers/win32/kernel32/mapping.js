@@ -48,6 +48,7 @@ const ERROR_INVALID_PARAMETER = 87;
 const ERROR_NOT_ENOUGH_MEMORY = 8;
 /** What a read that failed after the caller was parked answers. */
 const ERROR_INVALID_ADDRESS = 487;
+const ERROR_NOT_SUPPORTED = 50;
 /** MapViewOfFile3's allocation types and UnmapViewOfFile2's flags. */
 const MEM_RESERVE = 0x2000;
 const MEM_REPLACE_PLACEHOLDER = 0x4000;
@@ -1099,6 +1100,49 @@ export function createMappingFunctions(host){
     const replacing = new Map();
 
     /**
+     * MapViewOfFile in place of the placeholder of the view's address and size, which a page is
+     * alignment enough for; it is put back where nothing is mapped.
+     *
+     * @param {number[]} view  MapViewOfFile's arguments, and the address.
+     */
+    const mapReplacing = view=>{
+        const [, , , low, size, at] = view;
+        if (at % PAGE_SIZE !== 0 || low % PAGE_SIZE !== 0)
+        {
+            return fail(toDosError(STATUS.MAPPED_ALIGNMENT));
+        }
+        const span = host.placeholders?.().take(at, sizeOf(size)) ?? 0;
+        if (span === 0)
+        {
+            return fail(ERROR_INVALID_ADDRESS);
+        }
+        replacing.set(at, span);
+        return mapTaken(view, at, span);
+    };
+
+    /** @param {number[]} view @param {number} at @param {number} span  The placeholder taken. */
+    const mapTaken = (view, at, span)=>settle(table.MapViewOfFile.handler(view), mapped=>{
+        if (mapped === 0)
+        {
+            replacing.delete(at);
+            host.placeholders?.().restore(at, span);
+        }
+        return mapped;
+    });
+
+    /** UnmapViewOfFile, and the placeholder back in the view's place. @param {number} at */
+    const unmapRestoring = at=>{
+        const span = replacing.get(at) ?? 0;
+        return settle(table.UnmapViewOfFile.handler([at]), done=>{
+            if (done !== 0)
+            {
+                host.placeholders?.().restore(at, span);
+            }
+            return done;
+        });
+    };
+
+    /**
      * Only release a view after its writes and any shared pages are safe.
      * Return an NTSTATUS so the native call does not touch last error.
      * @param {number} base
@@ -1330,6 +1374,7 @@ export function createMappingFunctions(host){
                 + 'ULONG AllocationType, ULONG Win32Protect)',
             /** @param {number[]} args */
             handler: ([handle, process, base, , , offsetAt, sizeAt, , , page])=>{
+                const [baseOut, sizeOut] = [wholeAddress(base), wholeAddress(sizeAt)];
                 const section = sectionOf(handle);
                 if (typeof section === 'number')
                 {
@@ -1346,11 +1391,11 @@ export function createMappingFunctions(host){
                         'a view maps into this process only, not a child\'s');
                     return STATUS.NOT_SUPPORTED;
                 }
-                if (wholeAddress(base) === 0 || wholeAddress(sizeAt) === 0)
+                if (baseOut === 0 || sizeOut === 0)
                 {
                     return STATUS.ACCESS_VIOLATION;
                 }
-                if (guest.ptr(wholeAddress(base)) !== 0)
+                if (guest.ptr(baseOut) !== 0)
                 {
                     host.divergence?.('NtMapViewOfSection',
                         'a view goes where there is room, not at the address asked for');
@@ -1358,7 +1403,7 @@ export function createMappingFunctions(host){
                 const from = wholeAddress(offsetAt);
                 const [low, high] = from === 0 ? [0, 0] : [guest.u32(from), guest.u32(from + 4)];
                 const { status, length } = windowOf(section, fileOffset(low, high),
-                    guest.ptr(wholeAddress(sizeAt)));
+                    guest.ptr(sizeOut));
                 if (status !== STATUS.SUCCESS)
                 {
                     return status;
@@ -1375,8 +1420,8 @@ export function createMappingFunctions(host){
                     {
                         return STATUS.NO_MEMORY;
                     }
-                    guest.setPtr(wholeAddress(base), address);
-                    guest.setPtr(wholeAddress(sizeAt), pageRound(length));
+                    guest.setPtr(baseOut, address);
+                    guest.setPtr(sizeOut, pageRound(length));
                     return section.image && address !== section.image.image.imageBase
                         ? STATUS.IMAGE_NOT_AT_BASE : STATUS.SUCCESS;
                 });
@@ -1716,7 +1761,7 @@ export function createMappingFunctions(host){
         /**
          * MapViewOfFile by a page protection, in place of a placeholder of exactly the view's
          * size where MEM_REPLACE_PLACEHOLDER asks. A list of parameters is refused and said: a
-         * view goes on any granule here. NULL and the pseudo-handle are this process.
+         * view goes on any granule here. NULL is this process.
          */
         MapViewOfFile3: {
             wholeSizes: true,
@@ -1725,48 +1770,30 @@ export function createMappingFunctions(host){
                 + 'MEM_EXTENDED_PARAMETER *ExtendedParameters, ULONG ParameterCount)',
             /** @param {number[]} args */
             handler: ([handle, process, base, low, high, size, type, protect, , count])=>{
-                const access = accessFor(protect >>> 0);
-                const kind = type >>> 0;
-                if ((process >>> 0) !== 0 && (process >>> 0) !== CURRENT_PROCESS)
+                const access = accessFor(protect);
+                const target = process === 0 ? { here: true } : processNamed(process);
+                if (typeof target === 'number')
                 {
-                    host.divergence?.('MapViewOfFile3', 'a view in another process');
-                    return fail(ERROR_INVALID_HANDLE);
+                    return fail(toDosError(target));
                 }
-                if ((count >>> 0) !== 0)
+                if (!('here' in target))
+                {
+                    host.divergence?.('MapViewOfFile3',
+                        'a view maps into this process only, not a child\'s');
+                    return fail(ERROR_NOT_SUPPORTED);
+                }
+                if (count !== 0)
                 {
                     host.divergence?.('MapViewOfFile3', 'extended parameters are not taken');
                 }
-                if (access === 0 || (count >>> 0) !== 0
-                    || (kind & ~(MEM_RESERVE | MEM_REPLACE_PLACEHOLDER)) !== 0)
+                if (access === 0 || count !== 0
+                    || (type & ~(MEM_RESERVE | MEM_REPLACE_PLACEHOLDER)) !== 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                const map = ()=>table.MapViewOfFile.handler(
-                    [handle, access, high, low, size, base]);
-                const at = wholeAddress(base);
-                if ((kind & MEM_REPLACE_PLACEHOLDER) === 0
-                    || at % PAGE_SIZE !== 0)
-                {
-                    return map();
-                }
-                if (low % PAGE_SIZE !== 0)
-                {
-                    return fail(toDosError(STATUS.MAPPED_ALIGNMENT));
-                }
-                const span = host.placeholders?.().take(at, sizeOf(size)) ?? 0;
-                if (span === 0)
-                {
-                    return fail(ERROR_INVALID_ADDRESS);
-                }
-                replacing.set(at, span);
-                return settle(map(), view=>{
-                    if (view === 0)
-                    {
-                        replacing.delete(at);
-                        host.placeholders?.().restore(at, span);
-                    }
-                    return view;
-                });
+                const view = [handle, access, high, low, size, wholeAddress(base)];
+                return (type & MEM_REPLACE_PLACEHOLDER) === 0 ? table.MapViewOfFile.handler(view)
+                    : mapReplacing(view);
             },
         },
 
@@ -1780,26 +1807,25 @@ export function createMappingFunctions(host){
             handler: ([process, base, flags])=>{
                 const at = wholeAddress(base);
                 const keeps = (flags & MEM_PRESERVE_PLACEHOLDER) !== 0;
-                if ((process >>> 0) !== CURRENT_PROCESS)
+                const target = processNamed(process);
+                if (typeof target === 'number')
                 {
-                    return fail(ERROR_INVALID_HANDLE);
+                    return fail(toDosError(target));
+                }
+                if (!('here' in target))
+                {
+                    host.divergence?.('UnmapViewOfFile2', 'a child\'s view is not unmapped here');
+                    return fail(ERROR_NOT_SUPPORTED);
                 }
                 if ((flags & ~(MEM_UNMAP_WITH_TRANSIENT_BOOST | MEM_PRESERVE_PLACEHOLDER)) !== 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                const span = replacing.get(at) ?? 0;
-                if (!views.has(at) || keeps && span === 0)
+                if (!views.has(at) || keeps && !replacing.has(at))
                 {
                     return fail(ERROR_INVALID_ADDRESS);
                 }
-                return settle(table.UnmapViewOfFile.handler([base]), done=>{
-                    if (done !== 0 && keeps)
-                    {
-                        host.placeholders?.().restore(at, span);
-                    }
-                    return done;
-                });
+                return keeps ? unmapRestoring(at) : table.UnmapViewOfFile.handler([at]);
             },
         },
 
