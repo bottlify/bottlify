@@ -14,12 +14,12 @@ import { entrySlotsOf } from './entry-slots.js';
 
 const MIB = 1 << 20;
 
-test('the entry hash is a share of the bottle, a power of two, whole from 1 GiB', ()=>{
+test('the entry hash is whole from 1 GiB, and half under it', ()=>{
     assert.deepEqual([64, 256, 384, 512, 1000, 1024, 4096].map(hot=>
-        Math.log2(entrySlotsOf({ hot: hot * MIB }))), [18, 18, 18, 19, 19, 20, 20]);
+        Math.log2(entrySlotsOf({ hot: hot * MIB }))), [19, 19, 19, 19, 19, 20, 20]);
 });
 
-test('a process of a small bottle takes 9 MiB less of it, and a size named in the config stands',
+test('a process of a small bottle takes 6 MiB less of it, and a size named in the config stands',
     async()=>{
         const taken = async(/** @type {number} */ hot, /** @type {any} */ cork = {})=>{
             const run = await createMemory({ memory: { hot: hot * MIB } });
@@ -32,6 +32,6 @@ test('a process of a small bottle takes 9 MiB less of it, and a size named in th
         };
         const small = await taken(256);
         const whole = await taken(256, { hashSlots: 1 << 20 });
-        assert.deepEqual([small.hashSlots, whole.hashSlots], [1 << 18, 1 << 20]);
-        assert.equal(whole.pages - small.pages, 9 * MIB / 65536);
+        assert.deepEqual([small.hashSlots, whole.hashSlots], [1 << 19, 1 << 20]);
+        assert.equal(whole.pages - small.pages, 6 * MIB / 65536);
     });

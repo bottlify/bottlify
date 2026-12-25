@@ -129,7 +129,7 @@ default is the product's.
 | `summaries` | `true` | A stored region is taken by its record's summary, without forming it (`summary.js`); false: formed as its record says, then compared. |
 | `mergeAfter` | 2^16 | Transfers between two modules before they are merged on the translation worker (0: never). |
 | `checkedAfter` | 4 | Failed x87 shape tests before a region is formed again without one. |
-| `hashSlots` | 2^20 | Slots of the entry hash (12 bytes each); the core gives a bottle under 1 GiB fewer, 2^18 at the least (`entrySlotsOf`). |
+| `hashSlots` | 2^20 | Slots of the entry hash (12 bytes each); the core gives a bottle under 1 GiB 2^19 (`entrySlotsOf`). |
 | `yieldChunk` | 2^24 | `createMachine` alone (cork's machine for its tests): the instructions translated code runs at a time. |
 | `lowBlock` | `true` | The core's host: over a space whose code block is past 4 GiB, the block below it translated by a runtime of its own (`twoBlockRuntime`); false leaves its code to the interpreter tier. |
 | `sliceMs` | 8 | How long an interpreting slice may take. |

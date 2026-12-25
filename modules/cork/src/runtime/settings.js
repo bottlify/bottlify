@@ -461,7 +461,7 @@ export const SETTINGS = {
         doc: 'Failed x87 shape tests before a region is formed again without one.' },
     hashSlots: { kind: 'test', value: undefined, shown: '2^20',
         doc: 'Slots of the entry hash (12 bytes each); the core gives a bottle under 1 GiB'
-            + ' fewer, 2^18 at the least (`entrySlotsOf`).' },
+            + ' 2^19 (`entrySlotsOf`).' },
     yieldChunk: { kind: 'test', value: undefined, shown: '2^24',
         doc: '`createMachine` alone (cork\'s machine for its tests): the instructions translated'
             + ' code runs at a time.' },
