@@ -353,6 +353,8 @@ const EMITTED = {
     300: '33c0b4116ae1d266',
     // A double loaded into the x87 that no operation takes is made quiet.
     302: '33c0b4116ae1d266',
+    // Where the flags are known dead past a way out, of the record its kind alone is stored: none.
+    303: '5eea88a9f0419b96',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

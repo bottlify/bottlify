@@ -1770,12 +1770,14 @@ Both translators drop a flag record that nothing reads before the next write of 
 (`deadFlagPass` over the region, `liveFlagsOut` across its blocks), and the analysis follows the
 code a block's early exits go on into, not the exception: a page fault, a misaligned SSE access or
 a string instruction finished by the interpreter that faults shows the context an `EFLAGS` whose
-arithmetic flags may be older than the interpreter's. The handler that resumes the faulting
+arithmetic flags may be older than the interpreter's. So does a context taken where a run ended
+before such a write - a turn's end, a suspended thread's: its way out stores that there is no record,
+and the flags are those last kept in the flags word, never an earlier record's. The handler that resumes the faulting
 instruction, as a guard page or a lazily committed buffer does, runs the same code, which writes
 those flags again before it reads them. A division counts as reading every flag in the long-mode
 translator, since a divide error's handler usually goes on elsewhere. Keeping every record alive
 up to every access that may fault would undo most of what the analysis saves. The long-mode gate
-compares the arithmetic flags at a divide error only. *2026-10-26.*
+compares the arithmetic flags at a divide error only. *2026-10-26; where a run ends 2026-12-25.*
 
 **An SSE operation on a NaN gives the NaN the host's engine gives.** Both translators compute
 float lanes in wasm and do not put the processor's choice of NaN back by hand: on an x86 host the
