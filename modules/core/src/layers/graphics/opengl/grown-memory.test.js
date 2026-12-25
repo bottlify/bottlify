@@ -180,7 +180,10 @@ const PLACED = {
 const walk = async(t, owners, swaps, grows, processor)=>{
     // Bare, with nothing of the cache's keeping views on it.
     const memory = new WebAssembly.Memory({ initial: 128, maximum: 1024, shared: true });
-    let next = 64;
+    // The first buffer of a doubling is Cellar's to keep, and what lies in it shares it: all here
+    // lies past it.
+    let next = bufferReaching(memory, 1).byteLength;
+    memory.grow(8);
     const place = (/** @type {number} */ bytes)=>{
         const at = next;
         next += Math.ceil(bytes / 512) * 512;
@@ -215,7 +218,7 @@ const walk = async(t, owners, swaps, grows, processor)=>{
         before.push([owner, new WeakRef(memory.buffer)]);
         memory.grow(grows);
     }
-    // As any reader of the run does: Cellar keeps the longest of a doubling it handed out.
+    // As any reader of the run does: Cellar keeps the one it answered last.
     bufferReaching(memory, memory.buffer.byteLength);
     assert.equal(gl.glGetError(), GL.NO_ERROR);
     const settle = async()=>{
