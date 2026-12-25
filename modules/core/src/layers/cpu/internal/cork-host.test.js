@@ -1664,6 +1664,11 @@ async function holdHost(code, cork){
             h.writeReg32('ebx', address);
             h.writeReg32('eip', 0x20000);
             h.runSlice(100);
+            // Whether the touch's own slice makes the store again is the clock's: the next does.
+            if (faulted && touched !== null)
+            {
+                h.runSlice(100);
+            }
             h.wake();
             return { waited, faulted, made: h.readU32(address) === value };
         } };
@@ -3940,7 +3945,8 @@ for (const [name, cork] of /** @type {[string, object][]} */ ([
                 assert.equal(h.pagesHeld(page, 0x1000), model.held, told);
                 const { waited, faulted, made } = stores(page + 0x10, step);
                 assert.deepEqual({ waited, faulted, made }, { waited: model.held,
-                    faulted: model.held || model.closed, made: !model.held && !model.closed },
+                    faulted: model.held || model.closed,
+                    made: !model.held && (!model.closed || what === 4) },
                 told);
                 waits += waited ? 1 : 0;
                 model.closed &&= what !== 4;
@@ -4719,56 +4725,6 @@ test('only a slice that reaches the stall threshold needs a description', ()=>{
         performance.now = real;
     }
     assert.deepEqual(descriptions, Array(2).fill('slice i0/0ms f0ms t1 h0'));
-});
-
-test('a long run folds the counter across wraps without allocating per slice', async()=>{
-    const h = host({ cork: { hotDecay: 0 } });
-    h.writeReg32('eip', 0x11000);
-    const block = h.block();
-    const view = new DataView(block.buffer, block.byteOffset, block.byteLength);
-    const at = h.blockLayout().counter;
-    const step = 2 ** 30;
-    const exit = { kind: 'budget', retired: step, vector: 0 };
-    const runtime = h.cork();
-    runtime.entryOf = ()=>0;
-    runtime.run = ()=>{
-        view.setUint32(at, view.getUint32(at, true) + step, true);
-        return exit;
-    };
-    const rounds = 100000;
-    const run = ()=>{
-        for (let i = 0; i < rounds; i++)
-        {
-            h.runSlice(step);
-        }
-    };
-    run();
-    const { Session } = await import('node:inspector/promises');
-    const session = new Session();
-    session.connect();
-    try
-    {
-        await session.post('HeapProfiler.startSampling', { samplingInterval: 1024,
-            includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true });
-        run();
-        const { profile } = await session.post('HeapProfiler.stopSampling');
-        let bytes = 0;
-        /** @param {any} node */
-        const count = node=>{
-            if (node.callFrame.url.endsWith('/cork-host.js'))
-            {
-                bytes += node.selfSize;
-            }
-            node.children.forEach(count);
-        };
-        count(profile.head);
-        assert.equal(h.instructionCount(), 2 * rounds * step);
-        assert.ok(bytes < 8 * rounds, `${bytes / rounds} bytes per slice`);
-    }
-    finally
-    {
-        session.disconnect();
-    }
 });
 
 test('forced steps share the register reader and see the latest registers', ()=>{

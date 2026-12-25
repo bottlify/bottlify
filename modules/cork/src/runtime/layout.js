@@ -926,10 +926,8 @@ export function flatAddressing(memory, layout, from = 0, to = Infinity){
 }
 
 /**
- * One delta addresses a run. The largest deltas count frames across runs.
- * Each kind counts [frames, runs]. Only local runs split on a kind change.
- * Null counts contiguous holes regardless of delta. `home`: in a process of one run, the
- * frames where flat code finds them; those past the last home are never there.
+ * One delta addresses a run. Each kind counts [frames, runs], split on a kind change; null
+ * counts holes whatever their delta. `home`: in one run, the frames where flat code finds them.
  *
  * @param {WebAssembly.Memory} memory
  * @param {{ tables: number, mmu?: number, ramBase: number, ramSize: number, space?: number,
