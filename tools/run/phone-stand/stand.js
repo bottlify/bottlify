@@ -151,8 +151,12 @@ function follow(seen){
         seconds.push(now);
         // Told anew each second: a loading screen may look like play till the load goes on.
         const opening = openingOf(seconds);
-        (opening === null) === (playsFrom === null) || enter(opening ? 'level' : 'load again');
-        playsFrom = opening?.at ?? null;
+        if ((opening === null) !== (playsFrom === null))
+        {
+            enter(opening ? 'level' : 'load again');
+            // The run's seconds are counted from the line that says so, not from ten before it.
+            playsFrom = opening ? performance.now() : null;
+        }
         const age = ledger ? Math.round(performance.now() - answeredAt) : null;
         line({ second: seconds.length, frames: now.frames, files: now.files ?? null, ledger,
             ledgerAge: age, read, ticks: ticks.read(),
