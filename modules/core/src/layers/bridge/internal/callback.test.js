@@ -287,6 +287,22 @@ test('what the guest was last sent to run is kept for a failure report', ()=>{
         [{ entry: 0x401000, by: 'USER32.dll!DispatchMessageA', thread: 'main' }]);
 });
 
+test('of many routines the guest was sent to the last eight are kept, the oldest first', ()=>{
+    const worker = thread('main');
+    const { made } = callbacks([worker]);
+    made.reserve();
+    for (let sent = 1; sent <= 11; sent++)
+    {
+        made.call({ thread: worker, entry: sent, args: [], stackAtRest: 0x2ff000, by: 'a test' });
+        const kept = made.recentlyStarted().map((/** @type {any} */ one)=>one.entry);
+        assert.deepEqual(kept, Array.from({ length: Math.min(sent, 8) },
+            (_, at)=>sent - Math.min(sent, 8) + 1 + at));
+    }
+    const told = made.recentlyStarted();
+    made.call({ thread: worker, entry: 12, args: [], stackAtRest: 0x2ff000, by: 'a test' });
+    assert.equal(told[0].entry, 4, 'what was told is not written over');
+});
+
 test('a callback can be sent in with the registers its code reads before setting them', ()=>{
     // A funclet of an exception handler addresses its parent's locals through
     // EBP from its first instruction.
