@@ -7,16 +7,19 @@
 /**
  * An access of the program waits for a page while every page is lent to another thread, which has
  * not heard of the lends: the waiting thread tells it, and lets go of what it has read, as both are
- * that thread's to do and it is asleep.
+ * that thread's to do and it is asleep. In the middle of a call's record nothing can be told: what
+ * was lent and not sent is copied, and its pages go.
  */
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Worker } from 'node:worker_threads';
-import { createMemory } from '@bottlify/cellar';
+import { createMemory, openMemory } from '@bottlify/cellar';
 import * as engine from '../../../../cork/src/index.js';
 import { createCorkHost, loadHostEngine } from '../cpu/internal/cork-host.js';
 import { testAccount, testPageFile } from '../cpu/testing.fixture.js';
+import { createInPlace } from '../graphics/remote/in-place.js';
+import { createBorrower, createLender, placeLending } from '../graphics/remote/lending.js';
 import { createPageHolds } from './internal/page-holds.js';
 
 const RAM = 64 << 20;
@@ -24,8 +27,8 @@ const F = 0x10000;
 const AWAY = 0x1000000;
 const LENT = 0x2000000;
 
-/** The program's thread with every page of the bottle lent, none sent; a reader beside it. */
-const everyPageLent = async()=>{
+/** The program's thread, the page at `AWAY` on the disk, 7 its first byte. */
+const program = async()=>{
     const run = await createMemory({ memory: { hot: RAM, limit: 2 * RAM }, threads: 4 });
     /** @type {any} */
     const config = { memorySize: RAM, trapPort: 0x1234, entryVector: 0x7000, space: 2 ** 31,
@@ -33,65 +36,119 @@ const everyPageLent = async()=>{
     await loadHostEngine({ ...config, engine, run });
     const host = createCorkHost({ ...config, engine, memoryBudget: testAccount(), run,
         pageFile: testPageFile() });
-    const shared = new SharedArrayBuffer(12);
-    const words = new Int32Array(shared);
-    const worker = new Worker(new URL('./room-for-lent.fixture.js', import.meta.url),
-        { workerData: shared });
-    await new Promise((resolve, reject)=>worker.once('message', resolve).once('error', reject));
     const holds = createPageHolds({ close: (at, length)=>host.holdPages(at, length, true),
         open: (at, length)=>void host.holdPages(at, length, false),
         lost: detail=>assert.fail(detail) });
     host.onRoomWait(()=>holds.readsOut());
-    let lends = 0;
-    /** @param {number} lend */
-    const unread = lend=>Atomics.load(words, 1) <= lend;
-    /** @type {import('./internal/page-holds.js').PageReader} */
-    const reader = {
-        reads(address){
-            const lend = (address - LENT) / F;
-            return lend >= 0 && lend < lends && unread(lend) ? lend : -1;
-        },
-        kindOf: ()=>'other',
-        claim: ()=>assert.fail('nothing is written'),
-        readsInPlace: unread,
-        closed: ()=>false,
-        send(){
-            Atomics.store(words, 0, lends);
-            Atomics.notify(words, 0);
-        },
-    };
     host.back(AWAY, AWAY + F);
     host.writePhysical(AWAY, Uint8Array.of(7));
     host.frames().evictNow(AWAY, F);
     host.frames().settle();
+    return { run, host, holds };
+};
+
+/**
+ * Every other page there is lent, each holding its number: how many.
+ *
+ * @param {Awaited<ReturnType<typeof program>>} program
+ * @param {import('./internal/page-holds.js').PageReader} reader
+ * @param {(at: number, lends: number) => number} lend
+ */
+const lendAll = ({ host, holds }, reader, lend)=>{
+    let lends = 0;
     for (let at = LENT; host.back(at, at + F); at += F)
     {
+        host.writePhysical(at, Uint8Array.of(lends & 255, lends >>> 8));
         const hold = /** @type {any} */ (holds.hold(at, F, reader));
         if (hold === null)
         {
             break;
         }
-        hold.lend = lends++;
+        hold.lend = lend(at, lends++);
     }
-    return { host, lends, words, async close(){
-        await worker.terminate();
-        run.close();
-    } };
+    assert.ok(lends > 500, `${lends} frames lent`);
+    return lends;
 };
 
 test('a read of a frame on the disk ends though every page is lent to a thread not told of it',
     { timeout: 30_000 }, async()=>{
-        const { host, lends, words, close } = await everyPageLent();
+        const one = await program();
+        const { run, host } = one;
+        const shared = new SharedArrayBuffer(12);
+        const words = new Int32Array(shared);
+        const worker = new Worker(new URL('./room-for-lent.fixture.js', import.meta.url),
+            { workerData: shared });
+        await new Promise((resolve, reject)=>worker.once('message', resolve)
+            .once('error', reject));
+        let lent = 0;
+        /** @param {number} lend */
+        const unread = lend=>Atomics.load(words, 1) <= lend;
         try
         {
-            assert.ok(lends > 500, `${lends} frames lent`);
+            lendAll(one, {
+                reads(address){
+                    const lend = (address - LENT) / F;
+                    return lend >= 0 && lend < lent && unread(lend) ? lend : -1;
+                },
+                kindOf: ()=>'other',
+                claim: ()=>assert.fail('nothing is written'),
+                readsInPlace: unread,
+                closed: ()=>false,
+                send(){
+                    Atomics.store(words, 0, lent);
+                    Atomics.notify(words, 0);
+                },
+            }, (at, lend)=>{
+                lent++;
+                return lend;
+            });
             assert.equal(Atomics.load(words, 0), 0, 'the reader has heard of none');
             assert.equal(host.readPhysical(AWAY, 1)[0], 7);
-            assert.equal(Atomics.load(words, 0), lends, 'told of all of them');
-            assert.ok(Atomics.load(words, 1) < lends, 'and not waited for to read them all');
+            assert.equal(Atomics.load(words, 0), lent, 'told of all of them');
+            assert.ok(Atomics.load(words, 1) < lent, 'and not waited for to read them all');
         }
         finally
         {
-            await close();
+            await worker.terminate();
+            run.close();
+        }
+    });
+
+test('and in the middle of a record, where nothing can be sent, what was lent is copied',
+    { timeout: 30_000 }, async()=>{
+        const one = await program();
+        const { run, host } = one;
+        let sent = 0;
+        const lending = placeLending(run);
+        const lender = createLender({ lending, identity: run.identity, base: 0,
+            ramAt: host.ramStart(), frames: host.framesAt(), frameCount: host.frameCount(),
+            lost: detail=>assert.fail(detail), beforeWait: ()=>{ sent++; },
+            recordOpen: ()=>true });
+        try
+        {
+            /** @type {number[]} */
+            const lends = [];
+            lendAll(one, lender.reader, at=>{
+                const lend = lender.lend(at, F);
+                assert.ok(lend >= 0);
+                lends.push(lend);
+                return lend;
+            });
+            assert.equal(host.readPhysical(AWAY, 1)[0], 7);
+            assert.equal(sent, 0, 'half a call is never played');
+            // The record ends, and the played side reads each lend, from where it lies by now.
+            const memory = createInPlace({ borrower: createBorrower(lending,
+                address=>host.placed(address), openMemory(run.memory)), forward: ()=>{} });
+            memory.playing(true);
+            lends.forEach((lend, k)=>{
+                memory.take(lend, LENT + k * F, F);
+                assert.deepEqual([...memory.readBytes(LENT + k * F, 2)], [k & 255, k >>> 8]);
+            });
+            memory.playing(false);
+            memory.unlend();
+        }
+        finally
+        {
+            run.close();
         }
     });
