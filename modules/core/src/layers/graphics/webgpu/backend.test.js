@@ -489,26 +489,28 @@ test('a texture upload outside a frame is submitted before that frame draws anyt
         'a copy cannot be recorded inside a render pass');
 });
 
-test('a staging buffer for a mid-frame upload is destroyed once that frame submits, not before',
-    ()=>{
-        const { gpu, backend } = harness();
-        const texture = gpu.device.createTexture({ label: 'atlas' });
+test('a staging buffer for a mid-frame upload is destroyed once the device took that frame, not'
+    + ' before', async()=>{
+    const { gpu, backend } = harness();
+    const texture = gpu.device.createTexture({ label: 'atlas' });
 
-        const frame = backend.beginFrame();
-        backend.uploadTexture({
-            texture, format: 'bc1-rgba-unorm', width: 16, height: 16, data: new Uint8Array(128),
-        });
-        assert.equal(gpu.count('destroy'), 0, 'the frame has not submitted yet');
-        frame.end();
-
-        assert.equal(gpu.count('destroy'), 1, 'freed once its frame is submitted');
-        const order = gpu.calls.map(call=>call.op);
-        assert.ok(order.indexOf('submit') < order.indexOf('destroy'),
-            'destroyed after the submit, never before');
+    const frame = backend.beginFrame();
+    backend.uploadTexture({
+        texture, format: 'bc1-rgba-unorm', width: 16, height: 16, data: new Uint8Array(128),
     });
+    assert.equal(gpu.count('destroy'), 0, 'the frame has not submitted yet');
+    frame.end();
+    assert.equal(gpu.count('destroy'), 0, 'the device has not answered yet');
+    await new Promise(setImmediate);
+
+    assert.equal(gpu.count('destroy'), 1, 'freed once its frame is taken');
+    const order = gpu.calls.map(call=>call.op);
+    assert.ok(order.indexOf('submit') < order.indexOf('destroy'),
+        'destroyed after the submit, never before');
+});
 
 test('a staging buffer for an upload between frames goes with its submit, ahead of the frame',
-    ()=>{
+    async()=>{
         const { gpu, backend } = harness();
         const texture = gpu.device.createTexture({ label: 'atlas' });
 
@@ -519,9 +521,10 @@ test('a staging buffer for an upload between frames goes with its submit, ahead 
 
         const frame = backend.beginFrame();
         assert.equal(gpu.count('submit'), 1);
-        assert.equal(gpu.count('destroy'), 1);
         frame.end();
         assert.equal(gpu.count('submit'), 2);
+        await new Promise(setImmediate);
+        assert.equal(gpu.count('destroy'), 1);
         assert.deepEqual(gpu.errors, []);
     });
 

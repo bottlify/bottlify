@@ -356,7 +356,12 @@ flowchart TB
   batch while more than 24 MB is submitted and not done; one texture larger than that still goes
   whole. Block-compressed levels share staging buffers of up to 1 MB and one encoder, submitted ahead
   of the next frame, of a texture's destruction, and of a direct write that would overtake
-  them. `game.mjs` prints the most that was under way.
+  them. `game.mjs` prints the most that was under way. A submit with uploads in it goes under an
+  error scope, and its buffers and copies are kept until the device answers
+  (`webgpu/internal/upload-batch.js`): refused, it would leave all its textures empty for the run,
+  so each copy is made again in a submit of its own. A bad one is lost alone, said with its
+  texture, place and rows; none goes over what was written since. `uploadFigures` counts the
+  submits refused, the copies made again and those lost.
 - **The Direct3D 8 and 9 command ring.** A program sets states, transforms and textures hundreds
   of times a frame and locks a buffer around every draw. Those setters and draws, a buffer's
   `Lock` and `Unlock`, and the getters of render states, transforms, texture stage states and
