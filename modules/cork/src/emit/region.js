@@ -124,9 +124,14 @@ const MATH_IMPORTS = Object.freeze([
  * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
  * @param {number | bigint} [range]  where the process's range lies, for regions whose last
  *     parameter carries it (`Width.range`) in place of ebx: a memory64's an i64
+ * @param {((label: number, budget: number, index: number) => number) | null} [doorstep]  long
+ *     mode's way in with no bigint made of a register (`buildHelpersModule`)
+ * @param {number} [index]  the function's place in the table it goes by, or -1
  * @returns {number} the exit code
  */
-export function enterRegion(fn, label, budget, view, layout, range = undefined){
+export function enterRegion(fn, label, budget, view, layout, range = undefined, doorstep = null,
+    index = -1)
+{
     // The reads are written out rather than put in helpers: a helper's
     // closures would be most of the garbage a call into a page left to the
     // interpreter makes, entered again once per call.
@@ -134,6 +139,10 @@ export function enterRegion(fn, label, budget, view, layout, range = undefined){
     if ((layout.origin ?? -1) >= 0)
     {
         view.setInt32(/** @type {number} */ (layout.origin), budget, true);
+    }
+    if (doorstep !== null && index >= 0)
+    {
+        return doorstep(label, budget, index);
     }
     if (layout.bits === 64)
     {
