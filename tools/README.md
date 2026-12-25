@@ -1440,6 +1440,17 @@ Objects from the first frame keep their ids. Later ids count from that boundary 
 all frames, so a copy encoder needed only for a partial first upload cannot shift every
 later id.
 
+### What do a translator's first thousand regions take, and the same once its own JavaScript is warm, in V8 and in Safari's engine?
+
+[`bench/translator-ramp.mjs`](bench/translator-ramp.mjs): `node tools/bench/translator-ramp.mjs [--runs 10] [--engines node,bun] [--json] [--regions FILE]`
+
+```
+node 32-bit: ms a region, the first 1000 2.28, the same warm 0.72, others warm 0.57; by hundreds 6.4 2.1 3.5 1.9 1.1 2.2 1.7 1.5 1.4 1.1 (2 runs, median)
+bun 32-bit: ms a region, the first 1000 2.44, the same warm 0.68, others warm 0.52; by hundreds 7.6 2.2 2.5 2.0 1.1 1.7 1.7 1.8 2.3 2.3 (2 runs, median)
+```
+
+From `node tools/bench/translator-ramp.mjs --runs 2, Node 24.24.0 and Bun 1.4.5, a 4-core VM with a test suite on it, 2026-12-25`. Forming and emitting alone, minified, one thread. The first number less the second is what code not compiled yet costs, once a translator's thread; the hundreds say how long it lasts. Load on the machine raises them all, so compare shares, or two trees by turns. --regions writes the same regions for another translator to be timed on.
+
 ### How much JS heap and time does each translation stage cost per region, how many bytes of buffers are made and copied per wasm byte from emitting to stored, and how much a relink from stored modules costs beside one that emits?
 
 [`bench/emit-stages.mjs`](bench/emit-stages.mjs): `node tools/bench/emit-stages.mjs [--runs 3] [--json FILE] [--check | --write | --buffers]`
