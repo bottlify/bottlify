@@ -6,19 +6,19 @@
 
 /**
  * When a program had loaded and began to play, by its own signs and no title's name: it stops
- * opening files and looking up their data, and its frames come each second. Frames of a whole run
- * say nothing of speed where a load is in it: a loading screen drawn oftener made a tree twice
- * as fast by "frames in 100 s" that was the slower in its load and in its level.
+ * opening files, and its frames come each second. Frames of a whole run say nothing of speed
+ * where a load is in it: a loading screen drawn oftener made a tree twice as fast by "frames in
+ * 100 s" that was the slower in its load and in its level.
  */
 
 /** @typedef {{ at: number, frames: number, files: number }} Second  counted so far, at a time in
- *     ms: frames shown, and files opened with their data looked up */
+ *     ms: frames shown, and files opened */
 /** @typedef {{ at: number, by: string, before: number, after: number, seconds: number }}
  *     Opening  `at` ms; frames a second before it and after, over so many seconds after */
 
 /** The least seconds of play that tell a load is over. */
 const PLAYS = 10;
-/** A second is of a load that has more than this share of all the files' looks in it. */
+/** A second is of a load that has more than this share of all the files opened in it. */
 const LOADS = 0.001;
 /** The share of a stretch's seconds that may be otherwise: a file opened in play, a long frame. */
 const OTHERWISE = 0.2;
@@ -46,9 +46,9 @@ export function openingOf(seconds, named = null){
     }
     else
     {
-        const looks = last.files - seconds[0].files;
+        const opened = last.files - seconds[0].files;
         const plays = seconds.map((now, n)=>n > 0
-            && now.files - seconds[n - 1].files <= looks * LOADS
+            && now.files - seconds[n - 1].files <= opened * LOADS
             && now.frames > seconds[n - 1].frames);
         // The longest run of seconds up to the end that is play all but for a few.
         let otherwise = 0;

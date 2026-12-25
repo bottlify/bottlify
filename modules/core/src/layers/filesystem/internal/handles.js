@@ -224,8 +224,9 @@ const OPEN_FILE_LIMIT = 4096;
  * @param {Sharing} [options.sharing]
  *     The volume's: every process's opens, which a new one is settled
  *     against. A table with no one to share the volume with keeps its own.
+ * @param {() => void} [options.onOpened]  told of each file opened
  */
-export function createFileTable({ sharing = createSharing() } = {}){
+export function createFileTable({ sharing = createSharing(), onOpened = ()=>{} } = {}){
     /** This process's own. @type {Set<FileHandle>} */
     const open = new Set();
     let nextId = 1;
@@ -398,6 +399,7 @@ export function createFileTable({ sharing = createSharing() } = {}){
             tree.remember?.(components);
             open.add(handle);
             opened++;
+            onOpened();
             track(entry.path).opens++;
             return handle;
         },
