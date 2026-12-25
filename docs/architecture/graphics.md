@@ -441,6 +441,12 @@ flowchart TB
   last read names them by their address instead (`playRing`, `kept-ranges.js` `stillAt`): the
   renderer keeps that range, so a graphics worker is sent the copy once and the address after,
   until the program writes the indices again.
+  A program parameter given the four words it holds makes no record: the routine keeps in the
+  block what its records gave each, the environment's and the bound program's own
+  (`seam/routines/repeat.js`), and a write by any other road makes all of it unknown
+  (`GL_REPEATS`); `openglRepeats` in the report counts both.
+  A function that answers nothing and is still the host's says why in
+  `opengl/host-calls.test.js`, which fails for one that does not.
   A run of the ring goes to the worker as one `commands`
   call: its records in pieces, each draw by address a piece of its own, marked kept (its
   header and arguments only) or handed (the whole record). The pieces travel as one run of
