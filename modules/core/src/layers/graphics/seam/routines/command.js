@@ -422,13 +422,16 @@ function touchedFirst(shape, sizes, argIndex, width){
     const parts = [];
     if (rects.length > 0)
     {
-        rects.forEach((arg, rect)=>parts.push(
-            pointerAt(EAX, argIndex(arg)),                       // mov eax, [esp+entry+4r]
-            testPointerOf(EAX),                                  // test eax, eax
-            { jcc: 0x74, to: `absent${rect}` },                  // jz absent
-            [0xf6, 0x00, 0x00],                                  // test byte [eax], 0
-            [0xf6, 0x40, RECT_BYTES - 1, 0x00],                  // test byte [eax+15], 0
-            { label: `absent${rect}` }));
+        for (let rect = 0; rect < rects.length; rect++)
+        {
+            parts.push(
+                pointerAt(EAX, argIndex(rects[rect])),           // mov eax, [esp+entry+4r]
+                testPointerOf(EAX),                              // test eax, eax
+                { jcc: 0x74, to: `absent${rect}` },              // jz absent
+                [0xf6, 0x00, 0x00],                              // test byte [eax], 0
+                [0xf6, 0x40, RECT_BYTES - 1, 0x00],              // test byte [eax+15], 0
+                { label: `absent${rect}` });
+        }
     }
     else if (indexed)
     {
