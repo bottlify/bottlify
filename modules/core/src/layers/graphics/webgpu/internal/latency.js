@@ -65,6 +65,13 @@ export function createFrameLatency(options = {}){
     let gpuMs = 0;
     let lastDoneAt = -Infinity;
     /**
+     * When each frame on the queue and not done was queued and submitted, the oldest at
+     * `oldestAt`: the queue ends them in their order, so what hears an end is made once.
+     */
+    let times = new Float64Array(16);
+    let oldestAt = 0;
+    let timesHeld = 0;
+    /**
      * Calls waiting, oldest first, each until the frames ahead of its own
      * are down to the bound.
      *
@@ -84,9 +91,38 @@ export function createFrameLatency(options = {}){
     };
     /** @type {import('./device-answers.js').Asks | null} */
     let ends = null;
+    const timesGone = ()=>{
+        oldestAt = (oldestAt + 1) % (times.length / 2);
+        timesHeld--;
+    };
     const ended = ()=>{
+        timesGone();
         ends?.answered();
         done();
+    };
+    const finishedOne = ()=>{
+        const doneAt = now();
+        const onQueueAt = times[oldestAt * 2 + 1];
+        timedFrames++;
+        toQueueMs += onQueueAt - times[oldestAt * 2];
+        gpuMs += Math.max(0, doneAt - Math.max(onQueueAt, lastDoneAt));
+        lastDoneAt = Math.max(lastDoneAt, doneAt);
+        ended();
+    };
+    /** @param {number} queuedAt @param {number} onQueueAt */
+    const timesKept = (queuedAt, onQueueAt)=>{
+        const room = times.length / 2;
+        if (timesHeld === room)
+        {
+            const wider = new Float64Array(times.length * 2);
+            wider.set(times.subarray(oldestAt * 2));
+            wider.set(times.subarray(0, oldestAt * 2), times.length - oldestAt * 2);
+            times = wider;
+            oldestAt = 0;
+        }
+        const at = (oldestAt + timesHeld++) % (times.length / 2) * 2;
+        times[at] = queuedAt;
+        times[at + 1] = onQueueAt;
     };
     const done = ()=>{
         finished++;
@@ -104,8 +140,7 @@ export function createFrameLatency(options = {}){
     };
 
     // The device fence covers only work already submitted when it is asked.
-    // The two times belong to this fence until it finishes. Its failure or
-    // a failed replay releases the ticket without crediting GPU time.
+    // Its failure or a failed replay releases the ticket without crediting GPU time.
     /** @param {number} queuedAt */
     const submittedAt = queuedAt=>{
         const onQueueAt = now();
@@ -114,14 +149,8 @@ export function createFrameLatency(options = {}){
             const asked = queue.onSubmittedWorkDone();
             ends ??= options.ends?.() ?? null;
             ends?.asked();
-            asked.then(()=>{
-                const doneAt = now();
-                timedFrames++;
-                toQueueMs += onQueueAt - queuedAt;
-                gpuMs += Math.max(0, doneAt - Math.max(onQueueAt, lastDoneAt));
-                lastDoneAt = Math.max(lastDoneAt, doneAt);
-                ended();
-            }, ended);
+            timesKept(queuedAt, onQueueAt);
+            asked.then(finishedOne, ended);
         }
         catch {
             done();

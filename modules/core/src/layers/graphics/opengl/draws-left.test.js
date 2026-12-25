@@ -11,13 +11,12 @@ import { GL } from './constants.js';
 import { createDrawsLeft } from './draws-left.js';
 import { GL_BLOCK, SHADOW } from '../seam/block.js';
 
-const BLOCK = 0x90000000 | 0;
-
 test('a draw left to the host is counted by its reason and makes nothing', async()=>{
-    // The words lie past 2 GB, as a large program's do.
-    const words = new Map([[SHADOW.COMMANDS, 0xa0000000], [GL_BLOCK.ARRAYS, 1],
-        [SHADOW.COMMAND_BYTES, 0x10000], [SHADOW.COMMAND_HEAD, 0]]);
-    const guest = { i32: (/** @type {number} */ at)=>(words.get(at - BLOCK) ?? 0) | 0 };
+    // The ring lies past 2 GB, as a large program's does.
+    const block = { words: new Int32Array(8 + (SHADOW.SIZE >> 2)), at: 8 };
+    block.words[block.at + (SHADOW.COMMANDS >> 2)] = 0xa0000000;
+    block.words[block.at + (GL_BLOCK.ARRAYS >> 2)] = 1;
+    block.words[block.at + (SHADOW.COMMAND_BYTES >> 2)] = 0x10000;
     const left = createDrawsLeft();
     const count = left.counter('glDrawElements');
     const args = [GL.TRIANGLES, 9000, GL.UNSIGNED_INT, 0x1000];
@@ -25,7 +24,7 @@ test('a draw left to the host is counted by its reason and makes nothing', async
     const draws = ()=>{
         for (let k = 0; k < 2000; k++)
         {
-            count(args, guest, BLOCK);
+            count(args, block);
             made++;
         }
     };

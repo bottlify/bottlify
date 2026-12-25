@@ -13,7 +13,10 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { END_TOKEN, OPCODE, REGISTER, SHADER_KIND, parseShader, versionToken } from './shader.js';
+import {
+    END_TOKEN, OPCODE, REGISTER, SHADER_KIND, ShaderRoom, parseShader, versionToken,
+} from './shader.js';
+import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import {
     FOG_RANGE_LOCATION, HYBRID_CONSTANTS, fixedVertexStage, translateShader, varyingLocation,
 } from './wgsl.js';
@@ -1548,4 +1551,28 @@ test('a def of NaN or an infinity keeps it, made when the shader runs', ()=>{
     assert.ok(code.includes('var<private> _nonFinite: vec4u'), code);
     assert.ok(code.includes('vec4f(bitcast<f32>(_nonFinite.x), bitcast<f32>(_nonFinite.y),'
         + ' bitcast<f32>(_nonFinite.z), 0.0)'), code);
+});
+
+test('shaders read into one room by turns are translated as each read apart, and no translation'
+    + ' keeps a piece of it', async()=>{
+    const r = REGISTER.TEMP;
+    const c = REGISTER.CONST;
+    const long = [PS_3_0, ...dclInput(5, 0), ...dclSampler(0),
+        op(OPCODE.DEF, 5), dst(c, 3), 0x3f800000, 0, 0x40000000, 0,
+        op(OPCODE.TEX, 3), dst(r, 0), src(REGISTER.INPUT, 0), src(REGISTER.SAMPLER, 0),
+        op(OPCODE.MAD, 4), dst(r, 1), src(r, 0), src(c, 3), src(c, 1),
+        op(OPCODE.MOV, 2), dst(REGISTER.COLOROUT, 0), src(r, 1), END_TOKEN];
+    const short = [VS_3_0, ...dclInput(0, 0),
+        op(OPCODE.DCL, 2), 0x80000000, dst(REGISTER.OUTPUT, 0),
+        op(OPCODE.MOV, 2), dst(REGISTER.OUTPUT, 0), src(REGISTER.INPUT, 0), END_TOKEN];
+    const room = new ShaderRoom();
+    const apart = [long, short].map(tokens=>translateShader(parseShader(tokens)));
+    const first = translateShader(parseShader(long, room));
+    const second = translateShader(parseShader(short, room));
+    const third = translateShader(parseShader(long, room));
+    assert.equal(first.error, null);
+    assert.deepEqual([first, second, third], [apart[0], apart[1], apart[0]]);
+    const tokens = Uint32Array.from(long);
+    const made = await bytesPerCall(()=>parseShader(tokens, room));
+    assert.ok(made < 1000, `${made} bytes a reading of ${long.length} tokens`);
 });
