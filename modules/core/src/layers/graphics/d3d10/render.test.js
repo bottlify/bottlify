@@ -2862,12 +2862,15 @@ test('a view of a typeless texture is cast where WebGPU allows it, and read thro
     assert.ok(h.gpu.calls.indexOf(carried) < h.gpu.calls.findIndex((/** @type {any} */ call)=>
         call.op === 'beginRenderPass'), 'carried before the draw\'s pass');
     // A program that draws so does at every frame: the copy is asked by the same record.
+    const asked = ()=>device.diagnostics().lastFrame.find((/** @type {any} */ command)=>
+        command.kind === 'reinterpret').destination;
+    const first = asked();
     device.Draw(3, 0);
     await h.present();
     const carries = h.gpu.of('copyBufferToTexture').filter((/** @type {any} */ call)=>
         call.destination.texture === twin.texture);
     assert.equal(carries.length, 2, 'carried again');
-    assert.equal(carries[1].destination, carries[0].destination);
+    assert.equal(asked(), first);
     assert.ok(!diverged(h, 'reads it as'), h.divergences.join('\n'));
 });
 
