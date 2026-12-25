@@ -29,7 +29,7 @@
  *       [--batch 64] [--resident 3000] [--state doom|none] [--mode remote|direct] [--runs 3]
  *       [--sites 12] [--profile <file>] [--watch clock|cellar-stamps] [--dynamic] [--beside]
  *       [--models 1]
- *       [--fresh 0] [--warm 3]
+ *       [--fresh 0] [--warm 3] [--doubted]
  *
  * --lights sets the frame's size (23 draws a light: 690 at 30, Doom 3's frame of a lit
  * room). --batch is how many draws the ring holds when the host reads it (a crossing call
@@ -53,6 +53,8 @@
  * list of indices, on its page, as a heap that holds more than indices does: the watch, which
  * goes by pages, finds them all written. --models spreads the static vertices over that many
  * buffer objects, a draw reading its model's, as a level's models each have their own.
+ * --doubted plays every call of the ring on the engine's side too, as a run is whose routines
+ * could not rule an error out; without it the calls of `PASSED` are the worker's alone.
  * --fresh makes that many of the draws' textures anew each frame (deleted, named and
  * specified again), as a level streamed in or a texture of a video is. Each run prints its
  * bind groups: made, held and let go of, and the pipelines its draws had made.
@@ -66,7 +68,7 @@ const graphics = new URL('../../modules/core/src/layers/graphics/', import.meta.
 const inGraphics = (/** @type {string} */ path)=>new URL(path, graphics).href;
 const { createOpengl } = await import(inGraphics('opengl/exports.js'));
 const { GL } = await import(inGraphics('opengl/constants.js'));
-const { GL_COMMANDS, playRing } = await import(inGraphics('opengl/commands.js'));
+const { GL_COMMANDS, PASSED, playRing } = await import(inGraphics('opengl/commands.js'));
 const { keptLooks } = await import(inGraphics('opengl/kept-ranges.js'));
 const { createBackend } = await import(inGraphics('webgpu/backend.js'));
 const { createFakeDevice } = await import(inGraphics('webgpu/internal/fake-device.fixture.js'));
@@ -94,6 +96,7 @@ const doom = flag('--state', 'doom') === 'doom';
 const remote = flag('--mode', 'remote') === 'remote';
 const runs = Number(flag('--runs', '3'));
 const resident = Number(flag('--resident', '3000'));
+const doubted = process.argv.includes('--doubted');
 const topSites = Number(flag('--sites', '12'));
 const clockWatch = flag('--watch', 'clock') === 'clock';
 const dynamicGeometry = args.includes('--dynamic');
@@ -746,7 +749,11 @@ async function run(profiler = null){
     const ringNow = { records: /** @type {any} */ (null), since: 0,
         named: { kept: 0, handed: 0, written: 0 } };
     /** @param {any} context */
-    const playOn = context=>playRing(context, ringNow.records, ringNow.since, ringNow.named);
+    const playOn = context=>{
+        // As a run its routines had no doubt of (`opengl/exports.js`), or one they had.
+        return playRing(context, ringNow.records, ringNow.since, ringNow.named,
+            doubted ? null : PASSED.bound);
+    };
     const playNow = ()=>opengl.withContext(playOn);
     /** @type {number[]} */
     const perDraw = [];

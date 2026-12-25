@@ -1259,7 +1259,8 @@ function plain(value, depth = 0){
     const out = {};
     for (const key of Object.keys(value).sort())
     {
-        if (typeof value[key] !== 'function')
+        // Where in its own memory a side had the bytes it wrote says nothing of what the GPU got.
+        if (typeof value[key] !== 'function' && key !== 'dataOffset')
         {
             out[key] = plain(value[key], depth + 1);
         }

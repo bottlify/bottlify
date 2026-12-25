@@ -13,6 +13,7 @@
 import { d3d11FramesProgram } from '../fixtures/d3d11-frames-program.mjs';
 import { d3d8FramesProgram } from '../fixtures/d3d8-frames-program.mjs';
 import { framesProgram } from '../fixtures/d3d9-frames-program.mjs';
+import { LOAD_CALLS, loadRoundsProgram } from '../fixtures/load-rounds-program.mjs';
 import { FILE_CALLS, fileRoundsProgram } from '../fixtures/file-rounds-program.mjs';
 import { gdiDepthsProgram, gdiFramesProgram } from '../fixtures/gdi-frames-program.mjs';
 import { glFramesProgram } from '../fixtures/gl-frames-program.mjs';
@@ -41,6 +42,8 @@ export const ENDLESS = {
     input: { program: inputProgram, step: { of: 'calls', each: INPUT_CALLS } },
     // A file read by 4 KB and written to another, round and round.
     files: { program: ()=>fileRoundsProgram(), step: { of: 'calls', each: FILE_CALLS } },
+    // A game that loads: files opened, there and not there, read, blocks of the heap.
+    load: { program: ()=>loadRoundsProgram(), step: { of: 'calls', each: LOAD_CALLS } },
     // A buffer kept full as it plays, the program asleep between.
     sound: { program: ()=>directSoundTone({ endless: true }),
         step: { of: 'turns' } },
@@ -50,6 +53,11 @@ export const ENDLESS = {
     'sound-voices': { program: ()=>directSoundTone({ endless: true, voices: 29 }), heard: true,
         step: { of: 'turns' } },
     'sound-waves': { program: ()=>waveOutTone({ endless: true }), heard: true,
+        step: { of: 'turns' } },
+    // A game in play: a thread that never waits, waveOut kept fed beside it, two views of one
+    // section. Its turns are thousands a second, and what each makes keeps V8's room for new
+    // objects from being given back.
+    play: { program: ()=>waveOutTone({ endless: true, game: true }), heard: true,
         step: { of: 'turns' } },
     'sound-stream': { program: ()=>wasapiTone({ endless: true }), heard: true, windows: 'win10',
         step: { of: 'turns' } },

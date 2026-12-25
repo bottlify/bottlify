@@ -413,6 +413,42 @@ test('a run keeps in its store how many executors its threads ran on at once, fa
     assert.deepEqual(await kept(), [two.ran], 'and leaves the record as it was');
 });
 
+test('no executor opens before the time a run gives them, asked for at the start or by its'
+    + ' threads, and the report says when each opened', async()=>{
+    const SPINS = 1_500_000_000;
+    const spin = [0xb9, ...u32(SPINS), 0x49, 0x75, 0xfd]; // mov ecx, SPINS; L: dec ecx; jnz L
+    const executable = buildProgram(['CreateThread', 'WaitForSingleObject', 'ExitProcess'],
+        { first: [0, 0, 0, 0] }, ({ call, at, start })=>({
+            main: [...start('first'), ...spin,
+                0x6a, 0xff, 0xff, 0x35, ...u32(at('first')), ...call('WaitForSingleObject'),
+                0x6a, 0x07, ...call('ExitProcess')],
+            worker: [...spin, 0x31, 0xc0, 0xc2, 0x04, 0x00], // ...; xor eax, eax; ret 4
+        }));
+    const opened = async(/** @type {number} */ executorsAfterMs)=>{
+        const app = await createApp({ executable, cpu: { cores: 2, eager: true,
+            executorsAfterMs } });
+        try
+        {
+            assert.equal((await app.run({ timeoutMs: 60_000 })) >>> 0, 7);
+            return (await figuresOf(app)).cpu;
+        }
+        finally
+        {
+            await app.dispose();
+        }
+    };
+    const never = await opened(1e9);
+    assert.deepEqual(never.executorsOpened, []);
+    assert.equal(never.executorsRanAtOnce, 0, 'both ran on the process\'s own');
+    assert.equal(never.executorsUnopened?.length, 0, 'and none is said to have failed');
+    const began = performance.now();
+    const late = await opened(300);
+    const [first] = late.executorsOpened;
+    assert.equal(first?.index, 1);
+    assert.ok(first.asked >= began + 300 && first.open >= first.asked, JSON.stringify(first));
+    assert.equal(late.executorsRanAtOnce, 1, 'opened in the middle, for the two that computed');
+});
+
 test('an executor that runs no thread for its span is closed, and the thread that ran there runs'
     + ' again when it wakes, on it opened again, with its state as it left it', async()=>{
     // A thread pinned to the second processor sums 1..1000 into esi, waits on an

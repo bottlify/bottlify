@@ -19,6 +19,11 @@
  *   not by what was inlined; they fail past a quarter over the listed and 100 bytes, in each
  *   of four runs. JavaScriptCore boxes none.
  *
+ * Node sees less than a browser makes: Chrome's V8 keeps an integer without an object in 31 bits,
+ * node's in 32. An address, a counter or a hash from 2^30 up is a number made in Chrome wherever
+ * it is passed to a function not inlined, kept in a field or handed to `Atomics.store`, and none
+ * here: that is what `--chrome` is for, and a game's own run (`run/thread-heaps.mjs`).
+ *
  * How often the engine's loop waits in a step is the machine's, and which part of a wait makes
  * its garbage is how it was woken: its sites are held as one sum, to twice the listed, and that
  * and the numbers of a thread's turns by as many waits as a step has more than the listed, each
@@ -41,9 +46,8 @@
  * run is accused of has to stand in a second one.
  *
  * `--chrome` holds the same scenes on a page of a headless browser to a list of its own
- * (`garbage-chrome-baseline.json`), by hand and before main: 12 minutes. Its V8 boxes a
- * number past 2^30, where node's does past 2^31. It says of each site it accuses whether node
- * makes it too or it is Chrome's alone.
+ * (`garbage-chrome-baseline.json`), by hand and before main: 12 minutes. It says
+ * of each site it accuses whether node makes it too or it is Chrome's alone.
  *
  *     node tools/checks/check-garbage.mjs [scenario...] [--chrome] [--write | --anew] [--list]
  */
