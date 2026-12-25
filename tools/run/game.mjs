@@ -91,7 +91,8 @@ import { describeNeed, describeWakes,
     describeSpoiled, describeStoresOnCode, describeStretches, describeFootprint,
     describeMappings,
     describeMemoryRoad, describeSoundTaken, describeTabMemory,
-    describeWriteWatch, describeTogether, describeOpenings, describeTakenOff, takenOff,
+    describeWriteWatch, describeTogether, describeOpenings, describeOtherRegions,
+    describeTakenOff, takenOff,
     liveWriteWatch, parseWriteWatches } from '../lib/run-report.mjs';
 import { openBundle } from '../lib/btl.mjs';
 import { placementOf } from '../../modules/installer/src/prefix.js';
@@ -1223,7 +1224,7 @@ function describeCork(cork, say){
         + `  forced steps: ${cork.forcedSteps ?? 0}`
         + ((cork.forcedAt ?? []).length > 0 ? ` (${cork.forcedAt.join(', ')})` : '')
         + `  cache: ${cork.cacheHits ?? 0} hit / ${cork.cacheMisses ?? 0} miss`
-        + ` (no record ${cork.missNoRecord ?? 0}, another region ${cork.missChanged ?? 0},`
+        + ` (no record ${cork.missNoRecord ?? 0}, ${describeOtherRegions(cork)},`
         + ` no module ${cork.missNoModule ?? 0}; ${cork.formedAsRecorded ?? 0} hits formed`
         + ` once as their records say, ${cork.hitsFormedAgain ?? 0} formed again so,`
         + ` ${cork.toStoredRegion ?? 0} blocks taken as the stored region`

@@ -454,6 +454,23 @@ export function describeWakes(wakes, spent = []){
             + ` a slice given is taken there after ${after}`];
 }
 
+/**
+ * The stored records found and not taken, by why. Those of other modes are of the same code: many
+ * of them say that a translator asked before it knew what its code is made by, as an executor
+ * with no thread yet did, and makes again all that is there.
+ *
+ * @param {{ missChanged?: number, missBytes?: number, missFormedOther?: number,
+ *     missModes?: number, missPrecision?: number, missFloats?: number }} cork
+ * @returns {string}
+ */
+export function describeOtherRegions(cork){
+    const { missChanged = 0, missBytes = 0, missFormedOther = 0, missModes = 0,
+        missPrecision = 0, missFloats = 0 } = cork;
+    return `another region ${missChanged}: ${missBytes} of other bytes, ${missFormedOther} formed`
+        + ` otherwise, ${missModes} refused for their modes (x87 precision ${missPrecision},`
+        + ` floats ${missFloats}, the stack ${missModes - missPrecision - missFloats})`;
+}
+
 /** How long after threads could run on an executor its cost to the frames is looked for, and how
  * long before. */
 const OPENING_MS = 10_000;

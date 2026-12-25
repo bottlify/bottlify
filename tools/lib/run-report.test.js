@@ -17,7 +17,7 @@ import { describeBatchRooms, describeBuffers, describeCauses, describeFrames, de
     describeRunCache, describeRunPlaces, describeBottle, describeEntryHash,
     describeWatchedLeft, describeSpoiled, describeStart, describeStoreModules, describeStoresOnCode,
     describeStretches, describeTabMemory, describeTogether, describeWriteWatch, liveWriteWatch,
-    describeOpenings, describeTakenOff, takenOff,
+    describeOpenings, describeOtherRegions, describeTakenOff, takenOff,
     parseWriteWatches } from './run-report.mjs';
 
 const MIB = 1024 * 1024;
@@ -74,6 +74,15 @@ test('how long woken threads stood is told by where they ran, what is not measur
             + ' a slice given is taken there after 20 us each']);
     assert.match(describeWakes(wakes)[1], /taken there after not measured$/);
     assert.match(describeWakes(null)[0], /not measured/);
+});
+
+test('stored records not taken are told by why, those of other modes by which', ()=>{
+    assert.equal(describeOtherRegions({ missChanged: 3001, missModes: 3001 }), 'another region'
+        + ' 3001: 0 of other bytes, 0 formed otherwise, 3001 refused for their modes (x87'
+        + ' precision 0, floats 0, the stack 3001)');
+    assert.match(describeOtherRegions({ missChanged: 9, missBytes: 2, missFormedOther: 3,
+        missModes: 4, missPrecision: 2, missFloats: 1 }), /2 of other .* 3 formed .* 4 refused/);
+    assert.match(describeOtherRegions({}), /^another region 0: /);
 });
 
 test('what opening an executor cost a frame is read beside the frames before it', ()=>{
