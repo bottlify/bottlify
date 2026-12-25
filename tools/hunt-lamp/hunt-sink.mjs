@@ -1,0 +1,1 @@
+import http from 'node:http'; import { appendFileSync } from 'node:fs'; const f=process.argv[2]; http.createServer((q,a)=>{ let b=''; q.on('data',d=>b+=d); q.on('end',()=>{ if(b) appendFileSync(f,b+'\n'); a.writeHead(200,{'access-control-allow-origin':'*','cross-origin-resource-policy':'cross-origin'}); a.end(); }); }).listen(9777, '127.0.0.1');

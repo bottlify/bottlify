@@ -1,0 +1,124 @@
+diff --git a/modules/core/src/layers/graphics/opengl/gpu.js b/modules/core/src/layers/graphics/opengl/gpu.js
+index 4c6e30806..964404700 100644
+--- a/modules/core/src/layers/graphics/opengl/gpu.js
++++ b/modules/core/src/layers/graphics/opengl/gpu.js
+@@ -796,6 +796,23 @@ function readsStencilReference(face){
+  *     x: number, y: number, z: number }} CopiedImage
+  */
+ 
++/** TEMPORARY: what each frame drew, by the light colours its programs were given. */
++const SIG = { frames: [], now: new Map(), draws: 0, other: 0 };
++const sigDraw = (/** @type {any} */ scene, /** @type {number} */ count)=>{
++    SIG.draws++;
++    const { vertex, fragment } = scene.programs;
++    if (!vertex || !fragment) { SIG.other++; return; }
++    const e = fragment.env; const v = vertex.env;
++    const f = (/** @type {number} */ x)=>Math.round(x * 1000) / 1000;
++    const key = `${fragment.name}/${vertex.name} c${f(e[0])},${f(e[1])},${f(e[2])} s${f(e[4])},${f(e[5])},${f(e[6])} at${Math.round(v[16])},${Math.round(v[17])},${Math.round(v[18])}`;
++    const one = SIG.now.get(key) ?? [0, 0]; one[0]++; one[1] += count; SIG.now.set(key, one);
++};
++const sigFrame = (/** @type {any} */ stats)=>{
++    SIG.frames.push([stats.frames, Math.round(performance.timeOrigin + performance.now()), SIG.draws, SIG.other, stats.refused ?? 0, [...SIG.now].map(([k, [n, c]])=>`${k} ${n} ${c}`)]);
++    SIG.now = new Map(); SIG.draws = SIG.other = 0;
++    globalThis.SIGFRAME?.(SIG.frames.at(-1)); SIG.frames = [];
++};
++
+ /**
+  * @param {GpuServices} services
+  */
+@@ -5118,6 +5135,7 @@ export function createGpuRenderer(services){
+                 + ' both, so the front face\'s were applied to the back face\'s test too');
+         }
+         const state = drawStateOf(scene, layout, topology, target);
++        sigDraw(scene, count);
+         if (!state.glsl && writesIntegers(state))
+         {
+             // Only a GLSL program writes integers; the fixed pipeline's and an
+@@ -8644,6 +8662,7 @@ export function createGpuRenderer(services){
+             const recording = cutOff(context);
+             newest = recording;
+             stats.frames++;
++            sigFrame(stats);
+             if (dumpDraws)
+             {
+                 dumpLine(recording, `frame ${stats.frames - 1}: draws=${recording.drawCount}`
+diff --git a/modules/core/src/layers/graphics/remote/arms.js b/modules/core/src/layers/graphics/remote/arms.js
+new file mode 100644
+index 000000000..b3fb9b022
+--- /dev/null
++++ b/modules/core/src/layers/graphics/remote/arms.js
+@@ -0,0 +1,46 @@
++/* TEMPORARY, a hunt's instrument, no part of the tree. Each arm gives a frame's draws to the device in another
++ * way that WebGPU says is the same; the picture is read back as 32 x 24 mean brightnesses. Nothing of the program's data. */
++const BLOCK = 2000, SETTLE = 12, EVERY = 3;
++export const ARMS = ['plain', 'all', 'ref', 'scissor', 'viewport', 'blend', 'pipeline', 'groups', 'buffers', 'pass at each clear', 'pass each 200', 'pad 24', 'pad 48', 'pad 96', 'clear unscissored', ...[480, 500, 510, 520, 530, 540, 550, 560].map(n=>'once ' + n)];
++export function armDevice(device){
++    const out = { frames: [], info: null, since: 0, arm: 0, n: 0, busy: 0, clears: [], raw: 0, passes: 0, errors: [] };
++    const born = performance.now(); const labels = new WeakMap();
++    device.addEventListener('uncapturederror', e=>{ out.errors.length < 4 && out.errors.push(String(e.error?.message).slice(0, 200)); });
++    const q = device.queue; const submit = q.submit.bind(q); const encode = device.createCommandEncoder.bind(device);
++    const makePipe = device.createRenderPipelineAsync.bind(device); device.createRenderPipelineAsync = async d=>{ const p = await makePipe(d); labels.set(p, d.label ?? ''); return p; };
++    globalThis.SIGFRAME = info=>{ out.info = info; };
++    globalThis.SIGSHOT = surface=>{
++        const arm = out.arm, since = out.since, { info, clears, raw, passes } = out; out.clears = []; out.raw = out.passes = 0; out.n++;
++        const next = Math.floor((performance.now() - born) / BLOCK) % ARMS.length; if (next !== out.arm) { out.arm = next; out.since = 0; } else { out.since++; }
++        if (since < SETTLE || !info || info[2] < 1000 || out.n % EVERY !== 0 || out.busy > 3) return;
++        const { width, height } = surface; const row = Math.ceil(width * 4 / 256) * 256; const to = device.createBuffer({ size: row * height, usage: 9 }); const enc = encode();
++        enc.copyTextureToBuffer({ texture: surface.texture }, { buffer: to, bytesPerRow: row }, [width, height]); submit([enc.finish()]); out.busy++;
++        to.mapAsync(1).then(()=>{ const px = new Uint8Array(to.getMappedRange()); const grid = []; for (let y = 0; y < 24; y++) for (let x = 0; x < 32; x++) { let sum = 0, n = 0; for (let b = Math.floor(y * height / 24); b < Math.floor((y + 1) * height / 24); b += 2) for (let a = Math.floor(x * width / 32); a < Math.floor((x + 1) * width / 32); a += 2) { const k = b * row + a * 4; sum += px[k] + px[k + 1] + px[k + 2]; n += 3; } grid.push(Math.round(sum / n * 10) / 10); }
++            to.unmap(); to.destroy(); out.busy--; out.frames.push({ arm: ARMS[arm], draws: info[2], raw, passes, clears, grid, errors: out.errors });
++            if (out.frames.length >= 6) { fetch('http://127.0.0.1:9777/', { method: 'POST', mode: 'no-cors', body: JSON.stringify(out.frames) }).catch(()=>{}); out.frames = []; } }, ()=>{ out.busy--; }); };
++    device.createCommandEncoder = d=>{ const enc = encode(d); const begin = enc.beginRenderPass.bind(enc);
++        enc.beginRenderPass = r=>{ if (!r.depthStencilAttachment) return begin(r);
++            const arm = ARMS[out.arm]; let raw = begin(r); out.passes++; let drawn = 0; const FAULT = globalThis.ARMS_FAULT;
++            const again = { ...r, colorAttachments: r.colorAttachments.map(c=>c && { ...c, loadOp: 'load' }), depthStencilAttachment: { ...r.depthStencilAttachment } }; const ds = again.depthStencilAttachment; if (ds.depthLoadOp) ds.depthLoadOp = 'load'; if (ds.stencilLoadOp) ds.stencilLoadOp = 'load';
++            const st = { p: null, g: [], v: [], i: null, ref: null, sc: null, vp: null, blend: null };
++            const give = what=>{
++                if ((what === 'all' || what === 'pipeline') && st.p) raw.setPipeline(st.p);
++                if (what === 'all' || what === 'groups') st.g.forEach((a, k)=>a && raw.setBindGroup(k, ...a));
++                if (what === 'all' || what === 'buffers') { st.v.forEach((a, k)=>a && raw.setVertexBuffer(k, ...a)); st.i && raw.setIndexBuffer(...st.i); }
++                if ((what === 'all' || what === 'ref') && st.ref !== null) raw.setStencilReference(st.ref);
++                if ((what === 'all' || what === 'viewport') && st.vp) raw.setViewport(...st.vp);
++                if ((what === 'all' || what === 'scissor') && st.sc) raw.setScissorRect(...st.sc);
++                if ((what === 'all' || what === 'blend') && st.blend) raw.setBlendConstant(st.blend); };
++            const restart = ()=>{ raw.end(); raw = begin(again); out.passes++; drawn = 0; give('all'); };
++            const before = clear=>{ if (arm === 'pass at each clear' && clear || arm === 'pass each 200' && drawn >= 200) restart(); else if (arm.startsWith('once ')) { drawn === +arm.slice(5) && give('all'); } else give(arm); };
++            const after = ()=>{ drawn++; out.raw++; if (FAULT && drawn === FAULT.at) { if (FAULT.what === 'ref') raw.setStencilReference(0); else if (FAULT.what === 'scissor') raw.setScissorRect(0, 0, 1, 1); } };
++            const w = {}; for (const m of ['end', 'beginOcclusionQuery', 'endOcclusionQuery', 'drawIndirect', 'drawIndexedIndirect', 'pushDebugGroup', 'popDebugGroup', 'insertDebugMarker', 'executeBundles']) w[m] = (...a)=>raw[m](...a);
++            w.setPipeline = p=>{ st.p = p; raw.setPipeline(p); }; w.setStencilReference = n=>{ st.ref = n; raw.setStencilReference(n); }; w.setScissorRect = (...a)=>{ st.sc = a; raw.setScissorRect(...a); }; w.setViewport = (...a)=>{ st.vp = a; raw.setViewport(...a); }; w.setBlendConstant = c=>{ st.blend = Array.isArray(c) ? [...c] : { ...c }; raw.setBlendConstant(c); };
++            w.setBindGroup = (k, g, o, from, n)=>{ st.g[k] = o ? [g, from === undefined ? [...o] : [...o.subarray(from, from + n)]] : [g]; o && from !== undefined ? raw.setBindGroup(k, g, o, from, n) : o ? raw.setBindGroup(k, g, o) : raw.setBindGroup(k, g); };
++            w.setVertexBuffer = (k, ...a)=>{ st.v[k] = a; raw.setVertexBuffer(k, ...a); }; w.setIndexBuffer = (...a)=>{ st.i = a; raw.setIndexBuffer(...a); };
++            w.draw = (...a)=>{ const clear = labels.get(st.p) === 'gl:clear'; if (clear) out.clears.push([out.raw, ...st.sc ?? []]); before(clear); if (clear && arm === 'clear unscissored' && st.vp) { const { 2: x, 3: y } = st.vp; raw.setScissorRect(0, 0, x, y); raw.draw(...a); st.sc && raw.setScissorRect(...st.sc); } else raw.draw(...a); after(); };
++            w.drawIndexed = (...a)=>{ before(false); raw.drawIndexed(...a); after(); if (drawn === 12 && arm.startsWith('pad ')) for (let k = +arm.slice(4); k > 0; k--) { raw.drawIndexed(...a); after(); } };
++            return w; };
++        return enc; };
++    return device;
++}
+diff --git a/modules/core/src/layers/graphics/remote/worker.js b/modules/core/src/layers/graphics/remote/worker.js
+index cabb34aeb..e23425e02 100644
+--- a/modules/core/src/layers/graphics/remote/worker.js
++++ b/modules/core/src/layers/graphics/remote/worker.js
+@@ -90,6 +90,7 @@
+  * and it moves between the two GPU devices without its bytes being read back.
+  */
+ 
++import { armDevice } from './arms.js';
+ import { bufferTotals } from '../buffer-totals.js';
+ import { PLAYED_APIS } from './apis.js';
+ import { createBackend } from '../webgpu/backend.js';
+@@ -553,6 +554,7 @@ export function serveGraphics(scope, deps){
+      *     frameIndex: number, at: number }} frame  `at`: when the program presented it
+      */
+     const present = (device, frame)=>{
++        frame.surface?.texture && globalThis.SIGSHOT?.(frame.surface);
+         // One that replays no recording is presented as it ends.
+         const at = frame.at || playingAt;
+         // A run measuring the engine on a device that draws nothing still
+@@ -769,6 +771,7 @@ export function serveGraphics(scope, deps){
+         const memory = await run;
+         const device = await adapter.requestDevice({ requiredFeatures: gpuFeaturesOf(adapter),
+             requiredLimits: gpuLimitsOf(adapter) });
++        armDevice(device);
+         ledger = trackDevice(device);
+         const unwatched = watchDevice(device, name=>{
+             for (let k = 0; k < watches.length; k++)
