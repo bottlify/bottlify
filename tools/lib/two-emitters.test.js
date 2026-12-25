@@ -37,6 +37,15 @@ test('the emitter beside itself is alike at both widths, every option it reads w
     assert.ok(watch.read.size > 30, `${watch.read.size} read`);
 });
 
+test('the regions a second emitter took itself are counted, none among them', ()=>{
+    const batches = few(32);
+    let taken = 100;
+    const other = changed(emitBatch, ()=>{ taken += 2; });
+    const took = ()=>taken;
+    assert.equal(compareEmitters(emitBatch, other, batches, { took }).taken, 2 * batches.length);
+    assert.equal(compareEmitters(emitBatch, emitBatch, batches, { took }).taken, 0);
+});
+
 test('an option no batch gives another way is told', ()=>{
     const batches = few(32).map(batch=>({ ...batch, options: { ...batch.options, later: 1 } }));
     const { uncovered } = compareEmitters((jobs, layout, features, options)=>{

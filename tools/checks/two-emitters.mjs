@@ -12,7 +12,9 @@
  * that no batch gives in two ways fails it too.
  *
  *     node tools/checks/two-emitters.mjs --other <module> [--regions N] [--sequences N]
- *   --other      a module with `emitBatch` of the first's form, and `ready`, awaited, if it has one
+ *   --other      a module with `emitBatch` of the first's form; `taken()`, how many regions the
+ *                second emitter itself emitted so far, the rest left to the first; and `ready`,
+ *                awaited, if it has one. With none taken at a width the gate says nothing: red.
  *   --regions N  regions formed from each image (default 80)
  *   --sequences N  seeded sequences (default 400)
  */
@@ -38,17 +40,26 @@ if (other.emitBatch === emitBatch)
 {
     throw new Error('two-emitters: --other is the first emitter itself');
 }
+if (typeof other.taken !== 'function')
+{
+    throw new Error('two-emitters: --other does not say how many regions it took (`taken`)');
+}
 const of = { regions: Number(values.regions), sequences: Number(values.sequences) };
 const watch = new Watch();
 let red = false;
 for (const [name, batches] of /** @type {const} */ ([['32 bits', batchesOf(32, of)],
     ['64 bits', batchesOf(64, of)], ['refused whole', refusedBatches()]]))
 {
-    const { batches: count, regions, refused, thrown, bytes, differ, differences } =
-        compareEmitters(emitBatch, other.emitBatch, batches, { watch });
-    console.log(`${name}: ${count} batches, ${regions} regions, ${refused} refused, ${thrown
+    const { batches: count, regions, taken, refused, thrown, bytes, differ, differences } =
+        compareEmitters(emitBatch, other.emitBatch, batches, { watch, took: other.taken });
+    console.log(`${name}: ${count} batches, ${regions} regions, ${taken} by the second, ${refused} refused, ${thrown
     } batches refused whole, ${bytes} bytes; ${differ} batches differ`);
     differences.forEach(one=>console.error(`  ${one}`));
+    if (regions > 0 && taken === 0)
+    {
+        console.error(`  ${name}: the second emitter took no region: nothing was compared`);
+        red = true;
+    }
     red ||= differ > 0;
 }
 for (const one of watch.uncovered())

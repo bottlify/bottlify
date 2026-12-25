@@ -82,7 +82,6 @@ export const OPTION_SETS = [
 export const HOSTS = [
     { name: 'x64', features: HOST },
     { name: 'arm64', features: { ...HOST, armHost: true, defaultNaNNegative: false } },
-    { name: 'no SIMD', features: { ...HOST, simd: false } },
     { name: 'no tail calls', features: { ...HOST, tailCalls: false } },
 ];
 
@@ -106,6 +105,8 @@ export const NOT_COMPARED = {
     timings: 'how long it took',
     room: 'every batch is given room: its own case, `dirtyRoom`',
     progress: 'every batch is told of: compared as the order of its jobs',
+    simd: 'the first makes invalid modules on a host without it, where x87 and MMX meet'
+        + ' (fxch st(1); cvttps2pi mm1, xmm1)',
 };
 
 /** Room that holds others' bytes, as a run lends it: never read before it is written. */
@@ -122,8 +123,6 @@ const dirtyRoom = (/** @type {number} */ length)=>
 export function* batchesOf(bits, { regions, sequences, size = 9 } = {}){
     const all = [...corpus(bits, regions, sequences)];
     const layouts = layoutsOf(bits);
-    // Long mode's emitter needs SIMD.
-    const hosts = bits === 64 ? HOSTS.filter(({ features })=>features.simd) : HOSTS;
     const form = bits === 64 ? { mode: MODE_64 } : {};
     let turn = 0;
     for (const [which, set] of OPTION_SETS.entries())
@@ -132,7 +131,7 @@ export function* batchesOf(bits, { regions, sequences, size = 9 } = {}){
         {
             const some = all.slice(from, from + size);
             const at = layouts[turn % layouts.length];
-            const host = hosts[Math.floor(turn / layouts.length) % hosts.length];
+            const host = HOSTS[Math.floor(turn / layouts.length) % HOSTS.length];
             const kinds = turn;
             const named = `${at.name}, ${host.name}, options ${which}`;
             yield { name: `${bits} bits, ${named}, from ${some[0].name}`, bits,
@@ -346,10 +345,14 @@ export class Watch {
  * The batches down both emitters.
  *
  * @param {Emit} one @param {Emit} other @param {Iterable<Batch>} batches
- * @param {{ most?: number, watch?: Watch }} [how]  most: the differences told, each batch's by
- *     itself; watch: one for several calls
+ * @param {{ most?: number, watch?: Watch, took?: () => number }} [how]  most: the differences
+ *     told, each batch's by itself; watch: one for several calls; took: the regions the other
+ *     emitted itself so far, for one that leaves the rest to the first
  */
-export function compareEmitters(one, other, batches, { most = 10, watch = new Watch() } = {}){
+export function compareEmitters(one, other, batches, { most = 10, watch = new Watch(),
+    took = undefined } = {})
+{
+    const before = took?.() ?? 0;
     /** @type {string[]} */
     const differences = [];
     const counts = { batches: 0, regions: 0, refused: 0, thrown: 0, bytes: 0, differ: 0 };
@@ -385,7 +388,8 @@ export function compareEmitters(one, other, batches, { most = 10, watch = new Wa
         found.length > 0 && differences.length < most
             && differences.push(`${batch.name}: ${found.join('; ')}`);
     }
-    return { ...counts, differences, refusals, uncovered: watch.uncovered() };
+    const taken = took === undefined ? counts.regions : took() - before;
+    return { ...counts, taken, differences, refusals, uncovered: watch.uncovered() };
 }
 
 /** @param {Uint8Array} module  in shared memory, which an engine may not read one from */
