@@ -570,6 +570,10 @@ pub struct Asked<'a> {
     pub edges: Option<&'a Edges>,
     /// The blocks whose windows start anew: the loops' heads.
     pub heads: T<i32>,
+    /// A read's pages are tested as a store's are.
+    pub check_reads: bool,
+    /// No access is tested with another.
+    pub alone: bool,
 }
 
 /// A group of accesses open in the walk: the symbols its address is of, the block it began in,
@@ -1174,32 +1178,36 @@ impl Planner<'_> {
 pub fn plan_windows(arena: &mut Arena, region: &Region, asked: Asked) -> WindowPlan {
     let count = region.blocks.len();
     let mut plan = WindowPlan::new(arena, asked.sources.start_of);
+    if asked.alone {
+        return plan;
+    }
     let into = match asked.edges {
         Some(edges) if count > 1 =>
             Some(inheritance(arena, region, edges, asked.heads, &mut plan.inherit)),
         _ => None,
     };
     let accesses = asked.sources.descriptors.len() * 2;
-    let groups = arena.list(accesses + 2);
+    let mark = arena.aside_mark();
+    let groups = Vek { t: arena.aside(accesses + 2), n: 0 };
     let mut planner = Planner {
         region: *region,
         descriptors: asked.sources.descriptors,
-        masked: asked.edges.is_some(),
+        masked: asked.edges.is_some() && !asked.check_reads,
         plan,
         values: Values { sym: [0; REGS], delta: [0; REGS], next: 0 },
-        child: arena.table(count, -1),
-        sibling: arena.table(count, -1),
-        depth: arena.table(count, 0),
-        first: arena.table(count + 1, 0),
-        least: arena.table(count, 0),
-        save: arena.table(count, -1),
+        child: arena.aside_table(count, -1),
+        sibling: arena.aside_table(count, -1),
+        depth: arena.aside_table(count, 0),
+        first: arena.aside_table(count + 1, 0),
+        least: arena.aside_table(count, 0),
+        save: arena.aside_table(count, -1),
         forks: 0,
         kept: T::none(),
         into,
         extra: T::none(),
-        buckets: arena.table((count * 2).max(8).next_power_of_two(), 0),
+        buckets: arena.aside_table((count * 2).max(8).next_power_of_two(), 0),
         groups,
-        aliases: arena.list(count * REGS + REGS),
+        aliases: Vek { t: arena.aside(count * REGS + REGS), n: 0 },
         tail: 0,
         initial: 0,
         s: count,
@@ -1208,7 +1216,9 @@ pub fn plan_windows(arena: &mut Arena, region: &Region, asked: Asked) -> WindowP
     // Group 0 is none.
     planner.groups.push(NO_GROUP);
     planner.run();
-    planner.plan
+    let plan = planner.plan;
+    arena.aside_to(mark);
+    plan
 }
 
 /// Whether a block's branch goes back to its own start.

@@ -111,6 +111,8 @@ pub mod exit {
     pub const STALE: u32 = 5;
     /// Back at the call that waits.
     pub const RETURNED: u32 = 7;
+    /// Before a store to a page a watch is kept of.
+    pub const WATCH: u32 = 8;
 }
 
 /// The controls a branch names, those of a block numbered on from their first.
@@ -933,12 +935,12 @@ fn record_at_end(code: &[Ins]) -> Option<Record> {
 /// so one of these stays short of it.
 const CODE_MOST: usize = 1024;
 
-/// What a function's tables are sized by: its instructions and blocks, eight times over where
+/// What a function's tables are sized by: its instructions and blocks, three times over where
 /// that was not enough.
 fn units_of(region: &Region, roomy: bool) -> usize {
     let code: usize = region.blocks.items().iter().map(|block| block.count as usize).sum();
     let units = code + 2 * region.blocks.len() + 2 * region.table_entries.n + 64;
-    if roomy { 8 * units } else { units }
+    if roomy { 3 * units } else { units }
 }
 
 impl<'a> Emitter<'a> {
@@ -964,14 +966,15 @@ impl<'a> Emitter<'a> {
         let sources = describe_accesses(arena, &region);
         let heads = if layout.looped { layout.loops } else { T::none() };
         let plan = plan_windows(arena, &region,
-            Asked { sources, edges: Some(&layout.edges), heads });
+            Asked { sources, edges: Some(&layout.edges), heads,
+                check_reads: cfg.check_reads, alone: cfg.watch_writes });
         let owed_in = owed_into(arena, &region, &layout.edges);
         let (live_in, live_after) = plan_flags(arena, &region, &layout.edges, &sources);
         // Flat over a run, addresses of the code's own are looked at at once where it reads many.
         let fixed = |from: usize| region.blocks.items().iter().flat_map(|block| region.code(block))
             .flat_map(|one| &one.ops[from..one.n.max(from as u8) as usize])
             .filter(|operand| operand.kind == MEM && operand.base < 0 && operand.index < 0).count();
-        let has_fixed = !cfg.fixed_loose && if cfg.flat { fixed(1) >= 3 } else { fixed(0) > 0 };
+        let has_fixed = !cfg.fixed_loose && if cfg.flat { !cfg.check_reads && fixed(1) >= 3 } else { fixed(0) > 0 };
         let (copy_index, copies) = copies_of(arena, &region, &layout, copied, comes_back);
         let leaving = arena.list(region.blocks.len());
         let why = if plan.past { (Why::Room, 0) } else { (Why::Emitted, 0) };
@@ -1112,8 +1115,8 @@ impl<'a> Emitter<'a> {
         self.byte_locals = [-1; 4];
         self.controls = self.arena.list(4 * count + 64 + self.region.table_entries.n);
         self.guard_at = -1;
-        self.deferred = self.arena.list(2 * units);
-        self.exits = self.arena.list(units);
+        self.deferred = self.arena.list(units + units / 2);
+        self.exits = self.arena.list(units / 2 + 32);
         self.fixed_frames = self.arena.list(units.min(1024));
         self.stack_delta = -1;
         self.uses_stack_delta = false;
@@ -1134,7 +1137,7 @@ impl<'a> Emitter<'a> {
         self.kills = self.arena.table(count, None);
         self.sites = self.arena.list(count + 1);
         self.last_site = self.arena.table(count, -1);
-        self.points = self.arena.list(units);
+        self.points = self.arena.list(units / 2 + 32);
         self.segment = None;
         self.segments_begun = false;
         self.stores_outside = false;
@@ -1681,7 +1684,7 @@ impl<'a> Emitter<'a> {
     pub fn push_state(&mut self) -> &mut Body {
         if self.cfg.moved {
             self.b.get(RANGE);
-        } else if self.cfg.placed {
+        } else if self.cfg.shared {
             self.push_base(self.cfg.state_global, lazy::STATE_BASE);
         } else {
             self.b.i32(0);
@@ -1693,7 +1696,7 @@ impl<'a> Emitter<'a> {
     pub fn at_tables(&mut self) -> &mut Body {
         if self.cfg.moved {
             self.b.get(RANGE);
-        } else if self.cfg.placed {
+        } else if self.cfg.shared {
             self.push_base(self.cfg.tables_global, lazy::TABLES_BASE);
         } else {
             self.b.i32(0);
@@ -1709,7 +1712,7 @@ impl<'a> Emitter<'a> {
 
     /// A distance into the state on the stack becomes its place.
     fn add_state(&mut self) -> &mut Body {
-        if self.cfg.placed {
+        if self.cfg.moved || self.cfg.shared {
             self.push_state().op(op::ADD);
         }
         &mut self.b
@@ -1882,8 +1885,12 @@ impl<'a> Emitter<'a> {
         let shared = if tails.n > 0 { tails.n as u32 + 1 } else { 0 };
         let windows = self.plan_fixup_locals();
         let marks = main.hints.n + main.calls.n + self.deferred.n + 256;
-        let room = main.size + 192 * self.deferred.n + 128 * self.region.blocks.len()
-            + 4096 + 128 * self.fixed_frames.n
+        let most = if self.cfg.roomy { 3 } else { 1 };
+        // A call's vector registers are up to sixteen stores, each of an address and an offset.
+        let vectors = self.deferred.items().iter()
+            .filter(|(_, fix)| matches!(fix, Fix::Vectors(_))).count();
+        let room = main.size + 1536 + 128 * self.fixed_frames.n + 320 * vectors
+            + most * (28 * self.deferred.n + 24 * self.region.blocks.len())
             + if self.x87.active { 1024 * (self.deferred.items().iter()
                 .filter(|(_, fix)| matches!(fix, Fix::X87 | Fix::Load { .. })).count()) } else { 0 };
         self.b = Body::new(self.arena, room, marks);
@@ -2599,20 +2606,26 @@ impl<'a> Emitter<'a> {
         let count = self.region.blocks.len();
         self.stack_reached = self.arena.table(count, false);
         self.stack_offset = self.arena.table(count, 0);
+        let mark = self.arena.mark();
         let mut windows: T<Option<StackWindow>> = self.arena.table(count, None);
         let mut order: Vek<i32> = self.arena.list(count);
-        loop {
-            match self.stack_offsets(&mut windows, &order) {
-                Reach::Bounded => return true,
-                Reach::Unbounded => return false,
-                Reach::Conflict(at) if self.stack_proofs[at] => return false,
+        let bounded = loop {
+            let walk = self.arena.mark();
+            let reach = self.stack_offsets(&mut windows, &order);
+            self.arena.back_to(walk);
+            match reach {
+                Reach::Bounded => break true,
+                Reach::Unbounded => break false,
+                Reach::Conflict(at) if self.stack_proofs[at] => break false,
                 Reach::Conflict(at) => {
                     self.stack_proofs[at] = true;
                     order.push(at);
                     self.proof_count += 1;
                 }
             }
-        }
+        };
+        self.arena.back_to(mark);
+        bounded
     }
 
     fn stack_offsets(&mut self, windows: &mut T<Option<StackWindow>>, order: &Vek<i32>) -> Reach {
@@ -3308,17 +3321,18 @@ impl<'a> Emitter<'a> {
         if self.self_loop {
             let region = self.region;
             let code = region.code(&block);
-            let planned = if self.x87.active { None } else {
+            let planned = if self.x87.active || self.cfg.watch_writes { None } else {
                 plan_loop(self.arena, code, self.sources.part(index))
             };
             if let Some(streams) = planned {
                 let stores = stores_any(&streams);
-                if !stores && reads_alone(code) {
+                if !stores && !self.cfg.check_reads && self.cfg.interrupt == 0
+                    && reads_alone(code) {
                     self.streams = streams;
                     self.emit_read_loop(&block, index);
                     return;
                 }
-                if stores {
+                if stores || self.cfg.check_reads {
                     self.streams = streams;
                     self.emit_hoisted_loop(&block, index);
                     return;
@@ -3350,7 +3364,8 @@ impl<'a> Emitter<'a> {
         start_of[1] = descriptors.len() as i32;
         let sources = Sources { start_of, descriptors, longest: descriptors.len() };
         self.plans[CHECKED_PLAN] = plan_windows(self.arena, &region,
-            Asked { sources, edges: None, heads: T::none() });
+            Asked { sources, edges: None, heads: T::none(),
+                check_reads: self.cfg.check_reads, alone: false });
     }
 
     /// Opens a turn's way back: the budget is looked at, the result owed is paid.
@@ -3385,6 +3400,21 @@ impl<'a> Emitter<'a> {
     fn turns_local(&mut self, turns: u32, cleared: i64, block: &Block) {
         self.b.get(local::BUDGET).i32((cleared * block.count as i64) as i32).op(op::SUB)
             .tee(turns).i32(0).get(turns).i32(0).op(op::GT_S).op(op::SELECT).set(turns);
+    }
+
+    /// The turns the streams' test answered for, their count in a local: the budget is looked at
+    /// each turn, as another executor may ask for an answer.
+    fn counted_turns(&mut self, block: &Block, index: usize, turns: u32) {
+        let counted = self.instructions;
+        self.emit_instructions(block, index, MemPlan::Loop);
+        self.instructions = counted;
+        self.charge();
+        self.turn_back(block);
+        self.b.get(turns).i32(1).op(op::SUB).tee(turns);
+        let on = self.depth_of(name::UNCHECKED + index as u32);
+        self.b.br_if(on);
+        self.branch(name::SELF + index as u32);
+        self.turn_end(block, index);
     }
 
     /// The turns the streams' test answered for, two written one after the other where they are
@@ -3451,15 +3481,24 @@ impl<'a> Emitter<'a> {
         self.turn_end(block, index);
         self.close();
         self.close();
-        let paired = many >= 2 && block.count as usize <= PAIRED_MAX;
-        self.turns_local(turns, if paired { many & !1 } else { many }, block);
+        // With other executors the turns are counted by themselves, one at a time.
+        let paired = self.cfg.interrupt == 0 && many >= 2 && block.count as usize <= PAIRED_MAX;
+        if self.cfg.interrupt != 0 {
+            self.b.i32(many as i32).set(turns);
+        } else {
+            self.turns_local(turns, if paired { many & !1 } else { many }, block);
+        }
         self.open_loop(name::UNCHECKED + at);
         self.block_depth = self.controls.n;
         self.block_retired = 0;
         self.pending = None;
         self.carry_bit = -1;
         self.dead = false;
-        self.unchecked_turns(block, index, turns, paired, name::SELF + at);
+        if self.cfg.interrupt != 0 {
+            self.counted_turns(block, index, turns);
+        } else {
+            self.unchecked_turns(block, index, turns, paired, name::SELF + at);
+        }
         self.close();
         self.close();
         self.close();
@@ -3627,7 +3666,13 @@ impl<'a> Emitter<'a> {
     }
 
     fn spent_test(&mut self) {
-        self.b.get(local::BUDGET).i32(0).op(op::LE_S);
+        self.b.get(local::BUDGET);
+        if self.cfg.interrupt != 0 {
+            self.at_state(self.cfg.interrupt);
+        } else {
+            self.b.i32(0);
+        }
+        self.b.op(op::LE_S);
     }
 
     /// Takes what was run since the last charge off the budget.
@@ -3711,7 +3756,7 @@ impl<'a> Emitter<'a> {
         const ABOVE: u8 = 7;
         let next = &self.region.blocks[falls];
         let code = self.region.code(block);
-        if self.x87.active || next.exit.table == 0 || next.count != 1 || code.len() < 2 {
+        if self.x87.active || self.cfg.check_reads || next.exit.table == 0 || next.count != 1 || code.len() < 2 {
             return false;
         }
         let table = self.region.tables[next.exit.table - 1];

@@ -177,7 +177,7 @@ function connection(send, loan = null){
      *     first?: import('./state.js').FirstAsk['request'], storeVersion?: number,
      *     frames?: boolean, placed?: boolean, room?: Uint8Array[] | null,
      *     workspace?: { memory: WebAssembly.Memory, at: number, bytes: number } | null,
-     *     rust?: { at: number, bytes: number, counts: boolean },
+     *     rust?: { at: number, bytes: number, counts: boolean, layers: boolean },
      *     stored?: import('@bottlify/cellar').SharedIndex | null }} data
      */
     return data=>{
@@ -209,7 +209,7 @@ function connection(send, loan = null){
             }
             const { memory } = workspace;
             import('../emit-rust-regions.js').then(({ rustEmitter })=>{
-                rust = rustEmitter(memory, asked.at, { room: asked.bytes, counts: asked.counts });
+                rust = rustEmitter(memory, asked.at, { ...asked, room: asked.bytes });
             }).catch(e=>console.error('cork: no emitter in Rust:', e)).then(loaded);
             return;
         }

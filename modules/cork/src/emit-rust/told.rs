@@ -28,7 +28,9 @@ pub fn read_formed(arena: &mut Arena, words: T<u32>, code: T<u8>) -> Result<Regi
     let entry = next();
     let count = next() as usize;
     let mut blocks: T<Block> = arena.room(count);
-    let mut targets: Vek<u64> = arena.list(words.len() + count * SITE_BLOCKS as usize + 64);
+    // A site's own list may stand beside the one told, and a copied block's.
+    let most = words.len().saturating_sub(6 * count) * 2 + SITE_BLOCKS as usize * 16 + 64;
+    let mut targets: Vek<u64> = arena.list(most);
     let mut tables: Vek<Table> = arena.list(64);
     let mut table_entries: Vek<u32> = arena.list(words.len());
     // The last, given back past what the code has.

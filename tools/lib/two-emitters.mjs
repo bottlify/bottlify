@@ -39,13 +39,17 @@ export function layoutsOf(bits){
     const flat = { flat: true };
     if (bits === 32)
     {
-        const run = inRun(ownLayout({ ramSize: RAM, ramBase: 0, stateAt: RAM }), RUN);
+        const own = { ramSize: RAM, ramBase: 0, stateAt: RAM };
+        const run = inRun(ownLayout(own), RUN);
+        const several = inRun(ownLayout({ ...own, processors: 3 }), RUN);
         return [
             { name: 'alone', layout: ownLayout({ ramSize: RAM, ramBase: PAGE }), options: {} },
             { name: 'three executors', options: { atomic: true },
                 layout: sharedLayout(ownLayout({ ramSize: RAM, processors: 3 })) },
             { name: 'run', layout: run, options: flat },
             { name: 'run placed', options: flat, layout: placedLayout(sharedLayout(run)) },
+            { name: 'run placed, three executors', options: { ...flat, atomic: true },
+                layout: placedLayout(sharedLayout(several)) },
         ];
     }
     const space = { ramSize: RAM, bits: /** @type {const} */ (64), space: SPACE, ramBase: 0 };

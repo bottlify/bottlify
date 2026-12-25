@@ -30,17 +30,27 @@ export const Answer = Object.freeze({
 
 /** What it takes of the memory besides its statics: a stack, and room for a region's tables, of
  * which only what the largest region met has used is ever written. */
-const STACK = 256 << 10;
+const STACK = 64 << 10;
 const TABLES = 32 << 20;
 /** What an instance takes before its tables. */
 const BEFORE = Math.ceil(STATICS / 16) * 16 + STACK;
 /** The bytes an instance is placed in, 16 bytes aligned. */
 export const PLACE_BYTES = BEFORE + TABLES;
 
+/** The module's bytes, no object made of each. */
+function moduleBytes(){
+    const text = atob(MODULE_BASE64);
+    const bytes = new Uint8Array(text.length);
+    for (let at = 0; at < bytes.length; at++)
+    {
+        bytes[at] = text.charCodeAt(at);
+    }
+    return bytes;
+}
+
 /** The emitter's module, compiled. */
 export const compileRustEmitter = ()=>new WebAssembly.Module(
-    /** @type {Uint8Array<ArrayBuffer>} */ (withSharedMemoryImport(
-        Uint8Array.from(atob(MODULE_BASE64), character=>character.charCodeAt(0)))));
+    /** @type {Uint8Array<ArrayBuffer>} */ (withSharedMemoryImport(moduleBytes())));
 
 /**
  * An instance in the memory the guest's code lies in: one thread's, `room` bytes from `at` its

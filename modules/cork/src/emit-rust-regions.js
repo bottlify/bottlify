@@ -23,11 +23,11 @@ const KINDS = new Map([['fallthrough', 1], ['jcc', 2], ['jump', 3], ['call', 4],
     ['ret', 6], ['hlt', 7], ['cut', 8], ['refused', 8],
     ['trap', 9]]);
 /** Contexts the Rust has no code for: each asks something of every access or call. */
-const LEFT = Object.freeze(['precise', 'undo', 'watchWrites', 'checkReads', 'check',
+const LEFT = Object.freeze(['precise', 'undo', 'check',
     'blockProfile', 'countTransfers', 'markBlocks', 'expansion']);
 /** What a function's words are, from the answer's sixteenth. */
 const FUNCTIONS = 16, FUNCTION_WORDS = 8;
-/** The last reason, for which a region is tried once more with tables eight times over. */
+/** The last reason, for which a region is tried once more with tables three times over. */
 const ROOM = WHY[7], ROOMY = 1 << 15;
 const NO_COUNTS = new Map();
 const NO_LABELS = new Set();
@@ -44,13 +44,16 @@ function leftFor(context){
     {
         return 'width';
     }
-    if (layout.interrupt !== undefined || layout.wrap !== undefined
-        || layout.staleSpan !== undefined || layout.stackSafe === undefined
-        || layout.ramFloor !== undefined || layout.shared === true && layout.placed !== true
-        || layout.regs + 32 !== layout.eip || context.leaveOut.size > 0
+    if (layout.wrap !== undefined || layout.staleSpan !== undefined
+        || layout.stackSafe === undefined || layout.ramFloor !== undefined
+        || layout.regs + 32 !== layout.eip
         || given.runBase === undefined && context.flat === true)
     {
         return 'layout';
+    }
+    if (context.leaveOut.size > 0)
+    {
+        return 'leaveOut';
     }
     if (!context.features.simd || context.hash && context.callReturn !== true)
     {
@@ -62,6 +65,17 @@ function leftFor(context){
 /** A count of regions, the bytes of their code and the time emitting them took.
  * @typedef {{ regions: number, bytes: number, ms: number }} Count */
 const none = ()=>({ regions: 0, bytes: 0, ms: 0 });
+
+/** Numbers of the memory as a list: `Array.from` makes an object of each on the way.
+ * @param {Uint8Array | Uint32Array} from @param {number} at @param {number} length */
+function listed(from, at, length){
+    const out = new Array(length);
+    for (let k = 0; k < length; k++)
+    {
+        out[k] = from[at + k];
+    }
+    return out;
+}
 
 /** What a layer of the emitter is for, by an instruction: what the Rust lacks, in a word.
  * @param {any} instruction */
@@ -79,11 +93,13 @@ const MINE = new Set(OPERATIONS.slice(0, OWN));
  * The Rust as the emitter a thread asks first (`emitFirstBy`), and what came of it.
  *
  * @param {WebAssembly.Memory} memory  a shared one @param {number} place  where it lies in it
- * @param {{ room?: number, module?: WebAssembly.Module, counts?: boolean }} [options]
+ * @param {{ room?: number, module?: WebAssembly.Module, counts?: boolean,
+ *     layers?: boolean }} [options]
  *     room: the bytes there, `PLACE_BYTES` by default; counts: takes nothing, the JavaScript's
- *     time counted the same way
+ *     time counted the same way; layers: what each region left needs is counted, at a cost in
+ *     garbage
  */
-export function rustEmitter(memory, place, { room, module, counts = false } = {}){
+export function rustEmitter(memory, place, { room, module, counts = false, layers = false } = {}){
     const rust = createRustEmitter(memory, place, module, room);
     const { exports, words, bytes } = rust;
     const view = new Uint32Array(bytes.buffer);
@@ -111,6 +127,8 @@ export function rustEmitter(memory, place, { room, module, counts = false } = {}
             | (context.features.defaultNaNNegative ? 0 : 2048)
             | (precision === 'narrow' && options.floats ? 4096 : 0)
             | (context.atomic === true ? 8192 : 0) | (context.features.tailCalls ? 16384 : 0)
+            | (context.checkReads === true ? 1 << 16 : 0)
+            | (context.watchWrites === true ? 1 << 17 : 0) | (layout.shared === true ? 1 << 18 : 0)
             | (context.features.armHost === true ? 1 << 19 : 0)
             | (context.features.armHost ?? !context.features.defaultNaNNegative ? 1 << 20 : 0),
         layout.ramBase, layout.ramSize, pageFlagsAt(layout), mmuAt(layout), usedAt(layout),
@@ -122,7 +140,8 @@ export function rustEmitter(memory, place, { room, module, counts = false } = {}
         entryTop, context.f80ToF64, context.f64ToF80, context.f64ToBcd, context.round,
         context.remainder, math.sin, math.cos, math.tan, math.atan2, math.exp2m1, math.log2,
         math.log1p, context.trapPort ?? 0,
-        context.trap ?? 0, context.rdtsc],
+        context.trap ?? 0, context.rdtsc,
+        layout.interrupt === undefined ? 0 : layout.interrupt - layout.regs],
         config);
     };
 
@@ -142,9 +161,12 @@ export function rustEmitter(memory, place, { room, module, counts = false } = {}
             {
                 return `exit: ${exit.kind}`;
             }
-            if (instructions.some(one=>one.helper !== undefined && one.thunk === undefined))
+            for (let k = 0; k < instructions.length; k++)
             {
-                return 'a routine';
+                if (instructions[k].helper !== undefined && instructions[k].thunk === undefined)
+                {
+                    return 'a routine';
+                }
             }
             if (exit.kind === 'trap' && context.trap === undefined)
             {
@@ -211,7 +233,7 @@ export function rustEmitter(memory, place, { room, module, counts = false } = {}
             body.noteCall(view[(words[own + 6] >>> 2) + n]);
         }
         body.ranged = words[own + 7] >>> 31 !== 0;
-        const declared = Array.from(bytes.subarray(words[own], words[own] + words[own + 1]));
+        const declared = listed(bytes, words[own], words[own + 1]);
         return m.defined(regionType, declared, body, NONE_WRITTEN, at, undefined);
     };
 
@@ -270,8 +292,7 @@ export function rustEmitter(memory, place, { room, module, counts = false } = {}
         const functionIndex = two && inHash ? m.reserveFunction(context.regionType) : -1;
         const copiesIndex = two ? take(context, 0, undefined) : -1;
         const own = take(context, two ? 1 : 0, functionIndex < 0 ? undefined : functionIndex);
-        const labels = Array.from(view.subarray(words[Answer.LABELS] >>> 2,
-            (words[Answer.LABELS] >>> 2) + words[Answer.LABELS_LENGTH]));
+        const labels = listed(view, words[Answer.LABELS] >>> 2, words[Answer.LABELS_LENGTH]);
         const relaxed = words[12] >>> 2;
         const cut = words[33] + words[35] === 0 ? NO_LABELS : new Set(view.subarray(
             words[34] >>> 2, (words[34] >>> 2) + words[35]));
@@ -314,6 +335,10 @@ export function rustEmitter(memory, place, { room, module, counts = false } = {}
             told.left.regions++;
             told.left.bytes += region.bytes;
             told.left.ms += ms;
+            if (!layers)
+            {
+                return;
+            }
             const lacks = new Set(region.blocks.flatMap(block=>block.instructions.map(layerOf)));
             lacks.delete('');
             note(told.layers, [...lacks].sort().join(' + ') || 'none');
@@ -322,13 +347,13 @@ export function rustEmitter(memory, place, { room, module, counts = false } = {}
     return { emitter, told,
         /** What was told since it was last asked, as a message carries it. */
         take(){
-            const { taken, left, why, layers } = told;
+            const { taken, left, why, layers: needs } = told;
             const out = { taken: { ...taken }, left: { ...left }, why: [...why],
-                layers: [...layers] };
+                layers: [...needs] };
             Object.assign(taken, none());
             Object.assign(left, none());
             why.clear();
-            layers.clear();
+            needs.clear();
             return out;
         } };
 }

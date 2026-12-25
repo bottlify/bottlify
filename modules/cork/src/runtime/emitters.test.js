@@ -31,7 +31,7 @@ test('a worker given the emitter in Rust answers the same module, and what each 
         const form = { maxBlocks: 128 };
         const jobs = CODE.map((_, k)=>({ entry: 0x1000 + 64 * k, entryTop: 0,
             hash: formRegion(read, 0x1000 + 64 * k, form).hash }));
-        /** @param {{ counts: boolean } | null} asked */
+        /** @param {{ counts: boolean, layers: boolean } | null} asked */
         const answerOf = async asked=>{
             const at = run.place(WORKER_WORKSPACE_BYTES);
             const rust = asked === null ? undefined
@@ -68,8 +68,9 @@ test('a worker given the emitter in Rust answers the same module, and what each 
                 rust && run.give(rust.at);
             }
         };
-        const [plain, counted, asked] = [await answerOf(null), await answerOf({ counts: true }),
-            await answerOf({ counts: false })];
+        const plain = await answerOf(null);
+        const counted = await answerOf({ counts: true, layers: false });
+        const asked = await answerOf({ counts: false, layers: true });
         assert.equal(plain.emitters, undefined);
         assert.ok(plain.module.equals(counted.module) && plain.module.equals(asked.module));
         assert.deepEqual([counted.emitters.taken.regions, counted.emitters.left.regions], [0, 3]);
@@ -79,6 +80,6 @@ test('a worker given the emitter in Rust answers the same module, and what each 
         const sum = noEmitters();
         addEmitters(sum, counted.emitters);
         addEmitters(sum, asked.emitters);
-        assert.deepEqual([sum.taken.regions, sum.left.regions, sum.left.bytes, sum.layers.simd],
-            [2, 4, counted.emitters.left.bytes + asked.emitters.left.bytes, 2]);
+        assert.deepEqual([sum.taken.regions, sum.left.regions, sum.left.bytes, sum.layers.x87],
+            [2, 4, counted.emitters.left.bytes + asked.emitters.left.bytes, 1]);
     });
