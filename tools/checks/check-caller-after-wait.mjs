@@ -112,6 +112,16 @@ export function askedAfterWait(text){
         {
             node.arguments.forEach((/** @type {any} */ one)=>continued.push(meaning(one)));
         }
+        if (node.type === 'ObjectExpression' && parent.type !== 'ArrowFunctionExpression')
+        {
+            // A library told who called and not how to go on as them drops the caller unsaid.
+            const names = node.properties.map((/** @type {any} */ one)=>one.key?.name);
+            if (names.includes('callerThread') && !names.includes(NAMES_CALLER))
+            {
+                found.set(`${node.range}`, { line: node.loc.start.line, what: 'callerThread alone',
+                    within: nameOf(node) });
+            }
+        }
         if (node.type === 'AwaitExpression' && fn)
         {
             // A wait in a loop comes before all of its next round.

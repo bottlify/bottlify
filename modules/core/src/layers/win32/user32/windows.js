@@ -7410,6 +7410,8 @@ export function createWindowFunctions(host){
         release: host.release,
         block: host.block,
         call: host.call,
+        callerThread: host.callerThread,
+        answering: host.answering,
         divergence: host.divergence,
         caret: caret.table,
         files: host.files,

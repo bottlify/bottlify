@@ -21,6 +21,7 @@
 import { encodeAnsi } from '../kernel32/locale.js';
 import { wholeAddress } from '../common/pointers.js';
 import { paired } from '../common/text.js';
+import { afterWait } from '../after-wait.js';
 
 /** @typedef {import('../common/text.js').Text} Text */
 
@@ -52,14 +53,6 @@ const CB_RESETCONTENT = 0x014b;
 const MAX_PATH = 260;
 
 /** @typedef {import('../kernel32/files.js').FileSystem} FileSystem */
-
-/**
- * Continues with an answer that may still be on its way: a message a
- * program's own procedure answers comes back as a promise.
- *
- * @param {any} value @param {(answer: any) => any} then
- */
-const after = (value, then)=>(typeof value?.then === 'function' ? value.then(then) : then(value));
 
 /**
  * A path as the volume takes it: absolute, with `.` and `..` worked out,
@@ -213,6 +206,7 @@ export function selectedPath(item){
  *        One of user32's own entry points, called as a program calls it.
  */
 export function createDirectoryListFunctions({ host, call }){
+    const after = afterWait(host);
     const { guest } = host;
     /**
      * A string laid down in guest memory for as long as `use` runs, for a

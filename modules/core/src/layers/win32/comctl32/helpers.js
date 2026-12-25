@@ -18,11 +18,11 @@ import { guestFields } from '../../../system/port.js';
 import { TB_ADDBITMAP, TB_ADDBUTTONSA, TB_BUTTONSTRUCTSIZE, TB_SETBITMAPSIZE,
     TOOLBAR_CLASS } from './toolbar.js';
 import { createRefusals } from '../common/refusal.js';
-import { after } from '../common/after.js';
 import { STATUSBAR_CLASS } from './statusbar.js';
 import { COLORMAP, TBADDBITMAP, fieldsIn } from './structs.js';
 import { BITMAP_LAYOUT } from '../gdi32/structs.js';
 import { wholeAddress } from '../common/pointers.js';
+import { afterWait } from '../after-wait.js';
 
 const WS_CHILD = 0x40000000;
 const IMAGE_BITMAP = 0;
@@ -65,6 +65,8 @@ const MAX_MAP = 0x100;
 
 /**
  * @typedef {Object} HelperHost
+ * @property {() => any} [callerThread]  With `answering`, the bridge's: `afterWait`'s.
+ * @property {<T>(thread: any, work: () => T) => T} [answering]
  * @property {import('../common/guest.js').Guest} guest  the guest's memory at the process's width
  * @property {(name: string) => ({ handler: (args: number[]) => any } | undefined)} [user32]
  * @property {(name: string) => ({ handler: (args: number[]) => any } | undefined)} [gdi32]
@@ -79,6 +81,7 @@ const MAX_MAP = 0x100;
  * @param {HelperHost} host
  */
 export function createHelperFunctions(host){
+    const after = afterWait(host);
     const { guest } = host;
     const { get, put, getPoint, putPoint, getRect } = fieldsIn(guest);
     const BITMAP = BITMAP_LAYOUT.at(guest.pointerSize);

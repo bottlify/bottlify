@@ -35,7 +35,6 @@ import { encodeAnsi } from '../kernel32/locale.js';
 import { createTabWalk } from './tabwalk.js';
 import { directoryItems } from './dlgdir.js';
 import { createButtonV6 } from './button-v6.js';
-import { after } from '../common/after.js';
 import { sendDrawItem, sendMeasureItem } from './owner-draw.js';
 import { toOurs } from './unicode.js';
 import { readRect, writeRect } from './structs.js';
@@ -44,6 +43,7 @@ import {
 } from '../common/pointers.js';
 import { struct, write } from '../../../system/layout.js';
 import { utf16z } from '../common/utf16.js';
+import { afterWait } from '../after-wait.js';
 
 /** Messages the controls answer. */
 export const WM_CREATE = 0x0001;
@@ -634,6 +634,8 @@ export const imagePlace = (record, rect, shape)=>{
  * What the procedures need from the window manager around them.
  *
  * @typedef {Object} ControlHost
+ * @property {() => any} [callerThread]  With `answering`, the bridge's: `afterWait`'s.
+ * @property {<T>(thread: any, work: () => T) => T} [answering]
  * @property {import('../common/guest.js').Guest} guest
  * @property {Drawing | null} draw
  * @property {(instance: number, name: number, type: number, text: import('../common/text.js').Text)
@@ -853,6 +855,7 @@ export function thumbValue(rect, vertical, held, start){
  * @param {ControlHost} host
  */
 export function createControlProcedures(host){
+    const after = afterWait(host);
     const { guest } = host;
     const pointers = pointerWidth(guest.pointerSize);
     const DWLP = dialogLongs.at(guest.pointerSize);

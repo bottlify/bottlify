@@ -26,7 +26,6 @@
  */
 
 import { messageAddress } from '../common/pointers.js';
-import { after } from '../common/after.js';
 import { WM_CREATE, WM_PAINT, WM_PRINTCLIENT, COLOR_3DFACE } from '../user32/controls.js';
 import { encodeAnsi } from '../kernel32/locale.js';
 import { NMHDR, notifyWindow, sendNotify } from './notify.js';
@@ -40,6 +39,7 @@ import {
 } from './structs.js';
 import { fieldOf, fieldsOf } from '../../../system/layout.js';
 import { utf16 } from '../common/utf16.js';
+import { afterWait } from '../after-wait.js';
 
 /** The class name a program creates the control by. */
 export const PAGER_CLASS = 'SysPager';
@@ -204,6 +204,7 @@ const TTN_GETDISPINFOW = -530;
  *     => number | Promise<number>}
  */
 export function createPagerProcedure(host, tk){
+    const after = afterWait(host);
     const { guest } = host;
     const { get, put } = fieldsIn(guest);
     const [HEADER, ITEM_NOTE, ITEM, FILTER, ASKED, GIVEN, FORMAT, CALC] = [NMHDR, NMHEADER, HDITEM,

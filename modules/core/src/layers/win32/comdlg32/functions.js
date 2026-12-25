@@ -27,13 +27,13 @@
  * a program's own mistake is still reported as its own.
  */
 
-import { after } from '../common/after.js';
 import { createRefusals } from '../common/refusal.js';
 import { signed } from '../../../system/signature.js';
 import { createFileDialog } from './file-dialog.js';
 import { createItemDialogs } from './item-dialog.js';
 import { ITEM_DIALOGS } from './itemdialog.js';
 import { createOpenFileName } from './open-file-name.js';
+import { afterWait } from '../after-wait.js';
 
 /**
  * How far a name a program hands these is read: whole, as Windows reads it, up to
@@ -46,7 +46,8 @@ const WHOLE_NAME = 32767;
  * `isWindow`: whether a handle is a window's, as an owner's has to be; absent, any is taken.
  * `dialogs`: what a dialog is shown with, `items` the shell's side of the item dialogs.
  *
- * @typedef {{ guest: import('../common/guest.js').Guest, isWindow?: (hwnd: number) => boolean,
+ * @typedef {Parameters<typeof afterWait>[0] & { guest: import('../common/guest.js').Guest,
+ *     isWindow?: (hwnd: number) => boolean,
  *     divergence?: (api: string, detail: string) => void, unattended?: boolean,
  *     dialogs?: import('./file-dialog.js').FileDialogHost, items?: ShellSide }} CommonDialogHost
  */
@@ -116,6 +117,7 @@ const fileTitle = path=>{
  * @param {CommonDialogHost} host
  */
 export function createCommonDialogFunctions(host){
+    const after = afterWait(host);
     const { guest } = host;
     /** What the last dialog went wrong with, or zero for "nothing was chosen". */
     let extendedError = 0;

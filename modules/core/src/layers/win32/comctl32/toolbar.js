@@ -47,7 +47,6 @@
  */
 
 import { messageAddress } from '../common/pointers.js';
-import { after } from '../common/after.js';
 import {
     WM_PAINT, WM_PRINTCLIENT,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_CAPTURECHANGED, WM_COMMAND,
@@ -66,6 +65,7 @@ import { dividerOf, placeAlong } from './placement.js';
 import { stripOfBitmapId } from './strips.js';
 import { utf16z } from '../common/utf16.js';
 import { POINT, RECT } from '../../../system/layout.js';
+import { afterWait } from '../after-wait.js';
 
 /** The class name a program creates the control by. */
 export const TOOLBAR_CLASS = 'ToolbarWindow32';
@@ -275,6 +275,7 @@ const DT_SINGLELINE = 0x0020;
  *     => number | Promise<number>}
  */
 export function createToolbarProcedure(host, tk, images, resources = {}){
+    const after = afterWait(host);
     const { guest } = host;
     const { get, put, getPoint, putInts, putRect } = fieldsIn(guest);
     const [BUTTON, INFO, ADDED, REPLACED, HOT, TIP, HEADER] = [TBBUTTON, TBBUTTONINFO, TBADDBITMAP,

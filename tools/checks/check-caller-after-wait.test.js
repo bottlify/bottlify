@@ -50,3 +50,8 @@ test('a caller taken before the wait, or named after it, is right', ()=>{
         return host.call(thread);
     };`), []);
 });
+
+test('a library told who called is told how to go on as them', ()=>{
+    assert.deepEqual(places(`const one = createA({ guest, callerThread });
+    const both = createB({ callerThread, answering });`), ['1 callerThread alone']);
+});

@@ -16,6 +16,7 @@
  */
 
 import { MCIERR, wordAfter } from './mci-words.js';
+import { afterWait } from '../after-wait.js';
 
 /** The id `all` names: every open device at once. */
 export const MCI_ALL_DEVICE_ID = 0xffffffff;
@@ -100,17 +101,12 @@ const DEVICE_VERBS = new Set(['capture', 'configure', 'copy', 'cue', 'cut', 'del
  */
 
 /**
- * @template T, R
- * @param {T | Promise<T>} value @param {(value: T) => R | Promise<R>} next
- * @returns {R | Promise<R>}
- */
-export const then = (value, next)=>(value instanceof Promise ? value.then(next) : next(value));
-
-/**
- * @param {{ drivers: { waveaudio: Driver | null, video: Driver | null },
+ * @param {Parameters<typeof afterWait>[0] & {
+ *     drivers: { waveaudio: Driver | null, video: Driver | null },
  *     post?: (hwnd: number, message: number, wParam: number, lParam: number) => void }} host
  */
 export function createMci(host){
+    const then = afterWait(host);
     /** @type {Map<number, Device>} */
     const devices = new Map();
 

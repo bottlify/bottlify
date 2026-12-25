@@ -6,7 +6,7 @@
 
 /** A popup menu's picture: where each item is, how large the window is, and its painting. */
 
-import { after } from '../common/after.js';
+import { goOn } from '../after-wait.js';
 import { MENU_ROW } from './menu-bar.js';
 
 const MFT_BREAKS = 0x0020 | 0x0040;
@@ -109,6 +109,7 @@ export function layOutPopup(items, measure, sizeOf, most){
 /**
  * Draws the items, the edge excepted.
  *
+ * @param {Parameters<typeof goOn>[0]} host
  * @param {{ color: (index: number) => number, fill: (rect: Rect, color: number) => unknown,
  *     label: (text: string, rect: Rect, color: number, right?: boolean) => unknown,
  *     bitmap: (bitmap: number, rect: Rect) => unknown,
@@ -116,7 +117,7 @@ export function layOutPopup(items, measure, sizeOf, most){
  * @param {any[]} items @param {PopupLayout} layout @param {number} selected
  * @returns {any}  A promise while the program draws its own items, one after another.
  */
-export function paintPopup(view, items, layout, selected){
+export function paintPopup(host, view, items, layout, selected){
     view.fill({ left: POPUP_EDGE, top: POPUP_EDGE, right: layout.width - POPUP_EDGE,
         bottom: layout.height - POPUP_EDGE }, view.color(COLOR_MENU));
     /** @type {any} */
@@ -128,7 +129,7 @@ export function paintPopup(view, items, layout, selected){
         const middle = (top + bottom) >> 1;
         if (isOwnerDrawn(item))
         {
-            drawn = after(drawn, ()=>view.own(item, rect, index === selected));
+            drawn = goOn(host, drawn, ()=>view.own(item, rect, index === selected));
             continue;
         }
         if (isSeparator(item))

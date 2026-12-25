@@ -4,8 +4,8 @@
  * See LICENSE for details
  */
 
-import { after } from '../common/after.js';
 import { struct, write } from '../../../system/layout.js';
+import { goOn } from '../after-wait.js';
 
 /**
  * The window a common control tells what happened: the hWndParent it was
@@ -31,18 +31,21 @@ export const NFR_UNICODE = 2;
 export const CCM_SETUNICODEFORMAT = 0x2005;
 export const CCM_GETUNICODEFORMAT = 0x2006;
 
+/** @typedef {Parameters<typeof goOn>[0]} Naming */
+
 /**
  * Whether the parent takes its notifications in Unicode: its answer to WM_NOTIFYFORMAT. A
  * control with nobody to tell is a Unicode one.
  *
- * @param {{ send: import('../user32/controls.js').ControlHost['send'] }} host
+ * @param {Naming & { send: import('../user32/controls.js').ControlHost['send'] }} host
  * @param {{ hwnd: number, parent?: number, owner?: number }} record @param {unknown} thread
  * @returns {boolean | Promise<boolean>}
  */
 export function notifiesWide(host, record, thread){
     const to = notifyWindow(record);
-    return to === 0 ? true : after(host.send(to, WM_NOTIFYFORMAT, record.hwnd, NF_QUERY, thread),
-        answer=>answer === NFR_UNICODE);
+    return to === 0 ? true
+        : goOn(host, host.send(to, WM_NOTIFYFORMAT, record.hwnd, NF_QUERY, thread),
+            answer=>answer === NFR_UNICODE);
 }
 
 /**
@@ -51,7 +54,7 @@ export function notifiesWide(host, record, thread){
  * fills, there while it is answered and handed to `read` before they go.
  * Nothing is sent, and 0 answered, with nobody to tell or no memory.
  *
- * @param {{ guest: import('../common/guest.js').Guest,
+ * @param {Naming & { guest: import('../common/guest.js').Guest,
  *     allocate?: (size: number) => number, release?: (address: number) => void,
  *     send: import('../user32/controls.js').ControlHost['send'] }} host
  * @param {{ hwnd: number, id: number }} record @param {number} to
@@ -74,7 +77,7 @@ export function sendNotify(host, record, to, code, size, thread, fill, read){
     write(guest, block, header, 'idFrom', record.id);
     write(guest, block, header, 'code', code);
     fill?.(block);
-    return after(host.send(to, WM_NOTIFY, record.id, block, thread), answer=>{
+    return goOn(host, host.send(to, WM_NOTIFY, record.id, block, thread), answer=>{
         const told = read?.(block, answer);
         host.release?.(block);
         return told ?? answer;

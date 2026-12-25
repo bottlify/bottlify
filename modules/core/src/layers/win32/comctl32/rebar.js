@@ -35,7 +35,6 @@
  */
 
 import { messageAddress } from '../common/pointers.js';
-import { after } from '../common/after.js';
 import {
     WM_CREATE, WM_PAINT, WM_PRINTCLIENT, WM_SETFONT, WM_COMMAND,
     COLOR_3DFACE, COLOR_3DHILIGHT, COLOR_3DSHADOW, COLOR_BTNTEXT,
@@ -48,6 +47,7 @@ import {
 } from './structs.js';
 import { RECT } from '../../../system/layout.js';
 import { CCM_GETVERSION, CCM_SETVERSION, answerVersion } from './version.js';
+import { afterWait } from '../after-wait.js';
 
 /** The class name a program creates the control by. */
 export const REBAR_CLASS = 'ReBarWindow32';
@@ -223,6 +223,7 @@ export const REBAR_STRUCTURES = new Map([
  *     => number | Promise<number>}
  */
 export function createRebarProcedure(host, tk, images){
+    const after = afterWait(host);
     const { guest } = host;
     const { get, put, getPoint, getRect, putRect } = fieldsIn(guest);
     const [INFO, BAR, HIT, SCHEME, CHEVRON_PUSHED] = [REBARBANDINFO, REBARINFO, RBHITTESTINFO,

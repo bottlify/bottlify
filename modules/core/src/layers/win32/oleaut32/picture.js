@@ -20,7 +20,6 @@ import { writeRecords } from '../../../system/records.js';
  * with fOwn gives back its handle when the last reference goes.
  */
 
-import { after } from '../common/after.js';
 import { ICONINFO } from '../user32/structs.js';
 import { BITMAP_LAYOUT } from '../gdi32/structs.js';
 import { decodeJpeg } from '../../media/internal/jpeg.js';
@@ -36,6 +35,7 @@ import { partsOf } from '../../../system/signature.js';
 import { WHOLE, withGuestBytes } from '../common/guest.js';
 import { guestFields } from '../../../system/port.js';
 import { roomDenied } from '../../../system/byte-range.js';
+import { afterWait } from '../after-wait.js';
 
 export const IID_IPICTURE = '{7BF80980-BF32-101A-8BBB-00AA00300CAB}';
 export const IID_IPICTUREDISP = '{7BF80981-BF32-101A-8BBB-00AA00300CAB}';
@@ -195,6 +195,7 @@ class PictureBlock extends GuestStream {
 
 /** @param {PictureHost} host */
 export function createPictureObjects(host){
+    const after = afterWait(host);
     const { guest } = host;
     const PV = VARIANT.at(guest.pointerSize);
     const DP = DISPPARAMS.at(guest.pointerSize);

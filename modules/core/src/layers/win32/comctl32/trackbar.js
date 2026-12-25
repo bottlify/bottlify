@@ -27,7 +27,6 @@
  * test_position and test_tic_settings).
  */
 
-import { after } from '../common/after.js';
 import {
     WM_PAINT, WM_PRINTCLIENT, WM_ERASEBKGND, WM_GETDLGCODE, WM_KEYDOWN, WM_KEYUP,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_CAPTURECHANGED, WM_HSCROLL, WM_VSCROLL,
@@ -37,6 +36,7 @@ import {
 import { notifyWindow } from './notify.js';
 import { fieldsIn } from './structs.js';
 import { messageAddress } from '../common/pointers.js';
+import { afterWait } from '../after-wait.js';
 
 /** The class name a program creates the control by. */
 export const TRACKBAR_CLASS = 'msctls_trackbar32';
@@ -136,6 +136,7 @@ const TIC_LENGTH = 3;
  *     => number | Promise<number>}
  */
 export function createTrackbarProcedure(host, tk){
+    const after = afterWait(host);
     const { putInts, putRect } = fieldsIn(host.guest);
     /** @param {any} record */
     const state = record=>{

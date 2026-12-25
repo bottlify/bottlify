@@ -55,7 +55,7 @@ test('each item is drawn inside its rectangle, a chosen, a gray and a checked on
     const items = [item('&Open\tCtrl+O'), item('Gray', { state: 3 }), item('On', { state: 8 }),
         item('More', { submenu: 5 }), item('', { type: MFT_OWNERDRAW })];
     const layout = lay(items);
-    paintPopup({ color: index=>index,
+    paintPopup({}, { color: index=>index,
         fill: (rect, color)=>drawn.push({ rect, color }),
         label: (text, rect, color, right)=>drawn.push({ text, rect, color, right }),
         bitmap: ()=>{},

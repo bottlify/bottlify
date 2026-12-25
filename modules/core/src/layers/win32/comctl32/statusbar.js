@@ -27,7 +27,6 @@
 
 import { CCS_NOMOVEY, CCS_NOPARENTALIGN, CCS_NORESIZE, CCS_TOP } from './placement.js';
 import { sendDrawItem } from '../user32/owner-draw.js';
-import { after } from '../common/after.js';
 import {
     WM_CREATE, WM_PAINT, WM_PRINTCLIENT, WM_SETTEXT, WM_GETTEXT, WM_GETTEXTLENGTH,
     COLOR_3DFACE, COLOR_3DHILIGHT, COLOR_3DSHADOW, COLOR_BTNTEXT,
@@ -40,6 +39,7 @@ import { NMMOUSE, fieldsIn } from './structs.js';
 import { RECT } from '../../../system/layout.js';
 import { messageAddress } from '../common/pointers.js';
 import { utf16z } from '../common/utf16.js';
+import { afterWait } from '../after-wait.js';
 
 /** The class name a program creates the control by. */
 export const STATUSBAR_CLASS = 'msctls_statusbar32';
@@ -114,6 +114,7 @@ const DT_SINGLELINE = 0x0020;
  *     => number | Promise<number>}
  */
 export function createStatusBarProcedure(host, tk){
+    const after = afterWait(host);
     const { guest } = host;
     const { put, getInts, putInts, putPoint, putRect } = fieldsIn(guest);
     const MOUSE = NMMOUSE.at(guest.pointerSize);

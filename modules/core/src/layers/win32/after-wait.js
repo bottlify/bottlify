@@ -22,13 +22,17 @@
  *     `failed`: what it does where the wait failed
  */
 export function afterWait(host){
-    return (value, then, failed)=>{
-        if (typeof value?.then !== 'function')
-        {
-            return then(value);
-        }
-        return stepAfter(host, value, then, failed);
-    };
+    return (value, then, failed)=>goOn(host, value, then, failed);
+}
+
+/**
+ * `afterWait` for a function that is handed its host at each call.
+ *
+ * @param {Parameters<typeof afterWait>[0]} host @param {any} value
+ * @param {(answer: any) => any} then @param {(e: any) => any} [failed]
+ */
+export function goOn(host, value, then, failed){
+    return typeof value?.then === 'function' ? stepAfter(host, value, then, failed) : then(value);
 }
 
 /**

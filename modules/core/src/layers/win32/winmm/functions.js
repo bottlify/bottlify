@@ -343,6 +343,8 @@ const MMTIME_SIZE = 12;
 
 /**
  * @typedef {Object} WinmmHost
+ * @property {() => any} [callerThread]  With `answering`, the bridge's: `afterWait`'s.
+ * @property {<T>(thread: any, work: () => T) => T} [answering]
  * @property {import('../common/guest.js').Guest} guest
  * @property {() => number} now
  *           Guest milliseconds since boot -- the same clock the rest of the
@@ -1599,6 +1601,8 @@ export function createWinmmFunctions(host){
          */
         ...createMciCalls({
             guest,
+            callerThread: host.callerThread,
+            answering: host.answering,
             drivers: {
                 waveaudio: host.allocate && host.free && host.readFile ? createMciWave({ guest,
                     player, allocate: host.allocate, free: host.free, readFile: host.readFile,

@@ -46,6 +46,7 @@ import { WHOLE } from '../common/guest.js';
 import { utf16z } from '../common/utf16.js';
 import { pointerWidth, wholeAddress } from '../common/pointers.js';
 import { struct } from '../../../system/layout.js';
+import { afterWait } from '../after-wait.js';
 
 const WDT_INPROC_CALL = 0x48746457;
 const WDT_REMOTE_CALL = 0x52746457;
@@ -185,19 +186,11 @@ const align = (value, to = 4)=>Math.ceil(value / to) * to;
 const referent = value=>(value === 0 ? 0 : value % 2 ** 32 || 1);
 
 /**
- * `then` of a value, or of what a promise of one settles to.
- *
- * @template T, U
- * @param {T | Promise<T>} value @param {(value: T) => U | Promise<U>} then
- * @returns {U | Promise<U>}
- */
-const after = (value, then)=>(value instanceof Promise ? value.then(then) : then(value));
-
-/**
  * @param {UserMarshalHost} host
  * @returns {Record<string, { sig: string, handler: (args: number[]) => any }>}
  */
 export function createUserMarshalFunctions(host){
+    const after = afterWait(host);
     const { guest } = host;
     const wide = guest.pointerSize === 8;
     const UMCB = USER_MARSHAL_CB.at(guest.pointerSize);

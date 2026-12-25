@@ -20,7 +20,6 @@
  */
 
 import { sendDrawItem } from '../user32/owner-draw.js';
-import { after } from '../common/after.js';
 import { WM_CREATE, WM_PAINT, WM_PRINTCLIENT, WM_ERASEBKGND, COLOR_3DFACE, COLOR_BTNTEXT }
     from '../user32/controls.js';
 import {
@@ -37,6 +36,7 @@ import {
     EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY, EVENT_OBJECT_REORDER, CHILDID_SELF, raiseEvent,
 } from './winevents.js';
 import { messageAddress, wholeAddress } from '../common/pointers.js';
+import { afterWait } from '../after-wait.js';
 
 /** The class name a program creates the control by. */
 export const HEADER_CLASS = 'SysHeader32';
@@ -150,6 +150,7 @@ const DT_END_ELLIPSIS = 0x8000;
  * @param {any} tk  The drawing helpers the system classes share.
  */
 export function createHeaderProcedure(host, tk){
+    const after = afterWait(host);
     const { guest } = host;
     const { get, put, getPoint, getInts, putInts, getRect, putRect } = fieldsIn(guest);
     const [ITEM, HIT, PLACE, TOLD, SHOWN, DRAWN] = [HDITEM, HDHITTESTINFO, HDLAYOUT, NMHEADER,

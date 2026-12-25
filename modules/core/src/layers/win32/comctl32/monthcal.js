@@ -36,7 +36,6 @@
  */
 
 import { messageAddress } from '../common/pointers.js';
-import { after } from '../common/after.js';
 import {
     WM_PAINT, WM_PRINTCLIENT,
     WM_ERASEBKGND, WM_GETDLGCODE, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
@@ -49,6 +48,7 @@ import {
 import { RECT } from '../../../system/layout.js';
 import { renderDate } from '../kernel32/datetime-format.js';
 import { DAYS, MONTHS } from '../kernel32/locale-data.js';
+import { afterWait } from '../after-wait.js';
 
 /** The class name a program creates the control by. */
 export const MONTHCAL_CLASS = 'SysMonthCal32';
@@ -418,6 +418,7 @@ export const localNow = sources=>{
  *     thread?: unknown) => number | Promise<number>}
  */
 export function createMonthCalProcedure(host, tk, sources = {}){
+    const after = afterWait(host);
     const { guest } = host;
     const { get, put, getInts, getPoint, getRect, putRect, getTime, putTime, getPeriod,
         putPeriod, amendPeriod } = fieldsIn(guest);

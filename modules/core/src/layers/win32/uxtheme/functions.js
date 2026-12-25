@@ -4,10 +4,9 @@
  * See LICENSE for details
  */
 
-import { after } from '../common/after.js';
 import { struct } from '../../../system/layout.js';
 import { BITMAPINFOHEADER_LAYOUT } from '../gdi32/structs.js';
-import { asCaller } from '../after-wait.js';
+import { afterWait, asCaller } from '../after-wait.js';
 
 /**
  * What BeginBufferedPaint hands CreateDIBSection: its header, a mono table's
@@ -138,6 +137,7 @@ const rectAt = (guest, at)=>[guest.i32(at), guest.i32(at + 4), guest.i32(at + 8)
  * @param {ThemeHost} host
  */
 export function createThemeFunctions(host){
+    const after = afterWait(host);
     const { guest } = host;
     /**
      * What a process has said visual styles may touch. The answer is kept
@@ -683,6 +683,7 @@ export function createThemeFunctions(host){
  * @returns {Record<string, { argBytes?: number, sig?: string, handler: (args: number[]) => any }>}
  */
 function win7Functions(host, gdi32, isWindow){
+    const after = afterWait(host);
     /**
      * @typedef {{ target: number, rect: number[], dc: number, bitmap: number, previous: number,
      *     bits: number, format: number, blend: number }} PaintBuffer

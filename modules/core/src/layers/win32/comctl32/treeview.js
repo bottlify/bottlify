@@ -28,7 +28,6 @@
  * guest memory for the length of the message and nowhere longer.
  */
 
-import { after } from '../common/after.js';
 import {
     WM_PAINT, WM_PRINTCLIENT, WM_ERASEBKGND, WM_KEYDOWN, WM_CHAR, WM_SETFOCUS, WM_KILLFOCUS,
     WM_LBUTTONDOWN, WM_LBUTTONDBLCLK, WM_VSCROLL,
@@ -48,6 +47,7 @@ import {
 import { messageAddress } from '../common/pointers.js';
 import { stableSort } from './stable-sort.js';
 import { createLabelEditing } from './label-edit.js';
+import { afterWait } from '../after-wait.js';
 
 /** The class name a program creates the control by. */
 export const TREEVIEW_CLASS = 'SysTreeView32';
@@ -225,6 +225,7 @@ const TVHT_TOLEFT = 0x0800;
  *     => number | Promise<number>}
  */
 export function createTreeViewProcedure(host, tk, subclassing){
+    const after = afterWait(host);
     const labels = createLabelEditing(host, tk, subclassing);
     const { guest } = host;
     const { get, put, getPoint } = fieldsIn(guest);

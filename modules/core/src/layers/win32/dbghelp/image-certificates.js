@@ -7,6 +7,7 @@
 import { ERROR_DISK_FULL, truncateTo, writeAt } from '../kernel32/vfs.js';
 import { verifyGuestRange, writeRange } from '../../../system/port.js';
 import { ByteRange, roomDenied } from '../../../system/byte-range.js';
+import { afterWait } from '../after-wait.js';
 /**
  * imagehlp's certificate calls: the WIN_CERTIFICATE entries of a PE file's
  * certificate table, which the security directory (data directory 4) locates
@@ -44,6 +45,8 @@ const SECURITY_DIRECTORY = 4;
 
 /**
  * @typedef {Object} ImageCertificatesHost
+ * @property {() => any} [callerThread]  With `answering`, the bridge's: `afterWait`'s.
+ * @property {<T>(thread: any, work: () => T) => T} [answering]
  * @property {import('../common/guest.js').Guest} guest
  * @property {(code: number) => void} setLastError
  * @property {(handle: number) => ImageFile | null} fileOf  A kernel32 file handle's file.
@@ -131,6 +134,7 @@ export function certificateTable(bytes){
 
 /** @param {ImageCertificatesHost} host */
 export function createImageCertificateFunctions(host){
+    const andThen = afterWait(host);
     const { guest } = host;
     /** @param {number} code */
     const fail = code=>{
@@ -159,7 +163,7 @@ export function createImageCertificateFunctions(host){
          * @param {T | Promise<T>} value @param {(arrived: T) => U | Promise<U>} next
          * @returns {U | Promise<U>}
          */
-        const after = (value, next)=>(value instanceof Promise ? value.then(next) : next(value));
+        const after = andThen;
         return after(host.files.read(file.node, 0, Math.min(stat.size, HEAD_BYTES)), head=>{
             const directory = securityDirectory(head);
             if (!directory)

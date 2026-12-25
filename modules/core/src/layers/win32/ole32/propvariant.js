@@ -168,16 +168,10 @@ const holdable = vt=>{
  */
 
 /**
- * `then` of a value, or of what a promise of one settles to.
- *
- * @param {any} value @param {(value: any) => any} then
- */
-const after = (value, then)=>(typeof value?.then === 'function' ? value.then(then) : then(value));
-
-/**
  * @param {PropVariantHost} host
  */
 export function createPropVariantFunctions(host){
+    const after = afterWait(host);
     const { guest } = host;
     const andThen = afterWait(host);
     const PV = VARIANT.at(guest.pointerSize);

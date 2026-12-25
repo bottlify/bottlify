@@ -32,13 +32,13 @@
  */
 
 import { encodeAnsi } from '../kernel32/locale.js';
-import { after } from '../common/after.js';
 import { wholeAddress } from '../common/pointers.js';
 import { dialogTemplate } from '../common/dialog-template.js';
 import { utf16z } from '../common/utf16.js';
 import { userLayouts } from '../user32/structs.js';
 import { NMHDR } from './notify.js';
 import { PROPSHEETHEADER, PROPSHEETPAGE, PSHNOTIFY, TCITEM, fieldsIn } from './structs.js';
+import { afterWait } from '../after-wait.js';
 
 /** The handle a page description is copied under can never be this small. */
 const MAX_INTRESOURCE = 0x10000;
@@ -316,6 +316,7 @@ const wizardFlags = flags=>(flags & (PSH_WIZARD | PSH_WIZARD_LITE | PSH_WIZARD97
  * @param {SheetHost} host
  */
 export function createPropertySheetFunctions(host){
+    const after = afterWait(host);
     const { guest } = host;
     /** @type {Map<number, Page>} */
     const pages = new Map();
