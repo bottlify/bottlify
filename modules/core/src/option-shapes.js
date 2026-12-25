@@ -39,6 +39,7 @@ const SHAPE = {
     nap: 'function',
     memoryHolder: 'number',
     heapSize: 'number',
+    heapBase: '"away"|number',
     traceStrings: 'boolean',
     unattended: ['boolean|object', {
         answer: 'function',
