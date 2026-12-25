@@ -481,6 +481,17 @@ From `node tools/run/wake-latency.mjs --n 400 --rounds 4, headless Chromium 1243
 Needs the shared browser, a GPU or a phone: no sample yet from this
 machine's data. Run `node tools/run/safari-memory.mjs [<bundle-id>] [--memory 512]` and put what it prints here.
 
+### At which megabyte of our own ledger, and at which stage of a load, does a phone close the tab, by build and settings, with nobody looking? Its page plays a queue of runs by itself and tells a line a second
+
+[`run/phone-stand.mjs`](run/phone-stand.mjs): `node tools/run/phone-stand.mjs QUEUE.json [--bundles bundles] [--port 8099] [--out DIR]`
+
+```
+gdi 1: fallen, first frame at 8 s; told 264 MB: memory 264 (cache 1), modules 0, card's buffers - and textures -
+gdi 2: done, level at 12 s; told 264 MB: memory 264 (cache 1), modules 0, card's buffers - and textures -
+```
+
+From `headless Chromium 159 on Linux, the gdi frames program, its first page crashed over CDP, 2026-12-25; no phone yet`. `fallen`: the browser closed the tab, after the line told. `left`: by hand or in the background, and it is run again. `no level`: it did not begin to play in `loadMost` seconds. `told` is what our engine says it holds, not what the phone counts: the difference is the browser's own. `-`: that build or that moment did not say. Staging and the card's memory by holder are only in a build made with --diagnostics. A line a second: what was made in the last second before a fall is not in it.
+
 ### Play a bottle from this checkout, with nothing else set up
 
 [`run/play.mjs`](run/play.mjs): `node tools/run/play.mjs <bundle-id> (then open the page it prints)`

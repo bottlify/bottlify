@@ -1,0 +1,26 @@
+<!doctype html>
+<!--
+  Copyright © 2026 Bottlify Project
+  Licensed under the Mozilla Public License, version 2.0
+  See LICENSE for details
+
+  The phone's page of `tools/run/phone-stand.mjs`: opened once, it plays the server's queue.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bottlify stand</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; background: #111; color: #ddd; font: 14px ui-monospace, monospace; }
+  canvas { display: block; background: #000; width: 100vw; height: auto; }
+  pre { margin: 8px; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<canvas id="screen" width="640" height="480"></canvas>
+<pre id="said"></pre>
+<script type="module" src="/tools/run/phone-stand/stand.js"></script>
+</body>
+</html>

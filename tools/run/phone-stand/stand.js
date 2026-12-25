@@ -1,0 +1,242 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * One run of the stand on the phone. The page asks the server which run is next and goes to that
+ * run's own address, starts it, tells it a line a second, and at its end asks for the next. After
+ * a fall the browser opens the address again, and the server knows a run that had no end.
+ */
+
+import { ledgerOf, sumOf } from './ledger.js';
+import { openingOf } from '../../lib/run-opening.mjs';
+import { openFrameClock } from '../../../modules/core/src/host/frame-clock.js';
+
+const SECOND = 1000;
+/** Between two runs, for the browser to give back what the last one held. */
+const REST_S = 5;
+/** How long a second's line waits for the engine to say what it holds. */
+const ANSWER_MS = 300;
+/** Different things gone wrong that are each said. */
+const WRONG_MOST = 20;
+const canvas = /** @type {HTMLCanvasElement} */ (document.getElementById('screen'));
+const said = /** @type {HTMLElement} */ (document.getElementById('said'));
+const began = performance.now();
+const run = Number(/^\/run\/(\d+)/.exec(location.pathname)?.[1] ?? -1);
+const sleep = (/** @type {number} */ ms)=>new Promise(done=>setTimeout(done, ms));
+const show = (/** @type {string} */ text)=>{
+    said.textContent = text;
+};
+
+/** @param {string} path @param {unknown} body */
+const post = (path, body)=>fetch(path, { method: 'POST', body: JSON.stringify(body),
+    keepalive: true });
+
+let stage = 'page';
+/** @type {any} */
+let app = null;
+let over = false;
+/** @param {Record<string, unknown>} what */
+const line = what=>post(`/line/${run}`, { t: Math.round(performance.now() - began), stage,
+    ...what }).catch(()=>{});
+/** @param {string} name */
+const enter = name=>{
+    stage = name;
+    show(`${document.title}\n${name}`);
+    line({ enter: name });
+};
+/** What went wrong, each said when it is first met and counted in the second's line after: a lost
+ * device says the same thing hundreds of times a second. @type {Map<string, number>} */
+const wrong = new Map();
+/** @param {string} text */
+const note = text=>{
+    const seen = wrong.get(text) ?? 0;
+    wrong.set(text, seen + 1);
+    seen === 0 && wrong.size <= WRONG_MOST && line({ wrong: text });
+};
+/** The run's last line, once. @param {string} end @param {Record<string, unknown>} [what] */
+const finish = (end, what = {})=>{
+    if (over)
+    {
+        return Promise.resolve();
+    }
+    over = true;
+    return line({ end, ...what });
+};
+
+/** What the phone is, for the first line of a run. */
+async function phone(){
+    const adapter = await /** @type {any} */ (navigator).gpu?.requestAdapter().catch(()=>null);
+    /** @type {Record<string, number>} */
+    const limits = {};
+    for (const name in adapter?.limits)
+    {
+        limits[name] = /** @type {any} */ (adapter.limits)[name];
+    }
+    const stored = await navigator.storage?.estimate?.().catch(()=>null);
+    return { agent: navigator.userAgent, isolated: globalThis.crossOriginIsolated,
+        cores: navigator.hardwareConcurrency, screen: [screen.width, screen.height,
+            devicePixelRatio], features: adapter ? [...adapter.features] : null, limits,
+        stored: stored?.usage ?? null, storedMost: stored?.quota ?? null };
+}
+
+/** Keeps the screen lit where the browser lets a page. */
+async function light(){
+    const ask = ()=>/** @type {any} */ (navigator).wakeLock?.request('screen')
+        .then(()=>'held', (/** @type {Error} */ e)=>`refused: ${e.message}`) ?? 'not there';
+    document.addEventListener('visibilitychange', ()=>{
+        line({ visible: document.visibilityState === 'visible' });
+        document.visibilityState === 'visible' && ask();
+    });
+    return ask();
+}
+
+/**
+ * A line a second, whatever the engine is doing: what it holds is asked of it one answer at a
+ * time, and a line says how old the last one is.
+ * @param {() => { frames: number, files?: number }} seen
+ */
+function follow(seen){
+    /** @type {Record<string, number> | null} */
+    let ledger = null;
+    let answeredAt = 0;
+    let asking = false;
+    const ask = async()=>{
+        if (asking || over)
+        {
+            return;
+        }
+        asking = true;
+        try
+        {
+            // Asked for each time: the memory's buffer is another once it has grown.
+            const { memory } = app.log.memory()?.journal.dictionary ?? {};
+            ledger = ledgerOf(await app.diagnostics(), memory?.buffer.byteLength ?? null);
+            answeredAt = performance.now();
+        }
+        catch (e){
+            note(`the engine did not say what it holds: ${/** @type {any} */ (e)?.message ?? e}`);
+        }
+        asking = false;
+    };
+    /** @type {{ at: number, frames: number, files?: number }[]} */
+    const seconds = [];
+    /** @type {number | null} */
+    let playsFrom = null;
+    setInterval(async()=>{
+        if (over)
+        {
+            return;
+        }
+        // An answer that comes at once goes with this second: a fall is told by the last line.
+        await Promise.race([ask(), sleep(ANSWER_MS)]);
+        const now = { at: performance.now() - began, ...seen() };
+        seconds.push(now);
+        const opening = playsFrom === null ? openingOf(seconds) : null;
+        if (opening)
+        {
+            playsFrom = opening.at;
+            enter('level');
+        }
+        const age = ledger ? Math.round(performance.now() - answeredAt) : null;
+        line({ second: seconds.length, frames: now.frames, files: now.files ?? null, ledger,
+            ledgerAge: age, wrong: [...wrong.values()].reduce((sum, one)=>sum + one, 0) });
+        show(`${document.title}\n${stage}, ${seconds.length} s, ${now.frames} frames\n${
+            ledger ? `${(sumOf(ledger) / 1048576).toFixed(0)} MB told, ${age} ms ago` : ''}`);
+    }, SECOND);
+    return { level: ()=>playsFrom };
+}
+
+/** @param {any} asked  the run, as the queue has it */
+async function play(asked){
+    if (asked.fresh)
+    {
+        enter('storage emptied');
+        const root = await navigator.storage.getDirectory();
+        for await (const name of /** @type {any} */ (root).keys())
+        {
+            await root.removeEntry(name, { recursive: true });
+        }
+    }
+    const base = `/bundles/${encodeURIComponent(asked.bundle)}`;
+    enter('program fetched');
+    const manifest = await (await fetch(`${base}/manifest.json`)).json();
+    const executable = new Uint8Array(await (await fetch(`${base}/entry`)).arrayBuffer());
+    enter('engine loaded');
+    const build = `/build/${asked.build}`;
+    const { createApp, createLogReader } = await import(`${build}/core.js`);
+    const root = /^c:\\(.*)$/i.exec(manifest.root ?? '');
+    const prefix = root ? root[1].replace(/\\+$/, '') : 'App';
+    const imagePath = `C:\\${prefix ? `${prefix}\\` : ''}${manifest.entry}`;
+    enter('app made');
+    app = await createApp({ canvas, executable, transfer: [executable.buffer], imagePath,
+        bundle: { url: `${base}/bundle.btl`, id: asked.bundle, prefix,
+            indexSha256: manifest.bundle?.indexSha256 },
+        storage: 'opfs', id: asked.bundle,
+        ...asked.args ? { commandLine: `"${imagePath}" ${asked.args}` } : {},
+        ...asked.cork ? { cork: { config: asked.cork } } : {}, ...asked.app });
+    app.on('message-box', (/** @type {any} */ box)=>app.answerMessageBox(box.id,
+        box.defaultButton));
+    app.on('loss', (/** @type {any} */ { api, detail })=>note(`${api}: ${detail}`));
+    const memory = app.log.memory();
+    const reader = memory && createLogReader ? createLogReader({ memory }) : null;
+    app.on('frame', ()=>{
+        stage === 'run' && enter('first frame');
+    });
+    enter('run');
+    const ran = app.run();
+    // The clock each frame is written into; there is none before a program has started.
+    const range = await app.frameClock();
+    const clock = range && openFrameClock(range);
+    const { level } = follow(()=>({ frames: clock?.read(0, []) ?? 0,
+        files: reader?.counters('filesystem')?.opened }));
+    ran.then((/** @type {number} */ code)=>finish('exited', { code }),
+        (/** @type {any} */ e)=>finish('failed', { why: String(e?.message ?? e) }));
+    for (;;)
+    {
+        await sleep(SECOND / 4);
+        if (over)
+        {
+            return;
+        }
+        const at = level();
+        if (at !== null && performance.now() - at >= asked.seconds * SECOND)
+        {
+            await finish('done');
+        }
+        else if (at === null && performance.now() - began >= asked.loadMost * SECOND)
+        {
+            await finish('no level');
+        }
+    }
+}
+
+addEventListener('pagehide', ()=>{
+    over || run < 0 || navigator.sendBeacon(`/line/${run}`, JSON.stringify({
+        t: Math.round(performance.now() - began), stage, end: 'left' }));
+});
+addEventListener('error', event=>note(event.message));
+addEventListener('unhandledrejection', event=>note(String(event.reason)));
+
+const next = await (await post('/next', {})).json();
+if (next.run === null)
+{
+    show(`The stand is done.\n${next.said}`);
+}
+else if (next.run !== run)
+{
+    // An address of its own each: a browser that opened one again after a fall counts them by it.
+    show(`next: ${next.name}`);
+    await sleep(run < 0 ? 0 : REST_S * SECOND);
+    location.replace(`/run/${next.run}${next.address ? `?${next.address}` : ''}`);
+}
+else
+{
+    document.title = `${next.name}, ${next.time} of ${next.times}`;
+    await line({ begin: next, lit: await light(), phone: await phone() });
+    await play(next).catch(e=>finish('failed', { why: String(e?.stack ?? e) }));
+    await app?.dispose().catch(()=>{});
+    location.replace('/');
+}

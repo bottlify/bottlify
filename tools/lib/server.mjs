@@ -7,7 +7,7 @@
 import { createServer } from 'node:http';
 import { createReadStream, createWriteStream, existsSync, readFileSync } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
-import { dirname, extname, join, relative, resolve } from 'node:path';
+import { basename, dirname, extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pieceFile } from './piece-file.mjs';
 
@@ -97,6 +97,17 @@ function pointedAtLibraries(code, served){
     return out;
 }
 
+/** @param {import('node:http').IncomingMessage} request */
+async function textOf(request){
+    /** @type {Buffer[]} */
+    const parts = [];
+    for await (const part of request)
+    {
+        parts.push(part);
+    }
+    return Buffer.concat(parts).toString();
+}
+
 /**
  * @typedef {Object} StaticServer
  * @property {number} port
@@ -137,11 +148,14 @@ function pointedAtLibraries(code, served){
  * @param {(pathname: string, code: string) => string} [roots.script]
  *        What a script is served as, given its text: for a harness that puts something of its
  *        own into a worker before the worker's first message.
+ * @param {(url: URL, body: string | null) => { json: unknown } | { file: string } | null}
+ *     [roots.answer]  Asked before any route, with the text of a POST: what a tool's own server
+ *     says at an address, or the file it has there.
  * @returns {Promise<StaticServer>}
  */
 export async function serveStatic({
     sandboxDir, srcDir, extra = [], coi = false, port = 0, receive = [],
-    script = (_pathname, code)=>code,
+    script = (_pathname, code)=>code, answer = ()=>null,
 })
 {
     const served = libraries();
@@ -198,13 +212,21 @@ export async function serveStatic({
             out.on('error', error=>res.writeHead(500).end(String(error)));
             return;
         }
-        const route = routes.find(entry=>url.pathname.startsWith(entry.prefix));
+        const own = answer(url, req.method === 'POST' ? await textOf(req) : null);
+        if (own && 'json' in own)
+        {
+            res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+                .end(JSON.stringify(own.json));
+            return;
+        }
+        const route = own ? { prefix: url.pathname, root: dirname(own.file) }
+            : routes.find(entry=>url.pathname.startsWith(entry.prefix));
         if (!route)
         {
             res.writeHead(404).end();
             return;
         }
-        let rel = url.pathname.slice(route.prefix.length);
+        let rel = own ? basename(own.file) : url.pathname.slice(route.prefix.length);
         if (!rel || rel.endsWith('/'))
         {
             rel += 'index.html';

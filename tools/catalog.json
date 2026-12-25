@@ -323,6 +323,23 @@
    "kind": "instrument"
   },
   {
+   "path": "tools/run/phone-stand.mjs",
+   "category": "run",
+   "kind": "instrument",
+   "browser": true,
+   "question": "At which megabyte of our own ledger, and at which stage of a load, does a phone close the tab, by build and settings, with nobody looking? Its page plays a queue of runs by itself and tells a line a second",
+   "command": "node tools/run/phone-stand.mjs QUEUE.json [--bundles bundles] [--port 8099] [--out DIR]",
+   "tests": [
+    "tools/run/phone-stand.test.js"
+   ],
+   "parts": [
+    "tools/run/phone-stand/"
+   ],
+   "sample": "gdi 1: fallen, first frame at 8 s; told 264 MB: memory 264 (cache 1), modules 0, card's buffers - and textures -\ngdi 2: done, level at 12 s; told 264 MB: memory 264 (cache 1), modules 0, card's buffers - and textures -",
+   "source": "headless Chromium 159 on Linux, the gdi frames program, its first page crashed over CDP, 2026-12-25; no phone yet",
+   "read": "`fallen`: the browser closed the tab, after the line told. `left`: by hand or in the background, and it is run again. `no level`: it did not begin to play in `loadMost` seconds. `told` is what our engine says it holds, not what the phone counts: the difference is the browser's own. `-`: that build or that moment did not say. Staging and the card's memory by holder are only in a build made with --diagnostics. A line a second: what was made in the last second before a fall is not in it."
+  },
+  {
    "path": "tools/run/play.mjs",
    "category": "run",
    "browser": true,
