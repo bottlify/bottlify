@@ -44,6 +44,7 @@ export const CHECKS = [
     'modules/core/scripts/check-thread-after-await.mjs',
     'modules/core/scripts/check-deterministic-math.mjs',
     'modules/core/scripts/check-link-handlers.mjs',
+    'tools/checks/check-buffer-identity.mjs',
     'tools/checks/check-buffer-words.mjs',
     'tools/checks/check-budget-writes.mjs',
     'tools/checks/check-cache-fallbacks.mjs',
