@@ -121,11 +121,12 @@ for (const bits of /** @type {const} */ ([32, 64]))
             w.call('AddVectoredExceptionHandler', [1, at('opens')]);
             w.call('VirtualAlloc', [AREA, PAGE, COMMIT, READWRITE]);
             w.call('VirtualAlloc', [CONTEXT, PAGE, COMMIT, READWRITE]);
-            // CONTEXT.ContextFlags: CONTEXT_CONTROL and CONTEXT_INTEGER; to set, the debug
-            // registers alone, none in use, which a thread that goes on never feels.
+            // CONTEXT.ContextFlags: CONTEXT_CONTROL and CONTEXT_INTEGER; to set, CONTEXT_SEGMENTS
+            // alone, which a flat thread that goes on never feels. The debug registers alone are
+            // set with no wait.
             w.put(0xc7, ...w.long ? [0x04, 0x25] : [0x05],
                 ...u32(CONTEXT + (w.long ? 0x30 : 0)),
-                ...u32((w.long ? 0x100000 : 0x10000) + (sets ? 0x10 : 3)));
+                ...u32((w.long ? 0x100000 : 0x10000) + (sets ? 4 : 3)));
             // The one asking on another executor than the process's own.
             w.call('SetThreadAffinityMask', [THIS_THREAD, 2]);
             w.label('next');
