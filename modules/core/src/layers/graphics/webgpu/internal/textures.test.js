@@ -127,7 +127,8 @@ test('a refused copy leaves nothing: the next upload has a place of its own', ()
 
 test('an uncompressed upload takes the direct path unless staging is asked for', ()=>{
     const { gpu, copies, upload } = uploader();
-    const texture = gpu.device.createTexture({ label: 'surface' });
+    const texture = gpu.device.createTexture({ label: 'surface', format: 'rgba8unorm',
+        size: [8, 8], usage: 6 });
     const data = new Uint8Array(8 * 8 * 4);
 
     upload({ texture, format: 'rgba8unorm', width: 8, height: 8, data });
@@ -297,7 +298,7 @@ test('a texture upload makes nothing: its descriptors filled again, its texels f
         }, onUpload: ()=>{
             told++;
         } });
-    const texture = gpu.device.createTexture({ size: [16, 16], format: 'rgba8unorm', usage: 0 });
+    const texture = gpu.device.createTexture({ size: [16, 16], format: 'rgba8unorm', usage: 6 });
     const memory = new Uint8Array(1 << 16);
     const request = { texture, format: 'rgba8unorm', mipLevel: 0, width: 8, height: 8,
         origin: { x: 4, y: 4, z: 0 }, data: memory, offset: 0, staging: false };
@@ -322,7 +323,8 @@ test('a texture upload makes nothing: its descriptors filled again, its texels f
 test('texels from a place in the caller\'s view: direct and staged alike, and short past it'
     + ' refused', ()=>{
     const { gpu, copies, upload, staged } = uploader();
-    const texture = gpu.device.createTexture({ label: 'surface' });
+    const texture = gpu.device.createTexture({ label: 'surface', format: 'rgba8unorm',
+        size: [8, 8], usage: 6 });
     const data = Uint8Array.from({ length: 4 * 4 * 4 + 10 }, (_, i)=>i);
     upload({ texture, format: 'rgba8unorm', width: 4, height: 4, data, offset: 10 });
     const direct = gpu.of('writeTexture')[0];
