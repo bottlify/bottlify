@@ -870,6 +870,7 @@
   "cork/src/emit/low-bytes.js",
   "cork/src/emit/memory.js",
   "cork/src/emit/region.js",
+  "cork/src/emit/register-values.js",
   "cork/src/emit/simd.js",
   "cork/src/emit/width.js",
   "cork/src/emit/workspace.js",

@@ -64,10 +64,11 @@ import {
     forgetAligned,
     fixedFrameMiss, isStackPointer, leftUnwritten,
     planLoop, planInTables, WindowPlan, ramAlways, readsWrapped,
-    registersChanged, registerValues,
+    registersChanged,
     stackWindow,
     HOST_OPS, MADE, RARE, FAR, FIXED_FRAME_MISS, FRAME_REACH, STACK_FRAME_MISS, fixedEnd,
 } from './memory.js';
+import { RegisterValues } from './register-values.js';
 import { importHelpers } from './helpers.js';
 import { LONG_SCRATCH, WIDTH_32, registerLocal, shiftCountMask, widthOf } from './width.js';
 import { atState, atTables, baseOf, importBases, intoState, intoTables, memory64Of, mmuAt,
@@ -2050,9 +2051,14 @@ const inOrder = (region, order)=>withBlocks(region,
 const wideMemoryOf = e=>memory64Of(e.layout,
     (type, second = 0)=>e.lazyLocal(type, second ? 'second' : 'scratch'));
 
+/** The registers followed to bound a stack (`boundedStack`). */
+const STACK_VALUES = new RegisterValues();
+
 /** Whether the stack's accesses are found bounded, where there is room to ask.
  * @param {RegionEmitter} e */
-const stackBounded = e=>optionalTables(()=>e.boundedStack());
+const stackBounded = e=>optionalTables(boundedStackOf, e);
+/** @param {RegionEmitter} e */
+const boundedStackOf = e=>e.boundedStack();
 
 /** By a sited block's start, its block's place in the region as formed.
  * @param {import('../region.js').Region} region @param {import('../region.js').Region} formed */
@@ -2628,6 +2634,8 @@ export class RegionEmitter extends Reused {
     /** Its maps and sets nothing was put in go to the next emitter; what is left in the
      * others is this region's answer, or garbage. */
     giveBack(){
+        // The function of its copies has the region's own plan, given back once by that.
+        this.copyFunction || this.memoryPlan?.giveBack();
         keepMap(this.rejoins);
         keepMap(this.frameDeltas);
         keepMap(this.fixedFrames);
@@ -4476,7 +4484,7 @@ export class RegionEmitter extends Reused {
         try
         {
             const windows = f64Table(6 * count);
-            const values = registerValues(this.width.bits === 64 ? 16 : 8);
+            const values = STACK_VALUES.of(this.width.bits === 64 ? 16 : 8);
             const order = wordTable(count);
             const work = new StackWalk(this.stackReached, this.stackOffsetOf, count);
             // Each conflict adds one proof. Its block's window stays the same.
@@ -4504,7 +4512,7 @@ export class RegionEmitter extends Reused {
     /**
      * Each proof reaching a block contributes its own offset to the
      * bounds. Two offsets from the same proof force a new proof there.
-     * @param {Float64Array} windows @param {ReturnType<typeof registerValues>} values
+     * @param {Float64Array} windows @param {import('./register-values.js').Values} values
      * @param {StackWalk} work @param {Words} order
      */
     stackOffsets(windows, values, work, order){
@@ -6752,6 +6760,15 @@ export class RegionEmitter extends Reused {
         return planInTables(blocks, { reach: false, sources });
     }
 
+    /** A loop's checked copy by the plan of its own (`checkedPlan`), given back after it.
+     * @param {import('../region.js').Block} block @param {number} index
+     * @param {WindowPlan | null} plan */
+    emitChecked(block, index, plan){
+        const whole = this.emitInstructions(block, index, plan);
+        plan?.giveBack();
+        return whole;
+    }
+
     /**
      * A self-looping block whose accesses move by fixed strides
      * (`planLoop`), in two copies: turns whose streams' pages were tested
@@ -6813,7 +6830,7 @@ export class RegionEmitter extends Reused {
         this.blockDepth = this.controls.length;
         this.blockRetired = 0;
         // Long mode's accesses are tested one by one outside the streams (no groups yet).
-        if (!this.emitInstructions(block, index,
+        if (!this.emitChecked(block, index,
             this.width.bits === 64 ? null : this.checkedPlan(block, index)))
         {
             while (this.controls.length > depth)
@@ -7120,7 +7137,7 @@ export class RegionEmitter extends Reused {
         this.pending = null;
         this.fcmp = null;
         this.dead = false;
-        this.emitInstructions(block, index, this.checkedPlan(block, index));
+        this.emitChecked(block, index, this.checkedPlan(block, index));
         this.instructions = counted;
         this.charge();
         this.pushBranchCondition(last);
