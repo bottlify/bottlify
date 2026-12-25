@@ -50,7 +50,6 @@ import { readMessage, readRect, userLayouts, writeMessage, writeRect } from './s
 import { MENU_HEIGHT, WS_CAPTION, WS_VISIBLE, frameOf } from './frame.js';
 import { createTabWalk } from './tabwalk.js';
 import { WHOLE } from '../common/guest.js';
-import { after } from '../common/after.js';
 import { withGuestBlock } from '../common/kept.js';
 import {
     DLGC_BUTTON, DLGC_DEFPUSHBUTTON, DLGC_HASSETSEL, DLGC_WANTALLKEYS,
@@ -62,6 +61,7 @@ import {
 } from '../common/pointers.js';
 import { paired } from '../common/text.js';
 import { textAs } from './unicode.js';
+import { afterWait } from '../after-wait.js';
 
 /** @typedef {import('../common/text.js').Text} Text */
 
@@ -281,6 +281,7 @@ const MAX_RESOURCE_NAME = 256;
 
 /**
  * @typedef {Object} DialogHost
+ * @property {<T>(thread: any, work: () => T) => T} [answering]
  * @property {number} [pointerSize]  8 in a 64-bit process, whose structures
  *     have their pointers, handles and message parameters eight bytes wide.
  * @property {import('../common/guest.js').Guest} guest
@@ -392,6 +393,7 @@ const MAX_RESOURCE_NAME = 256;
  *     library made to be run the way DialogBox runs one.
  */
 export function createDialogFunctions(options){
+    const after = afterWait(options.host);
     const {
         host, live, windows, makeWindow, destroyWindow, deliver, classNamed, classKnown, announce,
         loadMenu = ()=>0, classMenu = ()=>0,

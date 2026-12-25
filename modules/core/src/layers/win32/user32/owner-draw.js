@@ -10,7 +10,7 @@
  */
 
 import { RECT, read, struct, write } from '../../../system/layout.js';
-import { after } from '../common/after.js';
+import { goOn } from '../after-wait.js';
 
 const WM_DRAWITEM = 0x002b;
 const WM_MEASUREITEM = 0x002c;
@@ -25,6 +25,8 @@ export const MEASUREITEMSTRUCT = struct([['CtlType', 'u32'], ['CtlID', 'u32'], [
  * What sending an item needs of the window manager.
  *
  * @typedef {Object} DrawingHost
+ * @property {() => any} [callerThread]  With `answering`, the bridge's: `afterWait`'s.
+ * @property {<T>(thread: any, work: () => T) => T} [answering]
  * @property {import('../../../system/port.js').Port} guest
  * @property {(size: number) => number} [allocate]
  * @property {(address: number) => void} [release]
@@ -64,7 +66,7 @@ export function sendDrawItem(host, to, record, hdc, rect, what, thread){
         itemData: what.data ?? 0 };
     Object.entries(values).forEach(([name, value])=>write(guest, at, D, name, value));
     guest.set32s(at + D.rcItem, [rect.left, rect.top, rect.right, rect.bottom]);
-    return after(host.send(to, WM_DRAWITEM, record.id, at, thread), ()=>{
+    return goOn(host, host.send(to, WM_DRAWITEM, record.id, at, thread), ()=>{
         host.release?.(at);
         return 0;
     });
@@ -105,7 +107,7 @@ export function measureItem(host, to, record, what, thread){
     Object.entries({ CtlType: type, CtlID: record.id, itemID: item, itemWidth: width,
         itemHeight: height, itemData: data })
         .forEach(([name, value])=>write(guest, at, M, name, value));
-    return after(host.send(to, WM_MEASUREITEM, record.id, at, thread), ()=>{
+    return goOn(host, host.send(to, WM_MEASUREITEM, record.id, at, thread), ()=>{
         const measured = { width: guest.u32(at + M.itemWidth), height: measuredHeight(guest, at) };
         host.release?.(at);
         return measured;
@@ -121,7 +123,7 @@ export function measureItem(host, to, record, what, thread){
  * @returns {number | Promise<number>}
  */
 export const sendMeasureItem = (host, to, record, type, item, height, thread)=>
-    after(measureItem(host, to, record, { type, item, height }, thread),
+    goOn(host, measureItem(host, to, record, { type, item, height }, thread),
         measured=>measured.height);
 
 /** @param {import('../../../system/port.js').Port} guest @param {number} at */

@@ -54,6 +54,7 @@ import { NOTIFYICONDATA, SHELLEXECUTEINFO, fileOperationAt } from './structs.js'
 import { pointerWidth, wholeAddress } from '../common/pointers.js';
 import { signed } from '../../../system/signature.js';
 import { paired } from '../common/text.js';
+import { afterWait } from '../after-wait.js';
 
 /** @typedef {import('../common/text.js').Text} Text */
 /** @typedef {import('../common/text.js').PairedHandler} PairedHandler */
@@ -253,16 +254,6 @@ const MAX_PATH = 260;
  */
 
 
-/**
- * `then` on a value, or on what a promise of one settles to: an icon read
- * may wait for bytes still on their way.
- *
- * @template T, U
- * @param {T | Promise<T>} value @param {(settled: T) => U | Promise<U>} then
- * @returns {U | Promise<U>}
- */
-const after = (value, then)=>(value instanceof Promise ? value.then(then) : then(value));
-
 /** ExtractIconEx's two sizes: SM_CXICON's and SM_CXSMICON's. */
 const LARGE_ICON = 32;
 const SMALL_ICON = 16;
@@ -283,6 +274,7 @@ const SHDID_COMPUTER_FIXED = 8;
  * @param {ShellHost} host
  */
 export function createShellFunctions(host){
+    const after = afterWait(host);
     const { guest } = host;
 
     /** @param {number} csidl */
