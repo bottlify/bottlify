@@ -11,7 +11,6 @@
  * memory, so what a program finds there is what VirtualQuery answers.
  */
 
-import { guestFields } from '../../../system/port.js';
 import { putPageRun } from './page-runs.js';
 
 const PAGE_SIZE = 4096;
@@ -66,59 +65,103 @@ export function sectionProtection(characteristics){
     return read ? PAGE_READONLY : PAGE_NOACCESS;
 }
 
+/** What a section says of its pages, by its place in the header. */
+const SECTION_WORDS = [8, 12, 16, 36];
+
+/**
+ * What an image's headers say of its pages: SizeOfImage, SizeOfHeaders and each section's
+ * VirtualSize, VirtualAddress, SizeOfRawData and Characteristics, at the same offsets in both
+ * widths. Answers how many words, 0 where the bytes are no image's headers.
+ *
+ * @param {Headers} guest @param {number} base @param {number[]} words  filled from its start
+ */
+function readHeaders(guest, base, words){
+    if (guest.u16(base) !== 0x5a4d)
+    {
+        return 0;
+    }
+    const nt = base + guest.u32(base + 0x3c);
+    if (guest.u32(nt) !== 0x00004550)
+    {
+        return 0;
+    }
+    const sections = guest.u16(nt + 6);
+    const table = nt + 24 + guest.u16(nt + 20);
+    words[0] = guest.u32(nt + 24 + 56);
+    words[1] = guest.u32(nt + 24 + 60);
+    let count = 2;
+    for (let index = 0; index < sections; index++)
+    {
+        for (let which = 0; which < SECTION_WORDS.length; which++)
+        {
+            words[count++] = guest.u32(table + index * SECTION_HEADER_SIZE
+                + SECTION_WORDS[which]);
+        }
+    }
+    return count;
+}
+
+/** The headers read last, by every caller: a program asks of the same images over and over.
+ * @type {number[]} */
+const read = [];
+
+/** @typedef {Pick<import('../../../system/port.js').Port, 'u16' | 'u32'>} Headers */
+/**
+ * An image's pages, and the header words they were made of.
+ *
+ * @typedef {{ size: number, runs: ImageRun[], words: number[] }} ImageLayout
+ */
+
 /**
  * The image at `base` as runs of pages and their protections, in order from
  * the base to the end of its SizeOfImage; null where the bytes there are no
  * image's headers (a packer that wiped its own, a block not yet filled).
  *
- * @param {import('../../../system/port.js').Port} guest
+ * @param {Headers} guest
  * @param {number} base
- * @returns {{ size: number, runs: ImageRun[] } | null}
+ * @param {ImageLayout | null} [last]  what was answered of this base before, answered again
+ *     while the headers say the same
+ * @returns {ImageLayout | null}
  */
-export function imageLayout(guest, base){
-    const dosView = guestFields(guest, base, 64);
-    if (dosView.getUint16(0, true) !== 0x5a4d)
-    {
-        return null;
-    }
-    const nt = base + dosView.getUint32(0x3c, true);
-    const view = guestFields(guest, nt, 24 + 0x40);
-    if (view.getUint32(0, true) !== 0x00004550)
-    {
-        return null;
-    }
-    const sections = view.getUint16(6, true);
-    const optionalSize = view.getUint16(20, true);
-    // SizeOfImage and SizeOfHeaders sit at the same offsets in both widths.
-    const sizeOfImage = view.getUint32(24 + 56, true);
-    const sizeOfHeaders = view.getUint32(24 + 60, true);
-    const size = roundUp(sizeOfImage);
-    const tableView = guestFields(guest, nt + 24 + optionalSize, sections * SECTION_HEADER_SIZE);
+export function imageLayout(guest, base, last = null){
+    const count = readHeaders(guest, base, read);
+    const size = count === 0 ? 0 : roundUp(read[0]);
     if (size === 0)
     {
         return null;
     }
+    if (last !== null && sameWords(last.words, count))
+    {
+        return last;
+    }
+    const words = read.slice(0, count);
     // Start with just the headers and the gap. A sparse image with a
     // distant section needs no intervening page table.
-    const headers = Math.min(size, roundUp(Math.max(sizeOfHeaders, 1)));
+    const headers = Math.min(size, roundUp(Math.max(words[1], 1)));
     const runs = [makeRun(0, headers, PAGE_READONLY)];
     if (headers < size)
     {
         runs.push(makeRun(headers, size, PAGE_NOACCESS));
     }
-    for (let index = 0; index < sections; index++)
+    for (let at = 2; at < count; at += SECTION_WORDS.length)
     {
-        const at = index * SECTION_HEADER_SIZE;
-        const virtualSize = tableView.getUint32(at + 8, true);
-        const address = tableView.getUint32(at + 12, true);
-        const rawSize = tableView.getUint32(at + 16, true);
-        const characteristics = tableView.getUint32(at + 36, true);
+        const [virtualSize, address, rawSize, characteristics] = words.slice(at);
         const length = roundUp(virtualSize || rawSize);
         const first = address - address % PAGE_SIZE;
-        const last = Math.min(size, first + length);
-        putPageRun(runs, first, last, sectionProtection(characteristics), protection, makeRun);
+        const end = Math.min(size, first + length);
+        putPageRun(runs, first, end, sectionProtection(characteristics), protection, makeRun);
     }
-    return { size, runs };
+    return { size, runs, words };
+}
+
+/** Whether the headers read last are these. @param {number[]} words @param {number} count */
+function sameWords(words, count){
+    let at = words.length === count ? 0 : -1;
+    while (at >= 0 && at < count && words[at] === read[at])
+    {
+        at++;
+    }
+    return at === count;
 }
 
 /** @param {number} value */
