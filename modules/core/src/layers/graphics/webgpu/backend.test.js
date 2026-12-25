@@ -1512,3 +1512,63 @@ test('a read-back is the texels alone, whatever its rows are padded to, time aft
         }
         assert.deepEqual(gpu.errors, []);
     });
+
+test('the screen is told of every texture written before the GPU is given the write', ()=>{
+    /** What the screen was told of, and what the queue was given, in their order. @type {any[]} */
+    const seen = [];
+    const { gpu, backend } = harness({ backend: { onScreen: {
+        wrote: (/** @type {any} */ texture)=>seen.push(texture),
+        overwriting: (/** @type {any} */ texture)=>seen.push(texture),
+        submitting: ()=>seen.push('submitting'),
+    } } });
+    const queue = /** @type {any} */ (gpu.queue);
+    for (const name of ['submit', 'writeTexture'])
+    {
+        const own = queue[name].bind(queue);
+        queue[name] = (/** @type {any[]} */ ...args)=>{
+            seen.push(name);
+            return own(...args);
+        };
+    }
+    const texture = (/** @type {string} */ format)=>backend.createTexture({
+        size: { width: 8, height: 8 }, usage: 0x07, format });
+    const [blocks, texels, other] = ['bc1-rgba-unorm', 'rgba8unorm', 'rgba8unorm'].map(texture);
+    const size = { width: 8, height: 8 };
+    const staged = ()=>backend.uploadTexture({ texture: blocks, format: 'bc1-rgba-unorm', ...size,
+        data: new Uint8Array(32) });
+    const direct = ()=>backend.uploadTexture({ texture: texels, format: 'rgba8unorm', ...size,
+        data: new Uint8Array(256) });
+    /** @param {(frame: any) => void} work */
+    const within = work=>()=>{
+        const frame = backend.beginFrame();
+        seen.length = 0;
+        work(frame);
+        frame.end();
+    };
+    const drawn = target(backend, 8);
+    /** Each road into a texture, by what it writes. @type {[string, any, () => void][]} */
+    const roads = [
+        ['texels copied between frames', blocks, ()=>{
+            staged();
+            backend.beginFrame().end();
+        }],
+        ['texels written between frames', texels, direct],
+        ['texels copied in a frame', blocks, within(staged)],
+        ['a copy in a frame', other, within(frame=>
+            frame.copyTexture({ texture: texels }, { texture: other }, size))],
+        ['a copy between formats', other, within(frame=>
+            frame.copyThroughBuffer({ texture: texels }, { texture: other }, size, 4))],
+        ['a pass', drawn.texture, within(frame=>frame.beginPass({ target: drawn }))],
+        ['its end', other, ()=>backend.destroyTexture(other)],
+    ];
+    for (const [road, written, take] of roads)
+    {
+        seen.length = 0;
+        take();
+        const told = seen.indexOf(written);
+        const given = seen.findIndex(one=>one === 'submit' || one === 'writeTexture');
+        assert.ok(told >= 0, `${road}: told of`);
+        assert.ok(given < 0 || told < given, `${road}: before the GPU has it`);
+    }
+    assert.deepEqual(gpu.errors, []);
+});

@@ -572,8 +572,8 @@ export function serveGraphics(scope, deps){
         }
         if (screenOn.showing())
         {
-            screenOn.put({ surface: frame.surface, frameIndex: frame.frameIndex, source: playing },
-                at, device);
+            screenOn.put({ surface: frame.surface, frameIndex: frame.frameIndex, source: playing,
+                lent: true }, at, device);
             return;
         }
         const { surface } = frame;
@@ -798,6 +798,8 @@ export function serveGraphics(scope, deps){
             }
         });
         const backend = createBackend({ device, queue: device.queue, run: memory,
+            onScreen: { wrote: screenOn.wrote, overwriting: screenOn.overwriting,
+                submitting: shows=>screenOn.submitting(shows ? playing ?? null : null) },
             presentTo: (/** @type {any} */ frame)=>{
                 // Given up in the frame shown, it is held again as soon as there is room.
                 reserve.keep();

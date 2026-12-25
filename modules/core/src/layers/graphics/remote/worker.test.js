@@ -1152,6 +1152,21 @@ for (const driven of [false, true])
         device.CreateOffscreenPlainSurface(8, 8, D3DFMT.X8R8G8B8, D3DPOOL.SYSTEMMEM, read);
         /** @param {number} colour */
         const clear = colour=>device.Clear(0, null, D3DCLEAR.TARGET, colour, 1, 0);
+        const { graphics } = linking.handlers;
+        await graphics.surfaces(1);
+        const box = lent.run.place(16);
+        new Uint8Array(lent.run.memory.buffer, box, 16).fill(0x55);
+        let boxes = 0;
+        /** The screen with a message box laid over the picture, and lifted: no frame comes. */
+        const overPicture = ()=>{
+            const pixel = (/** @type {number} */ x, /** @type {number} */ y)=>[
+                ...screen.getCurrentTexture().bytes.subarray((y * 8 + x) * 4, (y * 8 + x) * 4 + 4)];
+            graphics.veil(1, 1, box, 16, 8, 8, [4, 4, 6, 6], ++boxes);
+            const seen = [pixel(0, 0), pixel(5, 5)];
+            graphics.unveil(1);
+            return [...seen, pixel(5, 5)];
+        };
+        const [red, laid] = [[0, 0, 0xff, 0xff], [0x55, 0x55, 0x55, 0x55]];
         try
         {
             for (let frame = 0; frame < 3; frame++)
@@ -1175,7 +1190,22 @@ for (const driven of [false, true])
                     call.descriptor.label === 'target');
                 assert.deepEqual([...target.texture.bytes.subarray(0, 4)], [0, 0xff, 0, 0xff],
                     'and green is in the very surface it was drawn on');
+                assert.deepEqual(overPicture(), [red, laid, red], 'and red it stays');
             }
+            // Its last picture outlives the device that drew it.
+            clear(0xffff0000);
+            const last = device.Present();
+            driven && served.take();
+            await last;
+            await settle();
+            [back, read].forEach(({ surface })=>surface.release());
+            assert.equal(device.release(), 0);
+            sender.flush();
+            driven && served.take();
+            await settle();
+            assert.ok(gpu.of('createTexture').some(({ descriptor, texture })=>
+                descriptor.label === 'target' && texture.destroyed), 'its surface is gone');
+            assert.deepEqual(overPicture(), [red, laid, red]);
         }
         finally
         {
