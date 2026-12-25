@@ -224,8 +224,6 @@ export function createKernelModule(){
          */
         async create(config, host){
             const cpu = host.requireApi('cpu');
-            /** The time last told a program (`timeTold`). */
-            const told = new Float64Array(1);
             const memory = host.requireApi('memory');
             const log = host.requireApi('log');
 
@@ -853,18 +851,10 @@ export function createKernelModule(){
                     state.refreshClock?.();
                     return state.clock.virtualTime();
                 },
-                /**
-                 * Milliseconds of guest time as a call tells them to the program: by the
-                 * time-stamp counter, which its own code reads too (timeGetTime), so that one
-                 * laid beside the other never goes back. A deadline is by `timeNow`.
-                 *
-                 * @param {Float64Array} into @param {number} at  where it is put
-                 */
-                readTimeTold: (into, at)=>cpu.readTimeStamp(into, at),
-                /** The same answered. */
-                timeTold(){
-                    cpu.readTimeStamp(told, 0);
-                    return told[0];
+                /** `timeNow` put into `into[at]`. @param {Float64Array} into @param {number} at */
+                readTimeNow(into, at){
+                    state.refreshClock?.();
+                    state.clock.readTime(into, at);
                 },
                 /** The guest's wall clock the same way, in milliseconds since 1970. */
                 wallNow(){
