@@ -348,6 +348,9 @@ const EMITTED = {
     295: 'ec8951d75f111aae',
     // Those of 295 and 296.
     297: 'fc6898a9e7c6c654',
+    290: 'aa03cfbad8d46e58',
+    // Those of 290 and 297.
+    300: '33c0b4116ae1d266',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */
