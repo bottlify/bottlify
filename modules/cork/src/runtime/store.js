@@ -62,7 +62,7 @@ export function createStore(state){
      * @type {Map<string, number>}
      */
     const takenHere = new Map();
-    const { batchInstances, checkedAt, counts, formableFrom, inFlight, precisionAt, precisionFlags,
+    const { batchInstances, checkedAt, counts, formableFrom, precisionAt, precisionFlags,
         precisionOf, refused, regions, sharedModule, stamp, stubPage, trace,
         translatable } = rt;
     // The store is opened (a directory store reads its index) while the host
@@ -734,7 +734,7 @@ export function createStore(state){
         const at = Math.floor(owner / 16);
         // Its start may be a block of another region that lacks this one.
         if (rt.recordOf.get(entries.entryOf(at, owner % 16))?.entry === at
-            || inFlight.has(owner) || !translatable(at)
+            || rt.candidates.flying(Math.floor(owner / 16), owner % 16) || !translatable(at)
             || sentToOwner.has(keyOf(eip, top)))
         {
             return -1;
@@ -1151,8 +1151,8 @@ export function createStore(state){
         let keys = null;
         for (let at = from; at < step.batch.length; at++)
         {
-            const key = step.batch[at][0];
-            const eip = step.batch[at][1];
+            const key = step.batch[at];
+            const eip = Math.floor(key / 16);
             const owner = storedOwner(eip, key % 16);
             const entry = owner >= 0 ? Math.floor(owner / 16) : eip;
             if (asked)

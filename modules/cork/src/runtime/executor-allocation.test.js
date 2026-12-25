@@ -20,6 +20,7 @@ import { stopsOf } from './translated-once.js';
 import { createByFunction } from './by-function.js';
 import { NO_FACTS, createRegionFacts } from './region-facts.js';
 import { builtWords } from '../testing/built-words.fixture.js';
+import { Candidates } from './candidates.js';
 
 const ENTRY = 0x401000;
 const absent = ()=>NO_FACTS;
@@ -57,7 +58,7 @@ for (const bits of [32, 64])
     test(`${bits}-bit resuming an answered batch asks only for changed keys`, async t=>{
         const batch = Array.from({ length: 32 }, (_, i)=>{
             const at = ENTRY + 16 * i;
-            return /** @type {[number, number]} */ ([at * 16 + i % 8, at]);
+            return at * 16 + i % 8;
         });
         const step = /** @type {import('./state.js').Forming} */ ({ batch, known: new Map() });
         const remote = { get: async()=>null };
@@ -118,20 +119,20 @@ for (const bits of [32, 64])
 test('resumed async lookups ask for the same keys as a fresh scan after publication', async()=>{
     const next = random(0xb107);
     const owners = new Map();
-    /** @type {[number, number][]} */
+    /** @type {number[]} */
     const batch = [];
     for (let i = 0; i < 32; i++)
     {
         const at = ENTRY + 32 * i;
         const key = keyOf(at, Math.floor(next() * 8));
-        batch.push([key, at]);
+        batch.push(key);
         owners.set(key, keyOf(at + 16, Math.floor(next() * 8)));
     }
     const bytes = StoredBlocks.fromMap(owners).bytes();
-    const inFlight = new Set();
+    const candidates = new Candidates(undefined);
     const state = { settings: { store: { get: async()=>bytes } }, found: {},
         emitLayout: { ramSize: 1 << 20 }, leaveOut: new Set(), counts: { askedBefore: 0 },
-        entries: { entryOf: ()=>-1 }, recordOf: new Map(), translatable: seen, inFlight,
+        entries: { entryOf: ()=>-1 }, recordOf: new Map(), translatable: seen, candidates,
         loose: false, mapped: false, readsChecked: false, formHere: {},
         byMap: false, formsByMap: ()=>state.byMap };
     const store = createStore(state);
@@ -167,9 +168,13 @@ test('resumed async lookups ask for the same keys as a fresh scan after publicat
         {
             if (next() < 0.3)
             {
-                if (!inFlight.delete(owner))
+                if (candidates.flying(Math.floor(owner / 16), owner % 16))
                 {
-                    inFlight.add(owner);
+                    candidates.land(Math.floor(owner / 16), owner % 16);
+                }
+                else
+                {
+                    candidates.fly(Math.floor(owner / 16), owner % 16, 0);
                 }
             }
         }

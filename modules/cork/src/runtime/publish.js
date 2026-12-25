@@ -75,7 +75,7 @@ export function createPublish(state, onPublished){
     const { EVICT_HOLD, WATCH_REGIONS, barrenAdd, batchInstances, bindFunction, byPage,
         askAgain, cameOf, checkedAt, closedIn, closedPages, compiledBytes, countExtents, counts,
         cover, coverKeys, crtFormed, dropped, emitOptions, goneRegions, freeTranslator, heldStarts,
-        inFlight, instantiate, joinHeld, noteTaken, keepBatch, noteWay, ownKeys,
+        candidates, instantiate, joinHeld, noteTaken, keepBatch, noteWay, ownKeys,
         precisionFlags, precisionJob, precisionOf, recordOf, refused, refusedWhy,
         regions, relaxedFlagReads, roundedKeys, shapeOf, share, sourcesChanged, stackCodeSeen,
         stackPages, stamp, storeKey, storedOf, storeModule, trace,
@@ -114,6 +114,10 @@ export function createPublish(state, onPublished){
 
     /** @param {import('../region.js').Region['pages']} pages */
     const touched = pages=>{
+        if (dropped.size === 0)
+        {
+            return false;
+        }
         for (const page of pages)
         {
             if (dropped.has(page))
@@ -157,7 +161,7 @@ export function createPublish(state, onPublished){
      */
     const applyBuilt = (one, words, at, instance)=>{
         const { region } = one;
-        inFlight.delete(keyOf(region.entry, one.entryTop));
+        candidates.land(region.entry, one.entryTop);
         const eip = region.entry;
         const publishAt = clock();
         // A store before publication need not move a generation. Recheck
@@ -234,21 +238,31 @@ export function createPublish(state, onPublished){
         const record = {
             entry: region.entry, slots: [], table: -1,
             facts: rt.facts.put(summary, words, at),
-            ...settings.summaries === false || rt.summaryStored() ? {} : { summary },
             entryTop: one.entryTop, hash: region.hash,
             linked: (words[at + FLAGS] & LINKED) !== 0,
             wide: one.wide === true, loose: one.loose === true,
             wrapped: one.wrapped === true, flat: one.flat === true,
-            ...one.byMap === true ? { byMap: true } : {},
             narrow: one.narrow === true, floats: one.floats === true,
             frameFallback: one.frameFallback, checked: one.checked === true,
             ownWindows: one.ownWindows === true,
             moduleKey: one.moduleKey,
             copies: one.copies === true, blocks,
             anyTop: one.anyTop ?? !withX87,
-            ...((one.byHash ?? one.replaces?.byHash) === true ? { byHash: true } : {}),
-            ...formationOf(region, one.targets),
         };
+        // What few regions have, and an object spread in for each was made for all.
+        if (settings.summaries !== false && !rt.summaryStored())
+        {
+            record.summary = summary;
+        }
+        if (one.byMap === true)
+        {
+            record.byMap = true;
+        }
+        if ((one.byHash ?? one.replaces?.byHash) === true)
+        {
+            record.byHash = true;
+        }
+        Object.assign(record, formationOf(region, one.targets));
         if (keepsSources && codeShared === null)
         {
             // A store into code met this page before: what forming read is kept,
@@ -614,7 +628,7 @@ export function createPublish(state, onPublished){
                 // a candidate the emitter failed on was sent again once overdue
                 // and failed again, and translated code left for it all the while.
                 // Barren until its page is written, which forms it again.
-                inFlight.delete(keyOf(metas[i].region.entry, metas[i].entryTop));
+                candidates.land(metas[i].region.entry, metas[i].entryTop);
                 barrenAdd(metas[i].region.entry, metas[i].entryTop, `emit: ${message}`);
                 counts.emitFailures++;
             }

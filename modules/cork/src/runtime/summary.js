@@ -404,9 +404,16 @@ export function emptyAt(summary, start){
     return 0;
 }
 
+/** @type {[string, number][]} */
+const NO_CRT = [];
+
 /** The C runtime functions formed into a region, and how often each.
  * @param {RegionSummary} summary @returns {[string, number][]} */
 export function crtOf(summary){
+    if (summary[CRT] === 0)
+    {
+        return NO_CRT;
+    }
     /** @type {[string, number][]} */
     const crt = [];
     const end = placeOf(summary, CRT) + summary[CRT];

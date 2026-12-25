@@ -404,7 +404,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  *     cached: (import('./cache.js').StoredRegion | null)[], wanted: string[] | null,
  *     modules: Map<string, Uint8Array | WebAssembly.Module | null>, done: boolean,
  *     keys?: string[] }} Lookup
- * @typedef {{ batch: [number, number][], next: number, formed: any[],
+ * @typedef {{ batch: number[], next: number, formed: any[],
  *     covered: Set<number>, ceiling: number, takenAt: number,
  *     forTranslator: boolean, lookup?: Lookup | null,
  *     known?: Map<string, Candidate>, asked?: number[], askedMode?: number,

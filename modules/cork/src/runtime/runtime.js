@@ -43,6 +43,7 @@ import { createEntered } from './entered.js';
 import { createMadeLog } from './made-log.js';
 import { createVariants } from './variants.js';
 import { createQueue } from './queue.js';
+import { bucketOf } from './candidates.js';
 import { createRegions } from './regions.js';
 import { createCodeWrites } from './code-writes.js';
 import { createModules } from './modules.js';
@@ -123,8 +124,8 @@ export function createCorkRuntime(env){
     const { noteStall, exits, untranslatedBy, interpretedAt, forcedStep, counters, counts,
         figures, diagnostics
     } = join(rt, createDiagnostics(rt));
-    const { queue, buckets, heatOf, bucketOf, enqueue, barrenHas, misses, exitTargets, bornAt,
-        EXIT_TARGETS_CAP, variantHeat, MISSES_CAP, decay, decayMisses, inFlight, overdue
+    const { candidates, enqueue, barrenHas, misses, exitTargets, bornAt,
+        EXIT_TARGETS_CAP, variantHeat, MISSES_CAP, decay, decayMisses, overdue
     } = join(rt, createQueue(rt));
     join(rt, createModules(rt));
     let windowBegan = rt.nowMs();
@@ -148,7 +149,7 @@ export function createCorkRuntime(env){
     const { liftVolatile, invalidatePage, storeIntoBlock, translatable, stored,
         codeWritten, tellOthers,
         takeWrites, markWritten, takeCodeWrites, noteStack } = join(rt, createCodeWrites(rt));
-    const { openTranslator, coveredOut, coveredIn, attachTranslator, detachTranslator,
+    const { openTranslator, coveredOut, attachTranslator, detachTranslator,
         closeTranslators
     } = join(rt, createTranslators(rt));
     const { flushStore, endStore, seenWith } = join(rt, createStore(rt));
@@ -269,29 +270,20 @@ export function createCorkRuntime(env){
         {
             return;
         }
-        const key = keyOf(eip, top & 7);
         rt.noteComing(eip);
-        const since = inFlight.get(key);
-        if (since !== undefined)
+        if (candidates.flying(eip, top & 7))
         {
-            if (!overdue(since))
+            if (!overdue(candidates.flyingSince(eip, top & 7)))
             {
                 return;
             }
-            inFlight.delete(key);
+            candidates.land(eip, top & 7);
         }
-        if (queue.has(key))
+        if (candidates.heatOf(eip, top & 7) >= 0)
         {
             // Noted again while it waits: the layer saw it run more, so
             // it moves up a bucket.
-            const b = bucketOf(hotness);
-            const was = heatOf.get(key) ?? 0;
-            if (b > was)
-            {
-                buckets[was].delete(key);
-                buckets[b].set(key, eip);
-                heatOf.set(key, b);
-            }
+            candidates.enqueue(eip, top & 7, bucketOf(hotness));
             return;
         }
         // A block closed in a live region's loop is that region's, formed
@@ -302,11 +294,11 @@ export function createCorkRuntime(env){
         // spent a seventh of the engine thread over a window so.
         if (entries.entryOf(eip, top & 7) >= 0 || barrenHas(eip, top & 7)
             || !translatable(eip) || closedIn.has(eip)
-            || coveredIn(coveredOut, eip, top & 7))
+            || coveredOut(eip, top & 7))
         {
             return;
         }
-        enqueue(key, eip, hotness);
+        enqueue(eip, top & 7, hotness);
     };
     /** @type {Runtime & { pages: import('./pages.js').PageTable }} */
     const api = {
@@ -680,6 +672,7 @@ export function createCorkRuntime(env){
             endStore();
             rt.releaseModules();
             entries.release();
+            candidates.release();
             rt.facts.release();
             rt.releaseClaims();
             if (workspaceOf !== undefined)

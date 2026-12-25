@@ -27,7 +27,7 @@ export function createFirstAsked(state){
     const { codeShared, emitLayout, entries, facts, guestBytes, layout, leaveOut, memory,
         profiling, ramOf, read, settings, view
     } = /** @type {import('./state.js').Base} */ (state);
-    const { barrenAdd, counts, dropped, formAt, formableFrom, freeTranslator, inFlight,
+    const { barrenAdd, counts, dropped, formAt, formableFrom, freeTranslator, candidates,
         precisionJob, precisionNow, refused, seamStops, stackPages, stamp } = rt;
     const registers = layout.bits === 64 ? 16 : 0;
     const claimed = createPagedWords(settings.run);
@@ -182,7 +182,7 @@ export function createFirstAsked(state){
                 rt.noteFormedAnew(meta);
                 counts.reformsApart++;
             }
-            inFlight.delete(keyOf(entry, entryTop));
+            candidates.land(entry, entryTop);
             counts.firstsApart += Number(replaces === undefined);
             if ('none' in first)
             {
