@@ -42,6 +42,7 @@ import { releasedCode, runsJavaScriptCore, runsV8 } from './gc-nudge.js';
 import { captureBlockContext, restoreBlockContext } from './context.js';
 import { framesPrefix } from './executor-channel.js';
 import { createPorts } from './ports.js';
+import { createLeftInstructions } from './left-instructions.js';
 import { openTsc } from './tsc.js';
 import { bitsFloat } from '../../../system/floats.js';
 import { markGuest, ownedMemory } from '../../../system/buffers.js';
@@ -3428,6 +3429,8 @@ export function createCorkHost(config){
     const timings = import.meta.BOTTLIFY_DIAGNOSTICS !== false && corkConfig?.timings === true;
     const clock = import.meta.BOTTLIFY_DIAGNOSTICS !== false && timings
         ? ()=>performance.now() : ()=>0;
+    const leftInstructions = import.meta.BOTTLIFY_DIAGNOSTICS !== false && timings
+        ? createLeftInstructions(codeByte, long) : null;
 
     // A snapshot must not fault in a neighbouring frame or read the null frame for it.
     const trace = traceBytes ? engine.createWriteTrace({ memory, layout, ranges,
@@ -4141,6 +4144,7 @@ export function createCorkHost(config){
                     takeTieredFault(tier.exitValue());
                     break;
                 }
+                import.meta.BOTTLIFY_DIAGNOSTICS !== false && leftInstructions?.note(at);
                 retired += tierFallback(at, left, false, false, true);
                 if (halted || stopped || trapFlag() || runtime.entryOf(eip(), x87Top()) >= 0)
                 {
@@ -6325,6 +6329,9 @@ export function createCorkHost(config){
         trapCrossings: ()=>trapCrossings,
         /** The I/O ports the program touched other than the trap port. */
         ports: ports.diagnostics,
+        /** What the wasm interpreter left to the JavaScript one, the most met first; null in a
+         * run that keeps no timings. */
+        leftInstructions: ()=>leftInstructions?.report() ?? null,
         /** The last thirty-two interpreted run starts (a jump's target, or where
          * straight-line code resumed) with their first bytes, oldest first, two
          * per string. */

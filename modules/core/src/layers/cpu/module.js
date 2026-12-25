@@ -811,6 +811,8 @@ export function createCpuModule(){
                 ...(config?.bits === 64 && config?.codeBase ? { codeBase: config.codeBase,
                     ...config.hostAlias ? { hostAlias: config.hostAlias } : {} } : {}),
             };
+            // Kept: the kernel asks it at every turn.
+            let processors = processorsFor({ executors: settings.executors });
             state.memorySize = settings.memorySize;
             state.store = settings.cork?.store ?? null;
             /** The translator, on its way while the other layers are made; `boot` waits for it. */
@@ -856,6 +858,7 @@ export function createCpuModule(){
                 state.executorsRefused = `${settings.executors} asked, 1 run: `
                     + 'the engine\'s thread may not block (a page\'s window)';
                 settings.executors = 1;
+                processors = processorsFor({ executors: 1 });
                 log.warn('cpu', `executors: ${state.executorsRefused}`);
             }
             if (settings.executors > 1)
@@ -910,6 +913,16 @@ export function createCpuModule(){
                 {
                     return false;
                 }
+                openNow(index, open);
+                return true;
+            };
+            /**
+             * Apart from the question, asked at every turn: a function with callbacks in it
+             * makes their shared variables an object as it is entered, wherever it leaves.
+             *
+             * @param {number} index @param {NonNullable<typeof state.openExecutor>} open
+             */
+            const openNow = (index, open)=>{
                 // One closed while idle opens again once its worker can touch nothing.
                 const closing = state.closing.get(index) ?? Promise.resolve();
                 const asked = performance.now();
@@ -959,7 +972,6 @@ export function createCpuModule(){
                     state.executorsUnopened.push(why);
                     log.warn('cpu', `executor ${index} did not open: ${why}`);
                 }));
-                return true;
             };
             /**
              * At least `count` executors past the process's own open or opening,
@@ -1986,7 +1998,7 @@ export function createCpuModule(){
                  * each of its executors, the process's own among them -- known
                  * from the start, before the others are made.
                  */
-                processors: ()=>processorsFor({ executors: settings.executors }),
+                processors: ()=>processors,
                 /** `work` as one step beside the guest's split locks (`CorkHost.lockHeld`). */
                 lockHeld: (/** @type {() => any} */ work)=>(state.host?.lockHeld
                     ? state.host.lockHeld(work) : work()),
@@ -2697,6 +2709,8 @@ export function createCpuModule(){
                     // it retired, so a run that makes no progress says where it sits.
                     recent: instance.host.recentSlices ? instance.host.recentSlices() : null,
                     recentStarts: instance.host.recentStarts ? instance.host.recentStarts() : null,
+                    // What the wasm interpreter left to the JavaScript one, by opcode.
+                    leftInstructions: instance.host.leftInstructions?.() ?? null,
                     // Where the guest is right now. A thread that spins in guest
                     // code makes no host call, so nothing else in this report can
                     // say what it is doing; sampled repeatedly from outside, this
