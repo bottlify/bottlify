@@ -370,9 +370,10 @@ test('a window off rsp on the way in from inside is tested on a way in from outs
                     m.state.syncIn();
                     m.state.halted = false;
                     const { fault, regs } = run(m, translated);
-                    // A closed page's word where it lies in the memory, wherever it is mapped.
                     ran += m.runner.stats.translated;
-                    return { first, fault, regs, stored: faults ? m.view.getUint32(rcx + 4, true) : m.byte(rcx + 4) };
+                    // A closed page's word where it lies in the memory, wherever it is mapped.
+                    const stored = faults ? m.view.getUint32(rcx + 4, true) : m.byte(rcx + 4);
+                    return { first, fault, regs, stored };
                 });
                 const [region, interpreted] = ends;
                 const where = `${space ? 'table' : 'flat'}, loose ${looseStacks}, ${name}`;
