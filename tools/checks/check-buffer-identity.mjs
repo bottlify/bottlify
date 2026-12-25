@@ -53,8 +53,6 @@ const ALLOWED = Object.fromEntries(/** @type {[string, string, number?][]} */ ([
         'two views cut from one'],
     ['modules/core/src/layers/win32/oleaut32/picture.js',
         'two views cut from one'],
-    ['modules/core/src/layers/graphics/webgpu/internal/bindings.js',
-        'two views cut from one'],
     ['modules/cork/src/testing/frames.js',
         'a view kept for one buffer, made again for another'],
     ['modules/cork/src/wasm/encoder.js',
