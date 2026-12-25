@@ -175,7 +175,7 @@ test('a place past 4 GiB, and a length, cross the desk as they are', ()=>{
     assert.equal(worker.given(1)?.crc, null);
 });
 
-test('a close settles once the worker has nothing in hand, what it was not given refused',
+test('a close settles once the worker is through with what it was asked',
     async()=>{
         const { desk, run, all } = blocks(8);
         const unpacker = createUnpacker({ ...run });
@@ -183,7 +183,7 @@ test('a close settles once the worker has nothing in hand, what it was not given
         const answers = all.map(({ packed })=>unpacker.unpack(packed).then(length=>length, ()=>-1));
         await unpacker.close();
         assert.equal(desk.out, 0, 'its words given back');
-        assert.deepEqual(await Promise.all(answers), [BLOCK, BLOCK, -1, -1, -1, -1, -1, -1]);
+        assert.deepEqual(await Promise.all(answers), Array(8).fill(BLOCK));
     });
 
 // The gate of the second path: seeded requests down both, all that a watch is told compared.

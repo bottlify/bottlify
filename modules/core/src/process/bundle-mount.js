@@ -1417,10 +1417,16 @@ async function mountOneBundle(deps){
         keep(one);
         return null;
     };
+    /** The blocks whose bytes are in and are not kept yet: `stop` waits for them.
+     * @type {Set<Promise<any>>} */
+    const settling = new Set();
     /** `land` begun. Its failure is the request's, which waits for it last. @param {any} one */
     const landed = one=>{
-        one.landing = land(one);
-        one.landing.catch(()=>{});
+        const landing = land(one);
+        one.landing = landing;
+        settling.add(landing);
+        const settled = ()=>void settling.delete(landing);
+        landing.then(settled, settled);
     };
 
     /**
@@ -1835,11 +1841,12 @@ async function mountOneBundle(deps){
             ?? { blocks: 0, bytes: 0, requests: 0, opened: 0, lost: 0 },
         /** Range requests made and bytes asked for, ever. */
         ranges: ()=>({ ...ranges }),
-        stop(){
+        async stop(){
             filler.stop();
-            const over = unpacker?.close();
             cache.close();
-            return over;
+            await unpacker?.close();
+            // What came is kept for the next run, though this one asked for no more of it.
+            await Promise.allSettled(settling);
         },
     };
 }
