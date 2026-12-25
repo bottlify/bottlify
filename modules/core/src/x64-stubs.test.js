@@ -315,13 +315,13 @@ test('a 64-bit thread tells the libraries of its start, then runs as it was made
         [0x3001000, told],
         [0x140001000, told],
     ]);
-    // The kernel's x64 frame: the return address, home space above it.
+    // The kernel's x64 frame: the return address, home space above it, the start routine in RCX.
     const r = registers();
     const top = 0x90008;
     r[RSP] = BigInt(top);
     memory.write(top, 8, 0x100000n);
-    r[RCX] = 0x1234n;
-    r[RDX] = 0x405000n;
+    r[RCX] = 0x405000n;
+    r[RDX] = 0x1234n;
     const stopped = step({ memory, rip: at, r, routines, stops: new Set([0x405000]) });
 
     assert.equal(stopped, 0x405000, 'the start routine runs last');

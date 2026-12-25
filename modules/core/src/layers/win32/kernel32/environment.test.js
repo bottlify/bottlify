@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { guestOver } from '../common/guest.fixture.js';
 import {
     ENVIRONMENT_NOW, createEnvironmentFunctions, createUserenvFunctions, defaultEnvironment,
-    machineArchitecture, sessionEnvironment,
+    variablesOfWidth, sessionEnvironment,
 } from './environment.js';
 import {
     PROCESSOR, PROCESSOR_IDENTIFIER, PROCESSOR_LEVEL, PROCESSOR_REVISION,
@@ -593,14 +593,39 @@ test('a NULL name names nothing, and a NULL source expands to the empty string',
 
 test('a process on a 64-bit machine sees its own architecture whatever its parent handed it', ()=>{
     const parent64 = { Path: 'C:\\WINDOWS', Processor_Architecture: 'AMD64' };
-    assert.deepEqual(machineArchitecture(parent64, { long: false, wow64: true }),
+    assert.deepEqual(variablesOfWidth(parent64, { long: false, wow64: true }),
         { Path: 'C:\\WINDOWS', Processor_Architecture: 'x86', PROCESSOR_ARCHITEW6432: 'AMD64' });
     const parent32 = { PROCESSOR_ARCHITECTURE: 'x86', processor_architew6432: 'AMD64', TEMP: 'T' };
-    assert.deepEqual(machineArchitecture(parent32, { long: true, wow64: false }),
+    assert.deepEqual(variablesOfWidth(parent32, { long: true, wow64: false }),
         { PROCESSOR_ARCHITECTURE: 'AMD64', TEMP: 'T' });
-    assert.deepEqual(machineArchitecture({}, { long: false, wow64: true }),
+    assert.deepEqual(variablesOfWidth({}, { long: false, wow64: true }),
         { PROCESSOR_ARCHITECTURE: 'x86', PROCESSOR_ARCHITEW6432: 'AMD64' });
 });
+
+test('a child of the other width has its own program folders, one of the same width its parent\'s',
+    ()=>{
+        // "WOW64 Implementation Details", Microsoft's: the variables WOW64 sets a process of the
+        // other width.
+        const [native, narrow] = ['D:\\Programs', 'D:\\Programs32'];
+        const named = { 'CommonProgramFiles(x86)': `${narrow}\\Common`,
+            CommonProgramW6432: `${native}\\Common`, 'ProgramFiles(x86)': narrow,
+            ProgramW6432: native };
+        const own = (/** @type {string} */ folder)=>({ ProgramFiles: folder,
+            CommonProgramFiles: `${folder}\\Common` });
+        const parent64 = { ...named, ...own(native), PROCESSOR_ARCHITECTURE: 'AMD64' };
+        const parent32 = { ...named, ...own(narrow), PROCESSOR_ARCHITECTURE: 'x86',
+            PROCESSOR_ARCHITEW6432: 'AMD64' };
+        const [wide, wow64] = [{ long: true, wow64: false }, { long: false, wow64: true }];
+        assert.deepEqual(variablesOfWidth(parent64, wow64), parent32);
+        assert.deepEqual(variablesOfWidth(parent32, wide), parent64);
+        // What a parent of the same width set is what its child gets.
+        const moved = { ...parent32, ProgramFiles: 'E:\\' };
+        assert.deepEqual(variablesOfWidth(moved, wow64), moved);
+        // Before Windows 7 no ProgramW6432 is there: it is what the 64-bit parent's folder was.
+        const { ProgramW6432, CommonProgramW6432, ...vista } = parent64;
+        assert.deepEqual(variablesOfWidth(vista, wow64), parent32,
+            `${ProgramW6432} and ${CommonProgramW6432} from ProgramFiles`);
+    });
 
 test('a session starts with what the registry\'s environment keys hold, Path joined', ()=>{
     // An installer that adds its folder to the system Path (Windows

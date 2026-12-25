@@ -349,6 +349,22 @@ export function createSocketRegistry({ adapter: supplied, numbers, run } = {}){
     /** @param {any} socket @param {number} option */
     const bufferOf = (socket, option)=>socket.options.get(option) ?? DEFAULT_SOCKET_BUFFER;
 
+    /** @param {any} socket */
+    const failed = socket=>socket.error !== 0;
+
+    /** Those of `asked` that are `so`, into a list filled anew.
+     * @param {any[]} asked @param {(socket: any) => boolean} so @param {any[]} into */
+    const keepThose = (asked, so, into)=>{
+        into.length = 0;
+        for (let at = 0; at < asked.length; at++)
+        {
+            if (so(asked[at]))
+            {
+                into.push(asked[at]);
+            }
+        }
+    };
+
     /**
      * Whether a send would hand over anything now: a datagram socket always, a
      * stream once connected and while its connection has room.
@@ -960,13 +976,13 @@ export function createSocketRegistry({ adapter: supplied, numbers, run } = {}){
          * while its connection has room - or holding an error.
          *
          * @param {any[]} read @param {any[]} write @param {any[]} except
+         * @param {{ read: any[], write: any[], except: any[] }} [into]  filled anew
          */
-        poll(read, write, except){
-            return {
-                read: read.filter(readable),
-                write: write.filter(writable),
-                except: except.filter(socket=>socket.error !== 0),
-            };
+        poll(read, write, except, into = { read: [], write: [], except: [] }){
+            keepThose(read, readable, into.read);
+            keepThose(write, writable, into.write);
+            keepThose(except, failed, into.except);
+            return into;
         },
 
         /** @param {any} socket */
