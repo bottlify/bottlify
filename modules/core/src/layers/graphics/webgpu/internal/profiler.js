@@ -54,7 +54,6 @@ export function createProfiler(options){
         frames: 0,
         submits: 0,
         passes: 0,
-        passesBegunAgain: 0,
         draws: 0,
         bufferUploads: 0,
         bufferUploadBytes: 0,
