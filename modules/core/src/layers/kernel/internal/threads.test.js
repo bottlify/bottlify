@@ -110,6 +110,54 @@ test('a thread woken by a call starts on an executor that idles as the call ends
     assert.equal(cpu.stops, 0, 'in the same turn');
 });
 
+test('a thread started as a call ends is not told to the guest as one that waits to run', ()=>{
+    /** @type {number[]} */
+    const told = [];
+    const { cpu, wakes } = wakingTurn({ readyChanged: (/** @type {number} */ count)=>
+        told.push(count) });
+    const { sched, worker } = wakes();
+    cpu.runSlice = (/** @type {number} */ max)=>{
+        cpu.call(()=>sched.wake(worker));
+        assert.equal(told.at(-1), 0, 'the polls the waker makes next stay in the guest');
+        return max;
+    };
+    sched.runOnce();
+    assert.ok(told.includes(1), 'it was, till it started');
+});
+
+test('a turn ends for a thread its call stopped on another executor: the run loop looks', ()=>{
+    // A program ended by a thread there: its other thread ran on here for a long turn, its handles
+    // closed. One whose wait ended before its slice was taken goes on there at once instead.
+    for (const [stopped, woken, stops] of [[true, false, 1], [true, true, 0], [false, false, 0]])
+    {
+        const { cpu, remote, wakes } = wakingTurn({ soloQuantum: 1_000_000 });
+        const { sched, main, worker } = wakes();
+        sched.wake(worker);
+        sched.runOnce();
+        assert.equal(sched.processorOf(worker), 1);
+        remote.step = ()=>{
+            if (remote.started !== 1)
+            {
+                return null;
+            }
+            remote.started = 0;
+            worker.stoodWoken = woken;
+            return { instructions: 1000, fault: null, stopped };
+        };
+        cpu.runSlice = (/** @type {number} */ max)=>{
+            cpu.stops = 0;
+            cpu.ring();
+            cpu.call(()=>{});
+            remote.step = ()=>null;
+            assert.equal(cpu.stops, stops, `stopped ${stopped}, woken ${woken}`);
+            assert.equal(sched.processorOf(worker), stops === 1 ? 0 : 1);
+            assert.equal(sched.current(), main);
+            return max;
+        };
+        sched.runOnce();
+    }
+});
+
 test('a woken thread the turn would not send away is not sent as the call ends', ()=>{
     for (const [why, held] of /** @type {[string, (at: any) => void][]} */ ([
         ['kept here for its calls', ({ worker })=>Object.assign(worker,
@@ -2113,13 +2161,16 @@ function twoExecutors(){
 }
 
 /** A main thread and a worker that waits for it, on two executors; `cpu.call` is a host call. */
-function wakingTurn(){
+function wakingTurn(/** @type {any} */ options = {}){
     const { cpu: two } = twoExecutors();
     const [remote] = two.executors();
     /** @type {{ before: (crossing: boolean) => any, after: () => void }} */
     const told = { before: ()=>true, after: ()=>{} };
+    let rung = 0;
+    const bell = { ...two.executorBell(), rung: ()=>rung };
     /** @type {any} */
-    const cpu = { ...two, stops: 0, stop: ()=>cpu.stops++,
+    const cpu = { ...two, stops: 0, stop: ()=>cpu.stops++, executorBell: ()=>bell,
+        ring: ()=>rung++,
         beforeTrap: (/** @type {any} */ before, /** @type {any} */ after)=>Object.assign(told,
             { before, after }),
         call: (/** @type {() => void} */ handler)=>{
@@ -2129,7 +2180,7 @@ function wakingTurn(){
         } };
     return { cpu, remote, wakes: ()=>{
         const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000,
-            wall: ()=>0 });
+            wall: ()=>0, ...options });
         const main = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'main' });
         const worker = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'worker' });
         sched.block(worker, 'a job');
