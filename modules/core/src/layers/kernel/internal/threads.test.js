@@ -2894,10 +2894,12 @@ test('a ready thread bound to an executor that is busy is waited for at the bell
     sched.block(main, 'the worker');
     const bound = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xc000, name: 'bound' });
     bound.affinityMask = 2;
-    for (let turns = 0; sched.runOnce().elsewhere && rung === 0; turns++)
+    let turns = 0;
+    do
     {
-        assert.ok(turns < 10);
+        assert.ok(turns++ < 10);
     }
+    while (sched.runOnce().elsewhere && waits.length < 3);
     assert.equal(waits.length, 3, 'one wait a look');
 });
 

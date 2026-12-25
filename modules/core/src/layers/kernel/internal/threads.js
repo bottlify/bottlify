@@ -2528,11 +2528,11 @@ export function createScheduler(options){
     const sharedReady = [];
     /** Those it could give no executor to, as it began to answer. @type {any[]} */
     const passedOver = [];
-    /** Whether `now` has a thread `before` has not. @param {any[]} now @param {any[]} before */
-    const anyNew = (now, before)=>{
-        for (let at = 0; at < now.length; at++)
+    /** Whether `ready` has a thread `before` has not. @param {any[]} ready @param {any[]} before */
+    const anyNew = (ready, before)=>{
+        for (let at = 0; at < ready.length; at++)
         {
-            if (!before.includes(now[at]))
+            if (!before.includes(ready[at]))
             {
                 return true;
             }
