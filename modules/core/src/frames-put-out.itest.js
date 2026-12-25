@@ -188,7 +188,7 @@ test('two threads on executors have their frames back as written, over a disk wi
 test('over a disk that fills they end, and it is said which frame could not come back', {
     timeout: 60_000 }, async()=>{
     // Enough for both blocks to be given, too little for what is put out as they are used.
-    const { ended, losses } = await runTwo(70 * MiB);
+    const { ended, losses } = await runTwo(60 * MiB);
     assert.notEqual(ended, 0);
     assert.doesNotMatch(String(ended), /timed? ?out/i);
     assert.ok(losses.some(one=>/could not be brought back/.test(one)), `${ended}: ${losses}`);
