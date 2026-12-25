@@ -1260,7 +1260,7 @@ export function createAutomationFunctions(host){
                 return DISP_E_TYPEMISMATCH;
             }
             const bstr = copyToBstr(array.data,
-                array.data === 0 ? 0 : array.bounds[0].elements);
+                array.data === 0 ? 0 : elementsOf(guest.ptr(src + VARIANT_VALUE), 0));
             if (bstr === 0)
             {
                 return E_OUTOFMEMORY;
@@ -1642,8 +1642,9 @@ export function createAutomationFunctions(host){
 
     /**
      * A SAFEARRAY descriptor: the dimension count, the feature bits, the
-     * element size, the lock count, the data, and one bound per dimension
-     * -- stored last dimension first.
+     * element size, the lock count and the data. Its bounds, one per dimension
+     * and the last dimension first, are read where they lie (`elementsOf`,
+     * `lowerOf`): there may be 65535, and most calls look at none.
      *
      * @param {number} psa
      */
@@ -1652,22 +1653,63 @@ export function createAutomationFunctions(host){
         {
             return null;
         }
-        const dims = guest.u16(psa);
-        // One read for every bound: a descriptor may have 65535 of them.
-        const bounds = [];
-        for (let index = 0; index < dims; index++)
-        {
-            const at = psa + SAFEARRAY.BOUNDS + index * 8;
-            bounds.push({ elements: guest.u32(at), lower: guest.i32(at + 4) });
-        }
         return {
-            dims,
+            dims: guest.u16(psa),
             features: guest.u16(psa + 2),
             elementBytes: guest.u32(psa + 4),
             locks: guest.u32(psa + SAFEARRAY.LOCKS),
             data: guest.ptr(psa + SAFEARRAY.DATA),
-            bounds,
         };
+    };
+    /** How many elements a bound has. @param {number} psa @param {number} index */
+    const elementsOf = (psa, index)=>guest.u32(psa + SAFEARRAY.BOUNDS + index * 8);
+    /** Its lowest index. @param {number} psa @param {number} index */
+    const lowerOf = (psa, index)=>guest.i32(psa + SAFEARRAY.BOUNDS + index * 8 + 4);
+    /** All the elements from a bound on. @param {number} psa @param {number} [from] */
+    const totalOf = (psa, from = 0)=>{
+        let total = 1;
+        for (let index = guest.u16(psa) - 1; index >= from; index--)
+        {
+            total *= elementsOf(psa, index);
+        }
+        return total;
+    };
+    /**
+     * A dimension's bound by its number from one, or -1 where there is none.
+     *
+     * @param {number} psa @param {number} dimension
+     */
+    const boundOf = (psa, dimension)=>(dimension >= 1 && dimension <= guest.u16(psa)
+        ? guest.u16(psa) - dimension : -1);
+
+    /**
+     * An array's lock count up or down by one: it stops at 65535, refused past it, and at none.
+     *
+     * @param {number} psa @param {1 | -1} by @returns {number} an HRESULT
+     */
+    const locked = (psa, by)=>{
+        if (psa === 0)
+        {
+            return E_INVALIDARG;
+        }
+        const locks = guest.u32(psa + SAFEARRAY.LOCKS);
+        if (by > 0 ? locks >= 0xffff : locks === 0)
+        {
+            return E_UNEXPECTED;
+        }
+        guest.set32(psa + SAFEARRAY.LOCKS, locks + by);
+        return S_OK;
+    };
+
+    /** Whether each of so many bounds has as many elements in both.
+     * @param {number} one @param {number} other @param {number} dims */
+    const sameShape = (one, other, dims)=>{
+        let index = 0;
+        while (index < dims && elementsOf(one, index) === elementsOf(other, index))
+        {
+            index++;
+        }
+        return index === dims;
     };
 
     /**
@@ -1688,14 +1730,15 @@ export function createAutomationFunctions(host){
         let stride = 1;
         for (let dim = 0; dim < array.dims; dim++)
         {
-            const bound = array.bounds[array.dims - 1 - dim];
+            const lower = lowerOf(psa, array.dims - 1 - dim);
+            const elements = elementsOf(psa, array.dims - 1 - dim);
             const index = guest.u32(rgIndices + dim * 4) | 0;
-            if (index < bound.lower || index >= bound.lower + bound.elements)
+            if (index < lower || index >= lower + elements)
             {
                 return { error: DISP_E_BADINDEX };
             }
-            offset += (index - bound.lower) * stride;
-            stride *= bound.elements;
+            offset += (index - lower) * stride;
+            stride *= elements;
         }
         return { array, address: array.data + offset * array.elementBytes };
     };
@@ -1745,7 +1788,7 @@ export function createAutomationFunctions(host){
         {
             return S_OK;
         }
-        const elements = array.bounds.reduce((total, bound)=>total * bound.elements, 1);
+        const elements = totalOf(psa);
         const record = (array.features & FADF_RECORD) !== 0 ? recordInfoOf(psa) : 0;
         for (let index = 0; index < elements; index++)
         {
@@ -1887,7 +1930,7 @@ export function createAutomationFunctions(host){
         {
             return E_INVALIDARG;
         }
-        const bytes = array.bounds.reduce((total, bound)=>total * bound.elements, 1)
+        const bytes = totalOf(psa)
             * array.elementBytes;
         const data = host.heap.allocate(Math.max(bytes, 1));
         if (data === 0)
@@ -1915,7 +1958,7 @@ export function createAutomationFunctions(host){
             return { hr: E_INVALIDARG, descriptor: 0 };
         }
         const descriptorBytes = SAFEARRAY.BOUNDS + array.dims * 8;
-        const elements = array.bounds.reduce((total, bound)=>total * bound.elements, 1);
+        const elements = totalOf(psa);
         const dataBytes = elements * array.elementBytes;
         const descriptor = allocateDescriptor(array.dims);
         const data = dataBytes === 0 || array.data === 0 ? 0 : host.heap.allocate(dataBytes);
@@ -1961,7 +2004,7 @@ export function createAutomationFunctions(host){
      * @returns {number} an HRESULT
      */
     const copyElements = (array, data, owed, psa)=>{
-        const elements = array.bounds.reduce((total, bound)=>total * bound.elements, 1);
+        const elements = totalOf(psa);
         const dataBytes = elements * array.elementBytes;
         if ((array.features & FADF_RECORD) !== 0)
         {
@@ -2955,7 +2998,7 @@ export function createAutomationFunctions(host){
      */
     const clearElements = (psa, owed)=>{
         const array = /** @type {NonNullable<ReturnType<typeof safeArrayAt>>} */ (safeArrayAt(psa));
-        const elements = array.bounds.reduce((total, bound)=>total * bound.elements, 1);
+        const elements = totalOf(psa);
         for (let index = 0; index < elements; index++)
         {
             releaseElement(array.features, array.data + index * array.elementBytes, owed);
@@ -3077,8 +3120,7 @@ export function createAutomationFunctions(host){
                 const target = safeArrayAt(wholeAddress(psaTarget));
                 if (!source || !target || source.dims !== target.dims
                     || source.elementBytes !== target.elementBytes || target.data === 0
-                    || source.bounds.some((bound, index)=>
-                        bound.elements !== target.bounds[index].elements))
+                    || !sameShape(psaSource, psaTarget, source.dims))
                 {
                     return E_INVALIDARG;
                 }
@@ -4578,9 +4620,8 @@ export function createAutomationFunctions(host){
                 {
                     return DISP_E_ARRAYISLOCKED;
                 }
-                const inner = array.bounds.slice(1)
-                    .reduce((total, bound)=>total * bound.elements, 1);
-                const before = array.bounds[0].elements * inner;
+                const inner = totalOf(psa, 1);
+                const before = elementsOf(psa, 0) * inner;
                 const elements = guest.u32(wholeAddress(psaboundNew));
                 const after = elements * inner;
                 const stride = array.elementBytes;
@@ -4750,36 +4791,18 @@ export function createAutomationFunctions(host){
             sig: 'HRESULT SafeArrayAccessData(SAFEARRAY *psa, void **ppvData)',
             /** @param {number[]} args */
             handler: ([psa, out])=>{
-                const array = safeArrayAt(wholeAddress(psa));
-                if (!array || wholeAddress(out) === 0)
+                const hr = out === 0 ? E_INVALIDARG : locked(psa, 1);
+                if (hr === S_OK)
                 {
-                    return E_INVALIDARG;
+                    guest.setPtr(out, guest.ptr(psa + SAFEARRAY.DATA));
                 }
-                if (array.locks >= 0xffff)
-                {
-                    return E_UNEXPECTED;
-                }
-                guest.set32(wholeAddress(psa) + SAFEARRAY.LOCKS, array.locks + 1);
-                guest.setPtr(wholeAddress(out), array.data);
-                return S_OK;
+                return hr;
             },
         },
         SafeArrayUnaccessData: {
             sig: 'HRESULT SafeArrayUnaccessData(SAFEARRAY *psa)',
             /** @param {number[]} args */
-            handler: ([psa])=>{
-                const array = safeArrayAt(wholeAddress(psa));
-                if (!array)
-                {
-                    return E_INVALIDARG;
-                }
-                if (array.locks === 0)
-                {
-                    return E_UNEXPECTED;
-                }
-                guest.set32(wholeAddress(psa) + SAFEARRAY.LOCKS, array.locks - 1);
-                return S_OK;
-            },
+            handler: ([psa])=>locked(psa, -1),
         },
 
         /**
@@ -4790,28 +4813,27 @@ export function createAutomationFunctions(host){
         SafeArrayGetDim: {
             sig: 'UINT SafeArrayGetDim(SAFEARRAY *psa)',
             /** @param {number[]} args */
-            handler: ([psa])=>safeArrayAt(wholeAddress(psa))?.dims ?? 0,
+            handler: ([psa])=>(psa === 0 ? 0 : guest.u16(psa)),
         },
         SafeArrayGetElemsize: {
             sig: 'UINT SafeArrayGetElemsize(SAFEARRAY *psa)',
             /** @param {number[]} args */
-            handler: ([psa])=>safeArrayAt(wholeAddress(psa))?.elementBytes ?? 0,
+            handler: ([psa])=>(psa === 0 ? 0 : guest.u32(psa + 4)),
         },
         SafeArrayGetUBound: {
             sig: 'HRESULT SafeArrayGetUBound(SAFEARRAY *psa, UINT nDim, LONG *plUbound)',
             /** @param {number[]} args */
             handler: ([psa, nDim, out])=>{
-                const array = safeArrayAt(wholeAddress(psa));
-                const bound = array?.bounds[array.dims - (nDim >>> 0)];
-                if (!array || wholeAddress(out) === 0)
+                if (psa === 0 || out === 0)
                 {
                     return E_INVALIDARG;
                 }
-                if (!bound)
+                const bound = boundOf(psa, nDim);
+                if (bound < 0)
                 {
                     return DISP_E_BADINDEX;
                 }
-                guest.set32(wholeAddress(out), bound.lower + bound.elements - 1);
+                guest.set32(out, lowerOf(psa, bound) + elementsOf(psa, bound) - 1);
                 return S_OK;
             },
         },
@@ -4819,17 +4841,16 @@ export function createAutomationFunctions(host){
             sig: 'HRESULT SafeArrayGetLBound(SAFEARRAY *psa, UINT nDim, LONG *plLbound)',
             /** @param {number[]} args */
             handler: ([psa, nDim, out])=>{
-                const array = safeArrayAt(wholeAddress(psa));
-                const bound = array?.bounds[array.dims - (nDim >>> 0)];
-                if (!array || wholeAddress(out) === 0)
+                if (psa === 0 || out === 0)
                 {
                     return E_INVALIDARG;
                 }
-                if (!bound)
+                const bound = boundOf(psa, nDim);
+                if (bound < 0)
                 {
                     return DISP_E_BADINDEX;
                 }
-                guest.set32(wholeAddress(out), bound.lower);
+                guest.set32(out, lowerOf(psa, bound));
                 return S_OK;
             },
         },
@@ -4842,37 +4863,12 @@ export function createAutomationFunctions(host){
         SafeArrayLock: {
             sig: 'HRESULT SafeArrayLock(SAFEARRAY *psa)',
             /** @param {number[]} args */
-            handler: ([psa])=>{
-                const array = safeArrayAt(wholeAddress(psa));
-                if (!array)
-                {
-                    return E_INVALIDARG;
-                }
-                // The count stops at 65535 locks, refused past it.
-                if (array.locks >= 0xffff)
-                {
-                    return E_UNEXPECTED;
-                }
-                guest.set32(wholeAddress(psa) + SAFEARRAY.LOCKS, array.locks + 1);
-                return S_OK;
-            },
+            handler: ([psa])=>locked(psa, 1),
         },
         SafeArrayUnlock: {
             sig: 'HRESULT SafeArrayUnlock(SAFEARRAY *psa)',
             /** @param {number[]} args */
-            handler: ([psa])=>{
-                const array = safeArrayAt(wholeAddress(psa));
-                if (!array)
-                {
-                    return E_INVALIDARG;
-                }
-                if (array.locks === 0)
-                {
-                    return E_UNEXPECTED;
-                }
-                guest.set32(wholeAddress(psa) + SAFEARRAY.LOCKS, array.locks - 1);
-                return S_OK;
-            },
+            handler: ([psa])=>locked(psa, -1),
         },
 
         /**
