@@ -13,6 +13,7 @@ use crate::decode::{Ins, Operand, IMM, MEM, REG, REL};
 use crate::edges::{Edges, RESET, WINDOW};
 use crate::form::{Kind, Region};
 use crate::tables::*;
+use crate::x87;
 
 const REGS: usize = 8;
 
@@ -138,6 +139,9 @@ fn access_of(one: &Ins) -> u8 {
         return 0;
     }
     let source = OPERAND + at as u8;
+    if X87.contains(&op) {
+        return x87::access_of(op).map_or(0, |store| if store { source | STORE } else { source });
+    }
     if at == 0 {
         return match op {
             SHL | SHR | SAR if one.shift_count() == 0 => 0,

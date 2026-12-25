@@ -152,6 +152,7 @@ impl Emitter<'_> {
                 self.mask(one.size);
                 self.finish_write(dst, offset, false);
             }
+            op if X87.contains(&op) => self.emit_x87(live),
             _ => self.nope(crate::Why::Operation, one.op as u32),
         }
     }
@@ -326,7 +327,7 @@ impl Emitter<'_> {
     }
 
     /// Stores the value pushed to a register: `exact` where it has no bits past the size.
-    fn write_reg(&mut self, &Operand { reg, size, high, .. }: &Operand, exact: bool) {
+    pub fn write_reg(&mut self, &Operand { reg, size, high, .. }: &Operand, exact: bool) {
         if size == 1 && !high && self.owing {
             if !exact {
                 self.b.i32(0xff).op(op::AND);

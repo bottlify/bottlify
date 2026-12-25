@@ -31,6 +31,8 @@ const NO_LABELS = new Set();
 
 /** @typedef {import('./emit/region.js').ModuleContext} Context */
 /** @typedef {import('./region.js').Region} Region */
+/** @typedef {NonNullable<Parameters<typeof import('./emit/region.js').emitRegion>[2]>}
+ *     EmitOptions */
 
 /** Why the Rust has no code for a context, or null. @param {any} context */
 function leftFor(context){
@@ -73,22 +75,30 @@ export function emitByRust(memory, place){
         return null;
     };
 
-    /** @param {any} context @param {number} frameFallback */
-    const configure = (context, frameFallback)=>{
+    /** @param {any} context @param {EmitOptions} options */
+    const configure = (context, options)=>{
+        const { frameFallback = 0, entryTop = 0, checked, precision = context.wide ? 'wide'
+            : context.narrow ? 'narrow' : 'mixed' } = options;
         const tabled = context.flat === true && (frameFallback & FrameFallback.TABLE) !== 0;
         const flat = context.flat === true && !tabled;
         const layout = tabled ? context.given : context.layout;
         const placed = layout.placed === true;
+        const { math } = context;
         view.set([(flat ? 1 : 0) | (context.hash ? 2 : 0) | (context.looseStacks ? 4 : 0)
             | (!flat && context.given.runBase !== undefined ? 8 : 0) | (placed ? 16 : 0)
             | (frameFallback & FrameFallback.STACK ? 32 : 0)
-            | (frameFallback & FrameFallback.FIXED ? 64 : 0),
+            | (frameFallback & FrameFallback.FIXED ? 64 : 0) | (checked ? 128 : 0)
+            | (precision === 'wide' ? 256 : 0) | (precision === 'narrow' ? 512 : 0)
+            | (context.features.defaultNaNNegative ? 0 : 1024),
         layout.ramBase, layout.ramSize, pageFlagsAt(layout), mmuAt(layout), usedAt(layout),
         layout.tables + Tables.STALE_LOW, layout.regs, (layout.runTop ?? 0) - layout.regs,
         context.stateBase ?? 0, context.tablesBase ?? 0, context.materialise, context.codeHit,
         context.spanHit, context.windowHit, context.transfer ?? 0, context.guestCall ?? 0,
         context.m.nextFunction, tabled ? shutTo(layout, false) : context.shut, context.entered,
-        context.sampledCall ?? 0, context.profileCalls ? layout.callProfile : 0],
+        context.sampledCall ?? 0, context.profileCalls ? layout.callProfile : 0,
+        entryTop, context.f80ToF64, context.f64ToF80, context.f64ToBcd, context.round,
+        context.remainder, math.sin, math.cos, math.tan, math.atan2, math.exp2m1, math.log2,
+        math.log1p],
         config);
     };
 
@@ -172,16 +182,17 @@ export function emitByRust(memory, place){
     };
 
     emitFirstBy((context, region, options)=>{
-        const { entryTop = 0, copies = true, frameFallback = 0, ownWindows = false } = options;
-        const why = ownWindows || frameFallback & FrameFallback.CLOSED ? 'frames'
-            : leftFor(context);
+        const { entryTop = 0, copies = true, frameFallback = 0, ownWindows = false,
+            floats = false } = options;
+        const why = floats ? 'floats'
+            : ownWindows || frameFallback & FrameFallback.CLOSED ? 'frames' : leftFor(context);
         if (why !== null)
         {
             return leave(why);
         }
         const began = performance.now();
         const { m } = context;
-        configure(context, frameFallback);
+        configure(context, options);
         const put_ = put(region);
         if (typeof put_ === 'string')
         {
@@ -200,7 +211,8 @@ export function emitByRust(memory, place){
         const labels = Array.from(view.subarray(words[Answer.LABELS] >>> 2,
             (words[Answer.LABELS] >>> 2) + words[Answer.LABELS_LENGTH]));
         const relaxed = words[12] >>> 2;
-        const cut = words[33] === 0 ? NO_LABELS : new Set();
+        const cut = words[33] + words[35] === 0 ? NO_LABELS : new Set(view.subarray(
+            words[34] >>> 2, (words[34] >>> 2) + words[35]));
         const closed = words[33] === 0 ? NO_LABELS : new Set();
         for (let k = 0; k < words[33]; k += 2)
         {
@@ -219,7 +231,8 @@ export function emitByRust(memory, place){
                 : new Map(Array.from({ length: words[13] }, (_, k)=>[
                     opcodeText(view[relaxed + 2 * k]), view[relaxed + 2 * k + 1]])),
             instructions: words[Answer.INSTRUCTIONS], cut, closed, entryTop,
-            loops: words[Answer.LOOPS], x87Guards: 0, x87RelaxedReads: 0, fusedCompares: 0,
+            loops: words[Answer.LOOPS], x87Guards: words[36],
+            x87RelaxedReads: words[37], fusedCompares: words[38],
             folds: words[Answer.FOLDS], stackProofs: words[Answer.STACK_PROOFS] | 0 };
     });
     return told;
