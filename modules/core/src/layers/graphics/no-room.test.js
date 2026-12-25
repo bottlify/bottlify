@@ -272,7 +272,7 @@ test('DirectDraw and Direct3D 7: what the heap has no room for is refused, and n
         {
             const before = references();
             const { hr, buffer } = buffers(count);
-            assert.deepEqual([hr >>> 0, buffer], [D3DERR_TOOMANYVERTICES, null], `${count} vertices`);
+            assert.deepEqual([hr, buffer], [D3DERR_TOOMANYVERTICES, null], `${count} of them`);
             assert.equal(references(), before);
         }
         assert.equal(heap.asked, asked);
