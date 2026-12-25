@@ -27,6 +27,7 @@
  *   believes the player let go of everything and carries on.
  */
 
+import { once } from '../../../system/once.js';
 import { KNOWN_KEYS, keyFor, dikOf, characterOf } from '../../win32/user32/keys.js';
 
 /** Which device this is. Both are the identity a program creates by GUID. */
@@ -137,9 +138,9 @@ const MOUSE_OBJECTS = Object.freeze([
  * One button per key a host can press, in DIK order. A key's offset in
  * c_dfDIKeyboard and its instance number are both its DIK code.
  *
- * @type {readonly DeviceObject[]}
+ * @type {() => readonly DeviceObject[]}
  */
-const KEYBOARD_OBJECTS = Object.freeze(KNOWN_KEYS
+const keyboardObjects = once(()=>Object.freeze(KNOWN_KEYS
     .map(code=>/** @type {import('../../win32/user32/keys.js').KeyMapping} */ (keyFor(code)))
     .map(mapping=>{
         const dik = dikOf(mapping);
@@ -153,7 +154,7 @@ const KEYBOARD_OBJECTS = Object.freeze(KNOWN_KEYS
                 ?? (typed === null ? '' : String.fromCharCode(typed).toUpperCase()),
         };
     })
-    .sort((a, b)=>a.offset - b.offset));
+    .sort((a, b)=>a.offset - b.offset)));
 
 /**
  * What a device of this kind is made of.
@@ -162,7 +163,7 @@ const KEYBOARD_OBJECTS = Object.freeze(KNOWN_KEYS
  * @returns {readonly DeviceObject[]}
  */
 export function objectsOf(kind){
-    return kind === KEYBOARD ? KEYBOARD_OBJECTS : MOUSE_OBJECTS;
+    return kind === KEYBOARD ? keyboardObjects() : MOUSE_OBJECTS;
 }
 
 /**

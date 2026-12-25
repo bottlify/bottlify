@@ -23,7 +23,8 @@
  * DWORD itself; the two LANGIDs are four hex digits.
  */
 
-import { LOCALES, localeByLcid } from './locales.js';
+import { once } from '../../../system/once.js';
+import { localeByLcid, locales } from './locales.js';
 import { LANGUAGE_ABBREVIATIONS, LANGUAGE_ALPHA3, REGION_ALPHA3 } from './locale-codes.js';
 
 /**
@@ -223,8 +224,8 @@ const picture = (parts, letters)=>parts.map(part=>{
  * The languages Windows names with their script, by the neutral locales it
  * has for one script of theirs: "zh-Hans", "sr-Latn".
  */
-const SCRIPTED = new Set(LOCALES.filter(locale=>locale.neutral
-    && /-[A-Z][a-z]{3}$/.test(locale.name)).map(locale=>locale.name));
+const scripted = once(()=>new Set(locales().filter(locale=>locale.neutral
+    && /-[A-Z][a-z]{3}$/.test(locale.name)).map(locale=>locale.name)));
 
 /**
  * The language a locale's language names name: its script with it where the
@@ -248,7 +249,7 @@ const languageOf = (tag, language, rest, region)=>{
     try
     {
         const implied = new Intl.Locale(tag).maximize().script;
-        return SCRIPTED.has(`${language}-${implied}`) ? `${language}-${implied}` : language;
+        return scripted().has(`${language}-${implied}`) ? `${language}-${implied}` : language;
     }
     catch (e){
         void e;

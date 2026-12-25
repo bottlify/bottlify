@@ -20,6 +20,8 @@
  * and days -- is not carried here (`locale.js`).
  */
 
+import { once } from '../../../system/once.js';
+
 /**
  * @typedef {Object} Locale
  * @property {number} lcid
@@ -109,9 +111,10 @@ const NEUTRAL = `
     7c50 mn-Cyrl:0450 7c59 sd-Arab:0859 7c5d iu-Latn:085d 7c5f tzm-Latn:085f 7c68 ha-Latn:0468
     7c92 ku-Arab:0492`;
 
-/** @type {Locale[]} */
-const ALL = [];
+/** The specific locales, as the table writes them. @returns {Locale[]} */
 function listSpecific(){
+    /** @type {Locale[]} */
+    const all = [];
     for (const [pages, entries] of SPECIFIC)
     {
         const [ansi, oem, mac] = pages.split(' ').map(Number);
@@ -120,44 +123,52 @@ function listSpecific(){
         {
             const lcid = parseInt(words[at], 16);
             const [name, ownOem] = words[at + 1].split('/');
-            ALL.push({ lcid, name, ansi, oem: ownOem === undefined ? oem : Number(ownOem), mac,
+            all.push({ lcid, name, ansi, oem: ownOem === undefined ? oem : Number(ownOem), mac,
                 neutral: false, specific: lcid });
         }
     }
+    return all;
 }
-listSpecific();
 
-/** @type {Map<number, Locale>} */
-const BY_LCID = new Map(ALL.map(locale=>[locale.lcid, locale]));
-
-/** The neutral locales, each with the code pages of the one it stands for. */
-function listNeutral(){
+/**
+ * The neutral locales, each with the code pages of the one it stands for.
+ *
+ * @param {Map<number, Locale>} byLcid  the specific ones, and then those stood for before
+ * @returns {Locale[]}
+ */
+function listNeutral(byLcid){
+    /** @type {Locale[]} */
+    const all = [];
     const words = NEUTRAL.trim().split(/\s+/);
     for (let at = 0; at < words.length; at += 2)
     {
         const lcid = parseInt(words[at], 16);
         const [name, stands] = words[at + 1].split(':');
         const specific = stands === undefined ? lcid | 0x400 : parseInt(stands, 16);
-        const of = BY_LCID.get(specific);
+        const of = byLcid.get(specific);
         if (of === undefined)
         {
             continue;
         }
         const locale = { lcid, name, ansi: of.ansi, oem: of.oem, mac: of.mac, neutral: true,
             specific };
-        ALL.push(locale);
-        BY_LCID.set(lcid, locale);
+        all.push(locale);
+        byLcid.set(lcid, locale);
     }
+    return all;
 }
-listNeutral();
 
-ALL.sort((a, b)=>a.lcid - b.lcid);
-
-/** @type {Map<string, Locale>} */
-const BY_NAME = new Map(ALL.map(locale=>[locale.name.toLowerCase(), locale]));
+/** The locales and how they are found, read out of the tables when one is first asked for. */
+const table = once(()=>{
+    const specific = listSpecific();
+    const byLcid = new Map(specific.map(locale=>[locale.lcid, locale]));
+    const all = specific.concat(listNeutral(byLcid)).sort((a, b)=>a.lcid - b.lcid);
+    return { all: Object.freeze(all), byLcid,
+        byName: new Map(all.map(locale=>[locale.name.toLowerCase(), locale])) };
+});
 
 /** Every locale, neutral and specific, in LCID order. */
-export const LOCALES = Object.freeze(ALL);
+export const locales = ()=>table().all;
 
 /** SORT_GERMAN_PHONE_BOOK and the other sorts a locale may name, by its LCID. */
 export const ALTERNATE_SORTS = Object.freeze(new Map([
@@ -175,7 +186,7 @@ export const ALTERNATE_SORTS = Object.freeze(new Map([
  * @returns {Locale | null}
  */
 export const localeByLcid = lcid=>((lcid >>> 16) !== 0 && !ALTERNATE_SORTS.has(lcid >>> 0) ? null
-    : BY_LCID.get(lcid & 0xffff) ?? null);
+    : table().byLcid.get(lcid & 0xffff) ?? null);
 
 /**
  * A locale by its name, in any case, a sort after an underscore ignored.
@@ -183,8 +194,8 @@ export const localeByLcid = lcid=>((lcid >>> 16) !== 0 && !ALTERNATE_SORTS.has(l
  * @param {string} name
  * @returns {Locale | null}
  */
-export const localeByName = name=>BY_NAME.get(name.toLowerCase())
-    ?? BY_NAME.get(name.split('_')[0].toLowerCase()) ?? null;
+export const localeByName = name=>table().byName.get(name.toLowerCase())
+    ?? table().byName.get(name.split('_')[0].toLowerCase()) ?? null;
 
 /** @type {Map<string, number>} */
 const SORTED_NAMES = new Map([...ALTERNATE_SORTS].map(([lcid, name])=>[name.toLowerCase(), lcid]));
@@ -202,7 +213,7 @@ export function lcidOfName(name, neutral){
     {
         return sorted;
     }
-    const found = BY_NAME.get(name.toLowerCase());
+    const found = table().byName.get(name.toLowerCase());
     if (found === undefined)
     {
         return 0;

@@ -70,7 +70,6 @@ import {
     convertCharacter, crossesAsItCame, oursReads, textAs, toOurs, translated,
 } from './unicode.js';
 import { DESKTOP_WINDOW, HWND_BROADCAST } from './directory.js';
-import { sameState } from './manager.js';
 import { createClassRegistry } from './classes.js';
 import { boundsOf, intersectAreas, subtractFromArea } from '../gdi32/rects.js';
 import { areaOf } from '../gdi32/regions.js';
@@ -5248,8 +5247,8 @@ export function createWindowFunctions(host){
         title: String(record.title),
         style: record.style >>> 0,
         exStyle: record.exStyle >>> 0,
-        rect: rectOf(geometry.windowRect(record)),
-        client: rectOf(geometry.clientRect(record)),
+        rect: geometry.windowRect(record),
+        client: geometry.clientRect(record),
         visible: shown(record),
         enabled: (record.style & WS_DISABLED) === 0,
         minimized: (record.style & WS_MINIMIZE) !== 0,
@@ -5324,26 +5323,53 @@ export function createWindowFunctions(host){
         {
             return;
         }
-        let reordered = false;
-        for (const each of [top, ...descendantsOf(top)])
-        {
-            const state = stateOf(each);
-            const was = toldRun.get(state.hwnd) ?? null;
-            if (!was || !sameState(was, state))
-            {
-                toldRun.set(state.hwnd, state);
-                directory.publish?.(state);
-                // A new top-level window, or one whose band or owner changed,
-                // may have moved in the run's order.
-                reordered ||= state.parent === 0 && (was === null || was.parent !== 0
-                    || was.topmost !== state.topmost || was.owner !== state.owner);
-            }
-        }
-        if (reordered)
+        if (tellWithin(top))
         {
             adoptOrder();
         }
     };
+
+    /**
+     * Tells a window and those inside it, in the order they paint; whether one may have moved in
+     * the run's order: a new top-level window, or one whose band or owner changed.
+     *
+     * @param {any} record @returns {boolean}
+     */
+    const tellWithin = record=>{
+        const was = toldRun.get(record.hwnd >>> 0) ?? null;
+        let reordered = false;
+        if (was === null || !stands(was, record))
+        {
+            const state = stateOf(record);
+            toldRun.set(state.hwnd, state);
+            directory.publish?.(state);
+            reordered = state.parent === 0 && (was === null || was.parent !== 0
+                || was.topmost !== state.topmost || was.owner !== state.owner);
+        }
+        for (const child of windows.values())
+        {
+            if (!child.destroyed && child.parent === record.hwnd && isChild(child))
+            {
+                reordered = tellWithin(child) || reordered;
+            }
+        }
+        return reordered;
+    };
+
+    /** Whether what the run was told of a window is what `stateOf` would say now: every window
+     * inside one that changed is asked, a console's at each line of it.
+     * @param {any} was @param {any} record */
+    const stands = (was, record)=>was.style === record.style >>> 0
+        && was.exStyle === record.exStyle >>> 0 && was.title === String(record.title)
+        && was.rect === geometry.windowRect(record) && was.client === geometry.clientRect(record)
+        && was.visible === shown(record) && was.owner === (record.owner ?? 0) >>> 0
+        && was.parent === (isChild(record) ? record.parent >>> 0 : 0)
+        && was.threadId === (creatorOf(record) ?? 0) && was.className === String(record.className)
+        && sameRegion(was.region, record.regionBox ?? null);
+    /** @param {Rect | null} told @param {Rect | null} now */
+    const sameRegion = (told, now)=>(told === null || now === null ? told === now
+        : told.left === now.left && told.top === now.top && told.right === now.right
+            && told.bottom === now.bottom);
 
     /**
      * Takes the order of this process's top-level windows from the run's,

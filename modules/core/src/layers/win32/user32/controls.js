@@ -1941,14 +1941,17 @@ export function createControlProcedures(host){
         try
         {
             const draw = host.draw;
-            /** @type {Map<string, number>} */
-            const widths = new Map();
+            const { widths } = lines;
             /** @param {string} character */
             const advance = character=>{
+                if (!draw || measuring === 0)
+                {
+                    return 1;
+                }
                 let width = widths.get(character);
                 if (width === undefined)
                 {
-                    width = draw && measuring !== 0 ? draw.measure(measuring, character).width : 1;
+                    width = draw.measure(measuring, character).width;
                     widths.set(character, width);
                 }
                 return width;

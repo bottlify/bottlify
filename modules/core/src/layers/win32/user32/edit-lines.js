@@ -27,6 +27,8 @@ export class EditLines {
         this.starts = [];
         /** @type {number[]} */
         this.ends = [];
+        /** How wide each character of the font is, as measured. @type {Map<string, number>} */
+        this.widths = new Map();
     }
 
     get length(){
@@ -76,6 +78,7 @@ export class EditLines {
     forget(){
         this.starts.length = 0;
         this.ends.length = 0;
+        this.widths.clear();
     }
 
     /** `text` as one line, a break in it a character as any. @param {string} text @returns {this} */

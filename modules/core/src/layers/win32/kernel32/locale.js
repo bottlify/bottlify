@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { once } from '../../../system/once.js';
 import { writeRecords } from '../../../system/records.js';
 import { byteAt, guestInput } from './byte-input.js';
 import { ThreadValues } from '../common/thread-values.js';
@@ -14,7 +15,7 @@ import { STATUS } from '../ntdll/status.js';
 import { decodeUtf7, encodeUtf7 } from './utf7.js';
 import { textFromUtf8, utf8FromUnits } from './utf8.js';
 import { bestFit, codePages } from './codepages.js';
-import { ALTERNATE_SORTS, LOCALES, lcidOfName, localeByLcid, localeByName } from './locales.js';
+import { ALTERNATE_SORTS, lcidOfName, localeByLcid, localeByName, locales } from './locales.js';
 import { renderDate, renderTime } from './datetime-format.js';
 import { forwarded, wholeAddress } from '../common/pointers.js';
 import { compareAscii, compareText, isSymbol, sortKey } from './collation.js';
@@ -44,10 +45,9 @@ import { downcaseUnit, foldName, upcaseUnit } from '../../../system/text.js';
  */
 
 /** The locales by name, as EnumSystemLocalesEx hands them out. */
-const BY_NAME_ORDER = Object.freeze([...LOCALES].sort((left, right)=>{
-    const [a, b] = [left.name.toLowerCase(), right.name.toLowerCase()];
-    return a < b ? -1 : a > b ? 1 : 0;
-}));
+const byNameOrder = once(()=>locales().map(locale=>({ locale, key: locale.name.toLowerCase() }))
+    .sort((left, right)=>(left.key < right.key ? -1 : left.key > right.key ? 1 : 0))
+    .map(({ locale })=>locale));
 
 /** GetUserGeoID's class of a country, and the United States' number among them. */
 const GEOCLASS_NATION = 16;
@@ -395,7 +395,7 @@ const INVARIANT_LOCALE = Object.freeze({ lcid: LOCALE_INVARIANT, name: '', ansi:
     mac: 10000, neutral: false, specific: LOCALE_INVARIANT });
 
 /** The machine's own locale. */
-const MACHINE_LOCALE = /** @type {import('./locales.js').Locale} */ (localeByLcid(LCID_EN_US));
+const machineLocale = ()=>/** @type {import('./locales.js').Locale} */ (localeByLcid(LCID_EN_US));
 
 /**
  * Whether an LCID is one of the placeholders for the user's or the system's
@@ -425,7 +425,7 @@ function localeOf(lcid){
     }
     if (isDefault(asked))
     {
-        return MACHINE_LOCALE;
+        return machineLocale();
     }
     const found = localeByLcid(asked);
     return found === null || !found.neutral ? found : localeByLcid(found.specific);
@@ -448,7 +448,7 @@ function localeTagOf(locale, neutral){
     }
     if (isDefault(asked))
     {
-        return MACHINE_LOCALE.name;
+        return machineLocale().name;
     }
     const sorted = ALTERNATE_SORTS.get(asked);
     if (sorted !== undefined)
@@ -1140,7 +1140,7 @@ export function createLocaleFunctions(host){
         const alternates = (flags & LCID_ALTERNATE_SORTS) !== 0
             ? [...ALTERNATE_SORTS.keys()].map(hex) : [];
         const defaults = (flags & ~LCID_ALTERNATE_SORTS) === 0 && flags !== 0 ? []
-            : LOCALES.filter(locale=>!locale.neutral).map(locale=>hex(locale.lcid));
+            : locales().filter(locale=>!locale.neutral).map(locale=>hex(locale.lcid));
         return [...defaults, ...alternates];
     };
 
@@ -1424,7 +1424,7 @@ export function createLocaleFunctions(host){
     const valueOf = (record, type)=>{
         const wanted = type & ~LOCALE_FLAGS;
         const values = localeValues(record);
-        const own = record === MACHINE_LOCALE && (type & LOCALE_NOUSEROVERRIDE) === 0
+        const own = record === machineLocale() && (type & LOCALE_NOUSEROVERRIDE) === 0
             ? userValues.get(wanted) : undefined;
         const asNumber = (type & LOCALE_RETURN_NUMBER) !== 0;
         if (isNumberType(wanted))
@@ -1716,14 +1716,14 @@ export function createLocaleFunctions(host){
     const localeOfName = address=>{
         if (address === 0)
         {
-            return MACHINE_LOCALE;
+            return machineLocale();
         }
         const name = readWideSpan(address, -1);
         if (name === '')
         {
             return INVARIANT_LOCALE;
         }
-        return name.toLowerCase() === '!x-sys-default-locale' ? MACHINE_LOCALE
+        return name.toLowerCase() === '!x-sys-default-locale' ? machineLocale()
             : localeByName(name);
     };
 
@@ -2934,7 +2934,7 @@ export function createLocaleFunctions(host){
                 // Only case and sort keys are a locale's; kana and widths are
                 // mapped whatever the name.
                 const record = localeOfName(wholeAddress(name))
-                    ?? ((flags & (LCMAP_TITLECASE | LCMAP_SORTKEY)) === 0 ? MACHINE_LOCALE : null);
+                    ?? ((flags & (LCMAP_TITLECASE | LCMAP_SORTKEY)) === 0 ? machineLocale() : null);
                 return record === null ? refuse(ERROR_INVALID_PARAMETER)
                     : mapString(record, flags >>> 0, wholeAddress(source), sourceChars | 0,
                         wholeAddress(destination), destinationChars | 0, true);
@@ -3052,7 +3052,7 @@ export function createLocaleFunctions(host){
         const LOCALE_NEUTRALDATA = 0x10;
         const LOCALE_SPECIFICDATA = 0x20;
         const wanted = flags & (LOCALE_WINDOWS | LOCALE_NEUTRALDATA | LOCALE_SPECIFICDATA);
-        const listed = BY_NAME_ORDER.filter(locale=>wanted === 0 || (wanted & LOCALE_WINDOWS) !== 0
+        const listed = byNameOrder().filter(locale=>wanted === 0 || (wanted & LOCALE_WINDOWS) !== 0
             || (wanted & (locale.neutral ? LOCALE_NEUTRALDATA : LOCALE_SPECIFICDATA)) !== 0);
         const call = host.call;
         const thread = host.callerThread?.();
@@ -3165,7 +3165,7 @@ export function createLocaleFunctions(host){
                     -1);
                 const resolved = asked === null
                     || asked.toLowerCase() === '!x-sys-default-locale'
-                    ? MACHINE_LOCALE.name : resolvedName(asked);
+                    ? machineLocale().name : resolvedName(asked);
                 if (wholeAddress(buffer) === 0)
                 {
                     return resolved.length + 1;

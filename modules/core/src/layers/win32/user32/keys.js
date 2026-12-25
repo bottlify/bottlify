@@ -30,6 +30,8 @@
  *   GetAsyncKeyState is asked about, so both are kept.
  */
 
+import { once } from '../../../system/once.js';
+
 /**
  * @typedef {Object} KeyMapping
  * @property {number} scan      Set-1 scan code, without the E0 prefix.
@@ -120,13 +122,14 @@ const TABLE = Object.freeze({
     BrowserHome: [0x32, 0xac, 1],
 });
 
-/** @type {Map<string, KeyMapping>} */
-const KEYS = new Map(Object.entries(TABLE).map(([code, [scan, vk, extended, side]])=>[code, {
+/** The keys by code, made at the first one asked for. @type {() => Map<string, KeyMapping>} */
+const keys = once(()=>new Map(Object.entries(TABLE).map((
+    [code, [scan, vk, extended, side]])=>[code, {
     scan,
     vk,
     extended: extended === 1,
     vkSide: side ?? vk,
-}]));
+}])));
 
 /**
  * The key at a physical position, or null for one this table does not name.
@@ -139,7 +142,7 @@ const KEYS = new Map(Object.entries(TABLE).map(([code, [scan, vk, extended, side
  * @returns {KeyMapping | null}
  */
 export function keyFor(code){
-    return KEYS.get(code) ?? null;
+    return keys().get(code) ?? null;
 }
 
 /**
@@ -153,31 +156,30 @@ export function keyFor(code){
  * iterating the table in its own order and keeping the first hit does here,
  * since the left of each such pair is declared first.
  *
- * @type {Map<number, string>}
+ * `byScan` is keyed by the scan code with the E0 prefix folded into bit 8, so
+ * the two scan-code spaces (prefixed and not) never collide.
  */
-const CODE_BY_VK = new Map();
-/** Keyed by the scan code with the E0 prefix folded into bit 8, so the two
- *  scan-code spaces (prefixed and not) never collide. @type {Map<number, string>} */
-const CODE_BY_SCAN = new Map();
-function indexKeys(){
-    for (const [code, mapping] of KEYS)
+const codes = once(()=>{
+    /** @type {{ byVk: Map<number, string>, byScan: Map<number, string> }} */
+    const found = { byVk: new Map(), byScan: new Map() };
+    for (const [code, mapping] of keys())
     {
-        if (!CODE_BY_VK.has(mapping.vk))
+        if (!found.byVk.has(mapping.vk))
         {
-            CODE_BY_VK.set(mapping.vk, code);
+            found.byVk.set(mapping.vk, code);
         }
-        CODE_BY_VK.set(mapping.vkSide, code);
-        CODE_BY_SCAN.set(mapping.extended ? mapping.scan | 0x100 : mapping.scan, code);
+        found.byVk.set(mapping.vkSide, code);
+        found.byScan.set(mapping.extended ? mapping.scan | 0x100 : mapping.scan, code);
     }
-}
-indexKeys();
+    return found;
+});
 
 /**
  * @param {number} vk
  * @returns {string | null}
  */
 export function codeForVk(vk){
-    return CODE_BY_VK.get(vk) ?? null;
+    return codes().byVk.get(vk) ?? null;
 }
 
 /**
@@ -185,7 +187,7 @@ export function codeForVk(vk){
  * @returns {string | null}
  */
 export function codeForScan(scan, extended){
-    return CODE_BY_SCAN.get(extended ? scan | 0x100 : scan) ?? null;
+    return codes().byScan.get(extended ? scan | 0x100 : scan) ?? null;
 }
 
 /**
@@ -198,7 +200,7 @@ export function dikOf(mapping){
 }
 
 /** Every physical key this build knows, for a diagnostic that wants to say. */
-export const KNOWN_KEYS = Object.freeze([...KEYS.keys()]);
+export const KNOWN_KEYS = Object.freeze(Object.keys(TABLE));
 
 /**
  * The character each key produces on the one US layout this build has,
