@@ -28,9 +28,11 @@ export const VARIADIC_SLOTS = 32;
  * @template R
  * @param {string} sig  `RET Name(params)`
  * @param {(args: number[]) => R} handler
+ * @param {number} [noRoom]  Its answer for want of memory, where its type does not tell.
  */
-export const cdecl = (sig, handler)=>({ sig, convention: /** @type {'cdecl'} */ ('cdecl'),
-    handler });
+export const cdecl = (sig, handler, noRoom)=>({ sig,
+    convention: /** @type {'cdecl'} */ ('cdecl'), handler,
+    ...noRoom === undefined ? {} : { noRoom } });
 
 /**
  * Functions Windows has over `char` and over `wchar_t`, each written once: the table's key is the

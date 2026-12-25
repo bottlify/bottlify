@@ -278,8 +278,11 @@ const seededCode = (sig, made, long, handler)=>({
  *           cannot park: `exit` once its handlers have run.
  *           Ends the process; answers with what the calling thread must return,
  *           since `exit` does not come back.
- * @property {(named: string, line: string, flags: number) => any} [launch]
+ * @property {(named: string, line: string, environment: Record<string, string> | null) => any}
+ *           [launch]
  *           Starts an image as CreateProcess does, for _spawn (process.js).
+ * @property {(child: any) => Promise<number>} [ended]
+ * @property {(handle: number) => any} [child]
  * @property {(handle: number) => void} [closeHandle]
  * @property {(api: string, detail: string, kind?: 'loss') => void} [divergence]
  *           Where a call answers plausibly but not the way real Windows does
@@ -1114,7 +1117,7 @@ export function createMsvcrtFunctions(host){
             errno,
             guest,
             allocate,
-            ...host.launch ? { launch: host.launch } : {},
+            ...host.launch ? { launch: host.launch, ended: host.ended, child: host.child } : {},
             ...host.closeHandle ? { closeHandle: host.closeHandle } : {},
             callGuest: host.callGuest,
             ...host.currentThread ? { currentThread: host.currentThread } : {},

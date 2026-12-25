@@ -255,7 +255,7 @@ export function createPathFunctions(host){
      *     msvcrt refuses when null with -1 and EINVAL rather than reading.
      */
     const operation = (sig, act, paths = 1)=>cdecl(sig,
-        args=>outcome(args.slice(0, paths), ()=>act(args)));
+        args=>outcome(args.slice(0, paths), ()=>act(args)), -1);
 
     /**
      * What a function that acts on `paths` answers: 0, or -1 with errno saying why.
@@ -325,12 +325,12 @@ export function createPathFunctions(host){
         }
     };
 
+    const mounted = ()=>(host.drives?.() ?? ['C']).map(one=>one[0].toUpperCase());
     /** Whether a drive is there; 0 is the current one, A is 1. @param {number} drive */
     const letterOf = drive=>{
-        const letter = drive === 0 ? host.files.currentDirectory()[0]
-            : drive >= 1 && drive <= 26 ? String.fromCharCode(0x40 + drive) : '';
-        return letter !== '' && (host.drives?.() ?? ['C']).some(one=>
-            one[0].toUpperCase() === letter.toUpperCase()) ? letter : null;
+        const letter = (drive === 0 ? host.files.currentDirectory()[0]
+            : drive >= 1 && drive <= 26 ? String.fromCharCode(0x40 + drive) : '').toUpperCase();
+        return letter !== '' && mounted().includes(letter) ? letter : null;
     };
 
     /** `_access`'s modes: whether it is there, may be written, read, or both. */
@@ -556,6 +556,7 @@ export function createPathFunctions(host){
     const findFirst = (sig, layout)=>({
         sig,
         convention: 'cdecl',
+        noRoom: -1,
         /** @param {number[]} args */
         handler: ([spec, data])=>{
             if (wholeAddress(spec) === 0 || wholeAddress(data) === 0)
@@ -595,6 +596,7 @@ export function createPathFunctions(host){
     const findNext = (sig, layout)=>({
         sig,
         convention: 'cdecl',
+        noRoom: -1,
         /** @param {number[]} args */
         handler: ([handle, data])=>{
             const search = searches.get(lowDword(handle) | 0);
@@ -1012,7 +1014,7 @@ export function createPathFunctions(host){
 
         /** A as 1. */
         _getdrive: cdecl('int _getdrive(void)',
-            ()=>host.files.currentDirectory().toUpperCase().charCodeAt(0) - 0x40),
+            ()=>host.files.currentDirectory().toUpperCase().charCodeAt(0) - 0x40, 0),
 
         /** To the folder that drive was left in; EACCES for no such drive. */
         _chdrive: operation('int _chdrive(int drive)', ([drive])=>{

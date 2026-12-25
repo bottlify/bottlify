@@ -42,7 +42,8 @@ import { guestEntry } from './msvcrt/guest-code.js';
 import * as kernel32InGuest from './kernel32/inguest.js';
 import { COMPILED as KERNEL32_COMPILED } from './kernel32/inguest.calls.js';
 import {
-    ENVIRONMENT_NOW, EXPAND_ENVIRONMENT, createEnvironmentFunctions, createUserenvFunctions,
+    ENVIRONMENT_NOW, EXPAND_ENVIRONMENT, SET_ENVIRONMENT,
+    createEnvironmentFunctions, createUserenvFunctions,
     defaultEnvironment, sessionEnvironment, variablesOfWidth,
 } from './kernel32/environment.js';
 import { createThreadPool } from './kernel32/pool.js';
@@ -4786,8 +4787,35 @@ export function createWin32Module(){
                         // returning to a caller that no longer exists.
                         processId,
                         exitProcess: (/** @type {number} */ code)=>endProcess(code),
+                        setVariable: (name, value)=>
+                            /** @type {any} */ (libraries['KERNEL32.dll'])[SET_ENVIRONMENT](name, value),
                         // _spawn starts what CreateProcess starts.
-                        launch: (named, line, flags)=>spawner.launch(named, line, flags),
+                        launch: (named, line, environment)=>{
+                            const made = spawner.launch(named, line, 0, '', { parentId: processId,
+                                environment: environment ?? /** @type {any} */ (
+                                    libraries['KERNEL32.dll'])?.[ENVIRONMENT_NOW]?.() ?? {} });
+                            if (!made?.refused)
+                            {
+                                return made;
+                            }
+                            kernel.handles.close(made.handle);
+                            kernel.handles.close(made.threadHandle);
+                            kernel.processes.finish(made, 0);
+                            return null;
+                        },
+                        ended: async made=>{
+                            await kernel.whenSignalled(made.exited);
+                            return made.exitCode >>> 0;
+                        },
+                        child: handle=>{
+                            try
+                            {
+                                return kernel.handles.resolve(handle, 'process');
+                            }
+                            catch {
+                                return null;
+                            }
+                        },
                         /** @param {number} handle */
                         closeHandle: handle=>kernel.handles.close(handle),
                         exit: (/** @type {number} */ code)=>detachAndEnd(code),

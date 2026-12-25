@@ -1523,9 +1523,7 @@
   "writeSecure"
  ],
  "modules/core/src/layers/win32/msvcrt/process.js": [
-  "(anonymous)",
-  "handler",
-  "spawn"
+  "(anonymous)"
  ],
  "modules/core/src/layers/win32/msvcrt/secure.js": [
   "handler",
@@ -1548,9 +1546,6 @@
   "handler"
  ],
  "modules/core/src/layers/win32/msvcrt/stdio.js": [
-  "(anonymous)",
-  "(anonymous)",
-  "(anonymous)",
   "(anonymous)",
   "(anonymous)",
   "nextByte",

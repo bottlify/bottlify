@@ -38,8 +38,7 @@ import { partsOf, signed } from '../../../system/signature.js';
  * @typedef {Object} UcrtMathHost
  * @property {import('./float.js').FloatHost} fpu
  * @property {(code: number) => void} errno
- * @property {import('../common/guest.js').Guest} guest  What the handlers and the
- *     routines in the guest read and write, at the process's width.
+ * @property {import('../common/guest.js').Guest} guest
  * @property {typeof import('./fenv.js').PLAIN_ENVIRONMENT} [environment]  How its `fenv_t` lies.
  * @property {(values: Record<string, number>) => void} [setRegisters]
  * @property {(index: number) => Uint32Array} [readXmm]
@@ -326,6 +325,8 @@ export function createUcrtMathFunctions(host){
     }
 
     const answerQuad = answeringQuad(host);
+    /** @param {string} sig @param {(args: number[]) => any} handler */
+    const whole = (sig, handler)=>cdecl(sig, handler, 0);
     /** A rounded value as a 64-bit integer; 0 with EDOM for one it does not hold. */
     const toQuad = (/** @type {number} */ rounded)=>{
         if (!(rounded >= -(2 ** 63) && rounded < 2 ** 63))
@@ -343,17 +344,17 @@ export function createUcrtMathFunctions(host){
         }
         return rounded | 0;
     };
-    table.lround = cdecl('long lround(double x)', args=>toLong(roundAway(doubleArg(args, 0))));
-    table.lroundf = cdecl('long lroundf(float x)', args=>toLong(roundAway(readSingle(args, 0))));
-    table.lrint = cdecl('long lrint(double x)', args=>toLong(roundAsSet(doubleArg(args, 0))));
-    table.lrintf = cdecl('long lrintf(float x)', args=>toLong(roundAsSet(readSingle(args, 0))));
-    table.llrint = cdecl('long long llrint(double x)',
+    table.lround = whole('long lround(double x)', args=>toLong(roundAway(doubleArg(args, 0))));
+    table.lroundf = whole('long lroundf(float x)', args=>toLong(roundAway(readSingle(args, 0))));
+    table.lrint = whole('long lrint(double x)', args=>toLong(roundAsSet(doubleArg(args, 0))));
+    table.lrintf = whole('long lrintf(float x)', args=>toLong(roundAsSet(readSingle(args, 0))));
+    table.llrint = whole('long long llrint(double x)',
         args=>toQuad(roundAsSet(doubleArg(args, 0))));
-    table.llrintf = cdecl('long long llrintf(float x)',
+    table.llrintf = whole('long long llrintf(float x)',
         args=>toQuad(roundAsSet(readSingle(args, 0))));
-    table.llround = cdecl('long long llround(double x)',
+    table.llround = whole('long long llround(double x)',
         args=>toQuad(roundAway(doubleArg(args, 0))));
-    table.llroundf = cdecl('long long llroundf(float x)',
+    table.llroundf = whole('long long llroundf(float x)',
         args=>toQuad(roundAway(readSingle(args, 0))));
     Object.assign(table, createEnvironmentFunctions(host));
 

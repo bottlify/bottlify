@@ -164,6 +164,8 @@ export function returningDouble(fpu, sig, compute, single = false){
     return {
         sig,
         convention: 'cdecl',
+        // A computation, which asks for no memory.
+        noRoom: 0,
         /** @param {number[]} args */
         handler: args=>{
             const value = compute(args);

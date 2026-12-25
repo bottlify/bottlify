@@ -13,6 +13,7 @@ import { argBytesOf } from '../../../system/signature.js';
 
 const EINVAL = 22;
 const ENOENT = 2;
+const ECHILD = 10;
 
 const build = ()=>{
     /** @type {number[]} */
@@ -70,24 +71,14 @@ test('system: there is no interpreter, and a command is ENOENT', ()=>{
     assert.equal(fns.system.convention, 'cdecl');
 });
 
-test('_spawnl checks its arguments as the runtime does; with no launcher it starts nothing', ()=>{
-    const { fns, errno, said } = build();
-    assert.equal(fns._spawnl.handler([5, 0x1000, 0x1000, 0]), 0xffffffff, 'no such mode');
+test('_spawnl and _spawnv check their arguments as the runtime does', ()=>{
+    const { fns, errno, launched } = launching(STRINGS);
+    assert.equal(fns._spawnl.handler([5, 0x1000, 0x1100, 0]), 0xffffffff, 'no such mode');
     assert.equal(fns._spawnl.handler([0, 0, 0]), 0xffffffff, 'no image');
-    assert.deepEqual(errno, [EINVAL, EINVAL]);
-    assert.equal(fns._spawnl.handler([0, 0x1000, 0x1000, 0]), 0xffffffff);
-    assert.deepEqual(errno, [EINVAL, EINVAL, ENOENT]);
-    assert.deepEqual(said, ['_spawnl']);
-    assert.equal(fns._spawnl.convention, 'cdecl');
-});
-
-test('_spawnv answers as _spawnl does, its arguments in an array', ()=>{
-    const { fns, errno } = build();
     assert.equal(fns._spawnv.handler([5, 0x1000, 0x2000]), 0xffffffff, 'no such mode');
     assert.equal(fns._spawnv.handler([0, 0, 0x2000]), 0xffffffff, 'no image');
-    assert.equal(fns._spawnv.handler([0, 0x1000, 0x2000]), 0xffffffff);
-    assert.deepEqual(errno, [EINVAL, EINVAL, ENOENT]);
-    assert.equal(argBytesOf(fns._spawnv), 12);
+    assert.deepEqual([errno, launched], [[EINVAL, EINVAL, EINVAL, EINVAL], []]);
+    assert.deepEqual([fns._spawnl.convention, argBytesOf(fns._spawnv)], ['cdecl', 12]);
 });
 
 /**
@@ -109,7 +100,7 @@ const launching = (strings, pointers = {}, { base = 0, pointerSize = 4 } = {})=>
     {
         guest.setPtr(base + Number(at), value === 0 ? 0 : base + value);
     }
-    /** @type {Array<{ named: string, line: string }>} */
+    /** @type {Array<{ named: string, line: string, environment?: any }>} */
     const launched = [];
     /** @type {number[]} */
     const closed = [];
@@ -120,18 +111,20 @@ const launching = (strings, pointers = {}, { base = 0, pointerSize = 4 } = {})=>
     const fns = /** @type {Record<string, any>} */ (createProcessFunctions({
         errno: code=>void errno.push(code),
         guest,
-        launch: (named, line)=>{
+        launch: (named, line, environment)=>{
             if (!/bf\.exe$/i.test(named))
             {
                 return null;
             }
-            launched.push({ named, line });
+            launched.push({ named, line, ...environment ? { environment } : {} });
             return { handle: 0x40, threadHandle: 0x44 };
         },
         closeHandle: handle=>void closed.push(handle),
         exitProcess: code=>void exited.push(code),
+        ended: async()=>7,
+        child: handle=>(handle === 0x40 ? { handle } : null),
     }));
-    return { fns, launched, closed, exited, errno };
+    return { guest, fns, launched, closed, exited, errno };
 };
 
 const STRINGS = {
@@ -158,12 +151,38 @@ test('_spawnl: _P_NOWAITO and _P_DETACH answer zero; _P_OVERLAY ends the caller'
         assert.deepEqual(exited, [0], '_P_OVERLAY');
     });
 
-test('_spawnl: an image that is not there is ENOENT, and _P_WAIT is refused', ()=>{
+test('_spawnl: an image that is not there is ENOENT', ()=>{
     const { fns, launched, errno } = launching({ ...STRINGS, 0x1400: 'C:\\nothing.exe' });
     assert.equal(fns._spawnl.handler([1, 0x1400, 0x1400, 0]), 0xffffffff);
-    assert.equal(fns._spawnl.handler([0, 0x1000, 0x1100, 0]), 0xffffffff, '_P_WAIT');
-    assert.deepEqual(errno, [ENOENT, ENOENT]);
+    assert.deepEqual(errno, [ENOENT]);
     assert.deepEqual(launched, []);
+});
+
+test('_P_WAIT answers the child\'s exit code once it ended, and _cwait by its handle', async()=>{
+    const { guest, fns, closed, errno } = launching(STRINGS);
+    assert.equal(await fns._spawnl.handler([0, 0x1000, 0x1100, 0]), 7);
+    assert.deepEqual(closed, [0x44, 0x40]);
+    assert.equal(await fns._cwait.handler([0x2000, 0x40, 0]), 0x40);
+    assert.equal(guest.u32(0x2000), 7);
+    assert.deepEqual(closed, [0x44, 0x40, 0x40]);
+    assert.equal(fns._cwait.handler([0, 0x99, 0]), 0xffffffff);
+    assert.deepEqual(errno, [ECHILD]);
+});
+
+test('each of the family is there, its environment after its arguments', ()=>{
+    const { fns, launched, exited } = launching({ ...STRINGS, 0x1500: 'A=1', 0x1540: '=C:=C:\\x' },
+        { 0x2000: 0x1100, 0x2004: 0x1200, 0x2008: 0, 0x2100: 0x1500, 0x2104: 0x1540, 0x2108: 0 });
+    const names = ['spawn', 'exec'].flatMap(verb=>['l', 'le', 'lp', 'lpe', 'v', 've', 'vp', 'vpe']
+        .flatMap(form=>[`_${verb}${form}`, `_w${verb}${form}`]));
+    assert.deepEqual(names.filter(name=>typeof fns[name]?.handler !== 'function'), []);
+    const asked = { named: 'C:\\Game\\bf.exe', line: 'bf.exe +restart',
+        environment: { A: '1', '=C:': 'C:\\x' } };
+    fns._spawnle.handler([1, 0x1000, 0x1100, 0x1200, 0, 0x2100]);
+    fns._spawnve.handler([1, 0x1000, 0x2000, 0x2100]);
+    fns._execle.handler([0x1000, 0x1100, 0x1200, 0, 0x2100]);
+    fns._execve.handler([0x1000, 0x2000, 0x2100]);
+    assert.deepEqual(launched, [asked, asked, asked, asked]);
+    assert.deepEqual(exited, [0, 0]);
 });
 
 test('_spawnv reads argv up to its NULL', ()=>{

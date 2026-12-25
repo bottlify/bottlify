@@ -326,11 +326,9 @@ function breakDown(seconds, isdst = 0){
 }
 
 /**
- * asctime's text of a struct tm, as msvcrt makes it from the fields
- * themselves: the day of the week and the month named, the rest as two
- * digits, the year as four characters each a digit's code past '0' -- the
- * first may be past '9', a year past 9999 wrapping -- and null for a field
- * out of its range, a day the month has not, or a year before 1900.
+ * asctime's text of a struct tm, from its fields as they are: the year as four characters each a
+ * digit's code past '0' -- the first may be past '9', a year past 9999 wrapping -- and null for a
+ * field out of its range, a day the month has not, or a year before 1900.
  *
  * @param {BrokenDown} tm
  * @param {'0' | ' '} [day]  What leads a day of the month of one figure.

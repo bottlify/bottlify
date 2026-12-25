@@ -771,11 +771,14 @@ export function createStdioFunctions(host){
             fail(EINVAL);
             return EINVAL;
         }
-        return settle(openStream(read(path), read(mode)), record=>{
-            guest.setPtr(out, record);
-            return record === 0 ? host.errnoValue?.() ?? EINVAL : 0;
-        });
+        return streamInto(out, openStream(read(path), read(mode)));
     };
+
+    /** A stream written through `out`, 0 or the code. @param {number} out @param {any} opened */
+    const streamInto = (out, opened)=>settle(opened, record=>{
+        guest.setPtr(out, record);
+        return record === 0 ? host.errnoValue?.() || EINVAL : 0;
+    });
 
     /**
      * @param {Form} form @param {number} path @param {number} mode @param {number} pointer
@@ -794,7 +797,15 @@ export function createStdioFunctions(host){
             return 0;
         }
         descriptors.close(stream.fd);
-        return settle(descriptors.open(text, parsed), fd=>{
+        return openInPlace(stream, text, parsed);
+    };
+
+    /**
+     * @param {Stream} stream  Its file closed.
+     * @param {string} text @param {NonNullable<ReturnType<typeof parseMode>>} parsed
+     */
+    const openInPlace = (stream, text, parsed)=>settle(descriptors.open(text, parsed),
+        /** @param {number} fd */ fd=>{
             if (fd < 0)
             {
                 forget(stream);
@@ -811,7 +822,6 @@ export function createStdioFunctions(host){
             standOn(stream, kept, parsed.flags);
             return stream.record;
         });
-    };
 
     /**
      * How many bytes of the stream a wide call takes to a character: the
@@ -847,6 +857,18 @@ export function createStdioFunctions(host){
         });
     };
 
+    /** fgets' line and its terminator, 0 at the end of the file.
+     * @param {Stream} stream @param {number} to @param {number} limit @param {Form} form */
+    const lineEnded = (stream, to, limit, form)=>settle(lineInto(stream, to, limit, form),
+        /** @param {number} read */ read=>{
+            if (read === 0 && limit > 0)
+            {
+                return 0;
+            }
+            form.end(to + read * form.unit);
+            return to;
+        });
+
     /**
      * A line of stdin without its line feed into `room` characters.
      *
@@ -861,7 +883,12 @@ export function createStdioFunctions(host){
             fail(EINVAL);
             return 0;
         }
-        return settle(lineInto(stream, to, room, form), read=>{
+        return lineTaken(stream, to, room, form);
+    };
+
+    /** @param {Stream} stream @param {number} to @param {number} room @param {Form} form */
+    const lineTaken = (stream, to, room, form)=>settle(lineInto(stream, to, room, form),
+        /** @param {number} read */ read=>{
             const ended = read > 0 && form.at(to + (read - 1) * form.unit) === LF;
             const fits = ended || read < room;
             form.end(fits ? to + (ended ? read - 1 : read) * form.unit : to);
@@ -871,7 +898,6 @@ export function createStdioFunctions(host){
             }
             return fits && read > 0 ? to : 0;
         });
-    };
 
     /**
      * The character `fgetwc` answers with, or WEOF, the end of the file
@@ -1135,10 +1161,7 @@ export function createStdioFunctions(host){
                 fail(EINVAL);
                 return EINVAL;
             }
-            return settle(temporaryStream(), record=>{
-                guest.setPtr(out, record);
-                return record === 0 ? host.errnoValue?.() || EINVAL : 0;
-            });
+            return streamInto(out, temporaryStream());
         }),
         /** Closes the streams tmpfile made and the program did not, their files removed: how many. */
         _rmtmp: cdecl('int _rmtmp(void)', ()=>{
@@ -1146,7 +1169,7 @@ export function createStdioFunctions(host){
             open.forEach(release);
             temporaries.clear();
             return open.length;
-        }),
+        }, -1),
 
         _wfsopen: cdecl(
             'FILE *_wfsopen(const wchar_t *filename, const wchar_t *mode, int shflag)',
@@ -1171,10 +1194,7 @@ export function createStdioFunctions(host){
                     fail(EINVAL);
                     return EINVAL;
                 }
-                return settle(reopen(form, path, mode, pointer), record=>{
-                    guest.setPtr(out, record);
-                    return record === 0 ? host.errnoValue?.() || EINVAL : 0;
-                });
+                return streamInto(out, reopen(form, path, mode, pointer));
             } },
         }),
 
@@ -1493,16 +1513,7 @@ export function createStdioFunctions(host){
                         raise(stream, IOERR);
                         return 0;
                     }
-                    const limit = (count | 0) - 1;
-                    const to = wholeAddress(buffer);
-                    return settle(lineInto(stream, to, limit, form), read=>{
-                        if (read === 0 && limit > 0)
-                        {
-                            return 0;
-                        }
-                        form.end(to + read * form.unit);
-                        return to;
-                    });
+                    return lineEnded(stream, wholeAddress(buffer), (count | 0) - 1, form);
                 } },
             /** stdin's line without its line feed, wherever it ends; NULL at the end of the file. */
             'gets _getws': { sig: 'TCHAR *NAME(TCHAR *buffer)',

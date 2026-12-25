@@ -1859,14 +1859,14 @@ export function createIoFunctions(host, descriptors){
             ([fd, low, high])=>resize(fd, (high | 0) * 2 ** 32 + (low >>> 0))),
 
         /** Nothing written waits to go to the volume. -1 and EBADF for a number not open. */
-        _commit: cdecl('int _commit(int fd)', ([fd])=>(fileAt(fd) ? 0 : -1)),
+        _commit: cdecl('int _commit(int fd)', ([fd])=>(fileAt(fd) ? 0 : -1), -1),
 
         /** The mask of permissions, which the volume keeps none of; the one before it answers. */
         _umask: cdecl('int _umask(int pmode)', ([mode])=>{
             const before = umask;
             umask = mode & S_PERMISSIONS;
             return before;
-        }),
+        }, 0),
         _umask_s: cdecl('errno_t _umask_s(int mode, int *pOldMode)', ([mode, before])=>{
             if (wholeAddress(before) === 0 || (mode & ~S_PERMISSIONS) !== 0)
             {
@@ -2051,11 +2051,11 @@ export function createIoFunctions(host, descriptors){
             const [narrow, wide, open] = ['_stat', '_wstat', '_fstat'].map(name=>name + suffix);
             return [
                 [narrow, cdecl(`int ${narrow}(const char *path, ${tail}`,
-                    ([path, buffer])=>statPath(path, buffer, layout))],
+                    ([path, buffer])=>statPath(path, buffer, layout), -1)],
                 [wide, cdecl(`int ${wide}(const wchar_t *path, ${tail}`,
-                    ([path, buffer])=>statPath(path, buffer, layout, true))],
+                    ([path, buffer])=>statPath(path, buffer, layout, true), -1)],
                 [open, cdecl(`int ${open}(int fd, ${tail}`,
-                    ([fd, buffer])=>statDescriptor(fd, buffer, layout))],
+                    ([fd, buffer])=>statDescriptor(fd, buffer, layout), -1)],
             ];
         })),
 

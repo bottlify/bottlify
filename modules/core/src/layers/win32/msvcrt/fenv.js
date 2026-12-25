@@ -17,6 +17,12 @@ import { wholeAddress } from '../common/pointers.js';
 import { EXCEPTIONS, HARDWARE_EXCEPTIONS, RESERVED, loadable, loadableSse, readBack, readBackSse }
     from './inguest-float.js';
 
+/** A call that asks for no memory: one that answers a value, and one whose failure is not zero. */
+const plain = (/** @type {string} */ sig, /** @type {(args: number[]) => number} */ handler)=>
+    cdecl(sig, handler, 0);
+const told = (/** @type {string} */ sig, /** @type {(args: number[]) => number} */ handler)=>
+    cdecl(sig, handler, 1);
+
 /** `FE_ALL_EXCEPT`, and the rounding bits, which are `_controlfp`'s. */
 const ALL_EXCEPT = 0x1f;
 const ROUNDING = 0x300;
@@ -151,8 +157,8 @@ export function createEnvironmentFunctions({ fpu, guest, environment = UNIVERSAL
 
     /** @type {Record<string, any>} */
     const table = {
-        fegetround: cdecl('int fegetround(void)', rounding),
-        fesetround: cdecl('int fesetround(int round)', ([round])=>{
+        fegetround: plain('int fegetround(void)', rounding),
+        fesetround: told('int fesetround(int round)', ([round])=>{
             if ((round & ~ROUNDING) !== 0)
             {
                 return 1;
@@ -161,19 +167,19 @@ export function createEnvironmentFunctions({ fpu, guest, environment = UNIVERSAL
             load(x87 & ~ROUNDING | round, sse & ~ROUNDING | round);
             return 0;
         }),
-        fetestexcept: cdecl('int fetestexcept(int excepts)',
+        fetestexcept: plain('int fetestexcept(int excepts)',
             ([excepts])=>flags() & excepts & ALL_EXCEPT),
-        feclearexcept: cdecl('int feclearexcept(int excepts)', ([excepts])=>{
+        feclearexcept: told('int feclearexcept(int excepts)', ([excepts])=>{
             setFlags(flags() & ~(excepts & ALL_EXCEPT));
             return 0;
         }),
-        fegetexceptflag: cdecl('int fegetexceptflag(fexcept_t *pstatus, int excepts)',
+        fegetexceptflag: told('int fegetexceptflag(fexcept_t *pstatus, int excepts)',
             ([out, excepts])=>{
                 const asked = flags() & excepts & ALL_EXCEPT;
                 guest.set32(out, pack(long ? 0 : asked, asked));
                 return 0;
             }),
-        fesetexceptflag: cdecl('int fesetexceptflag(const fexcept_t *pstatus, int excepts)',
+        fesetexceptflag: told('int fesetexceptflag(const fexcept_t *pstatus, int excepts)',
             ([from, excepts])=>{
                 const asked = excepts & ALL_EXCEPT;
                 if (asked !== 0)
@@ -182,27 +188,27 @@ export function createEnvironmentFunctions({ fpu, guest, environment = UNIVERSAL
                 }
                 return 0;
             }),
-        fegetenv: cdecl('int fegetenv(fenv_t *penv)', ([out])=>store(out)),
-        fesetenv: cdecl('int fesetenv(const fenv_t *penv)', ([from])=>restore(from)),
+        fegetenv: told('int fegetenv(fenv_t *penv)', ([out])=>store(out)),
+        fesetenv: told('int fesetenv(const fenv_t *penv)', ([from])=>restore(from)),
         /** The environment kept, then no flag set and no exception raised until it is restored. */
-        feholdexcept: cdecl('int feholdexcept(fenv_t *penv)', ([out])=>{
+        feholdexcept: told('int feholdexcept(fenv_t *penv)', ([out])=>{
             store(out);
             setFlags(0);
             const [x87, sse] = control();
             load(x87 | ALL_EXCEPT, sse | ALL_EXCEPT);
             return 0;
         }),
-        feraiseexcept: cdecl('int feraiseexcept(int excepts)', ([excepts])=>raise(excepts)),
-        feupdateenv: cdecl('int feupdateenv(const fenv_t *penv)', ([from])=>{
+        feraiseexcept: told('int feraiseexcept(int excepts)', ([excepts])=>raise(excepts)),
+        feupdateenv: told('int feupdateenv(const fenv_t *penv)', ([from])=>{
             const raised = flags();
             restore(from);
             return raise(raised);
         }),
-        _fpreset: cdecl('void _fpreset(void)', reset),
-        __fpe_flt_rounds: cdecl('int __fpe_flt_rounds(void)', ()=>FLT_ROUNDS[rounding() >>> 8]),
+        _fpreset: plain('void _fpreset(void)', reset),
+        __fpe_flt_rounds: plain('int __fpe_flt_rounds(void)', ()=>FLT_ROUNDS[rounding() >>> 8]),
         // The runtime's maths has no fused forms to turn on.
-        _get_FMA3_enable: cdecl('int _get_FMA3_enable(void)', ()=>0),
-        _set_FMA3_enable: cdecl('int _set_FMA3_enable(int flag)', ()=>0),
+        _get_FMA3_enable: plain('int _get_FMA3_enable(void)', ()=>0),
+        _set_FMA3_enable: plain('int _set_FMA3_enable(int flag)', ()=>0),
     };
     if (long)
     {
@@ -218,7 +224,7 @@ export function createEnvironmentFunctions({ fpu, guest, environment = UNIVERSAL
     return {
         ...table,
         /** Each unit's own control word, changed where its place is given. */
-        __control87_2: cdecl('int __control87_2(unsigned int newControl, unsigned int mask, '
+        __control87_2: told('int __control87_2(unsigned int newControl, unsigned int mask, '
             + 'unsigned int *x86_cw, unsigned int *sse2_cw)', ([wanted, mask, x86, sse2])=>{
             const changed = control().map((bits, unit)=>(wholeAddress([x86, sse2][unit]) === 0
                 ? bits : bits & ~mask | wanted & mask));
@@ -226,7 +232,7 @@ export function createEnvironmentFunctions({ fpu, guest, environment = UNIVERSAL
             each(control(), [x86, sse2]);
             return 1;
         }),
-        _statusfp2: cdecl('void _statusfp2(unsigned int *px86, unsigned int *pSSE2)',
+        _statusfp2: told('void _statusfp2(unsigned int *px86, unsigned int *pSSE2)',
             ([x86, sse2])=>{
                 each([statusWord(), mxcsr()].map(word=>EXCEPTIONS[word & 0x3f]), [x86, sse2]);
                 return 0;

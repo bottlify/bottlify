@@ -107,12 +107,12 @@ function nextAfter(x, y){
  * @param {{ fpu: import('./float.js').FloatHost, guest: import('../common/guest.js').Guest }} host
  */
 export const modffEntry = host=>guestEntry(inGuestMath.modff, MATH_CODE.modff, host,
-    { noRoom: 0, ...returningSingle(host.fpu, 'float modff(float x, float *whole)', ([bits, out])=>{
+    returningSingle(host.fpu, 'float modff(float x, float *whole)', ([bits, out])=>{
         const x = readSingle([bits], 0);
         const whole = Number.isFinite(x) ? Math.trunc(x) : x;
         host.guest.setF32(wholeAddress(out), whole);
         return Number.isNaN(x) ? x : Number.isFinite(x) ? x - whole : Math.sign(x) * 0;
-    }) });
+    }));
 
 /**
  * @typedef {Object} MathHost

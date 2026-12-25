@@ -10,20 +10,19 @@
  * image with its arguments.
  *
  * There is no command interpreter on this machine, so `system` answers as
- * the runtime does when COMSPEC names nothing it can run. `_spawnl` and
- * `_spawnv` start the image as CreateProcess does (kernel32's spawner): the
- * runtime's command line is the arguments joined by spaces, as it joins
- * them, and the mode decides what the caller gets -- the process handle for
- * `_P_NOWAIT`, zero for `_P_NOWAITO` and `_P_DETACH`, and for `_P_OVERLAY`
- * the caller ends. `_P_WAIT` waits for the child's exit code, which this
- * call cannot do while the caller is inside it: that mode fails as the
- * runtime fails when the image is not there, said once as a divergence.
+ * the runtime does when COMSPEC names nothing it can run. The `_spawn` and
+ * `_exec` families start the image as CreateProcess does (kernel32's spawner):
+ * the runtime's command line is the arguments joined by spaces, as it joins
+ * them, and the mode decides what the caller gets -- the child's exit code
+ * once it ended for `_P_WAIT`, the process handle for `_P_NOWAIT`, zero for
+ * `_P_NOWAITO` and `_P_DETACH`, and for `_P_OVERLAY`, which is what `_exec`
+ * asks, the caller ends.
  */
 
 import { createRefusals } from '../common/refusal.js';
 import { cdecl, variadic, VARIADIC_SLOTS } from './cdecl.js';
-import { EBADF, EINVAL, ENOENT } from './globals.js';
-import { wholeAddress } from '../common/pointers.js';
+import { EBADF, ECHILD, EINVAL, ENOENT } from './globals.js';
+import { lowDword, wholeAddress } from '../common/pointers.js';
 
 /** The signals msvcrt.dll keeps a handler for; any other number is EINVAL. */
 const SIGNALS = new Set([
@@ -72,10 +71,13 @@ const MOST_TEXT = 32767;
  * @property {() => any} [currentThread]
  * @property {(code: number) => any} [exitProcess]
  *           Ends the process, for the default action raise takes.
- * @property {(named: string, line: string, flags: number) => any} [launch]
- *           Starts an image as CreateProcess does (kernel32's spawner):
- *           the record, with `handle` and `threadHandle` open on it, or null
- *           when the image is not there.
+ * @property {(named: string, line: string, environment: Record<string, string> | null) => any}
+ *           [launch]  Starts an image as CreateProcess does (kernel32's
+ *           spawner), with the environment given or this process's: the
+ *           record, with `handle` and `threadHandle` open on it, or null when
+ *           the image is not there.
+ * @property {(child: any) => Promise<number>} [ended]  A record's exit code, once it ended.
+ * @property {(handle: number) => any} [child]  The record a process handle is of, or null.
  * @property {(handle: number) => void} [closeHandle]
  * @property {import('../common/guest.js').Guest} [guest]  The process's memory at
  *           its pointer width: an argv's pointers and `_pxcptinfoptrs`'s are
@@ -114,35 +116,43 @@ export function createProcessFunctions(host){
         why: 'there is no command interpreter to run a command with',
     }).handler);
 
-    const noWait = refuse('intptr_t _spawnl(int mode, const char *cmdname, const char *arg0, '
-        + '...)', {
-        answer: 0xffffffff,
-        lastError: ENOENT,
-        why: '_P_WAIT: a child\'s exit code is not waited for inside the call',
-    });
+    /** -1, whole at the pointer's width: an intptr_t. */
+    const none = host.guest?.pointerSize === 8 ? 0xffffffffffffffffn : 0xffffffff;
+
+    /** @param {number} code */
+    const failed = code=>{
+        host.errno(code);
+        return none;
+    };
+
+    /**
+     * A child's exit code, an int, once it ended; its handle closed.
+     *
+     * @param {any} made
+     */
+    const waited = async made=>{
+        const code = await /** @type {NonNullable<ProcessHost['ended']>} */ (host.ended)(made);
+        host.closeHandle?.(made.handle);
+        return none === 0xffffffff ? code : BigInt.asUintN(64, BigInt(code | 0));
+    };
 
     /**
      * Starts `name` with `args` in `mode`, the arguments already checked.
      *
-     * @param {number} mode @param {number} name @param {number[]} args  the
-     *     string pointers, argv[0] first, up to the NULL
+     * @param {number} mode @param {string} name @param {string[]} args  argv, its [0] first
+     * @param {Record<string, string> | null} environment
      */
-    const spawn = (mode, name, args)=>{
-        const { launch, guest } = host;
-        if (mode === P_WAIT || !launch || !guest)
-        {
-            return noWait.handler();
-        }
-        /** @param {number} at */
-        const text = at=>guest.cstr(wholeAddress(at), MOST_TEXT);
-        const line = args.map(text).join(' ');
-        const made = launch(text(name), line, 0);
+    const spawn = (mode, name, args, environment)=>{
+        const made = host.launch?.(name, args.join(' '), environment) ?? null;
         if (made === null)
         {
-            host.errno(ENOENT);
-            return 0xffffffff;
+            return failed(ENOENT);
         }
         host.closeHandle?.(made.threadHandle);
+        if (mode === P_WAIT)
+        {
+            return waited(made);
+        }
         if (mode === P_OVERLAY)
         {
             host.closeHandle?.(made.handle);
@@ -330,57 +340,105 @@ export function createProcessFunctions(host){
         },
 
         /**
-         * A mode that is none, or no image named, is -1 and EINVAL, as the
-         * runtime checks them; an image that is not there is -1 and ENOENT.
+         * Waits for a process by its handle, which is closed: its exit code into `*termstat`, the
+         * handle the answer. -1 and ECHILD for a handle of no process.
          */
-        _spawnl: variadic(
-            'intptr_t _spawnl(int mode, const char *cmdname, const char *arg0, ...)',
-            ([mode, name, first], rest)=>{
-                if ((mode >>> 0) >= SPAWN_MODES || wholeAddress(name) === 0)
+        _cwait: cdecl('intptr_t _cwait(int *termstat, intptr_t procHandle, int action)',
+            ([status, handle])=>{
+                const process = lowDword(handle) >>> 0;
+                const made = host.child?.(process) ?? null;
+                if (!made || !host.ended)
                 {
-                    host.errno(EINVAL);
-                    return 0xffffffff;
+                    return failed(ECHILD);
                 }
-                return spawn(mode >>> 0, name, untilNull(index=>(index === 0 ? first
-                    : rest.pointer(index - 1)), VARIADIC_SLOTS));
-            }, VARIADIC_SLOTS - 1),
+                return host.ended(made).then(code=>{
+                    if (wholeAddress(status) !== 0)
+                    {
+                        host.guest?.set32(wholeAddress(status), code);
+                    }
+                    host.closeHandle?.(process);
+                    return process;
+                });
+            }, -1),
+    };
+    const { guest } = host;
+    /** How each width reads a string, and what its prototypes call a character. */
+    const WIDTHS = guest ? [
+        { prefix: '_', type: 'char', read: (/** @type {number} */ at)=>guest.cstr(at, MOST_TEXT) },
+        { prefix: '_w', type: 'wchar_t',
+            read: (/** @type {number} */ at)=>guest.wstr(at, MOST_TEXT * 2) },
+    ] : [];
 
-        /** _spawnl's answers, the arguments in an array rather than on the stack. */
-        _spawnv: {
-            sig: 'intptr_t _spawnv(int mode, const char *cmdname, const char *const *argv)',
-            convention: 'cdecl',
-            /** @param {number[]} args */
-            handler: ([mode, name, argv])=>{
-                if ((mode >>> 0) >= SPAWN_MODES || wholeAddress(name) === 0)
-                {
-                    host.errno(EINVAL);
-                    return 0xffffffff;
-                }
-                const { guest } = host;
-                const list = wholeAddress(argv) === 0 || !guest ? []
-                    : untilNull(index=>guest.ptr(wholeAddress(argv) + index * guest.pointerSize),
-                        MOST_ARGUMENTS);
-                return spawn(mode >>> 0, name, list);
-            },
-        },
-    };
     /**
-     * The image run in the caller's place, as _spawnv's _P_OVERLAY.
+     * One of the family: `l` has the arguments on the stack up to a NULL, `v` in an array; `p`
+     * searches the PATH, which finding an image as CreateProcess does stands for; `e` has the
+     * child's environment after them. A mode that is none, or no image named, is -1 and EINVAL.
+     *
+     * @param {(typeof WIDTHS)[number]} width @param {'spawn' | 'exec'} verb @param {string} form
      */
-    const execv = {
-        sig: 'intptr_t _execv(const char *cmdname, const char *const *argv)',
-        convention: 'cdecl',
-        /** @param {number[]} args */
-        handler: ([name, argv])=>table._spawnv.handler([P_OVERLAY, name, argv]),
+    const member = ({ prefix, type, read }, verb, form)=>{
+        const name = `${prefix}${verb}${form}`;
+        const spawns = verb === 'spawn';
+        const listed = form[0] === 'l';
+        const given = form.endsWith('e');
+        /** @param {number} mode @param {number} image @param {number[]} args @param {number} at */
+        const start = (mode, image, args, at)=>{
+            if ((mode >>> 0) >= SPAWN_MODES || wholeAddress(image) === 0)
+            {
+                return failed(EINVAL);
+            }
+            const variables = wholeAddress(at) === 0 ? null : Object.fromEntries(
+                pointersAt(at).map(each=>read(each)).map(text=>{
+                    // A name may begin with `=`: a drive's own directory.
+                    const cut = text.indexOf('=', 1);
+                    return [text.slice(0, cut), text.slice(cut + 1)];
+                }));
+            return spawn(mode >>> 0, read(wholeAddress(image)), args.map(each=>read(each)),
+                variables);
+        };
+        const head = `intptr_t ${name}(${spawns ? 'int mode, ' : ''}const ${type} *cmdname, const `
+            + type;
+        const split = (/** @type {number[]} */ args)=>(spawns ? args : [P_OVERLAY, ...args]);
+        if (!listed)
+        {
+            const last = given ? `, const ${type} *const *envp` : '';
+            return [name, cdecl(`${head} *const *argv${last})`,
+                args=>{
+                    const [mode, image, argv, envp = 0] = split(args);
+                    return start(mode, image, pointersAt(argv), envp);
+                }, -1)];
+        }
+        return [name, { ...variadic(`${head} *arg0, ...)`, (args, rest)=>{
+            const [mode, image, first] = split(args);
+            const list = untilNull(index=>(index === 0 ? first : rest.pointer(index - 1)),
+                VARIADIC_SLOTS);
+            // The environment is past the NULL the arguments end in.
+            return start(mode, image, list, given ? rest.pointer(list.length) : 0);
+        }, VARIADIC_SLOTS - 1), noRoom: -1 }];
     };
+    /** An array of pointers up to its NULL. @param {number} at */
+    const pointersAt = at=>{
+        /** @type {number[]} */
+        const found = [];
+        const from = wholeAddress(at);
+        if (from !== 0 && guest)
+        {
+            let value = guest.ptr(from);
+            while (value !== 0 && found.length < MOST_ARGUMENTS)
+            {
+                found.push(value);
+                value = guest.ptr(from + found.length * guest.pointerSize);
+            }
+        }
+        return found;
+    };
+
     return {
         ...table,
-        // The PATH forms. The image is resolved as CreateProcess resolves
-        // the name; the runtime's own walk of PATH's directories is not made.
-        _spawnlp: table._spawnl,
-        _spawnvp: table._spawnv,
-        _execv: execv,
-        _execvp: execv,
+        ...Object.fromEntries(WIDTHS.flatMap(width=>
+            /** @type {const} */ (['spawn', 'exec']).flatMap(verb=>
+                ['l', 'le', 'lp', 'lpe', 'v', 've', 'vp', 'vpe'].map(form=>
+                    member(width, verb, form))))),
         // int _wsystem(const wchar_t *command): `system`'s answers.
         _wsystem: table.system,
     };

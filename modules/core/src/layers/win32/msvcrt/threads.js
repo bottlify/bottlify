@@ -71,15 +71,13 @@ import { cdecl } from './cdecl.js';
  */
 
 /**
- * `_beginthread`'s start routine, the block it is handed holding the
- * program's routine, its argument, and the handle: the routine called with
- * its argument, then `_endthread`, which does not return.
+ * `_beginthread`'s start routine: the program's, called with its argument from the block, then
+ * `_endthread`, which does not return.
  *
  *   mov eax, [esp+4]; push dword [eax+4]; call dword [eax]; add esp, 4
  *   mov eax, _endthread; call eax; int3
- *
- * For `_beginthreadex` the routine takes its argument off itself, and its answer is
- * passed on: push eax in place of add esp, 4, and `end` is `_endthreadex`.
+ * `_beginthreadex`'s takes its argument off itself and its answer goes on: push eax
+ * for add esp, 4, and `end` is `_endthreadex`.
  *
  * @param {number} endthread @param {boolean} answers
  */
@@ -90,15 +88,12 @@ const startRoutine = (endthread, answers)=>Uint8Array.of(
     0xff, 0xd0, 0xcc);
 
 /**
- * The same for an x86-64 process: the block in RCX, the stack eight past a
- * multiple of 16 as a function is entered; the routine, its argument and
- * `_endthread` are whole quadwords, where an image past 4 GiB - a 64-bit
- * program's at its own base - puts them.
+ * The same for an x86-64 process, the block in RCX, every address a whole quadword: an image
+ * may lie past 4 GiB.
  *
  *   sub rsp, 40; mov rax, rcx; mov rcx, [rax+8]; mov rax, [rax]; call rax
  *   mov ecx, eax; mov rax, _endthread; call rax; int3
- *
- * The routine's answer is `_endthreadex`'s argument; `_endthread` has none.
+ * The answer is `_endthreadex`'s argument; `_endthread` has none.
  *
  * @param {number} endthread
  */
