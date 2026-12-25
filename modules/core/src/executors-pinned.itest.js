@@ -130,3 +130,65 @@ test('the main thread pinned to the first processor runs on another executor, th
         await app.dispose();
     }
 });
+
+/**
+ * Two threads pinned to one processor hand a word to each other `rounds` times each, looking at
+ * it round and round with no call that waits: each goes on only once the other has had its turn.
+ *
+ * @param {number} mask @param {number} rounds @param {boolean} calls  a call into the host a look
+ */
+function handOverProgram(mask, rounds, calls){
+    return buildExe({
+        imports: { 'KERNEL32.dll': ['CreateThread', 'WaitForSingleObject', 'ExitProcess',
+            'SetThreadAffinityMask', 'GetCurrentThread', 'GetACP'] },
+        // The data on pages of its own: a store beside code is checked against it.
+        codeSize: 0x1000,
+        data: { word: u32(0), first: u32(0), second: u32(0) },
+        code: ({ iat, at, code })=>{
+            /** @param {string} name */
+            const call = name=>[0xff, 0x15, ...u32(iat(name))];
+            /** @param {number} which @param {string} slot @returns {any[]} */
+            const start = (which, slot)=>[0x6a, 0x00, 0x6a, 0x00, 0x6a, which,
+                0x68, ...u32(code(WORKER_AT)), 0x6a, 0x00, 0x6a, 0x00,
+                ...call('CreateThread'), 0xa3, ...u32(at(slot))];
+            /** @param {string} slot @returns {any[]} */
+            const join = slot=>[0x6a, 0xff, 0xff, 0x35, ...u32(at(slot)),
+                ...call('WaitForSingleObject')];
+            const main = assemble([
+                ...start(0, 'first'), ...start(1, 'second'), ...join('first'), ...join('second'),
+                0xa1, ...u32(at('word')), 0x50, ...call('ExitProcess'), // ExitProcess([word])
+            ]);
+            const worker = assemble([
+                0x8b, 0x5c, 0x24, 0x04, //                              mov ebx, [esp+4]
+                ...call('GetCurrentThread'), 0x6a, mask, 0x50, ...call('SetThreadAffinityMask'),
+                0xbe, ...u32(rounds), //                                mov esi, rounds
+                { label: 'look' },
+                ...calls ? call('GetACP') : [],
+                0xa1, ...u32(at('word')), 0x83, 0xe0, 0x01, //          mov eax, [word]; and eax, 1
+                0x39, 0xd8, { jump: 'jnz', to: 'look' }, //             cmp eax, ebx; jnz look
+                0xf0, 0xff, 0x05, ...u32(at('word')), //                lock inc dword [word]
+                0x4e, { jump: 'jnz', to: 'look' }, //                   dec esi; jnz look
+                0x31, 0xc0, 0xc2, 0x04, 0x00, //                        xor eax, eax; ret 4
+            ]);
+            return [...main, ...new Array(WORKER_AT - main.length).fill(0xcc), ...worker];
+        },
+    });
+}
+
+for (const mask of [1, 2])
+{
+    for (const calls of [false, true])
+    {
+        test(`two threads pinned to processor ${mask - 1} have it by turns, each waiting for the`
+            + ` other in a loop ${calls ? 'that calls the host' : 'with no call'}`,
+        { timeout: 60_000 }, async t=>{
+            // One that had run on the process's own executor and pinned itself away stood
+            // ready for ever, its executor given to the other at every turn.
+            const rounds = 10;
+            const app = await createApp({ executable: handOverProgram(mask, rounds, calls),
+                exitNotice: false, cpu: { cores: 2, eager: true } });
+            t.after(()=>app.dispose());
+            assert.equal(await app.run({ timeoutMs: 40_000 }), rounds * 2);
+        });
+    }
+}
