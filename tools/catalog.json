@@ -983,6 +983,18 @@
    "kind": "instrument"
   },
   {
+   "path": "tools/bench/emit-rust.mjs",
+   "category": "bench",
+   "kind": "instrument",
+   "browser": false,
+   "question": "What does the trial emitter in Rust take to form, emit and encode a region beside the JavaScript one, cold and warm, in V8 and Safari's engine, and what garbage does each make?",
+   "command": "node tools/bench/emit-rust.mjs [--runs 5] [--engines node,bun] [--other TREE] [--json]",
+   "tests": [],
+   "sample": "860 regions, modules c53a2e306263c865\nnode js: ms a region, cold 1.239 [1.239 1.248 1.137], warm 0.906 [1.349 0.906 0.840]\nnode rust: ms a region, cold 0.190 [0.190 0.195 0.188], warm 0.159 [0.124 0.159 0.174]; its wasm made in 24 ms\nbun js: ms a region, cold 1.324 [1.324 1.331 1.324], warm 0.713 [0.713 0.740 0.592]\nbun rust: ms a region, cold 0.219 [0.219 0.211 0.225], warm 0.163 [0.146 0.163 0.179]; its wasm made in 18 ms\ngarbage a region, V8: js 64663 B, rust 4 B",
+   "source": "node tools/bench/emit-rust.mjs --runs 3 on cloud/emit-rust-trial, node 24.24.0 and bun 1.4.5, a 4-core Linux x64 VM with nothing else running, 2026-12-25",
+   "read": "Medians, then every run. The regions are 32-bit, of integer instructions alone, emitted a module each under the plainest options: not the product's options nor its batches, and the JavaScript forms once where a translator forms twice. Cold is the first turn over all the regions in a fresh process, none met twice; warm the median of the last three of ten turns. Compiling what is emitted is in neither arm; making the emitter's own wasm, once a thread, is told apart. The modules' hash is one for all the arms or the tool fails. A run differs from the next by up to a third: read the ratio. Garbage is what V8's heap grew by over one warm turn with no collection in it, buffers outside the heap left out."
+  },
+  {
    "path": "tools/bench/emit-stages.mjs",
    "category": "bench",
    "browser": false,
