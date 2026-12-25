@@ -198,7 +198,7 @@ test('a region leaving held counts its page\'s regions without an object a regio
         layout, view: ()=>null, corkRetired: 2 ** 40,
         memory: new WebAssembly.Memory({ initial: pagesFor(layout, tablesSize(layout)) }),
         byPage: new Map([[0x10001, new Set(records)]]), counts: { windowsOwn: 0 },
-        regions: new Set(),
+        regions: new Set(), dropRegions(){},
         unpublish: (/** @type {any[]} */ going)=>gone.push(...going) }));
     const heap = await heapPerCall(()=>{
         records[3].heldMisses = 0;

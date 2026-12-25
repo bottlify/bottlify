@@ -582,21 +582,26 @@ export function createModules(state){
             evict(held);
         }
     };
-    /** Regions let go to the store, and remembered in case they come back.
-     * @param {RegionRecord[]} records @param {'unrun' | 'cold'} why */
-    const letGo = (records, why)=>{
-        goneRegions.note(records);
+    /** Regions let go of, and with them the compiled code of the modules they leave empty: kept
+     * for others it would outlive its last region here, beside what is made in its place.
+     * @param {RegionRecord[]} records @param {'unrun' | 'cold' | 'form'} why */
+    const dropRegions = (records, why)=>{
         const from = new Set(records.map(record=>record.held));
         rt.unpublish(records, why);
         for (const held of from)
         {
-            // Compiled code kept for others would outlive its last region here.
             const key = held?.records.size === 0 ? instanceKeys.get(held.instance) : undefined;
             if (key !== undefined)
             {
                 retire(key);
             }
         }
+    };
+    /** Regions let go to the store, and remembered in case they come back.
+     * @param {RegionRecord[]} records @param {'unrun' | 'cold'} why */
+    const letGo = (records, why)=>{
+        goneRegions.note(records);
+        dropRegions(records, why);
     };
     /** The entries let go for never having run (`letGoUnrun`): the program asks for one by
      * coming to it, and until then no batch takes it along again. @type {Set<number>} */
@@ -817,6 +822,7 @@ export function createModules(state){
         joinHeld,
         leaveHeld,
         releaseModules,
+        dropRegions,
         letGoUnrun,
         unrun,
         cameTo,

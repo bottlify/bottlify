@@ -1485,27 +1485,34 @@ export function createRelink(state){
     const againDue = ()=>copiesWanted.size > 0 || rt.flatWanted.size > 0;
     /**
      * The regions whose closed blocks translated code keeps leaving for (`missAt`),
-     * formed again with copies of the blocks inside their loops (`emitRegion`), and those by
-     * the frame table to be tried flat (`askFlat`), published over the ones they replace when
-     * they come back.
+     * formed again with copies of the blocks inside their loops (`emitRegion`), those by the
+     * frame table to be tried flat (`askFlat`), and those that test what they need not
+     * (`nextSlower`), published over the ones they replace when they come back.
      *
-     * @param {any} store
+     * @param {any} store @param {boolean} hot  whether new code waits: only copies go before it
      * @returns {boolean} whether a batch was taken this call
      */
-    const againStep = store=>{
+    const againStep = (store, hot)=>{
         const formed = [];
         const apart = rt.asksFirst();
         // As a batch's forming is (`holdMs`): those not reached wait for the next step.
         const until = !apart && rt.holding() ? performance.now() + rt.creditNow() : Infinity;
-        for (const record of new Set([...copiesWanted, ...rt.flatWanted]))
+        for (;;)
         {
             if (formed.length > 0 && performance.now() >= until)
             {
                 break;
             }
+            /** @type {RegionRecord | undefined} */
+            const record = copiesWanted.values().next().value ?? rt.flatWanted.values().next().value
+                ?? (hot ? undefined : rt.nextSlower());
+            if (record === undefined)
+            {
+                break;
+            }
             const copies = copiesWanted.delete(record) && record.copies !== true;
             const flat = rt.flatWanted.delete(record);
-            if (!regions.has(record) || !copies && !flat)
+            if (!regions.has(record) || !copies && !flat && rt.madeAsNow(record))
             {
                 continue;
             }
@@ -1525,6 +1532,7 @@ export function createRelink(state){
             { copies: copies || record.copies === true, copying: true }, apart);
             if (one !== null)
             {
+                counts.untestedAgain += copies || flat ? 0 : 1;
                 formed.push(one);
             }
             if (formed.length >= settings.batchRegions)
@@ -1545,10 +1553,12 @@ export function createRelink(state){
      * into one module -- on the worker if there is one -- which takes their
      * table indices and entries over when it comes back (`applyRelink`).
      *
-     * @param {RegionRecord[]} chunk @param {any} store
+     * @param {RegionRecord[]} all  of which those made otherwise than now stay as they are
+     * @param {any} store
      * @returns {boolean} whether the chunk was taken
      */
-    const relinkChunk = (chunk, store)=>{
+    const relinkChunk = (all, store)=>{
+        const chunk = all.filter(rt.madeAsNow);
         if (chunk.length === 0)
         {
             return false;
