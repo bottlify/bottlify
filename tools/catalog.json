@@ -2484,6 +2484,26 @@
    ]
   },
   {
+   "path": "tools/lib/run-opening.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "When did a program finish loading and begin to play, by general signs, and how many frames a second came after? In the reports of `game.mjs` and `webkit.mjs`, whose averages leave the load out",
+   "tests": [
+    "tools/lib/run-opening.test.js"
+   ]
+  },
+  {
+   "path": "tools/lib/webkit-threads.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "Where each worker of a WebKit page stands when no frame comes: its wait in the kernel and its stack by gdb, nothing put into the page (`webkit.mjs --stands S`)",
+   "tests": [
+    "tools/lib/webkit-threads.test.js"
+   ]
+  },
+  {
    "path": "tools/lib/heap-sites.mjs",
    "category": "lib",
    "kind": "library",
