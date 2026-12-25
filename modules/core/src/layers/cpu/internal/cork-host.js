@@ -409,8 +409,8 @@ export const reaching = (memory, end)=>bufferReaching(memory, end);
  * @property {() => string | null} [writer]  Host call charged by the memory layer.
  * @property {number} memorySize   The guest's window: the RAM its address space
  *     reaches.
- * @property {number} [ramLimit]  What the guest may be given of it in all (images,
- *     stacks, the heap's reach): its RAM, the program's limit; a gift past it is
+ * @property {number} [commitLimit]  What the guest may be given in all (images,
+ *     stacks, the heap's reach): the RAM and the page file; a gift past it is
  *     refused (`chargeGuest`). None where not given.
  * @property {number} [codeBase]   A 64-bit space's (`space`) 4 GiB block the process's code
  *     lies in.
@@ -637,7 +637,7 @@ export function createCorkHost(config){
         closedBelow = 0, readThrough = [], noExecuteBelow = 0, executors = 1,
         executor = 0, memory: given, tsc, features, translationZone, bits = 32,
         codeBase = 0, hostAlias, memoryBudget, startup,
-        memoryHolder, memoryRoom = null, onMemoryRefused, guestCharge, ramLimit = Infinity,
+        memoryHolder, memoryRoom = null, onMemoryRefused, guestCharge, commitLimit = Infinity,
         space = memorySize, slotAt, executorAt, cleared = true, run: runMemory } = config;
     const long = bits === 64;
     /**
@@ -3473,12 +3473,12 @@ export function createCorkHost(config){
     /**
      * Bytes the guest was given (a heap's reach, a commit, an image, a stack, a frame)
      * taken from the machine's memory where it counts by what was given; false where
-     * it has no room, past the program's RAM limit (`ramLimit`) first.
+     * it has no room, past the commit limit (`commitLimit`) first.
      *
      * @param {number} bytes
      */
     function chargeRam(bytes){
-        if (bytes > 0 && givenNow() + bytes > ramLimit)
+        if (bytes > 0 && givenNow() + bytes > commitLimit)
         {
             refusedPastLimit++;
             return refuseGuest(bytes);
@@ -4941,7 +4941,7 @@ export function createCorkHost(config){
          * What the guest holds of its RAM limit, the gifts refused past it, and the
          * calls of its space's frames refused room (`roomFor`).
          */
-        ramGiven: ()=>({ given: givenNow(), limit: ramLimit, refused: refusedPastLimit,
+        ramGiven: ()=>({ given: givenNow(), limit: commitLimit, refused: refusedPastLimit,
             roomsRefused, ceiling: memorySize }),
         /**
          * The machine's memory as the run holds it now (bytes).

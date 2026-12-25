@@ -17,6 +17,7 @@ import assert from 'node:assert/strict';
 import { createApp, flatBytesOf } from './app.js';
 import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
 import { fakeOpfs } from './layers/filesystem/internal/opfs.fixture.js';
+import { ownLosses } from './layers/cpu/testing.fixture.js';
 
 const MiB = 1 << 20;
 const BLOCK = 16 * MiB;
@@ -173,7 +174,8 @@ async function run(executable, { ram, cores, quota = 4 * ram }){
             const losses = [];
             app.on('loss', (/** @type {any} */ event)=>
                 losses.push(`${event.api}: ${event.detail}`));
-            const code = await app.run({ timeoutMs: 100_000 }) >>> 0;
+            const code = await app.run({ timeoutMs: 100_000 }).catch(
+                (/** @type {Error} */ error)=>{ throw Object.assign(error, { losses }); }) >>> 0;
             const { metrics } = (await app.debug.tables()).find((/** @type {any} */ table)=>
                 table.name === 'cpu');
             return { code, losses, frames: metrics.cork.frameBacking };
@@ -196,13 +198,6 @@ async function run(executable, { ram, cores, quota = 4 * ram }){
     }
 }
 
-/**
- * Losses that are the program's: a translation the run's cache had no room to keep is not, said by
- * the process's own store (`cork`) or for another executor (`cpu`, `store-relay.js`).
- */
-const own = (/** @type {string[]} */ losses)=>losses.filter(one=>
-    !/^(?:cork|cpu): the translation store/.test(one));
-
 for (const { how, blocks, roomy, cramped, cores } of [
     { how: 'through the frame table', blocks: 7, roomy: 512, cramped: 128, cores: 1 },
     { how: 'through the frame table', blocks: 7, roomy: 512, cramped: 128, cores: 3 },
@@ -218,7 +213,7 @@ for (const { how, blocks, roomy, cramped, cores } of [
             const short = await run(executable, { ram: cramped * MiB, cores });
             assert.equal(whole.frames.evictions, 0, 'room for all of it');
             assert.ok(short.frames.evictions > 0 && short.frames.pagesIn > 0, 'and not');
-            assert.deepEqual([own(whole.losses), own(short.losses)], [[], []]);
+            assert.deepEqual([ownLosses(whole.losses), ownLosses(short.losses)], [[], []]);
             assert.notEqual(whole.code, REFUSED);
             assert.equal(short.code, whole.code);
         });
@@ -231,8 +226,11 @@ test('a disk that takes no more ends the program or its block, said, never the w
     for (const quota of [4 * MiB, 12 * MiB])
     {
         const said = await run(executable, { ram: 128 * MiB, cores: 1, quota }).then(
-            ({ code, losses })=>(code === REFUSED ? 'a block refused' : own(losses).join('; ')),
-            (/** @type {Error} */ error)=>error.message);
+            ({ code, losses })=>(code === REFUSED ? 'a block refused'
+                : ownLosses(losses).join('; ')),
+            // A page of its own that cannot come back is the fault it ends by, said as lost.
+            (/** @type {Error & { losses: string[] }} */ { losses })=>
+                ownLosses(losses).join('; '));
         assert.match(said, /block refused|no page|brought back/, `${quota / MiB} MiB: ${said}`);
     }
 });
