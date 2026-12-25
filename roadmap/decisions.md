@@ -3522,3 +3522,11 @@ or that with a bit above it, is ERROR_INVALID_HANDLE where -1 is the process (Wi
 process.c, test_Handles). Here all of them are the process. Refusing would be a test of every handle
 of every 64-bit call, on the hottest road from the program into the engine, to turn down what does no
 harm. To be taken again when a program is met that relies on the refusal. *2026-12-25.*
+
+**A345. A call into a function the engine does not have returns zero where it can. TEMPORARY.** A
+C runtime's caller takes its own arguments off the stack, so the stub of a missing one can return,
+where an ordinary Windows library's stops the process with the function's name. It is a loss: an
+error in the journal and the report, and a caller that wanted a double reads what its register held.
+It stands in for the names those runtimes still lack (361 of ucrtbase's 2547 on 2026-12-25). To be
+removed, and the process stopped as for the other libraries, once they are written and the reports
+of the games on the stand show no such loss. *2026-12-25.*
