@@ -10,9 +10,28 @@
 use crate::body::{op, EMPTY, LOAD, LOAD_16U, LOAD_8U, STORE, STORE_16, STORE_8};
 use crate::decode::{Ins, Operand, ARITH_FLAGS, CF, IMM, MEM, OF, REG, REL};
 use crate::flags::{self, width_code, MASKS, SIGN_BITS};
+use crate::form::Block;
 use crate::memory::{PLAIN, STORE_ONLY, THROUGH};
-use crate::region::{exit, local, name, Emitter, Pushed};
+use crate::region::{call_stack, exit, local, name, Emitter, MemPlan, Pushed};
 use crate::tables::*;
+
+/// Pushes or pops in a row: where the first is among the block's, how many, and the local their
+/// addresses are from.
+#[derive(Clone, Copy)]
+pub struct StackRun {
+    push: bool,
+    from: usize,
+    length: usize,
+    base: u32,
+}
+
+/// One of them.
+struct RunAccess {
+    base: u32,
+    offset: u32,
+    last: bool,
+    moves: i32,
+}
 
 fn load_of(size: u8) -> crate::body::Access {
     match size {
@@ -63,8 +82,20 @@ impl Emitter<'_> {
             }
             POP => {
                 self.stack_access(dst.size);
+                if let Some(run) = self.stack_run(false) {
+                    let esp = self.register(4);
+                    self.b.get(esp);
+                    self.load_guest(LOAD, self.cfg.ram_base + run.offset);
+                    self.b.set(local::T1);
+                    if run.last {
+                        self.add_stack(run.moves);
+                    }
+                    self.b.get(local::T1);
+                    self.finish_write(dst, 0, false);
+                    return;
+                }
                 self.b.get(local::ADDR);
-                self.load_guest(LOAD, self.ram_base);
+                self.load_guest(LOAD, self.cfg.ram_base);
                 self.b.set(local::T1);
                 self.add_stack(dst.size as i32);
                 self.b.get(local::T1);
@@ -140,13 +171,16 @@ impl Emitter<'_> {
     fn ret(&mut self, dst: &Operand) {
         self.stack_access(4);
         self.b.get(local::ADDR);
-        self.load_guest(LOAD, self.ram_base);
+        self.load_guest(LOAD, self.cfg.ram_base);
         self.b.set(local::EIP);
         let more = if dst.kind == IMM { dst.value as i32 } else { 0 };
         self.add_stack(4 + more);
         self.charge();
         let own = self.region.blocks[self.block_index].start;
         let mut row = self.returns.first(self.layout.edges.original.get(own));
+        if self.cfg.hash && row >= 0 {
+            self.return_to_call();
+        }
         while row >= 0 {
             let (at, next) = self.returns.row(row);
             self.b.get(local::EIP).i32(at as u32 as i32).op(op::EQ);
@@ -155,8 +189,20 @@ impl Emitter<'_> {
             self.close();
             row = next;
         }
-        self.exit_dynamic(exit::UNTRANSLATED);
+        self.return_out();
         self.dead = true;
+    }
+
+    /// Goes back to the call waiting on the return stack, where the address is its own.
+    fn return_to_call(&mut self) {
+        self.at_state(call_stack::DEPTH).tee(local::T1);
+        self.open_if(name::ANY, EMPTY);
+        self.b.get(local::T1).i32(2).op(op::SHL);
+        self.into_state(call_stack::STACK - 4).get(local::EIP).op(op::EQ);
+        self.open_if(name::ANY, EMPTY);
+        self.return_out();
+        self.close();
+        self.close();
     }
 
     fn call(&mut self, one: &Ins) {
@@ -180,8 +226,20 @@ impl Emitter<'_> {
                 }
                 return;
             }
+        }
+        let next = one.next() as u64;
+        let back = self.way_at(next);
+        let predicted = self.region.blocks[self.block_index].exit.predicted;
+        if self.cfg.hash && self.layout.edges.get(back) >= 0 && !predicted {
+            let direct = dst.kind == REL;
+            self.call_and_return(next, direct.then_some(dst.value), (!direct).then_some(one.eip));
+            return;
+        }
+        if dst.kind == REL {
             self.exit_at(dst.value as u64, exit::UNTRANSLATED, 0);
         } else {
+            self.go_to_predicted();
+            self.sample(one.eip, None);
             self.b.get(local::COUNT).set(local::EIP);
             self.exit_dynamic(exit::UNTRANSLATED);
         }
@@ -331,13 +389,91 @@ impl Emitter<'_> {
     /// Pushes the value on wasm's stack to the guest's.
     fn push(&mut self, size: u8) {
         self.b.set(local::T2);
+        if let Some(run) = self.stack_run(true) {
+            self.loose_access(true);
+            self.b.get(run.base).get(local::T2);
+            self.store_guest(store_of(size), self.cfg.ram_base + run.offset);
+            if run.last {
+                let esp = self.register(4);
+                self.b.get(run.base).set(esp);
+            }
+            return;
+        }
         let esp = self.register(4);
         self.b.get(esp).i32(size as i32).op(op::SUB).set(local::ADDR);
-        self.check_access(size, true);
-        self.note_store(size);
+        if self.loose {
+            self.loose_access(true);
+        } else {
+            self.check_access(size, true);
+            self.note_store(size);
+        }
         self.b.get(local::ADDR).get(local::T2);
-        self.store_guest(store_of(size), self.ram_base);
+        self.store_guest(store_of(size), self.cfg.ram_base);
         self.b.get(local::ADDR).set(esp);
+    }
+
+    /// The run of pushes or pops the current instruction is in, where it has three or more: the
+    /// pointer is moved once for them all.
+    fn stack_run(&mut self, push: bool) -> Option<RunAccess> {
+        if !self.loose {
+            return None;
+        }
+        let block = self.region.blocks[self.block_index];
+        let held = self.stack_run.filter(|run| run.push == push && self.at > run.from
+            && self.at < run.from + run.length);
+        let run = match held {
+            Some(run) => run,
+            None => {
+                let length = self.stack_run_length(&block, push);
+                if length < 3 {
+                    return None;
+                }
+                let base = if push {
+                    if self.run_local < 0 {
+                        self.run_local = self.new_local(crate::body::I32) as i32;
+                    }
+                    self.run_local as u32
+                } else {
+                    self.register(4)
+                };
+                let run = StackRun { push, from: self.at, length, base };
+                self.stack_run = Some(run);
+                if push {
+                    let esp = self.register(4);
+                    self.b.get(esp).i32(4 * length as i32).op(op::SUB).set(base);
+                }
+                run
+            }
+        };
+        let j = self.at - run.from;
+        let place = if push { run.length - 1 - j } else { j };
+        Some(RunAccess { base: run.base, offset: 4 * place as u32, last: j == run.length - 1,
+            moves: 4 * run.length as i32 })
+    }
+
+    fn stack_run_length(&self, block: &Block, push: bool) -> usize {
+        let code = self.region.code(block);
+        let mut j = self.at;
+        while j < code.len() {
+            let one = &code[j];
+            if let (true, MemPlan::Window(which)) = (j > self.at, self.mem_plan) {
+                if self.plans[which].has_checks(j) {
+                    break;
+                }
+            }
+            let operand = &one.ops[0];
+            if push && one.op == CALL && operand.kind == REL {
+                j += 1;
+                break;
+            }
+            let plain = operand.is_reg(4) && operand.reg != 4
+                || push && operand.kind == IMM && operand.size == 4;
+            if one.op != if push { PUSH } else { POP } || !plain {
+                break;
+            }
+            j += 1;
+        }
+        j - self.at
     }
 
     fn arithmetic(&mut self, one: &Ins, live: bool) {
@@ -550,7 +686,8 @@ impl Emitter<'_> {
         let edges = self.layout.edges;
         let here = |entry: u32| edges.get(entry as u64) >= 0;
         let arms = entries.iter().filter(|&&entry| here(entry)).count();
-        if arms == 0 || held.address as u64 + 4 * held.count as u64 > 1 << 32 {
+        let end = if self.cfg.flat { self.cfg.ram_size as u64 } else { 1 << 32 };
+        if arms == 0 || held.address as u64 + 4 * held.count as u64 > end {
             self.nope(crate::Why::Shape, held.address);
             return;
         }
@@ -574,7 +711,7 @@ impl Emitter<'_> {
             }
             self.close();
             self.b.i32(held.address.wrapping_add(4 * i as u32) as i32);
-            self.load_guest(LOAD, self.ram_base);
+            self.load_guest(LOAD, self.cfg.ram_base);
             self.b.i32(entry as i32).op(op::EQ);
             self.open_if(name::ANY, EMPTY);
             self.jump_to(entry as u64);

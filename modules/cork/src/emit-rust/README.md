@@ -1,0 +1,45 @@
+# The emitter in Rust
+
+A trial ([roadmap/rust-emitter.md](../../../../roadmap/rust-emitter.md)): the 32-bit emitter as one
+wasm module beside the JavaScript one, which stays the reference. It gives the same bytes or says
+why a region is not its own; nothing in between.
+
+JavaScript forms a region and opens the module; `emit-rust-regions.js` offers the region to the
+Rust (`emit_formed` of `lib.rs`), which answers function bodies for the same module, or a reason
+and the JavaScript emits it.
+
+| File | What it is |
+| --- | --- |
+| `arena.rs` | the room every table is taken from: `T` and `Vek` are copied handles, not owners |
+| `body.rs` | a function's bytes, with the peepholes of `Body` in `wasm/encoder.js` |
+| `config.rs` | what a module is emitted under: the options and the addresses, as words |
+| `decode.rs`, `tables.rs` | the decoder; its tables are generated from `decode/table.js` |
+| `form.rs`, `edges.rs` | a region as told or formed, copies of callees, edges and loops |
+| `plan.rs`, `memory.rs` | which accesses are tested together, and an access |
+| `region.rs` | the function around the instructions: entries, exits, state, calls |
+| `integer.rs`, `flags.rs` | the integer instructions |
+
+## Adding a layer
+
+A layer is the instructions of one JavaScript file (`x87.js`, `simd.js`, ...).
+
+1. Its operations are a list of its own in `LAYERS` of `scripts/build-emit-rust.mjs`. `tables.rs`
+   then has the range their numbers lie in, by the layer's name in capitals.
+2. Its code is a file of its own, `impl Emitter<'_>`, called from one arm of `emit_instruction`
+   (`integer.rs`) for its range, with the instruction and whether its flags are read.
+3. What it cannot do yet it refuses while the region is read (`outside` of `form.rs`) or as it is
+   met (`nope`): the region is then the JavaScript's, and the reason is counted.
+4. A state of its own over the region is one field of `Emitter`; where `region.js` asks it
+   something (an entry, an edge, an exit, a call that came back), `region.rs` calls it at the same
+   place.
+5. A table is taken from the arena, never from a `static`; there is no allocator and no crate.
+
+`node modules/cork/scripts/build-emit-rust.mjs` builds it, with the compiler it names. The bytes
+are committed: after a merge, build again rather than merge them.
+
+## The gates
+
+- `emit-rust.itest.js`: whole modules, the corpus and seeded integer programs.
+- `emit-rust-regions.itest.js`: batches as a translator emits them, under each option set.
+- `tools/checks/emit-digest.mjs --rust --check`: the kept digest with the Rust asked first, and
+  what it left, by the reason. That count is the order of the work.

@@ -8,7 +8,8 @@
 //! module, with nothing done in JavaScript in between.
 //!
 //! A trial of the emitter written in Rust: it forms, lays out, plans and emits a region as
-//! `region.js` and `emit/` do under their plainest options, byte for byte. A region with an
+//! `region.js` and `emit/` do, byte for byte: whole (`emit`), under the plainest options, or one
+//! JavaScript formed (`emit_formed`), under those a run uses (`config.rs`). A region with an
 //! instruction or a shape outside the slice is answered as not its own, with the reason.
 //!
 //! It runs in the guest's own memory, its statics, its stack and its tables' room where it is
@@ -19,6 +20,7 @@
 
 mod arena;
 mod body;
+mod config;
 mod decode;
 mod edges;
 mod flags;
@@ -62,9 +64,41 @@ pub enum Why {
 
 /// The answer's words, which JavaScript reads: why, the operation or the place it was refused
 /// at, the module's place and length, then the summary.
-const ANSWER: usize = 32;
+const ANSWER: usize = 34;
 static mut OUT: [u32; ANSWER] = [0; ANSWER];
 static mut ARENA: Arena = Arena::new();
+
+/// What a module is emitted under, where JavaScript writes it.
+static mut CONFIG: [u32; config::WORDS] = [0; config::WORDS];
+
+/// Where the words of a module's configuration go.
+#[no_mangle]
+pub extern "C" fn config_at() -> *mut u32 {
+    addr_of_mut!(CONFIG) as *mut u32
+}
+
+/// Readies the room for a region JavaScript formed: `words` that tell it, then `bytes` of its
+/// code. Answers where they go.
+#[no_mangle]
+pub extern "C" fn input(words: usize, bytes: usize) -> *mut u8 {
+    let arena = unsafe { &mut *addr_of_mut!(ARENA) };
+    arena.clear();
+    arena.room::<u32>(words + bytes.div_ceil(4)).address() as *mut u8
+}
+
+/// Emits the region put in at `at` (`input`) under the configuration's words; answers `Why`.
+/// `copies`: with the function of its loops' blocks.
+#[no_mangle]
+pub extern "C" fn emit_formed(at: *mut u8, words: usize, bytes: usize, copies: u32) -> u32 {
+    let (arena, out) = unsafe { (&mut *addr_of_mut!(ARENA), &mut *addr_of_mut!(OUT)) };
+    let config = config::Config::of(unsafe { &*addr_of!(CONFIG) });
+    let told = T::over(at as *mut u32, words);
+    let code = T::over(unsafe { at.add(4 * words) }, bytes);
+    let (why, detail) = region::translate_formed(arena, config, told, code, copies != 0, out);
+    out[0] = why as u32;
+    out[1] = detail;
+    out[0]
+}
 
 /// Gives the emitter the room its tables are taken from.
 #[no_mangle]

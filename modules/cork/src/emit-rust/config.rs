@@ -1,0 +1,102 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+//! config - what a module is emitted under (`prepareModule` of `emit/region.js`): how it reaches
+//! the guest's memory and the state, and the functions it calls. JavaScript writes the words.
+
+use crate::module::IMPORTED;
+
+/// The words, in the order `emit-rust-regions.js` writes them.
+pub const WORDS: usize = 22;
+
+#[derive(Clone, Copy)]
+pub struct Config {
+    /// Flat code over one run of frames; else each access goes by the frame table.
+    pub flat: bool,
+    /// A transfer finds the next region by the entry hash, a call is a wasm call that returns.
+    pub hash: bool,
+    /// Accesses by the stack pointer go untested while it is on the thread's stack.
+    pub loose: bool,
+    /// The table's code in a process of one run: the window's helper reads the table too.
+    pub by_table: bool,
+    /// The state and the tables lie where the instance is told, the pages' flags in a range
+    /// a parameter places.
+    pub placed: bool,
+    /// The stack's frame, and the fixed ones, are not assumed.
+    pub stack_rebased: bool,
+    pub fixed_loose: bool,
+    pub ram_base: u32,
+    pub ram_size: u32,
+    pub page_flags: u32,
+    pub mmu: u32,
+    pub used: u32,
+    /// The span stores into code reached, from where the tables begin.
+    pub stale: u32,
+    /// The state block, from where the state begins.
+    pub state: u32,
+    pub run_top: u32,
+    pub state_global: u32,
+    pub tables_global: u32,
+    /// The page flags no access is let through with.
+    pub shut: i32,
+    /// The global every region sets as it is entered.
+    pub entered: u32,
+    /// The functions called, and the first of this region's.
+    pub materialise: u32,
+    pub code_hit: u32,
+    pub span_hit: u32,
+    pub window_hit: u32,
+    pub transfer: u32,
+    pub guest_call: u32,
+    /// The call that notes where it went, and where notes go in the state block, or 0.
+    pub sampled_call: u32,
+    pub profile: u32,
+    pub first: u32,
+}
+
+const TABLES: u32 = 65536;
+
+impl Config {
+    /// A module of its own under the plainest options, `ram_size` bytes of guest memory in it.
+    pub fn plain(ram_size: u32) -> Self {
+        let tables = TABLES + ram_size;
+        let mmu = tables + (3 << 20) + (1 << 18);
+        Config {
+            flat: false, hash: false, loose: false, by_table: false, placed: false,
+            stack_rebased: false, fixed_loose: false, ram_base: TABLES, ram_size,
+            page_flags: tables, mmu, used: tables + (3 << 20), stale: mmu + (3 << 17), state: 0,
+            run_top: 0, state_global: 0, tables_global: 0, shut: 1, entered: 0,
+            materialise: 9, code_hit: 13,
+            span_hit: 17, window_hit: 18, transfer: 0, guest_call: 0, sampled_call: 0,
+            profile: 0, first: IMPORTED,
+        }
+    }
+
+    pub fn of(words: &[u32; WORDS]) -> Self {
+        let flag = |bit: u32| words[0] >> bit & 1 != 0;
+        Config {
+            flat: flag(0), hash: flag(1), loose: flag(2), by_table: flag(3), placed: flag(4),
+            stack_rebased: flag(5), fixed_loose: flag(6),
+            ram_base: words[1], ram_size: words[2], page_flags: words[3], mmu: words[4],
+            used: words[5], stale: words[6], state: words[7], run_top: words[8],
+            state_global: words[9], tables_global: words[10], materialise: words[11],
+            code_hit: words[12], span_hit: words[13], window_hit: words[14],
+            transfer: words[15], guest_call: words[16], first: words[17],
+            shut: words[18] as i32, entered: words[19], sampled_call: words[20],
+            profile: words[21],
+        }
+    }
+
+    /// A guest register's local: a placed function's parameter for ebx carries the range.
+    pub fn register(&self, r: u32) -> u32 {
+        if self.placed && r == 3 { 40 } else { 2 + r }
+    }
+
+    /// Whether a transfer carries the register in a parameter.
+    pub fn carried(&self, r: u32) -> bool {
+        r < 4 - self.placed as u32
+    }
+}

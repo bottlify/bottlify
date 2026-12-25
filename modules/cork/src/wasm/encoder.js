@@ -250,6 +250,8 @@ const SAID_IN_BODY = [];
 /** Of a body that calls nothing and hints at nothing, or one that came as bytes.
  * @type {number[]} */
 const NOWHERE = [];
+/** The hints of a body that has its own. */
+export const NONE_WRITTEN = NOWHERE;
 /** Lists for where calls are written and hints are, given back by the bodies and modules done
  * with: what is past their count is stale. */
 const SPARE_LISTS = /** @type {number[][]} */ ([]);
@@ -1744,6 +1746,11 @@ export class ModuleBuilder {
         this.imports.push([...name(module), ...name(field), 0x01, ValType.funcref, 0x00,
             ...leb128u(min)]);
         return 0;
+    }
+
+    /** The index the next function gets. */
+    get nextFunction(){
+        return this.importedFunctions + this.functions.length;
     }
 
     /**

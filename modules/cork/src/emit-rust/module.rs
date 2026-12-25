@@ -10,10 +10,6 @@
 use crate::arena::{Arena, Vek, T};
 use crate::body::{leb_length, Body, F64, I32};
 
-pub const MATERIALISE: u32 = 9;
-pub const CODE_HIT: u32 = 13;
-pub const SPAN_HIT: u32 = 17;
-pub const WINDOW_HIT: u32 = 18;
 /// The functions a region's module may import, `env`'s: a name and its type.
 const IMPORTS: [(&str, u8); 20] = [
     ("rdtsc", 0), ("sin", 1), ("cos", 1), ("tan", 1), ("atan2", 2), ("exp2m1", 1), ("log2", 1),
@@ -40,14 +36,18 @@ const TYPES: [(&[u8], &[u8]); 14] = [
 ];
 
 #[derive(Clone, Copy)]
-struct Function {
-    declared: T<u8>,
-    body: Body,
+pub struct Function {
+    /// Its locals, as the module declares them.
+    pub declared: T<u8>,
+    pub body: Body,
 }
+
+/// The functions a module of its own has before the region's.
+pub const IMPORTED: u32 = IMPORTS.len() as u32;
 
 pub struct Module {
     /// A loop's copies, then the region.
-    functions: Vek<Function>,
+    pub functions: Vek<Function>,
 }
 
 impl Module {
@@ -55,8 +55,8 @@ impl Module {
         Module { functions: arena.list(2) }
     }
 
-    /// Takes a function's code and its locals' types; answers its index.
-    pub fn function(&mut self, arena: &mut Arena, locals: &[u8], mut body: Body) -> u32 {
+    /// Takes a function's code and its locals' types.
+    pub fn function(&mut self, arena: &mut Arena, locals: &[u8], mut body: Body) {
         body.byte(0x0b);
         let mut out = Body::over(arena.room(6 * locals.len() + 5));
         out.u32(locals.chunk_by(|a, b| a == b).count() as u32);
@@ -64,7 +64,7 @@ impl Module {
             out.u32(run.len() as u32).byte(run[0]);
         }
         let declared = out.bytes.part(0, out.size);
-        (IMPORTS.len() + self.functions.push(Function { declared, body })) as u32
+        self.functions.push(Function { declared, body });
     }
 
     /// The module's bytes, `region` exported.

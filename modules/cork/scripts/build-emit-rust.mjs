@@ -30,10 +30,17 @@ const LICENSE = ['/*', ' * Copyright © 2026 Bottlify Project',
     ' * Licensed under the Mozilla Public License, version 2.0',
     ' * See LICENSE for details', ' */', ''];
 
-/** The operations the Rust emits; any other is answered as not its own. */
-export const MINE = ['add', 'or', 'adc', 'sbb', 'and', 'sub', 'xor', 'cmp', 'test', 'mov', 'movzx',
-    'movsx', 'lea', 'inc', 'dec', 'not', 'neg', 'shl', 'sal', 'shr', 'sar', 'imul', 'push', 'pop',
-    'nop', 'call', 'ret', 'jmp', 'hlt', 'jcc'];
+/** The compiler the committed bytes come from: another one's are other bytes for the same code. */
+const RUSTC = '1.100.1';
+
+/** The operations the Rust emits, by the file that lowers them, any other answered as not its
+ * own. A layer adds its own list; `tables.rs` gives each layer the range its numbers lie in. */
+const LAYERS = {
+    integer: ['add', 'or', 'adc', 'sbb', 'and', 'sub', 'xor', 'cmp', 'test', 'mov', 'movzx',
+        'movsx', 'lea', 'inc', 'dec', 'not', 'neg', 'shl', 'sal', 'shr', 'sar', 'imul', 'push',
+        'pop', 'nop', 'call', 'ret', 'jmp', 'hlt', 'jcc'],
+};
+export const MINE = Object.values(LAYERS).flat();
 /** Those the decoder names for the flow of a leaf it only looks through. */
 const FLOW = ['loop'];
 const CONDITIONAL = new Set(table.CONDITIONS.map(cc=>`j${cc}`));
@@ -209,6 +216,9 @@ export function tablesOf(){
         '}',
         '',
         ...[...MINE, ...FLOW].map((name, at)=>`pub const ${name.toUpperCase()}: u16 = ${at};`),
+        ...Object.entries(LAYERS).slice(1).map(([name, ops])=>`pub const ${name.toUpperCase()}: `
+            + `core::ops::Range<u16> = ${MINE.indexOf(ops[0])}..${
+                MINE.indexOf(ops[0]) + ops.length};`),
         `/// The operations below this one are emitted here.\npub const MINE: u16 = ${MINE.length};`,
         '',
         `pub static ENTRIES: [Entry; ${entries.length}] = [\n${entries.join('\n')}\n];\n`,
@@ -277,6 +287,11 @@ function build(){
     {
         return;
     }
+    const compiler = execFileSync('rustc', ['--version']).toString().trim();
+    if (compiler.split(' ')[1] !== RUSTC)
+    {
+        throw new Error(`build-emit-rust: the bytes are rustc ${RUSTC}'s, not ${compiler}'s`);
+    }
     const dir = mkdtempSync(join(tmpdir(), 'emit-rust-'));
     try
     {
@@ -293,7 +308,6 @@ function build(){
             fileURLToPath(new URL('lib.rs', SOURCES))], { stdio: 'inherit' });
         const bytes = readFileSync(out);
         const { statics, places } = placeOf(bytes);
-        const compiler = execFileSync('rustc', ['--version']).toString().trim();
         const base64 = bytes.toString('base64');
         const lines = [];
         for (let at = 0; at < base64.length; at += 88)
@@ -315,7 +329,10 @@ function build(){
             `export const STATICS = ${statics}, TABLE = ${places};`,
             '',
             '/** The operations by the number a refusal names one with. */',
-            `export const OPERATIONS = '${names.join(' ')}'.split(' ');`,
+            'export const OPERATIONS = [',
+            ...Array.from({ length: Math.ceil(names.length / 6) }, (_, row)=>`    ${names
+                .slice(6 * row, 6 * row + 6).map(name=>`'${name}'`).join(', ')},`),
+            '];',
             '',
             '/** The module, base64. */',
             'export const MODULE_BASE64 = [',

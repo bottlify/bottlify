@@ -1503,6 +1503,17 @@ const tabled = context=>{
     return made;
 };
 
+/** Another emitter, which answers null for a region it leaves.
+ * @typedef {(context: ModuleContext, region: import('../region.js').Region, options: any)
+ *     => Translation | null} Emitter */
+/** The one this thread asks first. @type {Emitter | null} */
+let askedFirst = null;
+
+/** @param {Emitter | null} emitter */
+export function emitFirstBy(emitter){
+    askedFirst = emitter;
+}
+
 /**
  * Adds a region's function to the module.
  *
@@ -1520,6 +1531,11 @@ const tabled = context=>{
  * @returns {Translation}
  */
 export function emitRegion(context, region, options = {}){
+    const made = askedFirst === null ? null : askedFirst(context, region, options);
+    if (made !== null)
+    {
+        return made;
+    }
     openTables();
     try
     {

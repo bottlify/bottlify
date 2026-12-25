@@ -120,8 +120,24 @@ pub struct Body {
     leap_depth: u32,
     pub depth: u32,
     touched: T<u64>,
+    /// What the block being written writes, and what it reads before it writes it: a word of
+    /// the emitter's each, or none. `must` is what every way through the segment writes.
+    pub written: T<Locals>,
+    pub exposed: T<Locals>,
+    pub must: Locals,
+    /// The depth at which a write is on every way, or `NOWHERE` outside a segment.
+    pub must_depth: u32,
+    /// Reads where the process's range lies.
+    pub ranged: bool,
     pub hints: Vek<u32>,
     pub calls: Vek<u32>,
+}
+
+/// A set of a function's first locals: those with a place in the state block are among them.
+pub type Locals = u128;
+
+pub fn bit(local: u32) -> Locals {
+    if local < Locals::BITS { 1 << local } else { 0 }
 }
 
 /// No place in a body.
@@ -133,7 +149,8 @@ impl Body {
             bytes: T::none(), size: 0, span_start: 0, span_hint: 0, span_call: 0,
             set_end: NOWHERE, set_local: 0, set_constant: None, constant_end: NOWHERE,
             constant: None, push_at: 0, push_end: NOWHERE, if_end: NOWHERE, leap_end: NOWHERE,
-            leap_depth: 0, depth: 0, touched: T::none(), hints: Vek::none(), calls: Vek::none(),
+            leap_depth: 0, depth: 0, touched: T::none(), written: T::none(), exposed: T::none(),
+            must: 0, must_depth: u32::MAX, ranged: false, hints: Vek::none(), calls: Vek::none(),
         }
     }
 
@@ -173,6 +190,16 @@ impl Body {
     #[inline(always)]
     pub fn touch(&mut self, local: u32, how: u64) {
         self.touched[local >> 5] |= how << ((local & 31) * 2);
+        if how == 3 {
+            if self.written.len() > 0 {
+                self.written[0] |= bit(local);
+            }
+            if self.depth == self.must_depth {
+                self.must |= bit(local);
+            }
+        } else if self.must_depth != u32::MAX && self.must & bit(local) == 0 {
+            self.exposed[0] |= bit(local);
+        }
     }
 
     pub fn unlikely(&mut self) -> &mut Self {
@@ -232,6 +259,7 @@ impl Body {
             source.span_call += 1;
         }
         source.span_start = end;
+        self.ranged |= source.ranged;
         self.place();
         self.constant_end = NOWHERE;
     }
@@ -350,6 +378,15 @@ impl Body {
         self.constant_end = NOWHERE;
         self.push_end = NOWHERE;
         (out, count)
+    }
+
+    /// The value of a global.
+    pub fn global_get(&mut self, global: u32) -> &mut Self {
+        self.byte(0x23).u32(global)
+    }
+
+    pub fn leave(&mut self) -> &mut Self {
+        self.byte(0x0f)
     }
 
     pub fn global_set(&mut self, global: u32) -> &mut Self {

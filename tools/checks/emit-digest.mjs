@@ -10,11 +10,12 @@
  * change that also raises CACHE_VERSION.
  *
  *     node tools/checks/emit-digest.mjs [--check | --write] [--regions N] [--sequences N]
- *         [--list FILE]
+ *         [--list FILE] [--rust]
  *   --check        fail unless the digest is the one `emit-digest.json` keeps (the gate)
  *   --write        keep this digest in `emit-digest.json`
  *   --regions N    regions formed from each image (default 80)
  *   --sequences N  seeded sequences (default 400)
+ *   --rust         the regions the trial emitter in Rust takes by it, the rest by the JavaScript
  *   --list FILE    each module's name and its own digest, one a line
  */
 
@@ -25,6 +26,16 @@ import { placeTestWorkspace } from '../../modules/cork/src/testing/workspace.fix
 import { corpus, OPTIONS, RUN_OPTIONS } from '../lib/emit-corpus.mjs';
 
 await placeTestWorkspace();
+/** With --rust the trial emitter in Rust is asked first: the same digest. */
+const told = process.argv.includes('--rust') ? await byRust() : null;
+async function byRust(){
+    const [{ emitByRust }, { PLACE_BYTES }] = await Promise.all([
+        import('../../modules/cork/src/emit-rust-regions.js'),
+        import('../../modules/cork/src/emit-rust.js')]);
+    const pages = Math.ceil(PLACE_BYTES / 65536) + 1;
+    return emitByRust(new WebAssembly.Memory({ initial: pages, maximum: pages, shared: true }),
+        1024);
+}
 
 const args = process.argv.slice(2);
 /** @param {string} name */
@@ -74,6 +85,11 @@ if (listPath)
     writeFileSync(listPath, `${lines.join('\n')}\n`);
 }
 const found = { digest: digest.digest('hex'), modules, bytes };
+if (told !== null)
+{
+    console.log(`by the Rust: ${told.taken} of ${modules}; left: ${[...told.left]
+        .sort((a, b)=>b[1] - a[1]).map(([why, times])=>`${why} ${times}`).join(', ')}`);
+}
 console.log(`emit digest ${found.digest} over ${modules} modules, ${bytes} bytes`);
 if (args.includes('--write'))
 {

@@ -44,6 +44,8 @@ pub enum Kind {
     Indirect,
     Ret,
     Hlt,
+    /// Where forming stopped: the code goes on past it.
+    Cut,
 }
 
 /// A block's way out: its targets lie in the region's list, its switch's table by its number.
@@ -52,10 +54,21 @@ pub struct Exit {
     pub kind: Kind,
     /// Its last instruction is a call through a register or memory.
     pub calls: bool,
+    /// Its targets are callees the run was seen to go to.
+    pub predicted: bool,
+    /// Sampled enough: noted no more.
+    pub quiet: bool,
+    /// By a target's place, those left as cold code.
+    pub cold: u8,
     pub table: u8,
     pub count: u16,
     pub first: u32,
     pub next: u64,
+}
+
+impl Exit {
+    pub const NONE: Self = Exit { kind: Kind::None, calls: false, predicted: false, quiet: false,
+        cold: 0, table: 0, count: 0, first: 0, next: 0 };
 }
 
 #[derive(Clone, Copy)]
@@ -115,8 +128,8 @@ impl Region {
     }
 
     /// The addresses of the callee a block's call has in the region.
-    fn callees(&self, block: &Block) -> &[u64] {
-        if block.exit.kind == Kind::Call { self.targets(block) } else { &[] }
+    pub fn callees(&self, block: &Block) -> &[u64] {
+        if block.exit.kind == Kind::Call || block.exit.predicted { self.targets(block) } else { &[] }
     }
 
     /// The ways on from a block without leaving its function.
@@ -274,7 +287,7 @@ impl Former {
         let first = self.targets.n as u32;
         self.targets.push(0);
         self.targets.push(0);
-        self.exits.push(Exit { kind: Kind::None, calls: false, table: 0, count: 0, first, next: 0 })
+        self.exits.push(Exit { kind: Kind::None, first, ..Exit::NONE })
             as u32
     }
 
@@ -826,6 +839,99 @@ pub fn form(arena: &mut Arena, code: T<u8>, at: u32, entry: u32) -> Result<Regio
     })
 }
 
+/// A region JavaScript formed, from the words that tell it - the entry, how many blocks, and
+/// each: its start and end, its exit's kind and next, its targets, its switch - and the code of
+/// its blocks, one after another. The instructions are decoded here.
+pub fn read_formed(arena: &mut Arena, words: T<u32>, code: T<u8>) -> Result<Region, (Why, u32)> {
+    let mut at = 0;
+    let mut next = || {
+        at += 1;
+        words[at - 1]
+    };
+    let entry = next();
+    let count = next() as usize;
+    let mut blocks: T<Block> = arena.room(count);
+    let mut ins: Vek<Ins> = arena.list(code.len() + 1);
+    let mut targets: Vek<u64> = arena.list(words.len() + count * SITE_BLOCKS as usize + 64);
+    let mut tables: Vek<Table> = arena.list(64);
+    let mut table_entries: Vek<u32> = arena.list(words.len());
+    let mut from = 0;
+    for k in 0..count {
+        let (start, end) = (next(), next());
+        let first = ins.n as u32;
+        let mut eip = start;
+        while eip != end {
+            let read = &mut |address: u32| {
+                let offset = address.wrapping_sub(start) as usize + from;
+                if offset < code.len() { code[offset] } else { 0xf4 }
+            };
+            let Decoded::One(one) = decode(read, eip) else {
+                return Err((Why::Undecodable, eip));
+            };
+            if one.op >= MINE || one.odd {
+                return Err((Why::Operation, one.op as u32));
+            }
+            if outside(&one) {
+                return Err((Why::Form, one.op as u32));
+            }
+            eip = one.next();
+            if eip.wrapping_sub(start) > end.wrapping_sub(start) {
+                return Err((Why::Forming, one.eip));
+            }
+            ins.push(one);
+        }
+        from += end.wrapping_sub(start) as usize;
+        let told = next();
+        let kind = match told & 0xff {
+            1 => Kind::Fallthrough,
+            2 => Kind::Jcc,
+            3 => Kind::Jump,
+            4 => Kind::Call,
+            5 => Kind::Indirect,
+            6 => Kind::Ret,
+            7 => Kind::Hlt,
+            8 => Kind::Cut,
+            _ => return Err((Why::Forming, start)),
+        };
+        let after = next();
+        let held = next();
+        let place = targets.n as u32;
+        for _ in 0..held {
+            targets.push(next() as u64);
+        }
+        let entries = next();
+        let mut table = 0;
+        if entries > 0 {
+            if tables.n == tables.t.len() {
+                return Err((Why::Room, start));
+            }
+            let (index, address) = (next() as u8, next());
+            let first = table_entries.n as u32;
+            for _ in 0..entries {
+                table_entries.push(next());
+            }
+            table = tables.push(Table { index, address, first, count: entries }) as u8 + 1;
+        }
+        let calls = ins.n as u32 > first && ins[ins.n - 1].op == CALL;
+        blocks[k] = Block {
+            start: start as u64, end: end as u64, first, count: ins.n as u32 - first,
+            exit: Exit { kind, calls, predicted: told & PREDICTED != 0, quiet: told & QUIET != 0,
+                cold: (told >> 16) as u8, table, count: held as u16, first: place,
+                next: after as u64 },
+        };
+        if blocks[k].count == 0 {
+            return Err((Why::Forming, start));
+        }
+    }
+    Ok(Region { entry, blocks, ins, targets, tables, table_entries, bytes: code.len(), full: false,
+        hash: [0; 2], pages: Vek::none(), reads: Vek::none(), granted: Vek::none(),
+        sources: Vek::none(), source_bytes: T::none() })
+}
+
+/// Beside an exit's kind: what the run was seen to do there.
+const PREDICTED: u32 = 0x100;
+const QUIET: u32 = 0x200;
+
 /// A callee that several calls share, given a copy of its own at a loop's call.
 struct Siting {
     region: Region,
@@ -890,18 +996,18 @@ impl Siting {
             for at in 0..count {
                 let size = self.looped[at];
                 let block = self.region.blocks[at];
-                if size == 0 || self.region.callees(&block).is_empty() {
-                    continue;
-                }
-                let callee = self.callee_of(&block, 0);
-                if callee < 0 || self.sharing[callee] != 1 {
-                    continue;
-                }
-                let body = self.body_of(callee);
-                for b in 0..count {
-                    if self.holds(body, b) && (self.looped[b] == 0 || self.looped[b] > size) {
-                        self.looped[b] = size;
-                        changed = true;
+                let calls = if size > 0 { self.region.callees(&block).len() } else { 0 };
+                for k in 0..calls {
+                    let callee = self.callee_of(&block, k);
+                    if callee < 0 || self.sharing[callee] != 1 {
+                        continue;
+                    }
+                    let body = self.body_of(callee);
+                    for b in 0..count {
+                        if self.holds(body, b) && (self.looped[b] == 0 || self.looped[b] > size) {
+                            self.looped[b] = size;
+                            changed = true;
+                        }
                     }
                 }
             }
@@ -922,21 +1028,21 @@ impl Siting {
                 return -1;
             }
             self.size += 1;
-            if self.region.callees(&block).is_empty() {
-                continue;
+            for k in 0..self.region.callees(&block).len() {
+                let inner = self.callee_of(&block, k);
+                if inner < 0 {
+                    continue;
+                }
+                if self.holds(body, inner as usize)
+                    || self.above.items()[..deep].contains(&inner) {
+                    return -1;
+                }
+                let more = self.parts(inner, deep + 1);
+                if more < 0 {
+                    return -1;
+                }
+                out += more;
             }
-            let inner = self.callee_of(&block, 0);
-            if inner < 0 {
-                continue;
-            }
-            if self.holds(body, inner as usize) || self.above.items()[..deep].contains(&inner) {
-                return -1;
-            }
-            let more = self.parts(inner, deep + 1);
-            if more < 0 {
-                return -1;
-            }
-            out += more;
         }
         out
     }
@@ -1030,24 +1136,35 @@ pub fn sited(arena: &mut Arena, region: &Region, index: Index) -> Region {
     blocks.n = count;
     for &at in sites.items() {
         let site = region.blocks[at];
-        let callee = s.callee_of(&site, 0);
-        if callee < 0 || s.sharing[callee] == 1 {
-            continue;
+        for k in 0..region.callees(&site).len() {
+            let callee = s.callee_of(&site, k);
+            if callee < 0 || s.sharing[callee] == 1 {
+                continue;
+            }
+            let body = s.body_of(callee);
+            if s.holds(body, at as usize) {
+                continue;
+            }
+            s.size = 0;
+            let parts = s.parts(callee, 0);
+            if parts < 0 || s.size > room || s.copies + parts as u64 > SITES {
+                continue;
+            }
+            room -= s.size;
+            s.sharing[callee] -= 1;
+            // The site's own list of targets, made with its first copy.
+            if blocks[at].exit.first == site.exit.first {
+                let first = s.region.targets.n as u32;
+                for &target in region.targets(&site) {
+                    s.region.targets.push(target);
+                }
+                blocks[at].exit.first = first;
+            }
+            let own = region.blocks[callee].start;
+            let from = blocks[at].exit.first as usize;
+            let place = (from..).find(|&place| s.region.targets[place] == own).unwrap_or(from);
+            s.region.targets[place] = s.copy(callee, &mut blocks);
         }
-        let body = s.body_of(callee);
-        if s.holds(body, at as usize) {
-            continue;
-        }
-        s.size = 0;
-        let parts = s.parts(callee, 0);
-        if parts < 0 || s.size > room || s.copies + parts as u64 > SITES {
-            continue;
-        }
-        room -= s.size;
-        s.sharing[callee] -= 1;
-        let target = s.copy(callee, &mut blocks);
-        let first = s.region.targets.push(target);
-        blocks[at].exit.first = first as u32;
     }
     if blocks.n == count {
         return *region;

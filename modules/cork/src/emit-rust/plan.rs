@@ -271,6 +271,13 @@ pub struct Row {
     pub moved: [i64; 2],
 }
 
+impl Row {
+    /// Its low end by the registers as they are where it is tested.
+    pub fn start(&self) -> i64 {
+        self.low - self.moved[0] - self.moved[1] * (self.form >> 10 & 15) as i64
+    }
+}
+
 /// Bytes stored to, or (`child`) another window's spans moved by `low`.
 #[derive(Clone, Copy)]
 pub struct Span {
@@ -363,6 +370,12 @@ impl WindowPlan {
         for id in 1..=self.count {
             self.rows.at_mut(id).local = 0;
         }
+    }
+
+    /// A window by the stack pointer alone.
+    pub fn loose_stack(&self, id: i32) -> bool {
+        let form = |id: i32| self.row(id).form & 1023;
+        form(id) == 5 && form(self.row(id).origin) == 5
     }
 
     pub fn row(&self, id: i32) -> &Row {

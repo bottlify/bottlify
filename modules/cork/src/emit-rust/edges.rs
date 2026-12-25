@@ -123,7 +123,7 @@ pub fn returns_of(arena: &mut Arena, region: &Region, index: &Index) -> Returns 
     for caller in 0..count {
         let block = &blocks[caller];
         let next = block.exit.next;
-        if index.get(next) < 0 || block.exit.kind != Kind::Call {
+        if index.get(next) < 0 {
             continue;
         }
         let mark = caller as i32 + 1;
@@ -137,7 +137,7 @@ pub fn returns_of(arena: &mut Arena, region: &Region, index: &Index) -> Returns 
                 *left += 1;
             }
         };
-        for &target in region.targets(block) {
+        for &target in region.callees(block) {
             queue(target, &mut left);
         }
         while left > 0 {
@@ -155,7 +155,7 @@ pub fn returns_of(arena: &mut Arena, region: &Region, index: &Index) -> Returns 
                 }
             }
             if if goes { on.exit.kind != Kind::Jump }
-                else { on.exit.kind == Kind::Call && on.exit.count > 0 } {
+                else { !region.callees(on).is_empty() } {
                 queue(on.exit.next, &mut left);
             }
         }
@@ -178,7 +178,10 @@ pub struct Edges {
 }
 
 impl Edges {
-    pub fn over(arena: &mut Arena, region: &Region, original: Index, returns: &Returns) -> Self {
+    /// `call_return`: a call that leaves the region comes back to the block after it.
+    pub fn over(arena: &mut Arena, region: &Region, original: Index, returns: &Returns,
+        call_return: bool) -> Self
+    {
         let blocks = region.blocks;
         let count = blocks.len();
         let mut bound = 0;
@@ -210,7 +213,9 @@ impl Edges {
             let falls = branch || kind == Kind::Fallthrough;
             let direct = falls || kind == Kind::Jump;
             let table = block.exit.table;
-            let jumps = direct || kind == Kind::Call || kind == Kind::Indirect && table > 0;
+            let away = call_return && calls_out(region, block, &original);
+            let jumps = direct || kind == Kind::Call || away 
+                || kind == Kind::Indirect && (table > 0 || block.exit.predicted);
             out.exposed[i] = !direct as u8;
             for (k, &target) in region.targets(block).iter().enumerate() {
                 let mut uses = TEST;
@@ -229,7 +234,7 @@ impl Edges {
                 end = out.add(i, end, target, uses);
             }
             let mut uses = TEST;
-            if branch {
+            if branch || away {
                 uses |= JUMP;
             }
             if falls {
@@ -337,6 +342,16 @@ impl Edges {
     }
 }
 
+/// Whether a block ends in a call to code outside the region.
+pub fn calls_out(region: &Region, block: &Block, index: &Index) -> bool {
+    match block.exit.kind {
+        Kind::Call => index.get(region.targets(block)[0]) < 0,
+        Kind::Indirect => block.exit.calls && block.exit.table == 0
+            && !block.exit.predicted,
+        _ => false,
+    }
+}
+
 /// How a region's blocks are laid out.
 #[derive(Clone, Copy)]
 pub struct Layout {
@@ -349,7 +364,7 @@ pub struct Layout {
 }
 
 /// Lays the blocks out in the order of the control flow, each loop's together.
-pub fn lay_out(arena: &mut Arena, region: &Region, edges: Edges) -> Layout {
+pub fn lay_out(arena: &mut Arena, region: &Region, edges: Edges, call_return: bool) -> Layout {
     let count = region.blocks.len();
     let mut out = Layout {
         edges, loops: arena.table(count, -1), looped: false, reordered: false,
@@ -363,11 +378,9 @@ pub fn lay_out(arena: &mut Arena, region: &Region, edges: Edges) -> Layout {
         if block.start >= SITE {
             continue;
         }
-        let leaves = match block.exit.kind {
-            Kind::Call => edges.original.get(region.targets(block)[0]) < 0,
-            Kind::Indirect => block.exit.calls,
-            _ => false,
-        };
+        let leaves = !call_return && calls_out(region, block, &edges.original)
+            || block.exit.predicted
+                && region.targets(block).iter().all(|&to| edges.original.get(to) < 0);
         let back = if leaves { edges.original.get(block.exit.next) } else { -1 };
         if back >= 0 && !roots.items().contains(&back) {
             roots.push(back);
