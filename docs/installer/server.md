@@ -32,8 +32,9 @@ started with, appended after the quoted image path (the `commandLine` option in
 line, set there instead of by editing the bundle.
 
 `windows`, optional, is the Windows the bottle runs under: one of `win2000`, `winxp`, `win7` and
-`win10` (the `windows` option in [`docs/core/api.md`](../core/api.md)); absent means the
-engine's default, the Windows each program was made for. Whatever starts the bottle passes it to
-`createApp`, and the install itself runs under the same one (`prefixOptions(media, { windows })`),
-since an installer acts on the Windows it finds. `publish()` refuses any other value before
+`win10` (the `windows` option in [`docs/core/api.md`](../core/api.md)); `publish()`
+writes the one the setup ran on, or a later one the program needs, where the manifest names none;
+absent means the engine's default, the Windows each program was made for. Whatever starts the
+bottle passes it to `createApp`, and the install itself runs under the same one
+(`prefixOptions(media, { windows })`), since an installer acts on the Windows it finds. `publish()` refuses any other value before
 sending anything, naming the four, as the engine would refuse it when the bottle first started.

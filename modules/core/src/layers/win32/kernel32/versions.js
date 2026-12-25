@@ -299,6 +299,38 @@ const SUPPORTED_OS_NAMES = Object.freeze({
 });
 
 /**
+ * The later of a bottle's Windows and a run's; the run's where the bottle has none.
+ *
+ * @param {WindowsName | undefined} bottle @param {WindowsName | 'auto' | undefined} run
+ * @returns {WindowsName}
+ */
+export function laterWindows(bottle, run){
+    const own = run === undefined || run === 'auto' ? DEFAULT_WINDOWS : run;
+    return bottle && windowsNumber(windowsVersion(bottle)) > windowsNumber(windowsVersion(own))
+        ? bottle : own;
+}
+
+/**
+ * The Windows a bottle's program runs on where the run names none: the bottle's, as a machine
+ * has one whatever runs on it, raised where the program does not start on it - an import it has
+ * not, a 64-bit program on one before 7. `raised` is then what it was.
+ *
+ * @param {WindowsName} bottle
+ * @param {{ bits: 32 | 64 | null, imports: ImportedNames }} program
+ * @returns {{ windows: WindowsName, because: string, raised?: WindowsName }}
+ */
+export function bottleWindows(bottle, { bits, imports }){
+    const { windows, imported } = windowsHaving(imports, bottle);
+    if (imported !== null)
+    {
+        return { windows, because: `it imports ${imported}`, raised: bottle };
+    }
+    return bits === 64 && windowsNumber(windowsVersion(bottle)) < 6
+        ? { windows: 'win7', because: 'it is 64-bit', raised: bottle }
+        : { windows, because: 'the bottle is' };
+}
+
+/**
  * Libraries no Windows before 8 has: a program that imports one does not
  * start on 7 or older (the Windows Runtime's API sets, which a Unity player
  * imports; combase, which they are; Direct3D 12).
@@ -322,14 +354,16 @@ export function windowsHaving(imports, windows){
     {
         if (NEWER_LIBRARIES.test(dll) && since < 6.2)
         {
-            [since, imported] = [6.2, dll];
+            since = 6.2;
+            imported = dll;
         }
         for (const name of names)
         {
             const from = name === null ? 0 : exportSince(dll, name);
             if (from > since)
             {
-                [since, imported] = [from, `${dll}!${name}`];
+                since = from;
+                imported = `${dll}!${name}`;
             }
         }
     }

@@ -44,6 +44,7 @@
     "./steam/redist": "./src/steam/redist.js",
     "./programs": "./src/layers/win32/programs/table.js",
     "./storage": "./src/storage.js",
+    "./windows": "./src/windows.js",
     "./frame-clock": "./src/host/frame-clock.js",
     "./sound-meter": "./src/host/sound-meter.js",
     "./jpeg": "./src/layers/media/internal/jpeg.js",

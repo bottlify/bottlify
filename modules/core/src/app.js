@@ -30,7 +30,7 @@ import {
 import { connectGraphicsWorker, lendBackend } from './layers/graphics/remote/connect.js';
 import { requireGraphicsWorker } from './host/graphics-worker.js';
 import {
-    DIR_EXPORT, imageKind, parsePe, readGuestExports, readImports,
+    DIR_EXPORT, imageKind, parsePe, readGuestExports,
 } from './layers/loader/internal/pe.js';
 import { planDependencies } from './layers/loader/internal/dependencies.js';
 import { WINDOWS_LIBRARIES } from './layers/loader/internal/windows-libraries.js';
@@ -47,9 +47,13 @@ import { listedFrom, markGuest, noteBuffer, runBuffers, watchBuffers, watchingBu
 import { KUSER, SHARED_USER_DATA, createSharedUserData, sharedPageAt }
     from './layers/win32/kernel32/shared-data.js';
 import { exportSince } from './layers/win32/common/exports-since.js';
-import { windowsFor, windowsNumber, windowsVersion } from './layers/win32/kernel32/versions.js';
+import { DEFAULT_WINDOWS, windowsNumber, windowsVersion }
+    from './layers/win32/kernel32/versions.js';
 import { graphicsChoice } from './layers/graphics/choice.js';
 
+import { savedWindows } from './layers/win32/advapi32/registry.js';
+import { normaliseSession, resolveStorage } from './storage.js';
+import { programWindows } from './windows.js';
 import { announceSteamClient } from './layers/win32/steamclient/client.js';
 import { synthesiseProcessInit, synthesiseStartRefused } from './layers/loader/internal/init.js';
 import {
@@ -94,7 +98,6 @@ import { createRunAccount } from './layers/cache/account.js';
 import { cacheSpace, ownedSpace } from './layers/cache/module.js';
 import { processesBeside } from './process/beside.js';
 import { processMemories } from './process/memories.js';
-import { compatibilityOf } from './process/image-resources.js';
 import { processSound } from './process/sound.js';
 import { classServers } from './process/servers.js';
 import { CLOCK_CREDIT_CAP_MS } from './system/guest-time.js';
@@ -3848,22 +3851,28 @@ function programImage(executable){
 }
 
 /**
- * The Windows a program runs on where the run names none (`windowsFor`): read from its
- * image, its manifest, its imports and its header; an image that is no PE (an
- * MS-DOS or 16-bit program) names none, and runs on the default.
+ * What the run's store holds, read before the machine is built, since the bottle's Windows is
+ * in it; the store then hands that same reading to who lays the volume.
  *
- * @param {Uint8Array | import('./layers/loader/internal/pe.js').FileBytes} executable
- * @returns {ReturnType<typeof windowsFor>}
+ * @param {AppOptions} options
+ * @returns {Promise<{ storage: any,
+ *     bottle: import('./layers/win32/kernel32/versions.js').WindowsName | null }>}
+ *     `bottle`: for one saved before a bottle kept its Windows, the one its registry was of;
+ *     null for one with no registry saved.
  */
-function autoWindows(executable){
-    if (imageKind(executable)?.kind !== 'pe')
-    {
-        return windowsFor({ compatibility: {}, imports: [], bits: null });
-    }
-    const image = parsePe(executable, { wide: true });
-    return windowsFor({ compatibility: compatibilityOf(executable),
-        imports: readImports(executable, image).map(({ dll, entries })=>({ dll,
-            names: entries.map(entry=>entry.name) })), bits: image.bits });
+async function bottleOf(options){
+    const storage = resolveStorage(options.storage, options.id ?? 'session');
+    /** @type {any} */
+    let held = await storage.load();
+    const { registry } = normaliseSession(held);
+    const load = async()=>{
+        const session = held ?? await storage.load();
+        held = null;
+        return session;
+    };
+    return { storage: { ...storage, load },
+        bottle: registry ? registry.windows ?? savedWindows(registry) ?? DEFAULT_WINDOWS
+            : null };
 }
 
 /**
@@ -3930,9 +3939,14 @@ function askAhead(options){
 async function startApp(options, onFailure){
     // The Windows the program was made for where the run names none, chosen once for
     // the whole run, so a process it starts runs on the same one.
-    const chosenWindows = (options.windows ?? 'auto') === 'auto'
-        ? autoWindows(options.executable)
-        : { windows: options.windows, because: 'the run names it' };
+    /** @type {{ windows: any, because: string, raised?: string }} */
+    let chosenWindows = { windows: options.windows, because: 'the run names it' };
+    if ((options.windows ?? 'auto') === 'auto')
+    {
+        const { storage, bottle } = await bottleOf(options);
+        options = { ...options, storage };
+        chosenWindows = programWindows(options.executable, bottle);
+    }
     options = { ...options, windows: chosenWindows.windows };
     // Refused before anything is built: a machine made to the wrong Windows
     // fails later somewhere that says nothing about why.

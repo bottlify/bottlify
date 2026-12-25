@@ -3553,3 +3553,16 @@ GetProcAddress did not find. The engine's own libraries reach such a function st
 (`ownAddressOf`): Visual C++ 2013's threads run on XP, over locks XP has no name for. A program whose static imports name one is not started
 (STATUS_ENTRYPOINT_NOT_FOUND), and a library that does is not loaded (ERROR_PROC_NOT_FOUND), so
 that who asked goes on without it. *2026-12-25.*
+
+**A347. A bottle's Windows is the bottle's, and a move to a later one leaves its files in place.** As a
+machine has one Windows whatever runs on it, so a bottle: the one its first program was made for,
+kept with its saved registry (`windows`; for one saved before that, the version the registry
+names). A program that does not start on it - an import it has not, 64 bits before 7 - raises it,
+and nothing lowers it; the header's version alone does not raise it. A run that names a Windows
+gets that one. Vista moved the user's folders from `Documents and Settings` to `Users`; an upgrade
+of Windows moves the files and leaves junctions under the old names. Here the files stay and the
+new names are the junctions (`process/profile-links.js`): moving one from a bundle or a saved
+session reads it whole, over the network it may be, and stopped half way parts a user's saves in
+two; and a run on XP still finds them. A folder inside another linked one has no link of its own,
+so a walk of either tree meets a file once; one of the whole disk that does not skip reparse
+points meets it twice. `GetFinalPathNameByHandle` answers the old name. *2026-12-25.*
