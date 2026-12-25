@@ -52,7 +52,7 @@ export function createTranslators(state){
     const { clock, emitLayout, formOptions, found, leaveOut, profiling, resumable, settings,
         sharedMemory, table, transfersCounted
     } = /** @type {import('./state.js').Base} */ (state);
-    const { counts, inFlight, noteHeld, noteWay, refused } = rt;
+    const { candidates, counts, noteHeld, noteWay, refused } = rt;
 
     // A run without frames has no work to hide the round trip behind.
     const workerWanted = settings.workerUrl !== undefined
@@ -126,12 +126,6 @@ export function createTranslators(state){
      * work waited - it emits nothing, and the pool took the last one back as idle. */
     const translatorDemand = ()=>rt.emittedHereMs + wanted;
     /**
-     * Count entries covered through publication. A loop met while its module
-     * compiles would otherwise be formed again by the next free worker.
-     * @type {Map<number, number>}
-     */
-    const coveredOut = new Map();
-    /**
      * Where a formed region's blocks will be entries once it is published: at
      * any top, or at its entry's where it has x87 in it -- a block whose stack
      * has another shape there is cut, and a candidate at its own top is formed
@@ -147,11 +141,12 @@ export function createTranslators(state){
         const top = usesX87(one.region) ? one.entryTop : ANY_TOP;
         return one.region.entries.map(start=>keyOf(start, top));
     };
-    /** @param {number[]} keys @returns {number[]} the keys */
+    /** Covered until they are published: a loop met while its module compiles would otherwise be
+     * formed again by the next free worker. @param {number[]} keys @returns {number[]} the keys */
     const cover = keys=>{
-        for (const key of keys)
+        for (let k = 0; k < keys.length; k++)
         {
-            coveredOut.set(key, (coveredOut.get(key) ?? 0) + 1);
+            candidates.cover(Math.floor(keys[k] / 16), keys[k] % 16);
         }
         return keys;
     };
@@ -160,15 +155,9 @@ export function createTranslators(state){
         for (let k = 0; k < (keys?.length ?? 0); k++)
         {
             const key = /** @type {number[]} */ (keys)[k];
-            const held = (coveredOut.get(key) ?? 1) - 1;
-            if (held === 0)
+            if (candidates.uncover(Math.floor(key / 16), key % 16))
             {
-                coveredOut.delete(key);
                 rt.unclaim(key);
-            }
-            else
-            {
-                coveredOut.set(key, held);
             }
         }
         noteAgain();
@@ -178,7 +167,7 @@ export function createTranslators(state){
         for (const one of again.splice(0))
         {
             const { region: { entry }, entryTop } = one;
-            if (coveredIn(coveredOut, entry, entryTop))
+            if (coveredOut(entry, entryTop))
             {
                 again.push(one);
                 continue;
@@ -202,7 +191,7 @@ export function createTranslators(state){
      */
     const askAgain = one=>{
         const key = keyOf(one.region.entry, one.entryTop);
-        inFlight.delete(key);
+        candidates.land(one.region.entry, one.entryTop);
         const times = (timesAgain.get(key) ?? 0) + 1;
         if (times <= AGAIN_MOST)
         {
@@ -212,8 +201,9 @@ export function createTranslators(state){
         }
     };
     /** Whether a region formed and not published will have an entry at an address and top.
-     * @param {Set<number> | Map<number, number>} keys @param {number} eip @param {number} top */
-    const coveredIn = (keys, eip, top)=>keys.has(keyOf(eip, ANY_TOP)) || keys.has(keyOf(eip, top));
+     * @param {number} eip @param {number} top */
+    const coveredOut = (eip, top)=>candidates.covered > 0
+        && (candidates.coversOf(eip, ANY_TOP) > 0 || candidates.coversOf(eip, top) > 0);
     /** The run the workers' workspaces are taken from: the host's, else this thread's own's. */
     const runOfWorkspace = settings.run ?? workspaceRun();
     /**
@@ -407,7 +397,7 @@ export function createTranslators(state){
                 rt.holding(), covers, data.large);
         }
         noteHeld(pending.relink ? 'a relink\'s answer' : 'a batch\'s answer', publishedAt);
-        if (coveredOut.size === 0 && !batchesOut())
+        if (candidates.covered === 0 && !batchesOut())
         {
             rt.unclaimAll();
         }
@@ -675,7 +665,6 @@ export function createTranslators(state){
         uncoverKeys,
         askAgain,
         cameOf,
-        coveredIn,
         batchRooms,
         imageScans,
         emitOptions,

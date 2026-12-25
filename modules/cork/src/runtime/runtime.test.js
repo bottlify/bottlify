@@ -17,6 +17,7 @@ import { measuredCallDepth } from './stack-probe.js';
 import { features as probeFeatures } from '../wasm/features.js';
 import { threadCpuMs } from '../../../../tools/fixtures/cpu-time.mjs';
 import { bytesPerCall } from '../../../../tools/fixtures/allocation.mjs';
+import { RowWriter } from './batch-rows.js';
 
 /** Why a test of the entry hash cannot run here. */
 const NO_TAIL_CALLS = 'this host\'s wasm has no tail calls: every region leaves for the host'
@@ -5407,8 +5408,7 @@ function doubting(m, asking = ()=>{}){
             asked.push(data);
             asking(asked.length);
             queueMicrotask(()=>answer?.({ id: data.id, batch: { module: new Uint8Array(0),
-                results: data.relink.jobs.map(()=>({ ok: false, message: 'changed' })),
-                emitMs: 0, encodeMs: 0 } }));
+                rows: failedRows(data.relink.jobs.length), emitMs: 0, encodeMs: 0 } }));
         },
         onMessage: (/** @type {(data: any) => void} */ on)=>{
             answer = on;
@@ -5417,6 +5417,17 @@ function doubting(m, asking = ()=>{}){
         terminate: ()=>{},
     });
     return asked;
+}
+
+/** An answer whose every job formed another region. @param {number} count */
+function failedRows(count){
+    const writer = new RowWriter();
+    writer.begin(count);
+    for (let row = 0; row < count; row++)
+    {
+        writer.failed(row, 'changed');
+    }
+    return writer.end();
 }
 
 /** Asks for the region at an address, and waits for it. @param {ReturnType<typeof machine>} m

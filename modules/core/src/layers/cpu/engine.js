@@ -157,8 +157,9 @@ export function engineContractProblem(engineModule, url){
  *     low block retires its own unchecked stack translations.
  * @property {() => void} [onFramesMapped]  Told as the executor's code reads the frame table
  *     from then on, whichever executor of the process found that it has to.
- * @property {(labels: ArrayLike<number>) => void} [onPublished]  Told the block starts of a
- *     region that has entries from now on, each before its label. The host counts them anew:
+ * @property {(words: Uint32Array, from: number, to: number) => void} [onPublished]  Told the
+ *     block starts of a region that has entries from now on, each before its label, in
+ *     `words` from `from` to `to`, lent for the call. The host counts them anew:
  *     they are met interpreted again only at another x87 top or once the region is gone, and a
  *     count that stood at its most told of neither.
  * @property {WebAssembly.Memory} memory  The layer's memory.

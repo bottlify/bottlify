@@ -56,7 +56,7 @@ export function knownBy(map, from, changed, codeBase, least){
  */
 export function createByFunction(state){
     const rt = /** @type {import('./state.js').State} */ (state);
-    const { barrenHas, counts, imageScans, inFlight, storedOwner, translatable } = rt;
+    const { barrenHas, counts, imageScans, storedOwner, translatable } = rt;
     const { entries, settings } = /** @type {import('./state.js').Base} */ (state);
     /** @type {Set<number>} */
     const sent = new Set();
@@ -80,7 +80,7 @@ export function createByFunction(state){
             found.unknown++;
             return -1;
         }
-        if (start === eip || entries.entryOf(start, top) >= 0 || inFlight.has(keyOf(start, top))
+        if (start === eip || entries.entryOf(start, top) >= 0 || rt.candidates.flying(start, top)
             || barrenHas(start, top) || !translatable(start))
         {
             return -1;
@@ -107,19 +107,19 @@ export function createByFunction(state){
          * A batch's candidates, each inside a function no region begins, once, behind the
          * function's start: the region from there answers for it, or it is formed after.
          *
-         * @param {[number, number][]} batch @param {number} most
-         * @returns {[number, number][]}
+         * @param {number[]} batch  their keys @param {number} most @returns {number[]}
          */
         withStarts(batch, most){
             if (settings.functionStarts !== true)
             {
                 return batch;
             }
-            /** @type {[number, number][]} */
+            /** @type {number[]} */
             const out = [];
             const there = new Set();
-            batch.forEach(([key, eip], at)=>{
+            batch.forEach((key, at)=>{
                 const top = key % 16;
+                const eip = Math.floor(key / 16);
                 const start = sent.has(key) || storedOwner(eip, top) >= 0
                     || out.length + batch.length - at >= most ? -1
                     : imageScans.known(eip, known=>startOf(eip, top, known));
@@ -131,13 +131,13 @@ export function createByFunction(state){
                     {
                         found.starts++;
                         there.add(keyOf(start, top));
-                        out.push([keyOf(start, top), start]);
+                        out.push(keyOf(start, top));
                     }
                 }
                 if (!there.has(key))
                 {
                     there.add(key);
-                    out.push([key, eip]);
+                    out.push(key);
                 }
             });
             return out;

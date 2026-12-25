@@ -19,6 +19,7 @@ import { tablesSize } from './layout.js';
 import { growElsewhere } from '../../../core/src/system/memory-reach.fixture.js';
 import { machine, observe, piece, translateUntil, untilTranslatorsLoaded }
     from '../testing/seeded-pieces.js';
+import { resultsOf } from '../testing/batch-results.fixture.js';
 
 test('three translators take a batch each, all out at once, and each is published', async()=>{
     // With forming unbounded: a first region formed on a cold start takes the
@@ -381,7 +382,7 @@ test('a batch and a relink hand a worker the pages where they lie when the memor
             assert.deepEqual(asked.relink.jobs.map((/** @type {any} */ job)=>job.entry), [0x2000]);
             assertPagesGiven(asked, shared, m);
             const batch = relinkBatch(asked.relink, asked.layout, asked.features, asked.options);
-            assert.ok(batch.results.every(result=>result.ok), 'formed as the run formed it');
+            assert.ok(resultsOf(batch).every(result=>result.ok), 'formed as the run formed it');
             fake.say({ id: asked.id, batch, compiled: null });
             await translateUntil(m, ()=>(m.runtime.diagnostics().relinked ?? 0) >= 1);
             assert.equal(m.runtime.run(m.runtime.entryOf(0x2000), 1000).kind, 'halt',

@@ -263,7 +263,7 @@ function connection(send, loan = null){
             // Of the regions it asked for, those that were formed again are fewer.
             const ahead = data.ahead !== undefined && compiled !== null && layout.placed === true
                 ? aheadHere(compiled, workspace.memory, layout, features,
-                    data.ahead.slice(0, batch.results.length)) : {};
+                    data.ahead.slice(0, batch.rows.count)) : {};
             // Those of its functions a first call would be felt of: the engine's thread asks for
             // each apart (`publishCompiled`), so what is small does not wait for them here.
             const waits = firstCallsOf(batch.bodies ?? [], ahead.compiledAhead === undefined
@@ -296,7 +296,7 @@ function connection(send, loan = null){
             if (loan)
             {
                 loan.add(WORKED, Math.round(busyMs * 10));
-                loan.add(REGIONS, batch.results.length);
+                loan.add(REGIONS, batch.rows.count);
                 loan.store(BEGAN, 0);
             }
         }

@@ -21,6 +21,7 @@ import { memoryTranslationStore } from './cache.js';
 import { features as probeFeatures } from '../wasm/features.js';
 import { callingLoop, machine, observe, piece, translateUntil, untilTranslatorsLoaded }
     from '../testing/seeded-pieces.js';
+import { Candidates } from './candidates.js';
 
 /** Why a test of the entry hash cannot run here. */
 const NO_TAIL_CALLS = 'this host\'s wasm has no tail calls: every region leaves for the host'
@@ -744,8 +745,8 @@ test('an idle feed checks the workers and hot buckets in place', async()=>{
         settings: { translate: true }, profileAt: 0, sampleCalls(){}, readModules(){},
         translators: [translator], freeTranslator: ()=>translator, batchesOut: ()=>false,
         toPublish: [], uncompiled: new Set(),
-        leaveOut: new Set(), copiesWanted: new Set(), queue: new Map(),
-        buckets: Array.from({ length: 16 }, ()=>new Map()), HOT_BUCKET: 10,
+        leaveOut: new Set(), copiesWanted: new Set(), candidates: new Candidates(undefined),
+        HOT_BUCKET: 3,
         reformStep: ()=>false, relinkStep: ()=>false,
     });
     const bytes = await bytesPerCall(translateNow);

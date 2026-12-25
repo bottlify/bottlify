@@ -13,6 +13,8 @@
 
 import { Tables } from './layout.js';
 import { PAGE_MASK, PAGE_SHIFT } from './paged-words.js';
+import { CLOSED as RECORD_CLOSED, LABELS as RECORD_LABELS, countOf, placeOf }
+    from './record-words.js';
 import { BLOCKS, FORMABLE, OWN, READ, SHARED, eachPiece, hashOfWords, holdsIn, listOf, one, pagesBy,
     partAt, spansOf } from './region-words.js';
 import { SUMMARY_PARTS } from './summary.js';
@@ -67,30 +69,35 @@ export function createRegionFacts(run){
 
     return {
         /** A region published: its summary's shared parts copied, and what translating it made.
-         * @param {import('./summary.js').RegionSummary} summary @param {ArrayLike<number>} labels
-         * @param {number[]} closed @returns {number} where they lie */
-        put(summary, labels, closed){
+         * @param {import('./summary.js').RegionSummary} summary
+         * @param {Uint32Array} built  the words of its translation (`record-words.js`)
+         * @param {number} from  where they begin @returns {number} where the facts lie */
+        put(summary, built, from){
             const shared = partAt(summary, 0, 0, SHARED);
-            const facts = runs.take(HEADER + shared + labels.length + closed.length);
+            const labels = countOf(built, from, RECORD_LABELS);
+            const closed = countOf(built, from, RECORD_CLOSED);
+            const facts = runs.take(HEADER + shared + 2 * labels + closed);
             const words = pages[facts >>> PAGE_SHIFT];
             let at = facts & PAGE_MASK;
             for (let part = 0; part < SHARED; part++)
             {
                 words[at++] = summary[part];
             }
-            words[at++] = labels.length / 2;
-            words[at++] = closed.length;
+            words[at++] = labels;
+            words[at++] = closed;
             for (let i = SUMMARY_PARTS; i < SUMMARY_PARTS + shared; i++)
             {
                 words[at++] = summary[i];
             }
-            for (let i = 0; i < labels.length; i++)
+            const first = placeOf(built, from, RECORD_LABELS);
+            for (let i = 0; i < 2 * labels; i++)
             {
-                words[at++] = labels[i];
+                words[at++] = built[first + i];
             }
-            for (let i = 0; i < closed.length; i++)
+            const start = placeOf(built, from, RECORD_CLOSED);
+            for (let i = 0; i < closed; i++)
             {
-                words[at++] = closed[i];
+                words[at++] = built[start + i];
             }
             return facts;
         },
@@ -131,16 +138,18 @@ export function createRegionFacts(run){
             // was in doubles.
             return holdsIn(words, at + HEADER, words[at + BLOCKS] | 0, address);
         },
-        /** Whether its labels are these, in this order. @param {number} facts
-         * @param {ArrayLike<number>} labels */
-        labelled(facts, labels){
+        /** Whether its labels are those of a translation, in their order. @param {number} facts
+         * @param {Uint32Array} built @param {number} from  where its words begin */
+        labelled(facts, built, from){
             const words = wordsAt(facts);
             const at = facts & PAGE_MASK;
             const first = labelsAt(words, at);
-            let same = labels.length === 2 * words[at + LABELS];
-            for (let i = 0; same && i < labels.length; i++)
+            const count = countOf(built, from, RECORD_LABELS);
+            const labels = placeOf(built, from, RECORD_LABELS);
+            let same = count === words[at + LABELS];
+            for (let i = 0; same && i < 2 * count; i++)
             {
-                same = words[first + i] === labels[i];
+                same = words[first + i] === built[labels + i];
             }
             return same;
         },

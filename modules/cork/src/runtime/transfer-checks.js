@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { LABELS, PRIVATE, pairsOf } from './record-words.js';
 import { NO_FACTS } from './region-facts.js';
 import { hashOfWords } from './region-words.js';
 import { SUMMARY_PARTS } from './summary.js';
@@ -61,6 +62,11 @@ export function mapOf(pairs){
     }
     return map;
 }
+
+/** A translation's private labels, none where it has no such list. @param {Uint32Array} built
+ * @param {number} at */
+const privateOf = (built, at)=>(built[at + PRIVATE] === 0 ? undefined
+    : mapOf(pairsOf(built, at, PRIVATE)));
 
 /** @param {object} state */
 export function createTransferChecks(state){
@@ -224,19 +230,19 @@ export function createTransferChecks(state){
             starts.set(fn, start);
         },
         /** @param {RegionRecord} record @param {import('./summary.js').RegionSummary} summary
-         * @param {Pick<import('./cache.js').CachedRegion, 'labels' | 'privateLabels'>} built */
-        publish(record, summary, built){
+         * @param {Uint32Array} built  the words of its translation @param {number} at */
+        publish(record, summary, built, at){
             published.set(record, { stamp: rt.stamp(rt.facts.pages(record.facts)),
-                summary, labels: mapOf(built.labels),
-                privateLabels: built.privateLabels && mapOf(built.privateLabels) });
+                summary, labels: mapOf(pairsOf(built, at, LABELS)),
+                privateLabels: privateOf(built, at) });
         },
         /** A relink must keep public labels but can renumber private copies.
-         * @param {RegionRecord} record @param {ArrayLike<number> | undefined} pairs */
-        relink(record, pairs){
+         * @param {RegionRecord} record @param {Uint32Array} built @param {number} at */
+        relink(record, built, at){
             const known = published.get(record);
             if (known)
             {
-                known.privateLabels = pairs && mapOf(pairs);
+                known.privateLabels = privateOf(built, at);
             }
         },
         /** @param {() => WebAssembly.Instance} instance */

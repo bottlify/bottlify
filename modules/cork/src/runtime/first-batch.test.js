@@ -23,6 +23,7 @@ import { createLiveBytes } from './live-bytes.js';
 import { ownLayout, pageFlagsAt, pagesFor, tablesSize } from './layout.js';
 import { PageFlag } from './pages.js';
 import { formRegion } from '../region.js';
+import { resultOf, resultsOf } from '../testing/batch-results.fixture.js';
 
 /** @returns {Promise<any>} */
 const runOf = ()=>createMemory({ memory: { hot: 64 << 20 } });
@@ -344,20 +345,20 @@ test('what is written as a translator reads it costs a region, not an answer', (
         // when read anew where nothing was.
         const again = relinkBatch({ jobs, ram: { ...ram, pages: read }, form: { maxBlocks: 128 } },
             layout, { simd: true, tailCalls: true }, {}, undefined, over);
-        assert.ok(again.results.every(one=>one.ok || one.message !== 'changed'));
+        assert.ok(resultsOf(again).every(one=>one.ok || one.message !== 'changed'));
         // What a later writing changed is not emitted, and all the rest is.
-        const { results, module } = relinkBatch({ jobs, ram: { ...ram, pages: read },
+        const anew = relinkBatch({ jobs, ram: { ...ram, pages: read },
             form: { maxBlocks: 128 } }, layout, { simd: true, tailCalls: true });
-        if (results.every(one=>one.ok))
+        if (resultsOf(anew).every(one=>one.ok))
         {
-            assert.equal(moduleDigest(again.module), moduleDigest(module));
+            assert.equal(moduleDigest(again.module), moduleDigest(anew.module));
             unchanged++;
         }
         jobs.forEach((job, i)=>{
             const now = formRegion(createLiveBytes(ram, null).read, job.entry, { maxBlocks: 128,
                 stops: job.stops, translatable: address=>
                     /** @type {number[]} */ (job.formable).includes(address >>> 12) });
-            const result = results[i];
+            const result = resultOf(anew.rows, i);
             assert.equal(result.ok || result.message !== 'changed', now.hash === job.hash,
                 `round ${round}, the region at ${job.entry.toString(16)}`);
             changed += now.hash === job.hash ? 0 : 1;

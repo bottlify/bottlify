@@ -30,8 +30,8 @@ export function createCodeWrites(state){
     const rt = /** @type {import('./state.js').State} */ (state);
     const { codeBase, codePages, codeShared, guestBytes, layout, nowMs, pages, read, settings
     } = /** @type {import('./state.js').Base} */ (state);
-    const { WATCH_KEYS, barren, bringsIn, byPage, counts, pageKeys, readsFaulted,
-        stackCodeSeen, stackPages, unpublish, unqueue, untestedFrom, unwatch, watched } = rt;
+    const { bringsIn, byPage, candidates, counts, readsFaulted,
+        stackCodeSeen, stackPages, unpublish, untestedFrom, watched } = rt;
     /** Where stores into code fell and the code was (`code-granules.js`). */
     const granules = import.meta.BOTTLIFY_DIAGNOSTICS !== false && codeShared !== null
         ? createCodeGranules() : null;
@@ -109,10 +109,7 @@ export function createCodeWrites(state){
                 codePages.clear(page, PageFlag.VOLATILE);
                 // What was asked for there while it was left formed nothing: asked
                 // again, it is translated.
-                for (const key of pageKeys.get(page) ?? [])
-                {
-                    barren.delete(key);
-                }
+                candidates.forget(page, false);
                 for (const [entry, top] of leftEntries.get(page) ?? [])
                 {
                     rt.runtimeApi?.noteHot(entry, top, 256);
@@ -129,7 +126,14 @@ export function createCodeWrites(state){
     };
 
     /** @param {Iterable<number>} of */
-    const stamp = of=>[...of].map(page=>generation.get(page) ?? 0).join(',');
+    const stamp = of=>{
+        let said = '';
+        for (const page of of)
+        {
+            said += `${generation.get(page) ?? 0},`;
+        }
+        return said;
+    };
 
     /**
      * @param {number} page
@@ -149,18 +153,7 @@ export function createCodeWrites(state){
             unpublish(going, 'written');
             counts.invalidations += cost;
         }
-        const notes = pageKeys.get(page);
-        if (notes)
-        {
-            counts.queueDrops += notes.size;
-            for (const key of notes)
-            {
-                unqueue(key);
-                barren.delete(key);
-            }
-            pageKeys.delete(page);
-            unwatch(page, WATCH_KEYS);
-        }
+        counts.queueDrops += candidates.forget(page);
         generation.set(page, (generation.get(page) ?? 0) + 1);
         // Only a write that cost a region counts towards volatility: the
         // loader placing an image writes a page many times before anything
