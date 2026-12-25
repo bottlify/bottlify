@@ -499,7 +499,7 @@ test('AES-256 ECB handles backwards overlap and an exact multiple of the batch s
 test('refused AES growth preserves the previous placement and published bytes', async()=>{
     const run = await trackedRun();
     const m = machine();
-    m.guest.run = { ...run, grow: undefined, place: size=>{
+    m.guest.run = { ...run, growIfRoom: undefined, place: size=>{
         if (run.count() === 2)
         {
             throw new NoRoom('batch', size, 'nothing');
