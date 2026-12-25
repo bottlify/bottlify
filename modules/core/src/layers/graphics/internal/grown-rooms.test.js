@@ -13,6 +13,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { createMemory } from '@bottlify/cellar';
 import { RENEW_MS, createReserve, createScratches } from '../../cache/scratch.js';
 import { createUniformArena } from '../d3d8/render.js';
@@ -100,7 +102,8 @@ test('a reserve keeps no view of its room', async()=>{
     reserve.keep();
     assert.equal(reserve.figures().held, true);
     await new Promise(done=>setTimeout(done));
-    /** @type {any} */ (globalThis).gc();
+    setFlagsFromString('--expose-gc');
+    runInNewContext('gc')();
     assert.equal(made[0].deref(), undefined);
 });
 
