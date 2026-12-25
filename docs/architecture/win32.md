@@ -37,6 +37,11 @@ others in the middle of a call.
 To the program they are ordinary DLLs, with headers, an export table and code. So the address
 `GetProcAddress` returns is the one the import was bound to.
 
+A library whose exports are all calls into the engine is written from a list the build made of it
+([`library-exports-text.js`](../../modules/core/src/process/library-exports-text.js)): the image is
+whole, its export table included, and its functions are made at the first call of any. The others,
+with code or variables of their own, are made whole.
+
 One table can be two libraries. comctl32 is system32's 5.82 to a program without Common Controls 6
 in its manifest and version 6 to one with it, as on Windows: the same controls, two modules
 (`commonControlsFaces` in [`comctl32/functions.js`](../../modules/core/src/layers/win32/comctl32/functions.js)).

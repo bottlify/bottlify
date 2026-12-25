@@ -16,13 +16,16 @@ const ALIGN = 0x10000;
  * a bridge that numbers its traps, each library with the place `sizes` gives.
  *
  * @param {{ long?: boolean, sizes?: Record<string, number[]>,
- *     ordinalsOf?: Record<string, Record<number, string>> }} [given]
+ *     ordinalsOf?: Record<string, Record<number, string>>,
+ *     listed?: (name: string) => string | null }} [given]
  */
-function setup({ long = false, sizes = {}, ordinalsOf = {} } = {}){
+function setup({ long = false, sizes = {}, ordinalsOf = {}, listed = undefined } = {}){
     /** @type {any[]} */
     const synthesised = [];
     /** @type {string[]} */
     const registered = [];
+    /** What a first call of each listed export asks. @type {(() => any)[]} */
+    const called = [];
     /** @type {[number, number][]} */
     const atomic = [];
     /** @type {[string, number, number][]} */
@@ -50,7 +53,7 @@ function setup({ long = false, sizes = {}, ordinalsOf = {} } = {}){
                         },
                         entries: ()=>[...at],
                     };
-                    request.written(module);
+                    request.written?.(module);
                     return module;
                 },
             }),
@@ -60,6 +63,10 @@ function setup({ long = false, sizes = {}, ordinalsOf = {} } = {}){
                 registered.push(library ? `${library}!${label}` : label);
                 return 0x100000 + registered.length * 16;
             },
+            registerListed: (/** @type {string} */ name, /** @type {number} */ popBytes,
+                /** @type {string} */ library, /** @type {(name: string) => any} */ specOf)=>
+                registered.push(`${library}!${name} pops ${popBytes}`)
+                    && called.push(()=>specOf(name)),
             labelSpan: ()=>{},
         },
         cpu: { stubAt: ()=>null },
@@ -70,12 +77,13 @@ function setup({ long = false, sizes = {}, ordinalsOf = {} } = {}){
         placeLibrary: ()=>({ error: 'unused' }),
         reportDivergence: ()=>{},
         release: ()=>0,
+        listed,
         engine: { from: 0x1000000, within: (from, to, place, name)=>{
             parts.push([name, from, to]);
             return place(()=>0);
         } },
     });
-    return { modules, synthesised, registered, atomic, parts };
+    return { modules, synthesised, registered, atomic, parts, called };
 }
 
 const handler = { handler: ()=>0 };
@@ -100,6 +108,25 @@ test('each module has its own place, whatever is made before it, and is made whe
     assert.equal(c.size, 0x1020, 'the image\'s own size');
     assert.equal(a.loaded, false, 'not loaded until something imports or loads it');
     assert.deepEqual(parts, [['c.dll', 0x1002000, 0x1003000]], 'its routines past a\'s two pages');
+});
+
+test('a listed library is placed with none of its functions made, until one is called', ()=>{
+    const { modules, synthesised, registered, called } = setup({
+        listed: (/** @type {string} */ name)=>(name === 'a.dll' ? 'One,2,7 Two,0' : null) });
+    let makes = 0;
+    const a = modules.build('a.dll', ()=>{
+        makes++;
+        return { One: handler };
+    });
+    a.place();
+    assert.deepEqual(synthesised[0].exports.map((/** @type {any} */ { name, ordinal })=>
+        [name, ordinal]), [['One', 7], ['Two', undefined]]);
+    assert.deepEqual(registered, ['a.dll!One pops 8', 'a.dll!Two pops 0']);
+    assert.equal(makes, 0);
+    assert.equal(called[0](), handler);
+    assert.equal(called[0](), handler);
+    assert.equal(makes, 1, 'made once');
+    assert.throws(called[1], /a\.dll!Two is listed and not made/);
 });
 
 test('a library with no place in the layout is refused by name', ()=>{

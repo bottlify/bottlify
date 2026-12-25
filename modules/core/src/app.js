@@ -46,7 +46,7 @@ import { listedFrom, markGuest, noteBuffer, runBuffers, watchBuffers, watchingBu
     from './system/buffers.js';
 import { KUSER, SHARED_USER_DATA, createSharedUserData, sharedPageAt }
     from './layers/win32/kernel32/shared-data.js';
-import { windowsFor, windowsVersion } from './layers/win32/kernel32/versions.js';
+import { DEFAULT_WINDOWS, WINDOWS_VERSIONS, windowsFor, windowsVersion } from './layers/win32/kernel32/versions.js';
 import { graphicsChoice } from './layers/graphics/choice.js';
 
 import { announceSteamClient } from './layers/win32/steamclient/client.js';
@@ -84,6 +84,8 @@ import { createTranslatorPool } from './host/pool/pool.js';
 import { createInputRoute } from './layers/input/route.js';
 import { mobileOrSafari, tailCallsFault, withoutFaultingTailCalls } from './tail-calls.js';
 import { createModuleTable, pathKey } from './process/module-table.js';
+import { LIBRARY_EXPORTS } from './process/library-exports.js';
+import { listedText, machineBit } from './process/library-exports-text.js';
 import { createSystemModules } from './process/system-modules.js';
 import { libraryPlaces } from './process/library-layout.js';
 import { bindSidecar } from './process/sidecar.js';
@@ -2662,6 +2664,10 @@ async function buildApp(options){
             engineCode.within(from, to, place, name) },
         trapsWithin: cpu.trapsWithin,
         places,
+        // The build that writes the lists is told what each library is made of.
+        listed: options.libraryPlaces?.made ? undefined : region=>listedText(LIBRARY_EXPORTS,
+            region, machineBit(Object.keys(WINDOWS_VERSIONS)
+                .indexOf(options.windows ?? DEFAULT_WINDOWS), long ? 64 : 32)),
     });
     const { leftOutAt64 } = systemModules;
     builtLibraries = allLibraries;
