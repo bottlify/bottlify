@@ -16,7 +16,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { NoRoom } from '@bottlify/cellar';
 import { createApp } from './app.js';
+import { ByteRange } from './system/byte-range.js';
 
 /**
  * Each program, how many properties it prints, the executors it runs on, and the Windows:
@@ -49,5 +51,40 @@ for (const [name, checks, cores, windows] of PROGRAMS.flatMap(([program, count, 
             assert.deepEqual(lines.filter(line=>!line.startsWith('ok   ')), []);
             assert.equal(lines.length, checks, 'every one was reached');
             assert.equal(code, 0);
+        });
+}
+
+for (const name of ['vcthreads', 'vcthreads64'])
+{
+    test(`${name}: a thread that ends wakes who waits for it with no memory to be had`,
+        { timeout: 120000 }, async t=>{
+            const ends = { registered: 0, told: 0, refused: 0, asked: 0 };
+            const reserve = ByteRange.prototype.reserve;
+            /** @this {ByteRange} @param {number} size */
+            const refusing = function(size){
+                if (size > this.bytes.length)
+                {
+                    ends.asked++;
+                    if (ends.registered > ends.told)
+                    {
+                        ends.refused++;
+                        throw new NoRoom('refused by the test', size, 'nothing');
+                    }
+                }
+                return reserve.call(this, size);
+            };
+            t.mock.method(ByteRange.prototype, 'reserve', refusing);
+            const app = await createApp({ executable: new Uint8Array(await readFile(
+                new URL(`../test/fixtures/${name}.exe`, import.meta.url))), cpu: { cores: 1 },
+            windows: 'winxp', onCall: (/** @type {{ name: string }} */ call)=>{
+                ends.registered += Number(call.name.endsWith('!_Cnd_register_at_thread_exit'));
+                ends.told += Number(call.name.endsWith('!_Cnd_do_broadcast_at_thread_exit'));
+            } });
+            t.after(()=>app.dispose());
+            assert.equal(await app.run({ timeoutMs: 100000 }), 0);
+            assert.ok(ends.registered > 100 && ends.told >= ends.registered,
+                `${ends.registered} asked to be told of, ${ends.told} told`);
+            assert.ok(ends.asked > 0, 'the refusal stands where memory is asked for');
+            assert.equal(ends.refused, 0, 'a thread\'s end asked for memory');
         });
 }

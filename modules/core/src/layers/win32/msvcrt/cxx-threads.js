@@ -172,7 +172,7 @@ export function createCxxThreadFunctions(crt, host,
             free(block);
             return 0;
         }), noRoom: 0 },
-        /** With no memory for it, who waits for this thread's end is not woken. */
+        /** It asks for no memory, so who waits for this thread's end is always woken. */
         AT_EXIT: { ...cdecl('void AtExit(void)', doAtExit), noRoom: 0 },
         /** Any answer but 0 is no thread, which `launchPad` looks at. */
         START_PAD: { ...cdecl('int StartPad(_Thrd_t *thread, void *pad)', ([thread, pad])=>
