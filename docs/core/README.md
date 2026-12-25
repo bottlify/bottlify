@@ -105,16 +105,17 @@ import { createApp } from '@bottlify/core';
 ```
 
 `createApp` finds its workers, `cork/` and `vendor/` beside `core.js`; for a bundler that moves
-files, pass `workerUrl` and `cork: { moduleUrl }`. The page and the workers share `core-*.js`
-chunks beside `core.js`, which must be served with it, and `cork/` has `cork-*.js` ones: each
-thread loads the chunks its work takes. The page loads only the side that talks to the engine's
-worker (the engine itself only for `host: 'thread'` or `assembleModules`), a process the libraries
-its program loads and the guest code of its own width - some while it runs, so the chunks must stay
-reachable for as long as it does. With `concurrency` 2 or 4 the engine's own worker loads none of
-what a process is made of: each process's worker does. Several workers load the same chunks, and a browser answers the
-second from its cache only where the server says how long a file is good (`Cache-Control: max-age`,
-or `Last-Modified`): with neither, a run of two workers downloads 9 MB twice. A chunk's name
-carries the hash of its contents, so it can be served as `immutable`; the files without one
+files, pass `workerUrl` and `cork: { moduleUrl }`. All of `core-*.js` beside `core.js`, and
+`cork-*.js` in `cork/`, must be served with them. What a worker always loads is one file
+(`core-program-*.js` for a program's own), and beside it is one for each thing it may load later: a
+library a program uses, the guest code of its own width, a drawing API - some while it runs, so
+they must stay reachable for as long as it does. The page loads only the side that talks to the
+engine's worker (the engine itself only for `host: 'thread'` or `assembleModules`). With
+`concurrency` 2 or 4 the engine's own worker loads none of what a process is made of: each
+process's worker does, and a browser answers the second from its cache only where the server says
+how long a file is good (`Cache-Control: max-age`, or `Last-Modified`): with neither, a run of two
+workers downloads all of it twice. A file's name carries the hash of its family's contents, so it
+can be served as `immutable`; the files without one
 (`core.js`, `*.worker.js`, `cork/index.js`) change with a release. `cork/` is the build of the `@bottlify/cork`
 version the package depends on, installed with it. Another cork named by `moduleUrl` must implement
 the same engine contract (its `contract` export); one that does not is refused at start. The FFmpeg video decoder is a subpath,
