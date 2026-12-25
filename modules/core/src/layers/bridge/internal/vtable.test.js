@@ -360,11 +360,10 @@ test('a method waiting for a guest step keeps the arguments it was called with',
     assert.deepEqual(first.next(), { done: true, value: 7 });
 });
 
-test('a method hands its implementation one argument array, until a call answers late', ()=>{
-    // The arguments after the interface pointer are copied into an array the
-    // method keeps: one allocation at registration, none per call. An
-    // implementation that returns a promise still holds that array when the
-    // next call comes, so the next call is given a new one.
+test('a method hands its implementation one argument array for the call\'s own', ()=>{
+    // The arguments after the interface pointer are copied into an array kept
+    // with the dispatcher's: none is made a call. While a call waits, the
+    // dispatcher gives the next another of its own, and so another of these.
     /** @type {Map<string, any>} */
     const handlers = new Map();
     let next = 0x2000;
@@ -387,14 +386,13 @@ test('a method hands its implementation one argument array, until a call answers
     });
     /** @type {number[][]} */
     const given = [];
-    let slow = false;
     const methods = [
         ...METHODS.slice(0, 3),
         { name: 'Draw', argBytes: 12,
             /** @param {any} self @param {number[]} args */
             invoke: (self, args)=>{
                 given.push(args);
-                return slow ? Promise.resolve(0) : 0;
+                return 0;
             } },
     ];
     const pointer = table.publish({
@@ -404,16 +402,15 @@ test('a method hands its implementation one argument array, until a call answers
         release: ()=>1,
     }, IID);
     const draw = handlers.get(`${IID}::Draw`).handler;
-    draw([pointer, 1, 2]);
-    draw([pointer, 3, 4]);
+    const args = [pointer, 1, 2];
+    draw(args);
+    [args[1], args[2]] = [3, 4];
+    draw(args);
     assert.equal(given[0], given[1], 'the same array for two prompt calls');
     assert.deepEqual(given[1], [3, 4], 'holding the latest arguments, without the pointer');
-    slow = true;
     draw([pointer, 5, 6]);
-    draw([pointer, 7, 8]);
-    assert.equal(given[1], given[2], 'the call that answers late was given the shared array');
-    assert.notEqual(given[2], given[3], 'and keeps it: the next call gets another');
-    assert.deepEqual(given[2], [5, 6]);
+    assert.notEqual(given[1], given[2], 'a call with a list of its own gets another');
+    assert.deepEqual([given[1], given[2]], [[3, 4], [5, 6]]);
 });
 
 test('an object still reachable at a count of zero keeps its pointer until it is not', ()=>{

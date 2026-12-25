@@ -253,7 +253,13 @@ test('a call that answers later keeps its arguments; the next call gets fresh on
     assert.equal(givenArgs[2], givenArgs[3], 'after a parked call, the same array');
     assert.equal(givenFrames[2], givenFrames[3], 'and the same frame');
     assert.deepEqual(givenArgs[0], [5], 'what the first call was given is still its own');
-    const [waiting, parked] = dispatcher.detailed(4).slice(1);
+    dispatcher.release(givenFrames[0]);
+    park = false;
+    dispatcher.dispatch(1);
+    dispatcher.dispatch(1);
+    assert.equal(givenArgs[5], givenArgs[0], 'once answered, its array serves another call');
+    assert.equal(givenFrames[5], givenFrames[0], 'and its frame');
+    const [waiting, parked] = dispatcher.detailed(6).slice(1);
     assert.deepEqual([waiting.result, parked.result], ['waiting', 'parked']);
 });
 

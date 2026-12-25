@@ -69,8 +69,11 @@ const LONG_FRAME_SLOTS = 10;
  *        deps.reserveTrap
  * @param {(address: number) => { name: string, kind: string } | undefined} [deps.regionAt]
  *        What the process has at an address: a routine is not called where it has nothing.
+ * @param {(call: any) => void} [deps.release]  A suspended call answered and done with.
  */
-export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = undefined }){
+export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = undefined,
+    release = ()=>{} })
+{
     /** The stub every guest callback returns to. Taken on first use, once. */
     /** @type {number | null} */
     let sentinelId = null;
@@ -155,6 +158,14 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
     const sentOver = (call, where)=>(call?.sent === undefined ? where
         : { ...where, eip: call.sent.eip, esp: call.sent.esp,
             registers: { ...where.registers, ...call.sent.registers } });
+
+    /**
+     * Where an answered call's thread goes on: one record, which the kernel reads at once.
+     *
+     * @type {{ eip: number, esp: number, returnValue: number | bigint,
+     *     registers?: Record<string, number> }}
+     */
+    const answeredAt = { eip: 0, esp: 0, returnValue: 0, registers: undefined };
 
     /** @param {any} thread */
     const finishCall = thread=>{
@@ -809,9 +820,11 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
             const call = finishCall(thread);
             // The call returns where it was always going to, with the value it
             // gives: neither is the answer's to move.
-            /** @type {{ eip: number, esp: number, returnValue: number | bigint,
-             *     registers?: Record<string, number> }} */
-            const where = { eip: call.hostReturn, esp: call.restingStack, returnValue };
+            const where = answeredAt;
+            where.eip = call.hostReturn;
+            where.esp = call.restingStack;
+            where.returnValue = returnValue;
+            where.registers = undefined;
             for (const name in registers)
             {
                 if (name !== 'eip' && name !== 'esp' && name !== 'eax')
@@ -821,6 +834,7 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
                 }
             }
             kernel.scheduleResume(thread, sentOver(call, where));
+            release(call);
         },
 
         /**
@@ -842,7 +856,8 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
             }
             else
             {
-                cpu.writeReg32('eax', Number(BigInt.asUintN(32, BigInt(returnValue))));
+                cpu.writeReg32('eax', typeof returnValue === 'bigint'
+                    ? Number(BigInt.asUintN(32, returnValue)) : returnValue >>> 0);
             }
             cpu.setStackPointer(call.restingStack);
             if (call.hostReturn >= 2 ** 32)
@@ -854,6 +869,7 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
             {
                 cpu.writeReg32('eip', call.hostReturn);
             }
+            release(call);
         },
 
         /**
