@@ -47,6 +47,170 @@ import { fromHalf } from '../../../system/floats.js';
  *                               vertex. Absent for the pointer calls' arrays
  */
 
+/**
+ * One of a context's arrays, conventional or generic. What its shape hangs on, and whether it
+ * reads the program's memory, is written through here alone, and each change of it raises
+ * `shapes`: a draw keeps what it worked out of the arrays while that stands, whatever call,
+ * object or saved state brought the change. Where the array lies, `pointer`, raises nothing.
+ */
+export class ArrayRecord {
+    #shapes;
+    #enabled = 0;
+    #size;
+    #type;
+    #normalised = 0;
+    #stride = 0;
+    #buffer = 0;
+    #divisor = 0;
+    #integer = 0;
+    /** @type {number | undefined} */
+    #literalStride = undefined;
+    pointer = 0;
+    /** Whether the flat queries say what it holds (`mirror`). */
+    mirrored = false;
+
+    /** @param {import('../internal/mark.js').Mark} shapes @param {number} size @param {number} type */
+    constructor(shapes, size, type){
+        this.#shapes = shapes;
+        this.#size = size;
+        this.#type = type;
+    }
+
+    #changed(){
+        this.#shapes.raise();
+        this.mirrored = false;
+    }
+
+    /** A generic array's or a coordinate array's own; a named one's is the context's state. */
+    get enabled(){
+        return this.#enabled;
+    }
+
+    set enabled(value){
+        if (value !== this.#enabled)
+        {
+            this.#enabled = value;
+            this.#changed();
+        }
+    }
+
+    get size(){
+        return this.#size;
+    }
+
+    set size(value){
+        if (value !== this.#size)
+        {
+            this.#size = value;
+            this.#changed();
+        }
+    }
+
+    get type(){
+        return this.#type;
+    }
+
+    set type(value){
+        if (value !== this.#type)
+        {
+            this.#type = value;
+            this.#changed();
+        }
+    }
+
+    get normalised(){
+        return this.#normalised;
+    }
+
+    set normalised(value){
+        if (value !== this.#normalised)
+        {
+            this.#normalised = value;
+            this.#changed();
+        }
+    }
+
+    get stride(){
+        return this.#stride;
+    }
+
+    set stride(value){
+        if (value !== this.#stride)
+        {
+            this.#stride = value;
+            this.#changed();
+        }
+    }
+
+    /** One buffer after another is not a shape; a buffer after the program's memory is. */
+    get buffer(){
+        return this.#buffer;
+    }
+
+    set buffer(value){
+        if (value !== this.#buffer)
+        {
+            const memory = value === 0 || this.#buffer === 0;
+            this.#buffer = value;
+            this.mirrored = false;
+            if (memory)
+            {
+                this.#shapes.raise();
+            }
+        }
+    }
+
+    get divisor(){
+        return this.#divisor;
+    }
+
+    set divisor(value){
+        if (value !== this.#divisor)
+        {
+            this.#divisor = value;
+            this.#changed();
+        }
+    }
+
+    get integer(){
+        return this.#integer;
+    }
+
+    set integer(value){
+        if (value !== this.#integer)
+        {
+            this.#integer = value;
+            this.#changed();
+        }
+    }
+
+    get literalStride(){
+        return this.#literalStride;
+    }
+
+    set literalStride(value){
+        if (value !== this.#literalStride)
+        {
+            this.#literalStride = value;
+            this.#changed();
+        }
+    }
+
+    /** A copy to keep, taken back by `Object.assign`. @returns {SavedArray} */
+    saved(){
+        return { enabled: this.#enabled, size: this.#size, type: this.#type,
+            normalised: this.#normalised, stride: this.#stride, buffer: this.#buffer,
+            divisor: this.#divisor, integer: this.#integer,
+            literalStride: this.#literalStride, pointer: this.pointer };
+    }
+}
+
+/**
+ * @typedef {{ enabled: number, size: number, type: number, normalised: number, stride: number,
+ *     buffer: number, divisor: number, integer: number, literalStride: number | undefined,
+ *     pointer: number }} SavedArray
+ */
+
 /** @type {Map<number, number>} */
 const TYPE_BYTES = new Map([
     [GL.BYTE, 1], [GL.UNSIGNED_BYTE, 1], [GL.SHORT, 2], [GL.UNSIGNED_SHORT, 2],

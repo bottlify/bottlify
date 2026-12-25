@@ -551,8 +551,10 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
                 refusals.tooLong++;
                 return -1;
             }
-            const at = table === null ? (address - base + length <= ramBytes ? address - base : -1)
-                : placeIn(table, base, address, length);
+            // By the table a page may lie before the RAM's own first: away from its home, where the
+            // run had one.
+            const at = table === null ? (address - base + length <= ramBytes ? address : -1)
+                : placeIn(table, 0, address, length);
             if (at < 0)
             {
                 refusals.unplaced++;
@@ -560,7 +562,7 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
             }
             // One the whole stash would not hold is never copied: it is read where it lies.
             const copied = length <= lending.stash;
-            const lend = lender.lend(ramAt + at, length, ahead && copied ? AHEAD
+            const lend = lender.lend(ramAt - base + at, length, ahead && copied ? AHEAD
                 : stashed ? STASHED : WHOLE);
             if (lend < 0 && (stashed || ahead) && lender.figures().outstanding < LEND_SLOTS)
             {

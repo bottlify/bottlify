@@ -43,7 +43,9 @@ const LABELS = [
         'scratch:unbound-N', 'd3d10:unbound-vertices', 'd3d10:unbound-constants',
         'd3d10:unbound-buffer-view', 'd3d10:unbound-uav', 'd3d10:zero-word']],
     ['uniform ring', BUFFER, ['uniforms#N']],
-    ['staging', COPIES, ['reinterpreted', 'staging:N', 'occlusion-resolve', 'pass-times-resolve',
+    ['staging', COPIES, ['reinterpreted', 'staging:uploads', 'staging:blocks',
+        'occlusion-resolve',
+        'pass-times-resolve',
         'd3d10:ordered-write', 'd3d10:ordered-texels', 'd3d10:uav-clear-texels',
         'probe-copy']],
     ['staging', MAPPED, ['copy-out', 'snapshot', 'depth-readback', 'occlusion', 'pass-times',
@@ -64,7 +66,7 @@ const LABELS = [
 ];
 
 /** A label handed on, which is listed where it is written, a number added to it or not. */
-const HANDED_ON = /^(label|`\$\{label\}#\$\{generation\+\+\}`)$/;
+const HANDED_ON = /^(label|`\$\{this\.label\}#\$\{this\.#generation\+\+\}`)$/;
 
 /** @param {string} source @param {number} from  past an opening bracket @returns {string} */
 const within = (source, from)=>{

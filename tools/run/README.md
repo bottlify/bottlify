@@ -412,6 +412,10 @@ Reading it:
   the worker gives up where a frame's is refused, how many times it had to, and how many waits of
   up to a second brought no room (one a second at first, then after 2, 4, 8 and 16): more than a few, and the bottle is too full. `texelsHeld` is the texels a device keeps past
   the call that gave them: an oldest one thousands of puts ago is one no frame will let go of.
+- Which rooms were asked of the run's cache in one piece of more than 1 MiB: `largeRooms` on the
+  cache line for the program's thread, `workerLargeRooms` on the graphics line for the graphics
+  worker's; by name, how often, the largest, and how often there was none. A bottle nearly full
+  may refuse such a room with several times as much free in smaller pieces.
 - What Direct3D 10 and 11 resources hold in the bottle, by kind: `d3d10Held` on the graphics line
   for the side that draws, and `heldByName` on the cache line (`d3d10/resource/<kind>`) for the
   program's thread, which with a graphics worker records and holds a copy of its own.
@@ -603,6 +607,16 @@ so a missing draw in any other row is the browser's. Safari 26.6.2 is WRONG in d
 mesh written over a smaller one's indices after it is encoded, and right in e2, the same written
 before; Chrome 159 is right in all. The engine writes before it encodes for that (A331), and may
 stop once Safari is right in e.
+
+## `../webkit-probe/gpu-held.html`: what does a browser's graphics process keep of objects let go of
+
+One file, opened as it is or served. A button makes many WebGPU objects of one kind and lets go of
+them, by `destroy()` or by forgetting them. The page cannot read the graphics process: read it from
+outside before a step, after it, after `end` (the device destroyed, the canvas unconfigured) and
+after the tab is closed. By address, `?do=groups` runs one step and stands still, its state in the
+title and in `window.answer`; `&times=5` repeats it, `&worker=1` runs it in a worker, `&end=1` ends
+with `end`. A step whose memory grows with `times` and does not come back is kept by the browser.
+Chrome 159 on SwiftShader: at most 330 MB in any step, and back where it began after `end`.
 
 ## `../webkit-probe/storage.html`: what the origin keeps in a browser with no devtools
 

@@ -71,6 +71,7 @@ const floatBits = value=>{
  *     played device's levels no draw needs yet wait: the run's cache, whatever its ceiling
  * @param {number} [options.idleSwaps]  frames swapped between the load and the first draw, so
  *     the device's periodic spill (`SPILL_SWAPS`) finds the whole load undrawn
+ * @param {number} [options.restSwaps]  and before the last, in which nothing is drawn
  * @param {() => void | Promise<void>} [options.drawn]  told when the last frame is played,
  *     both sides still open
  * @param {number} [options.ringIndices]  each frame also draws the static buffer by this
@@ -92,7 +93,7 @@ const floatBits = value=>{
 export async function glTraffic(options = {}){
     const { textures = 8, frames = 4, stillBytes = 1 << 20, remote = true,
         loaded = undefined, drawn = undefined, texelCache = null, idleSwaps = 0,
-        ringIndices = 0, rooms = undefined, lose = undefined, passed = null,
+        restSwaps = 0, ringIndices = 0, rooms = undefined, lose = undefined, passed = null,
         scene = undefined } = options;
     // The RAM lies in a run's memory beside the lending, as a process's in a space.
     const shared = await sharedGuest({ ramBytes: 64 << 20,
@@ -233,11 +234,15 @@ export async function glTraffic(options = {}){
             }
             await queued[shown];
         };
-        for (let idle = 0; idle < idleSwaps; idle++)
-        {
-            gl('glClear', GL.COLOR_BUFFER_BIT);
-            await swap();
-        }
+        /** @param {number} swaps */
+        const rest = async swaps=>{
+            for (let k = 0; k < swaps; k++)
+            {
+                gl('glClear', GL.COLOR_BUFFER_BIT);
+                await swap();
+            }
+        };
+        await rest(idleSwaps);
 
         /**
          * The record as the routine leaves it: the arguments, the indices copied after; the ring
@@ -274,6 +279,7 @@ export async function glTraffic(options = {}){
         let called = reads?.length ?? 0;
         for (let frame = 0; frame < frames; frame++)
         {
+            await rest(frame === frames - 1 ? restSwaps : 0);
             const before = published();
             gl('glClear', GL.COLOR_BUFFER_BIT);
             gl('glEnableClientState', GL.VERTEX_ARRAY);

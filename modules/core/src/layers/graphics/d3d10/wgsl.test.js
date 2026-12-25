@@ -839,7 +839,7 @@ test('a pass-through vertex shader and a solid pixel shader link into two entry 
         '    @location(0) v0: vec4<f32>,',
         '};',
         'struct VertexOut {',
-        '    @builtin(position) position: vec4<f32>,',
+        '    @builtin(position) @invariant position: vec4<f32>,',
         '};',
         '@vertex fn vertexMain(in: VertexIn) -> VertexOut {',
         '    var v0: vec4<u32> = vec4<u32>(0u);',

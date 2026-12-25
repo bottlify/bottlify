@@ -2510,13 +2510,13 @@ export function createCpuModule(){
                 /**
                  * Holds whole pages from the program's accesses while another
                  * thread reads them where they lie, or lets them go (the host's
-                 * `holdPages`): false where they cannot be held, and none is.
+                 * `holdPages`): true, or why they cannot be held, and none is.
                  *
                  * @param {number} address @param {number} length @param {boolean} hold
-                 * @returns {boolean}
+                 * @returns {true | string}
                  */
                 holdPages: (address, length, hold)=>
-                    state.host?.holdPages?.(address, length, hold) ?? false,
+                    state.host?.holdPages?.(address, length, hold) ?? 'no pages to hold',
                 /**
                  * Whether every store into the range tests its pages (the host's
                  * `storesTested`): not a thread's stack while stores through esp go

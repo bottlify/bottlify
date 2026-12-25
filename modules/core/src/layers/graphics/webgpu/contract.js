@@ -45,6 +45,7 @@
  * @property {(desc: any)=>any} createShaderModule
  * @property {(desc: any)=>any} createRenderPipeline
  * @property {(desc: any)=>Promise<any>} createRenderPipelineAsync
+ * @property {(desc: any)=>any} [createComputePipeline]
  * @property {(desc: any)=>Promise<any>} [createComputePipelineAsync]
  * @property {(desc?: any)=>GpuCommandEncoderLike} createCommandEncoder
  * @property {(desc: any)=>any} createQuerySet
@@ -145,14 +146,21 @@
  * @property {GpuDeviceLike} device
  * @property {GpuQueueLike} queue
  * @property {(frame: PresentedFrame)=>void} presentTo
+ * @property {{ wrote: (texture: any) => void, submitting: (presents: boolean) => void,
+ *     overwriting: (texture?: any) => void }} [onScreen]  told of a texture a frame writes into,
+ *     of its submit, and of a texture about to be written or destroyed at once (undefined: any):
+ *     the screen shows a surface presented where it lies
  * @property {()=>number} [now]            clock for the frame profiler
  * @property {(detail: string) => void} [late]  told once of an answer the device owes for long
+ * @property {number} [answersLateAfter]   how long that is, in milliseconds
  * @property {number} [frameHistory]       how many frame records to keep
  * @property {Pick<import('@bottlify/cellar').MemoryHandle, 'memory' | 'place' | 'give'>} [run]
  *     the run the device opens in. Pass timing places its history here at open, before a
  *     cache is attached. Without a run or room for the history, the device draws without timing.
  * @property {(name: string) => import('../../cache/scratch.js').Scratch} [scratches]
  *     memory held in the run's cache for staging. The uniform pool requires it.
+ * @property {number} [uploadsAtMost]      bytes of texture uploads under way before
+ *     `uploadRoom` asks to wait (`internal/uploads.js`)
  */
 
 // Intentionally no runtime exports: types are used through JSDoc-import.

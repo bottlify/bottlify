@@ -11,6 +11,7 @@ import { D3DVERTEXTEXTURESAMPLER0 } from '../d3d9/samplerstates.js';
 import { SHADER_KIND } from '../d3d9/shader.js';
 import { floatBits } from '../../../system/floats.js';
 import { D3DTADDRESS, D3DTSS } from './constants.js';
+import { HashedStates } from './statehash.js';
 import { createSamplings } from './sampling.js';
 
 /**
@@ -26,25 +27,29 @@ const PIXEL = [shader(SHADER_KIND.PIXEL, 3, 0, ['2d', 'cube', '3d']),
     shader(SHADER_KIND.PIXEL, 1, 1, STAGES), shader(SHADER_KIND.PIXEL, 1, 4, STAGES)];
 const VERTEX = [null, shader(SHADER_KIND.VERTEX, 3, 0, ['2d', '3d']),
     shader(SHADER_KIND.VERTEX, 3, 0, ['3d', '2d']), shader(SHADER_KIND.VERTEX, 2, 0, [])];
-const TEXTURES = [undefined, { ones: 0 }, { ones: 8 }, { ones: 14, cube: true },
-    { ones: 0, volume: true }, { ones: 0, shadow: true }];
+/** @param {number} ones @param {object} [shape] @param {'compared' | 'depthRead'} [how] */
+const texture = (ones, shape = {}, how = undefined)=>({ ...shape,
+    as: { ones, compared: how === 'compared', depthRead: how === 'depthRead' } });
+const TEXTURES = [undefined, texture(0), texture(8), texture(14, { cube: true }),
+    texture(0, { volume: true }), texture(0, {}, 'compared'),
+    texture(0, {}, 'depthRead')];
 
 /** A model whose stages and textures are set in place. */
 function machine(){
     /** @type {Map<number, any>} */
     const textures = new Map();
-    /** @type {Map<number, Map<number, number>>} */
+    /** @type {Map<number, HashedStates>} */
     const stages = new Map();
     const stageStates = (/** @type {number} */ stage)=>{
-        const states = stages.get(stage) ?? new Map();
+        const states = stages.get(stage) ?? new HashedStates();
         stages.set(stage, states);
         return states;
     };
     return { model: /** @type {any} */ ({ textures, stageStates }), textures, stages, stageStates };
 }
 
-const create = ()=>createSamplings({ onesOf: texture=>texture.ones,
-    depthRead: ()=>false, compared: texture=>texture?.shadow === true });
+const NOTHING = { ones: 0, compared: false, depthRead: false };
+const create = ()=>createSamplings({ sampledAsOf: one=>one?.as ?? NOTHING });
 
 /** What a translation takes of a sampling: how far a sampler biases is the draw's own. */
 const taken = (/** @type {any} */ sampling)=>JSON.stringify(sampling, (key, value)=>(
@@ -98,9 +103,9 @@ test('a program going between two states of its samplers makes nothing a draw', 
     textures.set(0, TEXTURES[2]);
     const program = { pixel: PIXEL[0], vertex: VERTEX[1] };
     const between = [[-0.5, D3DTADDRESS.WRAP], [-1.25, D3DTADDRESS.WRAP],
-        [-0.5, D3DTADDRESS.BORDER], [0, D3DTADDRESS.BORDER]].map(([bias, mode])=>new Map([
-        [D3DTSS.MIPMAPLODBIAS, floatBits(bias)], [D3DTSS.ADDRESSU, mode],
-        [D3DTSS.BORDERCOLOR, 0xff336699]]));
+        [-0.5, D3DTADDRESS.BORDER], [0, D3DTADDRESS.BORDER]].map(([bias, mode])=>
+        new HashedStates().set(D3DTSS.MIPMAPLODBIAS, floatBits(bias))
+            .set(D3DTSS.ADDRESSU, mode).set(D3DTSS.BORDERCOLOR, 0xff336699));
     let draw = 0;
     const made = await bytesPerCall(()=>{
         stages.set(0, between[draw++ & 3]);

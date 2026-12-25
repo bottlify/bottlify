@@ -72,17 +72,24 @@ function scene(){
     gl.glVertexPointer(3, GL.FLOAT, 20, 0x1000);
     gl.glTexCoordPointer(2, GL.FLOAT, 20, 0x100c);
     assert.equal(gl.glGetError(), GL.NO_ERROR);
+    /** What the program sets before a draw. */
+    const between = { set: /** @type {(turn: number) => void} */ (()=>{}) };
     /** @param {number} draws */
     const frame = async draws=>{
         for (let n = 0; n < draws; n++)
         {
+            between.set(n);
             gl.glDrawArrays(GL.TRIANGLES, 0, 6);
         }
         renderer.present(gl);
         await renderer.settled();
     };
-    return { gl, frame, stats: fake.stats };
+    return { gl, frame, between, guest, stats: fake.stats };
 }
+
+/** What a bind goes through. */
+const BINDS = new Set(['textureFor', 'sizedTextureFor', 'firstLevelOf', 'levelAt',
+    'surfaceTopOf', 'hasBase', 'fitsLevel', 'uploadsFor', 'fallbackKey']);
 
 /**
  * What a draw leaves for the collector in the OpenGL layer's own functions,
@@ -112,20 +119,18 @@ async function garbagePerDraw(frames, draws, run = scene()){
     session.disconnect();
     /** @type {Map<string, number>} */
     const sites = new Map();
-    const binding = new Set(['textureFor', 'sizedTextureFor', 'firstLevelOf', 'levelAt',
-        'surfaceTopOf', 'hasBase', 'fitsLevel', 'uploadsFor', 'fallbackKey']);
     let total = 0;
     let binds = 0;
     /** @param {any} node @param {boolean} inBind */
     const walk = (node, inBind)=>{
         const { url, lineNumber, functionName } = node.callFrame;
         // A map iterator's pairs can be charged to the built-in below the bind.
-        const bound = inBind || (url.endsWith('/opengl/gpu.js') && binding.has(functionName));
+        const bound = inBind || (url.endsWith('/opengl/gpu.js') && BINDS.has(functionName));
         if (bound)
         {
             binds += node.selfSize;
         }
-        if (url.includes('/graphics/opengl/') && node.selfSize > 0)
+        if (url.includes('/graphics/opengl/') && !url.endsWith('.test.js') && node.selfSize > 0)
         {
             const site = `${url.split('/opengl/')[1]}:${lineNumber + 1} ${functionName}`;
             sites.set(site, (sites.get(site) ?? 0) + node.selfSize);
@@ -140,21 +145,10 @@ async function garbagePerDraw(frames, draws, run = scene()){
     const drawn = stats.draws - before;
     // A present draws once more, the frame copied out.
     assert.equal(drawn, frames * (draws + 1), 'every draw reached the device');
-    assert.ok(writes > 0 && stats.textureWrites === writes, 'the texture was already resident');
+    assert.equal(stats.textureWrites, writes, 'the texture was already resident');
     return { perDraw: total / (frames * draws), perBind: binds / (frames * draws),
         sites: [...sites].sort((a, b)=>b[1] - a[1]) };
 }
-
-test('a fixed-function draw of a textured, lit, fogged triangle list leaves at most 11 KB a draw '
-    + 'for the collector in the OpenGL layer', async()=>{
-    // 12.9-13.1 KB a draw before texture completeness, the chain of levels
-    // and the normal matrix stopped making values a draw (three runs each);
-    // the sites left are printed when it fails.
-    const { perDraw, sites } = await garbagePerDraw(20, 50);
-    const top = sites.slice(0, 15).map(([site, bytes])=>
-        `${(bytes / 1000).toFixed(0).padStart(7)} B a draw  ${site}`);
-    assert.ok(perDraw <= 11000, `${perDraw.toFixed(0)} bytes a draw:\n${top.join('\n')}`);
-});
 
 const WINDOWS = 5;
 /** A few samples; an empty object a bind reads as 35. A boxed number does not show here. */
@@ -169,6 +163,7 @@ async function checkBinds(run, t){
     {
         perBind = Math.min(perBind, (await garbagePerDraw(20, 100, run)).perBind);
     }
+    assert.ok(run.stats.textureWrites > 0, 'the texture went to the device');
     t.diagnostic(`${perBind.toFixed(1)} bytes per bind`);
     assert.ok(perBind < MOST_A_BIND, `${perBind.toFixed(1)} bytes per bind`);
 }
@@ -217,6 +212,164 @@ test('binding a resident cube with a partial mip keeps its first face and makes 
     await checkBinds(run, t);
     assert.deepEqual([...gl.side.textureBoundAt(0, cube).dirty.keys()], [levelKey(1, 2)]);
 });
+
+/** @param {ReturnType<typeof scene>} run @param {[number, string][]} sources */
+function useProgram({ gl }, sources){
+    const program = gl.glCreateProgram();
+    for (const [kind, source] of sources)
+    {
+        const shader = gl.glCreateShader(kind);
+        gl.glShaderSource(shader, [source]);
+        gl.glCompileShader(shader);
+        gl.glAttachShader(program, shader);
+    }
+    gl.glLinkProgram(program);
+    assert.deepEqual(gl.glGetProgramiv(program, GL.LINK_STATUS), [1],
+        gl.glGetProgramInfoLog(program));
+    gl.glUseProgram(program);
+    return program;
+}
+
+/** Uniforms, the current colour and normal, and a texture. */
+const SHADERS = /** @type {[number, string][]} */ ([
+    [GL.VERTEX_SHADER, `uniform vec4 moved; uniform mat4 bones[4]; varying vec4 tint;
+void main(){
+    gl_Position = bones[1] * (gl_Vertex + moved);
+    tint = gl_Color + vec4(gl_Normal, 1.0);
+}`],
+    [GL.FRAGMENT_SHADER, `uniform sampler2D map; uniform vec4 shade; varying vec4 tint;
+void main(){ gl_FragColor = texture2D(map, tint.xy) * shade; }`]]);
+
+/** Programs of GL_ARB_vertex_program and GL_ARB_fragment_program, a parameter in each. */
+const ASSEMBLED = /** @type {[number, string][]} */ ([
+    [GL.VERTEX_PROGRAM_ARB, `!!ARBvp1.0
+PARAM moved = program.env[2]; PARAM mvp[4] = { state.matrix.mvp }; TEMP at;
+ADD at, vertex.position, moved;
+DP4 result.position.x, mvp[0], at; DP4 result.position.y, mvp[1], at;
+DP4 result.position.z, mvp[2], at; DP4 result.position.w, mvp[3], at;
+MOV result.color, vertex.color; MOV result.texcoord[0], vertex.texcoord[0];
+END`],
+    [GL.FRAGMENT_PROGRAM_ARB, `!!ARBfp1.0
+PARAM shade = program.local[1]; TEMP texel;
+TEX texel, fragment.texcoord[0], texture[0], 2D;
+MUL result.color, texel, shade;
+END`]]);
+
+/** @param {ReturnType<typeof scene>} run */
+function assemble({ gl, guest }){
+    gl.glGenProgramsARB(2);
+    ASSEMBLED.forEach(([target, text], k)=>{
+        guest.set(new TextEncoder().encode(text), 0x20000);
+        gl.glBindProgramARB(target, k + 1);
+        gl.glProgramStringARB(target, GL.PROGRAM_FORMAT_ASCII_ARB, text.length, 0x20000);
+        gl.glEnable(target);
+    });
+}
+
+/** The scene drawn into two colour textures and a depth buffer.
+ * @param {ReturnType<typeof scene>} run */
+function intoObject({ gl }){
+    const colours = gl.glGenTextures(2);
+    const [bound] = gl.glGetIntegerv(GL.TEXTURE_BINDING_2D);
+    gl.bindFramebuffer(GL.FRAMEBUFFER, gl.glGenFramebuffers(1)[0], false);
+    for (let k = 0; k < 2; k++)
+    {
+        gl.glBindTexture(GL.TEXTURE_2D, colours[k]);
+        gl.glTexImage2D(GL.TEXTURE_2D, 0, GL.RGBA, 64, 64, 0, GL.RGBA, GL.UNSIGNED_BYTE, null);
+        gl.framebufferTexture(GL.FRAMEBUFFER, GL.COLOR_ATTACHMENT0 + k, GL.TEXTURE_2D,
+            colours[k], 0);
+    }
+    const [depth] = gl.glGenRenderbuffers(1);
+    gl.bindRenderbuffer(GL.RENDERBUFFER, depth, false);
+    gl.glRenderbufferStorageMultisample(GL.RENDERBUFFER, 0, GL.DEPTH_COMPONENT24, 64, 64);
+    gl.glFramebufferRenderbuffer(GL.FRAMEBUFFER, GL.DEPTH_ATTACHMENT, GL.RENDERBUFFER, depth);
+    gl.glDrawBuffers([GL.COLOR_ATTACHMENT0, GL.COLOR_ATTACHMENT0 + 1]);
+    gl.glBindTexture(GL.TEXTURE_2D, bound);
+}
+
+/** Values a program sets, handed over in the one array a ring's reader has. */
+const GIVEN = new Float32Array(16);
+
+/** Each kind of draw, made of the scene. @type {[string, (run: ReturnType<typeof scene>) => void][]} */
+const DRAWS = [
+    ['textured, lit and fogged', ()=>{}],
+    ['of its own matrix', ({ gl, between })=>{
+        between.set = turn=>{
+            gl.glLoadIdentity();
+            gl.glTranslatef(turn, 0, 0);
+        };
+    }],
+    ['into a framebuffer object', intoObject],
+    ['into buffers blended and masked each by its own', run=>{
+        const { gl } = run;
+        intoObject(run);
+        gl.glEnablei(GL.BLEND, 0);
+        gl.glBlendFuncSeparatei(1, GL.ONE, GL.ONE, GL.ONE, GL.ONE);
+        gl.glColorMaski(1, true, false, true, false);
+    }],
+    ['under a GLSL program', run=>{
+        useProgram(run, SHADERS);
+    }],
+    ['under a GLSL program, a uniform and a matrix set before each', run=>{
+        const { gl, between } = run;
+        const program = useProgram(run, SHADERS);
+        const shade = gl.glGetUniformLocation(program, 'shade');
+        const bones = gl.glGetUniformLocation(program, 'bones[1]');
+        between.set = turn=>{
+            GIVEN[0] = turn;
+            gl.uniform(shade, 1, GIVEN, 'f', 4);
+            gl.uniformMatrix(bones, 1, 0, GIVEN, 4, 4);
+        };
+    }],
+    ['of a uniform block, its buffer bound at another range before each', run=>{
+        const { gl, between } = run;
+        useProgram(run, [[GL.VERTEX_SHADER, `#extension GL_ARB_uniform_buffer_object : enable
+layout(std140) uniform Moved { vec4 by; };
+void main(){ gl_Position = gl_Vertex + by; }`],
+        [GL.FRAGMENT_SHADER, 'void main(){ gl_FragColor = vec4(1.0); }']]);
+        const [name] = gl.glGenBuffersARB(1);
+        gl.glBindBufferARB(GL.UNIFORM_BUFFER, name);
+        gl.glBufferDataARB(GL.UNIFORM_BUFFER, 1024, 0x1000, GL.STATIC_DRAW);
+        between.set = turn=>gl.glBindBufferRange(GL.UNIFORM_BUFFER, 0, name, turn % 4 * 256, 16);
+    }],
+    ['under ARB programs', assemble],
+    ['under ARB programs, a parameter of each set before it', run=>{
+        const { gl, between } = run;
+        assemble(run);
+        const given = [0, 0, 0, 1];
+        between.set = turn=>{
+            given[0] = turn;
+            gl.glProgramEnvParameter4fARB(GL.VERTEX_PROGRAM_ARB, 2, given);
+            gl.glProgramLocalParameter4fARB(GL.FRAGMENT_PROGRAM_ARB, 1, given);
+        };
+    }],
+];
+
+/** What sampling and the compiler's own tables leave in the least of a few windows. */
+const MOST_A_DRAW = 64;
+
+for (const [name, prepare] of DRAWS)
+{
+    test(`a draw ${name} leaves nothing for the collector in the OpenGL layer`, async t=>{
+        const run = scene();
+        prepare(run);
+        assert.equal(run.gl.glGetError(), GL.NO_ERROR);
+        let least = Infinity;
+        /** @type {[string, number][]} */
+        let sites = [];
+        for (let window = 0; window < WINDOWS && least >= MOST_A_DRAW; window++)
+        {
+            const made = await garbagePerDraw(20, 100, run);
+            if (made.perDraw < least)
+            {
+                ({ perDraw: least, sites } = made);
+            }
+        }
+        t.diagnostic(`${least.toFixed(1)} bytes a draw`);
+        assert.ok(least < MOST_A_DRAW, `${least.toFixed(1)} bytes a draw:\n${
+            sites.slice(0, 12).map(([site, bytes])=>`${bytes / 2000} ${site}`).join('\n')}`);
+    });
+}
 
 // A level load writes rectangles of textures between draws: the rectangle's way to the device
 // (the levels written, their areas, the request a part) fills records again, made once.

@@ -31,6 +31,11 @@ import { GL } from './constants.js';
 
 /** The bytes of client ranges each side keeps, past which the least recently drawn go. */
 export const KEPT_BYTES = 32 << 20;
+/**
+ * The frames a range is kept for with no draw of it: what a program draws again after so long is
+ * sent again, and what it left behind with its last room or level is not held.
+ */
+export const KEPT_FRAMES = 60;
 
 /**
  * The ranges watched apart from the list at most: each costs a record and a watch, not its
@@ -76,15 +81,23 @@ export const keptLooks = ()=>looks;
  *     its `length` bytes from `at`
  */
 
+/** @typedef {{ count: number, bytes: number }} RangeSum */
+/**
+ * What is kept now, by the frames since its last draw, and what went by its age (`KEPT_FRAMES`).
+ *
+ * @typedef {{ ranges: number, bytes: number, aged: number, agedBytes: number,
+ *     drawnLast: RangeSum, older: RangeSum }} KeptFigures
+ */
+
 /**
  * @typedef {{ (kind: string, address: number, length: number, ring?: RingIndices | null):
  *     KeptRange,
  *     stillAt: (kind: string, address: number, length: number, since: number)
- *         => 'kept' | 'handed' | 'written' | null, doubt: () => void }} Keep
- *     a range a draw reads as `kind`, with its `bytes` where the drawing side is to take
- *     them (always, on the recording), null where it binds its own copy; a ring's draw gives
- *     `ring`, not looked at, and is answered its copy. `doubt`: the other side lacks a range,
- *     so each is handed again at its next draw
+ *         => 'kept' | 'handed' | 'written' | null, frame: () => void, doubt: () => void,
+ *     figures: () => KeptFigures }} Keep
+ *     a range a draw reads as `kind`, its `bytes` where the drawing side is to take them
+ *     (always, on the recording), null where it binds its copy; a ring's draw gives `ring`, and
+ *     is answered its copy. `frame`: a swap; `doubt`: the other side lacks a range, so all go anew
  */
 
 /**
@@ -114,6 +127,8 @@ class KeptRecord extends GuestSpan {
         /** @type {RangeWatch | number | null | undefined} */
         this.watch = undefined;
         this.from = 0;
+        /** The frame of its last draw, by the swaps both sides count (`frame`). */
+        this.drawnIn = 0;
         this.stale = false;
         /** @type {ByteSource | null} */
         this.bytes = null;
@@ -152,6 +167,9 @@ export function createKeptRanges(guest, take, watchWrites = null){
     /** The ranges kept, by address, least recently drawn first. */
     const kept = createRanges();
     let bytes = 0;
+    let frames = 0;
+    let aged = 0;
+    let agedBytes = 0;
     /** Records let go, the one resting longest first. */
     const resting = createChain();
     /**
@@ -245,6 +263,26 @@ export function createKeptRanges(guest, take, watchWrites = null){
         }
         return entry !== undefined && !entry.stale ? 'kept' : 'handed';
     };
+    /** @param {KeptRecord} old  the least recently drawn @returns {number} its bytes */
+    const letGo = old=>{
+        kept.remove(old);
+        old.drop?.(old);
+        old.watch = undefined;
+        old.buffer = null;
+        resting.append(old);
+        return old.length;
+    };
+    const frame = ()=>{
+        frames++;
+        for (let old = kept.oldest(); old && frames - old.drawnIn >= KEPT_FRAMES;
+            old = kept.oldest())
+        {
+            const length = letGo(old);
+            bytes -= length;
+            aged++;
+            agedBytes += length;
+        }
+    };
     /**
      * @param {string} kind @param {number} address @param {number} length
      * @param {RingIndices | null} [ring]
@@ -265,14 +303,10 @@ export function createKeptRanges(guest, take, watchWrites = null){
         {
             kept.touch(entry);
         }
-        while (bytes > KEPT_BYTES && kept.oldest() !== entry)
+        entry.drawnIn = frames;
+        for (let old = kept.oldest(); bytes > KEPT_BYTES && old !== entry; old = kept.oldest())
         {
-            const old = /** @type {KeptRange} */ (kept.dropOldest());
-            bytes -= old.length;
-            old.drop?.(old);
-            old.watch = undefined;
-            old.buffer = null;
-            resting.append(old);
+            bytes -= letGo(old);
         }
         if (!ring)
         {
@@ -307,7 +341,18 @@ export function createKeptRanges(guest, take, watchWrites = null){
             range.stale = true;
         }
     };
-    return Object.assign(keep, { stillAt, doubt });
+    const figures = ()=>{
+        const drawnLast = { count: 0, bytes: 0 };
+        const older = { count: 0, bytes: 0 };
+        for (let range = kept.oldest(); range; range = range.newer)
+        {
+            const age = frames - range.drawnIn <= 1 ? drawnLast : older;
+            age.count++;
+            age.bytes += range.length;
+        }
+        return { ranges: kept.count(), bytes, aged, agedBytes, drawnLast, older };
+    };
+    return Object.assign(keep, { stillAt, frame, doubt, figures });
 }
 
 /** Records in the order they were appended, chained through themselves. */
@@ -448,6 +493,7 @@ function createRanges(){
             }
         },
         oldest: drawn.first,
+        count: ()=>drawn.count,
         remove,
         /** Lets the least recently drawn go, and answers it. */
         dropOldest(){

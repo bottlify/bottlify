@@ -1,0 +1,308 @@
+<!doctype html>
+<!--
+  Copyright © 2026 Bottlify Project
+  Licensed under the Mozilla Public License, version 2.0
+  See LICENSE for details
+-->
+<meta charset="utf-8">
+<title>Writes behind pipelines</title>
+<style>
+    body { font: 14px/1.5 system-ui, sans-serif; margin: 2rem; max-width: 70rem; }
+    pre { overflow-x: auto; }
+</style>
+<h1>How long does one write to the GPU stand while pipelines are made?</h1>
+<p>A worker asks for a few hundred pipelines, no two shaders alike, and writes data by the megabyte
+    beside them, each write timed. (<code>pause</code>: milliseconds between two writes.) Every arm makes the same pipelines and writes the same bytes.
+    Leave the page in front until it says it is done. In the address:
+    <code>?pipelines=300&amp;writes=300&amp;kb=1024&amp;pause=10&amp;lines=60&amp;rounds=3&amp;arms=engine,dose4</code>.</p>
+<pre id="out">starting</pre>
+<script>
+/** The worker's whole code: WebGPU is asked from a worker, as the engine's graphics thread asks it. */
+function work(){
+    // `modules`, `pipelines`: the most of each asked for and not answered; none said is no bound.
+    const ARMS = {
+        engine: { what: 'modules two at a time, each pipeline as its module is there: as the engine'
+            + ' asks', modules: 2 },
+        together: { what: 'every module and every pipeline at once' },
+        dataFirst: { what: 'the writes, then as the engine asks', modules: 2, dataFirst: true },
+        dose2: { what: 'as the engine, at most 2 pipelines in the air', modules: 2, pipelines: 2 },
+        dose4: { what: 'as the engine, at most 4', modules: 2, pipelines: 4 },
+        dose8: { what: 'as the engine, at most 8', modules: 2, pipelines: 8 },
+        dose16: { what: 'as the engine, at most 16', modules: 2, pipelines: 16 },
+        modulesOnly: { what: 'modules at once and no pipelines', only: 'modules' },
+        pipelinesOnly: { what: 'pipelines at once, their modules made before the clock starts',
+            only: 'pipelines' },
+        mapped: { what: 'as the engine, the bytes through buffers mapped as they are made',
+            modules: 2, mapped: 'made' },
+        ring: { what: 'as the engine, the bytes through buffers mapped before the clock',
+            modules: 2, mapped: 'ring' },
+        none: { what: 'the writes alone', only: 'none' },
+        texturesNew: { what: 'no pipelines; each write the first of a texture made for it, its'
+            + ' levels with it', only: 'none', textures: 'new' },
+        texturesMade: { what: 'the same, the textures made before the clock', only: 'none',
+            textures: 'made' },
+        writes64k: { what: 'no pipelines; the same bytes by 64 KB, 24 MB under way at most',
+            only: 'none', kb: 64, bound: 24 },
+        writes4m: { what: 'the same by 4 MB', only: 'none', kb: 4096, bound: 24 },
+    };
+    let made = 0;
+    /** A shader no driver and no cache met before. @param {number} lines */
+    const shaderOf = lines=>{
+        const seed = `${(Math.random() * 1e6).toFixed(3)}`;
+        const number = ++made;
+        const body = Array.from({ length: lines }, (_, k)=>
+            `    c = fract(sin(c * ${seed} + vec4f(${number}.0, ${k}.5, at.xy)) * 43.75) + c.wxyz * ${
+                (k / 7).toFixed(3)};\n    if (c.x > ${(k / lines).toFixed(3)}) { c = c.yzwx; }`);
+        return `@vertex fn v(@builtin(vertex_index) k: u32) -> @builtin(position) vec4f {
+    return vec4f(f32(k & 1u) * 4.0 - 1.0, f32(k >> 1u) * 4.0 - 1.0, 0.0, 1.0); }
+@fragment fn f(@builtin(position) at: vec4f) -> @location(0) vec4f {
+    var c = at;
+${body.join('\n')}
+    return c;
+}`;
+    };
+    const turn = new MessageChannel();
+    /** @type {(() => void)[]} */
+    const turns = [];
+    turn.port1.onmessage = ()=>turns.shift()?.();
+    /** What waits on the event loop runs, as between two batches of a program's calls. */
+    const yielded = ()=>new Promise(resolve=>{
+        turns.push(resolve);
+        turn.port2.postMessage(0);
+    });
+
+    /** @param {string} name @param {any} how @param {any} asked */
+    const run = async(name, how, asked)=>{
+        const adapter = await navigator.gpu.requestAdapter();
+        const device = await adapter.requestDevice();
+        const { queue } = device;
+        const errors = [];
+        device.onuncapturederror = event=>errors.push(event.error.message);
+        const total = asked.writes * asked.kb;
+        const kb = how.kb ?? asked.kb;
+        const count = Math.ceil(total / kb);
+        const bytes = kb * 1024;
+        const data = new Uint8Array(bytes);
+        for (let k = 0; k < bytes; k += 7)
+        {
+            data[k] = k;
+        }
+        const into = Array.from({ length: 8 }, ()=>device.createBuffer({ size: bytes,
+            usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.VERTEX }));
+        const layout = device.createPipelineLayout({ bindGroupLayouts: [] });
+        const texts = Array.from({ length: how.only === 'none' ? 0 : asked.pipelines },
+            ()=>shaderOf(asked.lines));
+        const moduleOf = code=>device.createShaderModule({ code });
+        const pipelineOf = module=>device.createRenderPipelineAsync({ layout,
+            vertex: { module, entryPoint: 'v' },
+            fragment: { module, entryPoint: 'f', targets: [{ format: 'rgba8unorm' }] } });
+        const staged = ()=>device.createBuffer({ size: bytes, mappedAtCreation: true,
+            usage: GPUBufferUsage.MAP_WRITE | GPUBufferUsage.COPY_SRC });
+        // A square of so many texels, the width a row of whole 256 bytes, with every level.
+        const side = Math.max(64, 2 ** Math.floor(Math.log2(Math.sqrt(bytes / 4))));
+        const levels = Math.log2(side) + 1;
+        const textured = ()=>device.createTexture({ size: [side, side], format: 'rgba8unorm',
+            mipLevelCount: levels,
+            usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING });
+        const textures = how.textures === 'made' ? Array.from({ length: count }, textured) : null;
+        const before = how.only === 'pipelines' ? texts.map(moduleOf) : null;
+        const ring = how.mapped === 'ring' ? Array.from({ length: count }, staged) : null;
+        for (const module of before ?? [])
+        {
+            await module.getCompilationInfo();
+        }
+        queue.writeBuffer(into[0], 0, data);
+        await queue.onSubmittedWorkDone();
+        await yielded();
+
+        const start = performance.now();
+        let asking = 0;
+        /** Turns of so many at once, the first come first. @param {number} most */
+        const turnsOf = (most = Infinity)=>{
+            let taken = 0;
+            /** @type {(() => void)[]} */
+            const waiting = [];
+            return async ask=>{
+                if (taken === most)
+                {
+                    await new Promise(resolve=>waiting.push(resolve));
+                }
+                else
+                {
+                    taken++;
+                }
+                try
+                {
+                    return await ask();
+                }
+                finally
+                {
+                    const next = waiting.shift();
+                    next ? next() : taken--;
+                }
+            };
+        };
+        const moduleTurn = turnsOf(how.modules);
+        const pipelineTurn = turnsOf(how.pipelines);
+        const one = async k=>{
+            // Unbounded, a pipeline is asked for behind its module with no wait between them.
+            const module = before ? before[k] : how.modules === undefined ? moduleOf(texts[k])
+                : await moduleTurn(async()=>{
+                    const made = moduleOf(texts[k]);
+                    await made.getCompilationInfo();
+                    return made;
+                });
+            await (how.only === 'modules' ? module.getCompilationInfo()
+                : pipelineTurn(()=>pipelineOf(module)));
+        };
+        const pipelines = async()=>{
+            const began = performance.now();
+            const all = texts.map((_, k)=>one(k));
+            asking = performance.now() - began;
+            await Promise.all(all);
+            return performance.now() - start;
+        };
+        /** @type {number[]} */
+        const took = [];
+        const writes = async handed=>{
+            let flying = 0;
+            let since = 0;
+            for (let k = 0; k < count; k++)
+            {
+                if (how.bound && flying >= how.bound * 1024)
+                {
+                    await queue.onSubmittedWorkDone();
+                    flying = 0;
+                }
+                flying += kb;
+                since += kb;
+                const from = performance.now();
+                if (how.textures)
+                {
+                    const texture = textures ? textures[k] : textured();
+                    for (let level = 0, at = side; level < levels; level++, at >>= 1)
+                    {
+                        queue.writeTexture({ texture, mipLevel: level }, data,
+                            { bytesPerRow: at * 4 }, [at, at]);
+                    }
+                }
+                else if (how.mapped)
+                {
+                    const stage = ring ? ring[k] : staged();
+                    new Uint8Array(stage.getMappedRange()).set(data);
+                    stage.unmap();
+                    const encoder = device.createCommandEncoder();
+                    encoder.copyBufferToBuffer(stage, 0, into[k % into.length], 0, bytes);
+                    queue.submit([encoder.finish()]);
+                }
+                else
+                {
+                    queue.writeBuffer(into[k % into.length], 0, data);
+                }
+                took.push(performance.now() - from);
+                // As long between the same bytes, however many writes they are.
+                if (asked.pause && since >= asked.kb)
+                {
+                    await new Promise(resolve=>setTimeout(resolve, asked.pause * since / asked.kb));
+                    since = 0;
+                }
+                else if (!asked.pause)
+                {
+                    await yielded();
+                }
+            }
+            const written = performance.now() - start;
+            handed?.();
+            await queue.onSubmittedWorkDone();
+            return { written, done: performance.now() - start };
+        };
+        let compiling;
+        let writing;
+        if (how.dataFirst)
+        {
+            /** @type {() => void} */
+            let handed = ()=>{};
+            const allHanded = new Promise(resolve=>{
+                handed = resolve;
+            });
+            writing = writes(handed);
+            await allHanded;
+            compiling = pipelines();
+        }
+        else
+        {
+            compiling = pipelines();
+            writing = writes();
+        }
+        const [ready, { written, done }] = await Promise.all([compiling, writing]);
+        device.destroy();
+        const round = value=>Math.round(value * 10) / 10;
+        return { arm: name, longestWrite: round(Math.max(...took)),
+            over16: took.filter(ms=>ms > 16).length,
+            inWrites: round(took.reduce((sum, ms)=>sum + ms, 0)), asking: round(asking),
+            written: round(written), dataThere: round(done), pipelinesThere: round(ready),
+            allThere: round(Math.max(ready, done)), errors: errors.slice(0, 2) };
+    };
+
+    self.onmessage = async({ data: asked })=>{
+        try
+        {
+            const adapter = await navigator.gpu?.requestAdapter();
+            if (!adapter)
+            {
+                throw new Error('no WebGPU adapter');
+            }
+            const { vendor, architecture, device, description } = adapter.info;
+            const names = asked.arms.length ? asked.arms : Object.keys(ARMS);
+            postMessage({ facts: { vendor, architecture, device, description, asked,
+                arms: Object.fromEntries(names.map(name=>[name, ARMS[name].what])) } });
+            for (let round = 0; round < asked.rounds; round++)
+            {
+                // Each round begins one arm further on, and every other goes backwards.
+                const order = names.map((_, k)=>names[(k + round) % names.length]);
+                for (const name of round % 2 ? order.reverse() : order)
+                {
+                    postMessage({ row: { round, ...await run(name, ARMS[name], asked) } });
+                }
+            }
+            postMessage({ done: true });
+        }
+        catch (e){
+            postMessage({ failed: String(e?.stack ?? e) });
+        }
+    };
+}
+
+const asked = { pipelines: 300, writes: 300, kb: 1024, pause: 10, lines: 60, rounds: 3, arms: [] };
+for (const [name, value] of new URLSearchParams(location.search))
+{
+    asked[name] = name === 'arms' ? value.split(',').filter(Boolean) : Number(value);
+}
+const out = document.getElementById('out');
+const FIELDS = ['longestWrite', 'over16', 'inWrites', 'asking', 'written', 'dataThere', 'pipelinesThere',
+    'allThere'];
+window.result = { facts: null, rows: [], done: false, failed: null };
+const show = ()=>{
+    const { facts, rows, done, failed } = window.result;
+    const median = list=>list.sort((a, b)=>a - b)[list.length >> 1];
+    const arms = [...new Set(rows.map(row=>row.arm))];
+    out.textContent = [failed ? `FAILED ${failed}` : done ? 'done' : 'running, keep it in front',
+        navigator.userAgent, JSON.stringify(facts), '',
+        'medians in ms (the least to the most of the rounds):',
+        ['arm'.padEnd(14), ...FIELDS.map(name=>name.padStart(24))].join(''),
+        ...arms.map(arm=>[arm.padEnd(14), ...FIELDS.map(name=>{
+            const list = rows.filter(row=>row.arm === arm).map(row=>row[name]);
+            return `${median(list)} (${Math.min(...list)} to ${Math.max(...list)})`.padStart(24);
+        })].join('')), '', ...rows.map(row=>JSON.stringify(row))].join('\n');
+};
+const worker = new Worker(URL.createObjectURL(new Blob([`(${work})()`],
+    { type: 'text/javascript' })));
+worker.onmessage = ({ data })=>{
+    window.result.facts ??= data.facts ?? null;
+    data.row && window.result.rows.push(data.row);
+    window.result.done ||= !!data.done;
+    window.result.failed ??= data.failed ?? null;
+    show();
+};
+worker.postMessage(asked);
+</script>

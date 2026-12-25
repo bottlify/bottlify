@@ -162,7 +162,14 @@ export function tabAccount(accounted, held, heaps, bottle, isolates, most = 14){
     rows.push({ name: 'the browser\'s files, private pages', bytes: of(/^system: files/),
         named: true });
     rows.push({ name: 'allocators\' free room', bytes: of(/allocator overhead/), named: true });
-    rows.push({ name: 'malloc, live, by nobody\'s name', bytes: of(/^malloc, live$/) });
+    // V8 copies the bytes of every module it is handed, and keeps them in malloc for the
+    // module's life. What it writes down of a module beside them is in what malloc leaves.
+    const malloc = of(/^malloc, live$/);
+    const copied = Math.min(malloc, held.wasm?.held ?? 0);
+    rows.push({ name: 'V8\'s copy of the translated wasm\'s bytes, in malloc', bytes: copied,
+        named: true });
+    rows.push({ name: `malloc, live, by nobody's name${
+        copied > 0 ? ' (V8\'s account of each module among it)' : ''}`, bytes: malloc - copied });
     rows.push({ name: 'Blink partitions, live, but the buffers',
         bytes: Math.max(0, partitions - buffers) });
     const rest = accounted.footprint - sum(rows);
@@ -196,8 +203,8 @@ export function tabLines({ footprint, rows, unnamed }, held, gpuProcess){
         }
     }
     lines.push(`${mb(unnamed)} MB  ${share(unnamed).padStart(4)}  UNNAMED IN ALL`);
-    lines.push(held.wasm ? `  beside them, translated wasm as bytes: ${mb(held.wasm.held).trim()}`
-        + ` MB held, ${mb(held.wasm.adopted).trim()} of it from the store`
+    lines.push(held.wasm ? `  of the translated wasm's bytes, ${mb(held.wasm.adopted).trim()} MB of`
+        + ` ${mb(held.wasm.held).trim()} came from the store`
         : '  translated wasm as bytes: not measured');
     lines.push(gpuProcess === null ? 'the GPU\'s process: not measured'
         : `${mb(gpuProcess)} MB  the GPU's process`);

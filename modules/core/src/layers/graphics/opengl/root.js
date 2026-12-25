@@ -61,6 +61,7 @@ const swapped = ()=>1;
  * @property {boolean} [dumpDraws]
  * @property {number} [dumpEvery]  the same for every this-many-th frame (`gpu.js`)
  * @property {number} [maxDraws]
+ * @property {boolean} [keepDraws]  the renderer's (`GpuServices`)
  * @property {string | null} [skipTexture]
  * @property {string | null} [probeTexture]
  * @property {import('./gpu.js').GpuServices['liveDump']} [liveDump]
@@ -143,6 +144,7 @@ export function createOpenglRoot(services){
                     dumpDraws: services.dumpDraws,
                     dumpEvery: services.dumpEvery,
                     maxDraws: services.maxDraws,
+                    keepDraws: services.keepDraws,
                     skipTexture: services.skipTexture,
                     probeTexture: services.probeTexture,
                     compressedTextures: services.compressedTextures,
@@ -216,6 +218,7 @@ export function createOpenglRoot(services){
             // The texture given levels last goes to the device with the frame.
             gpu?.uploadGiven?.();
             const shown = renderer()?.present(context) ?? false;
+            services.keep?.frame();
             // Now and then, what the contexts' textures hold that no draw has
             // needed goes to the run's cache (`spill`).
             if (++swaps % SPILL_SWAPS === 0)
@@ -276,7 +279,9 @@ export function createOpenglRoot(services){
             }
             // What the contexts' textures still hold beside the device's copy.
             const heldTexels = gpu.heldTexels(alive);
-            return { ...figures, heldTexels };
+            return { ...figures, heldTexels,
+                // By their age, and the device buffers waiting for another range.
+                keptRanges: { ...services.keep?.figures(), spares: figures.keptSpares } };
         },
     };
 }
