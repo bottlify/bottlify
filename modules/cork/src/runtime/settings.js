@@ -71,7 +71,8 @@ export const SETTINGS = {
             + ' executor this runtime is, when other executors share its page flags.' },
     engine: { kind: 'host', value: undefined, shown: 'none',
         doc: 'The browser\'s wasm engine by name, where a default is its own:'
-            + ' `\'JavaScriptCore\'` has shorter regions.' },
+            + ' `\'JavaScriptCore\'` has shorter regions and relinks'
+            + ' none.' },
     codeByBytes: { kind: 'host', value: false,
         doc: 'Whether the engine keeps one compiled code for a module\'s bytes in every worker of'
             + ' the process, as V8 does: a stored module another executor runs is then taken whole'
@@ -222,7 +223,8 @@ export const SETTINGS = {
     flatSpace: { kind: 'debug', value: true,
         doc: 'A process\'s memory asked for as one run, which its translated code addresses with'
             + ' no table read; the frame table where none is had, and in a region that keeps'
-            + ' missing the run. `false` keeps every process to the table.' },
+            + ' missing the run. `false` keeps every process to the table; `true`, named, has the'
+            + ' run on JavaScriptCore below 640 MiB too.' },
     // Left unset, reads are wrapped into RAM (one `and` for a shift, a load and
     // a branch) until the program first touches a closed page where it is
     // tested -- the interpreter, a store -- and tested from then on
@@ -480,9 +482,10 @@ export const SETTINGS = {
     // module of cold ones held them all.
     relinkCold: { kind: 'test', value: 128,
         doc: 'Regions in each module a relink builds of those no entry reached lately.' },
-    // A quarter of the wasm Doom 3 held in a level was of regions made ahead of a call that
-    // never came, moved from module to module by each relink.
-    relinkUnrun: { kind: 'test', value: false,
+    // Let go, they came back: of 11.8 MiB in Doom 3 the program had asked for 9.3 itself. And as
+    // a relink's first chunk goes out next, alone, what is entered then for the first time is
+    // interpreted till it is back.
+    relinkUnrun: { kind: 'test', value: true,
         doc: '`true` has a relink take along regions no entry ever reached; else they are let go'
             + ' to the store, which gives them back if one is asked for.' },
     summaries: { kind: 'test', value: true,
@@ -536,16 +539,16 @@ function valuesOf(table){
 const DEFAULTS = valuesOf(SETTINGS);
 
 /**
- * The defaults that are an engine's own (`engine`). JavaScriptCore keeps and compiles a wasm
- * function whole, some 7 bytes of the tab a byte of it once it runs, so code that never runs
- * weighs on it as code that does, and past 1,536 MB of the tab it throws all compiled JavaScript
- * away each 30 s. Doom 3, WebKitGTK 2.52.6, 512 MB with a disk, 300 s: of nine marks of the tab
- * 5 to 7 were over that with regions of 32 blocks and 1 with 16, the peak 1,631 to 1,719 MB
- * against 1,602 to 1,635. Frames in 300 s: 3,189 on the average with 32 and 3,158 with 16, six
- * runs each, 2,597 to 3,958.
- * @type {Record<string, { maxRegionBlocks?: number }>}
+ * The defaults that are an engine's own (`engine`). JavaScriptCore compiles a wasm function whole,
+ * some 7 bytes of the tab a byte of it once it runs, holds what a better compile replaced till
+ * every thread collects, and past 1,536 MB of the tab throws all compiled JavaScript away each
+ * 30 s. So regions are short, and no relink has functions compiled anew. Doom 3, WebKitGTK 2.52.6,
+ * 512 MB: over that mark at 5 to 7 looks of nine with 32 blocks, at one with 16, the frames alike;
+ * in 600 s with relinks and without 122 and 121 MB of dead code against 83 and 84, 6929 and 6838
+ * frames against 7639 and 9058, the tab no smaller, 61 and 101 modules held against 657 and 675.
  */
-const BY_ENGINE = { JavaScriptCore: { maxRegionBlocks: 16 } };
+/** @type {Record<string, { maxRegionBlocks?: number, relinkAfter?: number }>} */
+const BY_ENGINE = { JavaScriptCore: { maxRegionBlocks: 16, relinkAfter: 0 } };
 
 /** @param {import('../../../core/src/layers/cpu/engine.js').EngineConfig} config */
 export function runtimeSettings(config){

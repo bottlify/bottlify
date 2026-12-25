@@ -16,6 +16,7 @@ import { windowsVersion } from '../kernel32/versions.js';
 import { guestOver, splitGuestOver } from '../common/guest.fixture.js';
 import { FDINOTIFICATION } from './structs.js';
 import { argBytesOf } from '../../../system/signature.js';
+import { liesIn } from '../../../system/buffer-now.js';
 
 /** @param {number} length @param {number} seed */
 const pattern = (length, seed)=>Uint8Array.from({ length }, (_, at)=>(at * 13 + seed) % 247);
@@ -258,7 +259,7 @@ test('short callback reads fill guest memory once and split records use Cellar',
         const snapshot = guest.snapshot;
         let copied = 0;
         guest.snapshot = (address, count, into)=>{
-            assert.ok(split && into?.buffer === run.memory.buffer);
+            assert.ok(split && into && liesIn(into, run.memory));
             copied += count;
             return snapshot(address, count, into);
         };

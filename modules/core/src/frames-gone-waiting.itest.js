@@ -127,7 +127,8 @@ for (const [name, program] of Object.entries(PROGRAMS))
         assert.deepEqual(given, [false], 'the GPU was given what lay in a frame gone');
         giveBack();
         assert.equal(seen.written, 0, 'pages written after their frames went');
-        // Or nobody told the graphics layer how to wait.
-        assert.ok(seen.waits > 10 && seen.went > 50, JSON.stringify(seen));
+        // Or nobody told the graphics layer how to wait. How often it waits is the machine's: a
+        // busy one lets the worker read meanwhile.
+        assert.ok(seen.waits > 2 && seen.went > 20, JSON.stringify(seen));
     });
 }

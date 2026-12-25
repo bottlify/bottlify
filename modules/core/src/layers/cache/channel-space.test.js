@@ -13,6 +13,7 @@ import {
 } from '@bottlify/cellar';
 import { createCacheModule } from './module.js';
 import { openRunCache } from '../../process/run-cache.js';
+import { liesIn } from '../../system/buffer-now.js';
 
 test('a worker\'s bodies reach the keeper as the only copy for this run, to its disk and never '
     + 'named for the next', { timeout: 60_000 }, async()=>{
@@ -119,7 +120,7 @@ test('two owners of one kind - two roots\' texels - the run serves names of thei
         assert.notEqual(served[0].prefix, served[1].prefix);
         const joined = run.join();
         assert.equal(run.under('channels/').bodies, 2);
-        assert.equal(served[1].channel.buffer, joined.shared.memory.buffer);
+        assert.ok(liesIn(served[1].channel, joined.shared.memory));
         assert.notEqual(served[0].channel.byteOffset, served[1].channel.byteOffset);
         const said = await inWorker(`
             const a = channelSpace(joined, channels[0]);
@@ -251,7 +252,7 @@ test('an owner that leaves bodies past what it held, or goes without letting go,
             const memory = await createMemory({ memory: { hot: 4 << 20 } });
             const said = await inWorker(`
                 const here = openMemory(memory);
-                const space = channelSpace(joined, channels[0], here.identity);
+                const space = channelSpace(joined, channels[0], { identity: here.identity });
                 space.put('a', new Uint8Array(10));
                 space.put('b', new Uint8Array(20));
                 post({ prefix: space.prefix, id: here.identity.id });`,

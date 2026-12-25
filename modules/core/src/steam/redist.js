@@ -58,6 +58,9 @@ import { cabinetFiles, directxFiles, DIRECTX_CABINET, imageMachine, latin1, pars
 import { openCompound, bytesSource } from '../layers/win32/msi/compound.js';
 import { openDatabase } from '../layers/win32/msi/database.js';
 import { evaluateCondition, MSICONDITION } from '../layers/win32/msi/condition.js';
+import { engineMachine, machineProperties } from '../layers/win32/msi/machine.js';
+import { pathInView } from '../layers/win32/advapi32/wow64-registry.js';
+import { windowsVersion } from '../layers/win32/kernel32/versions.js';
 import { managedImageOf } from '../layers/win32/mscoree/need.js';
 import { utf8 } from '../system/text.js';
 
@@ -335,9 +338,10 @@ const longName = name=>String(name ?? '').split('|').pop() ?? '';
 /**
  * A package's files and registry rows as a bottle on `machine` gets them:
  * every component whose condition holds, its files where its directory
- * resolves to -- the system folders and the Windows folder; a file anywhere
- * else is left out -- and its registry rows, `[Property]` references read
- * from the package's Property table.
+ * resolves to - the folders Windows Installer names on that machine
+ * (`machineProperties`), 32-bit and 64-bit; a file anywhere else is left out -
+ * and its registry rows, `[Property]` references read from the properties, each
+ * in its component's view of a 64-bit machine's registry.
  *
  * @param {any} db  An opened package (`unpackRedistributable`).
  * @param {Map<string, Uint8Array[]>} cabinetFilesByKey  By lower-cased file key; the
@@ -348,39 +352,23 @@ const longName = name=>String(name ?? '').split('|').pop() ?? '';
  */
 export function applyPackage(db, cabinetFilesByKey, machine){
     const wide = machine === 'amd64';
-    const properties = new Map(rowsOf(db, 'Property')
-        .map(row=>[row.Property, String(row.Value ?? '')]));
-    // What the machine says of itself: Windows 7's version, and on a 64-bit
-    // one the 64-bit properties a package's conditions read.
-    properties.set('VersionNT', '601');
-    properties.set('WindowsBuild', '7601');
-    properties.set('ALLUSERS', '1');
-    if (wide)
-    {
-        properties.set('VersionNT64', '601');
-        properties.set('Msix64', '601');
-    }
-    else
-    {
-        properties.set('Intel', '6');
-    }
+    // What the installer says of the machine, the package's own over it, and
+    // for everyone, as a redistributable's setup installs.
+    const properties = new Map([
+        ...machineProperties(engineMachine(windowsVersion('win7'), wide)),
+        ...rowsOf(db, 'Property').map(row=>/** @type {[string, string]} */ (
+            [row.Property, String(row.Value ?? '')])),
+        ['ALLUSERS', '1']]);
     const env = { property: (/** @type {string} */ name)=>properties.get(name) ?? '' };
 
-    /** @type {Record<string, string>} */
-    const folders = {
-        WindowsFolder: 'C:\\WINDOWS',
-        SystemFolder: wide ? 'C:\\WINDOWS\\SysWOW64' : 'C:\\WINDOWS\\system32',
-        ...wide ? { System64Folder: 'C:\\WINDOWS\\system32' } : {},
-        // Where a runtime keeps what is not Windows' own: XNA's native
-        // library, which its assemblies load from the path its registry names.
-        // A package a script names puts files here; one the app only carries
-        // is still taken only when everything goes into Windows (`inWindows`).
-        ProgramFilesFolder: wide ? 'C:\\Program Files (x86)' : 'C:\\Program Files',
-        CommonFilesFolder: wide ? 'C:\\Program Files (x86)\\Common Files'
-            : 'C:\\Program Files\\Common Files',
-        ...wide ? { ProgramFiles64Folder: 'C:\\Program Files',
-            CommonFiles64Folder: 'C:\\Program Files\\Common Files' } : {},
-    };
+    /**
+     * The folders a Directory key names itself: the installer's ...Folder properties, as paths.
+     *
+     * @type {Record<string, string>}
+     */
+    const folders = Object.fromEntries([...properties]
+        .filter(([name, value])=>/^[A-Z]\w*Folder$/.test(name) && /^[A-Z]:\\/i.test(value))
+        .map(([name, value])=>[name, value.replace(/\\+$/, '')]));
     /**
      * A directory's path by its Directory key, once the table is read: a
      * Formatted [key] naming one is its path with the trailing backslash
@@ -444,6 +432,8 @@ export function applyPackage(db, cabinetFilesByKey, machine){
     directoryPath = id=>(directories.has(id) ? resolve(id) : null);
 
     const installed = new Map();
+    /** The components of the 64-bit view (msidbComponentAttributes64bit). */
+    const wideComponents = new Set();
     /** Each component's key file, which names a global assembly's runtime. */
     const keyFiles = new Map();
     /** @type {string[]} */
@@ -451,21 +441,21 @@ export function applyPackage(db, cabinetFilesByKey, machine){
     for (const component of rowsOf(db, 'Component'))
     {
         keyFiles.set(component.Component, String(component.KeyPath ?? ''));
-        const attributes = Number(component.Attributes ?? 0);
-        if ((attributes & COMPONENT_64BIT) && !wide)
+        if (Number(component.Attributes ?? 0) & COMPONENT_64BIT)
         {
-            continue;
+            if (!wide)
+            {
+                continue;
+            }
+            wideComponents.add(component.Component);
         }
         const condition = String(component.Condition ?? '');
         if (condition && evaluateCondition(condition, env) === MSICONDITION.FALSE)
         {
             continue;
         }
-        // Its registry rows go in wherever its files would; a 64-bit
-        // component's SystemFolder is the 64-bit one.
-        const directory = resolve(String(component.Directory_));
-        installed.set(component.Component, (attributes & COMPONENT_64BIT) && wide
-            && directory === folders.SystemFolder ? folders.System64Folder : directory);
+        // Its registry rows go in wherever its files would.
+        installed.set(component.Component, resolve(String(component.Directory_)));
     }
 
     // A global Win32 assembly (an MsiAssembly row of Attributes 1 and no
@@ -599,7 +589,9 @@ export function applyPackage(db, cabinetFilesByKey, machine){
         {
             continue;
         }
-        registry.push({ root, key: format(String(row.Key)), name: format(name),
+        const key = format(String(row.Key));
+        registry.push({ root, name: format(name),
+            key: wide ? pathInView(root, key, wideComponents.has(row.Component_) ? 64 : 32) : key,
             ...registryValue(format(String(row.Value))) });
     }
     // SelfRegModules: each library the SelfReg table names registers itself
@@ -792,7 +784,10 @@ export async function installRedistributables(tree, scripts, machine, programs =
     {
         const { registry: values, runs } = parseInstallScript(
             latin1(await tree.read(find(script) ?? script)));
-        registry.push(...values);
+        // "On 64 bit Windows, Steam writes to the Wow6432Node path in the registry"
+        // (Steamworks' InstallScripts page): its client is a 32-bit process.
+        registry.push(...machine !== 'amd64' ? values : values.map(value=>({ ...value,
+            key: pathInView(value.root, value.key, 32) })));
         for (const run of runs)
         {
             if (run.requires64 && machine !== 'amd64')

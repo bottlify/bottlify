@@ -22,6 +22,7 @@ import { D3DDEVICE_CREATION_PARAMETERS64 } from '../d3d8/structs.js';
 import { struct } from '../../../system/layout.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { stagingRun } from './staging.fixture.js';
+import { liesIn } from '../../../system/buffer-now.js';
 
 /**
  * What the readers answered before the staging buffer: a fresh array, its
@@ -375,7 +376,7 @@ test('a block is put together in a place of the run\'s memory, and written as on
     assert.equal(bytes.buffer, stagingRun.memory.buffer,
         'in the run\'s memory, no buffer of its own');
     const grown = fields.staged(600);
-    assert.equal(grown.dwords.buffer, stagingRun.memory.buffer, 'placed anew where it outgrew');
+    assert.ok(liesIn(grown.dwords, stagingRun.memory), 'placed anew where it outgrew');
     assert.ok(grown.dwords.length >= 600);
     fields.writeFloats(8, Float32Array.from({ length: 600 }, (_, at)=>at / 4));
     assert.deepEqual(target.writes, [[8, 2400]], 'one write');

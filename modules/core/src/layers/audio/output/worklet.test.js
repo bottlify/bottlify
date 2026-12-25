@@ -7,14 +7,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { soundDirectory, connectSound, deviceOf } from './directory.js';
-import { soundMemory, soundRun } from './sound.fixture.js';
+import { ringOf, soundMemory, soundRun } from './sound.fixture.js';
 import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
 import { buildSync } from 'esbuild';
 import { fileURLToPath } from 'node:url';
 
 import { createMixer } from './mixer.js';
-import { openByteRing, openSeqlock, ringMemoryAt, seqlockBytes } from '@bottlify/cellar';
+import { openSeqlock, seqlockBytes } from '@bottlify/cellar';
 import { ENGINE_WORDS, slotOffset, tableViews } from './mix.js';
 import { readSoundTable } from '../../../host/sound-meter.js';
 
@@ -200,7 +200,7 @@ test('MIXED_FRAMES and the ring\'s consumed count advance by exactly what was mi
     const { output } = connectSound(soundDirectory(soundRun, mixer.table).memory);
     const processor = new Processor({ processorOptions: { output, channels: 2 } });
     waitOut(processor);
-    const { ring } = tableViews(mixer.table).slots[track.slot];
+    const { ring } = ringOf(mixer.table, track.slot);
     processor.process([], [outputBlock(16)]);
     assert.equal(track.played(), 16);
     assert.equal(ring.consumed(), 32);
@@ -235,7 +235,7 @@ test('a page reads the speaker\'s gaps off the table the worklet plays', ()=>{
         'a block whole, then half of one, then none: two short by a block and a half');
 });
 
-test('each slot is Cellar\'s: the engine\'s words, the device\'s and a ring of bytes, each'
+test('a slot and its ring are Cellar\'s: the engine\'s words, the device\'s and the bytes, each'
     + ' written by one side', ()=>{
     // A word written by both threads is a protocol of its own beside Cellar;
     // each part here has one writer, and the device never writes the engine's.
@@ -248,8 +248,7 @@ test('each slot is Cellar\'s: the engine\'s words, the device\'s and a ring of b
     const engine = openSeqlock({ buffer, at });
     const deviceAt = at + seqlockBytes({ words: ENGINE_WORDS });
     const device = openSeqlock({ buffer, at: deviceAt });
-    const ringAt = deviceAt + seqlockBytes({ words: device.words });
-    const ring = openByteRing(ringMemoryAt(buffer, ringAt));
+    const { ring } = ringOf(mixer.table, track.slot);
     assert.equal(ring.available(), 8, 'the PCM the engine wrote is the ring\'s');
 
     const engineBefore = engine.generation();
@@ -263,13 +262,14 @@ test('each slot is Cellar\'s: the engine\'s words, the device\'s and a ring of b
     assert.ok(device.generation() > deviceBefore, 'it wrote its own');
     assert.equal(ring.available(), 0, 'and consumed what it played');
 
-    // Closed by the engine, released by the device: a claim of Cellar's table.
+    // Closed by the engine, freed by the device, given back by the engine with its ring.
     const { claims } = tableViews(mixer.table);
     assert.equal(claims.used(), 1);
     track.close();
     assert.equal(claims.used(), 1, 'held until the device has seen the close');
     processor.process([], [outputBlock(4)]);
-    assert.equal(claims.used(), 0, 'the device released it');
+    mixer.settle();
+    assert.equal(claims.used(), 0, 'given back once the device freed it');
 });
 
 test('late publication, a busy writer and reuse of the same address are distinct blocks', ()=>{

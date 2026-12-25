@@ -154,6 +154,49 @@ test('a batch after one the device has no room behind is read once there is', as
     r.receiver.close();
 });
 
+test('what is done of a frame shown or a value said may wait for the played side: the record is'
+    + ' not heard again, and the answer behind it is', ()=>{
+    for (const kind of [KIND.PRESENT, KIND.VALUE])
+    {
+        const replies = createRingMemory({ capacity: 4096, align: 8 });
+        const rings = { replies, calls: createRingMemory({ capacity: 4096, align: 8,
+            roomBell: replies.bell }) };
+        const back = openRingOut(replies);
+        let fences = 0;
+        const calls = openRingIn(rings.calls, ()=>{
+            back.writer.value({ type: 'fenced', serial: ++fences }, NONE);
+            back.publish(KIND.VALUE, 0);
+        });
+        let heard = 0;
+        /** @type {string[]} */
+        const losses = [];
+        const waits = ()=>{
+            assert.ok(++heard < 4, 'heard again and again');
+            made.fence();
+        };
+        const made = createSender({ rings, serve: false, later: ()=>{}, whileFull: ()=>{
+            calls.drain();
+        }, on: { presented: waits, lost: waits,
+            divergence: (_api, detail)=>losses.push(detail) } });
+        if (kind === KIND.PRESENT)
+        {
+            back.writer.u32(1);
+            back.writer.u32(0);
+        }
+        else
+        {
+            back.writer.value({ type: 'lost' }, NONE);
+        }
+        back.publish(kind, 0);
+        made.heard();
+        assert.equal(heard, 1);
+        assert.equal(fences, 1);
+        assert.deepEqual(losses, []);
+        made.close();
+        calls.close();
+    }
+});
+
 test('with no gap every turn that recorded something sends it', ()=>{
     const s = sender(0);
     s.turn();

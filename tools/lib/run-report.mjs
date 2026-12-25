@@ -182,6 +182,20 @@ export function describeStoresOnCode(own, remotes){
 }
 
 /**
+ * The longest stretches an executor ran with its code not translated (cork's `stretches`), each
+ * with what the translator did in the five seconds before it and in it.
+ * @typedef {import('../../modules/cork/src/runtime/untranslated-stretches.js').Stretch} Stretch
+ * @param {{ stretches?: Stretch[] }} cork
+ */
+export function describeStretches({ stretches }){
+    return stretches === undefined ? ['stretches not translated: not measured (timings)']
+        : stretches.length === 0 ? ['stretches not translated: none of 100 ms']
+            : stretches.map(({ at, ms, interpreted, eip, events })=>`not translated for ${ms} ms at`
+                + ` ${at}: ${interpreted} instructions, at 0x${eip.toString(16)}; ms from its`
+                + ` start: ${events.join('; ') || 'nothing of the translator\'s'}`);
+}
+
+/**
  * What several executors of a process hold alike (cork's `heldDigests`): of the modules by
  * their bytes, and of the regions, which one executor may hold in a module of its own, the
  * wasm held past one holding of each.
@@ -699,6 +713,29 @@ export function describeBottle(places, cache){
     return `the bottle's pages: ${kinds.sort((a, b)=>b[1] - a[1])
         .map(([what, bytes])=>`${what} ${mb(bytes)}`).join(', ')}; the memory is ${
         mb(places.length)} long, ${mb(places.above)} of what is no program's past its low part`;
+}
+
+/**
+ * What the program was given past its RAM, how much of it lies on the disk and how fast it comes
+ * back: a game that drowns in its page file is told by the pages a second.
+ *
+ * @param {any[] | null | undefined} layers  the report's tables, the cpu's among them
+ * @param {number} seconds  the program ran
+ */
+export function describePaging(layers, seconds){
+    const { guestMemory: memory, frames, machineMemory }
+        = layers?.find(({ name })=>name === 'cpu')?.metrics ?? {};
+    if (typeof memory?.given !== 'number' || typeof frames?.pagesIn !== 'number')
+    {
+        return 'given past the RAM: not measured';
+    }
+    const mb = (/** @type {number} */ bytes)=>`${(bytes / 2 ** 20).toFixed(0)} MB`;
+    const past = Math.max(0, memory.given - memory.ceiling);
+    const rate = seconds > 0 ? `${(frames.pagesIn / seconds).toFixed(0)} a second` : 'not timed';
+    return `given ${mb(memory.given)} of a limit of ${mb(memory.limit)}: ${mb(past)} past the RAM`
+        + ` of ${mb(memory.ceiling)}; ${mb(frames.onDisk * 65536)} on the disk now, ${
+            frames.pagesOut} pages of 64 KB put out and ${frames.pagesIn} brought back (${rate}),`
+        + ` ${memory.refused + memory.roomsRefused + (machineMemory?.refused ?? 0)} gifts refused`;
 }
 
 /**

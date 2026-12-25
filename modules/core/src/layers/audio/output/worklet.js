@@ -17,7 +17,8 @@
  *
  * The processor itself does the least work an audio callback can: read every
  * open slot, resample and sum it into the block. Only a change to the list
- * of outputs opens new tables. An unchanged block allocates nothing.
+ * of outputs opens new tables, and a sound opened its bytes. An unchanged block
+ * allocates nothing.
  */
 
 import { bufferReaching } from '@bottlify/cellar';
@@ -42,7 +43,7 @@ class BottlifyOutput extends AudioWorkletProcessor {
         this.device = deviceOf(output);
         const { list, memory } = this.device;
         warmMixer(new Uint8Array(bufferReaching(memory.ram, WARMED_ON), 0, WARMED_ON));
-        this.fixed = memory.fixed ? playedTable(memory.fixed) : null;
+        this.fixed = memory.fixed ? playedTable(memory.fixed, memory.ram) : null;
         this.generation = -1;
         this.snapshot = new Int32Array(list.words);
         /** @type {({ opening: number, played: PlayedTable } | undefined)[]} */

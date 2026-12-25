@@ -13,6 +13,7 @@ import { parsePe } from './pe.js';
 import { mapImage } from './image.js';
 import { splitGuestOver } from '../../win32/common/guest.fixture.js';
 import { readGuestTls, readMappedTls, readTls } from './tls.js';
+import { liesIn } from '../../../system/buffer-now.js';
 
 const IMAGE_BASE = 0x400000;
 const SECTION_RVA = 0x1000;
@@ -346,7 +347,7 @@ async function fromGuest(t, mapped, image, base, callbacks){
     if (tls.templateSize)
     {
         assert.equal(tls.template, owned);
-        assert.equal(tls.template.buffer, run.memory.buffer);
+        assert.ok(liesIn(tls.template, run.memory));
     }
     else
     {
@@ -413,7 +414,7 @@ test('Cellar owns the TLS template until explicit unload or the end of its proce
     const second = read();
     assert.ok(first?.owner && second?.owner);
     assert.equal(first.template, first.owner.result());
-    assert.equal(first.template.buffer, run.memory.buffer);
+    assert.ok(liesIn(first.template, run.memory));
     assert.equal(run.count(), 2);
     mapped.fill(0);
     first.owner.dispose();
