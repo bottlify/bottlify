@@ -2396,6 +2396,26 @@
    ]
   },
   {
+   "path": "tools/lib/thread-time.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "What a thread did with its time by its CPU profile: worked, waited in a spin, slept in a wait, by who asked for it, or was idle. In every profile's report; a wait under a name it does not know fails its test.",
+   "tests": [
+    "tools/lib/thread-time.test.js"
+   ]
+  },
+  {
+   "path": "tools/lib/threads-stand.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": true,
+   "question": "Where every thread of a page stands when no frame comes: the word it sleeps on, or the function it runs, told from outside, the engine asked nothing (`game.mjs --stands`)",
+   "tests": [
+    "tools/lib/threads-stand.test.js"
+   ]
+  },
+  {
    "path": "tools/lib/heap-sites.mjs",
    "category": "lib",
    "kind": "library",
