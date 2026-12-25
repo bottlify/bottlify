@@ -219,19 +219,24 @@ function ownViews(value){
  *     has no room, or a fence waits, in a test driving both sides in one thread
  * @param {import('./ring.js').GatherRun | null} [options.run]  the run's memory, where what
  *     comes back in parts is gathered
+ * @param {import('./read-back.js').Outside} [options.outside]  how every wait of this thread for
+ *     the played side is made
+ * @param {import('./read-back.js').KeepFrames} [options.keepFrames]
  * @param {number} [options.leaveMs]  how long `finish` waits for the played side
  */
 export function createSender({ rings, serve = true, framesAhead = 2, later = queueMicrotask,
     on = {}, now = ()=>performance.now(), gapMs = 0, timer = (send, ms)=>setTimeout(send, ms),
-    lending = null, whileFull = undefined, run = null, leaveMs = LEAVE_MS })
+    lending = null, whileFull = undefined, run = null, leaveMs = LEAVE_MS,
+    outside = wait=>wait(), keepFrames = ()=>null })
 {
     const grants = rings.write && on.openWrite
-        ? grantWrites(rings.write, on.openWrite, n=>on.shared?.(n), run?.identity) : null;
-    const out = openRingOut(rings.calls, { identity: run?.identity, whileFull });
+        ? grantWrites(rings.write, on.openWrite, n=>on.shared?.(n), run?.identity,
+            outside) : null;
+    const out = openRingOut(rings.calls, { identity: run?.identity, whileFull, outside });
     const { writer } = out;
     // A claim that would wait for a lend with no room sends the batch first, where no
     // record is open; inside one it waits for no lend not sent (`writing`).
-    const lender = lending && createLender({ ...lending,
+    const lender = lending && createLender({ ...lending, outside,
         lost: detail=>on.divergence?.('graphics', detail, 'loss'),
         beforeWait: ()=>{
             if (open === 0)
@@ -431,9 +436,11 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
     /** Calls since the clock was last read. */
     let unchecked = 0;
     /** The batches sent, their bytes, and what publishing them cost this thread. */
-    /** `fences` and `fenceMs`: the calls that waited for the played side (`fence`), and how long. */
+    /** `fences` and `fenceMs`: the calls that waited for the played side (`fence`), and how long;
+     * `unlent`: the bytes they waited for. */
     /** `openFlushes`: batches sent while a call's record was open, which cuts it - none. */
-    const sent = { batches: 0, bytes: 0, ms: 0, fences: 0, fenceMs: 0, openFlushes: 0 };
+    const sent = { batches: 0, bytes: 0, ms: 0, fences: 0, fenceMs: 0, unlent: 0,
+        openFlushes: 0 };
     /** What the receiver said back, by type. */
     /** @type {Record<string, number>} */
     const received = {};
@@ -732,6 +739,29 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
         return number;
     };
 
+    /** What `heardBy` waits past and how long, which makes no closure of a wait. */
+    let seenSaid = 0;
+    let waitMs = 0;
+    const saidWaiting = ()=>back.wait(seenSaid, waitMs);
+    /**
+     * Sleeps until the played side says something more, `ms` at the most.
+     *
+     * @param {number} seen  what it had said (`back.seen`) @param {number} ms
+     */
+    const heardBy = (seen, ms)=>{
+        seenSaid = seen;
+        waitMs = ms;
+        return outside(saidWaiting);
+    };
+    /** Kept for the played side to read until it has (`unlent`). @type {(() => void)[]} */
+    const keptFrames = [];
+    const letGoKept = ()=>{
+        while (keptFrames.length > 0)
+        {
+            /** @type {() => void} */ (keptFrames.pop())();
+        }
+    };
+
     /**
      * Waits until a block let go of that the played side still reads
      * is read and given back, and answers whether one was: the heap has no
@@ -765,9 +795,41 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
                 return true;
             }
             // A lend read rings no bell: looked at again each millisecond.
-            if (now() >= deadline || ended || failure || back.wait(seen, 1) === 'closed')
+            if (now() >= deadline || ended || failure || heardBy(seen, 1) === 'closed')
             {
                 return false;
+            }
+        }
+    };
+
+    /**
+     * Waits on this thread for the played side to reach fence `number`, a loss said past
+     * `FENCE_MS`.
+     *
+     * @param {number} number
+     */
+    const waitFenced = number=>{
+        const started = now();
+        const deadline = started + FENCE_MS;
+        sent.fences++;
+        for (;;)
+        {
+            whileFull?.();
+            const seen = back.seen();
+            back.drain();
+            if (fenced >= number || failure || ended)
+            {
+                sent.fenceMs += now() - started;
+                return;
+            }
+            const left = deadline - now();
+            if (left <= 0 || heardBy(seen, left) === 'closed')
+            {
+                sent.fenceMs += now() - started;
+                on.divergence?.('graphics', 'a call waited for the graphics worker to read'
+                    + ' what it could not lend, and it did not: the program goes on over'
+                    + ' bytes it may not have read', 'loss');
+                return;
             }
         }
     };
@@ -897,34 +959,41 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
         lost: detail=>on.divergence?.('graphics', detail, 'loss'),
 
         /**
+         * A range the call being recorded reads and could not lend: read where it lies, its
+         * frames kept there until the fence that waits for it. Said in the open record, whose
+         * end may wait already.
+         *
+         * @param {number} address @param {number} length
+         */
+        unlent(address, length){
+            sent.unlent += length;
+            const kept = keepFrames(address, length);
+            if (kept === null)
+            {
+                return;
+            }
+            keptFrames.push(kept.letGo);
+            if (kept.missing > 0)
+            {
+                on.divergence?.('graphics', `${kept.missing} frames of ${length} bytes at 0x${
+                    address.toString(16)} a call hands over could not be brought back from the`
+                    + ' disk for the graphics worker, nor lent: they are read as zeros', 'loss');
+            }
+        },
+
+        /**
          * Returns once the played side has played everything recorded so far, so
          * what a call could not lend it has read: the batch sent, its answer waited
          * for on this thread, a loss said past `FENCE_MS`. Never inside a record.
          */
         fence(){
-            const number = askFence();
-            const started = now();
-            const deadline = started + FENCE_MS;
-            sent.fences++;
-            for (;;)
+            try
             {
-                whileFull?.();
-                const seen = back.seen();
-                back.drain();
-                if (fenced >= number || failure || ended)
-                {
-                    sent.fenceMs += now() - started;
-                    return;
-                }
-                const left = deadline - now();
-                if (left <= 0 || back.wait(seen, left) === 'closed')
-                {
-                    sent.fenceMs += now() - started;
-                    on.divergence?.('graphics', 'a call waited for the graphics worker to read'
-                        + ' what it could not lend, and it did not: the program goes on over'
-                        + ' bytes it may not have read', 'loss');
-                    return;
-                }
+                waitFenced(askFence());
+            }
+            finally
+            {
+                letGoKept();
             }
         },
 
@@ -1080,6 +1149,7 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
             }
             hear();
             lender?.close();
+            letGoKept();
             back.close();
             leaving?.();
             if (serving)

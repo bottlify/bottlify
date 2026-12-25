@@ -487,7 +487,7 @@ export function createDirect3D7Seam(
             free,
             guest: memory.guest,
             shared: memory.sharedMemory, placedRun: memory.placedRun,
-            pumpMemory: memory.pumpMemory,
+            pumpMemory: memory.pumpMemory, outsideFrames: memory.outsideFrames,
             device: legacy ? withoutStates(device, legacy.answersFor) : device,
             divergence,
             name: legacy ? 'IDirect3DDevice3' : 'IDirect3DDevice7',
