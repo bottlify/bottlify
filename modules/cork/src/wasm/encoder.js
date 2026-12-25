@@ -27,6 +27,7 @@
  */
 
 import { FRAME_ENTRY_BITS } from '@bottlify/cellar';
+import { KeptList } from '../kept-list.js';
 import { functionReferences } from './calls.js';
 
 /** Value types, by their byte. */
@@ -71,6 +72,17 @@ export class LocalTypes {
     }
 }
 
+/** `list` with `one` more: the shared empty list is not written to.
+ * @template T @param {T[]} list @param {T} one */
+function grownBy(list, one){
+    if (list.length === 0)
+    {
+        return [one];
+    }
+    list.push(one);
+    return list;
+}
+
 /** What a function's locals are given as: a list of their types.
  * @typedef {{ readonly length: number, at(index: number): number | undefined }} Locals */
 
@@ -101,24 +113,16 @@ function writeUnsigned(out, at, value){
     return at;
 }
 
-/** The bytes from `from` up to `end` of one buffer to `at` in another. A few are copied one by one:
- * a view of them would be made for it.
+/** The bytes from `from` up to `end` of one buffer to `at` in another, one by one: the engine's
+ * own copy takes a view of them, made for it.
  * @param {Uint8Array} out @param {number} at @param {Uint8Array} source @param {number} from
  * @param {number} end */
 function copyBytes(out, at, source, from, end){
-    if (end - from > VIEW_WORTH)
-    {
-        out.set(source.subarray(from, end), at);
-        return;
-    }
     for (let i = from; i < end; i++)
     {
         out[at++] = source[i];
     }
 }
-
-/** Past so many bytes a view and the engine's own copy cost less than a loop. */
-const VIEW_WORTH = 4096;
 
 /**
  * Unsigned LEB128.
@@ -282,6 +286,13 @@ function spareList(list){
     return NOWHERE;
 }
 
+/** @type {string[]} */
+const NO_NAMES = [];
+/** Of a module that has none of its own yet. @type {number[][]} */
+const NO_ENTRIES = [];
+/** @type {{ offset: number, functions: number[] }[]} */
+const NO_ELEMENTS = [];
+
 /** Of a function with no locals. @type {Locals} */
 const NO_TYPES = Object.freeze([]);
 /** @type {{ exportAs?: string, hints?: number[], at?: number }} */
@@ -331,8 +342,14 @@ class Columns {
     indexes = [];
 }
 
-/** Those of modules done with. @type {Columns[]} */
-const SPARE_COLUMNS = [];
+/** The builders of modules done with (`ModuleBuilder.done`). @type {ModuleBuilder[]} */
+const SPARE_BUILDERS = [];
+
+/** A builder of an empty module, one given back where there is one. What `ModuleBuilder` takes.
+ * @param {(length: number) => Uint8Array} [lend] */
+export function moduleBuilder(lend){
+    return SPARE_BUILDERS.pop()?.begin(lend) ?? new ModuleBuilder(lend);
+}
 
 /** The function index written at `at`. @param {Uint8Array} body @param {number} at */
 function indexAt(body, at){
@@ -1647,67 +1664,102 @@ export class Body {
  * A module under construction.
  */
 export class ModuleBuilder {
+    columns = new Columns();
+    /** Signatures by type index, as "params|results" keys: the prepared imports' own list
+     * (`useImports`) while `typesShared`, copied before it grows. @type {string[]} */
+    types = NO_NAMES;
+    typesShared = true;
+    /** The fields of the functions imported, by index, shared so too. @type {string[]} */
+    functionFields = NO_NAMES;
+    fieldsShared = true;
+    /** @type {ReturnType<ModuleBuilder['preparedImports']> | undefined} */
+    prefix = undefined;
+    /** @type {number[][]} */
+    typeBytes = NO_ENTRIES;
+    /** Import entries, in declaration order. @type {number[][]} */
+    imports = NO_ENTRIES;
+    /** @type {{ offset: number, functions: number[] }[]} */
+    elements = NO_ELEMENTS;
+    importedFunctions = 0;
+    importedGlobals = 0;
+    /** Whether its first global is where the process's range lies (`RANGE_GLOBAL`). */
+    importsRange = false;
+    importedTable = false;
+    /** @type {number | null} */
+    tableMin = null;
+    /** How many functions it defines, how many exports it has, how many globals of its own. */
+    defined = 0;
+    exported = 0;
+    globals = 0;
+    /** Those globals as the module has them, one after another. */
+    globalBytes = new Body();
+    /** By function, where in its body the functions it calls are written, `called` in all.
+     * @type {number[]} */
+    calls = [];
+    called = 0;
+    /** And where in it its hints are, `hinted` in all. @type {number[]} */
+    hints = [];
+    hinted = 0;
+    /**
+     * The buffers the bodies lie in until `toBytes` lays them out into the module and
+     * gives these to the next bodies: chunks a body is copied into after the others
+     * (`place`), and one of its own for a big body. One buffer of every body
+     * that doubled as it grew left a copy of the batch in each buffer it outgrew.
+     * @type {KeptList<Uint8Array>}
+     */
+    held = new KeptList();
+    /** The chunk bodies are copied into now, and its bytes taken. @type {Uint8Array} */
+    chunk = NONE;
+    chunkUsed = 0;
+    /** The buffers of a draft and of a layout past the spare ones, for this module's next.
+     * @type {Uint8Array} */
+    scratch = NONE;
+    /** @type {Uint8Array} */
+    wide = NONE;
+    /** The body `layout` gave last, until `function` takes it. @type {Body | null} */
+    laid = null;
+    /** Whether `toBytes` has been asked: the bodies' buffers are given back then. */
+    encoded = false;
+    /** Functions named, of those below `namesEnd`: reserved ones out of order. */
+    named = 0;
+    namesEnd = 0;
+
     /** @param {(length: number) => Uint8Array} [lend]  gives buffers for the module's bytes
      *     and for bodies past the spare ones, the lender's again once the module is done with */
     constructor(lend = undefined){
         this.lend = lend;
-        /** @type {string[]} signatures, as "params|results" keys, by type index */
-        this.types = [];
-        /** Whether `types` is the prepared imports' (`useImports`), copied before it grows. */
-        this.typesShared = false;
-        /** @type {ReturnType<ModuleBuilder['preparedImports']> | undefined} */
+    }
+
+    /** Of an empty module again, encoded as it is. @param {(length: number) => Uint8Array} [lend] */
+    begin(lend = undefined){
+        this.lend = lend;
+        // Copied before either grows, as a prefix's are.
+        this.types = this.functionFields = NO_NAMES;
+        this.typesShared = this.fieldsShared = true;
         this.prefix = undefined;
-        /** @type {number[][]} */
-        this.typeBytes = [];
-        /** @type {number[][]} import entries, in declaration order */
-        this.imports = [];
-        this.importedFunctions = 0;
-        /** The fields of the functions imported, by index. @type {string[]} */
-        this.functionFields = [];
-        this.fieldsShared = false;
-        this.importedGlobals = 0;
-        this.columns = SPARE_COLUMNS.pop() ?? new Columns();
-        /** How many functions it defines, and how many exports it has. */
-        this.defined = 0;
-        this.exported = 0;
-        /** By function, where in its body the functions it calls are written, `called` in all. */
-        this.calls = SPARE_LISTS.pop() ?? [];
-        this.called = 0;
-        /** And where in it its hints are, `hinted` in all. */
-        this.hints = SPARE_LISTS.pop() ?? [];
-        this.hinted = 0;
-        /**
-         * The buffers the bodies lie in until `toBytes` lays them out into the module and
-         * gives these to the next bodies: chunks a body is copied into after the others
-         * (`place`), and one of its own for a big body. One buffer of every body
-         * that doubled as it grew left a copy of the batch in each buffer it outgrew.
-         * @type {Uint8Array[]}
-         */
-        this.held = [];
-        /** The chunk bodies are copied into now, and its bytes taken. @type {Uint8Array} */
-        this.chunk = NONE;
-        this.chunkUsed = 0;
-        /** The buffers of a draft and of a layout past the spare ones, for this module's next.
-         * @type {Uint8Array} */
-        this.scratch = NONE;
-        /** @type {Uint8Array} */
-        this.wide = NONE;
-        /** The body `layout` gave last, until `function` takes it. @type {Body | null} */
-        this.laid = null;
-        /** Whether `toBytes` has been asked: the bodies' buffers are given back then. */
-        this.encoded = false;
-        /** @type {number[][]} */
-        this.globals = [];
-        /** Whether its first global is where the process's range lies (`RANGE_GLOBAL`). */
-        this.importsRange = false;
-        /** @type {number | null} */
+        this.typeBytes = this.imports = NO_ENTRIES;
+        this.elements = NO_ELEMENTS;
+        this.importedFunctions = this.importedGlobals = 0;
+        this.importsRange = this.importedTable = false;
         this.tableMin = null;
-        this.importedTable = false;
-        /** @type {{ offset: number, functions: number[] }[]} */
-        this.elements = [];
-        /** Functions named, of those below `namesEnd`: reserved ones out of order. */
-        this.named = 0;
-        this.namesEnd = 0;
+        this.defined = this.exported = this.globals = 0;
+        this.called = this.hinted = 0;
+        this.chunkUsed = 0;
+        this.encoded = false;
+        this.named = this.namesEnd = 0;
+        return this;
+    }
+
+    /** Nobody asks it any more, encoded: the next module's (`moduleBuilder`). */
+    done(){
+        if (!this.encoded)
+        {
+            throw new Error('encoder: a module given back before it was encoded');
+        }
+        if (SPARE_BUILDERS.length < BODIES_KEPT)
+        {
+            SPARE_BUILDERS.push(this.begin());
+        }
     }
 
     /** Pack the common prefix once. More types or imports follow it in each module. */
@@ -1727,7 +1779,7 @@ export class ModuleBuilder {
     /** @param {ReturnType<ModuleBuilder['preparedImports']>} prefix */
     useImports(prefix){
         if (this.prefix || this.types.length || this.imports.length || this.defined > 0
-            || this.globals.length || this.tableMin !== null)
+            || this.globals > 0 || this.tableMin !== null)
         {
             throw new Error('encoder: prepared imports need an empty module');
         }
@@ -1761,9 +1813,8 @@ export class ModuleBuilder {
             this.typesShared = false;
         }
         this.types.push(key);
-        this.typeBytes.push([
-            0x60, ...vector(params, params.length), ...vector(results, results.length),
-        ]);
+        this.typeBytes = grownBy(this.typeBytes,
+            [0x60, ...vector(params, params.length), ...vector(results, results.length)]);
         return this.types.length - 1;
     }
 
@@ -1775,7 +1826,8 @@ export class ModuleBuilder {
     importMemory(module, field, { min, max, shared = false, index64 = false }){
         const flag = (max === undefined ? 0 : 1) | (shared ? 2 : 0) | (index64 ? 4 : 0);
         const limits = [flag, ...leb128u(min), ...(max === undefined ? [] : leb128u(max))];
-        this.imports.push([...name(module), ...name(field), 0x02, ...limits]);
+        this.imports = grownBy(this.imports,
+            [...name(module), ...name(field), 0x02, ...limits]);
         return this;
     }
 
@@ -1788,7 +1840,8 @@ export class ModuleBuilder {
         {
             throw new Error('encoder: imports come before functions, which index after them');
         }
-        this.imports.push([...name(module), ...name(field), FUNCTION, ...leb128u(typeIndex)]);
+        this.imports = grownBy(this.imports,
+            [...name(module), ...name(field), FUNCTION, ...leb128u(typeIndex)]);
         if (this.fieldsShared)
         {
             this.functionFields = this.functionFields.slice();
@@ -1803,11 +1856,12 @@ export class ModuleBuilder {
      * @returns {number} the global index
      */
     importGlobal(module, field, valType, mutable){
-        if (this.globals.length > 0)
+        if (this.globals > 0)
         {
             throw new Error('encoder: imported globals come before defined ones');
         }
-        this.imports.push([...name(module), ...name(field), 0x03, valType, mutable ? 1 : 0]);
+        this.imports = grownBy(this.imports,
+            [...name(module), ...name(field), 0x03, valType, mutable ? 1 : 0]);
         if (this.importedGlobals === RANGE_GLOBAL && module === RANGE_IMPORT.module
             && field === RANGE_IMPORT.field)
         {
@@ -1823,7 +1877,7 @@ export class ModuleBuilder {
      * @returns {number} the global index
      */
     global(valType, mutable, init){
-        const initial = this.body(FIRST_ROOM);
+        const initial = this.globalBytes.look().byte(valType).byte(mutable ? 1 : 0);
         switch (valType)
         {
             case ValType.i32: initial.i32const(Number(init)); break;
@@ -1833,9 +1887,8 @@ export class ModuleBuilder {
             default:
                 throw new Error(`encoder: no initialiser for value type 0x${valType.toString(16)}`);
         }
-        this.globals.push([valType, mutable ? 1 : 0, ...initial.toBytes()]);
-        this.idle(initial);
-        return this.importedGlobals + this.globals.length - 1;
+        initial.byte(0x0b);
+        return this.importedGlobals + this.globals++;
     }
 
     /** One funcref table. @param {number} min */
@@ -1860,8 +1913,9 @@ export class ModuleBuilder {
             throw new Error('encoder: one table');
         }
         this.importedTable = true;
-        this.imports.push([...name(module), ...name(field), 0x01, ValType.funcref, 0x00,
-            ...leb128u(min)]);
+        this.imports = grownBy(this.imports,
+            [...name(module), ...name(field), 0x01, ValType.funcref, 0x00,
+                ...leb128u(min)]);
         return 0;
     }
 
@@ -2221,7 +2275,7 @@ export class ModuleBuilder {
 
     /** Functions placed into the table from `offset`. @param {number} offset @param {number[]} functions */
     element(offset, functions){
-        this.elements.push({ offset, functions });
+        this.elements = grownBy(this.elements, { offset, functions });
         return this;
     }
 
@@ -2243,22 +2297,17 @@ export class ModuleBuilder {
         const out = writer.encode(this, before);
         idle = writer;
         this.encoded = true;
-        for (const buffer of this.held)
+        for (let i = 0; i < this.held.length; i++)
         {
-            spare(buffer);
+            spare(this.held.items[i]);
         }
-        this.held = [];
-        this.calls = spareList(this.calls);
-        this.hints = spareList(this.hints);
+        this.held.clear();
+        this.globalBytes.size = 0;
         // The next module's, with nothing of this one's buffers.
         const { functions } = this.columns;
         for (let i = 0; i < this.defined; i++)
         {
             functions[i].locals = functions[i].body = NONE;
-        }
-        if (SPARE_COLUMNS.length < BODIES_KEPT)
-        {
-            SPARE_COLUMNS.push(this.columns);
         }
         this.chunk = NONE;
         this.scratch = this.wide = NONE;
@@ -2283,8 +2332,9 @@ class Sections extends Body {
         this.count = 0;
         this.extra = 0;
         /** Where each imported function goes, -1 for one left out, and past them how many stay;
-         * empty for a module written as it is (`keepCalled`). @type {number[]} */
+         * `placed` in all, none for a module written as it is (`keepCalled`). @type {number[]} */
         this.places = [];
+        this.placed = 0;
     }
 
     /** @param {number} value */
@@ -2309,21 +2359,33 @@ class Sections extends Body {
         this.extra += leb128Length(length);
     }
 
-    /** @param {number} id @param {number[][]} entries @param {number} [count]
-     * @param {Uint8Array} [prefix] */
-    entries(id, entries, count = 0, prefix = NONE){
+    /** @param {number} id @param {number[][]} entries @param {number} count  of those before
+     * them, packed @param {Uint8Array} packed @param {number} length  of the packed */
+    vectorOf(id, entries, count, packed, length){
         const slot = this.begin(id);
         this.u32(count + entries.length);
-        this.reserve(prefix.length);
-        this.buffer.set(prefix, this.size);
-        this.size += prefix.length;
-        for (const entry of entries)
+        this.packed(packed, length);
+        for (let i = 0; i < entries.length; i++)
         {
-            this.reserve(entry.length);
-            this.buffer.set(entry, this.size);
-            this.size += entry.length;
+            this.entry(entries[i]);
         }
         this.finish(slot);
+    }
+
+    /** @param {Uint8Array} bytes @param {number} length */
+    packed(bytes, length){
+        this.reserve(length);
+        copyBytes(this.buffer, this.size, bytes, 0, length);
+        this.size += length;
+    }
+
+    /** @param {number[]} entry */
+    entry(entry){
+        this.reserve(entry.length);
+        for (let k = 0; k < entry.length; k++)
+        {
+            this.buffer[this.size++] = entry[k];
+        }
     }
 
     /** Letters of ASCII, without their count. @param {string} text */
@@ -2367,7 +2429,7 @@ class Sections extends Body {
         const { importedFunctions: imported, defined } = m;
         const { functions, kinds, indexes } = m.columns;
         const { places } = this;
-        places.length = 0;
+        this.placed = 0;
         for (let i = 0; i < defined; i++)
         {
             const one = functions[i];
@@ -2389,7 +2451,7 @@ class Sections extends Body {
         }
         for (let i = 0; i < imported; i++)
         {
-            places.push(-1);
+            places[this.placed++] = -1;
         }
         for (let i = 0; i < defined; i++)
         {
@@ -2406,11 +2468,12 @@ class Sections extends Body {
                 this.keep(indexes[i]);
             }
         }
-        for (const element of m.elements)
+        for (let i = 0; i < m.elements.length; i++)
         {
-            for (const index of element.functions)
+            const { functions: placed } = m.elements[i];
+            for (let k = 0; k < placed.length; k++)
             {
-                this.keep(index);
+                this.keep(placed[k]);
             }
         }
         let kept = 0;
@@ -2418,7 +2481,7 @@ class Sections extends Body {
         {
             places[i] = places[i] < 0 ? -1 : kept++;
         }
-        places.push(kept);
+        places[this.placed++] = kept;
         for (let i = 0; i < defined; i++)
         {
             const { body, at: begins, calls, called } = functions[i];
@@ -2437,7 +2500,7 @@ class Sections extends Body {
 
     /** @param {number} index */
     keep(index){
-        if (index < this.places.length)
+        if (index < this.placed)
         {
             this.places[index] = 0;
         }
@@ -2447,7 +2510,7 @@ class Sections extends Body {
      * (`keepCalled`). @param {number} index  as the module's builder counts */
     placeOf(index){
         const { places } = this;
-        const imported = places.length - 1;
+        const imported = this.placed - 1;
         return imported < 0 ? index
             : index < imported ? places[index] : index - imported + places[imported];
     }
@@ -2456,9 +2519,9 @@ class Sections extends Body {
     importsOf(m){
         const { places } = this;
         const slot = this.begin(2);
-        const shared = m.prefix?.imports ?? [];
+        const shared = m.prefix?.imports ?? NO_ENTRIES;
         const all = shared.length + m.imports.length;
-        const dropped = places.length === 0 ? 0 : places.length - 1 - places[places.length - 1];
+        const dropped = this.placed === 0 ? 0 : this.placed - 1 - places[this.placed - 1];
         this.u32(all - dropped);
         for (let i = 0, functions = 0; i < all; i++)
         {
@@ -2467,9 +2530,7 @@ class Sections extends Body {
             {
                 continue;
             }
-            this.reserve(entry.length);
-            this.buffer.set(entry, this.size);
-            this.size += entry.length;
+            this.entry(entry);
         }
         this.finish(slot);
     }
@@ -2480,12 +2541,13 @@ class Sections extends Body {
         this.limit = this.buffer.length - STRETCH;
         this.size = this.spanStart = this.count = this.extra = 0;
         this.byte(0).byte(0x61).byte(0x73).byte(0x6d).byte(1).byte(0).byte(0).byte(0);
-        this.entries(1, m.typeBytes, m.prefix?.types.length, m.prefix?.typeBytes);
+        const types = m.prefix?.typeBytes ?? NONE;
+        this.vectorOf(1, m.typeBytes, m.prefix?.types.length ?? 0, types, types.length);
         this.keepCalled(m);
         this.importsOf(m);
         const { defined } = m;
         const { functions, fields, kinds, indexes } = m.columns;
-        const types = this.begin(3);
+        const declared = this.begin(3);
         this.u32(defined);
         let hinted = 0;
         let codeLength = 0;
@@ -2500,14 +2562,14 @@ class Sections extends Body {
             const length = fn.localsLength + fn.length;
             codeLength += leb128Length(length) + length;
         }
-        this.finish(types);
+        this.finish(declared);
         if (m.tableMin !== null)
         {
             const table = this.begin(4);
             this.u32(1).byte(ValType.funcref).byte(0).u32(m.tableMin);
             this.finish(table);
         }
-        this.entries(6, m.globals);
+        this.vectorOf(6, NO_ENTRIES, m.globals, m.globalBytes.buffer, m.globalBytes.length);
         const exports = this.begin(7);
         this.u32(m.exported);
         for (let i = 0; i < m.exported; i++)

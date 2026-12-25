@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Body, EMPTY, ModuleBuilder, RANGE_IMPORT, ValType, leb128s32, leb128s64,
-    leb128u, trimBodyBuffers } from './encoder.js';
+    leb128u, moduleBuilder, trimBodyBuffers } from './encoder.js';
 import { ifRoom } from '../testing/memory64.js';
 import { features, memory64 } from './features.js';
 import { random } from '../testing/sequences.js';
@@ -1192,6 +1192,43 @@ test('a body taken again is as one just made, whatever it held', ()=>{
         m.finishLayout(draft, out);
         m.function(type, [ValType.i64], out);
     }
+});
+
+test('a builder given back makes the module a new one does, whatever it built before', ()=>{
+    /** @param {ModuleBuilder} m @param {number} seed */
+    const built = (m, seed)=>{
+        const next = seeded(seed);
+        const type = m.type({ params: [ValType.i32], results: [ValType.i32] });
+        next(2) && m.importFunction('env', 'f', type);
+        next(2) && m.importTable('env', 'table', 4);
+        for (let k = next(4); k > 0; k--)
+        {
+            m.exportGlobal(`g${k}`, m.global(ValType.i64, true, BigInt(next(1 << 30))));
+        }
+        for (let k = next(6); k > 0; k--)
+        {
+            const index = m.function(type, [ValType.i64], new Body().localGet(0).unlikely()
+                .if(EMPTY).nop().end().i32const(next(1 << 20)).op(0x6a), { exportAs: `f${k}` });
+            next(2) ? m.nameRegion(index, next(1 << 30), next(2) === 0)
+                : m.nameFunction(index, `n${k}`);
+            next(3) || m.element(k, [index]);
+        }
+        const bytes = [...m.toBytes(next(2) * 128)];
+        m.done();
+        return bytes;
+    };
+    assert.throws(()=>new ModuleBuilder().done(), /before it was encoded/);
+    let again = 0;
+    let last = null;
+    for (let seed = 1; seed <= 200; seed++)
+    {
+        const m = moduleBuilder();
+        again += m === last ? 1 : 0;
+        last = m;
+        const bytes = built(m, seed);
+        assert.deepEqual(bytes, built(new ModuleBuilder(), seed), `seed ${seed}`);
+    }
+    assert.ok(again > 50, `one was taken again ${again} times`);
 });
 
 test('a region\'s function is named by its address as by the same text', ()=>{
