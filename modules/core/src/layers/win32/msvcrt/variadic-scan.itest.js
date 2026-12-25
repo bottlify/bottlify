@@ -24,6 +24,8 @@ import { KEPT_64, QUADS, callLong, longMachine } from '../../../../scripts/guest
 import { random } from '../../../../scripts/guest-code/equivalence.mjs';
 import { caseOf } from './scan-cases.fixture.js';
 import { testAccount } from '../../cpu/testing.fixture.js';
+import { createScanFunctions } from './scan.js';
+import { spreadLists } from './variadic.fixture.js';
 
 const PROGRAM = 0x8000;
 const TRAPS = 0x8f00;
@@ -33,6 +35,7 @@ const FORMAT = 0x220400;
 const PLACES = 0x221000;
 const PLACE_BYTES = 0x40;
 const SLOTS = 32;
+const LIST = 0x224000;
 const DATA_BYTES = 0x2000;
 const STACK = 0x300000;
 const KEPT = /** @type {const} */ (['ebx', 'esi', 'edi', 'ebp']);
@@ -51,14 +54,19 @@ const bytesOf = text=>Uint8Array.from([...text, '\0'], c=>c.charCodeAt(0) & 0xff
  * @param {(at: number, length: number) => Uint8Array} read
  * @param {(at: number, bytes: Uint8Array) => void} write @param {number} pointerSize
  */
-const tableOver = (read, write, pointerSize)=>/** @type {Record<string, any>} */ (
-    createMsvcrtFunctions(/** @type {any} */ ({
-        guest: guestThrough(read, write, pointerSize === 8 ? 8 : 4),
+const tableOver = (read, write, pointerSize)=>{
+    const guest = guestThrough(read, write, pointerSize === 8 ? 8 : 4);
+    const { code, long } = createMsvcrtFunctions(/** @type {any} */ ({
+        guest,
         regionAt: ()=>null,
         write: ()=>{},
         callGuest: ()=>Promise.resolve(0),
         pointerSize,
-    })));
+    })).sscanf;
+    // Held to the scanner itself: the export's own handler is the code's JavaScript.
+    const { sscanf } = spreadLists(createScanFunctions({ guest }), guest, LIST);
+    return { sscanf: { code, long, handler: sscanf.handler } };
+};
 
 /**
  * sscanf's code where a test places it, its hand-over trap a halt whose

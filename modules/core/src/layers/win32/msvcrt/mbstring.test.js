@@ -403,6 +403,18 @@ test('_mbctype marks each double-byte page\'s lead and trail bytes, and Shift-JI
         assert.deepEqual([0x42, 0x64, 0x80, 0x81].map(flags), [0x10, 0x20, 0, 0]);
     });
 
+test('under a single-byte page no byte leads or trails, and the string is not read', ()=>{
+    const { call } = multiByte();
+    const NO_MEMORY = 0x7ffe8000;
+    assert.throws(()=>call('_mbsnextc', NO_MEMORY), 'no memory is there');
+    for (const page of [0, 1252])
+    {
+        call('_setmbcp', page);
+        assert.equal(call('_ismbslead', NO_MEMORY, NO_MEMORY + 4), 0);
+        assert.equal(call('_ismbstrail', NO_MEMORY, NO_MEMORY + 4), 0);
+    }
+});
+
 test('under a double-byte page a lead byte and the byte after it are one character, and a '
     + 'lead byte the terminator follows ends the string', ()=>{
     const { put, call } = multiByte();

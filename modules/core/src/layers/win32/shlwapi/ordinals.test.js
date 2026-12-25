@@ -188,6 +188,19 @@ test('SHPackDispParams puts the pairs in the variants last first', ()=>{
     assert.deepEqual([m.dwordAt(params), m.dwordAt(params + 8)], [0, 0], 'no arguments, no array');
 });
 
+test('SHPackDispParams at 64 bits: a slot a value, a BSTR\'s address whole', ()=>{
+    const m = shlwapiMachine({ pointerSize: 8 });
+    const params = m.put('', false, 24);
+    const vars = m.put('', false, 72);
+    assert.equal(m.fns.SHPackDispParams.handler(/** @type {any[]} */ ([params, vars, 3, VT_BSTR, 0x5_0000_1000,
+        VT_I4, 100, 5, 0x4004_0000_0000_0000n])), S_OK);
+    assert.deepEqual([m.view.getBigUint64(params, true), m.view.getBigUint64(params + 8, true),
+        m.view.getUint32(params + 16, true)], [BigInt(vars), 0n, 3]);
+    assert.deepEqual([0, 1, 2].map(i=>[m.view.getUint16(vars + i * 24, true),
+        m.view.getBigUint64(vars + i * 24 + 8, true)]),
+    [[5, 0x4004_0000_0000_0000n], [VT_I4, 100n], [VT_BSTR, 0x5_0000_1000n]]);
+});
+
 test('GUIDFromStringA reads a braced GUID and nothing else', ()=>{
     const m = machine();
     const out = m.put('', false, 16);
@@ -312,6 +325,7 @@ test('SHFormatDateTime prints the local date, a space, then the time the flags a
     asked.length = 0;
     assert.equal(await call([time, 0, buffer, 0]), 0, 'no room');
     assert.equal(await call([time, 0, 0, 0]), 0);
+    assert.equal(await call([time, 0, buffer, 0x80000000]), 0, 'a size negative as an int');
     assert.equal(asked.length, 0);
     const wide = m.put('', true, 200);
     assert.equal(await m.fns.SHFormatDateTimeW.handler([time, m.count(0x1), wide, 100]), 8);

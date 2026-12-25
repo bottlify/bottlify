@@ -322,12 +322,14 @@ test('%F is the universal runtime\'s conversion, and far before a letter', ()=>{
 
 test('varargsSlots reads the slots where the reader put them, and pads only a list cut short', ()=>{
     // Slots 1, 2, -3 at an offset in a larger buffer, as a reader may answer.
-    const backing = new Uint8Array(4 + 12);
+    const backing = new Uint8Array(4 + 64 * 4);
     const view = new DataView(backing.buffer);
     view.setInt32(4, 1, true);
     view.setInt32(8, 2, true);
     view.setInt32(12, -3, true);
     const reader = splitGuestOver(backing, 4, [0x1002, 0x1009], 0x1000, 0xffc);
+    /** @param {{ base: number, size: number } | null} region */
+    const slotsIn = region=>varargsSlots(reader, ()=>region, 0x1000).slice(0, 3);
     const set = Uint8Array.prototype.set;
     let copies = 0;
     Uint8Array.prototype.set = function(/** @type {any[]} */ ...args){
@@ -336,11 +338,11 @@ test('varargsSlots reads the slots where the reader put them, and pads only a li
     };
     try
     {
-        assert.deepEqual(varargsSlots(reader, ()=>null, 0x1000, 3), [1, 2, -3]);
+        assert.deepEqual(slotsIn(null), [1, 2, -3]);
         assert.equal(copies, 0, 'a whole window is read where it lies, not copied again');
-        assert.deepEqual(varargsSlots(reader, ()=>({ base: 0x1000, size: 8 }), 0x1000, 3),
+        assert.deepEqual(slotsIn({ base: 0x1000, size: 8 }),
             [1, 2, 0], 'past the region\'s end, zeros');
-        assert.deepEqual(varargsSlots(reader, ()=>({ base: 0x1000, size: 10 }), 0x1000, 3),
+        assert.deepEqual(slotsIn({ base: 0x1000, size: 10 }),
             [1, 2, 0xfffd], 'partial final dword');
         assert.equal(copies, 0, 'padding does not materialise a byte window');
     }

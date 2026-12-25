@@ -21,7 +21,7 @@
  */
 
 import { createRefusals } from '../common/refusal.js';
-import { cdecl, variadic, VARIADIC_SLOTS } from './cdecl.js';
+import { cdecl } from './cdecl.js';
 import { EBADF, EINVAL, ENOENT } from './globals.js';
 import { wholeAddress } from '../common/pointers.js';
 
@@ -225,16 +225,14 @@ export function createProcessFunctions(host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([signal, action])=>{
-                const number = signal | 0;
-                const given = wholeAddress(action);
-                if (!SIGNALS.has(number) || given === SIG_SGE || given === SIG_ACK)
+                if (!SIGNALS.has(signal) || action === SIG_SGE || action === SIG_ACK)
                 {
                     host.errno(EINVAL);
                     // A pointer of -1, whole at the process's width.
                     return host.guest?.pointerSize === 8 ? BigInt.asUintN(64, -1n) : SIG_ERR;
                 }
-                const previous = handlers.get(number) ?? 0;
-                handlers.set(number, given);
+                const previous = handlers.get(signal) ?? 0;
+                handlers.set(signal, action);
                 return wholeAddress(previous);
             },
         },
@@ -251,13 +249,12 @@ export function createProcessFunctions(host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: async([signal])=>{
-                const number = signal | 0;
-                if (!SIGNALS.has(number))
+                if (!SIGNALS.has(signal))
                 {
                     host.errno(EINVAL);
                     return 0xffffffff;
                 }
-                const action = handlers.get(number) ?? 0;
+                const action = handlers.get(signal) ?? 0;
                 if (action === SIG_IGN)
                     return 0;
                 if (action === 0)
@@ -268,13 +265,13 @@ export function createProcessFunctions(host){
                 }
                 if (!host.callGuest)
                     throw new Error('raise: no way into guest code to run a signal handler');
-                handlers.set(number, 0);
-                const args = number === SIGFPE ? [number, FPE_EXPLICITGEN] : [number];
+                handlers.set(signal, 0);
+                const args = signal === SIGFPE ? [signal, FPE_EXPLICITGEN] : [signal];
                 // A signal an exception raises sees no exception's pointers
                 // while its handler runs: there was none, raise is a call.
                 const thread = host.currentThread?.() ?? null;
                 const teb = thread?.tebAddress;
-                const pointers = EXCEPTION_SIGNALS.has(number) ? exceptionPointers(thread) : 0;
+                const pointers = EXCEPTION_SIGNALS.has(signal) ? exceptionPointers(thread) : 0;
                 const { guest } = host;
                 const kept = pointers === 0 || !guest ? 0 : guest.ptr(pointers);
                 if (pointers !== 0)
@@ -306,7 +303,7 @@ export function createProcessFunctions(host){
             sig: 'int system(const char *command)',
             convention: 'cdecl',
             /** @param {number[]} args */
-            handler: ([command])=>(wholeAddress(command) === 0 ? 0 : noInterpreter.handler()),
+            handler: ([command])=>(command === 0 ? 0 : noInterpreter.handler()),
         },
 
         /**
@@ -333,17 +330,18 @@ export function createProcessFunctions(host){
          * A mode that is none, or no image named, is -1 and EINVAL, as the
          * runtime checks them; an image that is not there is -1 and ENOENT.
          */
-        _spawnl: variadic(
+        _spawnl: cdecl(
             'intptr_t _spawnl(int mode, const char *cmdname, const char *arg0, ...)',
-            ([mode, name, first], rest)=>{
+            ([mode, name, first, list])=>{
                 if ((mode >>> 0) >= SPAWN_MODES || wholeAddress(name) === 0)
                 {
                     host.errno(EINVAL);
                     return 0xffffffff;
                 }
+                const { guest } = host;
                 return spawn(mode >>> 0, name, untilNull(index=>(index === 0 ? first
-                    : rest.pointer(index - 1)), VARIADIC_SLOTS));
-            }, VARIADIC_SLOTS - 1),
+                    : guest?.ptr(list + (index - 1) * guest.pointerSize) ?? 0), MOST_ARGUMENTS));
+            }),
 
         /** _spawnl's answers, the arguments in an array rather than on the stack. */
         _spawnv: {
@@ -351,14 +349,14 @@ export function createProcessFunctions(host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([mode, name, argv])=>{
-                if ((mode >>> 0) >= SPAWN_MODES || wholeAddress(name) === 0)
+                if ((mode >>> 0) >= SPAWN_MODES || name === 0)
                 {
                     host.errno(EINVAL);
                     return 0xffffffff;
                 }
                 const { guest } = host;
-                const list = wholeAddress(argv) === 0 || !guest ? []
-                    : untilNull(index=>guest.ptr(wholeAddress(argv) + index * guest.pointerSize),
+                const list = argv === 0 || !guest ? []
+                    : untilNull(index=>guest.ptr(argv + index * guest.pointerSize),
                         MOST_ARGUMENTS);
                 return spawn(mode >>> 0, name, list);
             },
