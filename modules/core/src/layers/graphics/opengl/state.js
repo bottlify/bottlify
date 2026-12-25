@@ -1250,7 +1250,7 @@ export function stateList(values){
  * @property {'bool' | 'int' | 'enum' | 'float'} kind
  * @property {number[]} values
  * @property {boolean} [normalised]
- * @property {{ version: number } | null} [counted]  what its changes raise (`StateValues`)
+ * @property {import('../internal/mark.js').Mark | null} [counted]  what its changes raise (`StateValues`)
  */
 
 /**
