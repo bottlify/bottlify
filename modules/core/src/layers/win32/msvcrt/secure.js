@@ -410,9 +410,9 @@ export function createSecureFunctions(host, { inGuest: guestCode = true } = {}){
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ args)=>{
             const buffer = args[valueSlots];
-            const room = args[valueSlots + 1] >>> 0;
-            const radix = args[valueSlots + 2] | 0;
-            if (wholeAddress(buffer) === 0 || room === 0)
+            const room = args[valueSlots + 1];
+            const radix = args[valueSlots + 2];
+            if (buffer === 0 || room === 0)
             {
                 return fail(EINVAL);
             }
@@ -431,7 +431,7 @@ export function createSecureFunctions(host, { inGuest: guestCode = true } = {}){
             const text = value.toString(radix);
             const fits = text.length < room;
             const size = fits ? text.length + 1 : room;
-            writeRecords(guest, wholeAddress(buffer), size, output=>{
+            writeRecords(guest, buffer, size, output=>{
                 if (fits)
                 {
                     for (let i = 0; i < text.length; i++)

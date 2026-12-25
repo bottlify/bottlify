@@ -105,7 +105,7 @@ function stubHost(){
             answeredElsewhere: ()=>{},
         },
         bridge: {
-            callerThread: ()=>null,
+            callerThread: ()=>apis.kernel.currentThread(),
             register: ()=>0,
             park: ()=>0,
             useHeap: ()=>{},
@@ -573,8 +573,9 @@ test('the kernel\'s processors are the ones every library counts, and one mask i
             processorOf: (/** @type {any} */ thread)=>(thread === self ? 2 : 0),
             threads: ()=>[self, other], currentThread: ()=>self };
         const api = await createBrought({}, { ...machine.host,
-            requireApi: (/** @type {string} */ name)=>(name === 'kernel'
-                ? kernel : machine.host.requireApi(name)) });
+            requireApi: (/** @type {string} */ name)=>(name === 'kernel' ? kernel
+                : name === 'bridge' ? { ...machine.host.requireApi(name), callerThread: ()=>self }
+                    : machine.host.requireApi(name)) });
         const libraries = /** @type {Record<string, any>} */ (api.libraries());
         const kernel32 = libraries['KERNEL32.dll'];
         const ntdll = libraries['ntdll.dll'];

@@ -514,15 +514,15 @@ export function createMailslots(host){
      */
     const write = (handle, buffer, length, out, native = false)=>{
         const kind = host.handles.typeOf?.(handle >>> 0) ?? null;
+        if (kind !== 'mailslot' && kind !== 'mailslot-client')
+        {
+            return null;
+        }
         /** @type {Caller} */
         const caller = { native, out };
         if (kind === 'mailslot')
         {
             return refuse(caller, ERROR_ACCESS_DENIED, STATUS_ACCESS_DENIED);
-        }
-        if (kind !== 'mailslot-client')
-        {
-            return null;
         }
         const client = object(handle, 'mailslot-client');
         if (!client.write)

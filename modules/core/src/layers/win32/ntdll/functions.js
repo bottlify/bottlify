@@ -211,6 +211,8 @@ const NAMED_KINDS = new Set(['event', 'mutex', 'semaphore', 'timer', 'mapping', 
  * @property {() => number} [processBlock]  The process block, whichever thread runs
  *           or none: a call its parent makes in it runs between its threads' turns.
  * @property {() => any} [currentThread]
+ * @property {() => any} [callerThread]  With `answering`, the bridge's: `afterWait`'s.
+ * @property {<T>(thread: any, work: () => T) => T} [answering]
  * @property {(thread: any) => number} [lastErrorOf]  A thread's last error, which a call
  *           answered by another process leaves after its thread stopped running.
  * @property {{ base: number, size: number }} arena  The memory the process has.
@@ -374,6 +376,8 @@ function createUserInfoFunctions(kernel32, guest){
  */
 export function createNtdllFunctions(host){
     const { kernel32, crt, guest } = host;
+    /** What `afterWait` goes on as the caller by. */
+    const waits = { callerThread: host.callerThread, answering: host.answering };
 
     // The process heap, reached the way a program reaches it. What this library
     // hands a caller has to be what RtlFreeHeap and HeapFree both take back, and
@@ -566,12 +570,14 @@ export function createNtdllFunctions(host){
         ...time.table,
 
         ...(host.pool && POOL_ENTRIES.every(name=>kernel32[name])
-            ? createPoolFunctions({ kernel32, deletions: host.pool, guest: host.guest })
+            ? createPoolFunctions({ kernel32, deletions: host.pool, guest: host.guest,
+                ...waits })
             : {}),
 
         ...(LOADER_ENTRIES.every(name=>kernel32[name])
             ? createLoaderFunctions({ guest: host.guest, kernel32, allocate, free,
-                notifications: host.dllNotifications, shutdown: host.processShutdown })
+                notifications: host.dllNotifications, shutdown: host.processShutdown,
+                ...waits })
             : {}),
 
         ...(['GetEnvironmentStringsW', 'SetEnvironmentVariableW'].every(name=>kernel32[name])
@@ -739,6 +745,7 @@ export function createNtdllFunctions(host){
         ...(MEMORY_ENTRIES.every(name=>kernel32[name])
             ? createMemoryFunctions({ guest, kernel32, allocate, pointerSize: host.pointerSize,
                 currentThread: host.currentThread, lastErrorOf: host.lastErrorOf,
+                ...waits,
                 ...host.divergence ? { divergence: host.divergence } : {} })
             : {}),
 
@@ -761,6 +768,7 @@ export function createNtdllFunctions(host){
             ? createProcessFunctions({
                 guest: host.guest,
                 kernel32,
+                ...waits,
                 teb: host.teb,
                 allocate,
                 free,

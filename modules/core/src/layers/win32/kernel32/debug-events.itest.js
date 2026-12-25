@@ -313,7 +313,8 @@ for (const name of ['debugs', 'debugs64'])
             const program = new Uint8Array(await readFile(
                 new URL(`../../../../test/fixtures/${name}.exe`, import.meta.url)));
             const app = await createApp({ executable: program, imagePath: 'C:\\debugger.exe',
-                concurrency, exitNotice: false,
+                // GetThreadId, which it asks, is Vista's.
+                windows: 'win7', concurrency, exitNotice: false,
                 files: [{ path: 'C:\\child.exe', bytes: program }] });
             t.after(()=>app.dispose());
             let said = '';

@@ -90,15 +90,22 @@ async function start({ entry, imagePath, prefix, args, memory, executors, cork, 
         const { openFrameClock } = await import(/** @type {any} */ ('/src/host/frame-clock.js'));
         const range = await app.frameClock();
         const from = performance.now();
-        setInterval(async()=>{
+        const { createLogReader } = await import(/** @type {any} */ ('/dist/core.js'));
+        /** The log's reader, and the block it is over: a replacement brings another. @type {any} */
+        let figures = null;
+        /** @type {unknown} */
+        let block = null;
+        setInterval(()=>{
             const frames = range ? openFrameClock(range).read(0, []) : 0;
             say({ frames });
-            const at = performance.now() - from;
-            const layers = await app.diagnostics();
-            const of = (/** @type {string} */ name)=>layers.find(
-                (/** @type {any} */ layer)=>layer.name === name)?.metrics;
-            say({ second: { at, frames, files: (of('filesystem')?.handles?.opened ?? 0)
-                + (of('cache')?.reader?.lookedUp ?? 0) } });
+            const now = app.log.memory();
+            if (now && now !== block)
+            {
+                block = now;
+                figures = createLogReader({ memory: now });
+            }
+            say({ second: { at: performance.now() - from, frames,
+                files: figures?.counters('filesystem').opened ?? 0 } });
         }, 1000);
         setTimeout(async()=>{
             const { metrics } = (await app.debug.tables()).find((/** @type {any} */ one)=>

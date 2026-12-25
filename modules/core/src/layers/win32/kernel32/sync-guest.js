@@ -39,9 +39,9 @@ const MANUAL = 2;
 const RECURSION = 0x7f;
 const MUTEX_HOST = 0x80;
 const OWNER_SHIFT = 8;
-/** A semaphore's first word (`SEMAPHORE_WORD`): the host keeps it; its count. */
-const HOST = 0x80000000;
-const COUNT = 0x7fffffff;
+/** A semaphore's first word (`SEMAPHORE_WORD`): the host keeps it; its count above. */
+const HOST = 1;
+const COUNT_SHIFT = 1;
 const WAIT_OBJECT_0 = 0;
 const WAIT_TIMEOUT = 0x102;
 const WAIT_FAILED = 0xffffffff;
@@ -141,7 +141,7 @@ export function waitOne({ u32, setU32, compareExchange, teb, pointerBytes }, han
     }
     else
     {
-        if ((state & COUNT) === 0)
+        if (state >>> COUNT_SHIFT === 0)
         {
             return timeout !== 0 ? HANDED : WAIT_TIMEOUT;
         }
@@ -149,7 +149,7 @@ export function waitOne({ u32, setU32, compareExchange, teb, pointerBytes }, han
         {
             return HANDED;
         }
-        next = (state - 1) >>> 0;
+        next = (state - (1 << COUNT_SHIFT)) >>> 0;
     }
     if (compareExchange(at, state, next) !== state)
     {
@@ -352,18 +352,19 @@ export function ReleaseSemaphore({ u32, setU32, compareExchange, host }, handle,
     }
     const at = (word - SEMAPHORE_TAG) >>> 0;
     const state = u32(at);
+    const held = state >>> COUNT_SHIFT;
     // A count of zero or less is refused, and one past the maximum, by the host.
-    if ((state & HOST) !== 0 || (count | 0) <= 0 || count > (u32(at + 4) - state) >>> 0)
+    if ((state & HOST) !== 0 || (count | 0) <= 0 || count > (u32(at + 4) - held) >>> 0)
     {
         return host();
     }
-    if (compareExchange(at, state, state + count) !== state)
+    if (compareExchange(at, state, (state + (count << COUNT_SHIFT)) >>> 0) !== state)
     {
         return host();
     }
     if (previous !== 0)
     {
-        setU32(previous, state);
+        setU32(previous, held);
     }
     return 1;
 }

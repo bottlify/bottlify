@@ -489,7 +489,7 @@
  },
  "layers/win32/oleaut32/functions.js": {
   "tables": 0,
-  "offsets": 57
+  "offsets": 44
  },
  "layers/win32/oleaut32/invoke.js": {
   "tables": 0,

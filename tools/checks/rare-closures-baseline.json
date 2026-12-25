@@ -1,4 +1,55 @@
 {
+ "modules/core/src/app.js": [
+  "(anonymous)",
+  "(anonymous)",
+  "fetchBundleBlocks",
+  "handedDown",
+  "holdTime",
+  "journalCall",
+  "launch",
+  "ownExports",
+  "pauseRun",
+  "runWindows",
+  "send"
+ ],
+ "modules/core/src/host/create.js": [
+  "whenDetached"
+ ],
+ "modules/core/src/host/engine-pacing.js": [
+  "enginePacing"
+ ],
+ "modules/core/src/host/journal-places.js": [
+  "journalPlaces"
+ ],
+ "modules/core/src/host/js-samples.js": [
+  "window"
+ ],
+ "modules/core/src/host/pool/driver.js": [
+  "decide"
+ ],
+ "modules/core/src/host/pool/pool.js": [
+  "giveBack",
+  "lendFirst",
+  "reap"
+ ],
+ "modules/core/src/host/process.worker.js": [
+  "journalOf",
+  "lines"
+ ],
+ "modules/core/src/host/remote.js": [
+  "(anonymous)",
+  "(anonymous)",
+  "get",
+  "receive"
+ ],
+ "modules/core/src/host/serve.js": [
+  "diagnostics",
+  "plain"
+ ],
+ "modules/core/src/host/speaker.js": [
+  "(anonymous)",
+  "ready"
+ ],
  "modules/core/src/layers/audio/asi/layer3.js": [
   "decode"
  ],
@@ -1223,7 +1274,6 @@
   "moveError",
   "ntCreateFile",
   "read",
-  "release",
   "resolve",
   "setInformationByHandle",
   "withSystemLibraries"
@@ -1443,7 +1493,6 @@
   "changed",
   "fileRange",
   "lengthSet",
-  "moved",
   "read",
   "readNamed",
   "truncateOrFetch",
@@ -1861,6 +1910,59 @@
   "tell",
   "unregister",
   "wholeOnScreen"
+ ],
+ "modules/core/src/process/beside.js": [
+  "diagnosticsOf",
+  "hookOf",
+  "portable",
+  "serverAcross",
+  "stand"
+ ],
+ "modules/core/src/process/bundle-mount.js": [
+  "(anonymous)",
+  "bring",
+  "expectIndex",
+  "land"
+ ],
+ "modules/core/src/process/figures.js": [
+  "read"
+ ],
+ "modules/core/src/process/image-resources.js": [
+  "sourceOf",
+  "versionResourceOf"
+ ],
+ "modules/core/src/process/layer-config.js": [
+  "routineOf"
+ ],
+ "modules/core/src/process/libraries.js": [
+  "libraryCandidates"
+ ],
+ "modules/core/src/process/library-loader.js": [
+  "exportOf",
+  "giveThreadLocals",
+  "inOrder",
+  "load",
+  "loadAsData",
+  "release",
+  "tellNotified",
+  "unload"
+ ],
+ "modules/core/src/process/run-places.js": [
+  "(anonymous)"
+ ],
+ "modules/core/src/process/session.js": [
+  "sessionUnder"
+ ],
+ "modules/core/src/process/sidecar.js": [
+  "entry",
+  "resolveKernel"
+ ],
+ "modules/core/src/process/system-host.js": [
+  "diagnostics",
+  "send"
+ ],
+ "modules/core/src/process/unpacker.js": [
+  "unpack"
  ],
  "modules/core/src/system/buffers.js": [
   "watchBuffers",

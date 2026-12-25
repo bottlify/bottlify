@@ -20,6 +20,7 @@
  * instruction is the address that works at the last.
  */
 
+import { afterWait } from '../after-wait.js';
 import { struct } from '../../../system/layout.js';
 
 /**
@@ -180,6 +181,8 @@ export function searchesBesideProgram(knownDll, mappedFromFile){
  *           Ends the calling thread as ExitThread does, parking it: for a call
  *           still in flight.
  * @property {() => any} [currentThread]
+ * @property {() => any} [callerThread]  With `answering`, the bridge's: `afterWait`'s.
+ * @property {<T>(thread: any, work: () => T) => T} [answering]
  * @property {(thread: any, code: number) => Promise<number> | null} [endThread]
  *           Ends a thread that ended itself, without parking it: for a call
  *           that has already been suspended, whose thread is no longer the one
@@ -220,6 +223,7 @@ function definedExport(module, name, ordinal){
  */
 export function createModuleFunctions(host){
     const { guest } = host;
+    const andThen = afterWait(host);
     /**
      * Where a module's file is, as a program asking about it expects.
      *
@@ -305,7 +309,7 @@ export function createModuleFunctions(host){
                 system: (search & SEARCH_SYSTEM32) !== 0,
                 loadDirectory: (search & SEARCH_DLL_LOAD_DIR) !== 0,
             });
-            return typeof found === 'number' ? settle(found) : found.then(base=>settle(base));
+            return andThen(found, base=>settle(base));
         }
         const answer = loadOnce(name, flags);
         // The directory SetDllDirectory named, for a bare name nothing else
@@ -328,11 +332,9 @@ export function createModuleFunctions(host){
                 return settle(base, next === 0 ? name : besides[next - 1]);
             }
             const again = loadOnce(besides[next], flags);
-            return typeof again === 'number' ? retry(again, next + 1)
-                : again.then(found=>retry(found, next + 1));
+            return andThen(again, found=>retry(found, next + 1));
         };
-        return typeof answer === 'number' ? retry(answer, 0)
-            : answer.then(found=>retry(found, 0));
+        return andThen(answer, found=>retry(found, 0));
     };
 
     /**
@@ -856,7 +858,7 @@ export function createModuleFunctions(host){
                 const found = host.exportOf
                     ? host.exportOf(module, ordinal === null ? wanted : null, ordinal)
                     : definedExport(module, ordinal === null ? wanted : null, ordinal);
-                return found instanceof Promise ? found.then(answer) : answer(found);
+                return andThen(found, answer);
             },
         },
 
