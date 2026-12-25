@@ -74,6 +74,7 @@ import { indexKind } from './kept-ranges.js';
 import { createGlGeometry } from './gpu-geometry.js';
 import { TESS_DRAW_ENTRIES, createGlTessellation } from './gpu-tessellation.js';
 import { createGlCompute, createGlMemory } from './gpu-compute.js';
+import { GLSL_LIMITS } from './glsl-builtins.js';
 import { IMAGE_FORMATS } from './glsl-storage.js';
 import { createTexelStore } from '../internal/texel-store.js';
 import { letGoOf } from '../internal/held-bytes.js';
@@ -3351,6 +3352,7 @@ export function createGpuRenderer(services){
             scissor: null, stencilReference: 0, target: null, readsDepth: false,
             blendConstant: null, probe: -1, probeDraw: 0, occluded: null, conditioned: null,
             ownIndices: { gpu: null, offset: 0, format: '', count: 0 },
+            ownBlocks: /** @type {UniformBlockBinding[]} */ ([]),
             ownUniforms: /** @type {UniformSlot | null} */ (null),
             ownVertexUniforms: /** @type {UniformSlot | null} */ (null),
             ownFragmentUniforms: /** @type {UniformSlot | null} */ (null),
@@ -3752,7 +3754,7 @@ export function createGpuRenderer(services){
         state.fragmentProgram = scene.programs.fragment;
         // A vertex program takes the place of the fixed stage, lighting and all.
         state.lighting = scene.programs.vertex || vertexShader ? null
-            : lightingStateOf(scene.lighting);
+            : lightingStateOf(scene.lighting, DRAW_LIGHTING);
         state.clip = clipStateOf(scene);
         return state;
     };
@@ -3760,24 +3762,36 @@ export function createGpuRenderer(services){
     /** `drawStateOf`'s GLSL program and fog, filled again by each draw. */
     const DRAW_GLSL = /** @type {any} */ ({ id: 0, program: null, subroutines: null });
     const DRAW_FOG = /** @type {any} */ ({ mode: 0, fromCoordinate: false });
+    const DRAW_LIGHTING = { lights: 0, localViewer: false, normalise: false,
+        separateSpecular: false, colourMaterial: 0 };
+
+    /** The draw state's targets, filled again by every draw, and their lists of each length. */
+    const stateTargets = Array.from({ length: GLSL_LIMITS.drawBuffers }, ()=>({ format: '',
+        mask: 0, blend: /** @type {boolean | import('./pipeline.js').SceneBlend} */ (true) }));
+    const stateTargetLists = Array.from({ length: stateTargets.length + 1 }, (_, count)=>
+        /** @type {typeof stateTargets} */ (Object.freeze(stateTargets.slice(0, count))));
 
     /**
-     * A draw state's colour targets where they are not the window's one alike: apart, since
-     * its closure would make a context at every call of `drawStateOf`.
+     * A draw state's colour targets where they are not the window's one alike.
      *
      * @param {import('./pipeline.js').Scene} scene @param {DrawTarget} target
      * @param {number} colourMask
      */
-    const targetsOf = (scene, target, colourMask)=>(target.flipped
-        ? target.formats.map((/** @type {string} */ format, /** @type {number} */ k)=>
-            (scene.perBuffer
-                ? { format, mask: scene.perBuffer.masks[k] & target.masks[k],
-                    blend: scene.perBuffer.blend[k]
-                        && (scene.perBuffer.functions?.[k] ?? true) }
-                : { format, mask: colourMask & target.masks[k] }))
-        : [{ format: target.formats[0] || COLOUR_FORMAT,
-            mask: /** @type {any} */ (scene.perBuffer).masks[0],
-            blend: /** @type {any} */ (scene.perBuffer).blend[0] }]);
+    const targetsOf = (scene, target, colourMask)=>{
+        const { perBuffer } = scene;
+        const count = target.flipped ? target.formats.length : 1;
+        for (let k = 0; k < count; k++)
+        {
+            const into = stateTargets[k];
+            into.format = target.flipped ? target.formats[k]
+                : target.formats[0] || COLOUR_FORMAT;
+            into.mask = (perBuffer ? perBuffer.masks[k] : colourMask)
+                & (target.flipped ? target.masks[k] : 0xf);
+            into.blend = !perBuffer
+                || perBuffer.blend[k] && (target.flipped && perBuffer.functions?.[k] || true);
+        }
+        return stateTargetLists[count];
+    };
 
     /**
      * The draw state's units, filled again by every draw (`drawStateOf`), and its lists of
@@ -3875,6 +3889,9 @@ export function createGpuRenderer(services){
         return known;
     };
 
+    /** The sampler `samplerSwizzlesOf` asks about. */
+    const SWIZZLED = { sampler: 0, cube: false };
+
     /**
      * The swizzles (3.3) of the textures a GLSL program's samplers read, for
      * the draw's key: `index:code` apart by commas, empty when every one
@@ -3888,8 +3905,8 @@ export function createGpuRenderer(services){
         const count = executable.linked.samplers?.length ?? 0;
         for (let index = 0; index < count; index++)
         {
-            const code = knownOf(textureForSampler(scene, executable,
-                { sampler: index, cube: false })).swizzle;
+            SWIZZLED.sampler = index;
+            const code = knownOf(textureForSampler(scene, executable, SWIZZLED)).swizzle;
             if (code)
             {
                 list += `${list ? ',' : ''}${index}:${code}`;
@@ -4765,6 +4782,9 @@ export function createGpuRenderer(services){
         const entry = { key, state: { ...state,
             units: state.units.map(unit=>({ ...unit, generation: unit.generation.slice(),
                 combine: unit.mode === GL.COMBINE ? copyCombine(unit.combine) : unit.combine })),
+            targets: state.targets?.map(one=>({ ...one, blend: typeof one.blend === 'object'
+                ? { ...one.blend } : one.blend })),
+            lighting: state.lighting && { ...state.lighting },
             fog: state.fog && { ...state.fog }, glsl: state.glsl && { ...state.glsl },
             vertexProgram: state.vertexProgram && { ...state.vertexProgram },
             fragmentProgram: state.fragmentProgram && { ...state.fragmentProgram } } };
@@ -4995,9 +5015,9 @@ export function createGpuRenderer(services){
         {
             return INTEGER_FORMAT.test(state.targetFormat);
         }
-        for (const one of state.targets)
+        for (let k = 0; k < state.targets.length; k++)
         {
-            if (INTEGER_FORMAT.test(one.format))
+            if (INTEGER_FORMAT.test(state.targets[k].format))
             {
                 return true;
             }
@@ -5306,7 +5326,7 @@ export function createGpuRenderer(services){
                     scene, mvp)
                 : null;
         const blocks = plan.blocks && plan.blocks.length > 0 && executable
-            ? uniformBlocksFor(scene, executable, plan.blocks, recording) : NO_BLOCKS;
+            ? uniformBlocksFor(scene, executable, plan.blocks, recording, blocksNow) : NO_BLOCKS;
         const memory = executable && ((plan.storage?.length ?? 0) > 0
             || (plan.counters?.length ?? 0) > 0 || (plan.images?.length ?? 0) > 0)
             ? glMemory.bind(scene, executable, plan, recording, FRAGMENT_STAGE) : null;
@@ -5486,7 +5506,7 @@ export function createGpuRenderer(services){
             ? command.ownFragmentUniforms = ownSlot(command.ownFragmentUniforms,
                 fragmentUniforms)
             : null;
-        command.blocks = blocks;
+        command.blocks = ownBlocks(command, blocks);
         command.memory = memory?.entries ?? null;
         command.slots = geometry || tessellated ? NO_SLOTS : ownSlots(command, slots);
         command.indices = geometry || tessellated || !indices ? null
@@ -5611,6 +5631,20 @@ export function createGpuRenderer(services){
         return scene.units[samplerIndex(entry.binding)]?.index ?? 0;
     };
 
+    /** Which of a unit's bindings each sampler reads, by the sampler's own record: its name is
+     * put together of its type's. @type {WeakMap<object, string | undefined>} */
+    const boundTargets = new WeakMap();
+    /** @param {Parameters<typeof samplerTypeOf>[0]} sampler */
+    const boundTargetOf = sampler=>{
+        if (!boundTargets.has(sampler))
+        {
+            const type = samplerTypeOf(sampler);
+            boundTargets.set(sampler, BOUND_TARGETS[
+                `${type.dim}${type.ms ? 'MS' : ''}${type.array ? 'Array' : ''}`]);
+        }
+        return boundTargets.get(sampler);
+    };
+
     /**
      * The texture a GLSL program's sampler reads: what its uniform's unit
      * has bound for the sampler's target, the incomplete texture's value
@@ -5626,44 +5660,87 @@ export function createGpuRenderer(services){
         const sampler = executable.linked.samplers[/** @type {number} */ (entry.sampler)];
         const unit = executable.ints[sampler.leaf.offset + sampler.element];
         const bound = /** @type {Record<string, any> | undefined} */ (scene.boundTextures[unit]);
-        const type = samplerTypeOf(sampler);
-        const target = BOUND_TARGETS[`${type.dim}${type.ms ? 'MS' : ''}`
-            + `${type.array ? 'Array' : ''}`];
+        const target = boundTargetOf(sampler);
         const texture = target ? bound?.[target] : null;
         return texture && isTextureComplete(texture) ? texture : incompleteOf(entry);
     };
 
     /**
-     * The buffer objects a draw's uniform blocks read, at the ranges bound to
-     * the binding points the program gave its blocks (glUniformBlockBinding).
-     * A block whose point has no buffer, or whose bytes run past the buffer,
-     * reads zeros there: the specification leaves both undefined.
+     * The buffers a draw's uniform blocks read, at the ranges bound to their binding points
+     * (glUniformBlockBinding). A block with no buffer there, or past its end, reads zeros: the
+     * specification leaves both undefined.
      *
      * @param {import('./pipeline.js').Scene} scene @param {any} executable
      * @param {number[]} blocks @param {Recording} recording
+     * @param {UniformBlockBinding[]} [into]  the list and its records, filled again
      * @returns {UniformBlockBinding[]}
      */
-    const uniformBlocksFor = (scene, executable, blocks, recording)=>blocks.map(index=>{
-        const block = executable.linked.blocks[index];
-        const point = executable.blockBindings?.[index] ?? block.binding;
-        const bound = scene.uniformBuffers?.[point] ?? null;
-        const size = Math.max(16, Math.ceil(block.size / 16) * 16);
-        const binding = GLSL_BLOCK_BINDING + index;
-        if (bound)
+    const uniformBlocksFor = (scene, executable, blocks, recording, into = [])=>{
+        cutTo(into, blocks.length);
+        for (let k = 0; k < blocks.length; k++)
         {
-            const backing = bufferFor(bound.buffer);
-            if (bound.offset + size <= backing.gpu.size)
+            const index = blocks[k];
+            const block = executable.linked.blocks[index];
+            const point = executable.blockBindings?.[index] ?? block.binding;
+            const bound = scene.uniformBuffers?.[point] ?? null;
+            const size = Math.max(16, Math.ceil(block.size / 16) * 16);
+            const backing = bound ? bufferFor(bound.buffer) : null;
+            const reads = backing && bound && bound.offset + size <= backing.gpu.size;
+            if (reads)
             {
                 backing.reads.note(recording.id, bound.offset, bound.offset + size);
-                return { binding,
-                    resource: { buffer: backing.gpu.gpu, offset: bound.offset, size } };
             }
+            else
+            {
+                diverge(`uniform block '${block.name}' was read ${bound
+                    ? 'past the end of the buffer bound to it' : 'with no buffer bound to its'
+                        + ` binding point ${point}`}, and read zeros there`);
+            }
+            putBlock(into, k, GLSL_BLOCK_BINDING + index,
+                reads ? backing.gpu.gpu : zeroBlock(size), reads ? bound.offset : 0, size);
         }
-        diverge(`uniform block '${block.name}' was read ${bound
-            ? 'past the end of the buffer bound to it' : 'with no buffer bound to its binding'
-                + ` point ${point}`}, and read zeros there`);
-        return { binding, resource: { buffer: zeroBlock(size), offset: 0, size } };
-    });
+        return into;
+    };
+
+    /** The blocks of the draw being recorded (`uniformBlocksFor`), copied into its command. */
+    const blocksNow = /** @type {UniformBlockBinding[]} */ ([]);
+    /** A list's length, set only where it is another: set at all, its room is made anew.
+     * @param {any[]} list @param {number} length */
+    const cutTo = (list, length)=>{
+        if (list.length > length)
+        {
+            list.length = length;
+        }
+    };
+
+    /**
+     * @param {UniformBlockBinding[]} into @param {number} k @param {number} binding
+     * @param {any} buffer @param {number} offset @param {number} size
+     */
+    const putBlock = (into, k, binding, buffer, offset, size)=>{
+        const one = into[k] ??= { binding, resource: { buffer, offset, size } };
+        one.binding = binding;
+        one.resource.buffer = buffer;
+        one.resource.offset = offset;
+        one.resource.size = size;
+    };
+
+    /** A command's own copy of a draw's blocks. @param {any} command
+     * @param {readonly UniformBlockBinding[]} blocks @returns {readonly UniformBlockBinding[]} */
+    const ownBlocks = (command, blocks)=>{
+        if (blocks.length === 0)
+        {
+            return NO_BLOCKS;
+        }
+        cutTo(command.ownBlocks, blocks.length);
+        for (let k = 0; k < blocks.length; k++)
+        {
+            const { binding, resource } = blocks[k];
+            putBlock(command.ownBlocks, k, binding, resource.buffer, resource.offset,
+                resource.size);
+        }
+        return command.ownBlocks;
+    };
 
     /** A buffer of zeros as large as the largest block asked for. @type {any} */
     let zeros = null;
@@ -5720,112 +5797,171 @@ export function createGpuRenderer(services){
     };
 
     /**
-     * A GLSL stage's uniform block: the program's uniform values where the
-     * plan copies them, the state uniforms it reads, and the current values
-     * of attributes the draw has no array for. Kept per plan while the
-     * program's values, the matrices the state reads and the attributes'
-     * values stay what they were.
+     * What a plan's block was last filled from: the block, the program's values, the matrices
+     * and what each draw gives of its own (`gathered`). A record a plan, filled again.
      *
-     * @type {WeakMap<object, { id: number, version: number, matrices: object,
-     *     matrixVersion: number, values: number[], block: UniformSlot }>}
+     * @typedef {{ id: number, version: number, matricesOnly: boolean, ranged: boolean,
+     *     matrices: object | null, matrixVersion: number, gathered: Float64Array, count: number,
+     *     block: UniformSlot | null }} GlslBlock
      */
+    /** @type {WeakMap<object, GlslBlock>} */
     const glslBlocks = new WeakMap();
+    /** @param {import('./glsl-wgsl.js').BlockPlan} plan @returns {GlslBlock} */
+    const newGlslBlock = plan=>({ id: -1, version: -1,
+        matricesOnly: plan.state.every(s=>MATRIX_ONLY.test(s.name)),
+        ranged: plan.state.some(s=>s.name === 'gl_DepthRange'),
+        matrices: null, matrixVersion: 0,
+        gathered: new Float64Array(plan.attribs.length * 4 + 6), count: 0, block: null });
+    /** What the draw at hand gives of its own, filled again by each. */
+    let gathering = new Float64Array(70);
+
     /**
-     * @param {import('./glsl-wgsl.js').BlockPlan} plan @param {any} executable
-     * @param {import('./pipeline.js').Scene} scene @param {Float64Array} mvp
-     * @param {number} [idBias]  what gl_VertexID adds to the device's vertex number
-     * @param {UniformRecording} arena
+     * Fills `gathering` with what a stage's block takes from the draw itself: each attribute
+     * without an array, four values, then the draw's numbers and the depth range where read.
+     *
+     * @param {import('./glsl-wgsl.js').BlockPlan} plan @param {boolean} ranged
+     * @param {import('./pipeline.js').Scene} scene @param {number} idBias
+     * @returns {number} how many values
      */
-    const glslUniforms = (arena, plan, executable, scene, mvp, idBias = 0)=>{
-        const numbers = [idBias, drawNumbers.baseVertex, drawNumbers.baseInstance,
-            drawNumbers.drawID];
-        const matricesOnly = plan.state.every(s=>MATRIX_ONLY.test(s.name));
-        /** @type {number[]} */
-        const values = [];
-        for (const attrib of plan.attribs)
+    const gather = (plan, ranged, scene, idBias)=>{
+        const most = plan.attribs.length * 4 + 6;
+        if (gathering.length < most)
         {
-            values.push(...currentValueOf(scene, attrib));
+            gathering = new Float64Array(most);
+        }
+        let at = 0;
+        for (let k = 0; k < plan.attribs.length; k++, at += 4)
+        {
+            gatherCurrent(scene, plan.attribs[k], at);
         }
         if (plan.idBias !== undefined)
         {
-            values.push(...numbers);
+            gathering[at++] = idBias;
+            gathering[at++] = drawNumbers.baseVertex;
+            gathering[at++] = drawNumbers.baseInstance;
+            gathering[at++] = drawNumbers.drawID;
         }
-        if (plan.state.some(s=>s.name === 'gl_DepthRange'))
+        if (ranged)
         {
-            values.push(...scene.depthRange);
+            gathering[at++] = scene.depthRange[0];
+            gathering[at++] = scene.depthRange[1];
         }
-        const cached = glslBlocks.get(plan);
-        if (cached && cached.id === executable.id && cached.version === executable.version
-            && matricesOnly && (plan.state.length === 0 || cached.matrices === scene.matrices
-                && cached.matrixVersion === scene.matrices.version)
-            && sameNumbers(cached.values, values) && arena.reuse(cached.block))
+        return at;
+    };
+
+    /** Whether `gathering` holds what a block was filled from. @param {GlslBlock} kept
+     * @param {number} count */
+    const gatheredSame = (kept, count)=>{
+        if (kept.count !== count)
+        {
+            return false;
+        }
+        for (let k = 0; k < count; k++)
+        {
+            if (kept.gathered[k] !== gathering[k])
+            {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    /**
+     * A GLSL stage's uniform block: the program's uniform values, the state uniforms it reads
+     * and what the draw gives of its own (`gather`), kept per plan while all of them stay.
+     *
+     * @param {UniformRecording} arena
+     * @param {import('./glsl-wgsl.js').BlockPlan} plan @param {any} executable
+     * @param {import('./pipeline.js').Scene} scene @param {Float64Array} mvp
+     * @param {number} [idBias]  what gl_VertexID adds to the device's vertex number
+     */
+    const glslUniforms = (arena, plan, executable, scene, mvp, idBias = 0)=>{
+        let kept = glslBlocks.get(plan);
+        if (!kept)
+        {
+            kept = newGlslBlock(plan);
+            glslBlocks.set(plan, kept);
+        }
+        const count = gather(plan, kept.ranged, scene, idBias);
+        if (kept.block && kept.id === executable.id && kept.version === executable.version
+            && kept.matricesOnly && (plan.state.length === 0 || kept.matrices === scene.matrices
+                && kept.matrixVersion === scene.matrices.version)
+            && gatheredSame(kept, count) && arena.reuse(kept.block))
         {
             stats.glslUniformsReused++;
-            return cached.block;
+            return kept.block;
         }
         stats.glslUniformsBuilt++;
-        const slot = arena.reserve(plan.words, cached?.block ?? null);
-        const block = slot.floats();
-        const words = new Uint32Array(block.buffer, block.byteOffset, block.length);
+        const slot = arena.reserve(plan.words, kept.block);
+        // Written where the slot lies in its page, rather than through views made for it.
+        const { floats, words } = slot.page;
+        const base = slot.at >>> 2;
         const store = executable.words;
         const copies = plan.copies;
         for (let k = 0; k < copies.length; k += 3)
         {
-            words.set(store.subarray(copies[k], copies[k] + copies[k + 2]), copies[k + 1]);
-        }
-        for (const entry of plan.state)
-        {
-            packState(entry.name, /** @type {any} */ (scene), mvp, block, entry.offset);
-        }
-        for (const attrib of plan.attribs)
-        {
-            const value = currentValueOf(scene, attrib);
-            if (attrib.integer)
+            const from = copies[k];
+            const into = base + copies[k + 1];
+            const length = copies[k + 2];
+            for (let i = 0; i < length; i++)
             {
-                // Signed and unsigned inputs carry the same low 32 bits.
-                words.set(value, attrib.offset);
+                words[into + i] = store[from + i];
             }
-            else
+        }
+        for (let k = 0; k < plan.state.length; k++)
+        {
+            packState(plan.state[k].name, /** @type {any} */ (scene), mvp, floats,
+                base + plan.state[k].offset);
+        }
+        for (let k = 0; k < plan.attribs.length; k++)
+        {
+            // Signed and unsigned inputs carry the same low 32 bits.
+            const block = plan.attribs[k].integer ? words : floats;
+            const into = base + plan.attribs[k].offset;
+            for (let i = 0; i < 4; i++)
             {
-                block.set(value, attrib.offset);
+                block[into + i] = gathering[k * 4 + i];
             }
         }
         if (plan.idBias !== undefined)
         {
-            words.set(numbers, plan.idBias);
+            for (let i = 0; i < 4; i++)
+            {
+                words[base + plan.idBias + i] = gathering[plan.attribs.length * 4 + i];
+            }
         }
-        glslBlocks.set(plan, { id: executable.id, version: executable.version,
-            matrices: scene.matrices, matrixVersion: scene.matrices.version, values, block: slot });
+        kept.id = executable.id;
+        kept.version = executable.version;
+        kept.matrices = scene.matrices;
+        kept.matrixVersion = scene.matrices.version;
+        for (let k = 0; k < count; k++)
+        {
+            kept.gathered[k] = gathering[k];
+        }
+        kept.count = count;
+        kept.block = slot;
         return slot;
     };
 
     /**
-     * An attribute's current value: a generic one's, or a conventional
+     * An attribute's current value into `gathering` at `at`: a generic one's, or a conventional
      * attribute's current colour, normal, coordinates or fog coordinate.
      *
      * @param {import('./pipeline.js').Scene} scene
-     * @param {{ location: number, builtin: string | null }} attrib
-     * @returns {readonly number[]}
+     * @param {{ location: number, builtin: string | null }} attrib @param {number} at
      */
-    const currentValueOf = (scene, attrib)=>{
-        const current = scene.current;
-        switch (attrib.builtin)
-        {
-            case 'gl_Color':
-                return current.color;
-            case 'gl_SecondaryColor':
-                return current.secondary;
-            case 'gl_Normal':
-                return [current.normal[0], current.normal[1], current.normal[2], 0];
-            case 'gl_FogCoord':
-                return [current.fogCoord, 0, 0, 1];
-            case null:
-                return scene.genericAttribs[attrib.location] ?? [0, 0, 0, 1];
-            default: {
-                const unit = Number(attrib.builtin.slice('gl_MultiTexCoord'.length));
-                return current.texCoords[unit] ?? [0, 0, 0, 1];
-            }
-        }
+    const gatherCurrent = (scene, attrib, at)=>{
+        const { current } = scene;
+        const { builtin } = attrib;
+        const value = builtin === null ? scene.genericAttribs[attrib.location]
+            : builtin === 'gl_Color' ? current.color
+                : builtin === 'gl_SecondaryColor' ? current.secondary
+                    : builtin === 'gl_Normal' ? current.normal : builtin === 'gl_FogCoord' ? null
+                        : current.texCoords[builtin.charCodeAt('gl_MultiTexCoord'.length) - 48];
+        gathering[at] = value ? value[0] : builtin === 'gl_FogCoord' ? current.fogCoord : 0;
+        gathering[at + 1] = value ? value[1] : 0;
+        gathering[at + 2] = value ? value[2] : 0;
+        gathering[at + 3] = builtin === 'gl_Normal' ? 0 : value ? value[3] : 1;
     };
 
     /**
@@ -5873,9 +6009,47 @@ export function createGpuRenderer(services){
     const targetOf = (surfaces, bound, recording, layer = 0)=>(bound
         ? objectTargetOf(bound, recording, layer) : surfaces.target);
 
+    /** @param {import('./objects.js').FramebufferObject} fbo @param {number} buffer */
+    const attachmentOf = (fbo, buffer)=>(buffer === GL.NONE ? undefined
+        : fbo.attachments.get(buffer));
+
+    /** @param {import('./objects.js').FramebufferObject} fbo */
+    const depthOf = fbo=>fbo.attachments.get(GL.DEPTH_ATTACHMENT)
+        ?? fbo.attachments.get(GL.STENCIL_ATTACHMENT);
+
     /**
-     * `targetOf` a framebuffer object: apart, since its closures would make a context at
-     * every call of `targetOf`, the window's draws too.
+     * The view an attachment is drawn into, of a layered one the layer's.
+     *
+     * @param {any} attachment @param {boolean} depth @param {Recording} recording
+     * @param {number} layer
+     */
+    const viewOf = (attachment, depth, recording, layer)=>(attachment
+        ? attachmentView(attachment.layered && layer > 0 ? { ...attachment, face: layer }
+            : attachment, recording, depth) : null);
+
+    /**
+     * Whether an object draws into the views a target of it was made of: each colour buffer's,
+     * then the depth's. Every draw asks, so nothing is made here.
+     *
+     * @param {readonly any[]} records @param {import('./objects.js').FramebufferObject} fbo
+     * @param {Recording} recording @param {number} layer
+     */
+    const sameViews = (records, fbo, recording, layer)=>{
+        const count = fbo.drawBuffers.length;
+        for (let k = 0; k < count; k++)
+        {
+            if (viewOf(attachmentOf(fbo, fbo.drawBuffers[k]), false, recording, layer)
+                !== records[k])
+            {
+                return false;
+            }
+        }
+        return viewOf(depthOf(fbo), true, recording, layer) === records[count];
+    };
+
+    /**
+     * `targetOf` a framebuffer object: the target kept, or made where what it draws into
+     * changed.
      *
      * @param {{ fbo: import('./objects.js').FramebufferObject, width: number,
      *     height: number }} bound
@@ -5884,31 +6058,42 @@ export function createGpuRenderer(services){
      */
     const objectTargetOf = (bound, recording, layer)=>{
         const fbo = bound.fbo;
-        /** @param {any} attachment @param {boolean} depth */
-        const viewOf = (attachment, depth)=>attachmentView(attachment.layered && layer > 0
-            ? { ...attachment, face: layer } : attachment, recording, depth);
-        /** @type {any[]} */
-        const records = [];
-        const views = fbo.drawBuffers.map((/** @type {number} */ buffer)=>{
-            const attachment = buffer === GL.NONE ? undefined : fbo.attachments.get(buffer);
-            const view = attachment ? viewOf(attachment, false) : null;
-            records.push(view);
-            return view;
-        });
-        const depthAttachment = fbo.attachments.get(GL.DEPTH_ATTACHMENT)
-            ?? fbo.attachments.get(GL.STENCIL_ATTACHMENT);
-        const depth = depthAttachment ? viewOf(depthAttachment, true) : null;
-        records.push(depth);
-        const layers = fboTargets.get(fbo)
-            ?? /** @type {Map<number, { version: number, records: any[], target: DrawTarget }>} */ (
-                new Map());
-        fboTargets.set(fbo, layers);
-        const cached = layers.get(layer);
+        let layers = fboTargets.get(fbo);
+        const cached = layers?.get(layer);
         if (cached && cached.version === fbo.version
-            && cached.records.every((held, k)=>held === records[k]))
+            && sameViews(cached.records, fbo, recording, layer))
         {
             return cached.target;
         }
+        if (!layers)
+        {
+            layers = new Map();
+            fboTargets.set(fbo, layers);
+        }
+        const made = makeObjectTarget(bound, recording, layer);
+        if (made)
+        {
+            layers.set(layer, made);
+        }
+        return made?.target ?? null;
+    };
+
+    /**
+     * A framebuffer object's target and the views it is of; null where nothing is drawn into.
+     * Apart, as its closures would make a scope at every draw.
+     *
+     * @param {{ fbo: import('./objects.js').FramebufferObject, width: number,
+     *     height: number }} bound
+     * @param {Recording} recording @param {number} layer
+     * @returns {{ version: number, records: any[], target: DrawTarget } | null}
+     */
+    const makeObjectTarget = (bound, recording, layer)=>{
+        const fbo = bound.fbo;
+        const views = fbo.drawBuffers.map((/** @type {number} */ buffer)=>
+            viewOf(attachmentOf(fbo, buffer), false, recording, layer));
+        const depthAttachment = depthOf(fbo);
+        const depth = viewOf(depthAttachment, true, recording, layer);
+        const records = [...views, depth];
         while (views.length > 1 && views[views.length - 1] === null)
         {
             views.pop();
@@ -5941,8 +6126,7 @@ export function createGpuRenderer(services){
             depth, depthFormat: depth ? depth.format ?? DEPTH_FORMAT : '', attached,
             depthTexture: depthAttachment?.kind === 'texture' ? depthAttachment.texture : null,
         };
-        layers.set(layer, { version: fbo.version, records, target });
-        return target;
+        return { version: fbo.version, records, target };
     };
 
     /** @param {any} attachment @returns {number} */
@@ -6696,6 +6880,60 @@ export function createGpuRenderer(services){
     };
 
     /**
+     * Client indices the device needs in another format than the program's, reordered or of
+     * bytes, written straight into the ring. Apart from the draw, which would make a scope for
+     * the closure whatever its indices are.
+     *
+     * @param {GuestSpan} bytes @param {number} start @param {number} type
+     * @param {number} given  how many the draw names @param {Uint32Array | null} order
+     * @param {CheckedRange[] | null} checks
+     */
+    const rewrittenIndices = (bytes, start, type, given, order, checks)=>{
+        const count = order?.length ?? given;
+        const size = count * (order ? 4 : 2);
+        const compare = checks && { size: Math.min(size, CHECKED_BYTES),
+            expected: /** @type {Uint32Array | null} */ (null) };
+        const bound = scratchIndices.putNow(size, into=>{
+            if (order)
+            {
+                const fields = sourceFields(bytes);
+                const out = new DataView(into.buffer, into.byteOffset, into.length);
+                for (let i = 0; i < count; i++)
+                {
+                    const at = order[i];
+                    const index = type === GL.UNSIGNED_INT
+                        ? fields.getUint32(start + at * 4, true)
+                        : type === GL.UNSIGNED_SHORT
+                            ? fields.getUint16(start + at * 2, true)
+                            : fields.getUint8(start + at);
+                    out.setUint32(i * 4, index, true);
+                }
+            }
+            else
+            {
+                const out = new Uint16Array(into.buffer, into.byteOffset, count);
+                bytes.guest.foldBytes(bytes.address + start, count, (written, at, part)=>{
+                    out.set(part, at);
+                    return written + part.length;
+                }, 0);
+            }
+            if (compare)
+            {
+                compare.expected = blockHashes(into.subarray(0, compare.size));
+            }
+        });
+        if (checks && compare?.expected)
+        {
+            checks.push({ buffer: bound.gpu, offset: bound.offset, name: 'client indices',
+                size: compare.size, expected: compare.expected });
+        }
+        return boundIndices(bound, order ? 'uint32' : 'uint16', count);
+    };
+
+    /** @param {{ interpolation?: string | null }} varying */
+    const isFlat = varying=>varying.interpolation === 'flat';
+
+    /**
      * @param {object} context
      * @param {DrawRequest} request
      * @param {() => import('./pipeline.js').Scene} scene
@@ -6763,7 +7001,7 @@ export function createGpuRenderer(services){
         // A flat value is the provoking vertex's: GL's last, WebGPU's first,
         // so where a flat value is drawn each primitive is turned round.
         const provoking = !geometryLayout && !tessLayout && drawn.lastProvokes && (drawn.flat
-            || !!glsl?.varyings.some(varying=>varying.interpolation === 'flat'))
+            || !!glsl?.varyings.some(isFlat))
             ? lastProvoking(request.mode, request.count) : null;
         const order = tessLayout ? null : geometryLayout
             ? geometryOrder(request.mode, request.count) : provoking;
@@ -6846,51 +7084,7 @@ export function createGpuRenderer(services){
             }
             else
             {
-                // A reordered list or byte indices need a different format.
-                // Write it straight into the ring, without a second index array.
-                const count = expanded?.length ?? request.count;
-                const format = expanded ? 'uint32' : 'uint16';
-                const size = count * (expanded ? 4 : 2);
-                const compare = checks && { size: Math.min(size, CHECKED_BYTES),
-                    expected: /** @type {Uint32Array | null} */ (null) };
-                // Its own name for the order, so that the closure keeps nothing the
-                // function's other draws would make a context for.
-                const reorder = expanded;
-                const bound = scratchIndices.putNow(size, into=>{
-                    if (reorder)
-                    {
-                        const fields = sourceFields(bytes);
-                        const out = new DataView(into.buffer, into.byteOffset, into.length);
-                        for (let i = 0; i < count; i++)
-                        {
-                            const at = reorder[i];
-                            const index = type === GL.UNSIGNED_INT
-                                ? fields.getUint32(start + at * 4, true)
-                                : type === GL.UNSIGNED_SHORT
-                                    ? fields.getUint16(start + at * 2, true)
-                                    : fields.getUint8(start + at);
-                            out.setUint32(i * 4, index, true);
-                        }
-                    }
-                    else
-                    {
-                        const out = new Uint16Array(into.buffer, into.byteOffset, count);
-                        bytes.guest.foldBytes(bytes.address + start, count, (written, at, part)=>{
-                            out.set(part, at);
-                            return written + part.length;
-                        }, 0);
-                    }
-                    if (compare)
-                    {
-                        compare.expected = blockHashes(into.subarray(0, compare.size));
-                    }
-                });
-                if (checks && compare?.expected)
-                {
-                    checks.push({ buffer: bound.gpu, offset: bound.offset, name: 'client indices',
-                        size: compare.size, expected: compare.expected });
-                }
-                indices = boundIndices(bound, format, count);
+                indices = rewrittenIndices(bytes, start, type, request.count, expanded, checks);
             }
         }
         else if (scanned && list)

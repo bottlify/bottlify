@@ -587,7 +587,6 @@
  ],
  "modules/core/src/layers/graphics/opengl/exports.js": [
   "(anonymous)",
-  "(anonymous)",
   "glReadPixels",
   "glReadnPixels",
   "once",
@@ -680,7 +679,6 @@
   "replay",
   "snapshotTexture",
   "surfacesFor",
-  "targetsOf",
   "uploadWaiting"
  ],
  "modules/core/src/layers/graphics/opengl/level-spill.js": [
@@ -710,12 +708,8 @@
  ],
  "modules/core/src/layers/graphics/opengl/texture-transfer.js": [
   "componentWriter",
-  "decodeStorage",
-  "encodeStorage",
-  "readPacked",
   "unpackByRows",
-  "unpackToStorage",
-  "writePacked"
+  "unpackToStorage"
  ],
  "modules/core/src/layers/graphics/opengl/texture-views.js": [
   "viewCompatible"
@@ -980,9 +974,6 @@
  ],
  "modules/core/src/layers/memory/internal/page-holds.js": [
   "write"
- ],
- "modules/core/src/layers/memory/internal/regions.js": [
-  "a list to change over"
  ],
  "modules/core/src/layers/win32/common/automation.js": [
   "(anonymous)"
@@ -1251,9 +1242,6 @@
  ],
  "modules/core/src/layers/win32/kernel32/mountmgr.js": [
   "mountManagerControl"
- ],
- "modules/core/src/layers/win32/kernel32/name-expression.js": [
-  "a list to change over"
  ],
  "modules/core/src/layers/win32/kernel32/object-directories.js": [
   "handler",

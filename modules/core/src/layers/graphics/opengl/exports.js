@@ -85,6 +85,15 @@ import { utf8 } from '../../../system/text.js';
 
 /** A page: the block and the ring each take pages of their own. */
 const RING_PAGE = 4096;
+/**
+ * A call's answer once its context's full recording is on the queue. Apart from the handler,
+ * as whatever else is of the module here: JavaScriptCore gives a function whose closure catches
+ * anything a scope at every call, reached or not.
+ *
+ * @param {Promise<any>} sent @param {number | Promise<number>} answered
+ */
+const onceSent = (sent, answered)=>sent.then(()=>answered, ()=>answered);
+
 /** What `storesAsked` answers with no context. @type {number[]} */
 const NO_STORES = [];
 /** @typedef {ReturnType<typeof createCommandReader>} CommandReader */
@@ -822,6 +831,16 @@ export function createOpengl(services){
     let ringUnbound = 0;
     /** The TEB each context's block was written into, while it is current. @type {Map<any, number>} */
     const tebsOf = new Map();
+    /** What `drainRings` asks for and how many it played, for `drainFull`. */
+    const turnDrain = { least: 0, played: 0 };
+    /** @param {number} _teb @param {any} context */
+    const drainFull = (_teb, context)=>{
+        if ((rings.get(context)?.reader.waiting() ?? 0) >= turnDrain.least)
+        {
+            drainFor(context);
+            turnDrain.played++;
+        }
+    };
     /** @param {any} context */
     const ringOf = context=>{
         const made = rings.get(context);
@@ -3038,7 +3057,7 @@ export function createOpengl(services){
         entry.handler = services.remote || !onDevice ? made : args=>{
             const answered = made(args);
             const sent = root.filled();
-            return sent ? sent.then(()=>answered, ()=>answered) : answered;
+            return sent ? onceSent(sent, answered) : answered;
         };
     }
 
@@ -3088,19 +3107,10 @@ export function createOpengl(services){
          * @param {number} least
          */
         drainRings(least){
-            let played = 0;
-            if (tebsOf.size > 0)
-            {
-                for (const context of tebsOf.keys())
-                {
-                    if ((rings.get(context)?.reader.waiting() ?? 0) >= least)
-                    {
-                        drainFor(context);
-                        played++;
-                    }
-                }
-            }
-            return played;
+            turnDrain.least = least;
+            turnDrain.played = 0;
+            tebsOf.forEach(drainFull);
+            return turnDrain.played;
         },
 
         /**
