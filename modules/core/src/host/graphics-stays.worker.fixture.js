@@ -14,6 +14,7 @@ import { workerData } from 'node:worker_threads';
 import {
     createLendingMemory, joined, lendingBytes, openLender,
 } from '@bottlify/cellar';
+import { whenLeaving } from '../system/leaving.js';
 
 const here = await joined({
     left: ()=>void (workerData.leaves && lender.close()),
@@ -28,6 +29,8 @@ const here = await joined({
         },
         takesCanvas: ()=>true,
         canvas(){},
+        // Hears that the page goes as the real one does: its end stands for its device's.
+        leaving: (/** @type {number} */ at)=>void whenLeaving(here.memory, at, ()=>process.exit(0)),
         die: ()=>void setImmediate(()=>process.exit(0)),
     } },
 });
