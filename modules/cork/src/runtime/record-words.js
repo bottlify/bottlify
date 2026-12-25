@@ -101,6 +101,8 @@ export const exportOf = (words, at)=>exportNameOf(Math.max(0, words[at + EXPORT]
 /** Words written one after another, a buffer that grows and is used again. */
 export class WordPage {
     words = new Uint32Array(1 << 10);
+    /** The same as bytes: what a record is copied from and to whole. */
+    bytes = new Uint8Array(this.words.buffer);
     next = 0;
 
     /** @param {number} count */
@@ -111,6 +113,7 @@ export class WordPage {
             const longer = new Uint32Array(Math.max(least, 2 * this.words.length));
             longer.set(this.words);
             this.words = longer;
+            this.bytes = new Uint8Array(longer.buffer);
         }
     }
 

@@ -253,29 +253,20 @@ function finish(key, options, shape, module, inPlace){
     page.putAll(shape?.summary ?? NONE);
     page.words[WORDS] = page.next;
     const head = 4 * page.next;
+    if (module.length === 0)
+    {
+        return page.bytes.slice(0, head);
+    }
     const laid = inPlace && head <= Math.min(RECORD_ROOM, module.byteOffset);
     const out = laid
         ? new Uint8Array(module.buffer, module.byteOffset - head, head + module.length)
         : new Uint8Array(head + module.length);
-    layWords(out);
-    if (!laid && module.length > 0)
+    out.set(page.bytes.subarray(0, head));
+    if (!laid)
     {
         out.set(module, head);
     }
     return out;
-}
-
-/** The words of `page` as a record's first bytes. @param {Uint8Array} out */
-function layWords(out){
-    const { words, next } = page;
-    for (let i = 0, at = 0; i < next; i++, at += 4)
-    {
-        const word = words[i];
-        out[at] = word;
-        out[at + 1] = word >>> 8;
-        out[at + 2] = word >>> 16;
-        out[at + 3] = word >>> 24;
-    }
 }
 
 /** Eight hexadecimal digits of a string as a word, 0 for none there. @param {string} digits
@@ -516,13 +507,13 @@ export function unpackRegion(bytes, version = CACHE_VERSION){
         return null;
     }
     // Copied out of the store's memory, and to where words can be read.
-    const words = new Uint32Array(count);
-    for (let i = 0; i < count; i++)
-    {
-        words[i] = wordAt(bytes, i);
-    }
-    return whole(words) ? new StoredRegion(words, 4 * count === bytes.length ? NO_MODULE
-        : bytes.subarray(4 * count)) : null;
+    const alone = 4 * count === bytes.length;
+    page.next = 0;
+    page.room(count);
+    page.bytes.set(alone ? bytes : bytes.subarray(0, 4 * count));
+    const words = page.words.slice(0, count);
+    return whole(words) ? new StoredRegion(words, alone ? NO_MODULE : bytes.subarray(4 * count))
+        : null;
 }
 
 /**
