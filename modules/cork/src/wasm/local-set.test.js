@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { LocalSet, localSet } from './local-set.js';
+import { LocalSet, localSet, stateBit } from './local-set.js';
 import { closeTables, openTables } from '../emit/workspace.js';
 
 // A set's words are rows of a translation's workspace.
@@ -35,8 +35,7 @@ test('a set of locals answers as a Set of the same numbers, seeded operations', 
         {
             const one = sets[next(4)];
             const other = sets[next(4)];
-            const kill = sets[next(4)];
-            const op = next(6);
+            const op = next(4);
             if (op <= 1)
             {
                 const local = next(span);
@@ -51,23 +50,6 @@ test('a set of locals answers as a Set of the same numbers, seeded operations', 
                     one.plain.add(local);
                 }
                 assert.equal(one.bits.addAll(other.bits), one.plain.size !== before);
-            }
-            else if (op === 3)
-            {
-                const before = one.plain.size;
-                for (const local of [...other.plain])
-                {
-                    if (!kill.plain.has(local))
-                    {
-                        one.plain.add(local);
-                    }
-                }
-                assert.equal(one.bits.addAllBut(other.bits, kill.bits), one.plain.size !== before);
-            }
-            else if (op === 4)
-            {
-                one.bits.retainAll(other.bits);
-                one.plain = new Set([...one.plain].filter(local=>other.plain.has(local)));
             }
             else
             {
@@ -89,11 +71,9 @@ test('a set given its locals holds them, and none killed stays out', ()=>{
     const set = new LocalSet([3, 64, 99]);
     assert.deepEqual([...set], [3, 64, 99]);
     const into = new LocalSet([1]);
-    assert.equal(into.addAllBut(set, new LocalSet([64])), true);
-    assert.deepEqual([...into], [1, 3, 99]);
-    assert.equal(into.addAllBut(set, new LocalSet([64])), false);
-    assert.equal(into.addAllBut(set, undefined), true);
+    assert.equal(into.addAll(set), true);
     assert.deepEqual([...into], [1, 3, 64, 99]);
+    assert.equal(into.addAll(set), false);
 });
 
 test('two sets joined into each other again and again grow to the larger, not without end', ()=>{
@@ -131,5 +111,18 @@ test('a set handed out again is empty, and those of one translation stay apart',
             assert.deepEqual([...set], [local]);
             assert.deepEqual([...set.copy()], [local]);
         }
+    }
+});
+
+test('the state\'s locals as one word: 0 to 23 and 40 to 47, none of any other', ()=>{
+    const every = Array.from({ length: 70 }, (_, local)=>local);
+    const state = every.filter(local=>local < 24 || local >= 40 && local < 48);
+    assert.deepEqual(every.filter(local=>stateBit(local) !== 0), state);
+    assert.equal(new Set(state.map(stateBit)).size, 32);
+    for (const local of state)
+    {
+        assert.equal(new LocalSet([local, 30, 64]).stateBits(), stateBit(local));
+        assert.deepEqual([...new LocalSet([30]).addState(stateBit(local))],
+            [local, 30].sort((a, b)=>a - b));
     }
 });

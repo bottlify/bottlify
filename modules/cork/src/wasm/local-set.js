@@ -21,6 +21,12 @@ atWorkspaceEnd(()=>{
     translation = -1;
 });
 
+/** A local of the guest's state as a bit of one word: those below 24 at their own, 40 to 47 (long
+ * mode's upper registers, a placed layout's ebx) at the eight above, whose own locals are scratch;
+ * none of any other. @param {number} local */
+export const stateBit = local=>(local < 24 ? 1 << local : local >= 40 && local < 48
+    ? 1 << local - 16 : 0);
+
 /** Sets handed out again in the next translation (`localSet`), and how many are out. */
 const KEPT = 2048;
 /** @type {LocalSet[]} */
@@ -126,8 +132,7 @@ export class LocalSet {
         return this;
     }
 
-    /** The locals of the guest's state in one word (`storeBit`): those below 24 at their own
-     * bits, 40 to 47 at the eight above. */
+    /** The locals of the guest's state in one word (`stateBit`). */
     stateBits(){
         const words = chunkAt(this.chunk);
         return (this.length > 0 ? words[this.at] & 0xffffff : 0)
@@ -164,16 +169,6 @@ export class LocalSet {
      * @returns {boolean}  whether this set grew
      */
     addAll(other){
-        return this.addAllBut(other, undefined);
-    }
-
-    /**
-     * Every local of another set not killed by `kill` added to this one.
-     *
-     * @param {LocalSet} other @param {LocalSet | undefined} kill
-     * @returns {boolean}  whether this set grew
-     */
-    addAllBut(other, kill){
         const count = other.length;
         if (count > this.length)
         {
@@ -183,34 +178,15 @@ export class LocalSet {
         const to = this.at;
         const from = chunkAt(other.chunk);
         const by = other.at;
-        const killed = kill === undefined ? 0 : kill.length;
-        const kills = kill === undefined ? from : chunkAt(kill.chunk);
-        const at = kill === undefined ? 0 : kill.at;
         let grew = 0;
         for (let i = 0; i < count; i++)
         {
             const before = into[to + i];
-            const after = before | from[by + i] & ~(i < killed ? kills[at + i] : 0);
+            const after = before | from[by + i];
             into[to + i] = after;
             grew |= after ^ before;
         }
         return grew !== 0;
-    }
-
-    /** Only the locals another set holds too kept. @param {LocalSet} other */
-    retainAll(other){
-        const into = chunkAt(this.chunk);
-        const from = chunkAt(other.chunk);
-        for (let i = 0; i < this.length; i++)
-        {
-            into[this.at + i] &= i < other.length ? from[other.at + i] : 0;
-        }
-        return this;
-    }
-
-    clear(){
-        chunkAt(this.chunk).fill(0, this.at, this.at + this.length);
-        return this;
     }
 
     copy(){

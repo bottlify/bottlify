@@ -32,7 +32,6 @@ import {
 import { guestOf } from '../region.js';
 import { SYSTEM_TABLES, cpuidLeaves, topologyOf } from '../cpuid.js';
 import { EMPTY, ValType } from '../wasm/encoder.js';
-import { localSet } from '../wasm/local-set.js';
 import { I32, I64, Kind, MASKS, SIGN_BITS, widthCode } from './flags.js';
 import { CallStack, sampleCall } from './calls.js';
 import { Exit, Local, STATE_PARAMS, controlName, keepsFlags } from './region.js';
@@ -283,6 +282,7 @@ function callAndReturn(e, next, target, mechanism, site = undefined){
     // What the block wrote so far: the stores wait for the whole body, and a
     // local no way to this call wrote since the state block last held it is
     // left out (`fillDeferred`).
+    e.settle();
     const call = e.b.written === null ? undefined
         : e.callSites.take(e.blockIndex, e.b.written.copy());
     if (call !== undefined)
@@ -292,9 +292,8 @@ function callAndReturn(e, next, target, mechanism, site = undefined){
         call.emptied = !e.pathStores && (e.flagsLiveAt(next) & ARITH_FLAGS) === 0;
         if (e.pathStores)
         {
-            call.must = e.segment?.must.copy() ?? localSet();
-            call.exposed = e.segment?.exposed;
-            call.after = localSet();
+            call.must = e.segment === null ? 0 : e.b.surely;
+            call.source = e.segment === null ? 0 : e.segment.source;
         }
     }
     e.storeMemoryState(call);

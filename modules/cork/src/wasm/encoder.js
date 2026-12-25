@@ -28,6 +28,7 @@
 
 import { FRAME_ENTRY_BITS } from '@bottlify/cellar';
 import { functionReferences } from './calls.js';
+import { stateBit } from './local-set.js';
 
 /** Value types, by their byte. */
 export const ValType = Object.freeze({
@@ -254,6 +255,8 @@ Object.freeze(SAID_IN_BODY);
 /** No bytes, shared and never written: a body's touched locals before it touches one, a
  * released body's buffer. */
 const NONE = new Uint8Array(0);
+/** The locals from here on hold registers; the ones below that are not the state's, scratch. */
+const FIRST_KEPT = 40;
 const NO_LOCALS = new Int32Array(0);
 /** @type {number[]} */
 const NO_HINTS = [];
@@ -447,21 +450,18 @@ export class Body {
          * @type {{ heldBase: (global: number) => number } | null} */
         this.bases = null;
         /**
-         * Where the locals written from now on are added too, when given: the
+         * Where the state's locals written from now on are added too (`settle`), when given: the
          * region emitter's account of what each block writes.
          * @type {import('./local-set.js').LocalSet | null}
          */
         this.written = null;
-        /**
-         * Where the locals read before this point's code wrote them are added
-         * too, when given, and the locals it wrote at `mustDepth` -- code no
-         * branch inside the block skips -- into `must`: the region emitter's
-         * account of what a block needs from before it (`planPaths`).
-         * @type {import('./local-set.js').LocalSet | null}
-         */
-        this.exposed = null;
-        /** @type {import('./local-set.js').LocalSet | null} */
-        this.must = null;
+        /** Of the guest's state (`stateBit`): the locals written since `written` had them last
+         * (`settle`); those written at `mustDepth`, in code no branch inside the block skips;
+         * and those read before that. The region emitter's account of what a block needs from
+         * before it (`planPaths`). */
+        this.wrote = 0;
+        this.before = 0;
+        this.surely = 0;
         this.mustDepth = -1;
         /**
          * A space past 4 GiB (cork's `spaceLayout`), when given: the local `whole`
@@ -528,18 +528,31 @@ export class Body {
             this.touched = grown;
         }
         this.touched[word] |= how << ((index & 15) * 2);
+        const bit = stateBit(index);
         if (how === 3)
         {
-            this.written?.add(index);
+            this.wrote |= bit;
             if (this.depth === this.mustDepth)
             {
-                this.must?.add(index);
+                this.surely |= bit;
+            }
+            if (bit === 0 && index >= FIRST_KEPT)
+            {
+                // A vector register's: a call stores those written too.
+                this.written?.add(index);
             }
         }
-        else if (this.must !== null && !this.must.has(index))
+        else
         {
-            this.exposed?.add(index);
+            this.before |= bit & ~this.surely;
         }
+    }
+
+    /** The locals written go into the set they are for. Each access of one adding to it itself,
+     * and to those of `surely` and `before`, was a twentieth of the emitting. */
+    settle(){
+        this.written?.addState(this.wrote);
+        this.wrote = 0;
     }
 
     /** A body with no such branch, as most small ones, has no list. @param {number} at */

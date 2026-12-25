@@ -18,7 +18,8 @@ import { DEFAULTS } from './settings.js';
 /** @typedef {ReturnType<typeof import('./settings.js').runtimeSettings>} Settings */
 
 /**
- * What `formRegion` is given, the same on this thread, in a batch and in a relink.
+ * What `formRegion` is given, the same on this thread, in a batch and in a relink - and
+ * `exitKinds`, which the emitter takes (`planPaths`): it cuts the same code otherwise too.
  * @param {Settings} settings @param {import('./state.js').EngineEnv['layout']} layout
  */
 export function formOptionsOf(settings, layout){
@@ -26,7 +27,7 @@ export function formOptionsOf(settings, layout){
         leafBytes: settings.leafBytes, formDepth: settings.formDepth,
         coldReach: settings.coldReach,
         // Long mode's code formed as long mode's, the shared emitter's own cuts in it.
-        ...layout.bits === 64 ? { mode: MODE_64 } : {},
+        ...layout.bits === 64 ? { mode: MODE_64, exitKinds: settings.longExitKinds } : {},
         // A space's import slots past 4 GiB are not checked as a call through one runs.
         ...layout.space !== undefined ? { slotHelpers: false } : {},
         // The dictionary's functions formed as what they do (`emit/crt.js`), or

@@ -220,6 +220,7 @@ export function engineContractProblem(engineModule, url){
  *     another pays for it: one in so many. Default 3.
  * @property {number} [hotDecay]  Instructions a host retires between two halvings of every
  *     hot count, which makes a count a rate (0: counts only grow). Default 134217728.
+ * @property {number} [longExitKinds]
  * @property {number} [maxRegionBlocks]  Default 128.
  * @property {number} [hashSlots]  The entry hash's slots, a power of two: a block start
  *     past three quarters of them is reached from translated code only through the host.
