@@ -23,6 +23,7 @@ import { cacheShare, createCorkHost, halveCounts } from './cork-host.js';
 import { CLOCK_CREDIT_CAP_MS } from '../../../system/guest-time.js';
 import { freshThreadFpu } from './context.js';
 import * as engine from '../../../../../cork/src/index.js';
+import { openTranslationWorker } from '../../../../../cork/src/runtime/translator.js';
 import { testLog } from '../../log/testing.fixture.js';
 import { spaceEnded } from '../module.js';
 import { backDisjoint } from '../disjoint-frames.fixture.js';
@@ -1844,20 +1845,83 @@ test('a relink takes no region made otherwise than its module will be', async()=
     assert.ok(tested.every(record=>!record?.linked && !record?.wrapped));
 });
 
+for (const wasmInterpreter of [false, true])
+{
+    test(`hot code let go of as the run is holed is translated again as it runs on, ${
+        wasmInterpreter ? 'interpreted in wasm' : 'by the host\'s interpreter'}`, async()=>{
+        const { h } = await flatHost(READ, { wasmInterpreter });
+        const cork = h.cork();
+        // L: mov eax, [ebx]; add edx, eax; dec ecx; jnz L; jmp L, for ever: the one loop, entered
+        // at its top alone, and never told of but by those that run it.
+        const L = 0x26000;
+        h.writePhysical(L, Uint8Array.of(0x8b, 0x03, 0x01, 0xc2, 0x49, 0x75, 0xf9, 0xeb, 0xf7));
+        h.writeReg32('ebx', 0x400000);
+        h.writeReg32('ecx', 1000);
+        h.writeReg32('eip', L);
+        const runsTranslated = async()=>{
+            for (let turn = 0; turn < 200 && cork.entryOf(L, 0) < 0; turn++)
+            {
+                h.runSlice(20_000);
+                await cork.translatePending();
+            }
+            return cork.entryOf(L, 0) >= 0;
+        };
+        assert.ok(await runsTranslated(), 'hot, it is translated');
+        for (let change = 0; change < 2; change++)
+        {
+            for (let turn = 0; turn < 20; turn++)
+            {
+                h.runSlice(20_000);
+            }
+            cork.runWhole();
+            cork.runHoled();
+            assert.ok(await runsTranslated(), `change ${change}`);
+            assert.equal(cork.recordOf(cork.entryOf(L, 0))?.wrapped, false);
+            cork.runWhole();
+            // Wrapping again, so that the next hole has it go.
+            const until = Date.now() + 5000;
+            while (cork.recordOf(cork.entryOf(L, 0))?.wrapped !== true && Date.now() < until)
+            {
+                h.runSlice(20_000);
+                await cork.translatePending();
+                await new Promise(resolve=>setTimeout(resolve, 5));
+            }
+            assert.equal(cork.recordOf(cork.entryOf(L, 0))?.wrapped, true);
+        }
+    });
+}
+
 test('code away on the translator as the run is holed comes back as none that wraps its reads',
     async t=>{
         const run = await createMemory({ memory: { hot: SPACE_RAM, window: 2 ** 31 } });
-        const h = spaceHost({ run, cork: { flatSpace: true, worker: true, bundleId: 'test' } });
+        const h = spaceHost({ run, cork: { flatSpace: true, worker: true, translators: 0,
+            bundleId: 'test' } });
         const cork = h.cork();
         t.after(()=>cork.flush());
-        const until = Date.now() + 20_000;
+        // A translator whose answers wait for the test: which comes first, the hole or the
+        // answer, is given and not raced for.
+        /** @type {(() => void)[] | null} */
+        let held = null;
+        const adapter = await openTranslationWorker(
+            /** @type {string} */ (engine.translatorWorkerUrl()));
+        assert.ok(adapter !== null);
+        cork.attachTranslator({ ...adapter, onMessage: (/** @type {(data: any) => void} */ on)=>
+            adapter.onMessage(data=>{
+                held !== null && typeof data?.id === 'number' && data.alive === undefined
+                    ? held.push(()=>on(data)) : on(data);
+            }) });
         const turn = ()=>new Promise(resolve=>setTimeout(resolve, 1));
-        while (!h.corkDiagnostics().translatorsReady && Date.now() < until)
-        {
-            await turn();
-        }
+        /** Turns until it is so, as many as a busy machine takes. @param {() => boolean} done */
+        const until = async done=>{
+            while (!done())
+            {
+                await cork.translatePending();
+                await turn();
+            }
+        };
+        await until(()=>h.corkDiagnostics().translatorsReady === 1);
         assert.ok(h.back(0x20000, 0x30000));
-        for (let lap = 0; lap < 10; lap++)
+        for (let lap = 0; lap < 4; lap++)
         {
             cork.runWhole();
             // mov eax, lap; add eax, [ebx]; hlt - code no lap before made, and with no store
@@ -1866,26 +1930,21 @@ test('code away on the translator as the run is holed comes back as none that wr
             starts.forEach((at, k)=>h.writePhysical(at,
                 Uint8Array.of(0xb8, lap, k, 0, 0, 0x03, 0x03, 0xf4)));
             starts.forEach(at=>cork.noteHot(at, 0, 64));
-            void cork.translatePending();
-            // Flipped a little later each lap: before it is sent, and while it is away.
-            for (let k = 0; k < lap; k++)
-            {
-                await new Promise(resolve=>setImmediate(resolve));
-            }
+            const { dropped } = h.corkDiagnostics();
+            const away = held = /** @type {(() => void)[]} */ ([]);
+            await until(()=>away.length > 0);
+            assert.ok(starts.every(at=>cork.entryOf(at, 0) < 0));
             cork.runHoled();
-            while (starts.some(at=>cork.entryOf(at, 0) < 0) && Date.now() < until)
-            {
-                await turn();
-                await cork.translatePending();
-            }
+            held = null;
+            away.forEach(answer=>answer());
+            await until(()=>starts.every(at=>cork.entryOf(at, 0) >= 0));
             for (const at of starts)
             {
-                const record = cork.recordOf(cork.entryOf(at, 0));
-                assert.ok(record !== undefined && !record.wrapped,
+                assert.equal(cork.recordOf(cork.entryOf(at, 0))?.wrapped, false,
                     `0x${at.toString(16)}, lap ${lap}`);
             }
+            assert.equal(h.corkDiagnostics().dropped, dropped + starts.length, 'and asked again');
         }
-        assert.ok(h.corkDiagnostics().dropped > 0, 'code was away as the run changed');
     });
 
 for (const [how, shut] of /** @type {[string, (h: any, on: boolean) => void][]} */ ([
