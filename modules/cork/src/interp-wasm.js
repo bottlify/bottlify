@@ -35,6 +35,7 @@
 import { bufferReaching } from '@bottlify/cellar';
 import { CallStack } from './emit/calls.js';
 import { eflagsOf } from './emit/flags.js';
+import { atan2 } from './host-math.js';
 import { Tables, codeRangesAt, mmuAt, pageFlagsAt, stateBlockSize } from './runtime/layout.js';
 import { withSharedMemoryImport } from './wasm/shared-import.js';
 
@@ -80,7 +81,7 @@ export const WASM_INTERPRETER_STACK = 8192;
 /** The transcendentals the module imports: the host's, as the JavaScript
  * interpreter's and translated code's are, so every tier computes the same. */
 const HOST_MATH = Object.freeze({
-    sin: Math.sin, cos: Math.cos, tan: Math.tan, atan2: Math.atan2, expm1: Math.expm1,
+    sin: Math.sin, cos: Math.cos, tan: Math.tan, atan2, expm1: Math.expm1,
     log2: Math.log2, log1p: Math.log1p,
 });
 
