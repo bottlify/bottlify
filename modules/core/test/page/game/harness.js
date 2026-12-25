@@ -33,6 +33,7 @@ import { giveCanvas } from '../../../src/layers/graphics/remote/screen-there.js'
 import { executorsOut } from '../../../src/process/figures.js';
 import { gpuFeaturesOf, gpuLimitsOf } from '../../../src/layers/graphics/webgpu/features.js';
 import { createFakeDevice } from '../../../src/layers/graphics/webgpu/internal/fake-device.fixture.js';
+import { createLogReader } from '../../../src/layers/log/reader.js';
 import { createInputRoute } from '../../../src/layers/input/route.js';
 import { drainTable, packCapture, toBase64 } from './sound-drain.js';
 
@@ -2293,16 +2294,13 @@ export function createHarness(canvas, how = {}){
         // An executor cut off in a slice by the run's time answers nothing after it. Its regions
         // are asked for shortly before the end, and in no other run: the look takes a frame's time.
         // What tells a load from the play after it (`tools/lib/run-opening.mjs`): the frames so
-        // far, and the files opened with their data looked up.
+        // far, and the files opened, read where the layer publishes them.
         /** @type {{ at: number, frames: number, files: number }[]} */
         const seconds = [];
+        const figures = createLogReader({ memory: app.log.memory() });
         const eachSecond = setInterval(()=>{
-            const layers = app.diagnostics();
-            const of = (/** @type {string} */ name)=>layers.find(
-                (/** @type {any} */ layer)=>layer.name === name)?.metrics;
             seconds.push({ at: performance.now() - started, frames: presentState.presents,
-                files: (of('filesystem')?.handles?.opened ?? 0)
-                    + (of('cache')?.reader?.lookedUp ?? 0) });
+                files: figures.counters('filesystem').opened });
         }, 1000);
         const nearEnd = request.cork?.config?.regionRows === true && request.maxMs > ASK_BEFORE_MS
             ? setTimeout(()=>{

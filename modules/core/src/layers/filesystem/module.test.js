@@ -850,6 +850,22 @@ test('a folder is moved by itself: not into itself by a junction, and a junction
     assert.equal(fs.stat('C:\\Road\\save.dat'), null, 'it stands for the place, not the folder');
 });
 
+test('the files opened are published as each is, and one not found is none', async t=>{
+    const metrics = createMetrics(testRun);
+    const layer = createFilesystemModule();
+    const fs = await layer.create({ pageFile: await testPageFile() },
+        { requireApi: ()=>({ metrics }) });
+    t.after(()=>layer.dispose());
+    const counted = metrics.find('filesystem', 'counters');
+    assert.equal(counted?.get(0, 0), 0);
+    for (let opened = 1; opened <= 3; opened++)
+    {
+        fs.close(fs.open('C:\\a.tmp', { write: true, disposition: fs.Disposition.OPEN_ALWAYS }));
+        assert.throws(()=>fs.open('C:\\none.tmp', { read: true }));
+        assert.equal(counted?.get(0, 0), opened);
+    }
+});
+
 test('a frame counts a shared page file once without building its report', async t=>{
     const metrics = createMetrics(testRun);
     const pageFile = await testPageFile();
