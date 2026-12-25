@@ -2351,7 +2351,7 @@ for (const [bits, away] of /** @type {const} */ ([[32, false], [64, false], [32,
     });
 }
 
-test('a stack named and not held has its stores tested once a page of the run is away', async()=>{
+test('a stack not held, or that nobody named, has its stores tested once a page is away', async()=>{
     for (const held of [true, false])
     {
         const h = spaceHost({ run: await createMemory({ memory: { hot: SPACE_RAM,
@@ -2375,15 +2375,14 @@ test('a stack named and not held has its stores tested once a page of the run is
         assert.equal(h.cork().stacksLoose(), held);
         if (held)
         {
-            // A fiber's, named as the thread moves to it: held at its place, then one not held.
+            // A fiber's, named as the thread moves to it and so held, then one nobody names.
             assert.ok(h.back(0x140000, 0x180000));
             h.nameStack(0x140000, 0x150000);
-            h.holdStack(0x140000, 0x150000);
             turn(0x148000);
             assert.equal(h.cork().stacksLoose(), true, 'a fiber\'s held');
-            h.nameStack(0x160000, 0x170000);
+            h.nameStack(0, 0);
             turn(0x168000);
-            assert.equal(h.cork().stacksLoose(), false, 'a fiber\'s not held');
+            assert.equal(h.cork().stacksLoose(), false, 'one nobody named');
         }
     }
 });
