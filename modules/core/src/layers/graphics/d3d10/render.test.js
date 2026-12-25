@@ -3579,6 +3579,7 @@ test('a draw through the tessellator is five compute passes and a draw of the do
     const vertex = gpu.of('createShaderModule').find((/** @type {any} */ call)=>
         call.module === pipeline.vertex.module).descriptor.code;
     assert.match(vertex, /@builtin\(vertex_index\) dsVertex: u32/);
+    assert.match(vertex, /@builtin\(position\) @invariant position/);
     assert.match(vertex, /dsDomain = /);
     assert.equal(device.diagnostics().tessellation.draws, 1);
     assert.equal(device.diagnostics().tessellation.patches, 3);
