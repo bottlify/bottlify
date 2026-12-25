@@ -6253,16 +6253,15 @@ export function createGpuRenderer(services){
         {
             return 0;
         }
-        /** @type {number[]} */
-        const counts = [];
+        let fewest = Infinity;
         for (const attachment of bound.fbo.attachments.values())
         {
             if (attachment.kind === 'texture' && attachment.layered)
             {
-                counts.push(attachmentLayers(attachment));
+                fewest = Math.min(fewest, attachmentLayers(attachment));
             }
         }
-        return counts.length > 0 ? Math.max(1, Math.min(...counts)) : 0;
+        return fewest === Infinity ? 0 : Math.max(1, fewest);
     };
 
     /**
