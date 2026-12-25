@@ -895,6 +895,7 @@
   "cork/src/cpuid.js",
   "cork/src/crt-dictionary.js",
   "cork/src/decode/decoder.js",
+  "cork/src/decode/flag-word.js",
   "cork/src/decode/table.js",
   "cork/src/emit/bases.js",
   "cork/src/emit/calls.js",

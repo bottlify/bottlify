@@ -13,11 +13,8 @@ const NAMED = [CF, PF, AF, ZF, SF, OF, DF];
 const WRITTEN = 8, UNDEFINED = 16;
 
 /** By a mask's seven bits, the mask in EFLAGS' places. */
-const PLACES = new Uint16Array(1 << NAMED.length);
-for (let bits = 0; bits < PLACES.length; bits++)
-{
-    PLACES[bits] = NAMED.reduce((mask, flag, k)=>mask | (bits >> k & 1 ? flag : 0), 0);
-}
+const PLACES = Uint16Array.from({ length: 1 << NAMED.length }, (_, bits)=>
+    NAMED.reduce((mask, flag, k)=>mask | (bits >> k & 1 ? flag : 0), 0));
 
 /** @param {number} mask */
 function bitsOf(mask){
