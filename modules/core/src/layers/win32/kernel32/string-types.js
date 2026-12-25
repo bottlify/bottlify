@@ -358,7 +358,7 @@ const tableOf = infoType=>{
     {
         table[code] = type(code, properties[code]);
     }
-    // Once a range, not a walk of the list for each character: 25 MB of iterators in Chrome.
+    // Once a range: a walk of the list for each character made an iterator each time.
     for (const [first, last, bits] of infoType === CT_CTYPE1 ? C1_EXCEPTIONS : [])
     {
         for (let code = first; code <= last; code++)
