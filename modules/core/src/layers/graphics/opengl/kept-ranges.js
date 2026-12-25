@@ -81,10 +81,12 @@ export const keptLooks = ()=>looks;
  *     its `length` bytes from `at`
  */
 
+/** @typedef {{ count: number, bytes: number }} RangeSum */
 /**
- * What is kept now, and what went by its age (`KEPT_FRAMES`).
+ * What is kept now, by the frames since its last draw, and what went by its age (`KEPT_FRAMES`).
  *
- * @typedef {{ ranges: number, bytes: number, aged: number, agedBytes: number }} KeptFigures
+ * @typedef {{ ranges: number, bytes: number, aged: number, agedBytes: number,
+ *     drawnLast: RangeSum, older: RangeSum }} KeptFigures
  */
 
 /**
@@ -93,10 +95,9 @@ export const keptLooks = ()=>looks;
  *     stillAt: (kind: string, address: number, length: number, since: number)
  *         => 'kept' | 'handed' | 'written' | null, frame: () => void, doubt: () => void,
  *     figures: () => KeptFigures }} Keep
- *     a range a draw reads as `kind`, with its `bytes` where the drawing side is to take
- *     them (always, on the recording), null where it binds its own copy; a ring's draw gives
- *     `ring`, not looked at, and is answered its copy. `frame`: a swap, told on both sides;
- *     `doubt`: the other side lacks a range, so each is handed again at its next draw
+ *     a range a draw reads as `kind`, its `bytes` where the drawing side is to take them
+ *     (always, on the recording), null where it binds its copy; a ring's draw gives `ring`, and
+ *     is answered its copy. `frame`: a swap; `doubt`: the other side lacks a range, so all go anew
  */
 
 /**
@@ -134,8 +135,6 @@ class KeptRecord extends GuestSpan {
         this.at = 0;
         /** The device's copy, where the side draws. @type {any} */
         this.buffer = null;
-        /** And the device's present then, for the ledger alone. */
-        this.presentedIn = 0;
         this.min = 0;
         this.max = 0;
         /** @type {'uint16' | 'uint32'} */
@@ -342,8 +341,18 @@ export function createKeptRanges(guest, take, watchWrites = null){
             range.stale = true;
         }
     };
-    return Object.assign(keep, { stillAt, frame, doubt,
-        figures: ()=>({ ranges: kept.count(), bytes, aged, agedBytes }) });
+    const figures = ()=>{
+        const drawnLast = { count: 0, bytes: 0 };
+        const older = { count: 0, bytes: 0 };
+        for (let range = kept.oldest(); range; range = range.newer)
+        {
+            const age = frames - range.drawnIn <= 1 ? drawnLast : older;
+            age.count++;
+            age.bytes += range.length;
+        }
+        return { ranges: kept.count(), bytes, aged, agedBytes, drawnLast, older };
+    };
+    return Object.assign(keep, { stillAt, frame, doubt, figures });
 }
 
 /** Records in the order they were appended, chained through themselves. */

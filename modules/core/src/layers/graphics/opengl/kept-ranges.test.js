@@ -403,10 +403,12 @@ test('a range not drawn for so many frames goes, one drawn within them stays', (
         assert.equal(draw(0x1000), often);
     }
     assert.deepEqual(dropped, []);
-    assert.deepEqual(keep.figures(), { ranges: 2, bytes: 2 * LENGTH, aged: 0, agedBytes: 0 });
+    assert.deepEqual(keep.figures(), { ranges: 2, bytes: 2 * LENGTH, aged: 0, agedBytes: 0,
+        drawnLast: { count: 1, bytes: LENGTH }, older: { count: 1, bytes: LENGTH } });
     keep.frame();
     assert.deepEqual(dropped, [0]);
-    assert.deepEqual(keep.figures(), { ranges: 1, bytes: LENGTH, aged: 1, agedBytes: LENGTH });
+    assert.deepEqual(keep.figures(), { ranges: 1, bytes: LENGTH, aged: 1, agedBytes: LENGTH,
+        drawnLast: { count: 1, bytes: LENGTH }, older: { count: 0, bytes: 0 } });
     assert.equal(draw(0x1000), often);
 });
 

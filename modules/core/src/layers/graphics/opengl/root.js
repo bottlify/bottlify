@@ -279,7 +279,9 @@ export function createOpenglRoot(services){
             }
             // What the contexts' textures still hold beside the device's copy.
             const heldTexels = gpu.heldTexels(alive);
-            return { ...figures, heldTexels, keptRanges: services.keep?.figures() ?? null };
+            return { ...figures, heldTexels,
+                // By their age, and the device buffers waiting for another range.
+                keptRanges: { ...services.keep?.figures(), spares: figures.keptSpares } };
         },
     };
 }

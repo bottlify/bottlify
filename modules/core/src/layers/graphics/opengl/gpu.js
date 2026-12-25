@@ -6884,26 +6884,9 @@ export function createGpuRenderer(services){
         }
         return null;
     };
-    /** The kept ranges with a buffer here. @type {Set<import('./kept-ranges.js').KeptRange>} */
-    const keptHeld = new Set();
-    /** The kept ranges by the frames since one was drawn, their buffers' bytes; and the spares. */
-    const keptByAge = ()=>{
-        const ages = { drawnLast: { count: 0, bytes: 0 }, within60: { count: 0, bytes: 0 },
-            older: { count: 0, bytes: 0 }, spares: { count: keptSpares.length,
-                bytes: keptSpareBytes } };
-        for (const { buffer, presentedIn } of keptHeld)
-        {
-            const frames = backend.frames.presents - presentedIn;
-            const age = frames <= 1 ? ages.drawnLast : frames <= 60 ? ages.within60 : ages.older;
-            age.count++;
-            age.bytes += buffer.size;
-        }
-        return ages;
-    };
     /** @param {import('./kept-ranges.js').KeptRange} entry */
     const letGoOfKept = entry=>{
         const buffer = entry.buffer;
-        keptHeld.delete(entry);
         keptSpares.push(buffer);
         keptSpareBytes += buffer.size;
         while (keptSpareBytes > KEPT_SPARE_BYTES)
@@ -6951,7 +6934,6 @@ export function createGpuRenderer(services){
                             | BufferUsage.COPY_DST | CHECK_USAGE,
                         label: 'gl-kept-client-range', keep: false, gpuOnly: true });
                     entry.drop = letGoOfKept;
-                    keptHeld.add(entry);
                 }
                 entry.buffer.replace(bytes, entry.at, entry.length);
             }
@@ -6984,7 +6966,6 @@ export function createGpuRenderer(services){
             return false;
         }
         entry.buffer.markRead();
-        entry.presentedIn = backend.frames.presents;
         bound.gpu = entry.buffer.gpu;
         bound.offset = 0;
         return true;
@@ -9602,7 +9583,7 @@ export function createGpuRenderer(services){
             texelsHeld: texelStore.line(),
             resident: pipelines.size,
             samplers: samplers.size,
-            keptRanges: keptByAge(),
+            keptSpares: { count: keptSpares.length, bytes: keptSpareBytes },
             unflushed,
             waiting: { ...waiting },
             failures: [...failures],
