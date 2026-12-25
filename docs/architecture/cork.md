@@ -110,7 +110,7 @@ for the access keeps testing one window for several (`closedReached`).
   fixed one of 512 KiB when attached (`WORKER_WORKSPACE_BYTES`), which the largest region
   forming makes fits ([`workspace-caps.itest.js`](../../modules/cork/src/emit/workspace-caps.itest.js)),
   and a translation past it fails loudly as a refused region.
-- **Which regions share a module.** After enough batches and a quiet stretch
+- **Which regions share a module.** After enough new regions and a quiet stretch
   (`relinkAfter`, `relinkQuiet`), a [relink](../../modules/cork/src/runtime/relink.js)
   gathers regions still in their original batches. Regions with more than one recent visit
   go together, busiest first, up to `relinkRegions` per module. The rest go separately, at
