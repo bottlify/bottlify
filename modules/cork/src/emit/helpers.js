@@ -23,7 +23,9 @@
  * function of the region module that asks for it.
  */
 
-import { ValType, ModuleBuilder } from '../wasm/encoder.js';
+import { Body, ValType, ModuleBuilder } from '../wasm/encoder.js';
+import { helperMemory } from './bases.js';
+import { widthOf } from './width.js';
 import { addMaterialiseHelper } from './flags.js';
 import {
     addBcdHelper, addF80Helpers, addInvalidHelper, addRemainderHelper, addRoundHelper,
@@ -61,16 +63,47 @@ function defineHelpers(m, layout, shared = false){
 }
 
 /**
+ * `enter(label, budget, index)`: the region function at `index` of the table, handed the
+ * registers a transfer carries as the state block has them. Long mode's are quadwords, and
+ * from JavaScript each is a bigint, four objects at every entry (`enterRegion`).
+ *
+ * @param {ModuleBuilder} m
+ * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
+ */
+function addDoorstep(m, layout){
+    const i32 = ValType.i32;
+    const { carried, regType, slot } = widthOf(layout);
+    const region = m.type({ params: [i32, i32, ...carried.map(()=>regType)], results: [i32] });
+    const b = new Body();
+    /** @type {number[]} */
+    const locals = [];
+    b.memory64 = helperMemory(layout, locals, 3);
+    b.localGet(0).localGet(1);
+    for (const register of carried)
+    {
+        b.i32const(0).loadAt('i64', layout.regs + register * slot);
+    }
+    b.localGet(2).callIndirect(region);
+    return m.function(m.type({ params: [i32, i32, i32], results: [i32] }), locals, b);
+}
+
+/**
  * The shared helpers module: an imported memory and the exports.
  *
  * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
  * @param {{ shared?: boolean, maxPages?: number }} [memory]  how the memory is imported
+ * @param {boolean} [doorstep]  `enter` too (`addDoorstep`), over the regions' function table
  * @returns {Uint8Array}
  */
-export function buildHelpersModule(layout, memory = {}){
+export function buildHelpersModule(layout, memory = {}, doorstep = false){
     const m = new ModuleBuilder();
     m.importMemory('env', 'memory', { min: 1, max: memory.maxPages, shared: memory.shared,
         index64: layout.address === 'i64' });
+    if (doorstep)
+    {
+        m.importTable('env', 'table', 0);
+        m.exportFunction('enter', addDoorstep(m, layout));
+    }
     const helpers = defineHelpers(m, layout, memory.shared === true);
     for (const name of HELPER_NAMES)
     {
