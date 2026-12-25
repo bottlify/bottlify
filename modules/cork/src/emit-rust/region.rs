@@ -253,7 +253,7 @@ const EXIT_KINDS: usize = 8;
 
 /// Which registers a load or a store in the function is of.
 #[derive(Clone, Copy, PartialEq)]
-enum Regs {
+pub enum Regs {
     None,
     /// Those a transfer does not carry in the parameters.
     Uncarried,
@@ -327,7 +327,7 @@ struct Out {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Fix {
+pub enum Fix {
     Exit(u32),
     Bases,
     Record,
@@ -337,8 +337,9 @@ enum Fix {
     Tails,
     /// The x87 registers written.
     X87,
-    /// The vector registers written before a call.
+    /// The vector registers written before a call, or all written; the MMX registers.
     Vectors(i32),
+    Mmx,
     Frames,
     Fixed,
     StackEntry,
@@ -633,9 +634,6 @@ fn emit_formed<'a>(arena: &'a mut Arena, formed: &Region, config: Config, copied
 {
     let index = Index::over(arena, formed.blocks);
     let region = sites::sited(arena, formed, index);
-    if region.blocks.items().iter().map(|block| block.count as usize).sum::<usize>() > CODE_MOST {
-        return Err((Why::Room, formed.entry));
-    }
     let is_sited = region.blocks.len() != formed.blocks.len();
     let index = if is_sited { Index::over(arena, region.blocks) } else { index };
     let mut e = Emitter::new(arena, region, is_sited, index, config, copied);
@@ -947,10 +945,13 @@ fn record_at_end(code: &[Ins]) -> Option<Record> {
     Some(Record::new(kind, one.size))
 }
 
-/// The most instructions a region is taken with. The JavaScript goes on without a window plan
-/// once the planner's tables pass 256 KB; a region of 515 instructions and 257 blocks takes 83,
-/// so one of these stays short of it.
-const CODE_MOST: usize = 1024;
+/// The blocks a stack's proofs may reach, a block once for each that does, past which it is not
+/// bounded (`STACK_REACHES` of `region.js`).
+const STACK_REACHES: usize = 4096;
+/// The ways out and the points a function notes at most: the JavaScript emits past them another
+/// way (`WAYS_WORDS`), and they are left to it.
+const EXITS_MOST: usize = 32768 / 6;
+const POINTS_MOST: usize = 32768 / 3;
 
 /// What a function's tables are sized by: its instructions and blocks, three times over where
 /// that was not enough.
@@ -994,10 +995,9 @@ impl<'a> Emitter<'a> {
         let has_fixed = !cfg.fixed_loose && if cfg.flat { !cfg.check_reads && fixed(1) >= 3 } else { fixed(0) > 0 };
         let (copy_index, copies) = copies_of(arena, &region, &layout, copied, comes_back);
         let leaving = arena.list(region.blocks.len());
-        let why = if plan.past { (Why::Room, 0) } else { (Why::Emitted, 0) };
         Emitter {
             module: Module::new(arena),
-            why,
+            why: (Why::Emitted, 0),
             cfg,
             loose: false,
             region,
@@ -1136,7 +1136,7 @@ impl<'a> Emitter<'a> {
         self.controls = self.arena.list(4 * count + 64 + self.region.table_entries.n);
         self.guard_at = -1;
         self.deferred = self.arena.list(units + units / 2);
-        self.exits = self.arena.list(units / 2 + 32);
+        self.exits = self.arena.list((units / 2 + 32).min(EXITS_MOST));
         self.fixed_frames = self.arena.list(units.min(1024));
         self.stack_delta = -1;
         self.uses_stack_delta = false;
@@ -1157,7 +1157,7 @@ impl<'a> Emitter<'a> {
         self.kills = self.arena.table(count, None);
         self.sites = self.arena.list(count + 1);
         self.last_site = self.arena.table(count, -1);
-        self.points = self.arena.list(units / 2 + 32);
+        self.points = self.arena.list((units / 2 + 32).min(POINTS_MOST));
         self.segment = None;
         self.segments_begun = false;
         self.stores_outside = false;
@@ -1757,22 +1757,21 @@ impl<'a> Emitter<'a> {
         self.push_state().get(local).at(STORE, offset);
     }
 
-    fn defer(&mut self, fix: Fix) {
+    pub fn defer(&mut self, fix: Fix) {
         let at = self.b.place();
         self.deferred.push((at as u32, fix));
     }
 
     /// Stores the vectors and the x87 where the state goes back to its block, at a call's `site`
-    /// those written before it.
+    /// those written before it. They wait for the whole body: a way out in a loop has what the
+    /// loop writes further on.
     fn store_wide(&mut self, site: i32) {
         if self.x87.active && !self.mixed() {
             self.defer(Fix::X87);
         } else {
             self.b.place();
         }
-        if site < 0 {
-            self.store_vectors(|_| true);
-        } else {
+        if self.simd.any() {
             self.defer(Fix::Vectors(site));
         }
         if self.x87.active {
@@ -1912,10 +1911,10 @@ impl<'a> Emitter<'a> {
         let windows = self.plan_fixup_locals();
         let marks = main.hints.n + main.calls.n + self.deferred.n + 256;
         let most = if self.cfg.roomy { 3 } else { 1 };
-        // A call's vector registers are up to sixteen stores, each of an address and an offset.
+        // Eight stores, each of an address and an offset.
         let vectors = self.deferred.items().iter()
-            .filter(|(_, fix)| matches!(fix, Fix::Vectors(_))).count();
-        let room = main.size + 1536 + 128 * self.fixed_frames.n + 320 * vectors
+            .filter(|(_, fix)| matches!(fix, Fix::Vectors(_) | Fix::Mmx)).count();
+        let room = main.size + 1536 + 128 * self.fixed_frames.n + 128 * vectors
             + most * (28 * self.deferred.n + 24 * self.region.blocks.len())
             + if self.x87.active { 1024 * (self.deferred.items().iter()
                 .filter(|(_, fix)| matches!(fix, Fix::X87 | Fix::Load { .. })).count()) } else { 0 };
@@ -1973,9 +1972,13 @@ impl<'a> Emitter<'a> {
                 }
                 Fix::X87 => self.x87_store(|local| main.writes(local)),
                 Fix::Vectors(site) => {
-                    let Site { block, written, .. } = self.sites[site as usize];
-                    self.store_vectors(|local| (written | on_entry[block]) & bit(local) != 0);
+                    let due = if site < 0 { 0 } else {
+                        let Site { block, written, .. } = self.sites[site as usize];
+                        written | on_entry[block]
+                    };
+                    self.store_vectors(|local| site < 0 || due & bit(local) != 0);
                 }
+                Fix::Mmx => self.fill_mmx(),
                 Fix::Load { regs, record, site } => self.fill_load(&main, regs, record, site),
                 Fix::Store { regs, chained, site, point } =>
                     self.fill_store(&main, regs, chained, site, point, on_entry),
@@ -2659,7 +2662,7 @@ impl<'a> Emitter<'a> {
         let (mut lowest, mut highest) = (0, 0);
         self.stack_reached.fill(false);
         let mut walk = StackWalk { heads: self.arena.table(count, 0),
-            rows: self.arena.list(8 * count + 64), pending: 0 };
+            rows: self.arena.list_within(STACK_REACHES + 1), pending: 0, full: false };
         // Row 0 is none.
         walk.rows.push(Way { block: 0, from: 0, offset: 0, head: 0, pending: 0 });
         let entry = self.layout.edges.get(self.region.entry as u64);
@@ -2697,14 +2700,10 @@ impl<'a> Emitter<'a> {
                 if self.stack_proofs[index] {
                     continue;
                 }
-                if walk.rows.n == walk.rows.t.len() {
-                    self.nope(Why::Room, 0);
-                    return Reach::Unbounded;
-                }
                 let back = self.region.blocks[index].start == returned;
                 let (from, offset) = if back { (-2 - at, 0) } else { (origin, moved as i32) };
                 if !self.walk_to(&mut walk, index, from, offset) {
-                    return Reach::Conflict(index);
+                    return if walk.full { Reach::Unbounded } else { Reach::Conflict(index) };
                 }
             }
         }
@@ -2728,6 +2727,10 @@ impl<'a> Emitter<'a> {
         if head == 0 {
             self.stack_offset[block] = offset;
             self.stack_reached[block] = true;
+        }
+        if walk.rows.n > STACK_REACHES {
+            walk.full = true;
+            return false;
         }
         let at = walk.rows.push(Way { block, from, offset, head, pending: walk.pending }) as i32;
         walk.heads[block] = at;
@@ -4265,6 +4268,8 @@ struct StackWalk {
     heads: T<i32>,
     rows: Vek<Way>,
     pending: i32,
+    /// Past `STACK_REACHES`.
+    full: bool,
 }
 
 /// Marks what the blocks in `work` reach by `ways`, past none that is the `barrier`; answers how

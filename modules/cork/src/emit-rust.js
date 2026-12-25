@@ -30,7 +30,7 @@ export const Answer = Object.freeze({
 
 /** What it takes of the memory besides its statics: a stack, and room for a region's tables, of
  * which only what the largest region met has used is ever written. */
-const STACK = 64 << 10;
+const STACK = 128 << 10;
 const TABLES = 32 << 20;
 /** What an instance takes before its tables. */
 const BEFORE = Math.ceil(STATICS / 16) * 16 + STACK;
@@ -72,7 +72,7 @@ export function createRustEmitter(memory, at, module = compileRustEmitter(), roo
         __table_base: pointer(0),
     } }).exports);
     exports.__wasm_apply_data_relocs();
-    exports.place(stack + STACK, room - BEFORE);
+    exports.place(stack + STACK, room - BEFORE, STACK);
     const bytes = new Uint8Array(buffer);
     const words = new Uint32Array(buffer, exports.answer_at(), 39);
     return {

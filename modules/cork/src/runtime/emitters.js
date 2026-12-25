@@ -9,7 +9,7 @@
  * tell it with their batches and a runtime adds it up.
  */
 
-/** The bytes a worker's emitter lies in: 134 KB its own, and its tables, up to 544 KB for a region
+/** The bytes a worker's emitter lies in: 198 KB its own, and its tables, up to 544 KB for a region
  * of the corpus. One past it is the JavaScript's. */
 export const RUST_BYTES = 1 << 20;
 

@@ -174,10 +174,26 @@ pub extern "C" fn form_alone(from: *mut u8, length: usize, at: u32, entry: u32, 
     out[0]
 }
 
-/// Gives the emitter the room its tables are taken from.
+/// Gives the emitter the room its tables are taken from, its stack of `stack` bytes below it.
 #[no_mangle]
-pub extern "C" fn place(at: *mut u8, bytes: usize) {
-    unsafe { (*addr_of_mut!(ARENA)).place(at, bytes) }
+pub extern "C" fn place(at: *mut u8, bytes: usize, stack: usize) {
+    unsafe {
+        STACK_END = at as usize - stack;
+        (*addr_of_mut!(ARENA)).place(at, bytes)
+    }
+}
+
+/// Where the stack ends: what is written past it is the statics.
+static mut STACK_END: usize = 0;
+/// More than any function takes that a walk calls.
+const STACK_SPARE: usize = 8192;
+
+/// Leaves the region where a walk that goes into itself has the stack nearly spent.
+pub(crate) fn deeper() {
+    let here = 0u8;
+    if core::hint::black_box(addr_of!(here)) as usize - unsafe { STACK_END } < STACK_SPARE {
+        out_of_room();
+    }
 }
 
 /// Where the answer's words are.

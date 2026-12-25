@@ -17,11 +17,15 @@ import { corpus } from '../../../tools/lib/emit-corpus.mjs';
 import { batchesOf, compareRoom } from '../../../tools/lib/two-emitters.mjs';
 import { rustEmitter } from './emit-rust-regions.js';
 import { copyLoopOf } from './emit/copy-loop.js';
+import { planInTables } from './emit/memory.js';
 import { emitFirstBy } from './emit/region.js';
+import { closeTables, openTables } from './emit/workspace.js';
 import { formRegion } from './region.js';
 import { emitBatch } from './runtime/emit-built.js';
 import { batchOptions, LEAST, memory, SETS } from './testing/emit-rust.fixture.js';
 import { MMX_OPS, VECTOR_OPS, integerProgram } from './testing/integer-programs.js';
+import { calls, copying, longProgram, pairs } from './testing/plan-limits.fixture.js';
+import { CLASSES, PORT, portProgram, program } from './testing/vector-exits.fixture.js';
 import { placeTestWorkspace } from './testing/workspace.fixture.js';
 
 /** Regions a batch, as one of a loading program has. */
@@ -115,9 +119,10 @@ test('where the Rust runs out of room the region is the JavaScript\'s, and the n
 
 /** Each program the same with the Rust asked first, and every one taken.
  * @param {((floats?: boolean) => { module: Buffer, rows: any, bodies: any })[]} asked
- * @param {{ module: Buffer, rows: any, bodies: any }[]} wanted  the JavaScript's own */
-function sameByRust(asked, wanted){
-    const { emitter, told } = rustEmitter(memory, 1024);
+ * @param {{ module: Buffer, rows: any, bodies: any }[]} wanted  the JavaScript's own
+ * @param {number} [room] @param {boolean} [mayLeave]  for want of room */
+function sameByRust(asked, wanted, room, mayLeave = false){
+    const { emitter, told } = rustEmitter(memory, 1024, { room });
     emitFirstBy(emitter);
     try
     {
@@ -132,8 +137,9 @@ function sameByRust(asked, wanted){
     {
         emitFirstBy(null);
     }
-    assert.deepEqual([...told.why], []);
-    assert.equal(told.taken.regions, asked.length);
+    const left = mayLeave ? told.why.get('room') ?? 0 : 0;
+    assert.deepEqual([...told.why], left === 0 ? [] : [['room', left]]);
+    assert.equal(told.taken.regions, asked.length - left);
 }
 
 /** Exact x87 state is the JavaScript's alone. */
@@ -315,4 +321,46 @@ test('seeded string programs: each form, those done at once and the loops made o
         ['', 'rep ', 'repne '].map(prefix=>`${prefix}${op} ${size}`)));
     assert.deepEqual([...every, 'a copy loop', 'rep movs 4 fs', 'lods 1 fs', 'rep cmps 1 fs']
         .filter(form=>!met.has(form)), []);
+});
+
+test('a way out written before a loop\'s write of a vector register: taken, and the same', ()=>{
+    const programs = Object.values(CLASSES).flatMap(of=>[program(of), portProgram(of)]);
+    SEEDED.map(batchOptions).forEach(({ layout, features, options, job })=>{
+        const asked = programs.map(pieces=>{
+            const read = (/** @type {number} */ address)=>pieces.reduce((byte, { at, code })=>
+                code[address - at] ?? byte, 0xf4);
+            const region = formRegion(read, pieces[0].at);
+            return ()=>{
+                const { module, rows, bodies } = emitBatch([{ region, ...job, entryTop: 0,
+                    copies: true }], layout, features, { ...options, trapPort: PORT });
+                return { module: Buffer.from(module), rows: structuredClone(rows), bodies };
+            };
+        });
+        emitFirstBy(null);
+        sameByRust(asked, asked.map(emit=>emit()));
+    });
+});
+
+test('regions at the limits of a plan and of a stack\'s proofs, and past them: the same', ()=>{
+    // Those first may have more ways out than the Rust notes (`EXITS_MOST`), and are then left.
+    const programs = [longProgram(1, 4000, 12), longProgram(2, 2500, 6), longProgram(4, 7000, 400),
+        pairs(1500), copying(510), copying(550), calls(50), calls(200)];
+    const dense = 4;
+    const regions = programs.map(code=>
+        formRegion(at=>code[at - 0x80000] ?? 0xf4, 0x80000, { maxBlocks: 640 }));
+    openTables();
+    const planned = regions.map(({ blocks })=>planInTables(blocks, {}) !== null);
+    closeTables();
+    assert.deepEqual(planned.slice(dense, dense + 2), [true, false]);
+    SEEDED.map(batchOptions).forEach(({ layout, features, options, job })=>{
+        const asked = regions.map(region=>()=>{
+            const { module, rows, bodies } = emitBatch([{ region, ...job, entryTop: 0,
+                copies: false }], layout, features, options);
+            return { module: Buffer.from(module), rows: structuredClone(rows), bodies };
+        });
+        emitFirstBy(null);
+        const wanted = asked.map(emit=>emit());
+        sameByRust(asked.slice(0, dense), wanted, 16 << 20, true);
+        sameByRust(asked.slice(dense), wanted.slice(dense), 16 << 20);
+    });
 });

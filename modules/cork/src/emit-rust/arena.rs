@@ -101,6 +101,12 @@ impl Arena {
         table
     }
 
+    /// A list of `most` items, or of as many as there is room for.
+    pub fn list_within<E: Copy>(&mut self, most: usize) -> Vek<E> {
+        let free = (self.top - self.used).saturating_sub(align_of::<E>());
+        self.list(most.min(free / size_of::<E>()))
+    }
+
     pub fn list<E: Copy>(&mut self, most: usize) -> Vek<E> {
         Vek { t: self.room(most), n: 0 }
     }
