@@ -1619,6 +1619,9 @@ export function createCpuModule(){
                 /** @type {import('../../system/port.js').FoldBytes} */
                 foldPhysical: (address, length, take, seed)=>
                     started().foldPhysical(address, length, take, seed),
+                /** @type {import('../../system/port.js').FoldRuns} */
+                foldRuns: (address, length, take, seed)=>
+                    started().foldRuns(address, length, take, seed),
                 /**
                  * Bytes copied into `into` at `at`, with no region check (the
                  * memory layer's checks the span first) and no view made of them.
