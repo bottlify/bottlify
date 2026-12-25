@@ -1817,6 +1817,51 @@ test('a run whole again keeps the code that tested for its holes, and has it rep
         assert.ok(all.every(start=>recordAt(start)?.wrapped !== true));
     });
 
+test('what tests for holes a whole run has not is replaced a portion at a time, a pause between',
+    async t=>{
+        const PAUSE = 250;
+        const { h } = await flatHost(READ, { worker: true, relinkAfter: 0,
+            relinkPauseMs: PAUSE });
+        const cork = h.cork();
+        t.after(()=>cork.flush());
+        const starts = Array.from({ length: 80 }, (_, i)=>0x21000 + i * 0x40);
+        // add eax, i; add eax, [ebx]; hlt
+        starts.forEach((start, i)=>h.writePhysical(start,
+            Uint8Array.of(0x05, i, 0, 0, 0, 0x03, 0x03, 0xf4)));
+        const turn = async()=>{
+            await cork.translatePending();
+            await new Promise(resolve=>setTimeout(resolve, 1));
+        };
+        cork.runHoled();
+        starts.forEach(start=>cork.noteHot(start, 0, 64));
+        while (starts.some(start=>cork.entryOf(start, 0) < 0))
+        {
+            await turn();
+        }
+        for (const start of starts)
+        {
+            h.writeReg32('ebx', 0x400000);
+            h.writeReg32('eip', start);
+            h.runSlice(100);
+        }
+        cork.runWhole();
+        /** When each portion was formed: looked at before and after. @type {[number, number][]} */
+        const portions = [];
+        const again = ()=>h.corkDiagnostics().untestedAgain;
+        while (again() < starts.length)
+        {
+            const [from, before] = [performance.now(), again()];
+            await cork.translatePending();
+            const count = again() - before;
+            assert.ok(count <= 32, `${count} at once`);
+            count > 0 && portions.push([from, performance.now()]);
+            await new Promise(resolve=>setTimeout(resolve, 1));
+        }
+        assert.ok(portions.length >= 3);
+        portions.slice(1).forEach(([, end], i)=>assert.ok(end - portions[i][0] >= PAUSE,
+            `${end - portions[i][0]} ms from one to the next`));
+    });
+
 test('a relink takes no region made otherwise than its module will be', async()=>{
     const { h } = await flatHost(READ, { relinkAfter: 5, relinkQuiet: 0 });
     const cork = h.cork();
@@ -3971,6 +4016,18 @@ test('a dword the host writes or reads is whole to a thread on the same memory',
     {
         await worker.terminate();
     }
+});
+
+test('what the wasm interpreter left to the JavaScript one is counted, in a run with timings', ()=>{
+    // cpuid; jmp $+2; cpuid; inc eax; hlt
+    const code = [0x0f, 0xa2, 0xeb, 0, 0x0f, 0xa2, 0x40, 0xf4];
+    const counted = [true, false].map(timings=>{
+        const h = host({ cork: { timings, wasmInterpreter: true, wasmInterpreterAfter: 0 } });
+        load(h, 0x11000, code);
+        h.runSlice(100);
+        return h.leftInstructions();
+    });
+    assert.deepEqual(counted, [['0f a2: 2'], null]);
 });
 
 test('interpretedSteps counts what the interpreters retired, not zero', ()=>{

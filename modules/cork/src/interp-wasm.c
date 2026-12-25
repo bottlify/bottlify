@@ -352,10 +352,10 @@ void configureExact(up field)
 {
     exactAt = (u8 *)field;
 }
-/* The engine's `atomic`: a process whose threads run on more than one executor.
- * A locked instruction -- a `lock` prefix, `xchg` with memory -- is then the
- * JavaScript interpreter's, which makes it one indivisible access as the
- * translated code does; this module has no atomics to make it with. */
+/* The engine's `atomic`: a process whose threads run on more than one executor. A locked
+ * instruction - a `lock` prefix, `xchg` with memory - then stores its result only where memory
+ * still holds what it read (`swapped`), and runs again where it does not. One off its operand's
+ * alignment, which no wasm atomic takes, and `cmpxchg16b` are the JavaScript interpreter's. */
 static u32 atomic;
 __attribute__((export_name("configureAtomic")))
 void configureAtomic(u32 on)
@@ -481,6 +481,26 @@ static inline void store(u32 a, u32 size, u32 v)
     else setGuest8(a, (u8)v);
 }
 #endif
+
+/* `v` stored at `a`, aligned, as one step if memory still holds `old`: whether it did. */
+#ifdef LONG
+static inline u32 swapped(ga a, u32 size, u64 old, u64 v)
+#else
+static inline u32 swapped(ga a, u32 size, u32 old, u32 v)
+#endif
+{
+    u8 *p = at(a);
+#define SWAP(type) do { type _old = (type)old; \
+        return __atomic_compare_exchange_n((type *)p, &_old, (type)v, 0, __ATOMIC_SEQ_CST, \
+            __ATOMIC_SEQ_CST); } while (0)
+#ifdef LONG
+    if (size == 8) SWAP(u64);
+#endif
+    if (size == 4) SWAP(u32);
+    if (size == 2) SWAP(u16);
+    SWAP(u8);
+#undef SWAP
+}
 
 /* Whether an access of `size` bytes at `a` touches a page with any of `flags`. */
 static inline u32 touches(ga a, u32 size, u32 flags)
@@ -3395,6 +3415,15 @@ static inline u32 lockable(u32 op, const u8 *p)
         || ((op == 0xfe || op == 0xff) && slot < 2);
 }
 
+/* Whether p begins a nop with any number of operand-size and cs prefixes: what compilers pad
+ * code with, up to an instruction's fifteen bytes, which the fetch looked at. */
+static u32 paddedNop(const u8 *p)
+{
+    u32 n = 0;
+    while (n < 13 && (p[n] == 0x66 || p[n] == 0x2e)) n++;
+    return p[n] == 0x0f && p[n + 1] == 0x1f;
+}
+
 #ifdef LONG
 /* The high quadword of a 64 by 64 bit product, the low one in *low: the halves
  * multiplied apart, as no wider type holds it without a library call. */
@@ -3498,6 +3527,7 @@ static u32 runInteger(u32 budget)
             code = W_BUDGET;
             break;
         }
+    again:
         start = rip;
         /* As runInteger's, and code whose fifteen bytes could reach 2^32 is the
          * host's to fetch. */
@@ -3513,7 +3543,7 @@ static u32 runInteger(u32 budget)
         u64 seg = 0;
         /* REX counts only right before the opcode: a prefix after it voids it.
          * Four prefix bytes at most, REX among them, keep the longest form
-         * within the fifteen bytes the processor allows. */
+         * within the fifteen bytes the processor allows; a padded nop has more. */
         for (;;)
         {
             op = p[len++];
@@ -3531,9 +3561,11 @@ static u32 runInteger(u32 budget)
                 else break;
                 rex = 0;
             }
-            if (len > 4) LEAVE(W_UNSUPPORTED);
+            if (len > 4 && !paddedNop(p)) LEAVE(W_UNSUPPORTED);
         }
-        if (lock && (atomic || !lockable(op, p + len))) LEAVE(W_UNSUPPORTED);
+        if (lock && !lockable(op, p + len)) LEAVE(W_UNSUPPORTED);
+        /* Whether this one's store is a swap: `xchg` with memory locks by itself. */
+        u32 swaps = atomic && (lock || (op & 0xfe) == 0x86);
         u32 opsize = (rex & 8) ? 8 : operand16 ? 2 : 4, si = SIZE_INDEX(opsize);
 
         /* The modrm operand: a register (isReg, ea its number) or memory at ea,
@@ -3591,6 +3623,15 @@ static u32 runInteger(u32 budget)
 #define RM_WRITE(size, v) do { u64 _v = (v); \
             if (isReg) setRegOf((u32)ea, size, rex, _v); \
             else { WRITE_CHECK(ea, size); store(GA(ea), size, _v); } } while (0)
+        /* An operand read to be written back, by an instruction a `lock` may stand before: nothing
+         * of the program's state changes between the two, as the instruction may run again. */
+        u64 held = 0;
+#define RMW_READ(size, out) do { \
+            if (swaps && !isReg && (ea & ((size) - 1)) != 0) LEAVE(W_UNSUPPORTED); \
+            RM_READ(size, out); held = out; } while (0)
+#define RMW_WRITE(size, v) do { \
+            if (!swaps || isReg) RM_WRITE(size, v); \
+            else { WRITE_CHECK(ea, size); if (!swapped(GA(ea), size, held, v)) goto again; } } while (0)
         /* An immediate of an operand's size: a quadword's is four bytes, sign-extended. */
 #define IMM(size, out) do { \
             if ((size) == 1) { out = p[len]; len += 1; } \
@@ -3633,7 +3674,7 @@ static u32 runInteger(u32 budget)
                 aop = ext;
                 if (op == 0x81) IMM(size, b);
                 else { b = (u64)(i64)(i8)p[len]; len += 1; }
-                RM_READ(size, a);
+                RMW_READ(size, a);
                 form = 0;
             }
             else
@@ -3649,7 +3690,7 @@ static u32 runInteger(u32 budget)
                 else
                 {
                     MODRM(0);
-                    if (form < 2) { RM_READ(size, a); b = regOf(greg, size, rex); }
+                    if (form < 2) { RMW_READ(size, a); b = regOf(greg, size, rex); }
                     else { a = regOf(greg, size, rex); RM_READ(size, b); }
                 }
             }
@@ -3671,7 +3712,7 @@ static u32 runInteger(u32 budget)
             if (aop != 7)
             {
                 if (form >= 4) setRegOf(0, size, rex, r);
-                else if (form < 2) RM_WRITE(size, r);
+                else if (form < 2) RMW_WRITE(size, r);
                 else setRegOf(greg, size, rex, r);
             }
             RECORD(kind, s, r, a, b, cin);
@@ -3790,10 +3831,9 @@ static u32 runInteger(u32 budget)
             u32 size = (op & 1) ? opsize : 1;
             u64 a, b;
             MODRM(0);
-            if (atomic && !isReg) LEAVE(W_UNSUPPORTED);
-            RM_READ(size, a);
+            RMW_READ(size, a);
             b = regOf(greg, size, rex);
-            RM_WRITE(size, b);
+            RMW_WRITE(size, b);
             setRegOf(greg, size, rex, a);
             break;
         }
@@ -4221,16 +4261,16 @@ static u32 runInteger(u32 budget)
                 RECORD(L_LOGIC, s, a & b, a, b, 0);
                 break;
             }
-            RM_READ(size, a);
+            RMW_READ(size, a);
             switch (ext)
             {
             case 2:
-                RM_WRITE(size, ~a & m);
+                RMW_WRITE(size, ~a & m);
                 break;
             case 3:
             {
                 u64 r = (0 - a) & m;
-                RM_WRITE(size, r);
+                RMW_WRITE(size, r);
                 RECORD(L_SUB, s, r, 0, a, 0);
                 break;
             }
@@ -4374,11 +4414,11 @@ static u32 runInteger(u32 budget)
             MODRM(0);
             if (ext <= 1)
             {
-                RM_READ(size, a);
+                RMW_READ(size, a);
                 u32 s = SIZE_INDEX(size);
                 u64 v = (ext == 0 ? a + 1 : a - 1) & MASKS[s];
                 FOLD();
-                RM_WRITE(size, v);
+                RMW_WRITE(size, v);
                 RECORD(ext == 0 ? L_INC : L_DEC, s, v, a, 1, 0);
                 break;
             }
@@ -4441,6 +4481,7 @@ static u32 runInteger(u32 budget)
             {
             case 0x1f:
                 MODRM(0);
+                if (len > 15) LEAVE(W_UNSUPPORTED);
                 break;
             case 0xaf:
                 MODRM(0);
@@ -4483,11 +4524,11 @@ static u32 runInteger(u32 budget)
                     }
                     else offset &= bits - 1;
                 }
-                RM_READ(opsize, a);
+                RMW_READ(opsize, a);
                 u32 bit = (u32)(a >> offset) & 1;
-                if (kind == 1) RM_WRITE(opsize, a | (1ull << offset));
-                else if (kind == 2) RM_WRITE(opsize, a & ~(1ull << offset));
-                else if (kind == 3) RM_WRITE(opsize, a ^ (1ull << offset));
+                if (kind == 1) RMW_WRITE(opsize, a | (1ull << offset));
+                else if (kind == 2) RMW_WRITE(opsize, a & ~(1ull << offset));
+                else if (kind == 3) RMW_WRITE(opsize, a ^ (1ull << offset));
                 FOLD();
                 fl = (fl & ~CF) | bit;
                 break;
@@ -4549,12 +4590,12 @@ static u32 runInteger(u32 budget)
                 u32 size = (op2 & 1) ? opsize : 1, s = SIZE_INDEX(size);
                 u64 d, acc;
                 MODRM(0);
-                RM_READ(size, d);
+                RMW_READ(size, d);
                 acc = regOf(0, size, rex);
-                if (acc == d) RM_WRITE(size, regOf(greg, size, rex));
+                if (acc == d) RMW_WRITE(size, regOf(greg, size, rex));
                 else
                 {
-                    if (!isReg) RM_WRITE(size, d);
+                    if (!isReg) RMW_WRITE(size, d);
                     setRegOf(0, size, rex, d);
                 }
                 RECORD(L_SUB, s, (acc - d) & MASKS[s], acc, d, 0);
@@ -4565,11 +4606,11 @@ static u32 runInteger(u32 budget)
                 u32 size = (op2 & 1) ? opsize : 1, s = SIZE_INDEX(size);
                 u64 a, b, r;
                 MODRM(0);
-                RM_READ(size, a);
+                RMW_READ(size, a);
                 b = regOf(greg, size, rex);
                 r = (a + b) & MASKS[s];
                 if (isReg) { setRegOf(greg, size, rex, a); setRegOf((u32)ea, size, rex, r); }
-                else { WRITE_CHECK(ea, size); setRegOf(greg, size, rex, a); store(GA(ea), size, r); }
+                else { RMW_WRITE(size, r); setRegOf(greg, size, rex, a); }
                 RECORD(L_ADD, s, r, a, b, 0);
                 break;
             }
@@ -4706,6 +4747,8 @@ done:
 #undef WRITE_CHECK
 #undef RM_READ
 #undef RM_WRITE
+#undef RMW_READ
+#undef RMW_WRITE
 #undef IMM
 #undef IMM_BYTES
 #undef PUSH
@@ -4746,6 +4789,7 @@ static u32 runInteger(u32 budget)
             code = W_BUDGET;
             break;
         }
+    again:
         start = eip;
         /* A fetch within one page that runs, or across into one that does; anything
          * else -- a page no-access, or one that only reads, as the null range does --
@@ -4769,10 +4813,12 @@ static u32 runInteger(u32 budget)
             else if (op == 0xf2) rep = 2;
             else if (op == 0xf0) lock = 1;
             else break;
-            if (len > 4) LEAVE(W_UNSUPPORTED);
+            if (len > 4 && !paddedNop(p)) LEAVE(W_UNSUPPORTED);
         }
         if (op == 0x65 || op == 0x67) LEAVE(W_UNSUPPORTED);
-        if (lock && (atomic || !lockable(op, p + len))) LEAVE(W_UNSUPPORTED);
+        if (lock && !lockable(op, p + len)) LEAVE(W_UNSUPPORTED);
+        /* Whether this one's store is a swap: `xchg` with memory locks by itself. */
+        u32 swaps = atomic && (lock || (op & 0xfe) == 0x86);
         u32 si = SIZE_INDEX(opsize);
 
         /* The modrm operand: a register (isReg, ea its number) or memory at ea. */
@@ -4814,6 +4860,14 @@ static u32 runInteger(u32 budget)
 #define RM_WRITE(size, v) do { u32 _v = (v); \
             if (isReg) setRegOf(ea, size, _v); \
             else { WRITE_CHECK(ea, size); store(ea, size, _v); } } while (0)
+        /* As long mode's: read to be written back, nothing changed between. */
+        u32 held = 0;
+#define RMW_READ(size, out) do { \
+            if (swaps && !isReg && (ea & ((size) - 1)) != 0) LEAVE(W_UNSUPPORTED); \
+            RM_READ(size, out); held = out; } while (0)
+#define RMW_WRITE(size, v) do { \
+            if (!swaps || isReg) RM_WRITE(size, v); \
+            else { WRITE_CHECK(ea, size); if (!swapped(ea, size, held, v)) goto again; } } while (0)
 #define IMM(size, out) do { \
             if ((size) == 1) { out = p[len]; len += 1; } \
             else if ((size) == 2) { out = *(u16 *)(p + len); len += 2; } \
@@ -4849,7 +4903,7 @@ static u32 runInteger(u32 budget)
                 size = op == 0x80 ? 1 : opsize;
                 if (op == 0x81) IMM(opsize, b);
                 else { b = (u32)(i32)(i8)p[len]; len += 1; }
-                RM_READ(size, a);
+                RMW_READ(size, a);
                 form = 0;
             }
             else
@@ -4867,7 +4921,7 @@ static u32 runInteger(u32 budget)
                 {
                     MODRM();
                     if (lock && isReg) LEAVE(W_UNSUPPORTED);
-                    if (form < 2) { RM_READ(size, a); b = regOf(greg, size); }
+                    if (form < 2) { RMW_READ(size, a); b = regOf(greg, size); }
                     else { a = regOf(greg, size); RM_READ(size, b); }
                 }
             }
@@ -4888,7 +4942,7 @@ static u32 runInteger(u32 budget)
             if (aop != 7)
             {
                 if (form >= 4) setRegOf(0, size, r);
-                else if (form < 2) RM_WRITE(size, r);
+                else if (form < 2) RMW_WRITE(size, r);
                 else setRegOf(greg, size, r);
             }
             RECORD(kind, s, r, a, b, cin);
@@ -5024,10 +5078,10 @@ static u32 runInteger(u32 budget)
         {
             u32 size = (op & 1) ? opsize : 1, a, b;
             MODRM();
-            if ((lock && isReg) || (atomic && !isReg)) LEAVE(W_UNSUPPORTED);
-            RM_READ(size, a);
+            if (lock && isReg) LEAVE(W_UNSUPPORTED);
+            RMW_READ(size, a);
             b = regOf(greg, size);
-            RM_WRITE(size, b);
+            RMW_WRITE(size, b);
             setRegOf(greg, size, a);
             break;
         }
@@ -5420,16 +5474,16 @@ static u32 runInteger(u32 budget)
                 RECORD(L_LOGIC, s, a & b, a, b, 0);
                 break;
             }
-            RM_READ(size, a);
+            RMW_READ(size, a);
             switch (greg)
             {
             case 2:
-                RM_WRITE(size, ~a & m);
+                RMW_WRITE(size, ~a & m);
                 break;
             case 3:
             {
                 u32 r = (0 - a) & m;
-                RM_WRITE(size, r);
+                RMW_WRITE(size, r);
                 RECORD(L_SUB, s, r, 0, a, 0);
                 break;
             }
@@ -5545,10 +5599,10 @@ static u32 runInteger(u32 budget)
             if (lock && isReg) LEAVE(W_UNSUPPORTED);
             if (greg <= 1)
             {
-                RM_READ(size, a);
+                RMW_READ(size, a);
                 u32 s = SIZE_INDEX(size), v = (greg == 0 ? a + 1 : a - 1) & MASKS[s];
                 FOLD();
-                RM_WRITE(size, v);
+                RMW_WRITE(size, v);
                 RECORD(greg == 0 ? L_INC : L_DEC, s, v, a, 1, 0);
                 break;
             }
@@ -5602,6 +5656,7 @@ static u32 runInteger(u32 budget)
             {
             case 0x1f:
                 MODRM();
+                if (len > 15) LEAVE(W_UNSUPPORTED);
                 break;
             case 0xaf:
                 MODRM();
@@ -5646,11 +5701,11 @@ static u32 runInteger(u32 budget)
                     }
                     else offset &= bits - 1;
                 }
-                RM_READ(opsize, a);
+                RMW_READ(opsize, a);
                 u32 bit = (a >> offset) & 1;
-                if (kind == 1) RM_WRITE(opsize, a | (1u << offset));
-                else if (kind == 2) RM_WRITE(opsize, a & ~(1u << offset));
-                else if (kind == 3) RM_WRITE(opsize, a ^ (1u << offset));
+                if (kind == 1) RMW_WRITE(opsize, a | (1u << offset));
+                else if (kind == 2) RMW_WRITE(opsize, a & ~(1u << offset));
+                else if (kind == 3) RMW_WRITE(opsize, a ^ (1u << offset));
                 FOLD();
                 fl = (fl & ~CF) | bit;
                 break;
@@ -5702,9 +5757,9 @@ static u32 runInteger(u32 budget)
                 u32 size = (op2 & 1) ? opsize : 1, s = SIZE_INDEX(size), m = MASKS[s], d;
                 MODRM();
                 if (lock && isReg) LEAVE(W_UNSUPPORTED);
-                RM_READ(size, d);
+                RMW_READ(size, d);
                 u32 acc = regOf(0, size);
-                if (acc == d) RM_WRITE(size, regOf(greg, size));
+                if (acc == d) RMW_WRITE(size, regOf(greg, size));
                 else setRegOf(0, size, d);
                 RECORD(L_SUB, s, (acc - d) & m, acc, d, 0);
                 break;
@@ -5714,13 +5769,13 @@ static u32 runInteger(u32 budget)
                 u32 size = (op2 & 1) ? opsize : 1, s = SIZE_INDEX(size), m = MASKS[s], a, b;
                 MODRM();
                 if (lock && isReg) LEAVE(W_UNSUPPORTED);
-                RM_READ(size, a);
+                RMW_READ(size, a);
                 b = regOf(greg, size);
                 u32 r = (a + b) & m;
                 /* The register takes the old value first, then the sum lands: xadd of a
                  * register with itself leaves the sum. */
                 if (isReg) { setRegOf(greg, size, a); setRegOf(ea, size, r); }
-                else { WRITE_CHECK(ea, size); setRegOf(greg, size, a); store(ea, size, r); }
+                else { RMW_WRITE(size, r); setRegOf(greg, size, a); }
                 RECORD(L_ADD, s, r, a, b, 0);
                 break;
             }

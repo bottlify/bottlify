@@ -201,6 +201,36 @@ export function createRelink(state){
     // A partial adoption leaves batches holding functions that moved. A later lookup
     // can miss while we wait for the claim, but those batches still need a relink.
     let adoptionLeft = false;
+    /** Whether a region of a relink is with a translator, or back and not published: asked at
+     * every batch published. */
+    const relinkOut = ()=>{
+        for (let i = 0; i < rt.translators.length; i++)
+        {
+            if (rt.translators[i].pending?.relink !== undefined)
+            {
+                return true;
+            }
+        }
+        for (let i = 0; i < rt.toPublish.length; i++)
+        {
+            const { waiting } = rt.toPublish[i];
+            for (let k = 0; k < waiting.length; k++)
+            {
+                if ((waiting[k].relink?.store ?? null) !== null)
+                {
+                    return true;
+                }
+            }
+        }
+        for (const one of rt.uncompiled)
+        {
+            if ((one.relink?.store ?? null) !== null)
+            {
+                return true;
+            }
+        }
+        return false;
+    };
     /**
      * The process's relink given back once this runtime's chunks are all published, and the
      * others told once their records are in the store. Not once every batch is in: an
@@ -213,10 +243,7 @@ export function createRelink(state){
             rt.relinkPuts.length = 0;
             return;
         }
-        const out = rt.translators.some(one=>one.pending?.relink !== undefined)
-            || [...rt.toPublish.flatMap(batch=>batch.waiting), ...rt.uncompiled]
-                .some(one=>(one.relink?.store ?? null) !== null);
-        if (relinkQueue === null && adopting === null && !out)
+        if (relinkQueue === null && adopting === null && !relinkOut())
         {
             claimed = false;
             const shared = /** @type {NonNullable<typeof codeShared>} */ (codeShared);
@@ -635,6 +662,17 @@ export function createRelink(state){
 
     /** Whether a region runs in the program's frames, as far as is known. @param {RegionRecord} one */
     const runs = one=>(one.heat ?? 0) > 1 || rt.entered.lately(one.entry);
+    /** Whether a chunk holds a region a program runs. @param {RegionRecord[]} chunk */
+    const anyRuns = chunk=>{
+        for (let i = 0; i < chunk.length; i++)
+        {
+            if (regions.has(chunk[i]) && runs(chunk[i]))
+            {
+                return true;
+            }
+        }
+        return false;
+    };
     /** Of a chunk, the regions there still that run. @param {RegionRecord[]} chunk */
     const liveOf = chunk=>chunk.filter(record=>regions.has(record) && runs(record));
     /** A chunk without those gone, and without those that run past the most of a portion.
@@ -659,11 +697,12 @@ export function createRelink(state){
             relinkQueue = null;
             return false;
         }
-        const live = liveOf(queue[0]);
-        if (live.length > 0 && pausing())
+        // Looked at every turn of a pause: no list of them is made for it.
+        if (pausing() && anyRuns(queue[0]))
         {
             return false;
         }
+        const live = liveOf(queue[0]);
         // Each chunk waits for its functions on the run's disk, else emitted again.
         if (taking === null && waitsStored(queue[0], store))
         {
@@ -738,18 +777,29 @@ export function createRelink(state){
      * Keep the last full sweep interval as well as the current one so a
      * relink just after a sweep still sees what ran. Older load traffic
      * would keep a region hot until its first relink.
-     * @param {Iterable<RegionRecord>} records @param {boolean} sweep
+     * @param {RegionRecord[] | Set<RegionRecord>} records @param {boolean} sweep
      */
     const foldHeat = (records, sweep)=>{
-        for (const record of records)
+        records.forEach(sweep ? heatAnew : heatMore);
+    };
+    /** @param {RegionRecord} record */
+    const freshHeat = record=>{
+        const fresh = (record.crossed ?? 0) + entries.takeHeat(record.slots);
+        record.crossed = 0;
+        return fresh;
+    };
+    /** @param {RegionRecord} record */
+    const heatAnew = record=>{
+        if (!record.linked)
         {
-            if (record.linked)
-            {
-                continue;
-            }
-            const fresh = (record.crossed ?? 0) + entries.takeHeat(record.slots);
-            record.crossed = 0;
-            record.heat = sweep ? fresh : (record.heat ?? 0) + fresh;
+            record.heat = freshHeat(record);
+        }
+    };
+    /** @param {RegionRecord} record */
+    const heatMore = record=>{
+        if (!record.linked)
+        {
+            record.heat = (record.heat ?? 0) + freshHeat(record);
         }
     };
 
@@ -1444,6 +1494,8 @@ export function createRelink(state){
      */
     const againStep = (store, hot)=>{
         const formed = [];
+        const paused = pausing();
+        let slower = false;
         const apart = rt.asksFirst();
         // As a batch's forming is (`holdMs`): those not reached wait for the next step.
         const until = !apart && rt.holding() ? performance.now() + rt.creditNow() : Infinity;
@@ -1455,7 +1507,7 @@ export function createRelink(state){
             }
             /** @type {RegionRecord | undefined} */
             const record = copiesWanted.values().next().value ?? rt.flatWanted.values().next().value
-                ?? (hot ? undefined : rt.nextSlower());
+                ?? (hot || paused ? undefined : rt.nextSlower());
             if (record === undefined)
             {
                 break;
@@ -1483,6 +1535,7 @@ export function createRelink(state){
             if (one !== null)
             {
                 counts.untestedAgain += copies || flat ? 0 : 1;
+                slower ||= !copies && !flat;
                 formed.push(one);
             }
             if (formed.length >= settings.batchRegions)
@@ -1493,6 +1546,10 @@ export function createRelink(state){
         if (formed.length === 0)
         {
             return false;
+        }
+        if (slower)
+        {
+            relinkApplied();
         }
         finishBatch(formed, store);
         return true;
@@ -1552,6 +1609,7 @@ export function createRelink(state){
         relinkStep,
         relinkEnded,
         relinkApplied,
+        pausing,
         relinkPending: ()=>claimed || rt.relinkPuts.length > 0,
         readModules,
         profileAt,
