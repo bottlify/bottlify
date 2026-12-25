@@ -236,10 +236,12 @@ export function joinedSpace(joined, name){
  * @param {Joined} joined
  * @param {{ channel: Uint8Array, prefix: string }} served  the owner's channel and
  *     the prefix of its names, as the keeper's side served them (`RunCache.serve`)
- * @param {import('@bottlify/cellar').Identity} [identity]  this thread's in the run's
- *     memory: its end of the channel is taken over, and closed, once it is said gone
+ * @param {{ pages?: import('@bottlify/cellar').Pages, identity?:
+ *     import('@bottlify/cellar').Identity }} [run]  the run's memory as this thread joined it:
+ *     `pages`, whose programs' frames are asked for room that must be had; `identity`, by which
+ *     its end of the channel is taken over, and closed, once it is said gone
  */
-export function channelSpace(joined, { channel, prefix }, identity){
+export function channelSpace(joined, { channel, prefix }, { pages, identity } = {}){
     const carrier = openClient(channel, identity === undefined ? {} : { identity });
     const client = openKeeperClient(carrier);
     /**
@@ -265,6 +267,7 @@ export function channelSpace(joined, { channel, prefix }, identity){
                 place.set(given);
                 return true;
             } },
+        pages,
     });
     const writes = cacheWrites(reader, OWNED);
     const { space, held, holds, releaseHolds } = ownerNames(reader, prefix, ()=>!closed);
@@ -627,8 +630,9 @@ export function createCacheModule(){
                 owner,
                 /** @param {string} name */
                 scratch: name=>rooms.scratch(name),
-                /** @param {string} name @param {number} length @param {boolean} [whole] */
-                hold: (name, length, whole)=>rooms.hold(name, length, whole),
+                /** @param {string} name @param {number} length @param {boolean} [whole]
+                 * @param {number} [least] */
+                hold: (name, length, whole, least)=>rooms.hold(name, length, whole, least),
                 room: config?.room ?? null,
                 pageFile: config?.pageFile ?? null,
                 bring: (space, name)=>config?.bring?.(space, name) ?? null,

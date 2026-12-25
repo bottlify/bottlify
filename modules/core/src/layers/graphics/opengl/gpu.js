@@ -306,6 +306,9 @@ const BC_FORMATS = Object.freeze({
     [GL.COMPRESSED_RGBA_S3TC_DXT3_EXT]: 'bc2-rgba-unorm',
     [GL.COMPRESSED_RGBA_S3TC_DXT5_EXT]: 'bc3-rgba-unorm',
 });
+/** The kind of blocks each is, for texels the GPU makes blocks of. */
+const BLOCKS_AS = Object.freeze({ 'bc1-rgba-unorm': 'dxt1', 'bc2-rgba-unorm': 'dxt3',
+    'bc3-rgba-unorm': 'dxt5' });
 
 /** The format a DXT1 texture travels as where it is transcoded. */
 const ASTC_FROM_DXT1 = 'astc-4x4-unorm';
@@ -1130,6 +1133,8 @@ export function createGpuRenderer(services){
         decoded: { levels: 0, blockBytes: 0, texelBytes: 0 },
         // DXT1 levels a device with ASTC and no BC took as ASTC blocks.
         transcoded: { levels: 0, blockBytes: 0, astcBytes: 0 },
+        // Levels asked for compressed and given as texels, which the GPU made blocks of.
+        encoded: { levels: 0, texelBytes: 0 },
         // Draws a context assembled vertex by vertex rather than handed over
         // as arrays, and their vertices, by why (`noteAssembled`): each one
         // is processor work on the program's thread and again in a worker.
@@ -1853,10 +1858,33 @@ export function createGpuRenderer(services){
     };
 
     /**
+     * The format of the blocks the GPU makes of a level's texels: of one asked for in an S3TC
+     * format and given whole, or there already. None for one written in part since, nor for any
+     * of a texture that had to go back to texels once (`plain`) or makes its own levels.
+     *
+     * @param {import('./objects.js').TextureObject} texture @param {number} key
+     * @param {import('./objects.js').TextureLevel | undefined} image
+     * @returns {string | undefined}
+     */
+    const madeFormatOf = (texture, key, image)=>{
+        if (!image?.asked || !services.compressedTextures || texture.plain
+            || texture.parameters.get(GL.GENERATE_MIPMAP))
+        {
+            return undefined;
+        }
+        const format = BC_FORMATS[/** @type {keyof typeof BC_FORMATS} */ (image.compressedFormat)];
+        const rect = texture.dirty.get(key);
+        return (rect === null
+            ? spilledTexels.names.has(image) || ownBytes(image, 'texels') !== null
+            : rect === undefined && textures.get(texture)?.format === format) ? format : undefined;
+    };
+
+    /**
      * The block format every level of a texture travels as, when the device
-     * can sample it and every level still holds the blocks it arrived in --
-     * one level rewritten by `glTexSubImage2D` (decoded, never re-compressed)
-     * falls the whole texture back to `null`, the uncompressed path.
+     * can sample it and every level still holds the blocks it arrived in, or was
+     * given whole as texels a driver compresses (`madeFormatOf`) -- one level
+     * rewritten by `glTexSubImage2D` (decoded, never re-compressed) or drawn
+     * into falls the whole texture back to `null`, the uncompressed path.
      *
      * @param {import('./objects.js').TextureObject} texture
      * @param {number} levels
@@ -1874,8 +1902,10 @@ export function createGpuRenderer(services){
         {
             for (let face = 0; face < (cube ? 6 : 1); face++)
             {
-                const image = texture.levels.get(levelKey(level, face));
-                const mapped = image?.compressed ? formats[image.compressed.format] : undefined;
+                const key = levelKey(level, face);
+                const image = texture.levels.get(key);
+                const mapped = image?.compressed ? formats[image.compressed.format]
+                    : madeFormatOf(texture, key, image);
                 if (!mapped || (format !== null && format !== mapped)
                     || (mapped === ASTC_FROM_DXT1 && image?.fourthColour))
                 {
@@ -2273,10 +2303,12 @@ export function createGpuRenderer(services){
         rectangle.origin.y = y;
         rectangle.origin.z = z;
         rectangle.depthOrArrayLayers = layers;
+        rectangle.encode = undefined;
         return rectangle;
     };
     const rectangle = { texture: /** @type {any} */ (null), format: '', mipLevel: 0, width: 0,
-        height: 0, origin: { x: 0, y: 0, z: 0 }, depthOrArrayLayers: 1 };
+        height: 0, origin: { x: 0, y: 0, z: 0 }, depthOrArrayLayers: 1,
+        encode: /** @type {string | undefined} */ (undefined) };
     /**
      * What the device is handed for a part of `request`, one record filled again: the backend
      * copies what it reads before it returns.
@@ -2284,7 +2316,8 @@ export function createGpuRenderer(services){
     const sending = { texture: /** @type {any} */ (null), format: '', mipLevel: 0, width: 0,
         height: 0, origin: { x: 0, y: 0, z: 0 }, depthOrArrayLayers: 1,
         data: /** @type {Uint8Array | null} */ (null), offset: 0,
-        bytesPerRow: /** @type {number | undefined} */ (undefined) };
+        bytesPerRow: /** @type {number | undefined} */ (undefined),
+        encode: /** @type {string | undefined} */ (undefined) };
     /**
      * `height` rows of `request` from its row `row`, from `offset` in `data`.
      * @param {any} request @param {number} row @param {number} height @param {Uint8Array} data
@@ -2304,6 +2337,7 @@ export function createGpuRenderer(services){
         sending.data = data;
         sending.offset = offset;
         sending.bytesPerRow = bytesPerRow;
+        sending.encode = request.encode;
         backend.uploadTexture(sending);
     };
 
@@ -2384,8 +2418,9 @@ export function createGpuRenderer(services){
         opaque)=>
     {
         const layers = request.depthOrArrayLayers ?? 1;
-        // A row of a block format is one of blocks, four texels high.
-        const tall = /^(bc|astc)/.test(request.format) ? 4 : 1;
+        // A row of a block format is one of blocks, four texels high; before the GPU makes them,
+        // one of texels.
+        const tall = request.encode === undefined && /^(bc|astc)/.test(request.format) ? 4 : 1;
         const lines = Math.ceil(request.height / tall);
         if (rows === 1 && lines * layers > 1)
         {
@@ -2947,6 +2982,11 @@ export function createGpuRenderer(services){
             // they wait, and wait on: taken back, they would be copied out
             // only to be let go of below or held here again.
             const blocksWait = spilledBlocks.names.get(image);
+            if (bcFormat && !image.compressed)
+            {
+                uploadEncoded(record, recording, ordered, image, level, face, bcFormat);
+                continue;
+            }
             if (bcFormat)
             {
                 uploadBlockLevel(record, recording, ordered, image, level, face, bcFormat,
@@ -3099,6 +3139,30 @@ export function createGpuRenderer(services){
         }
     };
     /**
+     * A level's texels sent for the GPU to make blocks of, in pieces of whole rows of blocks.
+     *
+     * @param {any} record @param {Recording} recording @param {boolean} ordered
+     * @param {import('./objects.js').TextureLevel} image @param {number} level
+     * @param {number} face @param {string} bcFormat
+     */
+    const uploadEncoded = (record, recording, ordered, image, level, face, bcFormat)=>{
+        const { width, height } = image;
+        stats.encoded.levels++;
+        stats.encoded.texelBytes += width * height * 4;
+        const pitch = width * 4;
+        const bandRows = Math.max(1, Math.floor(UPLOAD_PIECE / (pitch * 4))) * 4;
+        readLevel(spilledTexels.names.get(image), ()=>image.texels, texels=>{
+            for (let y = 0; y < height; y += bandRows)
+            {
+                const rows = Math.min(bandRows, height - y);
+                const request = areaRequest(record.gpu.texture, bcFormat, level, width, rows, 0,
+                    y, face);
+                request.encode = BLOCKS_AS[/** @type {keyof typeof BLOCKS_AS} */ (bcFormat)];
+                uploadRows(recording, ordered, request, texels, y * pitch, pitch, pitch, rows);
+            }
+        });
+    };
+    /**
      * A compressed level sent as its blocks: what was written since alone where the device
      * holds the level's blocks, else the level whole, transcoded where the device takes ASTC.
      *
@@ -3238,6 +3302,8 @@ export function createGpuRenderer(services){
         const format = bcFormat ?? TEXTURE_FORMAT;
         let record = textures.get(texture);
         let carried = false;
+        // Once back to texels it stays so: a copy made anew each way would cost more than it saves.
+        texture.plain ||= !bcFormat && record !== undefined && record.format.startsWith('bc');
         if (!record || record.storage || record.format !== format || record.cube !== cube
             || record.width !== base.width || record.height !== base.height
             || record.levels !== levels)
@@ -3307,6 +3373,12 @@ export function createGpuRenderer(services){
                 {
                     stats.letGo += texels;
                     levelSpill.replace(image, 'texels', null);
+                    if (blocksGo && image.compressedFormat !== undefined)
+                    {
+                        // The device made blocks of them, and has them alone.
+                        levelSpill.replace(image, 'compressed',
+                            blocksOnDevice(image.compressedFormat));
+                    }
                 }
                 if (blocks)
                 {
@@ -7327,6 +7399,23 @@ export function createGpuRenderer(services){
     };
 
     /**
+     * A level about to be drawn into, as texels: no draw writes blocks, so its texture's copy
+     * is made anew and what it held drawn over.
+     *
+     * @param {import('./objects.js').TextureObject} texture
+     * @param {import('./objects.js').TextureLevel} image @param {Recording} recording
+     */
+    const asTexels = (texture, image, recording)=>{
+        if (image.sized || (!image.asked && !image.compressed))
+        {
+            return;
+        }
+        image.asked = false;
+        textureFor(texture, recording);
+        levelSpill.replace(image, 'compressed', null);
+    };
+
+    /**
      * A copy of a framebuffer rectangle into a texture level, recorded as a
      * draw into that level; the level's texels on the processor are left as
      * they were, and are not what the GPU holds from here on.
@@ -7345,8 +7434,8 @@ export function createGpuRenderer(services){
         const layered = texture.target === TEX.TEXTURE_2D_ARRAY
             || texture.target === TEX.TEXTURE_1D_ARRAY
             || texture.target === TEX.TEXTURE_CUBE_MAP_ARRAY;
-        if (!surfaces || width <= 0 || height <= 0
-            || !texture.levels.get(levelKey(level, layered ? 0 : face)))
+        const image = texture.levels.get(levelKey(level, layered ? 0 : face));
+        if (!surfaces || width <= 0 || height <= 0 || !image)
         {
             return;
         }
@@ -7356,6 +7445,7 @@ export function createGpuRenderer(services){
         {
             return;
         }
+        asTexels(texture, image, recording);
         const view = levelView(texture, level, face, recording);
         if (source.view === view)
         {

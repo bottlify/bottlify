@@ -161,8 +161,8 @@ export async function layerConfig(deps){
             // The run's memory (`runMemoryOf`): in a space, its frames and tables pages of it,
             // beside the run's cache; another executor is attached by it.
             run: options.run,
-            // What the program may be given of it: its RAM (`AppOptions.memorySize`).
-            ramLimit,
+            // What the program may be given: the RAM and the page file, as it is told.
+            commitLimit: options.run?.limit,
             ...(options.memoryBudget ? { memoryBudget: options.memoryBudget,
                 startup: options.buildingProcess, memoryHolder: options.memoryHolder }
                 : {}),

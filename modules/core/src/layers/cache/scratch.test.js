@@ -237,6 +237,35 @@ test('a hold with no room in the cache is refused, counted', async()=>{
         spare: { rooms: 0, bytes: 0, asked: { resource: 1 }, taken: { resource: 1 } } });
 });
 
+test('a hold that can do with less takes half as much, and half again, where there is no room for'
+    + ' all, and is refused only where the least has none', ()=>{
+    let room = 0;
+    /** @type {number[]} */
+    const asked = [];
+    const rooms = createScratches((_, length, options)=>{
+        asked.push(options?.urgent ? -length : length);
+        return length <= room ? { bytes: new Uint8Array(length), release: ()=>{} } : null;
+    });
+    const row = 0x3000;
+    /** @param {number} most  what the cache has */
+    const taken = most=>{
+        room = most;
+        const held = rooms.hold('passing', 100 * row, true, row);
+        assert.equal(held.bytes.length % row, 0);
+        held.release();
+        return held.bytes.length / row;
+    };
+    assert.equal(taken(Infinity), 100);
+    assert.deepEqual(asked, [100 * row]);
+    assert.deepEqual([taken(99 * row), taken(30 * row), taken(row)], [50, 25, 1]);
+    asked.length = 0;
+    assert.throws(()=>taken(row - 1), NoRoom);
+    assert.ok(asked.filter(length=>length < 0).every(length=>length === -row),
+        'only the least is waited for');
+    assert.equal(rooms.figures().refused, 1);
+    assert.equal(rooms.figures().held, 0);
+});
+
 test('standalone cache modules sharing a reader own separate holds until disposal', async()=>{
     const cache = await testCache();
     const first = createCacheModule();

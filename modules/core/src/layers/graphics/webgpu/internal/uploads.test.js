@@ -10,7 +10,7 @@ import { setImmediate as turn } from 'node:timers/promises';
 import { createBackend } from '../backend.js';
 import { createFakeDevice } from './checked-device.fixture.js';
 import { testScratch } from '../../../cache/testing.fixture.js';
-import { UPLOADS_AT_MOST } from './uploads.js';
+import { UPLOADS_AT_MOST, createUploads } from './uploads.js';
 
 /** @param {number} [uploadsAtMost] @param {any} [fake] @param {any} [device] */
 const rig = (uploadsAtMost, fake = { workDone: true }, device = {})=>{
@@ -205,4 +205,22 @@ test('random uploads, frames and destroyed textures: the same texels under the s
         assert.ok(small.waits > 0 && small.submits > none.submits, `seed ${seed} was bounded`);
         assert.equal(none.waits, 0);
     }
+});
+
+test('the buffers texels become blocks in are one till the submit, and whoever is bound to them is'
+    + ' told as they go', ()=>{
+    const gpu = createFakeDevice();
+    let told = 0;
+    const uploads = createUploads({ device: gpu.device, queue: gpu.queue, onLetGo: ()=>{
+        told++;
+    } });
+    const first = uploads.blocks(16);
+    assert.equal(uploads.blocks(64 << 10), first);
+    const larger = uploads.blocks(65 << 10);
+    assert.notEqual(larger, first);
+    uploads.commands();
+    assert.equal(told, 0);
+    uploads.flush();
+    assert.deepEqual([told, first.destroyed, larger.destroyed], [1, true, true]);
+    uploads.dispose();
 });

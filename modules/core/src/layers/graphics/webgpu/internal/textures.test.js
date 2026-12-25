@@ -288,8 +288,10 @@ test('a texture upload makes nothing: its descriptors filled again, its texels f
     const gpu = createFakeDevice({ quiet: true });
     let told = 0;
     let copied = 0;
-    const room = { buffer: {}, offset: 0, bytes: new Uint8Array(1 << 16) };
+    const rows = new Uint8Array(1 << 16);
+    const room = { buffer: {}, offset: 0, bytes: rows, words: new Uint32Array(rows.buffer) };
     const upload = createTextureUploader({ queue: gpu.queue, staging: ()=>room,
+        encodeBlocks: ()=>null,
         encodeCopy: ()=>{
             copied++;
         }, onUpload: ()=>{

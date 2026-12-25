@@ -395,52 +395,60 @@ function readValue(view, at, type, little, integer){
     }
 }
 
-/** A value as a component of an unsigned type: an integer, or a fraction of `max`.
- * @param {number} v @param {number} max @param {boolean} integer */
-const asUnsigned = (v, max, integer)=>(integer ? Math.min(max, Math.max(0, Math.trunc(v)))
-    : Math.round(Math.min(1, Math.max(0, v)) * max));
+/**
+ * `values[from]` as a component of an unsigned type: an integer, or a fraction of `max`; what is
+ * no number is 0. Read here: V8 makes an object of a fraction handed to a function.
+ *
+ * @param {Float64Array} values @param {number} from @param {number} max @param {boolean} integer
+ */
+function unsignedOf(values, from, max, integer){
+    const v = values[from];
+    return Number.isNaN(v) ? 0 : integer ? Math.min(max, Math.max(0, Math.trunc(v)))
+        : Math.round(Math.min(1, Math.max(0, v)) * max);
+}
 
-/** The same of a signed type. @param {number} v @param {number} max @param {boolean} integer */
-const asSigned = (v, max, integer)=>(integer ? Math.min(max, Math.max(-max - 1, Math.trunc(v)))
-    : Math.round(Math.min(1, Math.max(-1, v)) * max));
+/** The same of a signed type.
+ * @param {Float64Array} values @param {number} from @param {number} max @param {boolean} integer */
+function signedOf(values, from, max, integer){
+    const v = values[from];
+    return Number.isNaN(v) ? 0 : integer ? Math.min(max, Math.max(-max - 1, Math.trunc(v)))
+        : Math.round(Math.min(1, Math.max(-1, v)) * max);
+}
 
 /**
  * A value written as a component of an unpacked type: a normalised one
- * clamped and rounded (18.2.8), an integer one clamped to the type. It is read here, from
- * `values`: V8 makes an object of a fraction handed to a function.
+ * clamped and rounded (18.2.8), an integer one clamped to the type.
  *
  * @param {DataView} view @param {number} at @param {number} type
  * @param {Float64Array} values @param {number} from
  * @param {boolean} little @param {boolean} integer
  */
 function writeValue(view, at, type, values, from, little, integer){
-    const value = values[from];
-    const v = Number.isNaN(value) ? 0 : value;
     switch (type)
     {
         case GL.UNSIGNED_BYTE:
-            view.setUint8(at, asUnsigned(v, 255, integer));
+            view.setUint8(at, unsignedOf(values, from, 255, integer));
             return;
         case GL.BYTE:
-            view.setInt8(at, asSigned(v, 127, integer));
+            view.setInt8(at, signedOf(values, from, 127, integer));
             return;
         case GL.UNSIGNED_SHORT:
-            view.setUint16(at, asUnsigned(v, 65535, integer), little);
+            view.setUint16(at, unsignedOf(values, from, 65535, integer), little);
             return;
         case GL.SHORT:
-            view.setInt16(at, asSigned(v, 32767, integer), little);
+            view.setInt16(at, signedOf(values, from, 32767, integer), little);
             return;
         case GL.UNSIGNED_INT:
-            view.setUint32(at, asUnsigned(v, 4294967295, integer), little);
+            view.setUint32(at, unsignedOf(values, from, 4294967295, integer), little);
             return;
         case GL.INT:
-            view.setInt32(at, asSigned(v, 2147483647, integer), little);
+            view.setInt32(at, signedOf(values, from, 2147483647, integer), little);
             return;
         case TEX.HALF_FLOAT:
-            view.setUint16(at, toHalf(value), little);
+            view.setUint16(at, toHalf(values[from]), little);
             return;
         default:
-            view.setFloat32(at, value, little);
+            view.setFloat32(at, values[from], little);
     }
 }
 
@@ -657,17 +665,6 @@ const ONE = Float64Array.of(1);
 const unit = v=>(Number.isNaN(v) ? 0 : Math.min(1, Math.max(0, v)));
 
 /**
- * A value as an unsigned field, read here from `values` as `writeValue` reads its own.
- *
- * @param {Float64Array} values @param {number} from @param {number} max @param {boolean} integer
- */
-function packedField(values, from, max, integer){
-    const v = values[from];
-    return integer ? Math.min(max, Math.max(0, Math.trunc(v)))
-        : Number.isNaN(v) ? 0 : Math.round(Math.min(1, Math.max(0, v)) * max);
-}
-
-/**
  * The internal format's bytes for four values a texel (8.5): a normalised
  * format clamps and rounds, an integer one clamps to its range, a float one
  * keeps the value; a depth of fixed point clamps to [0, 1].
@@ -692,10 +689,10 @@ export function encodeStorage(values, sized, into){
         {
             case 'rgb10a2': {
                 const integer = sized.kind === 'uint';
-                view.setUint32(at, (packedField(values, t, 1023, integer)
-                    | (packedField(values, t + 1, 1023, integer) << 10)
-                    | (packedField(values, t + 2, 1023, integer) << 20)
-                    | (packedField(values, t + 3, 3, integer) << 30)) >>> 0, true);
+                view.setUint32(at, (unsignedOf(values, t, 1023, integer)
+                    | (unsignedOf(values, t + 1, 1023, integer) << 10)
+                    | (unsignedOf(values, t + 2, 1023, integer) << 20)
+                    | (unsignedOf(values, t + 3, 3, integer) << 30)) >>> 0, true);
                 break;
             }
             case 'r11g11b10':

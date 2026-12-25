@@ -26,7 +26,8 @@ import { playedAtOnce } from './direct3d.js';
 import { playedDirect3D10, recordedDirect3D10 } from './d3d10.js';
 import { guestMemory, random } from './played-fixtures.js';
 
-/** @typedef {{ resource: any, usage: number, bind: number, bytes: Uint8Array, id: number }} One */
+/** @typedef {{ resource: any, usage: number, blind: boolean, into: boolean, bind: number,
+ *     bytes: Uint8Array, id: number }} One */
 
 /**
  * @param {number} seed @param {boolean} recorded @param {boolean} eleven
@@ -78,19 +79,24 @@ async function run(seed, recorded, eleven, bits){
     let ids = 0;
     /** @type {One[]} */
     const live = [];
-    /** @param {number} usage @param {number} bind @param {number} size */
-    const make = (usage, bind, size)=>{
+    /** @param {number} usage @param {number} bind @param {number} size
+     * @param {boolean} [readable] */
+    const make = (usage, bind, size, readable = false)=>{
         const given = usage === D3D10_USAGE.IMMUTABLE || pick.below(2) === 0;
         const content = given ? bytes(size) : new Uint8Array(size);
         const staging = usage === D3D10_USAGE.STAGING;
-        const access = staging ? D3D10_CPU_ACCESS.READ | D3D10_CPU_ACCESS.WRITE
-            : usage === D3D10_USAGE.DYNAMIC ? D3D10_CPU_ACCESS.WRITE : 0;
+        // Staging the program only writes: where it writes it is where a copy takes it from.
+        const blind = staging && !readable && ids % 2 === 0;
+        const access = blind ? D3D10_CPU_ACCESS.WRITE
+            : staging ? D3D10_CPU_ACCESS.READ | D3D10_CPU_ACCESS.WRITE
+                : usage === D3D10_USAGE.DYNAMIC ? D3D10_CPU_ACCESS.WRITE : 0;
         const out = /** @type {any} */ ({});
         handing(content, span=>assert.equal(device.CreateBuffer({ ByteWidth: size, Usage: usage,
             BindFlags: staging ? 0 : bind, MiscFlags: 0,
             CPUAccessFlags: access },
         given ? { pSysMem: span, SysMemPitch: 0, SysMemSlicePitch: 0 } : null, out), S_OK));
-        const one = { resource: out.resource, usage, bind, bytes: content, id: ids++ };
+        const one = { resource: out.resource, usage, blind, into: false, bind, bytes: content,
+            id: ids++ };
         live.push(one);
         trace.push(`make b${one.id} usage ${usage} bind ${bind} of ${size}`);
         return one;
@@ -99,8 +105,8 @@ async function run(seed, recorded, eleven, bits){
     const map = async(one, write)=>{
         trace.push(`map b${one.id}`);
         const out = /** @type {any} */ ({});
-        assert.equal(await one.resource.Map(0, write && pick.below(2) === 0 ? D3D10_MAP.WRITE
-            : D3D10_MAP.READ_WRITE, 0, out), S_OK);
+        assert.equal(await one.resource.Map(0, (write && pick.below(2) === 0) || one.blind
+            ? D3D10_MAP.WRITE : D3D10_MAP.READ_WRITE, 0, out), S_OK);
         assert.deepEqual([...guest.load(out.pData, one.bytes.length)], [...one.bytes],
             `seed ${seed}, b${one.id}\n${trace.join('\n')}`);
         if (write)
@@ -207,6 +213,7 @@ async function run(seed, recorded, eleven, bits){
             context.CopySubresourceRegion(to.resource, 0, at, 0, 0, one.resource, 0,
                 { left, right: left + size, top: 0, bottom: 1, front: 0, back: 1 });
             to.bytes.set(one.bytes.slice(left, left + size), at);
+            to.into = true;
         }
         else if (choice < 11)
         {
@@ -222,8 +229,8 @@ async function run(seed, recorded, eleven, bits){
     }
     for (const one of [...live])
     {
-        const staging = one.usage === D3D10_USAGE.STAGING ? one
-            : make(D3D10_USAGE.STAGING, 0, one.bytes.length);
+        const staging = one.usage === D3D10_USAGE.STAGING && !one.blind ? one
+            : make(D3D10_USAGE.STAGING, 0, one.bytes.length, true);
         if (staging !== one)
         {
             trace.push(`copy b${staging.id} from b${one.id}`);
@@ -247,7 +254,8 @@ async function run(seed, recorded, eleven, bits){
     assert.ok(constants || shadows.figures().held === dynamic,
         `seed ${seed}: the backend's own copies`);
     assert.ok(constants || rooms.figures().held === live.filter(one=>
-        one.usage === D3D10_USAGE.STAGING).length, `seed ${seed}: of staging ones alone`);
+        one.usage === D3D10_USAGE.STAGING && (!one.blind || one.into)).length,
+    `seed ${seed}: of staging ones the program reads, or something was copied into`);
 }
 
 for (const recorded of [false, true])

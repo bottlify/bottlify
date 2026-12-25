@@ -56,7 +56,9 @@ flowchart TB
   blocked, Cellar checks the peer identity every 100 ms so a lost worker ends the wait.
   A reader holds a batch until its last user releases it. A waited call can fill its arguments
   later, so it gets independent views even when the batch came in parts. A graphics thread that stops, or says something the engine cannot read, fails every
-  call waiting for it, said in the journal, rather than leaving the program's thread parked. Resource bytes ride in the same batch. For a Direct3D buffer that is what the program
+  call waiting for it, said in the journal, rather than leaving the program's thread parked. Resource bytes ride in the same batch; first
+  bytes and updates of Direct3D 10 and 11 of 64 KB and more go as their place and are lent for the
+  call (the wire's `PLACE`), since a record is gathered in one piece. For a Direct3D buffer that is what the program
   wrote between `Lock` and `Unlock`; for a texture, everything written up to the next call that
   may read it - not a state set, a lock, a level handed out or a reference given back
   (`remote/replay.js` `readsNothing`), whose lend would wait for a read that may never come. Where the program's RAM lies in the run's memory (a process in a
@@ -282,6 +284,14 @@ flowchart TB
   read them back from the device (`readBlocks`, the caller waiting as for `glReadPixels`), and a
   `glCompressedTexSubImage2D` rectangle goes up as blocks of its own (`blockWrites`). ASTC
   transcoded from DXT1 keeps them: it would not read back as the program's blocks.
+  A level asked for in an S3TC format and given whole as texels (`glTexImage2D`) is compressed on
+  the way up, as a driver does it: a compute pass (`webgpu/internal/block-encoder.js`) reads the
+  texels where the upload staged them and writes BC blocks into one small buffer, copied from
+  there into the texture; from then on it is a level whose blocks the device alone holds. Its
+  blocks are the ones `media/internal/s3tc.js` makes, byte for byte
+  (`tools/gates/block-encoder-gate.mjs`). A texture stays texels where the device takes no BC, its
+  base is no whole number of blocks or it makes its own levels, and goes back to texels, for good,
+  once one of its levels is written in part or drawn into (decision A348).
   An S3TC level a device takes decoded (a base level of no whole blocks, levels a draw makes,
   texels written into it) or a read decodes goes into one room the context holds there and
   reuses (`decodeInRoom`), not into memory made for each level; a level made with no data
@@ -389,7 +399,9 @@ flowchart TB
   merged with the words they lie in at the frame's end (`mergeBehind`). What the program maps lies
   in its memory: a dynamic texture goes up from there, a dynamic buffer through the backend's copy,
   the one kept of it, so that a ring's many maps go up as one write. Kept are constant buffers and an
-  indirect draw's arguments (`keptBuffer`), staging resources where they are drawn, the textures the GPU holds in another
+  indirect draw's arguments (`keptBuffer`), staging resources the program reads where they are
+  drawn - one it only writes stays where it writes it (`lent`): a copy out of it lends its box, and
+  a map waits, or answers DXGI_ERROR_WAS_STILL_DRAWING, until the copies made of it are read -, the textures the GPU holds in another
   format than the program's, those of a depth buffer's typeless families, and multisampled ones. A
   device recorded for the graphics worker holds of all these the constant buffers and arguments the
   program does not map; a staging resource copied into out of the GPU's is mapped through the
@@ -441,6 +453,12 @@ flowchart TB
   last read names them by their address instead (`playRing`, `kept-ranges.js` `stillAt`): the
   renderer keeps that range, so a graphics worker is sent the copy once and the address after,
   until the program writes the indices again.
+  A program parameter given the four words it holds makes no record: the routine keeps in the
+  block what its records gave each, the environment's and the bound program's own
+  (`seam/routines/repeat.js`), and a write by any other road makes all of it unknown
+  (`GL_REPEATS`); `openglRepeats` in the report counts both.
+  A function that answers nothing and is still the host's says why in
+  `opengl/host-calls.test.js`, which fails for one that does not.
   A run of the ring goes to the worker as one `commands`
   call: its records in pieces, each draw by address a piece of its own, marked kept (its
   header and arguments only) or handed (the whole record). The pieces travel as one run of

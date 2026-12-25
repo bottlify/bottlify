@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { playedAtOnce } from './direct3d.js';
 import { sharedGuest } from './lending.fixture.js';
 import { WAIT } from './wire.js';
+import { liesIn } from '../../../system/buffer-now.js';
 
 /**
  * A played side that reads each batch's first dword and gives a batch back when told:
@@ -56,7 +57,7 @@ test('a call played where it is made is read where it was written, in the run\'s
         transport.called(WAIT.NONE, 'Test');
     }
     assert.deepEqual(watched.read.map(one=>one.first), Array.from({ length: 50 }, (_, n)=>n));
-    assert.ok(watched.read.every(one=>one.buffer === shared.run.memory.buffer),
+    assert.ok(watched.read.every(one=>liesIn(one, shared.run.memory)),
         'every batch in the ring of calls, placed in the run\'s memory');
 });
 

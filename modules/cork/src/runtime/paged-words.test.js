@@ -44,3 +44,20 @@ test('a table\'s pages are placed in the run, zeros, and given back', async()=>{
     again.release();
     run.close();
 });
+
+test('the pages of a table that grew with its memory are viewed through one buffer', async()=>{
+    const run = await createMemory({ memory: { hot: 64 << 20 } });
+    const table = createPagedWords(/** @type {any} */ (run));
+    for (let n = 0; n < 12; n++)
+    {
+        // The memory grows between two pages of it, as a program takes more.
+        run.place(2 << 20);
+        table.add();
+        table.pages[n][7] = n + 1;
+    }
+    assert.equal(new Set(table.pages.map(page=>page.buffer)).size, 1);
+    assert.deepEqual(table.pages.map(page=>page[7]), Array.from({ length: 12 }, (_, n)=>n + 1));
+    table.release();
+    assert.equal(run.figures().places.small.used, 0, 'every page given back');
+    run.close();
+});

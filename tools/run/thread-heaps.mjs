@@ -87,7 +87,7 @@ async function start({ entry, bundle, args, memory, concurrency, fakeGpu, graphi
         const { openFrameClock } = await import(/** @type {any} */ ('/src/host/frame-clock.js'));
         return range ? openFrameClock(range).read(0, []) : 0;
     };
-    page.lost = async()=>(await app.log.recent({ limit: 400 }))
+    page.lost = async()=>(await app.log.recent(400))
         .filter((/** @type {any} */ record)=>/gpu|loss/.test(record.category))
         .map((/** @type {any} */ record)=>record.text);
 }

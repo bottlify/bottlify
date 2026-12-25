@@ -13,6 +13,7 @@ import { withMeshWork } from './mesh-work.js';
 import { declarationBytes, declaratorFromFvf } from './fvf.js';
 import { trackedRun } from '../../../system/byte-range.fixture.js';
 import { deviceRig } from './device.fixture.js';
+import { liesIn } from '../../../system/buffer-now.js';
 
 const D3DERR_INVALIDCALL = 0x8876086c;
 const NO = 0xffffffff;
@@ -183,7 +184,7 @@ test('OptimizeInplace with ATTRSORT sorts the faces by attribute, the vertices a
     /** @type {number[]} */
     const reads = [];
     r.host.guest.snapshot = (at, length, into)=>{
-        assert.equal(into?.buffer, run.memory.buffer);
+        assert.ok(into && liesIn(into, run.memory));
         reads.push(length);
         return snapshot(at, length, into);
     };
@@ -579,14 +580,14 @@ test('topology keeps only results through later calls and merges transitively at
         assert.equal(await withMeshWork(r.host.guest, async work=>{
             const exact = pointRepsFromPositions(points, 0, work);
             assert.deepEqual([...exact], [0, 1, 0, 3, 0, 5]);
-            assert.equal(exact.buffer, run.memory.buffer);
+            assert.ok(liesIn(exact, run.memory));
             assert.equal(run.count(), 1);
             const near = pointRepsFromPositions({ length: points.length,
                 get: (i, axis)=>points[i][axis] }, 1, work);
             assert.deepEqual([...near], [0, 0, 0, 0, 0, 0]);
             const adjacent = adjacencyFromPointReps([0, 1, 3, 1, 2, 5], exact, work);
             assert.deepEqual([...adjacent], [1, NO, NO, 0, NO, NO]);
-            assert.equal(adjacent.buffer, run.memory.buffer);
+            assert.ok(liesIn(adjacent, run.memory));
             assert.equal(run.count(), 3);
             return 0;
         }), 0);

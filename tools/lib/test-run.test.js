@@ -244,3 +244,18 @@ test('two runs at once over one status file each answer for their own tests', as
         rmSync(dir, { recursive: true, force: true });
     }
 });
+
+test('a failure whose cause has no prototype is said, and the run goes on', async()=>{
+    const { default: progress } = await import('./test-progress.mjs');
+    // As one arrives from a test's process that was handed a value no class of which it knows.
+    const cause = Object.assign(Object.create(null), { code: 'ERR_ASSERTION', actual: 1 });
+    const said = [];
+    for await (const text of progress((async function* (){
+        yield { type: 'test:complete', data: { name: 'one', file: '/a.test.js', line: 3, nesting: 0,
+            details: { passed: false, error: { cause } } } };
+    })()))
+    {
+        said.push(text);
+    }
+    assert.match(said.join(''), /FAIL .*a\.test\.js:3 one - .*(null prototype|ERR_ASSERTION)/);
+});
