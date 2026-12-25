@@ -47,9 +47,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createMemory } from '@bottlify/cellar';
+import { GL } from './constants.js';
 import { GL_BLOCK, SHADOW } from '../seam/block.js';
 import { TEB_GL_CONTEXT } from '../seam/routines/assemble.js';
-import { GL } from './constants.js';
 import * as cork from '../../../../../cork/src/index.js';
 import {
     DATA, ARRAYS, KEPT_INDICES, KEPT_COUNT, HDCS, SIDE, FORMAT, TEBS, WHOLE, u32, f, random, pair,
@@ -648,7 +648,10 @@ test('a routine that faults through a pointer has taken nothing of its ring', as
         ['glProgramEnvParameter4fvARB', [GL.VERTEX_PROGRAM_ARB, 0, gone - 8]],
         ['glBufferDataARB', [GL.ARRAY_BUFFER, 9000, gone - 5000, GL.STATIC_DRAW]],
         ['glBufferDataARB', [GL.ARRAY_BUFFER, 9000, hole + 0x800, GL.STATIC_DRAW]],
-        ['glDrawElements', [GL.TRIANGLES, 3000, GL.UNSIGNED_SHORT, gone - 5000]]]))
+        ['glDrawElements', [GL.TRIANGLES, 3000, GL.UNSIGNED_SHORT, gone - 5000]],
+        // Two arrays, of 2 KiB each.
+        ...[[gone, DATA[0]], [DATA[0], gone], [gone - 1024, DATA[0]], [DATA[0], gone - 1024],
+            [DATA[0], hole + 0xc00]].map(arrays=>['glPrioritizeTextures', [512, ...arrays]])]))
     {
         const head = word(block + SHADOW.COMMAND_HEAD);
         const slice = processor.start(name, args, 0, 4000);

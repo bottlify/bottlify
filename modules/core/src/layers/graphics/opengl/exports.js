@@ -2293,8 +2293,9 @@ export function createOpengl(services){
             return all;
         }),
         glPrioritizeTextures: ([count, list, priorities])=>answer(
-            current()?.glPrioritizeTextures(
-                readTyped('ui', list, count | 0), readTyped('f', priorities, count | 0))),
+            (count | 0) < 0 ? current()?.glPrioritizeTextures(null, null)
+                : current()?.glPrioritizeTextures(readTyped('ui', list, count | 0),
+                    readTyped('f', priorities, count | 0))),
         glTexImage2D: a=>answer(current()?.glTexImage2D(
             a[0] >>> 0, a[1] | 0, a[2] | 0, a[3] | 0, a[4] | 0, a[5] | 0, a[6] >>> 0, a[7] >>> 0,
             wholeAddress(a[8]))),
