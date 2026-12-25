@@ -81,5 +81,5 @@ test('a number the run has no room for is not kept, nor waited for', ()=>{
     assert.equal(queue.add(5), false);
     assert.equal(queue.size, 0);
     assert.equal(queue.shift(), 0);
-    assert.deepEqual(asked.map(({ wait })=>wait), [false]);
+    assert.deepEqual(asked, [{ wait: false }]);
 });

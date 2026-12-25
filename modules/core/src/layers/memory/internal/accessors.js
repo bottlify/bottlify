@@ -145,9 +145,6 @@ function findByte(wanted, offset, bytes, from = 0, length = bytes.length){
 }
 
 /**
- * By a loop, not a view's `indexOf`: 16 bytes take 28 ns against 63 in V8 and 18 against 93 in
- * WebKit, and 4 KB, which few calls read, 5.2 us against 2.4 and 4.4 against 1.3.
- *
  * @param {number} found @param {number} offset @param {Uint8Array} bytes
  * @param {number} [from] @param {number} [length]
  */

@@ -167,7 +167,6 @@ export function createMemoryModule(){
                 },
             });
             machine.onHeldPage?.((/** @type {number} */ address)=>holds.faulted(address));
-            machine.onRoomWait?.(()=>holds.readsOut());
             // A host write where an arena holds nothing: the pointer was the program's.
             machine.onUnbacked?.((/** @type {number} */ address, /** @type {number} */ end)=>{
                 const region = state.regions.find(address);

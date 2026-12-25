@@ -23,7 +23,7 @@ const SHAPE = { capacity: 16 << 10, stash: 4096 };
  * @param {Run} run @param {Link} graphics @param {number} id
  */
 export async function placeGraphicsClient(run, graphics, id){
-    const at = run.place(linkBytes(SHAPE), { name: 'link' });
+    const at = run.place(linkBytes(SHAPE));
     try
     {
         createLinkMemory({ ...SHAPE, memory: run.memory, at });

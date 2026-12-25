@@ -63,7 +63,7 @@ function startClock(device, run){
         ...Array.from({ length: TIMED_PASSES }, (_, i)=>`ns${i}`)] };
     // The device opens before the backend cache and outlives its rooms.
     // A diagnostic must never wait for memory the program needs.
-    const base = run.place(tableBytes(shape), { wait: false, name: 'gpu' });
+    const base = run.place(tableBytes(shape), { wait: false });
     if (base < 0)
     {
         return null;

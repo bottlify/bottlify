@@ -318,7 +318,7 @@ function capturePage(page, count, old, run){
         changed ||= old[i] !== value;
         if (changed && (nonzero || value))
         {
-            const at = run.place(count, { name: 'image' });
+            const at = run.place(count);
             try
             {
                 const own = new Uint8Array(bufferReaching(run.memory, at + count), at, count);

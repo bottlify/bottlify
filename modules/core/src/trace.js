@@ -104,11 +104,6 @@ export function describeAddress({ memory, bridge }, address){
         : `${hex(at)} ${region.name}+${offset}`;
 }
 
-/** What a report says of a page that was not brought back for it. */
-const NOT_READ = 'not read: its page is not in memory';
-/** @param {unknown} e  what a read threw */
-const isAway = e=>/** @type {any} */ (e)?.name === 'NotInMemory';
-
 /**
  * The bytes at an address, as hexadecimal and as text, or null if unreadable.
  *
@@ -124,7 +119,8 @@ export function peekBytes({ memory }, address, length = PEEK_BYTES){
         bytes = memory.window(address >>> 0, length);
     }
     catch (e){
-        return isAway(e) ? [NOT_READ] : null;
+        void e;
+        return null;
     }
     const lines = [];
     for (let at = 0; at < bytes.length; at += 16)
@@ -266,14 +262,8 @@ function walkStack(sources, esp, ebp, top = Infinity){
             value = memory.readU32(at);
         }
         catch (e){
-            if (!isAway(e))
-            {
-                break;
-            }
-            scanned.push(`  ${hex(at)}: ${NOT_READ}`);
-            // On past its frame.
-            at = Math.floor(at / 0x10000) * 0x10000 + 0xfffc;
-            continue;
+            void e;
+            break;
         }
         if (value !== repeated && isCode(sources, value) && followsCall(sources, value))
         {
@@ -296,18 +286,16 @@ function walkStack(sources, esp, ebp, top = Infinity){
 }
 
 /**
- * Captures everything worth knowing about a failure, as data. Never throws, as a diagnostic that
- * fails then takes the diagnosis with it: what could not be read is absent. Nor does it wait: it
- * reads what is in memory (the cpu layer's `look`), and says what is not.
+ * Captures everything worth knowing about a failure, as data.
+ *
+ * Never throws: a trace is taken when something has already gone wrong, and a
+ * diagnostic that fails at that moment takes the diagnosis with it. Whatever
+ * could not be read is simply absent.
  *
  * @param {TraceSources} sources
  * @returns {any}
  */
-export const captureTrace = sources=>(sources.cpu.look ? sources.cpu.look(()=>captured(sources))
-    : captured(sources));
-
-/** @param {TraceSources} sources @returns {any} */
-function captured(sources){
+export function captureTrace(sources){
     const { cpu, kernel, bridge } = sources;
     const fault = sources.fault ?? null;
     const trace = /** @type {any} */ ({});

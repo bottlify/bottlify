@@ -182,52 +182,6 @@ test('with concurrency a program parked in a message box is sent the page\'s key
             'the box answered its default, Yes (IDYES)');
     });
 
-test('after dispose() every call answers for what the page still has, or says disposed',
-    { timeout: 60_000 }, async()=>{
-        const app = /** @type {any} */ (await createApp({ host: 'thread',
-            executable: programOf(32, [{ call: 'CreateFileA', into: 'file',
-                with: [{ text: 'C:\\saved.bin' }, 0x40000000, 0, 0, 2, 0, 0] },
-            { call: 'WriteFile', with: [{ of: 'file' }, { to: 'done' }, 4, { to: 'done' }, 0] },
-            { call: 'CloseHandle', with: [{ of: 'file' }] }]) }));
-        assert.equal(await app.run({ timeoutMs: 30_000 }), 0);
-        assert.equal((await app.files.read('C:\\saved.bin'))?.length, 4);
-        await app.dispose();
-        /** What a call answers of the page's own, with nothing asked of the engine. */
-        const answers = new Set(['on', 'dispose', 'traffic', 'frames', 'attachLog', 'detachLog',
-            'log.areas', 'log.memory', 'input.detach', 'input.send', 'input.poll', 'input.route',
-            'input.showKeyboard', 'input.hideKeyboard', 'input.keyboardShown', 'session.export',
-            'registry', 'systemLibraries', 'session.links', 'session.directories']);
-        /** @type {Record<string, any[]>} */
-        const given = { on: ['exit', ()=>{}], attachLog: [()=>{}], detachLog: [()=>{}],
-            'files.read': ['C:\\saved.bin'], 'files.list': ['C:\\'],
-            'log.setLevel': ['call.cpu', 'info'], 'log.setDefaultLevel': ['info'],
-            'input.send': [{ kind: 'key', code: 'KeyA', down: true }] };
-        const calls = Object.entries(app).flatMap(([name, value])=>typeof value === 'function'
-            ? [[name, value]] : value && typeof value === 'object' && name !== 'canvas'
-                ? Object.entries(value).filter(([, inner])=>typeof inner === 'function')
-                    .map(([inner, call])=>[`${name}.${inner}`, call]) : []);
-        assert.ok(calls.length > 40, `${calls.length} calls looked at`);
-        for (const [name, call] of calls)
-        {
-            if (name === 'input.attach')
-            {
-                // Takes a canvas, and there is none here.
-                continue;
-            }
-            /** @type {any} */
-            let refused = null;
-            try
-            {
-                await call(...given[name] ?? []);
-            }
-            catch (e){
-                refused = e;
-            }
-            assert.equal(refused?.reason, answers.has(name) ? undefined : 'disposed',
-                `${name}: ${refused?.message ?? 'answered'}`);
-        }
-    });
-
 test('a view that follows a run reads the program\'s figures where they lie, however many'
     + ' processes run at once', { timeout: 120000 }, async t=>{
     for (const concurrency of /** @type {const} */ ([1, 2]))

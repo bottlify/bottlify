@@ -6,7 +6,6 @@
 
 import { gpuFacts } from './layers/graphics/webgpu/features.js';
 import { ByteRange, roomDenied } from './system/byte-range.js';
-import { Doing } from './system/doing.js';
 import { Walked } from './system/walked.js';
 import { createRunCursor, visibleCursor } from './cursor.js';
 import { createJsSampler } from './host/js-samples.js';
@@ -102,7 +101,7 @@ import { processMemories } from './process/memories.js';
 import { processSound } from './process/sound.js';
 import { classServers } from './process/servers.js';
 import { CLOCK_CREDIT_CAP_MS } from './system/guest-time.js';
-import { IDLE_LOOK_MS, runDeadlines } from './process/run-waits.js';
+import { IDLE_LOOK_MS, parkedCallers, runDeadlines } from './process/run-waits.js';
 import {
     ENGINE_CODE_BYTES, FIRST_PROCESS_ID, LONG_SPACE, STOPPED_CODE, isVirtual,
 } from './process/process-layout.js';
@@ -2044,9 +2043,7 @@ async function buildApp(options){
 
     // A call that is waiting -- a message loop with an empty queue -- is let go
     // once per scheduler turn to look again.
-    // `asking`: how many there were as this turn let them look, at `looked` in guest time.
-    /** @type {{ value: (() => void)[], asking: number, looked: Float64Array }} */
-    const idlers = { value: [], asking: 0, looked: new Float64Array([-Infinity]) };
+    const idlers = parkedCallers();
 
     /**
      * What the program is told its display is. Mutable: a program that creates
@@ -2294,7 +2291,7 @@ async function buildApp(options){
         cpu: ()=>cpu,
         exportOf: ()=>exportOf,
         filesystem: ()=>filesystem,
-        idlers: ()=>idlers.value,
+        idlers,
         imageInformation: ()=>imageInformation,
         journal: ()=>journal,
         kernel: ()=>kernel,
@@ -2390,8 +2387,7 @@ async function buildApp(options){
     blocks = options.system?.bundle
         ?? await mountBundle({ options, events, translationStore,
             home: /** @type {any} */ (options.cache).home,
-            framesOf: ()=>recordFramesOf(options.cork),
-            work: { begins: ()=>cpu.does(Doing.BUNDLE), ends: cpu.goesOn } });
+            framesOf: ()=>recordFramesOf(options.cork) });
     if (options.system && blocks)
     {
         options.system.bundle = blocks;
@@ -3507,7 +3503,7 @@ async function buildApp(options){
     kernel.othersRunningWith?.(()=>options.othersRunning?.() ?? false);
     // Callers parked on the guest's own queue are suspended calls too, answered
     // at the look each turn gives them.
-    kernel.hostAnsweringWith?.(()=>bridge.waitingOnHost() > idlers.value.length);
+    kernel.hostAnsweringWith?.(()=>bridge.waitingOnHost() > idlers.parked);
 
     /** The run's turn of this thread's event loop (`createApp`). */
     const breathe = /** @type {() => Promise<void>} */ (options.turn);
@@ -3675,14 +3671,13 @@ const journalOf = tables=>tables.find(table=>table.name === 'system-log')
  * life: a word per drive letter, raised by every change to the drive, and the
  * sharing every open is settled against (`volume-link.js`).
  *
- * @param {{ memory: WebAssembly.Memory,
- *     place: (bytes: number, options?: { name?: string }) => number,
+ * @param {{ memory: WebAssembly.Memory, place: (bytes: number) => number,
  *     identity: import('@bottlify/cellar').Identity }} run
  * @returns {{ revisions: Int32Array, sharing: any, sharingMemory: Int32Array }}
  */
 function volumeMemory(run){
     const sharingMemory = createSharingMemory(run);
-    const revisionsAt = run.place(26 * 4, { name: 'drives' });
+    const revisionsAt = run.place(26 * 4);
     const revisions = new Int32Array(bufferReaching(run.memory, revisionsAt + 26 * 4),
         revisionsAt, 26).fill(0);
     return { revisions,
@@ -3751,19 +3746,6 @@ export function flatBytesOf(hot, byLength = runsJavaScriptCore()){
         ? GUEST_SPACE : 0;
 }
 
-/** What the run's cache keeps of a bottle a program fills: Doom 3 has 1.5 MB of translations live
- * in its level, and the index and the segments' rounding take as much again. */
-const CACHE_FLOOR = 4 << 20;
-
-/**
- * The bytes of a bottle of `hot` no program is given, the cache's: none where there is no disk
- * for what the program is given past its RAM, as they would be taken from its limit.
- *
- * @param {number} hot @param {boolean} disk
- */
-export const cacheFloorOf = (hot, disk)=>(disk
-    ? Math.min(CACHE_FLOOR, Math.floor(hot / 64 / 65536) * 65536) : 0);
-
 /** The threads one run names at once in its memory's identities: every worker, with room. */
 const RUN_THREADS = 256;
 
@@ -3786,8 +3768,7 @@ export async function runMemoryOf(options){
     // Named, it is had on any engine.
     const flat = options.cork?.config?.flatSpace;
     const window = flat === false ? 0 : flatBytesOf(hot, flat === true ? false : undefined);
-    const run = await createMemory({ memory: { hot, window, cacheFloor: cacheFloorOf(hot, disk) },
-        threads: RUN_THREADS,
+    const run = await createMemory({ memory: { hot, window }, threads: RUN_THREADS,
         diskRoom: disk ? undefined : 0, watchLeft: options.watchLeft === true });
     markGuest(noteBuffer({ layer: 'cpu', purpose: 'guest memory', kind: 'guest' }, run.memory));
     return run;
@@ -3993,7 +3974,7 @@ async function startApp(options, onFailure){
     // memory and that turn - the page's link, the pacing - is made once, for every
     // machine of the run on this thread (`onRunMemory`).
     const turnBell = openDoorbell(createDoorbell({ memory: run.memory,
-        at: run.place(doorbellBytes(), { name: 'turn' }) }));
+        at: run.place(doorbellBytes()) }));
     // Only settlement matters. Mapping the wake reason to void costs another promise per turn.
     const turn = /** @type {() => Promise<void>} */ (turnBell.turn);
     const nap = napOn(turnBell);

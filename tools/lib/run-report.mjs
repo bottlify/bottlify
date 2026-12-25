@@ -1051,29 +1051,6 @@ export function describeRun({ runHomes, runLeft }){
 }
 
 /**
- * The frames away from their homes now and who holds those (Cellar's `away`), the most first:
- * null for a process with no homes, undefined from a build that did not count.
- *
- * @param {any} layers  a run's layer diagnostics
- */
-export function describeAway(layers){
-    const metrics = (layers ?? []).find((/** @type {any} */ layer)=>layer.name === 'cpu')?.metrics;
-    const away = metrics?.frames === null ? null : metrics?.frames?.away;
-    if (!away)
-    {
-        return `homes: ${away === null ? 'the process has none' : 'not measured'}`;
-    }
-    const { frames, cache, taken, free, names } = away;
-    const { '': unnamed = 0, ...named } = names;
-    const held = Object.entries({ ...named, frames, cache, 'placed with no name': unnamed, taken })
-        .filter(([, pages])=>pages > 0).sort(([, a], [, b])=>b - a);
-    const all = held.reduce((sum, [, pages])=>sum + pages, free);
-    return `homes: ${all} frames away`
-        + (held.length ? `, theirs held by ${held.map(one=>one.join(' ')).join(', ')}` : '')
-        + (free > 0 ? `; ${free} free` : '');
-}
-
-/**
  * A run can cross kinds. Backing counts include pages since evicted.
  * @param {any} runs @param {any} [backing]
  */
@@ -1191,52 +1168,4 @@ export function describeNoRoom(said, { memory, machine }){
         machine > 0 && machine < ram
             ? `--machine MB, all its processes and its cache together (now ${machine})`
             : `--memory MB, the RAM they all lie in (now ${ram})`}`;
-}
-
-/** How many kinds of a list are named, the rest told as one. */
-const KINDS_NAMED = 8;
-
-/**
- * What an executor waited long for (`longAnswers` in its account): each host call or other ask
- * with how often, how long in all and at most, and how far apart the last of them began.
- *
- * @param {{ rows: { what: string | number, count: number, ms: number, most: number }[],
- *     during: { what: string | number, count: number, ms: number, most: number }[],
- *     recent: { at: number, ms: number, what: string | number, during: string | number }[] }
- *     | null | undefined} answers
- * @returns {string[]}
- */
-export function describeLongAnswers(answers){
-    if (!answers)
-    {
-        return ['waited long for: not measured'];
-    }
-    const { rows, during, recent } = answers;
-    if (rows.length === 0)
-    {
-        return ['waited longer than 5 ms for: nothing'];
-    }
-    const sum = (/** @type {'count' | 'ms'} */ of, /** @type {typeof rows} */ from)=>
-        from.reduce((all, row)=>all + row[of], 0);
-    const told = (/** @type {typeof rows} */ from)=>{
-        const rest = from.slice(KINDS_NAMED);
-        return `${from.slice(0, KINDS_NAMED).map(row=>`${row.what} x${row.count} ${
-            row.ms.toFixed(0)} ms, ${row.most.toFixed(1)} at most`).join('; ')}${
-            rest.length === 0 ? '' : `; ${rest.length} more kinds x${sum('count', rest)} ${
-                sum('ms', rest).toFixed(0)} ms`}`;
-    };
-    const lines = [`waited longer than 5 ms for: ${sum('count', rows)} asks, ${
-        sum('ms', rows).toFixed(0)} ms: ${told(rows)}`,
-    `the process's executor was then at: ${told(during)}`];
-    const apart = recent.slice(1).map((one, k)=>one.at - recent[k].at)
-        .sort((one, two)=>one - two);
-    if (apart.length > 0)
-    {
-        const at = (/** @type {number} */ share)=>
-            apart[Math.floor((apart.length - 1) * share)].toFixed(0);
-        lines.push(`the last ${recent.length} of them began ${at(0.5)} ms apart, the middle`
-            + ` half ${at(0.25)} to ${at(0.75)}: ${recent.slice(-6).map(one=>
-                `${one.what} ${one.ms.toFixed(1)} (${one.during})`).join(', ')}`);
-    }
-    return lines;
 }

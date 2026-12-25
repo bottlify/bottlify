@@ -97,7 +97,7 @@ export const WINDOW_CELLS = Object.freeze({ foreground: 0, focus: 1, capture: 2,
  * Placed for the lifetime of a run.
  *
  * @param {{ memory: WebAssembly.Memory | SharedArrayBuffer,
- *     place: (bytes: number, options?: { name?: string }) => number }} run
+ *     place: (bytes: number) => number }} run
  * @returns {WindowCells}
  */
 export const windowCells = run=>placeWords(run, WINDOW_CELLS.length);

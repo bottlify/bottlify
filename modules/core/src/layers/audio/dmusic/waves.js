@@ -123,14 +123,14 @@ export class WaveStore {
         {
             throw new RangeError('DirectMusic: no run memory for a wave');
         }
-        const at = run.place(bytes, { name: 'dmusic' });
+        const at = run.place(bytes);
         try
         {
             const samples = new Uint8Array(bufferReaching(run.memory, at + bytes), at, bytes);
             if (frames)
             {
                 const scratch = new ByteRange(run);
-                const stateAt = run.place(LAYER3_STATE_BYTES, { name: 'dmusic' });
+                const stateAt = run.place(LAYER3_STATE_BYTES);
                 try
                 {
                     const buffer = bufferReaching(run.memory, stateAt + LAYER3_STATE_BYTES);

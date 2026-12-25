@@ -426,14 +426,7 @@ Reading it:
   slept. `answers by wait`: those waits counted by how long the answer took; a
   look before the sleep (`lookFor` in the cpu layer: 1 ms while the host has
   a core free, 0.05 ms when it has none) catches the counts up to its length, and
-  every sleep it misses costs a wake on both sides. `waited longer than 5 ms for`: the longer
-  ones by what was asked - a host call by its name, `a held page`, `a fault`, a frame put out or
-  brought back, or an ask of the process by its method (`room`: pages of the run's) - and how
-  far apart the last 32 began: a steady beat among them is a timer's. Under it, what the
-  process's executor was at as they were asked, which is who kept them waiting: a host call of
-  its own thread, code being made (whoever asked: a turn, a timer, a worker's answer), the
-  bundle's bytes checked as they came, the program's code (a routine no ask is let into:
-  `asksPutOff` in the kernel's line), its event loop, asleep.
+  every sleep it misses costs a wake on both sides.
 
 ### Finding a writer
 

@@ -30,7 +30,6 @@
 import { entrySlotsOf } from './entry-slots.js';
 import { liesIn } from '../../../system/buffer-now.js';
 import { CLOCK_CREDIT_CAP_MS, countForward, MACHINE_MS, UPTIME_MS } from '../../../system/guest-time.js';
-import { Doing } from '../../../system/doing.js';
 import { writeMade } from '../../../system/port.js';
 import { ACCOUNT_UNIT, FRAME_CHECK, FRAME_ENTRY_BITS, FRAME_OUT, FRAME_SEAM, FRAME_TRIMMED,
     framesBytes, isUnmapped, mapFrame,
@@ -222,15 +221,6 @@ const hex = (value, width = 8)=>(value >>> 0).toString(16).padStart(width, '0');
  * @type {WeakMap<WebAssembly.Memory, Set<import('@bottlify/cellar').Frames>>}
  */
 const spacesHere = new WeakMap();
-
-/** A read for a report (`look`) of a page that is on the disk, or never filled. */
-export class NotInMemory extends Error {
-    /** @param {number} address */
-    constructor(address){
-        super(`0x${address.toString(16)} is not in memory`);
-        this.name = 'NotInMemory';
-    }
-}
 
 /**
  * One ask of `call` (a `map`, `source` or `fault` of a space's frames) for Cellar's
@@ -484,9 +474,6 @@ export const reaching = (memory, end)=>bufferReaching(memory, end);
  *     `translation`. A grow the machine cannot cover, once its keeper let cold bodies go for
  *     it (`memoryRoom`), is refused as one past the ceiling is, and said (`onMemoryRefused`).
  *     A test's: `testAccount` (`cpu/testing.fixture.js`).
- * @property {(kind: number) => number} [does]  The process's own: says to the other executors what
- *     this thread is at (`Doing`), and answers what it was.
- * @property {(was: number) => void} [goesOn]  Says it is at that again.
  * @property {((bytes: number) => boolean) | null} [memoryRoom]  Room made in the machine's
  *     account for `bytes` more (the run's cache's keeper, here or across the link; an executor's,
  *     across its link to the process)
@@ -1066,7 +1053,7 @@ export function createCorkHost(config){
             machineBudget.give(bytes);
             return null;
         }
-        from.placed(run.page, executorPages, from.named('tables'));
+        from.placed(run.page, executorPages);
         return { at: run.page * 65536, cleared: run.given.length === 0 };
     };
     /** Gives an executor's pages back, its worker past its last write. @param {number} index */
@@ -1294,18 +1281,15 @@ export function createCorkHost(config){
         while (faultIn(frame));
         throw noPage(address);
     };
-    /** Whether what is read now is for a report, of what is in memory alone (`look`). */
-    let looking = false;
     /**
      * The refused access of a frame that does not come back. The frame table does not say
      * whether the host meant to write: told as a read.
      *
      * @param {number} address
      */
-    const noPage = address=>looking ? new NotInMemory(address)
-        : Object.assign(new Error(`cpu: no page at 0x${address.toString(16)}`),
-            { vector: PAGE_FAULT, address, code: 'GUEST_ACCESS', length: 1, mode: 'read',
-                ...inPageAt(address) });
+    const noPage = address=>Object.assign(new Error(`cpu: no page at 0x${address.toString(16)}`),
+        { vector: PAGE_FAULT, address, code: 'GUEST_ACCESS', length: 1, mode: 'read',
+            ...inPageAt(address) });
     /** Whether frame `frame` is paged out, trimmed or not filled yet. @param {number} frame */
     const isAway = frame=>frames !== null && (ramWords[entryWord(frame)] & FRAME_AWAY) !== 0;
     /** A space's memory: every frame of it given its own place in the run's memory. */
@@ -1537,22 +1521,6 @@ export function createCorkHost(config){
         return answer === 'later' && fillsLater !== fills ? 'filling' : answer;
     };
     /**
-     * Whether pages of the run are out to another thread that reads them. Pinned till this one,
-     * which nobody else does it for, sees them read: so it is asked at every look of a wait.
-     */
-    const readsOut = ()=>roomWaitHandler?.() === true;
-    /**
-     * `askedOf` at a look of a wait: where no frame may go but for reads that are out, one may.
-     *
-     * @template {string} Answer
-     * @param {() => Answer} call
-     */
-    const askedAnew = call=>{
-        const out = readsOut();
-        const answer = askedOf(call);
-        return out && answer === 'failed' ? /** @type {Answer} */ ('later') : answer;
-    };
-    /**
      * `call` of the space's frames, `later` for want of pages, asked again through the run's one
      * way to room (Cellar's `withRoom`), outside the section: its answer, or the refusal's words
      * where no page came. `filling` ends the wait at once: no page brings a source's bytes, and
@@ -1571,7 +1539,7 @@ export function createCorkHost(config){
             {
                 return /** @type {Answer | 'filling'} */ (
                     /** @type {NonNullable<typeof spacePages>} */ (spacePages).withRoom(wanted,
-                        askRoom, roomRefused, ()=>askedAnew(call), here));
+                        askRoom, roomRefused, ()=>askedOf(call), here));
             }
             catch (e){
                 if (/** @type {any} */ (e)?.name !== 'RoomRefused')
@@ -1773,10 +1741,6 @@ export function createCorkHost(config){
      * @param {number} frame @param {boolean} [slice]
      */
     const faultIn = (frame, slice = false)=>{
-        if (looking)
-        {
-            return false;
-        }
         if (slice && frameLater)
         {
             // The access already waits for its frame outside this slice.
@@ -1797,7 +1761,7 @@ export function createCorkHost(config){
         for (let waited = false; ; waited = true)
         {
             let answer = faultOf(opened, frame);
-            if (answer === 'later' || (answer === 'failed' && readsOut()))
+            if (answer === 'later')
             {
                 const room = !slice || asksRoom(frame) ? roomFor(1, ()=>faultOf(opened, frame))
                     : { refused: 'none yet' };
@@ -3094,11 +3058,6 @@ export function createCorkHost(config){
      * @type {((address: number) => boolean) | null}
      */
     let heldPageHandler = null;
-    /**
-     * Who lets go of the pages another thread was lent and has read (`onRoomWait`).
-     * @type {(() => boolean) | null}
-     */
-    let roomWaitHandler = null;
     /** @type {((address: number, end: number) => void) | null} */
     let unbackedHandler = null;
     // V8 updates large counts in numeric fields without boxing each sum.
@@ -3477,12 +3436,8 @@ export function createCorkHost(config){
     let runLeft = null;
     /** What every runtime of this host is made with: the image's code block's, and the
      * one below 4 GiB of a space (`lowLayout`) with its own layout. */
-    const { does, goesOn: doesAgain } = config;
     const engineEnv = {
         writeWatch: trace?.report,
-        // Making code holds this thread however it was asked for: at a turn, by a timer of the
-        // translator's or as a worker's answer came.
-        ...does && doesAgain ? { work: { begins: ()=>does(Doing.FORM), ends: doesAgain } } : {},
         memory,
         layout: spaceRun === null ? layout : engine.inRun(layout, spaceRun),
         ...(features === undefined ? {} : { features }),
@@ -3588,11 +3543,8 @@ export function createCorkHost(config){
     /** An idle translator returns the same promise. One handler sees its answer.
      * @type {Promise<number> | undefined} */
     let observed;
-    const { does = ()=>0, goesOn: doesAgain = ()=>{} } = config;
     const formPending = ()=>{
-        const was = does(Doing.FORM);
         const batch = runtime.translatePending();
-        doesAgain(was);
         if (batch !== observed)
         {
             batch.catch(formingFailed);
@@ -5828,13 +5780,6 @@ export function createCorkHost(config){
                     low = page;
                 }
                 high = page + 1;
-                // The pin may have brought it back to another place than its home, memory short:
-                // marked held there it would be known for held no more, and never opened.
-                if (elsewhere(page >>> 4))
-                {
-                    success = false;
-                    break;
-                }
             }
             // Publish one contiguous hold at a time. On failure release
             // exactly this call's pins, including the unfinished span.
@@ -5901,15 +5846,6 @@ export function createCorkHost(config){
          */
         onHeldPage(handler){
             heldPageHandler = handler;
-        },
-        /**
-         * Who is asked at each look of a wait for pages: sends what this thread lent another and
-         * had not sent, lets go of what was read, and says whether some is read still.
-         *
-         * @param {(() => boolean) | null} handler
-         */
-        onRoomWait(handler){
-            roomWaitHandler = handler;
         },
         /**
          * Who is told a host write reaches `[address, end)` of the space where nothing
@@ -6063,27 +5999,6 @@ export function createCorkHost(config){
                 placed(from);
             }
             return bound;
-        },
-        /**
-         * What `work` reads for a report: a page that is not in memory is not brought back nor
-         * room waited for, its read a `NotInMemory`. The program may have stopped for want of
-         * just that, and a report that waits for it is never read.
-         *
-         * @template T
-         * @param {() => T} work
-         * @returns {T}
-         */
-        look(work){
-            const before = looking;
-            looking = true;
-            try
-            {
-                return work();
-            }
-            finally
-            {
-                looking = before;
-            }
         },
         /**
          * A process answering a synchronous request may need to evict a

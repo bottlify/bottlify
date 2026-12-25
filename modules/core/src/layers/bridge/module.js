@@ -1015,7 +1015,6 @@ export function createBridgeModule(){
                         // is the record of where it came to rest.
                         stackAtRest: stackAtRest ?? state.parking.freeStackFor(runOn),
                         registers,
-                        inHand: runOn === frame?.thread || runOn === answeringFor,
                     });
                 },
 

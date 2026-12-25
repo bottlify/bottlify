@@ -26,8 +26,7 @@ const LOSSES = 3;
  * and closed once idle: a checksum or a browser's inflate on the engine's thread held it for
  * milliseconds a block, and with it every executor that waited for an answer.
  *
- * @param {{ memory: any,
- *     place: (bytes: number, options?: { name?: string }) => number, give: (at: number) => void,
+ * @param {{ memory: any, place: (bytes: number) => number, give: (at: number) => void,
  *     open?: typeof openWorker, idleMs?: number }} deps  `memory`: the run's; `place`: zeroed
  *     bytes of it for the words blocks are handed over by, while a worker is open
  */

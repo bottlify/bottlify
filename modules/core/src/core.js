@@ -109,26 +109,12 @@ export async function assembleModules(config = {}, modules = undefined){
         diagnostics(only = null, whole = false){
             return plan.filter(entry=>only === null || entry.module.name === only)
                 .map(entry=>{
-                    try
-                    {
-                        const { whole: rest, metrics = {}, ...table } = entry.module.diagnostics();
-                        const walked = whole && rest !== undefined ? rest() : {};
-                        // One the walk answers is not read twice: reading may ask another thread.
-                        const counted = Object.keys(metrics).filter(name=>!(name in walked));
-                        return { ...table, metrics: { ...Object.fromEntries(counted.map(name=>
-                            [name, metrics[name]])), ...walked } };
-                    }
-                    catch (e){
-                        // A report reads what is in memory (the cpu layer's `look`): one layer
-                        // that wanted more says so for itself, and the others are told whole.
-                        if (/** @type {any} */ (e)?.name !== 'NotInMemory')
-                        {
-                            throw e;
-                        }
-                        const { name, version } = entry.module;
-                        return { name, version, status: 'ready',
-                            issues: [`not read: ${/** @type {Error} */ (e).message}`] };
-                    }
+                    const { whole: rest, metrics = {}, ...table } = entry.module.diagnostics();
+                    const walked = whole && rest !== undefined ? rest() : {};
+                    // One the walk answers is not read twice: reading may ask another thread.
+                    const counted = Object.keys(metrics).filter(name=>!(name in walked));
+                    return { ...table, metrics: { ...Object.fromEntries(counted.map(name=>
+                        [name, metrics[name]])), ...walked } };
                 });
         },
         dispose(){

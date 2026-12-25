@@ -41,12 +41,11 @@ const timeOf = record=>record.getFloat64(0, true);
 /**
  * A run's clock to tick, placed in its memory for the run's life.
  *
- * @param {{ memory: WebAssembly.Memory,
- *     place: (bytes: number, options?: { name?: string }) => number }} run
+ * @param {{ memory: WebAssembly.Memory, place: (bytes: number) => number }} run
  */
 export function createFrameClock(run){
     const length = journalBytes(SHAPE);
-    const place = run.place(length, { name: 'clock' });
+    const place = run.place(length);
     const journal = openJournal(createJournalMemory({ ...SHAPE, memory: run.memory,
         at: place }));
     return {

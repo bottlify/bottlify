@@ -32,8 +32,6 @@ import { runtimeSettings } from './settings.js';
 import { sharedStoreOf } from './shared-modules.js';
 
 /** @typedef {import('../../../core/src/layers/cpu/engine.js').EngineEnv} EngineEnv */
-/** Nobody asked what holds the thread (`work`). */
-const NOT_TOLD = Object.freeze({ begins: ()=>0, ends: ()=>{} });
 
 /** @type {Function | null} */
 let noTier = null;
@@ -62,7 +60,7 @@ function noTierEntry(){
  * @param {EngineEnv & { features?: ReturnType<typeof probeFeatures> }} env
  */
 export function baseState({ memory, layout, sharedLayout = undefined, config = {},
-    read, imports, features, now: nowMs = ()=>performance.now(), work = NOT_TOLD })
+    read, imports, features, now: nowMs = ()=>performance.now() })
 {
     const ramOf = memory;
     // A code block's (`codeBase`): the translator's addresses are offsets in it, the host's,
@@ -236,7 +234,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
      * the other runtimes of its thread handed it, or null where none would take
      * them (`sharedStoreOf`). */
     const sharesStore = sharedStoreOf(settings.store ?? null);
-    return { work, memory, layout, sharedLayout, config, imports, features, nowMs, ramOf, codeBase,
+    return { memory, layout, sharedLayout, config, imports, features, nowMs, ramOf, codeBase,
         read, settings, cacheVersion, clock, formOptions, formHere, leaveOut, found,
         emitLayout, rangeParam, baseGlobals, sharedMemory, codeShared, pages, codePages,
         table, resumable, entries, facts, view, guestBytes, counterWord, profiling,

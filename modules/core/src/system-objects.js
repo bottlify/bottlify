@@ -273,7 +273,7 @@ export function objectHandlers({ table, run, wake, processes }){
 
             /** `LENT_WORDS` more words for the link's waits: the first's index. */
             lend(){
-                const at = run.place(LENT_WORDS * 4, { name: 'kernel' });
+                const at = run.place(LENT_WORDS * 4);
                 ours().lent.push(at);
                 return at / 4;
             },

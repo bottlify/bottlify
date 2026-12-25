@@ -8,8 +8,6 @@
  * whole-views - views of whole buffers, one a buffer for as long as the buffer lives: for code
  * that is handed bytes and reads them wider, many times a frame. By buffer and not the last one
  * alone, as a run's memory has several, and what is read and written lie on two of them by turns.
- * The buffer is the caller's, and its view goes with it, as a key held weakly goes. A table that
- * lives long in a run's memory keeps its place instead, read through Cellar's `viewsTo`.
  */
 
 /**

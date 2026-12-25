@@ -85,22 +85,3 @@ test('a dispose that throws leaves the others disposed and rejects with every ca
         && error.errors.length === 2 && error.errors[0] === ec && error.errors[1] === eb);
     assert.deepEqual(log, ['dispose c', 'dispose b', 'dispose a']);
 });
-
-test('a layer whose table wants what is not in memory says so, the others are whole', async()=>{
-    const wants = Object.assign(new Error('0x1000 is not in memory'), { name: 'NotInMemory' });
-    const modules = chain([]);
-    modules[1].diagnostics = ()=>{
-        throw wants;
-    };
-    modules[2].diagnostics = ()=>/** @type {any} */ ({ name: 'c', status: 'ready',
-        metrics: { count: 3 } });
-    const core = await assembleModules({}, modules);
-    const tables = core.diagnostics();
-    assert.deepEqual(tables.map(({ name, issues })=>[name, issues]),
-        [['a', undefined], ['b', [`not read: ${wants.message}`]], ['c', undefined]]);
-    assert.equal(tables[2].metrics?.count, 3);
-    modules[1].diagnostics = ()=>{
-        throw new TypeError('a mistake of ours');
-    };
-    assert.throws(()=>core.diagnostics(), TypeError, 'any other failure is one');
-});

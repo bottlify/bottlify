@@ -172,7 +172,7 @@ class Form {
 
 const FORMS = { 32: new Form(32), 64: new Form(64) };
 /** The form of a program's record, by what its host was made as. @param {{ bits?: number }} config */
-export const formOf = ({ bits })=>FORMS[bits === 64 ? 64 : 32];
+const formOf = ({ bits })=>FORMS[bits === 64 ? 64 : 32];
 
 /**
  * The stacks of the threads that stopped, which a sum leaves out: a routine the translator

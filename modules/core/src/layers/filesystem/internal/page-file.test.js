@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { NoRoom, grainsOf } from '@bottlify/cellar';
+import { grainsOf } from '@bottlify/cellar';
 import { PIECE_SIZE, SMALLEST_PIECE, bytesOf } from './memory-store.js';
 import { createMemoryStore } from './memory-store.fixture.js';
 import { createPageFile, createPageFileStore } from './page-file.js';
@@ -563,43 +563,6 @@ test('contents handed out keep their bytes, and are copied a piece at a time, no
     assert.equal(pageFile.diagnostics().copied, 1, 'released, nothing more is copied');
     assert.throws(()=>contents.paged.read(0, 1), /released/);
 });
-
-test('a cold piece refused room to come back is asked for again once a piece being written is put',
-    async()=>{
-        const { space } = await pieceSpace(cacheSpace);
-        let refusals = 0;
-        /** Whether the cache has none: until something held is put. */
-        let roomless = false;
-        const narrow = { ...space,
-            look: (/** @type {string} */ key)=>(roomless ? 'cold' : space.look(key)),
-            /** @type {typeof space.with} */
-            with(key, read, options){
-                if (roomless)
-                {
-                    refusals++;
-                    // As Cellar ends a wait for room, after a second.
-                    throw new NoRoom(key, PIECE_SIZE, 'held');
-                }
-                return space.with(key, read, options);
-            },
-            /** @type {typeof space.put} */
-            put(...body){
-                roomless = false;
-                return space.put(...body);
-            } };
-        /** @type {Error[]} */
-        const said = [];
-        const pageFile = createPageFile(narrow, { onFailure: error=>said.push(error) });
-        const store = createPageFileStore(pageFile);
-        store.write('first.bin', 0, new Uint8Array(PIECE_SIZE).fill(7));
-        // A whole piece is put at once, one written in part held.
-        store.write('second.bin', 0, new Uint8Array(100).fill(8));
-        roomless = true;
-        assert.equal(store.read('first.bin', 9, 1)[0], 7);
-        assert.equal(refusals, 1);
-        assert.deepEqual(said, []);
-        assert.equal(store.read('second.bin', 9, 1)[0], 8);
-    });
 
 test('a put the cache has no room for is said once; every write lands whole or is a full disk, '
     + 'and what landed reads back or is said lost', async()=>{

@@ -99,11 +99,10 @@ async function containerOf(codecs, blockSize = BLOCK){
  *
  * @param {import('../bundle-fetch.js').BundleFetch} fetch
  * @param {{ budget?: number, local?: boolean, retry?: any, home?: any,
- *     framesOf?: () => Promise<typeof recordFrames | null>,
- *     work?: { begins: () => number, ends: (was: number) => void } }} [options]
+ *     framesOf?: () => Promise<typeof recordFrames | null> }} [options]
  */
 async function mounted(fetch, { budget = 4 << 20, local = false, retry = QUICK, home,
-    framesOf = async()=>recordFrames, work } = {})
+    framesOf = async()=>recordFrames } = {})
 {
     const run = home ?? await openRunCache({ budget });
     const events = createEvents();
@@ -118,7 +117,7 @@ async function mounted(fetch, { budget = 4 << 20, local = false, retry = QUICK, 
     events.on('divergence', (/** @type {any} */ payload)=>divergences.push(payload));
     const bundle = /** @type {any} */ (await mountBundle({ options: { bundle: {
         fetch, store: null, prefetch: false, prefix: '', local, retry } }, events, home: run,
-    framesOf, work }));
+    framesOf }));
     return { run, bundle, retries, losses, divergences, close(){
         bundle.stop();
         run.close();
@@ -261,9 +260,7 @@ test('blocks are checked on the unpacker\'s thread once it is there: the engine\
             }
         }
     };
-    let checks = 0;
-    const run = await mounted(streamed, { budget: 64 << 20,
-        work: { begins: ()=>checks++, ends: ()=>{} } });
+    const run = await mounted(streamed, { budget: 64 << 20 });
     try
     {
         const far = size * 12;
@@ -272,13 +269,14 @@ test('blocks are checked on the unpacker\'s thread once it is there: the engine\
         {
             await new Promise(resolve=>setTimeout(resolve, 5));
         }
-        checks = 0;
+        const before = run.bundle.unpacked().blocks;
         damage = 1;
         assert.ok(Buffer.from(file.buffer, far).equals(
             await readOf(run.bundle, far, file.length - far)));
         assert.equal(run.retries.length, 1);
         assert.match(run.retries[0].reason, /arrived damaged/);
-        assert.equal(checks, 0, 'none on the engine\'s thread');
+        assert.ok(run.bundle.unpacked().blocks - before >= 5,
+            'the four, stored ones too, and the damaged one again');
     }
     finally
     {

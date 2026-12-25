@@ -29,7 +29,7 @@
  *   between its slices or in a call into the host.
  */
 
-import { viewsTo } from '@bottlify/cellar/advanced';
+import { bufferReaching } from '@bottlify/cellar';
 import { wholeAddress } from '../../../system/address.js';
 
 const PAGE = 4096;
@@ -47,16 +47,16 @@ const BLOCK_BYTES = BLOCK_PAGES * (8 + 1);
  * guest of 2 GiB.
  */
 class Block {
-    /** @param {number} at  zeros, on a multiple of 8 */
-    constructor(at){
-        /** Where the tick each page was last found written at begins, in doubles. */
-        this.ticksAt = at / 8;
+    /** @param {ArrayBufferLike} memory @param {number} at  zeros */
+    constructor(memory, at){
+        /** The tick each page was last found written at. */
+        this.writtenAt = new Float64Array(memory, at, BLOCK_PAGES);
         /**
-         * Where a byte a page begins: for one armed while another executor ran guest code, the
-         * place of the counts' snapshot then: found written at every look until each odd one has
-         * moved on. -1: settled.
+         * For a page armed while another executor ran guest code, the place of the counts'
+         * snapshot then: found written at every look until each odd one has moved on. -1:
+         * settled.
          */
-        this.placesAt = at + BLOCK_PAGES * 8;
+        this.unsettled = new Int8Array(memory, at + BLOCK_PAGES * 8, BLOCK_PAGES).fill(-1);
         /** The latest of the ticks. */
         this.latest = 0;
         /** How many are not settled. */
@@ -103,12 +103,10 @@ export function createWriteClock({ take, epochs }, run){
     /** By the number of its first page over `BLOCK_PAGES`; null where there was no room. @type {Map<number, Block | null>} */
     const blocks = new Map();
     let unsettledCount = 0;
-    /** What every block is read through, by its place: read anew of this object each time. */
-    const views = viewsTo(run.memory, 0);
     /** @param {Block} block @param {number} index @param {number} place  a snapshot's, or -1: settled */
     const unsettle = (block, index, place)=>{
-        const change = (place >= 0 ? 1 : 0) - (views.signed[block.placesAt + index] >= 0 ? 1 : 0);
-        views.signed[block.placesAt + index] = place;
+        const change = (place >= 0 ? 1 : 0) - (block.unsettled[index] >= 0 ? 1 : 0);
+        block.unsettled[index] = place;
         block.waiting += change;
         unsettledCount += change;
     };
@@ -137,14 +135,12 @@ export function createWriteClock({ take, epochs }, run){
             blocks.set(number, null);
             return null;
         }
-        viewsTo(run.memory, at + BLOCK_BYTES);
-        const block = new Block(at);
-        views.signed.fill(-1, block.placesAt, block.placesAt + BLOCK_PAGES);
+        const block = new Block(bufferReaching(run.memory, at + BLOCK_BYTES), at);
         blocks.set(number, block);
         if (found === null)
         {
             roomless--;
-            views.doubles.fill(tick, block.ticksAt, block.ticksAt + BLOCK_PAGES);
+            block.writtenAt.fill(tick);
             block.latest = tick;
             for (let index = 0; index < BLOCK_PAGES; index++)
             {
@@ -240,7 +236,7 @@ export function createWriteClock({ take, epochs }, run){
             {
                 continue;
             }
-            views.doubles[block.ticksAt + page % BLOCK_PAGES] = block.latest = tick;
+            block.writtenAt[page % BLOCK_PAGES] = block.latest = tick;
             unsettle(block, page % BLOCK_PAGES, during);
         }
         // Nothing may be written there any more: a look that meets one asks too.
@@ -264,10 +260,10 @@ export function createWriteClock({ take, epochs }, run){
                 page += BLOCK_PAGES - 1 - index;
                 continue;
             }
-            const then = views.signed[block.placesAt + index];
-            if (then >= 0 && views.doubles[block.ticksAt + index] !== tick)
+            const then = block.unsettled[index];
+            if (then >= 0 && block.writtenAt[index] !== tick)
             {
-                views.doubles[block.ticksAt + index] = block.latest = tick;
+                block.writtenAt[index] = block.latest = tick;
                 if (settled(then, /** @type {any} */ (now)))
                 {
                     unsettle(block, index, -1);
@@ -277,7 +273,7 @@ export function createWriteClock({ take, epochs }, run){
         return tick;
     };
 
-    const clock = { look, blocks, views, pages: /** @type {number[]} */ ([]) };
+    const clock = { look, blocks, pages: /** @type {number[]} */ ([]) };
     return {
         /**
          * Watches `[address, address + length)`: the caller reads the bytes
@@ -321,7 +317,7 @@ export function createWriteClock({ take, epochs }, run){
                     page += BLOCK_PAGES - 1 - index;
                     continue;
                 }
-                latest = Math.max(latest, views.doubles[block.ticksAt + index]);
+                latest = Math.max(latest, block.writtenAt[index]);
             }
             return latest;
         },
@@ -334,7 +330,7 @@ export function createWriteClock({ take, epochs }, run){
 const ASK_AGAIN = 32;
 
 /** How the clock asks for room: a look never waits for any. */
-const NO_WAIT = Object.freeze({ wait: false, name: 'writes' });
+const NO_WAIT = Object.freeze({ wait: false });
 
 /** What a look that found nothing written answers. @type {number[]} */
 const NO_PAGES = /** @type {any} */ (Object.freeze([]));
@@ -349,8 +345,7 @@ const NO_PAGES = /** @type {any} */ (Object.freeze([]));
 class Watch {
     /**
      * @param {{ look: (first: number, last: number) => number,
-     *     blocks: Map<number, Block | null>, pages: number[],
-     *     views: ReturnType<typeof viewsTo> }} clock
+     *     blocks: Map<number, Block | null>, pages: number[] }} clock
      * @param {number} first @param {number} last  pages
      * @param {number} at  the tick of the look it began with
      */
@@ -404,13 +399,13 @@ class Watch {
             }
             if (typeof seen === 'number')
             {
-                if (clock.views.doubles[block.ticksAt + index] > seen)
+                if (block.writtenAt[index] > seen)
                 {
                     pages[count++] = page;
                     this.seen = at;
                 }
             }
-            else if (clock.views.doubles[block.ticksAt + index] > seen[page - first])
+            else if (block.writtenAt[index] > seen[page - first])
             {
                 pages[count++] = page;
                 seen[page - first] = at;

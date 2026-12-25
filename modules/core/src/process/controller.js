@@ -18,7 +18,7 @@ import { buffersTable } from '../system/buffers.js';
 import { toBase64 } from '../system/base64.js';
 import { captureTrace, formatTrace } from '../trace.js';
 import {
-    IDLE_LOOK_MS, SOUND_PUMP_MS, answeringWhile, idleWait, lookingForAnswer,
+    IDLE_LOOK_MS, SOUND_PUMP_MS, answerSoon, answeringWhile, dueEvery, idleWait,
 } from './run-waits.js';
 import { ROUND, idleRounds, reasonOf } from './idle-rounds.js';
 
@@ -239,8 +239,10 @@ export function processController(deps){
              * @type {number | null}
              */
             let othersRung = null;
-            /** When the sound was last pumped (`SOUND_PUMP_MS`). */
-            let pumpedAt = -Infinity;
+            const pumpDue = dueEvery(SOUND_PUMP_MS, pacing.now ?? (()=>performance.now()));
+            const noteLook = ()=>{
+                idlers.looked[0] = clock.virtualTime();
+            };
             // What a turn hands the pacing, kept for the run and filled in
             // place: a record, an array and closures a turn were garbage at
             // thousands of turns a second.
@@ -255,7 +257,7 @@ export function processController(deps){
             /** What the wait under way was handed to end it, by its reason (`idle-rounds.js`).
              * @type {number} */
             let wake;
-            const looking = lookingForAnswer(bridge);
+            const answered = answerSoon(bridge);
             const answerExecutors = ()=>kernel.answerExecutors?.();
             /** The executors' bell the yields answer on, and how (`answeringWhile`). */
             let answeringBell = null;
@@ -313,10 +315,11 @@ export function processController(deps){
                     // So that a host function suspended on a guest callback goes on
                     // between turns. Only while a call is suspended: an await is some
                     // 270 bytes a turn, and what else waits on a promise has the next
-                    // yield, a few milliseconds off. A phase of its own, as what the
-                    // resumed call does is this turn's cost.
+                    // yield, a few milliseconds off; those parked on an empty queue are
+                    // let look below. A phase of its own, as what the resumed call does
+                    // is this turn's cost.
                     journal.begin('microtasks', journal.PhaseKind.HOST);
-                    if (bridge.suspended() > 0 || idlers.value.length > 0)
+                    if (bridge.suspended() > idlers.parked)
                     {
                         await SETTLED;
                     }
@@ -324,7 +327,7 @@ export function processController(deps){
 
                     // A suspended call waiting on the guest can resume below. Only
                     // one waiting on the host needs a trip to the event loop.
-                    const queued = idlers.value.length;
+                    const queued = idlers.parked;
                     idlers.asking = queued;
                     // A call running guest code it called back -- a window procedure,
                     // a COM method a server's message window dispatches -- is not
@@ -340,16 +343,11 @@ export function processController(deps){
                     // for a deadline can turn tens of thousands of times a second.
                     // Pumping a full ring each turn took 8 % of a game's thread.
                     const sound = soundOutput();
-                    if (sound)
+                    if (sound && pumpDue())
                     {
-                        const at = pacing.now?.() ?? performance.now();
-                        if (at - pumpedAt >= SOUND_PUMP_MS)
-                        {
-                            pumpedAt = at;
-                            journal.begin('pump', journal.PhaseKind.HOST);
-                            sound.pump();
-                            journal.end('pump');
-                        }
+                        journal.begin('pump', journal.PhaseKind.HOST);
+                        sound.pump();
+                        journal.end('pump');
                     }
                     if (turnYield)
                     {
@@ -415,16 +413,11 @@ export function processController(deps){
                     // arrive -- a message loop with an empty queue -- gets to look
                     // again. Taken as a batch: a waiter that goes back to waiting
                     // must not be released twice by its own turn.
-                    if (idlers.value.length > 0)
+                    if (idlers.parked > 0)
                     {
                         journal.begin('idlers', journal.PhaseKind.HOST);
-                        idlers.looked[0] = clock.virtualTime();
-                        const waiting = idlers.value;
-                        idlers.value = [];
-                        for (const release of waiting)
-                        {
-                            release();
-                        }
+                        noteLook();
+                        idlers.look();
                         await SETTLED;
                         journal.end('idlers');
                     }
@@ -624,12 +617,7 @@ export function processController(deps){
                     if (step.ran?.awaitingHost)
                     {
                         const { ran } = step;
-                        let ticks = 0;
-                        while (looking(ran, ticks))
-                        {
-                            await SETTLED;
-                            ticks++;
-                        }
+                        const ticks = await answered(ran);
                         kernel.noteHostAnswer?.(ticks, !ran.awaitingHost);
                     }
 
@@ -674,7 +662,7 @@ export function processController(deps){
                         // where only such threads exist means the machine is
                         // waiting on us, and the wait above is where that is
                         // paid for.
-                        if (bridge.waitingOnHost() > 0 || fetching() > 0 || idlers.value.length > 0)
+                        if (bridge.waitingOnHost() > 0 || fetching() > 0 || idlers.parked > 0)
                         {
                             continue;
                         }
@@ -1524,8 +1512,7 @@ export function processController(deps){
          * the guest's code around the addresses it spent itself at -- the bytes
          * a question about the translator's code for them is answered from.
          * A request, not for polling: it reads guest memory and describes
-         * every layer. What it reads of the program is what is in memory (the cpu
-         * layer's `look`): one that stands still may stand for want of a page.
+         * every layer.
          *
          * The devices drawing in the graphics worker answer what they are
          * asked a message later, so they are asked once and waited for --
@@ -1533,10 +1520,8 @@ export function processController(deps){
          * at once, the first report of a run would say nothing of them.
          */
         async report(){
-            /** @template T @param {() => T} work @returns {T} */
-            const look = work=>(cpu.look ? cpu.look(work) : work());
             // Whole, as the look asks the devices drawing in the worker.
-            look(()=>tablesOf(undefined, true));
+            tablesOf(undefined, true);
             // A sender owns its deadline so it can also retire the waiter on
             // timeout. Racing its promise here left that waiter on a silent ring.
             if (core.modules.some((/** @type {{ name: string }} */ module)=>
@@ -1544,7 +1529,7 @@ export function processController(deps){
             {
                 await core.api('graphics').answered(deadlineOf(REPORT_WAIT_MS));
             }
-            const diagnostics = look(()=>tablesOf(undefined, true));
+            const diagnostics = tablesOf(undefined, true);
             const cpuTable = diagnostics.find((/** @type {any} */ table)=>table.name === 'cpu');
             /** @type {{ address: number, instructions: number }[]} */
             const top = cpuTable?.metrics?.samples?.top ?? [];
@@ -1563,12 +1548,11 @@ export function processController(deps){
             {
                 try
                 {
-                    hotCode.push({ address: page,
-                        base64: look(()=>toBase64(memory.window(page, 0x1000))) });
+                    hotCode.push({ address: page, base64: toBase64(memory.window(page, 0x1000)) });
                 }
                 catch {
-                    // A page nothing is mapped at, the sample in code the program has
-                    // since let go of, or one that is not in memory.
+                    // A page nothing is mapped at: the sample was in code the
+                    // program has since let go of.
                 }
             }
             const log = core.api('log');

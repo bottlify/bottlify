@@ -106,11 +106,10 @@ export const ANSWER_BOUNDS_US = Object.freeze([10, 25, 50, 100, 200, 500, 1000, 
  * The words of the process's bell, as indices of its Cellar words: a Cellar
  * doorbell (the count of turns rung and the waits asleep on it), whether an
  * executor may go on with its thread past a slice (`goOn`, `hold` in
- * `executor.js`), the executors with a slice out (`lookFor`), and what the
- * process's own executor is at (`Doing`), which one that asks it reads.
+ * `executor.js`), and the executors with a slice out (`lookFor`).
  */
-export const Bell = Object.freeze({ RUNG: 0, SLEEPING: 1, GO_ON: 2, RUNNING: 3, DOING: 4 });
-export const BELL_WORDS = 5;
+export const Bell = Object.freeze({ RUNG: 0, SLEEPING: 1, GO_ON: 2, RUNNING: 3 });
+export const BELL_WORDS = 4;
 
 /**
  * How long a wait looks before it sleeps, asked as each wait begins:

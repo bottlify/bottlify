@@ -190,7 +190,7 @@ export class RunNames extends Map {
         }
         if (!this.#directory)
         {
-            const at = run.place(BYTES, { name: 'kernel' });
+            const at = run.place(BYTES);
             const directory = new ObjectNames(
                 createTableMemory({ ...SHAPE, memory: run.memory, at }));
             directory.buckets.fill(0);

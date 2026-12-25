@@ -109,7 +109,7 @@ export function openJournalMemory(buffer){
  * so its places go with the thread's hold on the run.
  *
  * @param {{ memory: WebAssembly.Memory | SharedArrayBuffer,
- *     place: (bytes: number, options?: { name?: string }) => number }} run
+ *     place: (bytes: number) => number }} run
  * @param {Object} [options]
  * @param {number} [options.records]      Records the index remembers.
  * @param {number} [options.bytes]        Bytes of records, a power of two.
@@ -127,11 +127,11 @@ export function placeJournalMemory(run, options = {}){
         first: (options.sequenceBase ?? 0) >>> 0,
     };
     const records = createRecords({ ...shape, memory: run.memory,
-        at: run.place(journalBytes(shape), { name: 'log' }) });
+        at: run.place(journalBytes(shape)) });
     const bytes = Math.max(256, Math.floor(options.dictionary ?? 512 * 1024));
     const names = { entries: Math.ceil(bytes / BYTES_AN_ENTRY), bytes };
     const at = createDictionaryMemory({ ...names, memory: run.memory,
-        at: run.place(dictionaryBytes(names), { name: 'log' }) }).at;
+        at: run.place(dictionaryBytes(names)) }).at;
     return openJournalMemory({ records, dictionary: { memory: run.memory, at } });
 }
 

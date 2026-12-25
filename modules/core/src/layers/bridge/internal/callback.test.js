@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createCallbacks } from './callback.js';
-import { lookingForAnswer } from '../../../process/run-waits.js';
+import { answerSoon } from '../../../process/run-waits.js';
 import { stackByEsp } from '../../cpu/stack-pointer.fixture.js';
 
 /**
@@ -167,8 +167,6 @@ test('a callback made after a nested host call answered goes below that call, no
 
     made.call({ thread: worker, entry: 0x400000, args: [1, 2, 3, 4], stackAtRest: 0x2ff000 });
     const outerBase = resumed[0][1].esp;
-    made.suspended(worker,
-        { name: 'DispatchMessageA', restingStack: 0x2ff000, hostReturn: 0x400500 });
     // The procedure ran on, and its own host call suspended well below.
     made.suspended(worker,
         { name: 'DialogBoxParamA', restingStack: 0x2fe800, hostReturn: 0x401234 });
@@ -185,9 +183,10 @@ test('a callback made after a nested host call answered goes below that call, no
 
     // Answered: the procedure is running again on its own stack, and the next
     // callback it can receive comes through a host call it makes -- whose
-    // free stack is what decides then.
-    made.call({ thread: worker, entry: 0x401000, args: [], stackAtRest: 0x2fe700,
-        inHand: true });
+    // free stack is what decides then. Nothing else is suspended, so the
+    // outer frame is the only record, and is right: a stopped thread with
+    // nothing below its frame is standing at it.
+    made.call({ thread: worker, entry: 0x401000, args: [], stackAtRest: 0x2fe700 });
     assert.equal(resumed[4][1].esp, 0x2fe700 - 8);
 });
 
@@ -476,60 +475,18 @@ function oneThread(){
     const main = /** @type {any} */ ({ name: 'main', stackLimit: 0x200000, stackBase: 0x300000 });
     const { made } = callbacks([main]);
     made.reserve();
-    const looking = lookingForAnswer(made);
-    const answerSoon = async()=>{
-        let ticks = 0;
-        while (looking(main, ticks))
-        {
-            await Promise.resolve();
-            ticks++;
-        }
-        return ticks;
-    };
-    return { main, made, answerSoon, suspend: (/** @type {string} */ name)=>made.suspended(main,
+    const answered = answerSoon(made);
+    return { main, made, ticksTaken: ()=>answered(main), suspend: (/** @type {string} */ name)=>made.suspended(main,
         { name, restingStack: 0x2ff800, hostReturn: 0x401000 }) };
 }
 
-test('a call into the guest made as its thread is sent elsewhere waits till it is back', async()=>{
-    // `exit` had sent the thread to its handler as a script engine, let go of before, still told
-    // its site it had closed: sent there instead, the thread never ran the handler, and `exit`
-    // waited for its return for ever.
-    const worker = /** @type {any} */ (thread('main'));
-    const { made, resumed } = callbacks([worker]);
-    made.reserve();
-    made.suspended(worker, { name: 'msvcrt.dll!exit', restingStack: 0x2ff000, hostReturn: 0x50 });
-    const handler = made.call({ thread: worker, entry: 0x400000 });
-    const late = made.call({ thread: worker, entry: 0x401000 });
-    const last = made.call({ thread: worker, entry: 0x402000 });
-    /** @type {string[]} */
-    const order = [];
-    handler.then(()=>order.push('handler'));
-    late.then(()=>order.push('late'));
-    last.then(()=>order.push('last'));
-    const sentTo = ()=>resumed.map(([, where])=>where.eip);
-    assert.deepEqual(sentTo(), [0x400000], 'sent to the first alone');
-    made.returned(worker);
-    assert.deepEqual(sentTo(), [0x400000, 0x401000]);
-    assert.equal(worker.awaitingHost, false, 'it runs the next');
-    made.returned(worker);
-    made.returned(worker);
-    await last;
-    assert.deepEqual(sentTo(), [0x400000, 0x401000, 0x402000]);
-    assert.deepEqual(order, ['handler', 'late', 'last']);
-    assert.equal(worker.awaitingHost, true, 'and exit has its thread back');
-    // A handler still on the processor calls the guest at once, however deep.
-    made.call({ thread: worker, entry: 0x403000 });
-    made.call({ thread: worker, entry: 0x404000, stackAtRest: 0x2fe000, inHand: true });
-    assert.deepEqual(sentTo().slice(3), [0x403000, 0x404000]);
-});
-
 test('a call answered from outside is looked for in microtasks shortly, until it answers there'
     + ' or runs guest code', async()=>{
-    const { main, made, answerSoon, suspend } = oneThread();
+    const { main, made, ticksTaken, suspend } = oneThread();
     /** The microtasks a call that stays out is looked for. @param {string} name */
     const look = async name=>{
         suspend(name);
-        const ticks = await answerSoon();
+        const ticks = await ticksTaken();
         made.finish(main, 0);
         return ticks;
     };
@@ -539,13 +496,13 @@ test('a call answered from outside is looked for in microtasks shortly, until it
     // Served at once this time: the next is looked for as at first.
     suspend('ReadFile');
     void Promise.resolve().then(()=>made.finish(main, 0));
-    assert.equal(await answerSoon(), 1);
+    assert.equal(await ticksTaken(), 1);
     assert.equal(main.awaitingHost, false);
     assert.equal(await look('ReadFile'), 64);
 
     // A Present that sends a window message runs the window's procedure, however late.
     suspend('Present');
-    await answerSoon();
+    await ticksTaken();
     made.call({ thread: main, entry: 0x403000, args: [1], stackAtRest: 0x2ff100 });
     made.returned(main);
     made.finish(main, 0);
@@ -566,7 +523,7 @@ test('a call is answered in its turn as by a loop that waits for every one, but 
     steps: 1 + random(40) }));
     /** @param {boolean} remembers */
     const run = async remembers=>{
-        const { main, made, answerSoon, suspend } = oneThread();
+        const { main, made, ticksTaken, suspend } = oneThread();
         const inTurn = [];
         for (const { name, kind, steps } of calls)
         {
@@ -591,7 +548,7 @@ test('a call is answered in its turn as by a loop that waits for every one, but 
             {
                 made.noteAnswer(name, false);
             }
-            await answerSoon();
+            await ticksTaken();
             inTurn.push(!main.awaitingHost);
             while (!answer.made)
             {

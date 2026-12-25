@@ -7,14 +7,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { flatBytesOf } from '../../modules/core/src/app.js';
-import { describeAway, describeBatchRooms, describeBuffers, describeCauses, describeFrames,
-    describeRun,
+import { describeBatchRooms, describeBuffers, describeCauses, describeFrames, describeRun,
     describeRelinkTook, describeRelinkWave, describeRelinked,
     describeNeed, describeShare, describeWakes,
     describeLinks,
     describeCodeDrops, describeCodeMarks, describeFootprint, describeHeldTwice, describeMade,
     describeMappings, describeMemoryRoad, describeSoundTaken,
-    describeLongAnswers,
     describeModuleLives, describeNoRoom, describePageFile, describeProcesses, describeReturns,
     describeRunCache, describeRunPlaces, describeBottle, describeEntryHash,
     describePaging,
@@ -310,19 +308,6 @@ test('the line of a flat process\'s run says why it was left and how its frames 
     assert.match(line, /^its run left after 12 instructions: so \(then 328 frames off/);
     assert.match(line, /167 of them .* in 2 pieces: 118 at 0x400000, 49 at 0x10000;/);
     assert.match(line, /; now 3 frames off/);
-});
-
-test('the line of a program\'s homes says whose pages lie in them', ()=>{
-    const line = (/** @type {any} */ away)=>describeAway([{ name: 'cpu',
-        metrics: { frames: { away } } }]);
-    assert.equal(line({ frames: 3, cache: 0, placed: 246, taken: 1, free: 2,
-        names: { emit: 21, tables: 224, '': 1 } }), 'homes: 252 frames away, theirs held by'
-        + ' tables 224, emit 21, frames 3, placed with no name 1, taken 1; 2 free');
-    assert.equal(line({ frames: 0, cache: 0, placed: 0, taken: 0, free: 0, names: {} }),
-        'homes: 0 frames away');
-    assert.equal(line(null), 'homes: the process has none');
-    assert.equal(line(undefined), 'homes: not measured');
-    assert.equal(describeAway(undefined), 'homes: not measured');
 });
 
 test('the line of what relinks took says how much of it was not entered lately', ()=>{
@@ -654,22 +639,4 @@ test('a stretch not translated is told with what came before it, and none is sai
         + ' instructions, at 0x40; ms from its start: -10 relink begins, 3 regions']);
     assert.match(describeStretches({ stretches: [] })[0], /none of 100 ms/);
     assert.match(describeStretches({})[0], /not measured/);
-});
-
-test('an executor\'s long waits are told by what was asked, the beat of the last with them', ()=>{
-    const row = (/** @type {string} */ what, count = 1, ms = 6)=>({ what, count, ms, most: 6 });
-    const recent = [0, 60, 122, 185].map(at=>({ at, ms: 6, what: 'KERNEL32.dll!Sleep',
-        during: 'making code' }));
-    const during = [row('making code', 42, 262)];
-    const [all, at, beat] = describeLongAnswers({ during, rows: [row('KERNEL32.dll!Sleep', 40, 250),
-        row('a held page', 2, 12)], recent });
-    assert.match(all, /: 42 asks, 262 ms: KERNEL32\.dll!Sleep x40 250 ms, 6\.0 at most; a held page x2/);
-    assert.match(at, /was then at: making code x42 262 ms, 6\.0 at most$/);
-    assert.match(beat, /^the last 4 of them began 62 ms apart, the middle half 60 to 62: /);
-    const [many] = describeLongAnswers({ rows: Array.from({ length: 10 }, (_, k)=>row(`F${k}`)),
-        during: [], recent: [] });
-    assert.match(many, /F7 x1 [^;]*; 2 more kinds x2 12 ms$/);
-    assert.deepEqual(describeLongAnswers({ rows: [], during: [], recent: [] }),
-        ['waited longer than 5 ms for: nothing']);
-    assert.deepEqual(describeLongAnswers(null), ['waited long for: not measured']);
 });

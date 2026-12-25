@@ -19,9 +19,7 @@ import { bufferReaching, createTableMemory, openTable, tableBytes } from '@bottl
  * @param {number} [extra]  Space for fractional columns.
  * @param {number} [at]  its placement, where the caller made it
  */
-export function localTable(run, shape, extra = 0,
-    at = run?.place(tableBytes(shape) + extra, { name: 'rows' }))
-{
+export function localTable(run, shape, extra = 0, at = run?.place(tableBytes(shape) + extra)){
     try
     {
         return openTable(createTableMemory({ local: true, ...shape, memory: run?.memory, at }));

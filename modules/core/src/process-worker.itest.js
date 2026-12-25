@@ -638,9 +638,6 @@ test('where processes run at once, the run\'s own program runs in a worker of it
             phase.startsWith('guest ')), 'the program\'s phases are the run\'s log');
     assert.ok(table('system-log'), 'this thread\'s journal is beside it');
     assert.ok(table('audio') && table('system-audio'), 'and so is each one\'s sound');
-    const { roomWaits, roomWaitedMs, roomWaitedMsPeak } = table('engine-link').metrics;
-    assert.ok([roomWaits, roomWaitedMs, roomWaitedMsPeak].every(Number.isFinite),
-        'how long this thread stood to send to it');
 });
 
 for (const concurrency of /** @type {const} */ ([1, 2]))

@@ -35,7 +35,7 @@ class ListedRows extends SlotRows {
     constructor(run){
         super(run, fields.columns, ROWS);
         this.shape.local = false;
-        const at = run.place(4 * PAGES, { name: 'kernel' });
+        const at = run.place(4 * PAGES);
         this.at = at;
         this.places = new Uint32Array(bufferReaching(run.memory, at + 4 * PAGES), at, PAGES);
         this.places.fill(0);
@@ -180,7 +180,7 @@ export class ProcessDirectory extends Map {
     /** @param {any} record */
     #show(record){
         const path = String(record.imagePath ?? '');
-        const at = this.run.place(2 * Math.max(1, path.length), { name: 'kernel' });
+        const at = this.run.place(2 * Math.max(1, path.length));
         const units = new Uint16Array(bufferReaching(this.run.memory, at + 2 * path.length), at,
             path.length);
         for (let i = 0; i < path.length; i++)

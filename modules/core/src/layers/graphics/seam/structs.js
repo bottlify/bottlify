@@ -613,8 +613,7 @@ const wideKind = (layout, name)=>{
 /**
  * The run a structure is put together in (Cellar's memory): a place of its memory, given back.
  *
- * @typedef {{ memory: { buffer: ArrayBufferLike },
- *     place: (bytes: number, options?: { name?: string }) => number,
+ * @typedef {{ memory: { buffer: ArrayBufferLike }, place: (bytes: number) => number,
  *     give: (at: number) => void }} StagingRun
  */
 
@@ -662,7 +661,7 @@ export function createFields(memory){
                     + ' put together in');
             }
             const bytes = Math.max(STAGED_LEAST, count * 4);
-            const at = run.place(bytes, { name: 'com' });
+            const at = run.place(bytes);
             if (placedAt >= 0)
             {
                 run.give(placedAt);

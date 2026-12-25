@@ -14,6 +14,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from './app.js';
+import { ownLosses } from './layers/cpu/testing.fixture.js';
 import { fakeOpfs } from './layers/filesystem/internal/opfs.fixture.js';
 import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
 import { NO_HEAP, heapProgram } from '../../../tools/fixtures/heap-program.mjs';
@@ -72,7 +73,7 @@ for (const [heap, ram] of [[260, 256], [330, 256], [500, 256], [700, 512]])
             const short = await run(program, { ram, cores });
             assert.equal(short.code, roomy.code);
             assert.ok(short.given > ram * MIB && short.frames.pagesIn > 0, `${short.given} given`);
-            assert.deepEqual(short.lost, []);
+            assert.deepEqual(ownLosses(short.lost), []);
         });
     }
 }

@@ -69,14 +69,13 @@ const ACCESS = READ | WRITE | DELETE | IMAGE;
  * The words of a run's sharing, placed in the run's memory for the run's life and
  * handed to every thread that opens files.
  *
- * @param {{ memory: WebAssembly.Memory,
- *     place: (bytes: number, options?: { name?: string }) => number }} run
+ * @param {{ memory: WebAssembly.Memory, place: (bytes: number) => number }} run
  * @returns {Int32Array}
  */
 export function createSharingMemory(run){
     const words = HEADER + SLOTS * SLOT_WORDS;
     // A place is zeros.
-    const at = run.place(words * 4, { name: 'files' });
+    const at = run.place(words * 4);
     return new Int32Array(bufferReaching(run.memory, at + words * 4), at, words);
 }
 

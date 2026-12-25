@@ -11,8 +11,7 @@ run's one memory, Cellar's (`createMemory`, `runMemoryOf` in `app.js`), its page
 account every process's frames are taken from, the memory growing with what is given. Its
 `hot` is the bottle's RAM rounded up to a power of two (16 GiB at most); its `limit`, the commit limit,
 is that and a page file twice as large, within what the disk has room for, and the RAM alone where the run has
-no disk (`pageFile: false`, or no origin file system on its thread). With a disk the cache keeps a floor
-of the RAM, a 64th and 4 MiB at most (`cacheFloorOf`), that no program's page takes. The run's accounts lie in it too,
+no disk (`pageFile: false`, or no origin file system on its thread). The run's accounts lie in it too,
 and every worker the run attaches opens it. A process's space is Cellar's frames over those pages
 (`openFrames`, in `cork-host.js`): a frame cold when room is wanted goes to the keeper as a body
 under `frames/<n>/`, the run cache disk its page file, and comes back on its next access. What

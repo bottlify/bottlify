@@ -214,8 +214,7 @@ export function createTranslators(state){
         try
         {
             // An owned worker has no loan word. Keep its exact job past the tables.
-            return runOfWorkspace.place(WORKER_WORKSPACE_BYTES + (own ? 4 : 0),
-                { name: 'emit' });
+            return runOfWorkspace.place(WORKER_WORKSPACE_BYTES + (own ? 4 : 0));
         }
         catch (e){
             refused[`worker workspace: ${String(e).slice(0, 120)}`] = 1;
@@ -577,19 +576,11 @@ export function createTranslators(state){
                 }
                 return;
             }
-            const was = rt.work.begins();
-            try
-            {
-                onWorkerResults(translator, data);
-                // A translator free beside others still out takes the next batch
-                // now rather than at the host's next ask.
-                rt.sendNext();
-                imageScans.step();
-            }
-            finally
-            {
-                rt.work.ends(was);
-            }
+            onWorkerResults(translator, data);
+            // A translator free beside others still out takes the next batch
+            // now rather than at the host's next ask.
+            rt.sendNext();
+            imageScans.step();
         });
         adapter.onLost(reason=>{
             // A worker that cannot load or has died answers nothing again:

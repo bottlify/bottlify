@@ -75,7 +75,7 @@ async function readRange(run, fill, offset, length, use){
         return;
     }
     const size = Math.min(length, 65536);
-    const at = run.place(size, { name: 'msi' });
+    const at = run.place(size);
     try
     {
         for (let done = 0; done < length;)
@@ -137,7 +137,7 @@ async function connected(run, end, handlers, lost, work){
  * @returns {Promise<number | null>}
  */
 export async function serveCustomAction(run, start, methods, launch, lost){
-    const at = run.place(linkBytes(SHAPE), { name: 'msi' });
+    const at = run.place(linkBytes(SHAPE));
     try
     {
         const { a } = createLinkMemory({ ...SHAPE, memory: run.memory, at });

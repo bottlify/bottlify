@@ -12,10 +12,8 @@ import { placeTsc } from './internal/tsc.js';
 import { mayWait, openAccount } from '@bottlify/cellar';
 import { codeNudgesMade, releasedCode } from './internal/gc-nudge.js';
 import { NO_EXECUTOR_ROOM, createBell, createRemoteExecutor } from './internal/executor.js';
-import { namedAnswers } from './internal/long-answers.js';
 import { STORE_SPACE } from './internal/store-relay.js';
 import { UNBROKEN_WORDS, unbrokenTable } from './internal/unbroken.js';
-import { Doing } from '../../system/doing.js';
 import { wholeAddress } from '../../system/address.js';
 import { placeWords } from '../../system/placed-words.js';
 import { createWriteClock } from './internal/write-clock.js';
@@ -342,22 +340,13 @@ CPU_COUNTERS.push('executorReports', 'executorReportsRefused');
 export const CPU_HEAPS = ['translationState', 'translationStore', 'executors'];
 
 /**
- * Where an executor's time went, the host calls it waited long for by name.
- * @typedef {{ trapNames?: string[], threadNames?: Map<number, string> }} GivenOut
- * @param {GivenOut} instance @param {any} figures
- */
-const spentOf = ({ trapNames = [], threadNames = new Map() }, { spent })=>(
-    spent === undefined ? spent : { ...spent, longAnswers: namedAnswers(spent.longAnswers,
-        { traps: trapNames, threads: threadNames }) });
-
-/**
  * Another executor's row of the process's account, as its translator answered last, how long
  * ago, and the next report asked of it, unless one is out; it answers between its slices. One
  * refused is said in the row; one asked before and still out is `waiting`, with since when.
  *
  * @param {{ figures: any, remoteFigures: Map<number, any>, remoteAnswered: Map<number, number>,
  *     remoteUnanswered: Map<number, string>, remoteAsked: Map<number, number>,
- *     remoteWhole?: Map<number, number | null> } & GivenOut} instance
+ *     remoteWhole?: Map<number, number | null> }} instance
  * @param {any} remote @param {boolean} [whole]  with what its worker walks for, else its counts
  */
 export function executorRow(instance, remote, whole = false){
@@ -424,7 +413,7 @@ export function executorRow(instance, remote, whole = false){
         untranslatedBy: figures.untranslatedBy ?? null,
         refused: figures.refused ?? null,
         refusedWhy: figures.refusedWhy ?? null,
-        spent: spentOf(instance, figures),
+        spent: figures.spent,
         // How the store's records it asked for came to it: read in
         // the run's cache (`cacheHits`, `cachePut`) or copied across.
         storeRecords: figures.storeRecords ?? null,
@@ -450,7 +439,7 @@ export function executorRow(instance, remote, whole = false){
  * The row an executor leaves when it is closed for having had no thread, or lost: what it
  * retired and why nothing newer is known of it, with the last figures it answered, if any.
  *
- * @param {{ remoteFigures: Map<number, any> } & GivenOut} instance @param {any} remote
+ * @param {{ remoteFigures: Map<number, any> }} instance @param {any} remote
  * @param {string} [why]
  */
 export function closedRow(instance, remote, why = 'closed, no thread on it any more'){
@@ -459,8 +448,8 @@ export function closedRow(instance, remote, why = 'closed, no thread on it any m
         ? 'never answered a report' : 'its last report is from before'}`;
     return { index: remote.index, closed: true, instructions: remote.retired?.() ?? null,
         said: remote.waits?.() ?? null, answer,
-        ...figures === undefined ? {} : { retired: figures.retired,
-            spent: spentOf(instance, figures), cork: figures, unanswered: answer } };
+        ...figures === undefined ? {} : { retired: figures.retired, spent: figures.spent,
+            cork: figures, unanswered: answer } };
 }
 
 /** The cpu layer's module for one graph; see `bringLayers`. */
@@ -543,7 +532,6 @@ export function createCpuModule(){
              *              leaves: number },
              *          faultHandler: ((fault: any) => boolean) | null,
              *          heldPageHandler: ((address: number) => boolean) | null,
-             *          roomWaitHandler: (() => boolean) | null,
              *          unbackedHandler: ((address: number, end: number) => void) | null,
              *          guestClock: (() => number) | null, creditGuest: (() => void) | null,
              *          baseBlock: Uint8Array | null, baseView: DataView | null,
@@ -563,8 +551,7 @@ export function createCpuModule(){
              *          remoteFigures: Map<number, any>, remoteUnanswered: Map<number, string>,
              *          remoteAnswered: Map<number, number>,
              *          remoteAsked: Map<number, number>, remoteWhole: Map<number, number | null>,
-             *          closedRows: Map<number, any>, trapNames: string[],
-             *          threadNames: Map<number, string>,
+             *          closedRows: Map<number, any>,
              *          executorsRefused: string | null,
              *          executorsLost: string[], executorsUnopened: string[], lostRemotes: any[],
              *          loss: (detail: string) => void,
@@ -635,10 +622,6 @@ export function createCpuModule(){
                 remoteWhole: new Map(),
                 // The rows of those closed or lost and not opened again (`closedRow`).
                 closedRows: new Map(),
-                // Which host call each trap's number is of, for the executors' long waits.
-                trapNames: [],
-                // And which thread each id is of, as each last ran here.
-                threadNames: new Map(),
                 // Why fewer executors run than were asked, if they do.
                 executorsRefused: null,
                 // The executors whose worker went while the process ran, and why,
@@ -658,7 +641,6 @@ export function createCpuModule(){
                 writes: null,
                 faultHandler: null,
                 heldPageHandler: null,
-                roomWaitHandler: null,
                 unbackedHandler: null,
                 // The guest's clock once the kernel gives it (`useGuestClock`).
                 guestClock: null,
@@ -846,8 +828,7 @@ export function createCpuModule(){
                 get memory(){
                     return runOf().memory;
                 },
-                /** @param {number} bytes
-                 * @param {{ wait?: boolean, name?: string }} [options]  as the run's `place` */
+                /** @param {number} bytes @param {{ wait: boolean }} [options]  as the run's `place` */
                 place(bytes, options){
                     const run = runOf();
                     const at = run.place(bytes, options);
@@ -1267,8 +1248,6 @@ export function createCpuModule(){
                     state.host = createCorkHost({ ...hostConfig, engine: engineModule,
                         ...(trace ? { writer: ()=>trace.writer() } : {}),
                         startup: settings.startup,
-                        does: (/** @type {number} */ kind)=>state.bell?.does(kind) ?? 0,
-                        goesOn: (/** @type {number} */ was)=>state.bell?.goesOn(was),
                         // Cold bodies of the run's cache let go for a take that
                         // does not fit; one refused even so is a loss. An
                         // executor asks both across its link (`createRemoteExecutor`).
@@ -1426,10 +1405,7 @@ export function createCpuModule(){
                     });
                     state.host.onTrap((/** @type {number} */ id)=>{
                         state.beforeTrap?.(true);
-                        const { bell } = state;
-                        const was = bell === null ? 0 : bell.does(Doing.CALL, id);
                         const answer = dispatch(id);
-                        bell?.goesOn(was);
                         state.afterTrap?.();
                         return answer;
                     });
@@ -1438,7 +1414,6 @@ export function createCpuModule(){
                     state.host.onFault?.((/** @type {any} */ fault)=>state.faultHandler?.(fault) === true);
                     state.host.onHeldPage?.((/** @type {number} */ address)=>
                         state.heldPageHandler?.(address) === true);
-                    state.host.onRoomWait?.(()=>state.roomWaitHandler?.() === true);
                     state.host.onUnbacked?.((/** @type {number} */ address,
                         /** @type {number} */ end)=>state.unbackedHandler?.(address, end));
                 },
@@ -1726,12 +1701,6 @@ export function createCpuModule(){
                 shareFrames: (at, length, other)=>
                     state.host?.shareFrames?.(at, length, other) ?? null,
                 /**
-                 * `work` done for a report: it reads what is in memory, and waits for no page.
-                 *
-                 * @template T @param {() => T} work @returns {T}
-                 */
-                look: work=>(state.host?.look ? state.host.look(work) : work()),
-                /**
                  * `work` with this thread outside its section of the space, so what it
                  * puts out is free at once: no guest memory may be borrowed meanwhile.
                  *
@@ -1929,7 +1898,6 @@ export function createCpuModule(){
                 registerTrap(name, popBytes, options){
                     started();
                     const taken = state.thunks.register(name, popBytes, options);
-                    state.trapNames[taken.id] = name;
                     // Written straight into the guest when the table is already
                     // there. Registration never stops -- a COM interface published
                     // when a program first asks for it takes a slot per method --
@@ -2023,28 +1991,6 @@ export function createCpuModule(){
                     ? state.host.lockHeld(work) : work()),
                 /** The word their turns ring: one wait for all of them. */
                 executorBell: ()=>state.bell,
-                /**
-                 * Says to the other executors what this one is at (`Doing`), a thread's own code
-                 * with the thread's id and name: what a report has of one that waited for it.
-                 *
-                 * @param {number} kind @param {number} [of] @param {string} [name]
-                 * @returns {number}  what it was at, for `goesOn`
-                 */
-                does(kind, of = 0, name = undefined){
-                    if (state.bell === null)
-                    {
-                        return 0;
-                    }
-                    if (name !== undefined && state.threadNames.get(of) !== name)
-                    {
-                        state.threadNames.set(of, name);
-                    }
-                    return state.bell.does(kind, of);
-                },
-                /** @param {number} was  a `does`' answer */
-                goesOn(was){
-                    state.bell?.goesOn(was);
-                },
                 /**
                  * Each other executor's count of its runs of guest code
                  * (`Word.EPOCH`), odd while one is on: every change of it is a
@@ -2590,15 +2536,6 @@ export function createCpuModule(){
                  */
                 onHeldPage(handler){
                     state.heldPageHandler = handler;
-                },
-                /**
-                 * Who is asked at each look of a wait for pages of the run what of them is lent
-                 * to another thread: pinned till it is read there (`readsOut`).
-                 *
-                 * @param {(() => boolean) | null} handler
-                 */
-                onRoomWait(handler){
-                    state.roomWaitHandler = handler;
                 },
                 /**
                  * Who is told of a host write where the space has nothing backed, before a
