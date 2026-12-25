@@ -28,7 +28,7 @@
  */
 
 import { entrySlotsOf } from './entry-slots.js';
-import { liesIn } from '../../../system/buffer-now.js';
+import { growthOf, liesIn } from '../../../system/buffer-now.js';
 import { CLOCK_CREDIT_CAP_MS, countForward, MACHINE_MS, UPTIME_MS } from '../../../system/guest-time.js';
 import { writeMade } from '../../../system/port.js';
 import { ACCOUNT_UNIT, FRAME_CHECK, FRAME_ENTRY_BITS, FRAME_OUT, FRAME_SEAM, FRAME_TRIMMED,
@@ -1158,8 +1158,7 @@ export function createCorkHost(config){
     }
     /** @type {((held: number) => void)[]} */
     const growListeners = [];
-    /** The memory's buffer as `fitRam` last looked. @type {ArrayBufferLike | null} */
-    let bufferSeen = null;
+    const grew = growthOf(memory);
     /** The views over the RAM made, over as much as the memory holds now. */
     const viewRam = ()=>{
         const buffer = reaching(memory, ramFrom + held);
@@ -1191,11 +1190,10 @@ export function createCorkHost(config){
         }
         // A grown memory has another buffer. Its length is asked for only then: a number made
         // at every ask, and every slice asks.
-        if (memory.buffer === bufferSeen)
+        if (!grew())
         {
             return false;
         }
-        bufferSeen = memory.buffer;
         const now = heldNow();
         if (now === held)
         {
@@ -3857,7 +3855,10 @@ export function createCorkHost(config){
         if (depth === sliceCells.length)
         {
             const more = new Float64Array(2 * depth);
-            more.set(sliceCells);
+            for (let at = 0; at < depth; at++)
+            {
+                more[at] = sliceCells[at];
+            }
             sliceCells = more;
         }
         sliceCells[depth] = now();
