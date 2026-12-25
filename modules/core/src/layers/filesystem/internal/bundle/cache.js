@@ -34,6 +34,7 @@
 
 import { reserveFlags } from '@bottlify/cellar';
 import { BLOCK_DIRECTORY, blockPrefixOf } from './saved.js';
+import { readWaited } from '../../../../system/waited.js';
 
 /**
  * The run's cache as a bundle's blocks are kept in it: its reader; whether
@@ -86,9 +87,6 @@ const KEPT = reserveFlags({ disk: 'kept' });
 const THIS_RUN = reserveFlags({ disk: 'run' });
 /** With no disk one let go for idling is fetched again: it leaves for room alone. */
 const IN_MEMORY = reserveFlags({ disk: 'run', idle: 'stay' });
-
-/** A read's options, made once: a cold block is brought back for it. */
-const WAIT = Object.freeze({ wait: true });
 
 /**
  * @param {Object} options
@@ -201,7 +199,7 @@ export function createBlockCache(options){
          * @param {number} index @param {(body: Uint8Array) => T} read
          * @returns {T | undefined}
          */
-        with: (index, read)=>blocks.with(nameOf(index), read, WAIT),
+        with: (index, read)=>readWaited(blocks, nameOf(index), read),
 
         /**
          * Block `index`'s room in the run's cache, filled where it lies, then

@@ -14,8 +14,8 @@ const WAIT = Object.freeze({ wait: true });
  * another way to it.
  *
  * @template T
- * @param {{ with: (name: string, read: (body: Uint8Array) => T, options: { wait: true })
- *     => T | undefined }} reader @param {string} name @param {(body: Uint8Array) => T} read
+ * @param {{ with: <U>(name: string, read: (body: Uint8Array) => U, options: { wait: true })
+ *     => U | undefined }} reader @param {string} name @param {(body: Uint8Array) => T} read
  */
 export function readWaited(reader, name, read){
     try
