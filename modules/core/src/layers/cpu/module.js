@@ -1030,6 +1030,10 @@ export function createCpuModule(){
             const fpu = {
                 /** @param {number} value */
                 setResult: value=>activeFpu().setResult(value),
+                /** @param {number} low @param {number} high */
+                setWords: (low, high)=>activeFpu().setWords(low, high),
+                /** @param {number} index */
+                getWords: index=>activeFpu().getWords(index),
                 /** @param {number} index */
                 get: index=>activeFpu().get(index),
                 pop: ()=>activeFpu().pop(),
@@ -1818,8 +1822,12 @@ export function createCpuModule(){
                  * @param {string} name @returns {bigint}
                  */
                 readReg64: name=>started().readReg64(name),
+                /** @param {string} name @param {boolean} high */
+                readRegHalf: (name, high)=>started().readRegHalf(name, high),
                 /** @param {string} name @param {bigint} value */
                 writeReg64: (name, value)=>started().writeReg64(name, value),
+                /** @param {string} name @param {number} low @param {number} high */
+                writeRegHalves: (name, low, high)=>started().writeRegHalves(name, low, high),
                 /**
                  * One XMM register's four lanes, low first, as their bit
                  * patterns: where an x64 call passes a float argument.

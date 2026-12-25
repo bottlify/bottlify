@@ -144,7 +144,8 @@ export async function createRemoteApp(wiring){
     const multiple = (options.concurrency ?? 1) > 1;
     const collect = Boolean(options.collectOnExit);
     /** What crossed, by kind: the cost of the page's own tooling, counted. */
-    const traffic = { input: 0, request: 0, visibility: 0, answer: 0, event: 0, 'log-memory': 0,
+    const traffic = { input: 0, request: 0, visibility: 0, leaving: 0, answer: 0, event: 0,
+        'log-memory': 0,
         'page-link': 0 };
     /** @param {import('./messages.js').RequestMessage} message @param {any[]} [handOver] */
     const send = (message, handOver)=>{
@@ -187,7 +188,7 @@ export async function createRemoteApp(wiring){
     /**
      * Tells the engine on the link, waiting for nothing.
      *
-     * @param {'input' | 'visibility'} kind @param {unknown} value
+     * @param {'input' | 'visibility' | 'leaving'} kind @param {unknown} value
      */
     const tell = (kind, value)=>{
         traffic[kind]++;
@@ -488,7 +489,20 @@ export async function createRemoteApp(wiring){
             const tellSeen = ()=>tell('visibility', Boolean(page.hidden));
             tellSeen();
             page.addEventListener('visibilitychange', tellSeen);
-            stopWatching = ()=>page.removeEventListener('visibilitychange', tellSeen);
+            // A browser's graphics process may keep what no one destroyed after the tab is gone.
+            // Nothing else of the run is let go of: the browser ends its threads meanwhile.
+            const view = page.defaultView;
+            const leaving = (/** @type {any} */ event)=>{
+                if (!event.persisted)
+                {
+                    tell('leaving', true);
+                }
+            };
+            view?.addEventListener('pagehide', leaving);
+            stopWatching = ()=>{
+                page.removeEventListener('visibilitychange', tellSeen);
+                view?.removeEventListener('pagehide', leaving);
+            };
         }
 
         const offscreen = canvas?.transferControlToOffscreen?.() ?? canvas ?? null;

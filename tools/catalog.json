@@ -174,7 +174,7 @@
    "kind": "instrument",
    "browser": false,
    "question": "What objects does a settled program have JavaScriptCore, Safari's engine, make on the engine's thread, and at which places of our code?",
-   "command": "node tools/run/jsc-objects.mjs --bun PATH [--program files,gl,unpack] [--kind all|JSLexicalEnvironment,Function] [--top 12] [--root DIR] [--settle 2] [--seconds 1.5]",
+   "command": "node tools/run/jsc-objects.mjs --bun PATH [--program files,gl,unpack,FILE.exe] [--args '...'] [--kind all|JSLexicalEnvironment,Function] [--top 12] [--root DIR] [--settle 2] [--seconds 1.5]",
    "tests": [
     "tools/run/jsc-objects.test.js"
    ],

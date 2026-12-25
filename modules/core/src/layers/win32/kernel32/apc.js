@@ -112,6 +112,23 @@ export function createApcs(host){
         return queue;
     };
 
+    /** How many routines are queued and not begun, and the word the guest's waits read it in. */
+    let waiting = 0;
+    let word = 0;
+    /** @param {number} by */
+    const moved = by=>{
+        waiting += by;
+        if (word !== 0)
+        {
+            guest.set32(word, waiting);
+        }
+    };
+    // What a thread that ends had queued never runs.
+    kernel.onThreadEnd((/** @type {any} */ thread)=>{
+        moved(-(queues.get(thread)?.length ?? 0));
+        queues.delete(thread);
+    });
+
     let queued = 0;
     let delivered = 0;
     let interrupted = 0;
@@ -131,6 +148,7 @@ export function createApcs(host){
         while (queue.length > 0)
         {
             const { routine, args, taken } = /** @type {Queued} */ (queue.shift());
+            moved(-1);
             delivered++;
             taken?.();
             // A bigint among them is a 64-bit caller's parameter, whole: the bridge widens it.
@@ -165,6 +183,7 @@ export function createApcs(host){
      */
     const queue = (thread, routine, args, taken)=>{
         queueOf(thread).push({ routine, args, ...taken ? { taken } : {} });
+        moved(1);
         queued++;
         const returnTo = thread.parkedReturn;
         const resting = thread.resumeStack;
@@ -184,14 +203,13 @@ export function createApcs(host){
     };
 
     /**
-     * A wait, made alertable when asked: queued routines run first and end it
-     * at once; otherwise a block it makes can be ended by one queued later.
+     * A wait, made alertable when asked: queued routines end it at once, its object
+     * signalled or not - Windows' order, by Wine's kernel32 file.c 3951-3972, not
+     * Wine's own; otherwise a block it makes can be ended by one queued later.
      *
-     * @param {boolean} alertable
-     * @param {() => any} wait
-     * @param {() => number} [answer]  what the call answers once routines have
-     *     ended its wait, where that is not WAIT_IO_COMPLETION itself (a BOOL
-     *     call answers FALSE with WAIT_IO_COMPLETION as its last error)
+     * @param {boolean} alertable @param {() => any} wait
+     * @param {() => number} [answer]  what the call answers once routines ended its
+     *     wait, where that is not WAIT_IO_COMPLETION (a BOOL call's FALSE)
      */
     const waitWith = (alertable, wait, answer)=>{
         if (!alertable)
@@ -335,6 +353,16 @@ export function createApcs(host){
         waitWith,
         /** @param {any} thread */
         pending: thread=>queueOf(thread).length,
+        /**
+         * Keeps the dword at `address` saying how many routines are queued to the process's
+         * threads: an alertable wait is the guest's own while it is zero.
+         *
+         * @param {number} address
+         */
+        mirror(address){
+            word = address;
+            moved(0);
+        },
 
         diagnostics: ()=>({ queued, delivered, interrupted }),
 
