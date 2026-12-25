@@ -763,8 +763,12 @@ test('a machine gone from the run\'s GPU device leaves nothing of itself on the 
         const module = createGraphicsModule();
         const memory = ramMemory();
         memoryOfGone = new WeakRef(memory);
-        await module.create({ device: { device: gpu.device, queue: gpu.queue, presentTo: ()=>{} } },
-            await hostWith(memory));
+        const gone = await module.create({ device: { device: gpu.device, queue: gpu.queue,
+            presentTo: ()=>{} } }, await hostWith(memory));
+        // One that draws: its backend asks things of the device too.
+        assert.equal(gone.create('d3d9').CreateDevice({ swapEffect: 1, backBufferCount: 1,
+            backBufferWidth: 4, backBufferHeight: 4, backBufferFormat: D3DFMT.X8R8G8B8 },
+        {}), D3D_OK);
         await module.dispose();
     })();
     const staying = createGraphicsModule();
@@ -773,7 +777,9 @@ test('a machine gone from the run\'s GPU device leaves nothing of itself on the 
     }, await hostWith(ramMemory()));
     await new Promise(done=>setImmediate(done));
     gc();
-    assert.equal(memoryOfGone.deref(), undefined, 'the gone machine\'s memory is nobody\'s');
+    // By its presence: a message that shows the memory is the memory's size.
+    assert.equal(memoryOfGone.deref() === undefined, true,
+        'the gone machine\'s memory is nobody\'s');
     /** @type {{ device?: any }} */
     const out = {};
     assert.equal(api.create('d3d9').CreateDevice({

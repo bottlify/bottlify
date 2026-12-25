@@ -62,7 +62,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { launchWithGpu, shutdown } from '../lib/browser.mjs';
 import { describeMachine, watchMachine } from '../lib/machine-speed.mjs';
-import { lookAtThreads, watchStands } from '../lib/threads-stand.mjs';
+import { lookAtThreads, watchStands, withoutHolds } from '../lib/threads-stand.mjs';
 import { CdpEndpoint, openPage } from '../lib/cdp.mjs';
 import { pausedStack, reportTimeout } from '../lib/timeout-report.mjs';
 import { serveStatic } from '../lib/server.mjs';
@@ -361,7 +361,7 @@ function parse(argv){
         // the heap as large).
         memory: number('--memory', 2048),
         // Seconds with no frame after which each thread's place is told; 0, never.
-        stands: number('--stands', 10),
+        stands: number('--stands', 0),
         // The machine's memory in megabytes (`machineMemory`): every process of
         // the run together; 0, unset, bounds each process by --memory alone.
         machineMemory: number('--machine-memory', 0),
@@ -3610,6 +3610,8 @@ the run as it stands: ${path}`;
 
         result.machine = await machine.end();
         result.stands = stands?.end();
+        // The engine's thread has the frames, by its own clock.
+        result.frameRecords &&= withoutHolds(result.frameRecords, stands?.holds('worker.js') ?? []);
         const text = describe(result, {
             title: manifest.title,
             version: manifest.version,
