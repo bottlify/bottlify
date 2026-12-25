@@ -180,7 +180,7 @@ const WARM_WAIT_MS = 100;
 const warm = async list=>{
     const host = /** @type {ReturnType<typeof createCorkHost>} */ (running);
     const until = performance.now() + WARM_WAIT_MS;
-    host.takeCodeWrites();
+    host.followProgram();
     for (;;)
     {
         const said = [];
