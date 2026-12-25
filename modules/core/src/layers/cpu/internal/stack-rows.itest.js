@@ -106,3 +106,23 @@ for (const bits of /** @type {const} */ ([32, 64]))
             });
     }
 }
+
+test('a stack made after the program gave every other page back lies in one row', async()=>{
+    const memory = await createMemory({ memory: { hot: RAM } });
+    const h = createCorkHost({ memoryBudget: testAccount(), engine, run: memory, memorySize: RAM,
+        space: 2 ** 31, trapPort: 0x1234, entryVector: 0x7000, initialStack: HIGH,
+        closedBelow: FRAME });
+    const heap = 0x1000000;
+    assert.ok(h.back(heap, heap + 200 * FRAME, 'heap'));
+    for (let at = heap; at < heap + 200 * FRAME; at += 2 * FRAME)
+    {
+        h.unback(at, at + FRAME);
+    }
+    h.frames().settle();
+    assert.ok(h.back(LOW, HIGH, 'stack'));
+    const block = h.block();
+    h.nameStack(new DataView(block.buffer, block.byteOffset, block.byteLength), h.blockLayout(),
+        LOW, HIGH);
+    assert.deepEqual(h.corkDiagnostics().stacksNamed, { all: 1, apart: 0 });
+    memory.close();
+});

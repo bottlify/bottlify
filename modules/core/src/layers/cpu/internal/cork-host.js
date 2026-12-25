@@ -108,6 +108,9 @@ const GATHER_MS = 1000;
  * by (`HELD` in cork's emit/memory.js). */
 const LEFT_HELD = 1;
 const GATHERED_MOST = 4;
+/** How a thread's stack is backed: what its code reaches by one delta is as long as its row
+ * (`nameStack`), so it takes one never touched before the pieces a program gave back. */
+const IN_A_ROW = Object.freeze({ row: /** @type {const} */ (true) });
 /** Of the homes others have, the pieces a report names. */
 const LARGEST_KEPT = 8;
 /** Why a process's code leaves its run (`leftFor`): a host mapped a frame past it, unless this
@@ -2034,9 +2037,9 @@ export function createCorkHost(config){
         .map(([name, [maps, unmaps]])=>[name, [maps, unmaps]]));
     /** `map` of frames asked for again as room is made (`roomFor`).
      * @param {NonNullable<typeof frames>} opened @param {number} first @param {number} end
-     * @param {number} wanted */
-    const mapLater = (opened, first, end, wanted)=>roomFor(wanted,
-        ()=>opened.map(first * 0x10000, (end - first) * 0x10000));
+     * @param {number} wanted @param {{ row: true } | undefined} how */
+    const mapLater = (opened, first, end, wanted, how)=>roomFor(wanted,
+        ()=>opened.map(first * 0x10000, (end - first) * 0x10000, how));
     /**
      * Backs the space's frames of [from, to) with zeroed pages where they have none, a
      * range one run of the RAM where it can be, so a region read across its frames'
@@ -2074,6 +2077,7 @@ export function createCorkHost(config){
             high = frame + 1;
             wanted++;
         }
+        const how = caller === 'stack' ? IN_A_ROW : undefined;
         if (wanted === 0)
         {
             return true;
@@ -2083,10 +2087,10 @@ export function createCorkHost(config){
             return false;
         }
         /** @type {ReturnType<typeof roomFor>} */
-        let answer = opened.map(first * 0x10000, (end - first) * 0x10000);
+        let answer = opened.map(first * 0x10000, (end - first) * 0x10000, how);
         if (answer === 'later')
         {
-            answer = mapLater(opened, first, end, wanted);
+            answer = mapLater(opened, first, end, wanted, how);
         }
         if (answer !== 'ok')
         {
