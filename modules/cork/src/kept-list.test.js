@@ -44,3 +44,17 @@ test('a kept list and records are taken again in the order they were', ()=>{
     assert.equal(records.next(), first);
     assert.equal(made, 2);
 });
+
+test('a list emptied holds nothing of what it held, and is filled in the same places', ()=>{
+    /** @type {KeptList<object>} */
+    const list = new KeptList();
+    const { items } = list;
+    const [a, b, c] = [{}, {}, {}];
+    assert.deepEqual([list.push(a), list.push(b), list.length], [0, 1, 2]);
+    list.clear();
+    assert.equal(list.length, 0);
+    assert.ok(items.every(item=>item === undefined), 'kept alive past its region');
+    list.push(c);
+    assert.equal(list.items, items);
+    assert.equal(items[0], c);
+});
