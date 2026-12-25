@@ -174,6 +174,9 @@ export class RunNames extends Map {
     #numbered = null;
     #readers = 0;
     #next = 1;
+    /** The name each object has, the first where it has several: asked at every handle's end.
+     * @type {WeakMap<object, Named>} */
+    #named = new WeakMap();
 
     /** @param {Run} [run] */
     constructor(run){
@@ -245,7 +248,31 @@ export class RunNames extends Map {
         entry.id = this.#next++;
         entry.name = name;
         this.#show(entry);
-        return super.set(name, entry);
+        super.set(name, entry);
+        if (entry.object && !this.#named.has(entry.object))
+        {
+            this.#named.set(entry.object, entry);
+        }
+        return this;
+    }
+
+    /** What an object is named by, the first where it has several. @param {any} object
+     * @returns {Named | null} */
+    entryOf(object){
+        return this.#named.get(object) ?? null;
+    }
+
+    /** An entry is gone: its object goes by the next name it has. @param {Named} entry */
+    #unname(entry){
+        this.#named.delete(entry.object);
+        for (const other of this.values())
+        {
+            if (other.object === entry.object)
+            {
+                this.#named.set(entry.object, other);
+                return;
+            }
+        }
     }
 
     /** @param {string} name */
@@ -256,7 +283,12 @@ export class RunNames extends Map {
             this.#numbered?.remove(/** @type {number} */ (entry.id));
             this.#directory?.remove(name);
         }
-        return super.delete(name);
+        const gone = super.delete(name);
+        if (entry?.object && this.#named.get(entry.object) === entry)
+        {
+            this.#unname(entry);
+        }
+        return gone;
     }
 
     clear(){

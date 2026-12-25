@@ -277,3 +277,22 @@ test('ending private and shared namespaces retires only their own references', (
     child.forget(file);
     assert.equal(table.has('Data'), false);
 });
+
+test('an object goes by its first name, and by its next once that one is gone', ()=>{
+    const names = new RunNames();
+    const [event, other] = [{}, {}];
+    const named = (/** @type {object} */ object)=>
+        ({ kind: 'event', object, refs: 1, name: '', id: 0 });
+    names.set('first', named(event));
+    names.set('beside', named(other));
+    names.set('second', named(event));
+    assert.equal(names.entryOf(event)?.name, 'first');
+    names.delete('first');
+    assert.equal(names.entryOf(event)?.name, 'second');
+    // A name given to another object is no longer the one that had it.
+    names.set('second', named(other));
+    assert.equal(names.entryOf(event), null);
+    assert.equal(names.entryOf(other)?.name, 'beside');
+    names.clear();
+    assert.equal(names.entryOf(other), null);
+});

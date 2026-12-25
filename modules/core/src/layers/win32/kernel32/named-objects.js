@@ -91,20 +91,7 @@ export function createNamedObjects({ table: shared, handles, run } = {}){
         return found !== null && entry ? { key: found, kind: entry.kind, object: entry.object }
             : null;
     };
-    /**
-     * What an object is named by, the first where it has several.
-     * @param {any} object
-     */
-    const entryOf = object=>{
-        for (const entry of table.values())
-        {
-            if (entry.object === object)
-            {
-                return entry;
-            }
-        }
-        return null;
-    };
+    const entryOf = (/** @type {any} */ object)=>table.entryOf(object);
     const namespace = createObjectNamespace({
         at,
         handle: handle=>{
