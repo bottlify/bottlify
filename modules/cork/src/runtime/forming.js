@@ -16,7 +16,7 @@
  * its lookups are out or its publication waits, so batches publish in order.
  */
 
-import { hashRegion, instructionCount, releaseBlocks } from '../region.js';
+import { instructionCount, releaseBlocks } from '../region.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { eachCall, summaryOf } from './summary.js';
 import { reachesOf } from './block-profile.js';
@@ -47,15 +47,15 @@ const PHASES = /** @type {const} */ (['formingMs', 'lookupMs', 'emitMs', 'encode
  */
 export function createForming(state){
     const rt = /** @type {import('./state.js').State} */ (state);
-    const { clock, codeShared, entries, leaveOut, profiling, read, settings
+    const { clock, codeShared, entries, leaveOut, profiling, settings
     } = /** @type {import('./state.js').Base} */ (state);
     const { HOT_BUCKET, barrenAdd, batchesOut, bringsIn,
-        candidates, checkedAt, closedIn, compileOn, copiesStep,
-        copiesWanted, counts, coverKeys, coveredOut, finishBatch, formAt,
+        againDue, againStep, candidates, checkedAt, closedIn, compileOn,
+        counts, coverKeys, coveredOut, finishBatch, formAt,
         formNew, formTogether, dropTranslator, freeTranslator, lookUpLater, lookUpOn, noteWay,
         overdue, precisionFlags, askBefore, enqueue, prefetch, profileAt, publishOn,
         readModules, recordBefore, recordMissing, reformStep, refused, refusedWhy, regionOfRecord,
-        relinkStep, sampleCalls, sourcesChanged, stamp, storeHere, storedOwner, toPublish,
+        relinkStep, sampleCalls, stamp, storeHere, storedOwner, toPublish,
         translatable, translatorComes, translatorLoading, translatorReady, translators,
         noteHeld, waitedFor, workerUrl } = rt;
     /** A profiling run's entries batched as some region's callee, not met running: what a
@@ -380,7 +380,7 @@ export function createForming(state){
             {
                 return 0;
             }
-            if (copiesWanted.size > 0 || rt.reformDue() || rt.relinkDue())
+            if (againDue() || rt.reformDue() || rt.relinkDue())
             {
                 rt.wantTranslator();
             }
@@ -390,7 +390,7 @@ export function createForming(state){
             postingAlone = true;
             try
             {
-                if (copiesWanted.size > 0 && copiesStep(keeps))
+                if (againDue() && againStep(keeps))
                 {
                     return 0;
                 }
@@ -699,7 +699,7 @@ export function createForming(state){
                 ...(record === null ? {} : { formedAs: record.key, formedRegion: region,
                     ...(record.shape.targets === undefined ? {}
                         : { targets: record.shape.targets }) }) });
-            for (const covers of coverKeys({ region, entryTop }))
+            for (const covers of coverKeys([{ region, entryTop }]))
             {
                 covered.add(covers);
             }
@@ -771,9 +771,7 @@ export function createForming(state){
         for (let at = formed.length - 1; at >= 0; at--)
         {
             const { region, waited } = formed[at];
-            if (waited === true && (region.sources !== undefined
-                ? sourcesChanged(region.sources, 0, 0x100000000)
-                : hashRegion(read, region) !== region.hash))
+            if (waited === true && rt.regionWritten(region))
             {
                 counts.dropped++;
                 rt.askAgain(formed[at]);

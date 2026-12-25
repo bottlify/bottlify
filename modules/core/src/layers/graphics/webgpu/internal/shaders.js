@@ -31,10 +31,10 @@ const AT_ONCE = 2;
 
 /**
  * A module is held while something builds from it, and weakly after: alive, one costs
- * the GPU process 340 KB to 1.1 MB, the pipeline built from it 64 to 250 KB, and it is
- * made again in a tenth of a pipeline's time (Chromium 158, its software adapter).
+ * the GPU process 340 KB to 1.1 MB, and is made again in a tenth of a pipeline's time.
  * @param {Object} options
  * @param {import('../contract.js').GpuDeviceLike} options.device
+ * @param {{ of: <T>(asked: Promise<T>, what: string) => Promise<T> }} [options.answers]
  * @param {number} [options.ringSize]
  * @param {() => number} [options.now]
  * @returns {any}
@@ -177,7 +177,9 @@ export function createShaderCache(options){
         const began = now();
         const module = options.device.createShaderModule({ label, code: request.code });
         builds++;
-        const info = await module.getCompilationInfo();
+        const asked = module.getCompilationInfo();
+        const info = await (options.answers?.of(asked, `the messages of the shader ${label}`)
+            ?? asked);
         buildMs += now() - began;
         const messages = (info && info.messages) || [];
         /** @type {string[]} */

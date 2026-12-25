@@ -32,8 +32,8 @@ const inOne = (images, address)=>images.some(({ from, end })=>address >= from &&
 /** @param {any} state */
 export function createFirstAsked(state){
     const rt = /** @type {import('./state.js').State} */ (state);
-    const { codeShared, emitLayout, entries, facts, guestBytes, layout, leaveOut, memory,
-        profiling, ramOf, read, settings, view
+    const { codeShared, emitLayout, entries, facts, layout, leaveOut, memory,
+        profiling, ramOf, read, copiesCode, readsHere, settings, view
     } = /** @type {import('./state.js').Base} */ (state);
     const { barrenAdd, counts, dropped, formAt, formableFrom, freeTranslator, candidates,
         precisionJob, precisionNow, refused, seamStops, stackPages, stamp } = rt;
@@ -96,7 +96,7 @@ export function createFirstAsked(state){
      * again carries what for (`again`).
      * @param {number} eip @param {number} entryTop */
     const firstOf = (eip, entryTop)=>({ first: true, entryTop, cached: null, waited: true,
-        stamp: '', region: { entry: eip, entries: [eip], pages: NO_PAGES },
+        stamp: 0, region: { entry: eip, entries: [eip], pages: NO_PAGES },
         ...registers === 0 ? {} : { registers: registersNow() } });
 
     /** @param {any[]} metas  as `firstOf` made them @returns {import('./state.js').FirstAsk} */
@@ -159,9 +159,7 @@ export function createFirstAsked(state){
      * @param {[number, number][] | undefined} bases
      * @param {[number, number[]][] | undefined} targets */
     const standing = (entry, hash, summary, stops, bases, targets)=>regionOfSummary(entry, hash,
-        summary, { read,
-            bytesOf: (start, end)=>guestBytes(start, end)
-                ?? Uint8Array.from({ length: end - start }, (_, i)=>read(start + i)),
+        summary, { read, now: readsHere(), copy: copiesCode,
             formable: formableFrom(entry),
             form: ()=>formAt(entry, { stops, bases, targets }) });
 

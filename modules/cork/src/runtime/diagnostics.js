@@ -21,6 +21,8 @@ import { formRegion, formedWith } from '../region.js';
 import { decode } from '../decode/decoder.js';
 import { emitBatch } from './emit-built.js';
 import { ANY_TOP } from './entries.js';
+import { COUNT } from './met-rows.js';
+import { EXIT_BACK, EXIT_FIRST, EXIT_HELD, EXIT_LAST, EXIT_TOPS, exitTime } from './queue.js';
 import { createStretches } from './untranslated-stretches.js';
 import { PageFlag } from './pages.js';
 import { Tables, frameRuns, hashSlotsOf } from './layout.js';
@@ -48,12 +50,11 @@ const FORCED_KEPT = 256;
  * Chrome's are smaller), so what `stateBytesOf` answers is an estimate from
  * counts, not a measure. A region's record with its list of entries and its
  * hash; a number in an array; a kept typed array
- * beside its bytes; an entry's function, past its row (`entries.js`); a queued or remembered
- * address.
+ * beside its bytes; an entry's function, past its row (`entries.js`); an address
+ * queued or met has its row.
  */
 const STATE_BYTES = Object.freeze({
     record: 290, number: 14, bytesBeside: 260, entry: 8,
-    remembered: 40,
 });
 
 /**
@@ -61,19 +62,18 @@ const STATE_BYTES = Object.freeze({
  * (`STATE_BYTES`): its regions' records with those of their facts (`factBytes`) that lie in no
  * page of the run's, the code bytes some of them keep (`sources`, counted whole), their
  * summaries, the entries with those of their rows (`entryBytes`) that lie in no page of the
- * run's, likewise the candidates' (`candidateBytes`), the addresses whose misses it counts,
+ * run's, likewise those of the candidates and of what was met (`queueBytes`),
  * and the code pages it keeps copies of (counted
  * whole).
  *
  * @param {{ regions: Iterable<RegionRecord>, entries: number, entryBytes: number,
- *     factBytes: number, candidateBytes: number, remembered: number,
+ *     factBytes: number, queueBytes: number,
  *     pageBytes: Map<number, Uint8Array> }} kept
  * @returns {{ regions: number, sources: number, summaries: number, entries: number,
  *     queue: number, codePages: number, total: number }}
  */
 export function stateBytesOf(kept){
-    const { regions, entries, entryBytes, factBytes, candidateBytes, remembered,
-        pageBytes } = kept;
+    const { regions, entries, entryBytes, factBytes, queueBytes, pageBytes } = kept;
     const B = STATE_BYTES;
     let records = factBytes;
     let sources = 0;
@@ -94,7 +94,7 @@ export function stateBytesOf(kept){
         codePages += B.bytesBeside + bytes.length;
     }
     const counted = { regions: records, sources, summaries, entries: entryBytes + entries * B.entry,
-        queue: candidateBytes + remembered * B.remembered, codePages };
+        queue: queueBytes, codePages };
     return { ...counted, total: Object.values(counted).reduce((sum, one)=>sum + one, 0) };
 }
 
@@ -242,6 +242,8 @@ export function createDiagnostics(state){
         takenUnformed: 0, storedFormed: 0, sharedModules: 0,
         toStoredRegion: 0, precisionSwitches: 0,
         readSwitches: 0,
+        readSwitchesBy: { faulted: { switched: 0, returned: 0 },
+            holed: { switched: 0, returned: 0 } },
         mapSwitches: 0,
         stackCode: 0,
         // Stacks tested from a stack found past 4 GiB in far chunks (`stackCodeSeen`).
@@ -267,8 +269,13 @@ export function createDiagnostics(state){
         formedWaiting: 0,
         shapeMisses: 0, shapeChecked: 0, x87RelaxedReads: 0, floatMisses: 0, floatsRounded: 0,
         windowsOwn: 0,
+        framesClosed: 0,
         runMisses: 0,
         tabled: 0,
+        // Of those, tried flat again (`askFlat`); and the slices that ended in translated code, by
+        // how the region there finds memory: a sample of its time.
+        flatAgain: 0,
+        sliceEnds: { flat: 0, table: 0 },
         // Stores into pages of code the runtime was told of (`storedInto`).
         codeStores: 0,
         // The milliseconds of translating, by the part of a batch they are:
@@ -393,6 +400,24 @@ export function createDiagnostics(state){
         return all > 0 ? rt.corkRetired / all : 0;
     };
 
+    /** The targets of untranslated exits, those left for most first. @param {number} most */
+    const hottestExits = most=>{
+        /** @type {{ address: number, at: number, count: number }[]} */
+        const targets = [];
+        const { exitTargets } = rt;
+        exitTargets.each((address, _top, at)=>
+            targets.push({ address, at, count: exitTargets.get(at, COUNT) }));
+        return targets.sort((a, b)=>b.count - a.count || a.address - b.address)
+            .slice(0, most).map(
+                ({ address, at, count })=>{
+                    const held = exitTargets.get(at, EXIT_HELD);
+                    return { address, count, held, first: exitTime(exitTargets.get(at, EXIT_FIRST)),
+                        last: exitTime(exitTargets.get(at, EXIT_LAST)),
+                        way: rt.exitWays.get(address),
+                        reason: held === count ? 'held' : missReason(address) };
+                });
+    };
+
     /**
      * Why the translator has no entry at an untranslated exit's target, the
      * histogram's second column: the page is volatile (or beyond RAM), the
@@ -431,7 +456,7 @@ export function createDiagnostics(state){
             {
                 // Every top it was left at has its region now: those exits
                 // were the wait for the translation, not a gap still open.
-                const tops = rt.exitTargets.get(address)?.tops ?? 0;
+                const tops = rt.exitTargets.countOf(address, 0, EXIT_TOPS);
                 for (let t = 0; t < 8; t++)
                 {
                     if ((tops >>> t & 1) !== 0 && entries.entryOf(address, t) < 0)
@@ -440,7 +465,7 @@ export function createDiagnostics(state){
                     }
                 }
                 // Still left for with its region there: no wait for one.
-                return rt.exitTargets.get(address)?.back === true
+                return (rt.exitTargets.countOf(address, 0, EXIT_TOPS) & EXIT_BACK) !== 0
                     ? 'translated, entered by the host: a thread come back, no caller waiting'
                     : 'translated since';
             }
@@ -573,7 +598,7 @@ export function createDiagnostics(state){
             one.count += instructions;
             one.last = now;
         }
-        else if (interpretedFrom.size < rt.EXIT_TARGETS_CAP)
+        else if (interpretedFrom.size < rt.exitTargets.rows)
         {
             interpretedFrom.set(at, { count: instructions, first: now, last: now });
         }
@@ -795,6 +820,9 @@ export function createDiagnostics(state){
             // Reads tested since the program's first fault on a page it
             // cannot reach (1), or not (0).
             readSwitches: counts.readSwitches,
+            // Of them, for a page the program cannot reach (`readsFaulted`) and for one of the
+            // space's run gone away (`runHoled`), and how often it went back (`runWhole`).
+            readSwitchesBy: counts.readSwitchesBy,
             // Switches from flat addressing to the frame table (`framesWritten`), and whether
             // regions read it now.
             mapSwitches: counts.mapSwitches,
@@ -824,10 +852,14 @@ export function createDiagnostics(state){
             // Regions translated again with each access a window of its own after
             // they kept leaving held (`heldMissed`).
             windowsOwn: counts.windowsOwn,
+            // And those formed again asking which pages of a frame are closed.
+            framesClosed: counts.framesClosed,
             // Accesses flat regions left that lie out of the space's run, and the regions made
             // again reading the frame table for them (`runMissed`).
             runMisses: counts.runMisses,
             tabled: counts.tabled,
+            flatAgain: counts.flatAgain,
+            sliceEnds: counts.sliceEnds,
             // Translated x87 status-word reads that may see what `precise`
             // alone keeps: where a strange result is worth a run with it.
             x87RelaxedReads: counts.x87RelaxedReads,
@@ -966,8 +998,8 @@ export function createDiagnostics(state){
             // The JS heap this state takes, estimated by kind from its counts.
             stateBytes: stateBytesOf({ regions: rt.regions, entries: entries.count(),
                 entryBytes: entries.bytes().own, factBytes: rt.facts.bytes().own,
-                candidateBytes: rt.candidates.words.bytes().own,
-                remembered: rt.exitTargets.size + (rt.misses?.size ?? 0),
+                queueBytes: [rt.candidates.words, rt.met.table, rt.exitTargets.table]
+                    .reduce((sum, words)=>sum + words.bytes().own, 0),
                 pageBytes: rt.pageBytes }),
             ...spanned ? { overlap: overlapOf(spanned) } : {},
             ...spanned && table ? { entryLooks: entries.looks() } : {},
@@ -988,9 +1020,7 @@ export function createDiagnostics(state){
             // loading phase leaves behind. One only ever left on purpose
             // (HELD) is `held` -- its address is translated and no link is
             // missing; the reason of the rest is read now, not at the exit.
-            exitsByTarget: [...rt.exitTargets].sort((a, b)=>b[1].count - a[1].count).slice(0, 32)
-                .map(([address, { count, held, first, last, way }])=>({ address, count, held,
-                    first, last, way, reason: held === count ? 'held' : missReason(address) })),
+            exitsByTarget: hottestExits(32),
             // The entries that met another x87 stack than theirs, busiest first:
             // `unowned` ones are counted against no region and stay interpreted.
             shapeMissesByTarget: [...rt.shapeTargets].sort((a, b)=>b[1].count - a[1].count)

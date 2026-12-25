@@ -223,7 +223,8 @@ export const SETTINGS = {
     flatSpace: { kind: 'debug', value: true,
         doc: 'A process\'s memory asked for as one run, which its translated code addresses with'
             + ' no table read; the frame table where none is had, and in a region that keeps'
-            + ' missing the run. `false` keeps every process to the table.' },
+            + ' missing the run. `false` keeps every process to the table; `true`, named, has the'
+            + ' run on JavaScriptCore below 640 MiB too.' },
     // Left unset, reads are wrapped into RAM (one `and` for a shift, a load and
     // a branch) until the program first touches a closed page where it is
     // tested -- the interpreter, a store -- and tested from then on
@@ -284,6 +285,15 @@ export const SETTINGS = {
         doc: 'Routines told by their whole code, each a name, an operation and its bytes, and'
             + ' formed as that operation beside the dictionary: Bottlify\'s own C runtime'
             + ' routines, which the app hands it.' },
+    // Ever, and not within a while: a region that misses once a frame does so for good.
+    tableAfter: { kind: 'debug', value: 8,
+        doc: 'Accesses off the space\'s one run a flat region leaves for, before it is formed'
+            + ' again reading the frame table (0: never).' },
+    // A window of `enteredMs` at 430 million instructions a second.
+    tableWait: { kind: 'debug', value: 2 ** 33,
+        doc: 'Instructions of translated code after which a running region that went to the frame'
+            + ' table is tried flat again, its pages home by then or not; four times as many after'
+            + ' each time it went back (0: it stays).' },
     formDepth: { kind: 'debug', value: FORM_DEPTH,
         doc: 'Levels of callees formed in that may keep direct calls of their own (0: leaves'
             + ' alone); 2 and 3 measured slower.' },
@@ -348,11 +358,11 @@ export const SETTINGS = {
     regionRows: { kind: 'debug', value: false,
         doc: '`regionRows` in the diagnostics: every live region, what it holds and what forming it'
             + ' was told, so the regions of two executors can be compared. Megabytes for a game.' },
-    madeLog: { kind: 'debug', value: false,
+    madeLog: { kind: 'debug', value: /** @type {boolean | 'rows'} */ (false),
         doc: '`madeLog` in the diagnostics: the regions published, by the minute and by why each'
-            + ' was, the addresses met most often under each reason, each region made here with its'
-            + ' time, and the wasm bytes made and dead, these by what the regions died of'
-            + ' (`made-log.js`).' },
+            + ' was, the twenty addresses met most often, and the wasm bytes made and dead, these'
+            + ' by what the regions died of (`made-log.js`). `"rows"`: each region made here with'
+            + ' its time as well, megabytes for a game.' },
     // So a profile holds a steady state and not the load.
     blockProfileFrom: { kind: 'debug', value: 0,
         doc: 'With `blockProfile`: seconds after the runtime is made at which the counts start'
@@ -383,10 +393,11 @@ export const SETTINGS = {
     // --- For tests ---
     translateFirst: { kind: 'test', value: false,
         doc: 'Code is translated before one instruction of it is interpreted, on the calling thread'
-            + ' and however slow, with no store and its reads tested (`checkReads`): a short'
-            + ' program judges the translator. What it refuses is interpreted an instruction at'
-            + ' a time, `interpretedFirst` in the diagnostics by why. All a region reaches is in'
-            + ' it, not only what ran.' },
+            + ' and however slow, with no store: a short program judges the translator. Its reads'
+            + ' are tested from the start, a game\'s from its first fault on: `checkReads: null`'
+            + ' has that, and `false`, none ever tested, is no game\'s. What the translator'
+            + ' refuses is interpreted an instruction at a time, `interpretedFirst` in the'
+            + ' diagnostics by why. All a region reaches is in it, not only what ran.' },
     hotThreshold: { kind: 'test', value: undefined, shown: '64 (`createMachine`: 50)',
         doc: 'Jumps to a target before it is a candidate, 128 at most: past it no count'
             + ' of a byte reaches it.' },
@@ -574,6 +585,6 @@ export function runtimeSettings(config){
         ...(config.translateFirst === true
             // A read is untested until the interpreter meets a closed page: here it meets none.
             ? { worker: false, workerUrl: undefined, store: null,
-                checkReads: config.checkReads ?? true } : {}),
+                checkReads: config.checkReads === undefined ? true : config.checkReads } : {}),
         callDepth: config.callDepth ?? measuredCallDepth() };
 }

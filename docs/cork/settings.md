@@ -64,7 +64,7 @@ the reference arm of a differential gate.
 | `wasmInterpreter` | `true` | `false` runs the JavaScript interpreter alone (the core's host). |
 | `precise` | `false` | x87 exception flags, signalling NaNs, underflow, C1 and the flags an instruction leaves undefined kept as the processor keeps them; the conformance tests and the hardware corpus turn it on. |
 | `exactNaN` | `false` | Every NaN a float operation makes carries x86's sign, not the host's. |
-| `flatSpace` | `true` | A process's memory asked for as one run, which its translated code addresses with no table read; the frame table where none is had, and in a region that keeps missing the run. `false` keeps every process to the table. |
+| `flatSpace` | `true` | A process's memory asked for as one run, which its translated code addresses with no table read; the frame table where none is had, and in a region that keeps missing the run. `false` keeps every process to the table; `true`, named, has the run on JavaScriptCore below 640 MiB too. |
 | `checkReads` | unset | `true` tests every read's pages from the start, `false` never closes a page; unset, reads are wrapped into RAM until the program first faults on a closed page, and tested from then on. |
 | `looseStacks` | `true` | `false` tests the pages of every store through `esp`. |
 | `callReturn` | `true` | `false` makes every call and return out of a region a transfer through the entry hash. |
@@ -77,6 +77,8 @@ the reference arm of a differential gate.
 | `formsApart` | `true` | `false` forms every new region on the engine's thread, rather than on the translator that emits it. |
 | `helpers` | `true` | `false` makes every call to a compiler's or C runtime's function the dictionary knows as it is, rather than as what it does (`memcpy` as one `memory.copy`). |
 | `helpersAlso` | none | Routines told by their whole code, each a name, an operation and its bytes, and formed as that operation beside the dictionary: Bottlify's own C runtime routines, which the app hands it. |
+| `tableAfter` | 8 | Accesses off the space's one run a flat region leaves for, before it is formed again reading the frame table (0: never). |
+| `tableWait` | 8192 MiB | Instructions of translated code after which a running region that went to the frame table is tried flat again, its pages home by then or not; four times as many after each time it went back (0: it stays). |
 | `formDepth` | 1 | Levels of callees formed in that may keep direct calls of their own (0: leaves alone); 2 and 3 measured slower. |
 | `emptyCalls` | `true` | `false` enters a function that does nothing rather than returning from it in the transfer. |
 | `doorstep` | `true` | `false` hands a long-mode region its registers from JavaScript rather than by a wasm function that reads them. |
@@ -89,7 +91,7 @@ the reference arm of a differential gate.
 | `copyCauses` | `false` | `copies` in the diagnostics: the guest code live regions hold more than once, by what brought each copy. Every region is formed again for it, seconds of a game's run each time the diagnostics are asked. |
 | `heldDigests` | `false` | `heldDigests` in the diagnostics: every held module and region by a digest, with its wasm bytes, by which a run's report says what several executors hold. |
 | `regionRows` | `false` | `regionRows` in the diagnostics: every live region, what it holds and what forming it was told, so the regions of two executors can be compared. Megabytes for a game. |
-| `madeLog` | `false` | `madeLog` in the diagnostics: the regions published, by the minute and by why each was, the addresses met most often under each reason, each region made here with its time, and the wasm bytes made and dead, these by what the regions died of (`made-log.js`). |
+| `madeLog` | `false` | `madeLog` in the diagnostics: the regions published, by the minute and by why each was, the twenty addresses met most often, and the wasm bytes made and dead, these by what the regions died of (`made-log.js`). `"rows"`: each region made here with its time as well, megabytes for a game. |
 | `blockProfileFrom` | 0 | With `blockProfile`: seconds after the runtime is made at which the counts start over. |
 | `timings` | `false` | The translator's phases timed: forming, lookups, emitting, encoding, storing, instantiating and publishing, and the record of long holds. |
 | `traceStore` | `false` | Translation store keys put, missed and hit, as `entry:hash:top`. |
@@ -108,7 +110,7 @@ default is the product's.
 | Setting | Default | What it moves |
 | --- | --- | --- |
 | `firstCallBytes` | 16384 | The wasm body from which on a new region waits for a translator to compile it, rather than its first call on the engine's thread; the rest of its batch does not wait. |
-| `translateFirst` | `false` | Code is translated before one instruction of it is interpreted, on the calling thread and however slow, with no store and its reads tested (`checkReads`): a short program judges the translator. What it refuses is interpreted an instruction at a time, `interpretedFirst` in the diagnostics by why. All a region reaches is in it, not only what ran. |
+| `translateFirst` | `false` | Code is translated before one instruction of it is interpreted, on the calling thread and however slow, with no store: a short program judges the translator. Its reads are tested from the start, a game's from its first fault on: `checkReads: null` has that, and `false`, none ever tested, is no game's. What the translator refuses is interpreted an instruction at a time, `interpretedFirst` in the diagnostics by why. All a region reaches is in it, not only what ran. |
 | `hotThreshold` | 64 (`createMachine`: 50) | Jumps to a target before it is a candidate, 128 at most: past it no count of a byte reaches it. |
 | `moduleBytes` | 16 KiB | What the process keeps for a wasm module beside its bytes. Regions are cut out of a stored batch until the cuts, each with this, have cost its wasm; then the batch is taken whole. |
 | `cutStored` | `true` | Regions are cut out of a stored batch while that is less than the batch; `false` takes each batch whole. |

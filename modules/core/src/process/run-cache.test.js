@@ -222,6 +222,15 @@ test('the run\'s figures carry its budget and the most it held at once, after bo
 const PROCESS = `
     const { workerData, parentPort } = require('node:worker_threads');
     const next = ()=>new Promise(resolve=>parentPort.once('message', resolve));
+    const seenThrough = (view, buffer)=>{
+        const other = new Uint8Array(buffer, view.byteOffset, view.byteLength);
+        const last = view.length - 1;
+        const was = view[last];
+        view[last] = was ^ 0xff;
+        const seen = other[last] === (was ^ 0xff);
+        view[last] = was;
+        return seen;
+    };
     Promise.all([import(workerData.link), import(workerData.runCache), import(workerData.cache)])
         .then(async([{ openLink }, { remoteCache }, { createCacheModule, channelSpace }])=>{
             const link = openLink(workerData.end, {});
@@ -240,7 +249,8 @@ const PROCESS = `
             const granted = await root.ask('b', 4096);
             root.put('b', new Uint8Array(4096).fill(8));
             parentPort.postMessage({ type: 'held', room, resource: resource.bytes, put, granted,
-                inCache: served.channel.buffer === workerData.joined.shared.memory.buffer,
+                // A memory has several buffers: the same bytes are what tells it.
+                inCache: seenThrough(served.channel, workerData.joined.shared.memory.buffer),
                 texels: texels.prefix, root: served.prefix });
             const { word } = await next();
             Atomics.store(word, 0, await root.ask('c', 4096) ? 1 : 2);
@@ -924,3 +934,73 @@ test('a cold body waited for with the run\'s memory full of cold frames has one 
     assert.ok(space.figures().evictions > was);
     close();
 });
+
+/** How a thread beside the keeper's opens its reader, given the run it joined. */
+const FAR_READERS = {
+    'a graphics worker': `channelSpace(extra.joined, extra.served,
+        { pages: run.pages, identity: run.identity }).space`,
+    'a process in a worker of its own': `cacheSpace(remoteCache(extra.joined,
+        openLink(extra.end, {}), run.pages).reader, 'texels')`,
+};
+for (const [who, open] of Object.entries(FAR_READERS))
+{
+    test(`room ${who} must have is asked of the program's frames, as the keeper's thread asks`,
+        async()=>{
+            const worker = new Worker(`
+                const { parentPort, workerData } = require('node:worker_threads');
+                Promise.all([workerData.cellar, workerData.cache, workerData.runCache]
+                    .map(url=>import(url))).then(async([{ joined, openLink },
+                    { cacheSpace, channelSpace }, { remoteCache }])=>{
+                    const run = await joined();
+                    const { extra } = run;
+                    const space = ${open};
+                    parentPort.once('message', ()=>{
+                        let said;
+                        try
+                        {
+                            said = space.hold('1', 8 * 65536, { urgent: true })?.bytes.byteLength;
+                        }
+                        catch (e){
+                            said = e.message;
+                        }
+                        parentPort.postMessage(said);
+                    });
+                    parentPort.postMessage('ready');
+                }).catch(e=>parentPort.postMessage(e.stack));`, { eval: true,
+                workerData: { cellar: import.meta.resolve('@bottlify/cellar'),
+                    cache: new URL('../layers/cache/module.js', import.meta.url).href,
+                    runCache: new URL('./run-cache.js', import.meta.url).href } });
+            const heard = ()=>new Promise((resolve, reject)=>{
+                worker.once('message', resolve);
+                worker.once('error', reject);
+            });
+            const { a, b } = createLinkMemory(CACHE_CALLS);
+            /** @type {(() => void)[]} */
+            const ends = [];
+            const { space, close } = await fullOfFrames(async(home, run)=>{
+                const across = home.across();
+                const system = openLink(a, across.handlers, { words: across.words });
+                system.serve();
+                ends.push(()=>across.end(), ()=>system.close(), ()=>home.close());
+                const ready = heard();
+                await run.attach(worker, { extra: { joined: { shared: home.join().shared }, end: b,
+                    served: home.serve('texels') } });
+                assert.equal(await ready, 'ready');
+            }, 24 << 20);
+            const gives = setInterval(()=>space.settle(), 1);
+            try
+            {
+                const said = heard();
+                worker.postMessage('go');
+                assert.equal(await said, 8 * 65536);
+                assert.ok(space.figures().evictions > 0, 'the frames made it');
+            }
+            finally
+            {
+                clearInterval(gives);
+                await worker.terminate();
+                ends.forEach(end=>end());
+                close();
+            }
+        });
+}

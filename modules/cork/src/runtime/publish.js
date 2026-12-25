@@ -16,8 +16,9 @@
  * modules compiled off the thread first (`compileOn`).
  */
 
+import { turning } from '@bottlify/cellar/advanced';
 import { Cut } from './cut-module.js';
-import { formationOf, hashRegion, releaseBlocks, withRecords } from '../region.js';
+import { formationOf, releaseBlocks, withRecords } from '../region.js';
 import { addFirstCalls, firstCallsOf } from './compiled-ahead.js';
 import { emitBatch, relinkJob } from './emit-built.js';
 import { ANY_TOP, keyOf } from './entries.js';
@@ -75,13 +76,13 @@ const startOn = (region, page)=>region.blocks.find(({ start })=>start >>> 12 ===
 export function createPublish(state, onPublished){
     const rt = /** @type {import('./state.js').State} */ (state);
     const { cacheVersion, clock, codeBase, codePages, codeShared, emitLayout, entries,
-        formOptions, found, read, settings } = /** @type {import('./state.js').Base} */ (state);
+        formOptions, found, settings } = /** @type {import('./state.js').Base} */ (state);
     const { EVICT_HOLD, WATCH_REGIONS, barrenAdd, batchInstances, bindFunction, byPage,
         askAgain, cameOf, checkedAt, closedIn, closedPages, compiledBytes, countExtents, counts,
         cover, coverKeys, crtFormed, dropped, emitOptions, goneRegions, freeTranslator, heldStarts,
         candidates, instantiate, joinHeld, noteTaken, keepBatch, noteWay, ownKeys,
         precisionFlags, precisionJob, precisionOf, recordOf, refused, refusedWhy,
-        regions, relaxedFlagReads, roundedKeys, shapeOf, share, sourcesChanged, stackCodeSeen,
+        regions, relaxedFlagReads, roundedKeys, shapeOf, share, stackCodeSeen,
         stackPages, stamp, storeKey, storedOf, storeModule, trace,
         uncoverKeys, unpublish, watch } = rt;
     // The milliseconds emitted on this thread, read on every build: what a
@@ -143,7 +144,7 @@ export function createPublish(state, onPublished){
      * The whole of the publish half of the old batch loop, so a worker's
      * answer and an inline emission take the same path.
      *
-     * @param {{ region: import('../region.js').Region, entryTop: number, stamp: string,
+     * @param {{ region: import('./summary.js').SummedRegion, entryTop: number, stamp: number,
      *     wide?: boolean, narrow?: boolean, floats?: boolean, checked?: boolean,
      *     frameFallback?: number, ownWindows?: boolean, copies?: boolean,
      *     loose?: boolean, wrapped?: boolean, flat?: boolean, byMap?: boolean, anyTop?: boolean,
@@ -170,11 +171,10 @@ export function createPublish(state, onPublished){
         const publishAt = clock();
         // A store before publication need not move a generation. Recheck
         // regions the guest ran past and keep sources on previously dropped pages.
-        const keepsSources = region.sources !== undefined && touched(region.pages);
+        const known = region.sources !== undefined || region.summary !== undefined;
+        const keepsSources = known && touched(region.pages);
         const moved = one.stamp !== stamp(region.pages) || one.waited === true || keepsSources;
-        if ((moved && (region.sources !== undefined
-            ? sourcesChanged(region.sources, 0, 0x100000000)
-            : one.stamp !== stamp(region.pages) || hashRegion(read, region) !== region.hash))
+        if ((moved && (!known && one.stamp !== stamp(region.pages) || rt.regionWritten(region)))
             || ((one.wide === true || one.narrow === true)
                 && precisionOf(region) !== (one.wide === true ? 'wide' : 'narrow'))
             || (one.floats === true && roundedKeys.has(keyOf(region.entry, one.entryTop)))
@@ -271,7 +271,7 @@ export function createPublish(state, onPublished){
         {
             // A store into code met this page before: what forming read is kept,
             // so the next store there is judged by what it changes (`storedInto`).
-            record.sources = region.sources;
+            record.sources = rt.sourcesNow(region);
         }
         if (one.replaces !== undefined)
         {
@@ -433,9 +433,7 @@ export function createPublish(state, onPublished){
         // could see that is caught here, one after it by the check. Its own
         // slices do not tell this one (`waited`), and the store moved no
         // generation while the pages held no code.
-        if (codeShared !== null && (region.sources !== undefined
-            ? sourcesChanged(region.sources, 0, 0x100000000)
-            : hashRegion(read, region) !== region.hash))
+        if (codeShared !== null && rt.regionWritten(region))
         {
             unpublish([record], 'written');
             counts.dropped++;
@@ -444,7 +442,7 @@ export function createPublish(state, onPublished){
             return 0;
         }
         // It stands: what is asked for again from here on is asked anew.
-        cameOf(keyOf(eip, one.entryTop));
+        cameOf(eip, one.entryTop);
         const returned = goneRegions.cameBack(record, one.came);
         const spans = rt.madeLog === null ? [] : rt.facts.spans(record.facts);
         rt.madeLog?.published({ entry: eip, spans, entryTop: record.anyTop ? ANY_TOP : one.entryTop,
@@ -525,7 +523,8 @@ export function createPublish(state, onPublished){
      * @param {any} one
      */
     const writtenSince = ({ stamp: formed, region })=>formed !== stamp(region.pages)
-        || region.sources !== undefined && sourcesChanged(region.sources, 0, 0x100000000);
+        || (region.sources !== undefined || region.summary !== undefined)
+            && rt.regionWritten(region);
 
     /**
      * The running regions every entry of which a new one has at the same top: they give way
@@ -816,7 +815,7 @@ export function createPublish(state, onPublished){
     const publishCompiled = async(held, module)=>{
         // One made anew answers for its addresses meanwhile; a running one does already.
         const covers = held.map(({ one, relink })=>(relink === undefined
-            ? cover(coverKeys(one)) : []));
+            ? cover(coverKeys([one])) : []));
         for (let i = 0; i < held.length; i++)
         {
             await rt.compiledAhead(module, [exportOf(held[i].words, held[i].at)]);
@@ -970,7 +969,8 @@ export function createPublish(state, onPublished){
             counts.compiledApart++;
             // A module the store reads in place is read again and compiled inside that read.
             batch.started.push((bytes instanceof Uint8Array
-                ? WebAssembly.compile(/** @type {Uint8Array<ArrayBuffer>} */ (bytes))
+                ? turning(WebAssembly.compile(
+                    /** @type {Uint8Array<ArrayBuffer>} */ (bytes)))
                 : bytes.start())
                 .then(module=>(bytes instanceof Uint8Array || bytes.ahead !== true
                     ? rt.compiledAhead(module, ahead) : module))
@@ -1163,7 +1163,7 @@ export function createPublish(state, onPublished){
         }
         if (waiting !== null && waiting.length > 0)
         {
-            publishLater(waiting, cover(waiting.flatMap(({ one })=>coverKeys(one))));
+            publishLater(waiting, cover(coverKeys(waiting.map(({ one })=>one))));
         }
         const unbuilt = formed.filter(one=>one.cached === null && one.first !== true);
         const firsts = formed.filter(one=>one.first === true);
@@ -1195,7 +1195,7 @@ export function createPublish(state, onPublished){
                 // Made anew while the program runs it.
                 ...rt.postingAlone
                     ? { ahead: [...unbuilt, ...firsts].map((_, at)=>`r${at}`) } : {},
-                covers: cover([...unbuilt, ...firsts].flatMap(coverKeys)) };
+                covers: cover(coverKeys([...unbuilt, ...firsts])) };
             for (const one of unbuilt)
             {
                 one.waited = true;
@@ -1204,9 +1204,9 @@ export function createPublish(state, onPublished){
                 const region = one.region;
                 const summary = summaryOf(region, one.entryTop);
                 const { entry, hash, entries: starts, pages, reads, formable, sources, stops,
-                    bases, bytes } = region;
+                    bases, bytes, read, looked } = region;
                 one.region = { entry, hash, entries: starts, pages, reads, formable, sources,
-                    stops, bases, bytes, summary };
+                    stops, bases, bytes, summary, read, looked };
                 one.formedRegion = undefined;
                 releaseBlocks(region);
                 // By its block starts: a region a record stands for answers them unformed.

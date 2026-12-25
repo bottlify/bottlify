@@ -16,9 +16,11 @@
  * `markWritten`) and the threads' stacks (`noteStack`) - all end here.
  */
 
+import { hashRegion } from '../region.js';
 import { createCodeGranules } from './code-granules.js';
 import { GUEST_PAGE, PageFlag, pageOf } from './pages.js';
 import { SharedSwitch } from './shared-code.js';
+import { hashOfSources, sourcesOf as readBySummary } from './summary.js';
 
 /** @typedef {import('./state.js').RegionRecord} RegionRecord */
 
@@ -28,7 +30,8 @@ import { SharedSwitch } from './shared-code.js';
  */
 export function createCodeWrites(state){
     const rt = /** @type {import('./state.js').State} */ (state);
-    const { codeBase, codePages, codeShared, guestBytes, layout, nowMs, pages, read, settings
+    const { bytesAt, readsHere, codeBase, codePages, codeShared, guestBytes, layout, nowMs,
+        pages, read, settings
     } = /** @type {import('./state.js').Base} */ (state);
     const { bringsIn, byPage, candidates, counts, readsFaulted,
         stackCodeSeen, stackPages, unpublish, untestedFrom, watched } = rt;
@@ -125,14 +128,16 @@ export function createCodeWrites(state){
         }
     };
 
-    /** @param {Iterable<number>} of */
+    /** What says that none of these pages was written since. Their generations' sum is the same
+     * only where each is, as long as one only grows, is never taken out of the map, and the
+     * pages asked are the same ones. @param {Iterable<number>} of */
     const stamp = of=>{
-        let said = '';
+        let sum = 0;
         for (const page of of)
         {
-            said += `${generation.get(page) ?? 0},`;
+            sum += generation.get(page) ?? 0;
         }
-        return said;
+        return sum;
     };
 
     /**
@@ -220,6 +225,24 @@ export function createCodeWrites(state){
         }
         return false;
     };
+    /** Whether a region formed and not published reads otherwise now: by all forming read, kept
+     * or hashed, else by the hash of its code.
+     * @param {import('./summary.js').SummedRegion} region */
+    const regionWritten = region=>{
+        if (region.sources !== undefined)
+        {
+            return sourcesChanged(region.sources, 0, 0x100000000);
+        }
+        if (region.summary !== undefined && region.looked !== undefined)
+        {
+            return hashOfSources(readsHere(), region.summary) !== region.looked;
+        }
+        return hashRegion(read, region) !== region.hash;
+    };
+    /** What forming read of a region, as it is now, for its record to keep.
+     * @param {import('./summary.js').SummedRegion} region */
+    const sourcesNow = region=>region.sources ?? (region.summary === undefined ? undefined
+        : readBySummary(region.summary, bytesAt));
 
     /**
      * Whether `sources` hold a byte of `[address, end)`.
@@ -649,6 +672,8 @@ export function createCodeWrites(state){
         volatileUntil,
         liftVolatile,
         stamp,
+        regionWritten,
+        sourcesNow,
         invalidatePage,
         sourcesChanged,
         pageBytes,

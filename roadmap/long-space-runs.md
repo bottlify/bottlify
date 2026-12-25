@@ -256,9 +256,11 @@ finds out which. The interpreter makes the access, or faults it if the page is c
    `WINDOW_AWAY` and waits until every section entered before has ended (`mayStray`, `mayGo`);
    each executor looks at the state as it enters a slice and after each crossing (`followRun`),
    and drops the regions that test nothing (`runHoled`). A stack's frames are covered by the same.
-   That state is the process's, and its price is tested reads and stores until all are home again
-   (`becomeWhole`). A reservation past the run's reach does not raise it, so a program of sixteen
-   pieces does not pay it for them. How often games stand in it is not known: `readSwitches` and
+   That state is the process's, and its price is tested reads and stores: to the end of the run
+   where a frame was put out for want of RAM, else until all are home again (`becomeWhole`), once,
+   and then for code made from there on: each way back and forth had the whole of it made again.
+   A reservation past the run's reach does not raise it, so a program of sixteen pieces does not
+   pay it for them. How often games stand in it is not known: `readSwitchesBy.holed` and
    `runHomes` in the diagnostics say it of a run.
 4. **The wasm.** A module goes as its last region leaves it, so a flat function is let go when the
    table's is published; a cache beside it (`shared-modules.js`) keeps idle modules only for processes

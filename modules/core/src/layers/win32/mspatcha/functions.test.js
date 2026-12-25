@@ -22,6 +22,7 @@ import { APPLY_OPTION, PATCH_ERROR, PATCH_OPTION } from './pa19.js';
 import { ascii, buildPatch, storedStream, tinyPe32 } from './pa19.fixture.js';
 import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
 import { argBytesOf } from '../../../system/signature.js';
+import { liesIn } from '../../../system/buffer-now.js';
 
 const ERROR_FILE_NOT_FOUND = 2;
 const ERROR_PATH_NOT_FOUND = 3;
@@ -325,7 +326,7 @@ test('a progress callback sees the size and can reuse both patch inputs', async(
     /** @type {number[]} */
     const saved = [];
     t.guest.snapshot = (address, count, into)=>{
-        assert.equal(into?.buffer, run.memory.buffer);
+        assert.ok(into && liesIn(into, run.memory));
         saved.push(count);
         return snapshot(address, count, into);
     };

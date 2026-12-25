@@ -28,7 +28,8 @@ const CODE = 0x11000;
 const TABLE = 0x20000;
 const PORT = 0x1234;
 const PAGE = 0x1000;
-const TURNS = 600;
+/** By the frame table a region leaves some 64 times before it asks for closed pages. */
+const TURNS = 1800;
 /** The page after the windows' own: inside a frame, at one's start, past the stack's top. */
 const NEXT = { heap: 0x45000, frame: 0x50000, stack: 0x300000 };
 /** The next page's function, `mov eax, imm32; ret`: an opcode no program writes over. */
@@ -52,10 +53,10 @@ function random(seed){
 /**
  * @typedef {{ at: number, size: 1 | 2 | 4, store: boolean }} Access  at: past esi
  * @typedef {{ next: number, windows: number[], accesses: Access[],
- *     kind: 'closed' | 'code', from: number, own?: boolean }} Program
+ *     kind: 'closed' | 'code', from: number, own?: boolean, beside?: boolean }} Program
  *     windows: where esi stands in turn, past the next page's start; from: the turns left
  *     when the next page is closed, or its function first called; own: the windows' own page
- *     is closed then instead
+ *     is closed then instead; beside: the page after both is closed from the first
  */
 
 /** The loop's code, the same bytes at 32 and 64 bits. @param {Program} program */
@@ -92,7 +93,7 @@ function codeOf({ next, accesses, kind, from }){
  * @param {Record<string, unknown>} cork
  */
 async function run(program, bits, spaced, cork){
-    const { next, windows, kind, from, own = false } = program;
+    const { next, windows, kind, from, own = false, beside = false } = program;
     // The run a space's frames are pages of.
     const memory = spaced ? await createMemory({ memory: { hot: 2 ** 28 } }) : null;
     const h = createCorkHost({ engine, memorySize: MEMORY, trapPort: PORT,
@@ -115,6 +116,10 @@ async function run(program, bits, spaced, cork){
     if (kind === 'closed' && from === TURNS)
     {
         shut();
+    }
+    if (beside)
+    {
+        h.pageAccess(next + PAGE, PAGE, false);
     }
     for (let slices = 0; slices < 400 && !h.halted() && !h.fault(); slices++)
     {
@@ -165,7 +170,8 @@ for (const [bits, spaced] of PLACES)
                     // The count is alive: a window two bytes into the page is looked at. At a
                     // frame's start a space's seam sends it out before its pages are.
                     const reached = await run({ next, kind, accesses: WINDOW, from: TURNS / 2,
-                        windows: windows(2) }, bits, spaced, { blockProfile: true });
+                        windows: windows(2), beside: kind === 'closed' }, bits, spaced,
+                    { blockProfile: true });
                     assert.ok(reached.hits > 0, `${name}, ${kind}, reaching it`);
                 }
             }

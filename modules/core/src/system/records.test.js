@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { bufferPort } from './port.js';
 import { testRun } from './byte-run.fixture.js';
 import { editRecords, writeRecords, stageRecords } from './records.js';
+import { liesIn } from './buffer-now.js';
 
 test('a producer sees the destination itself, only a straddling record uses run memory', ()=>{
     const bytes = new Uint8Array(100).fill(255);
@@ -53,7 +54,7 @@ test('overlapping producers use run storage and release on a producer failure', 
     } };
     const guest = { ...bufferPort(bytes), run };
     stageRecords(guest, 1, 4, part=>{
-        assert.equal(part.buffer, testRun.memory.buffer);
+        assert.ok(liesIn(part, testRun.memory));
         part.set(bytes.subarray(0, 4));
     });
     assert.deepEqual([...bytes], [1, 1, 2, 3, 4]);

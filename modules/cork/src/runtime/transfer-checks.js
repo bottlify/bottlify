@@ -82,7 +82,7 @@ export function createTransferChecks(state){
     /** @type {Record<string, any>[]} */
     const first = [];
     const counts = { checked, mismatches: 0, first };
-    /** @type {WeakMap<RegionRecord, { stamp: string, summary: import('./summary.js').RegionSummary,
+    /** @type {WeakMap<RegionRecord, { stamp: number, summary: import('./summary.js').RegionSummary,
      *     labels: Map<number, number>, privateLabels?: Map<number, number> }>} */
     const published = new WeakMap();
 

@@ -112,7 +112,9 @@ export default async function* progress(source){
     const failed = (where, error)=>{
         fail++;
         const cause = error?.cause ?? error;
-        const failure = `FAIL ${where} - ${String(cause?.message ?? cause ?? '?')
+        // `inspect`, not `String`: an error that came across a process may have no prototype.
+        const failure = `FAIL ${where} - ${(typeof cause?.message === 'string' ? cause.message
+            : inspect(cause ?? '?'))
             .split('\n')[0].slice(0, 300)}`;
         failures.push(failure);
         write();

@@ -24,6 +24,11 @@ import { callProgram, le } from './call-program.mjs';
 /** The picture, and what GDI fills the window with, as 0xRRGGBB. */
 export const PICTURE = 0x204060;
 export const GDI = 0x3399cc;
+/**
+ * What it says (OutputDebugString) as it lets the picture go: the window is GDI's from then on, and
+ * black until GDI has drawn there.
+ */
+export const LET_GO = 'the picture is let go';
 const WS_POPUP_VISIBLE = 0x90000000;
 const FOREVER = 0x7fffffff;
 const RELEASE = 2;
@@ -193,12 +198,13 @@ export function onceProgram(api, { width, height, letsGo = false, lingers = 1000
     const { imports, variables, data, main } = drawers(width, height)[api];
     return callProgram({
         bits: 32,
-        imports: { ...imports, 'KERNEL32.dll': ['Sleep'],
+        imports: { ...imports, 'KERNEL32.dll': ['Sleep', 'OutputDebugStringA'],
             'USER32.dll': ['CreateWindowExA', 'GetDC', 'FillRect'],
             'GDI32.dll': [...imports['GDI32.dll'] ?? [], 'CreateSolidBrush', 'GdiFlush'] },
         cells: [],
         variables: ['window', 'dc', 'brush', ...variables],
         data: { ...data, className: [...Buffer.from('STATIC'), 0],
+            says: [...Buffer.from(LET_GO), 0],
             all: dwords([0, 0, width, height]) },
         routines: {},
         main: p=>{
@@ -209,6 +215,7 @@ export function onceProgram(api, { width, height, letsGo = false, lingers = 1000
             if (letsGo)
             {
                 p.call('Sleep', lingers);
+                p.call('OutputDebugStringA', p.at('says'));
                 letGo();
                 p.call('GetDC', { of: 'window' });
                 p.keep('dc');

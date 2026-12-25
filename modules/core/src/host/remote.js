@@ -729,8 +729,22 @@ export async function createRemoteApp(wiring){
              */
             memory: ()=>latestLog,
 
-            /** @param {number} [count] */
-            recent: (count = 100)=>ask('recent', [count]),
+            /**
+             * The newest `count` records, asked for in as many answers as they take: one is no
+             * longer than the link gathers with no room elsewhere.
+             *
+             * @param {number} [count]
+             */
+            async recent(count = 100){
+                /** @type {any[]} */
+                let records = await ask('recent', [count]);
+                for (let more = records; more.length > 0 && records.length < count;)
+                {
+                    more = await ask('recent', [count - records.length, records[0].sequence]);
+                    records = [...more, ...records];
+                }
+                return records;
+            },
             /** @param {number} [since] @param {number} [limit] */
             drain: (since = 0, limit = 1000)=>ask('drain', [since, limit]),
             /**

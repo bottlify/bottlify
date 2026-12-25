@@ -19,7 +19,8 @@ import assert from 'node:assert/strict';
 import { createApp } from './app.js';
 import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.fixture.js';
 import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
-import { tableViews } from './layers/audio/output/mix.js';
+import { BLOCKS, tableViews, writerOf } from './layers/audio/output/mix.js';
+import { copyOf } from './system/seqlock-copy.js';
 
 /** @param {number} value @returns {number[]} */
 const u32 = value=>[
@@ -189,20 +190,13 @@ test('the reader keeps its level, its cursor and its sink across a child it star
         app.attachLog(sink);
 
         // The sound output the parent's machine made, and what a reader on the
-        // page was handed for its worklet: a shared track table, this run has
-        // one because Node has `SharedArrayBuffer`. A little of the parent's
-        // sound is put in and taken out -- standing in for the audio thread,
-        // the way `worklet.js`'s `resampleInto` would -- so the cursor the
-        // reader holds is not at zero. The output is made at the program's
-        // first sound device; this one opens none, so it is opened for it.
+        // page was handed for its worklet: a shared track table. The reader has
+        // counted some blocks, as the audio thread does. The output is made at the
+        // program's first sound device; this one opens none, so it is opened for it.
         assert.ok(app.audio.open());
         const table = app.audio.table();
-        const { ring } = tableViews(table).slots[0];
-        // Two stereo 16-bit frames; the values do not matter.
-        assert.ok(ring.write(new Uint8Array([0, 4, 0, 4, 0, 8, 0, 8])));
-        ring.consume(8); // the reader took both frames
-        const consumed = ring.consumed();
-        assert.ok(consumed > 0, 'the reader is not at the start of the table');
+        const reader = writerOf(tableViews(table).counts);
+        reader.set(BLOCKS, 3);
 
         // The presenter is a service of the run: made once, above both machines,
         // and the same object after the swap. The parent's frame is presented
@@ -264,12 +258,10 @@ test('the reader keeps its level, its cursor and its sink across a child it star
         // rather than making one of its own that nobody would read.
         const childTable = app.audio.table();
         assert.equal(childTable, table, 'the same table');
-        const { ring: childRing } = tableViews(childTable).slots[0];
-        assert.equal(childRing.consumed(), consumed, 'the read cursor continued, not reset');
-
-        assert.ok(childRing.write(new Uint8Array([0, 12, 0, 12])));
-        childRing.consume(4);
-        assert.equal(childRing.consumed(), consumed + 4, 'and the reader keeps counting');
+        const seen = copyOf(tableViews(childTable).counts);
+        assert.equal(seen.look()[BLOCKS], 3, 'the reader\'s count continued, not reset');
+        reader.set(BLOCKS, 4);
+        assert.equal(seen.look()[BLOCKS], 4, 'and the reader keeps counting');
     });
 
 /** The name a single-instance mutex is probed and created under, in both processes. */

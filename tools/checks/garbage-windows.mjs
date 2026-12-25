@@ -21,7 +21,7 @@ const sleep = (/** @type {number} */ ms)=>new Promise(done=>setTimeout(done, ms)
 
 /** What is no thread of the engine's: the fake GPU, the programs' fixtures, the audio thread's
  * bundler, and the scene itself. */
-const NOT_OURS = /\/fake-device(\.fixture)?\.js$|\/tools\/(checks|fixtures|lib)\/|\/node_modules\/esbuild\//;
+const NOT_OURS = /\/fake-device[^/]*\.js$|\/tools\/(checks|fixtures|lib)\/|\/node_modules\/esbuild\//;
 
 /** @typedef {import('../lib/garbage-scene.mjs').Mark} Mark */
 /** @typedef {{ kind: string, profile: any }} Sampled  a thread by what it does */

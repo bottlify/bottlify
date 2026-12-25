@@ -709,6 +709,9 @@ question the person cannot usefully answer. Packages are applied oldest product 
 the newest runtime's files and detection values are the bottle's. Revisit if a title's own
 package installs into the Windows folder something that must not be there before it asks.
 *2026-10-31.*
+On a 64-bit machine the keys go where that Windows keeps them: a package's in its component's
+view, and a Steam script's under Wow6432Node, which is where Steam writes them there (Steamworks'
+InstallScripts page). *2026-12-23.*
 
 **A68. A GLSL program's generic attribute 0 is the vertex position, and generic attributes alias
 the conventional arrays.** OpenGL 2.0 lets an implementation alias them or not (section 2.7);
@@ -1478,9 +1481,9 @@ one over 15 ms in 7; none in 12 since. A DirectSound voice is read straight from
 keeps its own cursor (its write cursor 30 ms ahead).
 *2026-11-20.*
 
-### A0 (ONE2). The bottle is the RAM: the run account's limit and the commit limit
+### A0 (ONE2). The bottle is the RAM, and the commit limit is the RAM and the page file
 
-What the program is given past the bottle's RAM (`memorySize`) in bytes is refused as Windows refuses a commit past RAM + page file (`ERROR_COMMITMENT_LIMIT`, 1455; STATUS_COMMITMENT_LIMIT, 0xC000012D in ntdll); the run account limits at `machineMemory`, else `memorySize`. The guest memory's `maximum` is the window the RAM needs: the heap's start, the RAM past it and the engine's ranges, in a power of two (bounding addresses by the RAM alone left the heap, which starts at 192 MiB with the executors' range cut out of it, under 700 MiB of addresses in a 1 GiB bottle). No larger: an iPhone's Safari granted a 2 GiB reservation and then refused a 16 MiB cache segment. Halved where the browser grants less. The commit limit is the RAM and the run's page file (the run's memory's `limit`), the RAM alone where the run has no disk for one; a `machineMemory` past it is that limit, said once as a divergence, as a Windows whose page file the disk cannot hold boots with a smaller one and says so (2026-12-13: an account of 1.25 GiB over a 512 MiB bottle with no disk promised pages nobody had).
+A program is given what `GlobalMemoryStatusEx` tells it: the bottle's RAM (`memorySize`) and the run's page file, and a gift past both is refused as Windows refuses one (`ERROR_COMMITMENT_LIMIT`, 1455; STATUS_COMMITMENT_LIMIT, 0xC000012D in ntdll). The RAM is the hard limit of what is held in memory, the size of the tab; what is asked past it lies on the disk. The run account limits at that commit limit, or at `machineMemory` where it is named. Until 2026-12-25 both limits were the RAM alone while the program was told of a page file twice as large, so it was refused what it had been promised: a program of 260 MiB in a bottle of 256 got nothing, and Doom 3 there had 241 MB as it ended by an access violation. The price: in node 24, 330 MiB read scattered in 256 took 3.9 s for 2.0 in 1 GiB (one run each, other tests beside). The guest memory's `maximum` is the window the RAM needs: the heap's start, the RAM past it and the engine's ranges, in a power of two (bounding addresses by the RAM alone left the heap, which starts at 192 MiB with the executors' range cut out of it, under 700 MiB of addresses in a 1 GiB bottle). No larger: an iPhone's Safari granted a 2 GiB reservation and then refused a 16 MiB cache segment. Halved where the browser grants less. The commit limit is the RAM and the run's page file (the run's memory's `limit`), the RAM alone where the run has no disk for one; a `machineMemory` past it is that limit, said once as a divergence, as a Windows whose page file the disk cannot hold boots with a smaller one and says so (2026-12-13: an account of 1.25 GiB over a 512 MiB bottle with no disk promised pages nobody had).
 
 A0 clarification, *2026-12-17*: the engine's code span (4 MiB) and process startup span (1 MiB) are reserved address ranges whose blocks are backed as the engine hands them out (`asTaken`), not charged to the RAM whole; charging them whole kept a program that only calls `ExitProcess` from starting in a 32 MiB bottle.
 
@@ -2601,6 +2604,8 @@ starts a process for the pass. It is where an install that
 runs no guest code leaves a COM server's registration (A67, and DirectX's setup): the library's
 own DllRegisterServer writes what it writes. Revisit when a setup is found that leaves another
 program in RunOnce, or a registration that must run in a process of its own. *2026-11-17.*
+On a 64-bit Windows the machine's key is read in both views, a command's system32 being the
+folder its writer's width has. *2026-12-23.*
 
 **A262. IsOS answers OS_NT4ORGREATER and OS_XPORGREATER yes on Windows XP and no from Vista on.**
 The documentation today has both "Always returns FALSE"; it does not say from which Windows, and
@@ -2884,7 +2889,8 @@ build. *2026-11-22.*
 
 **A287. The memory asked for is the program's RAM, a limit; its address space is Windows's.**
 `memorySize` bounds what a process is given in all - images, stacks, the heap up to the highest
-address it handed out - and a gift past it is refused at the commit limit; it is what
+address it handed out - held in memory, and what is given past it lies in the page file, up to the
+commit limit (A0, 2026-12-25; before, a gift past the RAM was refused); it is what
 GlobalMemoryStatusEx calls physical memory. It no longer sizes the address space: a program gets
 2 GiB, and one linked large-address-aware 4 GiB under WOW64 or 3 GiB on a 32-bit Windows, which is
 taken as started with /3GB whatever its RAM (a launcher refuses its game without addresses past
@@ -3518,3 +3524,27 @@ goes before, and so does a rate of calls that keeps it here (`HOST_BOUND`). Two 
 stay as they are. On the owner's machine, two executors, one pair each, the first thread put there
 from its start: Doom 3 34 to 36 frames a second for 25 to 27, System Shock 6.65 for 3.54. Whether
 another program loses by it is not measured: `cpu.fillerBeside: false` puts it back. *2026-12-25.*
+
+**A344. A handle is its low dword, whatever a 64-bit program put above it.** Windows takes a
+handle's 32 bits but refuses a pseudo-handle whose upper half is not its sign: (HANDLE)0xffffffff,
+or that with a bit above it, is ERROR_INVALID_HANDLE where -1 is the process (Wine's kernel32
+process.c, test_Handles). Here all of them are the process. Refusing would be a test of every handle
+of every 64-bit call, on the hottest road from the program into the engine, to turn down what does no
+harm. To be taken again when a program is met that relies on the refusal. *2026-12-25.*
+
+**A345. A call into a function the engine does not have returns zero where it can. TEMPORARY.** A
+C runtime's caller takes its own arguments off the stack, so the stub of a missing one can return,
+where an ordinary Windows library's stops the process with the function's name. It is a loss: an
+error in the journal and the report, and a caller that wanted a double reads what its register held.
+It stands in for the names those runtimes still lack (361 of ucrtbase's 2547 on 2026-12-25). To be
+removed, and the process stopped as for the other libraries, once they are written and the reports
+of the games on the stand show no such loss. *2026-12-25.*
+
+**A360. Translated code of a page made not executable runs on, and code freed under another
+executor runs to the end of its turn.** A page the program frees or closes to every access loses its
+translation at once, and the call that did it goes on from the machine's state: a return into it
+faults, as on a processor. Two departures are left on purpose. A page whose right to execute alone is
+taken keeps its translation: just-in-time compilers take it and give it back around each write, and
+translating their code anew each time would cost what no program that jumps into such a page by
+mistake is owed. And an executor that is running the page as another frees it drops the code at its
+next slice, not at the next instruction. `freed-page.itest.js` holds the rest. *2026-12-25.*

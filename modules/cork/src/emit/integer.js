@@ -2210,7 +2210,8 @@ function windowed(e, operand, store){
                 // A space's: the constant whole, past 4 GiB for an image there.
                 b.i64const(disp).localSet(e.space.whole);
             }
-            return 'whole';
+            // Flat code finds a page by the low half alone, which past 4 GiB is another's.
+            return e.space.flat && disp + size > 2 ** 32 ? 'window' : 'whole';
         }
         return 'low';
     }

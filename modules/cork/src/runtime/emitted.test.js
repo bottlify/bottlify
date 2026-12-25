@@ -339,6 +339,11 @@ const EMITTED = {
     291: '684d6296a525ccd1',
     // A label a function is not entered with stops the run.
     292: '30bbc5fa4c71d21b',
+    293: '1435940af8cae515',
+    // By the frame table a region takes its frames to have no closed page, and leaves at one.
+    294: '0c888749317b2062',
+    // Those of 279 to 292 over 294.
+    296: '7a90acd63f2a3118',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

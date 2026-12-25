@@ -16,14 +16,15 @@ const STAY = 4096;
  * space gives for a taker's demand at its slow path, run here while the
  * thread waits. `close` ends all of it.
  *
- * @param {(home: Awaited<ReturnType<typeof openRunCache>>) => void} [first]  what is put in the
- *     cache while there is room
+ * @param {(home: Awaited<ReturnType<typeof openRunCache>>, run: any) => void | Promise<void>}
+ *     [first]  what is put in the cache, or joins the run, while there is room
+ * @param {number} [hot]  the RAM
  */
-export async function fullOfFrames(first){
+export async function fullOfFrames(first, hot = 8 << 20){
     const { createMemory, framesBytes, mapFrame, openFrames, openQuiet, quietBytes, reserveFlags,
         serveWhileWaiting } = await import('@bottlify/cellar');
     const { fakeOpfs } = await import('../layers/filesystem/internal/opfs.fixture.js');
-    const run = await createMemory({ memory: { hot: 8 << 20, limit: 24 << 20 }, threads: 4 });
+    const run = await createMemory({ memory: { hot, limit: 3 * hot }, threads: 4 });
     const home = await openRunCache({ memory: run.arena, pages: run.pages,
         store: fakeOpfs().root, sweepMs: Infinity });
     const frames = 1024;
@@ -38,7 +39,7 @@ export async function fullOfFrames(first){
     {
         home.reader.drop(`warm/${n}`);
     }
-    first?.(home);
+    await first?.(home, run);
     const nullFrame = run.place(65536);
     const table = new Uint32Array(run.memory.buffer, run.place(frames * 4), frames);
     for (let frame = 0; frame < frames; frame++)

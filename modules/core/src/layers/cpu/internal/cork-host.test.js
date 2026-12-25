@@ -717,16 +717,26 @@ for (const [tier, cork] of /** @type {[string, any][]} */ ([
 // Every region is declared, and backed, before the host writes into it: a write into
 // a frame no region holds is a region nobody declared. Zeroes are the exception - a
 // frame not backed is zero when it is given - and leave the frame unbacked.
+// The engine keeps every page once touched, so one given back is taken before a new one.
+test('a space takes the RAM\'s frames given back before any never touched', async()=>{
+    const h = spaceHost({ run: await spaceRun() });
+    assert.equal(h.back(0x30000000, 0x30080000), true);
+    assert.equal(h.back(0x40000000, 0x40020000), true);
+    h.unback(0x30000000, 0x30080000);
+    h.frames().settle();
+    const free = h.framesFigures().pages.touchedFree;
+    assert.ok(free >= 8, `${free} given back`);
+    assert.equal(h.back(0x60000000, 0x60080000), true);
+    assert.equal(h.framesFigures().pages.touchedFree, free - 8);
+});
+
 // A range that grows (a heap's commit after commit, a stack, an image's sections) goes on in
 // the RAM's frames after its own where they are free: a span over its frames is one run,
 // read and written in place, not frames apart a reader joins into a copy.
 test('a space grows a range into the frames of the RAM after its own where they are free,'
-    + ' not into a hole below them, and into a run of its own where they are not', async()=>{
+    + ' and into a run of its own where they are not', async()=>{
     const h = spaceHost({ run: await spaceRun() });
-    // A frame below the range, given back: the lowest free frame is a hole under it.
-    assert.equal(h.back(0x30000000, 0x30010000), true);
     assert.equal(h.back(0x40000000, 0x40020000), true);
-    h.unback(0x30000000, 0x30010000);
     assert.equal(h.back(0x40020000, 0x40030000), true);
     assert.equal(h.placed(0x40020000), h.placed(0x40000000) + 0x20000, 'after its own');
     const run = h.contiguousPhysical(0x4000ffff, 0x10002);
@@ -1015,6 +1025,73 @@ test('a clean frame of a source let go of is filled again, one written is kept a
         assert.deepEqual([...source.fills], [[0x4000, 2], [0x4001, 1], [0x4002, 1]],
             'only the clean frame filled again');
     });
+
+// A graphics worker reads a lent range where it lies: a frame on the disk was refused a hold, the
+// range not lent, and the worker found it nowhere and drew zeros.
+test('pages of a frame on the disk are held for their reader, brought back, though another thread'
+    + ' is at one just then', async()=>{
+    const pageFile = testPageFile();
+    const h = spaceHost({ pageFile, run: await spaceRun() });
+    assert.equal(h.back(0x40000000, 0x40020000), true);
+    [0x50, 0x51].forEach((byte, k)=>h.writePhysical(0x40000000 + k * 0x10000,
+        Uint8Array.of(byte)));
+    const frames = h.frames();
+    frames.evictNow(0x40000000, 0x20000);
+    frames.settle();
+    assert.equal(pageFile.out.size, 2);
+    // What Cellar answers while another thread puts the frame out or no page is ready yet.
+    const { pin } = frames;
+    let asked = 0;
+    frames.pin = (/** @type {[number, number]} */ ...range)=>(asked++ === 1 ? 'later'
+        : pin(...range));
+    assert.equal(h.holdPages(0x40000000, 0x20000, true), true);
+    frames.pin = pin;
+    assert.ok(asked > 32, `${asked} asks: a pin a page, and one again`);
+    frames.evictNow(0x40000000, 0x20000);
+    frames.settle();
+    assert.deepEqual([0, 1].map(k=>h.readPhysical(0x40000000 + k * 0x10000,
+        1)[0]), [0x50, 0x51]);
+    assert.equal(h.holdPages(0x40000000, 0x20000, false), true);
+});
+
+// A frame with no page (on the disk, or its contents let go of) looks as one at home; its home
+// another's, it comes elsewhere: closed for the reader, it must be known for held there too, or
+// nobody opens it and the program's next store there is an access violation.
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test(`${bits} bits: a page that comes away from its home for a reader is open to the program`
+        + ' after', async()=>{
+        const run = await createMemory({ memory: { hot: 2 ** 29, window: 2 ** 31 } });
+        const h = spaceHost({ run, memorySize: 2 ** 29,
+            ...bits === 64 ? { bits, space: 2 ** 33 } : {} });
+        const [code, data] = [0x50000, 0x1000000];
+        assert.equal(h.back(code, code + 0x10000), true);
+        // mov edi, DATA; mov dword [edi], 0x1234; hlt
+        h.writePhysical(code, Uint8Array.of(0xbf, 0, 0, 0, 1, 0xc7, 0x07, 0x34, 0x12, 0, 0, 0xf4));
+        const { pages } = /** @type {any} */ (run);
+        const home = pages.takeHome(pages.homesAt + data / 0x10000);
+        assert.ok(home !== null, 'its home is another\'s');
+        pages.placed(home.page);
+        assert.equal(h.back(data, data + 0x20000), true);
+        assert.ok(h.frames().discard(data, 0x20000) > 0);
+        h.frames().settle();
+        const held = h.holdPages(data, 0x20000, true);
+        h.holdPages(data, 0x20000, false);
+        assert.equal(held, true);
+        h.writeReg32('eip', code);
+        h.runSlice(1000);
+        assert.equal(h.fault(), null);
+        assert.deepEqual([...h.readPhysical(data, 2)], [0x34, 0x12]);
+        // The frame beside it, at its home, was let go of with it: no page of either stays pinned.
+        assert.equal(h.frames().release(data, 0x1000), false);
+        assert.equal(h.frames().release(data + 0x10000, 0x1000), false);
+        // Pinned, a frame given back stayed as it was, and the next block found its bytes.
+        h.unback(data, data + 0x20000);
+        h.frames().settle();
+        assert.equal(h.back(data, data + 0x20000), true);
+        assert.deepEqual([...h.readPhysical(data, 2)], [0, 0]);
+    });
+}
 
 // A program's write to a clean page is its own only once it made the page writable
 // (VirtualProtect, `own`): before, the page is the file's, filled again as it was.
@@ -1767,32 +1844,72 @@ test('a short file is read as it is mapped into a space\'s run, a long one as it
         assert.deepEqual(from(0x510000), { eax: read });
     });
 
-test('a space\'s reads test no page again once every page of its run has come back', async()=>{
+test('code made once every page of a space\'s run has come back tests none, what ran stays, and'
+    + ' it goes back but once', async()=>{
     const { h, from } = await flatHost(READ);
     const state = ()=>Atomics.load(new Int32Array(h.ramView().buffer,
         /** @type {any} */ (h.frames()).windowStateAt, 1), 0);
-    const before = h.corkDiagnostics().moduleBytes;
-    const long = testSource();
-    assert.ok(h.source(0x1000000, 0x2100000, long));
+    const turn = ()=>new Promise(resolve=>setTimeout(resolve, 1100));
+    const wrapped = (/** @type {number} */ at)=>
+        h.cork().recordOf(h.cork().entryOf(at, 0)).wrapped;
+    const translate = async(/** @type {number} */ at)=>{
+        h.cork().noteHot(at, 0);
+        assert.ok(await h.cork().translatePending() >= 1);
+    };
+    /** A file too long to be read as it is mapped, and all of it read. */
+    const mapped = (/** @type {number} */ at)=>{
+        assert.ok(h.source(at, at + 0x1100000, testSource()));
+        assert.deepEqual(from(at + 0x40000).eax, h.readU32(at + 0x40000));
+        assert.equal(state(), 1, 'most of the file is not read yet');
+        for (let frame = at; frame < at + 0x1100000; frame += 0x10000)
+        {
+            h.readU32(frame);
+        }
+    };
+    assert.equal(wrapped(0x20000), true);
+    mapped(0x1000000);
+    await translate(0x20000);
+    assert.equal(wrapped(0x20000), false);
+    await turn();
+    const { dropped } = h.corkDiagnostics();
     assert.deepEqual(from(0x1040000), { eax: 0x04040404 });
-    assert.equal(state(), 1);
-    await new Promise(resolve=>setTimeout(resolve, 1100));
+    assert.equal(state(), 0);
+    const steps = h.interpretedSteps();
+    assert.deepEqual(from(0x1050000), { eax: 0x05050505 });
+    assert.equal(h.interpretedSteps(), steps, 'translated');
+    assert.equal(wrapped(0x20000), false, 'the region that ran');
+    assert.equal(h.corkDiagnostics().dropped, dropped);
+    h.writePhysical(0x28000, Uint8Array.from(READ));
+    await translate(0x28000);
+    assert.equal(wrapped(0x28000), true);
+    mapped(0x2200000);
+    await turn();
+    assert.deepEqual(from(0x2240000).eax, h.readU32(0x2240000));
+    assert.equal(state(), 1, 'a second time it stays');
+    assert.deepEqual(h.corkDiagnostics().readSwitchesBy, { faulted: { switched: 0, returned: 0 },
+        holed: { switched: 2, returned: 1 } });
+});
+
+test('a run that put a page out for want of RAM has its reads tested to the end', async()=>{
+    const { h, from } = await flatHost(READ, {}, { pageFile: testPageFile() });
+    const state = ()=>Atomics.load(new Int32Array(h.ramView().buffer,
+        /** @type {any} */ (h.frames()).windowStateAt, 1), 0);
+    h.writeU32Data(0x410000, 7);
+    // A file mapped, whose frames are read later, lets others of the run go.
+    assert.ok(h.source(0x1000000, 0x2100000, testSource()));
     assert.deepEqual(from(0x1040000), { eax: 0x04040404 });
-    assert.equal(state(), 1, 'most of the file is not read yet');
+    const frames = /** @type {any} */ (h.frames());
+    assert.equal(frames.evictNow(0x410000, 0x10000), 1);
+    frames.settle();
     for (let at = 0x1000000; at < 0x2100000; at += 0x10000)
     {
         h.readU32(at);
     }
+    assert.deepEqual(from(0x410000), { eax: 7 });
     await new Promise(resolve=>setTimeout(resolve, 1100));
-    assert.deepEqual(from(0x1040000), { eax: 0x04040404 });
-    assert.equal(state(), 0);
-    h.cork().noteHot(0x20000, 0);
-    assert.ok(await h.cork().translatePending() >= 1);
-    const steps = h.interpretedSteps();
-    assert.deepEqual(from(0x1050000), { eax: 0x05050505 });
-    assert.equal(h.interpretedSteps(), steps, 'translated');
-    assert.equal(h.cork().readsChecked?.(), false);
-    assert.ok(h.corkDiagnostics().moduleBytes > before);
+    assert.deepEqual(from(0x410000), { eax: 7 });
+    assert.equal(state(), 1);
+    assert.deepEqual(h.corkDiagnostics().readSwitchesBy.holed, { switched: 1, returned: 0 });
 });
 
 test('a read past what a space\'s run holds is made by the table, and by code once it holds more',
@@ -2197,6 +2314,79 @@ test('a region gone to the frame table is taken so from the store, never flat fi
     };
     assert.deepEqual(await runs(), { runMisses: 8, tabled: 1 });
     assert.deepEqual(await runs(), { runMisses: 0, tabled: 0 }, 'warm');
+});
+
+/**
+ * A loop that begins with its read, L: add eax, [ebx]; dec ecx; jnz L; hlt, run by the table.
+ *
+ * @param {object} [cork]
+ */
+async function readsAtEntry(cork = {}){
+    const h = spaceHost({ run: await spaceRun(), cork: { clock: 'virtual', ...cork } });
+    assert.ok(h.back(0x20000, 0x30000) && h.back(0x400000, 0x420000)
+        && h.back(0x600000, 0x610000));
+    // The frame after the data's is another's, so it lies elsewhere.
+    const own = h.shareFrames(0x600000, 0x10000);
+    assert.ok(own !== null && h.shareFrames(0x410000, 0x10000, own) !== null);
+    h.writePhysical(0x20000, Uint8Array.of(0x03, 0x03, 0x49, 0x75, 0xfb, 0xf4));
+    return { h,
+        /** @param {number} ebx @param {number} ecx */
+        async turns(ebx, ecx){
+            for (const [name, value] of Object.entries({ ebx, ecx, eip: 0x20000 }))
+            {
+                h.writeReg32(/** @type {'eax'} */ (name), value);
+            }
+            while (h.readReg32('ecx') !== 0)
+            {
+                h.runSlice(1_000);
+                h.cork().noteHot(0x20000, 0);
+                await h.cork().translatePending();
+            }
+            h.wake();
+        },
+        told(){
+            const { framesClosed, untranslatedBy, cacheHits } = h.corkDiagnostics();
+            return { formed: framesClosed, held: untranslatedBy.held, hits: cacheHits };
+        } };
+}
+
+test('a region that asks which pages are closed is taken so from the store, one made before the'
+    + ' asking is not', async()=>{
+    /** @type {Map<string, any>} */
+    const records = new Map();
+    const store = { get: async(/** @type {string} */ key)=>records.get(key) ?? null,
+        getNow: (/** @type {string} */ key)=>records.get(key) ?? null,
+        put: async(/** @type {string} */ key, /** @type {any} */ value)=>{
+            records.set(key, value);
+        } };
+    const seen = [];
+    for (const closed of [false, true, true])
+    {
+        const { h, turns, told } = await readsAtEntry({ store });
+        h.writeU32Data(0x400000, 1);
+        closed && h.pageAccess(0x408000, 0x1000, false);
+        await turns(0x400000, 100_000);
+        assert.equal(h.readReg32('eax'), 100_000);
+        seen.push(told());
+    }
+    const [open, first, warm] = seen;
+    assert.deepEqual(open, { formed: 0, held: 0, hits: 0 });
+    assert.ok(first.formed === 1 && first.held > 0 && first.held < 500 && first.hits > 0,
+        JSON.stringify(first));
+    assert.ok(warm.formed === 0 && warm.held === 0 && warm.hits > 0, JSON.stringify(warm));
+});
+
+test('a region that has left at its entry for a seam asks for a page closed later', async()=>{
+    const { h, turns, told } = await readsAtEntry();
+    await turns(0x400000, 1000);
+    // Two bytes in each frame: left for the interpreter each turn, whatever it is formed as.
+    await turns(0x40fffe, 300);
+    assert.equal(told().formed, 0);
+    const before = told().held;
+    assert.ok(before >= 290, `${before} at the seam`);
+    h.pageAccess(0x408000, 0x1000, false);
+    await turns(0x400000, 50_000);
+    assert.ok(told().formed === 1 && told().held - before < 500, JSON.stringify(told()));
 });
 
 test('a loop over a frame another keeps from its home reads the table, and finds it there',
@@ -2719,7 +2909,8 @@ test('an access to a page held again each time it is let go of is a fault after 
     h.runSlice(1000);
     assert.equal(asked, 20);
     assert.equal(h.fault()?.address, 0x200000);
-    assert.match(lost.join(), /page 0x200000 was held again each time/);
+    assert.equal(lost.length, 1, lost.join('; '));
+    assert.match(lost[0], /page 0x200000 was held again each time/);
 });
 
 test('an ask of another executor the handler puts off is asked again at the guest\'s next back'
@@ -4477,11 +4668,11 @@ test('an image checking a high rsp first accepts the later low stack switch only
 
 test('a refused guest charge aborts startup and only refuses the allocation afterwards', ()=>{
     const startup = { active: true };
-    for (const ceiling of ['machineMemory', 'ramLimit'])
+    for (const ceiling of ['machineMemory', 'commitLimit'])
     {
         const sizes = { [ceiling]: 65536 };
         const h = host({ memoryBudget: testAccount(sizes), startup, guestCharge: 'given',
-            ramLimit: sizes.ramLimit });
+            commitLimit: sizes.commitLimit });
         startup.active = true;
         assert.ok(h.chargeGuest(65536));
         assert.throws(()=>h.chargeGuest(1), { code: 'MACHINE_MEMORY' });
@@ -4496,8 +4687,9 @@ test('a range producer writes into disjoint guest frames and releases them on fa
     const h = spaceHost({ run: await spaceRun() });
     backDisjoint(h, 0x40010000);
     const at = 0x4000fffe;
-    const first = h.readPhysical(at, 2);
+    // The one that may lengthen the memory first, so that both views are of one buffer.
     const second = h.readPhysical(at + 2, 2);
+    const first = h.readPhysical(at, 2);
     assert.notEqual(first.byteOffset + 2, second.byteOffset);
     /** @type {import('../../../system/port.js').WriteInto} */
     const fill = h.writePhysicalInto;

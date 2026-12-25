@@ -205,7 +205,7 @@ const IDOK = 1;
  *     Threads of the process, for a library action that runs beside the installation: one
  *     started at an export with its argument, and its handle; its end waited for, its exit
  *     code read, ended, and given up.
- * @property {() => import('./session.js').Machine} machine
+ * @property {() => import('./machine.js').Machine} machine
  * @property {(text: string, caption: string, flags: number) => number | Promise<number>}
  *     [messageBox]
  * @property {(commandLine: string, directory: string | null, wait: boolean,

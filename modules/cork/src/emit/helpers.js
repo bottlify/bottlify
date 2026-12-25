@@ -30,12 +30,14 @@ import { addMaterialiseHelper } from './flags.js';
 import {
     addBcdHelper, addF80Helpers, addInvalidHelper, addRemainderHelper, addRoundHelper,
 } from './x87.js';
-import { addCodeHitHelper, addSpanHitHelper, addWindowHitHelper } from './memory.js';
+import {
+    addCodeHitHelper, addFrameEntryHelper, addSpanHitHelper, addWindowHitHelper,
+} from './memory.js';
 
 /** The imported helper names, in the order a region module imports them. */
 export const HELPER_NAMES = Object.freeze([
     'materialise', 'f80ToF64', 'f64ToF80', 'round', 'codeHit', 'f64ToBcd', 'x87Invalid',
-    'remainder', 'spanHit', 'windowHit',
+    'remainder', 'spanHit', 'windowHit', 'frameEntry',
 ]);
 
 /**
@@ -56,9 +58,10 @@ function defineHelpers(m, layout, shared = false){
     const remainder = addRemainderHelper(m);
     const spanHit = addSpanHitHelper(m, codeHit, layout.space !== undefined);
     const windowHit = addWindowHitHelper(m, layout, spanHit);
+    const frameEntry = addFrameEntryHelper(m, layout);
     return {
         materialise, f80ToF64, f64ToF80, round, codeHit, f64ToBcd, x87Invalid, remainder,
-        spanHit, windowHit,
+        spanHit, windowHit, frameEntry,
     };
 }
 
@@ -123,7 +126,7 @@ export function buildHelpersModule(layout, memory = {}, doorstep = false){
  * @param {boolean} [memory64]  a memory64's: the x87 helpers' wasm address is i64
  * @returns {{ materialise: number, f80ToF64: number, f64ToF80: number,
  *     round: number, codeHit: number, f64ToBcd: number, x87Invalid: number,
- *     remainder: number, spanHit: number, windowHit: number }}
+ *     remainder: number, spanHit: number, windowHit: number, frameEntry: number }}
  */
 export function importHelpers(m, wide = false, space = false, memory64 = false){
     const i32 = ValType.i32;
@@ -151,8 +154,10 @@ export function importHelpers(m, wide = false, space = false, memory64 = false){
         m.type({ params: [guest, guest], results: [i32] }));
     const windowHit = m.importFunction('env', 'windowHit',
         m.type({ params: [guest, i32, i32, i32], results: [i32] }));
+    const frameEntry = m.importFunction('env', 'frameEntry',
+        m.type({ params: [guest, i32, place], results: [place] }));
     return {
         materialise, f80ToF64, f64ToF80, round, codeHit, f64ToBcd, x87Invalid, remainder,
-        spanHit, windowHit,
+        spanHit, windowHit, frameEntry,
     };
 }
