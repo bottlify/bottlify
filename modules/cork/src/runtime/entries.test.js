@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createMemory } from '@bottlify/cellar';
 import { random } from '../testing/sequences.js';
+import { bytesPerCall } from '../../../../tools/fixtures/allocation.mjs';
 import { createEntries, nextSlot, slotOf } from './entries.js';
 import { Tables } from './layout.js';
 
@@ -485,4 +486,22 @@ test('a block of code with more entries than slots spills over others, and no se
         longest = Math.max(longest, there.looks, none.looks);
     }
     assert.ok(longest <= 40, `${longest} looks`);
+});
+
+test('an entry put into the hash and taken out makes no view of it, and one put after the memory'
+    + ' grew lies in the memory as it is', async()=>{
+    const shift = 20;
+    const memory = new WebAssembly.Memory({ initial: 1, maximum: 4 });
+    const written = createEntries({ memory, hashBase: 0, shift });
+    const plain = createEntries();
+    const round = (/** @type {typeof written} */ entries)=>()=>
+        entries.remove(entries.add(0x1000, fn, 0, 8, 7));
+    const made = await bytesPerCall(round(written)) - await bytesPerCall(round(plain));
+    assert.ok(made < 24, `${made} bytes a round more than with no hash`);
+    // Its old buffer is taken away by this.
+    memory.grow(1);
+    written.add(0x2000, fn, 3, 8, 5);
+    const at = slotOf(0x2000, shift) * Tables.HASH_SLOT;
+    const view = new DataView(memory.buffer);
+    assert.deepEqual([view.getUint32(at, true), view.getUint32(at + 4, true)], [0x2000, 5]);
 });
