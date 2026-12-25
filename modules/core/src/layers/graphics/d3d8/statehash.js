@@ -56,12 +56,14 @@ export class HashedStates extends Map {
     }
 
     #read(){
-        if (!this.#hashed)
-        {
-            this.#hashed = true;
-            super.forEach((value, key)=>mix(this.#hash, key, value, 1));
-        }
+        this.#hashed || this.#hashAll();
         return this.#hash;
+    }
+
+    /** Apart from `#read`: a function with a closure in it makes the closure's room at each call. */
+    #hashAll(){
+        this.#hashed = true;
+        super.forEach((value, key)=>mix(this.#hash, key, value, 1));
     }
 
     /** @param {number} key @param {number} value */

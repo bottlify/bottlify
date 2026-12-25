@@ -106,8 +106,10 @@
   "a list to set variables from",
   "an empty default of callGuest",
   "diagnostics",
+  "drive",
   "enter",
-  "holdForFault"
+  "holdForFault",
+  "useHeap"
  ],
  "modules/core/src/layers/bridge/replay.js": [
   "trapFor"
@@ -294,6 +296,7 @@
   "prepare"
  ],
  "modules/core/src/layers/graphics/d3d10/tessellator.js": [
+  "minimumPrimitives",
   "quadFactors",
   "triFactors"
  ],
@@ -1679,8 +1682,7 @@
   "lengthSet",
   "read",
   "readNamed",
-  "truncateOrFetch",
-  "whenHere"
+  "truncateOrFetch"
  ],
  "modules/core/src/layers/win32/kernel32/wow64-files.js": [
   "(anonymous)"
@@ -2300,6 +2302,7 @@
   "an empty default of prepareModule",
   "an empty default of prepareModule",
   "emitHoistedLoop",
+  "entryBlockKnown",
   "finishModule"
  ],
  "modules/cork/src/emit/width.js": [
