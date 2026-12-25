@@ -327,6 +327,8 @@ const TRAP_SAMPLE = 32;
  * @returns {number | null}
  */
 const estimatedMs = (ms, timed, calls)=>(timed === 0 ? null : ms * calls / timed);
+/** @type {readonly never[]} */
+const NO_HOOKS = Object.freeze([]);
 /** How many return addresses each function's sampled crossings are counted at. */
 const CALLERS_KEPT = 64;
 
@@ -2492,9 +2494,17 @@ class Dispatcher {
      * how often it answered the call itself, how often the guest's own
      * code ran instead, how often -- in oracle mode -- the two
      * disagreed, and the wall time spent inside the handler call itself
-     * (every call, not sampled -- unlike the `trap` phase).
+     * (every call, not sampled -- unlike the `trap` phase). One empty list
+     * where nothing is hooked, as every frame asks.
+     *
+     * @returns {readonly { name: string, calls: number, handled: number,
+     *     fellThrough: number, mismatches: number, ms: number }[]}
      */
     hooks(){
+        if (this.hooksByName.size === 0)
+        {
+            return NO_HOOKS;
+        }
         /** @type {{ name: string, calls: number, handled: number,
          *   fellThrough: number, mismatches: number, ms: number }[]} */
         const out = [];
