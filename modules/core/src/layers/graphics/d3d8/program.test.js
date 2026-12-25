@@ -420,38 +420,6 @@ test('a state changed by a state block or lost by a Reset is the next shader dra
     h.release();
 });
 
-test('a further stream is read at the stride it has at the draw: bound, let go of, bound again,'
-    + ' at another', async()=>{
-    // With nothing bound every vertex reads the start of a buffer of zeros, a stride of zero.
-    const h = harness();
-    const { device } = h;
-    /** @type {{ handle?: number }} */
-    const shader = {};
-    assert.equal(device.CreateVertexShader(DECLARATION, SHADER, shader), D3D_OK);
-    assert.equal(device.SetVertexShader(shader.handle), D3D_OK);
-    const strides = [];
-    for (const [buffer, stride] of [[h.second, 4], [null, 0], [h.second, 4], [h.second, 8],
-        [null, 0], [h.second, 8]])
-    {
-        assert.equal(device.SetStreamSource(1, buffer, stride), D3D_OK);
-        await h.draw();
-        strides.push(h.gpu.of('setPipeline').at(-1).pipeline.descriptor.vertex.buffers[1]
-            .arrayStride);
-    }
-    assert.deepEqual(strides, [4, 0, 4, 8, 0, 8]);
-    /** @type {{ handle?: number }} */
-    const block = {};
-    assert.equal(device.BeginStateBlock(), D3D_OK);
-    assert.equal(device.SetStreamSource(1, h.second, 4), D3D_OK);
-    assert.equal(device.EndStateBlock(block), D3D_OK);
-    assert.equal(device.ApplyStateBlock(block.handle), D3D_OK);
-    await h.draw();
-    assert.equal(h.gpu.of('setPipeline').at(-1).pipeline.descriptor.vertex.buffers[1].arrayStride,
-        4, 'and as a state block binds it');
-    assert.equal(device.DeleteVertexShader(shader.handle), D3D_OK);
-    h.release();
-});
-
 test('a clip plane moved between two draws through both shaders is the second one\'s', async()=>{
     const h = harness();
     const { device } = h;

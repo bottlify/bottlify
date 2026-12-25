@@ -674,15 +674,6 @@ export function createDirectSound({
      * @type {Set<any>}
      */
     const awake = new Set();
-    /**
-     * Apart from the call: what its function keeps would be made at each call that waits not.
-     *
-     * @param {Promise<number>} answer @param {any} buffer
-     */
-    const answeredLate = (answer, buffer)=>answer.then(value=>{
-        rows.answered(buffer);
-        return value;
-    });
     /** @param {Record<string, Function>} methods  methods whose target is a buffer */
     const waking = methods=>Object.fromEntries(Object.entries(methods).map(([name, method])=>
         [name, (/** @type {any} */ buffer, /** @type {number[]} */ args)=>{
@@ -691,7 +682,10 @@ export function createDirectSound({
             const answer = method(buffer, args);
             if (answer instanceof Promise)
             {
-                return answeredLate(answer, buffer);
+                return answer.then(value=>{
+                    rows.answered(buffer);
+                    return value;
+                });
             }
             rows.answered(buffer);
             return answer;

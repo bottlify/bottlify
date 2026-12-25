@@ -45,8 +45,7 @@ import { gpuReads, idle } from './frames-contract.itest.js';
 import {
     CONTEXT_RING, ID3D10BUFFER_SLOTS, ID3D10DEVICE_SLOTS, IDXGISWAPCHAIN_SLOTS, ID3D10VIEW_SLOTS,
 } from './d3d10.js';
-import { ID3D11DEVICECONTEXT_SLOTS, ID3D11DEVICE_SLOTS, ID3D11RESOURCEDESC_SLOTS } from
-    './d3d11.js';
+import { ID3D11DEVICECONTEXT_SLOTS, ID3D11DEVICE_SLOTS } from './d3d11.js';
 import {
     D3D10_BIND, D3D10_CPU_ACCESS, D3D10_MAP, D3D10_PRIMITIVE_TOPOLOGY, D3D10_SDK_VERSION,
     D3D10_USAGE, DXGI_FORMAT,
@@ -83,7 +82,6 @@ const SLOTS = /** @type {Record<string, readonly [string, number, string?][]>} *
     // Its references alone are moved here.
     state: [],
     device11: ID3D11DEVICE_SLOTS,
-    buffer11: ID3D11RESOURCEDESC_SLOTS,
     context: ID3D11DEVICECONTEXT_SLOTS,
 });
 
@@ -413,39 +411,6 @@ const bindWhole = (call, { vs, ps, layout, vertices, indices, target, viewport }
     call('RSSetViewports', [1, { words: viewport }]);
 };
 
-/**
- * What a program asks between its draws of what no record in the ring touches (`apartFromRings`):
- * data of its own kept on what the records name, descriptions, and things made, bound and let go.
- *
- * @param {(on: string, kind: string, method: string, args?: Call['args']) => any} call
- * @param {ReturnType<typeof random>} pick
- * @param {{ device: string, kept: string, setters: [string, string], named: string[],
- *     samplers: any[], samplerWords: number[], bufferWords: number[] }} program
- */
-const askApart = (call, pick, program)=>{
-    const { device, kept, setters, named, samplers, samplerWords, bufferWords } = program;
-    const guid = { words: [pick.below(3), 1, 2, 3] };
-    const one = pick.pick(named);
-    call(one, kept, 'SetPrivateData', [guid, 4, { words: [pick.below(1000)] }]);
-    call('#0', device, 'SetPrivateData', [guid, 4, { words: [pick.below(1000)] }]);
-    call(pick.pick(named), kept, 'GetPrivateData', [guid, { words: [4] }, 'out']);
-    call('#0', device, 'GetPrivateData', [guid, { words: [4] }, 'out']);
-    call(one, kept, 'GetDesc', ['out']);
-    call(one, kept, 'GetDevice', ['out']);
-    call('#0', device, 'Release');
-    call('#0', device, 'CheckFormatSupport', [DXGI_FORMAT.R8G8B8A8_UNORM, 'out']);
-    // The same state handed out again, its count with the bindings the ring still holds.
-    const state = call('#0', device, 'CreateSamplerState', [{ words: samplerWords }, 'out']).out;
-    assert.equal(state, samplers[1]);
-    call(...setters, 'PSSetSamplers', [0, 1, { pointers: [state] }]);
-    call(state, 'state', 'Release');
-    // A buffer that lives by its binding alone, until the next call of that slot.
-    const { out: made } = call('#0', device, 'CreateBuffer', [{ words: bufferWords }, 0, 'out']);
-    call(...setters, 'PSSetConstantBuffers', [2, 1, { pointers: [made] }]);
-    call(made, kept, 'Release');
-    call(...setters, 'PSSetConstantBuffers', [2, 1, { pointers: [0] }]);
-};
-
 const STRIDE = 32;
 const VERTICES = 64;
 /** The device's calls the ring carries: any of them that traps with guest code had to. */
@@ -692,11 +657,6 @@ async function play(seed, steps, guestCode, worker, bits){
             device('OMGetRenderTargets', [2, 'out', 'out3']);
             device('IAGetPrimitiveTopology', ['out']);
         },
-        apart: ()=>askApart(call, pick, { device: 'device', kept: 'buffer',
-            setters: ['#0', 'device'],
-            named: [dynamic, fixed, constants, updated], samplers,
-            samplerWords: [0x15, 1, 1, 1, 0, 1, 8, 0, 0, 0, 0, 0, floatWord(1000)],
-            bufferWords: [16, D3D10_USAGE.DEFAULT, D3D10_BIND.CONSTANT_BUFFER, 0, 0] }),
         present: ()=>{
             call('#1', 'chain', 'Present', [0, 0]);
         },
@@ -1085,11 +1045,6 @@ async function play11(seed, steps, guestCode, worker, bits){
             context('OMGetRenderTargets', [2, 'out', 'out3']);
             context('IAGetPrimitiveTopology', ['out']);
         },
-        apart: ()=>askApart(call, pick, { device: 'device11', kept: 'buffer11',
-            setters: ['#2', 'context'],
-            named: [dynamic, fixed, constants, updated], samplers,
-            samplerWords: [0x15, 1, 1, 1, 0, 1, 8, 0, 0, 0, 0, 0, floatWord(1000)],
-            bufferWords: [16, D3D10_USAGE.DEFAULT, D3D10_BIND.CONSTANT_BUFFER, 0, 0, 0] }),
         present: ()=>{
             call('#1', 'chain', 'Present', [0, 0]);
         },
@@ -1128,43 +1083,5 @@ for (const [bits, seed] of WIDTHS.flatMap(width=>[1, 2, 3, 5].map(
         assert.deepEqual(ring.reads, traps.reads, 'what every draw read, through the ring');
         assert.deepEqual(elsewhere.answers, traps.answers, 'every answer, drawn elsewhere');
         assert.deepEqual(elsewhere.reads, traps.reads, 'what every draw read, drawn elsewhere');
-    });
-}
-
-for (const bits of WIDTHS)
-{
-    test(`Direct3D 11 at ${bits} bits: a call that meets nothing the ring's records do leaves them`
-        + ' unplayed', async()=>{
-        const m = await machine(true, false, { eleven: true, bits });
-        const syncs = ()=>m.libraries.diagnostics().direct3d10.rings[0].syncs;
-        /** @param {string} on @param {string} kind @param {string} method @param {Given[]} args */
-        const call = (on, kind, method, args)=>m.run({ on, kind, method, args },
-            method.startsWith('Create'));
-        const desc = { words: [16, D3D10_USAGE.DEFAULT, D3D10_BIND.CONSTANT_BUFFER, 0, 0, 0] };
-        const made = /** @type {string} */ (call('#0', 'device11', 'CreateBuffer',
-            [desc, 0, 'out']).out);
-        const guid = { words: [1, 2, 3, 4] };
-        call('#2', 'context', 'PSSetConstantBuffers', [0, 1, { pointers: [made] }]);
-        const before = syncs();
-        call('#0', 'device11', 'CreateBuffer', [desc, 0, 'out']);
-        call(made, 'buffer11', 'SetPrivateData', [guid, 4, { words: [7] }]);
-        assert.equal(call(made, 'buffer11', 'GetPrivateData', [guid, { words: [4] }, 'out']).out,
-            7);
-        call(made, 'buffer11', 'GetDesc', ['out']);
-        call('#0', 'device11', 'CheckFormatSupport', [DXGI_FORMAT.R8G8B8A8_UNORM, 'out']);
-        assert.equal(syncs(), before);
-        assert.equal(call('#2', 'context', 'PSGetConstantBuffers', [0, 1, 'out']).out, made);
-        assert.ok(syncs() > before, 'and one that reads the bindings plays them');
-        // What a report says of whose time a host call's was, and of the maps that came to it.
-        const said = m.libraries.diagnostics().direct3d10;
-        assert.deepEqual(Object.keys(said.playedFor), ['PSGetConstantBuffers']);
-        assert.equal(said.playedFor.PSGetConstantBuffers.calls, 1);
-        assert.deepEqual(said.hostMaps, {});
-        const staging = /** @type {string} */ (call('#0', 'device11', 'CreateBuffer',
-            [{ words: [64, D3D10_USAGE.STAGING, 0, D3D10_CPU_ACCESS.WRITE, 0, 0] }, 0,
-                'out']).out);
-        call('#2', 'context', 'Map', [staging, 0, D3D10_MAP.WRITE, 0, 'out']);
-        assert.deepEqual(m.libraries.diagnostics().direct3d10.hostMaps,
-            { 'buffer staging WRITE': { maps: 1, bytes: 64 } });
     });
 }

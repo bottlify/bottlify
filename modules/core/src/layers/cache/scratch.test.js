@@ -237,35 +237,6 @@ test('a hold with no room in the cache is refused, counted', async()=>{
         spare: { rooms: 0, bytes: 0, asked: { resource: 1 }, taken: { resource: 1 } } });
 });
 
-test('a hold that can do with less takes half as much, and half again, where there is no room for'
-    + ' all, and is refused only where the least has none', ()=>{
-    let room = 0;
-    /** @type {number[]} */
-    const asked = [];
-    const rooms = createScratches((_, length, options)=>{
-        asked.push(options?.urgent ? -length : length);
-        return length <= room ? { bytes: new Uint8Array(length), release: ()=>{} } : null;
-    });
-    const row = 0x3000;
-    /** @param {number} most  what the cache has */
-    const taken = most=>{
-        room = most;
-        const held = rooms.hold('passing', 100 * row, true, row);
-        assert.equal(held.bytes.length % row, 0);
-        held.release();
-        return held.bytes.length / row;
-    };
-    assert.equal(taken(Infinity), 100);
-    assert.deepEqual(asked, [100 * row]);
-    assert.deepEqual([taken(99 * row), taken(30 * row), taken(row)], [50, 25, 1]);
-    asked.length = 0;
-    assert.throws(()=>taken(row - 1), NoRoom);
-    assert.ok(asked.filter(length=>length < 0).every(length=>length === -row),
-        'only the least is waited for');
-    assert.equal(rooms.figures().refused, 1);
-    assert.equal(rooms.figures().held, 0);
-});
-
 test('standalone cache modules sharing a reader own separate holds until disposal', async()=>{
     const cache = await testCache();
     const first = createCacheModule();
@@ -656,57 +627,4 @@ test('ten rooms refused in one frame are waited for once, and in a cache that st
         assert.throws(()=>alone.scratch(name).bytes(512), { name: 'NoRoom' });
     }
     assert.equal(waits, 22);
-});
-
-test('holds let go of in any order, twice and all at once hold just what is left, each its own'
-    + ' room', ()=>{
-    let seed = 11;
-    const below = (/** @type {number} */ n)=>{
-        seed = Math.imul(seed, 1664525) + 1013904223 >>> 0;
-        return Math.floor(seed / 2 ** 32 * n);
-    };
-    let out = 0;
-    const rooms = createScratches((_key, length)=>{
-        out++;
-        return { bytes: new Uint8Array(length), release: ()=>{
-            out--;
-        } };
-    });
-    /** @type {{ hold: any, mark: number }[]} */
-    let model = [];
-    /** @type {any[]} */
-    const gone = [];
-    for (let step = 1; step <= 4000; step++)
-    {
-        const at = below(model.length);
-        if (model.length === 0 || below(20) < 11 && model.length < 40)
-        {
-            const length = [100, 3000, 4096, 5000][below(4)];
-            const hold = rooms.hold(`n${below(3)}`, length);
-            assert.equal(hold.bytes.length, length);
-            assert.ok(hold.bytes.every((/** @type {number} */ byte)=>byte === 0), 'zero');
-            hold.bytes.fill(1 + step % 255);
-            model.push({ hold, mark: 1 + step % 255 });
-        }
-        else if (step % 1000 === 0)
-        {
-            rooms.releaseAll();
-            assert.equal(out, 0, 'no room held, nor spare');
-            gone.push(...model.map(({ hold })=>hold));
-            model = [];
-        }
-        else
-        {
-            const [{ hold }] = model.splice(at, 1);
-            hold.release();
-            gone.push(hold);
-            // One let go of long ago reaches no room another has now.
-            const before = gone[below(gone.length)];
-            before.release();
-            assert.deepEqual([before.again(8), before.refit(8)], [null, null]);
-        }
-        assert.equal(rooms.figures().held, model.length, `step ${step}`);
-        assert.ok(model.every(({ hold, mark })=>hold.bytes.every((/** @type {number} */ byte)=>
-            byte === mark)), `step ${step}: each holds its own`);
-    }
 });

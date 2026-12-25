@@ -733,8 +733,8 @@ test('nested reads borrow their own lend bytes, released even when a reader stop
     }, length);
 });
 
-test('a call\'s arguments and its services\' answers are read into one list a count, and a'
-    + ' reading within a call keeps the outer call\'s as read', ()=>{
+test('a call\'s arguments are read into one list a count, and a reading within a call keeps'
+    + ' the outer call\'s as read', ()=>{
     /** @param {number[]} numbers */
     const batchOf = numbers=>{
         const writer = writerOverRing();
@@ -746,10 +746,7 @@ test('a call\'s arguments and its services\' answers are read into one list a co
             writer.u8(2);
             writer.value(number, ()=>undefined);
             writer.value(number + 1, ()=>undefined);
-            writer.u8(SECTION.REPLIES);
-            writer.u32(2);
-            writer.value(-number, ()=>undefined);
-            writer.value(`${number}`, ()=>undefined);
+            writer.u8(0);
             writer.u8(WAIT.NONE);
         }
         return writer.give();
@@ -759,22 +756,21 @@ test('a call\'s arguments and its services\' answers are read into one list a co
     const reader = createReader({ ref: number=>number, service: ()=>null });
     /** @type {Set<unknown>} */
     const lists = new Set();
-    /** @type {any[][]} */
+    /** @type {number[][]} */
     const seen = [];
-    const all = (/** @type {any} */ call)=>[...call.a, ...call.replies];
     reader.read(outer.buffer, call=>{
         const args = /** @type {any[]} */ (call.a);
-        lists.add(args).add(call.replies);
+        lists.add(args);
         if (args[0] === 3)
         {
-            reader.read(inner.buffer, nested=>void seen.push(all(nested)), inner.length);
+            reader.read(inner.buffer, nested=>void seen.push([.../** @type {any[]} */ (
+                nested.a)]), inner.length);
         }
-        seen.push(all(call));
+        seen.push([...args]);
     }, outer.length);
-    // One made at every record was the played side's garbage.
-    assert.equal(lists.size, 2);
-    assert.deepEqual(seen, [[1, 2, -1, '1'], [100, 101, -100, '100'], [3, 4, -3, '3'],
-        [5, 6, -5, '5']]);
+    // A list a call: one made at every record was the played side's garbage.
+    assert.equal(lists.size, 1);
+    assert.deepEqual(seen, [[1, 2], [100, 101], [3, 4], [5, 6]]);
 });
 
 test('a ring run\'s pieces read back as they went, read where they lie through one pieces a'

@@ -40,6 +40,7 @@ import {
     S_FALSE, S_OK,
 } from './constants.js';
 import { levelExtent } from './validity.js';
+import { bufferPort } from '../../../system/port.js';
 
 /** D3D10_ASYNC_GETDATA_DONOTFLUSH: answer from what already reached the GPU. */
 export const D3D10_ASYNC_GETDATA_DONOTFLUSH = 0x1;
@@ -90,17 +91,7 @@ function dataSizeOf(kind, eleven){
 const END_ONLY = new Set([D3D10_QUERY.EVENT, D3D10_QUERY.TIMESTAMP]);
 
 /** Ticks per second of the timestamps handed out: nanoseconds. */
-const TIMESTAMP_FREQUENCY = 1_000_000_000;
-
-/**
- * A whole number of 64 bits into an answer: a port over so few bytes was forty objects a query.
- *
- * @param {DataView} view @param {number} at @param {number} value
- */
-const wholeInto = (view, at, value)=>{
-    view.setUint32(at, value, true);
-    view.setUint32(at + 4, value / 2 ** 32, true);
-};
+const TIMESTAMP_FREQUENCY = 1_000_000_000n;
 
 /**
  * @typedef {Object} DrawTotals
@@ -305,36 +296,36 @@ export function createQueryObject(desc, interfaces, services, owner){
      */
     const measure = (from, to, counted)=>{
         const bytes = new Uint8Array(size);
-        const view = new DataView(bytes.buffer);
+        const port = bufferPort(bytes);
         const samples = counted ?? to.samples - from.samples;
         switch (kind)
         {
             case D3D10_QUERY.EVENT:
-                view.setUint32(0, 1, true);
+                port.set32(0, 1);
                 break;
             case D3D10_QUERY.OCCLUSION:
-                wholeInto(view, 0, Math.max(0, samples));
+                port.set64(0, Math.max(0, samples));
                 break;
             case D3D10_QUERY.OCCLUSION_PREDICATE:
-                view.setUint32(0, samples > 0 ? 1 : 0, true);
+                port.set32(0, samples > 0 ? 1 : 0);
                 break;
             case D3D10_QUERY.TIMESTAMP:
-                wholeInto(view, 0, Math.round(services.now() * 1e6));
+                port.set64(0, BigInt(Math.round(services.now() * 1e6)));
                 break;
             case D3D10_QUERY.TIMESTAMP_DISJOINT:
-                wholeInto(view, 0, TIMESTAMP_FREQUENCY);
-                view.setUint32(8, 1, true);
+                port.set64(0, TIMESTAMP_FREQUENCY);
+                port.set32(8, 1);
                 break;
             case D3D10_QUERY.PIPELINE_STATISTICS: {
                 const primitives = to.iaPrimitives - from.iaPrimitives;
-                wholeInto(view, 0, Math.max(0, to.iaVertices - from.iaVertices));
-                wholeInto(view, 8, Math.max(0, primitives));
-                wholeInto(view, 16, Math.max(0, to.vsInvocations - from.vsInvocations));
+                port.set64(0, Math.max(0, to.iaVertices - from.iaVertices));
+                port.set64(8, Math.max(0, primitives));
+                port.set64(16, Math.max(0, to.vsInvocations - from.vsInvocations));
                 // GSInvocations and GSPrimitives stay zero: no geometry
                 // shader runs.
-                wholeInto(view, 40, Math.max(0, primitives));
-                wholeInto(view, 48, Math.max(0, primitives));
-                wholeInto(view, 56, Math.max(0, to.psInvocations - from.psInvocations));
+                port.set64(40, Math.max(0, primitives));
+                port.set64(48, Math.max(0, primitives));
+                port.set64(56, Math.max(0, to.psInvocations - from.psInvocations));
                 break;
             }
             default: {
@@ -350,14 +341,14 @@ export function createQueryObject(desc, interfaces, services, owner){
                 if (kind === D3D10_QUERY.SO_STATISTICS || kind % 2 === 0)
                 {
                     const stream = kind === D3D10_QUERY.SO_STATISTICS ? 0 : (kind - 8) / 2;
-                    wholeInto(view, 0, Math.max(0, span(stream, 0)));
-                    wholeInto(view, 8, Math.max(0, span(stream, 1)));
+                    port.set64(0, Math.max(0, span(stream, 0)));
+                    port.set64(8, Math.max(0, span(stream, 1)));
                     break;
                 }
                 const streams = kind === D3D10_QUERY.SO_OVERFLOW_PREDICATE ? [0, 1, 2, 3]
                     : [(kind - 9) / 2];
-                view.setUint32(0, streams.some(stream=>span(stream, 1) > span(stream, 0))
-                    ? 1 : 0, true);
+                port.set32(0, streams.some(stream=>span(stream, 1) > span(stream, 0))
+                    ? 1 : 0);
                 break;
             }
         }

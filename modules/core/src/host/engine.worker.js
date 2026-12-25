@@ -9,7 +9,6 @@
  * talks to it through `createRemoteApp`.
  */
 
-import '../system/last-words.js';
 import { createApp } from '../app.js';
 import { serveEngine } from './serve.js';
 import { traceOpfsRejections } from './opfs-trace.js';

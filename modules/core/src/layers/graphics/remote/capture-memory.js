@@ -98,9 +98,8 @@ export function createRanges(put){
 /**
  * A played device's memory, as far as it is read.
  *
- * @typedef {Pick<ReturnType<typeof import('./in-place.js').createInPlace>, 'take' | 'lastTaken'
- *     | 'ahead' | 'unlend' | 'playing' | 'readU8' | 'readU16' | 'readU32' | 'readBytes'
- *     | 'readInto'
+ * @typedef {Pick<ReturnType<typeof import('./in-place.js').createInPlace>, 'take' | 'ahead'
+ *     | 'unlend' | 'playing' | 'readU8' | 'readU16' | 'readU32' | 'readBytes' | 'readInto'
  *     | 'window' | 'foldRuns'>} ReadMemory
  */
 
@@ -164,10 +163,9 @@ export function createReads(ranges, fail){
         const address = wholeAddress(signed);
         try
         {
-            // A lend given to the call is looked at alone: a read of its range is the device's to
-            // make, and ends those made ahead under it.
-            add(lend, address, length, ranges(lend === NOT_LENT ? memory.window(address, length)
-                : memory.lastTaken()));
+            // As the device's own reads look: a lend given to the call is read alone, where a
+            // copy (`readInto`) would begin those made ahead under it, for a later call.
+            add(lend, address, length, ranges(memory.window(address, length)));
         }
         catch (e){
             fail(e);

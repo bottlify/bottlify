@@ -116,10 +116,10 @@ const INTERFACES = [
     { name: 'IDirect3DDevice9Ex', slots: DEVICE, make: process=>device(process, true),
         only: [...IDIRECT3DDEVICE9EX_SLOTS.map(([name])=>name), 'CreateTexture',
             'CreateOffscreenPlainSurface'], given: {
-            CreateRenderTargetEx: [[4, 4, FORMAT, 0, 0, 0, P, P, 0]],
+            CreateRenderTargetEx: [[4, 4, FORMAT, 0, 0, 0, P, 0, 0]],
             CreateOffscreenPlainSurfaceEx: [[4, 4, FORMAT, D3DPOOL.DEFAULT, P, 0, 0],
                 [4, 4, FORMAT, D3DPOOL.SYSTEMMEM, P, P, 0]],
-            CreateDepthStencilSurfaceEx: [[4, 4, D3DFMT.D24S8, 0, 0, 0, P, P, 0]],
+            CreateDepthStencilSurfaceEx: [[4, 4, D3DFMT.D24S8, 0, 0, 0, P, 0, 0]],
             GetDisplayModeEx: [[0, P, P]],
             // The shared handle of memory the program gives, which only this device takes.
             CreateTexture: [[4, 4, 1, 0, FORMAT, D3DPOOL.SYSTEMMEM, P, P]],
@@ -172,7 +172,9 @@ const UNREAD = {
     ...because('a shared handle is refused by its being given', ...['CreateTexture',
         'CreateVolumeTexture', 'CreateCubeTexture', 'CreateVertexBuffer', 'CreateIndexBuffer',
         'CreateRenderTarget', 'CreateDepthStencilSurface', 'CreateOffscreenPlainSurface',
-    ].map(method=>`IDirect3DDevice9.${method} shared`)),
+    ].map(method=>`IDirect3DDevice9.${method} shared`),
+    'IDirect3DDevice9Ex.CreateRenderTargetEx shared',
+    'IDirect3DDevice9Ex.CreateDepthStencilSurfaceEx shared'),
     ...because('no patch is drawn', ...of('IDirect3DDevice9.DrawRectPatch', 'segments', 'info'),
         ...of('IDirect3DDevice9.DrawTriPatch', 'segments', 'info')),
     ...because('not implemented', ...of('IDirect3DDevice9Ex.SetConvolutionMonoKernel', 'rows',

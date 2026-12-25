@@ -30,7 +30,6 @@ import {
     DDBLT_KEYSRC, DDBLT_KEYSRCOVERRIDE, DDBLT_ROP, DDERR_INVALIDPARAMS, DDERR_INVALIDRECT,
     DDERR_NORASTEROPHW, DDERR_UNSUPPORTED, DD_OK, ROP,
 } from './constants.js';
-import { putBytes, putRows } from '../internal/guest-span.js';
 import { compressedBytes, decodeS3tc, encodeS3tc } from '../../media/internal/s3tc.js';
 
 /**
@@ -67,8 +66,7 @@ import { compressedBytes, decodeS3tc, encodeS3tc } from '../../media/internal/s3
 
 /**
  * @typedef {Object} BlitMemory
- * @property {(address: number, bytes: Uint8Array, from?: number, length?: number) => void}
- *     writeMemory  all of `bytes`, or a part: a view of each row was most of what a blit made
+ * @property {(address: number, bytes: Uint8Array) => void} writeMemory
  * @property {(address: number, length: number) => Uint8Array} windowMemory
  *     The bytes themselves rather than a copy, valid until the guest runs:
  *     what a blit reads its rectangles through. Required: a copy in its place
@@ -341,7 +339,7 @@ function transferWhole(job){
         return false;
     }
     const rowLength = width * bpp;
-    const at = dest.buffer + destRect.left * bpp;
+    const at = (/** @type {number} */ y)=>dest.buffer + y * dest.pitch + destRect.left * bpp;
     const row = job.rooms.row.bytes(rowLength);
     if (!src)
     {
@@ -355,22 +353,22 @@ function transferWhole(job){
         }
         for (let y = destRect.top; y < destRect.bottom; y++)
         {
-            memory.writeMemory(at + y * dest.pitch, row);
+            memory.writeMemory(at(y), row);
         }
         return true;
     }
     const held = /** @type {Uint8Array} */ (job.held);
     if (srcColorKey === undefined && dest.pitch === rowLength)
     {
-        memory.writeMemory(at + destRect.top * dest.pitch, held);
+        memory.writeMemory(at(destRect.top), held);
         return true;
     }
     if (srcColorKey === undefined)
     {
         for (let r = 0; r < height; r++)
         {
-            memory.writeMemory(at + (destRect.top + r) * dest.pitch, held, r * rowLength,
-                rowLength);
+            memory.writeMemory(at(destRect.top + r),
+                held.subarray(r * rowLength, (r + 1) * rowLength));
         }
         return true;
     }
@@ -386,7 +384,8 @@ function transferWhole(job){
         : bpp === 2 ? new Uint16Array(row.buffer, row.byteOffset, width) : row;
     for (let r = 0; r < height; r++)
     {
-        putBytes(row, 0, current, r * dest.pitch, rowLength);
+        const from = r * dest.pitch;
+        row.set(current.subarray(from, from + rowLength));
         const first = r * width;
         for (let column = 0; column < width; column++)
         {
@@ -397,7 +396,7 @@ function transferWhole(job){
                 into[column] = value;
             }
         }
-        memory.writeMemory(at + (destRect.top + r) * dest.pitch, row);
+        memory.writeMemory(at(destRect.top + r), row);
     }
     return true;
 }
@@ -416,7 +415,18 @@ function snapshot(memory, src, rect, rooms){
     const rowLength = (rect.right - rect.left) * bpp;
     const rows = rect.bottom - rect.top;
     const into = rooms.snapshot.bytes(rowLength * rows);
-    putRows(into, 0, rowLength, spanOf(memory, src, rect), 0, src.pitch, rowLength, rows);
+    const span = spanOf(memory, src, rect);
+    if (src.pitch === rowLength)
+    {
+        // Rows with nothing between them: one copy, not a view a row.
+        into.set(span);
+        return into;
+    }
+    for (let row = 0; row < rows; row++)
+    {
+        const from = row * src.pitch;
+        into.set(span.subarray(from, from + rowLength), row * rowLength);
+    }
     return into;
 }
 
@@ -633,28 +643,6 @@ function bltIntoBlocks(request){
 }
 
 /**
- * The part of a source rectangle that lands on the destination once the clipper has cut it, in
- * the source's own scale.
- *
- * @param {Rect} whole @param {Rect} asked @param {Rect | null} clipped
- * @returns {Rect}
- */
-function cutSource(whole, asked, clipped){
-    if (!clipped)
-    {
-        return whole;
-    }
-    const sx = (whole.right - whole.left) / (asked.right - asked.left);
-    const sy = (whole.bottom - whole.top) / (asked.bottom - asked.top);
-    return {
-        left: whole.left + Math.floor((clipped.left - asked.left) * sx),
-        top: whole.top + Math.floor((clipped.top - asked.top) * sy),
-        right: whole.right - Math.floor((asked.right - clipped.right) * sx),
-        bottom: whole.bottom - Math.floor((asked.bottom - clipped.bottom) * sy),
-    };
-}
-
-/**
  * IDirectDrawSurface::Blt.
  *
  * @param {Object} request
@@ -713,15 +701,34 @@ export function blt(request){
         return DD_OK;
     }
     const destRect = clipped ?? asked;
+    /**
+     * The part of a source rectangle that lands on the destination once the
+     * clipper has cut it, in the source's own scale.
+     *
+     * @param {Rect} whole
+     * @returns {Rect}
+     */
+    const cutSource = whole=>{
+        if (!clipped)
+        {
+            return whole;
+        }
+        const sx = (whole.right - whole.left) / (asked.right - asked.left);
+        const sy = (whole.bottom - whole.top) / (asked.bottom - asked.top);
+        return {
+            left: whole.left + Math.floor((clipped.left - asked.left) * sx),
+            top: whole.top + Math.floor((clipped.top - asked.top) * sy),
+            right: whole.right - Math.floor((asked.right - clipped.right) * sx),
+            bottom: whole.bottom - Math.floor((asked.bottom - clipped.bottom) * sy),
+        };
+    };
     const srcColorKey = (flags & (DDBLT_KEYSRC | DDBLT_KEYSRCOVERRIDE)) !== 0
         ? fx.srcColorKey
         : undefined;
     const destColorKey = (flags & (DDBLT_KEYDEST | DDBLT_KEYDESTOVERRIDE)) !== 0
         ? fx.destColorKey
         : undefined;
-    /** @type {Parameters<typeof transfer>[0]} */
-    const job = { memory, dest, destRect, destColorKey, clipList: request.clipList, rooms, fill: 0,
-        src: undefined, srcRect: undefined, srcColorKey: undefined, mirror: 0, held: undefined };
+    const common = { memory, dest, destRect, destColorKey, clipList: request.clipList, rooms };
 
     // A raster operation: the two fills it names need no source, a copy is
     // the copy below, and any other is one this device does not make.
@@ -736,8 +743,7 @@ export function blt(request){
             {
                 return DDERR_INVALIDRECT;
             }
-            job.fill = rop === ROP.BLACKNESS ? 0 : 0xffffffff;
-            transfer(job);
+            transfer({ ...common, fill: rop === ROP.BLACKNESS ? 0 : 0xffffffff });
             return DD_OK;
         }
         if (rop !== ROP.SRCCOPY)
@@ -759,8 +765,7 @@ export function blt(request){
         {
             return DDERR_INVALIDPARAMS;
         }
-        job.fill = (fx.fillColor ?? 0) >>> 0;
-        transfer(job);
+        transfer({ ...common, fill: (fx.fillColor ?? 0) >>> 0 });
         return DD_OK;
     }
     if ((flags & DDBLT_DEPTHFILL) !== 0)
@@ -777,7 +782,7 @@ export function blt(request){
     }
     if (src.compressed !== undefined)
     {
-        const whole = cutSource(wholeOf(request.srcRect, src), asked, clipped);
+        const whole = cutSource(wholeOf(request.srcRect, src));
         if (dest.channels === undefined || srcColorKey !== undefined)
         {
             return DDERR_UNSUPPORTED;
@@ -791,11 +796,7 @@ export function blt(request){
         {
             return DDERR_INVALIDPARAMS;
         }
-        job.src = src;
-        job.srcRect = whole;
-        job.mirror = ddfx;
-        job.held = held;
-        transfer(job);
+        transfer({ ...common, fill: 0, src, srcRect: whole, mirror: ddfx, held });
         return DD_OK;
     }
     const conversion = converts(src, dest);
@@ -807,19 +808,15 @@ export function blt(request){
     {
         return DDERR_UNSUPPORTED;
     }
-    const srcRect = cutSource(wholeOf(request.srcRect, src), asked, clipped);
+    const srcRect = cutSource(wholeOf(request.srcRect, src));
     if (!rectFits(srcRect, src))
     {
         return DDERR_INVALIDRECT;
     }
     const taken = snapshot(memory, src, srcRect, rooms);
-    job.held = conversion ? convertSnapshot(taken, src, dest,
+    const held = conversion ? convertSnapshot(taken, src, dest,
         (srcRect.right - srcRect.left) * (srcRect.bottom - srcRect.top), rooms) : taken;
-    job.src = src;
-    job.srcRect = srcRect;
-    job.srcColorKey = srcColorKey;
-    job.mirror = ddfx;
-    transfer(job);
+    transfer({ ...common, fill: 0, src, srcRect, srcColorKey, mirror: ddfx, held });
     return DD_OK;
 }
 

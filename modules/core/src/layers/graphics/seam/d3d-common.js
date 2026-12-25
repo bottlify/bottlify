@@ -57,18 +57,6 @@ export function createGuestSelection(traps, getters){
 }
 
 /**
- * The rectangles a Clear names. Apart from the call: most name none, and the closure would cost
- * each of those a scope.
- *
- * @param {any} fields @param {number} rects @param {number} count
- * @returns {{ x1: number, y1: number, x2: number, y2: number }[]}
- */
-export function clearRects(fields, rects, count){
-    return Array.from({ length: count }, (_, index)=>fields.readStruct(rects + index * 16,
-        { x1: 0, y1: 4, x2: 8, y2: 12 }));
-}
-
-/**
  * The state a seam keeps of the screen its devices take, and the three things
  * it does with it.
  *

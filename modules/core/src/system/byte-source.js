@@ -13,18 +13,11 @@ import { guestFields, verifyGuestRange, writeRange } from './port.js';
  * the destination is ready. Deferred calls must own the bytes they record.
  */
 export class GuestSpan {
-    /**
-     * @param {import('./port.js').Port} guest @param {number} address @param {number} length
-     * @param {Uint8Array | null} [within]  a view its bytes lie in for as long as it is read,
-     *     which is then read by place: an address past 2^30 is a number made at each use
-     * @param {number} [place]  where in it they begin
-     */
-    constructor(guest, address, length, within = null, place = 0){
+    /** @param {import('./port.js').Port} guest @param {number} address @param {number} length */
+    constructor(guest, address, length){
         this.guest = guest;
         this.address = address;
         this.length = length;
-        this.within = within;
-        this.place = place;
     }
 
     /**
@@ -39,8 +32,7 @@ export class GuestSpan {
     subarray(from = 0, end = this.length){
         const low = from < 0 ? Math.max(this.length + from, 0) : Math.min(from, this.length);
         const high = end < 0 ? this.length + end : Math.min(end, this.length);
-        return new GuestSpan(this.guest, this.address + low, Math.max(0, high - low),
-            this.within, this.place + low);
+        return new GuestSpan(this.guest, this.address + low, Math.max(0, high - low));
     }
 }
 
@@ -121,13 +113,6 @@ export function sourceFields(source){
  * @param {number} [from] @param {number} [length]
  */
 export function putBytes(into, at, source, from = 0, length = source.byteLength - from){
-    if (source instanceof GuestSpan && source.within !== null)
-    {
-        // By its place: the part of the view it lies in.
-        length = Math.max(0, Math.min(length, source.byteLength - from));
-        from += source.place;
-        source = source.within;
-    }
     if (source instanceof GuestSpan)
     {
         const size = Math.min(length, source.byteLength - from);

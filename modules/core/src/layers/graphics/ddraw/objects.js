@@ -456,7 +456,6 @@ export function depthFormatForDepth(bitDepth){
  * @property {() => { hr: number, priority: number }} getPriority
  * @property {(value: number) => number} setPriority
  * @property {() => Promise<void> | null} pixelsCurrent
- * @property {(which: number) => Readonly<ColorKey> | undefined} keyHeld
  *
  * @typedef {Object} PixelWatcher
  * @property {(surface: Surface) => Promise<void> | null} readBack
@@ -1662,11 +1661,6 @@ export function createDirectDraw(options = {}){
             return key ? { hr: DD_OK, key: { ...key } } : { hr: DDERR_NOCOLORKEY, key: null };
         }
 
-        /** The key itself, for one who only reads it: a blit asks at each. @param {number} which */
-        keyHeld(which){
-            return this.#colorKeys.get(which);
-        }
-
         /**
          * The key last set, taken away since or not: what an older
          * interface's destination-keyed blit still keys by (Wine's ddraw1
@@ -1698,17 +1692,9 @@ export function createDirectDraw(options = {}){
          * @returns {Promise<void> | null}
          */
         pixelsCurrent(){
-            /** @type {Promise<void>[] | null} */
-            let pending = null;
-            for (const watcher of pixelWatchers)
-            {
-                const answer = watcher.readBack(this);
-                if (answer !== null)
-                {
-                    (pending ??= []).push(answer);
-                }
-            }
-            return pending && Promise.all(pending).then(()=>undefined);
+            const pending = [...pixelWatchers].map(watcher=>watcher.readBack(this))
+                .filter(answer=>answer !== null);
+            return pending.length === 0 ? null : Promise.all(pending).then(()=>undefined);
         }
 
         /**
@@ -1930,23 +1916,6 @@ export function createDirectDraw(options = {}){
             return { hr: DD_OK, clipper: this.#clipper };
         }
 
-        /** @param {number} hr */
-        #lockRefused(hr){
-            return { hr, surfacePointer: null, pitch: this.#pitch };
-        }
-
-        /** Which lock holds a rectangle, the first made; -1 for none. @param {Rect} area */
-        #lockOf(area){
-            for (let index = 0; index < this.#locks.length; index++)
-            {
-                if (sameRect(this.#locks[index].area, area))
-                {
-                    return index;
-                }
-            }
-            return -1;
-        }
-
         /**
          * @param {Rect | null} [rect]
          * @param {number} [flags]  DDLOCK; a read-only lock writes nothing when released.
@@ -1956,21 +1925,23 @@ export function createDirectDraw(options = {}){
             // Every failure below leaves the surface pointer null. A caller
             // that ignores the return code and follows the pointer anyway
             // then faults instead of writing into a surface it does not own.
+            const fail = /** @param {number} hr */ hr=>(
+                { hr, surfacePointer: null, pitch: this.#pitch });
             noticeDeactivation();
             if (this.#lost)
             {
-                return this.#lockRefused(DDERR_SURFACELOST);
+                return fail(DDERR_SURFACELOST);
             }
             // A held device context makes the surface busy for locking, but
             // not the other way round -- see getDC.
             if (this.#dc !== null)
             {
-                return this.#lockRefused(DDERR_SURFACEBUSY);
+                return fail(DDERR_SURFACEBUSY);
             }
             const area = wholeSurface(rect, this.#width, this.#height);
-            if (this.#lockOf(area) >= 0)
+            if (this.#locks.some(held=>sameRect(held.area, area)))
             {
-                return this.#lockRefused(DDERR_SURFACEBUSY);
+                return fail(DDERR_SURFACEBUSY);
             }
             // Only the seventh generation's textures are lenient: made
             // through an older interface they refuse it like any surface
@@ -1978,7 +1949,7 @@ export function createDirectDraw(options = {}){
             if (!rectIsValid(area, this.#width, this.#height)
                 && (this.#own !== '7' || !acceptsMalformedLockRect(this.#caps, this.#spec.caps2)))
             {
-                return this.#lockRefused(DDERR_INVALIDPARAMS);
+                return fail(DDERR_INVALIDPARAMS);
             }
             this.#locks.push({ area, readOnly: (flags & DDLOCK_READONLY) !== 0 });
             // The pointer names the rectangle's own top-left corner, and the
@@ -2002,7 +1973,7 @@ export function createDirectDraw(options = {}){
             // Lock/Unlock calls unwind in the order they were made.
             const index = rect === null
                 ? this.#locks.length - 1
-                : this.#lockOf(rect);
+                : this.#locks.findIndex(held=>sameRect(held.area, rect));
             if (index < 0)
             {
                 return DDERR_NOTLOCKED;
@@ -2281,17 +2252,6 @@ export function createDirectDraw(options = {}){
         }
 
         /**
-         * An attached surface, where its caps hold every bit asked for.
-         *
-         * @param {Surface | null} candidate @param {number} wanted @param {number} wanted2
-         */
-        #holdingCaps(candidate, wanted, wanted2){
-            return candidate !== null && /** @type {any} */ (candidate) !== this
-                && (candidate.caps & wanted) === wanted >>> 0
-                && (candidate.caps2 & wanted2) === wanted2 >>> 0 ? candidate : null;
-        }
-
-        /**
          * The first attached surface whose caps hold every bit asked for.
          * The last buffer of a flip chain counts the front as attached,
          * which is how a walk down the chain comes round again.
@@ -2307,13 +2267,11 @@ export function createDirectDraw(options = {}){
                 return { hr: DDERR_SURFACELOST, surface: null };
             }
             const next = this.#flipNext ?? (this.#flipPrev ? this.#chainHead() : null);
-            let found = this.#holdingCaps(this.#mipNext, wanted, wanted2)
-                ?? this.#holdingCaps(next, wanted, wanted2)
-                ?? this.#holdingCaps(this.#depth, wanted, wanted2);
-            for (let index = 0; !found && index < this.#faces.length; index++)
-            {
-                found = this.#holdingCaps(this.#faces[index], wanted, wanted2);
-            }
+            const found = [this.#mipNext, next, this.#depth, ...this.#faces].find(
+                candidate=>candidate !== null
+                && candidate !== this
+                && (candidate.caps & wanted) === wanted >>> 0
+                && (candidate.caps2 & wanted2) === wanted2 >>> 0);
             if (!found)
             {
                 return { hr: DDERR_NOTFOUND, surface: null };

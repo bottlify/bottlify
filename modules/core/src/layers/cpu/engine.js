@@ -579,7 +579,7 @@ export function engineContractProblem(engineModule, url){
  *     where the cache has none, false where another writer's room for the key is out (one at
  *     a time). Optional: an executor's put then crosses its link as bytes.
  * @property {(key: string, bytes: Uint8Array, options?: { needs?: string,
- *     framed?: Uint8Array }) => Promise<void>} put
+ *     framed?: Uint8Array }) => Promise<void> | void} put  Nothing where it is done already.
  *     The bytes are the store's from the call on: a directory store hands a record that is the
  *     whole of its buffer to the worker that writes it, and the caller's view of it is then
  *     empty. `needs` names the record this one's code is in (a region's batch module): a
@@ -847,6 +847,8 @@ export function engineContractProblem(engineModule, url){
  *     whether a way from it comes back to it (`loop`), `rejoins` the region or `ends`.
  * @property {number} invalidations    Regions discarded by a write.
  * @property {number} [formChanges]  Regions let go of as code is made otherwise from then on.
+ * @property {number} [untestedAgain]  Regions formed again in place of ones that tested their reads
+ *     or the stack for holes the space's run has no more.
  * @property {number} volatilePages    Times a page written so often was left to the interpreter.
  * @property {number} [volatileNow]     The pages left to the interpreter now.
  * @property {number} [storesKept]      Stores into code that changed no byte a region on the page
@@ -961,6 +963,9 @@ export function engineContractProblem(engineModule, url){
  * @property {() => boolean} [stacksLoose]  Whether accesses through esp go untested.
  * @property {(said: string) => void} [stackOff]  esp points into memory that is not its
  *     thread's stack: accesses through it are tested from now on, as any other.
+ * @property {(said: string) => void} [stackAstray]  A thread's stack does not lie at its place in
+ *     the space's run, or is not pinned there: accesses through esp are tested from now on
+ *     whenever a page of the run may be away.
  * @property {() => void} [closedReached]  The host's interpreter met a closed page, held for
  *     another thread or the program's own: what a region last left to it was no false alarm.
  * @property {() => boolean} [readsChecked]  Whether translated reads test their pages now.

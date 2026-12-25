@@ -59,9 +59,6 @@ export function loudRefusals(api, divergence){
         }
         return hr;
     };
-    // Apart: the closure here would cost every call of the device's a scope.
-    /** @param {string} name @param {Promise<any>} answer @param {number[]} [args] */
-    const sayLater = (name, answer, args)=>answer.then(hr=>say(name, hr, args));
-    return (name, answer, args)=>(answer instanceof Promise ? sayLater(name, answer, args)
+    return (name, answer, args)=>(answer instanceof Promise ? answer.then(hr=>say(name, hr, args))
         : say(name, answer, args));
 }

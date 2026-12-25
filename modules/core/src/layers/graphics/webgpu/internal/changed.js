@@ -322,98 +322,49 @@ export const pageMarksOf = (base, length, all = false)=>{
 const holdsPage = (base, length, page, low, high)=>Math.max(0, page * 4096 - base) >= low
     && Math.min(length, (page + 1) * 4096 - base) <= high;
 
-/** What of one page was sent: `ends`' first `count`, a start and an end a part, sorted, apart.
- * @typedef {{ count: number, ends: number[] }} PageParts */
-
-/** @param {PageParts} parts */
-const emptied = parts=>{
-    parts.count = 0;
-};
 /**
- * What was sent of a buffer's pages held in part, by page. The list of a page let go of waits
- * for its next: a page a program fills a quad at a time is held anew every frame.
+ * Adds `[low, high)` to a page's parts sent (sorted, apart, flat), and
+ * answers whether they now hold all of `[start, end)`, the page's in the buffer.
+ *
+ * @param {number[]} parts @param {number} low @param {number} high
+ * @param {number} start @param {number} end
  */
-export class SentParts {
-    constructor(){
-        /** @type {Map<number, PageParts>}  every page held once, those let go of with no part */
-        this.lists = new Map();
-        /** The pages held. */
-        this.size = 0;
+const sentOver = (parts, low, high, start, end)=>{
+    let at = 0;
+    while (at < parts.length && parts[at + 1] < low)
+    {
+        at += 2;
     }
-
-    /** @param {number} page @returns {PageParts | undefined} */
-    of(page){
-        const parts = this.lists.get(page);
-        return parts !== undefined && parts.count > 0 ? parts : undefined;
+    let cut = at;
+    while (cut < parts.length && parts[cut] <= high)
+    {
+        low = Math.min(low, parts[cut]);
+        high = Math.max(high, parts[cut + 1]);
+        cut += 2;
     }
-
-    /** @param {number} page */
-    drop(page){
-        const parts = this.of(page);
-        if (parts !== undefined)
+    // The parts from `at` to `cut` become one, moved in place: a splice answers what it
+    // removed, a list made each call.
+    const removed = cut - at - 2;
+    if (removed > 0)
+    {
+        for (let k = cut; k < parts.length; k++)
         {
-            parts.count = 0;
-            this.size--;
+            parts[k - removed] = parts[k];
+        }
+        parts.length -= removed;
+    }
+    else if (removed < 0)
+    {
+        parts.length += 2;
+        for (let k = parts.length - 1; k >= at + 2; k--)
+        {
+            parts[k] = parts[k - 2];
         }
     }
-
-    clear(){
-        if (this.size > 0)
-        {
-            this.lists.forEach(emptied);
-            this.size = 0;
-        }
-    }
-
-    /**
-     * Adds `[low, high)` to what was sent of a page, and answers whether that is now all of
-     * `[start, end)`, the page's in the buffer.
-     *
-     * @param {number} page @param {number} low @param {number} high
-     * @param {number} start @param {number} end
-     */
-    add(page, low, high, start, end){
-        let parts = this.lists.get(page);
-        if (parts === undefined)
-        {
-            parts = { count: 0, ends: [] };
-            this.lists.set(page, parts);
-        }
-        this.size += Number(parts.count === 0);
-        const { count, ends } = parts;
-        let at = 0;
-        while (at < count && ends[at + 1] < low)
-        {
-            at += 2;
-        }
-        let cut = at;
-        while (cut < count && ends[cut] <= high)
-        {
-            low = Math.min(low, ends[cut]);
-            high = Math.max(high, ends[cut + 1]);
-            cut += 2;
-        }
-        // The parts from `at` to `cut` become one, those after moved in place.
-        if (cut === at)
-        {
-            for (let k = count - 1; k >= at; k--)
-            {
-                ends[k + 2] = ends[k];
-            }
-        }
-        else
-        {
-            for (let k = cut; k < count; k++)
-            {
-                ends[at + 2 + k - cut] = ends[k];
-            }
-        }
-        ends[at] = low;
-        ends[at + 1] = high;
-        parts.count = count + 2 - (cut - at);
-        return parts.count === 2 && low <= start && high >= end;
-    }
-}
+    parts[at] = low;
+    parts[at + 1] = high;
+    return parts.length === 2 && parts[0] <= start && parts[1] >= end;
+};
 
 /**
  * What `writtenSpans` found, start and end (exclusive) of each span, flat, in the buffer:
@@ -433,9 +384,9 @@ const partKeys = /** @type {number[]} */ ([]);
 let partKeyCount = 0;
 let reachFirst = 0;
 let reachLast = 0;
-/** @param {PageParts} parts @param {number} key */
-const listReached = (parts, key)=>{
-    if (parts.count > 0 && key >= reachFirst && key <= reachLast)
+/** @param {unknown} _ @param {number} key */
+const listReached = (_, key)=>{
+    if (key >= reachFirst && key <= reachLast)
     {
         partKeys[partKeyCount++] = key;
     }
@@ -445,15 +396,15 @@ const listReached = (parts, key)=>{
  * range of fewer pages than `parts` holds asks each of its pages; a longer one lists what
  * `parts` holds in it and sorts that, so neither costs more than n log n of the smaller.
  *
- * @param {SentParts} parts @param {number} first @param {number} last
+ * @param {Map<number, number[]>} parts @param {number} first @param {number} last
  */
 const partsReached = (parts, first, last)=>{
     partKeyCount = 0;
-    if (last - first < parts.lists.size)
+    if (last - first < parts.size)
     {
         for (let page = first; page <= last; page++)
         {
-            if (parts.of(page) !== undefined)
+            if (parts.has(page))
             {
                 partKeys[partKeyCount++] = page;
             }
@@ -462,7 +413,7 @@ const partsReached = (parts, first, last)=>{
     }
     reachFirst = first;
     reachLast = last;
-    parts.lists.forEach(listReached);
+    parts.forEach(listReached);
     sortKeys(partKeyCount);
     return partKeyCount;
 };
@@ -509,7 +460,7 @@ const siftDown = (root, count)=>{
  * What the watch says was written of `[from, to)` put among the pages not sent yet.
  *
  * @param {{ watch: { take: (address: number, length: number) => number[] },
- *     dirty: PageMarks, parts?: SentParts }} tracked
+ *     dirty: PageMarks, parts?: Map<number, number[]> }} tracked
  * @param {number} from @param {number} bytes  an address and a length
  */
 const takeWritten = (tracked, from, bytes)=>{
@@ -517,7 +468,7 @@ const takeWritten = (tracked, from, bytes)=>{
     for (let k = 0; k < pages.length; k++)
     {
         tracked.dirty.add(pages[k]);
-        tracked.parts?.drop(pages[k]);
+        tracked.parts?.delete(pages[k]);
     }
 };
 
@@ -532,7 +483,7 @@ const takeWritten = (tracked, from, bytes)=>{
  * than by the watch must have no parts.
  *
  * @param {{ watch: { take: (address: number, length: number) => number[] },
- *     dirty: PageMarks, parts?: SentParts }} tracked
+ *     dirty: PageMarks, parts?: Map<number, number[]> }} tracked
  * @param {number} base @param {number} length  the buffer's
  * @param {number} from @param {number} reach  what a draw names of it, which may run past
  *     its end (MinIndex and NumVertices as the program gave them): cut there, since
@@ -550,7 +501,7 @@ export function writtenSpans(tracked, base, length, from, reach, asked = null){
         return 0;
     }
     const dirty = tracked.dirty;
-    const parts = tracked.parts ??= new SentParts();
+    const parts = tracked.parts ??= new Map();
     // Page numbers whole, as the watch answers them: a buffer may lie past 4 GiB.
     const last = Math.floor((base + to - 1) / 4096);
     if (asked === null)
@@ -586,15 +537,15 @@ export function writtenSpans(tracked, base, length, from, reach, asked = null){
         {
             for (let k = 0; k < reached; k++)
             {
-                const { count: held, ends } = /** @type {PageParts} */ (parts.of(partKeys[k]));
-                for (let index = 0; index < held; index += 2)
+                const held = /** @type {number[]} */ (parts.get(partKeys[k]));
+                for (let index = 0; index < held.length; index += 2)
                 {
-                    if (ends[index] > at && at < high)
+                    if (held[index] > at && at < high)
                     {
                         spans[count++] = at;
-                        spans[count++] = Math.min(ends[index], high);
+                        spans[count++] = Math.min(held[index], high);
                     }
-                    at = Math.max(at, ends[index + 1]);
+                    at = Math.max(at, held[index + 1]);
                 }
             }
         }
@@ -614,7 +565,7 @@ export function writtenSpans(tracked, base, length, from, reach, asked = null){
             {
                 if (partKeys[k] >= sentFrom && partKeys[k] <= sentTo)
                 {
-                    parts.drop(partKeys[k]);
+                    parts.delete(partKeys[k]);
                 }
             }
         }
@@ -626,10 +577,16 @@ export function writtenSpans(tracked, base, length, from, reach, asked = null){
             }
             const start = Math.max(0, part * 4096 - base);
             const stop = Math.min(length, (part + 1) * 4096 - base);
-            if (parts.add(part, Math.max(low, start), Math.min(high, stop), start, stop))
+            let held = parts.get(part);
+            if (!held)
+            {
+                held = [];
+                parts.set(part, held);
+            }
+            if (sentOver(held, Math.max(low, start), Math.min(high, stop), start, stop))
             {
                 dirty.take(part, part);
-                parts.drop(part);
+                parts.delete(part);
             }
         }
         page = end < last ? dirty.find(end + 1, last, true) : -1;

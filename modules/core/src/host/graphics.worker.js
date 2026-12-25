@@ -4,7 +4,6 @@
  * See LICENSE for details
  */
 
-import '../system/last-words.js';
 import { tickFrameClock } from './frame-clock.js';
 import { joinGraphics } from './graphics-service.js';
 

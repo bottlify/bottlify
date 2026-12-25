@@ -20,7 +20,8 @@ import { hashRegion } from '../region.js';
 import { createCodeGranules } from './code-granules.js';
 import { GUEST_PAGE, PageFlag, pageOf } from './pages.js';
 import { SharedSwitch } from './shared-code.js';
-import { hashOfSources, sourcesOf as readBySummary } from './summary.js';
+import { PAGES } from './region-words.js';
+import { hashOfSources, ownPageAt, pagesFrom, sourcesOf as readBySummary } from './summary.js';
 
 /** @typedef {import('./state.js').RegionRecord} RegionRecord */
 
@@ -136,6 +137,22 @@ export function createCodeWrites(state){
         for (const page of of)
         {
             sum += generation.get(page) ?? 0;
+        }
+        return sum;
+    };
+    /** The same of the pages a region's code lies on.
+     * @param {import('./summary.js').SummedRegion} region */
+    const stampOf = region=>{
+        const { summary } = region;
+        if (summary === undefined)
+        {
+            return stamp(region.pages);
+        }
+        let sum = 0;
+        for (let i = pagesFrom(summary), end = i + summary[PAGES]; i < end; i++)
+        {
+            const page = ownPageAt(summary, i);
+            sum += page < 0 ? 0 : generation.get(page) ?? 0;
         }
         return sum;
     };
@@ -480,6 +497,13 @@ export function createCodeWrites(state){
             && address < settings.interpretRange[1]);
     /** @param {number} page */
     const stubPage = page=>(dropped.get(page)?.costs ?? 0) >= STUB_WRITES;
+    /** Whether the region at an entry may form on an address (`formableFrom`).
+     * @param {number} address @param {number} entry */
+    const formableAt = (address, entry)=>{
+        const home = entry >>> 12;
+        return translatable(address) && (address >>> 12 === home
+            || !stubPage(home) && !stubPage(address >>> 12) && bringsIn(entry, address));
+    };
     /**
      * What a region formed from `entry` may form on: a page of stubs (`STUB_WRITES`) holds
      * only regions entered there, which stay on it, so a write to a stub drops the stub's
@@ -488,12 +512,7 @@ export function createCodeWrites(state){
      * @param {number} entry
      * @returns {(address: number) => boolean}
      */
-    const formableFrom = entry=>{
-        const home = entry >>> 12;
-        return stubPage(home) ? address=>address >>> 12 === home && translatable(address)
-            : address=>!stubPage(address >>> 12) && translatable(address)
-                && bringsIn(entry, address);
-    };
+    const formableFrom = entry=>address=>formableAt(address, entry);
     /**
      * `[address, address + size)` was written over code: the regions made of
      * a byte it changed go (`storedInto`).
@@ -618,6 +637,8 @@ export function createCodeWrites(state){
         invalidatePage(page);
         codeShared?.mark(page, page);
     };
+    /** The switches as last taken (`takeCodeWrites`). */
+    let switchesTaken = 0;
     /**
      * The stores into code the process's other executors met since this
      * one last looked: its translations of those pages go. Asked before
@@ -626,9 +647,14 @@ export function createCodeWrites(state){
     const takeCodeWrites = ()=>{
         // A switch another executor flipped is this one's too.
         const raised = codeShared?.switches() ?? 0;
+        switchesTaken = raised;
         if ((raised & SharedSwitch.STACKS_TESTED) !== 0)
         {
             stackCodeSeen('stackCode', 'told by another executor');
+        }
+        if ((raised & SharedSwitch.STACK_ASTRAY) !== 0)
+        {
+            rt.stackAstray('told by another executor');
         }
         if ((raised & SharedSwitch.READS_CHECKED) !== 0)
         {
@@ -686,6 +712,7 @@ export function createCodeWrites(state){
         volatileUntil,
         liftVolatile,
         stamp,
+        stampOf,
         regionWritten,
         sourcesNow,
         invalidatePage,
@@ -696,6 +723,7 @@ export function createCodeWrites(state){
         translatable,
         stubPage,
         formableFrom,
+        formableAt,
         stored,
         codeWritten,
         tellOthers,
@@ -705,7 +733,9 @@ export function createCodeWrites(state){
         markWritten,
         takeCodeWrites,
         pageClosed,
-        codeWaits: ()=>codeShared?.waits() === true,
+        // A switch too: a thread moved to another stack in a call goes on there at once.
+        codeWaits: ()=>codeShared !== null && (codeShared.waits()
+            || codeShared.switches() !== switchesTaken),
         noteStack,
     };
 }

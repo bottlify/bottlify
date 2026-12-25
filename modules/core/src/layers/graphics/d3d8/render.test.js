@@ -5114,13 +5114,12 @@ test('a blend by D3DRS_BLENDFACTOR sets that colour on the pass, out of the pipe
         stages: [],
     };
     const state = pipelineStateOf(model, shape);
-    assert.deepEqual(state.blendConstant,
-        { r: 0x40 / 255, g: 0x20 / 255, b: 0x10 / 255, a: 0x80 / 255 });
-    assert.equal(pipelineKey(state), pipelineKey({ ...state, blendConstant: undefined }));
+    assert.equal(state.blendConstant, 0x80402010);
+    assert.equal(pipelineKey(state), pipelineKey({ ...state, blendConstant: 0 }));
     // Unset, it reads as its default, opaque white; a blend that reads no
     // constant carries none.
     model.renderStates.delete(193);
-    assert.deepEqual(pipelineStateOf(model, shape).blendConstant, { r: 1, g: 1, b: 1, a: 1 });
+    assert.equal(pipelineStateOf(model, shape).blendConstant, 0xffffffff);
     model.renderStates.set(19, 5);
     model.renderStates.set(20, 6);
     assert.equal(pipelineStateOf(model, shape).blendConstant, undefined);

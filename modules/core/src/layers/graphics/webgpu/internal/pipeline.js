@@ -278,8 +278,7 @@ function lookUp(table, value, what){
  * @property {boolean} [clipsBehindEye]
  *     A pre-transformed vertex with a negative RHW is behind the eye and its
  *     triangle is clipped there, rather than drawn at w one (decisions.md A45).
- * @property {{ r: number, g: number, b: number, a: number }} [blendConstant]
- *           D3DRS_BLENDFACTOR; set on the pass, not keyed.
+ * @property {number} [blendConstant]  D3DRS_BLENDFACTOR, a D3DCOLOR; set on the pass, not keyed.
  *     D3DRS_STENCILENABLE on a target with a stencil: absent, no stencil test.
  */
 

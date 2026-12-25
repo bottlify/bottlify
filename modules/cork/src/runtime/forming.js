@@ -18,7 +18,8 @@
 
 import { instructionCount, releaseBlocks } from '../region.js';
 import { ANY_TOP, keyOf } from './entries.js';
-import { eachCall, summaryOf } from './summary.js';
+import { KeySet } from './key-set.js';
+import { eachCall, startAt, startsOf, summaryOf, usesX87 } from './summary.js';
 import { reachesOf } from './block-profile.js';
 
 /**
@@ -51,11 +52,11 @@ export function createForming(state){
     } = /** @type {import('./state.js').Base} */ (state);
     const { HOT_BUCKET, barrenAdd, batchesOut, bringsIn,
         againDue, againStep, candidates, checkedAt, closedIn, compileOn,
-        counts, coverKeys, coveredOut, finishBatch, formAt,
+        counts, coveredOut, finishBatch, formAt,
         formNew, formTogether, dropTranslator, freeTranslator, lookUpLater, lookUpOn, noteWay,
         overdue, precisionFlags, askBefore, enqueue, prefetch, profileAt, publishOn,
         readModules, recordBefore, recordMissing, reformStep, refused, refusedWhy, regionOfRecord,
-        relinkStep, sampleCalls, stamp, storeHere, storedOwner, toPublish,
+        relinkStep, sampleCalls, stampOf, storeHere, storedOwner, toPublish,
         translatable, translatorComes, translatorLoading, translatorReady, translators,
         noteHeld, waitedFor, workerUrl } = rt;
     /** A profiling run's entries batched as some region's callee, not met running: what a
@@ -380,7 +381,8 @@ export function createForming(state){
             {
                 return 0;
             }
-            if (againDue() || rt.reformDue() || rt.relinkDue())
+            if (againDue() || !hasHot() && rt.slowerDue() || rt.reformDue()
+                || rt.relinkDue())
             {
                 rt.wantTranslator();
             }
@@ -390,7 +392,7 @@ export function createForming(state){
             postingAlone = true;
             try
             {
-                if (againDue() && againStep(keeps))
+                if ((againDue() || !hasHot() && rt.slowerDue()) && againStep(keeps, hasHot()))
                 {
                     return 0;
                 }
@@ -418,8 +420,9 @@ export function createForming(state){
         const batchSize = settings.batchRegions;
         const wanted = Math.min(ceiling, candidates.queued < 2 * batchSize
             ? candidates.queued : Math.max(batchSize, candidates.queued >> 2));
+        covered.clear();
         forming = { batch: rt.withStarts(candidates.hottest(wanted), settings.maxBatchRegions),
-            next: 0, formed: [], covered: new Set(), ceiling,
+            next: 0, formed: [], ceiling,
             takenAt: performance.now(),
             forTranslator: freeTranslator() !== null || holding() && loading,
             firsts: rt.asksFirst() ? [] : null };
@@ -434,7 +437,8 @@ export function createForming(state){
      */
     const takeStored = ()=>{
         const batch = candidates.hottest(settings.maxBatchRegions, true);
-        forming = { batch, next: 0, formed: [], covered: new Set(),
+        covered.clear();
+        forming = { batch, next: 0, formed: [],
             ceiling: settings.maxBatchRegions, takenAt: performance.now(),
             forTranslator: false, firsts: null, stored: batch.length };
         return formOn();
@@ -474,6 +478,56 @@ export function createForming(state){
         return goes.length === 0 ? 0 : finishBatch(goes, store);
     };
 
+    /** What the regions formed so far of the batch `forming` will have entries at. */
+    const covered = new KeySet();
+    /** @param {any} region @param {number} entryTop */
+    const coverWith = (region, entryTop)=>{
+        const top = usesX87(region) ? entryTop : ANY_TOP;
+        for (let i = startsOf(region) - 1; i >= 0; i--)
+        {
+            covered.add(keyOf(startAt(region, i), top));
+        }
+    };
+    /** Whether a batch has a candidate at an address. @param {number[]} batch @param {number} eip */
+    const batchHas = (batch, eip)=>{
+        for (let i = 0; i < batch.length; i++)
+        {
+            if (Math.floor(batch[i] / 16) === eip)
+            {
+                return true;
+            }
+        }
+        return false;
+    };
+    /** Where the region was formed whose callees are being brought (`bringCallee`). */
+    const caller = Uint32Array.of(0);
+    /**
+     * A callee joins the batch `forming`. One that never ran is no more than a stop's code
+     * (`first-form.js`), and one held for another top is asked for at this once met here often
+     * enough. One function for all: a closure for each region formed was garbage.
+     * @param {number} callee @param {number} top
+     */
+    const bringCallee = (callee, top)=>{
+        const { batch, ceiling } = /** @type {NonNullable<typeof forming>} */ (forming);
+        const { seen } = rt;
+        if (batch.length < ceiling && (seen === null || seen(callee))
+            && !rt.unrun.has(callee)
+            && entries.entryOf(callee, top) < 0 && entries.heldAtSomeTop(callee) < 0
+            && translatable(callee) && bringsIn(caller[0], callee)
+            && !batchHas(batch, callee))
+        {
+            batch.push(keyOf(callee, top));
+            if (profiling)
+            {
+                calleesBatched.add(callee);
+            }
+        }
+    };
+    /** @param {number} times @param {string} opcode */
+    const noteRefused = (times, opcode)=>{
+        refused[opcode] = (refused[opcode] ?? 0) + times;
+    };
+
     /** The run's modes a store's keys say, as the candidates that wait were looked for. */
     let lookedModes = 0;
     /**
@@ -486,7 +540,7 @@ export function createForming(state){
      */
     const formOn = ()=>{
         const step = /** @type {NonNullable<typeof forming>} */ (forming);
-        const { batch, formed, covered, ceiling, takenAt } = step;
+        const { batch, formed, takenAt } = step;
         const left = holding() ? creditNow() : Infinity;
         if (left <= 0)
         {
@@ -662,22 +716,8 @@ export function createForming(state){
             // and whose loop, hot first, became a region of its own
             // headed there rather than at the function's start.
             const asked = batch.length;
-            eachCall(summaryOf(region, entryTop), entryTop, (callee, top)=>{
-                // A callee that never ran is no more than a stop's code (`first-form.js`), and
-                // one held for another top is asked for at this once met here often enough.
-                if (batch.length < ceiling && (seen === null || seen(callee))
-                    && !rt.unrun.has(callee)
-                    && entries.entryOf(callee, top) < 0 && entries.heldAtSomeTop(callee) < 0
-                    && translatable(callee) && bringsIn(eip, callee)
-                    && !batch.some(queued=>Math.floor(queued / 16) === callee))
-                {
-                    batch.push(keyOf(callee, top));
-                    if (profiling)
-                    {
-                        calleesBatched.add(callee);
-                    }
-                }
-            });
+            caller[0] = eip;
+            eachCall(summaryOf(region, entryTop), entryTop, bringCallee);
             if (batch.length > asked && store !== null && typeof store.getManyNow === 'function')
             {
                 prefetch(step, store, asked);
@@ -687,10 +727,7 @@ export function createForming(state){
                 // The callees it added are asked for; the step waits at the next.
                 askBefore(step, store, asked, sendNext);
             }
-            for (const [opcode, times] of region.refused)
-            {
-                refused[opcode] = (refused[opcode] ?? 0) + times;
-            }
+            region.refused.forEach(noteRefused);
             // The entry's own block decides whether nothing was formed:
             // the first in address order is another block wherever the
             // region reaches code below the entry.
@@ -707,20 +744,26 @@ export function createForming(state){
                 stays && candidates.unqueue(Math.floor(candidate / 16), candidate % 16);
                 continue;
             }
-            formed.push({ region, entryTop, candidate, stamp: stamp(region.pages), cached: null,
-                ...precisionFlags(region, entryTop), loose: rt.loose,
-                wrapped: !rt.readsChecked, flat: !rt.mapped, byMap: rt.formsByMap(eip),
-                checked: checkedAt(region, entryTop), unstored: none && owner < 0,
+            /** @type {any} */
+            const one = { region, entryTop, candidate, stamp: stampOf(region), cached: null,
+                loose: rt.loose, wrapped: !rt.readsChecked, flat: !rt.mapped,
+                byMap: rt.formsByMap(eip), checked: checkedAt(region, entryTop),
+                unstored: none && owner < 0 };
+            precisionFlags(region, entryTop, one);
+            if (record !== null)
+            {
                 // Formed with the record's callees, and translated with them should
                 // the record be refused: the translator forms the region again from
                 // what it is sent, and refuses it when it hashes otherwise.
-                ...(record === null ? {} : { formedAs: record.key, formedRegion: region,
-                    ...(record.shape.targets === undefined ? {}
-                        : { targets: record.shape.targets }) }) });
-            for (const covers of coverKeys([{ region, entryTop }]))
-            {
-                covered.add(covers);
+                one.formedAs = record.key;
+                one.formedRegion = region;
+                if (record.shape.targets !== undefined)
+                {
+                    one.targets = record.shape.targets;
+                }
             }
+            formed.push(one);
+            coverWith(region, entryTop);
         }
         counts.formingMs += clock() - formedAt;
         if (step.next < batch.length)

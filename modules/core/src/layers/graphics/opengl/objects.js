@@ -451,13 +451,6 @@ export class TextureLevels extends TextureMap
 }
 
 /**
- * An image of a texture as a target names it, a cube's by its face.
- *
- * @typedef {{ readonly texture: TextureObject, readonly face: number,
- *     readonly cube: boolean }} TextureImage
- */
-
-/**
  * @typedef {Object} TextureObject
  * @property {number} name
  * @property {number} target
@@ -465,7 +458,6 @@ export class TextureLevels extends TextureMap
  * @property {number} parametersVersion  changes when the sampler needs deriving again
  * @property {number[]} borderColour
  * @property {Map<number, TextureLevel>} levels  keyed by `levelKey`
- * @property {TextureImage[]} images  what its image targets name (`imageOf`), by face
  * @property {number} knownAt  the count of texture edits the five below were found at:
  *           read through `knownOf`
  * @property {boolean} complete  whether it can be sampled at all
@@ -707,24 +699,21 @@ export function noteBlocks(level, blocks){
     {
         return;
     }
-    if (blocks instanceof GuestSpan)
-    {
-        noteSpan(level, blocks);
-    }
-    else if (hasFourthColour(blocks))
-    {
-        noteFourthColour(level);
-    }
-}
-
-/** Apart, so the closure is made only for blocks still the guest's. @param {TextureLevel} level @param {GuestSpan} blocks */
-const noteSpan = (level, blocks)=>visitRecords(blocks.guest.foldBytes, blocks.address,
-    blocks.length >>> 3, 8, part=>{
+    const look = (/** @type {Uint8Array} */ part)=>{
         if (hasFourthColour(part))
         {
             noteFourthColour(level);
         }
-    });
+    };
+    if (blocks instanceof GuestSpan)
+    {
+        visitRecords(blocks.guest.foldBytes, blocks.address, blocks.length >>> 3, 8, look);
+    }
+    else
+    {
+        look(blocks);
+    }
+}
 
 /** @param {TextureLevel} level  given a block with a texel of its fourth colour */
 export function noteFourthColour(level){
@@ -825,7 +814,6 @@ export function createTextureObject(name, target){
         parametersVersion: 0,
         borderColour: [0, 0, 0, 0],
         levels: new TextureLevels(),
-        images: [],
         dirty: new Map(),
         knownAt: -1,
         complete: false,
@@ -889,20 +877,11 @@ export function markDirty(texture, key, rect){
         texture.dirty.set(key, [rect]);
         return;
     }
-    addRect(texture, key, existing, rect);
-}
-
-/**
- * Apart from `markDirty`: its closures would make a scope for each level a load defines.
- *
- * @param {TextureObject} texture @param {number} key
- * @param {DirtyRect[]} existing @param {DirtyRect} rect
- */
-function addRect(texture, key, existing, rect){
-    if (!existing.some(held=>contains(held, rect)))
+    if (existing.some(held=>contains(held, rect)))
     {
-        texture.dirty.set(key, [...existing.filter(held=>!contains(rect, held)), rect]);
+        return;
     }
+    texture.dirty.set(key, [...existing.filter(held=>!contains(rect, held)), rect]);
 }
 
 /**
@@ -1282,33 +1261,22 @@ export const RENDERBUFFER_FORMATS = new Map([
     [GL.DEPTH_STENCIL, 'depthStencil'], [GL.DEPTH24_STENCIL8, 'depthStencil'],
 ]);
 
-/** @typedef {{ holds: 'colour' | 'depth' | 'stencil' | 'depthStencil', width: number,
- *     height: number, internalFormat: number }} AttachedImage */
-
 /**
  * What an attachment holds, by its image's format: colour, depth, stencil
  * or both, or null when it has no image.
  *
  * @param {Attachment} attachment
- * @param {AttachedImage} [into]  the record filled: a draw's own, kept
- * @returns {AttachedImage | null}
+ * @returns {{ holds: 'colour' | 'depth' | 'stencil' | 'depthStencil', width: number,
+ *     height: number, internalFormat: number } | null}
  */
-export function attachmentImage(attachment,
-    into = { holds: 'colour', width: 0, height: 0, internalFormat: 0 })
-{
+export function attachmentImage(attachment){
     if (attachment.kind === 'renderbuffer')
     {
         const rb = attachment.renderbuffer;
         const holds = RENDERBUFFER_FORMATS.get(rb.internalFormat);
-        if (!holds || rb.width <= 0 || rb.height <= 0)
-        {
-            return null;
-        }
-        into.holds = holds;
-        into.width = rb.width;
-        into.height = rb.height;
-        into.internalFormat = rb.internalFormat;
-        return into;
+        return holds && rb.width > 0 && rb.height > 0
+            ? { holds, width: rb.width, height: rb.height, internalFormat: rb.internalFormat }
+            : null;
     }
     const level = attachment.texture.levels.get(attachedLevelKey(attachment));
     if (!level || level.width === 0 || level.height === 0)
@@ -1320,12 +1288,10 @@ export function attachmentImage(attachment,
         return null;
     }
     const base = level.baseFormat;
-    into.holds = base === GL.DEPTH_COMPONENT ? 'depth' : base === GL.DEPTH_STENCIL
+    const holds = base === GL.DEPTH_COMPONENT ? 'depth' : base === GL.DEPTH_STENCIL
         ? 'depthStencil' : base === GL.STENCIL_INDEX ? 'stencil' : 'colour';
-    into.width = level.width;
-    into.height = level.height;
-    into.internalFormat = level.internalFormat;
-    return into;
+    return { holds, width: level.width, height: level.height,
+        internalFormat: level.internalFormat };
 }
 
 /**

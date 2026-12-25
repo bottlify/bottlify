@@ -296,6 +296,53 @@ test('a process idle past its rest gives back its first worker, sleepers past on
     }
 });
 
+test('the last sleeper is closed once it slept its time, and twice as late where one was'
+    + ' wanted back within it', async()=>{
+    const { pool, workers, add, windowOf, demands } = fakePool(4,
+        { restAfterMs: 1000, closeAfterMs: 3000 });
+    const alive = ()=>workers.filter(one=>!one.terminated).length;
+    /** Windows of half a second with nothing to do, until the process has no worker and none is
+     * alive: how many. */
+    const untilClosed = async()=>{
+        let windows = 0;
+        while (alive() > 0 && windows < 100)
+        {
+            await windowOf(500, { 1: [0] });
+            windows++;
+        }
+        return windows;
+    };
+    try
+    {
+        await add(1, true);
+        // One window begins the rest, two end it; the sleep is six more.
+        assert.equal(await untilClosed(), 9);
+        assert.equal(pool.diagnostics().workers, 0);
+        assert.equal(pool.diagnostics().closed, 1);
+        // Nothing asks: none is opened. Then it emits on its own thread.
+        for (let n = 0; n < 10; n++)
+        {
+            await windowOf(500, {});
+        }
+        assert.equal(workers.length, 1);
+        demands.set(1, 40);
+        await windowOf(500, {});
+        assert.equal(workers.length, 2, 'opened for it');
+        assert.deepEqual(pool.diagnostics().byProcess, { 1: 1 });
+        // It was gone longer than one sleeps: the next sleeps as long.
+        assert.equal(await untilClosed(), 9);
+        demands.set(1, 80);
+        await windowOf(500, {});
+        assert.equal(workers.length, 3, 'wanted back at once');
+        assert.equal(await untilClosed(), 15, 'kept twice as long');
+        assert.ok(pool.diagnostics().journal.some(one=>one.kind === 'close'));
+    }
+    finally
+    {
+        await pool.dispose();
+    }
+});
+
 test('a process that cannot say what it emitted keeps its first worker', async()=>{
     const { pool, seen, add, windowOf } = fakePool(4, { restAfterMs: 1000 });
     try

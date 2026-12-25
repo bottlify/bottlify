@@ -35,28 +35,15 @@ const WORD = 2 ** 32;
  */
 
 /**
- * How a wait of the program's thread for the played side is made (the memory layer's
- * `outsideFrames`): with none of the program's frames held by it, as the played side may wait for
- * room that only one going out gives. What it reads meanwhile is held (`holdPages`) or kept.
- *
- * @typedef {<T>(wait: () => T) => T} Outside
+ * The program's side. openWrite has already pinned and translated the
+ * destination when it returns. A conflicting use calls stop before letting
+ * the pages go, just as a completion from the worker or a closing root does.
+ * @param {Place} place
+ * @param {OpenWrite} openWrite
+ * @param {(bytes: number) => void} count
+ * @param {import('@bottlify/cellar').Identity} [identity]
  */
-/**
- * The frames of a range kept where they lie; `missing` it could not bring back.
- *
- * @typedef {(address: number, length: number) => { missing: number, letGo: () => void } | null}
- *     KeepFrames
- */
-
-/**
- * The program's side. openWrite has already pinned and translated the destination when it
- * returns. A conflicting use calls stop before letting the pages go, as a completion from the
- * worker or a closing root does.
- *
- * @param {Place} place @param {OpenWrite} openWrite @param {(bytes: number) => void} count
- * @param {import('@bottlify/cellar').Identity} [identity] @param {Outside} [outside]
- */
-export function grantWrites(place, openWrite, count, identity, outside = wait=>wait()){
+export function grantWrites(place, openWrite, count, identity){
     const words = openWords({ ...place, count: COUNT });
     /** @type {Loan | null} */
     let active = null;
@@ -73,7 +60,7 @@ export function grantWrites(place, openWrite, count, identity, outside = wait=>w
         {
             if (!gone())
             {
-                outside(()=>words.wait(STATE, COPYING, 1000));
+                words.wait(STATE, COPYING, 1000);
             }
             if (gone())
             {

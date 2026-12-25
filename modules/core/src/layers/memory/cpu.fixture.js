@@ -21,8 +21,6 @@ export const cpuForMemory = raw=>({
     back: ()=>true,
     // The fixture's physical bytes stay at the same address for its lifetime.
     pin: ()=>true,
-    pinRun: ()=>true,
-    unpinRun: ()=>{},
     hint: ()=>true,
     mapFile: ()=>false,
     shareFrames: ()=>null,

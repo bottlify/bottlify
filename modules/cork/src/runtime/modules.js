@@ -15,6 +15,7 @@ import { buildHelpersModule } from '../emit/helpers.js';
 import { trimBodyBuffers } from '../wasm/encoder.js';
 import { tellsCollected, whenCollected } from './collected.js';
 import { createGoneRegions } from './gone-regions.js';
+import { RowList } from './row-list.js';
 import { createWeakInstances } from './weak-instances.js';
 import { sharedModulesOf } from './shared-modules.js';
 
@@ -32,21 +33,11 @@ const WORK_INSTRUCTIONS_PER_MS = 1e6;
 /** A batch's or a relink's export of each region's function (`emit-built.js`). */
 const REGION_EXPORT = /^r\d+$/;
 
-/**
- * The region functions a module exports, read from its instance or its compiled module.
- * @param {WebAssembly.Instance | WebAssembly.Module} module
- */
-function regionFunctions(module){
+/** The region functions an instance exports: asked of the compiled module, the engine makes a
+ * list of its exports, an object each. @param {WebAssembly.Instance} instance */
+function regionFunctions(instance){
     let count = 0;
-    if (module instanceof WebAssembly.Module)
-    {
-        for (const { name, kind } of WebAssembly.Module.exports(module))
-        {
-            count += kind === 'function' && REGION_EXPORT.test(name) ? 1 : 0;
-        }
-        return count;
-    }
-    for (const name in module.exports)
+    for (const name in instance.exports)
     {
         count += REGION_EXPORT.test(name) ? 1 : 0;
     }
@@ -120,8 +111,8 @@ export function createModules(state){
     const placedOf = new WeakMap();
     /** The placed modules with running regions. @type {Set<Placed>} */
     const placedLive = new Set();
-    /** The running region at each table index. @type {Map<number, RegionRecord>} */
-    const recordAt = new Map();
+    /** The running region at each table index. */
+    const recordAt = new RowList(/** @type {RegionRecord | undefined} */ (undefined));
     /** @type {Map<WebAssembly.Instance, Held>} */
     const heldModules = new Map();
     let heldBytes = 0;
@@ -145,6 +136,8 @@ export function createModules(state){
     /** Each instance's wasm bytes, and the store key its batch is kept under.
      * @type {WeakMap<WebAssembly.Instance, number>} */
     const instanceBytes = new WeakMap();
+    /** @type {WeakMap<WebAssembly.Instance, number>} */
+    const instanceFunctions = new WeakMap();
     /** @type {WeakMap<WebAssembly.Instance, string>} */
     const instanceKeys = new WeakMap();
     /** A module compiled off the thread, by its bytes. @type {WeakMap<WebAssembly.Module, number>} */
@@ -268,7 +261,7 @@ export function createModules(state){
             return;
         }
         table?.set(index, null);
-        recordAt.delete(index);
+        recordAt.set(index, undefined);
         record.table = -1;
         if (record.module === undefined)
         {
@@ -295,7 +288,7 @@ export function createModules(state){
             if (placed)
             {
                 index = placed.base + Number(name.slice(1));
-                if (index !== record.table && recordAt.has(index))
+                if (index !== record.table && recordAt.get(index) !== undefined)
                 {
                     placed = undefined;
                 }
@@ -312,9 +305,9 @@ export function createModules(state){
             table.set(index, fn);
             rt.transferChecks?.bind(fn, record.entry);
         }
-        for (const slot of record.slots)
+        for (let i = 0; i < record.slots.length; i++)
         {
-            entries.retable(slot, fn, index);
+            entries.retable(record.slots[i], fn, index);
         }
         if (index !== record.table)
         {
@@ -382,7 +375,7 @@ export function createModules(state){
                     ? rt.codeShared?.holdModule(runs) ?? null : null;
                 const charged = sharedKey !== undefined ? 0
                     : chargeFor(whole === 'paid' ? partOf(bytes) : bytes);
-                const functions = regionFunctions(instance);
+                const functions = instanceFunctions.get(instance) ?? regionFunctions(instance);
                 held = { instance, bytes, functions, records: new Set(), ran: rt.corkRetired,
                     ranAt: workMs(), keepUntil: 0, wentTimes: 0, charged, sharedKey,
                     wholeKey: whole === null ? undefined : runs,
@@ -589,21 +582,26 @@ export function createModules(state){
             evict(held);
         }
     };
-    /** Regions let go to the store, and remembered in case they come back.
-     * @param {RegionRecord[]} records @param {'unrun' | 'cold'} why */
-    const letGo = (records, why)=>{
-        goneRegions.note(records);
+    /** Regions let go of, and with them the compiled code of the modules they leave empty: kept
+     * for others it would outlive its last region here, beside what is made in its place.
+     * @param {RegionRecord[]} records @param {'unrun' | 'cold' | 'form'} why */
+    const dropRegions = (records, why)=>{
         const from = new Set(records.map(record=>record.held));
         rt.unpublish(records, why);
         for (const held of from)
         {
-            // Compiled code kept for others would outlive its last region here.
             const key = held?.records.size === 0 ? instanceKeys.get(held.instance) : undefined;
             if (key !== undefined)
             {
                 retire(key);
             }
         }
+    };
+    /** Regions let go to the store, and remembered in case they come back.
+     * @param {RegionRecord[]} records @param {'unrun' | 'cold'} why */
+    const letGo = (records, why)=>{
+        goneRegions.note(records);
+        dropRegions(records, why);
     };
     /** The entries let go for never having run (`letGoUnrun`): the program asks for one by
      * coming to it, and until then no batch takes it along again. @type {Set<number>} */
@@ -725,21 +723,22 @@ export function createModules(state){
             {
                 share(shareAs, compiled, bytes);
             }
+            /** @type {WebAssembly.Instance} */
+            const instance = new WebAssembly.Instance(compiled, importsOf(()=>instance));
+            const functions = regionFunctions(instance);
             if (!counted.has(compiled))
             {
                 counted.add(compiled);
-                const functions = regionFunctions(compiled);
                 lives.compiled++;
                 lives.functions += functions;
                 lives.bytes += bytes;
                 whenCollected(compiled, countCollected, lives, { functions, bytes });
             }
-            /** @type {WebAssembly.Instance} */
-            const instance = new WebAssembly.Instance(compiled, importsOf(()=>instance));
             counts.modules++;
             lives.instances++;
             whenCollected(instance, countCollected, lives, null);
             instanceBytes.set(instance, bytes);
+            instanceFunctions.set(instance, functions);
             sources?.set(instance, compiled);
             placeModule(instance);
             return instance;
@@ -823,6 +822,7 @@ export function createModules(state){
         joinHeld,
         leaveHeld,
         releaseModules,
+        dropRegions,
         letGoUnrun,
         unrun,
         cameTo,

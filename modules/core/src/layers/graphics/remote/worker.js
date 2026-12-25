@@ -96,8 +96,6 @@ import { KIND, openRingOut, ringsAt } from './ring.js';
 import { openShown } from './shown.js';
 import { watchDevice, watchPlayed } from './worker-watch.js';
 import { createBorrower, placeOf } from './lending.js';
-import { createPassed } from './order.js';
-import { createShares } from '../internal/sharing.js';
 import { QUERY, storeCount as storeCountIn } from '../seam/block.js';
 import { blockTexturesOn, gpuFacts, gpuFeaturesOf, gpuLimitsOf } from '../webgpu/features.js';
 import { channelSpace } from '../../cache/module.js';
@@ -207,8 +205,7 @@ export function serveGraphics(scope, deps){
     const toBitmap = bitmapMaker(canvas);
     const { lose, watch: onDeviceLost } = deviceLoss();
     /**
-     * @typedef {{ ends: Set<() => void>, pending: Set<Promise<void>>,
-     *     shares: ReturnType<typeof createShares>, order: ReturnType<typeof createPassed> }} Family
+     * @typedef {{ ends: Set<() => void>, pending: Set<Promise<void>> }} Family
      */
     /** What plays each API's roots, loaded as one is first asked for. */
     const apis = createParts('graphics worker: the API', PLAYED_APIS);
@@ -236,8 +233,7 @@ export function serveGraphics(scope, deps){
         setSwitches();
     };
     /** What one process opened here, to end with it. @returns {Family} */
-    const family = ()=>({ ends: new Set(), pending: new Set(), shares: createShares(),
-        order: createPassed() });
+    const family = ()=>({ ends: new Set(), pending: new Set() });
     const own = family();
     /** @type {Map<number, { link: import('@bottlify/cellar').Link, close: () => Promise<void> }>} */
     const clients = new Map();
@@ -281,8 +277,6 @@ export function serveGraphics(scope, deps){
     let shadersBy = null;
     /** What its dynamic buffers uploaded (`bufferTotals`). @type {(() => any) | null} */
     let uploadsBy = null;
-    /** What its texture uploads had under way. @type {(() => any) | null} */
-    let underWayBy = null;
     /**
      * The backend's names in the run's cache, once the run hands them
      * (`backend`): an owner of its own, numbered by the keeper, for as long
@@ -847,7 +841,6 @@ export function serveGraphics(scope, deps){
         cachedBy = ()=>backend.cached();
         shadersBy = ()=>backend.shaderStats();
         uploadsBy = ()=>bufferTotals(backend.diagnostics());
-        underWayBy = ()=>backend.uploadFigures();
         return { device, backend, adapter: gpuFacts(adapter.info, device) };
     };
 
@@ -863,12 +856,11 @@ export function serveGraphics(scope, deps){
      * @param {number | undefined} frameLatency  the frames its presents may leave the GPU
      *     drawing; absent, Direct3D's default
      * @param {Family} group
-     * @param {number} id  the root's of its process, by which roots that share are told
      * @param {number[]} places  where its rings lie in the run's memory, given back as it
      *     ends; none for rings of their own (a tool's, a test's)
      */
     const root = async(api, options, rings, given, lending, source, frameLatency, group,
-        id, places)=>
+        places)=>
     {
         // A played device reads the program's memory where it lies, never a copy of it.
         if (!driven && (!lending || !given))
@@ -886,9 +878,7 @@ export function serveGraphics(scope, deps){
         // A root brings what was asked of DXT blocks; this device grants it, for every API.
         const blocks = blockTexturesOn(options.compressedTextures === true,
             device.features ?? new Set());
-        // Handles are numbered by the root that made them: a capture's keeps the number.
-        const { sharesAs = id, ...asked } = options;
-        const granted = { ...asked, compressedTextures: blocks.on, astcTextures: blocks.astc };
+        const granted = { ...options, compressedTextures: blocks.on, astcTextures: blocks.astc };
         // A bound of its own, as a Direct3D device has. It counts a frame done
         // when this thread hears so from the browser's GPU process, which a
         // driver's fence does not wait on: the run's `maxFrameLatency` decides
@@ -920,13 +910,10 @@ export function serveGraphics(scope, deps){
         // alone (`replay.js` `createPlayer`), asking the keeper nothing.
         const rooms = createScratches(texelCache ? texelCache.space.hold : hold, reserve);
         roomsOpen.add(rooms);
-        // What it shares outlives it: made on the thread's backend, not on the root's.
-        const sharing = group.shares.of(sharesAs, shared);
         const roomServices = {
             scratches: (/** @type {string} */ name)=>rooms.scratch(name),
             holds: (/** @type {string} */ name, /** @type {number} */ length,
-                /** @type {boolean | undefined} */ whole,
-                /** @type {number | undefined} */ least)=>rooms.hold(name, length, whole, least),
+                /** @type {boolean | undefined} */ whole)=>rooms.hold(name, length, whole),
         };
         /** The frame table's place in the guest's memory (`placeOf`), -1 for none. */
         const table = lending?.frames ?? -1;
@@ -1035,7 +1022,6 @@ export function serveGraphics(scope, deps){
             played = play({
                 ...granted,
                 cacheLink: undefined,
-                sharing,
                 ...roomServices,
                 liveDump,
                 backend,
@@ -1078,7 +1064,6 @@ export function serveGraphics(scope, deps){
                 ...granted,
                 cacheLink: undefined,
                 texelCache: texelCache ? { ...texelCache, run: here } : null,
-                ...api === 'd3d9' ? { sharing } : {},
                 ...roomServices,
                 liveDump,
                 backend,
@@ -1097,8 +1082,8 @@ export function serveGraphics(scope, deps){
         }
         // Written down as made, before any of its batches can come: the
         // capture's roots are made again in its order when it is played.
-        captured = capture?.root({ api, options: { ...asked, sharesAs }, source,
-            lending: lending !== null, memory: ramEnd }) ?? 0;
+        captured = capture?.root({ api, options, source, lending: lending !== null,
+            memory: ramEnd }) ?? 0;
         let watch = lending?.lending.watch === undefined ? null
             : watchPlayed(lending.lending.memory, lending.lending.watch, sharedNow);
         if (watch)
@@ -1107,12 +1092,12 @@ export function serveGraphics(scope, deps){
         }
         receiver = createReceiver({ played, rings, serve: !driven, run: here,
             doing, did: (name, kind)=>watch?.did(name, kind),
-            whileFull: driven?.drain, order: group.order, room: backend.uploadRoom,
+            whileFull: driven?.drain,
             latency: ()=>latency.diagnostics(),
             gpuMemory: ()=>(ledger ? { ...ledger.diagnostics(),
                 dynamic: heldBy?.() ?? null, bindGroups: groupsBy?.() ?? null,
                 shaders: shadersBy?.() ?? null, cached: cachedBy?.() ?? null,
-                uploads: uploadsBy?.() ?? null, uploadsUnderWay: underWayBy?.() ?? null,
+                uploads: uploadsBy?.() ?? null,
                 copies: copyFigures(), scratch: backendRooms.figures(),
                 roomsHeld: `${heldLine([backendRooms, ...roomsOpen]
                     .map(one=>one.figures().byName))}; ${reserve.line()}`,
@@ -1196,10 +1181,7 @@ export function serveGraphics(scope, deps){
         group.ends.add(end);
         receivers.set(receiver, end);
         // Driven, a root's rings are read by `take`, its close found there.
-        receiver.served().then(()=>(driven ? undefined : end()), ()=>{
-            group.order.broke();
-            end();
-        });
+        receiver.served().then(()=>(driven ? undefined : end()), end);
     };
 
     /** @param {any} data @param {Family} group */
@@ -1222,8 +1204,7 @@ export function serveGraphics(scope, deps){
             rings, data.memory ?? null, data.lending ?? null,
             typeof data.source === 'number' ? data.source : undefined,
             typeof data.frameLatency === 'number' ? data.frameLatency : undefined, group,
-            Number(data.id), places).catch(async e=>{
-            group.order.broke();
+            places).catch(async e=>{
             // Never wait on a failed root. Its reader may already be gone.
             const here = await run?.catch(()=>null);
             // No receiver will drain calls. Wake a blocked writer even if

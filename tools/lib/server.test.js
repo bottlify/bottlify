@@ -10,7 +10,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { libraries, serveStatic } from './server.mjs';
+import { libraries, serveStatic, shippedScript } from './server.mjs';
 
 test('a source that imports a library core depends on by its name is served with a path the '
     + 'server answers, and that path serves the library', async()=>{
@@ -84,3 +84,13 @@ test('what a run hands over in pieces is one file, begun empty, whole up to its 
             rmSync(root, { recursive: true, force: true });
         }
     });
+
+test('a script as shipped keeps none of the instruments a bundle leaves out', ()=>{
+    // By the name the build folds away: another there, and this one would leave them all in.
+    const build = readFileSync(new URL('../../modules/core/scripts/build.mjs', import.meta.url),
+        'utf8');
+    const [, name] = /** @type {RegExpExecArray} */ (/DIAGNOSTICS_OFF = .*\{ '([^']+)': 'false' \}/
+        .exec(build));
+    const guarded = `if (${name} !== false && ready) { note(); }`;
+    assert.equal(shippedScript('/src/a.js', guarded), 'if (false !== false && ready) { note(); }');
+});

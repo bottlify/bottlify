@@ -21,8 +21,7 @@ export class BindingRun {
     /**
      * Each entry's buffer, where it has bound one.
      *
-     * @type {{ buffer: any, offset: number, size: number,
-     *     dynamicOffset: number | undefined }[]}
+     * @type {{ buffer: any, offset: number, size: number }[]}
      */
     #buffers = [];
 
@@ -65,33 +64,11 @@ export class BindingRun {
 
     /** @param {number} binding @param {any} buffer @param {number} offset @param {number} size */
     putBuffer(binding, buffer, offset, size){
-        const range = this.#rangeOf(buffer, offset, size);
-        range.dynamicOffset = undefined;
-        this.put(binding, range);
-    }
-
-    /**
-     * What a shader declares of a constant buffer, from `at`: an offset given with the draw and no
-     * part of the group, where the layout takes one.
-     *
-     * @param {import('./wgsl.js').BindGroupLayoutEntry} entry @param {any} buffer
-     * @param {number} at
-     */
-    putConstants({ binding, buffer: layout }, buffer, at){
-        const moves = layout?.hasDynamicOffset === true;
-        const range = this.#rangeOf(buffer, moves ? 0 : at, layout?.minBindingSize ?? 16);
-        range.dynamicOffset = moves ? at : undefined;
-        this.put(binding, range);
-    }
-
-    /** @param {any} buffer @param {number} offset @param {number} size */
-    #rangeOf(buffer, offset, size){
-        const range = this.#buffers[this.#count] ??= { buffer: null, offset: 0, size: 0,
-            dynamicOffset: undefined };
+        const range = this.#buffers[this.#count] ??= { buffer: null, offset: 0, size: 0 };
         range.buffer = buffer;
         range.offset = offset;
         range.size = size;
-        return range;
+        this.put(binding, range);
     }
 }
 
@@ -291,48 +268,40 @@ export class ClearRecord {
     }
 }
 
-/** The frames a record lies unused before it goes. */
-const IDLE_FRAMES = 16;
-
 /**
- * The records of one kind nobody holds. What was not taken in `IDLE_FRAMES` frames goes: a load's
- * five thousand draws are not held for the scene after it, and the frames a program has under way
- * at once, however many, each find theirs.
+ * The records of one kind nobody holds. No more are kept than the larger of the last two frames
+ * had: a load's five thousand draws are not held for the scene after it.
  *
  * @template {{ clear: () => void }} T
  */
 class Spares {
     /** @type {T[]} */
     #free = [];
-    /** The fewest that lay here since the last went, and the frames since. */
-    #idle = 0;
-    #frames = 0;
+    /** How many the frame given back before had, and the one being given back. */
+    #before = 0;
+    #now = 0;
 
     take(){
-        const record = this.#free.pop();
-        this.#idle = Math.min(this.#idle, this.#free.length);
-        return record;
+        return this.#free.pop();
     }
 
     /** @param {T} record */
     give(record){
         record.clear();
         this.#free.push(record);
+        this.#now++;
     }
 
-    /** A frame is over. */
+    /** The frame's are all given. */
     settle(){
-        if (++this.#frames < IDLE_FRAMES)
+        const most = Math.max(this.#now, this.#before);
+        if (this.#free.length > most)
         {
-            return;
+            // The oldest go: the frame's own lie at the end.
+            this.#free.splice(0, this.#free.length - most);
         }
-        // The oldest go: the frame's own lie at the end.
-        if (this.#idle > 0)
-        {
-            this.#free.splice(0, this.#idle);
-        }
-        this.#idle = this.#free.length;
-        this.#frames = 0;
+        this.#before = this.#now;
+        this.#now = 0;
     }
 }
 
@@ -351,12 +320,11 @@ export class DrawRecords {
     }
 
     /**
-     * What was submitted and nobody reads any more: its draws and clears go to the next.
+     * A frame nobody reads any more: its draws and clears go to the next.
      *
      * @param {readonly any[]} commands
-     * @param {boolean} [shown]  whether a frame ended with it
      */
-    give(commands, shown = true){
+    give(commands){
         // The first draw last, so that it is taken first: a frame like the one before finds each
         // record's lists as long as it needs them.
         for (let index = commands.length - 1; index >= 0; index--)
@@ -371,11 +339,8 @@ export class DrawRecords {
                 this.#clears.give(command);
             }
         }
-        if (shown)
-        {
-            this.#draws.settle();
-            this.#clears.settle();
-        }
+        this.#draws.settle();
+        this.#clears.settle();
     }
 }
 

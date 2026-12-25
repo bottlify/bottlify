@@ -195,8 +195,7 @@ export function rawIntoKept(raw, kept, sized){
  * The most levels a texture of these dimensions has (section 8.19): one
  * more than the base 2 logarithm of its largest.
  *
- * @param {number} width @param {number} [height] @param {number} [depth]
+ * @param {...number} sizes
  * @returns {number}
  */
-export const mipLevels = (width, height = 1, depth = 1)=>
-    Math.floor(Math.log2(Math.max(1, width, height, depth))) + 1;
+export const mipLevels = (...sizes)=>Math.floor(Math.log2(Math.max(1, ...sizes))) + 1;

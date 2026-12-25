@@ -8,8 +8,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
     TRACED_KEYS, clearTranslations, createCacheTranslationStore,
-    createMemoryDirectory, fileNameOf, packSeed, recordsPrefixOf, resolveTranslationStore,
-    unpackSeed,
+    createMemoryDirectory, fileNameOf, namesUnder, packSeed, recordsPrefixOf,
+    resolveTranslationStore, unpackSeed,
 } from './translation-store.js';
 import { createDirectoryTranslationStore } from '../../../process/directory-translation-store.js';
 import { openRunCache } from '../../../process/run-cache.js';
@@ -757,4 +757,17 @@ test('no inflation room is a temporary miss and leaves the compressed record int
 test('a record keeps the name it has on disk from earlier runs', ()=>{
     assert.deepEqual(['', 'cork/1/b/401000/x-s', 'cork/1/b/0/blocks'].map(fileNameOf),
         ['811c9dc501000193.cork', '3dc2a03022c75a2e.cork', '4aaf5f695e186f7f.cork']);
+});
+
+test('a record\'s name is made once for as long as it is asked for, and is its own key\'s', ()=>{
+    const nameOf = namesUnder('records/game/');
+    const keys = Array.from({ length: 5000 }, (_, i)=>`cork/1st/layout/game/${(0x401000 + i * 16)
+        .toString(16)}/${i % 3 === 0 ? 'x' : i % 8}-f`);
+    // Past what is kept, each still answers its own.
+    for (const round of [0, 1])
+    {
+        keys.forEach((key, i)=>assert.equal(nameOf(key), `records/game/${fileNameOf(key)}`,
+            `${round}: ${i}`));
+    }
+    assert.equal(nameOf(''), `records/game/${fileNameOf('')}`);
 });

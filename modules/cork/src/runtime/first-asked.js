@@ -11,13 +11,12 @@
  */
 
 import { bufferNow } from './buffer-now.js';
-import { compiledAs, eachKey } from './first-batch.js';
+import { eachKey } from './first-batch.js';
 import { FirstReader, beginJobs, endJobs, putJob } from './first-rows.js';
 import { keyOf } from './entries.js';
 import { heldTables, sameTables } from './held-reader.js';
 import { moveRow, rowMessage, rowOk } from './batch-rows.js';
 import { relinkPages } from './emit-built.js';
-import { regionOfSummary } from './summary.js';
 import { instructionCount, releaseBlocks } from '../region.js';
 import { createClaims, ticketOf } from './claims.js';
 import { PAGE_WORDS, createPagedWords } from './paged-words.js';
@@ -33,10 +32,10 @@ const inOne = (images, address)=>images.some(({ from, end })=>address >= from &&
 export function createFirstAsked(state){
     const rt = /** @type {import('./state.js').State} */ (state);
     const { codeShared, emitLayout, entries, facts, layout, leaveOut, memory,
-        profiling, ramOf, read, copiesCode, readsHere, settings, view
+        profiling, ramOf, settings, view
     } = /** @type {import('./state.js').Base} */ (state);
-    const { barrenAdd, counts, dropped, formAt, formableFrom, freeTranslator, candidates,
-        precisionJob, precisionNow, refused, seamStops, stackPages, stamp } = rt;
+    const { barrenAdd, counts, dropped, formAt, freeTranslator, candidates,
+        precisionJob, precisionNow, refused, seamStops, stackPages, stampOf } = rt;
     const registers = layout.bits === 64 ? 16 : 0;
     const claimed = createPagedWords(settings.run);
     /** @type {ReturnType<typeof createClaims> | null} */
@@ -100,7 +99,7 @@ export function createFirstAsked(state){
     /** Says of one how a region made at an address now is compiled, the x87 parts for one that
      * has some. @param {any} one @param {number} eip @param {number} entryTop */
     const compileAsNow = (one, eip, entryTop)=>{
-        Object.assign(one, precisionNow(eip, entryTop));
+        precisionNow(eip, entryTop, one);
         one.loose = rt.loose;
         one.wrapped = !rt.readsChecked;
         one.flat = !rt.mapped;
@@ -170,16 +169,6 @@ export function createFirstAsked(state){
         return nothing;
     };
 
-    /** The region a translator formed, by its summary, as the bytes are now; null where they are
-     * others. @param {number} entry @param {string} hash
-     * @param {import('./summary.js').RegionSummary} summary @param {number[] | undefined} stops
-     * @param {[number, number][] | undefined} bases
-     * @param {[number, number[]][] | undefined} targets */
-    const standing = (entry, hash, summary, stops, bases, targets)=>regionOfSummary(entry, hash,
-        summary, { read, now: readsHere(), copy: copiesCode,
-            formable: formableFrom(entry),
-            form: ()=>formAt(entry, { stops, bases, targets }) });
-
     /**
      * The answer as a batch of regions formed here would have it: what was formed and is there
      * still, with its results. The rest are candidates again, or never one.
@@ -246,7 +235,7 @@ export function createFirstAsked(state){
             // Written since, or another batch's region answers for the address by now.
             const region = stored || !ok && rowMessage(rows, row) === 'changed'
                 || replaces === undefined && entries.entryOf(entry, entryTop) >= 0 ? null
-                : standing(entry, hash, summary, given, bases, meta?.targets);
+                : rt.standing(entry, hash, summary, given, bases, meta?.targets);
             if (region === null)
             {
                 counts.firstsGone++;
@@ -258,14 +247,17 @@ export function createFirstAsked(state){
             {
                 rt.missedInStore(store);
             }
-            region.stops = given;
-            region.bases = bases;
-            const as = meta ?? fresh;
+            // What was asked for is what was formed from here on.
+            const one = meta ?? { ...fresh };
             const address = entry + (emitLayout.codeBase ?? 0);
-            kept.push({ ...as, ...compiledFlags(as, x87),
-                byMap: meta === undefined ? inOne(mapped, address) : meta.byMap === true,
-                first: false, region,
-                entryTop, cached: null, stamp: stamp(region.pages), waited: false });
+            compiledFlags(one, x87);
+            one.byMap = meta === undefined ? inOne(mapped, address) : meta.byMap === true;
+            one.first = one.waited = false;
+            one.region = region;
+            one.entryTop = entryTop;
+            one.cached = null;
+            one.stamp = stampOf(region);
+            kept.push(one);
             moveRow(rows, row, kept.length - 1);
         };
         for (let at = 0; at < firsts.count; at++)
@@ -275,10 +267,14 @@ export function createFirstAsked(state){
         rows.count = kept.length;
         return { metas: kept, batch };
     };
-    /** @param {any} one @param {boolean} x87 */
-    const compiledFlags = (one, x87)=>({ wide: x87 && one.wide === true,
-        narrow: x87 && one.narrow === true, floats: x87 && one.floats === true,
-        checked: compiledAs(one, x87).checked });
+    /** Of a region with no x87 code nothing is said of how that was compiled.
+     * @param {any} one @param {boolean} x87 */
+    const compiledFlags = (one, x87)=>{
+        one.wide = x87 && one.wide === true;
+        one.narrow = x87 && one.narrow === true;
+        one.floats = x87 && one.floats === true;
+        one.checked = x87 && one.checked === true;
+    };
     return { asksFirst, firstOf, askOf, formedApart,
         /** A key no region formed and unpublished covers any more. @param {number} key */
         unclaim: key=>claims?.release(key),

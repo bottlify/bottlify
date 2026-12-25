@@ -206,7 +206,8 @@ export function createDiagnostics(state){
     // Indirect call sites tried with predicted callees, kept for the diagnostics.
     const CALL_SITES_CAP = 16384;
     const counts = {
-        modules: 0, invalidations: 0, formChanges: 0, volatilePages: 0, dropped: 0, moduleBytes: 0,
+        modules: 0, invalidations: 0, formChanges: 0,
+        untestedAgain: 0, volatilePages: 0, dropped: 0, moduleBytes: 0,
         // Stores into code that changed none of the bytes a region on the page was made from.
         storesKept: 0,
         // Indirect call sites whose samples came due (`callTargets`), and why
@@ -249,6 +250,8 @@ export function createDiagnostics(state){
         // Stacks tested from a stack found past 4 GiB in far chunks (`stackCodeSeen`).
         stackFar: 0,
         stackLeft: 0,
+        // Whether a stack lay elsewhere than at its place in the run (`stackAstray`).
+        stackAstray: 0,
         // Inner entries that left held at their start, nothing run (`heldOnEntry`).
         heldEntries: 0,
         // Batches the store answered in the call that formed them, and a turn later.
@@ -840,6 +843,7 @@ export function createDiagnostics(state){
             stackCode: counts.stackCode,
             stackFar: counts.stackFar,
             stackLeft: counts.stackLeft,
+            stackAstrayFor: rt.stackAstrayFor,
             heldEntries: counts.heldEntries,
             // The x87 entries by the precision control they are compiled for.
             precision: rt.precisionCounts(),
@@ -875,6 +879,7 @@ export function createDiagnostics(state){
             invalidations: counts.invalidations,
             // Regions let go of as code is made otherwise from then on (`variants.js`).
             formChanges: counts.formChanges,
+            untestedAgain: counts.untestedAgain,
             dropped: counts.dropped,
             queued: rt.candidates.queued,
             barren: rt.candidates.barren,

@@ -47,6 +47,8 @@
  * @property {number} [cork.poolCapacity]  Workers of the run's translation pool at most for
  *     every process together: the host's processors less two, at least one
  *     (`translatorsInRun`). A process whose workers sat idle 5 s gives back its first.
+ * @property {number} [cork.poolCloseAfterMs]  How long the last worker no process has is kept
+ *     before it is closed, its memory with it: 10 s; `Infinity` keeps it.
  * @property {Object} [media]             Video decoding, when this build has it.
  * @property {ArrayBuffer} [media.wasmBytes]
  *           The decoder binary, if already available. Takes precedence over wasmUrl.
@@ -261,7 +263,6 @@
  *           stretch?: boolean,
  *           outlived?: { space: (at: number, page: number, pages: number) => void,
  *               thread: (id: number) => void },
- *           whileOutside?: (space: any) => void,
  *           executorTranslators?: { add: (index: number, reach: any) => void,
  *               remove: (index: number) => void },
  *               executorWorker?: string | URL }} [cpu]
@@ -283,8 +284,7 @@
  *           `stretch`: a stretch of the run can be recorded (`debug.stretch`), for a
  *           32-bit program on one core and the virtual clock: a diagnostic run.
  *           `outlived`, a process's in a worker of its own: told what the run's thread ends
- *           for it where it is killed (`process/outlived.js`). `whileOutside`, a gate's: told
- *           as a thread leaves its section of the program's frames for a wait (`cork-host.js`).
+ *           for it where it is killed (`process/outlived.js`).
  *           The process's own core is kept for the host's answers while a thread is
  *           pinned to its processor (a game's main thread, pinned to the first): that
  *           processor is played by another core.

@@ -41,10 +41,10 @@ export const WIDTHS = /** @type {const} */ ([32, 64]);
  *
  * @param {32 | 64} [bits]
  */
-export async function guestMemory(bits = 32, ramBytes = 1 << 20){
+export async function guestMemory(bits = 32){
     const long = bits === 64;
     const base = long ? 2 ** 32 : 0;
-    const shared = await sharedGuest({ ramBytes, base, pointerSize: long ? 8 : 4 });
+    const shared = await sharedGuest({ ramBytes: 1 << 20, base, pointerSize: long ? 8 : 4 });
     let next = base + 0x10000;
     /** A store of the program's, after the holds over it. @param {number} address @param {Uint8Array} bytes */
     const store = (address, bytes)=>{

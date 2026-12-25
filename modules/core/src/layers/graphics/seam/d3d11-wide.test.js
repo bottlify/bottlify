@@ -131,6 +131,8 @@ const UNREAD = {
     ...because('a discard is a hint', 'ID3D11DeviceContext1.DiscardResource resource',
         'ID3D11DeviceContext1.DiscardView view', ...of('ID3D11DeviceContext1.DiscardView1',
             'view', 'rects')),
+    ...because('a buffer is bound whole', ...['VS', 'HS', 'DS', 'GS', 'PS', 'CS'].map(stage=>
+        `ID3D11DeviceContext1.${stage}SetConstantBuffers1 constants`)),
     ...because('ClearView makes no rectangles, and says so',
         'ID3D11DeviceContext1.ClearView rects'),
 };

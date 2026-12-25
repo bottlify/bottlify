@@ -48,6 +48,9 @@ const HELD_SPAN = 2 ** 25;
 const LOW_PAGES = 2 ** 32 / GUEST_PAGE;
 const LAST_LOW_PAGE = 0xfffff;
 
+/** How long the space's run has been whole before what tests for its holes is made again. */
+const WHOLE_FOR_MS = 1000;
+
 /**
  * @param {object} state  the runtime's state (`state.js`), typed inside: its type is
  *     made of what this returns
@@ -146,24 +149,30 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
      * single-precision arithmetic runs on floats (`floatSingles`).
      *
      * @param {import('../region.js').Region} region @param {number} entryTop
+     * @param {any} [into]  what is told of it, its own where none is given
      */
-    const precisionFlags = (region, entryTop)=>
-        flagsOf(precisionOf(region), region.entry, entryTop);
+    const precisionFlags = (region, entryTop, into = {})=>
+        flagsOf(precisionOf(region), region.entry, entryTop, into);
     /** The same for a region not formed yet, should it hold x87 code.
-     * @param {number} entry @param {number} entryTop */
-    const precisionNow = (entry, entryTop)=>flagsOf(settings.wideFirst !== true ? 'mixed'
-        : precisionAt.get(entry)?.precision ?? precisionSet(), entry, entryTop);
-    /** @param {X87Precision} precision @param {number} entry @param {number} entryTop */
-    const flagsOf = (precision, entry, entryTop)=>{
+     * @param {number} entry @param {number} entryTop @param {any} [into] */
+    const precisionNow = (entry, entryTop, into = {})=>flagsOf(settings.wideFirst !== true ? 'mixed'
+        : precisionAt.get(entry)?.precision ?? precisionSet(), entry, entryTop, into);
+    /** @param {X87Precision} precision @param {number} entry @param {number} entryTop
+     * @param {any} into @returns {any} */
+    const flagsOf = (precision, entry, entryTop, into)=>{
         const noStackRun = layout.stackHi !== undefined
             && view().getUint32(layout.stackHi, true) === 0;
 
-        return { wide: precision === 'wide', narrow: precision === 'narrow',
-            floats: precision === 'narrow' && settings.floatSingles !== false
-                && !roundedKeys.has(keyOf(entry, entryTop)),
-            frameFallback: (frameFallbacks.get(keyOf(entry, entryTop)) ?? 0)
-                | (noStackRun ? 1 : 0),
-            ownWindows: ownKeys.has(keyOf(entry, entryTop)) };
+        // Of few programs, and a key asked for is a number made: none asked of an empty one.
+        const key = keyOf(entry, entryTop);
+        into.wide = precision === 'wide';
+        into.narrow = precision === 'narrow';
+        into.floats = precision === 'narrow' && settings.floatSingles !== false
+            && !(roundedKeys.size > 0 && roundedKeys.has(key));
+        into.frameFallback = (frameFallbacks.size > 0 ? frameFallbacks.get(key) ?? 0 : 0)
+            | (noStackRun ? 1 : 0);
+        into.ownWindows = ownKeys.size > 0 && ownKeys.has(key);
+        return into;
     };
     /**
      * What a job's emitter is told of its precision: nothing for `mixed`, the
@@ -235,6 +244,8 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
         || watchable(address >>> 12) || !watchable(entry >>> 12);
     /** What ended the loose stores, in words; null while they last or where none were. */
     let stacksTestedFor = /** @type {string | null} */ (null);
+    /** The first stack found not at its place in the run, in words. */
+    let stackAstrayFor = /** @type {string | null} */ (null);
     /** key(entry, top) of the x87 regions whose shape test kept failing: formed checked. */
     const checkedKeys = new Set();
 
@@ -290,7 +301,7 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
     const dropWhere = which=>{
         const going = [...regions].filter(which);
         counts.formChanges += going.length;
-        rt.unpublish(going, 'form');
+        rt.dropRegions(going, 'form');
     };
 
     /**
@@ -304,9 +315,31 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
     /**
      * Whether a page of the space's run may have nothing under it (`inRun`): flat code tests
      * its reads until the host says none has (`runWhole`), then compares with the run's ends.
-     * Its stores through esp too: a stack may lie in any memory of the program's.
      */
     let holed = layout.runBase !== undefined;
+    /**
+     * Whether a thread's stack ever lay elsewhere than at its own place in the run, or was not
+     * held there (`stackAstray`). The frames of every other are pinned at theirs for as long as it
+     * is a stack (decisions.md B13), so a page put out is none of them, and stores through esp go
+     * untested while pages are away too.
+     */
+    let astray = false;
+    const stacksLoose = ()=>loose && (mapped || !holed || !astray);
+    /** @param {string} said  where, for the report */
+    const stackAstray = said=>{
+        if (astray)
+        {
+            return;
+        }
+        astray = true;
+        counts.stackAstray++;
+        stackAstrayFor = said;
+        codeShared?.raise(SharedSwitch.STACK_ASTRAY);
+        if (holed && !mapped)
+        {
+            dropWhere(record=>record.loose === true);
+        }
+    };
     /** Whether the program ever had memory past the run's reach, which has no home in it. */
     let pastRun = false;
     const flatPageClosed = ()=>{
@@ -346,8 +379,37 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
             flatPageClosed();
         }
     };
-    /** Everything mapped in the run has its memory, and will: the regions that test their
-     * reads or the stack for it go. */
+    /** Whether a region is made as one formed now would be, reads and the stack tested or not: one
+     * that tests what it need not runs on until it is replaced (`nextSlower`), and none is
+     * relinked meanwhile, as a relink emits all of a module one way.
+     * @param {import('./state.js').RegionRecord} record */
+    const madeAsNow = record=>record.wrapped === !rt.readsChecked && record.loose === rt.loose;
+    /** The running regions that test what they need not since the run is whole, to be formed again
+     * each in its own place; and when they are looked for next. @type {import('./state.js')
+     *     .RegionRecord[]} */
+    const slower = [];
+    let slowerAt = Infinity;
+    /** @param {import('./state.js').RegionRecord} record */
+    const noteSlower = record=>{
+        if (!madeAsNow(record) && rt.entered.lately(record.entry))
+        {
+            slower.push(record);
+        }
+    };
+    const slowerDue = ()=>slower.length > 0 || slowerAt < Infinity && rt.nowMs() >= slowerAt;
+    /** The next of them, none where all that run are made as now: asked again a window later, as
+     * others may run then. */
+    const nextSlower = ()=>{
+        if (slower.length === 0 && rt.nowMs() >= slowerAt)
+        {
+            slowerAt = rt.nowMs() + Math.max(WHOLE_FOR_MS, settings.enteredMs);
+            regions.forEach(noteSlower);
+        }
+        return slower.pop();
+    };
+    /** Everything mapped in the run has its memory, and will. What tests its reads or the stack
+     * for it is right all the same, and is replaced a batch at a time: let go of at once, as many
+     * thousand regions as a game had met were made again, up to four times in one load. */
     const runWhole = ()=>{
         if (!holed)
         {
@@ -356,10 +418,7 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
         holed = false;
         const { holed: gone } = counts.readSwitchesBy;
         gone.returned += gone.switched > 0 ? 1 : 0;
-        if (!mapped)
-        {
-            dropWhere(record=>!readsChecked && !record.wrapped || record.loose !== loose);
-        }
+        slowerAt = rt.nowMs() + WHOLE_FOR_MS;
     };
     /** One may be from now on, until the host says none is again. */
     const runHoled = ()=>{
@@ -368,11 +427,14 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
             return;
         }
         holed = true;
+        slower.length = 0;
+        slowerAt = Infinity;
         if (!mapped)
         {
             counts.readSwitches++;
             counts.readSwitchesBy.holed.switched++;
-            dropWhere(record=>record.wrapped === true || record.loose === true);
+            dropWhere(record=>record.wrapped === true
+                || record.loose === true && !stacksLoose());
         }
     };
     /** Where and when flat addressing ended, for the report.
@@ -765,7 +827,12 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
         flatPageClosed,
         runWhole,
         runHoled,
-        get loose(){ return loose && (mapped || !holed); },
+        get loose(){ return stacksLoose(); },
+        stackAstray,
+        get stackAstrayFor(){ return stackAstrayFor; },
+        madeAsNow,
+        slowerDue,
+        nextSlower,
         stackPages,
         watchable, untestedFrom,
         bringsIn,

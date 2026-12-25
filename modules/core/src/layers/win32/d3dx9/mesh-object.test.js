@@ -396,15 +396,6 @@ test('a clone converts each vertex to its declaration and keeps the faces and at
             'a colour, B G R A in memory, as R G B A floats');
     });
 
-test('a vertex element widened, FLOAT3 to FLOAT4, keeps a NaN\'s bits', ()=>{
-    const element = (/** @type {number} */ type)=>/** @type {any} */ ([{ stream: 0, offset: 0,
-        type, method: 0, usage: 5, usageIndex: 0 }]);
-    const bits = new Uint32Array([0x7f812345, 0xff800001, 0xffffffff]);
-    const to = new DataView(new ArrayBuffer(16));
-    vertexConverter(element(2), element(3))(new DataView(bits.buffer), to);
-    assert.deepEqual([0, 1, 2, 3].map(k=>to.getUint32(k * 4, true)), [...bits, 0x3f800000]);
-});
-
 test('a mesh clone converts whole vertices and clears gaps across reused chunks', async()=>{
     const { r, meshes, out, make, call } = setup();
     const count = 1900;

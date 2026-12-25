@@ -13,7 +13,6 @@
 import { createRecording, playedInPlace } from './replay.js';
 import { WAIT } from './wire.js';
 import { KIND, openRingIn, openRingOut } from './ring.js';
-import { spentOnceSent } from '../internal/recorded.js';
 import { createRoom } from '../internal/room.js';
 import { createPort, observed } from '../../../system/port.js';
 import { createLender } from './lending.js';
@@ -213,7 +212,6 @@ export function playedDirect3D(factory, services){
     const { root } = played;
     return {
         ...played,
-        spent: spentOnceSent(played, ()=>root.filled?.()),
         /** The device made last's figures (`figures.js`), sent with every present. */
         figures: ()=>root.figures?.() ?? null,
     };

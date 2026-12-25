@@ -232,7 +232,7 @@ export function createDirect3DLibraries(services){
     const ddraw = once(()=>createDirectDrawSeam({
         publisher, memory, screen, gdi, present, flipQueued, callGuest, currentThread, scratch,
         scratches, privateHeap,
-        aroundCall: (call, target, args)=>d3d7().aroundDevices(call, target, args),
+        aroundCall: call=>d3d7().aroundDevices(call),
         now, schedule, refresh,
         extraInterfaces: [d3d7().interface, ...d3dLegacy().interfaces],
         extraSurfaceInterfaces: d3dLegacy().surfaceInterfaces,

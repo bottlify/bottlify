@@ -4,26 +4,44 @@
   "modules/core/src/layers/audio/asi/layer3.js": {
    "element": 1
   },
-  "modules/core/src/system/floats.js": {
+  "modules/core/src/layers/graphics/d3d9/shader.js": {
    "element": 1
   },
   "modules/core/src/layers/graphics/d3d8/render.js": {
    "element": 3
   },
+  "modules/core/src/layers/graphics/d3d7/process.js": {
+   "write": 2
+  },
   "modules/core/src/layers/graphics/seam/structs.js": {
    "element": 1
+  },
+  "modules/core/src/layers/graphics/d3d9/device.js": {
+   "from": 1
+  },
+  "modules/core/src/layers/graphics/d3d8/device.js": {
+   "from": 1
   },
   "modules/core/src/layers/graphics/opengl/gpu-layout.js": {
    "element": 19
   },
+  "modules/core/src/layers/graphics/opengl/commands.js": {
+   "element": 1
+  },
+  "modules/core/src/layers/graphics/opengl/glsl-state.js": {
+   "element": 2
+  },
   "modules/core/src/layers/graphics/opengl/gpu.js": {
-   "element": 12
+   "element": 16
   },
   "modules/core/src/layers/graphics/opengl/immediate.js": {
    "element": 11
   },
   "modules/core/src/layers/graphics/opengl/context-glsl.js": {
    "element": 1
+  },
+  "modules/core/src/layers/win32/d3dx9/mesh-object.js": {
+   "write": 1
   },
   "modules/core/src/layers/win32/d3dx10/texels.js": {
    "element": 1,

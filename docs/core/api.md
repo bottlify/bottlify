@@ -80,7 +80,7 @@ is ignored; `executors`, the older name of `cpu.cores`, is refused.
 | `screen` | `{ width, height, bitsPerPixel }` | 640 × 480, 32 | The display the program is told it has. |
 | `desktop` | `{ picture? }` | none | What the desktop shows where no window is: `picture` is `{ width, height, bits }`, 32 bits a pixel (B, G, R, unused), top row first, scaled to the screen. Absent: the desktop colour. |
 | `maxFps` | number | 60 | The display's refresh rate the program is told, which its vertical sync keeps to; 0 for none. |
-| `graphics` | `{ compressedTextures?, maxFrameLatency?, videoMemory?, driverRules? }` | `true`, 3, a quarter of `memorySize`, `'legacy'` | The device's settings ([configuration.md](configuration.md#graphics)). |
+| `graphics` | `{ compressedTextures?, maxFrameLatency?, videoMemory?, driverRules? }` | `true`, 3, the card's, `'legacy'` | The device's settings ([configuration.md](configuration.md#graphics)). |
 | `device.graphicsWorker` | `true` \| `'pixels'` \| `false` | `true` | Draw Direct3D 7–11 and OpenGL in a graphics worker that shows each frame on the canvas itself; on SwiftShader, and with `'pixels'`, it sends the frame's bytes back to the engine thread, which shows them; `false` draws on the engine thread. |
 | `audio` | `{ drained?, sampleRate?, port? }` | `false`, none, none | The sound output, as `openSpeaker().audioOptions()` gives it ([configuration.md](configuration.md#audio)). |
 
@@ -149,6 +149,7 @@ what every run uses.
 | `cork.config` | | cork's own diagnostics and paths left out ([cork settings](../cork/settings.md)). |
 | `cork.poolPerProcess` | the host's cores less the program's and two, at least 1 | The most translation workers of the run's pool one process gets. |
 | `cork.poolCapacity` | the host's cores less two, at least 1 | The translation workers the run's pool holds for every process together before it lets one more join a process whose translation lags. A process (and each of its other executors) is lent its first past it: one left waiting would interpret. A process whose workers sat idle 5 s gives back its first and translates on its own thread until it is lent one again. |
+| `cork.poolCloseAfterMs` | 10000 | How long the last translation worker that no process has is kept before it is closed, its memory with it; `Infinity` keeps it. Another is opened as soon as one is wanted, in a tenth to a third of a second. A run that wants one back within that time has the next kept twice as long. |
 | `win32.handleWords` | `true` | `false` leaves every WaitForSingleObject and WaitForMultipleObjects, their Ex forms, ReleaseMutex, ReleaseSemaphore, SetEvent and ResetEvent to the host, with no answers in the guest. |
 | `win32.userWords` | `false` | `true` has GetCursorPos, ShowCursor, GetForegroundWindow and PeekMessage answered in the guest where a word of theirs says enough; a list of those names, only the ones in it. Off because one game measured drew fewer frames with it. |
 | `graphics.guestCode` | `true` | `false` traps every Direct3D 8 and 9 call to the host: a fault that goes away with it is in the guest code that keeps the program's state, its calls in order and its reference counts in guest memory. |

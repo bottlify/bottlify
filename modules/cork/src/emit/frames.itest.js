@@ -27,7 +27,8 @@ import {
     Exit, FrameFallback, emitRegion, enterRegion, finishModule, mathImports, prepareModule,
 } from './region.js';
 import { createTestMachine } from '../testing/machine.js';
-import { FIXED_FRAME_MISS, HELD, STACK_FRAME_MISS, registerValues, stackWindow } from './memory.js';
+import { FIXED_FRAME_MISS, HELD, STACK_FRAME_MISS, stackWindow } from './memory.js';
+import { RegisterValues } from './register-values.js';
 import { closeTables, f64Table, openTables } from './workspace.js';
 import { buildHelpersModule } from './helpers.js';
 import { BlockMemory } from '../interp.js';
@@ -763,7 +764,7 @@ for (const word of /** @type {const} */ ([4, 8]))
         {
             const row = f64Table(6);
             assert.ok(stackWindow(region.blocks[0], word, ()=>false, row, 0,
-                registerValues(word * 2)));
+                new RegisterValues().of(word * 2)));
             assert.deepEqual(Array.from(row), [-2 * word, 0, 0, 0, 0, 1]);
         }
         finally
@@ -783,7 +784,7 @@ for (const word of /** @type {const} */ ([4, 8]))
         {
             const row = f64Table(6);
             assert.ok(stackWindow(region.blocks[0], word, moves, row, 0,
-                registerValues(word * 2)));
+                new RegisterValues().of(word * 2)));
             assert.deepEqual(Array.from(row), [-word, 0, -word, 0, 0, 2]);
         }
         finally
