@@ -146,3 +146,20 @@ test('the processor a thread runs on is the kernel\'s answer', ()=>{
     assert.equal(processors.processorOf(thread), 3);
     assert.equal(processors.processorOf({}), 0);
 });
+
+test('a group mask outside the process\'s takes its bound away; none is the process\'s again', ()=>{
+    const first = {}, second = {};
+    const processors = testProcessors({ processors: ()=>4,
+        threads: ()=>[first, second].values() });
+    processors.setProcessMask(1);
+    processors.setGroupMask(first, 0);
+    assert.deepEqual([processors.threadMask(first), processors.processMask()], [1, 1]);
+    processors.setGroupMask(first, 0xe);
+    assert.deepEqual([first, second].map(processors.threadMask), [0xe, 1], 'the other as it was');
+    assert.equal(processors.processMask(), 0xf);
+    const late = {};
+    processors.adopt(late);
+    assert.equal(processors.threadMask(late), 0xf);
+    processors.setGroupMask(first, 0);
+    assert.equal(processors.threadMask(first), 0xf);
+});

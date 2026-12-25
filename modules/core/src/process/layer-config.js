@@ -132,6 +132,8 @@ export async function layerConfig(deps){
             placement: options.cpu?.placement,
             // When one executor more is opened and one let go, in place of the kernel's rule.
             needRule: options.cpu?.executorNeed,
+            // False leaves a thread that fills an executor on the process's own.
+            fillerBeside: options.cpu?.fillerBeside,
             // Every thread gets the stack the image was linked to expect, the
             // way Windows does -- not a fixed small one. A program that recurses
             // in a worker thread, or builds a large structure on its stack,
@@ -318,6 +320,8 @@ export async function layerConfig(deps){
             // it took from somewhere else; two clocks make it disagree with
             // itself about whether it is behind.
             now: ()=>core().api('kernel').clock.virtualTime(),
+            // But whether the device itself stands still is the host's to say.
+            deviceNow: ()=>core().api('kernel').hostClock.now(),
             // Whether anything is reading the other end of the ring. Told from
             // outside because only the assembling caller knows whether it
             // opened a device, and it decides whether a program's play cursor

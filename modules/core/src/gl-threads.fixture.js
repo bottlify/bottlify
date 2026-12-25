@@ -39,8 +39,8 @@ const TRAP = 0x7800;
 const PROGRAMS = [0x8000, 0x9000];
 /** Every routine at a place of its own, so both threads may be inside the same one. */
 const ROUTINES = 0x60000;
-const ROUTINE_SPAN = 0x400;
-const TEBS = [0x20000, 0x22000];
+const ROUTINE_SPAN = 0x500;
+export const TEBS = [0x20000, 0x22000];
 const STACKS = [0xf0000, 0xe0000];
 /** What each thread's calls point at: written as its call starts, so never under the other's. */
 export const DATA = [0x30000, 0x40000];
@@ -242,6 +242,11 @@ const machine = (engine, space = null)=>{
             flights[thread] = { name, args, end: program + code.length,
                 registers: REGISTERS.map(register=>start[register]) };
             return slice(thread, budget);
+        },
+        /** A thread out of the routine it stands in, as a handler's unwind takes it.
+         * @param {number} thread */
+        leave(thread){
+            flights[thread] = null;
         },
         /** @param {number} thread @param {number} budget @returns {Slice} */
         resume: (thread, budget)=>slice(thread, budget),

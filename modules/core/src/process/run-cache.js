@@ -52,7 +52,7 @@ import { STORE_FOLDER, forgotten, isOtherStore } from '../layers/cache/store.js'
 import { BLOCK_DIRECTORY } from '../layers/filesystem/internal/bundle/saved.js';
 import { opfsDisk } from '../layers/filesystem/internal/opfs-disk.js';
 import { heldBuffers, markGuest } from '../system/buffers.js';
-import { touchedPages } from './touched-pages.js';
+import { givenPages } from './given-pages.js';
 
 const MIB = 1024 * 1024;
 /** A page of the run's memory, what a space's commit is counted in. */
@@ -126,6 +126,27 @@ const COUNTED_SPACES = 24;
  * stays the tab's: a wasm memory's page touched is never given back.
  */
 const BLOCKS_HOT = 32 * MIB;
+
+/** The spaces a run may bound: those that go to the disk and are read back from it. */
+const BOUNDED = [BLOCK_DIRECTORY, 'texels', 'translations'];
+
+/**
+ * Cellar's bounds by prefix. A name none has would bound nothing, silently: an error.
+ *
+ * @param {Record<string, number>} [most]  bytes by the space's name
+ */
+function hotBounds(most = {}){
+    for (const [space, bytes] of Object.entries(most))
+    {
+        if (!BOUNDED.includes(space) || !(bytes > 0))
+        {
+            throw new RangeError(`cache.hotMost: ${space}: ${bytes} - bytes past 0 of one of`
+                + ` ${BOUNDED.join(', ')}`);
+        }
+    }
+    return Object.fromEntries(Object.entries({ [BLOCK_DIRECTORY]: BLOCKS_HOT, ...most })
+        .map(([space, bytes])=>[`${space}/`, bytes]));
+}
 
 /**
  * How far past the placed bytes its spaces were last weighed at the peak grows before a sweep
@@ -220,7 +241,7 @@ export function placedPeak(keeper, weigh){
  *         | (() => Promise<import('../layers/filesystem/internal/run-folder.js').RunFolder | null>),
  *     onTail?: (tail: import('../layers/cache/module.js').OwnerTail) => void,
  *     onLoss?: (detail: string) => void, onFull?: (reason: string) => void,
- *     sweepMs?: number, blocksHot?: number, now?: () => number,
+ *     sweepMs?: number, hotMost?: Record<string, number>, now?: () => number,
  *     watchLeft?: import('@bottlify/cellar').KeeperOptions['watchLeft'],
  *     memory?: import('@bottlify/cellar').KeeperOptions['memory'],
  *     pages?: import('@bottlify/cellar').Pages }} [opened]
@@ -239,7 +260,8 @@ export function placedPeak(keeper, weigh){
  *     never on a timer - what a run holds then follows its calls alone, as two
  *     runs compared call by call need: a sweep between two calls changes which
  *     body leaves for room next, both answers a cache may give;
- *     `blocksHot`: the bundles' blocks' bytes in memory at most, `BLOCKS_HOT` by default;
+ *     `hotMost`: a space's bytes in memory at most, by its name, the bundles' blocks'
+ *     `BLOCKS_HOT` where it names none; where there is a disk to go to;
  *     `now`: the keeper's clock, for a test;
  *     `memory`: where everything the keeper holds lies - the guest's memory, its pages
  *     taken from the account the guest's frames are (Cellar's `pageArena`); a memory of
@@ -250,7 +272,8 @@ export function placedPeak(keeper, weigh){
  */
 export async function openRunCache(opened = {}){
     const { budget, store = null, runFolder = null, onTail = ()=>{}, onLoss = ()=>{},
-        onFull = ()=>{}, sweepMs = SWEEP_MS, blocksHot = BLOCKS_HOT, now, memory, pages } = opened;
+        onFull = ()=>{}, sweepMs = SWEEP_MS, hotMost, now, memory, pages } = opened;
+    const bounds = hotBounds(hotMost);
     /** Why the store last refused a body for room, once it has. @type {string | null} */
     let full = null;
     const onQuota = (/** @type {string} */ reason)=>{
@@ -267,7 +290,7 @@ export async function openRunCache(opened = {}){
         ...account ? { account, controlKind: 'keeper' } : { budget: budget ?? RUN_CACHE_BYTES },
         segmentBytes: SEGMENT_BYTES, coldAfterMs: IDLE_MS, disk,
         // With no disk one gone for it would be fetched again.
-        ...disk ? { hotMost: { [`${BLOCK_DIRECTORY}/`]: blocksHot } } : {},
+        ...disk ? { hotMost: bounds } : {},
         ...now ? { now } : {},
         ...opened.watchLeft ? { watchLeft: opened.watchLeft } : {},
         ...memory ? { memory } : {},
@@ -378,6 +401,10 @@ export async function openRunCache(opened = {}){
         },
         pages,
     });
+    /** @param {ReturnType<typeof serveChannel>} one */
+    const answerOne = one=>{
+        one.now();
+    };
     /**
      * The channels a worker that writes calls the keeper through, served here.
      *
@@ -388,10 +415,7 @@ export async function openRunCache(opened = {}){
     const asked = createAsked();
     /** Whatever the channels have asked, answered now, none waited for. */
     const answerAsked = ()=>{
-        for (const one of served)
-        {
-            one.now();
-        }
+        served.forEach(answerOne);
     };
     // A wait of this thread's on another, which its event loop cannot reach,
     // answers them too: the thread waited for may be waiting on the keeper.
@@ -541,7 +565,7 @@ export async function openRunCache(opened = {}){
     const weighSpaces = ()=>Object.fromEntries([...spaces].sort()
         .map(space=>[space, keeper.under(`${space}/`)]));
     const peak = placedPeak(keeper, weighSpaces);
-    const everTouched = pages ? touchedPages(pages) : null;
+    const everGiven = pages ? givenPages(pages) : null;
     const look = ()=>{
         // Asked for: at the peak now, the spaces are weighed at it exactly.
         const most = peak.look();
@@ -618,7 +642,7 @@ export async function openRunCache(opened = {}){
     const sweeping = sweepMs === Infinity ? undefined : setInterval(()=>{
         // Read before the sweep lets idle bodies and empty segments go.
         peak.sweep();
-        everTouched?.sweep();
+        everGiven?.sweep();
         sweep.begin();
     }, sweepMs);
     // A run's timer is not what keeps a host's process alive.
@@ -773,10 +797,10 @@ export async function openRunCache(opened = {}){
             spacesWritten: Object.fromEntries([...spaces].sort()
                 .map(space=>[space, keeper.diskWritesUnder(`${space}/`)])),
             // Why the segments hold more than is placed in them, and the memory they lie in: it
-            // never shrinks, so its length and not theirs is what the tab pays for.
+            // never shrinks.
             freeInsideBytes: keeper.freeInsideBytes(), freeEndBytes: keeper.freeEndBytes(),
             holeBytes: keeper.holeBytes(), memoryBytes: keeper.shared.memory.buffer.byteLength,
-            touched: everTouched?.look() ?? null,
+            given: everGiven?.look() ?? null,
             // What each owner whose names are out but not a channel's holds:
             // a process's in a worker of its own, by its prefix.
             ownersOut: Object.fromEntries([...ownersOut].sort()

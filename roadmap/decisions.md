@@ -2520,10 +2520,12 @@ failure - an empty handler is how games live with the check. With no handler the
 `_invoke_watson` ends it, STATUS_INVALID_CRUNTIME_PARAMETER (0xC0000417). msvcrt.dll keeps no
 handler, so its same functions answer EINVAL and go on. The refusal is found where every function
 of the runtimes says it, the errno set to EINVAL during a call that came through MSVCR80's or
-ucrtbase's export (`msvcrt/invalid-parameter.js`); a call one function of a runtime makes into
+ucrtbase's export (`msvcrt/invalid-parameter.js`); the secure printers refuse a buffer too small
+the same way with errno ERANGE, unless the count asks for the text cut (`_TRUNCATE`); a call one function of a runtime makes into
 another belongs to the call the program made. The ending is loud on purpose: an error in the
 journal names the function and its arguments, because a parameter Windows lets through and ours
-refuses is a defect of our check, not something to stay quiet about. *2026-11-15.*
+refuses is a defect of our check, not something to stay quiet about. *2026-11-15, the secure
+printers' ERANGE 2026-12-24.*
 
 **A256. A static import of a library found nowhere and carried by no Windows ends the process at
 its start with STATUS_DLL_NOT_FOUND; one Windows carries and the engine does not recreate lets it
@@ -3452,7 +3454,8 @@ pair, made by the C runtime's file as the process starts and the same for a libr
 a C++ library allocates and throws through the C runtime under it, and two of those are two heaps.
 The exceptions, each with its reason. `MSVCR80.dll` stays ours, its calls being guest code.
 `MSVCP120.dll` without `MSVCR120.dll` is passed over: it imports 63 names ours does not have,
-where Microsoft's `msvcp80` and `msvcp90` miss 10 and 9 and stand over ours. D3DX stays as it is,
+where Microsoft's `msvcp80` and `msvcp90` miss 10 and 9 and stand over ours. `MSVCP140.dll` alone
+decides for 2015 to 2022: it stands over the engine's universal runtime, which stays. D3DX stays as it is,
 the engine's before a copy in `system32`: two of it in a process share no format. A file put in
 place while a process runs counts from the next one. *2026-12-24.*
 
@@ -3501,3 +3504,12 @@ frame, which the program shows as a hitch; without that executor it only runs as
 pages are taken if they are free, else asked for again a second later, and the report counts the
 refusals (`executorRoom`). Until 2026-12-24 every process took the tables of all it was allowed at
 its birth: 49 MiB of a bottle at four, used or not. *2026-12-24.*
+
+**A343. A thread that fills an executor lives beside the process's own.** On Windows any processor
+does; here the process's own thread also plays the graphics' commands and answers every host call,
+and a game's main thread stood behind both while the other executor idled. Found by its last seconds,
+alone at it, it lives on another that is open, and the short threads live here. Its affinity mask
+goes before, and so does a rate of calls that keeps it here (`HOST_BOUND`). Two that fill one each
+stay as they are. On the owner's machine, two executors, one pair each, the first thread put there
+from its start: Doom 3 34 to 36 frames a second for 25 to 27, System Shock 6.65 for 3.54. Whether
+another program loses by it is not measured: `cpu.fillerBeside: false` puts it back. *2026-12-25.*

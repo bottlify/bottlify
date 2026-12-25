@@ -821,6 +821,16 @@ export function createOpengl(services){
     let ringUnbound = 0;
     /** The TEB each context's block was written into, while it is current. @type {Map<any, number>} */
     const tebsOf = new Map();
+    /** What `drainRings` asks for and how many it played, for `drainFull`. */
+    const turnDrain = { least: 0, played: 0 };
+    /** @param {number} _teb @param {any} context */
+    const drainFull = (_teb, context)=>{
+        if ((rings.get(context)?.reader.waiting() ?? 0) >= turnDrain.least)
+        {
+            drainFor(context);
+            turnDrain.played++;
+        }
+    };
     /** @param {any} context */
     const ringOf = context=>{
         const made = rings.get(context);
@@ -2224,8 +2234,9 @@ export function createOpengl(services){
             return all;
         }),
         glPrioritizeTextures: ([count, list, priorities])=>answer(
-            current()?.glPrioritizeTextures(
-                readTyped('ui', list, count | 0), readTyped('f', priorities, count | 0))),
+            (count | 0) < 0 ? current()?.glPrioritizeTextures(null, null)
+                : current()?.glPrioritizeTextures(readTyped('ui', list, count | 0),
+                    readTyped('f', priorities, count | 0))),
         glTexImage2D: a=>answer(current()?.glTexImage2D(
             a[0] >>> 0, a[1] | 0, a[2] | 0, a[3] | 0, a[4] | 0, a[5] | 0, a[6] >>> 0, a[7] >>> 0,
             wholeAddress(a[8]))),
@@ -3038,19 +3049,10 @@ export function createOpengl(services){
          * @param {number} least
          */
         drainRings(least){
-            let played = 0;
-            if (tebsOf.size > 0)
-            {
-                for (const context of tebsOf.keys())
-                {
-                    if ((rings.get(context)?.reader.waiting() ?? 0) >= least)
-                    {
-                        drainFor(context);
-                        played++;
-                    }
-                }
-            }
-            return played;
+            turnDrain.least = least;
+            turnDrain.played = 0;
+            tebsOf.forEach(drainFull);
+            return turnDrain.played;
         },
 
         /**

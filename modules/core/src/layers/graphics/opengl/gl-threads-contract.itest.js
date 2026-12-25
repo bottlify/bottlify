@@ -46,10 +46,13 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createMemory } from '@bottlify/cellar';
 import { GL } from './constants.js';
+import { GL_BLOCK, SHADOW } from '../seam/block.js';
+import { TEB_GL_CONTEXT } from '../seam/routines/assemble.js';
 import * as cork from '../../../../../cork/src/index.js';
 import {
-    DATA, ARRAYS, KEPT_INDICES, KEPT_COUNT, HDCS, SIDE, FORMAT, WHOLE, u32, f, random, pair,
+    DATA, ARRAYS, KEPT_INDICES, KEPT_COUNT, HDCS, SIDE, FORMAT, TEBS, WHOLE, u32, f, random, pair,
     VERTICES, VERTEX_BYTES, INDICES, vertexBytes, indexBytes, generate, standOn,
 } from '../../../gl-threads.fixture.js';
 
@@ -617,6 +620,47 @@ test('a call that was an error between turns is not proved by it', async()=>{
     const outcome = await play(steps, false, 'worker', at=>(at === 1 ? 1 : 0));
     assert.deepEqual(outcome.wrong, []);
     assert.equal(outcome.turned, 1);
+});
+
+/**
+ * A limit left: the arguments of the call that faulted are kept as no error's though it was
+ * never made (`proofs.js`). The same call with a good pointer, if it is an error, is one of a
+ * run in no doubt: said as a divergence, and none to a glGetError that leaves the ring unread.
+ */
+test('a routine that faults through a pointer has taken nothing of its ring', async()=>{
+    const processor = machine(await createMemory({ memory: { hot: 128 << 20 } }));
+    const word = (/** @type {number} */ at)=>new DataView(processor.host.readPhysical(at, 4)
+        .slice().buffer).getUint32(0, true);
+    // No context is current: the thread's block is one of the test's own.
+    const [block, ring] = [0xd0000, 0xd8000];
+    processor.host.writePhysical(TEBS[0] + TEB_GL_CONTEXT, new Uint8Array(u32(block)));
+    processor.host.writePhysical(block + SHADOW.COMMANDS, new Uint8Array([...u32(ring),
+        ...u32(0x8000)]));
+    // A vertex array, or an elements draw is the host's.
+    processor.host.writePhysical(block + GL_BLOCK.ARRAYS, new Uint8Array(u32(1)));
+    /** Past the RAM the program has, and the last bytes of it before. */
+    const gone = 0x1000000;
+    /** A page there, one closed, and one there. */
+    const hole = 0x140000;
+    assert.ok(processor.host.pageAccess(hole + 0x1000, 0x1000, false));
+    for (const [name, args] of /** @type {[string, number[]][]} */ ([
+        ['glLoadMatrixf', [gone]], ['glLoadMatrixf', [gone - 32]],
+        ['glProgramEnvParameter4fvARB', [GL.VERTEX_PROGRAM_ARB, 0, gone - 8]],
+        ['glBufferDataARB', [GL.ARRAY_BUFFER, 9000, gone - 5000, GL.STATIC_DRAW]],
+        ['glBufferDataARB', [GL.ARRAY_BUFFER, 9000, hole + 0x800, GL.STATIC_DRAW]],
+        ['glDrawElements', [GL.TRIANGLES, 3000, GL.UNSIGNED_SHORT, gone - 5000]],
+        // Two arrays, of 2 KiB each.
+        ...[[gone, DATA[0]], [DATA[0], gone], [gone - 1024, DATA[0]], [DATA[0], gone - 1024],
+            [DATA[0], hole + 0xc00]].map(arrays=>['glPrioritizeTextures', [512, ...arrays]])]))
+    {
+        const head = word(block + SHADOW.COMMAND_HEAD);
+        const slice = processor.start(name, args, 0, 4000);
+        assert.equal(slice.done, false, `${name} stands where it faulted`);
+        assert.equal(word(block + SHADOW.COMMAND_HEAD), head, `${name} took no space`);
+        processor.leave(0);
+    }
+    assert.deepEqual(processor.start('glLoadMatrixf', [DATA[0]], 0, WHOLE),
+        { done: true, left: null }, 'a pointer that is good is copied');
 });
 
 test('a list being compiled takes every call, and leaves what is bound', async()=>{

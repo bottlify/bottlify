@@ -168,6 +168,18 @@ test('a fold checks every region before the first borrowed byte', ()=>{
     assert.equal(visits, 0);
     assert.equal(foldBytes(0x1fff, 2, (sum, at, part)=>sum + part[0] + part[1], 0), 7);
     assert.equal(visits, 1);
+    // By place: the same check first, a memory's own where it has one, else its views.
+    const add = (/** @type {number} */ sum, /** @type {number} */ _, /** @type {Uint8Array} */ bytes,
+        from = 0)=>sum + bytes[from] + bytes[from + 1];
+    assert.equal(createAccessors({ raw, regions: mapWithCode() }).foldRuns(0x1fff, 2, add, 0), 7);
+    assert.equal(visits, 2);
+    const whole = machine.readPhysical(0, 0x3000);
+    const placed = createAccessors({ regions: mapWithCode(), raw: { ...raw,
+        foldRuns: (address, length, take, seed)=>take(seed, 0, whole, address, length) } });
+    assert.throws(()=>placed.foldRuns(0x2fff, 2, ()=>assert.fail('partial read'), 0), /Unmapped/);
+    assert.equal(placed.foldRuns(0x1fff, 2, add, 0), 7);
+    assert.equal(placed.foldRuns(0x1fff, 0, ()=>assert.fail('empty read'), 5), 5);
+    assert.equal(visits, 2);
 });
 
 test('bytes read into a buffer check their span first, through the machine\'s copy or a fold',
@@ -1343,4 +1355,64 @@ test('integer writes reuse one view per width on data and executable pages', ()=
         assert.deepEqual([...raw.bytes.subarray(at, at + 7)], [1, 2, 3, 4, 5, 6, 135]);
     }
     assert.equal(views.size, 3);
+});
+
+test('a string is found the same in pieces lent as views and in pieces told by their place', ()=>{
+    let state = 11;
+    const next = (/** @type {number} */ below)=>{
+        state = (Math.imul(state, 1103515245) + 12345) & 0x7fffffff;
+        return (state >>> 8) % below;
+    };
+    const machine = machineMemory(0x3000);
+    const regions = createRegionMap();
+    regions.register({ name: 'data', base: 0x2000, size: 0x1000, kind: RegionKind.THUNK_DATA,
+        access: Access.READ_WRITE });
+    /** Where the frames end, a few bytes long each. @type {number[]} */
+    let cuts = [];
+    /** @param {boolean} placed @returns {any} */
+    const folded = placed=>(/** @type {number} */ address, /** @type {number} */ length,
+        /** @type {Function} */ take, /** @type {any} */ seed)=>
+    {
+        const ends = cuts.filter(cut=>cut > address && cut < address + length);
+        let from = address;
+        for (const end of [...ends, address + length])
+        {
+            seed = placed ? take(seed, from - address, machine.bytes, from, end - from)
+                : take(seed, from - address, machine.bytes.slice(from, end));
+            from = end;
+        }
+        return seed;
+    };
+    const views = createAccessors({ regions, raw: { ...machine, foldPhysical: folded(false) } });
+    const places = createAccessors({ regions, raw: { ...machine, foldPhysical: folded(false),
+        foldRuns: folded(true) } });
+    const marks = new Uint8Array(256);
+    marks[3] = 1;
+    let found = 0;
+    for (let round = 0; round < 3000; round++)
+    {
+        const at = 0x2000 + next(0x200);
+        for (let i = 0; i < 0x800; i++)
+        {
+            machine.bytes[0x2000 + i] = next(round % 3 === 0 ? 300 : 4) & 255;
+        }
+        cuts = Array.from({ length: 40 }, ()=>0x2000 + next(0x800)).sort((a, b)=>a - b);
+        const limit = 1 + next(0x500);
+        const said = (/** @type {typeof views} */ memory)=>[()=>memory.readCString(at, limit),
+            ()=>memory.scanCString(at, limit), ()=>memory.scanCString(at, limit, marks),
+            ()=>memory.scanWideString(at, limit), ()=>memory.readU16(at), ()=>memory.readU32(at)]
+            .map(read=>{
+                try
+                {
+                    return read();
+                }
+                catch (e){
+                    return /** @type {Error} */ (e).message;
+                }
+            });
+        const answers = said(places);
+        assert.deepEqual(answers, said(views), `round ${round}`);
+        found += typeof answers[3] === 'number' ? 1 : 0;
+    }
+    assert.ok(found > 500 && found < 2900, `${found} wide strings ended`);
 });

@@ -22,7 +22,7 @@
  *                                  [--keep-images N,M] [--watch-import LIB.dll[#ord+ord]]
  *                                  [--click x,y[,after]] [--key Code[,after]] [--coi]
  *                                  [--mode NAME] [--executors N] [--quantum N]
- *                                  [--cork-config JSON]
+ *                                  [--cork-config JSON] [--cache-hot JSON]
  *                                  [--watch-writes ADDRESS:LENGTH]...
  *                                  [--win32-config JSON] [--cpu-config JSON]
  *                                  [--placement spread|concentrate]
@@ -61,6 +61,8 @@ import { readFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { launchWithGpu, shutdown } from '../lib/browser.mjs';
+import { describeMachine, watchMachine } from '../lib/machine-speed.mjs';
+import { lookAtThreads, watchStands } from '../lib/threads-stand.mjs';
 import { CdpEndpoint, openPage } from '../lib/cdp.mjs';
 import { pausedStack, reportTimeout } from '../lib/timeout-report.mjs';
 import { serveStatic } from '../lib/server.mjs';
@@ -81,6 +83,7 @@ import { describeNeed, describeWakes,
     describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames, describeRun,
     describeHeldTwice, describeLinks, describeModuleLives, describePageFile, describeProcesses,
     describeRelinked, describeReturns, describeRunCache, describeRunPlaces, describeBottle,
+    describeEntryHash,
     describeWatchedLeft,
     describeShare, describeStoreModules,
     describeCodeDrops, describeCodeMarks, describeStart,
@@ -94,7 +97,7 @@ import { windowsVersion } from '../../modules/core/src/layers/win32/kernel32/ver
 import { VIDEO_CARDS } from '../../modules/core/src/layers/win32/devices.js';
 import { disassemble } from '../../modules/core/src/layers/win32/d3dx9/d3d9-machine.fixture.js';
 import { disassembleShader } from '../../modules/core/src/layers/win32/d3dx9/shader-asm.js';
-import { modeOf } from './play/modes.js';
+import { hotBytesOf, modeOf } from './play/modes.js';
 import { threadWindow } from '../lib/thread-window.mjs';
 import { rootsFromArgv } from '../lib/relay-option.mjs';
 import { flatBytesOf } from '../../modules/core/src/app.js';
@@ -203,6 +206,14 @@ function serveControl(port, page){
 const PACKAGE_DIR = join(REPO_ROOT, 'modules', 'core');
 // A checkout without bundles of its own (a worktree) names the folder that has them.
 const REPORTS_DIR = join(TOOL_ROOT, 'reports');
+
+/** What the engine says each thread of the program waits for, by the page; null where its own
+ * thread does not answer. */
+const PROGRAM_WAITS = `Promise.race([window.__bottlify__.debug('tables').then(tables=>{
+    const of = name=>tables?.find(layer=>layer.name === name)?.metrics ?? {};
+    return [...of('kernel').waiting ?? [], ...(of('bridge').suspendedCalls ?? []).map(call=>
+        call.thread + ': the call ' + call.name + ', ' + Math.round(call.forMs / 1000) + ' s')];
+}), new Promise(done=>setTimeout(done, 2000, null))])`;
 
 /** Lines per round trip when draining the call log. */
 const LOG_CHUNK = 20000;
@@ -347,11 +358,16 @@ function parse(argv){
         // address space a player's does (the system's shared page inside RAM,
         // the heap as large).
         memory: number('--memory', 2048),
+        // Seconds with no frame after which each thread's place is told; 0, never.
+        stands: number('--stands', 10),
         // The machine's memory in megabytes (`machineMemory`): every process of
         // the run together; 0, unset, bounds each process by --memory alone.
         machineMemory: number('--machine-memory', 0),
         // Writes into memory given back said, by whose it was (`watchLeft`): a hunt's.
         watchLeft: argv.includes('--watch-left'),
+        // MiB of each space of the run's cache in memory at most (`cache.hotMost`), as JSON.
+        cacheHot: argv.includes('--cache-hot')
+            ? JSON.parse(argv[argv.indexOf('--cache-hot') + 1]) : null,
         watch: number('--watch', 0),
         // With --watch: the files under this directory of the volume, counted
         // at every look and listed whenever they change.
@@ -1038,6 +1054,7 @@ function describeCork(cork, say){
             + ` on a translator: ${cork.compiledAhead}, ${cork.waitedCompiled} regions waiting`);
     }
     // Where a relink's functions came from: the run's cache, or emitted again and why.
+    say(`    ${describeEntryHash(cork)}`);
     say(`    ${describeRelinked(cork)}`);
     say(`    ${describeBatchRooms(cork)}`);
     say(`    ${describeStart(cork)}`);
@@ -1377,6 +1394,10 @@ function describe(result, context, calls, symbols){
     const say = text=>lines.push(text);
 
     say(`${[context.title, context.version].filter(Boolean).join(' ')} -- ${context.entry}`);
+    for (const line of result.stands ?? [])
+    {
+        say(`  ${line}`);
+    }
     say(`  entry image: ${context.executableBytes} bytes`);
     say(`  mode: ${context.mode}`);
     for (const line of describeTogether(result.together))
@@ -1531,6 +1552,7 @@ function describe(result, context, calls, symbols){
     say(`  browser: ${result.browser ?? 'not recorded'}`);
     say(`  adapter: ${JSON.stringify(result.adapter)}`);
     say(`  ran for ${result.elapsedMs}ms, ${result.instructions} guest instructions`);
+    say(`  ${describeMachine(result.machine ?? { readings: [], stolen: null })}`);
     say(`stopped: ${result.stopped ?? result.error ?? 'no answer'}`);
     say(`  origin storage: ${typeof result.storage === 'object'
         ? `${(result.storage.usage / 1048576).toFixed(1)} MB used of a quota of ${
@@ -2598,6 +2620,7 @@ export async function game(options){
         });
     }
     mkdirSync(REPORTS_DIR, { recursive: true });
+    const machine = watchMachine();
 
     const pageUrl = `http://127.0.0.1:${server.port}/sandbox/test/page/game/index.html`
         + (options.worker ? '?worker=1' : '');
@@ -2694,6 +2717,7 @@ export async function game(options){
             record: options.record,
             memorySize: options.memory > 0 ? options.memory * 1024 * 1024 : undefined,
             watchLeft: options.watchLeft || undefined,
+            cache: options.cacheHot ? { hotMost: hotBytesOf(options.cacheHot) } : undefined,
             machineMemory: options.machineMemory > 0
                 ? options.machineMemory * 1024 * 1024 : undefined,
             watch: options.watchImports.length > 0
@@ -3077,6 +3101,16 @@ export async function game(options){
         // device has finished everything queued before that read: said as it
         // happens, so a wait for the device does not read as a page that hangs.
         const startedAt = Date.now();
+        // Counted on the page, which answers when the engine's own thread does not.
+        const stands = options.worker && options.stands > 0 ? watchStands({
+            forMs: options.stands * 1000,
+            presents: async()=>(await cdp?.send('Runtime.evaluate', { returnByValue: true,
+                expression: 'window.__bottlify__?.presentsNow?.() ?? null' }, sessionId))
+                ?.result?.value ?? null,
+            look: ()=>lookAtThreads(browser.browserWs, pageUrl),
+            ask: async()=>(await cdp?.send('Runtime.evaluate', { returnByValue: true,
+                awaitPromise: true, expression: PROGRAM_WAITS }, sessionId))?.result?.value ?? null,
+            say: lines=>lines.forEach(line=>console.log(`  ${line}`)) }) : null;
         /** @type {import('../lib/device-lag.mjs').DeviceState | null} */
         let lastDevice = null;
         const deviceTimer = deviceWatched
@@ -3418,6 +3452,7 @@ the run as it stands: ${path}`;
                 clearInterval(shotsTimer);
             }
             control?.close();
+            stands?.end();
             if (framesPoll !== null)
             {
                 clearInterval(framesPoll);
@@ -3556,6 +3591,8 @@ the run as it stands: ${path}`;
             delete result.translations;
         }
 
+        result.machine = await machine.end();
+        result.stands = stands?.end();
         const text = describe(result, {
             title: manifest.title,
             version: manifest.version,

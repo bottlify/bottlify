@@ -594,6 +594,16 @@ const buffer = (size = 32, target = GL.ARRAY_BUFFER)=>(/** @type {Gl} */ gl)=>{
 /** A triangle over the whole picture, three positions of three floats. */
 const COVER = floats([-1, -1, 0, 3, -1, 0, -1, 3, 0]);
 
+/** Where the case of five names has its priorities. */
+const PRIORITIES_AT = DATA + 20;
+/** Textures 1 to 3, the first left bound to be read back. @param {Gl} gl */
+const prioritized = gl=>{
+    for (const name of [3, 2, 1])
+    {
+        gl('glBindTexture', GL.TEXTURE_2D, name);
+    }
+};
+
 /**
  * A draw's state: the triangle's positions in a buffer object (`client`: in
  * the program's memory), the vertex array on, a colour, and with `elements`
@@ -1091,6 +1101,22 @@ const CASES = {
         { label: 'far at near',
             args: [...d(-1), ...d(1), ...d(-1), ...d(1), ...d(2), ...d(2)],
             error: GL.INVALID_VALUE },
+    ],
+    glPrioritizeTextures: [
+        { label: 'textures, one out of range each way, a name of none and 0 among them',
+            args: [5, 'data', PRIORITIES_AT], data: [1, 0, 9, 2, 3, ...floats([0.25, 0.5, 0.75, 7,
+                -1])], before: prioritized, error: GL.NO_ERROR },
+        { label: 'one', args: [1, 'data', DATA + 4], data: [1, f(0.5)], before: prioritized },
+        { label: 'one twice, the last counts', args: [2, 'data', DATA + 8],
+            data: [1, 1, ...floats([0.5, 0.125])], before: prioritized },
+        { label: 'none', args: [0, 'data', DATA], error: GL.NO_ERROR },
+        { label: 'fewer than none', args: [-1, 'data', DATA], error: GL.INVALID_VALUE },
+        { label: 'as many as a record takes', args: [512, 'data', DATA + 2048],
+            data: [...new Array(511).fill(9), 1, ...floats(new Array(512).fill(0.5))],
+            before: prioritized },
+        { label: 'more than it takes', args: [513, 'data', DATA + 2052],
+            data: [...new Array(512).fill(9), 1, ...floats(new Array(513).fill(0.5))],
+            before: prioritized },
     ],
     glProgramEnvParameter4fvARB: [
         { label: 'a vertex parameter', args: [GL.VERTEX_PROGRAM_ARB, 3, 'data'], data: VECTOR,
@@ -2329,6 +2355,45 @@ test('a frame made again raises no doubt, however many calls of a kind it makes'
     assert.equal(doubts.runs.doubtful, 1);
 });
 
+test('what a load named and no frame asks for puts nothing of a frame in doubt', ()=>{
+    // A level's names, three times the places there are, then frames of a few hundred of them.
+    const load = Array.from({ length: 3000 }, (_, i)=>step('glBindTexture', GL.TEXTURE_2D, i + 1));
+    const random = seeded(3);
+    const used = Array.from({ length: 300 }, ()=>1 + Math.floor(random() * 3000));
+    const image = atHost('glTexImage2D', GL.TEXTURE_2D, 0, GL.RGBA, 1, 1, 0, GL.RGBA,
+        GL.UNSIGNED_BYTE, 0);
+    /** Ten runs, the first with every clear there is. */
+    const frame = Array.from({ length: 10 }, (_, part)=>[
+        ...(part ? [GL.DEPTH_BUFFER_BIT] : [GL.COLOR_BUFFER_BIT, GL.DEPTH_BUFFER_BIT,
+            GL.STENCIL_BUFFER_BIT, GL.DEPTH_BUFFER_BIT | GL.STENCIL_BUFFER_BIT]).map(mask=>
+            step('glClear', mask)),
+        ...used.slice(part * 30, part * 30 + 30).map(name=>
+            step('glBindTexture', GL.TEXTURE_2D, name)),
+        atHost('glFlush')]).flat();
+    const frames = (/** @type {number} */ count)=>Array.from({ length: count }, ()=>frame).flat();
+    // Images enough to fill the clears' places too, each a key they had not.
+    const before = [...load, ...Array.from({ length: 12 }, ()=>[image,
+        ...frame.slice(0, 4), atHost('glFlush')]).flat(), ...frames(6)];
+    const settled = sequence(before);
+    const after = sequence([...before, ...frames(10), image, ...frames(3)]);
+    assert.deepEqual(after.wrong, []);
+    // Thirteen frames of ten runs: some of the frame after the image, and no other.
+    const doubtful = after.doubts.runs.doubtful - settled.doubts.runs.doubtful;
+    assert.ok(doubtful >= 1 && doubtful <= 3, `${doubtful}: ${JSON.stringify(after.doubts.by)}`);
+});
+
+test('clears are in no doubt a frame after an image, whichever places their keys share', ()=>{
+    const masks = [GL.COLOR_BUFFER_BIT, GL.DEPTH_BUFFER_BIT, GL.STENCIL_BUFFER_BIT,
+        GL.COLOR_BUFFER_BIT | GL.DEPTH_BUFFER_BIT, GL.DEPTH_BUFFER_BIT | GL.STENCIL_BUFFER_BIT];
+    const frame = [...masks.map(mask=>step('glClear', mask)), atHost('glFlush')];
+    const image = atHost('glTexImage2D', GL.TEXTURE_2D, 0, GL.RGBA, 1, 1, 0, GL.RGBA,
+        GL.UNSIGNED_BYTE, 0);
+    const doubtful = (/** @type {number} */ frames)=>sequence(Array.from({ length: 60 }, ()=>
+        [image, ...Array.from({ length: frames }, ()=>frame).flat()]).flat())
+        .doubts.runs.doubtful;
+    assert.equal(doubtful(8), doubtful(4), 'no image leaves two of them in doubt for good');
+});
+
 test('buffers written again, whole and in parts, are in no doubt, whatever else is bound', ()=>{
     // A vertex cache's frame: more pairs of a vertex and an index buffer than any table holds.
     const frame = [
@@ -2471,3 +2536,27 @@ test('a ring played while its thread stands inside a routine settles no doubt', 
     ring.gl('glGetError');
     assert.equal(settled(), before + 1);
 });
+
+test('the priorities a list holds are those given as it was made, and each texture has its own',
+    ()=>{
+        /** @param {string} how @param {number[]} data @returns {Step} */
+        const give = (how, data)=>({ [how]: 'glPrioritizeTextures',
+            args: [data.length / 2, 'data', DATA + data.length * 2], data });
+        /** @param {number} name @returns {Step[]} */
+        const priorityOf = name=>[{ ring: 'glBindTexture', args: [GL.TEXTURE_2D, name] },
+            { host: 'glGetTexParameterfv', args: [GL.TEXTURE_2D, GL.TEXTURE_PRIORITY, 'out'],
+                out: 4 }];
+        const { wrong, answers, trapped } = sequence([
+            ...[1, 2, 3].map(name=>({ ring: 'glBindTexture', args: [GL.TEXTURE_2D, name] })),
+            { host: 'glNewList', args: [1, GL.COMPILE] },
+            give('ring', [1, 2, f(0.25), f(0.5)]),
+            { host: 'glEndList' },
+            give('ring', [1, 2, 3, f(1), f(0), f(0.75)]),
+            ...priorityOf(1), ...priorityOf(2), ...priorityOf(3),
+            { host: 'glCallList', args: [1] },
+            ...priorityOf(1), ...priorityOf(2), ...priorityOf(3), { host: 'glGetError' }]);
+        assert.deepEqual(wrong, []);
+        assert.equal(trapped, 0);
+        assert.deepEqual(answers.filter(Array.isArray).map(([, bytes])=>
+            new Float32Array(new Uint8Array(bytes).buffer)[0]), [1, 0, 0.75, 0.25, 0.5, 0.75]);
+    });

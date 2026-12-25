@@ -170,6 +170,24 @@ const executorAt = (remotes, index)=>{
     return null;
 };
 
+/**
+ * Each executor's epoch in its place of `counts`; one gone counts none, as one never there.
+ * Asked at a buffer's every unmap, so by index: a `for of` makes an object a step.
+ *
+ * @param {{ index: number, epoch?: () => number }[]} remotes @param {number[]} counts
+ */
+export const epochsOf = (remotes, counts)=>{
+    for (let at = 0; at < counts.length; at++)
+    {
+        counts[at] = 0;
+    }
+    for (let at = 0; at < remotes.length; at++)
+    {
+        counts[remotes[at].index] = remotes[at].epoch?.() ?? 0;
+    }
+    return counts;
+};
+
 /** @param {any[]} remotes */
 const retiredBy = remotes=>{
     let total = 0;
@@ -528,6 +546,7 @@ export function createCpuModule(){
              *          placed: { run: import('@bottlify/cellar').MemoryHandle, at: number }[],
              *          unbroken: ReturnType<typeof unbrokenTable> | null,
              *          beforeTrap: ((crossing: boolean) => boolean | void) | null,
+             *          afterTrap: (() => void) | null,
              *          awaited: (() => boolean) | null,
              *          remoteFigures: Map<number, any>, remoteUnanswered: Map<number, string>,
              *          remoteAnswered: Map<number, number>,
@@ -588,6 +607,7 @@ export function createCpuModule(){
                 // placed once the process has others.
                 unbroken: null,
                 beforeTrap: null,
+                afterTrap: null,
                 // Whether another executor waits for this one's answer (`awaitedBy`).
                 awaited: null,
                 // The other executors' translator figures, as each last answered.
@@ -1027,6 +1047,10 @@ export function createCpuModule(){
             const fpu = {
                 /** @param {number} value */
                 setResult: value=>activeFpu().setResult(value),
+                /** @param {number} low @param {number} high */
+                setWords: (low, high)=>activeFpu().setWords(low, high),
+                /** @param {number} index */
+                getWords: index=>activeFpu().getWords(index),
                 /** @param {number} index */
                 get: index=>activeFpu().get(index),
                 pop: ()=>activeFpu().pop(),
@@ -1097,15 +1121,7 @@ export function createCpuModule(){
                         return bytes / 4096;
                     },
                     // One list, filled again: the clock reads it at once.
-                    epochs: ()=>{
-                        // An executor gone counts none, as one never there.
-                        epochCounts.fill(0);
-                        for (const remote of state.remotes)
-                        {
-                            epochCounts[remote.index] = remote.epoch?.() ?? 0;
-                        }
-                        return epochCounts;
-                    },
+                    epochs: ()=>epochsOf(state.remotes, epochCounts),
                 }, forLife);
             };
 
@@ -1379,10 +1395,16 @@ export function createCpuModule(){
                     // slice (`interruptProcess`): answered as at a crossing,
                     // and no crossing of this one's thread -- or put off to
                     // the next back edge where the scheduler says so.
-                    state.host.onInterrupt?.(()=>state.beforeTrap?.(false));
+                    state.host.onInterrupt?.(()=>{
+                        const answered = state.beforeTrap?.(false);
+                        state.afterTrap?.();
+                        return answered;
+                    });
                     state.host.onTrap((/** @type {number} */ id)=>{
                         state.beforeTrap?.(true);
-                        return dispatch(id);
+                        const answer = dispatch(id);
+                        state.afterTrap?.();
+                        return answer;
                     });
                     // Cork's tiers build a processor exception's record themselves
                     // and offer it here.
@@ -1562,6 +1584,9 @@ export function createCpuModule(){
                 /** @type {import('../../system/port.js').FoldBytes} */
                 foldPhysical: (address, length, take, seed)=>
                     started().foldPhysical(address, length, take, seed),
+                /** @type {import('../../system/port.js').FoldRuns} */
+                foldRuns: (address, length, take, seed)=>
+                    started().foldRuns(address, length, take, seed),
                 /**
                  * Bytes copied into `into` at `at`, with no region check (the
                  * memory layer's checks the span first) and no view made of them.
@@ -1805,8 +1830,12 @@ export function createCpuModule(){
                  * @param {string} name @returns {bigint}
                  */
                 readReg64: name=>started().readReg64(name),
+                /** @param {string} name @param {boolean} high */
+                readRegHalf: (name, high)=>started().readRegHalf(name, high),
                 /** @param {string} name @param {bigint} value */
                 writeReg64: (name, value)=>started().writeReg64(name, value),
+                /** @param {string} name @param {number} low @param {number} high */
+                writeRegHalves: (name, low, high)=>started().writeRegHalves(name, low, high),
                 /**
                  * One XMM register's four lanes, low first, as their bit
                  * patterns: where an x64 call passes a float argument.
@@ -2011,9 +2040,11 @@ export function createCpuModule(){
                  * back edge.
                  *
                  * @param {((crossing: boolean) => boolean | void) | null} handler
+                 * @param {(() => void) | null} [after]  told once either is answered
                  */
-                beforeTrap(handler){
+                beforeTrap(handler, after = null){
                     state.beforeTrap = handler;
+                    state.afterTrap = after;
                 },
 
                 /**
