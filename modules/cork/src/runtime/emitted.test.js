@@ -314,6 +314,8 @@ const EMITTED = {
     267: 'a669976ef6b0f677',
     // A signalling NaN and what is invalid raise IE in every x87 function.
     268: 'bf105dc32355ee89',
+    // A function declares a v128 local only where its code names one.
+    269: 'a5c8b2fe1475b8a6',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

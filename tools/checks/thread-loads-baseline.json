@@ -403,6 +403,7 @@
   "cork/src/wasm/calls.js",
   "cork/src/wasm/encoder.js",
   "cork/src/wasm/local-set.js",
-  "cork/src/wasm/simd.js"
+  "cork/src/wasm/simd.js",
+  "cork/src/whole.js"
  ]
 }
