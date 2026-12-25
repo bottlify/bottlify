@@ -44,6 +44,11 @@ const SETTLE_MS = 100;
  * between the bursts of a device that plays.
  */
 const STANDS_MS = 500;
+/**
+ * The same of one that has taken none yet. It begins within a burst of its blocks, 50 ms at the
+ * longest, or the browser holds the page's sound: a program's cursor stands no longer for it.
+ */
+const BEGINS_MS = 150;
 
 /** What comes out: the rate a browser's audio graph runs at anyway. */
 const OUTPUT_RATE_DEFAULT = 48000;
@@ -402,7 +407,7 @@ function createSharedMixer(options){
         }
         else
         {
-            stands = deviceNow() - movedAt >= STANDS_MS;
+            stands = deviceNow() - movedAt >= (blocks === 0 ? BEGINS_MS : STANDS_MS);
         }
         return stands;
     };

@@ -125,11 +125,14 @@ flowchart TB
   the adapter has taken all of it.
 - **Sound nobody hears plays by the clock** (`createTrack`, `output/mixer.js`), whichever API made
   it: a track there is no slot for, and every track while the AudioWorklet takes no block for half
-  a second of the host's clock, as on a page before its first click. It takes room and gives it back at its own rate,
+  a second of the host's clock, or for 150 ms where it never took one, as on a page before its first
+  click. It takes room and gives it back at its own rate,
   so a program that writes as room comes neither stands nor races; it is told as a loss, once for
   each reason. A track takes a slot as soon as one is free, and once the AudioWorklet runs is heard
   from where it has come to. A closed slot is the AudioWorklet's to free, once it has begun its
-  first block; the report's `slotsHeld` counts those not free, closed ones among them.
+  first block; the report's `slotsHeld` counts those not free, closed ones among them. A
+  device that played and stops is not told from one between two bursts any sooner: each such stop
+  holds a program's cursor for that half second.
 - **WASAPI** shared-mode streams hand what `ReleaseBuffer` released to their track at once; the
   padding is what the adapter has not taken yet. An event-driven stream's event is set when the
   program has a period's room, looked at twice a period by a timer the kernel's clock fires on the
