@@ -666,12 +666,34 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
             return operation();
         }
         catch (e){
-            const error = /** @type {any} */ (e);
-            if (!error?.code || !(error.code in ErrorCode))
-            {
-                throw error;
-            }
+            thrownOn(e);
             return fallback;
+        }
+    };
+
+    /** Throws on what no volume refuses with. @param {unknown} e */
+    const thrownOn = e=>{
+        const error = /** @type {any} */ (e);
+        if (!error?.code || !(error.code in ErrorCode))
+        {
+            throw error;
+        }
+    };
+
+    /**
+     * What the volume knows of a path, or null: `attempt` with nothing made for the asking, as a
+     * loading program asks after each of its files several times.
+     *
+     * @param {string} path @returns {any}
+     */
+    const statOf = path=>{
+        try
+        {
+            return fs.stat(path);
+        }
+        catch (e){
+            thrownOn(e);
+            return null;
         }
     };
 
@@ -690,6 +712,47 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
             throw e;
         }
     };
+
+    /**
+     * The file the volume opens, or null and why as `refused`.
+     *
+     * @param {string} path @param {any} request @returns {any}
+     */
+    const opened = (path, request)=>{
+        try
+        {
+            return fs.open(path, request);
+        }
+        catch (e){
+            refused = /** @type {any} */ (e)?.code ?? null;
+            thrownOn(e);
+            return null;
+        }
+    };
+
+    /**
+     * Whether the file took its attributes: they are its own, and every name it has shows them.
+     *
+     * @param {string} path @param {number | null} attributes
+     */
+    const attributesSet = (path, attributes)=>attempt(()=>{
+        fs.setAttributes(path, attributes);
+        return true;
+    }, false);
+
+    /** Whether a name went, a watch over it told so. @param {string} path @param {boolean} directory */
+    const removed = (path, directory)=>attempt(()=>{
+        if (directory)
+        {
+            fs.removeDirectory(path);
+        }
+        else
+        {
+            fs.deleteFile(path);
+        }
+        changed(path, directory ? CHANGE_DIR_NAME : CHANGE_FILE_NAME, FILE_ACTION_REMOVED);
+        return true;
+    }, false);
 
     /**
      * An operation done again after its miss: the blocks the miss named
@@ -1033,7 +1096,7 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
     const moved = (from, to)=>{
         if (watches.size > 0)
         {
-            const kind = attempt(()=>fs.stat(to), null)?.directory
+            const kind = statOf(to)?.directory
                 ? CHANGE_DIR_NAME : CHANGE_FILE_NAME;
             changed([from, to], kind,
                 [FILE_ACTION_RENAMED_OLD_NAME, FILE_ACTION_RENAMED_NEW_NAME]);
@@ -1062,7 +1125,7 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
          *             junction?: string, reparseTag?: number } | null}
          */
         stat(path){
-            const entry = attempt(()=>fs.stat(path), null);
+            const entry = statOf(path);
             return entry ? tell(entry, { exists: true }) : null;
         },
 
@@ -1081,16 +1144,12 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
          * @returns {boolean} whether the name is there to carry them
          */
         setAttributes(path, attributes){
-            if (!attempt(()=>fs.stat(path), null))
+            if (!statOf(path))
             {
                 return false;
             }
             changed(path, CHANGE_ATTRIBUTES, FILE_ACTION_MODIFIED);
-            // The attributes are the file's: every name it has shows them.
-            return attempt(()=>{
-                fs.setAttributes(path, attributes === null ? null : attributes >>> 0);
-                return true;
-            }, false);
+            return attributesSet(path, attributes === null ? null : attributes >>> 0);
         },
 
         /**
@@ -1245,9 +1304,9 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
          */
         open(path, mode){
             const existed = watches.size > 0 && (mode.create || mode.truncate)
-                ? attempt(()=>fs.stat(path), null) !== null : null;
+                ? statOf(path) !== null : null;
             refused = null;
-            const node = attempt(()=>refusing(()=>fs.open(path, {
+            const node = opened(path, {
                 read: mode.read !== false,
                 write: Boolean(mode.write),
                 shareRead: mode.shareRead !== false,
@@ -1259,7 +1318,7 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
                 shareDelete: mode.shareDelete !== false,
                 disposition: dispositionOf(mode),
                 inherited: mode.inherited === true,
-            })), null);
+            });
             if (node && watches.size > 0)
             {
                 openedAt.set(node, path);
@@ -1602,24 +1661,8 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
          * @returns {boolean}
          */
         remove(path){
-            const entry = attempt(()=>fs.stat(path), null);
-            if (!entry)
-            {
-                return false;
-            }
-            return attempt(()=>{
-                if (entry.directory)
-                {
-                    fs.removeDirectory(path);
-                }
-                else
-                {
-                    fs.deleteFile(path);
-                }
-                changed(path, entry.directory ? CHANGE_DIR_NAME : CHANGE_FILE_NAME,
-                    FILE_ACTION_REMOVED);
-                return true;
-            }, false);
+            const entry = statOf(path);
+            return entry !== null && removed(path, Boolean(entry.directory));
         },
 
         /**
@@ -1655,7 +1698,16 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
          *
          * @param {string} path @returns {string | null}
          */
-        deviceOf: path=>attempt(()=>fs.resolve?.(path)?.device ?? null, null),
+        deviceOf(path){
+            try
+            {
+                return fs.resolve?.(path)?.device ?? null;
+            }
+            catch (e){
+                thrownOn(e);
+                return null;
+            }
+        },
 
         /**
          * How a section maps the file, or null.
@@ -1700,7 +1752,7 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
          * @returns {boolean | Promise<boolean>}
          */
         renameOrFetch(from, to, options = {}){
-            const existed = attempt(()=>fs.stat(to), null) !== null;
+            const existed = statOf(to) !== null;
             try
             {
                 return this.rename(from, to, options);
@@ -1711,23 +1763,36 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
                 {
                     throw miss;
                 }
-                if (!existed && attempt(()=>fs.stat(to), null)?.directory)
-                {
-                    return fetchBlocks(miss.blocks).then(()=>this.moveRest(from, to))
-                        .then(done=>{
-                            if (done)
-                            {
-                                moved(from, to);
-                            }
-                            return done;
-                        });
-                }
-                if (!existed)
-                {
-                    attempt(()=>fs.deleteFile(to), null);
-                }
-                return fetchBlocks(miss.blocks).then(()=>this.renameOrFetch(from, to, options));
+                return this.renameFetched(from, to, options, existed,
+                    fetchBlocks(miss.blocks));
             }
+        },
+
+        /**
+         * `renameOrFetch` once the move met blocks not here yet.
+         *
+         * @param {string} from @param {string} to @param {{ held?: boolean }} options
+         * @param {boolean} existed  whether `to` was there before it
+         * @param {Promise<any>} fetched
+         * @returns {Promise<boolean>}
+         */
+        async renameFetched(from, to, options, existed, fetched){
+            if (!existed && statOf(to)?.directory)
+            {
+                await fetched;
+                const done = await this.moveRest(from, to);
+                if (done)
+                {
+                    moved(from, to);
+                }
+                return done;
+            }
+            if (!existed)
+            {
+                attempt(()=>fs.deleteFile(to), null);
+            }
+            await fetched;
+            return this.renameOrFetch(from, to, options);
         },
 
         /**
@@ -1743,7 +1808,7 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
             {
                 const leaving = `${from}\\${child.name}`;
                 const arriving = `${to}\\${child.name}`;
-                const there = attempt(()=>fs.stat(arriving), null);
+                const there = statOf(arriving);
                 if (child.directory && there?.directory)
                 {
                     if (!await this.moveRest(leaving, arriving))

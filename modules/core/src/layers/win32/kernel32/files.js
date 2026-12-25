@@ -34,7 +34,7 @@ import { guestFields } from '../../../system/port.js';
 import { HANDLE_STDIN, HANDLE_STDOUT, HANDLE_STDERR } from './console.js';
 import { FILE_OBJECT_KINDS } from './handle-tags.js';
 import {
-    FILE_IMPLIED, SYNCHRONIZE, allows, fileRights, mappedAccess, openedRights,
+    FILE_IMPLIED, SYNCHRONIZE, allows, asksMaximum, fileRights, mappedAccess, openedRights,
 } from './access.js';
 import { fileAttributes, msToFileTime } from './filetime.js';
 import { decodeOem, encodeAnsi, encodeOem } from './locale.js';
@@ -42,6 +42,8 @@ import { createCommFunctions } from './comm.js';
 import { createResourceUpdates } from './resource-update.js';
 import { overlappedLayout, overlappedPosition, overlappedResult } from '../common/overlapped.js';
 import { mountPointsOf, onVolume } from './drives.js';
+import { endsInSeparator, hasDrive, hasWildcard, isAbsolute, isDriveRoot, isPlainPath,
+    settledPath } from './path-text.js';
 import { MOUNT_MANAGER, mountManagerControl } from './mountmgr.js';
 import { isMailslotName } from './mailslots.js';
 import { isPipeName } from './pipes.js';
@@ -345,6 +347,12 @@ const TEMP_PATH = 'C:\\WINDOWS\\TEMP\\';
 const WINDOWS_DIRECTORY = 'C:\\WINDOWS';
 const SYSTEM_DIRECTORY = 'C:\\WINDOWS\\system32';
 const PROGRAM_FILES = 'C:\\Program Files';
+
+/** The name of a list that folds to one, or null. @param {string[]} names @param {string} folded */
+const spelledIn = (names, folded)=>names.find(each=>foldName(each) === folded) ?? null;
+
+/** Whether a name is the null device's Win32 one. @param {string} name */
+const isNulDevice = name=>name.length === 7 && name.toLowerCase() === '\\\\.\\nul';
 
 /** @param {string} path @returns {string} the directory holding it */
 const parentOf = path=>{
@@ -888,8 +896,7 @@ export function withSystemLibraries(real, libraries, where = {}){
         {
             return null;
         }
-        const name = foldName(path.slice(cut + 1));
-        return libraries().find(each=>foldName(each) === name) ?? null;
+        return spelledIn(libraries(), foldName(path.slice(cut + 1)));
     };
     /**
      * The program this build runs in place of a system one there (`SYSTEM_PROGRAMS`):
@@ -988,6 +995,21 @@ export function withSystemLibraries(real, libraries, where = {}){
         put(bytes, 0);
         return bytes.length;
     });
+    /**
+     * Fills an open stand-in once its library's code is here.
+     *
+     * @param {OpenImage} held @param {string} path @param {Promise<unknown>} coming
+     */
+    const fillLater = (held, path, coming)=>{
+        held.coming = coming.then(()=>{
+            if (!held.closed)
+            {
+                fill(held, path);
+            }
+        });
+        // The reads that wait on it hear of a failure; a file nobody reads has none.
+        held.coming.catch(()=>{});
+    };
     return Object.assign(Object.create(real), {
         ...where.borrow ? { borrowLibrary: where.borrow } : {},
         /** @param {string} path */
@@ -1014,14 +1036,7 @@ export function withSystemLibraries(real, libraries, where = {}){
             const coming = programAt(path) === null ? where.bring?.(name) ?? null : null;
             if (coming)
             {
-                held.coming = coming.then(()=>{
-                    if (!held.closed)
-                    {
-                        fill(held, path);
-                    }
-                });
-                // The reads that wait on it hear of a failure; a file nobody reads has none.
-                held.coming.catch(()=>{});
+                fillLater(held, path, coming);
             }
             else if (!fill(held, path))
             {
@@ -1118,7 +1133,7 @@ export function withSystemLibraries(real, libraries, where = {}){
         list: (path, pattern)=>{
             const found = real.list(path, pattern);
             const at = `${path.replace(/\\$/, '')}\\${pattern}`;
-            const name = (found?.length ?? 0) === 0 && !/[*?]/.test(pattern ?? '')
+            const name = (found?.length ?? 0) === 0 && !hasWildcard(pattern ?? '')
                 ? standingAt(at) : null;
             return name ? [{ ...entryOf(name, at), name }] : found;
         },
@@ -1443,10 +1458,6 @@ export function createFileFunctions(host){
     const pathArgument = pointer=>fullPath(
         pointer === 0 ? '' : readName(wholeAddress(pointer), MAX_PATH_LIST));
 
-    /** An absolute path with nothing to turn: a drive's, by backslashes alone, no name empty or
-     * ending in a dot or a space. */
-    const PLAIN_PATH = /^[A-Za-z]:(?:\\[^\\/]*[^\\/. ])+$/;
-
     /**
      * Turns what the guest wrote into the absolute path the filesystem takes.
      * Forward slashes are accepted because Windows accepts them, `.` and `..`
@@ -1457,7 +1468,7 @@ export function createFileFunctions(host){
      * @param {string} given
      */
     function fullPath(given){
-        if (given === '' || PLAIN_PATH.test(given))
+        if (given === '' || isPlainPath(given))
         {
             return given;
         }
@@ -1470,46 +1481,9 @@ export function createFileFunctions(host){
         {
             return name;
         }
-        const written = driveRelative(name.replace(/\//g, '\\'));
-        const rooted = isAbsolute(written) ? written : underCurrentDirectory(written);
-        if (PLAIN_PATH.test(rooted))
-        {
-            return rooted;
-        }
-        // A UNC path's root is its leading pair of separators; anything else
-        // rooted here is a drive letter, colon, separator.
-        const root = rooted.startsWith('\\\\') ? '\\\\' : rooted.slice(0, 3);
-        /** @type {string[]} */
-        const parts = [];
-        const pieces = rooted.slice(root.length).split('\\');
-        pieces.forEach((part, index)=>{
-            if (part === '' || part === '.')
-            {
-                return;
-            }
-            if (part === '..')
-            {
-                parts.pop();
-                return;
-            }
-            // A name cannot end in a dot or a space: the last one's are
-            // dropped (`file.txt. ` is `file.txt`, and a name of nothing else
-            // names nothing), and a folder's single dot before a separator.
-            // A pattern's dots are its own (`*.` is a name with no
-            // extension): FindFirstFile reads them, so they stay.
-            const pattern = /[*?]/.test(part);
-            const kept = pattern ? part : index === pieces.length - 1 ? part.replace(/[. ]+$/, '')
-                : /[^.]\.$/.test(part) ? part.slice(0, -1) : part;
-            if (kept !== '')
-            {
-                parts.push(kept);
-            }
-        });
-        return root + parts.join('\\');
+        const written = driveRelative(name.replaceAll('/', '\\'));
+        return settledPath(isAbsolute(written) ? written : underCurrentDirectory(written));
     }
-
-    /** @param {string} path */
-    const isAbsolute = path=>/^[A-Za-z]:\\/.test(path) || path.startsWith('\\\\');
 
     /**
      * A path that names a drive without a separator -- "C:" or "C:WINDOWS" --
@@ -1523,16 +1497,16 @@ export function createFileFunctions(host){
      * @param {string} path
      */
     const driveRelative = path=>{
-        const drive = /^([A-Za-z]:)(?!\\)/.exec(path);
-        if (drive === null)
+        if (!hasDrive(path) || path[2] === '\\')
         {
             return path;
         }
+        const drive = path.slice(0, 2);
         const rest = path.slice(2);
         const current = files.currentDirectory();
-        const base = current.slice(0, 2).toLowerCase() === drive[1].toLowerCase()
+        const base = current.slice(0, 2).toLowerCase() === drive.toLowerCase()
             ? current
-            : drive[1] + '\\';
+            : drive + '\\';
         if (rest === '')
         {
             return base;
@@ -1631,7 +1605,7 @@ export function createFileFunctions(host){
      *
      * @param {string} path
      */
-    const wildcardName = path=>/[*?][^\\]*$/.test(path);
+    const wildcardName = path=>hasWildcard(path, path.lastIndexOf(SEPARATOR) + 1);
 
     /**
      * Whether a reparse tag is one no filter here answers: every tag but
@@ -2381,7 +2355,7 @@ export function createFileFunctions(host){
             return fail(ERROR_PRIVILEGE_NOT_HELD);
         }
         const path = text.path(name);
-        if (wildcardName(path) || (!directory && /[\\/]$/.test(text.raw(name))))
+        if (wildcardName(path) || (!directory && endsInSeparator(text.raw(name))))
         {
             return fail(ERROR_INVALID_NAME);
         }
@@ -3155,7 +3129,7 @@ export function createFileFunctions(host){
         // A device named without wildcards is found as itself, wherever it
         // is asked for: one entry, under the name it was asked by.
         const asked = path.slice(path.lastIndexOf(SEPARATOR) + 1);
-        if (!/[*?]/.test(asked) && files.deviceOf?.(path))
+        if (!hasWildcard(asked) && files.deviceOf?.(path))
         {
             /** @type {DirectoryEntry} */
             const device = { name: asked, isDirectory: false, size: 0,
@@ -3241,12 +3215,12 @@ export function createFileFunctions(host){
         {
             return ERROR_INVALID_NAME;
         }
-        if (/^\\\\\.\\[^\\/:]+$/.test(raw)
+        if (raw.startsWith('\\\\.\\') && /^\\\\\.\\[^\\/:]+$/.test(raw)
             && !/^\\\\\.\\(Volume\{|PhysicalDrive|CdRom|Harddisk)/i.test(raw))
         {
             return ERROR_FILE_NOT_FOUND;
         }
-        if (!/[\\/]$/.test(raw) || /^[A-Za-z]:[\\/]$/.test(raw))
+        if (!endsInSeparator(raw) || isDriveRoot(raw))
         {
             return 0;
         }
@@ -3302,8 +3276,8 @@ export function createFileFunctions(host){
         {
             return { error: ERROR_INVALID_PARAMETER };
         }
-        const rights = fileRights(access,
-            ()=>onReadOnlyMedia(path) || readOnlyFile(files.stat(path)));
+        const rights = fileRights(access, asksMaximum(access)
+            && (onReadOnlyMedia(path) || readOnlyFile(files.stat(path))));
         const read = (rights & (GENERIC_READ | GENERIC_ALL | FILE_READ_DATA)) !== 0;
         const write = (rights
             & (GENERIC_WRITE | GENERIC_ALL | FILE_WRITE_DATA | FILE_APPEND_DATA)) !== 0;
@@ -3484,7 +3458,7 @@ export function createFileFunctions(host){
         // The console's input and output by their names (CONIN$, CONOUT$, in
         // any directory or as \\.\CONIN$): the console's own handles, the ones
         // GetStdHandle answers for a process that was handed none.
-        const consoleDevice = name === 0 ? null
+        const consoleDevice = name === 0 || !given.endsWith('$') ? null
             : /^(?:\\\\\.\\|.*\\)?(CONIN|CONOUT)\$$/i.exec(given);
         if (consoleDevice)
         {
@@ -3494,7 +3468,7 @@ export function createFileFunctions(host){
         const path = fullPath(given);
         // The null device, by its name in any directory or as \\.\NUL: what
         // is written to it goes nowhere, and reading it is the end at once.
-        if (name !== 0 && (/^\\\\\.\\nul$/i.test(given)
+        if (name !== 0 && (isNulDevice(given)
             || files.deviceOf?.(path) === 'NUL'))
         {
             host.setLastError(ERROR_SUCCESS);
@@ -3502,7 +3476,8 @@ export function createFileFunctions(host){
         }
         // The pipe device by its Win32 name, `\\.\pipe` (its root with a
         // separator after), opens as the native name of it does.
-        const deviceName = name === 0 ? null : /^\\\\[.?]\\pipe(\\?)$/i.exec(given);
+        const deviceName = name === 0 || !given.startsWith('\\\\') ? null
+            : /^\\\\[.?]\\pipe(\\?)$/i.exec(given);
         if (deviceName && host.pipes)
         {
             const device = host.pipes.nativeOpen({ root: 0, name: `\\??\\pipe${deviceName[1]}` },
@@ -3962,6 +3937,19 @@ export function createFileFunctions(host){
      *     exclusive: boolean }[]>}
      */
     const locks = new Map();
+
+    /** Drops the ranges a closed handle locked. @param {string} key @param {number} handle */
+    const unlock = (key, handle)=>{
+        const kept = (locks.get(key) ?? []).filter(lock=>lock.handle !== handle);
+        if (kept.length === 0)
+        {
+            locks.delete(key);
+        }
+        else
+        {
+            locks.set(key, kept);
+        }
+    };
     const QWORD_END = 1n << 64n;
 
     /** A 64-bit quantity from its two halves. @param {number} lowPart @param {number} highPart */
@@ -4170,16 +4158,7 @@ export function createFileFunctions(host){
             }
             if (type === 'file' && closed?.path && locks.size > 0)
             {
-                const key = foldName(closed.path);
-                const kept = (locks.get(key) ?? []).filter(lock=>lock.handle !== handle);
-                if (kept.length === 0)
-                {
-                    locks.delete(key);
-                }
-                else
-                {
-                    locks.set(key, kept);
-                }
+                unlock(foldName(closed.path), handle);
             }
             // A directory's hold goes with the last handle of its open.
             if (closed?.held && !host.handles.holds?.(closed))

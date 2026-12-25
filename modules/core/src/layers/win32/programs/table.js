@@ -151,12 +151,16 @@ export function systemProgramAt(path){
     {
         return null;
     }
-    const { folder } = splitPath(path);
+    return standsIn(program, splitPath(path).folder) ? program.routine : null;
+}
+
+/** Whether a program is one of a folder's. @param {{ directories?: string[] }} program @param {string} folder */
+function standsIn(program, folder){
     // What stands in the system folder stands in the 32-bit one too.
     const directories = program.directories ?? [SYSTEM_DIRECTORY];
     const homes = directories.includes(SYSTEM_DIRECTORY)
         ? [...directories, WOW64_DIRECTORY, SYSNATIVE_DIRECTORY] : directories;
-    return homes.some(each=>each.toLowerCase() === folder) ? program.routine : null;
+    return homes.some(each=>each.toLowerCase() === folder);
 }
 
 /** @param {string} path */
