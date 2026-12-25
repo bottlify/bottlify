@@ -87,11 +87,9 @@ const SERVING = 1, FORGET = 0, RETURNED = -1;
  *     journalSize?: number,
  *     driver?: Partial<import('./driver.js').DriverSettings>, run: RunMemory }} options
  *     open: a new translation worker; run: where each worker's busy cell lies; perProcess:
- *     workers at most for one process (the host's concurrency); capacity: workers the run
- *     holds at most before one joins a process (perProcess when not given), a process's first
- *     lent past it; windowMs: how often the driver reads the workers; restAfterMs: how long
- *     a process's workers sit idle before it gives back its first; closeAfterMs: how long the
- *     last sleeper is kept, Infinity for good
+ *     workers at most for one process; capacity: those the run holds before one more joins a
+ *     process; windowMs: how often they are read; restAfterMs: how long a process's sit idle
+ *     before it gives back its first; closeAfterMs: how long the last sleeper is kept
  */
 export function createTranslatorPool({ open, perProcess, capacity, windowMs = 500,
     restAfterMs = 5000, closeAfterMs = 10_000, now = ()=>performance.now(), journalSize = 256,
