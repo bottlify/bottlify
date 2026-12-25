@@ -328,7 +328,8 @@ test('the registry is made for a save that writes it, and not for a file\'s alon
     assert.equal(made, 1, 'the first save writes all of it, the second a file');
     setValue();
     await stopSaving();
-    assert.deepEqual((await saved()).registry, { roots: [], made: 2, revision: 4 });
+    assert.deepEqual((await saved()).registry, { roots: [], made: 2, revision: 4,
+        windows: 'winxp' });
     assert.equal(made, 2);
     await module.dispose();
 });

@@ -21,6 +21,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { createApp } from './app.js';
+import { endsWithoutLoss } from './loss.fixture.js';
 import { READ_AHEAD_BYTES } from './process/bundle-mount.js';
 import { RESERVED_MOST } from './system/reserved.js';
 import { writeBundle } from './bundle-node.js';
@@ -124,7 +125,7 @@ test('a child in a worker of its own leaves its parent its file, its registry va
                 files: [{ path: 'C:\\App\\spawn_child.exe', bytes: new Uint8Array(child) }],
             }) },
         });
-        t.after(()=>app.dispose());
+        endsWithoutLoss(t, app);
         /** @type {string[]} */
         const output = [];
         app.attachLog((/** @type {number} */ _handle, /** @type {string} */ text)=>
@@ -193,7 +194,7 @@ test('a same-thread child starts from the bundle without fetching its full archi
                 return new Uint8Array(buffer);
             }) },
         });
-        t.after(()=>app.dispose());
+        endsWithoutLoss(t, app);
         assert.equal(await app.run({ timeoutMs: 90_000 }), 42);
         t.diagnostic(`child bundle supplied ${fetched} bytes`);
         assert.ok(fetched > 0 && fetched < archive, `the bundle supplied ${fetched} bytes`);
@@ -249,7 +250,7 @@ test('a child in a worker of its own reads what the run\'s bundle has not fetche
                 return new Uint8Array(buffer);
             }) },
         });
-        t.after(()=>app.dispose());
+        endsWithoutLoss(t, app);
         /** @type {any[]} */
         const started = [];
         app.on('process-started', (/** @type {any} */ event)=>started.push(event.worker));
@@ -323,7 +324,7 @@ test('a child in a worker of its own draws on the run\'s graphics worker, and th
                 files: [{ path: 'C:\\a.exe', bytes: texturedFrames(FRAMES) }],
             }) },
         });
-        t.after(()=>app.dispose());
+        endsWithoutLoss(t, app);
         /** @type {string[]} */
         const divergences = [];
         app.on('divergence', (/** @type {any} */ seen)=>divergences.push(seen.detail));
@@ -398,7 +399,7 @@ test('a tool reads the frames and the memory of a program in a worker of its own
                 canvas: gpu.canvas, adapter: { vendor: 'fake', architecture: '',
                     description: 'a stand-in' }, openWorker },
         });
-        t.after(()=>app.dispose());
+        endsWithoutLoss(t, app);
         let most = 0;
         let header = '';
         // Its figures lie in the run's memory, where its worker said they do.
@@ -477,7 +478,7 @@ test('a child in a worker of its own is sent the page\'s input while it stands',
             concurrency: 2,
             storage: { load: async()=>({ files: [{ path: 'C:\\a.exe', bytes: child }] }) },
         });
-        t.after(()=>app.dispose());
+        endsWithoutLoss(t, app);
         /** @type {ReturnType<typeof setInterval> | null} */
         let pressing = null;
         app.on('process-started', (/** @type {any} */ event)=>{
@@ -505,7 +506,7 @@ test('a child in a worker of its own mixes on the run\'s table and its whole are
         concurrency: 2,
         storage: { load: async()=>({ files: [{ path: 'C:\\a.exe', bytes: directSoundTone() }] }) },
     });
-    t.after(()=>app.dispose());
+    endsWithoutLoss(t, app);
     // The arena is the run's sound output's, which this thread keeps.
     const output = ()=>app.diagnostics().find((/** @type {any} */ layer)=>
         layer.name === 'system-audio').metrics;
@@ -544,7 +545,7 @@ for (const where of ['in its own place', 'in a worker of its own'])
                     files: [{ path: 'C:\\a.exe', bytes: paintsThenWaits() }],
                 }) },
             });
-            t.after(()=>app.dispose());
+            endsWithoutLoss(t, app);
             let red = false;
             const looking = setInterval(()=>{
                 red ||= sawRed(gpu);
@@ -570,7 +571,7 @@ test('a child in a worker of its own is among the processes standing, with its o
                 files: [{ path: 'C:\\a.exe', bytes: paintsThenWaits() }],
             }) },
         });
-        t.after(()=>app.dispose());
+        endsWithoutLoss(t, app);
         /** @type {any[]} */
         let standing = [];
         /** @type {ReturnType<typeof setInterval> | null} */
@@ -607,7 +608,7 @@ test('where processes run at once, the run\'s own program runs in a worker of it
         storage: { load: async()=>({ files: [{ path: 'C:\\note.txt',
             bytes: new TextEncoder().encode('kept') }] }) },
     });
-    t.after(()=>app.dispose());
+    endsWithoutLoss(t, app);
     /** @type {string[]} */
     const output = [];
     app.attachLog((/** @type {number} */ _handle, /** @type {string} */ text)=>output.push(text));
@@ -682,7 +683,7 @@ for (const concurrency of /** @type {const} */ ([1, 2]))
                     return new Uint8Array(buffer);
                 }) },
             });
-            t.after(()=>app.dispose());
+            endsWithoutLoss(t, app);
             assert.equal(await app.run({ timeoutMs: 90_000 }), 7,
                 'the program called the export of the bundled library');
             t.diagnostic(`library bundle supplied ${fetched} bytes`);
@@ -721,7 +722,7 @@ test('a launcher in a worker of its own that starts its game and exits leaves th
             concurrency: 2,
             storage: { load: async()=>({ files: [{ path: 'C:\\game.exe', bytes: game }] }) },
         });
-        t.after(()=>app.dispose());
+        endsWithoutLoss(t, app);
         /** @type {[string, boolean][]} */
         const started = [];
         app.on('process-started', (/** @type {any} */ event)=>
@@ -763,7 +764,7 @@ test('a report asked while the game of an exited launcher runs answers the game'
             watchFileReads: true,
             storage: { load: async()=>({ files: [{ path: gamePath, bytes: game }] }) },
         });
-        t.after(()=>app.dispose());
+        endsWithoutLoss(t, app);
         const started = new Set();
         app.on('process-started', (/** @type {any} */ event)=>started.add(event.image));
         const running = app.run({ timeoutMs: 90_000 });
@@ -797,7 +798,7 @@ test('a program in a worker of its own that is stopped leaves the run its tables
             imagePath: 'C:\\spin.exe',
             concurrency: 2,
         });
-        t.after(()=>app.dispose());
+        endsWithoutLoss(t, app);
         /** @type {any[]} */
         const errors = [];
         app.on('error', (/** @type {any} */ payload)=>errors.push(payload));
@@ -832,7 +833,7 @@ test('a program in a worker of its own whose tables run past what its link gathe
     });
     const app = await createApp({ executable: program, imagePath: 'C:\\wide.exe',
         concurrency: 2, cork: { moduleUrl: wideEngine } });
-    t.after(()=>app.dispose());
+    endsWithoutLoss(t, app);
     const running = app.run({ timeoutMs: 90_000 });
     let wide = 0;
     for (let turn = 0; turn < 200 && wide === 0; turn++)
@@ -877,7 +878,7 @@ const childGone = async(t, cores, kills)=>{
             files: [{ path: 'C:\\a.exe', bytes: paintsThenWaits() }],
         }) },
     });
-    t.after(()=>app.dispose());
+    endsWithoutLoss(t, app);
     app.on('loss', (/** @type {any} */ event)=>losses.push(event.detail));
     let stood = false;
     const asking = setInterval(async()=>{

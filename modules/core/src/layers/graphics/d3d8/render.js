@@ -11581,16 +11581,17 @@ export function createRenderer(options){
         },
 
         /**
-         * `markDirty` of what the call being made wrote itself. Played in the graphics worker
-         * (`tookIn`) a texture's is taken up now: those bytes are lent for this call alone, and the
-         * program may write there again before the draw that samples them is played.
+         * `markDirty` of what the call being made wrote itself, a texture's taken up now: in the
+         * graphics worker those bytes are lent for this call alone, and the program may write
+         * there again before the draw that samples them is played. In the program's own thread the
+         * same, though the draw could wait: one rule, and both give the GPU one list of calls.
          *
          * @param {any} resource
          * @param {{ left: number, top: number, right: number, bottom: number }} [part]  of it
          */
         takeUp(resource, part){
             this.markDirty(resource, part);
-            if (options.tookIn && textures.has(resource))
+            if (textures.has(resource))
             {
                 sendFilled();
                 const tracked = textures.get(resource);

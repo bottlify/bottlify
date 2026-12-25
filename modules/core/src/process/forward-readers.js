@@ -91,6 +91,18 @@ export function createForwardReaders({ block, absent, lastOf, depth, most, ask }
         }
     };
 
+    /** Who comes to a block, a read of a file asking at each. @param {number} index */
+    const readerAt = index=>{
+        for (const one of readers)
+        {
+            if (index >= one.at && index <= one.end + 1)
+            {
+                return one;
+            }
+        }
+        return undefined;
+    };
+
     return {
         /**
          * The program read of block `index`; `missed`, it was not there, and what is brought
@@ -98,8 +110,10 @@ export function createForwardReaders({ block, absent, lastOf, depth, most, ask }
          *
          * @param {number} index @param {{ missed?: boolean, end?: number }} [how]
          */
-        read(index, { missed = false, end = index } = {}){
-            const reader = readers.find(one=>index >= one.at && index <= one.end + 1);
+        read(index, how){
+            const missed = how?.missed === true;
+            const end = how?.end ?? index;
+            const reader = readerAt(index);
             if (reader === undefined)
             {
                 jumped();

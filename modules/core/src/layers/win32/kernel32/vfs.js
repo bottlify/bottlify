@@ -707,6 +707,22 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
     };
 
     /**
+     * The file the volume opens, or null and why as `refused`.
+     *
+     * @param {string} path @param {any} request @returns {any}
+     */
+    const opened = (path, request)=>{
+        try
+        {
+            return fs.open(path, request);
+        }
+        catch (e){
+            refused = /** @type {any} */ (e)?.code ?? null;
+            return refusedAs(e, null);
+        }
+    };
+
+    /**
      * An operation done again after its miss: the blocks the miss named
      * fetched, then the operation again, and again fetched while it misses
      * blocks it never fetched, or up to `MISS_FETCHES` fetches of blocks it
@@ -1048,7 +1064,7 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
     const moved = (from, to)=>{
         if (watches.size > 0)
         {
-            const kind = attempt(()=>fs.stat(to), null)?.directory
+            const kind = statAt(to)?.directory
                 ? CHANGE_DIR_NAME : CHANGE_FILE_NAME;
             changed([from, to], kind,
                 [FILE_ACTION_RENAMED_OLD_NAME, FILE_ACTION_RENAMED_NEW_NAME]);
@@ -1266,7 +1282,7 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
             const existed = watches.size > 0 && (mode.create || mode.truncate)
                 ? statAt(path) !== null : null;
             refused = null;
-            const node = attempt(()=>refusing(()=>fs.open(path, {
+            const node = opened(path, {
                 read: mode.read !== false,
                 write: Boolean(mode.write),
                 shareRead: mode.shareRead !== false,
@@ -1278,7 +1294,7 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
                 shareDelete: mode.shareDelete !== false,
                 disposition: dispositionOf(mode),
                 inherited: mode.inherited === true,
-            })), null);
+            });
             if (node && watches.size > 0)
             {
                 openedAt.set(node, path);
@@ -1678,7 +1694,15 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
          *
          * @param {string} path @returns {string | null}
          */
-        deviceOf: path=>attempt(()=>fs.resolve?.(path)?.device ?? null, null),
+        deviceOf(path){
+            try
+            {
+                return fs.resolve?.(path)?.device ?? null;
+            }
+            catch (e){
+                return refusedAs(e, null);
+            }
+        },
 
         /**
          * How a section maps the file, or null.
@@ -1723,7 +1747,7 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
          * @returns {boolean | Promise<boolean>}
          */
         renameOrFetch(from, to, options = {}){
-            const existed = attempt(()=>fs.stat(to), null) !== null;
+            const existed = statAt(to) !== null;
             try
             {
                 return this.rename(from, to, options);
@@ -1734,23 +1758,36 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
                 {
                     throw miss;
                 }
-                if (!existed && attempt(()=>fs.stat(to), null)?.directory)
-                {
-                    return fetchBlocks(miss.blocks).then(()=>this.moveRest(from, to))
-                        .then(done=>{
-                            if (done)
-                            {
-                                moved(from, to);
-                            }
-                            return done;
-                        });
-                }
-                if (!existed)
-                {
-                    attempt(()=>fs.deleteFile(to), null);
-                }
-                return fetchBlocks(miss.blocks).then(()=>this.renameOrFetch(from, to, options));
+                return this.renameFetched(from, to, options, existed,
+                    fetchBlocks(miss.blocks));
             }
+        },
+
+        /**
+         * `renameOrFetch` once the move met blocks not here yet.
+         *
+         * @param {string} from @param {string} to @param {{ held?: boolean }} options
+         * @param {boolean} existed  whether `to` was there before it
+         * @param {Promise<any>} fetched
+         * @returns {Promise<boolean>}
+         */
+        async renameFetched(from, to, options, existed, fetched){
+            if (!existed && statAt(to)?.directory)
+            {
+                await fetched;
+                const done = await this.moveRest(from, to);
+                if (done)
+                {
+                    moved(from, to);
+                }
+                return done;
+            }
+            if (!existed)
+            {
+                attempt(()=>fs.deleteFile(to), null);
+            }
+            await fetched;
+            return this.renameOrFetch(from, to, options);
         },
 
         /**
@@ -1766,7 +1803,7 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
             {
                 const leaving = `${from}\\${child.name}`;
                 const arriving = `${to}\\${child.name}`;
-                const there = attempt(()=>fs.stat(arriving), null);
+                const there = statAt(arriving);
                 if (child.directory && there?.directory)
                 {
                     if (!await this.moveRest(leaving, arriving))

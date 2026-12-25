@@ -45,6 +45,7 @@ export const BASELINES = {
     'tools/checks/crossings-baseline.json': 'tools/checks/check-crossings.mjs',
     'tools/checks/float-copies-baseline.json': 'tools/checks/check-float-copies.mjs',
     'tools/checks/rare-closures-baseline.json': 'tools/checks/check-rare-closures.mjs',
+    'tools/checks/caller-after-wait-baseline.json': 'tools/checks/check-caller-after-wait.mjs',
     'tools/checks/thread-loads-baseline.json': 'tools/checks/check-thread-loads.mjs',
     'tools/checks/guest-access-baseline.json': 'tools/checks/check-guest-access.mjs',
     'tools/checks/machine-buffer-baseline.json': 'tools/checks/check-machine-buffer.mjs',
@@ -64,6 +65,7 @@ export const JUDGED = {
     'tools/checks/emit-density.json': 'check-emit-density.mjs --write, once the density is meant',
     'tools/checks/emit-digest.json': 'emit-digest.mjs --write, once the translation\'s change is'
         + ' meant',
+    'tools/checks/export-releases.json': 'written by hand: each new name dated or looked up',
     'tools/checks/garbage-baseline.json': 'check-garbage.mjs --write, timed on a quiet machine',
     'tools/checks/garbage-chrome-baseline.json':
         'check-garbage.mjs --chrome --write, on a quiet machine: ten minutes to look at',
