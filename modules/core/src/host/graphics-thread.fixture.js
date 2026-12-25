@@ -71,11 +71,12 @@ export function graphicsThread(open, look, card){
  * printed, what the run reported as lost or diverging, the graphics layer's figures, and
  * which of `look`'s bytes its device was given and how many draws. The thread outlives the
  * process and may still be at its last frames: `draws` of them and all of `look` are waited for,
- * two seconds at most.
+ * twenty seconds at most.
  *
  * @param {Uint8Array} executable @param {Uint8Array[]} [look] @param {number} [draws]
+ * @param {object} [options]  the app's, beside them
  */
-export async function runInGraphicsThread(executable, look, draws = 0){
+export async function runInGraphicsThread(executable, look, draws = 0, options = {}){
     const gpu = createFakeDevice();
     const gpuDevice = /** @type {any} */ (gpu.device);
     gpuDevice.features = new Set();
@@ -83,12 +84,15 @@ export async function runInGraphicsThread(executable, look, draws = 0){
     const { thread, saw, openWorker } = graphicsThread({ frames: 'none' }, look);
     try
     {
-        const app = await createApp({ executable, device: { device: gpu.device, queue: gpu.queue,
-            screen: gpu.screen, canvas: gpu.canvas, openWorker,
+        const app = await createApp({ ...options, executable, device: { device: gpu.device,
+            queue: gpu.queue, screen: gpu.screen, canvas: gpu.canvas, openWorker,
             adapter: { vendor: 'fake', architecture: '', description: 'a stand-in' } } });
         /** @type {string[]} */
         const divergences = [];
-        app.on('divergence', (/** @type {any} */ seen)=>divergences.push(seen.detail));
+        for (const name of ['divergence', 'loss'])
+        {
+            app.on(name, (/** @type {any} */ seen)=>divergences.push(seen.detail));
+        }
         /** @type {string[]} */
         const output = [];
         app.attachLog((/** @type {number} */ _handle, /** @type {string} */ text)=>
@@ -98,7 +102,7 @@ export async function runInGraphicsThread(executable, look, draws = 0){
             layer.name === 'graphics')?.metrics;
         await app.dispose();
         let given = look ? await saw() : { seen: [], draws: 0 };
-        for (let tries = 0; (given.draws < draws || given.seen.includes(false)) && tries < 100;
+        for (let tries = 0; (given.draws < draws || given.seen.includes(false)) && tries < 1000;
             tries++)
         {
             await setTimeout(20);

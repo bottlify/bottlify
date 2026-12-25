@@ -122,7 +122,9 @@ function plainOf(services){
  *     through the ring (built in place, spilled, copied in, as parts, waiting for room);
  *     `calls`: the
  *     methods whose records fill the batches, the heaviest first
- * @property {() => Promise<void>} answered
+ * @property {() => boolean} takeBack
+ *     blocks the program let go of and the worker still reads, waited for: whether one came back
+ * @property {(deadline?: number) => Promise<void>} answered
  *     settles once every root's played device has answered the diagnostics asked of it so
  *     far, or stopped
  * @property {() => Promise<void>} dispose
@@ -857,6 +859,7 @@ export function connectGraphicsWorker(options){
                             holdPages: lending ? holdPages : undefined }, sender);
             }
         },
+        takeBack: ()=>senders.map(sender=>sender.takeBack()).includes(true),
         /** @param {number} [deadline] */
         answered: deadline=>Promise.all(senders.map(sender=>sender.answered(deadline)))
             .then(()=>{}),
