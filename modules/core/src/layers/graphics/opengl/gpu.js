@@ -1923,6 +1923,17 @@ export function createGpuRenderer(services){
             releaseCopy(old);
         }
     };
+    /** What levels say whose blocks the device alone holds: one a format. @type {Map<number, any>} */
+    const deviceBlocks = new Map();
+    /** @param {number} format */
+    const blocksOnDevice = format=>{
+        let blocks = deviceBlocks.get(format);
+        if (blocks === undefined)
+        {
+            deviceBlocks.set(format, blocks = Object.freeze({ format, bytes: null }));
+        }
+        return blocks;
+    };
     /**
      * A level keeps its home until a carry moves it or it leaves its texture.
      * @type {WeakMap<object, { copy: TextureRecord, texture: any, format: string,
@@ -3193,7 +3204,7 @@ export function createGpuRenderer(services){
                     // compressed, its bytes there alone.
                     levelSpill.replace(image, 'compressed',
                         blocksGo && image.compressedFormat !== undefined
-                            ? { format: image.compressedFormat, bytes: null } : null);
+                            ? blocksOnDevice(image.compressedFormat) : null);
                 }
                 settle(image, record, level, (key - level) / FACE_STRIDE);
             }

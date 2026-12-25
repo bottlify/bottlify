@@ -103,6 +103,8 @@ const PACKED_TYPES = new Map([
     [GL.UNSIGNED_INT_2_10_10_10_REV, { bytes: 4, widths: [2, 10, 10, 10], reversed: true }],
 ]);
 
+/** @typedef {{ stride: number, pixelBytes: number, componentBytes: number }} RowLayout */
+
 /**
  * Bytes from the start of one row to the start of the next, as the pixel
  * store state defines it.
@@ -111,10 +113,13 @@ const PACKED_TYPES = new Map([
  * @param {number} format
  * @param {number} type
  * @param {UnpackState} unpack
- * @returns {{ stride: number, pixelBytes: number, componentBytes: number } | null}
+ * @param {RowLayout} [into]  filled and answered, for a caller that keeps no answer
+ * @returns {RowLayout | null}
  *          null when the format and type do not describe pixels this reads
  */
-export function rowLayout(width, format, type, unpack){
+export function rowLayout(width, format, type, unpack,
+    into = { stride: 0, pixelBytes: 0, componentBytes: 0 })
+{
     const components = FORMAT_COMPONENTS.get(format);
     if (components === undefined)
     {
@@ -147,11 +152,16 @@ export function rowLayout(width, format, type, unpack){
     const groups = unpack.rowLength > 0 ? unpack.rowLength : width;
     const unaligned = groups * pixelBytes;
     const alignment = Math.max(1, unpack.alignment);
-    const stride = componentBytes >= alignment
+    into.stride = componentBytes >= alignment
         ? unaligned
         : Math.ceil(unaligned / alignment) * alignment;
-    return { stride, pixelBytes, componentBytes };
+    into.pixelBytes = pixelBytes;
+    into.componentBytes = componentBytes;
+    return into;
 }
+
+/** The layout `imageBytes` reads, filled again by each. @type {RowLayout} */
+const measured = { stride: 0, pixelBytes: 0, componentBytes: 0 };
 
 /**
  * How many bytes an image of this shape occupies in the guest, skips
@@ -165,7 +175,7 @@ export function rowLayout(width, format, type, unpack){
  * @returns {number} zero for a layout this cannot read
  */
 export function imageBytes(width, height, format, type, unpack){
-    const layout = rowLayout(width, format, type, unpack);
+    const layout = rowLayout(width, format, type, unpack, measured);
     if (!layout || width === 0 || height === 0)
     {
         return 0;
@@ -293,20 +303,13 @@ function put4(into, at, r, g, b, a){
 /** @typedef {import('../internal/guest-span.js').ByteSource} ByteSource */
 /** @typedef {ByteSource | ((offset: number, length: number) => ByteSource)} ImageSource */
 
-/** A guest image's rows, each read where it lies (`imageRows`). */
+/** A guest image's rows, each read where it lies: `count` from `from` (`imageRows`). */
 class ImageRows {
-    /**
-     * @param {ImageSource} source @param {NonNullable<ReturnType<typeof rowLayout>>} layout
-     * @param {number} count @param {number} from  where the first begins
-     * @param {number} rowBytes
-     */
-    constructor(source, layout, count, from, rowBytes){
-        this.source = source;
-        this.layout = layout;
-        this.count = count;
-        this.from = from;
-        this.rowBytes = rowBytes;
-    }
+    source = /** @type {ImageSource} */ (new Uint8Array(0));
+    layout = { stride: 0, pixelBytes: 0, componentBytes: 0 };
+    count = 0;
+    from = 0;
+    rowBytes = 0;
 
     /** @param {number} y @returns {ByteSource} */
     rowOf(y){
@@ -318,9 +321,14 @@ class ImageRows {
     }
 }
 
+/** Held by no image: what one read into is let go of with it. */
+const NO_TEXELS = new Uint8Array(0);
+/** The one image being read: a load reads thousands, one after another. */
+const imageRead = new ImageRows();
+
 /**
- * A guest image's rows: null when the layout is not one this reads or the bytes given fall
- * short of it.
+ * A guest image's rows, until the next image's: null when the layout is not one this reads or
+ * the bytes given fall short of it.
  *
  * @param {ImageSource} source
  * @param {number} width @param {number} height @param {number} format @param {number} type
@@ -328,7 +336,7 @@ class ImageRows {
  * @returns {ImageRows | null}
  */
 export function imageRows(source, width, height, format, type, unpack){
-    const layout = rowLayout(width, format, type, unpack);
+    const layout = rowLayout(width, format, type, unpack, imageRead.layout);
     if (!layout || (typeof source !== 'function'
         && source.length < imageBytes(width, height, format, type, unpack)))
     {
@@ -337,20 +345,22 @@ export function imageRows(source, width, height, format, type, unpack){
     // Adjacent rows are one range, even when it spans several guest frames.
     // A callback may only lend one row at a time.
     const together = typeof source !== 'function' && layout.stride === width * layout.pixelBytes;
-    return new ImageRows(source, layout, together && height > 0 ? 1 : height,
-        unpack.skipRows * layout.stride + unpack.skipPixels * layout.pixelBytes,
-        width * layout.pixelBytes * (together ? height : 1));
+    imageRead.source = source;
+    imageRead.count = together && height > 0 ? 1 : height;
+    imageRead.from = unpack.skipRows * layout.stride + unpack.skipPixels * layout.pixelBytes;
+    imageRead.rowBytes = width * layout.pixelBytes * (together ? height : 1);
+    return imageRead;
 }
 
 /**
- * The image being unpacked, where the one taker of its runs reads it: a closure for each image
- * was a load's garbage. `base`: the pixel its row begins at.
- *
- * @type {{ texels: Uint8Array, base: number, format: number, type: number,
- *     packed: { bytes: number, widths: number[], reversed: boolean } | undefined,
- *     layout: NonNullable<ReturnType<typeof rowLayout>>, swap: boolean } | null}
+ * The image being unpacked, where the one taker of its runs reads it. `base`: the pixel its row
+ * begins at.
  */
-let unpacking = null;
+const unpacking = { texels: /** @type {Uint8Array} */ (NO_TEXELS), base: 0, format: 0, type: 0, swap: false,
+    packed: /** @type {ReturnType<typeof PACKED_TYPES.get>} */ (undefined),
+    layout: imageRead.layout };
+/** Past it V8 makes an object of an offset at each step of a loop: a view is one for the run. */
+const SMALL_OFFSETS = 2 ** 30;
 /** A pixel's components, filled again by each. @type {number[]} */
 const fields = [0, 0, 0, 0];
 
@@ -360,8 +370,7 @@ const fields = [0, 0, 0, 0];
  * @param {Uint8Array} bytes @param {number} from @param {number} length @param {number} first
  */
 const unpackRun = (bytes, from, length, first)=>{
-    const { texels, base, format, type, packed, layout, swap } = (
-        /** @type {NonNullable<typeof unpacking>} */ (unpacking));
+    const { texels, base, format, type, packed, layout, swap } = unpacking;
     const size = layout.pixelBytes;
     const end = from + length;
     // Whole again after the division `first` came of, or each step makes a number.
@@ -369,6 +378,11 @@ const unpackRun = (bytes, from, length, first)=>{
     if (type === GL.UNSIGNED_BYTE && format === GL.RGBA)
     {
         putBytes(texels, out, bytes, from, length);
+        return;
+    }
+    if (from > SMALL_OFFSETS)
+    {
+        unpackRun(bytes.subarray(from, end), 0, length, first);
         return;
     }
     if (type === GL.UNSIGNED_BYTE && (format === GL.BGRA || format === GL.RGB
@@ -428,9 +442,11 @@ export function unpackImage(source, width, height, format, type, unpack, into){
     }
     const { layout } = rows;
     const texels = into ?? new Uint8Array(width * height * 4);
-    const outer = unpacking;
-    unpacking = { texels, base: 0, format, type, packed: PACKED_TYPES.get(type), layout,
-        swap: unpack.swapBytes };
+    unpacking.texels = texels;
+    unpacking.format = format;
+    unpacking.type = type;
+    unpacking.packed = PACKED_TYPES.get(type);
+    unpacking.swap = unpack.swapBytes;
     try
     {
         for (let y = 0; y < rows.count; y++)
@@ -451,7 +467,8 @@ export function unpackImage(source, width, height, format, type, unpack, into){
     }
     finally
     {
-        unpacking = outer;
+        unpacking.texels = NO_TEXELS;
+        rows.source = NO_TEXELS;
     }
     return texels;
 }
