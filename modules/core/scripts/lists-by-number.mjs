@@ -25,6 +25,13 @@ const isFunction = node=>ts.isArrowFunction(node) || ts.isFunctionExpression(nod
     || ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node)
     || ts.isConstructorDeclaration(node) || ts.isSetAccessorDeclaration(node);
 
+/** Whether a default is the same whenever it is worked out. @param {ts.Expression} value */
+const isConstant = value=>ts.isLiteralExpression(value) || value.kind === ts.SyntaxKind.TrueKeyword
+    || value.kind === ts.SyntaxKind.FalseKeyword || value.kind === ts.SyntaxKind.NullKeyword
+    || ts.isArrayLiteralExpression(value) && value.elements.length === 0
+    || ts.isObjectLiteralExpression(value) && value.properties.length === 0
+    || ts.isIdentifier(value) && value.text === 'undefined';
+
 /** The names `handler:` is given in a file. @param {ts.SourceFile} source */
 function namedHandlers(source){
     /** @type {Set<string>} */
@@ -89,7 +96,8 @@ export function listsByNumber(code, name = 'a.js'){
             return [];
         }
         const read = `${list}[${index}]`;
-        const value = one.dotDotDotToken ? `${list}.slice(${index})`
+        // A hole is undefined in what is left, as an iterator answers it.
+        const value = one.dotDotDotToken ? `[...${list}.slice(${index})]`
             : one.initializer ? `${read} === undefined ? ${written(one.initializer)} : ${read}`
                 : read;
         return ts.isArrayBindingPattern(one.name) ? takenApart(one.name, value, false)
@@ -120,7 +128,7 @@ export function listsByNumber(code, name = 'a.js'){
      * @param {ts.Expression} value @param {number} count
      */
     const itemsOf = (value, count)=>(ts.isArrayLiteralExpression(value)
-        && value.elements.length === count && !value.elements.some(item=>
+        && count > 0 && value.elements.length === count && !value.elements.some(item=>
         ts.isSpreadElement(item) || ts.isOmittedExpression(item)) ? value.elements : null);
 
     /** @param {ts.VariableDeclaration} node */
@@ -178,19 +186,18 @@ export function listsByNumber(code, name = 'a.js'){
     };
 
     /**
-     * A function's lists among its parameters; null for one that has none, and for a generator,
-     * whose body begins once its caller has moved on.
+     * A function's lists among its parameters; null for one that has none, for a generator,
+     * whose body begins once its caller has moved on, and where a default after the list is
+     * worked out, which may be of it.
      *
      * @param {ts.FunctionLikeDeclaration} node
      */
     const parameters = node=>{
-        const taken = node.parameters.filter(one=>ts.isArrayBindingPattern(one.name));
-        const values = node.parameters.map(one=>one.initializer?.getText(source) ?? '').join(' ');
+        const { parameters: all } = node;
+        const taken = all.filter(one=>ts.isArrayBindingPattern(one.name));
         if (taken.length === 0 || !node.body || node.asteriskToken
-            || taken.some(({ name: pattern })=>/** @type {ts.ArrayBindingPattern} */ (pattern)
-                .elements.some(one=>ts.isBindingElement(one) && values !== ''
-                    && new RegExp(`\\b${one.name.getText(source).replace(/\W+/g, '|')}\\b`)
-                        .test(values))))
+            || all.slice(all.indexOf(taken[0]) + 1).some(({ initializer })=>
+                initializer && !isConstant(initializer)))
         {
             return null;
         }

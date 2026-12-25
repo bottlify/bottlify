@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { globSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
+import { random } from './guest-code/equivalence.mjs';
 import { listsByNumber } from './lists-by-number.mjs';
 
 /** The handlers of a table written out. @param {string} code */
@@ -92,6 +93,92 @@ test('a list is taken apart alike by its numbers, wherever it is', async()=>{
             assert.deepEqual(await after(list), await before(list), `${place}\n${written}`);
         }
     }
+});
+
+/**
+ * A pattern and what it is given, at random: holes, defaults, rests, patterns in it, and an
+ * object's; and lists short, with holes, written out, or of what is no array. Each default and
+ * each item notes that it was worked out, so that the order is compared too.
+ *
+ * @param {() => number} next
+ */
+function randomPlace(next){
+    /** @type {string[]} */
+    const names = [];
+    let notes = 0;
+    const noted = (/** @type {string} */ value)=>`note(${++notes}, ${value})`;
+    const name = ()=>{
+        names.push(`v${names.length}`);
+        return /** @type {string} */ (names.at(-1));
+    };
+    const value = ()=>['1', 'undefined', 'null', '0x90000000', '"s"', '[7, 8]', '"\u{1f600}b"',
+        '[, 5]'][next() % 8];
+    /** @param {number} depth @returns {string} */
+    const list = depth=>[()=>`[${Array.from({ length: next() % 5 }, ()=>(
+        next() % 7 === 0 ? '' : noted(depth > 0 && next() % 2 ? list(depth - 1) : value())))
+        .join(', ')}]`, ()=>`new Set([${value()}, 2])`, ()=>'new Map([[1, [2, 3]], [4, [5]]])',
+    ()=>'"\u{1f600}xy"', ()=>'new Uint8Array([9, 8, 7])', ()=>'x'][next() % 9 % 6]();
+    /** @param {number} depth @returns {string} */
+    const pattern = depth=>{
+        const items = Array.from({ length: next() % 4 }, ()=>{
+            const kind = next() % 8;
+            const one = kind === 0 ? '' : kind === 1 && depth > 0 ? `${pattern(depth - 1)} = [1, 2]`
+                : kind === 2 ? `{ length: ${name()} } = "abc"` : name();
+            return one !== '' && !one.includes('=') && next() % 3 === 0
+                ? `${one} = ${noted(value())}` : one;
+        });
+        const rest = next() % 4 === 0 ? [`...${name()}`] : [];
+        const open = items.at(-1) === '' && rest.length === 0 ? ',' : '';
+        return `[${[...items, ...rest].join(', ')}${open}]`;
+    };
+    const taken = pattern(2);
+    const answer = `[${names.join(', ')}]`;
+    const given = list(2);
+    return [`const ${taken} = ${given}; return ${answer};`,
+        `let ${taken} = ${given}, last = ${noted('4')}; return [last, ...${answer}];`,
+        `return ((${taken}, n = ${noted('3')})=>[n, ...${answer}])(${given});`,
+        `return (function(${taken}){ return ${answer}; })(${given});`,
+        `const out = [];`
+            + ` for (const ${taken} of [${given}, x]) { out.push(${answer}); } return out;`,
+        `const out = []; for (const ${taken} of [x, ${given}]) out.push(${answer}); return out;`,
+        `let ${['q', ...names].join(', ')}; ${taken} = ${given}; return ${answer};`,
+        `let p = 1, q = 2, r = [3, 4]; [${['p', 'q', 'r[0]'].slice(next() % 3).join(', ')}] = ${
+            ['[q, p, r[1]]', '[r[1], q, p]', given][next() % 3]}; return [p, q, r];`][next() % 8];
+}
+
+test('at random too, and in the same order', ()=>{
+    /** What a place answers or throws, and what it noted. @param {string} code */
+    const outcome = code=>{
+        /** @type {number[]} */
+        const notes = [];
+        const note = (/** @type {number} */ id, /** @type {any} */ value)=>{
+            notes.push(id);
+            return value;
+        };
+        const run = new Function('x', 'note', code);
+        return [[1, [2, 3], 'ab'], []].map(x=>{
+            try
+            {
+                return { answer: run(x, note), notes: notes.splice(0) };
+            }
+            catch (e){
+                return { threw: /** @type {Error} */ (e).constructor.name, notes: notes.splice(0) };
+            }
+        });
+    };
+    const next = random(17);
+    let changed = 0;
+    let threw = 0;
+    for (let round = 0; round < 6000; round++)
+    {
+        const code = randomPlace(next);
+        const written = listsByNumber(`(function(x, note){ ${code} })`);
+        changed += written.includes('$list') ? 1 : 0;
+        const before = outcome(code);
+        threw += before.some(one=>'threw' in one) ? 1 : 0;
+        assert.deepEqual(outcome(`return ${written}(x, note);`), before, `${code}\n${written}`);
+    }
+    assert.ok(changed > 4000 && threw < 3000, `${changed} written anew, ${threw} throw`);
 });
 
 test('a handler is asked nothing of its list, another function whether it is an array', ()=>{
