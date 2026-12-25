@@ -2402,6 +2402,13 @@ export function createCpuModule(){
                     state.host?.pinRange?.(low, high);
                 },
 
+                /** The running thread's own, where it moves to another: a fiber's.
+                 * @param {number} low @param {number} high */
+                nameStack(low, high){
+                    state.host?.nameStack?.(low, high);
+                    state.host?.pinRange?.(low, high);
+                },
+
                 /**
                  * Registers of a saved 64-bit context set whole: a thread's
                  * parameter or start routine past 4 GiB, which the dword view

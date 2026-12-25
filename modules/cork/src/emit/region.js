@@ -60,7 +60,7 @@ import {
     addUndoHelper, armFixed, describeAccesses, emitGroupChecks, emitStaleExit, emitStreamWindow,
     forgetAligned,
     fixedFrameMiss, isStackPointer, leftUnwritten,
-    pastRun, planLoop, planInTables, WindowPlan, ramAlways, readsWrapped,
+    planLoop, planInTables, WindowPlan, ramAlways, readsWrapped,
     registersChanged, registerValues,
     stackWindow,
     HOST_OPS, MADE, RARE, FAR, FIXED_FRAME_MISS, FRAME_REACH, STACK_FRAME_MISS, fixedEnd,
@@ -85,7 +85,6 @@ const I64_ADD = 0x7c;
 const I64_EXTEND_U = 0xad;
 const I64_LT_U = 0x54;
 const I64_EQ = 0x51;
-const I64_SUB = 0x7d;
 const I64_NE = 0x52;
 const I64_SHR_U = 0x88;
 const I64_WRAP = 0xa7;
@@ -1293,6 +1292,20 @@ function emptyReturn(context, b, slotAt, code){
 }
 
 /**
+ * Whether the esp pushed lies off the thread's stack as `writeStackBounds` names it, its top
+ * still on it, in its place.
+ *
+ * @param {Body} b @param {import('./bases.js').Bases} bases
+ * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
+ */
+function offStack(b, bases, layout){
+    const stackLo = /** @type {number} */ (layout.stackLo);
+    atState(bases, b).loadAt('i32', stackLo).op(I32.sub);
+    atState(bases, b).loadAt('i32', /** @type {number} */ (layout.stackHi));
+    atState(bases, b).loadAt('i32', stackLo).op(I32.sub).op(I32.gtU);
+}
+
+/**
  * The function a module's transfer tail-calls on a miss of the hash, with the
  * budget left, the state written back into the block: it runs the interpreter
  * tier in wasm in place of leaving, through the table's `TIER_SLOT` -- the flag
@@ -1349,13 +1362,16 @@ function addResume(m, layout, bases, materialise, transfer, width = WIDTH_32, in
         .localGet(left).i32const(0).op(I32.gtS).op(I32.and);
     if (inRun)
     {
-        // The tier may have moved esp where a region's plain accesses do not reach.
-        const long = width.bits === 64;
-        atState(bases, b).loadAt(value, layout.regs + 4 * width.slot);
-        long ? b.i64const(NULL_RANGE).op(I64_SUB) : b.i32const(NULL_RANGE).op(I32.sub);
-        atState(bases, b).loadAt('i32', /** @type {number} */ (layout.runTop));
-        long ? b.op(I64_EXTEND_U).op(I64_LT_U) : b.op(I32.ltU);
-        b.op(I32.and);
+        // The tier may have moved esp off the thread's stack, where a region's plain stores
+        // are not to go.
+        const esp = layout.regs + 4 * width.slot;
+        atState(bases, b).loadAt('i32', esp);
+        offStack(b, bases, layout);
+        if (width.bits === 64)
+        {
+            atState(bases, b).loadAt('i32', esp + 4).op(I32.or);
+        }
+        b.op(I32.eqz).op(I32.and);
     }
     if (layout.space !== undefined)
     {
@@ -3970,6 +3986,17 @@ export class RegionEmitter extends Reused {
             b.i32const(offset).op(I32.sub);
         }
         b.localGet(this.lazyLocal(type, 'stackRoom')).op(wide ? I64.gtU : I32.gtU);
+    }
+
+    /** Pushes whether esp lies off the thread's stack, the whole of rsp. */
+    offStack(){
+        const { b } = this;
+        this.pushStackLow();
+        offStack(b, this.context, this.layout);
+        if (this.width.bits === 64)
+        {
+            b.localGet(registerLocal(this, 4)).i64const(32n).op(I64.shrU).op(I64.wrap).op(I32.or);
+        }
     }
 
     /** Pushes esp's low half. */
@@ -7250,9 +7277,9 @@ export class RegionEmitter extends Reused {
             if (looseInRun(this.context, this.frames !== null)
                 && movesStackAnywhere(instruction))
             {
-                // Accesses through esp are plain ones, which trap past what the run's memory
-                // reaches, and at 64 bits read its low half. A stack there is the host's to find.
-                pastRun(this, WIDEST, registerLocal(this, 4));
+                // Stores through esp are plain ones, seen neither by a closed page nor by the
+                // code they write over: off the thread's stack the host has them tested.
+                this.offStack();
                 this.openGuard('stackFar', EMPTY);
                 this.exitAt(instruction.eip + instruction.length, Exit.UNTRANSLATED, RARE);
                 this.close();
