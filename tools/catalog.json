@@ -2202,6 +2202,15 @@
    ]
   },
   {
+   "path": "tools/checks/two-emitters.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "A second emitter answers as the JavaScript one: the module's bytes, the rows and the refusals of the digest's regions, at both widths, under every option, layout and host",
+   "command": "node tools/checks/two-emitters.mjs --other <module>",
+   "tests": []
+  },
+  {
    "path": "tools/checks/emit-digest.mjs",
    "category": "checks",
    "kind": "check",
@@ -2486,6 +2495,17 @@
    "command": "",
    "tests": [
     "tools/lib/emit-corpus.test.js"
+   ]
+  },
+  {
+   "path": "tools/lib/two-emitters.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "The same batches down two emitters, everything they answer compared, an option read with one case alone told, and what is left where room runs out",
+   "command": "",
+   "tests": [
+    "tools/lib/two-emitters.test.js"
    ]
   },
   {
