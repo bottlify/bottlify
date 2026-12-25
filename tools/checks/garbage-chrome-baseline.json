@@ -1037,8 +1037,6 @@
      "parsePath modules/core/src/layers/filesystem/internal/paths.js": 514,
      "place modules/core/src/layers/win32/kernel32/heap.js": 36.4,
      "read modules/core/src/layers/filesystem/internal/page-file.js": 61.7,
-     "read modules/core/src/layers/win32/kernel32/mailslots.js": 28.2,
-     "readInto modules/core/src/layers/win32/kernel32/vfs.js": 25.9,
      "release modules/core/src/layers/win32/kernel32/files.js": 136,
      "remember modules/core/src/layers/filesystem/internal/tree.js": 5.83,
      "remove modules/core/src/layers/win32/kernel32/heap.js": 11.5,
