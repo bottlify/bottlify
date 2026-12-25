@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { NEED_RULE, createExecutorNeed } from './executor-need.js';
 
-const { windowMs, opening, fade, closeAfter } = NEED_RULE;
+const { windowMs, opening, fade, closeAfter, newCodeOver, newCodeWait } = NEED_RULE;
 /** The windows of a loss without a pause till one opens. */
 const openAfter = Math.ceil(-Math.log(1 - opening / windowMs * (1 - Math.exp(-windowMs / fade)))
     * fade / windowMs);
@@ -122,6 +122,43 @@ test('a game\'s burst at its start opens none, and the long load of a level does
         assert.equal(asked > 0, opens, `${name}: asked at ${asked}`);
         assert.ok(asked <= 13, `${name}: asked at ${asked}`);
     }
+});
+
+test('none opens while the program\'s code is being made, and one that never stops waits its'
+    + ' time out', ()=>{
+    /** The window one is asked for in, `made` the bytes made by each window's end.
+     * @param {(window: number) => number} made @param {number} windows
+     * @param {number} [ready] */
+    const askedIn = (made, windows, ready = 0)=>{
+        const need = createExecutorNeed();
+        need.look(0, [], false, 0);
+        for (let window = 1; window <= windows; window++)
+        {
+            need.waited(windowMs / 2);
+            need.look(window * windowMs, [], false, made(window), ready);
+            if (need.wantsMore())
+            {
+                return window;
+            }
+        }
+        return 0;
+    };
+    const enough = askedIn(()=>1000, 100);
+    assert.ok(enough > openAfter && enough <= newCodeOver + 1, `no code made: in ${enough}`);
+    // A load of 60 s, with a pause of 5 in it, and then play that makes next to none.
+    const load = (/** @type {number} */ window)=>1000 * Math.min(window, 60)
+        - 1000 * Math.min(5, Math.max(0, window - 40)) + 20 * Math.max(0, window - 60);
+    const after = askedIn(load, 200);
+    assert.ok(after > 60 && after <= 60 + newCodeOver, `after the load: in ${after}`);
+    // An even stream for ever, as a managed program's: its share falls by itself.
+    const even = askedIn(window=>1000 * window, 400);
+    assert.ok(even >= newCodeWait && even <= newCodeWait + 2 * newCodeOver, `even: in ${even}`);
+    // Started before: nearly all is there from the first, and what is still made is little of it.
+    const again = askedIn(load, 200, 200_000 / 0.8);
+    assert.ok(again <= 2 * newCodeOver, `a second start: in ${again}`);
+    // Ever more code: a tenth of all of it is always new.
+    const never = askedIn(window=>1.02 ** window, 400);
+    assert.ok(never > newCodeWait && never <= newCodeWait + 2 * newCodeOver, `in ${never}`);
 });
 
 test('a filler kept waiting and a thread that stands ready are lost time alike, not twice', ()=>{
