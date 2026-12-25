@@ -1888,41 +1888,52 @@ export function createRecording(options){
      * A service of the caller's as a call is given it: each of its functions
      * the service's own, what it answers kept for the played side.
      *
-     * @param {Record<string, any>} service @param {any[]} replies
+     * @param {Record<string, any>} service
      */
-    const serviceOf = (service, replies)=>{
+    const serviceOf = service=>{
         // One stand-in a service, its answers going to the call being made: a ring's run
         // hands the same one at every run, and a stand-in made each time was a run's garbage.
-        let held = standIns.get(service);
-        if (held === undefined)
+        let standIn = standIns.get(service);
+        if (standIn === undefined)
         {
-            const holder = { replies };
-            /** @type {Record<string, any>} */
-            const standIn = {};
+            standIn = {};
             for (const key of Object.keys(service))
             {
                 const value = service[key];
-                standIn[key] = typeof value === 'function'
-                    ? (/** @type {any[]} */ ...args)=>{
-                        // Read at the call: what the service holds then is what answers.
-                        const answer = service[key].apply(service, args);
-                        holder.replies.push(answer);
-                        return answer;
-                    }
-                    : value;
+                standIn[key] = typeof value === 'function' ? answeredBy(service, key) : value;
             }
             services.add(standIn);
-            held = { standIn, holder };
-            standIns.set(service, held);
+            standIns.set(service, standIn);
         }
-        held.holder.replies = replies;
-        return held.standIn;
+        return standIn;
     };
     /**
-     * Each service's stand-in and where its answers go now (`serviceOf`).
-     * @type {WeakMap<object, { standIn: Record<string, any>, holder: { replies: any[] } }>}
+     * A function of a service's, what it answers kept (`replied`). Its arguments by name, as
+     * `methodOf`'s are: a rest of them is a list at every call.
+     *
+     * @param {Record<string, any>} service @param {string} key @returns {(...args: any[]) => any}
      */
+    const answeredBy = (service, key)=>(a0, a1, a2, a3, a4, a5, a6, a7, more)=>{
+        if (more !== undefined)
+        {
+            throw new RangeError(`remote: a service's ${key} given more than 8 arguments`);
+        }
+        // Read at the call: what the service holds then is what answers.
+        const answer = service[key](a0, a1, a2, a3, a4, a5, a6, a7);
+        if (replied.open)
+        {
+            replied.list[replied.count++] = answer;
+        }
+        return answer;
+    };
+    /** Each service's stand-in (`serviceOf`). @type {WeakMap<object, Record<string, any>>} */
     const standIns = new WeakMap();
+    /**
+     * What the services of the call being recorded answered, the first `count` of `list`: one
+     * list for all calls, since calls inside one are not recorded. `open` until the record has
+     * them: a service asked after its call says nothing to it.
+     */
+    const replied = { list: /** @type {any[]} */ ([]), count: 0, open: false };
 
     /**
      * `applied` with the argument at `index` as the device takes it, copied
@@ -2281,8 +2292,7 @@ export function createRecording(options){
             {
                 return countTo(target, number, method, applied);
             }
-            /** @type {any[] | null} */
-            let replies = null;
+            let replying = false;
             transport.writing?.();
             placed.clear();
             const start = writer.size();
@@ -2310,8 +2320,9 @@ export function createRecording(options){
                 {
                     // A service of the caller's: the device is given one that
                     // keeps what it answers.
-                    replies ??= [];
-                    args[index] = serviceOf(arg, replies);
+                    replying = replied.open = true;
+                    replied.count = 0;
+                    args[index] = serviceOf(arg);
                 }
                 applied = unwrapInto(applied, args, index);
             }
@@ -2406,7 +2417,7 @@ export function createRecording(options){
                 }
                 // Whatever the call did, the record is finished, so the next
                 // one starts where it should.
-                writer.u8((allocs.length ? SECTION.ALLOCS : 0) | (replies ? SECTION.REPLIES : 0)
+                writer.u8((allocs.length ? SECTION.ALLOCS : 0) | (replying ? SECTION.REPLIES : 0)
                     | (creating && isRefusal(result) ? SECTION.REFUSED : 0)
                     | (lent.length > 0 ? SECTION.LENT : 0));
                 if (allocs.length)
@@ -2417,12 +2428,14 @@ export function createRecording(options){
                         writer.address(allocs.at(index));
                     }
                 }
-                if (replies)
+                if (replying)
                 {
-                    writer.u32(replies.length);
-                    for (let index = 0; index < replies.length; index++)
+                    replied.open = false;
+                    writer.u32(replied.count);
+                    for (let index = 0; index < replied.count; index++)
                     {
-                        writer.value(replies[index], refOf, 1);
+                        writer.value(replied.list[index], refOf, 1);
+                        replied.list[index] = null;
                     }
                 }
                 if (lent.length > 0)
