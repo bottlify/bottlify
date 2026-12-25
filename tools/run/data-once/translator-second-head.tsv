@@ -1,0 +1,761 @@
+# Doom 3's load by thread and function, MB of objects (boxed numbers and the test page left out): before dd2bdd847, after 2ea86fb95; Cellar a35864f, Chrome, --as-shipped --heap-only --no-turbolev, sampled at 6,024 bytes, one run each. The play columns are empty: not run.
+thread	function	load MB before	load MB after	play B a frame before	play B a frame after
+engine	(no JS caller)	8.32	8.02	0	0
+engine	handPart layers/filesystem/internal/bundle/source.js	5.21	4.65	0	0
+engine	place layers/win32/kernel32/heap.js	3.71	3.82	0	0
+engine	(anonymous) cork/src/runtime/summary.js	2.84	2.90	0	0
+engine	(anonymous) layers/win32/kernel32/files.js	2.31	2.07	0	0
+engine	layOut layers/win32/user32/edit-lines.js	1.99	1.99	0	0
+engine	drain layers/win32/kernel32/guest-heap.js	1.69	1.90	0	0
+engine	readText cellar/src/text.js	1.71	1.40	0	0
+engine	formsOf layers/win32/kernel32/codepages.js	1.69	1.67	0	0
+engine	openPathOnce layers/win32/kernel32/files.js	1.54	1.69	0	0
+engine	open layers/filesystem/internal/handles.js	1.54	1.32	0	0
+engine	(anonymous) process/system-modules.js	1.44	1.52	0	0
+engine	answering layers/bridge/module.js	1.38	1.41	0	0
+engine	texImage layers/graphics/opengl/context-textures.js	1.31	1.38	0	0
+engine	commandCode layers/graphics/seam/routines/command.js	1.37	1.37	0	0
+engine	place layers/bridge/internal/dispatch.js	1.33	1.37	0	0
+engine	createOpengl layers/graphics/opengl/exports.js	1.31	1.37	0	0
+engine	paramsOf system/signature.js	1.36	1.29	0	0
+engine	sweep system/names-held.js	1.19	0.66	0	0
+engine	instantiate cork/src/runtime/modules.js	1.18	1.07	0	0
+engine	contiguousPhysical layers/cpu/internal/cork-host.js	0.94	1.17	0	0
+engine	proofCode layers/graphics/seam/routines/proof.js	1.16	1.11	0	0
+engine	recordOf cellar/src/keeper.js	1.15	0.87	0	0
+engine	readable layers/filesystem/internal/handles.js	0.00	1.15	0	0
+engine	recordBefore cork/src/runtime/store.js	1.12	1.13	0	0
+engine	with cellar/src/reader.js	0.95	1.12	0	0
+engine	wantExecutor layers/cpu/module.js	1.12	0.71	0	0
+engine	mustFind layers/filesystem/internal/tree.js	1.11	0.00	0	0
+engine	entryOf layers/win32/kernel32/named-objects.js	0.93	1.10	0	0
+engine	hashName cellar/src/shared.js	0.82	1.08	0	0
+engine	KERNEL32.dll layers/win32/module.js	1.04	0.98	0	0
+engine	insert layers/win32/kernel32/heap.js	1.03	0.99	0	0
+engine	reserve layers/cache/writes.js	1.00	0.99	0	0
+engine	knownSpace process/run-cache.js	0.98	0.89	0	0
+engine	onlyOf cellar/src/link.js	0.66	0.97	0	0
+engine	createMsvcrtFunctions layers/win32/msvcrt/functions.js	0.96	0.84	0	0
+engine	sourcesChanged cork/src/runtime/code-writes.js	0.79	0.93	0	0
+engine	(anonymous) layers/win32/user32/windows.js	0.90	0.84	0	0
+engine	settleWhen cellar/src/link.js	0.89	0.64	0	0
+engine	inflateRaw cork/src/runtime/record-frame.js	0.85	0.88	0	0
+engine	(anonymous) cellar/src/link.js	0.51	0.86	0	0
+engine	routine layers/graphics/seam/routines/assemble.js	0.74	0.85	0	0
+engine	fileNameOf layers/cpu/internal/translation-store.js	0.84	0.85	0	0
+engine	windowTree layers/graphics/module.js	0.81	0.73	0	0
+engine	kindOf system/signature.js	0.81	0.77	0	0
+engine	laid system/layout.js	0.80	0.80	0	0
+engine	createNtdllFunctions layers/win32/ntdll/functions.js	0.69	0.78	0	0
+engine	serving.hook cellar/src/bell.js	0.75	0.74	0	0
+engine	bytesKept cellar/src/bytes.js	0.69	0.74	0	0
+engine	(anonymous) layers/cpu/internal/translation-store.js	0.65	0.74	0	0
+engine	declarationOf system/signature.js	0.56	0.73	0	0
+engine	handler layers/win32/kernel32/heap.js	0.52	0.72	0	0
+engine	msvcrt.dll layers/win32/module.js	0.65	0.71	0	0
+engine	hear process/unpacker.js	0.59	0.71	0	0
+engine	createTextureObject layers/graphics/opengl/objects.js	0.58	0.71	0	0
+engine	lookAsync cellar/src/bell.js	0.54	0.69	0	0
+engine	frameOf layers/win32/user32/frame.js	0.69	0.66	0	0
+engine	takeRanges layers/audio/dsound/buffer-rows.js	0.66	0.69	0	0
+engine	(anonymous) cork/src/runtime/cache.js	0.68	0.61	0	0
+engine	partsOf system/signature.js	0.62	0.67	0	0
+engine	roomFor layers/cpu/internal/translation-store.js	0.67	0.58	0	0
+engine	writeOneKind cellar/src/keeper.js	0.67	0.57	0	0
+engine	fetchGroup process/bundle-mount.js	0.66	0.60	0	0
+engine	raiseRecord cellar/src/keeper.js	0.65	0.53	0	0
+engine	textWidth process/layer-config.js	0.64	0.52	0	0
+engine	exportsMade process/system-modules.js	0.62	0.63	0	0
+engine	paired layers/win32/common/text.js	0.62	0.62	0	0
+engine	open layers/filesystem/module.js	0.58	0.62	0	0
+engine	windowView layers/graphics/gdi/screen.js	0.58	0.62	0	0
+engine	extendRun cork/src/interp.js	0.61	0.35	0	0
+engine	formOn cork/src/runtime/forming.js	0.47	0.61	0	0
+engine	keyOfWords cork/src/runtime/cache.js	0.60	0.53	0	0
+engine	handler layers/win32/msvcrt/guest-code.js	0.60	0.48	0	0
+engine	clientOrigin layers/win32/user32/frame.js	0.43	0.60	0	0
+engine	applyBuilt cork/src/runtime/publish.js	0.60	0.48	0	0
+engine	(anonymous) process/libraries.js	0.50	0.59	0	0
+engine	(anonymous) cork/src/runtime/store.js	0.58	0.54	0	0
+engine	(anonymous) process/bundle-mount.js	0.54	0.58	0	0
+engine	nextTurn cellar/src/bell.js	0.46	0.57	0	0
+engine	createWindowFunctions layers/win32/user32/windows.js	0.53	0.56	0	0
+engine	unpackRegion cork/src/runtime/cache.js	0.54	0.42	0	0
+engine	exchangeLocked cork/src/interp.js	0.54	0.00	0	0
+engine	room layers/cpu/internal/store-relay.js	0.52	0.53	0	0
+engine	pointerWords system/signature.js	0.53	0.49	0	0
+engine	markDirty layers/graphics/opengl/context-textures.js	0.42	0.53	0	0
+engine	warm layers/cpu/internal/translation-store.js	0.52	0.46	0	0
+engine	exportSince layers/win32/common/exports-since.js	0.51	0.52	0	0
+engine	jumped process/forward-readers.js	0.34	0.51	0	0
+engine	remember cellar/src/reader.js	0.50	0.47	0	0
+engine	bandsOf layers/win32/gdi32/regions.js	0.50	0.42	0	0
+engine	set layers/graphics/opengl/objects.js	0.50	0.49	0	0
+engine	holdBoundOf cellar/src/keeper.js	0.50	0.48	0	0
+engine	declarationOf layers/graphics/opengl/exports.js	0.41	0.50	0	0
+engine	slotOf cellar/src/reader.js	0.48	0.49	0	0
+engine	copyPiece layers/cpu/internal/cork-host.js	0.48	0.35	0	0
+engine	#wrapped layers/win32/user32/edit-lines.js	0.47	0.31	0	0
+engine	stateOf layers/win32/user32/windows.js	0.38	0.47	0	0
+engine	run process/controller.js	0.39	0.46	0	0
+engine	stat layers/filesystem/internal/tree.js	0.45	0.46	0	0
+engine	returnsPointer system/signature.js	0.37	0.46	0	0
+engine	set cork/src/runtime/row-list.js	0.40	0.45	0	0
+engine	create layers/win32/module.js	0.33	0.45	0	0
+engine	(anonymous) layers/graphics/seam/routines/proof.js	0.38	0.45	0	0
+engine	send process/bundle-mount.js	0.34	0.45	0	0
+engine	parametersOf system/signature.js	0.44	0.36	0	0
+engine	lastWord system/signature.js	0.35	0.44	0	0
+engine	cross layers/bridge/internal/dispatch.js	0.43	0.44	0	0
+engine	memoryAt cellar/src/keeper.js	0.29	0.44	0	0
+engine	allocate layers/win32/kernel32/guest-heap.js	0.44	0.18	0	0
+engine	createAutomationFunctions layers/win32/oleaut32/functions.js	0.31	0.43	0	0
+engine	take cellar/src/codec.js	0.43	0.40	0	0
+engine	(anonymous) layers/win32/kernel32/heap.js	0.40	0.43	0	0
+engine	land process/bundle-mount.js	0.43	0.41	0	0
+engine	sleptAsync cellar/src/bell.js	0.38	0.43	0	0
+engine	register layers/cpu/internal/thunks.js	0.42	0.42	0	0
+engine	warm layers/cpu/internal/store-relay.js	0.42	0.42	0	0
+engine	fetchInto.left.left process/bundle-mount.js	0.42	0.32	0	0
+engine	packNames cellar/src/keeper.js	0.39	0.42	0	0
+engine	sendBlocks cork/src/runtime/store.js	0.41	0.01	0	0
+engine	demand process/bundle-mount.js	0.41	0.31	0	0
+engine	idleAsync system/run-link.js	0.23	0.40	0	0
+engine	unpublish cork/src/runtime/regions.js	0.31	0.40	0	0
+engine	deliver system/translator-loans.js	0.34	0.39	0	0
+engine	USER32.dll layers/win32/module.js	0.35	0.39	0	0
+engine	splitParams system/signature.js	0.38	0.39	0	0
+engine	createShlwapiFunctions layers/win32/shlwapi/functions.js	0.27	0.39	0	0
+engine	coverKeys cork/src/runtime/translators.js	0.38	0.35	0	0
+engine	tableOf layers/loader/internal/synth.js	0.35	0.38	0	0
+engine	heldWhole cork/src/runtime/publish.js	0.38	0.38	0	0
+engine	createContext layers/win32/gdi32/functions.js	0.38	0.29	0	0
+engine	enterAbove cork/src/runtime/runtime.js	0.37	0.20	0	0
+engine	storedOf cork/src/runtime/store.js	0.29	0.37	0	0
+engine	inflate layers/cpu/internal/store-relay.js	0.37	0.25	0	0
+engine	askFor layers/kernel/internal/threads.js	0.37	0.34	0	0
+engine	lookUp cellar/src/reader.js	0.36	0.28	0	0
+engine	openglTable layers/graphics/seam/opengl-libraries.js	0.31	0.36	0	0
+engine	(anonymous) layers/graphics/module.js	0.36	0.30	0	0
+engine	spacedAdvances layers/win32/gdi32/functions.js	0.36	0.28	0	0
+engine	compileFast cork/src/fast.js	0.35	0.27	0	0
+engine	firstWord system/signature.js	0.28	0.34	0	0
+engine	argumentPlan layers/bridge/internal/arguments.js	0.33	0.25	0	0
+engine	touchGuard layers/win32/kernel32/heap.js	0.33	0.28	0	0
+engine	compiled layers/graphics/glu/code.js	0.30	0.33	0	0
+engine	open layers/win32/kernel32/vfs.js	0.29	0.33	0	0
+engine	addToSum cellar/src/body-sum.js	0.33	0.17	0	0
+engine	add cork/src/runtime/holders.js	0.30	0.32	0	0
+engine	shapeOf system/signature.js	0.25	0.32	0	0
+engine	within process/profile-links.js	0.27	0.32	0	0
+engine	sweepRecords cellar/src/keeper.js	0.32	0.20	0	0
+engine	newSlab layers/win32/kernel32/guest-heap.js	0.31	0.32	0	0
+engine	look process/run-waits.js	0.29	0.31	0	0
+engine	parameterLayout system/signature.js	0.31	0.31	0	0
+engine	stat layers/win32/kernel32/vfs.js	0.31	0.29	0	0
+engine	(anonymous) layers/graphics/opengl/extensions.js	0.31	0.29	0	0
+engine	assembleModules core.js	0.25	0.30	0	0
+engine	laidParts layers/graphics/seam/routines/assemble.js	0.30	0.23	0	0
+engine	openBacked layers/cpu/internal/cork-host.js	0.28	0.29	0	0
+engine	recordNow cork/src/runtime/store.js	0.29	0.24	0	0
+engine	dispatch layers/win32/module.js	0.29	0.16	0	0
+engine	viewOf layers/graphics/gdi/surface.js	0.29	0.29	0	0
+engine	glPolygonMode layers/graphics/opengl/context.js	0.18	0.28	0	0
+engine	putSlot layers/cpu/internal/thunks.js	0.28	0.24	0	0
+engine	registered layers/bridge/module.js	0.28	0.21	0	0
+engine	openTable cellar/src/table.js	0.24	0.28	0	0
+engine	linkedRecords cork/src/runtime/store.js	0.21	0.28	0	0
+engine	LeafNotes cork/src/leaf-notes.js	0.24	0.27	0	0
+engine	tell layers/win32/user32/windows.js	0.27	0.24	0	0
+engine	formTogether cork/src/runtime/store.js	0.22	0.27	0	0
+engine	assemble layers/win32/msvcrt/guest-code.js	0.22	0.27	0	0
+engine	childrenOf layers/win32/user32/windows.js	0.27	0.13	0	0
+engine	onStack layers/graphics/seam/routines/assemble.js	0.26	0.17	0	0
+engine	shapeOfWords cork/src/runtime/cache.js	0.26	0.26	0	0
+engine	moduleKeyOf process/libraries.js	0.19	0.26	0	0
+engine	decodeAt cork/src/decode/decoder.js	0.26	0.12	0	0
+engine	sleepFor cellar/src/bell.js	0.08	0.26	0	0
+engine	lookUpOn cork/src/runtime/store.js	0.25	0.23	0	0
+engine	viewOf cellar/src/reader.js	0.25	0.00	0	0
+engine	form layers/win32/msvcrt/text-forms.js	0.21	0.25	0	0
+engine	measure layers/win32/gdi32/functions.js	0.01	0.25	0	0
+engine	tableRoom cellar/src/keeper.js	0.25	0.25	0	0
+engine	keyFor cork/src/runtime/store.js	0.16	0.25	0	0
+engine	createGlContext layers/graphics/opengl/context.js	0.22	0.25	0	0
+engine	reserve layers/graphics/opengl/objects.js	0.25	0.25	0	0
+engine	hottest cork/src/runtime/candidates.js	0.16	0.25	0	0
+engine	finishBatch cork/src/runtime/publish.js	0.25	0.22	0	0
+engine	regionOfSummary cork/src/runtime/summary.js	0.25	0.19	0	0
+engine	call layers/bridge/internal/callback.js	0.24	0.25	0	0
+engine	buildApp app.js	0.25	0.20	0	0
+engine	trapExport process/system-modules.js	0.24	0.21	0	0
+engine	called layers/graphics/remote/channel.js	0.24	0.21	0	0
+engine	ADVAPI32.dll layers/win32/module.js	0.16	0.24	0	0
+engine	layOut system/x86.js	0.20	0.24	0	0
+engine	arrival process/bundle-mount.js	0.17	0.24	0	0
+engine	imm32 system/x86.js	0.13	0.23	0	0
+engine	glGenTextures layers/graphics/opengl/exports.js	0.20	0.23	0	0
+engine	bytesThatStay cellar/src/keeper.js	0.23	0.22	0	0
+engine	sleepOver cellar/src/bell.js	0.18	0.23	0	0
+engine	onWorkerResults cork/src/runtime/translators.js	0.19	0.23	0	0
+engine	lex layers/graphics/opengl/arb-program.js	0.23	0.22	0	0
+engine	(anonymous) layers/graphics/opengl/context.js	0.22	0.23	0	0
+engine	createGdiFunctions layers/win32/gdi32/functions.js	0.23	0.12	0	0
+engine	materialise layers/loader/internal/synth.js	0.22	0.19	0	0
+engine	unframe cork/src/runtime/record-frame.js	0.18	0.22	0	0
+engine	define layers/graphics/opengl/objects.js	0.22	0.21	0	0
+engine	createOleFunctions layers/win32/ole32/functions.js	0.22	0.19	0	0
+engine	(anonymous) layers/graphics/opengl/commands.js	0.16	0.22	0	0
+engine	(anonymous) layers/win32/lazy-libraries.js	0.16	0.21	0	0
+engine	addFlags cork/src/ir.js	0.21	0.01	0	0
+engine	GetStatus layers/audio/dsound/seam.js	0.21	0.19	0	0
+engine	owe cellar/src/keeper.js	0.21	0.18	0	0
+engine	lately cork/src/runtime/entered.js	0.21	0.10	0	0
+engine	(anonymous) process/unpacker.js	0.12	0.21	0	0
+engine	hand process/unpacker.js	0.21	0.20	0	0
+engine	firstOf cork/src/runtime/first-asked.js	0.21	0.15	0	0
+engine	shape layers/bridge/internal/dispatch.js	0.14	0.20	0	0
+engine	enter layers/bridge/internal/callback.js	0.20	0.16	0	0
+engine	(anonymous) system/layout.js	0.20	0.20	0	0
+engine	frame layers/win32/user32/frame.js	0.20	0.14	0	0
+engine	read system/laid-image.js	0.20	0.16	0	0
+engine	publishLater cork/src/runtime/publish.js	0.16	0.20	0	0
+engine	(anonymous) cork/src/crt-dictionary.js	0.20	0.14	0	0
+engine	clientSize layers/win32/user32/frame.js	0.19	0.20	0	0
+engine	(anonymous) layers/loader/internal/synth.js	0.17	0.20	0	0
+engine	inParallel process/bundle-mount.js	0.19	0.14	0	0
+engine	flagsOf cork/src/runtime/variants.js	0.14	0.19	0	0
+engine	unbroken process/system-modules.js	0.14	0.19	0	0
+engine	imageOf layers/graphics/opengl/context-textures.js	0.18	0.17	0	0
+engine	readHot cellar/src/reader.js	0.02	0.18	0	0
+engine	nameAt layers/loader/internal/pe.js	0.14	0.18	0	0
+engine	unpack process/unpacker.js	0.17	0.18	0	0
+engine	recall cellar/src/reader.js	0.18	0.09	0	0
+engine	send layers/win32/user32/windows.js	0.13	0.18	0	0
+engine	foldName system/text.js	0.18	0.09	0	0
+engine	readOf cork/src/region.js	0.18	0.14	0	0
+engine	placeOf cork/src/runtime/shared-code.js	0.18	0.00	0	0
+engine	next bundle-fetch.js	0.18	0.16	0	0
+engine	guestEntry layers/win32/msvcrt/guest-code.js	0.16	0.18	0	0
+engine	wordsOf system/signature.js	0.18	0.13	0	0
+engine	readFixed cellar/src/link.js	0.17	0.16	0	0
+engine	begin layers/cache/writes.js	0.13	0.17	0	0
+engine	holdLoaderState app.js	0.15	0.17	0	0
+engine	unlessStalled process/bundle-mount.js	0.17	0.13	0	0
+engine	(anonymous) layers/graphics/opengl/glsl-catalog.js	0.17	0.09	0	0
+engine	define system/layout.js	0.17	0.13	0	0
+engine	stringInstruction cork/src/ir.js	0.17	0.01	0	0
+engine	defaultFor layers/win32/user32/windows.js	0.13	0.17	0	0
+engine	findByte layers/memory/internal/accessors.js	0.17	0.16	0	0
+engine	enterRegion cork/src/emit/region.js	0.16	0.13	0	0
+engine	(anonymous) app.js	0.16	0.15	0	0
+engine	stackBytesOf system/signature.js	0.16	0.14	0	0
+engine	claimRun cellar/src/pages.js	0.16	0.15	0	0
+engine	subtractRect layers/win32/gdi32/rects.js	0.15	0.16	0	0
+engine	tick host/pool/pool.js	0.16	0.00	0	0
+engine	windowRect layers/win32/user32/frame.js	0.16	0.16	0	0
+engine	bytesOf layers/graphics/seam/routines/assemble.js	0.16	0.15	0	0
+engine	layoutOf layers/loader/internal/synth.js	0.16	0.16	0	0
+engine	recordOf process/system-modules.js	0.16	0.13	0	0
+engine	joined layers/cache/module.js	0.11	0.16	0	0
+engine	typesAt layers/win32/common/text.js	0.15	0.16	0	0
+engine	keyAt layers/graphics/seam/routines/proof.js	0.12	0.16	0	0
+engine	formatGuid system/guid.js	0.16	0.15	0	0
+engine	huffman cork/src/runtime/record-frame.js	0.13	0.16	0	0
+engine	(anonymous) layers/win32/module.js	0.16	0.14	0	0
+engine	put cellar/src/codec.js	0.16	0.15	0	0
+engine	settleLate layers/bridge/internal/dispatch.js	0.16	0.15	0	0
+engine	compose layers/graphics/gdi/screen.js	0.15	0.14	0	0
+engine	placed system/signature.js	0.15	0.15	0	0
+engine	guestMemory layers/win32/msvcrt/guest-code.js	0.15	0.13	0	0
+engine	signatureAt layers/win32/common/text.js	0.14	0.15	0	0
+engine	takeHomes cellar/src/frames.js	0.10	0.15	0	0
+engine	requireAscii layers/loader/internal/synth.js	0.15	0.13	0	0
+engine	redirect layers/win32/kernel32/actctx.js	0.12	0.15	0	0
+engine	editLines layers/win32/user32/controls.js	0.08	0.14	0	0
+engine	pushClip layers/win32/gdi32/drawing.js	0.14	0.14	0	0
+engine	midPass layers/win32/user32/windows.js	0.14	0.13	0	0
+engine	set cork/src/runtime/entry-table.js	0.07	0.14	0	0
+engine	recorded layers/cpu/internal/store-relay.js	0.11	0.14	0	0
+engine	relinkedElsewhere cork/src/runtime/store.js	0.14	0.09	0	0
+engine	settle layers/win32/user32/manager.js	0.09	0.14	0	0
+engine	propertiesOf layers/win32/kernel32/string-types.js	0.13	0.14	0	0
+engine	(anonymous) cork/src/interp-wasm.bytes.js	0.13	0.14	0	0
+engine	waitFor cellar/src/bell.js	0.14	0.12	0	0
+engine	name system/layout.js	0.13	0.12	0	0
+engine	(anonymous) system/laid-image.js	0.13	0.13	0	0
+engine	openSeqlock cellar/src/seqlock.js	0.13	0.09	0	0
+engine	invalidate layers/win32/user32/paint.js	0.11	0.13	0	0
+engine	(anonymous) layers/graphics/gdi/screen.js	0.10	0.13	0	0
+engine	exportOf process/library-loader.js	0.11	0.13	0	0
+engine	glGenBuffersARB layers/graphics/opengl/exports.js	0.13	0.11	0	0
+engine	glDrawElements layers/graphics/opengl/exports.js	0.07	0.13	0	0
+engine	createWgl layers/graphics/opengl/wgl.js	0.13	0.06	0	0
+engine	createDefaultState layers/graphics/opengl/state.js	0.12	0.13	0	0
+engine	createCorkRuntime cork/src/runtime/runtime.js	0.12	0.13	0	0
+engine	finish cork/src/runtime/cache.js	0.10	0.13	0	0
+engine	lengthOf cork/src/runtime/record-frame.js	0.10	0.13	0	0
+engine	handler layers/win32/kernel32/threading.js	0.12	0.13	0	0
+engine	readSecurityAttributes layers/win32/common/security-attributes.js	0.12	0.13	0	0
+engine	joinHeld cork/src/runtime/modules.js	0.12	0.10	0	0
+engine	addressOfOrdinal layers/loader/internal/synth.js	0.12	0.07	0	0
+engine	takeWrites cork/src/runtime/code-writes.js	0.09	0.12	0	0
+engine	touchedFirst layers/graphics/seam/routines/command.js	0.12	0.09	0	0
+engine	intersectArea layers/win32/gdi32/rects.js	0.12	0.12	0	0
+engine	bytesAt cork/src/runtime/state.js	0.09	0.12	0	0
+engine	next cork/src/runtime/first-rows.js	0.11	0.12	0	0
+engine	observedBytes cork/src/runtime/live-bytes.js	0.12	0.10	0	0
+engine	(anonymous) layers/graphics/d3d10/bc67.js	0.03	0.12	0	0
+engine	hashOf cork/src/runtime/shared-code.js	0.12	0.00	0	0
+engine	build app.js	0.12	0.07	0	0
+engine	dispatch cellar/src/link.js	0.00	0.12	0	0
+engine	parseImports layers/loader/internal/pe.js	0.11	0.12	0	0
+engine	parseGuid system/guid.js	0.06	0.12	0	0
+engine	watchDispatch layers/win32/user32/windows.js	0.12	0.11	0	0
+engine	(anonymous) process/run-waits.js	0.08	0.12	0	0
+engine	compileAsNow cork/src/runtime/first-asked.js	0.08	0.12	0	0
+engine	presentDesktop layers/graphics/module.js	0.12	0.09	0	0
+engine	formationOf cork/src/region.js	0.12	0.10	0	0
+engine	decide host/pool/driver.js	0.12	0.00	0	0
+engine	hashAt cork/src/runtime/cache.js	0.12	0.09	0	0
+engine	boot layers/cpu/module.js	0.11	0.10	0	0
+engine	missed layers/filesystem/internal/bundle/source.js	0.09	0.11	0	0
+engine	unrelocated system/laid-image.js	0.11	0.11	0	0
+engine	readRaised cellar/src/keeper.js	0.10	0.11	0	0
+engine	tell process/line-measure.js	0.11	0.05	0	0
+engine	dwordsOf system/signature.js	0.11	0.08	0	0
+engine	guestExport layers/win32/msvcrt/guest-code.js	0.10	0.11	0	0
+engine	(anonymous) layers/graphics/d3d9/constants.js	0.11	0.09	0	0
+engine	createRegistryFunctions layers/win32/advapi32/functions.js	0.11	0.08	0	0
+engine	(anonymous) core.js	0.10	0.10	0	0
+engine	fetchedAgain layers/win32/kernel32/vfs.js	0.06	0.10	0	0
+engine	(anonymous) layers/graphics/seam/routines/command.js	0.10	0.10	0	0
+engine	(anonymous) layers/loader/internal/image.js	0.10	0.09	0	0
+engine	rectsOf layers/win32/gdi32/regions.js	0.08	0.10	0	0
+engine	forEachSelection layers/win32/gdi32/functions.js	0.10	0.05	0	0
+engine	(anonymous) cellar/src/frames.js	0.09	0.10	0	0
+engine	guestName layers/loader/internal/pe.js	0.10	0.09	0	0
+engine	saveEntries cellar/src/keeper.js	0.10	0.10	0	0
+engine	join cork/src/runtime/state.js	0.10	0.10	0	0
+engine	valueType system/signature.js	0.07	0.10	0	0
+executor 1	(anonymous) cork/src/runtime/relink.js	20.65	0.17	0	0
+executor 1	relinkEnded cork/src/runtime/relink.js	7.08	0.09	0	0
+executor 1	serve layers/cpu/internal/executor.worker.js	6.99	6.48	0	0
+executor 1	(anonymous) cork/src/runtime/summary.js	5.65	4.94	0	0
+executor 1	lately cork/src/runtime/entered.js	4.69	0.00	0	0
+executor 1	bytesAt cork/src/runtime/state.js	3.42	4.50	0	0
+executor 1	keysFrom cork/src/runtime/store.js	4.24	4.22	0	0
+executor 1	nextPortion cork/src/runtime/relink.js	4.13	0.00	0	0
+executor 1	published cork/src/runtime/runtime.js	3.28	3.08	0	0
+executor 1	(no JS caller)	2.51	2.67	0	0
+executor 1	sourcesChanged cork/src/runtime/code-writes.js	2.15	2.37	0	0
+executor 1	relinkStep cork/src/runtime/relink.js	2.36	0.01	0	0
+executor 1	recall cellar/src/reader.js	0.73	2.26	0	0
+executor 1	instantiate cork/src/runtime/modules.js	2.13	2.17	0	0
+executor 1	record layers/cpu/internal/store-relay.js	1.65	1.67	0	0
+executor 1	with cellar/src/reader.js	1.60	0.01	0	0
+executor 1	deliver system/translator-loans.js	1.55	1.47	0	0
+executor 1	applyBuilt cork/src/runtime/publish.js	1.49	1.50	0	0
+executor 1	unpublish cork/src/runtime/regions.js	1.37	1.45	0	0
+executor 1	coverKeys cork/src/runtime/translators.js	1.37	1.42	0	0
+executor 1	enterAbove cork/src/runtime/runtime.js	1.17	1.27	0	0
+executor 1	fileNameOf layers/cpu/internal/translation-store.js	1.22	1.26	0	0
+executor 1	onWorkerResults cork/src/runtime/translators.js	0.97	1.07	0	0
+executor 1	formOn cork/src/runtime/forming.js	1.00	1.06	0	0
+executor 1	(anonymous) cork/src/runtime/cache.js	1.04	0.87	0	0
+executor 1	marksOf cork/src/runtime/entered.js	0.96	1.02	0	0
+executor 1	candidateKey cork/src/runtime/store.js	0.89	0.96	0	0
+executor 1	answeredNow cork/src/runtime/store.js	0.93	0.83	0	0
+executor 1	call cellar/src/link.js	0.92	0.83	0	0
+executor 1	heldWhole cork/src/runtime/publish.js	0.90	0.84	0	0
+executor 1	liveOf cork/src/runtime/relink.js	0.86	0.01	0	0
+executor 1	firstOf cork/src/runtime/first-asked.js	0.81	0.77	0	0
+executor 1	regionOfSummary cork/src/runtime/summary.js	0.80	0.68	0	0
+executor 1	(anonymous) cork/src/runtime/store.js	0.80	0.73	0	0
+executor 1	exchangeLocked cork/src/interp.js	0.76	0.01	0	0
+executor 1	finishBatch cork/src/runtime/publish.js	0.69	0.57	0	0
+executor 1	extendRun cork/src/interp.js	0.68	0.45	0	0
+executor 1	keyOfWords cork/src/runtime/cache.js	0.64	0.59	0	0
+executor 1	bringBack cork/src/runtime/relink.js	0.62	0.59	0	0
+executor 1	(anonymous) cork/src/runtime/batch-rooms.js	0.51	0.62	0	0
+executor 1	nextTurn cellar/src/bell.js	0.61	0.32	0	0
+executor 1	publishLater cork/src/runtime/publish.js	0.59	0.59	0	0
+executor 1	keepBuilt cork/src/runtime/publish.js	0.46	0.57	0	0
+executor 1	sendBlocks cork/src/runtime/store.js	0.57	0.00	0	0
+executor 1	stringInstruction cork/src/ir.js	0.56	0.02	0	0
+executor 1	storedOf cork/src/runtime/store.js	0.53	0.56	0	0
+executor 1	inflated layers/cpu/internal/store-relay.js	0.46	0.56	0	0
+executor 1	foldHeat cork/src/runtime/relink.js	0.56	0.00	0	0
+executor 1	(anonymous) layers/cpu/internal/translation-store.js	0.44	0.55	0	0
+executor 1	askFlat cork/src/runtime/variants.js	0.01	0.48	0	0
+executor 1	unpackRegion cork/src/runtime/cache.js	0.46	0.47	0	0
+executor 1	readOf cork/src/region.js	0.44	0.47	0	0
+executor 1	finish cork/src/runtime/cache.js	0.46	0.45	0	0
+executor 1	writeRoom layers/cpu/internal/store-relay.js	0.45	0.45	0	0
+executor 1	set cork/src/runtime/row-list.js	0.41	0.45	0	0
+executor 1	set cork/src/runtime/entry-table.js	0.44	0.35	0	0
+executor 1	joinHeld cork/src/runtime/modules.js	0.43	0.35	0	0
+executor 1	formationOf cork/src/region.js	0.43	0.27	0	0
+executor 1	pagesFor cork/src/runtime/relink.js	0.40	0.41	0	0
+executor 1	next cork/src/runtime/first-rows.js	0.41	0.33	0	0
+executor 1	flagsOf cork/src/runtime/variants.js	0.39	0.41	0	0
+executor 1	add cork/src/runtime/holders.js	0.40	0.39	0	0
+executor 1	pagesBy cork/src/runtime/region-words.js	0.39	0.30	0	0
+executor 1	put cellar/src/codec.js	0.38	0.33	0	0
+executor 1	compileAsNow cork/src/runtime/first-asked.js	0.37	0.36	0	0
+executor 1	shapeOfWords cork/src/runtime/cache.js	0.36	0.34	0	0
+executor 1	lookUpLater cork/src/runtime/store.js	0.36	0.36	0	0
+executor 1	readUntil cork/src/runtime/batch-rooms.js	0.35	0.31	0	0
+executor 1	compileFast cork/src/fast.js	0.35	0.33	0	0
+executor 1	sendCall cellar/src/link.js	0.27	0.32	0	0
+executor 1	bytesKept cellar/src/bytes.js	0.32	0.21	0	0
+executor 1	anyRuns cork/src/runtime/relink.js	0.00	0.32	0	0
+executor 1	addFlags cork/src/ir.js	0.32	0.03	0	0
+executor 1	formed cork/src/runtime/image-scans.js	0.30	0.28	0	0
+executor 1	keyFor cork/src/runtime/store.js	0.23	0.30	0	0
+executor 1	warmed layers/cpu/internal/store-relay.js	0.29	0.19	0	0
+executor 1	formPending layers/cpu/internal/cork-host.js	0.29	0.08	0	0
+executor 1	hottest cork/src/runtime/candidates.js	0.28	0.28	0	0
+executor 1	handle cellar/src/link.js	0.26	0.28	0	0
+executor 1	decodeAt cork/src/decode/decoder.js	0.27	0.26	0	0
+executor 1	postBatch cork/src/runtime/translators.js	0.27	0.22	0	0
+executor 1	text cork/src/runtime/module-bytes.js	0.25	0.27	0	0
+executor 1	granules cork/src/runtime/region-facts.js	0.26	0.20	0	0
+executor 1	askOf cork/src/runtime/first-asked.js	0.23	0.26	0	0
+executor 1	sendNext cork/src/runtime/forming.js	0.26	0.25	0	0
+executor 1	relinkOne cork/src/runtime/publish.js	0.26	0.12	0	0
+executor 1	formedApart cork/src/runtime/first-asked.js	0.22	0.25	0	0
+executor 1	sendNow cellar/src/link.js	0.25	0.25	0	0
+executor 1	fetchedLater cork/src/runtime/store.js	0.25	0.22	0	0
+executor 1	publishBatch cork/src/runtime/publish.js	0.23	0.24	0	0
+executor 1	lookUp cellar/src/reader.js	0.24	0.16	0	0
+executor 1	placeOf cork/src/runtime/shared-code.js	0.24	0.00	0	0
+executor 1	cutModule cork/src/runtime/cut-module.js	0.24	0.17	0	0
+executor 1	writeText cellar/src/text.js	0.23	0.24	0	0
+executor 1	(anonymous) cork/src/runtime/cut-module.js	0.24	0.20	0	0
+executor 1	runSliceInside layers/cpu/internal/cork-host.js	0.01	0.24	0	0
+executor 1	compiledFirst cork/src/runtime/publish.js	0.23	0.20	0	0
+executor 1	asIs cork/src/runtime/record-frame.js	0.23	0.21	0	0
+executor 1	framing cork/src/runtime/record-frame.js	0.23	0.13	0	0
+executor 1	translateStep cork/src/runtime/forming.js	0.23	0.22	0	0
+executor 1	take cork/src/runtime/first-asked.js	0.23	0.18	0	0
+executor 1	precisionJob cork/src/runtime/variants.js	0.22	0.17	0	0
+executor 1	fetchCandidate cork/src/runtime/store.js	0.13	0.21	0	0
+executor 1	addCallees cork/src/runtime/relink.js	0.21	0.16	0	0
+executor 1	store.warm layers/cpu/internal/store-relay.js	0.21	0.17	0	0
+executor 1	waveBegins cork/src/runtime/relink.js	0.20	0.16	0	0
+executor 1	lend cork/src/runtime/batch-rooms.js	0.20	0.19	0	0
+executor 1	reformStep cork/src/runtime/relink.js	0.20	0.18	0	0
+executor 1	readAnswer cork/src/runtime/batch-record.js	0.20	0.15	0	0
+executor 1	writeRequest cork/src/runtime/batch-record.js	0.19	0.18	0	0
+executor 1	section cork/src/runtime/cut-module.js	0.13	0.19	0	0
+executor 1	(anonymous) cork/src/crt-dictionary.js	0.16	0.18	0	0
+executor 1	without cork/src/runtime/publish.js	0.18	0.12	0	0
+executor 1	(anonymous) cork/src/runtime/translators.js	0.13	0.18	0	0
+executor 1	giveCallees cork/src/runtime/relink.js	0.16	0.18	0	0
+executor 1	claimRun cellar/src/pages.js	0.08	0.17	0	0
+executor 1	compiledAhead cork/src/runtime/translators.js	0.17	0.10	0	0
+executor 1	taken layers/cpu/internal/store-relay.js	0.11	0.16	0	0
+executor 1	leaveHeld cork/src/runtime/modules.js	0.13	0.16	0	0
+executor 1	exitRecord cork/src/region.js	0.10	0.16	0	0
+executor 1	linkedRecords cork/src/runtime/store.js	0.15	0.12	0	0
+executor 1	publishCompiled cork/src/runtime/publish.js	0.15	0.10	0	0
+executor 1	layoutId cork/src/runtime/layout.js	0.13	0.15	0	0
+executor 1	recordBefore cork/src/runtime/store.js	0.13	0.14	0	0
+executor 1	again cork/src/runtime/publish.js	0.14	0.10	0	0
+executor 1	join cork/src/runtime/state.js	0.14	0.12	0	0
+executor 1	addresses cork/src/runtime/first-rows.js	0.14	0.09	0	0
+executor 1	recordOf cork/src/runtime/store.js	0.12	0.14	0	0
+executor 1	guestBytes cork/src/runtime/state.js	0.14	0.13	0	0
+executor 1	memoryOperand cork/src/decode/decoder.js	0.07	0.14	0	0
+executor 1	evictCold cork/src/runtime/modules.js	0.10	0.13	0	0
+executor 1	LeafNotes cork/src/leaf-notes.js	0.13	0.08	0	0
+executor 1	hashOf cork/src/runtime/shared-code.js	0.13	0.00	0	0
+executor 1	countExtents cork/src/runtime/regions.js	0.13	0.12	0	0
+executor 1	byModule cork/src/runtime/relink.js	0.12	0.13	0	0
+executor 1	trackTables cork/src/emit/x87.js	0.06	0.13	0	0
+executor 1	endJobs cork/src/runtime/first-rows.js	0.13	0.03	0	0
+executor 1	remember cellar/src/reader.js	0.12	0.12	0	0
+executor 1	bindFunction cork/src/runtime/modules.js	0.12	0.12	0	0
+executor 1	compileOn cork/src/runtime/publish.js	0.08	0.12	0	0
+executor 1	observedBytes cork/src/runtime/live-bytes.js	0.12	0.10	0	0
+executor 1	set cork/src/runtime/weak-instances.js	0.07	0.12	0	0
+executor 1	noteUnformed cork/src/runtime/relink.js	0.06	0.12	0	0
+executor 1	formed cork/src/helpers.js	0.10	0.12	0	0
+executor 1	crtOf cork/src/runtime/summary.js	0.12	0.12	0	0
+executor 1	tableAt cork/src/runtime/region-words.js	0.12	0.10	0	0
+executor 1	readMarks cork/src/runtime/modules.js	0.12	0.07	0	0
+executor 1	hashAt cork/src/runtime/cache.js	0.12	0.10	0	0
+executor 1	giveBack cork/src/runtime/batch-rooms.js	0.12	0.09	0	0
+executor 1	keepBatch cork/src/runtime/modules.js	0.11	0.01	0	0
+executor 1	cameBack cork/src/runtime/gone-regions.js	0.11	0.09	0	0
+executor 1	topologyOf cork/src/cpuid.js	0.11	0.08	0	0
+executor 1	add cork/src/runtime/entries.js	0.11	0.09	0	0
+executor 1	requestRecords cork/src/runtime/store.js	0.09	0.10	0	0
+executor 1	whenCollected cork/src/runtime/collected.js	0.06	0.10	0	0
+graphics	(no JS caller)	2.51	2.80	0	0
+graphics	texImage layers/graphics/opengl/context-textures.js	1.27	1.33	0	0
+graphics	hold layers/cache/scratch.js	0.59	0.71	0	0
+graphics	createTextureObject layers/graphics/opengl/objects.js	0.69	0.60	0	0
+graphics	settle layers/graphics/opengl/gpu.js	0.63	0.65	0	0
+graphics	createTexture layers/graphics/webgpu/internal/fake-device.fixture.js	0.60	0.63	0	0
+graphics	scope.createSurface layers/graphics/webgpu/internal/scope.js	0.51	0.61	0	0
+graphics	set layers/graphics/opengl/objects.js	0.48	0.55	0	0
+graphics	goOn layers/graphics/remote/ring.js	0.43	0.48	0	0
+graphics	textureFor layers/graphics/opengl/gpu.js	0.41	0.46	0	0
+graphics	window layers/graphics/remote/in-place.js	0.46	0.42	0	0
+graphics	lookAsync cellar/src/bell.js	0.38	0.45	0	0
+graphics	markDirty layers/graphics/opengl/context-textures.js	0.44	0.45	0	0
+graphics	uploadDirty layers/graphics/opengl/gpu.js	0.37	0.43	0	0
+graphics	newDraw layers/graphics/opengl/gpu.js	0.37	0.25	0	0
+graphics	createSurface layers/graphics/webgpu/backend.js	0.37	0.24	0	0
+graphics	(anonymous) layers/graphics/opengl/extensions.js	0.33	0.31	0	0
+graphics	HeldRoom layers/cache/scratch.js	0.27	0.32	0	0
+graphics	lex layers/graphics/opengl/arb-program.js	0.31	0.30	0	0
+graphics	glPolygonMode layers/graphics/opengl/context.js	0.13	0.29	0	0
+graphics	nextTurn cellar/src/bell.js	0.27	0.29	0	0
+graphics	reserve layers/graphics/opengl/objects.js	0.26	0.28	0	0
+graphics	createGlContext layers/graphics/opengl/context.js	0.28	0.16	0	0
+graphics	sleptAsync cellar/src/bell.js	0.23	0.26	0	0
+graphics	surfaceOver layers/graphics/webgpu/backend.js	0.24	0.25	0	0
+graphics	collectNeeds layers/graphics/opengl/arb-wgsl.js	0.25	0.20	0	0
+graphics	woken cellar/src/bell.js	0.20	0.23	0	0
+graphics	object layers/graphics/webgpu/internal/fake-device.fixture.js	0.22	0.22	0	0
+graphics	imageOf layers/graphics/opengl/context-textures.js	0.20	0.22	0	0
+graphics	createBindGroup layers/graphics/webgpu/internal/fake-device.fixture.js	0.21	0.21	0	0
+graphics	(anonymous) layers/graphics/opengl/commands.js	0.18	0.20	0	0
+graphics	createBuffer layers/graphics/webgpu/internal/fake-device.fixture.js	0.14	0.20	0	0
+graphics	sizeRefusal layers/graphics/webgpu/internal/fake-device.fixture.js	0.20	0.16	0	0
+graphics	unpackImage layers/graphics/opengl/texture.js	0.14	0.18	0	0
+graphics	(anonymous) layers/graphics/opengl/context.js	0.16	0.18	0	0
+graphics	(anonymous) layers/graphics/webgpu/internal/bindings.js	0.17	0.07	0	0
+graphics	rowOf layers/graphics/opengl/texture.js	0.11	0.17	0	0
+graphics	(anonymous) layers/graphics/opengl/glsl-catalog.js	0.11	0.16	0	0
+graphics	get layers/graphics/webgpu/internal/bindings.js	0.15	0.16	0	0
+graphics	texture.createView layers/graphics/webgpu/internal/fake-device.fixture.js	0.16	0.16	0	0
+graphics	madeSampler layers/graphics/opengl/gpu.js	0.13	0.16	0	0
+graphics	uniformReads layers/graphics/opengl/wgsl.js	0.15	0.11	0	0
+graphics	newBufferRecord layers/graphics/opengl/gpu.js	0.09	0.15	0	0
+graphics	drawKey layers/graphics/opengl/wgsl.js	0.09	0.15	0	0
+graphics	#allocate layers/graphics/webgpu/internal/buffers.js	0.06	0.14	0	0
+graphics	(anonymous) layers/graphics/opengl/arb-wgsl.js	0.14	0.13	0	0
+graphics	createDefaultState layers/graphics/opengl/state.js	0.12	0.14	0	0
+graphics	define layers/graphics/opengl/objects.js	0.13	0.14	0	0
+graphics	hold layers/cache/module.js	0.13	0.11	0	0
+graphics	createDynamicBuffer layers/graphics/webgpu/internal/buffers.js	0.08	0.13	0	0
+graphics	(anonymous) system/signature.js	0.06	0.13	0	0
+graphics	record layers/graphics/opengl/gpu.js	0.13	0.10	0	0
+graphics	textureRefusal layers/graphics/webgpu/internal/fake-device.fixture.js	0.13	0.11	0	0
+graphics	askedOf layers/graphics/opengl/gpu.js	0.13	0.12	0	0
+graphics	(anonymous) layers/graphics/opengl/wgsl.js	0.08	0.12	0	0
+graphics	addProofs layers/graphics/opengl/commands.js	0.05	0.12	0	0
+graphics	sleepOver cellar/src/bell.js	0.12	0.10	0	0
+graphics	createDynamicBuffer layers/graphics/webgpu/backend.js	0.11	0.11	0	0
+graphics	sided layers/graphics/opengl/wgsl.js	0.09	0.10	0	0
+graphics	(anonymous) layers/graphics/webgpu/backend.js	0.10	0.09	0	0
+translator	clear cork/src/emit/region.js	39.86	0.38	0	0
+translator	compileFunctions cork/src/runtime/compiled-ahead.js	9.26	9.66	0	0
+translator	stackRunLength cork/src/emit/integer.js	5.80	4.52	0	0
+translator	freezeKill cork/src/emit/region.js	5.66	0.01	0	0
+translator	emitBlockCode cork/src/emit/region.js	5.45	0.16	0	0
+translator	wordsAt cork/src/emit/workspace.js	4.47	4.41	0	0
+translator	trackTables cork/src/emit/x87.js	4.09	4.36	0	0
+translator	decodeAt cork/src/decode/decoder.js	3.80	4.25	0	0
+translator	emit cork/src/emit/region.js	3.42	3.95	0	0
+translator	emitBlock cork/src/emit/region.js	3.47	0.02	0	0
+translator	take cork/src/region.js	3.46	3.43	0	0
+translator	take cork/src/emit/region.js	3.37	0.01	0	0
+translator	receive cork/src/runtime/translator.worker.js	3.14	2.82	0	0
+translator	exitRecord cork/src/region.js	2.40	2.61	0	0
+translator	(no JS caller)	2.59	2.32	0	0
+translator	read cork/src/region.js	2.28	2.38	0	0
+translator	bytesAt cork/src/emit/workspace.js	2.11	2.20	0	0
+translator	returnsOf cork/src/region.js	1.73	1.96	0	0
+translator	formed cork/src/helpers.js	1.67	1.88	0	0
+translator	thunkCall cork/src/region.js	1.84	1.78	0	0
+translator	run cork/src/region.js	1.84	1.82	0	0
+translator	openSegment cork/src/emit/region.js	1.77	0.01	0	0
+translator	#list cork/src/runtime/batch-rows.js	1.43	1.63	0	0
+translator	exitOf cork/src/region.js	1.62	1.22	0	0
+translator	viewsAt cork/src/runtime/held-reader.js	1.44	1.44	0	0
+translator	emit cork/src/runtime/emit-built.js	1.40	1.30	0	0
+translator	hashBlocks cork/src/region.js	1.31	1.39	0	0
+translator	layout cork/src/wasm/encoder.js	1.36	1.20	0	0
+translator	wordTable cork/src/emit/workspace.js	1.36	1.32	0	0
+translator	loadFlags cork/src/emit/memory.js	1.28	1.33	0	0
+translator	formAgain cork/src/runtime/first-form.js	1.22	1.23	0	0
+translator	withFormed cork/src/runtime/translator.worker.js	0.95	1.16	0	0
+translator	helperInstructions cork/src/helpers.js	0.90	1.07	0	0
+translator	writeFirsts cork/src/runtime/first-rows.js	1.06	1.01	0	0
+translator	rejoinAt cork/src/emit/region.js	1.05	0.84	0	0
+translator	prepareModule cork/src/emit/region.js	1.01	1.02	0	0
+translator	firstCallsOf cork/src/runtime/compiled-ahead.js	0.92	1.01	0	0
+translator	bufferOf cork/src/wasm/encoder.js	0.87	1.00	0	0
+translator	declarations cork/src/wasm/encoder.js	0.85	1.00	0	0
+translator	memory32 cork/src/decode/decoder.js	0.89	0.96	0	0
+translator	copy cork/src/region.js	0.81	0.96	0	0
+translator	keepCalled cork/src/wasm/encoder.js	0.93	0.90	0	0
+translator	inlineReturns cork/src/region.js	0.80	0.91	0	0
+translator	emitGroupChecks cork/src/emit/memory.js	0.82	0.91	0	0
+translator	RegionEmitter cork/src/emit/region.js	0.90	0.84	0	0
+translator	grow cork/src/wasm/encoder.js	0.68	0.84	0	0
+translator	planStack cork/src/emit/x87.js	0.81	0.69	0	0
+translator	labelsOf cork/src/emit/region.js	0.75	0.71	0	0
+translator	relinkBatch cork/src/runtime/emit-built.js	0.73	0.64	0	0
+translator	stopsOf cork/src/runtime/translated-once.js	0.67	0.73	0	0
+translator	localWords cork/src/wasm/encoder.js	0.65	0.72	0	0
+translator	keyOfWords cork/src/runtime/cache.js	0.72	0.60	0	0
+translator	inOrder cork/src/emit/region.js	0.71	0.71	0	0
+translator	open cork/src/runtime/module-functions.js	0.62	0.71	0	0
+translator	traps cork/src/runtime/compiled-ahead.js	0.70	0.54	0	0
+translator	emitJobs cork/src/runtime/emit-built.js	0.53	0.69	0	0
+translator	successorTable cork/src/emit/x87.js	0.58	0.69	0	0
+translator	begin cork/src/runtime/first-batch.js	0.56	0.69	0	0
+translator	inRange cork/src/emit/bases.js	0.52	0.67	0	0
+translator	bulkString cork/src/emit/integer.js	0.54	0.64	0	0
+translator	writtenOnEntry cork/src/emit/region.js	0.64	0.01	0	0
+translator	stored cork/src/wasm/encoder.js	0.60	0.64	0	0
+translator	stringInstruction cork/src/emit/integer.js	0.63	0.51	0	0
+translator	summarise cork/src/runtime/summary.js	0.48	0.62	0	0
+translator	shapeCut cork/src/emit/region.js	0.60	0.53	0	0
+translator	bulkTurn cork/src/emit/integer.js	0.59	0.54	0	0
+translator	(anonymous) cork/src/helpers.js	0.50	0.59	0	0
+translator	#pairs cork/src/runtime/batch-rows.js	0.49	0.59	0	0
+translator	defined cork/src/wasm/encoder.js	0.43	0.58	0	0
+translator	split cork/src/region.js	0.43	0.58	0	0
+translator	doublesAt cork/src/emit/workspace.js	0.52	0.57	0	0
+translator	addResume cork/src/emit/region.js	0.57	0.44	0	0
+translator	keep cork/src/region.js	0.47	0.54	0	0
+translator	formedWith cork/src/region.js	0.48	0.54	0	0
+translator	(anonymous) cork/src/runtime/translator.worker.js	0.46	0.52	0	0
+translator	helperExtent cork/src/helpers.js	0.39	0.52	0	0
+translator	inflateRaw cork/src/runtime/record-frame.js	0.44	0.49	0	0
+translator	loadAt cork/src/wasm/encoder.js	0.40	0.47	0	0
+translator	place cork/src/wasm/encoder.js	0.44	0.47	0	0
+translator	standIn cork/src/runtime/compiled-ahead.js	0.43	0.47	0	0
+translator	global cork/src/wasm/encoder.js	0.45	0.46	0	0
+translator	goesOn cork/src/region.js	0.46	0.40	0	0
+translator	instructionFacts cork/src/emit/x87.js	0.44	0.39	0	0
+translator	loops cork/src/runtime/translated-once.js	0.32	0.44	0	0
+translator	shortString cork/src/emit/integer.js	0.44	0.43	0	0
+translator	uniteInto cork/src/region.js	0.43	0.37	0	0
+translator	mathImports cork/src/emit/region.js	0.29	0.43	0	0
+translator	headsOf cork/src/emit/region.js	0.40	0.43	0	0
+translator	addGuestCall cork/src/emit/calls.js	0.42	0.35	0	0
+translator	finishModule cork/src/emit/region.js	0.35	0.42	0	0
+translator	formFirst cork/src/runtime/first-form.js	0.40	0.42	0	0
+translator	switchTable cork/src/region.js	0.41	0.41	0	0
+translator	(anonymous) cork/src/crt-dictionary.js	0.41	0.29	0	0
+translator	planPrecision cork/src/emit/x87.js	0.38	0.40	0	0
+translator	readRequest cork/src/runtime/batch-record.js	0.31	0.40	0	0
+translator	keep cork/src/runtime/first-batch.js	0.34	0.40	0	0
+translator	helpersOf cork/src/region.js	0.36	0.40	0	0
+translator	localSet cork/src/wasm/local-set.js	0.38	0.17	0	0
+translator	(anonymous) cork/src/runtime/first-rows.js	0.32	0.37	0	0
+translator	lists cork/src/emit/edges.js	0.36	0.33	0	0
+translator	contextKey cork/src/runtime/emit-built.js	0.26	0.36	0	0
+translator	itemsOf cork/src/emit/region.js	0.36	0.26	0	0
+translator	emitPairedRange cork/src/emit/region.js	0.32	0.36	0	0
+translator	createLiveBytes cork/src/runtime/live-bytes.js	0.32	0.36	0	0
+translator	expand cork/src/region.js	0.36	0.31	0	0
+translator	tooSmallFor cork/src/runtime/translated-once.js	0.35	0.32	0	0
+translator	leadOf cork/src/emit/memory.js	0.35	0.35	0	0
+translator	lastingI32Table cork/src/emit/workspace.js	0.34	0.11	0	0
+translator	describeAccesses cork/src/emit/memory.js	0.25	0.32	0	0
+translator	draft cork/src/wasm/encoder.js	0.29	0.31	0	0
+translator	Walk cork/src/runtime/translated-once.js	0.31	0.20	0	0
+translator	stackRun cork/src/emit/integer.js	0.25	0.31	0	0
+translator	toBytes cork/src/wasm/encoder.js	0.30	0.20	0	0
+translator	planLoop cork/src/emit/memory.js	0.30	0.26	0	0
+translator	put cork/src/runtime/module-functions.js	0.29	0.22	0	0
+translator	emitInstruction cork/src/emit/integer.js	0.28	0.26	0	0
+translator	(anonymous) cork/src/runtime/compiled-ahead.js	0.28	0.18	0	0
+translator	form cork/src/runtime/first-batch.js	0.27	0.27	0	0
+translator	createClaims cork/src/runtime/claims.js	0.21	0.26	0	0
+translator	copied cork/src/region.js	0.26	0.21	0	0
+translator	nameFunction cork/src/wasm/encoder.js	0.19	0.25	0	0
+translator	giveBack cork/src/emit/region.js	0.24	0.16	0	0
+translator	unpackRegion cork/src/runtime/cache.js	0.24	0.18	0	0
+translator	transferOf cork/src/runtime/batch-record.js	0.21	0.24	0	0
+translator	(anonymous) cork/src/decode/table.js	0.19	0.24	0	0
+translator	controlId cork/src/emit/region.js	0.23	0.11	0	0
+translator	DecodeSlot cork/src/decode/decoder.js	0.23	0.21	0	0
+translator	prologue cork/src/emit/region.js	0.22	0.23	0	0
+translator	shapedBlocks cork/src/emit/region.js	0.22	0.16	0	0
+translator	text cork/src/runtime/module-bytes.js	0.22	0.13	0	0
+translator	dropViews cork/src/emit/workspace.js	0.22	0.01	0	0
+translator	run cork/src/emit/integer.js	0.22	0.20	0	0
+translator	pageFlagsAt cork/src/emit/bases.js	0.22	0.16	0	0
+translator	i32Table cork/src/emit/workspace.js	0.14	0.21	0	0
+translator	naturalLoops cork/src/emit/region.js	0.21	0.17	0	0
+translator	shapeOfWords cork/src/runtime/cache.js	0.18	0.21	0	0
+translator	room cork/src/emit/integer.js	0.21	0.12	0	0
+translator	compileHere cork/src/runtime/translator.worker.js	0.20	0.17	0	0
+translator	take cork/src/runtime/batch-rooms.js	0.20	0.18	0	0
+translator	hintsOf cork/src/runtime/module-functions.js	0.19	0.20	0	0
+translator	writeCarried cork/src/emit/region.js	0.20	0.20	0	0
+translator	structureOf cork/src/emit/region.js	0.16	0.19	0	0
+translator	flatLayout cork/src/runtime/layout.js	0.14	0.19	0	0
+translator	withBlocks cork/src/region.js	0.19	0.16	0	0
+translator	useImports cork/src/wasm/encoder.js	0.17	0.18	0	0
+translator	reserveFunction cork/src/wasm/encoder.js	0.17	0.18	0	0
+translator	sectionsOf cork/src/runtime/module-bytes.js	0.16	0.18	0	0
+translator	writeAnswer cork/src/runtime/batch-record.js	0.18	0.15	0	0
+translator	readJobs cork/src/runtime/first-rows.js	0.06	0.17	0	0
+translator	dispatchTable cork/src/emit/region.js	0.17	0.17	0	0
+translator	leaveFor cork/src/emit/region.js	0.17	0.13	0	0
+translator	emitCopies cork/src/emit/region.js	0.17	0.17	0	0
+translator	tableOf cork/src/region.js	0.17	0.15	0	0
+translator	beginStream cork/src/emit/memory.js	0.16	0.15	0	0
+translator	ModuleBuilder cork/src/wasm/encoder.js	0.16	0.12	0	0
+translator	letsFrameGo cork/src/emit/region.js	0.14	0.16	0	0
+translator	formed cork/src/runtime/first-batch.js	0.16	0.14	0	0
+translator	entry cork/src/crt-dictionary.js	0.15	0.12	0	0
+translator	storedOf cork/src/emit/region.js	0.14	0.15	0	0
+translator	owedInto cork/src/emit/low-bytes.js	0.15	0.12	0	0
+translator	push cork/src/emit/integer.js	0.15	0.01	0	0
+translator	regionOf cork/src/runtime/compiled-ahead.js	0.10	0.15	0	0
+translator	same cork/src/runtime/stored-functions.js	0.12	0.15	0	0
+translator	controlName cork/src/emit/region.js	0.15	0.08	0	0
+translator	exitTails cork/src/emit/region.js	0.13	0.14	0	0
+translator	observedBytes cork/src/runtime/live-bytes.js	0.12	0.14	0	0
+translator	I cork/src/decode/table.js	0.14	0.09	0	0
+translator	emitStreamWindow cork/src/emit/memory.js	0.14	0.13	0	0
+translator	leafOf cork/src/region.js	0.14	0.13	0	0
+translator	formRegion cork/src/region.js	0.09	0.14	0	0
+translator	(anonymous) cork/src/decode/decoder.js	0.12	0.13	0	0
+translator	resolveRm cork/src/decode/decoder.js	0.13	0.09	0	0
+translator	addCallee cork/src/runtime/first-batch.js	0.13	0.11	0	0
+translator	emitEntryTests cork/src/emit/region.js	0.13	0.01	0	0
+translator	memoryOperand cork/src/decode/decoder.js	0.13	0.12	0	0
+translator	finish cork/src/runtime/cache.js	0.12	0.13	0	0
+translator	add cork/src/emit/memory.js	0.08	0.13	0	0
+translator	giveBack cork/src/emit/memory.js	0.13	0.02	0	0
+translator	end cork/src/runtime/first-batch.js	0.11	0.13	0	0
+translator	hashAt cork/src/runtime/cache.js	0.13	0.11	0	0
+translator	encode cork/src/wasm/encoder.js	0.12	0.09	0	0
+translator	unframe cork/src/runtime/record-frame.js	0.09	0.12	0	0
+translator	analyseX87 cork/src/emit/x87.js	0.12	0.09	0	0
+translator	piecesOf cork/src/runtime/batch-rooms.js	0.12	0.06	0	0
+translator	noteHints cork/src/wasm/encoder.js	0.12	0.09	0	0
+translator	emitForm cork/src/emit/simd.js	0.09	0.12	0	0
+translator	emptyPlaces cork/src/kept-list.js	0.00	0.12	0	0
+translator	clear cork/src/kept-list.js	0.09	0.12	0	0
+translator	byLabel cork/src/emit/region.js	0.12	0.09	0	0
+translator	newPlan cork/src/decode/decoder.js	0.10	0.12	0	0
+translator	end cork/src/runtime/batch-rows.js	0.09	0.12	0	0
+translator	framing cork/src/runtime/record-frame.js	0.04	0.12	0	0
+translator	sites cork/src/runtime/first-rows.js	0.05	0.12	0	0
+translator	moduleDigest cork/src/runtime/cache.js	0.09	0.11	0	0
+translator	readNumbers cork/src/runtime/batch-record.js	0.11	0.10	0	0
+translator	sampleWaiting cork/src/emit/calls.js	0.07	0.11	0	0
+translator	load cork/src/wasm/encoder.js	0.11	0.06	0	0
+translator	entries cork/src/wasm/encoder.js	0.08	0.11	0	0
+translator	emitX87 cork/src/emit/x87.js	0.11	0.10	0	0
+translator	effect cork/src/emit/memory.js	0.10	0.11	0	0
+translator	addBlock cork/src/region.js	0.09	0.10	0	0
+translator	createReader cellar/src/reader.js	0.10	0.04	0	0
+translator	importedAt cork/src/runtime/module-bytes.js	0.04	0.10	0	0
+translator	renumbered cork/src/runtime/module-functions.js	0.10	0.10	0	0
+translator	noStops cork/src/runtime/first-batch.js	0.10	0.07	0	0
+translator	createHeldReader cork/src/runtime/held-reader.js	0.10	0.10	0	0
