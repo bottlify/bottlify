@@ -1,0 +1,578 @@
+# eef5c24fa (cloud/zero 17:16), Cellar a35864f, Doom 3 straight to demo_mc_underground, headless Chrome, --as-shipped --heap-only --js-flags=--no-turbolev, a fake GPU; the engine's worker alone; one run each; sample 32 KB. Load: from the start until play. Play: 60 s from second 130, 2,983 frames.
+zone	function	file:line	load: objects MB	load: numbers MB	play: objects MB a minute	play: numbers MB a minute	asked by	built-ins that made it
+the machine itself	(no JS c	(none):	8.25	0.25	0.25	0.22		(BYTECODE_COMPILER) (V8 API) (PARSER) (IDLE) __bottlifyAnchor__ (native) (JS)
+files	next	core/bundle-fetch.js:124	7.60	0.63	0.00	0.00	pour	(native) Uint8Array
+executors	warm	core/layers/cpu/internal/translation-store.js:547	4.69	0.03	0.00	0.03	warm	toString
+files	handPart	core/layers/filesystem/internal/bundle/source.js:183	4.44	0.09	0.00	0.00	readHot	subarray
+translator	keyOfWords	cork/src/runtime/cache.js:425	4.19	0.00	0.00	0.00	get	next fromCharCode slice values
+executors	warm	core/layers/cpu/internal/store-relay.js:160	3.60	0.00	0.00	0.00	dispatch	
+Cellar 2	readText	cellar/src/text.js:102	3.22	0.00	0.00	0.00	take	fromCharCode
+translator	applyBuilt	cork/src/runtime/publish.js:147	3.08	0.19	0.00	0.00	place	add next Set push values set delete
+Windows	place	core/layers/win32/kernel32/heap.js:1070	3.01	0.91	0.00	0.00	handler	set splice
+translator	sortedCopy	cork/src/runtime/stored-blocks.js:92	2.91	0.00	0.00	0.00	fromMap	subarray next sort from
+translator	regionOfSummary	cork/src/runtime/summary.js:516	2.88	0.34	0.00	0.00	(anonymous)	slice next values push
+Cellar 1	with	cellar/src/reader.js:1536	2.85	0.00	0.00	0.00	lookup	get
+executors	fileNameOf	core/layers/cpu/internal/translation-store.js:903	2.85	0.84	0.00	0.00	lookup	toString padStart imul
+page (test harness, no product)	presentFrame	sandbox/test/page/game/harness.js:1097	0.22	0.00	2.30	0.19	presentTo	next values
+Cellar 1	settleWhen	cellar/src/link.js:2676	2.38	0.00	0.00	0.00	dispatch	then
+Cellar 1	runTaken	cellar/src/link.js:3707	2.16	0.00	0.06	0.00	pump	
+Windows	layOut	core/layers/win32/user32/edit-lines.js:99	2.20	0.00	0.00	0.00	editLines	
+translator	cover	cork/src/runtime/translators.js:134	1.96	0.13	0.00	0.00	onWorkerResults	set next
+translator	sendBlocks	cork/src/runtime/store.js:652	1.78	0.00	0.16	0.00	(anonymous)	set next values
+files	open	core/layers/filesystem/internal/handles.js:325	1.78	0.00	0.00	0.00	open	add
+Cellar 1	onlyOf	cellar/src/link.js:3644	1.16	0.00	0.59	0.00	pump	values
+translator	formOn	cork/src/runtime/forming.js:449	1.75	0.16	0.00	0.00	translateStep	next add set delete values push
+Windows	formsOf	core/layers/win32/kernel32/codepages.js:370	1.72	0.00	0.00	0.00	bestFit	fromCharCode set test get
+OpenGL	texImage	core/layers/graphics/opengl/context-textures.js:1475	1.63	0.00	0.00	0.00	glTexImage2D	
+translator	keyFor	cork/src/runtime/store.js:104	1.56	0.00	0.00	0.00	candidateKey	toString
+Cellar 1	hashName	cellar/src/shared.js:475	1.53	0.00	0.00	0.00	recordOf	
+memory	publish	core/layers/memory/module.js:212	1.50	0.06	0.00	0.00	register	values sort
+Windows	openPathOnce	core/layers/win32/kernel32/files.js:3281	1.50	0.31	0.00	0.00	(anonymous)	
+sound	place	core/layers/bridge/internal/dispatch.js:2062	1.41	0.00	0.00	0.00	registered	
+kernel objects	answering	core/layers/bridge/module.js:142	1.41	0.00	0.00	0.00	answerCrossing	
+executors	lookup	core/layers/cpu/internal/translation-store.js:458	1.41	0.09	0.00	0.00	warm	toString
+translator	fromMap	cork/src/runtime/stored-blocks.js:66	1.41	0.06	0.00	0.00	sendBlocks	next values
+Direct3D and graphics	commandCode	core/layers/graphics/seam/routines/command.js:540	1.38	0.00	0.00	0.00	code	next push values Set
+files	(anonymous)	core/process/system-modules.js:151	1.38	0.00	0.00	0.00	exportsMade	next values
+Windows	(anonymous)	core/layers/win32/kernel32/files.js:3459	1.38	0.00	0.00	0.00	handler	values next
+translator	instantiate	cork/src/runtime/modules.js:693	1.35	0.00	0.00	0.00	instanceFor	
+OpenGL	createOpengl	core/layers/graphics/opengl/exports.js:647	1.34	0.00	0.00	0.00	opengl	next entries assign values
+translator	inflateRaw	cork/src/runtime/record-frame.js:312	1.31	0.00	0.00	0.00	(anonymous)	subarray
+signatures	paramsOf	core/system/signature.js:91	1.31	0.00	0.00	0.00	parametersOf	exec push trim
+Cellar 1	nextTurn	cellar/src/bell.js:1387	0.78	0.00	0.50	0.00	turn	
+files	mustFind	core/layers/filesystem/internal/tree.js:564	1.28	0.00	0.00	0.00	readInto	next
+Windows	drain	core/layers/win32/kernel32/guest-heap.js:453	1.27	0.00	0.00	0.00	freeSmall	Set values
+translator	retable	cork/src/runtime/entries.js:562	1.25	0.00	0.00	0.00	bindFunction	
+translator	(anonymous)	cork/src/runtime/forming.js:600	1.25	0.00	0.00	0.00	(anonymous)	next values
+translator	deliver	core/system/translator-loans.js:131	1.22	0.06	0.00	0.00	(no	
+translator	insert	cork/src/runtime/entries.js:181	1.22	0.00	0.00	0.00	add	
+Cellar 1	(anonymous)	cellar/src/link.js:3651	1.19	0.00	0.00	0.00	onlyOf	
+memory	reserve	core/layers/cache/writes.js:37	1.07	0.00	0.00	0.00	roomFor	has add
+Cellar 1	lookUp	cellar/src/reader.js:404	1.03	0.19	0.03	0.00	with	set
+executors	roomFor	core/layers/cpu/internal/translation-store.js:591	1.06	0.00	0.00	0.00	room	
+files	stat	core/layers/filesystem/internal/tree.js:903	1.03	0.00	0.00	0.00	stat	
+Cellar 1	take	cellar/src/codec.js:824	1.00	0.59	0.03	0.00	takeRecord	
+translator	onWorkerResults	cork/src/runtime/translators.js:321	1.01	0.06	0.00	0.00	(anonymous)	flatMap push filter
+signatures	createMsvcrtFunctions	core/layers/win32/msvcrt/functions.js:300	1.00	0.00	0.00	0.00	msvcrt.dll	
+MINE	assignOrdinals	core/layers/loader/internal/synth.js:560	1.00	0.00	0.00	0.00	layoutOf	next set
+Windows	insert	core/layers/win32/kernel32/heap.js:841	0.99	1.19	0.00	0.00	place	set splice
+signatures	laid	core/system/layout.js:97	0.97	0.00	0.00	0.00	at	set next Map
+sound	cross	core/layers/bridge/internal/dispatch.js:1487	0.50	0.00	0.47	0.06	(anonymous)	Map then
+translator	unpackRegion	cork/src/runtime/cache.js:513	0.94	0.00	0.00	0.00	candidate	slice subarray
+executors	wantExecutor	core/layers/cpu/module.js:900	0.94	0.38	0.00	0.00	askFor	
+Windows	entryOf	core/layers/win32/kernel32/named-objects.js:98	0.94	0.00	0.00	0.00	release	values
+files	resolve	core/layers/filesystem/module.js:923	0.91	0.00	0.00	0.00	(anonymous)	join
+Windows	handler	core/layers/win32/kernel32/heap.js:3711	0.91	0.00	0.00	0.00	handler	
+translator	(anonymous)	cork/src/runtime/first-asked.js:106	0.88	0.06	0.00	0.00	askOf	assign push delete next
+Cellar 1	writeOneKind	cellar/src/keeper.js:7444	0.88	0.00	0.00	0.00	saveBodies	subarray
+Cellar 1	addToSum	cellar/src/body-sum.js:62	0.84	4.22	0.00	0.06	bodySum	imul next
+Cellar 1	lookAsync	cellar/src/bell.js:1027	0.34	0.19	0.47	0.09	waitForAsync	
+signatures	declarationOf	core/system/signature.js:906	0.78	0.00	0.00	0.00	shapeOf	get values next set entries
+Direct3D and graphics	windowTree	core/layers/graphics/module.js:83	0.78	0.00	0.00	0.00	clientUncovered	Map map filter set
+signatures	partsOf	core/system/signature.js:734	0.78	0.00	0.00	0.00	declarationOf	exec trim
+files	readerAt	core/process/forward-readers.js:95	0.78	0.00	0.00	0.00	read	
+files	knownSpace	core/process/run-cache.js:356	0.78	0.00	0.00	0.00	reserve	values
+Windows	createWindowFunctions	core/layers/win32/user32/windows.js:1148	0.76	0.00	0.00	0.00	USER32.dll	assign
+executors	room	core/layers/cpu/internal/store-relay.js:77	0.76	0.00	0.00	0.00	runTaken	set
+signatures	kindOf	core/system/signature.js:569	0.75	0.00	0.00	0.00	parametersOf	split
+translator	packRegion	cork/src/runtime/cache.js:210	0.75	0.16	0.00	0.00	keepBuilt	Uint8Array
+translator	guestBytes	cork/src/runtime/state.js:201	0.75	0.06	0.00	0.00	bytesOf	subarray
+files	onVolume	core/layers/filesystem/module.js:54	0.75	0.00	0.00	0.00	stat	join
+Cellar 1	holdBoundOf	cellar/src/keeper.js:5652	0.75	0.00	0.00	0.00	reserve	
+translator	recordBefore	cork/src/runtime/store.js:1252	0.72	0.00	0.00	0.00	formOn	has
+translator	sourcesChanged	cork/src/runtime/code-writes.js:203	0.72	0.25	0.00	0.00	applyBuilt	subarray
+Cellar 1	put	cellar/src/codec.js:540	0.72	0.00	0.00	0.00	encodeInto	
+Cellar 1	serving.hook	cellar/src/bell.js:461	0.72	0.00	0.00	0.00	sleepFor	next
+OpenGL	glBufferDataARB	core/layers/graphics/opengl/exports.js:2429	0.13	0.00	0.59	0.00	(anonymous)	next
+Windows	KERNEL32.dll	core/layers/win32/module.js:4053	0.70	0.00	0.00	0.00	(anonymous)	
+executors	inflate	core/layers/cpu/internal/store-relay.js:146	0.69	0.00	0.00	0.00	runTaken	
+Direct3D and graphics	proofCode	core/layers/graphics/seam/routines/proof.js:165	0.69	0.03	0.00	0.00	commandCode	next push values flatMap
+Cellar 1	slotOf	cellar/src/reader.js:1030	0.68	0.00	0.00	0.00	keep	set
+files	exportsMade	core/process/system-modules.js:135	0.67	0.00	0.00	0.00	made	entries map set filter
+Direct3D and graphics	windowView	core/layers/graphics/gdi/screen.js:277	0.66	0.00	0.00	0.00	surfaceFor	
+files	send	core/process/bundle-mount.js:1412	0.66	0.00	0.00	0.00	demand	next map set values
+Windows	frameOf	core/layers/win32/user32/frame.js:134	0.66	0.00	0.00	0.00	frame	
+sound	takeRanges	core/layers/audio/dsound/buffer-rows.js:170	0.66	0.00	0.00	0.00	pumped	next
+signatures	paired	core/layers/win32/common/text.js:242	0.64	0.00	0.00	0.00	createWindowFunctions	entries next
+OpenGL	set	core/layers/graphics/opengl/objects.js:422	0.63	0.00	0.00	0.00	texImage	set
+translator	coverKeys	cork/src/runtime/translators.js:124	0.63	0.03	0.00	0.00	onWorkerResults	map
+executors	contiguousPhysical	core/layers/cpu/internal/cork-host.js:5309	0.63	0.00	0.00	0.00	guarded	subarray
+signatures	pointerWords	core/system/signature.js:415	0.63	0.00	0.00	0.00	declarationOf	next push values
+files	textWidth	core/process/layer-config.js:811	0.63	0.00	0.00	0.00	widthOf	
+MINE	onExecutor	core/layers/cpu/module.js:2070	0.31	0.00	0.31	0.00	place	
+translator	uncoverKeys	cork/src/runtime/translators.js:142	0.62	0.13	0.00	0.00	publishOn	delete
+translator	set	cork/src/runtime/entry-table.js:32	0.61	0.00	0.00	0.00	applyBuilt	
+Windows	(anonymous)	core/layers/win32/kernel32/heap.js:698	0.61	0.00	0.00	0.00	compacted	set
+translator	finishBatch	cork/src/runtime/publish.js:1056	0.60	0.06	0.00	0.00	formOn	flatMap next filter values map
+Windows	(anonymous)	core/layers/win32/user32/windows.js:7877	0.53	0.03	0.06	0.00	list	toString filter flatMap values
+files	run	core/process/controller.js:225	0.34	0.94	0.25	0.56	(no	
+signatures	exportSince	core/layers/win32/common/exports-since.js:196	0.59	0.00	0.00	0.00	offers	replace toLowerCase
+Windows	msvcrt.dll	core/layers/win32/module.js:4792	0.59	0.00	0.00	0.00	(anonymous)	
+translator	enqueue	cork/src/runtime/queue.js:68	0.58	0.00	0.00	0.00	note	set add Set
+Windows	create	core/layers/win32/module.js:489	0.56	0.00	0.00	0.00	assembleModules	
+Direct3D and graphics	routine	core/layers/graphics/seam/routines/assemble.js:487	0.56	0.00	0.00	0.00	commandCode	next flatMap
+signatures	handler	core/layers/win32/msvcrt/guest-code.js:645	0.56	0.00	0.00	0.00	createStringFunctions	push Map values next
+OpenGL	createTextureObject	core/layers/graphics/opengl/objects.js:817	0.56	0.00	0.00	0.00	glBindTexture	Map
+translator	bindFunction	cork/src/runtime/modules.js:276	0.56	0.00	0.00	0.00	relinkOne	next values set
+Windows	USER32.dll	core/layers/win32/module.js:6139	0.54	0.00	0.00	0.00	(anonymous)	
+files	fetchGroup	core/process/bundle-mount.js:1192	0.53	0.00	0.00	0.00	(no	allSettled all set map next delete values
+Cellar 1	recordOf	cellar/src/keeper.js:1302	0.50	0.22	0.03	0.00	reserve	values
+signatures	parametersOf	core/system/signature.js:622	0.53	0.00	0.00	0.00	numbersOf	push trim
+executors	openBacked	core/layers/cpu/internal/cork-host.js:1998	0.53	0.06	0.00	0.00	backRange	
+Windows	touchGuard	core/layers/win32/kernel32/heap.js:2943	0.53	0.00	0.00	0.00	handler	
+translator	extendRun	cork/src/interp.js:113	0.50	0.00	0.00	0.00	interpret	push Uint8Array
+Cellar 1	keep	cellar/src/reader.js:1017	0.50	0.03	0.00	0.00	reserve	
+signatures	shapeOf	core/system/signature.js:1013	0.50	0.00	0.00	0.00	declare	filter Set fromEntries values next
+Cellar 1	readFixed	cellar/src/link.js:474	0.06	0.00	0.44	0.00	takeRecord	
+Cellar 1	sleptAsync	cellar/src/bell.js:928	0.09	0.00	0.41	0.00	waitForAsync	then
+frame-played	make	core/layers/graphics/remote/replay.js:2141	0.03	0.00	0.47	0.00	call	
+Windows	createNtdllFunctions	core/layers/win32/ntdll/functions.js:377	0.48	0.00	0.00	0.00	(anonymous)	values
+translator	readNumbers	cork/src/runtime/batch-record.js:81	0.47	0.00	0.00	0.00	readAnswer	
+translator	storedOf	cork/src/runtime/store.js:176	0.47	0.06	0.00	0.00	(anonymous)	
+files	open	core/layers/filesystem/module.js:1422	0.47	0.00	0.00	0.00	open	
+translator	again	cork/src/runtime/publish.js:812	0.47	0.00	0.00	0.00	relinkOne	Uint8Array
+Direct3D and graphics	viewOf	core/layers/graphics/gdi/surface.js:721	0.47	0.00	0.00	0.00	windowView	subarray
+Windows	dispatch	core/layers/win32/module.js:6191	0.28	0.00	0.19	0.00	runTheirs	next
+Windows	bandsOf	core/layers/win32/gdi32/regions.js:118	0.47	0.00	0.00	0.00	areaOf	Set filter flatMap
+translator	exchangeLocked	cork/src/interp.js:661	0.47	0.00	0.00	0.00	(anonymous)	
+files	(anonymous)	core/process/libraries.js:252	0.47	0.00	0.00	0.00	moduleKeyOf	values toLowerCase
+Windows	clientOrigin	core/layers/win32/user32/frame.js:338	0.47	0.00	0.00	0.00	clientOrigin	
+frame-played	called	core/layers/graphics/remote/replay.js:684	0.03	0.00	0.44	0.00	make	
+OpenGL	glPolygonMode	core/layers/graphics/opengl/context.js:1571	0.13	0.03	0.34	0.09	(anonymous)	next values
+Cellar 1	tableRoom	cellar/src/keeper.js:1592	0.47	0.00	0.00	0.00	recordOf	next
+translator	publishLater	cork/src/runtime/publish.js:858	0.44	0.00	0.00	0.00	publishCompiled	Map next push
+translator	relinkedElsewhere	cork/src/runtime/store.js:223	0.44	0.00	0.00	0.00	(no	next values all
+Cellar 1	recall	cellar/src/reader.js:379	0.44	0.00	0.00	0.00	with	get
+OpenGL	declarationOf	core/layers/graphics/opengl/exports.js:288	0.44	0.00	0.00	0.00	openglTable	join values map
+translator	codeShapeOf	cork/src/runtime/store.js:163	0.44	0.00	0.00	0.00	shapeOf	
+files	trapExport	core/process/system-modules.js:106	0.44	0.00	0.00	0.00	(anonymous)	toLowerCase
+OpenGL	compiled	core/layers/graphics/glu/code.js:68	0.41	0.00	0.00	0.00	unProject4Code	next
+OpenGL	createGlContext	core/layers/graphics/opengl/context.js:346	0.41	0.00	0.00	0.00	(anonymous)	
+Windows	#wrapped	core/layers/win32/user32/edit-lines.js:159	0.41	0.00	0.00	0.00	layOut	set
+files	(anonymous)	core/process/bundle-mount.js:161	0.41	0.00	0.00	0.00	fetchInto	Promise values next
+translator	recordMissing	cork/src/runtime/store.js:1299	0.41	0.00	0.00	0.00	formOn	get
+Windows	mappedAccess	core/layers/win32/kernel32/access.js:151	0.41	0.09	0.00	0.00	openPathOnce	next values
+Cellar 1	owe	cellar/src/keeper.js:842	0.38	0.00	0.00	0.00	copyWritten	add
+Cellar 1	memoryAt	cellar/src/keeper.js:1846	0.38	0.00	0.00	0.00	writeOneKind	subarray
+Cellar 1	readHot	cellar/src/reader.js:469	0.38	0.06	0.00	0.00	with	get byteOffset
+translator	heldWhole	cork/src/runtime/publish.js:506	0.38	0.06	0.00	0.00	applyBuilt	Map next
+translator	shapeOfWords	cork/src/runtime/cache.js:443	0.38	0.00	0.00	0.00	get	from push subarray
+Direct3D and graphics	(anonymous)	core/layers/graphics/module.js:84	0.38	0.00	0.00	0.00	windowTree	
+Windows	stateOf	core/layers/win32/user32/windows.js:5235	0.38	0.00	0.00	0.00	tell	
+files	demand	core/process/bundle-mount.js:1553	0.38	0.00	0.00	0.00	(anonymous)	filter values all map next
+MINE	tick	core/host/pool/pool.js:389	0.25	0.00	0.13	0.00	(no	next push values map
+MINE	decide	core/host/pool/driver.js:108	0.13	0.03	0.25	0.00	tick	Set next
+translator	foldHeat	cork/src/runtime/relink.js:550	0.34	0.00	0.03	0.00	relinkStep	next values
+OpenGL	markDirty	core/layers/graphics/opengl/context-textures.js:556	0.34	0.00	0.00	0.00	texImage	set
+Direct3D and graphics	(anonymous)	core/layers/graphics/seam/routines/proof.js:243	0.34	0.00	0.00	0.00	proofCode	
+MINE	idleAsync	core/system/run-link.js:97	0.19	0.00	0.16	0.00	wait	
+translator	whole	cork/src/runtime/cache.js:489	0.34	0.00	0.00	0.00	unpackRegion	subarray
+Cellar 2	openTable	cellar/src/table.js:212	0.28	0.00	0.06	0.03	localTable	Uint32Array BigInt64Array next Uint8Array
+translator	regionFunctions	cork/src/runtime/modules.js:39	0.34	0.00	0.00	0.00	instantiate	next
+Cellar 1	raiseRecord	cellar/src/keeper.js:5735	0.34	0.00	0.00	0.00	raise	subarray
+MINE	call	core/layers/bridge/internal/callback.js:688	0.19	0.00	0.16	0.00	callGuest	Promise
+translator	addFlags	cork/src/ir.js:221	0.34	0.03	0.00	0.00	op.result.result	
+translator	compileFast	cork/src/fast.js:171	0.34	0.06	0.00	0.00	extendRun	next values
+signatures	firstWord	core/system/signature.js:159	0.34	0.00	0.00	0.00	pointerWords	
+Windows	defaultFor	core/layers/win32/user32/windows.js:7531	0.13	0.00	0.22	0.00	handler	next
+sound	GetStatus	core/layers/audio/dsound/seam.js:1255	0.13	0.00	0.22	0.00	(anonymous)	values
+Cellar 1	bytesThatStay	cellar/src/keeper.js:4324	0.31	0.28	0.03	0.06	answerDemand	next keys
+executors	putSlot	core/layers/cpu/internal/thunks.js:211	0.34	0.00	0.00	0.00	fillSlots	
+MINE	assembleModules	core/core.js:28	0.33	0.00	0.00	0.00	(no	
+translator	add	cork/src/runtime/holders.js:29	0.33	0.00	0.00	0.00	applyBuilt	set
+translator	enterAbove	cork/src/runtime/runtime.js:221	0.32	1.09	0.00	0.03	run	cos sin pow
+files	(anonymous)	core/bundle-fetch.js:230	0.31	0.00	0.00	0.00	unlessStalled	
+files	pour	core/bundle-fetch.js:97	0.31	0.00	0.00	0.00	(no	
+translator	tables	cork/src/runtime/first-asked.js:54	0.28	0.00	0.03	0.00	asksFirst	map values next
+OpenGL	reserve	core/layers/graphics/opengl/objects.js:1089	0.31	0.00	0.00	0.00	glGenTextures	
+MINE	layoutOf	core/layers/loader/internal/synth.js:224	0.31	0.00	0.00	0.00	synthesiseModule	next add
+Windows	open	core/layers/win32/kernel32/vfs.js:1281	0.31	0.00	0.00	0.00	open	
+translator	stamp	cork/src/runtime/code-writes.js:132	0.31	0.03	0.00	0.00	applyBuilt	map join
+Windows	tell	core/layers/win32/user32/windows.js:5310	0.31	0.00	0.00	0.00	(anonymous)	flatMap filter next
+translator	formationOf	cork/src/region.js:1755	0.31	0.00	0.00	0.00	codeShapeOf	
+Windows	spacedAdvances	core/layers/win32/gdi32/functions.js:2194	0.31	0.00	0.00	0.00	extentOf	
+signatures	lastWord	core/system/signature.js:165	0.31	0.00	0.00	0.00	returnsPointer	
+kernel objects	look	core/process/run-waits.js:80	0.16	0.00	0.16	0.00	looked	
+executors	askFor	core/layers/kernel/internal/threads.js:2073	0.31	0.00	0.00	0.00	hereNow	
+executors	register	core/layers/cpu/internal/thunks.js:277	0.29	0.00	0.00	0.00	registerTrap	
+OpenGL	(anonymous)	core/layers/graphics/opengl/extensions.js:505	0.29	0.00	0.00	0.00	(anonymous)	flatMap add values flat next
+files	jumped	core/process/forward-readers.js:84	0.28	0.03	0.00	0.00	read	splice
+translator	bringBack	cork/src/runtime/relink.js:283	0.28	0.00	0.00	0.00	relinkStep	then add
+Cellar 2	bytesKept	cellar/src/bytes.js:194	0.28	0.00	0.00	0.00	readHot	Uint8Array
+translator	keepBuilt	cork/src/runtime/publish.js:656	0.28	0.00	0.00	0.00	publishOn	Uint8Array then
+MINE	enter	core/layers/bridge/internal/callback.js:348	0.19	0.03	0.09	0.00	call	push values
+translator	readAnswer	cork/src/runtime/batch-record.js:271	0.28	0.00	0.00	0.00	(anonymous)	
+Windows	frame	core/layers/win32/user32/frame.js:282	0.28	0.00	0.00	0.00	clientSize	
+frame-played	lendOne	core/layers/graphics/remote/fence.js:56	0.00	0.00	0.28	0.00	lendHeld	
+Cellar 1	takeHomes	cellar/src/frames.js:2186	0.28	0.00	0.00	0.00	takeFor	from
+Windows	clientSize	core/layers/win32/user32/frame.js:301	0.28	0.00	0.00	0.00	clientRect	
+translator	add	cork/src/runtime/entries.js:394	0.27	0.00	0.00	0.00	applyBuilt	set
+translator	missAt	cork/src/runtime/runtime.js:508	0.26	0.22	0.00	0.00	run	set
+Windows	createGdiFunctions	core/layers/win32/gdi32/functions.js:597	0.25	0.00	0.00	0.00	create	
+signatures	(anonymous)	core/layers/win32/lazy-libraries.js:85	0.25	0.00	0.00	0.00	around	
+MINE	buildApp	core/app.js:1497	0.25	0.00	0.00	0.00	(no	
+signatures	splitParams	core/system/signature.js:60	0.25	0.00	0.00	0.00	paramsOf	push
+translator	unframe	cork/src/runtime/record-frame.js:111	0.25	0.00	0.00	0.00	unframed	subarray
+MINE	nameAt	core/layers/loader/internal/pe.js:1041	0.25	0.00	0.00	0.00	(anonymous)	subarray
+Direct3D and graphics	compose	core/layers/graphics/gdi/screen.js:215	0.25	0.00	0.00	0.00	flushPending	next
+translator	compiledNow	cork/src/runtime/first-asked.js:82	0.25	0.00	0.00	0.00	(anonymous)	
+translator	view	cork/src/runtime/entries.js:158	0.25	0.00	0.00	0.00	removeRow	
+Windows	send	core/layers/win32/user32/windows.js:1590	0.25	0.00	0.00	0.00	sendAcross	
+MINE	(anonymous)	core/layers/loader/internal/synth.js:388	0.25	0.00	0.00	0.00	materialise	
+translator	fetchCandidate	cork/src/runtime/store.js:1116	0.25	0.00	0.00	0.00	(anonymous)	resolve then
+translator	precisionJob	cork/src/runtime/variants.js:176	0.25	0.00	0.00	0.00	(anonymous)	
+OpenGL	glGenTextures	core/layers/graphics/opengl/exports.js:2274	0.25	0.00	0.00	0.00	taken	values
+files	moduleKeyOf	core/process/libraries.js:249	0.25	0.00	0.00	0.00	find	toLowerCase
+kernel objects	registered	core/layers/bridge/module.js:589	0.25	0.00	0.00	0.00	trapExport	
+Cellar 1	sweepRecords	cellar/src/keeper.js:7094	0.25	0.00	0.00	0.00	sweepNext	next values
+Windows	midPass	core/layers/win32/user32/windows.js:4948	0.25	0.00	0.00	0.00	showHeld	next values
+files	unbroken	core/process/system-modules.js:183	0.25	0.00	0.00	0.00	written	next
+Cellar 1	packNames	cellar/src/keeper.js:1529	0.25	0.13	0.00	0.00	nameRoom	next push
+Cellar 1	sleepFor	cellar/src/bell.js:699	0.21	0.63	0.03	0.19	waitFor	
+signatures	assemble	core/layers/win32/msvcrt/guest-code.js:995	0.24	0.00	0.00	0.00	assembleTo	push next
+signatures	createShlwapiFunctions	core/layers/win32/shlwapi/functions.js:324	0.22	0.00	0.00	0.00	SHLWAPI.dll	
+Windows	createContext	core/layers/win32/gdi32/functions.js:882	0.22	0.00	0.00	0.00	get	
+translator	joinHeld	cork/src/runtime/modules.js:339	0.22	0.00	0.00	0.00	applyBuilt	add Set
+OpenGL	lex	core/layers/graphics/opengl/arb-program.js:378	0.22	0.00	0.00	0.00	parseProgram	slice
+translator	get entries	cork/src/runtime/summary.js:462	0.22	0.00	0.00	0.00	coverKeys	
+OpenGL	(anonymous)	core/layers/graphics/opengl/commands.js:694	0.22	0.00	0.00	0.00	addProofs	values next
+Windows	remove	core/layers/win32/kernel32/heap.js:865	0.22	0.50	0.00	0.00	place	push set
+kernel objects	argumentPlan	core/layers/bridge/internal/arguments.js:87	0.22	0.03	0.00	0.00	entry	Uint8Array push values from
+Cellar 1	waitForAsync	cellar/src/bell.js:839	0.00	0.00	0.22	0.00	waitAsync	
+translator	enterRegion	cork/src/emit/region.js:126	0.22	0.34	0.00	0.00	enterAbove	log2 expm1 js-to-wasm:iiiiii:i
+executors	copyPiece	core/layers/cpu/internal/cork-host.js:2966	0.22	0.00	0.00	0.00	framePieces	subarray
+files	within	core/process/profile-links.js:20	0.22	0.00	0.00	0.00	(anonymous)	toLowerCase
+translator	firstOf	cork/src/runtime/first-asked.js:89	0.22	0.00	0.00	0.00	formOn	Set
+signatures	parameterLayout	core/system/signature.js:193	0.22	0.00	0.00	0.00	declarationOf	values
+translator	hottest	cork/src/runtime/forming.js:222	0.22	0.00	0.00	0.00	translateStep	
+translator	removeRow	cork/src/runtime/entries.js:329	0.22	0.00	0.00	0.00	remove	
+translator	hashOf	cork/src/runtime/shared-code.js:84	0.16	0.03	0.06	0.00	placeOf	
+translator	tableAt	cork/src/runtime/region-words.js:63	0.22	0.00	0.00	0.00	regionOfSummary	
+Windows	subtractRect	core/layers/win32/gdi32/rects.js:40	0.22	0.00	0.00	0.00	(anonymous)	
+Direct3D and graphics	(anonymous)	core/layers/graphics/figures.js:119	0.03	0.00	0.19	0.00	publish	
+kernel objects	standsOutside	core/layers/kernel/internal/threads.js:3800	0.00	0.00	0.22	0.00	stands	
+signatures	form	core/layers/win32/msvcrt/text-forms.js:270	0.22	0.00	0.00	0.00	(anonymous)	next exec
+translator	putHash	cork/src/runtime/cache.js:277	0.22	0.03	0.00	0.00	packRegion	slice parseInt
+Cellar 1	saveEntries	cellar/src/keeper.js:7563	0.22	0.00	0.00	0.00	saveNext	
+memory	joined	core/layers/cache/module.js:137	0.20	0.00	0.00	0.00	named	set
+translator	unqueue	cork/src/runtime/queue.js:57	0.19	0.00	0.00	0.00	formOn	delete
+Direct3D and graphics	openglTable	core/layers/graphics/seam/opengl-libraries.js:45	0.19	0.00	0.00	0.00	(anonymous)	values next
+signatures	createAutomationFunctions	core/layers/win32/oleaut32/functions.js:305	0.19	0.00	0.00	0.00	OLEAUT32.dll	next
+Cellar 1	waitFor	cellar/src/bell.js:591	0.16	0.00	0.03	0.00	wait	load
+translator	reformStep	cork/src/runtime/relink.js:1009	0.16	0.03	0.03	0.00	translateStep	filter next
+translator	relinkEnded	cork/src/runtime/relink.js:157	0.19	0.00	0.00	0.00	published	all next
+translator	get pages	cork/src/runtime/summary.js:475	0.19	0.00	0.00	0.00	(anonymous)	Set
+files	roundTrip	core/process/line-measure.js:37	0.19	0.03	0.00	0.00	goOn	map
+signatures	numbersOf	core/system/signature.js:769	0.19	0.00	0.00	0.00	declarationOf	values next
+signatures	makeKey	core/layers/win32/advapi32/registry.js:116	0.19	0.00	0.00	0.00	furnish	Map
+frame-played	goOn	core/layers/graphics/remote/ring.js:973	0.03	0.00	0.16	0.00	(anonymous)	
+translator	published	cork/src/runtime/runtime.js:206	0.19	0.00	0.00	0.00	translatePending	
+files	unlessStalled	core/process/bundle-mount.js:83	0.19	0.06	0.00	0.00	(anonymous)	
+signatures	define	core/system/layout.js:91	0.19	0.00	0.00	0.00	struct	
+signatures	returnsPointer	core/system/signature.js:363	0.19	0.00	0.00	0.00	resultOf	
+translator	placeOf	cork/src/runtime/shared-code.js:179	0.09	0.03	0.09	0.00	payForModule	values
+OpenGL	stillAt	core/layers/graphics/opengl/kept-ranges.js:187	0.06	0.00	0.13	0.00	markRing	
+signatures	(anonymous)	core/system/signature.js:893	0.19	0.00	0.00	0.00	slotsOf	
+translator	eachKey	cork/src/runtime/first-batch.js:96	0.19	0.00	0.00	0.00	(anonymous)	values next
+memory	read	core/system/laid-image.js:466	0.19	0.00	0.00	0.00	unrelocated	
+MINE	tick	core/layers/input/route.js:72	0.06	0.00	0.13	0.00	presentFrame	values
+Windows	redirect	core/layers/win32/kernel32/actctx.js:2319	0.19	0.00	0.00	0.00	moduleUnderContext	
+translator	hashOfWords	cork/src/runtime/region-words.js:114	0.19	0.00	0.00	0.00	regionOfSummary	toString
+Direct3D and graphics	bytesOf	core/layers/graphics/seam/routines/assemble.js:264	0.19	0.00	0.00	0.00	laidParts	values next
+translator	bytesOf	cork/src/runtime/first-asked.js:210	0.19	0.00	0.00	0.00	regionOfSummary	
+translator	(anonymous)	cork/src/interp-wasm.bytes.js:1	0.17	0.00	0.00	0.00	(no	join
+OpenGL	(anonymous)	core/layers/graphics/opengl/context.js:1	0.16	0.00	0.00	0.00	(no	add filter
+Windows	(anonymous)	core/layers/win32/module.js:7273	0.16	0.00	0.00	0.00	(anonymous)	keys
+signatures	typesAt	core/layers/win32/common/text.js:208	0.16	0.00	0.00	0.00	signatureAt	replace
+MINE	materialise	core/layers/loader/internal/synth.js:323	0.16	0.00	0.00	0.00	synthesiseModule	sort flatMap
+Direct3D and graphics	laidParts	core/layers/graphics/seam/routines/assemble.js:238	0.16	0.00	0.00	0.00	routine	push
+translator	post	core/system/translator-loans.js:143	0.06	0.00	0.09	0.00	attachTranslator	
+translator	takeUpCharges	cork/src/runtime/modules.js:522	0.06	0.03	0.09	0.03	evictCold	next
+translator	(anonymous)	cork/src/runtime/relink.js:370	0.16	0.06	0.00	0.00	takeRelinked	
+kernel objects	(anonymous)	core/layers/bridge/internal/vtable.js:322	0.16	0.00	0.00	0.00	shapeOf	
+Windows	fetchedAgain	core/layers/win32/kernel32/vfs.js:744	0.16	0.00	0.00	0.00	readIntoInPieces	Set values
+Windows	newSlab	core/layers/win32/kernel32/guest-heap.js:323	0.16	0.00	0.00	0.00	refill	
+translator	relinkStep	cork/src/runtime/relink.js:438	0.03	0.00	0.13	0.00	translateStep	
+translator	decodeAt	cork/src/decode/decoder.js:413	0.16	0.00	0.00	0.00	decodeInto	
+OpenGL	imageOf	core/layers/graphics/opengl/context-textures.js:1149	0.16	0.00	0.00	0.00	texImage	
+memory	begin	core/layers/cache/writes.js:24	0.16	0.00	0.00	0.00	reserve	has
+translator	lately	cork/src/runtime/entered.js:95	0.16	0.00	0.00	0.00	(anonymous)	
+Windows	descendantsOf	core/layers/win32/user32/windows.js:5198	0.16	0.00	0.00	0.00	(anonymous)	flatMap
+translator	subFlags	cork/src/ir.js:241	0.16	0.09	0.00	0.00	(anonymous)	
+executors	(anonymous)	core/layers/cpu/internal/translation-store.js:227	0.16	0.00	0.00	0.00	fill	subarray slice
+Windows	wait	core/layers/win32/kernel32/critical.js:224	0.00	0.00	0.16	0.00	handler	push
+sound	declare	core/layers/bridge/internal/dispatch.js:513	0.16	0.00	0.00	0.00	entry	assign
+translator	I	cork/src/decode/table.js:136	0.16	0.00	0.00	0.00	(anonymous)	
+files	arrival	core/process/bundle-mount.js:62	0.16	0.00	0.00	0.00	fetchGroup	Promise then
+translator	(anonymous)	cork/src/crt-dictionary.js:121	0.16	0.00	0.00	0.00	entry	next
+signatures	sourceOf	core/layers/win32/msvcrt/second-names.js:289	0.16	0.00	0.00	0.00	(anonymous)	slice
+translator	accepted	cork/src/runtime/store.js:411	0.16	0.00	0.00	0.00	lookUpOn	map
+signatures	furnish	core/layers/win32/advapi32/registry.js:931	0.16	0.00	0.00	0.00	createHive	next Set
+translator	lengthOf	cork/src/runtime/record-frame.js:101	0.16	0.00	0.00	0.00	(anonymous)	
+translator	unpublish	cork/src/runtime/regions.js:136	0.16	0.00	0.00	0.00	applyBuilt	next add
+MINE	requireAscii	core/layers/loader/internal/synth.js:753	0.16	0.00	0.00	0.00	assignOrdinals	
+translator	(anonymous)	cork/src/runtime/store.js:224	0.16	0.00	0.00	0.00	relinkedElsewhere	
+Windows	getMessage	core/layers/win32/user32/windows.js:8782	0.00	0.00	0.16	0.00	handler	
+translator	countExtents	cork/src/runtime/regions.js:116	0.16	0.00	0.00	0.00	applyBuilt	
+OpenGL	glProgramEnvParameter4fvARB	core/layers/graphics/opengl/exports.js:2463	0.00	0.00	0.16	0.00	taken	
+translator	copied	cork/src/runtime/summary.js:541	0.16	0.97	0.00	0.00	mixBytes	
+Cellar 1	sleepOver	cellar/src/bell.js:980	0.13	0.00	0.03	0.06	woken	
+Windows	allocate	core/layers/win32/kernel32/guest-heap.js:704	0.16	0.00	0.00	0.00	allocate	
+OpenGL	define	core/layers/graphics/opengl/objects.js:1128	0.15	0.00	0.00	0.00	glBindTexture	set delete
+translator	marked	cork/src/runtime/store.js:675	0.13	0.00	0.00	0.00	(no	add
+OpenGL	createDefaultState	core/layers/graphics/opengl/state.js:1260	0.13	0.00	0.00	0.00	createGlContext	set next
+files	openBundle	core/layers/filesystem/internal/bundle/format.js:177	0.13	0.00	0.00	0.00	(no	map values
+translator	relinkOne	cork/src/runtime/publish.js:791	0.13	0.00	0.00	0.00	place	push
+memory	list	core/layers/memory/internal/regions.js:356	0.13	0.00	0.00	0.00	publish	sort
+translator	join	cork/src/runtime/state.js:460	0.13	0.00	0.00	0.00	createCorkRuntime	
+OpenGL	(anonymous)	core/layers/graphics/opengl/exports.js:1	0.06	0.00	0.06	0.00	(no	add
+Direct3D and graphics	(anonymous)	core/layers/graphics/seam/routines/command.js:1	0.13	0.00	0.00	0.00	(no	
+translator	entry	cork/src/crt-dictionary.js:113	0.13	0.00	0.00	0.00	viaJump	flatMap
+signatures	(anonymous)	core/layers/win32/shlwapi/forwards.js:353	0.13	0.00	0.00	0.00	(anonymous)	values fromEntries
+signatures	stackBytesOf	core/system/signature.js:825	0.13	0.00	0.00	0.00	argBytesOf	test
+translator	publishBatch	cork/src/runtime/publish.js:548	0.13	0.00	0.00	0.00	onWorkerResults	push
+Windows	intersectArea	core/layers/win32/gdi32/rects.js:68	0.13	0.00	0.00	0.00	invalidate	filter
+translator	(anonymous)	cork/src/runtime/translators.js:131	0.13	0.13	0.00	0.00	coverKeys	
+memory	(anonymous)	core/system/laid-image.js:487	0.13	0.00	0.00	0.00	with	subarray
+Windows	contextOn	core/layers/win32/user32/paint.js:886	0.13	0.00	0.00	0.00	contextOn	set
+Windows	over	core/layers/win32/user32/windows.js:549	0.13	0.00	0.00	0.00	(no	
+Cellar 1	changeSources	cellar/src/frames.js:4129	0.13	0.00	0.00	0.00	(anonymous)	filter
+sound	shape	core/layers/bridge/internal/dispatch.js:1949	0.13	0.00	0.00	0.00	place	values
+translator	formTogether	cork/src/runtime/store.js:282	0.13	0.00	0.00	0.00	formOn	Map
+translator	dropKey	cork/src/runtime/queue.js:132	0.13	0.00	0.00	0.00	formOn	delete
+Direct3D and graphics	keyAt	core/layers/graphics/seam/routines/proof.js:48	0.13	0.00	0.00	0.00	(anonymous)	
+Direct3D and graphics	onStack	core/layers/graphics/seam/routines/assemble.js:31	0.13	0.00	0.00	0.00	argOp	
+Windows	watchDispatch	core/layers/win32/user32/windows.js:518	0.03	0.00	0.09	0.00	runTheirs	then
+translator	observedBytes	cork/src/runtime/live-bytes.js:27	0.13	0.00	0.00	0.00	formTogether	Map
+MINE	imm32	core/system/x86.js:15	0.13	0.00	0.00	0.00	commandCode	
+signatures	createShellFunctions	core/layers/win32/shell32/functions.js:283	0.13	0.00	0.00	0.00	SHELL32.dll	
+Windows	ole32.dll	core/layers/win32/module.js:6638	0.13	0.00	0.00	0.00	(anonymous)	
+MINE	parseGuid	core/system/guid.js:75	0.13	0.00	0.00	0.00	canonicalGuid	exec Uint8Array slice
+Windows	editLines	core/layers/win32/user32/controls.js:1928	0.13	0.00	0.00	0.00	scrollEdit	Map
+MINE	fetchBundleBlocks	core/app.js:2218	0.13	0.00	0.00	0.00	fetchedAgain	finally values
+Windows	sendAcross	core/layers/win32/user32/windows.js:1776	0.13	0.00	0.00	0.00	sendMessage	
+translator	framing	cork/src/runtime/record-frame.js:46	0.13	0.00	0.00	0.00	put	
+OpenGL	createUnit	core/layers/graphics/opengl/context-textures.js:524	0.13	0.00	0.00	0.00	(anonymous)	Map
+translator	lookUpOn	cork/src/runtime/store.js:1331	0.13	0.00	0.00	0.00	formOn	Map
+Windows	settle	core/layers/win32/user32/manager.js:182	0.13	0.00	0.00	0.00	publish	filter next
+kernel objects	callGuest	core/layers/bridge/module.js:980	0.06	0.03	0.06	0.03	dispatch	map
+Windows	forEachSelection	core/layers/win32/gdi32/functions.js:832	0.13	0.00	0.00	0.00	createContext	
+translator	sendNext	cork/src/runtime/forming.js:156	0.13	0.00	0.00	0.00	(no	then
+Cellar 1	createBuddy	cellar/src/buddy.js:120	0.13	0.00	0.00	0.00	openLists	
+Windows	windowRect	core/layers/win32/user32/frame.js:345	0.13	0.00	0.00	0.00	surfaceOf	
+OpenGL	(anonymous)	core/layers/graphics/opengl/glsl-catalog.js:1	0.13	0.00	0.00	0.00	(no	
+Windows	handler	core/layers/win32/kernel32/threading.js:1328	0.00	0.00	0.13	0.00	handler	
+MINE	formatGuid	core/system/guid.js:63	0.13	0.00	0.00	0.00	guidPart	
+memory	hold	core/layers/cache/writes.js:141	0.13	0.00	0.00	0.00	unframed	
+Windows	tell	core/layers/win32/kernel32/vfs.js:934	0.13	0.06	0.00	0.00	stat	
+Windows	decodeSingleByte	core/layers/win32/kernel32/locale.js:584	0.13	0.00	0.00	0.00	handler	
+signatures	readSecurityAttributes	core/layers/win32/common/security-attributes.js:35	0.13	0.00	0.00	0.00	handler	
+memory	findByte	core/layers/memory/internal/accessors.js:131	0.13	0.00	0.00	0.00	foldPieces	
+MINE	(anonymous)	core/app.js:3317	0.13	0.06	0.00	0.00	runsOnce	values next
+translator	takeWrites	cork/src/runtime/code-writes.js:543	0.12	0.00	0.00	0.28	takeWrites	load
+Direct3D and graphics	code	core/layers/graphics/seam/opengl-libraries.js:77	0.10	0.00	0.00	0.00	codeExport	
+Windows	propertiesOf	core/layers/win32/kernel32/string-types.js:106	0.10	0.00	0.00	0.00	tableOf	test
+OpenGL	installShaderCalls	core/layers/graphics/opengl/context-glsl.js:390	0.10	0.00	0.00	0.00	createGlContext	assign Map
+Windows	OLEAUT32.dll	core/layers/win32/module.js:6849	0.10	0.00	0.00	0.00	(anonymous)	
+kernel objects	noteGap	core/layers/kernel/internal/threads.js:1271	0.10	0.09	0.00	0.06	runHere	next
+sound	(anonymous)	core/layers/audio/asi/layer3.js:54	0.10	0.00	0.00	0.00	codeTree	push
+MINE	startApp	core/app.js:3922	0.09	0.00	0.00	0.00	(no	
+signatures	createOleFunctions	core/layers/win32/ole32/functions.js:411	0.09	0.00	0.00	0.00	ole32.dll	
+translator	(anonymous)	cork/src/decode/decoder.js:1	0.09	0.00	0.00	0.00	(no	from padStart
+files	recordOf	core/process/system-modules.js:311	0.09	0.00	0.00	0.00	build	
+translator	probeBytes	cork/src/runtime/stack-probe.js:46	0.09	0.00	0.00	0.00	probeFrames	next
+Direct3D and graphics	opengl	core/layers/graphics/module.js:1003	0.09	0.00	0.00	0.00	create	
+MINE	unitsText	core/system/text.js:203	0.09	0.00	0.00	0.00	appendWide	fromCharCode Uint16Array
+signatures	(anonymous)	core/layers/win32/msvcrt/known-routines.js:22	0.09	0.00	0.00	0.00	knownRoutines	next
+Direct3D and graphics	(anonymous)	core/layers/graphics/d3d10/constants.js:1	0.09	0.00	0.00	0.00	(no	next
+kernel objects	publish	core/layers/bridge/internal/vtable.js:517	0.09	0.00	0.00	0.00	publish	
+signatures	(anonymous)	core/layers/win32/common/text.js:262	0.09	0.00	0.00	0.00	paired	
+Cellar 2	makeRun	cellar/src/memory.js:315	0.09	0.00	0.00	0.00	createMemory	
+signatures	(anonymous)	core/layers/win32/library-code.js:1	0.09	0.00	0.00	0.00	(no	
+translator	waveBegins	cork/src/runtime/relink.js:391	0.09	0.00	0.00	0.00	relinkStep	add filter
+files	missed	core/layers/filesystem/internal/bundle/source.js:226	0.09	0.00	0.00	0.00	readInto	assign
+translator	pagesBy	cork/src/runtime/region-words.js:93	0.09	0.00	0.00	0.00	pagesOf	
+executors	createCorkHost	core/layers/cpu/internal/cork-host.js:654	0.09	0.19	0.00	0.00	boot	
+OpenGL	createBufferObject	core/layers/graphics/opengl/objects.js:928	0.09	0.00	0.00	0.00	glBindBufferARB	
+translator	numbersOf	cork/src/runtime/cache.js:411	0.09	0.00	0.00	0.00	get	
+files	add	core/process/bundle-mount.js:382	0.09	0.00	0.00	0.00	withWindow	set
+Windows	encodeSingleByte	core/layers/win32/kernel32/locale.js:633	0.09	0.00	0.00	0.00	encodeAnsi	Uint8Array
+MINE	copyOf	core/system/seqlock-copy.js:15	0.09	0.00	0.00	0.00	(anonymous)	Int32Array
+memory	fill	core/layers/cache/module.js:157	0.09	0.00	0.00	0.00	(anonymous)	get
+files	inParallel	core/process/bundle-mount.js:467	0.09	0.00	0.00	0.00	send	all
+Cellar 2	openSeqlock	cellar/src/seqlock.js:137	0.09	0.03	0.00	0.00	slotParts	Int32Array
+translator	(anonymous)	cork/src/runtime/batch-rooms.js:176	0.09	0.00	0.00	0.00	(no	all
+files	speed	core/process/line-measure.js:46	0.09	0.00	0.00	0.00	goOn	map
+files	groupBlocks	core/process/bundle-mount.js:292	0.09	0.00	0.00	0.00	send	
+signatures	guestEntry	core/layers/win32/msvcrt/guest-code.js:613	0.09	0.00	0.00	0.00	createConversionFunctions	
+translator	leaveHeld	cork/src/runtime/modules.js:441	0.09	0.00	0.00	0.00	joinHeld	delete
+Cellar 1	look	cellar/src/reader.js:1386	0.09	0.00	0.00	0.00	absent	get
+Cellar 1	readRaised	cellar/src/keeper.js:4842	0.09	0.00	0.00	0.00	raiseRecord	subarray
+OpenGL	createNamespace	core/layers/graphics/opengl/objects.js:1063	0.09	0.00	0.00	0.00	createShareGroup	Set
+signatures	createRegistryFunctions	core/layers/win32/advapi32/functions.js:225	0.09	0.00	0.00	0.00	ADVAPI32.dll	
+translator	sameCode	cork/src/runtime/store.js:205	0.09	0.00	0.00	0.00	(anonymous)	
+files	build	core/process/system-modules.js:282	0.09	0.00	0.00	0.00	buildApp	
+Windows	createFileFunctions	core/layers/win32/kernel32/files.js:1157	0.09	0.00	0.00	0.00	KERNEL32.dll	
+MINE	(anonymous)	core/layers/input/dinput/seam.js:575	0.09	0.00	0.00	0.00	describe	
+files	processController	core/process/controller.js:63	0.09	0.00	0.00	0.00	buildApp	
+translator	readUntil	cork/src/runtime/batch-rooms.js:226	0.09	0.00	0.00	0.00	storeModule	push values
+translator	formShared	cork/src/region.js:1796	0.09	0.00	0.00	0.00	formTogether	Map
+executors	unbackRange	core/layers/cpu/internal/cork-host.js:2385	0.09	0.00	0.00	0.00	unback	next
+kernel objects	sleep	core/layers/kernel/module.js:1360	0.00	0.03	0.09	0.00	sleep	
+signatures	guestExport	core/layers/win32/msvcrt/guest-code.js:505	0.09	0.00	0.00	0.00	guestEntry	next
+Windows	sendMessage	core/layers/win32/user32/system.js:1394	0.09	0.00	0.00	0.00	handler	
+translator	writer	cork/src/fast.js:121	0.09	0.00	0.00	0.00	compileFast	
+translator	translatorReady	cork/src/runtime/translators.js:90	0.06	0.00	0.03	0.00	batchMayGo	
+Windows	offsetArea	core/layers/win32/user32/paint.js:265	0.09	0.00	0.00	0.00	overChildren	
+translator	formableFrom	cork/src/runtime/code-writes.js:475	0.09	0.00	0.00	0.00	(anonymous)	
+Direct3D and graphics	(anonymous)	core/layers/graphics/d3d10/bc67.js:299	0.09	0.00	0.00	0.00	fields	exec
+executors	layRecord	core/layers/cpu/internal/translation-store.js:586	0.09	0.00	0.00	0.00	inflate	
+translator	putShape	cork/src/runtime/cache.js:287	0.09	0.00	0.00	0.00	packRegion	
+translator	granules	cork/src/runtime/region-facts.js:153	0.09	0.00	0.00	0.00	countExtents	
+Windows	childrenOf	core/layers/win32/user32/windows.js:2420	0.09	0.00	0.00	0.00	descendantsOf	filter
+Windows	answer	core/layers/win32/user32/windows.js:8800	0.00	0.00	0.09	0.00	getMessage	
+Direct3D and graphics	cellOf	core/layers/graphics/module.js:1551	0.09	0.00	0.00	0.00	textWidth	
+Windows	rectsOf	core/layers/win32/gdi32/regions.js:140	0.09	0.00	0.00	0.00	pushClip	values
+signatures	valueType	core/system/signature.js:175	0.09	0.00	0.00	0.00	parameterLayout	
+signatures	wordsOf	core/system/signature.js:611	0.09	0.00	0.00	0.00	pointerWords	
+Windows	caseOf	core/layers/win32/kernel32/lcmap.js:136	0.09	0.00	0.00	0.00	(anonymous)	toLowerCase
+files	(anonymous)	core/layers/filesystem/internal/bundle/format.js:221	0.09	0.00	0.00	0.00	openBundle	
+signatures	segments	core/layers/win32/advapi32/registry.js:137	0.09	0.00	0.00	0.00	furnish	split
+Windows	invalidate	core/layers/win32/user32/paint.js:604	0.09	0.00	0.00	0.00	invalidate	values next
+OpenGL	normalise	core/layers/graphics/opengl/arb-program.js:1393	0.09	0.00	0.00	0.00	parseSource	map
+Direct3D and graphics	(anonymous)	core/layers/graphics/gdi/glyphs.js:134	0.09	0.00	0.00	0.00	maskGlyphs	
+Cellar 2	handleOf	cellar/src/memory.js:549	0.09	0.00	0.00	0.00	makeRun	Map
+signatures	(anonymous)	core/layers/win32/advapi32/registry.js:570	0.09	0.00	0.00	0.00	(anonymous)	
+Windows	(anonymous)	core/layers/win32/user32/keys.js:124	0.09	0.00	0.00	0.00	(anonymous)	values next entries
+Cellar 1	compact	cellar/src/keeper.js:6394	0.03	0.00	0.06	0.00	sweepDisk	values entries
+Direct3D and graphics	clientUncovered	core/layers/graphics/module.js:138	0.09	0.00	0.00	0.00	swapChainShows	slice
+translator	postBatch	cork/src/runtime/translators.js:270	0.09	0.00	0.00	0.00	finishBatch	values next
+Direct3D and graphics	(anonymous)	core/layers/graphics/d3d9/constants.js:1	0.09	0.00	0.00	0.00	(no	
+OpenGL	glGenBuffersARB	core/layers/graphics/opengl/exports.js:2417	0.09	0.00	0.00	0.00	taken	next
+OpenGL	glVertexAttribPointerARB	core/layers/graphics/opengl/exports.js:2512	0.00	0.00	0.09	0.00	taken	next values
+translator	huffman	cork/src/runtime/record-frame.js:275	0.09	0.00	0.00	0.00	inflateRaw	
+translator	same	cork/src/runtime/stored-functions.js:36	0.09	0.00	0.00	0.00	(anonymous)	
+translator	touched	cork/src/runtime/publish.js:106	0.09	0.00	0.00	0.00	applyBuilt	next values
+translator	bytesOf	cork/src/runtime/store.js:462	0.09	0.00	0.00	0.00	regionOfSummary	
+translator	memoryOperand	cork/src/decode/decoder.js:1144	0.09	0.00	0.00	0.00	memory32	
+MINE	reap	core/host/pool/pool.js:100	0.00	0.00	0.09	0.00	tick	values
+translator	compiledAs	cork/src/runtime/first-batch.js:89	0.09	0.00	0.00	0.00	compiledFlags	
+translator	shapeOf	cork/src/runtime/store.js:154	0.09	0.00	0.00	0.00	keepBuilt	
+Windows	returnSpan	core/layers/win32/kernel32/heap.js:1020	0.09	1.00	0.00	0.00	handler	set
+translator	sampleCalls	cork/src/runtime/relink.js:834	0.06	0.00	0.00	0.03	translateStep	delete Map
+memory	(anonymous)	core/layers/memory/internal/regions.js:98	0.06	0.16	0.00	0.00	overlapping	
+kernel objects	(anonymous)	core/layers/kernel/internal/threads.js:590	0.06	0.41	0.00	0.19	runSharedTurn	
+translator	noteAgain	cork/src/runtime/translators.js:160	0.06	0.03	0.00	0.00	uncoverKeys	splice values
+MINE	thunkAt	core/layers/loader/internal/pe.js:532	0.06	0.03	0.00	0.00	parseImports	
+MINE	holdLoaderState	core/app.js:3295	0.06	0.03	0.00	0.00	buildApp	next
+Cellar 2	namesWord	cellar/src/table.js:142	0.06	0.00	0.00	0.03	openTable	
+translator	hashAt	cork/src/runtime/cache.js:283	0.06	0.03	0.00	0.00	shapeOfWords	toString
+Cellar 1	(anonymous)	cellar/src/frames.js:2191	0.06	0.03	0.00	0.00	takeHomes	
+memory	claim	core/layers/memory/internal/page-holds.js:258	0.00	0.03	0.06	0.00	faulted	
+Cellar 2	holders	cellar/src/pages.js:3674	0.03	0.50	0.00	0.00	keep	set
+translator	translateNow	cork/src/runtime/forming.js:254	0.03	0.19	0.00	0.13	translatePending	
+executors	runHere	core/layers/kernel/internal/threads.js:2736	0.03	0.38	0.00	0.00	runSharedTurn	
+executors	runSliceInside	core/layers/cpu/internal/cork-host.js:4493	0.03	1.28	0.00	0.09	runSlice	load
+translator	counterWord	cork/src/runtime/state.js:227	0.03	0.56	0.00	0.03	run	
+sound	write	core/layers/audio/dsound/buffer-rows.js:136	0.03	0.19	0.00	0.16	pumped	
+sound	(anonymous)	core/layers/bridge/internal/dispatch.js:591	0.03	0.34	0.00	0.09	(anonymous)	
+sound	frameChain	core/layers/bridge/internal/dispatch.js:867	0.03	0.06	0.00	0.00	cross	
+translator	(anonymous)	cork/src/fast.js:244	0.03	0.09	0.00	0.00	interpret	
+Cellar 1	placeReserved	cellar/src/keeper.js:6986	0.03	0.09	0.00	0.00	reserve	
+Windows	takeDue	core/layers/win32/user32/messages.js:909	0.00	0.03	0.03	0.03	takeDue	
+frame-played	called	core/layers/graphics/remote/channel.js:904	0.03	0.34	0.00	0.00	make	
+executors	runSharedTurn	core/layers/kernel/internal/threads.js:3274	0.00	4.53	0.00	0.88	runShared	
+translator	markWord	cork/src/runtime/shared-code.js:232	0.00	4.44	0.00	0.00	codeWritten	or load
+sound	refreshClock	core/layers/win32/kernel32/process.js:1061	0.00	3.28	0.00	1.00	(anonymous)	store
+executors	wait	core/layers/cpu/internal/executor.js:125	0.00	2.66	0.00	0.53	runSharedTurn	
+kernel objects	soonestDue	core/layers/kernel/internal/threads.js:919	0.00	1.38	0.00	0.03	runSharedTurn	
+sound	writeTime	core/layers/win32/kernel32/shared-data.js:169	0.00	1.09	0.00	1.06	refresh	store
+translator	codeWritten	cork/src/runtime/code-writes.js:513	0.00	1.00	0.00	0.00	writeU32Data	
+Cellar 1	markSeams	cellar/src/frame-table.js:229	0.00	0.91	0.00	0.00	mapFrame	load
+executors	answerExecutors	core/layers/kernel/internal/threads.js:2579	0.00	0.88	0.00	0.00	runSharedTurn	
+kernel objects	account	core/layers/kernel/internal/threads.js:1353	0.00	0.78	0.00	0.00	runHere	
+translator	closeFramesPastRam	cork/src/runtime/layout.js:783	0.00	0.78	0.00	0.00	baseState	
+Cellar 1	isUnmapped	cellar/src/frame-table.js:216	0.00	0.72	0.00	0.00	frameRuns	
+translator	release	cork/src/runtime/claims.js:62	0.00	0.66	0.00	0.00	uncoverKeys	compareExchange load
+sound	(anonymous)	core/layers/kernel/internal/time.js:142	0.00	0.59	0.00	0.00	run	
+Windows	regionAnswer	core/layers/win32/kernel32/heap.js:2422	0.00	0.59	0.00	0.00	accessibleSpan	
+Cellar 2	zero	cellar/src/bytes.js:424	0.00	0.59	0.00	1.13	fillData	get byteLength
+Cellar 1	readEntry	cellar/src/frame-table.js:192	0.00	0.56	0.00	0.00	isUnmapped	load
+Cellar 2	viewReaching	cellar/src/bytes.js:213	0.00	0.53	0.00	0.03	pieceOf	get byteLength
+Cellar 1	wait	cellar/src/bell.js:1317	0.00	0.50	0.00	0.00	wait	
+Cellar 2	movable	cellar/src/pages.js:3740	0.00	0.47	0.00	0.00	clearedBelow	load
+files	deviceNow	core/process/layer-config.js:326	0.00	0.47	0.00	0.00	holdsStreams	
+Cellar 1	mapFrame	cellar/src/frame-table.js:264	0.00	0.38	0.00	0.00	createCorkHost	store or
+translator	blockAt	cork/src/runtime/stored-blocks.js:23	0.00	0.38	0.00	0.00	(anonymous)	
+Cellar 2	figures	cellar/src/pages.js:4298	0.00	0.34	0.00	0.00	keep	
+executors	runShared	core/layers/kernel/internal/threads.js:3208	0.00	0.31	0.00	0.00	runOnce	
+Cellar 2	placedAs	cellar/src/pages.js:3744	0.00	0.28	0.00	0.00	movable	load
+translator	foundInRun	cork/src/runtime/layout.js:872	0.00	0.28	0.00	0.00	flatAddressing	load
+translator	fit	cork/src/interp.js:477	0.00	0.28	0.00	0.00	syncIn	get byteLength
+translator	flatAddressing	cork/src/runtime/layout.js:892	0.00	0.28	0.00	0.00	framesWritten	load
+memory	readSmall	core/layers/memory/internal/reader.js:303	0.00	0.28	0.00	0.31	readInteger	get byteLength
+Cellar 1	entry	cellar/src/index-file.js:118	0.00	0.25	0.00	0.00	enterRecord	
+frame-played	lendHeld	core/layers/graphics/remote/replay.js:641	0.00	0.25	0.00	0.13	make	
+Cellar 1	namedUnder	cellar/src/keeper.js:5501	0.00	0.25	0.00	0.00	under	
+kernel objects	takeEnding	core/layers/kernel/internal/threads.js:3252	0.00	0.25	0.00	0.00	runShared	
+translator	clearRange	cork/src/runtime/pages.js:398	0.00	0.25	0.00	0.00	holdPages	and
+kernel objects	place	core/layers/kernel/internal/threads.js:2304	0.00	0.22	0.00	0.09	choose	
+translator	markRange	cork/src/runtime/pages.js:395	0.00	0.22	0.00	0.00	createCorkHost	or
+translator	frameRuns	cork/src/runtime/layout.js:953	0.00	0.22	0.00	0.00	diagnostics	
+MINE	trip	core/app.js:242	0.00	0.22	0.00	0.00	run	
+files	(anonymous)	core/process/line-measure.js:47	0.00	0.28	0.00	0.00	speed	max
+translator	noteWay	cork/src/runtime/queue.js:211	0.00	0.22	0.00	0.00	applyBuilt	
+translator	folded	cork/src/runtime/claims.js:25	0.00	0.19	0.00	0.00	markOf	
+Cellar 1	whole	cellar/src/bell.js:225	0.00	0.19	0.00	0.00	owning	
+executors	host.publishGuestClock	core/layers/cpu/internal/cork-host.js:6479	0.00	0.19	0.00	0.00	(anonymous)	
+executors	sampleTsc	core/layers/cpu/internal/cork-host.js:3351	0.00	0.19	0.00	0.09	countTsc	min
+frame-played	flush	core/layers/graphics/remote/channel.js:479	0.00	0.19	0.00	0.53	called	
+translator	changeFlags	cork/src/runtime/pages.js:219	0.00	0.19	0.00	0.38	markRange	or
+translator	(anonymous)	cork/src/runtime/stored-blocks.js:94	0.00	0.16	0.00	0.00	sortedCopy	
+sound	fillMatrix	core/layers/audio/asi/layer3.js:162	0.00	0.16	0.00	0.00	(anonymous)	cos
+MINE	crc32	core/system/hash.js:266	0.00	0.16	0.00	0.00	openBundle	
+OpenGL	atOnce.<computed>	core/layers/graphics/opengl/exports.js:3043	0.00	0.16	0.00	0.16	handler	
+sound	readCall	core/layers/bridge/internal/dispatch.js:1092	0.00	0.16	0.00	0.00	cross	
+Cellar 1	sumOf	cellar/src/keeper.js:1048	0.00	0.13	0.00	0.00	enterRecord	
+files	arrived	core/process/bundle-mount.js:115	0.00	0.13	0.00	0.00	pour	
+executors	now	core/layers/cpu/internal/cork-host.js:3129	0.00	0.13	0.00	0.00	runSliceInside	
+translator	overdue	cork/src/runtime/queue.js:288	0.00	0.13	0.00	0.00	note	
+kernel objects	now	core/layers/kernel/module.js:374	0.00	0.13	0.00	0.00	runHere	
+translator	creditNow	cork/src/runtime/forming.js:149	0.00	0.13	0.00	0.03	formOn	
+Cellar 2	store	cellar/src/words.js:133	0.00	0.13	0.00	0.00	stop	store
+Cellar 1	tick	cellar/src/keeper.js:1092	0.00	0.13	0.00	0.00	holdBound	
+Cellar 1	raise	cellar/src/keeper.js:8165	0.00	0.13	0.00	0.00	raised	
+Direct3D and graphics	expandWords	core/layers/graphics/webgpu/internal/presenter.js:138	0.00	0.09	0.00	0.00	expandRow	
+Cellar 1	nameAt	cellar/src/keeper.js:685	0.00	0.09	0.00	0.00	namedUnder	
+executors	interpretWasm	core/layers/cpu/internal/cork-host.js:4054	0.00	0.09	0.00	0.00	runSliceInside	
+memory	find	core/layers/memory/internal/regions.js:242	0.00	0.09	0.00	0.00	claim	
+Cellar 1	waitAsync	cellar/src/bell.js:1327	0.00	0.09	0.00	0.16	look	
+sound	reading	core/layers/kernel/internal/time.js:98	0.00	0.09	0.00	0.00	tell	
+translator	markOf	cork/src/runtime/claims.js:27	0.00	0.09	0.00	0.00	release	imul
+translator	publishOn	cork/src/runtime/publish.js:1001	0.00	0.09	0.00	0.00	translateStep	
+Cellar 2	givenOnce	cellar/src/pages.js:1248	0.00	0.09	0.00	0.00	claimRun	or
+Cellar 1	frameDelta	cellar/src/frame-table.js:171	0.00	0.09	0.00	0.00	foundInRun	load
+translator	mmuBytes	cork/src/runtime/layout.js:620	0.00	0.09	0.00	0.00	nullFrameOf	
+translator	hold	cork/src/runtime/shared-code.js:248	0.00	0.09	0.00	0.00	markCode	or
+translator	fnv1aStep	cork/src/hash.js:35	0.00	0.09	0.00	0.00	moduleDigest	imul
+Cellar 2	placed	cellar/src/pages.js:3783	0.00	0.09	0.00	0.00	publishRead	compareExchange
+Cellar 1	packsMost	cellar/src/keeper.js:6079	0.00	0.09	0.00	0.00	packFor	max
+OpenGL	texGen	core/layers/graphics/opengl/context-textures.js:2661	0.00	0.09	0.00	0.00	glTexGenfv	
+executors	retiredEverywhere	core/layers/cpu/module.js:207	0.00	0.09	0.00	0.00	(anonymous)	
+kernel objects	publish	core/layers/kernel/internal/threads.js:4384	0.00	0.06	0.00	0.09	(anonymous)	
+executors	start	core/layers/cpu/internal/executor.js:651	0.00	0.06	0.00	0.06	place	
+kernel objects	wake	core/layers/kernel/internal/threads.js:3976	0.00	0.06	0.00	0.06	hand	
+kernel objects	fireTimer	core/layers/kernel/internal/threads.js:937	0.00	0.06	0.00	0.03	takeDue	
+translator	workMs	cork/src/runtime/modules.js:85	0.00	0.06	0.00	0.03	evictCold	
+kernel objects	block	core/layers/kernel/internal/threads.js:3937	0.00	0.06	0.00	0.16	wait	
+MINE	safe.set	core/layers/log/internal/metrics.js:285	0.00	0.06	0.00	0.25	(anonymous)	store
+MINE	takeDue	core/system/deadlines.js:262	0.00	0.03	0.00	0.13	expire	
+memory	ram	core/layers/memory/internal/reader.js:157	0.00	0.03	0.00	0.16	readU32	get byteLength
+translator	evictCold	cork/src/runtime/modules.js:655	0.00	0.03	0.00	0.06	translatePending	
+executors	fitRam	core/layers/cpu/internal/cork-host.js:1172	0.00	0.03	0.00	0.47	runSliceInside	
+translator	mark	cork/src/runtime/shared-code.js:419	0.00	0.00	0.00	1.50	codeWritten	or load
+Cellar 1	recordRoom	cellar/src/ring.js:1118	0.00	0.00	0.00	0.63	grow	load
+executors	holdPages	core/layers/cpu/internal/cork-host.js:5747	0.00	0.00	0.00	0.63	lookAt	and
+Cellar 1	end	cellar/src/ring.js:1437	0.00	0.00	0.00	0.22	end	store
+executors	(anonymous)	core/layers/cpu/module.js:712	0.00	0.00	0.00	0.16	publish	
+kernel objects	leastHad	core/layers/kernel/internal/threads.js:1027	0.00	0.00	0.00	0.13	settleReturned	
