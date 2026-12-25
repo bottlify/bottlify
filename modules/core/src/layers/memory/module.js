@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { keptTextRoom } from '../../system/text.js';
 import { Access, RegionKind, createRegionMap } from './internal/regions.js';
 import { guestFault } from './internal/faults.js';
 import { createAccessors } from './internal/accessors.js';
@@ -1267,6 +1268,8 @@ export function createMemoryModule(){
                     // The command rings and their blocks read where they lie, now; and how
                     // often one was read by its address: its frames apart, or not to be held.
                     pinnedRuns: { ...instance.pinnedRuns },
+                    // The program's short strings kept to be read again, on this thread.
+                    keptText: keptTextRoom(),
                     // Worth having in a snapshot: a layout that looks wrong usually
                     // explains a fault faster than the fault itself does.
                     layout: mapped.map((/** @type {any} */ region)=>

@@ -51,6 +51,7 @@
  * flag every routine checks first, and leaves to the trap.
  */
 
+import { NumberList } from '../internal/number-list.js';
 import { GuestSpan } from '../internal/guest-span.js';
 import { D3DPOOL, D3DUSAGE, FORMAT_INFO, surfacePitch } from '../d3d8/constants.js';
 import {
@@ -1376,26 +1377,25 @@ export function createShadow(deps){
     const renamedPending = new Set();
     /** @param {number} block @param {{ buffer: ShadowBuffer }} entry */
     const movedAhead = (block, entry)=>guest.u32(block + BUFFER.BASE) !== entry.buffer.base;
-    /** After a run of the ring: the replays the moves held back. */
-    const settleMoved = ()=>{
-        for (const block of renamedPending)
+    /** @param {number} block */
+    const settleRenamed = block=>{
+        const entry = blocks.get(block);
+        if (entry && movedAhead(block, entry))
         {
-            const entry = blocks.get(block);
-            if (entry && movedAhead(block, entry))
-            {
-                continue;
-            }
-            renamedPending.delete(block);
-            if (guest.u32(block + BUFFER.LOCKED) !== 0)
-            {
-                flushHeld(block);
-            }
-            else
-            {
-                settle(block);
-            }
+            return;
+        }
+        renamedPending.delete(block);
+        if (guest.u32(block + BUFFER.LOCKED) !== 0)
+        {
+            flushHeld(block);
+        }
+        else
+        {
+            settle(block);
         }
     };
+    /** After a run of the ring: the replays the moves held back. */
+    const settleMoved = ()=>renamedPending.forEach(settleRenamed);
 
     /** Ranges the guest unlocked, as `settle` met them: sent, or why not. */
     const settled = { sent: 0, unknown: 0, released: 0, unattached: 0 };
@@ -1514,10 +1514,7 @@ export function createShadow(deps){
         const locks = guest.u32(address + SHADOW.LOCK_CALLS);
         if (locks + hostTaken === guest.u32(address + SHADOW.UNLOCK_CALLS) + hostReleased)
         {
-            if (heldLocks.size)
-            {
-                heldLocks.clear();
-            }
+            heldLocks.clear();
             heldSince = locks;
             return;
         }
@@ -1527,10 +1524,7 @@ export function createShadow(deps){
         if (taken > SHADOW.LOCK_RING_CAPACITY)
         {
             heldLocks.clear();
-            for (const block of lockedInGuest)
-            {
-                heldLocks.add(block);
-            }
+            lockedInGuest.forEach(pushHeld);
         }
         else if (taken > 0)
         {
@@ -1542,7 +1536,7 @@ export function createShadow(deps){
             for (let n = heldSince; n !== locks; n = (n + 1) >>> 0)
             {
                 const block = guest.u32(ring + (n & (SHADOW.LOCK_RING_CAPACITY - 1)) * 4);
-                heldLocks.add(block);
+                noteHeld(block);
                 if (blocks.has(block))
                 {
                     lockedInGuest.add(block);
@@ -1550,19 +1544,20 @@ export function createShadow(deps){
             }
         }
         heldSince = locks;
-        for (const block of heldLocks)
+        let left = 0;
+        for (let at = 0; at < heldLocks.length; at++)
         {
+            const block = heldLocks.at(at);
             if (!live(block) || !lockedInGuest.has(block))
             {
                 lockedInGuest.delete(block);
-                heldLocks.delete(block);
-                continue;
             }
-            if (!flushHeld(block))
+            else if (flushHeld(block))
             {
-                heldLocks.delete(block);
+                heldLocks.set(left++, block);
             }
         }
+        heldLocks.length = left;
     };
     /**
      * A block's entry while its buffer is the program's; one released --
@@ -1578,13 +1573,24 @@ export function createShadow(deps){
         {
             blocks.delete(block);
             lockedInGuest.delete(block);
-            heldLocks.delete(block);
             return undefined;
         }
         return entry;
     };
-    /** The blocks that may be held locked in the guest, as `settleHeld` last found them. */
-    const heldLocks = new Set();
+    /**
+     * The blocks that may be held locked in the guest, as `settleHeld` last found them, each
+     * once: few, and a set made a node of its own for each lock of a frame.
+     */
+    const heldLocks = new NumberList();
+    /** @param {number} block */
+    const pushHeld = block=>heldLocks.push(block);
+    /** @param {number} block */
+    const noteHeld = block=>{
+        if (!heldLocks.includes(block))
+        {
+            heldLocks.push(block);
+        }
+    };
     /** The lock routine's count at that look. */
     let heldSince = 0;
 
@@ -2184,7 +2190,7 @@ export function createShadow(deps){
                 return;
             }
             blockOf.delete(buffer);
-            for (const known of [blocks, lockedInGuest, heldLocks, adopted])
+            for (const known of [blocks, lockedInGuest, adopted])
             {
                 known.delete(block);
             }

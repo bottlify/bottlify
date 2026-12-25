@@ -2373,6 +2373,8 @@ export function createCorkHost(config){
      * @type {Map<number, number>}
      */
     const rangePins = new Map();
+    /** Thread stacks named (`nameStack`), and those whose frames lie in several rows. */
+    const stacksNamed = { all: 0, apart: 0 };
     /**
      * Unmaps the space's whole frames in [from, to): each at once, its pages closed, its
      * page given back once no thread holds the delta it loaded (Cellar's quiet). A frame
@@ -4970,6 +4972,7 @@ export function createCorkHost(config){
             // Whether its memory lies in one run (`flatSpace`), and why not where it was asked.
             oneRun: spaceRun !== null,
             noRunFor,
+            stacksNamed: { ...stacksNamed },
             // Whether it runs in the run's one memory, its frames from the run's account.
             inRunMemory: spaced,
             ...wasmTier === null ? {} : { interpretedRelaxedReads: wasmTier.relaxedReads() },
@@ -6203,6 +6206,38 @@ export function createCorkHost(config){
         unpinRun: (low, high)=>{
             const start = Math.floor(low / 65536) * 65536;
             frames?.release(start, Math.ceil(high / 65536) * 65536 - start);
+        },
+        /**
+         * Names a thread's stack [low, high) in its state block (`writeStackBounds`): its
+         * frames pinned, and of them those in one row with its top's, as short of memory it
+         * lies in several; none where they could not be pinned (decisions.md B13).
+         *
+         * @param {DataView} view @param {import('../engine.js').StateLayout} at
+         * @param {number} low @param {number} high
+         */
+        nameStack: (view, at, low, high)=>{
+            stacksNamed.all++;
+            if (!host.pinRange(low, high))
+            {
+                stacksNamed.apart++;
+                engine.writeStackBounds?.(view, at, 0, 0);
+                return;
+            }
+            let from = low;
+            if (frames !== null && high > low)
+            {
+                const delta = entryOf(high - 1);
+                for (let edge = frameOf(high - 1) * 0x10000; edge > low; edge -= 0x10000)
+                {
+                    if (entryOf(edge - 1) !== delta)
+                    {
+                        from = edge;
+                        stacksNamed.apart++;
+                        break;
+                    }
+                }
+            }
+            engine.writeStackBounds?.(view, at, from, high);
         },
         /**
          * A program's word about its memory (MEM_RESET, Discard/Offer/Reclaim/Prefetch-

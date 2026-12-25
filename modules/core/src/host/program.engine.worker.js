@@ -9,6 +9,7 @@
  * process's machine are fetched with it, not a wait for the network later.
  */
 
+import '../system/last-words.js';
 import { haveMachine } from '../layers/index.js';
 import * as machine from '../layers/machine.js';
 import './engine.worker.js';

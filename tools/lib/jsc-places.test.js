@@ -6,7 +6,7 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { countLists, countedPlaces } from './jsc-places.mjs';
+import { ITERATOR, countLists, countedPlaces } from './jsc-places.mjs';
 
 /** What a body's places made as it ran, by kind. @param {string} text */
 async function madeBy(text){
@@ -51,7 +51,7 @@ test('arrays, objects, views and expression bodies are counted where they stand'
         return twice([3]).length + text.length - 23;
     };`);
     assert.equal(answer, 1);
-    assert.deepEqual(made, { Uint8Array: 3, Array: 3, Object: 1, Function: 2 });
+    assert.deepEqual(made, { Uint8Array: 3, Array: 3, Object: 1, Function: 2, [ITERATOR]: 1 });
 });
 
 test('what is not reached is not counted: past a return, in a condition, after ??=', async()=>{
@@ -74,6 +74,24 @@ test('what is not reached is not counted: past a return, in a condition, after ?
     // The functions: tag, one, late, the chain's. The scopes: ten of `one`, and `run`'s for kept.
     assert.deepEqual(made, { Object: 2 + 1, Array: 3 + 2 * 9, Function: 4, string: 9,
         JSLexicalEnvironment: 11 });
+});
+
+test('a list gone over by an iterator is told apart, as Bun makes none', async()=>{
+    const { answer, made } = await madeBy(`export const run = ()=>{
+        const add = ([x, y])=>x + y;
+        const both = Object.freeze([1, 2]);
+        const [first] = both;
+        let sum = first;
+        for (const one of both) { sum += one; }
+        const none = list=>{ if (sum > 0) { return 0; } for (const one of list) { sum++; } };
+        const pairs = [[1, 2], [3, 4], [5, 6]];
+        for (const [left, right] of pairs) { sum += { left }.left - right + 1; }
+        return sum + add(both) + add(both) + (none(both) ?? 0);
+    };`);
+    assert.equal(answer, 10);
+    // Two calls that take a list apart, one declaration, two loops, three turns of the second.
+    assert.deepEqual(made, { Array: 5, Function: 2, Object: 3, [ITERATOR]: 8,
+        JSLexicalEnvironment: 1 });
 });
 
 test('a bigint is counted where the text says it is one', async()=>{

@@ -10,6 +10,7 @@
  * words blocks are handed over by lie, and holds nothing of the run between two blocks.
  */
 
+import '../system/last-words.js';
 import { bufferReaching } from '@bottlify/cellar';
 import { inflateRaw } from '../system/recode.js';
 import { decompressZstd } from '../zstd.js';

@@ -41,7 +41,7 @@ const REGISTERS = ['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi'];
  *     executor?: number, hashSlots?: number,
  *     processors?: number, shared?: boolean, growing?: { floor: number, tablesAt: number },
  *     atomic?: boolean, features?: Partial<import('../wasm/features.js').Features>,
- *     rangeAt?: number, runAt?: number }} [given]
+ *     rangeAt?: number, runAt?: number, memory?: WebAssembly.Memory }} [given]
  *     trapPort: `out dx, eax` to it calls
  *     `trap` from inside the region (answering 1 when it moved EIP), as under a host with
  *     a call channel; without `trap`, one that answers 0; precise: nothing relaxed -- on
@@ -62,7 +62,8 @@ const REGISTERS = ['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi'];
  *     more than one executor translates them; rangeAt: the process's own range there, past
  *     its RAM at 0 (`ownLayout`'s `stateAt`), its regions made for it at 0 and moved there
  *     as they are loaded (`placedLayout`); runAt: with `rangeAt`, the RAM's frames in one run
- *     from there and the regions flat over it (`flatLayout`)
+ *     from there and the regions flat over it (`flatLayout`); memory: of a machine as this one
+ *     and done with, cleared and taken: a browser gives a page a few score, not one a case
  */
 export function createTestMachine(given = {}){
     const { ramSize = 1 << 20, trapPort, trap, rdtsc, leaveOut = [],
@@ -93,10 +94,18 @@ export function createTestMachine(given = {}){
         ...shared ? Object.fromEntries(Object.entries(basesOf(layout)).map(([name, value])=>
             [name, constant(value)])) : {},
     };
-    const memory = new WebAssembly.Memory({
-        initial: Math.max(firstPages + executor * executorBytes(first) / PAGE,
-            // A frame past the run for one put aside (`putAside`).
-            runAt === undefined ? 0 : Math.ceil((runAt + ramSize) / PAGE) + 1) });
+    const initial = Math.max(firstPages + executor * executorBytes(first) / PAGE,
+        // A frame past the run for one put aside (`putAside`).
+        runAt === undefined ? 0 : Math.ceil((runAt + ramSize) / PAGE) + 1);
+    const memory = given.memory ?? new WebAssembly.Memory({ initial });
+    if (given.memory)
+    {
+        if (memory.buffer.byteLength !== initial * PAGE)
+        {
+            throw new Error('machine: a memory of another machine\'s size');
+        }
+        new Uint8Array(memory.buffer).fill(0);
+    }
     const pages = createPageTable(memory, layout);
     // The frames past the RAM to the null frame, their pages closed, as an engine's are.
     closeFramesPastRam(memory, layout);
@@ -411,8 +420,11 @@ export function createTestMachine(given = {}){
          *     such exits per region and leaves the block to its interpreter meanwhile; with
          *     no interpreter here, the checked translation runs it)
          * @returns {{ kind: number, vector: number, eip: number, regions: number, runs: number,
-         *     unsupported: Map<string, number>, retired: number }}  runs: times a region
-         *     function was called from here (a transfer between regions is not one)
+         *     unsupported: Map<string, number>, retired: number,
+         *     only?: { run: (eip: number, budget?: number) =>
+         *         { kind: number, vector: number } } }}  runs: times a region
+         *     function was called from here (a transfer between regions is not one); only: the
+         *     region, where one call of it was the whole run
          */
         runProgram(entry, options = {}){
             const { budget = 10_000_000, maxRegions = 2000, undoLog = false,
@@ -516,7 +528,8 @@ export function createTestMachine(given = {}){
                 }
                 if (exit.kind !== 0 || left <= 0)
                 {
-                    return { ...exit, eip, regions, runs, unsupported, retired: budget - left };
+                    return { ...exit, eip, regions, runs, unsupported, retired: budget - left,
+                        ...runs === 1 ? { only: unit } : {} };
                 }
                 // Back where it started with nothing retired: the emitter cut
                 // the region before the instruction at this address, and

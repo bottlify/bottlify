@@ -68,3 +68,12 @@ test('a profile ended by a loading screen that looked like play is no profile of
     assert.match(describeLoadWindow(late?.at ?? null, openingOf(whole)), /the whole load, to 76 s/);
     assert.match(describeLoadWindow(null, null), /NOT THE LOAD/);
 });
+
+test('an engine that does not publish the files opened is told of, not the program', ()=>{
+    const seconds = run([50, 5, 200], [30, 24, 0]).map(({ at, frames })=>({ at, frames }));
+    assert.equal(openingOf(seconds), null);
+    assert.match(describeOpening(seconds, null), /not measured: this engine does not publish/);
+    const opening = openingOf(seconds, { at: 50_200, line: 'map loaded' });
+    assert.equal(opening?.at, 51_000, 'a line of the program\'s own needs no files');
+    assert.match(describeOpening(seconds, opening), /BEGAN TO PLAY at 51 s/);
+});

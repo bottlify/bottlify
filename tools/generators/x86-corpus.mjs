@@ -9,7 +9,8 @@
  * processor, with what they did, for cork's interpreters and translated code
  * to be judged by (`modules/cork/src/testing/x86-corpus.js`).
  *
- *   node tools/generators/x86-corpus.mjs [cases] [seed] [out] [--only sse4|specials] [--append]
+ *   node tools/generators/x86-corpus.mjs [cases] [seed] [out] [--only sse4|specials|floats]
+ *       [--append]
  *
  * Each case is one to a few instructions drawn from templates written from the
  * Intel SDM for the 32-bit set cork models and its `cpuid` advertises: the
@@ -20,7 +21,9 @@
  * MMX, SSE, SSE2, SSE3, and encodings that are no instruction (#UD); with
  * `--only sse4` the three-byte maps' forms alone (SSSE3, SSE4.1, SSE4.2, movbe), with
  * `--only specials` each x87 function once over every pair of NaNs, infinities, zeros and a
- * few numbers, which `--append` adds after the cases the corpus holds. The
+ * few numbers, which `--append` adds after the cases the corpus holds, with `--only floats`
+ * SSE's and x87's arithmetic over every pair of a denser set, a corpus of its own
+ * (`modules/cork/src/x86-floats.json.gz`). The
  * state starts at random: the registers (some pointing into the case's 8 KiB
  * buffer at DATA_AT, one a small index, ESP near the buffer's end), EFLAGS,
  * the x87 stack with its tags, control and status words, the MMX and XMM
@@ -65,9 +68,10 @@ const flagged = (/** @type {string} */ name)=>process.argv.includes(name)
 const positional = process.argv.slice(2).filter((one, at, all)=>!one.startsWith('--')
     && !all[at - 1]?.startsWith('--'));
 const SEED = Number(positional[1] ?? 0x86c0de) >>> 0 || 1;
-const OUT = positional[2] ?? join(ROOT, 'modules/cork/src/x86-corpus.json.gz');
 /** `--only sse4`: every case of that family alone, the sweep left out. */
 const ONLY = flagged('--only');
+const OUT = positional[2] ?? join(ROOT, `modules/cork/src/x86-${ONLY === 'floats' ? 'floats'
+    : 'corpus'}.json.gz`);
 /** `--append`: the cases go after the ones the corpus at OUT already holds. */
 const APPEND = process.argv.includes('--append');
 if (platform() !== 'linux' || arch() !== 'x64')
@@ -323,7 +327,9 @@ const ARITH = ['add', 'or', 'adc', 'sbb', 'and', 'sub', 'xor', 'cmp'];
 const SHIFTS = ['rol', 'ror', 'rcl', 'rcr', 'shl', 'shr', 'sar'];
 const SIZES = [1, 2, 4];
 
-/** `st`: the images of ST(0) and ST(1), those alone held. @typedef {{ lines: string[], kind?: 'x87' | 'mmx' | 'sse', pc?: number, rc?: number, mxrc?: number, wide?: boolean, st?: string[] }} Piece */
+/** `st`: the images of ST(0) and ST(1), those alone held; `xmm`: every XMM register's bytes.
+ * @typedef {{ lines: string[], kind?: 'x87' | 'mmx' | 'sse', pc?: number, rc?: number,
+ *     mxrc?: number, wide?: boolean, st?: string[], xmm?: string[] }} Piece */
 
 /**
  * An integer instruction (or a few, where one needs its set-up).
@@ -1264,7 +1270,135 @@ const SPECIALS = (()=>{
             .flatMap(op=>values.flatMap(one=>values.map(other=>({ op, st: [one, other] })))),
     ].filter(({ op, st })=>within(op, st[0]));
 })();
-const CASES = Number(positional[0] ?? (ONLY === 'specials' ? SPECIALS.length : 16000));
+
+/**
+ * SSE's float operations over every pair of these, several pairs a case, the conversions under
+ * each rounding, and x87's functions over ordinary numbers: what an engine's own compiler may
+ * answer otherwise than the processor - which operand a min takes, a NaN's bits, a denormal, a
+ * number past an integer's range.
+ *
+ * @type {{ lines: string[], xmm?: string[], st?: string[], mxrc?: number, rc?: number }[]}
+ */
+const FLOATS = (()=>{
+    const singles = [0x7fc00000, 0xffc00000, 0x7fc12345, 0xffa12345, 0x7f800001, 0x7f800000,
+        0xff800000, 0, 0x80000000, 1, 0x80000001, 0x007fffff, 0x00800000, 0x80800000, 0x3f800000,
+        0xbf800000, 0x3f000000, 0xbf000000, 0x3fc00000, 0x40200000, 0xc0600000, 0x3dcccccd,
+        0x7f7fffff, 0x4effffff, 0x4f000000, 0xcf000000, 0xcf000001, 0x501502f9];
+    const doubles = ['7ff8000000000000', 'fff8000000000000', '7ff8abcde1234567',
+        'fff4000012345678', '7ff0000000000001', '7ff0000000000000', 'fff0000000000000',
+        '0000000000000000', '8000000000000000', '0000000000000001', '8000000000000001',
+        '000fffffffffffff', '0010000000000000', '3ff0000000000000', 'bff0000000000000',
+        '3fe0000000000000', 'bfe0000000000000', '3ff8000000000000', '4004000000000000',
+        '3fb999999999999a', '7fefffffffffffff', '41dfffffffc00000', '41dfffffffe00000',
+        '41e0000000000000', 'c1e0000000000000', 'c1e0000000200000', '36a0000000000000',
+        '380fffffe0000000', '47efffffe0000000', '47effffff0000000'];
+    /** A lane's bytes as hex, the low first. */
+    const lane = (/** @type {number | string} */ value)=>{
+        const bytes = Buffer.alloc(typeof value === 'string' ? 8 : 4);
+        typeof value === 'string' ? bytes.writeBigUInt64LE(BigInt(`0x${value}`))
+            : bytes.writeUInt32LE(value);
+        return bytes.toString('hex');
+    };
+    /** `values` in registers of so many lanes, the last filled from the first.
+     * @template T @param {T[]} values @param {number} lanes @returns {T[][]} */
+    const inRegisters = (values, lanes)=>Array.from({ length: Math.ceil(values.length / lanes) },
+        (_, n)=>Array.from({ length: lanes }, (_x, k)=>values[(n * lanes + k) % values.length]));
+    /** @type {{ lines: string[], xmm?: string[], st?: string[], mxrc?: number, rc?: number }[]} */
+    const cases = [];
+    const register = (/** @type {(number | string)[]} */ lanes)=>lanes.map(lane).join('')
+        .padEnd(32, '0');
+    for (const [suffix, values, lanes] of /** @type {[string, (number | string)[], number][]} */ ([
+        ['ps', singles, 4], ['pd', doubles, 2], ['ss', singles, 1], ['sd', doubles, 1]]))
+    {
+        const pairs = inRegisters(values.flatMap(one=>values.map(other=>[one, other])), lanes);
+        const ops = [...['add', 'sub', 'mul', 'div', 'min', 'max'].map(op=>
+            (/** @type {number} */ to, /** @type {number} */ from)=>
+                `${op}${suffix} xmm${to}, xmm${from}`),
+        ...[0, 1, 2, 3, 4, 5, 6, 7].map(how=>
+            (/** @type {number} */ to, /** @type {number} */ from)=>
+                `cmp${suffix} xmm${to}, xmm${from}, ${how}`)];
+        for (const op of ops)
+        {
+            // Four pairs of registers a case.
+            for (const four of inRegisters(pairs, 4))
+            {
+                cases.push({ lines: four.map((_, k)=>op(2 * k, 2 * k + 1)),
+                    xmm: four.flatMap(pair=>[0, 1].map(side=>
+                        register(pair.map(both=>both[side])))) });
+            }
+        }
+        if (lanes === 1)
+        {
+            for (const [pair] of pairs)
+            {
+                cases.push({ lines: [`ucomi${suffix} xmm0, xmm1`],
+                    xmm: [0, 1, 0, 1, 0, 1, 0, 1].map(side=>register([pair[side]])) });
+            }
+        }
+        const eight = (/** @type {string[]} */ names, /** @type {number[]} */ rounds)=>{
+            for (const name of names)
+            {
+                for (const xmm of inRegisters(inRegisters(values, lanes), 8))
+                {
+                    for (const mxrc of rounds)
+                    {
+                        cases.push({ lines: xmm.map((_, k)=>`${name} xmm${k}, xmm${k}`),
+                            xmm: xmm.map(register), mxrc });
+                    }
+                }
+            }
+        };
+        const nearest = [0];
+        eight([`sqrt${suffix}`], nearest);
+        eight({ ps: ['cvtps2dq'], pd: ['cvtpd2dq'], ss: [], sd: [] }[suffix] ?? [], [0, 1, 2, 3]);
+        eight({ ps: ['cvttps2dq', 'cvtps2pd'], pd: ['cvttpd2dq', 'cvtpd2ps'], ss: ['cvtss2sd'],
+            sd: ['cvtsd2ss'] }[suffix] ?? [], nearest);
+        if (lanes === 1)
+        {
+            for (const xmm of inRegisters(values, 4))
+            {
+                for (const [name, rounds] of /** @type {[string, number[]][]} */ ([
+                    [`cvt${suffix}2si`, [0, 1, 2, 3]], [`cvtt${suffix}2si`, nearest]]))
+                {
+                    for (const mxrc of rounds)
+                    {
+                        cases.push({ lines: ['eax', 'ecx', 'edx', 'ebx'].map((reg, k)=>
+                            `${name} ${reg}, xmm${k}`), mxrc,
+                        xmm: [...xmm, ...xmm].map(value=>register([value])) });
+                    }
+                }
+            }
+        }
+    }
+    // None at a multiple of pi: the processor reduces by a pi of 66 bits and is off there by far
+    // more than an ulp, which is its own fault and no engine's.
+    const angles = [0.1, 0.5, 0.7853981633974483, 1, 1.25, 2, 3, 4, 4.5, 6, 7, 10, 100.25,
+        1e-5, 1e-300, 5e-324, 2.2250738585072014e-308]
+        .flatMap(value=>[value, -value]);
+    for (const op of ['fsin', 'fcos', 'fsincos', 'fptan'])
+    {
+        cases.push(...angles.map(value=>({ lines: [op], st: [f80Of(value)] })));
+    }
+    const numbers = [0, -0, 5e-324, -5e-324, 2.2250738585072014e-308, 0.1, -0.5, 1, -1.5, 3, 1024,
+        -12345.678, 1e10, 4294967297, 1e300, 1.7976931348623157e308, Infinity];
+    for (const op of ['fprem', 'fprem1', 'fcomi st, st(1)', 'fadd st, st(1)', 'fsub st, st(1)',
+        'fmul st, st(1)', 'fdiv st, st(1)', 'fpatan'])
+    {
+        cases.push(...numbers.flatMap(one=>numbers.map(other=>
+            ({ lines: [op], st: [f80Of(one), f80Of(other)] }))));
+    }
+    const halves = [0.5, 1.5, 2.5, -0.5, -1.5, -2.5, 0.49999999999999994, 2251799813685249.5,
+        2147483647.5, -2147483648.5, 1e19, ...numbers];
+    for (const rc of [0, 1, 2, 3])
+    {
+        cases.push(...halves.map(value=>({ lines: ['frndint'], st: [f80Of(value)], rc })),
+            ...halves.map(value=>({ lines: [`fist dword ptr [${DATA_AT}]`,
+                `fistp qword ptr [${DATA_AT + 8}]`], st: [f80Of(value)], rc })));
+    }
+    return cases;
+})();
+const CASES = Number(positional[0] ?? (ONLY === 'specials' ? SPECIALS.length
+    : ONLY === 'floats' ? FLOATS.length : 16000));
 let special = 0;
 
 /**
@@ -1783,7 +1917,7 @@ function invalid(){
  *
  * @returns {{ text: string[], kind: string | undefined,
  *     roles: { pointers: Set<number>, index: number }, pc: number, rc: number,
- *     mxrc: number, wide: boolean, st?: string[] }}
+ *     mxrc: number, wide: boolean, st?: string[], xmm?: string[] }}
  */
 function makeCase(){
     const roles = new Roles();
@@ -1804,9 +1938,16 @@ function makeCase(){
         const { op, st } = SPECIALS[special++ % SPECIALS.length];
         piece = { lines: [op], kind: 'x87', pc: 2, rc: 0, st };
     }
+    else if (ONLY === 'floats')
+    {
+        const { lines, st, xmm: registers, mxrc, rc } = FLOATS[special++ % FLOATS.length];
+        piece = { lines, kind: st ? 'x87' : 'sse', pc: 2, rc: rc ?? 0, st, mxrc,
+            xmm: registers };
+    }
     else if (ONLY !== undefined)
     {
-        throw new Error(`x86-corpus: no family "${ONLY}" (--only takes sse4 or specials)`);
+        throw new Error(`x86-corpus: no family "${ONLY}" (--only takes sse4, specials or`
+            + ' floats)');
     }
     else if (swept)
     {
@@ -1845,7 +1986,8 @@ function makeCase(){
     }
     return { text: piece.lines, kind: piece.kind, roles: start, pc: piece.pc ?? 3, rc: piece.rc
         ?? 0,
-    mxrc: piece.mxrc ?? 0, wide: piece.wide ?? false, st: piece.st };
+    mxrc: piece.mxrc ?? 0, wide: piece.wide ?? false, st: piece.st,
+    xmm: piece.xmm };
 }
 
 /**
@@ -2035,7 +2177,7 @@ function draft(){
     }
     if (made.kind === 'sse')
     {
-        one.xmm = Array.from({ length: 8 }, ()=>xmmStart());
+        one.xmm = made.xmm ?? Array.from({ length: 8 }, ()=>xmmStart());
     }
     if (made.kind === 'sse' || made.kind === 'mmx')
     {
