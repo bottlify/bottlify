@@ -497,7 +497,8 @@ function visit(value, bind){
  * @property {() => void} fence  returns once the played side has played every record so
  *     far: a call that could not lend what it hands over waits on it before the program
  *     goes on, as GL's calls take their data at the call
- * @property {(address: number, length: number) => void} [unlent]  a range of the call being
+ * @property {(address: number, length: number, kind: string, why: string)
+ *     => void} [unlent]  a range of the call being
  *     recorded that could not be lent, which the played side reads before the next fence ends
  * @property {() => void} [flush]  what is recorded handed to the played side now
  * @property {(of: string, bytes: number) => void} [lent]  bytes of guest memory a call
@@ -630,7 +631,7 @@ export function createRecording(options){
         const bytes = locker.lendWhole(address, length, kind, into, ahead);
         if (bytes < length)
         {
-            refused(address, length);
+            refused(address, length, kind);
             into.push(address);
             into.push(length);
             into.push(READ_IN_PLACE);
@@ -670,10 +671,10 @@ export function createRecording(options){
      * once it has (`fenced`), no copy made.
      */
     let fenceDue = false;
-    /** @param {number} address @param {number} length */
-    const refused = (address, length)=>{
+    /** @param {number} address @param {number} length @param {string} kind */
+    const refused = (address, length, kind)=>{
         fenceDue = true;
-        transport.unlent?.(address, length);
+        transport.unlent?.(address, length, kind, locker.why());
     };
     /**
      * A record's end (`Transport.called`), fenced where a range it reads could not
