@@ -489,9 +489,11 @@ export const SETTINGS = {
     // but the engine thread instantiates each one whole -- 4096 regions of a
     // real title held it for 160 ms, 512 for 23 -- and a stall that long is a
     // frame lost and a sound mixer late.
-    relinkAfter: { kind: 'test', value: 16,
-        doc: 'Batch modules published before the running regions are gathered into large'
-            + ' ones (0: never).' },
+    // Sixteen batches as a game's load has them: Doom 3's 910 held 9 941 regions, eleven each.
+    // By modules, one region formed again or given back weighed as much as a batch.
+    relinkAfter: { kind: 'test', value: 160,
+        doc: 'Regions published before the running ones are gathered into large modules (0:'
+            + ' never); not one the run had let go of and its store gave back.' },
     // Gathering emits and compiles every region again: 71 % more work over the first
     // 215 million instructions of a program of 453 regions, for the same cost of an
     // instruction once settled. So only once the program has stopped reaching new code.
