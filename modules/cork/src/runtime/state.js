@@ -177,27 +177,21 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
     let cachedBytes = null;
     /** Its end, held: a length past 2^31 is a number made at each ask. */
     let cachedEnd = 0;
-    /**
-     * The guest's bytes `[address, end)` where they lie in the memory, or null
-     * where a byte is past RAM and only `read` answers it: what compares a
-     * store's range with a copy byte by byte, which through `read` was a call
-     * a byte -- tens of microseconds for half a page.
-     *
-     * @param {number} address @param {number} end
-     */
-    const guestBytes = (address, end)=>{
+    /** Where the guest's bytes `[address, end)` begin in `cachedBytes`, or -1 where a byte is past
+     * RAM and only `read` answers it. @param {number} address @param {number} end */
+    const placeOfBytes = (address, end)=>{
         if (typeof layout.ramSize !== 'number' || address < 0
             || codeBase + end > layout.ramSize
             // Past a frame's end the next frame may lie anywhere: `read` answers it.
             || Math.floor((codeBase + address) / 0x10000)
                 !== Math.floor((codeBase + end - 1) / 0x10000))
         {
-            return null;
+            return -1;
         }
         const physical = readableFrameOffset(view(), layout, codeBase + address, end - address);
         if (physical === null)
         {
-            return null;
+            return -1;
         }
         const start = layout.ramBase + physical;
         const stop = start + (end - address);
@@ -209,8 +203,62 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
             cachedBytes = new Uint8Array(ramOf.buffer);
             cachedEnd = cachedBytes.byteLength;
         }
-        return cachedEnd < stop ? null : cachedBytes.subarray(start, stop);
+        return cachedEnd < stop ? -1 : start;
     };
+    /**
+     * The guest's bytes `[address, end)` where they lie in the memory, or null
+     * where a byte is past RAM and only `read` answers it: what compares a
+     * store's range with a copy byte by byte, which through `read` was a call
+     * a byte -- tens of microseconds for half a page.
+     *
+     * @param {number} address @param {number} end
+     */
+    const guestBytes = (address, end)=>{
+        const start = placeOfBytes(address, end);
+        return start < 0 ? null
+            : /** @type {Uint8Array} */ (cachedBytes).subarray(start, start + end - address);
+    };
+    /** The guest's page `readHere` answers from, and where it begins in `cachedBytes`. */
+    const pageRead = new Float64Array(2);
+    const READ_PAGE = 0, READ_FROM = 1;
+    /** @param {number} address */
+    const readHere = address=>{
+        const page = Math.floor(address / 4096);
+        if (page !== pageRead[READ_PAGE])
+        {
+            const from = placeOfBytes(page * 4096, page * 4096 + 4096);
+            if (from < 0)
+            {
+                return read(address);
+            }
+            pageRead[READ_PAGE] = page;
+            pageRead[READ_FROM] = from;
+        }
+        return /** @type {Uint8Array} */ (cachedBytes)[pageRead[READ_FROM] + address % 4096];
+    };
+    /** `read` for one look over many bytes, a page's place found once and nothing copied: not
+     * kept past the look, as a page can move. */
+    const readsHere = ()=>{
+        pageRead[READ_PAGE] = -1;
+        return readHere;
+    };
+    /** A copy of the guest's bytes `[start, end)`. @param {number} start @param {number} end */
+    const bytesAt = (start, end)=>{
+        const copy = guestBytes(start, end)?.slice() ?? null;
+        if (copy !== null)
+        {
+            return copy;
+        }
+        const bytes = new Uint8Array(end - start);
+        for (let i = 0; i < bytes.length; i++)
+        {
+            bytes[i] = read(start + i);
+        }
+        return bytes;
+    };
+    /** `bytesAt` where another executor may write the code between a look at it and its
+     * publishing, so that a region keeps what was hashed; undefined where none can. */
+    const copiesCode = codeShared === null ? undefined : bytesAt;
     const counterWord = ()=>view().getUint32(layout.counter, true);
     /** Whether every block counts its executions (`blockProfile`). */
     const profiling = import.meta.BOTTLIFY_DIAGNOSTICS !== false && settings.blockProfile === true;
@@ -224,7 +272,8 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
     return { memory, layout, sharedLayout, config, imports, features, nowMs, ramOf, codeBase,
         read, settings, cacheVersion, clock, formOptions, formedAs, formHere, leaveOut, found,
         emitLayout, rangeParam, baseGlobals, sharedMemory, codeShared, pages, codePages,
-        table, resumable, entries, facts, view, guestBytes, counterWord, profiling,
+        table, resumable, entries, facts, view, guestBytes, readsHere, bytesAt, copiesCode,
+        counterWord, profiling,
         transfersCounted, sharesStore };
 }
 

@@ -54,7 +54,7 @@ const NO_MODULE = new Uint8Array(0);
 export function createStore(state){
     const rt = /** @type {import('./state.js').State} */ (state);
     const { cacheVersion, emitLayout, entries, formHere, formedAs, found, leaveOut, profiling,
-        guestBytes, layout, read, settings, sharedMemory, view
+        copiesCode, readsHere, layout, read, settings, sharedMemory, view
     } = /** @type {import('./state.js').Base} */ (state);
     /**
      * The regions this run took from the store, by store key: their entries, whose byte
@@ -463,9 +463,7 @@ export function createStore(state){
             return null;
         }
         const region = regionOfSummary(eip, record.shape.hash, summary, {
-            read,
-            bytesOf: (start, end)=>guestBytes(start, end)
-                ?? Uint8Array.from({ length: end - start }, (_, at)=>read(start + at)),
+            read, now: readsHere(), copy: copiesCode,
             formable: formableFrom(eip),
             form: ()=>{
                 counts.storedFormed++;
