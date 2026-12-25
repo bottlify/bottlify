@@ -30,6 +30,7 @@ import { STASH_BYTES, createBorrower, createLender } from './lending.js';
 import { lendingOver } from './lending.fixture.js';
 import { serveWhileWaiting } from '@bottlify/cellar';
 import { createWriteStamps } from './write-stamps.js';
+import { createGpuRenderer } from '../opengl/gpu.js';
 import { glRun } from '../opengl/run.fixture.js';
 
 /**
@@ -113,6 +114,7 @@ async function harness({ remote = true, holdsWait = true, apart = -1, watch = fa
         screen: ()=>({ width: 64, height: 64 }),
         present: ()=>{},
         backend: ()=>backend,
+        createRenderer: createGpuRenderer,
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),
         frameQueued: ()=>null,
         remote: remote ? (/** @type {any} */ factory, /** @type {any} */ services)=>{
