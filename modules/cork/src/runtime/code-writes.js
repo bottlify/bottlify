@@ -631,14 +631,14 @@ export function createCodeWrites(state){
         }
         const first = pageOf(start);
         const last = pageOf(end - 1);
-        codeShared?.noteStack(first, last);
+        codeShared ? codeShared.noteStack(first, last) : stackPages.add(first, last);
+        if (codeBase !== 0)
+        {
+            return;
+        }
         for (let page = first; page <= last; page++)
         {
-            if (!codeShared)
-            {
-                stackPages.add(page);
-            }
-            if (codeBase === 0 && (codePages.get(page) & PageFlag.HAS_CODE) !== 0)
+            if ((codePages.get(page) & PageFlag.HAS_CODE) !== 0)
             {
                 stackCodeSeen('stackCode', `a stack laid over the code on page 0x${
                     (page * GUEST_PAGE).toString(16)}`);

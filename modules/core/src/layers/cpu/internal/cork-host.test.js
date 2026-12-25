@@ -1723,6 +1723,100 @@ async function flatHost(code, cork = {}){
 // mov eax, [ebx]; hlt
 const READ = [0x8b, 0x03, 0xf4];
 
+test('a change of how code is made leaves its pages as ones no store wrote', async()=>{
+    const { h } = await flatHost(READ);
+    // Over a page's edge: test eax, eax; jz next; hlt, and next, on the page after: inc eax; hlt
+    const at = 0x24ff0, next = 0x25000;
+    h.writePhysical(at, Uint8Array.of(0x85, 0xc0, 0x74, next - at - 4, 0xf4));
+    h.writePhysical(next, Uint8Array.of(0x40, 0xf4));
+    const cork = h.cork();
+    // Run once, as a way never taken is left out of a region.
+    h.writeReg32('eax', 0);
+    h.writeReg32('eip', at);
+    h.runSlice(100);
+    assert.equal(h.readReg32('eax'), 1);
+    const translate = async()=>{
+        cork.noteHot(at, 0);
+        await cork.translatePending();
+    };
+    for (let change = 0; change < 4; change++)
+    {
+        await translate();
+        cork.runHoled();
+        await translate();
+        cork.runWhole();
+    }
+    await translate();
+    const record = cork.recordOf(cork.entryOf(at, 0));
+    assert.ok(record !== undefined && cork.recordOf(cork.entryOf(next, 0)) === record,
+        'a region runs on over the page\'s edge');
+    assert.equal(h.corkDiagnostics().invalidations, 0, 'nothing was written');
+});
+
+test('code away on the translator as the run is holed comes back as none that wraps its reads',
+    async t=>{
+        const run = await createMemory({ memory: { hot: SPACE_RAM, window: 2 ** 31 } });
+        const h = spaceHost({ run, cork: { flatSpace: true, worker: true, bundleId: 'test' } });
+        const cork = h.cork();
+        t.after(()=>cork.flush());
+        const until = Date.now() + 20_000;
+        const turn = ()=>new Promise(resolve=>setTimeout(resolve, 1));
+        while (!h.corkDiagnostics().translatorsReady && Date.now() < until)
+        {
+            await turn();
+        }
+        assert.ok(h.back(0x20000, 0x30000));
+        for (let lap = 0; lap < 10; lap++)
+        {
+            cork.runWhole();
+            // mov eax, lap; add eax, [ebx]; hlt - code no lap before made, and with no store
+            // through the stack, which would have it refused for that alone.
+            const starts = Array.from({ length: 8 }, (_, k)=>0x20000 + lap * 0x1000 + k * 0x80);
+            starts.forEach((at, k)=>h.writePhysical(at,
+                Uint8Array.of(0xb8, lap, k, 0, 0, 0x03, 0x03, 0xf4)));
+            starts.forEach(at=>cork.noteHot(at, 0, 64));
+            void cork.translatePending();
+            // Flipped a little later each lap: before it is sent, and while it is away.
+            for (let k = 0; k < lap; k++)
+            {
+                await new Promise(resolve=>setImmediate(resolve));
+            }
+            cork.runHoled();
+            while (starts.some(at=>cork.entryOf(at, 0) < 0) && Date.now() < until)
+            {
+                await turn();
+                await cork.translatePending();
+            }
+            for (const at of starts)
+            {
+                const record = cork.recordOf(cork.entryOf(at, 0));
+                assert.ok(record !== undefined && !record.wrapped,
+                    `0x${at.toString(16)}, lap ${lap}`);
+            }
+        }
+        assert.ok(h.corkDiagnostics().dropped > 0, 'code was away as the run changed');
+    });
+
+for (const [how, shut] of /** @type {[string, (h: any, on: boolean) => void][]} */ ([
+    ['held for a reader', (h, on)=>assert.ok(h.holdPages(0x24000, 0x1000, on))],
+    ['closed by the program', (h, on)=>assert.ok(h.pageAccess(0x24000, 0x1000, !on))]]))
+{
+    test(`code asked for while its page was ${how} is translated once the page is open`, async()=>{
+        const { h } = await flatHost(READ);
+        // inc eax; hlt
+        h.writePhysical(0x24000, Uint8Array.of(0x40, 0xf4));
+        const cork = h.cork();
+        cork.noteHot(0x24000, 0);
+        shut(h, true);
+        await cork.translatePending();
+        assert.equal(cork.entryOf(0x24000, 0), -1);
+        shut(h, false);
+        cork.noteHot(0x24000, 0);
+        await cork.translatePending();
+        assert.ok(cork.entryOf(0x24000, 0) >= 0, h.corkDiagnostics().refused);
+    });
+}
+
 test('a read in a space of one run finds what was written, and faults at the null pointer\'s'
     + ' range and past the run\'s end, its last byte over it too', async()=>{
     const { h, from } = await flatHost(READ);
