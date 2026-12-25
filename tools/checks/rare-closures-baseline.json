@@ -198,8 +198,7 @@
  ],
  "modules/core/src/layers/graphics/d3d10/geometry.js": [
   "indirectBounds",
-  "pieces",
-  "prepare"
+  "pieces"
  ],
  "modules/core/src/layers/graphics/d3d10/reflection.js": [
   "GetResourceBindingDescByName",
