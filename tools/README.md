@@ -204,21 +204,35 @@ From `node tools/run/allocations.mjs --program threads --frames 300,1200 --runs 
 
 ### What objects does a settled program have JavaScriptCore, Safari's engine, make on the engine's thread, and at which places of our code?
 
-[`run/jsc-objects.mjs`](run/jsc-objects.mjs): `node tools/run/jsc-objects.mjs --bun PATH [--program files,gl] [--kind JSLexicalEnvironment,Function] [--top 12] [--root DIR] [--settle 2] [--seconds 1.5]`
+[`run/jsc-objects.mjs`](run/jsc-objects.mjs): `node tools/run/jsc-objects.mjs --bun PATH [--program files,gl,unpack] [--kind all|JSLexicalEnvironment,Function] [--top 12] [--root DIR] [--settle 2] [--seconds 1.5]`
 
 ```
 Bun 1.4.5, the engine of <checkout>
-gl, 948 steps, objects a frame: Function 96.7, Object 52.1, JSLexicalEnvironment 37.2, Array 27.1, string 19.7, Uint8Array 11.4, BigInt 7.2, Cell Butterfly 6.3, Map Iterator 4.6, Set 4.1, Promise 3.6, Set Iterator 1.5, FullPromiseReaction 1.3, DataView 1.1
-  JSLexicalEnvironment: made 37.2, by place 85.8
-     53.00  modules/core/src/layers/graphics/opengl/exports.js:2858 (anonymous) {answered}
+gl, 412 steps in 1.5 s, 16.6 KB a frame, objects: Function 97.7, Object 58.2, JSLexicalEnvironment 53.0, Array 31.9, string 21.0, Uint8Array 14.1, BigInt 10.0, Cell Butterfly 7.4, Map Iterator 4.7, Set 4.3, Promise 3.7, DataView 3.3, FullPromiseReaction 1.3, FunctionCodeBlock 1.1
+  by file, KB, the bytes of each reckoned by its kind:
+     13.46  modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js
+      2.90  modules/core/src/layers/graphics/opengl/exports.js
+      0.44  modules/core/src/layers/graphics/webgpu/internal/run-screen.js
+      0.38  modules/core/src/layers/graphics/opengl/gpu.js
+      0.31  modules/core/src/layers/cpu/internal/cork-host.js
+      0.22  modules/core/src/layers/memory/module.js
+  by place:
+      4.83  103.0 Object modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js:804 setPipeline
+      2.90  53.0 JSLexicalEnvironment modules/core/src/layers/graphics/opengl/exports.js:2904 (anonymous) {answered}
+      0.61  2.0 Set modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js:713 beginRenderPass
+      0.61  2.0 Set modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js:792 beginRenderPass
+      0.38  8.0 Object modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js:388 object
+      0.31  5.0 Uint8Array modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js:1279 writeBuffer
+  JSLexicalEnvironment: made 53.0, by place 92.3
+     53.00  modules/core/src/layers/graphics/opengl/exports.js:2904 (anonymous) {answered}
+      4.01  modules/core/src/layers/memory/module.js:1011 compareExchangeU32 {address, expected, value}
       4.00  modules/core/src/layers/graphics/opengl/gpu.js:6790 drawArraysNumbered block {start, type, bytes}
       3.50  modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js:858 setBindGroup {offsets}
       3.00  modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js:998 createCommandEncoder {encoder, deferred}
       2.00  modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js:487 moveTexels {from, to}
-      2.00  modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js:487 moveTexels {extent, rowOf}
 ```
 
-From `node tools/run/jsc-objects.mjs --bun <bun 1.4.5> --program gl --top 6, on dev 1b3076197 with the scopes of file calls and watchWrites taken out, Cellar 4e253af, a 4-core Linux VM, 2026-12-25`. The first line is Bun's own count of every object made a step, by kind, its collections off: exact. A place's figure is how often its function or block ran, so places add up to more than was made where the optimising compiler left some out: the kind's line says both, and a place is worth a cure only where what was made is of its size. JSLexicalEnvironment is the scope of a closure, made at each call of a function whose closure catches a variable, reached or not; the cure is the rare road in a function of its own. A place in fake-device.fixture.js is the stand-in GPU's, not ours. The main thread alone: executors and the graphics worker are not counted. For Array, Object and Function the places are an upper bound, as one inside a condition of an expression is counted as reached.
+From `node tools/run/jsc-objects.mjs --bun <bun 1.4.5> --program gl --top 6 --kind all,JSLexicalEnvironment, on cloud/jsc-objects 5754ca27d, Cellar 70ff01c5, a 4-core Linux VM, 2026-12-25`. The first line is exact: what the heap grew by, and Bun's own count of every object made a step, by kind, its collections off. A place's figure is how often the expression that makes the object was reached, so places add up to more than was made only where the optimising compiler left some out: the kind's line says both. By weight, the bytes of one are reckoned by its kind, not measured. JSLexicalEnvironment is the scope of a closure, made at each call of a function whose closure catches a variable, reached or not; the cure is the rare road in a function of its own. What the engine's own built-ins make (a promise's reactions, a rope of two strings) is in the kinds and at no place. fake-device.fixture.js is the stand-in GPU's, not ours. The engine's thread alone: executors and the graphics worker are not counted.
 
 ### How much memory does a run's garbage make JavaScriptCore, Safari's engine, hold, and how much of it is live?
 

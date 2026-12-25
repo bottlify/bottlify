@@ -21,7 +21,8 @@ const run = { calls: 4000, turns: 9, frames: 0, megabytes: 0, seconds: 2, bytes:
 
 test('a run is told a step: every kind, then the places of those asked for by count', ()=>{
     assert.deepEqual(objectLines('files', run, ['JSLexicalEnvironment'], 5), [
-        'files, 4 steps in 2.0 s, 2.0 KB a 1000 calls, objects: JSLexicalEnvironment 2000.0, Map 10.0',
+        'files, 4 steps in 2.0 s, 2.0 KB a 1000 calls, objects: '
+            + 'JSLexicalEnvironment 2000.0, Map 10.0',
         '  JSLexicalEnvironment: made 2000.0, by place 3000.0',
         '   2500.00  a.js:3 one {b}', '    500.00  a.js:7 one {b}']);
     assert.deepEqual(objectLines('files', run, ['all'], 2).slice(1), [
