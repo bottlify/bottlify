@@ -791,6 +791,8 @@ export function engineContractProblem(engineModule, url){
  *     left for the host, their float result not the processor's.
  * @property {number} [windowsOwn]  Regions translated again with each access a window of its own
  *     after they kept leaving for a wider one.
+ * @property {number} [framesClosed]  Regions translated again asking which pages of a frame are
+ *     closed, after they kept leaving for one that has some.
  * @property {number} [floatsRounded]  Entries translated again rounding doubles after they kept
  *     leaving so.
  * @property {number} [x87RelaxedReads]  Translated x87 status-word reads (`fnstsw` into memory or
