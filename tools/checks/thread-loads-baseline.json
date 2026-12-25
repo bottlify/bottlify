@@ -796,6 +796,7 @@
   "core/src/layers/graphics/buffer-totals.js",
   "core/src/layers/graphics/d3d8/constants.js",
   "core/src/layers/graphics/d3d9/constants.js",
+  "core/src/layers/graphics/internal/buffer-words.js",
   "core/src/layers/graphics/internal/guest-records.js",
   "core/src/layers/graphics/internal/guest-span.js",
   "core/src/layers/graphics/internal/lost-rooms.js",
