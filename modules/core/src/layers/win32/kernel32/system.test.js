@@ -693,23 +693,36 @@ test('redirection is not implemented on a 32-bit system, and under WOW64 the cal
     const none = createSystemFunctions(plain);
     assert.equal(none.Wow64DisableWow64FsRedirection.handler([0x200]), 0);
     assert.deepEqual(plain.errors, [120], 'ERROR_CALL_NOT_IMPLEMENTED');
-    let off = false;
+    let off = 0;
     const host = Object.assign(fakeHost(), { machine64: true, pointerSize: 4,
-        fsRedirection: { disabled: ()=>off, set: (/** @type {boolean} */ to)=>{
+        fsRedirection: { disabled: ()=>off, set: (/** @type {number} */ to)=>{
             off = to;
         } } });
     const fns = createSystemFunctions(host);
     assert.equal(fns.Wow64DisableWow64FsRedirection.handler([0x200]), 1);
     assert.equal(host.view.getUint32(0x200, true), 0, 'the old value: it was on');
-    assert.equal(off, true, 'and now it is off');
+    assert.equal(off, 1, 'and now it is off');
     assert.equal(fns.Wow64DisableWow64FsRedirection.handler([0x204]), 1);
     assert.equal(host.view.getUint32(0x204, true), 1, 'off already');
     assert.equal(fns.Wow64RevertWow64FsRedirection.handler([0]), 1);
-    assert.equal(off, false, 'the first old value put back');
+    assert.equal(off, 0, 'the first old value put back');
     assert.equal(fns.Wow64EnableWow64FsRedirection.handler([0]), 1);
-    assert.equal(off, true, 'Enable(FALSE) turns it off');
+    assert.equal(off, 1, 'Enable(FALSE) turns it off');
     assert.equal(fns.Wow64EnableWow64FsRedirection.handler([1]), 1);
-    assert.equal(off, false);
+    assert.equal(off, 0);
+    // The native form keeps the word it is given (Wine's ntdll directory test).
+    const { handler: enableEx } = fns.Wow64DisableWow64FsRedirection
+        .natives.RtlWow64EnableFsRedirectionEx;
+    const words = [1, 123, 0xdeadbeef, 0].map(word=>[enableEx([word, 0x200]),
+        host.view.getUint32(0x200, true)]);
+    assert.deepEqual(words, [[0, 0], [0, 1], [0, 123], [0, 0xdeadbeef]]);
+    const reached = host.guest.set32;
+    host.guest.set32 = ()=>{
+        throw Object.assign(new Error('no page'), { code: 'GUEST_ACCESS' });
+    };
+    assert.equal(enableEx([1, 0xdeadbeef]), 0xc0000005, 'STATUS_ACCESS_VIOLATION, not a fault');
+    assert.equal(off, 0, 'and nothing changed');
+    host.guest.set32 = reached;
     assert.deepEqual(host.errors, []);
 });
 
@@ -1405,6 +1418,45 @@ test('GetLogicalProcessorInformationEx answers records of their own sizes, one k
     assert.deepEqual([...new Set(kinds)].sort(), [0, 1, 2, 3, 4], 'every kind, one group');
     assert.equal(kinds.at(-1), 4);
     assert.equal(fns.GetLogicalProcessorInformationEx.handler([9, 0x400, 0x200]), 0);
+});
+
+test('a 64-bit process reads the machine\'s processors in records of its own width', ()=>{
+    const host = { ...fakeHost(0x4000, 8), pointerSize: 8 };
+    const fns = createSystemFunctions({ ...host,
+        processors: testProcessors({ processors: ()=>4 }) });
+    const { view } = host;
+    view.setUint32(0x200, 0, true);
+    fns.GetLogicalProcessorInformation.handler([0, 0x200]);
+    assert.equal(view.getUint32(0x200, true), 22 * 32);
+    assert.equal(fns.GetLogicalProcessorInformation.handler([0x400, 0x200]), 1);
+    const records = Array.from({ length: 22 }, (_, index)=>0x400 + index * 32);
+    assert.deepEqual(records.filter(at=>view.getUint32(at + 8, true) === 0)
+        .map(at=>view.getBigUint64(at, true)), [1n, 2n, 4n, 8n], 'a core each');
+    // The union lies on eight bytes: level, ways, line, size and type of the first cache.
+    const cache = 0x400 + 32 + 16;
+    assert.deepEqual([view.getUint8(cache), view.getUint8(cache + 1),
+        view.getUint16(cache + 2, true), view.getUint32(cache + 4, true),
+        view.getUint32(cache + 8, true)], [1, 8, 64, 32 << 10, 2]);
+
+    // The extended form: core, cache, package, node and group, by winnt.h's sizes.
+    const SIZES = [48, 48, 56, 48, 80];
+    const MASK_AT = [32, 32, 40, 32, 72];
+    view.setUint32(0x200, 0x2000, true);
+    assert.equal(fns.GetLogicalProcessorInformationEx.handler([0xffff, 0x400, 0x200]), 1);
+    const end = 0x400 + view.getUint32(0x200, true);
+    const seen = new Set();
+    let cores = 0n;
+    for (let at = 0x400; at < end; at += view.getUint32(at + 4, true))
+    {
+        const kind = view.getUint32(at, true);
+        seen.add(kind);
+        assert.equal(view.getUint32(at + 4, true), SIZES[kind], `kind ${kind}`);
+        const mask = view.getBigUint64(at + MASK_AT[kind], true);
+        cores += kind === 0 ? mask : 0n;
+        assert.ok(kind === 0 || kind === 2 || mask === 15n, `kind ${kind} holds them all`);
+    }
+    assert.equal(cores, 15n);
+    assert.deepEqual([...seen].sort(), [0, 1, 2, 3, 4]);
 });
 
 test('GetSystemInfo bounds a 64-bit process\'s addresses by its memory, in quadwords', ()=>{

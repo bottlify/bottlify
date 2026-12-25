@@ -28,7 +28,6 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { gunzipSync } from 'node:zlib';
 import { ZF } from './decode/table.js';
 import { Kind, kindOf } from './emit/flags.js';
 import { MODE_64, decode } from './decode/decoder.js';
@@ -39,11 +38,11 @@ import {
 } from './interp-wasm.js';
 import { SOURCE_SHA256 } from './interp-wasm64.bytes.js';
 import { COMPARED, flagsLeftUndefined } from './testing/long-machine.js';
+import { CORPUS } from './testing/x64-corpus.js';
 import { Tables, ownLayout, pageFlagsAt, pagesFor, tablesSize } from './runtime/layout.js';
 import { PageFlag, createPageTable } from './runtime/pages.js';
+import { slotOf } from './runtime/entries.js';
 
-const CORPUS = JSON.parse(gunzipSync(readFileSync(new URL('./x64-corpus.json.gz', import.meta.url)))
-    .toString('utf8'));
 /** Where the runner's exit jump goes: a closed page, whose fetch ends the case. */
 const EXIT = 0x1f000000;
 const TRAP_PORT = 0xb077;
@@ -1085,7 +1084,7 @@ test('a jump\'s target is counted, noted hot, and one the entry hash holds leave
     // jmp +2; nop; nop; hlt -- the target has an entry.
     const entry = directed([0xeb, 0x02, 0x90, 0x90, 0xf4]);
     const target = CODE + 4;
-    const slot = Math.imul(target, 0x9e3779b1) >>> (entry.layout.hashShift ?? 16);
+    const slot = slotOf(target, entry.layout.hashShift ?? 16);
     entry.view.setUint32(entry.layout.tables + Tables.HASH + slot * Tables.HASH_SLOT, target, true);
     assert.equal(entry.tier.run(100), WasmExit.ENTRY);
     assert.equal(entry.rip(), target);
@@ -1123,7 +1122,7 @@ test('the entry translated code calls counts its target, runs and adds to the co
     // start stops there, the jump retired.
     const m = directed([0xeb, 0x02, 0x90, 0x90, 0xb8, 3, 0, 0, 0, 0xf4]);
     const target = CODE + 4;
-    const slot = Math.imul(target, 0x9e3779b1) >>> (m.layout.hashShift ?? 16);
+    const slot = slotOf(target, m.layout.hashShift ?? 16);
     m.view.setUint32(m.layout.tables + Tables.HASH + slot * Tables.HASH_SLOT, target, true);
     const enter = m.tier.entry();
     m.view.setUint32(m.layout.counter, 100, true);

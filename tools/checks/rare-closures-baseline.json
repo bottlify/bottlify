@@ -1,4 +1,55 @@
 {
+ "modules/core/src/app.js": [
+  "(anonymous)",
+  "(anonymous)",
+  "fetchBundleBlocks",
+  "handedDown",
+  "holdTime",
+  "journalCall",
+  "launch",
+  "ownExports",
+  "pauseRun",
+  "runWindows",
+  "send"
+ ],
+ "modules/core/src/host/create.js": [
+  "whenDetached"
+ ],
+ "modules/core/src/host/engine-pacing.js": [
+  "enginePacing"
+ ],
+ "modules/core/src/host/journal-places.js": [
+  "journalPlaces"
+ ],
+ "modules/core/src/host/js-samples.js": [
+  "window"
+ ],
+ "modules/core/src/host/pool/driver.js": [
+  "decide"
+ ],
+ "modules/core/src/host/pool/pool.js": [
+  "giveBack",
+  "lendFirst",
+  "reap"
+ ],
+ "modules/core/src/host/process.worker.js": [
+  "journalOf",
+  "lines"
+ ],
+ "modules/core/src/host/remote.js": [
+  "(anonymous)",
+  "(anonymous)",
+  "get",
+  "receive"
+ ],
+ "modules/core/src/host/serve.js": [
+  "diagnostics",
+  "plain"
+ ],
+ "modules/core/src/host/speaker.js": [
+  "(anonymous)",
+  "ready"
+ ],
  "modules/core/src/layers/audio/asi/layer3.js": [
   "decode"
  ],
@@ -31,8 +82,6 @@
   "(anonymous)"
  ],
  "modules/core/src/layers/bridge/internal/vtable.js": [
-  "dispatch",
-  "release",
   "sharedTable"
  ],
  "modules/core/src/layers/bridge/module.js": [
@@ -45,7 +94,6 @@
  ],
  "modules/core/src/layers/cpu/internal/cork-host.js": [
   "back",
-  "backRange",
   "checkFrames",
   "codeBlockRuntime",
   "faultIn",
@@ -80,9 +128,7 @@
  "modules/core/src/layers/cpu/internal/translation-store.js": [
   "(anonymous)",
   "layRecord",
-  "put",
-  "roomFor",
-  "withRecord"
+  "roomFor"
  ],
  "modules/core/src/layers/cpu/module.js": [
   "(anonymous)",
@@ -597,7 +643,6 @@
   "glAreTexturesResident",
   "glGetCompressedTexImageARB",
   "glGetTexImage",
-  "glPrioritizeTextures",
   "readNewLayout",
   "restoreServerTextures"
  ],
@@ -1047,9 +1092,6 @@
  "modules/core/src/layers/memory/internal/page-holds.js": [
   "write"
  ],
- "modules/core/src/layers/memory/internal/regions.js": [
-  "a list to change over"
- ],
  "modules/core/src/layers/win32/common/automation.js": [
   "(anonymous)"
  ],
@@ -1222,7 +1264,6 @@
   "copyPath",
   "directoryRecords",
   "endAt",
-  "fullPath",
   "handler",
   "handler",
   "handler",
@@ -1230,15 +1271,11 @@
   "handler",
   "handler",
   "informationError",
-  "libraryAt",
-  "lockRange",
   "moveError",
   "ntCreateFile",
   "read",
-  "release",
   "resolve",
   "setInformationByHandle",
-  "unlockRange",
   "withSystemLibraries"
  ],
  "modules/core/src/layers/win32/kernel32/filetime.js": [
@@ -1317,9 +1354,6 @@
  ],
  "modules/core/src/layers/win32/kernel32/mountmgr.js": [
   "mountManagerControl"
- ],
- "modules/core/src/layers/win32/kernel32/name-expression.js": [
-  "a list to change over"
  ],
  "modules/core/src/layers/win32/kernel32/object-directories.js": [
   "handler",
@@ -1459,7 +1493,6 @@
   "changed",
   "fileRange",
   "lengthSet",
-  "moved",
   "read",
   "readNamed",
   "truncateOrFetch",
@@ -1883,6 +1916,59 @@
   "unregister",
   "wholeOnScreen"
  ],
+ "modules/core/src/process/beside.js": [
+  "diagnosticsOf",
+  "hookOf",
+  "portable",
+  "serverAcross",
+  "stand"
+ ],
+ "modules/core/src/process/bundle-mount.js": [
+  "(anonymous)",
+  "bring",
+  "expectIndex",
+  "land"
+ ],
+ "modules/core/src/process/figures.js": [
+  "read"
+ ],
+ "modules/core/src/process/image-resources.js": [
+  "sourceOf",
+  "versionResourceOf"
+ ],
+ "modules/core/src/process/layer-config.js": [
+  "routineOf"
+ ],
+ "modules/core/src/process/libraries.js": [
+  "libraryCandidates"
+ ],
+ "modules/core/src/process/library-loader.js": [
+  "exportOf",
+  "giveThreadLocals",
+  "inOrder",
+  "load",
+  "loadAsData",
+  "release",
+  "tellNotified",
+  "unload"
+ ],
+ "modules/core/src/process/run-places.js": [
+  "(anonymous)"
+ ],
+ "modules/core/src/process/session.js": [
+  "sessionUnder"
+ ],
+ "modules/core/src/process/sidecar.js": [
+  "entry",
+  "resolveKernel"
+ ],
+ "modules/core/src/process/system-host.js": [
+  "diagnostics",
+  "send"
+ ],
+ "modules/core/src/process/unpacker.js": [
+  "unpack"
+ ],
  "modules/core/src/system/buffers.js": [
   "watchBuffers",
   "watchConstructor",
@@ -1932,6 +2018,7 @@
  "modules/cork/src/emit/integer.js": [
   "casesByEntry",
   "predictCall",
+  "profileCall",
   "rotate",
   "shortString",
   "switchCases",
@@ -1939,13 +2026,11 @@
  ],
  "modules/cork/src/emit/memory.js": [
   "armFixed",
-  "leadOf",
-  "noteCodeStore"
+  "leadOf"
  ],
  "modules/cork/src/emit/region.js": [
   "constructor",
   "emitHoistedLoop",
-  "exitFrameEntry",
   "finishModule",
   "planCounts"
  ],
@@ -1962,6 +2047,11 @@
  ],
  "modules/cork/src/runtime/batch-record.js": [
   "readRequest"
+ ],
+ "modules/cork/src/runtime/by-function.js": [
+  "(anonymous)",
+  "stoppedBy",
+  "withStarts"
  ],
  "modules/cork/src/runtime/cache.js": [
   "layRecord",
@@ -1984,6 +2074,9 @@
   "(anonymous)",
   "bytesOf"
  ],
+ "modules/cork/src/runtime/first-batch.js": [
+  "known"
+ ],
  "modules/cork/src/runtime/first-form.js": [
   "formFirst"
  ],
@@ -1994,6 +2087,13 @@
  "modules/cork/src/runtime/gone-regions.js": [
   "cameBack"
  ],
+ "modules/cork/src/runtime/held-rows.js": [
+  "nameIn"
+ ],
+ "modules/cork/src/runtime/image-scans.js": [
+  "known",
+  "step"
+ ],
  "modules/cork/src/runtime/modules.js": [
   "chargeFor"
  ],
@@ -2002,13 +2102,11 @@
  ],
  "modules/cork/src/runtime/publish.js": [
   "compileOn",
+  "heldWhole",
   "relinkOne"
  ],
  "modules/cork/src/runtime/record-frame.js": [
   "framing"
- ],
- "modules/cork/src/runtime/regions.js": [
-  "heldOnEntry"
  ],
  "modules/cork/src/runtime/relink.js": [
   "adopt",
@@ -2047,9 +2145,6 @@
   "(anonymous)",
   "attachTranslator",
   "coverKeys"
- ],
- "modules/cork/src/runtime/variants.js": [
-  "heldWindow"
  ],
  "modules/cork/src/runtime/write-trace.js": [
   "(anonymous)",

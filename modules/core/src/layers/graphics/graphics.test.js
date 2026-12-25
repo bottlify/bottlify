@@ -763,8 +763,12 @@ test('a machine gone from the run\'s GPU device leaves nothing of itself on the 
         const module = createGraphicsModule();
         const memory = ramMemory();
         memoryOfGone = new WeakRef(memory);
-        await module.create({ device: { device: gpu.device, queue: gpu.queue, presentTo: ()=>{} } },
-            await hostWith(memory));
+        const gone = await module.create({ device: { device: gpu.device, queue: gpu.queue,
+            presentTo: ()=>{} } }, await hostWith(memory));
+        // One that draws: its backend asks things of the device too.
+        assert.equal(gone.create('d3d9').CreateDevice({ swapEffect: 1, backBufferCount: 1,
+            backBufferWidth: 4, backBufferHeight: 4, backBufferFormat: D3DFMT.X8R8G8B8 },
+        {}), D3D_OK);
         await module.dispose();
     })();
     const staying = createGraphicsModule();
@@ -773,7 +777,9 @@ test('a machine gone from the run\'s GPU device leaves nothing of itself on the 
     }, await hostWith(ramMemory()));
     await new Promise(done=>setImmediate(done));
     gc();
-    assert.equal(memoryOfGone.deref(), undefined, 'the gone machine\'s memory is nobody\'s');
+    // By its presence: a message that shows the memory is the memory's size.
+    assert.equal(memoryOfGone.deref() === undefined, true,
+        'the gone machine\'s memory is nobody\'s');
     /** @type {{ device?: any }} */
     const out = {};
     assert.equal(api.create('d3d9').CreateDevice({
@@ -975,6 +981,15 @@ for (const lies of ['in one piece', 'in frames apart'])
         const tops = [{ hwnd: 0x10, rect: screen, shown: true },
             { hwnd: 0x20, rect: dialog.rect, shown: true }];
         const host = await composingHost(ram, tops, lies === 'in frames apart');
+        // A picture asked for whole is a copy of it where its frames lie apart.
+        const lent = host.requireApi('memory');
+        const windowOf = lent.window;
+        /** @type {number[]} */
+        const whole = [];
+        lent.window = (/** @type {number} */ at, /** @type {number} */ n)=>{
+            whole.push(n);
+            return windowOf(at, n);
+        };
         let windows = [game, dialog];
         host.requireApi('win32').windows = ()=>windows;
         /** @type {(() => void)[]} */
@@ -1009,7 +1024,13 @@ for (const lies of ['in one piece', 'in frames apart'])
             const metrics = /** @type {any} */ (graphicsModule.diagnostics().metrics);
             return metrics.presenter;
         };
-        const seamPresent = api.present;
+        /** @param {any} surface @param {number} window @param {boolean} exclusive */
+        const seamPresent = (surface, window, exclusive)=>{
+            whole.length = 0;
+            api.present(surface, window, exclusive);
+            armed.splice(0).forEach(tick=>tick());
+            assert.deepEqual(whole, [], 'no picture asked for whole');
+        };
 
         seamPresent(primary, 0x10, false);
         assert.notEqual(shown().lastBuffer, 0x6000, 'the screen was shown, not the primary');
@@ -1044,7 +1065,6 @@ for (const lies of ['in one piece', 'in frames apart'])
         windows = [game, { ...dialog, parent: null }];
         tops.push({ hwnd: 0x20, rect: dialog.rect, shown: true });
         seamPresent(primary, 0x10, true);
-        armed.splice(0).forEach(tick=>tick());
         assert.notEqual(shown().lastBuffer, 0x6000, 'the dialog over the flip');
         windows = [game, { ...dialog, visible: false }];
         gdi.presentDesktop();

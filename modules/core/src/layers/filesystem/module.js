@@ -5,6 +5,7 @@
  */
 
 import { FilesUnread } from '../../system/files-unread.js';
+import { createRecent } from '../../system/recent.js';
 import { ErrorCode, fsError } from './internal/errors.js';
 import { fetchToSave } from './internal/fetch-to-save.js';
 import { Disposition, SeekFrom, createFileTable, createSharing } from './internal/handles.js';
@@ -23,6 +24,10 @@ import {
 /** How much of a file to move at a time when renaming across the overlay. */
 const MOVE_CHUNK = 1 << 20;
 
+/** What this layer publishes as numbers (`log.metrics`): the files opened, each as it is, so
+ * that whoever tells a load from the play after it asks nothing of this thread. */
+const FILE_COUNTERS = ['opened'];
+
 /**
  * A store path back into the components the rest of this layer works in.
  *
@@ -36,8 +41,23 @@ const splitComponents = path=>path.split(/[\\/]/).filter(Boolean);
  *
  * @param {string} drive @param {string} path
  */
-const onDrive = (drive, path)=>(/\/|^\\|\\\\|\\$/.test(path)
+const onDrive = (drive, path)=>(path.includes('/') || path.startsWith('\\')
+    || path.endsWith('\\') || path.includes('\\\\')
     ? formatPath(drive, splitComponents(path)) : `${drive}:\\${path}`);
+
+/**
+ * What a tree said of a name, this caller's own, with its places on the drive.
+ *
+ * @param {any} entry @param {string} drive @param {readonly string[]} components
+ * @param {string} [name]  of an entry in the folder they lead to
+ */
+function onVolume(entry, drive, components, name){
+    const path = `${drive}:\\${components.join('\\')}`;
+    entry.path = name === undefined ? path : components.length === 0 ? path + name
+        : `${path}\\${name}`;
+    entry.identity = onDrive(drive, entry.identity);
+    return entry;
+}
 
 /** How often a read asks again for blocks it had fetched, before it fails. */
 const MISS_FETCHES = 5;
@@ -210,6 +230,7 @@ export function createFilesystemModule(){
          */
         async create(config, host){
             const log = host.requireApi('log');
+            const counters = log.metrics.counters('filesystem', FILE_COUNTERS, FILE_COUNTERS);
             const toSave = fetchToSave(config?.fetchBlocks ?? (()=>Promise.resolve()));
             /** Names `export` could not read, each said once. @type {Set<string>} */
             const unreadable = new Set();
@@ -276,7 +297,8 @@ export function createFilesystemModule(){
              *
              * @type {{ drives: Map<string, any>, volumes: Map<string, any>,
              *     writables: Map<string, any>,
-             *     watchers: Set<(key: string, path: string, kind: string) => void>,
+             *     watchers: import('../../system/walked.js').Walked<
+             *         (key: string, path: string, kind: string) => void>,
              *     sharing?: import('./internal/handles.js').Sharing,
              *     revisions?: Int32Array,
              *     pageFile?: import('./internal/page-file.js').PageFile | null } | null}
@@ -334,7 +356,8 @@ export function createFilesystemModule(){
                 // was mounted -- rather than giving the drive a blank disk.
                 writables: shared?.writables ?? new Map(),
                 directories: null,
-                files: createFileTable({ sharing: shared?.sharing }),
+                files: createFileTable({ sharing: shared?.sharing,
+                    onOpened: ()=>counters.add(0, 0, 1) }),
                 reads: null,
                 disposed: false,
                 toSave,
@@ -455,9 +478,10 @@ export function createFilesystemModule(){
                     now: config?.now,
                     onChanged: shared
                         ? (path, kind)=>{
-                            for (const watcher of shared.watchers)
+                            const { list } = shared.watchers;
+                            for (let index = 0; index < list.length; index++)
                             {
-                                watcher(key, path, kind);
+                                list[index](key, path, kind);
                             }
                         }
                         : (path, kind)=>changed(key, path, kind),
@@ -517,19 +541,19 @@ export function createFilesystemModule(){
             // relative path resolves to something even before anyone sets it.
             state.directories = createDirectoryState({ drive: [...state.drives.keys()][0] });
 
-            /** Where the last path resolved lies, for the next question of it.
-             * @type {{ resolved: object, tree: any, at: any } | null} */
-            let located = null;
+            /** Where the last paths resolved lie, for the next question of each.
+             * @type {ReturnType<typeof createRecent<object, any>>} */
+            const located = createRecent(4);
             /**
              * @param {string} path
              * @param {boolean} [allowWildcard]
              */
             const locate = (path, allowWildcard = false)=>{
                 const resolved = resolveInView(path);
-                if (located !== null && located.resolved === resolved
-                    && located.tree === state.drives.get(resolved.drive))
+                const known = located.get(resolved);
+                if (known !== undefined && known.tree === state.drives.get(resolved.drive))
                 {
-                    return located.at;
+                    return known;
                 }
                 if (resolved.device)
                 {
@@ -558,7 +582,11 @@ export function createFilesystemModule(){
                     key: `${foldName(resolved.drive)}:${foldName(resolved.components.join('\\'))}`,
                 };
                 // Not a pattern's: only an enumeration may ask of one.
-                located = resolved.wildcard ? null : { resolved, tree, at };
+                if (!resolved.wildcard)
+                {
+                    located.keep(resolved, at);
+                    tree.remember?.(at.components);
+                }
                 return at;
             };
 
@@ -978,8 +1006,7 @@ export function createFilesystemModule(){
                     }
                     const { tree, drive, components } = locate(path);
                     const entry = tree.stat(components);
-                    return entry ? { ...entry, path: formatPath(drive, components),
-                        identity: onDrive(drive, entry.identity) } : null;
+                    return entry && onVolume(entry, drive, components);
                 },
 
                 /**
@@ -1093,11 +1120,7 @@ export function createFilesystemModule(){
                         : { directory: path, pattern };
                     const { tree, drive, components } = locate(split.directory);
                     return tree.list(components, split.pattern ?? undefined).map(
-                        (/** @type {any} */ entry)=>({
-                            ...entry,
-                            path: formatPath(drive, [...components, entry.name]),
-                            identity: onDrive(drive, entry.identity),
-                        }));
+                        (/** @type {any} */ entry)=>onVolume(entry, drive, components, entry.name));
                 },
 
                 /** @param {string} path @returns {boolean} true when it was created. */

@@ -20,6 +20,7 @@ import { captureTrace, formatTrace } from '../trace.js';
 import {
     IDLE_LOOK_MS, SOUND_PUMP_MS, answeringWhile, idleWait, lookingForAnswer,
 } from './run-waits.js';
+import { ROUND, idleRounds, reasonOf } from './idle-rounds.js';
 
 /** What `run` rejects with once it was stopped: no failure, so no trace and no event. */
 export const runStopped = ()=>Object.assign(new Error('the run was stopped'),
@@ -65,7 +66,8 @@ export function processController(deps){
         clock, clockSource, core, cpu, creditClock, disposed, events, fail, filesystem, film,
         filmAudio, filmSoundOwedMs, findModule, foreground, glCounters, gone, guestHeld, idlers,
         image, input, installWatch, journal, jsSampler, kernel, layerTraces, leftOutAt64,
-        lentTranslators, logSinks, mainThread, memory, missingCalls, modules, nextDeadlineMs,
+        lentTranslators, logSinks, mainThread, memory, missingCalls, modules,
+        nextDeadlineMs, nextTimerDue,
         options, ownsTranslationStore, pacing, pauseRun, reportDivergence, resumeRun,
         showVideoFrame, soundOutput, stopSaving, systemLibraries, translationStore,
         wasDisposed, watches, win32, windowsLibraries, machine,
@@ -85,6 +87,7 @@ export function processController(deps){
      * @template T @param {() => T} fn @returns {T}
      */
     const outside = fn=>(filesystem.unredirected ? filesystem.unredirected(fn) : fn());
+    const rounds = idleRounds();
     /** Whether `stop` was asked of the run under way. */
     const stopAsked = { value: false };
     /**
@@ -171,6 +174,9 @@ export function processController(deps){
                     // mode, the page's messages read between turns, the yields
                     // to the event loop, and the sleeps on the doorbell.
                     pacing: /** @type {any} */ (pacing).counts?.() ?? null,
+                    // The run loop's rounds that ran nothing, by why (`idle-rounds.js`).
+                    idleRounds: rounds.report(),
+                    idleRow: rounds.longest(),
                     // What the program holds of its RAM, and the bundle's pools
                     // where this process mounted it (a bundle the run's system
                     // mounted is the system's to report). The run's cache is a
@@ -251,6 +257,9 @@ export function processController(deps){
                 wakes };
             const idle = { ...pending, others: false, ready: false };
             const guest = { instructions: 0 };
+            /** What the wait under way was handed to end it, by its reason (`idle-rounds.js`).
+             * @type {number} */
+            let wake;
             const looking = lookingForAnswer(bridge);
             const answerExecutors = ()=>kernel.answerExecutors?.();
             /** The executors' bell the yields answer on, and how (`answeringWhile`). */
@@ -321,6 +330,7 @@ export function processController(deps){
                     // A suspended call waiting on the guest can resume below. Only
                     // one waiting on the host needs a trip to the event loop.
                     const queued = idlers.value.length;
+                    idlers.asking = queued;
                     // A call running guest code it called back -- a window procedure,
                     // a COM method a server's message window dispatches -- is not
                     // one: counted, a server compiling under such a call went to
@@ -413,6 +423,7 @@ export function processController(deps){
                     if (idlers.value.length > 0)
                     {
                         journal.begin('idlers', journal.PhaseKind.HOST);
+                        idlers.looked[0] = clock.virtualTime();
                         const waiting = idlers.value;
                         idlers.value = [];
                         for (const release of waiting)
@@ -464,8 +475,7 @@ export function processController(deps){
                         // the difference between finding out and looking to see.
                         // Looking cost several thousand clamped timeouts a run.
                         const due = wait.timer && fetching() === 0
-                            ? win32.queue?.()?.nextTimerDue?.() ?? null
-                            : null;
+                            ? nextTimerDue() : null;
                         if (due !== null && clock.skipTo(due) > 0)
                         {
                             journal.end(wait.phase);
@@ -487,22 +497,26 @@ export function processController(deps){
                         // processor, and sleeping through it costs the whole
                         // of the look interval for every call the guest makes.
                         wakes.length = 0;
+                        wake = ROUND.WOKEN;
                         if (fetched() && wait.timer)
                         {
+                            wake = ROUND.FETCH;
                             wakes.push(fetched());
                         }
                         if (wait.timer && bridge.suspended() > 0)
                         {
+                            wake = ROUND.CALL;
                             wakes.push(bridge.answered());
                         }
                         if (wait.timer && othersRung !== null)
                         {
+                            wake = ROUND.OTHERS;
                             wakes.push(cpu.executorBell().waitAsync(othersRung, IDLE_LOOK_MS));
                         }
                         until.timer = wait.timer;
                         until.sleep = wait.timer;
                         until.deadlineMs = nextDeadlineMs();
-                        await pacing.wait(until);
+                        rounds.waited(reasonOf(await pacing.wait(until), until.deadlineMs, wake));
                         // This time passed for the guest too, and it is the only
                         // time nothing credits. A thread suspended on a host call
                         // is parked on `hlt` and still counts as runnable, so the
@@ -630,6 +644,7 @@ export function processController(deps){
                     // with a thread in GetMessage, slept on a timer while the
                     // others waited for their traps to be answered.
                     spun = step.instructions === 0 && !step.elsewhere ? spun + 1 : 0;
+                    rounds.turned(step.instructions === 0 && !step.elsewhere, step.ran !== null);
                     othersRung = step.elsewhere && step.rung !== undefined ? step.rung : null;
 
                     // The guest ran for real, so its clock moves. Nothing else in
@@ -686,15 +701,19 @@ export function processController(deps){
                         {
                             journal.begin('idle-deadline', journal.PhaseKind.HOST);
                             wakes.length = 0;
-                            until.timer = false;
                             until.sleep = true;
                             until.deadlineMs = nextDeadlineMs();
-                            await pacing.wait(until);
+                            // A window timer nobody reads the messages for is no deadline:
+                            // only a look, later, sees that somebody does.
+                            until.timer = until.deadlineMs === null;
+                            rounds.waited(reasonOf(await pacing.wait(until), until.deadlineMs,
+                                ROUND.WOKEN));
                             journal.end('idle-deadline');
                             if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
                             {
-                                journal.note(`idle-deadline ${kernel.nextDeadlineOn?.()
-                                    ?? 'timer'}`, journal.measured());
+                                journal.note(noteName('idle-deadline',
+                                    kernel.nextDeadlineOn?.() ?? 'timer', false),
+                                journal.measured());
                             }
                             continue;
                         }
@@ -717,7 +736,7 @@ export function processController(deps){
                             until.timer = true;
                             until.sleep = true;
                             until.deadlineMs = null;
-                            await pacing.wait(until);
+                            rounds.waited(reasonOf(await pacing.wait(until), null, ROUND.WOKEN));
                             journal.end('idle-host-wait');
                             journal.note(nested ? 'idle-host-wait inside a call'
                                 : 'idle-host-wait other process', journal.measured());

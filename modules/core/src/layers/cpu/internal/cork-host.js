@@ -158,6 +158,9 @@ const IN_PAGE_STATUS = 0xc0000185;
 /** A Cellar frame no access may read through its entry: paged out or trimmed. */
 const FRAME_AWAY = FRAME_OUT | FRAME_TRIMMED;
 const GENERAL_PROTECTION = 13;
+/** A host's counts, by place (`totals`): fields of an object changed its shape as each grew past a
+ * small integer, and the slice's loop left its optimised code for it a hundred times in a run. */
+const RETIRED = 0, LAST_WORD = 1, HOT = 2, DECAYED_AT = 3, WRITES = 4, WRITTEN_BYTES = 5;
 /** How many of those the diagnostics name. */
 const UNTIERED_KEPT = 16;
 /**
@@ -242,7 +245,8 @@ const roomRefused = ()=>'no page for the frames of a process\'s space';
  * The images a space's process mapped from files (`mapFile`), in its own range past the
  * pages it keeps closed: a generation word and the frames the process was given
  * (`GIVEN_WORD`), then a slot an image - its serial (0 free), its description in words
- * (`writeMapped`) and its clean frames (`CLEAN_WORD`) - so every executor of the process
+ * (`writeMapped`), what is known of its code (`MAP_WORD`) and its clean frames
+ * (`CLEAN_WORD`) - so every executor of the process
  * gives its own opening of the frames the image's source before it touches one.
  */
 const IMAGE_SLOTS = 128;
@@ -256,6 +260,10 @@ const CLEAN_WORD = IMAGE_SLOT_BYTES / 4 - 1;
 const WRITTEN = Object.freeze({ past: true });
 /** How one that may be written later is: refused, and said so, where there is no commit for it. */
 const REFUSABLE = Object.freeze({ refusal: true });
+/** The word before it: what the translators made of its code (the runtime's `imageMapped`). */
+const MAP_WORD = CLEAN_WORD - 1;
+/** How long a block of an image a translator scans is waited for. */
+const BLOCK_WAIT_MS = 5000;
 /** A range's clean frames once it is unmapped: far below 0, whoever subtracts from it late. */
 const UNMAPPED = -(2 ** 30);
 
@@ -475,12 +483,18 @@ export const reaching = (memory, end)=>bufferReaching(memory, end);
  * @property {import('@bottlify/cellar').PageFile | null} [pageFile]  Where a space's cold
  *     frames go and come back from (the run's cache's keeper, here or across its link);
  *     none: no frame of this thread's goes out or comes back
- * @property {((name: string) => { with: <T>(key: string, read: (body: Uint8Array) => T,
+ * @property {((name: string, options?: { disk?: 'kept' | 'run' | 'never',
+ *     idle?: 'go' | 'stay' }) => {
+ *     with: <T>(key: string, read: (body: Uint8Array) => T,
  *     options?: { wait?: boolean }) => T | undefined,
+ *     look?: (key: string) => 'hot' | 'cold' | null,
+ *     put?: (key: string, bytes: Uint8Array) => boolean,
  *     waitFor?: (key: string, timeoutMs: number) => boolean,
  *     waitForAsync?: (key: string, timeoutMs: number) => Promise<boolean> }) | null}
  *     [cacheSpace]  A space of the run's cache by its name, read in place: where an image
  *     mapped from a file is read (`mapFile`)
+ * @property {() => import('@bottlify/cellar').SharedIndex | undefined} [cacheIndex]  Where that
+ *     cache lies, for a translator that reads an image's file there
  * @property {(space: string, key: string) => boolean | string | Promise<void>}
  *     [warmBody]  A body of a space an
  *     image's frame is filled from, brought back by the thread that can (an executor's,
@@ -796,8 +810,11 @@ export function createCorkHost(config){
     const spaceFrames = spaceTop / 0x10000;
     const keptClosedWords = spaceFrames * 16 / 32;
     const keptClosedBytes = wordsBytes({ count: keptClosedWords });
-    /** What the process keeps in its own range past its tables: those bits, its images. */
-    const keptBytes = keptClosedBytes + IMAGES_BYTES;
+    /** What the process keeps in its own range past its tables: those bits, its images, and a
+     * bit a frame of theirs that is no longer the file's (`changedFrames`). */
+    const changedAt = keptClosedBytes + IMAGES_BYTES;
+    const changedWords = Math.ceil(spaceFrames / 32);
+    const keptBytes = changedAt + Math.ceil(changedWords / 16) * 64;
     /**
      * The space's frames' head (Cellar's `openFrames`) and its threads' quiet words, the
      * last pages of the process's own range: a slot of quiet for each thread of the run.
@@ -1063,6 +1080,11 @@ export function createCorkHost(config){
     const forcedRegisters = new Int32Array(8);
     const readForcedRegisters = ()=>Array.from(forcedRegisters);
     const reg64 = long ? new BigUint64Array(stateBuffer, layout.regs, 16) : null;
+    /** @param {string} name */
+    const unknownRegister = name=>new Error(
+        `Unknown register "${name}"${long ? '' : ' (32-bit)'}`);
+    /** The same by dwords, the low one of each first. */
+    const regHalves = long ? new Int32Array(stateBuffer, layout.regs, 32) : null;
     /** A general register's low dword, either mode's. @param {number} index */
     const regLow = index=>(reg64 === null ? reg32[index] >>> 0
         : Number(reg64[index] & 0xffffffffn));
@@ -1237,11 +1259,14 @@ export function createCorkHost(config){
         do {
             if (entryWords === 2)
             {
-                const entry = Atomics.load(/** @type {BigInt64Array} */ (frameTable()), frame);
-                const flags = entry & BigInt(FRAME_ENTRY_BITS);
-                if ((Number(flags) & FRAME_AWAY) === 0 || frames === null)
+                // One load, as another thread puts a new entry in whole; a number from there, as
+                // the delta is whole frames below 2^53, its flags the dword's part under them.
+                const entry = Number(Atomics.load(
+                    /** @type {BigInt64Array} */ (frameTable()), frame));
+                const delta = Math.floor(entry / 0x10000);
+                if ((entry - delta * 0x10000 & FRAME_AWAY) === 0 || frames === null)
                 {
-                    return Number(entry - flags) / 0x10000;
+                    return delta;
                 }
             }
             else
@@ -1346,6 +1371,15 @@ export function createCorkHost(config){
     /** The images' words (`IMAGE_SLOTS`), where the memory is a space. */
     const images = mapped ? new Int32Array(reaching(memory, keptAt + keptBytes),
         keptAt + keptClosedBytes, IMAGES_BYTES / 4) : null;
+    /** By frame, whether one of an image was made its program's since it was mapped, or may be
+     * written with no word of it: a program writes no other, so what is known of the code from
+     * the file holds in the rest. */
+    const changedFrames = mapped ? new Int32Array(reaching(memory, keptAt + keptBytes),
+        keptAt + changedAt, changedWords) : null;
+    /** @param {number} frame */
+    const noteChanged = frame=>{
+        Atomics.or(/** @type {Int32Array} */ (changedFrames), frame >>> 5, 1 << (frame & 31));
+    };
     /** Whether the program closed a page of a frame not backed. @param {number} page */
     const keptShut = page=>(/** @type {NonNullable<typeof keptClosed>} */ (keptClosed)
         .load(page >>> 5) & (1 << (page & 31))) !== 0;
@@ -1846,6 +1880,7 @@ export function createCorkHost(config){
             }
             if (owned > 0)
             {
+                noteChanged(frame);
                 syncImages();
                 owns(rangeAt(frame));
             }
@@ -1886,6 +1921,16 @@ export function createCorkHost(config){
         for (let frame = first; frame < end; frame++)
         {
             let closed = false;
+            if (spaceRun !== null && frame * 0x10000 >= spaceRun.bytes)
+            {
+                // Past the run it has no home: flat code leaves it to the interpreter, told so
+                // before its pages open.
+                pastRun = true;
+                if (runFlagged(frame))
+                {
+                    runtime.pages?.markRange(frame * 0x10000, 0x10000, PAGE_HELD);
+                }
+            }
             for (let small = frame * 16; small < frame * 16 + 16; small++)
             {
                 if (!keptShut(small) && !engineHolds(small * 4096) && small * 4096 >= closedBelow)
@@ -1895,15 +1940,6 @@ export function createCorkHost(config){
                 else
                 {
                     closed = true;
-                }
-            }
-            if (spaceRun !== null && frame * 0x10000 >= spaceRun.bytes)
-            {
-                // Past the run it has no home: flat code leaves it to the interpreter.
-                pastRun = true;
-                if (runFlagged(frame))
-                {
-                    runtime.pages?.markRange(frame * 0x10000, 0x10000, PAGE_HELD);
                 }
             }
             opened.locked(()=>markFrameClosed(frameTable(), engine.nullFrameOf(layout), frame,
@@ -1918,6 +1954,11 @@ export function createCorkHost(config){
     const counts = (caller = 'other')=>callers[caller] ??= [0, 0];
     const callerTotals = ()=>Object.fromEntries(Object.entries(callers)
         .map(([name, [maps, unmaps]])=>[name, [maps, unmaps]]));
+    /** `map` of frames asked for again as room is made (`roomFor`).
+     * @param {NonNullable<typeof frames>} opened @param {number} first @param {number} end
+     * @param {number} wanted */
+    const mapLater = (opened, first, end, wanted)=>roomFor(wanted,
+        ()=>opened.map(first * 0x10000, (end - first) * 0x10000));
     /**
      * Backs the space's frames of [from, to) with zeroed pages where they have none, a
      * range one run of the RAM where it can be, so a region read across its frames'
@@ -1963,12 +2004,11 @@ export function createCorkHost(config){
         {
             return false;
         }
-        const map = ()=>opened.map(first * 0x10000, (end - first) * 0x10000);
         /** @type {ReturnType<typeof roomFor>} */
-        let answer = map();
+        let answer = opened.map(first * 0x10000, (end - first) * 0x10000);
         if (answer === 'later')
         {
-            answer = roomFor(wanted, map);
+            answer = mapLater(opened, first, end, wanted);
         }
         if (answer !== 'ok')
         {
@@ -2136,14 +2176,26 @@ export function createCorkHost(config){
         // Written before its serial: a slot is read only once its serial is not 0.
         const at = slotWord(slot);
         const uncharged = /** @type {NonNullable<typeof frames>} */ (frames).uncharged();
-        if (slot === IMAGE_SLOTS || writeMapped(words, at + 1, CLEAN_WORD - 1, image) < 0
-            || !sourceRange(from, to, fileSource(image),
+        const source = fileSource(image);
+        for (let frame = frameOf(from); frame < Math.ceil(to / 0x10000); frame++)
+        {
+            Atomics.and(/** @type {Int32Array} */ (changedFrames), frame >>> 5,
+                ~(1 << (frame & 31)));
+        }
+        source.owned.forEach(noteChanged);
+        if (slot === IMAGE_SLOTS || writeMapped(words, at + 1, MAP_WORD - 1, image) < 0
+            || !sourceRange(from, to, source,
                 { clean: words, cleanAt: at + CLEAN_WORD, whole }))
         {
             return false;
         }
+        Atomics.store(words, at + MAP_WORD, 0);
         Atomics.store(words, at, Atomics.add(words, 1, 1) + 1);
         Atomics.add(words, 0, 1);
+        if (whole)
+        {
+            tellImage(slot, image);
+        }
         const range = /** @type {SourcedRange} */ (sourced.get(frameOf(from)));
         range.slot = slot;
         if (whole)
@@ -2155,6 +2207,38 @@ export function createCorkHost(config){
         owns(range, uncharged + Atomics.load(range.clean, range.cleanAt)
             - /** @type {NonNullable<typeof frames>} */ (frames).uncharged());
         return true;
+    };
+    /**
+     * Tells the runtime of the image in slot `slot`, where its file and its map lie; the
+     * process's own executor, which reaches the run's keeper, may have it scanned.
+     *
+     * @param {number} slot @param {MappedFile} image
+     */
+    const tellImage = (slot, { layout: { base, size }, place })=>{
+        const words = /** @type {Int32Array} */ (images);
+        const at = slotWord(slot);
+        const serial = Atomics.load(words, at);
+        const shared = config.cacheIndex?.();
+        const maps = shared && bodies?.('code-maps', { disk: 'kept', idle: 'stay' });
+        runtime.imageMapped?.({ from: base, end: base + size, words, at: at + MAP_WORD,
+            changed: /** @type {Int32Array} */ (changedFrames),
+            live: ()=>Atomics.load(words, at) === serial,
+            ...maps?.look === undefined || maps.put === undefined ? {}
+                : { shared, place, maps: { look: maps.look, put: maps.put, with: maps.with },
+                    ...executor === 0 ? { bring: (/** @type {string} */ key)=>
+                        bringBlock(place.space, key) } : {} } });
+    };
+    /** Has a block of an image's file brought back, held up by nothing: whether it came.
+     * @param {string} named  the file's space @param {string} key */
+    const bringBlock = async(named, key)=>{
+        const reader = /** @type {NonNullable<typeof bodies>} */ (bodies)(named);
+        const warmed = config.warmBody?.(named, key) ?? false;
+        if (typeof warmed === 'boolean' && !warmed)
+        {
+            return await reader.waitForAsync?.(key, BLOCK_WAIT_MS) === true;
+        }
+        await warmed;
+        return typeof warmed !== 'string' && reader.with(key, ()=>true) === true;
     };
     /** The images' generation an executor last gave its opening, and theirs by serial. */
     let imagesSeen = 0;
@@ -2198,6 +2282,7 @@ export function createCorkHost(config){
                 sourced.set(first, { end, source, clean: images,
                     cleanAt: slotWord(slot) + CLEAN_WORD });
                 knownImages.set(one.serial, { first, slot });
+                tellImage(slot, one.image);
             }
         }
     };
@@ -2242,7 +2327,6 @@ export function createCorkHost(config){
         /** @param {number} frame */
         const done = frame=>{
             counts(caller)[1]++;
-            runtime.pages?.markRange(frame * 0x10000, 0x10000, PAGE_INACCESSIBLE);
             // The next owner sets its pages' access itself: none is kept closed.
             closed.and((frame * 16) >>> 5, ~(0xffff << ((frame * 16) & 31)));
         };
@@ -2291,7 +2375,24 @@ export function createCorkHost(config){
         {
             if (isBacked(frame))
             {
+                // Its pages shut before it has no home, as another executor may look then: opened
+                // again where a pin kept it.
+                let open = 0;
+                for (let small = 0; small < 16; small++)
+                {
+                    open |= ((runtime.pages?.get(frame * 16 + small) ?? 0)
+                        & PAGE_INACCESSIBLE) === 0 ? 1 << small : 0;
+                }
+                runtime.pages?.markRange(frame * 0x10000, 0x10000, PAGE_INACCESSIBLE);
                 const gone = opened.unmap(frame * 0x10000, 0x10000);
+                for (let small = gone ? 16 : 0; small < 16; small++)
+                {
+                    if ((open & 1 << small) !== 0)
+                    {
+                        runtime.pages?.clearRange((frame * 16 + small) * 4096, 4096,
+                            PAGE_INACCESSIBLE);
+                    }
+                }
                 unmapped += gone ? 1 : 0;
                 (gone ? done : pinned)(frame);
             }
@@ -2514,10 +2615,14 @@ export function createCorkHost(config){
     }
     /**
      * The surrounding section keeps every borrowed frame resident while
-     * `take` runs. No generator, tuple or backing store per piece.
-     * @type {import('../../../system/port.js').FoldBytes}
+     * `take` runs. No generator, tuple or backing store per piece; `inPlace`, no view either.
+     *
+     * @template T @param {number} address @param {number} length
+     * @param {(state: T, offset: number, bytes: Uint8Array, from?: number,
+     *     length?: number) => T} take
+     * @param {T} seed @param {boolean} inPlace  each piece as a place in the RAM (`FoldRuns`)
      */
-    const foldPhysical = (address, length, take, seed)=>{
+    const foldPieces = (address, length, take, seed, inPlace)=>{
         const start = hostAt(address);
         for (let offset = 0; offset < length;)
         {
@@ -2525,9 +2630,10 @@ export function createCorkHost(config){
             const size = mmuWord < 0 ? length
                 : Math.min(length - offset, 0x10000 - at % 0x10000);
             const from = placed(at);
-            const bytes = holds(from, size) ? ram.subarray(from, from + size)
-                : padded(from, size);
-            seed = take(seed, offset, bytes);
+            const whole = holds(from, size);
+            seed = !inPlace ? take(seed, offset, whole ? ram.subarray(from, from + size)
+                : padded(from, size)) : whole ? take(seed, offset, ram, from, size)
+                : take(seed, offset, padded(from, size), 0, size);
             offset += size;
         }
         return seed;
@@ -2914,17 +3020,17 @@ export function createCorkHost(config){
     let unbackedHandler = null;
     // V8 updates large counts in numeric fields without boxing each sum.
     // The block's instruction word is exact if folds are less than 2^32 instructions apart.
-    const totals = { retired: 0, lastWord: 0, hot: 0, decayedAt: 0, writes: 0, writtenBytes: 0 };
+    const totals = new Float64Array(6);
     /** @param {number} bytes */
     const countWrite = bytes=>{
-        totals.writes++;
-        totals.writtenBytes += bytes;
+        totals[WRITES]++;
+        totals[WRITTEN_BYTES] += bytes;
     };
     /** Fold the block's 32-bit counter word into the exact count. */
     const fold = ()=>{
         const word = blockView.getUint32(inBlock.counter, true) >>> 0;
-        totals.retired += (word - totals.lastWord) >>> 0;
-        totals.lastWord = word;
+        totals[RETIRED] += (word - totals[LAST_WORD]) >>> 0;
+        totals[LAST_WORD] = word;
     };
     /**
      * The clock the host and its translator decide by, in milliseconds: the
@@ -2933,7 +3039,7 @@ export function createCorkHost(config){
      */
     const now = virtualClock ? ()=>{
         fold();
-        return totals.retired / VIRTUAL_INSTRUCTIONS_PER_MS;
+        return totals[RETIRED] / VIRTUAL_INSTRUCTIONS_PER_MS;
     } : ()=>performance.now();
 
     // RIP in long mode, whole: a space's code may lie past 4 GiB. There it is read as
@@ -2942,15 +3048,16 @@ export function createCorkHost(config){
     // machine instructions a guest one). In 4 GiB the quadword read is the cheaper
     // (calls8 0.2 % fewer machine instructions an iteration).
     const eip = !long ? ()=>blockView.getUint32(inBlock.eip, true) >>> 0
-        : !spaced ? ()=>Number(blockView.getBigUint64(inBlock.eip, true))
-            : ()=>blockView.getUint32(inBlock.eip, true)
-                + blockView.getUint32(inBlock.eip + 4, true) * 2 ** 32;
+        : ()=>blockView.getUint32(inBlock.eip, true)
+            + blockView.getUint32(inBlock.eip + 4, true) * 2 ** 32;
     /** @param {number} value */
     const setEip = value=>{
         if (long)
         {
             // Whole: a space's code may lie past 4 GiB.
-            blockView.setBigUint64(inBlock.eip, BigInt(value < 0 ? value >>> 0 : value), true);
+            const at = value < 0 ? value >>> 0 : value;
+            blockView.setUint32(inBlock.eip, at, true);
+            blockView.setUint32(inBlock.eip + 4, at / 2 ** 32, true);
         }
         else
         {
@@ -3319,6 +3426,7 @@ export function createCorkHost(config){
             charge: translationCharge,
             sharedCharge,
             codeByBytes: runsV8(),
+            ...(runsJavaScriptCore() ? { engine: 'JavaScriptCore' } : {}),
             ...(sharedAt < 0 ? {} : { sharedCode: { at: sharedAt, index: executor } }) },
         ...virtualClock ? { now } : {},
         // The code the translator forms, where its frames put it (`placed`): past the
@@ -3339,13 +3447,16 @@ export function createCorkHost(config){
                 hotCounts[slot] = Math.min(hotCounts[slot], 1);
             }
         },
+        // The frames' lock: whoever moves one writes its entry and its flags under it.
+        ...frames === null ? {} : { settled: (/** @type {() => boolean} */ look)=>
+            frames.locked(look) },
         onFramesMapped: ()=>{
             if (spaceRun === null || runLeft !== null)
             {
                 return;
             }
             fold();
-            runLeft = { why: leftFor, after: totals.retired, ...homesNow() };
+            runLeft = { why: leftFor, after: totals[RETIRED], ...homesNow() };
             // Said by the process's own executor, which follows the others; not of a space's
             // end, when nothing of it runs.
             if (executor === 0 && leftFor !== SPACE_LEFT)
@@ -3552,13 +3663,13 @@ export function createCorkHost(config){
     const hotWords = new Uint32Array(hotCounts.buffer, hotCounts.byteOffset, HOT_SLOTS >>> 2);
     let halvingsSinceForgot = 0;
     const decayHot = ()=>{
-        const since = totals.hot - totals.decayedAt;
+        const since = totals[HOT] - totals[DECAYED_AT];
         const halvings = Math.min(8, Math.floor(since / hotDecay));
         if (halvings <= 0)
         {
             return;
         }
-        totals.decayedAt += halvings * hotDecay;
+        totals[DECAYED_AT] += halvings * hotDecay;
         halveCounts(hotWords, halvings);
         halvingsSinceForgot += halvings;
         if (halvingsSinceForgot >= RUNS_KEPT_HALVINGS && interpreter)
@@ -3771,8 +3882,8 @@ export function createCorkHost(config){
         asked: false,
         /** @type {boolean | undefined} set by the interpreter on return */
         jumped: false,
-        // One run and no more: an instruction the wasm tier left, and the rest
-        // of its run, before the wasm tier goes on.
+        // One run and no more: an instruction the wasm tier left, and at 32 bits, whose runs
+        // are kept compiled, the rest of its run, before the wasm tier goes on.
         once: false,
     };
     /**
@@ -3857,15 +3968,7 @@ export function createCorkHost(config){
             tierInstalled = true;
             runtime.interpretWith?.(tier.entry(), tier.entered);
         }
-        if (long)
-        {
-            // Whole: a space's code may lie past 4 GiB.
-            blockView.setBigUint64(inBlock.eip, BigInt(address), true);
-        }
-        else
-        {
-            blockView.setUint32(inBlock.eip, address >>> 0, true);
-        }
+        setEip(address);
         lastStart = address;
         if (jumpedIn)
         {
@@ -3992,6 +4095,18 @@ export function createCorkHost(config){
         {
             state.frameAway = (/** @type {number} */ frame)=>faultIn(frame, true);
         }
+        if (!long)
+        {
+            state.pageHeld = (/** @type {number} */ address)=>{
+                const page = pageOf(address);
+                if (address >= spaceTop || !isHeld(runtime.pages.get(page), page))
+                {
+                    return false;
+                }
+                runtime.closedReached?.();
+                return reopened(address);
+            };
+        }
         return state;
     };
     /** @param {number} address */
@@ -4035,7 +4150,9 @@ export function createCorkHost(config){
             hooks.asked = once || state.trapped.length === 0;
             if (long)
             {
-                engine.interpret64(state, budget, hooks);
+                // One, and the tier has the rest: nothing of long mode's is kept from a run to
+                // the next here, and each instruction makes garbage.
+                engine.interpret64(state, once ? 1 : budget, hooks);
             }
             else
             {
@@ -4301,6 +4418,8 @@ export function createCorkHost(config){
         // itself: the instructions it took and the time they cost.
         let interpreted = 0;
         let interpretMs = 0;
+        // Instructions a run's misses had the tier take in place.
+        let tiered = 0;
         // And on forming regions, which the call below does before it hands
         // the batch to the worker.
         let formMs = 0;
@@ -4388,6 +4507,7 @@ export function createCorkHost(config){
                 if (tierWatched)
                 {
                     const inTier = ((wasmTier?.entered() ?? 0) - tierBefore) >>> 0;
+                    tiered += inTier;
                     const noted = Math.min(256,
                         ((wasmTier?.startIndex() ?? 0) - startsBefore) >>> 0);
                     const share = noted > 0 ? Math.round(inTier / noted) : 0;
@@ -4542,7 +4662,11 @@ export function createCorkHost(config){
                 + ` f${Math.round(formMs)}ms t${ran - interpreted} h${trapCrossings - trapsBefore}`,
             sliceAt, STALL_MS);
         }
-        totals.hot += ran;
+        if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && timings)
+        {
+            runtime.noteSlice?.(sliceAt, clock(), interpreted + tiered, ran, startedAt);
+        }
+        totals[HOT] += ran;
         return ran;
     };
 
@@ -5117,7 +5241,11 @@ export function createCorkHost(config){
             }
             return padded(address, length);
         },
-        foldPhysical,
+        /** @type {import('../../../system/port.js').FoldBytes} */
+        foldPhysical: (address, length, take, seed)=>
+            foldPieces(address, length, take, seed, false),
+        /** @type {import('../../../system/port.js').FoldRuns} */
+        foldRuns: (address, length, take, seed)=>foldPieces(address, length, take, seed, true),
         readInto,
         /** @param {number} at */
         readU32: at=>{
@@ -5292,9 +5420,37 @@ export function createCorkHost(config){
             const index = REGISTERS64.indexOf(name);
             if (reg64 === null || index === -1)
             {
-                throw new Error(`Unknown register "${name}"${reg64 === null ? ' (32-bit)' : ''}`);
+                throw unknownRegister(name);
             }
             return reg64[index];
+        },
+        /**
+         * Half of a long-mode register, a signed dword: a call's arguments are read by it, as
+         * a quadword read whole is a bigint, and its two halves four more.
+         *
+         * @param {string} name  rax..r15 @param {boolean} high
+         */
+        readRegHalf(name, high){
+            const index = REGISTERS64.indexOf(name);
+            if (regHalves === null || index === -1)
+            {
+                throw unknownRegister(name);
+            }
+            return regHalves[index * 2 + (high ? 1 : 0)];
+        },
+        /**
+         * A long-mode register by its two dwords, as a call's answer is written: no bigint made.
+         *
+         * @param {string} name  rax..r15 @param {number} low @param {number} high
+         */
+        writeRegHalves(name, low, high){
+            const index = REGISTERS64.indexOf(name);
+            if (regHalves === null || index === -1)
+            {
+                throw unknownRegister(name);
+            }
+            regHalves[index * 2] = low;
+            regHalves[index * 2 + 1] = high;
         },
         /** @param {string} name @param {bigint} value */
         writeReg64(name, value){
@@ -5306,7 +5462,7 @@ export function createCorkHost(config){
             const index = REGISTERS64.indexOf(name);
             if (reg64 === null || index === -1)
             {
-                throw new Error(`Unknown register "${name}"${reg64 === null ? ' (32-bit)' : ''}`);
+                throw unknownRegister(name);
             }
             reg64[index] = BigInt.asUintN(64, value);
         },
@@ -5536,6 +5692,14 @@ export function createCorkHost(config){
                 }
                 if (frames && frames.pin(page * 4096, 4096) !== 'ok')
                 {
+                    success = false;
+                    break;
+                }
+                if (elsewhere(page >>> 4))
+                {
+                    // It had no page when looked at above, and came to one that is not its home:
+                    // closed there, no one would know it for held and open it again.
+                    frames?.release(page * 4096, 4096);
                     success = false;
                     break;
                 }
@@ -6005,7 +6169,7 @@ export function createCorkHost(config){
         /** @returns {number} instructions retired since boot */
         instructionCount(){
             fold();
-            return totals.retired;
+            return totals[RETIRED];
         },
         eip,
         trapCrossings: ()=>trapCrossings,
@@ -6044,8 +6208,8 @@ export function createCorkHost(config){
             }
             return out;
         },
-        hostWrites: ()=>totals.writes,
-        hostWrittenBytes: ()=>totals.writtenBytes,
+        hostWrites: ()=>totals[WRITES],
+        hostWrittenBytes: ()=>totals[WRITTEN_BYTES],
         compiledModules: ()=>runtime.counters().modules,
         // Both interpreters' instructions, the wasm tier's among them: a frame's
         // share of them is what tells a drop on new code from one in translated code.
@@ -6169,9 +6333,9 @@ export function createCorkHost(config){
     {
         const inside = section;
         for (const name of /** @type {const} */ (['readPhysical', 'contiguousPhysical',
-            'viewStands', 'foldPhysical', 'readInto', 'readU32', 'readU32sInto', 'readF32',
-            'writePhysical', 'writeData', 'moveData', 'writePhysicalInto', 'writeU32Data',
-            'fillData']))
+            'viewStands', 'foldPhysical', 'foldRuns', 'readInto', 'readU32', 'readU32sInto',
+            'readF32', 'writePhysical', 'writeData', 'moveData', 'writePhysicalInto',
+            'writeU32Data', 'fillData']))
         {
             const access = /** @type {(...args: any[]) => any} */ (host[name]);
             // Four, the most one takes: a list of them was an array made at each access.

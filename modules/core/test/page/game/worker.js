@@ -49,6 +49,7 @@ self.onmessage = ({ data })=>{
     {
         case 'canvas':
             harness = createHarness(data.canvas, {
+                presented: data.presented,
                 // The sound is read on the page, off this thread, as a
                 // launcher's worklet reads it: a device here would stand still
                 // whenever the engine does, and hide every refill that came late.
@@ -78,6 +79,9 @@ self.onmessage = ({ data })=>{
             Promise.resolve().then(()=>harness?.tabHeld() ?? null)
                 .catch(e=>({ error: String(e?.message ?? e) }))
                 .then(value=>self.postMessage({ type: 'answer', id: data.id, value }));
+            break;
+        case 'seconds':
+            self.postMessage({ type: 'answer', id: data.id, value: harness?.seconds() ?? [] });
             break;
         case 'frameReport':
             self.postMessage({ type: 'answer', id: data.id,

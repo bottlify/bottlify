@@ -172,3 +172,23 @@ test('code that does not come can be asked for again', async()=>{
     await lazy.bring('A.dll');
     assert.equal(lazy.table['A.dll'].here, true);
 });
+
+test('a library\'s other version is made with it, and is its error while its code is not here',
+    async()=>{
+        /** @type {string[]} */
+        const order = [];
+        const libraries = createLazyLibraries({
+            code: { 'A.dll': { code: async()=>({ six: 6 }) } } });
+        let six = {};
+        libraries.define('A.dll', (/** @type {any} */ code)=>{
+            order.push('made');
+            six = { version: code.six };
+            return { version: 5 };
+        });
+        const face = libraries.face('A.dll', ()=>six);
+        assert.throws(face, /A\.dll/);
+        await libraries.bring('A.dll');
+        assert.deepEqual(face(), { version: 6 });
+        assert.deepEqual([face(), libraries.table['A.dll'], order],
+            [{ version: 6 }, { version: 5 }, ['made']]);
+    });

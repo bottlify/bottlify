@@ -327,15 +327,22 @@ test('a relink has a worker compile ahead the functions the program entered, and
                     m.runtime.run(m.runtime.entryOf(at), 1000);
                 }
             }
-            while (fake.batches.length === answered)
+            // The one that ran and the one that did not, each in a chunk of its own.
+            for (const [at, compiled] of /** @type {const} */ ([[starts[0], ['r0']],
+                [starts[1], []]]))
             {
-                await m.runtime.translatePending();
-                await later(5);
+                while (fake.batches.length === answered)
+                {
+                    await m.runtime.translatePending();
+                    await later(5);
+                }
+                const { id, relink, layout, features, options, ahead }
+                    = fake.batches[answered++];
+                assert.deepEqual(relink.jobs.map((/** @type {any} */ job)=>job.entry), [at]);
+                assert.deepEqual(ahead, compiled);
+                fake.say({ id, compiled: null,
+                    batch: relinkBatch(relink, layout, features, options) });
             }
-            const { relink, ahead } = fake.batches[answered];
-            const jobs = relink.jobs.map((/** @type {any} */ job)=>job.entry);
-            assert.deepEqual(new Set(jobs), new Set(starts));
-            assert.deepEqual(ahead, [`r${jobs.indexOf(starts[0])}`]);
         }
         finally
         {

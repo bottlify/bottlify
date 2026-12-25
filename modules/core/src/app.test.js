@@ -16,7 +16,7 @@ import { Level } from './layers/log/internal/journal.js';
 import { createDoorbell, NoRoom, openDoorbell } from '@bottlify/cellar';
 import { testPageFile } from './process/page-file.fixture.js';
 import {
-    pacedYield, pageIsHidden, timedWait, divergenceReporter, pagePacing, virtualPacing, napOn,
+    pacedYield, pageIsHidden, timedWait, divergenceReporter, pagePacing, napOn,
     PAGE_YIELD_MS, PENDING_YIELD_MS, relocatablePrefix, jumpBytes, feedFilmSound,
     createFilmAudio, filmSoundOwed, heapSizeFor, spaceAbove, placeMainStack,
     stackReserveOf, shippedLibraryReader, areaOf, answeredByEngine, mapShippedLibraries, createApp,
@@ -232,23 +232,6 @@ test('the turn after a wait on the event loop goes there again for nothing the w
         paced.waited();
         assert.ok(paced.yield(nothing), 'and the interval holds, however many the waits');
     });
-
-test('on the virtual clock a due deadline no thread takes holds back no fetch', async()=>{
-    let at = 0;
-    const pacing = virtualPacing({ macrotask: async()=>{},
-        clock: { now: ()=>at, leap: ms=>{ at += ms; } } });
-    const landed = [];
-    pacing.fetch(async()=>landed.push(at));
-    const due = { timer: true, sleep: true, deadlineMs: 0, wakes: [] };
-    await pacing.wait(due);
-    assert.equal(at, 0, 'a thread it wakes takes it on the next turn, no later');
-    // Its thread waits for the fetch: a window's timer while its program reads a file.
-    for (let turn = 0; turn < 3; turn++)
-    {
-        await pacing.wait(due);
-    }
-    assert.equal(landed.length, 1);
-});
 
 test('a small gap is downloaded again rather than paid for in a round trip', ()=>{
     const near = [
@@ -2405,6 +2388,23 @@ test('a shader that compiled is a journal line only when asked, one that failed 
     assert.deepEqual(asked[0], [Level.INFO, 'shader-compiled',
         'D3DXCompileShader vs_2_0 vsh defines=[EVA_SM_2_0=1 FOG=]']);
     assert.doesNotMatch(asked[0][2], /float4/, 'no source for one that compiled');
+});
+
+test('console output that ends no line is journalled in pieces, not joined at each print', ()=>{
+    /** @type {string[]} */
+    const written = [];
+    /** @type {any} */
+    let watcher = null;
+    journalEvents({ onAny: (/** @type {any} */ w)=>{ watcher = w; } },
+        { write: (_level, _category, _template, text)=>written.push(text) });
+    for (let n = 0; n < 1000; n++)
+    {
+        watcher('output', { handle: 3, text: '.'.repeat(24) });
+    }
+    watcher('exit', {});
+    const dots = written.map(one=>one.replace(/^.*text=/, '')).join('');
+    assert.equal(dots.replace(/[^.]/g, '').length, 24_000, 'every one of them');
+    assert.ok(written.length > 2, 'before the line, and the program, has ended');
 });
 
 test('console output written a character at a time is journalled a line at a time', ()=>{

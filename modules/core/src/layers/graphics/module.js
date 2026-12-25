@@ -7,9 +7,8 @@
 import { loadGuestCode } from '../../system/guest-code.js';
 import { apiCode, DRAWING_LIBRARIES } from './api-code.js';
 import { reportedBufferTotals } from './buffer-totals.js';
-import { createBackend } from './webgpu/backend.js';
 import { trackDevice } from './webgpu/ledger.js';
-import { deviceLoss } from './webgpu/loss.js';
+import { deviceLoss, lossOf } from './webgpu/loss.js';
 import { blockTexturesOn, gpuFacts } from './webgpu/features.js';
 import { markWorkerFrame, publishFigures } from './figures.js';
 import { ringTrace } from './d3d8/ring-trace.js';
@@ -352,37 +351,6 @@ export const bytesHeldOf = (own, worker)=>{
 const DISPLAY_RAMP = 'display';
 
 /**
- * Who hears that a GPU device went away, by device. The device is the run's
- * and every machine of the run is built on it, but a reaction on its `lost`
- * promise can never be taken back: one made in a machine's own scope held
- * that machine - its memory with it - for as long as the device lived, every
- * process the run had ever started (an installer's, 560 MB each). So each
- * device is listened to once, from here, and a machine joins and leaves.
- *
- * @type {WeakMap<object, ReturnType<typeof deviceLoss>>}
- */
-const deviceLosses = new WeakMap();
-
-/** @param {any} gpu  a GPUDevice @returns {ReturnType<typeof deviceLoss>} */
-function lossOf(gpu){
-    let loss = deviceLosses.get(gpu);
-    if (!loss)
-    {
-        const made = deviceLoss();
-        loss = made;
-        deviceLosses.set(gpu, made);
-        gpu.lost?.then?.((/** @type {{ reason?: string }} */ info)=>{
-            // A device the host destroyed is the run ending, not the GPU failing.
-            if (info?.reason !== 'destroyed')
-            {
-                made.lose();
-            }
-        });
-    }
-    return loss;
-}
-
-/**
  * Host memory a machine's graphics keep - a blit's rooms, a level decoded on
  * its way up, a staging mirror between calls, a Direct3D 10 resource's bytes
  * for its life - held in the run's cache (`cache/scratch.js`). Made out here,
@@ -569,6 +537,7 @@ export function createGraphicsModule(){
             if (device?.device)
             {
                 watchDevice();
+                await apiCode.load('webgpu');
             }
             /**
              * Has this thread's own GPU device made: a run whose graphics worker draws and
@@ -581,7 +550,8 @@ export function createGraphicsModule(){
                 {
                     return null;
                 }
-                return Promise.resolve(device?.openDevice?.()).then(made=>{
+                return Promise.all([device?.openDevice?.(),
+                    apiCode.load('webgpu')]).then(([made])=>{
                     if (!made)
                     {
                         throw new Error('no GPU device is to be had on this thread');
@@ -1194,10 +1164,12 @@ export function createGraphicsModule(){
                             throw new Error(
                                 'graphics: no GPU device was supplied to this build');
                         }
-                        state.backend = createBackend({
+                        state.backend = apiCode.get('webgpu').createBackend({
                             device: device.device,
                             queue: device.queue,
                             presentTo: device.presentTo,
+                            late: (/** @type {string} */ detail)=>
+                                config?.divergence?.('graphics', detail),
                             run: config?.run,
                             scratches,
                         });
@@ -1320,8 +1292,7 @@ export function createGraphicsModule(){
             // attachment answers, so none of it outlives the machine.
             state.shown = state.presenter.attach({
                 backend: ()=>api.backend(),
-                readMemory: services.readMemory,
-                windowMemory: services.windowMemory,
+                foldRuns: services.guest.foldRuns,
                 ...(typeof config?.processId === 'number' ? { source: config.processId } : {}),
             });
 
@@ -1369,10 +1340,10 @@ export function createGraphicsModule(){
                         + rect.left * bytesPerPixel;
                     const span = (rect.bottom - rect.top - 1) * surface.pitch
                         + width * bytesPerPixel;
-                    const rows = services.windowMemory(begins, span);
-                    // Straight into its bytes where both lie in the memory at once, else a row
-                    // at a time by the memory's own calls.
-                    const whole = target.surface.words && target.surface.stands?.()
+                    const rows = pixelMemory.contiguous(begins, span);
+                    // Straight into its bytes where both lie in the memory in one piece, else a
+                    // row at a time by the memory's own calls.
+                    const whole = rows && target.surface.words && target.surface.stands?.()
                         && stillLies(pixelMemory, rows, begins) ? target.surface.bytes : null;
                     const words = whole ? null : new Uint32Array(width);
                     const out = whole ?? new Uint8Array(/** @type {any} */ (words).buffer);
@@ -1381,7 +1352,7 @@ export function createGraphicsModule(){
                     for (let y = rect.top; y < rect.bottom; y++)
                     {
                         const lies = (y - rect.top) * surface.pitch;
-                        const row = line ?? rows;
+                        const row = line ?? /** @type {Uint8Array} */ (rows);
                         if (line)
                         {
                             pixelMemory.readInto(begins + lies, line.length, line);

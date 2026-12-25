@@ -6,7 +6,7 @@
 
 import { Convention, calleeCleanup, registerArgumentCount } from './conventions.js';
 import {
-    argumentPlan, longAnswer, readLongArguments, typedArguments, zeroExtendsOf,
+    answerHigh, argumentPlan, longAnswer, readLongArguments, typedArguments, zeroExtendsOf,
 } from './arguments.js';
 import { isParkedCall } from './parking.js';
 import { isDriven } from './drive.js';
@@ -327,6 +327,8 @@ const TRAP_SAMPLE = 32;
  * @returns {number | null}
  */
 const estimatedMs = (ms, timed, calls)=>(timed === 0 ? null : ms * calls / timed);
+/** @type {readonly never[]} */
+const NO_HOOKS = Object.freeze([]);
 /** How many return addresses each function's sampled crossings are counted at. */
 const CALLERS_KEPT = 64;
 
@@ -1828,8 +1830,15 @@ class Dispatcher {
             // zero-extended, any other dword sign-extended - a handle of -1 is
             // INVALID_HANDLE_VALUE whole. A quadword answered the 32-bit way,
             // its high half for EDX, is the two halves whole.
-            this.cpu.writeReg64('rax', longAnswer(/** @type {number | bigint} */ (result),
-                this.wideHigh, entry.zeroExtends));
+            if (typeof result === 'bigint')
+            {
+                this.cpu.writeReg64('rax', longAnswer(result, null, false));
+            }
+            else
+            {
+                this.cpu.writeRegHalves('rax', result | 0,
+                    answerHigh(result, this.wideHigh, entry.zeroExtends));
+            }
             return;
         }
         // Asked again rather than reusing `regs`: the handler may have
@@ -2481,13 +2490,18 @@ class Dispatcher {
     }
 
     /**
-     * Every hook's own counters, for a frame report: how often it ran,
-     * how often it answered the call itself, how often the guest's own
-     * code ran instead, how often -- in oracle mode -- the two
-     * disagreed, and the wall time spent inside the handler call itself
-     * (every call, not sampled -- unlike the `trap` phase).
+     * Every hook's own counters, for a frame report: its calls, those it answered itself, those
+     * the guest's own code ran instead, those the two disagreed over in oracle mode, and the
+     * time inside the handler, every call's. One empty list where nothing is hooked.
+     *
+     * @returns {readonly { name: string, calls: number, handled: number,
+     *     fellThrough: number, mismatches: number, ms: number }[]}
      */
     hooks(){
+        if (this.hooksByName.size === 0)
+        {
+            return NO_HOOKS;
+        }
         /** @type {{ name: string, calls: number, handled: number,
          *   fellThrough: number, mismatches: number, ms: number }[]} */
         const out = [];

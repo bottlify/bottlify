@@ -20,6 +20,7 @@ import { openIso } from './internal/iso/iso9660.js';
 import { createIsoSource } from './internal/iso/source.js';
 import { logHost, testRun } from '../log/testing.fixture.js';
 import { createMetrics } from '../log/internal/metrics.js';
+import { Walked } from '../../system/walked.js';
 
 /** @param {string} text */
 const bytes = text=>Uint8Array.from([...text].map(character=>character.charCodeAt(0)));
@@ -385,7 +386,7 @@ test('a bundle\'s file renamed, linked, written and cut by one process is the sa
     const held = createMemoryStore({ 'big.pak': whole });
     let read = 0;
     const shared = { drives: new Map(), volumes: new Map(), writables: new Map(),
-        watchers: new Set(), pageFile: await testPageFile() };
+        watchers: new Walked(), pageFile: await testPageFile() };
     const layers = [createFilesystemModule(), createFilesystemModule()];
     const [first, second] = /** @type {any[]} */ (await Promise.all(layers.map(async layer=>
         layer.create({ volume: shared }, await logHost()))));
@@ -694,7 +695,7 @@ test('what changed after a generation is named, and what a quiet apply put in is
 async function twoProcesses(){
     const run = { pageFile: await testPageFile(), drives: new Map(), volumes: new Map(),
         writables: new Map(),
-        watchers: new Set() };
+        watchers: new Walked() };
     const first = createFilesystemModule();
     const second = createFilesystemModule();
     const one = await first.create({ volume: run }, await logHost());
@@ -847,6 +848,22 @@ test('a folder is moved by itself: not into itself by a junction, and a junction
     assert.deepEqual(names('C:\\Data'), ['Inner', 'save.dat'], 'what it stands for has not moved');
     fs.rename('C:\\Data', 'C:\\Database');
     assert.equal(fs.stat('C:\\Road\\save.dat'), null, 'it stands for the place, not the folder');
+});
+
+test('the files opened are published as each is, and one not found is none', async t=>{
+    const metrics = createMetrics(testRun);
+    const layer = createFilesystemModule();
+    const fs = await layer.create({ pageFile: await testPageFile() },
+        { requireApi: ()=>({ metrics }) });
+    t.after(()=>layer.dispose());
+    const counted = metrics.find('filesystem', 'counters');
+    assert.equal(counted?.get(0, 0), 0);
+    for (let opened = 1; opened <= 3; opened++)
+    {
+        fs.close(fs.open('C:\\a.tmp', { write: true, disposition: fs.Disposition.OPEN_ALWAYS }));
+        assert.throws(()=>fs.open('C:\\none.tmp', { read: true }));
+        assert.equal(counted?.get(0, 0), opened);
+    }
 });
 
 test('a frame counts a shared page file once without building its report', async t=>{

@@ -4,6 +4,8 @@
  * See LICENSE for details
  */
 
+import { struct, write } from '../../../system/layout.js';
+import { bufferPort } from '../../../system/port.js';
 import { writeRecords } from '../../../system/records.js';
 /**
  * What a sandboxing browser asks of the process it runs in before it does
@@ -48,7 +50,7 @@ const CONTEXT_FULL_SEGMENTS = 0x00010007;
 const CONTEXT_CAPTURED_FROM = 0x8c;
 const CONTEXT_CAPTURED_END = 0xcc;
 
-/** JOBOBJECTINFOCLASS, the classes a 32-bit process sets or reads, and their sizes. */
+/** JOBOBJECTINFOCLASS, the classes a process sets or reads. */
 const JOB = Object.freeze({
     BASIC_ACCOUNTING: 1,
     BASIC_LIMIT: 2,
@@ -62,10 +64,17 @@ const JOB = Object.freeze({
     GROUP: 11,
     CPU_RATE_CONTROL: 15,
 });
-/** JOBOBJECT_BASIC_LIMIT_INFORMATION: two LARGE_INTEGERs, then seven words, padded to 8. */
-const BASIC_LIMIT_BYTES = 48;
-/** Its LimitFlags, and the one limit kept to: the job's processes end with its last handle. */
-const LIMIT_FLAGS = 16;
+/** JOBOBJECT_BASIC_LIMIT_INFORMATION, and the extended limits it begins. */
+const basicLimit = struct([['PerProcessUserTimeLimit', 'i64'], ['PerJobUserTimeLimit', 'i64'],
+    ['LimitFlags', 'u32'], ['MinimumWorkingSetSize', 'ptr'], ['MaximumWorkingSetSize', 'ptr'],
+    ['ActiveProcessLimit', 'u32'], ['Affinity', 'ptr'], ['PriorityClass', 'u32'],
+    ['SchedulingClass', 'u32']]);
+const extendedLimit = struct([[null, basicLimit],
+    ['ReadOperationCount', 'u64'], ['WriteOperationCount', 'u64'], ['OtherOperationCount', 'u64'],
+    ['ReadTransferCount', 'u64'], ['WriteTransferCount', 'u64'], ['OtherTransferCount', 'u64'],
+    ['ProcessMemoryLimit', 'ptr'], ['JobMemoryLimit', 'ptr'],
+    ['PeakProcessMemoryUsed', 'ptr'], ['PeakJobMemoryUsed', 'ptr']]);
+/** The one limit kept to: the job's processes end with its last handle. */
 const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000;
 /** A child may leave the job when it asks to (CREATE_BREAKAWAY_FROM_JOB). */
 const JOB_OBJECT_LIMIT_BREAKAWAY_OK = 0x800;
@@ -82,8 +91,6 @@ const JOB_OBJECT_MSG = Object.freeze({
     EXIT_PROCESS: 7,
     ABNORMAL_EXIT_PROCESS: 8,
 });
-/** The basic limits, IO_COUNTERS, then four SIZE_Ts. */
-const EXTENDED_LIMIT_BYTES = BASIC_LIMIT_BYTES + 48 + 16;
 /**
  * The sizes of the classes kept as they were set and read back as they were.
  *
@@ -108,16 +115,19 @@ const MITIGATION_POLICIES = 17;
 const PROCESS_DEP_ENABLE = 0x1;
 const PROCESS_DEP_DISABLE_ATL_THUNK_EMULATION = 0x2;
 
+/** MEMORY_PRIORITY_INFORMATION's default. */
+const MEMORY_PRIORITY_NORMAL = 5;
+/** ProcessMemoryExhaustionInfo's class, and PROCESS_MEMORY_EXHAUSTION_INFO. */
+const MEMORY_EXHAUSTION = 1;
+const memoryExhaustion = struct([['Version', 'u16'], ['Reserved', 'u16'], ['Type', 'u32'],
+    ['Value', 'ptr']]);
 /**
- * PROCESS_INFORMATION_CLASS sizes SetProcessInformation takes, on a 32-bit process.
+ * The sizes SetProcessInformation takes of the PROCESS_INFORMATION_CLASSes alike at both widths.
  *
  * @type {Map<number, number>}
  */
-/** MEMORY_PRIORITY_INFORMATION's default. */
-const MEMORY_PRIORITY_NORMAL = 5;
 const PROCESS_INFORMATION_SIZES = new Map([
     [0, 4], // ProcessMemoryPriority: MEMORY_PRIORITY_INFORMATION
-    [1, 12], // ProcessMemoryExhaustionInfo: USHORT, USHORT, ULONG, ULONG_PTR
     [4, 12], // ProcessPowerThrottling: PROCESS_POWER_THROTTLING_STATE
     [5, 4], // ProcessReservedValue1
     [6, 4], // ProcessTelemetryCoverageInfo
@@ -301,7 +311,8 @@ export function createProcessPolicyFunctions(host){
      * them and never reset, as Windows' job object is.
      *
      * @typedef {{ kind: 'job', name: string | null, processes: Set<any>, terminated: boolean,
-     *     total: number, waitable: any, extended: Uint8Array, kept: Map<number, Uint8Array>,
+     *     total: number, waitable: any, limits: Map<string, number | bigint>,
+     *     kept: Map<number, Uint8Array>,
      *     port: { object: any, key: number, handle: number } | null, parent: Job | null }} Job
      */
     /** Every job made or reached, a closed one let go when it is next looked through. @type {Set<Job>} */
@@ -432,12 +443,13 @@ export function createProcessPolicyFunctions(host){
      * @returns {string | null}
      */
     const jobName = (namePointer, wideName)=>{
-        if ((namePointer >>> 0) === 0)
+        const from = wholeAddress(namePointer);
+        if (from === 0)
         {
             return null;
         }
         let name = '';
-        for (let at = namePointer >>> 0, units = 0; units < 260; units++)
+        for (let at = from, units = 0; units < 260; units++)
         {
             const code = wideName ? guest.u16(at) : guest.u8(at);
             if (code === 0)
@@ -469,8 +481,7 @@ export function createProcessPolicyFunctions(host){
             total: 0, waitable: kernel.createEvent({ runOwned: true,
                 manualReset: true, signalled: false,
                 name: name ?? 'job' }),
-            extended: new Uint8Array(EXTENDED_LIMIT_BYTES), kept: new Map(), port: null,
-            parent: null };
+            limits: new Map(), kept: new Map(), port: null, parent: null };
         jobs.add(job);
         host.namedObjects?.remember(name, 'job', job, found !== null, ()=>{});
         return { handle: kernel.handles.open('job', job), reused: found !== null };
@@ -518,33 +529,36 @@ export function createProcessPolicyFunctions(host){
 
     /**
      * The record a job keeps for an information class, null for a class it
-     * does not keep: the extended limits hold the basic ones, so the two
-     * classes are one record.
+     * does not keep.
      *
      * @param {Job} job @param {number} type
      * @returns {Uint8Array | null}
      */
     const jobClass = (job, type)=>{
-        switch (type)
+        const size = KEPT_JOB_CLASSES.get(type);
+        if (size === undefined)
         {
-            case JOB.BASIC_LIMIT:
-                return job.extended.subarray(0, BASIC_LIMIT_BYTES);
-            case JOB.EXTENDED_LIMIT:
-                return job.extended;
-            default: {
-                const size = KEPT_JOB_CLASSES.get(type);
-                if (size === undefined)
-                {
-                    return null;
-                }
-                if (!job.kept.has(type))
-                {
-                    job.kept.set(type, new Uint8Array(size));
-                }
-                return /** @type {Uint8Array} */ (job.kept.get(type));
-            }
+            return null;
         }
+        if (!job.kept.has(type))
+        {
+            job.kept.set(type, new Uint8Array(size));
+        }
+        return /** @type {Uint8Array} */ (job.kept.get(type));
     };
+
+    /**
+     * The layout of a class of limits, null for another class. The two are one record in the
+     * job, by field: a process of the other width may hold the same job.
+     *
+     * @param {number} type
+     */
+    const limitsOf = type=>(type === JOB.BASIC_LIMIT ? basicLimit
+        : type === JOB.EXTENDED_LIMIT ? extendedLimit : null);
+
+    /** @param {number} type @returns {number | undefined} the size of a process information class */
+    const processInformationSize = type=>(type === MEMORY_EXHAUSTION
+        ? memoryExhaustion.sizeOf(guest.pointerSize) : PROCESS_INFORMATION_SIZES.get(type));
 
     /** @param {any} process @returns {number} its id, this one's as its own */
     const idOf = process=>(process === SELF ? host.processId ?? 0 : process.id ?? 0) >>> 0;
@@ -604,11 +618,42 @@ export function createProcessPolicyFunctions(host){
         return 1;
     };
 
+    /**
+     * @param {Job} job @param {import('../../../system/layout.js').Layout} limits
+     * @param {number} from
+     */
+    const setLimits = (job, limits, from)=>{
+        guest.assertRange?.(from, limits.sizeOf(guest.pointerSize), 'read');
+        for (const { name, offset, size } of limits.fields(guest.pointerSize))
+        {
+            job.limits.set(name, size === 8 ? guest.u64(from + offset) : guest.u32(from + offset));
+        }
+    };
+
+    /**
+     * @param {Job} job @param {import('../../../system/layout.js').Layout} limits
+     * @param {number} to
+     */
+    const writeLimits = (job, limits, to)=>{
+        const table = limits.at(guest.pointerSize);
+        writeRecords(guest, to, table.SIZE, bytes=>{
+            bytes.fill(0);
+            const image = bufferPort(bytes);
+            for (const [name, value] of job.limits)
+            {
+                if (Object.hasOwn(table, name))
+                {
+                    write(image, 0, table, name, value);
+                }
+            }
+        }, table.SIZE);
+    };
+
     // A process of this one's has exited: each job holding it tells its port,
     // and that its last running process has gone. A code with an error's
     // severity, an exception's, is an abnormal end.
     /** @param {Job} job */
-    const limitFlags = job=>new DataView(job.extended.buffer).getUint32(LIMIT_FLAGS, true);
+    const limitFlags = job=>Number(job.limits.get('LimitFlags') ?? 0);
     /**
      * Whether a child leaves a job: always where the job says
      * SILENT_BREAKAWAY_OK, when it asked where it says BREAKAWAY_OK.
@@ -697,8 +742,7 @@ export function createProcessPolicyFunctions(host){
                 return;
             }
             jobs.delete(job);
-            const flags = new DataView(job.extended.buffer).getUint32(LIMIT_FLAGS, true);
-            if ((flags & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE) === 0)
+            if ((limitFlags(job) & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE) === 0)
             {
                 return;
             }
@@ -994,21 +1038,32 @@ export function createProcessPolicyFunctions(host){
                 {
                     return fail(ERROR_INVALID_HANDLE);
                 }
-                if ((type >>> 0) === JOB.ASSOCIATE_COMPLETION_PORT)
-                {
-                    return (length >>> 0) === 2 * guest.pointerSize
-                        ? associatePort(job, wholeAddress(from)) : fail(ERROR_BAD_LENGTH);
-                }
-                const record = jobClass(job, type >>> 0);
-                if (!record)
+                const kind = type >>> 0;
+                const limits = limitsOf(kind);
+                const record = limits ? null : jobClass(job, kind);
+                const port = kind === JOB.ASSOCIATE_COMPLETION_PORT;
+                if (!limits && !record && !port)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                if ((length >>> 0) !== record.length)
+                if ((length >>> 0) !== (limits?.sizeOf(guest.pointerSize) ?? record?.length
+                    ?? 2 * guest.pointerSize))
                 {
                     return fail(ERROR_BAD_LENGTH);
                 }
-                guest.snapshot(wholeAddress(from), record.length, record);
+                const at = wholeAddress(from);
+                if (port)
+                {
+                    return associatePort(job, at);
+                }
+                if (limits)
+                {
+                    setLimits(job, limits, at);
+                }
+                else if (record)
+                {
+                    guest.snapshot(at, record.length, record);
+                }
                 return 1;
             },
         },
@@ -1032,7 +1087,8 @@ export function createProcessPolicyFunctions(host){
                 const out = wholeAddress(to);
                 let lengthOut;
                 let more = false;
-                switch (type >>> 0)
+                const kind = type >>> 0;
+                switch (kind)
                 {
                     case JOB.ASSOCIATE_COMPLETION_PORT: {
                         lengthOut = 2 * guest.pointerSize;
@@ -1089,8 +1145,20 @@ export function createProcessPolicyFunctions(host){
                         more = fits < total;
                         break;
                     }
+                    case JOB.BASIC_LIMIT:
+                    case JOB.EXTENDED_LIMIT: {
+                        const limits = /** @type {import('../../../system/layout.js').Layout} */ (
+                            limitsOf(kind));
+                        lengthOut = limits.sizeOf(guest.pointerSize);
+                        if (room < lengthOut)
+                        {
+                            return fail(ERROR_BAD_LENGTH);
+                        }
+                        writeLimits(job, limits, out);
+                        break;
+                    }
                     default: {
-                        const record = jobClass(job, type >>> 0);
+                        const record = jobClass(job, kind);
                         if (!record)
                         {
                             return fail(ERROR_INVALID_PARAMETER);
@@ -1269,12 +1337,13 @@ export function createProcessPolicyFunctions(host){
                 {
                     return fail(ERROR_INVALID_HANDLE);
                 }
-                const size = PROCESS_INFORMATION_SIZES.get(wholeAddress(type));
+                const kind = type >>> 0;
+                const size = processInformationSize(kind);
                 if (size === undefined || (length >>> 0) !== size || wholeAddress(from) === 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                processInformation.set(wholeAddress(type), Array.from({ length: size },
+                processInformation.set(kind, Array.from({ length: size },
                     (_, at)=>guest.u8(wholeAddress(from) + at)));
                 return 1;
             },
@@ -1295,25 +1364,27 @@ export function createProcessPolicyFunctions(host){
                 {
                     return fail(ERROR_INVALID_HANDLE);
                 }
-                const size = PROCESS_INFORMATION_SIZES.get(wholeAddress(type));
-                if (size === undefined || (length >>> 0) !== size || wholeAddress(into) === 0)
+                const kind = type >>> 0;
+                const at = wholeAddress(into);
+                const size = processInformationSize(kind);
+                if (size === undefined || (length >>> 0) !== size || at === 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                let bytes = processInformation.get(wholeAddress(type));
+                let bytes = processInformation.get(kind);
                 if (!bytes)
                 {
                     bytes = new Array(size).fill(0);
-                    if (wholeAddress(type) === 0)
+                    if (kind === 0)
                     {
                         bytes[0] = MEMORY_PRIORITY_NORMAL;
                     }
-                    else if (wholeAddress(type) === 4)
+                    else if (kind === 4)
                     {
                         bytes[0] = 1;
                     }
                 }
-                bytes.forEach((byte, at)=>guest.set8(wholeAddress(into) + at, byte));
+                bytes.forEach((byte, index)=>guest.set8(at + index, byte));
                 return 1;
             },
         },

@@ -133,7 +133,12 @@ if (inWorker)
         }
     };
     const offscreen = canvas.transferControlToOffscreen();
-    worker.postMessage({ type: 'canvas', canvas: offscreen }, [offscreen]);
+    // Read by the page alone: it tells a run that stands even when the engine's thread does.
+    const presented = typeof SharedArrayBuffer === 'function'
+        ? new Int32Array(new SharedArrayBuffer(4)) : null;
+    namespace.presentsNow = ()=>(presented ? Atomics.load(presented, 0) : null);
+    worker.postMessage({ type: 'canvas', canvas: offscreen, presented: presented ?? undefined },
+        [offscreen]);
 
     namespace.start = (/** @type {any} */ request)=>{
         namespace.result = null;
@@ -148,6 +153,7 @@ if (inWorker)
     namespace.logLines = ()=>callLog.length;
     namespace.frameReport = ()=>ask('frameReport');
     namespace.tabHeld = ()=>ask('tabHeld');
+    namespace.seconds = ()=>ask('seconds');
     namespace.frameShot = ()=>ask('frameShot');
     namespace.frameSeries = (/** @type {number} */ count)=>ask('frameSeries', { count });
     namespace.takeFrames = (/** @type {number} */ most)=>ask('takeFrames', { most });
@@ -179,6 +185,7 @@ else
     namespace.logLines = harness.logLines;
     namespace.frameReport = harness.frameReport;
     namespace.tabHeld = harness.tabHeld;
+    namespace.seconds = harness.seconds;
     namespace.frameShot = harness.frameShot;
     namespace.frameSeries = harness.frameSeries;
     namespace.takeFrames = harness.takeFrames;

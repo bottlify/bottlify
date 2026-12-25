@@ -24,6 +24,7 @@ page or the core's `EngineConfig` parts from it.
 | `translators` | 1 | Workers the runtime opens itself; 0 when a host's pool lends them. Each takes 512 KiB of the run's memory for its translation tables and one word for progress. |
 | `run` | none | The run's memory as this thread opened it (Cellar's `MemoryHandle`): this thread and its translation workers each take one range of it for a translation's working tables; without it a thread that translates fails. |
 | `sharedCode` | none | Where the process's record of code shared between its executors lies, and which executor this runtime is, when other executors share its page flags. |
+| `engine` | none | The browser's wasm engine by name, where a default is its own: `'JavaScriptCore'` has shorter regions and relinks none. |
 | `codeByBytes` | `false` | Whether the engine keeps one compiled code for a module's bytes in every worker of the process, as V8 does: a stored module another executor runs is then taken whole and charged in part (`sharedWholeBytes`); else it is cut and charged as if nobody ran it. |
 | `doorbell` | none | The words a translation worker rings after it answers: the count of answers posted and the bell the engine thread sleeps on, its count followed by the count of the waits asleep on it. |
 | `tablesZeroed` | `false` | The host made the tables zero itself (a memory just made, or zeroed where they lie): the entry hash is not cleared at the start, which made all of it resident. |
@@ -69,12 +70,15 @@ the reference arm of a differential gate.
 | `callReturn` | `true` | `false` makes every call and return out of a region a transfer through the entry hash. |
 | `leafCalls` | `true` | `false` forms no leaf callee into its caller. |
 | `translateOnce` | `true` | `false` forms a region whole wherever other regions hold its code, rather than stopping where they have an entry outside the loops left once it stops at code that never ran. |
+| `functionStarts` | `false` | `true` forms a function from its start once code inside it runs hot, where a scan of the program's image knows the function. |
+| `functionStops` | `false` | `true` stops a region at a block of its function that another region holds, on no loop of the function, where a scan of the program's image knows it. |
+| `functionStopBytes` | 0 | Bytes of code a region leaves to others by `functionStops` at least; less, and it stops at none of those blocks. |
+| `switchOnce` | `true` | `false` forms the loop round a switch again at each way into it, though little of it fits a region. |
 | `formsApart` | `true` | `false` forms every new region on the engine's thread, rather than on the translator that emits it. |
 | `helpers` | `true` | `false` makes every call to a compiler's or C runtime's function the dictionary knows as it is, rather than as what it does (`memcpy` as one `memory.copy`). |
 | `helpersAlso` | none | Routines told by their whole code, each a name, an operation and its bytes, and formed as that operation beside the dictionary: Bottlify's own C runtime routines, which the app hands it. |
 | `formDepth` | 1 | Levels of callees formed in that may keep direct calls of their own (0: leaves alone); 2 and 3 measured slower. |
 | `emptyCalls` | `true` | `false` enters a function that does nothing rather than returning from it in the transfer. |
-| `linkedCalls` | `true` | `false` sends every direct call through the transfer rather than calling the function its first hash slot holds. |
 | `callTargets` | `true` | `false` samples no indirect call and forms no predicted callee in. |
 | `wideFirst` | `true` | `false` tests the precision control at every x87 rounding operation. |
 | `floatSingles` | `true` | `false` rounds every single-precision x87 result from a double. |
@@ -84,6 +88,7 @@ the reference arm of a differential gate.
 | `copyCauses` | `false` | `copies` in the diagnostics: the guest code live regions hold more than once, by what brought each copy. Every region is formed again for it, seconds of a game's run each time the diagnostics are asked. |
 | `heldDigests` | `false` | `heldDigests` in the diagnostics: every held module and region by a digest, with its wasm bytes, by which a run's report says what several executors hold. |
 | `regionRows` | `false` | `regionRows` in the diagnostics: every live region, what it holds and what forming it was told, so the regions of two executors can be compared. Megabytes for a game. |
+| `madeLog` | `false` | `madeLog` in the diagnostics: the regions published, by the minute and by why each was, and the addresses met most often under each reason (`made-log.js`). |
 | `blockProfileFrom` | 0 | With `blockProfile`: seconds after the runtime is made at which the counts start over. |
 | `timings` | `false` | The translator's phases timed: forming, lookups, emitting, encoding, storing, instantiating and publishing, and the record of long holds. |
 | `traceStore` | `false` | Translation store keys put, missed and hit, as `entry:hash:top`. |
@@ -120,14 +125,18 @@ default is the product's.
 | `maxRegionBlocks` | 128 | Blocks of the largest region. |
 | `leafBytes` | 512 | Bytes of a leaf callee formed in. |
 | `coldReach` | 4096 | Bytes a callee's conditional branch may reach and still be followed; a farther one is a way out to cold code, not part of the callee (0: every branch followed). |
+| `reformWait` | 2^16 | Translated instructions from a region's first forming again for its calls to the next, four times as many from each to the one after; its calls due meanwhile are formed in together (0: each as it is due). |
 | `predictAfter` | 48 | Samples of an indirect call before its callees are looked at. |
 | `callWindow` | 1024 | The readings an indirect call's samples are kept for. |
 | `relinkAfter` | 16 | Batch modules published before the running regions are gathered into large ones (0: never). |
 | `relinkQuiet` | 2^30 | Instructions of translated code since the last batch module before the running regions are gathered. |
+| `deadShare` | 0.25 | The share of a gathered module's functions no region has any more from which on its other regions are gathered anew without them, the program quiet (0: never). |
 | `relinkRegions` | 512 | Regions in each gathered module. |
 | `relinkCold` | 128 | Regions in each module a relink builds of those no entry reached lately. |
+| `relinkUnrun` | `true` | `true` has a relink take along regions no entry ever reached; else they are let go to the store, which gives them back if one is asked for. |
 | `summaries` | `true` | A stored region is taken by its record's summary, without forming it (`summary.js`); false: formed as its record says, then compared. |
 | `mergeAfter` | 2^16 | Transfers between two modules before they are merged on the translation worker (0: never). |
+| `absorb` | `true` | A region with every entry of a running one takes them, and that one goes. |
 | `checkedAfter` | 4 | Failed x87 shape tests before a region is formed again without one. |
 | `hashSlots` | 2^20 | Slots of the entry hash (12 bytes each); the core gives a bottle under 1 GiB fewer, 2^18 at the least (`entrySlotsOf`). |
 | `yieldChunk` | 2^24 | `createMachine` alone (cork's machine for its tests): the instructions translated code runs at a time. |

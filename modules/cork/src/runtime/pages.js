@@ -209,6 +209,31 @@ export function createPageTable(memory, layout, shared = null){
         }
         return flagView;
     };
+    /**
+     * Raises `flag` on pages [first, last], or takes it down: by the word, four pages at once.
+     * JavaScriptCore's last compiler leaves out a byte's `Atomics.or` or `and` whose answer
+     * nobody reads (tools/checks/check-byte-atomics.mjs): on Safari closed pages stood open.
+     *
+     * @param {number} first @param {number} last @param {number} flag @param {boolean} up
+     */
+    const changeFlags = (first, last, flag, up)=>{
+        flags();
+        const end = last >>> 2;
+        for (let word = first >>> 2; word <= end; word++)
+        {
+            const from = word === first >>> 2 ? (first & 3) * 8 : 0;
+            const past = word === end ? (3 - (last & 3)) * 8 : 0;
+            const bits = Math.imul(flag, 0x01010101) & -1 << from & -1 >>> past;
+            if (up)
+            {
+                Atomics.or(flagWords, word, bits);
+            }
+            else
+            {
+                Atomics.and(flagWords, word, ~bits);
+            }
+        }
+    };
     /** The ranges as one 16-bit pair a page, low granule in the low byte. */
     const pairs = ()=>{
         if (rangePairs.byteLength === 0)
@@ -238,7 +263,7 @@ export function createPageTable(memory, layout, shared = null){
     const lastOf = (address, length)=>flagOf(length > 0 ? address + length - 1 : address);
     return {
         set(page, flag){
-            Atomics.or(flags(), page, flag);
+            changeFlags(page, page, flag, true);
         },
         takeWritten(page){
             const table = flags();
@@ -294,7 +319,7 @@ export function createPageTable(memory, layout, shared = null){
             }
         },
         clear(page, flag){
-            Atomics.and(flags(), page, ~flag);
+            changeFlags(page, page, flag, false);
         },
         get(page){
             return flags()[page];
@@ -309,7 +334,6 @@ export function createPageTable(memory, layout, shared = null){
             const first = flagOf(address);
             const last = lastOf(address, length);
             checkCode(first, last);
-            const table = flags();
             const range = pairs();
             const end = address + length - 1;
             for (let page = first; page <= last; page++)
@@ -331,7 +355,7 @@ export function createPageTable(memory, layout, shared = null){
                         break;
                     }
                 }
-                Atomics.or(table, page, PageFlag.HAS_CODE);
+                changeFlags(page, page, PageFlag.HAS_CODE, true);
             }
         },
         clearCode(page, from = 0, to = 0){
@@ -347,7 +371,7 @@ export function createPageTable(memory, layout, shared = null){
             {
                 if (none)
                 {
-                    Atomics.and(flags(), page, ~PageFlag.HAS_CODE);
+                    changeFlags(page, page, PageFlag.HAS_CODE, false);
                 }
                 Atomics.store(pairs(), page, none ? 0 : from | to << 8);
                 if (shared?.heldElsewhere(own))
@@ -355,7 +379,7 @@ export function createPageTable(memory, layout, shared = null){
                     // One that waited for this longer than it does marked its code meanwhile,
                     // which of the page's granules is lost.
                     Atomics.store(pairs(), page, 4096 >>> GRANULE << 8);
-                    Atomics.or(flags(), page, PageFlag.HAS_CODE);
+                    changeFlags(page, page, PageFlag.HAS_CODE, true);
                 }
             }
             if (alone)
@@ -369,22 +393,10 @@ export function createPageTable(memory, layout, shared = null){
             return [pair & 0xff, pair >>> 8];
         },
         markRange(address, length, flag){
-            const first = flagOf(address);
-            const last = lastOf(address, length);
-            const table = flags();
-            for (let page = first; page <= last; page++)
-            {
-                Atomics.or(table, page, flag);
-            }
+            changeFlags(flagOf(address), lastOf(address, length), flag, true);
         },
         clearRange(address, length, flag){
-            const first = flagOf(address);
-            const last = lastOf(address, length);
-            const table = flags();
-            for (let page = first; page <= last; page++)
-            {
-                Atomics.and(table, page, ~flag);
-            }
+            changeFlags(flagOf(address), lastOf(address, length), flag, false);
         },
         staleAddress(){
             if (layout.staleSpan !== undefined)

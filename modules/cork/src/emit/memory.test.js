@@ -398,7 +398,7 @@ test('pushes and pops are one group off esp, checked once', ()=>{
 });
 
 test('looseStacks checks ordinary memory when esp has no proven stack run', ()=>{
-    const loose = { precise: false, looseStacks: true };
+    const loose = { precise: false, looseStacks: true, stackRun: false };
     const stack = [0x50, 0x53, 0x5a, 0x5e];
     /** @type {{ inaccessible?: number[], code?: [number, number][] }[]} */
     const marked = [{ inaccessible: [0x4000, 0x5000] }, { code: [[0x4f00, 0x200]] }];
@@ -433,6 +433,45 @@ test('looseStacks checks ordinary memory when esp has no proven stack run', ()=>
         const r = once(bytes, { regs, inaccessible: [0x5000], machine: loose });
         assert.equal(r.exit.kind, Exit.UNTRANSLATED);
         assert.equal(r.retired, 0);
+    }
+});
+
+test('a window off esp on the way in from inside is tested on a way in from outside', ()=>{
+    // lea ecx, [esp+16]; mov [esp+16], eax; test ebx, ebx; jz end; T: mov [ecx+4], edx;
+    // mov esi, [ecx+8]; hlt; end: hlt. The window opens off esp and holds T's, whose ecx is a
+    // place on the stack on the way from there; entered at T it is anything.
+    const bytes = [0x8d, 0x4c, 0x24, 0x10, 0x89, 0x44, 0x24, 0x10, 0x85, 0xdb, 0x74, 0x07];
+    const T = CODE + bytes.length;
+    const HEAP = 0x9000;
+    for (const runAt of [undefined, 0x400000])
+    {
+        const range = runAt === undefined ? {} : { rangeAt: 0x200000, runAt };
+        for (const looseStacks of [false, true])
+        {
+            /** @param {(m: ReturnType<typeof createTestMachine>) => void} mark */
+            const from = mark=>{
+                const m = createTestMachine({ precise: false, looseStacks, ...range });
+                m.write(CODE, [...bytes, 0x89, 0x51, 0x04, 0x8b, 0x71, 0x08, 0xf4, 0xf4]);
+                m.setReg('esp', STACK);
+                m.setReg('ebx', 1);
+                m.setReg('ecx', HEAP);
+                m.setReg('edx', 7);
+                mark(m);
+                const unit = m.translate(CODE);
+                const { kind } = unit.run(T);
+                return { m, unit, kind, written: m.readU32(HEAP + 4), eip: m.eip() };
+            };
+            const name = `${runAt === undefined ? 'table' : 'flat'}, ${looseStacks}`;
+            const open = from(()=>{});
+            assert.deepEqual([open.kind, open.written], [Exit.HALT, 7], name);
+            const shut = from(m=>m.pages.markRange(HEAP, 0x1000, PageFlag.INACCESSIBLE));
+            assert.deepEqual([shut.kind, shut.eip], [Exit.UNTRANSLATED, T], `${name}: closed`);
+            const code = from(m=>m.pages.markCode(HEAP, 0x40));
+            assert.deepEqual([code.kind, code.eip], [Exit.UNTRANSLATED, T], `${name}: code`);
+            assert.equal(code.written, 0);
+            // From its start the same block goes on, and needs no look at the stack.
+            assert.equal(open.unit.run(CODE).kind, Exit.HALT, name);
+        }
     }
 });
 

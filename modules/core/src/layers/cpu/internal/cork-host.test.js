@@ -392,6 +392,16 @@ test('a fold borrows disjoint frames in order and leaves the section on failure'
     assert.equal(fold(at, 0, ()=>assert.fail('empty read'), 7), 7);
     assert.throws(()=>fold(at, 4, ()=>{ throw new Error('interrupted'); }, 0), /interrupted/);
     assert.equal(fold(at, 4, (n, offset, bytes)=>n + bytes.length, 0), 4);
+    /** @type {import('../../../system/port.js').FoldRuns} */
+    const runs = h.foldRuns;
+    const met = runs(at, 4, (/** @type {Uint8Array[]} */ list, offset, bytes, from = -1, length = 0)=>{
+        const source = offset === 0 ? first : second;
+        assert.equal(bytes.buffer, source.buffer);
+        assert.deepEqual([bytes.byteOffset + from, length], [source.byteOffset, 2]);
+        return [...list, bytes];
+    }, []);
+    assert.equal(met[0], met[1], 'one view of the whole memory, none made a piece');
+    assert.equal(runs(at, 0, ()=>assert.fail('empty read'), 7), 7);
 });
 
 test('a range from the run writes across disjoint frames', async()=>{
@@ -427,6 +437,13 @@ test('bytes read into a buffer at an offset are the fold\'s, across disjoint fra
             out.set(part, offset);
             return out;
         }, new Uint8Array(length));
+        /** @type {import('../../../system/port.js').FoldRuns} */
+        const runs = h.foldRuns;
+        const placed = runs(at, length, (out, offset, bytes, from = -1, size = 0)=>{
+            assert.equal(offset, out.length);
+            return out.concat([...bytes.subarray(from, from + size)]);
+        }, /** @type {number[]} */ ([]));
+        assert.deepEqual(placed, [...folded]);
         const into = new Uint8Array(length + 10).fill(0xee);
         assert.equal(h.readInto(at, length, into, 5), length);
         assert.deepEqual([...into.subarray(5, 5 + length)], [...folded]);
@@ -997,6 +1014,40 @@ test('a clean frame of a source let go of is filled again, one written is kept a
         assert.deepEqual([...source.fills], [[0x4000, 2], [0x4001, 1], [0x4002, 1]],
             'only the clean frame filled again');
     });
+
+// A frame with no page (on the disk, or its contents let go of) looks as one at home; its home
+// another's, it comes elsewhere, where no hold is had: it was closed for the reader all the same
+// and opened by nobody, and the program's next store there was an access violation.
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test(`${bits} bits: a page that comes away from its home for a reader is open to the program`
+        + ' after', async()=>{
+        const run = await createMemory({ memory: { hot: 2 ** 29, window: 2 ** 31 } });
+        const h = spaceHost({ run, memorySize: 2 ** 29,
+            ...bits === 64 ? { bits, space: 2 ** 33 } : {} });
+        const [code, data] = [0x50000, 0x1000000];
+        assert.equal(h.back(code, code + 0x10000), true);
+        // mov edi, DATA; mov dword [edi], 0x1234; hlt
+        h.writePhysical(code, Uint8Array.of(0xbf, 0, 0, 0, 1, 0xc7, 0x07, 0x34, 0x12, 0, 0, 0xf4));
+        const { pages } = /** @type {any} */ (run);
+        const home = pages.takeHome(pages.homesAt + data / 0x10000);
+        assert.ok(home !== null, 'its home is another\'s');
+        pages.placed(home.page);
+        assert.equal(h.back(data, data + 0x20000), true);
+        assert.ok(h.frames().discard(data, 0x20000) > 0);
+        h.frames().settle();
+        const held = h.holdPages(data, 0x20000, true);
+        h.holdPages(data, 0x20000, false);
+        assert.equal(held, false, 'no hold is had there: the range is lent another way');
+        h.writeReg32('eip', code);
+        h.runSlice(1000);
+        assert.equal(h.fault(), null);
+        assert.deepEqual([...h.readPhysical(data, 2)], [0x34, 0x12]);
+        // The frame beside it, at its home, was let go of with it: no page of either stays pinned.
+        assert.equal(h.frames().release(data, 0x1000), false);
+        assert.equal(h.frames().release(data + 0x10000, 0x1000), false);
+    });
+}
 
 // A program's write to a clean page is its own only once it made the page writable
 // (VirtualProtect, `own`): before, the page is the file's, filled again as it was.
@@ -3464,6 +3515,15 @@ test('long mode retries even a low address by its page fault when its frame is a
         assert.ok(h.halted());
         assert.equal(h.fault(), null);
         assert.equal(h.readReg64('rax'), 0x5an);
+        for (const whole of [0x8000000180000002n, 0x7fffffff00000001n, 0xffffffffffffffffn])
+        {
+            h.writeReg64('r11', whole);
+            assert.equal(BigInt(h.readRegHalf('r11', true) >>> 0) << 32n
+                | BigInt(h.readRegHalf('r11', false) >>> 0), whole);
+            h.writeRegHalves('r12', h.readRegHalf('r11', false), h.readRegHalf('r11', true));
+            assert.equal(h.readReg64('r12'), whole);
+        }
+        assert.throws(()=>h.readRegHalf('r16', true), /Unknown register/);
         assert.equal(faults, 1, 'the host reopened the faulting address before retrying');
     });
 
@@ -4696,7 +4756,8 @@ test('aligned and block writes keep their byte count past four gigabytes', async
     assert.ok(bytes < 16, `${bytes} bytes a pair of stores`);
 });
 
-test('the translator is told whether the browser keeps one code for a module\'s bytes', t=>{
+test('the translator is told whether the browser keeps one code for a module\'s bytes, and of'
+    + ' JavaScriptCore by name', t=>{
     const told = (/** @type {string} */ agent)=>{
         t.mock.getter(globalThis, 'navigator', ()=>({ userAgent: agent }));
         /** @type {any} */
@@ -4706,11 +4767,33 @@ test('the translator is told whether the browser keeps one code for a module\'s 
             return engine.createEngine(env);
         } } });
         t.mock.restoreAll();
-        return config.codeByBytes;
+        return [config.codeByBytes, config.engine];
     };
-    assert.equal(told('Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko)'
-        + ' Chrome/140.0.0.0 Safari/537.36'), true);
-    assert.equal(told('Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15'
-        + ' (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1'), false);
-    assert.equal(told('Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0'), false);
+    assert.deepEqual(told('Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko)'
+        + ' Chrome/140.0.0.0 Safari/537.36'), [true, undefined]);
+    assert.deepEqual(told('Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15'
+        + ' (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1'), [false, 'JavaScriptCore']);
+    assert.deepEqual(told('Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0'),
+        [false, undefined]);
+});
+
+test('a program that runs untranslated for a while is told of, one translated is not', async()=>{
+    // L: inc eax; jmp L
+    const LOOP = Uint8Array.of(0x40, 0xeb, 0xfd);
+    for (const translate of [false, true])
+    {
+        const h = host({ cork: { timings: true, translate } });
+        h.writePhysical(0x20000, LOOP);
+        h.writeReg32('eip', 0x20000);
+        h.runSlice(1);
+        h.cork().noteHot(0x20000, 0);
+        await h.cork().translatePending();
+        for (const began = performance.now(); performance.now() - began < 200;)
+        {
+            h.runSlice(100_000);
+        }
+        const { stretches } = /** @type {any} */ (h.corkDiagnostics());
+        assert.equal(stretches.length, translate ? 0 : 1);
+        assert.ok(translate || stretches[0].ms >= 100 && stretches[0].interpreted > 1000);
+    }
 });

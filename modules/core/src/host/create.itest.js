@@ -13,6 +13,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createApp } from '../index.js';
+import { endsWithoutLoss } from '../loss.fixture.js';
 import { buildExe } from '../../../../tools/fixtures/make-pe.mjs';
 import { programOf } from '../../../../tools/fixtures/file-programs.mjs';
 
@@ -69,7 +70,7 @@ test('hello.exe runs through the package entry, headless, on this thread',
             host: 'thread',
             executable: new Uint8Array(exe),
         });
-        t.after(()=>app.dispose());
+        endsWithoutLoss(t, app);
         assert.equal(app.host, 'thread');
         assert.equal(app.canvas, null);
 
@@ -107,7 +108,7 @@ test('hello.exe runs the same with concurrency, its engine fed through the inbou
             executable: new Uint8Array(exe),
             concurrency: 2,
         });
-        t.after(()=>app.dispose());
+        endsWithoutLoss(t, app);
         /** @type {string[]} */
         const output = [];
         app.attachLog((/** @type {number} */ _handle, /** @type {string} */ text)=>
@@ -143,7 +144,7 @@ test('with concurrency a translation batch is heard by the doorbell its worker r
             concurrency: 2,
             cork: { config: { worker: true } },
         });
-        t.after(()=>app.dispose());
+        endsWithoutLoss(t, app);
         assert.equal(await app.run({ timeoutMs: 50000 }), 0);
         const layers = await app.diagnostics();
         const metrics = layers.find((/** @type {any} */ layer)=>layer.name === 'app').metrics;
@@ -170,7 +171,7 @@ test('with concurrency a program parked in a message box is sent the page\'s key
         });
         const app = await createApp({ host: 'thread', executable, concurrency: 2,
             cpu: { cores: 2 } });
-        t.after(()=>app.dispose());
+        endsWithoutLoss(t, app);
         // The page presses Enter while the box stands, through its link, as a person would.
         const pressing = setInterval(()=>{
             app.input.send({ kind: 'key', code: 'Enter', down: true });
@@ -186,7 +187,7 @@ test('a view that follows a run reads the program\'s figures where they lie, how
     for (const concurrency of /** @type {const} */ ([1, 2]))
     {
         const app = await createApp({ host: 'thread', executable: BUSY(), concurrency });
-        t.after(()=>app.dispose());
+        endsWithoutLoss(t, app);
         const running = app.run({ timeoutMs: 60000 }).catch(()=>null);
         /** @type {any} */
         let live = null;

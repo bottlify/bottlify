@@ -162,6 +162,15 @@ export function inView(root, parts, view){
 }
 
 /**
+ * A key's path as a writer of one width names it, where a 64-bit Windows keeps
+ * it: what a setup that runs no process of that width writes it at.
+ *
+ * @param {number} root  a predefined key @param {string} path @param {32 | 64} view
+ */
+export const pathInView = (root, path, view)=>
+    inView(root, path.split('\\').filter(Boolean), view).join('\\');
+
+/**
  * A process's view of the run's registry: `hive` as a process of `width`
  * reaches it on a 64-bit Windows. Every key it hands out keeps where it is,
  * so a key opened under it is put in the view its holder's is; `open` and

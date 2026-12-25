@@ -96,7 +96,7 @@ function contextKey(layout, features, options, leaveOut){
         options.precise === true, options.place === true, options.profileCalls === true,
         options.atomic === true,
         options.resume === true, options.callReturn === true,
-        options.linkedCalls !== false, options.looseStacks === true,
+        options.looseStacks === true,
         options.checkReads === true, options.flat === true, options.expansion != null,
         options.crossTailCalls !== false, [...leaveOut].sort(),
         ...options.watchWrites ? ['watchWrites'] : []])
@@ -161,8 +161,7 @@ function flatOf(pairs){
  *     leaveOut?: Set<string> | string[], wide?: boolean, narrow?: boolean,
  *     precise?: boolean, profileCalls?: boolean, resume?: boolean,
  *     atomic?: boolean,
- *     callReturn?: boolean, linkedCalls?: boolean, crossTailCalls?: boolean,
- *     firstCallBytes?: number,
+ *     callReturn?: boolean, crossTailCalls?: boolean, firstCallBytes?: number,
  *     looseStacks?: boolean, checkReads?: boolean, flat?: boolean, watchWrites?: boolean,
  *     memory?: { shared?: boolean, maxPages?: number },
  *     expansion?: import('../emit/region.js').ExpansionNote | null,
@@ -243,7 +242,6 @@ function emitJobs(count, jobAt, layout, features, options, replay = undefined){
         profileCalls: options.profileCalls === true,
         resume: options.resume === true,
         callReturn: options.callReturn === true,
-        linkedCalls: options.linkedCalls !== false,
         looseStacks: options.looseStacks === true,
         checkReads: options.checkReads === true,
         watchWrites: options.watchWrites === true,
@@ -484,7 +482,7 @@ export function relinkBatch({ jobs, pages, ram, form, formable, from }, layout, 
     /** @type {ReturnType<typeof formShared> | undefined} */
     let lastShared;
     /** @type {Parameters<typeof formRegion>[2]} */
-    const forming = { ...form, workspace,
+    const forming = { ...form, workspace, once: true,
         // The pages the region was formed over are the translatable ones: a page
         // it was refused at is not among them.
         translatable(address){

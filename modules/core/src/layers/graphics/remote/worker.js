@@ -26,6 +26,7 @@
  *                                    (`shown.js`), a place of the run's memory: the next
  *                                    goes once the one sent last was, read at each present
  *                                    and waited on while a frame is in flight
+ *   leaving()                        the page goes for good: the devices are destroyed
  *   frames(mode)                     that thread could not take a picture: 'pixels' from
  *                                    here on
  *   memory(id, at, length, number)   root `id`'s guest memory grew: the longer view,
@@ -46,6 +47,7 @@
  *   format(name)                     the format of the frames told after it
  *   unshown(message)                 a frame read back found no room in the run's cache
  *   lost(reason, message, recent)    the GPU device went away, with the last things it made
+ *   late(message)                    the GPU has owed an answer for long, said once
  *   refused(message, seen)           the GPU refused a command buffer, said the first
  *                                    time and every 256th
  *
@@ -797,6 +799,14 @@ export function serveGraphics(scope, deps){
                 reserve.keep();
                 return present(device, frame);
             },
+            // To every thread that draws here: any of them may be what stands.
+            late: detail=>{
+                tellDisplay('late', [detail]);
+                for (const { link } of clients.values())
+                {
+                    tellOpen(link, 'display', 'late', [detail]);
+                }
+            },
             scratches: name=>backendRooms.scratch(name) });
         // A validation error drops the whole frame it was in and says so
         // only here, where a page's console does not reach: it goes to the
@@ -1351,6 +1361,14 @@ export function serveGraphics(scope, deps){
         },
         ...controls(own),
         ...screenOn.answers,
+        /**
+         * The page goes for good. Its GPU objects are destroyed, which some browsers keep past
+         * the page otherwise; the rest of the run ends with its threads.
+         */
+        leaving(){
+            screenOn.destroy();
+            opened?.then(({ device })=>device.destroy(), ()=>{});
+        },
         /** @param {number} id @param {number} at */
         async client(id, at){
             const here = await run;

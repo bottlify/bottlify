@@ -54,8 +54,9 @@ const LAST_LOW_PAGE = 0xfffff;
  * @param {import('../../../core/src/layers/cpu/engine.js').CheckStackStores} [onStackChecks]
  * @param {() => void} [onFramesMapped]  told once flat addressing ends, on every
  *     executor, and whether for what some executor's code left to an interpreter
+ * @param {(look: () => boolean) => boolean} [settled]  runs a look with no frame moving
  */
-export function createVariants(state, onStackChecks, onFramesMapped){
+export function createVariants(state, onStackChecks, onFramesMapped, settled){
     const rt = /** @type {import('./state.js').State} */ (state);
     const { codeShared, entries, layout, memory, settings, view
     } = /** @type {import('./state.js').Base} */ (state);
@@ -329,7 +330,7 @@ export function createVariants(state, onStackChecks, onFramesMapped){
         }
         pastRun ||= layout.runSize !== undefined && to < Infinity
             && to * 0x10000 > layout.runSize;
-        const { flat, closed, at } = flatAddressing(memory, layout, from, to);
+        const { flat, closed, at } = flatAddressing(memory, layout, from, to, settled);
         if (!flat)
         {
             framesMapped(at);
@@ -428,13 +429,22 @@ export function createVariants(state, onStackChecks, onFramesMapped){
         const stop = seamStops.get(keyOf(entry, top));
         return stop !== undefined && !stops?.includes(stop);
     };
-    /** @param {RegionRecord} record */
+    /**
+     * A region left held at its own entry, which a page lent to the graphics thread does at
+     * each store for as long as the program runs. So the count stands apart from what one
+     * leave of many asks for, whose closures cost an object a call.
+     * @param {RegionRecord} record
+     */
     const heldWindow = record=>{
         if (record.flat && !((record.frameFallback ?? 0) & FrameFallback.TABLE)
             || (record.entryMisses = (record.entryMisses ?? 0) + 1) !== HELD_OWN)
         {
             return;
         }
+        return stopAtSeam(record);
+    };
+    /** @param {RegionRecord} record */
+    const stopAtSeam = record=>{
         const region = rt.formAt(record.entry, record);
         // Its entry block's records, decoded again: formed here, the region has none.
         const block = recorded(region).blocks.find(one=>one.start === record.entry);
