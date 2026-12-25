@@ -65,6 +65,8 @@ function inIndexOrder(entries){
  *                                or where it will be made.
  * @property {string} sourcePath  Its key in the source, which may spell a directory
  *                                on the way to it otherwise.
+ * @property {number} sourceSize  A file's size there, as the source listed it: it does not change
+ *                                (`SourceStore`), and a loading program asks at every look.
  * @property {Node | null} parent
  * @property {boolean} directory
  * @property {boolean} inSource
@@ -181,6 +183,7 @@ function makeNode(parent, name){
         name,
         path: joinPath(parent?.path ?? '', name),
         sourcePath: joinPath(parent?.sourcePath ?? '', name),
+        sourceSize: 0,
         parent,
         directory: false,
         inSource: false,
@@ -386,6 +389,7 @@ export function createOverlay({
             {
                 child.sourcePath = key;
                 child.inSource = true;
+                child.sourceSize = leaf ? entry?.size ?? 0 : 0;
                 if (leaf && typeof entry?.modified === 'number')
                 {
                     child.modified = entry.modified;
@@ -579,7 +583,7 @@ export function createOverlay({
         {
             return writable.stat(storePath(node))?.size ?? 0;
         }
-        return node.inSource ? source?.stat(node.sourcePath)?.size ?? 0 : 0;
+        return node.inSource ? node.sourceSize : 0;
     };
 
     /**
@@ -658,7 +662,7 @@ export function createOverlay({
         }
         materialise(/** @type {Node} */ (node.parent));
         const from = /** @type {import('./memory-store.js').SourceStore} */ (source);
-        const size = Math.min(from.stat(node.sourcePath)?.size ?? 0, length);
+        const size = Math.min(node.sourceSize, length);
         if (!copying.has(node) || writable.stat(node.path)?.size !== size)
         {
             writable.over(node.path, from, node.sourcePath, size);

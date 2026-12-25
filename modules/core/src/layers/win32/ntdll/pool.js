@@ -21,6 +21,7 @@
  */
 
 import { STATUS } from './status.js';
+import { afterWait } from '../after-wait.js';
 import { forwarded, wholeAddress } from '../common/pointers.js';
 
 /** The kernel32 calls these are made of. */
@@ -51,7 +52,8 @@ const STATUS_TOO_MANY_THREADS = 0xc0000129;
  *     guest: import('../common/guest.js').Guest }} host
  * @returns {Record<string, { argBytes?: number, sig?: string, handler: Function }>}
  */
-export function createPoolFunctions({ kernel32, deletions, guest }){
+export function createPoolFunctions({ kernel32, deletions, guest, ...waits }){
+    const andThen = afterWait(waits);
     /** A Win32 error the API refused with, as its status. @param {number} error */
     const statusOf = error=>(error === 0 ? STATUS.SUCCESS
         : error === ERROR_NOT_ENOUGH_MEMORY ? STATUS.NO_MEMORY : STATUS.INVALID_PARAMETER);
@@ -219,7 +221,7 @@ export function createPoolFunctions({ kernel32, deletions, guest }){
             return kernel32.GetLastError.handler([]) === ERROR_INVALID_HANDLE
                 ? STATUS.INVALID_HANDLE : STATUS.INVALID_PARAMETER;
         };
-        return typeof answer?.then === 'function' ? answer.then(of) : of(answer);
+        return andThen(answer, of);
     };
     /** @param {string} name @param {number[]} args */
     const call = (name, args)=>status(kernel32[name].handler(args));

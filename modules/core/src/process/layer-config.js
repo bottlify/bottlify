@@ -1081,7 +1081,7 @@ export async function layerConfig(deps){
                  */
                 exportOf: (module, name, ordinal)=>exportOf()(module, name, ordinal,
                     (/** @type {string} */ library, /** @type {any} */ from)=>deps
-                        .loadLibraryAtRuntime()(library, 0, kernel().currentThread(),
+                        .loadLibraryAtRuntime()(library, 0, undefined,
                             from.base ?? 0)),
                 /** @param {string} name @param {any} thread */
                 loadError: (name, thread)=>loadErrors()(thread)

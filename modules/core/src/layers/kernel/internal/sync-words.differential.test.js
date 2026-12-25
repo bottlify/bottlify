@@ -88,18 +88,18 @@ const decide = ({ kind, op, at, n, tid })=>{
         }
         return owner === tid && count < M.RECURSION ? cas(was + 1, 'object0') : { answer: 'cross' };
     }
-    const count = was & S.COUNT;
+    const count = was >>> S.COUNT_SHIFT;
     if (op === 'release')
     {
         const maximum = Atomics.load(words, (at + 4) >>> 2);
         return (was & S.HOST) || count + n > maximum ? { answer: 'cross' }
-            : cas(was + n, 'previous ' + count);
+            : cas((was + n * (1 << S.COUNT_SHIFT)) >>> 0, 'previous ' + count);
     }
     if (count === 0)
     {
         return { answer: op === 'poll' ? 'timeout' : 'cross' };
     }
-    return (was & S.HOST) ? { answer: 'cross' } : cas(was - 1, 'object0');
+    return (was & S.HOST) ? { answer: 'cross' } : cas(was - (1 << S.COUNT_SHIFT), 'object0');
 };
 const commit = ()=>{
     const { at, was, value, answer } = plan;
