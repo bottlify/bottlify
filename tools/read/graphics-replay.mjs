@@ -16,7 +16,7 @@
  *
  *     node tools/read/graphics-replay.mjs FILE [--root DIR] [--reps N] [--profile OUT]
  *         [--heap OUT] [--all] [--uploads] [--json] [--digest OUT] [--indices]
- *         [--submits]
+ *         [--submits] [--differences]
  *
  * `--reps` plays the capture that many times, each on a worker of its own,
  * and reports every one: the first frames of the measured window are warm
@@ -46,6 +46,8 @@
  * and the good ones after them from the same buffer (`lib/indices-past.mjs`): what Safari drops.
  * `--submits` counts the bytes each submit carried, over the whole capture
  * (`lib/submit-bytes.mjs`): what a load holds at once.
+ * `--differences` says in what each measured draw differs from the one before it
+ * (`lib/draw-differences.mjs`): what of a draw is worth keeping for the next.
  *
  * `--root DIR` names a checkout whose graphics worker takes each root's calls
  * through its rings (`remote/ring.js`), as this one's does.
@@ -63,6 +65,7 @@ import { createMemory } from '@bottlify/cellar';
 import { openRunCache } from '../../modules/core/src/process/run-cache.js';
 import { cacheSpace } from '../../modules/core/src/layers/cache/module.js';
 import { createCaptureBorrower } from '../lib/capture-borrower.mjs';
+import { differencesText, watchDraws } from '../lib/draw-differences.mjs';
 import { indicesLine, watchIndices } from '../lib/indices-past.mjs';
 import { submitsLine, watchSubmits } from '../lib/submit-bytes.mjs';
 
@@ -76,7 +79,7 @@ if (!file)
 {
     console.error('usage: node tools/read/graphics-replay.mjs FILE [--root DIR] [--reps N]'
         + ' [--profile OUT] [--heap OUT] [--all] [--uploads] [--json]'
-        + ' [--digest OUT] [--indices] [--submits]');
+        + ' [--digest OUT] [--indices] [--submits] [--differences]');
     process.exit(2);
 }
 const root = pathToFileURL(`${resolve(flag('--root', '.'))}/`).href;
@@ -233,6 +236,7 @@ const play = async(profiled, checked = false)=>{
     const gpu = createFakeDevice({ quiet: digestOut === '' });
     const pastVertices = checked && args.includes('--indices') ? watchIndices(gpu) : null;
     const handed = checked && args.includes('--submits') ? watchSubmits(gpu) : null;
+    const compared = checked && args.includes('--differences') ? watchDraws(gpu) : null;
     const digest = digestOut === '' ? null : createDigest();
     if (digest)
     {
@@ -437,6 +441,7 @@ const play = async(profiled, checked = false)=>{
         {
             measuring = true;
             missedBefore = missed();
+            compared?.begin();
             before = { ...gpu.stats };
             if (profiled && (profileOut !== '' || heapOut !== ''))
             {
@@ -496,7 +501,8 @@ const play = async(profiled, checked = false)=>{
         first: borrowers.map(one=>one.missing()?.first).find(Boolean) ?? '' } : null;
     return { about, missing, frames, told, digests,
         indices: pastVertices && indicesLine(pastVertices),
-        submits: handed && submitsLine(handed.submits) };
+        submits: handed && submitsLine(handed.submits),
+        differences: compared && differencesText(compared.found) };
 };
 
 /**
@@ -544,7 +550,7 @@ let about = /** @type {any} */ ({});
  * A play of its own first, not timed: how many reads the capture had nothing for, as a
  * checkout that reads more than the one captured makes. Null, not measured.
  */
-const { missing, indices, submits } = await play(false, true);
+const { missing, indices, submits, differences } = await play(false, true);
 if (missing && missing.reads > 0)
 {
     process.exitCode = 1;
@@ -587,7 +593,8 @@ for (let rep = 0; rep < reps; rep++)
 }
 if (json)
 {
-    console.log(JSON.stringify({ file, root, about, missing, indices, submits, results }));
+    console.log(JSON.stringify({ file, root, about, missing, indices, submits, differences,
+        results }));
 }
 else
 {
@@ -628,6 +635,10 @@ else
     if (submits)
     {
         console.log(submits);
+    }
+    if (differences)
+    {
+        console.log(differences);
     }
     if (indices)
     {

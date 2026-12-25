@@ -587,7 +587,6 @@
  ],
  "modules/core/src/layers/graphics/opengl/exports.js": [
   "(anonymous)",
-  "(anonymous)",
   "glReadPixels",
   "glReadnPixels",
   "once",
@@ -680,7 +679,6 @@
   "replay",
   "snapshotTexture",
   "surfacesFor",
-  "targetsOf",
   "uploadWaiting"
  ],
  "modules/core/src/layers/graphics/opengl/level-spill.js": [
@@ -710,12 +708,8 @@
  ],
  "modules/core/src/layers/graphics/opengl/texture-transfer.js": [
   "componentWriter",
-  "decodeStorage",
-  "encodeStorage",
-  "readPacked",
   "unpackByRows",
-  "unpackToStorage",
-  "writePacked"
+  "unpackToStorage"
  ],
  "modules/core/src/layers/graphics/opengl/texture-views.js": [
   "viewCompatible"

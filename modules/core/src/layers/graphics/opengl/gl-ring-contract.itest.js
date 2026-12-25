@@ -2356,6 +2356,17 @@ test('what a load named and no frame asks for puts nothing of a frame in doubt',
     assert.ok(doubtful >= 1 && doubtful <= 3, `${doubtful}: ${JSON.stringify(after.doubts.by)}`);
 });
 
+test('eight hundred textures a frame, of names far apart, are bound in no doubt once known', ()=>{
+    // Names as a level leaves them: some of three thousand, after as many of another's.
+    const gone = Array.from({ length: 3000 }, (_, k)=>step('glBindTexture', GL.TEXTURE_2D, k + 1));
+    const frame = Array.from({ length: 800 }, (_, k)=>
+        step('glBindTexture', GL.TEXTURE_2D, 3001 + k * 1597 % 3000));
+    const doubtful = (/** @type {number} */ frames)=>sequence([...gone, atHost('glFlush'),
+        ...Array.from({ length: frames }, ()=>[...frame, atHost('glFlush')]).flat()])
+        .doubts.runs.doubtful;
+    assert.equal(doubtful(8), doubtful(3), 'the frames after are all known');
+});
+
 test('clears are in no doubt a frame after an image, whichever places their keys share', ()=>{
     const masks = [GL.COLOR_BUFFER_BIT, GL.DEPTH_BUFFER_BIT, GL.STENCIL_BUFFER_BIT,
         GL.COLOR_BUFFER_BIT | GL.DEPTH_BUFFER_BIT, GL.DEPTH_BUFFER_BIT | GL.STENCIL_BUFFER_BIT];
