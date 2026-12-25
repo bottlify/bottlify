@@ -29,10 +29,6 @@
  *   leaving()                        the page goes for good: the devices are destroyed
  *   frames(mode)                     that thread could not take a picture: 'pixels' from
  *                                    here on
- *   memory(id, at, length, number)   root `id`'s guest memory grew: the longer view,
- *                                    `length` bytes at `at` of the run's memory, the
- *                                    `number`th, which the batches sent after its mark
- *                                    wait for (`KIND.MARK`)
  *   bring(api)                       loads what plays an API's roots (`apis.js`), answered
  *                                    once it is here
  *   debug(fields)                    frame controls and queries, answered on the link
@@ -59,8 +55,7 @@
  *                                    (`CaptureAsked`) writes down everything sent
  *                                    from then on (`capture.js`), for
  *                                    `tools/read/graphics-replay.mjs`.
- *   root({ id, api, options, places, memory, lending, source, frameLatency, cache })
- *                                    `id` the number the messages below name it by,
+ *   root({ api, options, places, memory, lending, source, frameLatency, cache })
  *                                    `api` 'd3d7', 'd3d8', 'd3d9', 'd3d10' or 'opengl',
  *                                    `options` the plain part of what the root was
  *                                    made with; `places` the offsets of its calls' and replies'
@@ -77,7 +72,7 @@
  *                                    absent, Direct3D's three, 0 no bound); `cache` the
  *                                    run's, which an OpenGL, Direct3D 8 or 9 root keeps
  *                                    the texels it holds past a call in
- *   client(id, at)                   join the process's own link for roots and memory growth
+ *   client(id, at)                   join the process's own link for its roots
  *   forget(id)                       close its roots before the process leaves the run
  * A message from the worker carries the bitmap once the display joins.
  *   { type: 'frame', bitmap, frameIndex, format, dropped, source, serial }
@@ -202,10 +197,7 @@ export function serveGraphics(scope, deps){
     const toBitmap = bitmapMaker(canvas);
     const { lose, watch: onDeviceLost } = deviceLoss();
     /**
-     * @typedef {{ memory: (memory: Uint8Array | null, number: number) => void }} RootControl
-     * @typedef {{ ends: Set<() => void>, roots: Map<number, RootControl>,
-     *     early: Map<number, { memory: Uint8Array | null, number: number }>,
-     *     pending: Set<Promise<void>> }} Family
+     * @typedef {{ ends: Set<() => void>, pending: Set<Promise<void>> }} Family
      */
     /** What plays each API's roots, loaded as one is first asked for. */
     const apis = createParts('graphics worker: the API', PLAYED_APIS);
@@ -232,9 +224,8 @@ export function serveGraphics(scope, deps){
         await apis.load(api);
         setSwitches();
     };
-    /** Each process numbers its own roots from one. @returns {Family} */
-    const family = ()=>({ ends: new Set(), roots: new Map(), early: new Map(),
-        pending: new Set() });
+    /** What one process opened here, to end with it. @returns {Family} */
+    const family = ()=>({ ends: new Set(), pending: new Set() });
     const own = family();
     /** @type {Map<number, { link: import('@bottlify/cellar').Link, close: () => Promise<void> }>} */
     const clients = new Map();
@@ -848,14 +839,12 @@ export function serveGraphics(scope, deps){
      * @param {number | undefined} source  the process it draws for
      * @param {number | undefined} frameLatency  the frames its presents may leave the GPU
      *     drawing; absent, Direct3D's default
-     * @param {Family} group @param {number} id
-     * @param {(control: RootControl) => void} control  where it is told what a ring
-     *     cannot carry
+     * @param {Family} group
      * @param {number[]} places  where its rings lie in the run's memory, given back as it
      *     ends; none for rings of their own (a tool's, a test's)
      */
-    const root = async(api, options, rings, given, lending, source, frameLatency, group, id,
-        control, places)=>
+    const root = async(api, options, rings, given, lending, source, frameLatency, group,
+        places)=>
     {
         // A played device reads the program's memory where it lies, never a copy of it.
         if (!driven && (!lending || !given))
@@ -863,13 +852,10 @@ export function serveGraphics(scope, deps){
             throw new Error(`remote: a ${api} root came without the run's memory to read the`
                 + ' program memory in: refused');
         }
-        // The guest's memory, taken again when it grows (a `memory` message).
+        // The guest's memory, taken again where it grew among the batches (`KIND.GREW`).
         let memory = given;
-        /** The views of it taken so far, and the mark the reading waits at for the next. */
-        let memoryNumber = 0;
         /** The RAM's end, held: a length past 2^31 is a number made at each ask. */
         let ramEnd = given?.byteLength ?? 0;
-        let waitingFor = 0;
         const [{ device, backend: shared }] = await Promise.all([
             /** @type {Promise<any>} */ (opened), bring(api)]);
         const play = apis.get(api).PLAY[api];
@@ -1081,7 +1067,7 @@ export function serveGraphics(scope, deps){
         // Written down as made, before any of its batches can come: the
         // capture's roots are made again in its order when it is played.
         captured = capture?.root({ api, options, source, lending: lending !== null,
-            memory: memory?.length ?? 0 }) ?? 0;
+            memory: ramEnd }) ?? 0;
         let watch = lending?.lending.watch === undefined ? null
             : watchPlayed(lending.lending.memory, lending.lending.watch, sharedNow);
         if (watch)
@@ -1102,15 +1088,13 @@ export function serveGraphics(scope, deps){
                 screen: screenOn.figures() } : null),
             holding: ()=>ledger?.held ?? null,
             times: latency.times,
-            // A batch sent after the guest's memory grew may use what it gained:
-            // it waits for the longer view, which comes by message.
-            marked: number=>{
-                if (number <= memoryNumber)
-                {
-                    return true;
-                }
-                waitingFor = number;
-                return false;
+            // The batches after it may use what the memory gained. Another thread grew it: the
+            // buffer this one holds may end before it.
+            grew: (at, length)=>{
+                memory = new Uint8Array(bufferReaching(here.memory, at + length), at, length);
+                ramEnd = length;
+                ramStart = at - countedFrom;
+                words = wordsOver(memory);
             },
             seen: (buffer, start, length)=>{
                 if (!capture)
@@ -1138,7 +1122,6 @@ export function serveGraphics(scope, deps){
             rootsOpen--;
             receivers.delete(receiver);
             group.ends.delete(end);
-            group.roots.delete(id);
             // The process may leave only after a deferred call drops the last batch.
             track(group, new Promise(resolve=>receiver?.close(()=>{
                 places.forEach(at=>here.give(at));
@@ -1183,28 +1166,10 @@ export function serveGraphics(scope, deps){
         receivers.set(receiver, end);
         // Driven, a root's rings are read by `take`, its close found there.
         receiver.served().then(()=>(driven ? undefined : end()), end);
-        control({
-            // The guest's memory grew, or is seen from elsewhere: the view which the batches after
-            // the mark the sender placed wait for.
-            memory: (grown, number)=>{
-                memory = grown ?? memory;
-                ramEnd = memory?.byteLength ?? 0;
-                ramStart = memory === null ? 0 : memory.byteOffset - countedFrom;
-                memoryNumber = Math.max(memoryNumber, number);
-                words = wordsOver(memory);
-                if (waitingFor > 0 && waitingFor <= memoryNumber)
-                {
-                    waitingFor = 0;
-                    receiver?.resume();
-                }
-            },
-        });
     };
 
     /** @param {any} data @param {Family} group */
     const takeRoot = (data, group)=>{
-        const { roots, early: grownEarly } = group;
-        const id = Number(data.id);
         const places = Array.isArray(data.places) ? data.places : [];
         if (places.length && !runMemory)
         {
@@ -1222,16 +1187,8 @@ export function serveGraphics(scope, deps){
             data.cache ? { ...data.options, cacheLink: data.cache } : data.options ?? {},
             rings, data.memory ?? null, data.lending ?? null,
             typeof data.source === 'number' ? data.source : undefined,
-            typeof data.frameLatency === 'number' ? data.frameLatency : undefined, group, id,
-            control=>{
-                roots.set(id, control);
-                const early = grownEarly.get(id);
-                grownEarly.delete(id);
-                if (early)
-                {
-                    control.memory(early.memory, early.number);
-                }
-            }, places).catch(async e=>{
+            typeof data.frameLatency === 'number' ? data.frameLatency : undefined, group,
+            places).catch(async e=>{
             // Never wait on a failed root. Its reader may already be gone.
             const here = await run?.catch(()=>null);
             // No receiver will drain calls. Wake a blocked writer even if
@@ -1254,27 +1211,6 @@ export function serveGraphics(scope, deps){
             }
         });
         track(group, started);
-    };
-    /**
-     * What a way in says of a root it made: its memory grown.
-     *
-     * @param {any} data @param {Family} group
-     */
-    const toRoot = (data, { roots, early: grownEarly })=>{
-        const id = Number(data.root);
-        const number = Number(data.number) || 0;
-        const control = roots.get(id);
-        if (control)
-        {
-            control.memory(data.memory ?? null, number);
-            return;
-        }
-        // Its root still being made (`root` waits for the device): the latest view is
-        // its own once it is, or its batches past the mark would wait for it for ever.
-        if (number > (grownEarly.get(id)?.number ?? 0))
-        {
-            grownEarly.set(id, { memory: data.memory ?? null, number });
-        }
     };
     /**
      * @param {{ at: number, length: number }} range
@@ -1301,14 +1237,6 @@ export function serveGraphics(scope, deps){
                         stash: loan.stash, watch: loan.watch } },
                 cache: data.cache && cacheAt(data.cache) }, group);
         },
-        /**
-         * Root `id`'s guest memory grew: the longer view, `length` bytes at `at` of the run's
-         * memory, the `number`th, which the batches sent after its mark wait for.
-         *
-         * @param {number} id @param {number} at @param {number} length @param {number} number
-         */
-        memory: (id, at, length, number)=>toRoot({ root: id, number,
-            memory: rangeAt({ at, length }) }, group),
     });
 
     /** What this side answers on the run's link (`handlers.graphics`). */
