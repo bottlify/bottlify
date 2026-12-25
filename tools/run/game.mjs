@@ -103,6 +103,7 @@ import { hotBytesOf, modeOf } from './play/modes.js';
 import { threadWindow } from '../lib/thread-window.mjs';
 import { rootsFromArgv } from '../lib/relay-option.mjs';
 import { flatBytesOf } from '../../modules/core/src/app.js';
+import { describeOpening, openingOf } from '../lib/run-opening.mjs';
 import { frameDrops } from '../../modules/core/src/frame-drops.js';
 import { BUNDLES_DIR } from '../lib/common.mjs';
 
@@ -360,6 +361,8 @@ function parse(argv){
         // address space a player's does (the system's shared page inside RAM,
         // the heap as large).
         memory: number('--memory', 2048),
+        // The program's own line that says it began to play, where its files do not tell.
+        openedBy: argv.includes('--opened-by') ? argv[argv.indexOf('--opened-by') + 1] : undefined,
         // Seconds with no frame after which each thread's place is told; 0, never.
         stands: number('--stands', 0),
         // The machine's memory in megabytes (`machineMemory`): every process of
@@ -2176,7 +2179,10 @@ function describe(result, context, calls, symbols){
         say('');
     }
 
+    const seconds = result.seconds ?? [];
+    const opening = openingOf(seconds, result.openedLine ?? null);
     say(`  frames presented: ${result.presents ?? 0}, shown ${result.framesShown ?? 'not said'}`);
+    say(`  ${describeOpening(seconds, opening)}`);
     if ((result.inputs ?? []).length > 0)
     {
         // What the route sent and on which present, so a click that did not
@@ -2210,10 +2216,14 @@ function describe(result, context, calls, symbols){
         }
     }
     // Every frame the profiler recorded, each drop told why (frame-drops.js).
-    const evenly = frameDrops(result.frameRecords ?? []);
+    // Those of the play alone where the load is told from it.
+    const evenly = frameDrops((result.frameRecords ?? []).filter((/** @type {any} */ frame)=>
+        !opening || frame.startedAt - (result.began ?? 0) >= opening.at));
     if (evenly.frames > 0)
     {
-        say(`  how evenly ${evenly.frames} frames came: ${evenly.fps.toFixed(1)} fps on average,`
+        say(`  how evenly ${evenly.frames} frames came${opening ? ' once it played' : ''}: ${
+            opening ? `${evenly.fps.toFixed(1)} fps on average`
+                : 'no average, the load is not told from the play'},`
             + ` 1% low ${evenly.low1.toFixed(1)}, 0.1% low ${evenly.low01.toFixed(1)};`
             + ` median ${evenly.medianMs.toFixed(1)} ms,`
             + ` worst ${evenly.worstMs.map(ms=>ms.toFixed(0)).join(' ')} ms`);
@@ -2728,6 +2738,7 @@ export async function game(options){
             sidecarHooks,
             hooks: options.watches,
             record: options.record,
+            openedBy: options.openedBy,
             memorySize: options.memory > 0 ? options.memory * 1024 * 1024 : undefined,
             watchLeft: options.watchLeft || undefined,
             cache: options.cacheHot ? { hotMost: hotBytesOf(options.cacheHot) } : undefined,

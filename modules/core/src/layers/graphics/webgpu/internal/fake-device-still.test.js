@@ -1,0 +1,130 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * The fake device that holds nothing (`quiet` and `empty`) refuses what the recording one does,
+ * and a standing frame makes nothing in it.
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { bytesPerCall } from '../../../../../../../tools/fixtures/allocation.mjs';
+import { createFakeDevice } from './fake-device.fixture.js';
+
+const FEATURES = ['texture-compression-bc'];
+/** A run of numbers under a count, the same for a seed. @param {number} seed */
+function chance(seed){
+    let state = seed;
+    return (/** @type {number} */ count)=>{
+        state = Math.imul(state, 1103515245) + 12345 >>> 0;
+        return (state >>> 8) % count;
+    };
+}
+
+/** One frame of things a renderer asks, right and wrong, by the numbers `next` gives.
+ * @param {ReturnType<typeof createFakeDevice>} gpu @param {(count: number) => number} next */
+function frame(gpu, next){
+    const { device, queue } = gpu;
+    const of = (/** @type {any[]} */ list)=>list[next(list.length)];
+    const size = ()=>of([{ width: 64, height: 64 }, [64, 64], { width: 32, height: 32 },
+        { width: 64, height: 64, depthOrArrayLayers: 2 }]);
+    const colour = [0, 1, 2].map(n=>device.createTexture({ size: size(), format: 'rgba8unorm',
+        mipLevelCount: 2, usage: 0x10, label: `colour ${n}` }));
+    const depths = ['depth24plus', 'depth24plus-stencil8'].map(format=>device.createTexture({
+        size: { width: 64, height: 64 }, format, usage: 0x10, label: format }));
+    const blocks = device.createTexture({ size: { width: 8, height: 8 },
+        format: 'bc1-rgba-unorm' });
+    const viewOf = (/** @type {any} */ texture)=>texture.createView(of([undefined,
+        { baseMipLevel: 0, mipLevelCount: 1 }, { baseMipLevel: 1, mipLevelCount: 1 },
+        { aspect: 'depth-only' }, { aspect: 'stencil-only' }]));
+    const buffers = [0, 1].map(()=>device.createBuffer({ size: 64, usage: 4 }));
+    next(6) === 0 && buffers[1].destroy();
+    const face = { compare: 'always', passOp: of(['keep', 'replace']) };
+    const pipeline = ()=>({ descriptor: { vertex: { buffers: new Array(next(3)).fill({}) },
+        depthStencil: of([undefined, { depthWriteEnabled: next(2) === 0, stencilFront: face,
+            stencilWriteMask: of([undefined, 0]) }]) } });
+    const encoders = [device.createCommandEncoder(), device.createCommandEncoder()];
+    for (let pass = 0; pass < 4; pass++)
+    {
+        const encoder = of(encoders);
+        const depthView = viewOf(of(depths));
+        const only = next(3) === 0;
+        const opened = encoder.beginRenderPass({
+            colorAttachments: [of([null, { view: viewOf(of(colour)), loadOp: 'load' }]),
+                ...next(3) === 0 ? [{ view: viewOf(of(colour)), loadOp: 'clear' }] : []],
+            ...next(2) === 0 ? { depthStencilAttachment: { view: depthView, depthReadOnly: only,
+                stencilReadOnly: next(3) === 0,
+                ...only && next(5) > 0 ? {} : { depthLoadOp: 'load' } } } : {} });
+        for (let step = 0; step < 6; step++)
+        {
+            of([()=>opened.setPipeline(pipeline()), ()=>opened.setVertexBuffer(next(2), buffers[0]),
+                ()=>opened.setBindGroup(0, { entries: [{ binding: 0,
+                    resource: of([{ buffer: buffers[0] }, viewOf(of([...colour, ...depths])),
+                        depthView]) }] }),
+                ()=>opened.draw(3), ()=>opened.setScissorRect(0, 0, 8, 8)])();
+        }
+        opened.end();
+        of([()=>encoder.copyBufferToBuffer(buffers[0], 0, buffers[1], 0, 16),
+            ()=>encoder.copyTextureToTexture({ texture: blocks, origin: { x: of([0, 2]), y: 0 } },
+                { texture: blocks }, of([{ width: 4, height: 4 }, [2, 4]])),
+            ()=>{}])();
+    }
+    queue.submit([encoders[1].finish(), encoders[0].finish()]);
+}
+
+test('the device that holds nothing refuses what the recording one does, word for word', ()=>{
+    const still = createFakeDevice({ quiet: true, empty: true, features: FEATURES });
+    const records = createFakeDevice({ features: FEATURES });
+    /** @type {Set<string>} */
+    const kinds = new Set();
+    for (let seed = 1; seed <= 400; seed++)
+    {
+        const [before, was] = [still.errors.length, records.errors.length];
+        frame(still, chance(seed));
+        frame(records, chance(seed));
+        const refused = still.errors.slice(before);
+        assert.deepEqual(refused, records.errors.slice(was), `frame ${seed}`);
+        refused.forEach(why=>kinds.add(why.replace(/\d+|\(.*?\)|"[^"]*"/g, '').slice(0, 24)));
+        assert.deepEqual([still.stats.draws, still.stats.bindGroups, still.stats.submits],
+            [records.stats.draws, records.stats.bindGroups, records.stats.submits]);
+    }
+    assert.equal(kinds.size, 9, `each rule was met: ${[...kinds].join('; ')}`);
+});
+
+test('a standing frame makes nothing in it', async()=>{
+    const { device, queue, screen } = createFakeDevice({ quiet: true, empty: true });
+    const target = device.createTexture({ size: { width: 64, height: 64 }, format: 'rgba8unorm',
+        usage: 0x10 });
+    const view = target.createView();
+    const buffer = device.createBuffer({ size: 256, usage: 4 });
+    const pipeline = device.createRenderPipeline({ vertex: { buffers: [{ arrayStride: 16,
+        attributes: [] }] } });
+    const group = device.createBindGroup({ entries: [{ binding: 0, resource: { buffer } }] });
+    const descriptor = { colorAttachments: [{ view, loadOp: 'load' }] };
+    const shown = { colorAttachments: [{ view: /** @type {any} */ (null), loadOp: 'load' }] };
+    const bytes = new Uint8Array(256);
+    /** @type {any[]} */
+    const list = [null];
+    const made = await bytesPerCall(()=>{
+        const encoder = device.createCommandEncoder();
+        queue.writeBuffer(buffer, 0, bytes);
+        const pass = encoder.beginRenderPass(descriptor);
+        pass.setPipeline(pipeline);
+        pass.setVertexBuffer(0, buffer);
+        for (let draw = 0; draw < 50; draw++)
+        {
+            pass.setBindGroup(0, group);
+            pass.drawIndexed(3);
+        }
+        pass.end();
+        shown.colorAttachments[0].view = screen.getCurrentTexture().createView();
+        encoder.beginRenderPass(shown).end();
+        encoder.copyBufferToBuffer(buffer, 0, buffer, 128, 64);
+        list[0] = encoder.finish();
+        queue.submit(list);
+    }, { calls: 1000 });
+    assert.ok(made < 1, `${made} bytes a frame`);
+});
