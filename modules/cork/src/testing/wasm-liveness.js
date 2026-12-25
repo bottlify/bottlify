@@ -185,6 +185,17 @@ export function decodeFunctions(wasm){
 }
 
 /**
+ * The local a `br_table` goes by, -1 where it is none, and what is taken off it (`brTable`).
+ * @param {Op[]} ops @param {number} table  its place, -1 for no table
+ */
+function indexOf(ops, table){
+    const less = table > 2 && ops[table - 1].op === 0x6b && ops[table - 2].op === 0x41;
+    const from = ops[table - (less ? 3 : 1)];
+    return { by: from?.op === 0x20 ? /** @type {number} */ (from.value) : -1,
+        first: less ? /** @type {number} */ (ops[table - 2].value) : 0 };
+}
+
+/**
  * Whether some way on from `from` reads `local` before it writes it, a `br_table` going by
  * its case where the local it goes by holds a constant all along that way.
  *
@@ -193,8 +204,7 @@ export function decodeFunctions(wasm){
  * @param {number} from @param {number} local
  */
 function readOnAWay(ops, elseOf, startOf, from, local){
-    const table = ops.findIndex(({ op })=>op === 0x0e);
-    const by = table > 0 && ops[table - 1].op === 0x20 ? ops[table - 1].value : -1;
+    const { by } = indexOf(ops, ops.findIndex(({ op })=>op === 0x0e));
     const endOf = new Map();
     startOf.forEach((start, end)=>{
         if (start >= 0)
@@ -255,8 +265,10 @@ function readOnAWay(ops, elseOf, startOf, from, local){
         }
         else if (op === 0x0e)
         {
-            const goesBy = ops[i - 1].op === 0x20 && ops[i - 1].value === by && held >= 0;
-            (goesBy ? [targets[Math.min(held, targets.length - 1)]] : targets)
+            const index = indexOf(ops, i);
+            // Below the table's first as past its last: the fallback, the last of `targets`.
+            const at = held < index.first ? targets.length : held - index.first;
+            (index.by === by && held >= 0 ? [targets[Math.min(at, targets.length - 1)]] : targets)
                 .forEach(depth=>go(past(i, depth), held));
         }
         else if (op === 0x05)

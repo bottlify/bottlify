@@ -273,6 +273,10 @@ static u32 relaxedReads;
  * past the ring's index, where the host reads it. */
 static u32 *counterAt;
 static u32 *enteredAt;
+/* The state page's word of work charged past what retired (CallStack.WORK), as translated
+ * code charges its own, and what this run charged. */
+static u32 *workAt;
+static u32 worked;
 
 static u32 retired;
 static u32 exitValue;
@@ -338,9 +342,10 @@ __attribute__((export_name("relaxedReads"))) u32 getRelaxedReads(void) { return 
 __attribute__((export_name("exitValue"))) u32 getExitValue(void) { return exitValue; }
 __attribute__((export_name("exitSize"))) u32 getExitSize(void) { return exitSize; }
 __attribute__((export_name("configureEntry")))
-void configureEntry(up counterField)
+void configureEntry(up counterField, up workField)
 {
     counterAt = (u32 *)counterField;
+    workAt = (u32 *)workField;
 }
 __attribute__((export_name("configureExact")))
 void configureExact(up field)
@@ -494,6 +499,11 @@ static inline u32 codeHit(ga a)
     return granule >= range[0] && granule < range[1];
 }
 
+/* The work of a repeated string instruction, in units of the budget: one for these bytes
+ * copied or filled, one for an element compared; elements taken one by one are charged so
+ * many at a time. As emit/integer.js charges them (goOnCharged). */
+enum { WORK_SHIFT = 4, WORK_ELEMENTS = 1024 };
+
 /*
  * The whole elements on the page of `a` from it the way a string instruction
  * goes: going up to the page's end, going down to its start, and none when
@@ -547,10 +557,10 @@ static u32 repeatBulk(u32 kind, u32 size, u32 down)
     return n;
 }
 
-static void passBulk(u32 kind, u32 size, u32 down, u32 stopOnEqual)
+static u32 passBulk(u32 kind, u32 size, u32 down, u32 stopOnEqual)
 {
     u64 to64 = regs[7], from64 = regs[6], count = regs[1];
-    if (BEYOND(to64) || (kind == 0xa6 && BEYOND(from64))) return;
+    if (BEYOND(to64) || (kind == 0xa6 && BEYOND(from64))) return 0;
     ga to = GA(to64), from = GA(from64);
     u32 n = pageRoom(to, size, down);
     if (count < n) n = (u32)count;
@@ -560,7 +570,7 @@ static void passBulk(u32 kind, u32 size, u32 down, u32 stopOnEqual)
         if (room < n) n = room;
     }
     if (n < 2 || (flagsAt(to) & INACCESSIBLE) != 0
-        || (kind == 0xa6 && (flagsAt(from) & INACCESSIBLE) != 0)) return;
+        || (kind == 0xa6 && (flagsAt(from) & INACCESSIBLE) != 0)) return 0;
     ga step = down ? (ga)0 - size : size, apart = from - to;
     u64 value = regOf(0, size, 0);
     u32 k = 0;
@@ -574,6 +584,7 @@ static void passBulk(u32 kind, u32 size, u32 down, u32 stopOnEqual)
     regs[7] = down ? to64 - moved : to64 + moved;
     if (kind == 0xa6) regs[6] = down ? from64 - moved : from64 + moved;
     regs[1] -= k;
+    return k;
 }
 #else
 /*
@@ -628,7 +639,7 @@ static u32 repeatBulk(u32 kind, u32 size, u32 down)
  * registers move past them; the element after them is the loop's own, which
  * sets the flags.
  */
-static void passBulk(u32 kind, u32 size, u32 down, u32 stopOnEqual)
+static u32 passBulk(u32 kind, u32 size, u32 down, u32 stopOnEqual)
 {
     u32 to = regs[7], from = regs[6], n = regs[1];
     u32 room = pageRoom(to, size, down);
@@ -639,7 +650,7 @@ static void passBulk(u32 kind, u32 size, u32 down, u32 stopOnEqual)
         if (room < n) n = room;
     }
     if (n < 2 || (flagsAt(to) & INACCESSIBLE) != 0
-        || (kind == 0xa6 && (flagsAt(from) & INACCESSIBLE) != 0)) return;
+        || (kind == 0xa6 && (flagsAt(from) & INACCESSIBLE) != 0)) return 0;
     u32 step = down ? (u32)-(i32)size : size, apart = from - to, value = regOf(0, size);
     u32 k = 0, a = to;
     for (; k < n - 1; k++, a += step)
@@ -650,6 +661,7 @@ static void passBulk(u32 kind, u32 size, u32 down, u32 stopOnEqual)
     regs[7] = to + k * step;
     if (kind == 0xa6) regs[6] = from + k * step;
     regs[1] -= k;
+    return k;
 }
 #endif
 
@@ -3243,7 +3255,6 @@ static u32 sse(const u8 *p)
         u32 isDouble = key == 1 || key == 3, scalar = key >= 2;
         getXmm(&a, reg);
         LOAD_W(b, scalar ? (isDouble ? 8 : 4) : 16);
-        imm = p[len];
         len += 1;
         for (u32 i = 0; i < (scalar ? 1 : isDouble ? 2 : 4); i++)
         {
@@ -3260,7 +3271,6 @@ static u32 sse(const u8 *p)
             u32 v;
             if (mem) { X_READ(ea, 2); v = guest16(ea); }
             else v = regs[rm];
-            imm = p[len];
             len += 1;
             getXmm(&a, reg);
             a.h[imm & 7] = (u16)v;
@@ -3280,7 +3290,6 @@ static u32 sse(const u8 *p)
         if (key > 1) { code = X_LEAVE; break; }
         getXmm(&a, reg);
         LOAD_W(b, 16);
-        imm = p[len];
         len += 1;
         V128 r;
         if (key == 0)
@@ -3473,6 +3482,14 @@ static u32 runInteger(u32 budget)
 #define RECORD(kind, si, r, a, b, c) do { lk = (kind) << 2 | (si); lr = (r); la = (a); lb = (b); lc = (c); } while (0)
 #define LEAVE(c) do { code = (c); goto out; } while (0)
 #define FAULT(v) do { exitValue = (v); code = W_FAULT; goto out; } while (0)
+/* Work done inside an instruction that goes on: with the budget spent it is left where it
+ * stands, not counted, and the next run goes on at it. */
+#define WORKED(units) do { \
+    u32 its = regs[1] == 0 ? 0 : (units); \
+    worked += its; \
+    budget = budget - n > its ? budget - its : n; \
+    if (its != 0 && n >= budget) LEAVE(W_BUDGET); \
+} while (0)
 
     for (;;)
     {
@@ -3924,8 +3941,16 @@ static u32 runInteger(u32 budget)
             for (;;)
             {
                 if (repeat && regs[1] == 0) break;
-                if (bulk && repeatBulk(kind, size, down) != 0) continue;
-                if (passing) passBulk(kind, size, down, rep == 2);
+                if (bulk)
+                {
+                    u32 moved = repeatBulk(kind, size, down);
+                    if (moved != 0)
+                    {
+                        WORKED(moved * size >> WORK_SHIFT);
+                        continue;
+                    }
+                }
+                if (passing) WORKED(passBulk(kind, size, down, rep == 2));
                 u32 done = 0;
                 if (kind == 0xa4)
                 {
@@ -3988,6 +4013,7 @@ static u32 runInteger(u32 budget)
                     }
                     break;
                 }
+                if ((regs[1] & (WORK_ELEMENTS - 1)) == 0) WORKED(WORK_ELEMENTS);
             }
             break;
         }
@@ -4704,6 +4730,14 @@ static u32 runInteger(u32 budget)
 #define RECORD(kind, si, r, a, b, c) do { lk = (kind) << 2 | (si); lr = (r); la = (a); lb = (b); lc = (c); } while (0)
 #define LEAVE(c) do { code = (c); goto out; } while (0)
 #define FAULT(v) do { exitValue = (v); code = W_FAULT; goto out; } while (0)
+/* Work done inside an instruction that goes on: with the budget spent it is left where it
+ * stands, not counted, and the next run goes on at it. */
+#define WORKED(units) do { \
+    u32 its = regs[1] == 0 ? 0 : (units); \
+    worked += its; \
+    budget = budget - n > its ? budget - its : n; \
+    if (its != 0 && n >= budget) LEAVE(W_BUDGET); \
+} while (0)
 
     for (;;)
     {
@@ -5114,8 +5148,16 @@ static u32 runInteger(u32 budget)
             for (;;)
             {
                 if (repeat && regs[1] == 0) break;
-                if (bulk && repeatBulk(kind, size, down) != 0) continue;
-                if (passing) passBulk(kind, size, down, rep == 2);
+                if (bulk)
+                {
+                    u32 moved = repeatBulk(kind, size, down);
+                    if (moved != 0)
+                    {
+                        WORKED(moved * size >> WORK_SHIFT);
+                        continue;
+                    }
+                }
+                if (passing) WORKED(passBulk(kind, size, down, rep == 2));
                 u32 done = 0;
                 if (kind == 0xa4)
                 {
@@ -5180,6 +5222,7 @@ static u32 runInteger(u32 budget)
                     }
                     break;
                 }
+                if ((regs[1] & (WORK_ELEMENTS - 1)) == 0) WORKED(WORK_ELEMENTS);
             }
             break;
         }
@@ -5807,11 +5850,12 @@ u32 run(u32 budget)
     exitHigh = 0;
 #endif
     exactIn();
+    worked = 0;
     u32 code = runInteger(budget), n = retired;
     while (code == W_UNSUPPORTED && xNeedsFlags)
     {
         xNeedsFlags = 0;
-        if (n >= budget)
+        if (n + worked >= budget)
         {
             code = W_BUDGET;
             break;
@@ -5824,10 +5868,11 @@ u32 run(u32 budget)
             break;
         }
         n++;
-        code = runInteger(budget - n);
+        code = runInteger(budget > n + worked ? budget - n - worked : 0);
         n += retired;
     }
     retired = n;
+    *workAt += worked;
     exactOut();
     return code;
 }

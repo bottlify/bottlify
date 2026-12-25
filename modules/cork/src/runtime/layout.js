@@ -279,7 +279,7 @@ export const LOW_STATE = 4096;
  * Where in the first executor's state page a growing layout keeps the mask a
  * read left untested is wrapped by (`ramFloor`, `wrapIntoRam`): the page's last
  * word, past the state block, the NaN record, the interrupt word and the call
- * stack's return addresses (`CallStack`, to 3612 at its deepest), short of the
+ * stack's return addresses (`CallStack`, to 3620 at its deepest), short of the
  * wasm interpreter's statics (`state-page.test.js` holds them apart). One word,
  * the process's: every executor reads it.
  */
@@ -941,13 +941,12 @@ export function flatAddressing(memory, layout, from = 0, to = Infinity, settled 
 }
 
 /**
- * One delta addresses a run. The largest deltas count frames across runs.
- * Each kind counts [frames, runs]. Only local runs split on a kind change.
- * Null counts contiguous holes regardless of delta.
+ * One delta addresses a run. Each kind counts [frames, runs], split on a kind change; null
+ * counts holes whatever their delta. `home`: in one run, the frames where flat code finds them.
  *
  * @param {WebAssembly.Memory} memory
  * @param {{ tables: number, mmu?: number, ramBase: number, ramSize: number, space?: number,
- *     entryBytes?: number }} layout
+ *     entryBytes?: number, runBase?: number }} layout
  * @param {import('@bottlify/cellar').Frames['kindOf']} [kindOf]
  */
 export function frameRuns(memory, layout, kindOf){
@@ -992,7 +991,9 @@ export function frameRuns(memory, layout, kindOf){
     }
     const largest = [...byDelta].sort((a, b)=>b[1] - a[1]).slice(0, 4)
         .map(([delta, frames])=>({ delta, frames }));
-    return { mapped, away, runs, deltas: byDelta.size, largest, kinds };
+    const home = layout.runBase === undefined ? undefined
+        : byDelta.get((layout.runBase - layout.ramBase) >>> 0) ?? 0;
+    return { mapped, away, runs, deltas: byDelta.size, largest, kinds, home };
 }
 
 /**

@@ -854,8 +854,8 @@ PAGE_GUARD) has every read tested from that call on. The gap left is memory neve
 committed or given back: the first read of the run to reach some, if already translated, finds
 zeros or the old bytes, and once an interpreted one has faulted there every read is tested.
 A read off `esp` is compared with nothing, as a push or a store through it is not (A285): `esp`
-itself is held to the run where it is moved there, so led into the null range or past the run's
-end the process stops as by the table (until 2026-12-24 the null range read as zeros). A page of
+itself is held to its thread's stack where it is moved, so led into the null range or past the
+run's end the process stops as by the table (until 2026-12-24 the null range read as zeros). A page of
 the stack below its guard page, not given yet, reads as zero by the table, flat and interpreted
 alike, where Windows raises an access violation. `closed-reads.itest.js` holds each case by the
 table, flat and interpreted. *2026-12-23, 2026-12-24.*
@@ -2876,8 +2876,13 @@ whose esp is by chance such a number is stopped too. A stack the program made it
 memory it allocated) runs on. A turn reaches no further than the gap above the engine's tables for a
 thread's stack in the pool; the main thread's stack, low in the space, is not covered, which wants
 an esp floor in cork's back edges. The engine's entry hash is probed at most once round (`insert`),
-so one written over fails with an error rather than holding the thread.
-*2026-11-21; a number in esp 2026-12-24.*
+so one written over fails with an error rather than holding the thread. Code flat over a run
+compares esp with the thread's named stack wherever it is moved anywhere, and so do the wasm
+interpreter and the host before translated code goes on: off it, in memory of the program's, every
+store through esp is tested from then on, for the process, as one there may write over code or into a
+closed page. A fiber's stack is named at the switch; a stack a program's own code switches to is not,
+and such a program runs with its stores tested.
+*2026-11-21; a number in esp 2026-12-24; esp in other memory 2026-12-25.*
 
 **A286. A 32-bit machine can run over a 64-bit Windows's volume, saying it is a 32-bit Windows.**
 No Windows does this: a 32-bit one has no SysWOW64 and no Wow6432Node. It is here so a bottle laid
@@ -3188,14 +3193,18 @@ on one executor, a program that spins on Sleep(0) for a worker below it ran its 
 while the worker stood ready: Call of Duty 4's main thread 5.8 million times in 170 s. Which thread
 runs next is nothing a program can count on, so the later rule breaks none of XP's. *2026-12-22.*
 
-**A315. A `rep` counts as one instruction and runs whole, at both widths and on every tier; a
-known routine counts as one where it runs as one.** A processor's counter of retired instructions
-says the same of a `rep`; long mode and both interpreters did it already, and 32-bit translated
-code counted N + 1 and could end a slice inside. The budget and the virtual clock follow: every
-`rep` of a turn costs it 1, whatever its size, so a first turn may run long until the kernel has
-measured the rate, and a figure of instructions a second taken before is not comparable where a
-program copies much. A fault in the middle leaves ecx, esi and edi as far as the elements went,
-the instruction uncounted. One of 64 MB holds its thread 9 to 17 ms as a fill or a copy, 23 as a
+**A315. A `rep` counts as one instruction, at both widths and on every tier, and is charged to the
+turn by what it moves; a known routine counts as one where it runs as one.** A processor's counter
+of retired instructions says the same of a `rep`; long mode and both interpreters did it already,
+and 32-bit translated code counted N + 1. The virtual clock follows the count, and a figure of
+instructions a second taken before is not comparable where a program copies much. The turn's
+budget does not (*2026-12-25*): a `rep` that goes on past a page takes a unit off it for every 16
+bytes copied or filled, or for each element compared, and ends the turn inside itself once it is
+spent, as a processor's interrupt does. Charged 1 whatever its size, a loop of 16 MB copies held
+its thread for one turn of 206 s and a loop of 64 KB ones for 0.4 s, a thread of priority 15 ready
+beside (node 24.24, x64, one run each); no turn is over 40 ms now. A fault or a turn's end in the
+middle leaves ecx, esi and edi as far as the elements went, the instruction uncounted; every entry
+moves a page or an element at least, so one begun again always ends. Before that, one of 64 MB holds its thread 9 to 17 ms as a fill or a copy, 23 as a
 `scasb`, 58 as a `lodsb` and 340 as a `movsb` onto its own next byte, which goes by the element
 (node 24.24, x64, the worst of three runs). A routine told by its code is one instruction
 translated (`helpers.js`), or a unit for every 16 bytes where it copies, fills or reads
@@ -3552,6 +3561,15 @@ error in the journal and the report, and a caller that wanted a double reads wha
 It stands in for the names those runtimes still lack (361 of ucrtbase's 2547 on 2026-12-25). To be
 removed, and the process stopped as for the other libraries, once they are written and the reports
 of the games on the stand show no such loss. *2026-12-25.*
+
+**A360. Translated code of a page made not executable runs on, and code freed under another
+executor runs to the end of its turn.** A page the program frees or closes to every access loses its
+translation at once, and the call that did it goes on from the machine's state: a return into it
+faults, as on a processor. Two departures are left on purpose. A page whose right to execute alone is
+taken keeps its translation: just-in-time compilers take it and give it back around each write, and
+translating their code anew each time would cost what no program that jumps into such a page by
+mistake is owed. And an executor that is running the page as another frees or closes it drops the
+code as a call of its own to the host comes back, or at its next slice, not at the next instruction. `freed-page.itest.js` holds the rest. *2026-12-25.*
 
 **A346. A name is found from the Windows that brought it on, and an unsure one on all.** The
 releases are learn.microsoft.com's, a function at a time (`common/exports-since.js`). That page

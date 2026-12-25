@@ -95,6 +95,7 @@ import { describeNeed, describeWakes,
     describeMemoryRoad, describeSoundTaken, describeTabMemory,
     describeWriteWatch, describeTogether, describeOpenings, describeTakenOff, takenOff,
     liveWriteWatch, parseWriteWatches } from '../lib/run-report.mjs';
+import { describeMadeTwice } from '../lib/made-twice.mjs';
 import { openBundle } from '../lib/btl.mjs';
 import { placementOf } from '../../modules/installer/src/prefix.js';
 import { windowsVersion } from '../../modules/core/src/layers/win32/kernel32/versions.js';
@@ -1349,7 +1350,11 @@ function describeCork(cork, say){
         + `  reads tested: ${cork.readSwitches ?? 'not measured'}`
         + `  stack code: ${cork.stackCode ?? 'not measured'}`
         + `  held entries: ${cork.heldEntries ?? 'not measured'}`
-        + `  regions without windows: ${cork.windowsOwn ?? 'not measured'}`);
+        + `  regions without windows: ${cork.windowsOwn ?? 'not measured'}`
+        + `  asking for closed pages: ${cork.framesClosed ?? 'not measured'}`
+        // What code made for the space's one run left as it lies outside, and who gave the run up.
+        + `  accesses past the run: ${cork.runMisses ?? 'not measured'}`
+        + `  regions on the frame table for them: ${cork.tabled ?? 'not measured'}`);
     if (typeof cork.translateMs === 'number')
     {
         say(`    translate ms: ${cork.translateMs.toFixed(1)}`
@@ -1560,6 +1565,7 @@ function describe(result, context, calls, symbols){
             one.cork)].filter(Boolean);
         say(`    ${describeStoresOnCode(result.cork, executors.remotes ?? [])}`);
         say(`    ${describeHeldTwice(corks)}`);
+        describeMadeTwice(corks).forEach(line=>say(`    ${line}`));
         if (corks.every(cork=>cork.adoptedBytes !== undefined))
         {
             const sum = (/** @type {(cork: any) => number} */ of)=>(corks.reduce((total, cork)=>

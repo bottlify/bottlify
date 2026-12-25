@@ -16,9 +16,11 @@
  * `markWritten`) and the threads' stacks (`noteStack`) - all end here.
  */
 
+import { hashRegion } from '../region.js';
 import { createCodeGranules } from './code-granules.js';
 import { GUEST_PAGE, PageFlag, pageOf } from './pages.js';
 import { SharedSwitch } from './shared-code.js';
+import { hashOfSources, sourcesOf as readBySummary } from './summary.js';
 
 /** @typedef {import('./state.js').RegionRecord} RegionRecord */
 
@@ -28,10 +30,11 @@ import { SharedSwitch } from './shared-code.js';
  */
 export function createCodeWrites(state){
     const rt = /** @type {import('./state.js').State} */ (state);
-    const { codeBase, codePages, codeShared, guestBytes, layout, nowMs, pages, read, settings
+    const { bytesAt, readsHere, codeBase, codePages, codeShared, guestBytes, layout, nowMs,
+        pages, read, settings
     } = /** @type {import('./state.js').Base} */ (state);
-    const { WATCH_KEYS, barren, bringsIn, byPage, counts, pageKeys, readsFaulted,
-        stackCodeSeen, stackPages, unpublish, unqueue, untestedFrom, unwatch, watched } = rt;
+    const { bringsIn, byPage, candidates, counts, readsFaulted,
+        stackCodeSeen, stackPages, unpublish, untestedFrom, watched } = rt;
     /** Where stores into code fell and the code was (`code-granules.js`). */
     const granules = import.meta.BOTTLIFY_DIAGNOSTICS !== false && codeShared !== null
         ? createCodeGranules() : null;
@@ -109,10 +112,7 @@ export function createCodeWrites(state){
                 codePages.clear(page, PageFlag.VOLATILE);
                 // What was asked for there while it was left formed nothing: asked
                 // again, it is translated.
-                for (const key of pageKeys.get(page) ?? [])
-                {
-                    barren.delete(key);
-                }
+                candidates.forget(page, false);
                 for (const [entry, top] of leftEntries.get(page) ?? [])
                 {
                     rt.runtimeApi?.noteHot(entry, top, 256);
@@ -128,8 +128,17 @@ export function createCodeWrites(state){
         }
     };
 
-    /** @param {Iterable<number>} of */
-    const stamp = of=>[...of].map(page=>generation.get(page) ?? 0).join(',');
+    /** What says that none of these pages was written since. Their generations' sum is the same
+     * only where each is, as long as one only grows, is never taken out of the map, and the
+     * pages asked are the same ones. @param {Iterable<number>} of */
+    const stamp = of=>{
+        let sum = 0;
+        for (const page of of)
+        {
+            sum += generation.get(page) ?? 0;
+        }
+        return sum;
+    };
 
     /**
      * @param {number} page
@@ -146,21 +155,10 @@ export function createCodeWrites(state){
         const cost = going.length;
         if (cost > 0)
         {
-            unpublish(going);
+            unpublish(going, 'written');
             counts.invalidations += cost;
         }
-        const notes = pageKeys.get(page);
-        if (notes)
-        {
-            counts.queueDrops += notes.size;
-            for (const key of notes)
-            {
-                unqueue(key);
-                barren.delete(key);
-            }
-            pageKeys.delete(page);
-            unwatch(page, WATCH_KEYS);
-        }
+        counts.queueDrops += candidates.forget(page);
         generation.set(page, (generation.get(page) ?? 0) + 1);
         // Only a write that cost a region counts towards volatility: the
         // loader placing an image writes a page many times before anything
@@ -227,6 +225,24 @@ export function createCodeWrites(state){
         }
         return false;
     };
+    /** Whether a region formed and not published reads otherwise now: by all forming read, kept
+     * or hashed, else by the hash of its code.
+     * @param {import('./summary.js').SummedRegion} region */
+    const regionWritten = region=>{
+        if (region.sources !== undefined)
+        {
+            return sourcesChanged(region.sources, 0, 0x100000000);
+        }
+        if (region.summary !== undefined && region.looked !== undefined)
+        {
+            return hashOfSources(readsHere(), region.summary) !== region.looked;
+        }
+        return hashRegion(read, region) !== region.hash;
+    };
+    /** What forming read of a region, as it is now, for its record to keep.
+     * @param {import('./summary.js').SummedRegion} region */
+    const sourcesNow = region=>region.sources ?? (region.summary === undefined ? undefined
+        : readBySummary(region.summary, bytesAt));
 
     /**
      * Whether `sources` hold a byte of `[address, end)`.
@@ -490,17 +506,22 @@ export function createCodeWrites(state){
         pages.markWrittenRange(address, size);
         storeIntoBlock(address, size, own);
     };
-    /** @param {number} offset @param {number} length */
-    const markPages = (offset, length)=>{
-        codeShared?.mark(Math.floor(offset / 4096), Math.floor((offset + length - 1) / 4096));
-        granules?.store(offset, length);
-    };
     /** The pages of a store into code, already made, marked for the process's other executors.
      * @param {number} address @param {number} size */
     const tellOthers = (address, size)=>{
-        if (codeShared !== null)
+        if (codeShared === null)
         {
-            inBlock(address, size, markPages, true);
+            return;
+        }
+        // Not by `inBlock`: an offset past 2^30, as each of a 64-bit program is, given to
+        // another function is an object made in V8, a page's number is not.
+        const offset = layout.space === undefined ? address >>> 0 : address - codeBase;
+        const start = Math.max(0, offset);
+        const end = layout.space === undefined ? offset + size : Math.min(2 ** 32, offset + size);
+        if (start < end)
+        {
+            codeShared.mark(Math.floor(start / 4096), Math.floor((end - 1) / 4096));
+            granules?.store(start, end - start);
         }
     };
     /**
@@ -581,8 +602,22 @@ export function createCodeWrites(state){
     const markWritten = (address, length)=>{
         pages.markWrittenRange(address, length);
     };
-    /** A page of the block another executor wrote. @param {number} page */
-    const pageWritten = page=>storedInto(page * 4096, 4096);
+    /** A page of the block another executor wrote, or closed: nothing made of a closed one runs
+     * again, though its bytes are as they were. @param {number} page */
+    const pageWritten = page=>{
+        if ((codePages.get(page) & PageFlag.INACCESSIBLE) !== 0)
+        {
+            invalidatePage(page);
+            return;
+        }
+        storedInto(page * 4096, 4096);
+    };
+    /** The program closed a page of the block, its flag saying so already: here and on the
+     * process's other executors nothing made of it runs again. @param {number} page */
+    const pageClosed = page=>{
+        invalidatePage(page);
+        codeShared?.mark(page, page);
+    };
     /**
      * The stores into code the process's other executors met since this
      * one last looked: its translations of those pages go. Asked before
@@ -651,6 +686,8 @@ export function createCodeWrites(state){
         volatileUntil,
         liftVolatile,
         stamp,
+        regionWritten,
+        sourcesNow,
         invalidatePage,
         sourcesChanged,
         pageBytes,
@@ -667,6 +704,8 @@ export function createCodeWrites(state){
         takeWrites,
         markWritten,
         takeCodeWrites,
+        pageClosed,
+        codeWaits: ()=>codeShared?.waits() === true,
         noteStack,
     };
 }

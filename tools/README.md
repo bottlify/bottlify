@@ -66,7 +66,7 @@ errors -- what the engine did not do:
 1 imports nothing claimed:
   mscoree.dll  (1)
 
-frames: 4 mapped (1 paged out) in 2 runs of one delta, 1 distinct deltas; the largest 4 at 0xc1710000; frames/runs by kind: own 4/2, lent 0/0, shared 0/0, unknown 0/0, past 0/0, null 65531/3; backed since open: map 3, ZERO 1, fill 1, disk 0, lend 0; placement: alternate 0, single takes 0, spaces 1
+frames: none has a home, code reads the frame table; 4 mapped (1 paged out) in 2 runs of one delta, 1 distinct deltas; the largest 4 at 0xc1710000; frames/runs by kind: own 4/2, lent 0/0, shared 0/0, unknown 0/0, past 0/0, null 65531/3; backed since open: map 3, ZERO 1, fill 1, disk 0, lend 0; placement: alternate 0, single takes 0, spaces 1
 frame audit: 0 of 3890 entries disagree with their frame
     relinked functions: 40: taken 40; held for records on the disk 1 chunks, 10 ms, longest 10 ms; 0 records not there, 0 not waited for
     module lives: instances 41 made, 0 collected, 41 alive, 31 past the 10 held; compiled 41 made, 41 alive; held by kind: batch 4 (5 regions), relinked 5 (35 regions), adopted 1 (16 regions)
@@ -970,17 +970,35 @@ dearest first (the last arm): vcall-32 4.41, str-32 2.55, switch-32 2.21
 
 From `run-count.mjs --bits 32 str switch vcall under qemu 8.2.2 with tools/lib/qemu-count.c, node 26.13.1, one tree (cork 657107ac, 2026-11-15) as both arms of one run. Two runs started together agree to the instruction; separate runs of a tree agree to a few hundredths of a per cent on these and differ by a few per cent on load (V8's optimising compiles land when the machine has them done). The calls512 and calls4096 workloads call each callee 64 times an iteration, and V8 leaves a callee in its baseline code for some nine thousand calls: at the default --warm 100 their count is of baseline callees (calls512 on arm64 28.5 a guest instruction at warm 400, 9.4 at warm 2000) - give them --warm 2000. An arm64 host is counted with --arm64 (an arm64 node 26.13.1 under qemu-aarch64 8.2.2, --node-flags --no-wasm-bounds-checks for V8 as on macOS, --warm 400): str-32 2.270, switch-32 2.343, vcall-32 3.735 a guest instruction on cork 14eff061 (2026-11-17)`. Each cell is the instructions an iteration of the counted ones took, the whole process but V8's optimising compiles; the square bracket is that count over the guest's own instructions in the iteration - a processor running the image takes 1 - and the round bracket the arm's count against the first. A tree counts the same in every run, so a ratio off 1.0000 is the change's - except on a workload that keeps translating (load), which varies by a few per cent between separate runs: read it over several. The geomean is over the workloads shown; the last line orders them by a guest instruction's cost, the dearest first.
 
-### What does one of a program's own instructions cost once its code has settled, with the whole app around it and the machine's time taken out, arm against arm?
+### What does one of a program's own instructions cost once its code has settled, with the whole app around it and the machine's time taken out, arm against arm, and what are they for?
 
-[`translator/pe-count.mjs`](translator/pe-count.mjs): `node tools/translator/pe-count.mjs --qemu DIR [--root DIR]... [--variant x87|sse|x64] [--windows FROM-TO[,FROM-TO...]|whole] [--cork JSON] [--app JSON] [--jobs N] [--json] [--helpers] [--caches KB] [--arm64 NODE [--sysroot DIR] [--lib DIR] [--node-flags FLAGS]] workload... | --exe FILE [--args TEXT] [--file FILE] | --stretch FILE`
+[`translator/pe-count.mjs`](translator/pe-count.mjs): `node tools/translator/pe-count.mjs --qemu DIR [--root DIR]... [--variant x87|sse|x64] [--windows FROM-TO[,FROM-TO...]|whole] [--cork JSON] [--app JSON] [--jobs N] [--json] [--helpers] [--caches KB] [--causes [--image NAME=FROM-TO]...] [--arm64 NODE [--sysroot DIR] [--lib DIR] [--node-flags FLAGS]] workload... | --exe FILE [--args TEXT] [--file FILE] | --stretch FILE`
 
 ```
 machine instructions a guest instruction in 100-200,200-300,300-400,400-500,500-650,650-1100 million of the guest's (in V8's code, then the whole process but V8's optimising compiles), exits to the host a million of them, arms: <02baf440>, <665ffb01>
   sqlite64         arm 1  25.7979 27.8828 10.9 exits  17.8480 18.6724 4.1 exits  14.4487 14.7498 1.8 exits  13.9100 14.1102 0.8 exits  14.0583 14.4616 1.9 exits  17.1032 17.5770 3.6 exits  [308 regions, 16 formed again, 1 callees]
   sqlite64         arm 2  25.0049 26.7551 (0.9596) 11.0 exits  17.6071 18.3895 (0.9849) 4.3 exits  14.0926 14.4316 (0.9784) 2.0 exits  13.4342 13.5956 (0.9635) 1.0 exits  13.4639 13.8786 (0.9597) 2.0 exits  17.2614 17.7553 (1.0101) 3.7 exits  [314 regions, 16 formed again, 1 callees]
+
+  shock.trim.zst   arm 1  6.1342 193.4820 147.2 exits  4.9410 63.9012 54.0 exits  [2102 regions, 10 formed again, 1 callees]
+      what for, window 2                           exe       sound    the rest
+      a guest instruction: baseline             0.6210      0.0949      0.2951
+                           optimised            1.8911      1.7737      0.2653
+        state block, %                             9.4         1.7        15.0
+        state parked on the stack, %               2.6         0.5         3.1
+        address of an access, %                    4.9         2.6         5.4
+        look: page flags, %                        3.4         4.7         2.8
+        look: run's end, %                         3.9         3.2         2.6
+        look: alignment, %                         3.2         1.4         0.0
+        stack slots, %                            19.3        24.4        19.5
+        registers moved, %                        10.6        11.5         9.8
+        guest memory, %                            9.5         7.3         7.8
+        vectors and floats, %                      6.4         8.8         2.1
+        arithmetic, %                             13.6        20.8        14.1
+        compares and branches, %                   9.2        11.3        11.5
+        other, %                                   3.9         1.7         6.3
 ```
 
-From `pe-count.mjs --windows 100-200,200-300,300-400,400-500,500-650,650-1100 --exe sqlite64.exe --args "--verify --size 50 t.db" under qemu 8.2.2 with tools/lib/qemu-count.c, node 24.24.0, cork 02baf440 and a change of its loops, 2026-12-22`. Of each window an arm's first figure is machine instructions in the guest's own translated code over the guest instructions of the window (in this sample, taken before 2026-12-23, our JavaScript and V8's builtins are in it too), the second the whole process but V8's optimising compiles, the round bracket that against the first arm; a processor running the program takes 1. The square bracket says where the translator was at the last mark: its regions, how many it formed again with callees, the most callees one call has formed in - a window with regions still being formed again is not settled. All marks are in one run and the run is on a closed clock (tools/lib/closed-clock.mjs), so one tree gives the same figures every time; the counts taken before this tool as the difference of two runs on the machine's clock differed by a tenth on one tree. Before the exits: how often translated code left for the host in a million guest instructions, a spent budget apart - a handful is a settled program, thousands an access or a jump that leaves each time it runs. One window of a whole program can part by some 5 % between two trees that differ by little, up in one and down in the next: a change is judged by the whole span, each window weighed by its length (here 0.987). With --caches KB a table follows each row: what missed a Cascade Lake core's modelled caches in a thousand of the guest's instructions, by kind of code - code in the first level and in the second, its page, where a jump went, then data the same - and three sizes in KB: the functions any of which ran, the lines of them that ran, the lines 90 % of the fetches fall in. Nothing is fetched ahead in the model, so a loop over an array misses more in it than on a processor; KB whole far over KB ran is cold code lying among the hot.
+From `pe-count.mjs --windows 100-200,200-300,300-400,400-500,500-650,650-1100 --exe sqlite64.exe --args "--verify --size 50 t.db" under qemu 8.2.2 with tools/lib/qemu-count.c, node 24.24.0, cork 02baf440 and a change of its loops, 2026-12-22; the second, --causes, a 500 M part of a stretch of a Unity game at 64 bits on cork 267, 2026-12-24`. Of each window an arm's first figure is machine instructions in the guest's own translated code over the guest instructions of the window (in this sample, taken before 2026-12-23, our JavaScript and V8's builtins are in it too), the second the whole process but V8's optimising compiles, the round bracket that against the first arm; a processor running the program takes 1. The square bracket says where the translator was at the last mark: its regions, how many it formed again with callees, the most callees one call has formed in - a window with regions still being formed again is not settled. All marks are in one run and the run is on a closed clock (tools/lib/closed-clock.mjs), so one tree gives the same figures every time; the counts taken before this tool as the difference of two runs on the machine's clock differed by a tenth on one tree. Before the exits: how often translated code left for the host in a million guest instructions, a spent budget apart - a handful is a settled program, thousands an access or a jump that leaves each time it runs. One window of a whole program can part by some 5 % between two trees that differ by little, up in one and down in the next: a change is judged by the whole span, each window weighed by its length (here 0.987). With --caches KB a table follows each row: what missed a Cascade Lake core's modelled caches in a thousand of the guest's instructions, by kind of code - code in the first level and in the second, its page, where a jump went, then data the same - and three sizes in KB: the functions any of which ran, the lines of them that ran, the lines 90 % of the fetches fall in. Nothing is fetched ahead in the model, so a loop over an array misses more in it than on a processor; KB whole far over KB ran is cold code lying among the hot. With --causes the optimised code that ran is taken apart instruction by instruction and each put to what it is for, by its shape and its neighbours', an image a column: the percentages are of that image's optimised instructions, and an image's two figures above them are of all the guest's instructions, so the columns add up. A look is what an access asks before it is made; `state block` the registers read and written round entries, calls and exits; `stack slots` what V8 had no register for. A share is what a cause costs now, not what taking it away would save: values it holds in registers go with it.
 
 ### Is this tree's translator better than that one's: a table of whole programs at both widths, and a verdict?
 
@@ -1067,6 +1085,32 @@ sequences met four times and more, taken out into functions, at the most (of 4.1
 ```
 
 From `live-wasm.mjs sqlite32.exe -- --size 20: SQLite's speed test, 32-bit, made by translator-bench-setup.mjs, one executor, node 24.24.0, 4 cores with other work on them, 2026-12-24`. The first block parts the held wasm, by the length of every function in its modules, and adds up to the whole. `functions no live region has any more` lie in modules kept for their other regions: a region formed again or given way leaves its function behind until the module goes. `functions of copies` are the ways into the middle of a loop. The second block looks at the same bytes again, each line by itself, and does not add up: `modules an executor before holds too` cost their bytes once where the browser shares them; `guest code another region holds` is each region's share by guest bytes of blocks a larger region holds as well, so an estimate; a window is `enteredMs`, 20 s, and one never entered was made for code that has not come back. The kinds are of the functions' own bytes. The last lines are a bound, not a saving: a run of instructions counts wherever the same ones stand, locals and constants apart, four times and more, with no branch out of it, at a call's price of nine bytes; what it would cost in speed and which locals it writes is not looked at. Those are looked for in every n-th region up to 6 MiB, and what repeats outside those is missed.
+
+### What does JavaScriptCore's interpreter hold of our wasm beside its bytes, by kind of instruction, and how many targets of a br_table say what its fallback does?
+
+[`translator/wasm-record.mjs`](translator/wasm-record.mjs): `node tools/translator/wasm-record.mjs [--engine safari|bun] [--bits 32|64] [--regions N] | PROGRAM.exe [ARGUMENT...] | MODULE.wasm... | SEED; bun tools/translator/wasm-record.mjs --calibrate [--bits 32|64] [--regions N]`
+
+```
+541 modules, 2050 functions, 6127128 B of wasm: a record of 5799802 B, 0.95 a byte of wasm
+prices of WebKitGTK 2.52.6, nearest to Safari (a loop's a guess); what a function and a module hold besides is not measured
+  br                  89743 at 13   1166659 B  20.1 %
+  access             212008 at  5   1060040 B  18.3 %
+  i32.const          148477 at  5    742385 B  12.8 %
+  if                  73977 at  9    665793 B  11.5 %
+  block               63464 at  8    507712 B   8.8 %
+  target              39123 at 12    469476 B   8.1 %
+  short i32.const    371255 at  1    371255 B   6.4 %
+  call                13244 at 27    357588 B   6.2 %
+  return_call          8524 at 27    230148 B   4.0 %
+  loop                 4707 at 27    127089 B   2.2 %
+  i64.const            6537 at  9     58833 B   1.0 %
+  else                 3313 at  8     26504 B   0.5 %
+  br_table             2386 at  4      9544 B   0.2 %
+  global                968 at  7      6776 B   0.1 %
+  of the targets 5773 go where an index past the table does: 69276 B
+```
+
+From `wasm-record.mjs, the first 40 regions of each 32-bit image of the stand, CACHE_VERSION 291, node 24.24.0, Linux x64`. The engine makes the record as a module is compiled, for each function whether it runs or not, and holds it as long as the module. Prices are bytes an instruction, a br_table's 12 a target besides; an instruction not listed holds nothing. They are the engine's version's: WebKitGTK 2.52.6 and a Mac's Safari 26.6.2 hold a constant, Bun 1.5.0 does not (`--engine bun`); the loop's price for Safari is a guess. Compare the record of two trees, not a tree with a tab: a function and a module hold some more, which is not measured. `--calibrate` says what each kind holds on the Bun that runs it, a tenth of a megabyte either way: a loop came to 41 to 65 bytes more than a block, a target to 9 to 13, a constant to none; take it again when the engine is another.
 
 ### Is a recorded stretch of a game's run whole, what does the game's own code take a frame with no engine and no graphics around it, and how do its calls, returns and jumps go?
 
@@ -1689,6 +1733,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`checks/check-float-copies.mjs`](checks/check-float-copies.mjs) - Does a new place move a single float through a JavaScript number with nothing computed on it, where Safari's engine loses a NaN's bits? (`node tools/checks/check-float-copies.mjs [--write] [--list]`)
 - [`checks/check-guest-access.mjs`](checks/check-guest-access.mjs) - Does a layer read or write guest memory past the memory port (memory.port, host.guest): a local accessor or string helper of its own, a read copied again? (`node tools/checks/check-guest-access.mjs [--write] [--list]`)
 - [`checks/check-code-width.mjs`](checks/check-code-width.mjs) - Does a place in core put machine code into guest memory without saying for which width (i386 code in a 64-bit process)? (`node tools/checks/check-code-width.mjs [--list]`)
+- [`checks/check-engine-promises.mjs`](checks/check-engine-promises.mjs) - Is a wasm module compiled or instantiated with no turn of the event loop, where a WebKit worker may lose the answer? (`node tools/checks/check-engine-promises.mjs [src...]`)
 - [`checks/check-byte-atomics.mjs`](checks/check-byte-atomics.mjs) - Does a module change a byte with Atomics.or, and, xor or sub, which Safari's engine leaves out once the code is hot? (`node tools/checks/check-byte-atomics.mjs [src...]`)
 - [`checks/check-stale-views.mjs`](checks/check-stale-views.mjs) - Does core make a view of a shared memory by memory.buffer, which a thread sees short for a while after another grew it, instead of bufferReaching or viewReaching? (`node tools/checks/check-stale-views.mjs [src]`)
 - [`checks/check-machine-buffer.mjs`](checks/check-machine-buffer.mjs) - Does a site in core or cork make shared or large memory outside the machine buffer (a SharedArrayBuffer, a WebAssembly.Memory, a Cellar maker, an ArrayBuffer past 1 MiB) beyond the baseline? (`node tools/checks/check-machine-buffer.mjs [--write] [--list]`)
@@ -1797,6 +1842,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`lib/stretch-image.mjs`](lib/stretch-image.mjs) - The images a recorded stretch ran, from their files: found in its memory by their code, or refused, and told to the translator.
 - [`lib/stretch-host.mjs`](lib/stretch-host.mjs) - A tree's bare cpu host, made to play a recorded stretch of a run.
 - [`lib/by-turns.mjs`](lib/by-turns.mjs) - The time of one program under two trees that run by turns, a process each.
+- [`lib/machine-causes.mjs`](lib/machine-causes.mjs) - What each machine instruction of translated code is for, by its shape and its neighbours' (pe-count's --causes)
 - [`lib/qemu-count.mjs`](lib/qemu-count.mjs) - node under qemu-x86_64 with the counting plugin: marks, totals by kind of code (the guest's translated code by tier, our JavaScript, V8's own), the plugin built
 - [`lib/cellar-commit.mjs`](lib/cellar-commit.mjs) - How does the Cellar in node_modules stand to the commit this tree needs: right, wrong, or not measured?
 - [`lib/btl.mjs`](lib/btl.mjs) - The tools' path to core's bundle reader and writer
@@ -1821,6 +1867,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`lib/native-heap.mjs`](lib/native-heap.mjs) - A renderer's native heap sampled over CDP (Memory.startSampling), its frames named from breakpad .sym files and atos, and the live bytes by the first frame that is not an allocator, for game.mjs --native-heap and tools/read/native-heap.mjs
 - [`lib/electron-sym/chromium-sym.mjs`](lib/electron-sym/chromium-sym.mjs) - A Chrome-compatible launcher (CDP_TEST_CHROME) for the Electron build whose symbols are public: an Electron app that opens pages in windows (hidden under --headless) and a CDP proxy that adds Target.createTarget; where.mjs says where tools/run/electron-sym.mjs put it
 - [`lib/device-lag.mjs`](lib/device-lag.mjs) - How far the device is behind the engine, for game.mjs
+- [`lib/made-twice.mjs`](lib/made-twice.mjs) - What one executor of a process translated that another had made already, and why it was not taken, for game.mjs
 - [`lib/run-report.mjs`](lib/run-report.mjs) - Which process a game report is of, the run's cache as its keeper stood, whence its relinks' functions came and how many of its modules are alive, for game.mjs
 - [`lib/frame-window.mjs`](lib/frame-window.mjs) - The frames a watched window holds, for frames.mjs
 - [`lib/png.mjs`](lib/png.mjs) - Pixels as a PNG - a frame opaque as the page shows it, a texture with its alpha - for game.mjs, install-watch.mjs and the live snapshot

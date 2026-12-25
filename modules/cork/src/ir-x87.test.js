@@ -182,3 +182,22 @@ for (const { name, start, code, want } of UNDERFLOW_CASES)
         assert.deepEqual(leftByCase(block, layout), want);
     });
 }
+
+test('a saved environment tags an infinity and a NaN special, a zero zero and a number valid', ()=>{
+    const layout = UNDERFLOW_LAYOUT;
+    const pages = pagesFor(layout, tablesSize(layout));
+    const memory = new WebAssembly.Memory({ initial: pages, maximum: pages });
+    createPageTable(memory, layout);
+    const block = new DataView(memory.buffer);
+    // fninit; fld1; fldz; fdivp - an infinity; fldz; fldz; fdivp - a NaN; fldz; fld1;
+    // fnstenv [0x3000]; hlt
+    new Uint8Array(memory.buffer).set([0xdb, 0xe3, 0xd9, 0xe8, 0xd9, 0xee, 0xde, 0xf9, 0xd9, 0xee,
+        0xd9, 0xee, 0xde, 0xf9, 0xd9, 0xee, 0xd9, 0xe8, 0xd9, 0x35, 0, 0x30, 0, 0, 0xf4],
+    layout.ramBase + 0x1000);
+    block.setUint32(layout.eip, 0x1000, true);
+    const state = blockState({ memory, layout });
+    state.syncIn();
+    interpret(state, 100);
+    assert.ok(state.halted);
+    assert.equal(block.getUint16(layout.ramBase + 0x3008, true), 0b10_10_01_00_11_11_11_11);
+});

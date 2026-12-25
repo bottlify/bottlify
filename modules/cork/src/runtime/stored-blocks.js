@@ -62,18 +62,19 @@ export class StoredBlocks {
         return blocks.sorted() ? blocks : blocks.sortedCopy();
     }
 
-    /** @param {Map<number, number>} map  owner by block, both as `keyOf` packs them */
-    static fromMap(map){
-        const words = new Uint32Array(map.size * WORDS);
-        let at = 0;
-        for (const [block, owner] of map)
-        {
-            words[at] = Math.floor(block / 16);
-            words[at + 1] = Math.floor(owner / 16);
-            words[at + 2] = (block % 16) << 4 | owner % 16;
-            at += WORDS;
-        }
-        return new StoredBlocks(words).sortedCopy();
+    /** A block put after the rows of others, as `fromRows` reads them.
+     * @param {import('./record-words.js').WordPage} rows @param {number} eip
+     * @param {number} top @param {number} owner  its region's entry @param {number} ownerTop */
+    static putRow(rows, eip, top, owner, ownerTop){
+        rows.put(eip);
+        rows.put(owner);
+        rows.put(top << 4 | ownerTop);
+    }
+
+    /** Rows in any order, the last of a block's standing. The page stays the caller's.
+     * @param {import('./record-words.js').WordPage} rows */
+    static fromRows(rows){
+        return new StoredBlocks(rows.words.subarray(0, rows.next)).sortedCopy();
     }
 
     /** Whether each block is past the one before it. */
@@ -90,18 +91,27 @@ export class StoredBlocks {
 
     /** The same blocks sorted, the last of a block kept where it came twice. */
     sortedCopy(){
-        const order = Array.from({ length: this.size }, (_, at)=>at);
-        order.sort((a, b)=>blockAt(this.words, a) - blockAt(this.words, b) || a - b);
-        const words = new Uint32Array(this.words.length);
-        let kept = 0;
-        for (const [index, at] of order.entries())
+        const from = this.words;
+        const order = new Uint32Array(this.size);
+        for (let at = 0; at < order.length; at++)
         {
-            const next = order[index + 1];
-            if (next !== undefined && blockAt(this.words, next) === blockAt(this.words, at))
+            order[at] = at;
+        }
+        order.sort((a, b)=>blockAt(from, a) - blockAt(from, b) || a - b);
+        const words = new Uint32Array(from.length);
+        let kept = 0;
+        for (let index = 0; index < order.length; index++)
+        {
+            const at = order[index];
+            if (index + 1 < order.length && blockAt(from, order[index + 1]) === blockAt(from, at))
             {
                 continue;
             }
-            words.set(this.words.subarray(at * WORDS, at * WORDS + WORDS), kept * WORDS);
+            // Word by word: a view of each row was most of what this made.
+            for (let word = 0; word < WORDS; word++)
+            {
+                words[kept * WORDS + word] = from[at * WORDS + word];
+            }
             kept++;
         }
         // Cut to what was kept only when a block came twice: a map's own blocks

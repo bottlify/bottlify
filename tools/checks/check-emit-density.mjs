@@ -22,7 +22,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { regionModule } from '../../modules/cork/src/region-module.js';
 import { placeTestWorkspace } from '../../modules/cork/src/testing/workspace.fixture.js';
-import { corpus, HOST } from '../lib/emit-corpus.mjs';
+import { corpus, HOST, RUN } from '../lib/emit-corpus.mjs';
 import { isMain } from '../lib/common.mjs';
 
 const KEPT = new URL('./emit-density.json', import.meta.url);
@@ -31,8 +31,6 @@ export const SLACK = 0.002;
 /** Regions formed from each image: enough for the figure to hold to a per cent. */
 const REGIONS = 40;
 
-/** One run of a space's frames, as a process is given it. */
-const RUN = { at: 128 << 20, bytes: 2 ** 31 - (128 << 20) };
 /** What is emitted: the code's width, and how it addresses the guest's memory. */
 const FORMS = /** @type {const} */ ({
     32: { bits: 32 },

@@ -2446,12 +2446,16 @@ export function createScheduler(options){
      * @property {number} instructions
      * @property {boolean} switched
      * @property {boolean} elsewhere  nothing ran here, the others still run
+     * @property {number} worked  what the thread here did past its instructions: a turn inside
+     *     one long copy retires none and is no idle one
      * @property {number | undefined} rung  the others' bell as the turn last looked, when it
      *     left without waiting for them
      */
     /** @type {Turn} */
     const theTurn = { ran: null, instructions: 0, switched: false, elsewhere: false,
-        rung: undefined };
+        worked: 0, rung: undefined };
+    /** The work of the turn under way (`Turn.worked`). */
+    let turnWork = 0;
     /**
      * @param {any | null} ran @param {number} instructions @param {boolean} switched
      * @param {boolean} [elsewhere] @param {number} [rung]
@@ -2461,6 +2465,7 @@ export function createScheduler(options){
         theTurn.instructions = instructions;
         theTurn.switched = switched;
         theTurn.elsewhere = elsewhere;
+        theTurn.worked = turnWork;
         theTurn.rung = rung;
         return theTurn;
     };
@@ -2821,6 +2826,10 @@ export function createScheduler(options){
         longTurn = !solo && asked > quantum;
         publishReady();
         let instructions = cpu.runSlice(asked);
+        // A long copy is one instruction and is charged by what it moved: the turn's budget,
+        // and the rate the next one is reckoned by, are of both.
+        turnWork = cpu.sliceWork();
+        const did = instructions + turnWork;
         soloShared = false;
         longTurn = false;
         inSlice = false;
@@ -2835,10 +2844,10 @@ export function createScheduler(options){
             instructions += cpu.runSlice(ATOMIC_STEP);
         }
         const held = wall() - began;
-        if (held > 0 && (instructions >= asked || turnMs > 0 && held >= turnMs))
+        if (held > 0 && (did >= asked || turnMs > 0 && held >= turnMs))
         {
-            row[RATE] = row[RATE] === 0 ? instructions / held
-                : row[RATE] * 0.75 + instructions / held * 0.25;
+            row[RATE] = row[RATE] === 0 ? did / held
+                : row[RATE] * 0.75 + did / held * 0.25;
             times[PER_MS] = row[RATE];
         }
         if (next === raised)
@@ -3876,6 +3885,7 @@ export function createScheduler(options){
          * @returns {Turn}
          */
         runOnce(){
+            turnWork = 0;
             // Its window is a second: asked by turns, each look makes numbers of its times.
             if ((++needTurns & NEED_TURNS) === 0)
             {

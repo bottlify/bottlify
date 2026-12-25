@@ -22,6 +22,7 @@ import { CRT_EFFECTS } from '../helpers.js';
 import { registerLocal, shiftCountMask } from './width.js';
 import { Body, EMPTY, ValType } from '../wasm/encoder.js';
 import { DF } from '../decode/table.js';
+import { flagsWritten } from '../decode/flag-word.js';
 import { isX87Opcode } from '../decode/decoder.js';
 import { Mechanism, NULL_RANGE, Tables, WIDEST, spaceBits, wrappedAddress }
     from '../runtime/layout.js';
@@ -34,13 +35,14 @@ import { I32, I64 } from './flags.js';
 import { Exit, Local, STATE_PARAMS, regionMark } from './region.js';
 import { BlockEdges, RESET, WINDOW } from './edges.js';
 import { guestOf } from '../region.js';
-import { atWorkspaceEnd, closeTables, doublesOver, f64Table, i32Table, lastingI32Table, openTables,
-    optionalTables, u8Table } from './workspace.js';
+import { atWorkspaceEnd, closeTables, doublesOver, f64Table, i32Table, lastingI32Table, listOf,
+    openTables, optionalTables, u8Table, wordTable } from './workspace.js';
 import {
     atTables, codeRangesAt, deltaType, fixedAt, intoRange, mmuAt, offsetPast,
     pageFlagsAt, helperMemory, staleSpanAt,
 } from './bases.js';
 
+/** @typedef {import('./workspace.js').Words} Words */
 /** @typedef {import('./region.js').RegionEmitter} E */
 
 /**
@@ -192,7 +194,7 @@ export function pastRun(e, width, at = e.width.bits === 64 ? windowLocal(e) : Lo
  * @param {{ wrap?: number }} layout
  */
 export function wrapMask(b, layout){
-    b.i32const(0).load('i32', { offset: /** @type {number} */ (layout.wrap) });
+    b.i32const(0).loadAt('i32', /** @type {number} */ (layout.wrap));
 }
 
 /**
@@ -257,14 +259,6 @@ function loadFlags(e, table, type){
     }
     return b.loadAt(type, table);
 }
-
-/**
- * Stores whose code note `checkAccess` already made, by the instruction they
- * belong to: `noteStore` for that instruction only keeps the undo log.
- *
- * @type {WeakMap<E, object>}
- */
-const noted = new WeakMap();
 
 /**
  * With the address of a `size`-byte access in `addr`: reads the page flags
@@ -393,7 +387,7 @@ export function checkAccess(e, size, options = NO_OPTIONS){
         e.openGuard('maybeCode', EMPTY);
         noteCodeStore(e, size);
         e.close();
-        noted.set(e, e.current);
+        e.noted = e.current;
     }
     e.close();
     if (e.frames !== null && e.frames.armed < 0)
@@ -421,11 +415,6 @@ function armKnown(e, stack, fixed, size){
     }
 }
 
-/** Whether a frame's entry says it is paged out. @param {E} e @param {number} entry */
-function entryAway(e, entry){
-    entryOf(e, entry).i32const(FRAME_OUT | FRAME_TRIMMED).op(I32.and);
-}
-
 /**
  * The exit of an access of `size` bytes that leaves: bytes past a page's end are held, for the
  * interpreter to make or fault byte by byte; an access inside one page faults.
@@ -434,6 +423,12 @@ function entryAway(e, entry){
  */
 function pushFaultOf(e, size){
     const { b } = e;
+    if (!e.framesClosed)
+    {
+        // A closed page may lie beside the bytes: the interpreter makes the access, or faults it.
+        b.i32const(Exit.UNTRANSLATED | HELD << 8);
+        return;
+    }
     if (size === 1)
     {
         b.i32const(Exit.FAULT | 13 << 8);
@@ -461,49 +456,7 @@ function takeFrameEntry(e, size, testPages, whole){
     loadEntry(e).localTee(entry);
     entryLow(e).i32const(FRAME_CHECK | FRAME_SEAM).op(I32.and);
     e.openAccessGuard('frameBits', EMPTY);
-    // Whether the access may leave: its frame away, its bytes past a seam or, for a read under
-    // CHECK, its page or the next one closed. With no seam the next frame lies after this one
-    // and the access goes on: held there, it would leave for the interpreter at every turn.
-    // Away has CHECK too, so a seam alone, as a stack's last frame has, asks one thing.
-    if (size > 1)
-    {
-        // The compare's one bit, against SEAM moved to it.
-        crossesFrame(e, size);
-        entryOf(e, entry).i32const(Math.log2(FRAME_SEAM)).op(I32.shrU).op(I32.and);
-    }
-    if (testPages)
-    {
-        entryOf(e, entry).i32const(FRAME_CHECK).op(I32.and);
-        b.if(ValType.i32);
-        pageIndex(e, 0, whole);
-        loadFlags(e, pageFlagsAt(e.layout), size > 1 ? 'i32_16u' : 'i32_8u')
-            .i32const(size > 1 ? e.context.shut * 0x0101 : e.context.shut)
-            .op(I32.and);
-        entryAway(e, entry);
-        b.op(I32.or).else().i32const(0).end();
-    }
-    else
-    {
-        entryAway(e, entry);
-    }
-    if (size > 1)
-    {
-        b.op(I32.or);
-    }
-    // Then whether it does: not where the next page alone is closed and the bytes end before
-    // it. Nothing is called to decide it: what a call inside a loop needs saved took the
-    // loop's registers on every turn, the call never made (lz 0.84 of the time without it).
-    const nextPage = testPages && size > 1;
-    if (nextPage)
-    {
-        // The next page's flag is the test's second byte; every other reason is in its first.
-        const why = e.lazyLocal(ValType.i32, 'frameWhy');
-        b.localTee(why);
-        e.openGuard('frameHit', EMPTY);
-        b.localGet(why).i32const(0xff).op(I32.and);
-        crossesPage(e, size);
-        b.op(I32.or);
-    }
+    settleEntry(e, size, entry, whole, testPages ? 'test' : 'tested');
     e.openGuard('frameExit', EMPTY);
     const eip = e.current.eip;
     e.blockRetired--;
@@ -512,11 +465,6 @@ function takeFrameEntry(e, size, testPages, whole){
     e.exitWithKind(Exit.FAULT, 0, e.flagsLiveAt(eip), pushFaultOf, size);
     e.blockRetired++;
     e.close();
-    if (nextPage)
-    {
-        e.close();
-    }
-    maskEntry(e, entry);
     e.close();
     // Either way its delta now: a memory64's, the address's high half added.
     addHigh(e, entry, whole);
@@ -552,8 +500,8 @@ function crossesPage(e, width){
  * @param {E} e
  */
 export function loadEntry(e){
-    return e.b.load(e.layout.entryBytes === 8 ? 'i64' : 'i32',
-        { offset: /** @type {NonNullable<E['frames']>} */ (e.frames).at });
+    return e.b.loadAt(e.layout.entryBytes === 8 ? 'i64' : 'i32',
+        /** @type {NonNullable<E['frames']>} */ (e.frames).at);
 }
 
 /** The loaded entry on the stack made its low 32 bits, where its bits are. @param {E} e */
@@ -657,9 +605,9 @@ export function noteStore(e, size){
         }
         return;
     }
-    if (noted.get(e) === e.current)
+    if (e.noted === e.current)
     {
-        noted.delete(e);
+        e.noted = null;
         return;
     }
     // `checkAccess` left both pages' flags in `pflags`, and a store to a page
@@ -893,12 +841,16 @@ export function addSpanHitHelper(m, codeHit, wide = false){
     return m.function(type, [ValType.i32], b);
 }
 
+/** In `windowHit`'s `last`: the code that asks reads the frame table, in a process of one run. */
+export const BY_TABLE = 4096;
+
 /**
  * Adds the helper `windowHit(address, last, from, to) -> 0|1`, the test of an
  * access group's window once its pages are flagged (`emitGroupChecks`):
- * whether the page of its first byte or of its byte `last` past it is
- * inaccessible, or a store to its bytes `from` to `to` past it reaches
- * translated code (none when `from` is past `to`).
+ * whether the page of its first byte or of its byte `last` past it is closed to
+ * the code that asks (`shutTo`), or a store to its bytes `from` to `to` past it
+ * reaches translated code (none when `from` is past `to`). Flat code asks unless
+ * `last` has `BY_TABLE`: a window is no longer, and flat code pays no byte for it.
  *
  * @param {import('../wasm/encoder.js').ModuleBuilder} m
  * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
@@ -911,8 +863,9 @@ export function addWindowHitHelper(m, layout, spanHit){
     const wide = layout.space !== undefined;
     const type = m.type({ params: [wide ? ValType.i64 : i32, i32, i32, i32], results: [i32] });
     const b = new Body();
+    // Over a run, what closes a page to the caller is a local.
     /** @type {number[]} */
-    const locals = [];
+    const locals = layout.runBase === undefined ? [] : [i32];
     b.memory64 = helperMemory(layout, locals, 4);
     const flags = pageFlagsAt(layout);
     /** The address and `offset`, the local of one past it, added. @param {number} [offset] */
@@ -942,9 +895,28 @@ export function addWindowHitHelper(m, layout, spanHit){
     };
     page();
     b.loadAt('i32_8u', flags);
+    if (layout.runBase !== undefined)
+    {
+        b.localGet(1).i32const(BY_TABLE).op(I32.and);
+        b.if(EMPTY);
+        b.i32const(shutTo(layout, false)).localSet(4);
+        b.localGet(1).i32const(BY_TABLE).op(I32.xor).localSet(1);
+        b.else();
+        b.i32const(shutTo(layout, true)).localSet(4);
+        b.end();
+    }
     page(1);
     b.loadAt('i32_8u', flags);
-    b.op(I32.or).i32const(shutTo(layout, true)).op(I32.and);
+    b.op(I32.or);
+    if (layout.runBase !== undefined)
+    {
+        b.localGet(4);
+    }
+    else
+    {
+        b.i32const(shutTo(layout, false));
+    }
+    b.op(I32.and);
     b.if(EMPTY);
     b.i32const(1).op(0x0f); // return
     b.end();
@@ -956,6 +928,70 @@ export function addWindowHitHelper(m, layout, spanHit){
     past(3);
     b.call(spanHit);
     return m.function(type, locals, b);
+}
+
+/**
+ * Adds the helper `frameEntry(address, last, entry) -> delta`: the frame entry, which has
+ * CHECK, without its bits, and its low bit up where the bytes from the address to `last` past
+ * it may not take it: the frame out, trimmed or not mapped; over its end with SEAM; or, where
+ * `last` is given as its complement, the page of either end closed.
+ *
+ * @param {import('../wasm/encoder.js').ModuleBuilder} m
+ * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
+ * @returns {number} the function index
+ */
+export function addFrameEntryHelper(m, layout){
+    const { i32, i64 } = ValType;
+    const wide = layout.space !== undefined;
+    const long = layout.entryBytes === 8;
+    const entry = long ? i64 : i32;
+    const b = new Body();
+    /** The entry's low half, and whether the bytes may not take it. */
+    const [low, leaves] = [3, 4];
+    const locals = [i32, i32];
+    b.memory64 = helperMemory(layout, locals, 3);
+    const flags = pageFlagsAt(layout);
+    /** @param {boolean} end */
+    const pageOf = end=>{
+        b.localGet(0);
+        if (end)
+        {
+            b.localGet(1);
+            wide ? b.op(I64.extendU).op(I64.add) : b.op(I32.add);
+        }
+        if (wide)
+        {
+            b.i64const(12n).op(I64.shrU).op(I64.wrap).i32const(spacePagesMask(layout)).op(I32.and);
+        }
+        else
+        {
+            b.i32const(12).op(I32.shrU);
+        }
+        b.loadAt('i32_8u', flags);
+    };
+    b.localGet(2);
+    long && b.op(I64.wrap);
+    b.localTee(low).i32const(FRAME_CHECK | FRAME_CLOSED | FRAME_OUT | FRAME_TRIMMED).op(I32.and)
+        .i32const(FRAME_CHECK | FRAME_CLOSED).op(I32.ne).localSet(leaves);
+    b.localGet(1).i32const(0).op(I32.ltS);
+    b.if(EMPTY);
+    b.localGet(1).i32const(-1).op(I32.xor).localSet(1);
+    pageOf(false);
+    pageOf(true);
+    b.op(I32.or).i32const(shutTo(layout, false)).op(I32.and).localGet(leaves).op(I32.or)
+        .localSet(leaves);
+    b.end();
+    // Over the frame's end, against SEAM moved to the compare's bit.
+    b.localGet(0);
+    wide && b.op(I64.wrap);
+    b.i32const(0xffff).op(I32.and).localGet(1).op(I32.add).i32const(0xffff).op(I32.gtU)
+        .localGet(low).i32const(Math.log2(FRAME_SEAM)).op(I32.shrU).op(I32.and)
+        .localGet(leaves).op(I32.or).localSet(leaves);
+    b.localGet(2);
+    long ? b.i64const(DELTA_MASK).op(I64.and).localGet(leaves).op(I64.extendU).op(I64.or)
+        : b.i32const(~FRAME_ENTRY_BITS).op(I32.and).localGet(leaves).op(I32.or);
+    return m.function(m.type({ params: [wide ? i64 : i32, i32, entry], results: [entry] }),
+        locals, b);
 }
 
 /**
@@ -1056,7 +1092,7 @@ const SAVED_RBP = /** @type {import('../decode/decoder.js').Operand} */ ({
  *     skips: (Set<number> | undefined)[] }} RegionPlan
  *     Each block inherits windows from one parent. Skips are other branches
  *     whose windows also cover the entry.
- * @typedef {{ first: Int32Array, ways: Int32Array }} Ways
+ * @typedef {{ first: Words, ways: Words }} Ways
  *     each block's ways in: block s's are `ways[first[s]]` up to `ways[first[s + 1]]`
  * @typedef {{ sym: Int32Array, delta: Float64Array, next: { n: number },
  *     isym?: Int32Array, iscale?: Int32Array, cuts?: Range[] }} Values
@@ -1355,9 +1391,9 @@ export class WindowPlan extends AccessSlots {
         super(i32Table(startOf[startOf.length - 1]));
         this.startOf = startOf;
         this.entry = i32Table(startOf.length - 1);
-        this.inherit = i32Table(this.entry.length).fill(-1);
-        this.skip = i32Table(this.entry.length);
-        this.skips = i32Table(0);
+        this.inherit = wordTable(this.entry.length, -1);
+        this.skip = wordTable(this.entry.length);
+        this.skips = wordTable(0);
         this.count = 0;
         /** @type {Int32Array[]} */
         this.rows = [];
@@ -1607,7 +1643,7 @@ export class WindowPlan extends AccessSlots {
                 (skips[t] ??= new Set()).add(this.skips[at]);
             }
         }
-        return { blocks: plans, entry, inherit: Array.from(this.inherit), skips };
+        return { blocks: plans, entry, inherit: listOf(this.inherit, blocks.length), skips };
     }
 }
 
@@ -1652,6 +1688,8 @@ const START = 4, BASE_DELTA = 5, INDEX_DELTA = 6;
 /** The planner's rows before it has a region. */
 /** @type {Int32Array} */
 const NO_ROWS = new Int32Array(0);
+const NO_TREE = { child: NO_ROWS, sibling: NO_ROWS, depth: NO_ROWS, first: NO_ROWS,
+    least: NO_ROWS, save: NO_ROWS };
 /** @type {Uint8Array} */
 const NO_BYTES = new Uint8Array(0);
 /** @type {Float64Array} */
@@ -1676,9 +1714,14 @@ function newPlanner(){
     let regs = 0;
     /** @type {Ways | null} */
     let into = null;
-    let startOf = NO_ROWS, inherit = NO_ROWS, slots = NO_ROWS;
-    let child = NO_ROWS, sibling = NO_ROWS, depth = NO_ROWS, first = NO_ROWS, least = NO_ROWS;
-    let save = NO_ROWS, sym = NO_ROWS, extra = NO_ROWS, buckets = NO_ROWS;
+    let startOf = NO_ROWS, slots = NO_ROWS, sym = NO_ROWS, buckets = NO_ROWS;
+    /** @type {Words} */
+    let inherit = NO_ROWS;
+    /** By block: the tree the walk goes down. @type {Record<'child' | 'sibling' | 'depth'
+     *     | 'first' | 'least' | 'save', Words>} */
+    let { child, sibling, depth, first, least, save } = NO_TREE;
+    /** @type {Words} */
+    let extra = NO_ROWS;
     let forks = 0;
     let delta = NO_DOUBLES;
     /** @type {Values} */
@@ -2155,12 +2198,12 @@ function newPlanner(){
         ({ startOf, inherit, slots } = plan);
         into = reach && count > 1 ? inheritance(blocks, entry, heads,
             options.edges ?? new BlockEdges(blocks, returns ?? new Map(), false), inherit) : null;
-        child = i32Table(count).fill(-1);
-        sibling = i32Table(count).fill(-1);
-        depth = i32Table(count);
-        first = i32Table(count + 1);
-        least = i32Table(count);
-        save = i32Table(count).fill(-1);
+        child = wordTable(count, -1);
+        sibling = wordTable(count, -1);
+        depth = wordTable(count);
+        first = wordTable(count + 1);
+        least = wordTable(count);
+        save = wordTable(count, -1);
         let saves = 0;
         for (let t = count - 1; t >= 0; t--)
         {
@@ -2213,13 +2256,16 @@ function newPlanner(){
                 }
             }
         }
-        least.set(depth);
+        for (let t = 0; t < count; t++)
+        {
+            least[t] = depth[t];
+        }
         sym = i32Table((forks + saves) * regs);
         delta = f64Table(sym.length);
         values = registerValues(regs);
         // The slot holds the first membership until all entries have been
         // visited. Only a memory push or call has a second membership.
-        extra = i32Table(first[count]);
+        extra = wordTable(first[count]);
         buckets = i32Table(2 ** Math.ceil(Math.log2(Math.max(8, count * 2))));
         scratch.length = offsets.length = 0;
         open = 0;
@@ -2403,7 +2449,7 @@ export const HOST_OPS = new Set(['call', 'out', 'outs', 'in', 'ins', 'int', 'int
  * @param {import('../region.js').Block[]} blocks @param {number} entry
  * @param {Set<number> | undefined} heads
  * @param {BlockEdges} edges
- * @param {Int32Array} inherit
+ * @param {Words} inherit
  * @returns {Ways}
  */
 function inheritance(blocks, entry, heads, edges, inherit){
@@ -2415,7 +2461,7 @@ function inheritance(blocks, entry, heads, edges, inherit){
         loops[s] = loopsOnto(blocks[s]) ? 1 : 0;
     }
     // Each block's ways in, counted and then written (`Ways`).
-    const first = i32Table(count + 1);
+    const first = wordTable(count + 1);
     for (let e = 0; e < start[count]; e++)
     {
         if (use[e] & (WINDOW | RESET))
@@ -2427,7 +2473,7 @@ function inheritance(blocks, entry, heads, edges, inherit){
     {
         first[s + 1] += first[s];
     }
-    const ways = i32Table(first[count]);
+    const ways = wordTable(first[count]);
     // The first predecessor in emitting order wins a tie. Keep repeated ways.
     for (let p = 0; p < count; p++)
     {
@@ -2628,6 +2674,66 @@ export function registerValues(regs){
  */
 function smallOf(value){
     return (value | 0) === value ? value | 0 : value;
+}
+
+/** The tests of an address's low bits a block remembers (`alignedAlready`). */
+const ALIGNED_KEPT = 8;
+/** By register, what it holds against the start of the block being emitted, and what of the
+ * block was followed; the addresses found on a 16-byte boundary, by what they are made of. */
+const ALIGNED = {
+    values: { sym: new Int32Array(16), delta: new Float64Array(16), next: { n: 0 } },
+    upTo: 0, count: 0, base: new Int32Array(ALIGNED_KEPT), index: new Int32Array(ALIGNED_KEPT),
+    form: new Int32Array(ALIGNED_KEPT), low: new Float64Array(ALIGNED_KEPT),
+};
+
+/** A block's code begins: nothing is known of what its registers hold. */
+export function forgetAligned(){
+    ALIGNED.upTo = -1;
+}
+
+/**
+ * Whether a long-mode operand's address is known to lie on a 16-byte boundary: one of the same
+ * registers, moved since by a known amount or not at all, was tested before in this block and
+ * went on. If not, the test about to be made is remembered.
+ *
+ * @param {E} e @param {import('../decode/decoder.js').Operand} operand
+ */
+export function alignedAlready(e, operand){
+    const { instructions } = e.region.blocks[e.blockIndex];
+    const { values, base: bases, index: indexes, form: forms, low } = ALIGNED;
+    if (ALIGNED.upTo < 0)
+    {
+        values.next.n = 0;
+        freshValues(values);
+        ALIGNED.upTo = 0;
+        ALIGNED.count = 0;
+    }
+    for (; ALIGNED.upTo < e.at; ALIGNED.upTo++)
+    {
+        effect(instructions[ALIGNED.upTo], values, false, 8);
+    }
+    const { base = -1, index = -1, scale = 1, disp = 0, segment = -1 } = operand;
+    const { sym, delta } = values;
+    const from = base < 0 ? -1 : sym[base];
+    const by = index < 0 ? -1 : sym[index];
+    // In long mode FS and GS alone have a base.
+    const form = index < 0 ? 0 : scale;
+    const own = segment === 4 || segment === 5 ? segment << 4 : 0;
+    const at = (base < 0 ? 0 : delta[base]) + (index < 0 ? 0 : delta[index] * scale) + disp;
+    for (let k = 0; k < Math.min(ALIGNED.count, ALIGNED_KEPT); k++)
+    {
+        if (bases[k] === from && indexes[k] === by && forms[k] === (form | own)
+            && (at - low[k]) % 16 === 0)
+        {
+            return true;
+        }
+    }
+    const k = ALIGNED.count++ % ALIGNED_KEPT;
+    bases[k] = from;
+    indexes[k] = by;
+    forms[k] = form | own;
+    low[k] = at;
+    return false;
 }
 
 /** Operations that write no general register. */
@@ -3242,7 +3348,9 @@ export function emitGroupChecks(e, plan, block = -1, at = -1){
         b.op(I32.or);
         e.openGuard('windowPages', EMPTY);
         e.countMechanism(Mechanism.WINDOW_HIT);
-        b.localGet(Local.addr).widenGuest().i32const(width - 1);
+        b.localGet(Local.addr).widenGuest()
+            .i32const(width - 1 | (e.context.flat || e.context.given.runBase === undefined ? 0
+                : BY_TABLE));
         if (stores > 0 && !plan.span(stores, 2))
         {
             b.i32const(plan.span(stores, 0) - lo).i32const(plan.span(stores, 1) - lo - 1)
@@ -3387,7 +3495,7 @@ export function planLoop(instructions, long = false, codeBase = 0, descriptors){
         let strings = false;
         for (let i = 0; i < instructions.length; i++)
         {
-            forward &&= !(instructions[i].flagsWritten & DF);
+            forward &&= !(flagsWritten(instructions[i]) & DF);
         }
         // Group by entry register pair immediately. Once the stride is
         // known we can discard whole streams and resolve the two-access slots.
@@ -3907,34 +4015,75 @@ export const FRAME_REACH = 0x10000;
  * @param {number} type
  */
 function openWindow(e, width, first, whole, pages, type){
-    const { b } = e;
     frameSlot(e, whole);
     loadEntry(e).localTee(first);
     entryLow(e).i32const(FRAME_CHECK | FRAME_SEAM).op(I32.and);
     e.openAccessGuard('frameBits', type);
-    if (pages === 'leave')
+    settleEntry(e, width, first, whole, pages);
+}
+
+/**
+ * Makes the entry with a bit in `local` the delta of `width` bytes at `addr` and pushes whether
+ * they may not take it. SEAM alone, as a stack's last frame has, asks whether they run past the
+ * frame's end. CHECK is rare, and a call kept for it had V8 save registers about it, never made:
+ * a region takes no frame of its to have a closed page, leaves where one has, and is formed
+ * again asking `frameEntry` (`FrameFallback.CLOSED`), whose answer has the low bit up for no.
+ *
+ * @param {E} e @param {number} width @param {number} local
+ * @param {boolean | number} whole  where the address is held @param {ClosedPages} pages
+ */
+function settleEntry(e, width, local, whole, pages){
+    const { b } = e;
+    const long = e.layout.entryBytes === 8;
+    entryOf(e, local).i32const(FRAME_CHECK).op(I32.and);
+    if (pages === 'leave' || !e.framesClosed)
     {
-        entryOf(e, first).i32const(FRAME_CHECK).op(I32.and);
+        if (width > 1)
+        {
+            crossesFrame(e, width);
+            b.op(I32.or);
+        }
+        // Without CHECK the bit it has is SEAM.
+        b.localGet(local);
+        long ? b.i64const(BigInt(FRAME_SEAM)).op(I64.xor) : b.i32const(FRAME_SEAM).op(I32.xor);
+        b.localSet(local);
+        return;
+    }
+    b.if(deltaType(e.layout));
+    pushGuest(e, whole);
+    b.i32const(pages === 'test' ? ~(width - 1) : width - 1).localGet(local)
+        .call(e.context.frameEntry);
+    b.else().localGet(local);
+    long ? b.i64const(BigInt(FRAME_SEAM)).op(I64.xor) : b.i32const(FRAME_SEAM).op(I32.xor);
+    if (width > 1)
+    {
+        crossesFrame(e, width);
+        long ? b.op(I64.extendU).op(I64.or) : b.op(I32.or);
+    }
+    b.end().localTee(local);
+    entryLow(e).i32const(1).op(I32.and);
+}
+
+/** Pushes the address a helper takes (`frameEntry`), as `pageIndex` finds it.
+ * @param {E} e @param {boolean | number} whole */
+function pushGuest(e, whole){
+    const { b } = e;
+    if (e.layout.space === undefined)
+    {
+        b.localGet(Local.addr);
+    }
+    else if (typeof whole === 'number')
+    {
+        b.i64const(BigInt(whole));
+    }
+    else if (e.space !== null && whole && !e.space.flat)
+    {
+        b.localGet(e.space.whole);
     }
     else
     {
-        // The compare's 0 or 1 and the entry is CHECK's bit.
-        notClosedAlone(e, first);
-        entryOf(e, first).op(I32.and);
-        if (pages === 'test')
-        {
-            closedUnder(e, first, width, whole);
-            b.op(I32.or);
-        }
+        b.localGet(Local.addr).op(I64.extendU);
     }
-    if (width > 1)
-    {
-        // SEAM's bit, by the compare's 0 or 1.
-        entryOf(e, first).i32const(1).op(I32.shrU);
-        crossesFrame(e, width);
-        b.op(I32.and).op(I32.or);
-    }
-    maskEntry(e, first);
 }
 
 /** The end of `openWindow`'s branch.
@@ -3954,44 +4103,6 @@ function closeWindow(e, first, whole){
 function notClosedAlone(e, local){
     entryOf(e, local).i32const(FRAME_CHECK | FRAME_CLOSED | FRAME_OUT | FRAME_TRIMMED)
         .op(I32.and).i32const(FRAME_CHECK | FRAME_CLOSED).op(I32.ne);
-}
-
-/**
- * Pushes whether a closed page lies under a `width`-byte window at `addr` in a frame whose
- * entry `first` holds (0 without CHECK). A page found open stays known open (`openPage`,
- * plus one) until the run leaves or a call comes back (`loadState`), so a loop's turns in
- * it load no flags. The program closes a page in a host call, which the run leaves for;
- * another executor's close is found at this one's next slice, as a frame it remaps is.
- *
- * @param {E} e @param {number} first @param {number} width @param {boolean | number} whole
- */
-function closedUnder(e, first, width, whole){
-    const { b } = e;
-    const low = e.lazyLocal(ValType.i32, 'pageLow');
-    const high = e.lazyLocal(ValType.i32, 'pageHigh');
-    const open = e.lazyLocal(ValType.i32, 'openPage');
-    const shut = e.lazyLocal(ValType.i32, 'pagesShut');
-    const table = pageFlagsAt(e.layout);
-    entryOf(e, first).i32const(FRAME_CHECK).op(I32.and);
-    b.if(ValType.i32);
-    pageIndex(e, 0, whole);
-    b.localTee(low);
-    pageIndex(e, width - 1, whole);
-    b.localTee(high).op(I32.ne);
-    b.localGet(low).i32const(1).op(I32.add).localGet(open).op(I32.ne).op(I32.or);
-    b.if(ValType.i32);
-    b.localGet(low);
-    loadFlags(e, table, 'i32_8u');
-    b.localGet(high);
-    loadFlags(e, table, 'i32_8u').op(I32.or).i32const(e.context.shut).op(I32.and)
-        .localTee(shut);
-    b.op(I32.eqz).localGet(low).localGet(high).op(I32.eq).op(I32.and);
-    b.if(EMPTY);
-    b.localGet(low).i32const(1).op(I32.add).localSet(open);
-    b.end();
-    b.localGet(shut);
-    b.else().i32const(0).end();
-    b.else().i32const(0).end();
 }
 
 /**
@@ -4127,6 +4238,17 @@ export function inFrame(e, pointer, emit){
     }
 }
 
+/** `placedAddress` of an address in the frame `takeFrame` took for `pointer`.
+ * @param {E} e @param {number} pointer */
+export function placedIn(e, pointer){
+    if (e.frames !== null)
+    {
+        e.frames.armed = e.frameDelta(pointer);
+    }
+    placedAddress(e);
+    unarm(e);
+}
+
 /**
  * The end of the addresses the code may fix a read at: every 32-bit one where the frame
  * table and the page flags answer for each, the RAM's end where the memory is the RAM.
@@ -4179,7 +4301,7 @@ export function leadOf(e, to, from){
         b.localGet(pointer);
         if (e.frames !== null)
         {
-            inFrame(e, pointer, ()=>placedAddress(e));
+            placedIn(e, pointer);
         }
     }
     if (e.frames !== null && e.layout.address === 'i64')
@@ -4219,6 +4341,11 @@ export function armStack(e){
     }
 }
 
+/** The guest page an address the code fixes lies on: a RIP-relative address of a code block past
+ * 4 GiB names a frame past 65 535. @param {E} e @param {number} at */
+const pageAt = (e, at)=>(e.space !== null ? Math.floor(at / 4096) & spacePagesMask(e.layout)
+    : Math.floor(at / 4096));
+
 /**
  * The next access is of `size` bytes at `address`, which the code fixes: it
  * adds its frame's delta, loaded where the registers are (`fixedFrameDelta`),
@@ -4230,11 +4357,8 @@ export function armFixed(e, address, size){
     if (!(e.frameFallback & 2) && e.frames !== null && e.frames.armed < 0
         && (address & 0xffff) <= 0x10000 - size)
     {
-        // A RIP-relative address of a code block past 4 GiB names a frame past 65 535.
-        const page = (/** @type {number} */ at)=>(e.space !== null
-            ? Math.floor(at / 4096) & spacePagesMask(e.layout) : Math.floor(at / 4096));
         e.frames.armed = e.fixedFrameDelta(Math.floor(address / 0x10000),
-            [page(address), page(address + size - 1)]);
+            pageAt(e, address), pageAt(e, address + size - 1));
     }
 }
 
@@ -4271,6 +4395,11 @@ export function fixedFrameMiss(e, local, pages){
     b.else().i32const(0).end();
 }
 
+/** How `checkAccess` tests a stack access: a dword's address, rsp's low half, the whole of it. */
+const STACK_32 = Object.freeze({ window: false, whole: false });
+const STACK_LOW = Object.freeze({ window: false, whole: true });
+const STACK_WIDE = Object.freeze({ window: true, whole: true });
+
 /**
  * Sets `addr` to the stack pointer and checks a `size`-byte access there.
  *
@@ -4306,7 +4435,7 @@ export function stackAccess(e, size){
     }
     e.stackNext = true;
     // rsp's low half has no window to test.
-    checkAccess(e, size, { window: e.width.bits === 64 && !low, whole: e.width.bits === 64 });
+    checkAccess(e, size, e.width.bits !== 64 ? STACK_32 : low ? STACK_LOW : STACK_WIDE);
 }
 
 /**

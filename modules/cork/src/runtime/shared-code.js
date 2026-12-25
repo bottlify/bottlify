@@ -127,6 +127,16 @@ export function createSharedCode(memory, at, index, codeBase = 0){
     const marksOf = reader=>(written[reader] ??= new Int32Array(memory.buffer,
         at + MARKS_AT + reader * OWN_BYTES, TOP + 1));
     const own = marksOf(index);
+    /**
+     * By executor, the pages written alone, sixteen a place: what `Atomics.or` answers of a whole
+     * word is, its high bits set, an object in Chrome (24 bytes; node's small integers have 32
+     * bits, so no test here sees it).
+     * @type {Uint16Array[]}
+     */
+    const halves = [];
+    /** @param {number} reader */
+    const halvesOf = reader=>(halves[reader] ??= new Uint16Array(memory.buffer,
+        at + MARKS_AT + reader * OWN_BYTES + WRITTEN * 4, WORDS * 2));
     /** By executor, the pages it holds code on, a bit each. @type {Int32Array[]} */
     const holders = [];
     /** @param {number} reader */
@@ -222,15 +232,17 @@ export function createSharedCode(memory, at, index, codeBase = 0){
      * the looks that found some and the pages they found. */
     const counts = { stores: 0, marked: 0, looks: 0, pages: 0 };
     /**
-     * Marks pages, `bits` of the word `word` of them, among a reader's marks. That word is
+     * Marks pages, `bits` of the sixteen from `half` * 16, among a reader's marks. Their word is
      * changed always, never first looked at for the bits: the change is what puts this thread's
      * store before it, which else could still wait to land while the reader takes the bits and
      * reads the bytes before it. The levels above are set only where not set yet: the reader
      * takes them before the word.
-     * @param {Int32Array} reader @param {number} word @param {number} bits
+     * @param {number} other  the reader @param {number} half @param {number} bits
      */
-    const markWord = (reader, word, bits)=>{
-        const before = Atomics.or(reader, WRITTEN + word, bits);
+    const markHalf = (other, half, bits)=>{
+        const before = Atomics.or(halvesOf(other), half, bits);
+        const reader = marksOf(other);
+        const word = half >>> 1;
         raise(reader, WORDS + (word >>> 5), 1 << (word & 31));
         raise(reader, GROUPS + (word >>> 10), 1 << (word >>> 5 & 31));
         raise(reader, TOP, 1 << (word >>> 10));
@@ -421,17 +433,19 @@ export function createSharedCode(memory, at, index, codeBase = 0){
             for (let others = Atomics.load(head, READERS) & ~bit; others !== 0;
                 others &= others - 1)
             {
-                const reader = marksOf(lowest(others));
-                for (let word = first >>> 5; word <= last >>> 5; word++)
+                const reader = lowest(others);
+                for (let half = first >>> 4; half <= last >>> 4; half++)
                 {
-                    const from = word === first >>> 5 ? first & 31 : 0;
-                    const to = word === last >>> 5 ? last & 31 : 31;
-                    const bits = -1 >>> 31 - (to - from) << from;
-                    const before = markWord(reader, word, bits);
+                    const from = half === first >>> 4 ? first & 15 : 0;
+                    const to = half === last >>> 4 ? last & 15 : 15;
+                    const bits = 0xffff >>> 15 - (to - from) << from;
+                    const before = markHalf(reader, half, bits);
                     counts.marked += (before & bits) === bits ? 0 : 1;
                 }
             }
         },
+        /** Whether pages were written since this executor last looked (`take`). */
+        waits: ()=>Atomics.load(own, TOP) !== 0,
         /**
          * The pages written since this executor last looked, each handed to `apply`, which drops
          * what was made of its bytes. Every level is taken before the one below it, and a page's

@@ -247,7 +247,7 @@ function runAt(state, cache){
 export function interpret(state, maxInstructions = 1, options = {}){
     const { shouldStop, onStep, force, entered, asked } = options;
     const before = state.retired;
-    const end = before + maxInstructions;
+    state.until = before + maxInstructions;
     const { memory } = state;
     // A growing memory may have grown since the last run (`fit`).
     /** @type {any} */ (memory).fit?.();
@@ -265,7 +265,7 @@ export function interpret(state, maxInstructions = 1, options = {}){
     let running = null;
     try
     {
-        while (state.retired < end && !state.halted)
+        while (state.retired < state.until && !state.halted)
         {
             if (!unasked && shouldStop !== undefined && shouldStop())
             {
@@ -292,7 +292,7 @@ export function interpret(state, maxInstructions = 1, options = {}){
             // that made it, so what follows is decoded again as written.
             memory.watch?.(run.start, run.start + run.bytes.length);
             const { starts, nexts, steps } = run;
-            for (let i = 0; state.retired < end; i++)
+            for (let i = 0; state.retired < state.until; i++)
             {
                 if (i === run.count)
                 {
@@ -1198,6 +1198,10 @@ class BlockState {
         this.x87Shadow = new BigInt64Array(8);
         this.halted = false;
         this.retired = 0;
+        /** The count of retired at which the run's budget is spent, and the work charged to
+         * budgets past what retired (`chargeWork` in `ir.js`), all told. */
+        this.until = Infinity;
+        this.work = 0;
         /** @type {number[]} */
         this.trapped = [];
         this.stepping = false;

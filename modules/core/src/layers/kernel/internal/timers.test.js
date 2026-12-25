@@ -143,7 +143,7 @@ test('a cancelled timer leaves its waiters parked and the clock idle', ()=>{
 
     assert.equal(h.sched.nextDeadline(), null, 'nothing is waiting on time any more');
     assert.deepEqual(h.sched.runOnce(), { ran: null, instructions: 0, switched: false,
-        elsewhere: false, rung: undefined });
+        elsewhere: false, worked: 0, rung: undefined });
     assert.equal(a.state, 'blocked', 'the waiter is still parked');
     assert.equal(timer.signalled, false, 'and cancelling did not signal it');
 });

@@ -1259,6 +1259,7 @@ export function createCpuModule(){
                         // an image mapped from a file is read where it lies there.
                         pageFile: cache.pageFile, onLoss: loss,
                         onRunLeft: (/** @type {string} */ detail)=>log.warn('cpu', detail),
+                        onStacksTested: (/** @type {string} */ detail)=>log.warn('cpu', detail),
                         onStands: (/** @type {string} */ detail)=>log.warn('cpu', detail),
                         onSpace: config?.outlived?.space,
                         whileOutside: config?.whileOutside,
@@ -2087,6 +2088,9 @@ export function createCpuModule(){
                     state.lastFault ??= fault;
                 },
 
+                /** The work the last slice did past the instructions it retired. */
+                sliceWork: ()=>state.host?.sliceWork() ?? 0,
+
                 /**
                  * Runs at most `maxInstructions` and reports how many were retired.
                  *
@@ -2110,7 +2114,8 @@ export function createCpuModule(){
                     catch (e){
                         // A range error the slice could not get past: the host's
                         // stack spent -- translated code's calls nest on it
-                        // (`callDepth`) -- or memory refused. Nothing the program
+                        // (`callDepth`), and `f(...list)` of a long list is told so too -- or
+                        // memory refused. Nothing the program
                         // did faulted, so it is not offered a handler: the run
                         // stops as on a double fault, at the eip the machine holds.
                         if (!(e instanceof RangeError))
@@ -2401,9 +2406,14 @@ export function createCpuModule(){
                     {
                         return;
                     }
-                    state.host?.nameStack?.(
-                        new DataView(block.buffer, block.byteOffset, block.byteLength),
-                        layout, low, high);
+                    state.host?.nameStack?.(low, high,
+                        new DataView(block.buffer, block.byteOffset, block.byteLength), layout);
+                },
+
+                /** The running thread's own, where it moves to another: a fiber's.
+                 * @param {number} low @param {number} high */
+                nameStack(low, high){
+                    state.host?.nameStack?.(low, high);
                 },
 
                 /**

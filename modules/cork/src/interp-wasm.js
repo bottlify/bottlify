@@ -33,6 +33,7 @@
  */
 
 import { bufferReaching } from '@bottlify/cellar';
+import { CallStack } from './emit/calls.js';
 import { eflagsOf } from './emit/flags.js';
 import { atan2 } from './host-math.js';
 import { Tables, codeRangesAt, mmuAt, pageFlagsAt, stateBlockSize } from './runtime/layout.js';
@@ -59,8 +60,11 @@ export const WasmExit = Object.freeze({
     ENTRY: 8,
 });
 
-/** Hot-count slots: a byte for every four bytes of the first sixteen megabytes, wrapping. */
-export const HOT_SLOTS = 1 << 22;
+/** Hot-count slots: a byte for every four bytes of four megabytes of code, wrapping there. A
+ * game's level uses some 40 to 130 thousand (Doom 3's demo, System Shock's), 2 % of the one's
+ * starts and 8 % of the other's sharing a slot: that such a one ran, which forming goes by
+ * (`seenWith`), may be the word of code four megabytes away. */
+export const HOT_SLOTS = 1 << 20;
 /** Starts the ring of recent ones holds. */
 const RING_STARTS = 256;
 /** Bytes the tier keeps past the tables: the counts, the ring, the ring's next index and
@@ -279,7 +283,7 @@ export function createWasmInterpreter({ memory, layout, area, statics, hotThresh
         exports.configureFloat(place(layout.x87), place(layout.x87Top), place(layout.x87Empty),
             place(layout.x87Control), place(layout.x87Status), precise ? 1 : 0, place(layout.xmm),
             place(layout.mxcsr));
-        exports.configureEntry(place(layout.counter));
+        exports.configureEntry(place(layout.counter), place(layout.regs + CallStack.WORK));
         // Zero is no place: the block's first word is a register, never the marks.
         exports.configureExact(place(layout.x87Exact ?? 0));
         exports.configureAtomic(atomic ? 1 : 0);

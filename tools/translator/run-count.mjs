@@ -151,7 +151,9 @@ const inner = async(root, name, bits, warm, iters, space, hot)=>{
     // The root's own Cellar: its host opens the memory as the Cellar it was built on.
     const { createMemory } = await import(
         `${root}/node_modules/@bottlify/cellar/src/index.js`);
-    const run = await createMemory({ memory: { hot: hot * 2 ** 30 } });
+    // With a window, as the product's, a space lies in one run and its code is flat over it.
+    const run = await createMemory({ memory: { hot: hot * 2 ** 30,
+        ...space > 0 && hot <= 2 ? { window: 2 ** 31 } : {} } });
     const account = `${root}/modules/core/src/layers/cache/account.js`;
     const budget = existsSync(account)
         ? { memoryBudget: (await import(account)).createRunAccount(run) } : {};

@@ -35,6 +35,7 @@ import { decode, MODE_64 } from './decode/decoder.js';
 import { ARITH_FLAGS } from './decode/table.js';
 import { CRT_DICTIONARY } from './crt-dictionary.js';
 import { FNV_OFFSET, FNV_PRIME, POSITION_OFFSET } from './hash.js';
+import { flagWordOf } from './decode/flag-word.js';
 
 /**
  * @typedef {Object} RuntimeHelper
@@ -70,6 +71,9 @@ import { FNV_OFFSET, FNV_PRIME, POSITION_OFFSET } from './hash.js';
  * @property {boolean} [precise]  formed only while the x87's precision control is double
  *     or extended: the function computes at it, single precision rounding its result
  */
+
+/** A C function's call leaves no arithmetic flag's value. */
+const LEFT_UNDEFINED = flagWordOf({ r: 0, w: 0, u: ARITH_FLAGS });
 
 /**
  * What a C runtime function a call is formed as does (`emit/crt.js`):
@@ -562,7 +566,7 @@ export function helperInstructions(helper, call, target, read){
         out.push({
             eip: call.eip, length: body.length === 0 ? call.length : 0, op: 'crt',
             crt: helper.does, operands: [], size: call.size,
-            flagsRead: 0, flagsWritten: 0, flagsUndefined: ARITH_FLAGS, faults: 'none',
+            flags: LEFT_UNDEFINED, faults: 'none',
             memory: false, prefixes: call.prefixes, opcode: call.opcode, helper: named,
             ...out.length === 0 ? {} : { crtLead: out.length },
             ...helper.precise === true ? { crtPrecise: true } : {},

@@ -117,7 +117,8 @@ export const SETTINGS = {
         doc: 'Milliseconds of the runtime\'s own work (its translated instructions, a million a'
             + ' millisecond) with none of a module\'s functions entered (by the host\'s loop or a'
             + ' tail call from another module) before it is let go to the store, brought back'
-            + ' from it if asked for again (0: never). A runtime left idle ages nothing.' },
+            + ' from it if asked for again (0: never), then twice as long for each time. A'
+            + ' runtime left idle ages nothing.' },
     // A module the bound has no room for lets those gone longest without running
     // go until there is (`take` answers false where there is none).
     charge: { kind: 'host',
@@ -163,9 +164,9 @@ export const SETTINGS = {
     // false keeps every tail call inside its own instance, a transfer to a
     // region of another module leaving for this loop, which enters it. iOS
     // 27's JavaScriptCore faults on a tail call into another instance
-    // (WebKit bug 325447) and runs those inside one; with `dispatch` a
-    // module's own regions stay direct tail calls (the host decides,
-    // `withoutFaultingTailCalls` in core's tail-calls.js, applied where asked).
+    // (WebKit bug 325447) and runs those inside one. A guest call stays a wasm
+    // call into the other instance (`addGuestCall`), which `dispatch` would take
+    // away (`withoutFaultingTailCalls` in core's tail-calls.js, applied where asked).
     crossTailCalls: { kind: 'host', value: true,
         doc: 'HACK until iOS ships [WebKit PR #76671](https://github.com/WebKit/WebKit/pull/76671):'
             + ' `false` keeps every tail call inside its own instance, as iOS 27, which kills the'
@@ -179,8 +180,7 @@ export const SETTINGS = {
     // 57 % of the frame rate it had with neither when this one alone was on.
     dispatch: { kind: 'host', value: false,
         doc: 'Each module placed in a range of the table, a transfer inside it a direct tail'
-            + ' call: `withoutFaultingTailCalls` in the core gives it, with `crossTailCalls:'
-            + ' false`, where it is asked for.' },
+            + ' call.' },
     // With `callReturn`, how many wasm calls may wait at once, each the
     // frames of a region function on the host's stack; a deeper call
     // leaves for this loop (`callAndReturn` in emit/integer.js). A host
@@ -285,6 +285,15 @@ export const SETTINGS = {
         doc: 'Routines told by their whole code, each a name, an operation and its bytes, and'
             + ' formed as that operation beside the dictionary: Bottlify\'s own C runtime'
             + ' routines, which the app hands it.' },
+    // Ever, and not within a while: a region that misses once a frame does so for good.
+    tableAfter: { kind: 'debug', value: 8,
+        doc: 'Accesses off the space\'s one run a flat region leaves for, before it is formed'
+            + ' again reading the frame table (0: never).' },
+    // A window of `enteredMs` at 430 million instructions a second.
+    tableWait: { kind: 'debug', value: 2 ** 33,
+        doc: 'Instructions of translated code after which a running region that went to the frame'
+            + ' table is tried flat again, its pages home by then or not; four times as many after'
+            + ' each time it went back (0: it stays).' },
     formDepth: { kind: 'debug', value: FORM_DEPTH,
         doc: 'Levels of callees formed in that may keep direct calls of their own (0: leaves'
             + ' alone); 2 and 3 measured slower.' },
@@ -294,6 +303,11 @@ export const SETTINGS = {
     emptyCalls: { kind: 'debug', value: true,
         doc: '`false` enters a function that does nothing rather than returning from it in'
             + ' the transfer.' },
+    // From JavaScript a quadword is a bigint, and in Chrome a number past 30 bits an object too:
+    // four at every entry (`addDoorstep` in emit/helpers.js).
+    doorstep: { kind: 'debug', value: true,
+        doc: '`false` hands a region its registers from JavaScript rather than by a wasm function'
+            + ' that reads them.' },
     // Where the entry in the target's first slot is the one the transfer would
     // take at its first look, the transfer's hashing, probe and checks are not
     // run (`addGuestCall` in emit/calls.js).
@@ -344,9 +358,11 @@ export const SETTINGS = {
     regionRows: { kind: 'debug', value: false,
         doc: '`regionRows` in the diagnostics: every live region, what it holds and what forming it'
             + ' was told, so the regions of two executors can be compared. Megabytes for a game.' },
-    madeLog: { kind: 'debug', value: false,
+    madeLog: { kind: 'debug', value: /** @type {boolean | 'rows'} */ (false),
         doc: '`madeLog` in the diagnostics: the regions published, by the minute and by why each'
-            + ' was, and the addresses met most often under each reason (`made-log.js`).' },
+            + ' was, the twenty addresses met most often, and the wasm bytes made and dead, these'
+            + ' by what the regions died of (`made-log.js`). `"rows"`: each region made here with'
+            + ' its time as well, megabytes for a game.' },
     // So a profile holds a steady state and not the load.
     blockProfileFrom: { kind: 'debug', value: 0,
         doc: 'With `blockProfile`: seconds after the runtime is made at which the counts start'
@@ -375,6 +391,13 @@ export const SETTINGS = {
             + ' with it.' },
 
     // --- For tests ---
+    translateFirst: { kind: 'test', value: false,
+        doc: 'Code is translated before one instruction of it is interpreted, on the calling thread'
+            + ' and however slow, with no store: a short program judges the translator. Its reads'
+            + ' are tested from the start, a game\'s from its first fault on: `checkReads: null`'
+            + ' has that, and `false`, none ever tested, is no game\'s. What the translator'
+            + ' refuses is interpreted an instruction at a time, `interpretedFirst` in the'
+            + ' diagnostics by why. All a region reaches is in it, not only what ran.' },
     hotThreshold: { kind: 'test', value: undefined, shown: '64 (`createMachine`: 50)',
         doc: 'Jumps to a target before it is a candidate, 128 at most: past it no count'
             + ' of a byte reaches it.' },
@@ -382,6 +405,9 @@ export const SETTINGS = {
         doc: 'What the process keeps for a wasm module beside its bytes. Regions are cut out of'
             + ' a stored batch until the cuts, each with this, have cost its wasm; then the'
             + ' batch is taken whole.' },
+    cutStored: { kind: 'test', value: true,
+        doc: 'Regions are cut out of a stored batch while that is less than the batch; `false`'
+            + ' takes each batch whole.' },
     sharedWholeBytes: { kind: 'test', value: 10 << 20, shown: '10 MiB',
         doc: 'The largest stored module taken whole for a few of its regions because another'
             + ' executor of the process runs it so: the code is then one for both, where regions'
@@ -463,29 +489,39 @@ export const SETTINGS = {
     // but the engine thread instantiates each one whole -- 4096 regions of a
     // real title held it for 160 ms, 512 for 23 -- and a stall that long is a
     // frame lost and a sound mixer late.
-    relinkAfter: { kind: 'test', value: 16,
-        doc: 'Batch modules published before the running regions are gathered into large'
-            + ' ones (0: never).' },
+    // Sixteen batches as a game's load has them: Doom 3's 910 held 9 941 regions, eleven each.
+    // By modules, one region formed again or given back weighed as much as a batch.
+    relinkAfter: { kind: 'test', value: 160,
+        doc: 'Regions published before the running ones are gathered into large modules (0:'
+            + ' never); not one the run had let go of and its store gave back.' },
     // Gathering emits and compiles every region again: 71 % more work over the first
     // 215 million instructions of a program of 453 regions, for the same cost of an
     // instruction once settled. So only once the program has stopped reaching new code.
     relinkQuiet: { kind: 'test', value: 2 ** 30, shown: '2^30',
         doc: 'Instructions of translated code since the last batch module before the running'
             + ' regions are gathered.' },
+    relinkWait: { kind: 'test', value: 2 ** 32, shown: '2^32',
+        doc: 'Instructions of translated code a relink that has enough waits for such a quiet;'
+            + ' then it begins without one.' },
     // A region formed again, or that gave way to a larger one, leaves its function in the module,
     // and its machine code with it: some 15 % of what a run held.
     deadShare: { kind: 'test', value: 0.25,
         doc: 'The share of a gathered module\'s functions no region has any more from which on its'
             + ' other regions are gathered anew without them, the program quiet (0: never).' },
     relinkRegions: { kind: 'test', value: 512, doc: 'Regions in each gathered module.' },
+    // Forty of Doom 3's left no mark in its frames, and hot code in one module of 512 had won
+    // nothing over many (`mergeAfter` in negative-results.md).
+    relinkLive: { kind: 'test', value: 40,
+        doc: 'Regions the program runs in a module a relink builds, and so moved at once.' },
+    relinkPauseMs: { kind: 'test', value: 1000,
+        doc: 'Milliseconds between two such modules let in, where a worker translates.' },
     // A module is held or let go whole (`cacheBytes`), and one hot region in a
     // module of cold ones held them all.
     relinkCold: { kind: 'test', value: 128,
         doc: 'Regions in each module a relink builds of those no entry reached lately.' },
-    // Let go, they came back: of 11.8 MiB in Doom 3 the program had asked for 9.3 itself. And as
-    // a relink's first chunk goes out next, alone, what is entered then for the first time is
-    // interpreted till it is back.
-    relinkUnrun: { kind: 'test', value: true,
+    // Regions made ahead of a call that never came were moved from module to module by each
+    // relink: a third of the wasm CoD4 held in a fight, a tenth of Doom 3's.
+    relinkUnrun: { kind: 'test', value: false,
         doc: '`true` has a relink take along regions no entry ever reached; else they are let go'
             + ' to the store, which gives them back if one is asked for.' },
     summaries: { kind: 'test', value: true,
@@ -536,7 +572,7 @@ function valuesOf(table){
 }
 
 /** The defaults, made once: a runtime takes a copy of them under its host's keys. */
-const DEFAULTS = valuesOf(SETTINGS);
+export const DEFAULTS = valuesOf(SETTINGS);
 
 /**
  * The defaults that are an engine's own (`engine`). JavaScriptCore compiles a wasm function whole,
@@ -557,5 +593,9 @@ export function runtimeSettings(config){
     // A replacement for memcpy would hide the store's instruction.
     return { ...DEFAULTS, ...BY_ENGINE[config.engine ?? ''], ...config,
         ...(config.watchWrites?.length ? { helpers: false, looseStacks: false } : {}),
+        ...(config.translateFirst === true
+            // A read is untested until the interpreter meets a closed page: here it meets none.
+            ? { worker: false, workerUrl: undefined, store: null,
+                checkReads: config.checkReads === undefined ? true : config.checkReads } : {}),
         callDepth: config.callDepth ?? measuredCallDepth() };
 }

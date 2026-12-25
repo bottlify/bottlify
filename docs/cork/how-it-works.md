@@ -65,8 +65,11 @@ flowchart LR
 
 A translator takes one batch at a time. Its [record](../../modules/cork/src/runtime/batch-record.js)
 uses the worker's shared workspace before and after emission. The worker reads the request
-before taking any tables. The executor reads the answer before sending another batch.
+before taking any tables. The executor copies the answer out before sending another batch.
 Numbers that do not fit travel in the same order in the message. Text travels as a list.
+An answer has a [row](../../modules/cork/src/runtime/batch-rows.js) a region, laid out as a stored
+record's [words](../../modules/cork/src/runtime/record-words.js): publishing, a relink and the
+store read rows and records by the same functions, and make no object of a region on the way.
 The compiled module travels by handle. Its bytes, and the functions the worker hands over to
 keep, are written once into ranges of the run's memory that the executor lends the batch
 ([`batch-rooms.js`](../../modules/cork/src/runtime/batch-rooms.js)): compiled, hashed and given

@@ -8,7 +8,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createMemory } from '@bottlify/cellar';
 import { random } from '../testing/sequences.js';
-import { createEntries, nextSlot, slotOf } from './entries.js';
+import { bytesPerCall } from '../../../../tools/fixtures/allocation.mjs';
+import { ANY_TOP, createEntries, nextSlot, slotOf } from './entries.js';
 import { Tables } from './layout.js';
 
 const fn = ()=>0;
@@ -367,7 +368,7 @@ for (const where of ['spare pages', 'arrays of its own'])
                         one.heat++;
                         if (pick(2))
                         {
-                            assert.equal(entries.takeHeat(index), one.heat);
+                            assert.equal(entries.takeHeat([index]), one.heat);
                             one.heat = 0;
                         }
                         one.fn = fns[pick(20)];
@@ -485,4 +486,27 @@ test('a block of code with more entries than slots spills over others, and no se
         longest = Math.max(longest, there.looks, none.looks);
     }
     assert.ok(longest <= 40, `${longest} looks`);
+});
+
+test('an entry written into the hash and taken out makes no view of the memory', async()=>{
+    // Doom 3 made one an entry, 156 thousand in its first two minutes.
+    const memory = new WebAssembly.Memory({ initial: 32, maximum: 64 });
+    const entries = createEntries({ memory, hashBase: 65536, shift: 20 });
+    const code = /** @type {any} */ (()=>0);
+    for (let i = 0; i < 64; i++)
+    {
+        entries.add(0x400000 + i * 16, code, i, ANY_TOP, i, 0);
+    }
+    let at = 0;
+    const bytes = await bytesPerCall(()=>{
+        const slot = entries.add(0x400800 + (at++ & 63) * 16, code, 1, ANY_TOP, 9, 0);
+        entries.remove(slot);
+    });
+    assert.ok(bytes < 24, `${bytes} bytes an entry`);
+    // Grown, an unshared memory's old buffer is gone: what is written then is found.
+    memory.grow(4);
+    entries.add(0x600000, code, 7, ANY_TOP, 9, 0);
+    const words = new Uint32Array(memory.buffer, 65536, 4096 * Tables.HASH_SLOT / 4);
+    assert.ok(words.includes(0x600000));
+    entries.release();
 });

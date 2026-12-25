@@ -294,13 +294,16 @@ test('frame lines separate the current runs from backing over time', ()=>{
     assert.match(line, /faults: real 8, later 9, brought back 15, timed out 0, failed 2/);
     assert.ok(line.includes('host map/unmap by caller: heap 3/2'));
     assert.match(describeFrames(runs), /backing not measured/);
+    assert.match(line, /^frames: none has a home, code reads the frame table; 3 mapped/);
+    assert.match(describeFrames({ ...runs, home: 2 }), /^frames: at home 50.0 % of 4; 3 mapped/);
+    assert.match(describeFrames({ ...runs, home: 0 }), /^frames: at home 0.0 % of 4;/);
 });
 
 test('the line of a flat process\'s run says why it was left and how its frames lay then', ()=>{
     const runHomes = { strays: 3, kept: 0, pieces: 0, largest: [], homeWaits: 5,
         homeWaitUs: 7300, homeWaitMostUs: 2100, wentHome: 40 };
-    assert.equal(describeRun({ runHomes, runLeft: null }), 'its run kept; now 3 frames off their'
-        + ' homes, 0 of them for what others have there; 40 gone home before;'
+    assert.equal(describeRun({ runHomes, runLeft: null }), 'its run kept; now 3 frames off'
+        + ' homes of their own, 0 of them for what others have there; 40 gone home before;'
         + ' homes waited for 5 times, 7.3 ms in all, 2.1 at most');
     const line = describeRun({ runHomes, runLeft: { ...runHomes, strays: 328, kept: 167,
         pieces: 2, largest: [{ frame: 0x40, length: 118 }, { frame: 1, length: 49 }],
@@ -375,9 +378,22 @@ test('what two executors hold alike is told by module and by region', ()=>{
 test('what a run went on making is a line a minute, and what each reason met more than once', ()=>{
     assert.deepEqual(describeMade({ minutes: { 0: { new: { regions: 3, guest: 2048, stored: 1 },
         relinked: { regions: 2, guest: 0, stored: 0 } }, 4: { calls: { regions: 1, guest: 1024,
-        stored: 0 } } }, again: { new: [], calls: [['401000', 5], ['402000', 2]] } }),
+        stored: 0 } } }, often: [['401000', { new: 1, calls: 5 }],
+        ['402000', { calls: 2 }]],
+    wasm: { made: 3 << 20, dead: 2 << 20, minutes: { 0: { made: 3 << 20, dead: 2 << 20 } },
+        deaths: { written: { regions: 1, bytes: 0, never: 0, neverBytes: 0, alongBytes: 0,
+            againBytes: 0 },
+        moved: { regions: 4, bytes: 2 << 20, never: 1, neverBytes: 1 << 20,
+            alongBytes: 1 << 19, againBytes: 1 << 20 } } } }),
     ['minute 0: new 3 (2 KB of code), 1 of them stored; relinked 2',
-        'minute 4: calls 1 (1 KB of code)', 'most often calls: 401000 x5, 402000 x2']);
+        'minute 4: calls 1 (1 KB of code)', 'often at 401000: calls x5, new x1',
+        'often at 402000: calls x2',
+        'wasm made 3.0 MiB, of it alive 1.0: 3.00 made to one alive',
+        'wasm of minute 0: made 3.0 MiB, dead 2.0',
+        'died, moved: 4 regions, 2.0 MiB; never entered 1, 1.0 MiB; not asked for 0.5; moved '
+            + 'before 1.0',
+        'died, written: 1 regions, 0.0 MiB; never entered 0, 0.0 MiB; not asked for 0.0; moved '
+            + 'before 0.0']);
 });
 
 test('the held regions are told by why they were made, those never entered first', ()=>{

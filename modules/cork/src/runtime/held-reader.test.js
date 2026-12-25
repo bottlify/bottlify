@@ -15,11 +15,12 @@ import assert from 'node:assert/strict';
 import { createMemory } from '@bottlify/cellar';
 import { random } from '../testing/sequences.js';
 import { ANY_TOP, createEntries } from './entries.js';
-import { createHeldReader, heldTables } from './held-reader.js';
+import { createHeldReader, heldTables, sameTables } from './held-reader.js';
 import { PAGE_WORDS } from './paged-words.js';
 import { NO_FACTS, createRegionFacts } from './region-facts.js';
 import { SUMMARY_PARTS } from './summary.js';
 import { SHARED } from './region-words.js';
+import { builtWords } from '../testing/built-words.fixture.js';
 
 const fn = ()=>0;
 
@@ -54,7 +55,8 @@ async function tables(seed){
         const summary = new Uint32Array(SUMMARY_PARTS + 2 * blocks.length);
         summary[0] = blocks.length;
         summary.set(blocks.flat(), SUMMARY_PARTS);
-        const held = { facts: facts.put(/** @type {any} */ (summary), [], []) };
+        const held = { facts: facts.put(/** @type {any} */ (summary),
+            builtWords({}), 0) };
         const top = next(3) === 0 ? next(8) : ANY_TOP;
         const slots = blocks.filter(([start])=>entries.entryOf(start, top) < 0)
             .map(([start], i)=>entries.add(start, fn, i, top));
@@ -130,4 +132,21 @@ test('a reader over tables that hold anything answers, and comes back', async()=
             }
         }
     }
+});
+
+test('the tables\' places are told again once one of them grew, and not before', async()=>{
+    const { run, entries, facts, step } = await tables(4);
+    let held = heldTables(entries, facts, run.memory.buffer);
+    let told = 0;
+    for (let k = 0; k < 20000; k++)
+    {
+        step();
+        const now = heldTables(entries, facts, run.memory.buffer);
+        const same = JSON.stringify([now.keyMask, now.keys, now.rows, now.facts])
+            === JSON.stringify([held.keyMask, held.keys, held.rows, held.facts]);
+        assert.equal(sameTables(held, entries, facts), same, `step ${k}`);
+        told += same ? 0 : 1;
+        held = now;
+    }
+    assert.ok(told > 0, 'no table grew');
 });

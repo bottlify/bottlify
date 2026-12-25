@@ -4127,6 +4127,7 @@ export function createWin32Module(){
                         allocate: bytes=>heap.allocate(bytes),
                         free: address=>heap.free(address),
                         allocateStack: asked=>kernel.allocateStack(asked) ?? null,
+                        nameStack: (low, high)=>kernel.nameStack(low, high),
                         releaseStack: stack=>kernel.releaseStack(stack),
                         threadReturn: ()=>threadReturnAddress(),
                         exitThread: code=>libraries['KERNEL32.dll'].ExitThread.handler([code]),

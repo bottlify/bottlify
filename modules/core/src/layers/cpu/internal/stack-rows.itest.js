@@ -74,7 +74,7 @@ async function run(bits, order, cork){
     const block = h.block();
     const view = new DataView(block.buffer, block.byteOffset, block.byteLength);
     const layout = h.blockLayout();
-    h.nameStack(view, layout, LOW, HIGH);
+    h.nameStack(LOW, HIGH, view, layout);
     const named = [view.getUint32(/** @type {number} */ (layout.stackLo), true),
         view.getUint32(/** @type {number} */ (layout.stackHi), true)];
     h.writeReg32('eip', CODE);

@@ -88,7 +88,7 @@ test('the exception flags are not raised: ZE, IE and UE, with the same values', 
     assert.equal(r.fast.u32(DATA + 8), 0x00080000);
 });
 
-test('a signalling NaN loads without IE; an m32 is quieted by the conversion, an m64 kept', ()=>{
+test('a signalling NaN loads without IE, and is quiet as it is stored', ()=>{
     // fld dword [DATA]; fstp qword [DATA+8]; fld qword [DATA+16]; fstp qword [DATA+24]
     const r = both([0xd9, 0x05, ...at(DATA), 0xdd, 0x1d, ...at(DATA + 8),
         0xdd, 0x05, ...at(DATA + 16), 0xdd, 0x1d, ...at(DATA + 24)],
@@ -97,8 +97,8 @@ test('a signalling NaN loads without IE; an m32 is quieted by the conversion, an
     assert.equal(r.precise.status() & 1, 1, 'precise: IE');
     assert.equal(r.fast.status() & 0x3f, 0, 'fast: no IE');
     assert.equal(r.fast.u64(DATA + 8), r.precise.u64(DATA + 8), 'm32: quiet either way');
-    assert.equal(r.precise.u64(DATA + 24), 0x7ff8000000000001n, 'precise: m64 quieted');
-    assert.equal(r.fast.u64(DATA + 24), 0x7ff0000000000001n, 'fast: m64 as it was');
+    assert.equal(r.precise.u64(DATA + 24), 0x7ff8000000000001n, 'm64');
+    assert.equal(r.fast.u64(DATA + 24), 0x7ff8000000000001n, 'm64, fast');
 });
 
 test('C0, C2 and C3 of every compare are exact; IE and C1 are not kept', ()=>{

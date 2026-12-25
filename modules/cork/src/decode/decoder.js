@@ -31,6 +31,7 @@ import {
     ByMod, CONDITIONS, DF, Group, I, ONE_BYTE, Prefixed, SYS, THREE_BYTE_38, THREE_BYTE_3A,
     TWO_BYTE, X87,
 } from './table.js';
+import { flagWordOf } from './flag-word.js';
 
 /** The longest an instruction may be; the processor faults past it. */
 const MAX_LENGTH = 15;
@@ -74,9 +75,7 @@ const SEGMENTS = Object.freeze(['es', 'cs', 'ss', 'ds', 'fs', 'gs']);
  * @property {string} op
  * @property {Operand[]} operands
  * @property {number} size          the main operand size after prefixes: 1, 2, 4 (8/16 for SIMD)
- * @property {number} flagsRead
- * @property {number} flagsWritten
- * @property {number} flagsUndefined
+ * @property {number} flags         what it does to the flags (`flag-word.js`)
  * @property {'none' | 'divide' | 'invalid' | 'trap' | 'halt'} faults
  * @property {boolean} memory       whether any operand is a memory operand
  * @property {{ lock: boolean, rep: boolean, repne: boolean, segment: number, operand: boolean,
@@ -171,11 +170,11 @@ const CMPXCHG16B = I('cmpxchg16b', 'Mdq', 'cmpxchg8b');
 
 /**
  * What a table entry's forms need, worked out once an entry: whether they take
- * a modrm byte, and each form's size letters, x87 memory size and whether it
- * names a fixed register (AL, DX, ES...) -- the string work the operand loop
- * would otherwise do for every instruction.
+ * a modrm byte, what it does to the flags (`flag-word.js`), and each form's size
+ * letters, x87 memory size and whether it names a fixed register (AL, DX, ES...),
+ * the string work the operand loop would otherwise do for every instruction.
  *
- * @typedef {{ needsModrm: boolean, string: boolean,
+ * @typedef {{ needsModrm: boolean, string: boolean, flags: number,
  *     forms: { form: string, first: string, letter: string, x87: number, fixed: boolean }[] }} Plan
  * @type {WeakMap<object, Plan>}
  */
@@ -191,8 +190,10 @@ function planOf(entry){
         const needsModrm = entry.forms.some(form=>
             /^(E[a-z]?$|G[a-z]$|M[a-z]*$|Q[a-z]$|W[a-z]+$|U[a-z]+$|N[a-z]$|V[a-z]+$|P[a-z]$|Sw$|STi$)/
                 .test(form) || /^m\d/.test(form));
+        const string = isString(entry.op);
+        const { r, w, u } = entry.flags;
         plan = {
-            needsModrm, string: isString(entry.op),
+            needsModrm, string, flags: flagWordOf({ r: string ? r | DF : r, w, u }),
             forms: entry.forms.map(form=>({ form, first: form[0], letter: form.slice(1),
                 x87: x87Size(form), fixed: /^[A-Z][A-Z]$|^eAX$|^1$|^Xlat$|^E[ACD]X$|^XMM0$/.test(form) })),
         };
@@ -303,7 +304,7 @@ function decodeInto(read, eip, mode, slot){
 class DecodeSlot {
     /** @type {Instruction} */
     instruction = { eip: 0, length: 0, op: '', operands: [], size: 0,
-        flagsRead: 0, flagsWritten: 0, flagsUndefined: 0, faults: 'none',
+        flags: 0, faults: 'none',
         memory: false, prefixes: { lock: false, rep: false, repne: false, segment: -1,
             operand: false, address: false }, opcode: '', cc: undefined };
     /** @type {Operand | undefined} */
@@ -801,7 +802,7 @@ function decodeAt(eip){
         return refusal(eip, opcodeText, 'a load of CS');
     }
 
-    const flags = entry.flags;
+    const { flags } = plan;
     if (scratch !== undefined)
     {
         const one = scratch.instruction;
@@ -809,9 +810,7 @@ function decodeAt(eip){
         one.length = length;
         one.op = entry.op;
         one.size = mainSize || operandSize;
-        one.flagsRead = flags.r | (plan.string ? DF : 0);
-        one.flagsWritten = flags.w;
-        one.flagsUndefined = flags.u;
+        one.flags = flags;
         one.faults = entry.faults;
         one.memory = memory;
         one.prefixes = prefixesOf(lockPrefix, repPrefix, repnePrefix, segment, operandPrefix,
@@ -826,9 +825,7 @@ function decodeAt(eip){
         op: entry.op,
         operands,
         size: mainSize || operandSize,
-        flagsRead: flags.r | (plan.string ? DF : 0),
-        flagsWritten: flags.w,
-        flagsUndefined: flags.u,
+        flags,
         faults: entry.faults,
         memory,
         prefixes: prefixesOf(lockPrefix, repPrefix, repnePrefix, segment, operandPrefix,

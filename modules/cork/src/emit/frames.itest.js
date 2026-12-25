@@ -23,8 +23,9 @@ import { ModuleBuilder } from '../wasm/encoder.js';
 import { features } from '../wasm/features.js';
 import { formRegion } from '../region.js';
 import { MODE_64 } from '../decode/decoder.js';
-import { emitRegion, enterRegion, Exit, finishModule, mathImports, prepareModule }
-    from './region.js';
+import {
+    Exit, FrameFallback, emitRegion, enterRegion, finishModule, mathImports, prepareModule,
+} from './region.js';
 import { createTestMachine } from '../testing/machine.js';
 import { FIXED_FRAME_MISS, HELD, STACK_FRAME_MISS, registerValues, stackWindow } from './memory.js';
 import { closeTables, f64Table, openTables } from './workspace.js';
@@ -40,6 +41,7 @@ import { AREAS, CODE, POINTERS, REGISTERS, SPAN, STACK, STACK_RUN, le, generate 
     from '../testing/frame-programs.js';
 import { placeFrames, scrambleFrames, scrambleFramesMoving, writePlaced }
     from '../testing/frames.js';
+import { mapOf } from '../runtime/transfer-checks.js';
 
 /**
  * The program's run on a machine whose frames the table puts in `order`'s
@@ -176,7 +178,7 @@ function translatedRead(memory, layout, bits, pc, frameFallback = 0, trap, at = 
     { env: { memory } }).exports;
     const compiled = new WebAssembly.Instance(new WebAssembly.Module(builder.toBytes()),
         { env: { memory, ...helpers, ...mathImports(), rdtsc: ()=>0, trap: trap ?? (()=>0) } });
-    const label = new Map(unit.labels).get(at);
+    const label = mapOf(unit.labels).get(at);
     assert.notEqual(label, undefined);
     return ()=>enterRegion(/** @type {Function} */ (compiled.exports.region),
         /** @type {number} */ (label), 10, view, layout);
@@ -213,8 +215,9 @@ for (const bits of /** @type {const} */ ([32, 64]))
             const word = bits === 64 ? 8 : 4;
             for (const { name, code, before, stack, bulk } of OVER_THE_END)
             {
-                for (const entry of [FRAME_CHECK | FRAME_CLOSED, FRAME_SEAM,
-                    FRAME_CHECK | FRAME_CLOSED | FRAME_SEAM])
+                for (const [entry, closed] of [FRAME_CHECK | FRAME_CLOSED, FRAME_SEAM,
+                    FRAME_CHECK | FRAME_CLOSED | FRAME_SEAM].flatMap(bit=>[[bit, 0],
+                    [bit, FrameFallback.CLOSED]]))
                 {
                     const layout = ownLayout({ ramSize: 1 << 20, bits });
                     const memory = new WebAssembly.Memory({ initial: pagesFor(layout,
@@ -235,10 +238,13 @@ for (const bits of /** @type {const} */ ([32, 64]))
                     view.setUint32(mmuAt(layout) + 3 * 4, entry, true);
                     bytes[pageFlagsAt(layout) + 0x30] = entry & FRAME_CHECK
                         ? PageFlag.INACCESSIBLE : 0;
-                    const which = `${name}, entry ${entry}`;
+                    const which = `${name}, entry ${entry}, fallback ${closed}`;
                     // A stack here is no thread's own, whose run has one delta and no seam.
-                    const exit = translatedRead(memory, layout, bits, pc, stack ? 1 : 0)();
-                    const held = (entry & FRAME_SEAM) !== 0 && bulk !== true;
+                    const exit = translatedRead(memory, layout, bits, pc,
+                        (stack ? FrameFallback.STACK : 0) | closed)();
+                    // A region formed taking its frames to have no closed page leaves for one.
+                    const held = bulk !== true && ((entry & FRAME_SEAM) !== 0
+                        || closed === 0 && (entry & FRAME_CHECK) !== 0);
                     assert.equal(exit, held ? Exit.UNTRANSLATED | HELD << 8 : Exit.HALT, which);
                 }
             }
@@ -317,7 +323,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
             }
             else
             {
-                const enter = translatedRead(memory, layout, bits, pc);
+                const enter = translatedRead(memory, layout, bits, pc, FrameFallback.CLOSED);
                 const result = enter();
                 assert.equal(result & 0xff, Exit.HALT);
                 assert.equal(view.getUint32(layout.regs, true), 0x78);
@@ -385,9 +391,15 @@ for (const bits of /** @type {const} */ ([32, 64]))
                 }
                 else
                 {
-                    const exit = translatedRead(memory, layout, bits, pc)();
-                    assert.equal(exit & 0xff, Exit.FAULT);
-                    assert.equal(view.getUint32(layout.eip, true), pc + 5, 'at the read');
+                    // The interpreter faults it, or the region that asks what an entry has.
+                    for (const [fallback, kind] of [[0, Exit.UNTRANSLATED],
+                        [FrameFallback.CLOSED, Exit.FAULT]])
+                    {
+                        view.setUint32(layout.eip, pc, true);
+                        const exit = translatedRead(memory, layout, bits, pc, fallback)();
+                        assert.equal(exit & 0xff, kind);
+                        assert.equal(view.getUint32(layout.eip, true), pc + 5, 'at the read');
+                    }
                 }
                 assert.equal(view.getUint32(layout.regs, true), 0x1234, 'nothing read');
             });
@@ -535,7 +547,8 @@ for (const bits of /** @type {const} */ ([32, 64]))
         const miss = translatedRead(memory, layout, bits, pc)();
         assert.equal(miss >>> 8, FIXED_FRAME_MISS);
         assert.equal(view.getUint32(layout.eip, true), pc);
-        const fallback = translatedRead(memory, layout, bits, pc, 2);
+        const fallback = translatedRead(memory, layout, bits, pc,
+            FrameFallback.FIXED | FrameFallback.CLOSED);
         assert.equal(fallback() & 0xff, Exit.FAULT);
         assert.equal(view.getUint32(layout.eip, true), pc);
         assert.equal(view.getUint32(layout.regs, true), 0);
@@ -1088,7 +1101,7 @@ function sumRegion(bits, order, start, count, stride){
     const compiled = new WebAssembly.Instance(new WebAssembly.Module(builder.toBytes()),
         { env: { memory, ...helpers, ...mathImports(), rdtsc: ()=>0, trap: ()=>0 } });
     const exit = enterRegion(/** @type {Function} */ (compiled.exports.region),
-        /** @type {number} */ (new Map(unit.labels).get(pc)), 50_000_000, view, layout);
+        /** @type {number} */ (mapOf(unit.labels).get(pc)), 50_000_000, view, layout);
     return { exit: exit & 0xff, eax: view.getUint32(layout.regs, true),
         esi: view.getUint32(layout.regs + 6 * (bits / 8), true) };
 }

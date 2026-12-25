@@ -709,6 +709,10 @@ export function createKernelModule(){
                     return { base: slot.base, top: slot.base + slot.size, owner: slot.owner };
                 },
 
+                /** Names the stack the running thread goes on to, a fiber's.
+                 * @param {number} low @param {number} high */
+                nameStack: (low, high)=>cpu.nameStack(low, high),
+
                 /** @param {{ owner: { released: boolean } }} stack */
                 releaseStack(stack){
                     stack.owner.released = true;

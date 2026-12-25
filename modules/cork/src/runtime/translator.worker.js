@@ -13,12 +13,14 @@ import './last-words.js';
 import { createReader, openDoorbell, openWords } from '@bottlify/cellar';
 import { piecesOf } from './batch-rooms.js';
 import { batchWords, readRequest, transferOf, writeAnswer } from './batch-record.js';
+import { batchOf, sentAnswer } from './sent-places.js';
 import { placeWorkerWorkspace } from '../emit/workspace.js';
 import { moduleDigest, packRegion } from './cache.js';
 import { storedIn } from './stored-functions.js';
 import { framing } from './record-frame.js';
 import { relinkBatch } from './emit-built.js';
 import { formBatch } from './first-batch.js';
+import { readJobs, writeFirsts } from './first-rows.js';
 import { FIRST_CALL_BYTES, compileFunctions, firstCallsOf } from './compiled-ahead.js';
 import { cutWorth } from './cut-module.js';
 import { createScanJobs } from './scan-job.js';
@@ -147,6 +149,8 @@ function connection(send, loan = null){
     /** The workspace its runtime gave (`placeWorkerWorkspace`).
      * @type {{ memory: WebAssembly.Memory, at: number, bytes: number } | null} */
     let workspace = null;
+    /** Whether what lies in the run's memory crosses as its place there (`sent-places.js`). */
+    let placed = false;
     /** @type {{ posted: Int32Array, postedAt: number,
      *     bell: import('@bottlify/cellar').Doorbell } | null} */
     let doorbell = null;
@@ -171,18 +175,21 @@ function connection(send, loan = null){
      *     record: ReturnType<typeof import('./batch-record.js').writeRequest>,
      *     doorbell?: any, compile?: number, module?: WebAssembly.Module, ahead?: string[],
      *     cache?: import('@bottlify/cellar').SharedIndex, scan?: number, from?: StoredWanted,
-     *     first?: Omit<Parameters<typeof formBatch>[0], 'form' | 'maps'>, storeVersion?: number,
-     *     frames?: boolean, room?: Uint8Array[] | null,
+     *     first?: import('./state.js').FirstAsk['request'], storeVersion?: number,
+     *     frames?: boolean, placed?: boolean, room?: Uint8Array[] | null,
      *     workspace?: { memory: WebAssembly.Memory, at: number, bytes: number } | null,
-     *     stored?: import('@bottlify/cellar').SharedIndex | null }} data
+     *     stored?: import('@bottlify/cellar').SharedIndex | null }} told  as `batchOf` reads it
      */
-    return data=>{
+    return told=>{
+        const data = placed && workspace !== null && told.record !== undefined
+            ? batchOf(told, workspace.memory) : told;
         if (data?.ready === true)
         {
             const given = data.doorbell;
             // The range of the run's memory its runtime took for this worker's
             // translations: placed at each of its batches, as a lent worker serves others.
             workspace = data.workspace ?? null;
+            placed = data.placed === true;
             setup = data.setup;
             words = batchWords(workspace);
             job = progress ?? data.current;
@@ -246,8 +253,9 @@ function connection(send, loan = null){
                 keeper: { ownThread: false, reserve: ()=>false, raise: ()=>false,
                     raiseLater(){}, drop(){} } });
             const formed = data.first === undefined ? null
-                : formBatch({ ...data.first, form: setup.form, maps },
-                    index=>began(asked.jobs.length + index));
+                : formBatch({ ...data.first, jobs: readJobs(data.first.jobs, data.first.count),
+                    form: setup.form, maps },
+                index=>began(asked.jobs.length + index));
             const request = formed === null ? asked : withFormed(asked, formed);
             if (formed !== null)
             {
@@ -264,7 +272,7 @@ function connection(send, loan = null){
             // Of the regions it asked for, those that were formed again are fewer.
             const ahead = data.ahead !== undefined && compiled !== null && layout.placed === true
                 ? aheadHere(compiled, workspace.memory, layout, features,
-                    data.ahead.slice(0, batch.results.length)) : {};
+                    data.ahead.slice(0, batch.rows.count)) : {};
             // Those of its functions a first call would be felt of: the engine's thread asks for
             // each apart (`publishCompiled`), so what is small does not wait for them here.
             const waits = firstCallsOf(batch.bodies ?? [], ahead.compiledAhead === undefined
@@ -284,7 +292,8 @@ function connection(send, loan = null){
                     write(batch.framed = take(length));
                 }
             }
-            const record = writeAnswer(words, batch);
+            const record = placed ? sentAnswer(writeAnswer(words, batch))
+                : writeAnswer(words, batch);
             const busyMs = performance.now() - started;
             // The parts of `busyMs` the batch does not time itself (its emitting
             // and encoding are `emitMs` and `encodeMs`).
@@ -292,12 +301,12 @@ function connection(send, loan = null){
             const packMs = started + busyMs - packAt;
             send({ id, record, compiled, compileError, ...ahead, ...waits, busyMs, compileMs,
                 packMs, ...formed === null ? {}
-                    : { formed: { firsts: formed.firsts, stops: formed.stops } },
+                    : { formed: { rows: writeFirsts(formed.firsts), stops: formed.stops } },
                 made: { needed: room.needed, own: room.own } }, transferOf(batch));
             if (loan)
             {
                 loan.add(WORKED, Math.round(busyMs * 10));
-                loan.add(REGIONS, batch.results.length);
+                loan.add(REGIONS, batch.rows.count);
                 loan.store(BEGAN, 0);
             }
         }

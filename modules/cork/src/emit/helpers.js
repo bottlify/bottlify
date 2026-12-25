@@ -23,17 +23,20 @@
  * function of the region module that asks for it.
  */
 
-import { ValType, ModuleBuilder } from '../wasm/encoder.js';
+import { Body, ValType, ModuleBuilder } from '../wasm/encoder.js';
+import { helperMemory } from './bases.js';
 import { addMaterialiseHelper } from './flags.js';
 import {
     addBcdHelper, addF80Helpers, addInvalidHelper, addRemainderHelper, addRoundHelper,
 } from './x87.js';
-import { addCodeHitHelper, addSpanHitHelper, addWindowHitHelper } from './memory.js';
+import {
+    addCodeHitHelper, addFrameEntryHelper, addSpanHitHelper, addWindowHitHelper,
+} from './memory.js';
 
 /** The imported helper names, in the order a region module imports them. */
 export const HELPER_NAMES = Object.freeze([
     'materialise', 'f80ToF64', 'f64ToF80', 'round', 'codeHit', 'f64ToBcd', 'x87Invalid',
-    'remainder', 'spanHit', 'windowHit',
+    'remainder', 'spanHit', 'windowHit', 'frameEntry',
 ]);
 
 /**
@@ -54,10 +57,53 @@ function defineHelpers(m, layout, shared = false){
     const remainder = addRemainderHelper(m);
     const spanHit = addSpanHitHelper(m, codeHit, layout.space !== undefined);
     const windowHit = addWindowHitHelper(m, layout, spanHit);
+    const frameEntry = addFrameEntryHelper(m, layout);
     return {
         materialise, f80ToF64, f64ToF80, round, codeHit, f64ToBcd, x87Invalid, remainder,
-        spanHit, windowHit,
+        spanHit, windowHit, frameEntry,
     };
+}
+
+/**
+ * How a region is handed what its parameters carry past the label and the budget: the width its
+ * code is of, and where the process's range lies, for one that carries it (`Width.range`).
+ * @typedef {{ width: import('./width.js').Width, range?: number | bigint }} Entry
+ */
+
+/**
+ * `enter(label, budget, index)`: the region function at `index` of the table, handed the
+ * registers a transfer carries as the state block has them. From JavaScript each number past
+ * 30 bits is an object in Chrome, and each quadword a bigint, at every entry (`enterRegion`).
+ *
+ * @param {ModuleBuilder} m
+ * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
+ * @param {Entry} entry
+ */
+function addDoorstep(m, layout, { width: { carried, regType, slot }, range }){
+    const i32 = ValType.i32;
+    const load = regType === ValType.i64 ? 'i64' : 'i32';
+    const region = m.type({ params: [i32, i32, ...carried.map(()=>regType),
+        ...range === undefined ? [] : [typeof range === 'bigint' ? ValType.i64 : i32]],
+    results: [i32] });
+    const b = new Body();
+    /** @type {number[]} */
+    const locals = [];
+    b.memory64 = helperMemory(layout, locals, 3);
+    b.localGet(0).localGet(1);
+    for (const register of carried)
+    {
+        b.i32const(0).loadAt(load, layout.regs + register * slot);
+    }
+    if (typeof range === 'bigint')
+    {
+        b.i64const(range);
+    }
+    else if (range !== undefined)
+    {
+        b.i32const(range | 0);
+    }
+    b.localGet(2).callIndirect(region);
+    return m.function(m.type({ params: [i32, i32, i32], results: [i32] }), locals, b);
 }
 
 /**
@@ -65,12 +111,18 @@ function defineHelpers(m, layout, shared = false){
  *
  * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
  * @param {{ shared?: boolean, maxPages?: number }} [memory]  how the memory is imported
+ * @param {Entry | null} [entry]  `enter` too (`addDoorstep`), over the regions' function table
  * @returns {Uint8Array}
  */
-export function buildHelpersModule(layout, memory = {}){
+export function buildHelpersModule(layout, memory = {}, entry = null){
     const m = new ModuleBuilder();
     m.importMemory('env', 'memory', { min: 1, max: memory.maxPages, shared: memory.shared,
         index64: layout.address === 'i64' });
+    if (entry !== null)
+    {
+        m.importTable('env', 'table', 0);
+        m.exportFunction('enter', addDoorstep(m, layout, entry));
+    }
     const helpers = defineHelpers(m, layout, memory.shared === true);
     for (const name of HELPER_NAMES)
     {
@@ -90,7 +142,7 @@ export function buildHelpersModule(layout, memory = {}){
  * @param {boolean} [memory64]  a memory64's: the x87 helpers' wasm address is i64
  * @returns {{ materialise: number, f80ToF64: number, f64ToF80: number,
  *     round: number, codeHit: number, f64ToBcd: number, x87Invalid: number,
- *     remainder: number, spanHit: number, windowHit: number }}
+ *     remainder: number, spanHit: number, windowHit: number, frameEntry: number }}
  */
 export function importHelpers(m, wide = false, space = false, memory64 = false){
     const i32 = ValType.i32;
@@ -118,8 +170,10 @@ export function importHelpers(m, wide = false, space = false, memory64 = false){
         m.type({ params: [guest, guest], results: [i32] }));
     const windowHit = m.importFunction('env', 'windowHit',
         m.type({ params: [guest, i32, i32, i32], results: [i32] }));
+    const frameEntry = m.importFunction('env', 'frameEntry',
+        m.type({ params: [guest, i32, place], results: [place] }));
     return {
         materialise, f80ToF64, f64ToF80, round, codeHit, f64ToBcd, x87Invalid, remainder,
-        spanHit, windowHit,
+        spanHit, windowHit, frameEntry,
     };
 }

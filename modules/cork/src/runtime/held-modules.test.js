@@ -147,7 +147,7 @@ test('a relink puts the regions entered lately in one module and the rest in sma
         const F = 0x3000;
         const m = machine({ leafCalls: false, dispatch: true, worker: true, callReturn: false,
             crossTailCalls: false, batchRegions: 2, maxBatchRegions: 2, relinkRegions: 8,
-            relinkCold: 2, relinkAfter: 4, mergeAfter: 0, relinkQuiet: 0 });
+            relinkCold: 2, relinkAfter: 8, mergeAfter: 0, relinkQuiet: 0 });
         try
         {
             m.write(LOOP, [0xb9, ...le32(1000), ...call(LOOP + 5, F), 0x49, 0x75, 0xf8, 0xf4]);
@@ -197,7 +197,7 @@ test('a relink puts the regions entered lately in one module and the rest in sma
 test('a relink keeps what ran lately apart from what did not, which then goes for being cold',
     async()=>{
         let now = 0;
-        const m = machine({ batchRegions: 2, maxBatchRegions: 2, relinkAfter: 3, relinkCold: 2,
+        const m = machine({ batchRegions: 2, maxBatchRegions: 2, relinkAfter: 5, relinkCold: 2,
             relinkQuiet: 1_000_000, enteredMs: 1000, coldMs: 2 }, ()=>now);
         const LOOP = 0x2000, OLD = [0x4000, 0x5000], LATE = [0x6000, 0x7000];
         // mov ecx, 50000; add eax, 1; sub ecx, 1; jnz; hlt
@@ -247,7 +247,7 @@ test('a gathered module with many functions no region has is built again without
         {
             const m = machine({ store: memoryTranslationStore(), worker: true, relinkUnrun: true,
                 batchRegions: 8, maxBatchRegions: 8, relinkAfter: 1, relinkQuiet: 0,
-                deadShare });
+                relinkPauseMs: 0, deadShare });
             try
             {
                 // mov eax, k; hlt, each on a page of its own.
@@ -346,7 +346,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
         test(`a relink separates load code from loops (load entries = ${visits}), ${bits}-bit`,
             async()=>{
                 // A short quiet period catches a single visit. A long one outlasts the load.
-                const m = machine({ batchRegions: 2, maxBatchRegions: 2, relinkAfter: 2,
+                const m = machine({ batchRegions: 2, maxBatchRegions: 2, relinkAfter: 4,
                     relinkQuiet: visits === 1 ? 200_000 : 1_500_000, coldMs: 1 }, undefined, bits);
                 const loops = [0x2000, 0x3000];
                 const load = [0x4000, 0x5000];
@@ -439,13 +439,14 @@ async function ceilingRun(seed, config){
 /** @type {[number, Record<string, boolean>][]} */
 const CEILING_RUNS = [[61, {}], [62, {}], [63, { callReturn: false }],
     [64, { dispatch: true, crossTailCalls: false }],
-    [65, { dispatch: true, crossTailCalls: false, callReturn: false }]];
+    [65, { dispatch: true, crossTailCalls: false, callReturn: false }],
+    [66, { crossTailCalls: false }]];
 for (const [seed, mode] of CEILING_RUNS)
 {
     test(`a program run under a ceiling a few modules high, its modules let go and brought back`
         + ` all the time, runs as it does without one (seed ${seed}, ${JSON.stringify(mode)})`,
     async t=>{
-        if (mode.dispatch && !probeFeatures().tailCalls)
+        if (mode.crossTailCalls === false && !probeFeatures().tailCalls)
         {
             t.skip(NO_TAIL_CALLS);
             return;
@@ -664,7 +665,7 @@ for (const [where, config] of RUNTIMES)
     test(`modules a relink replaced are collected: one generation lives (${where})`, async t=>{
         setFlagsFromString('--expose-gc');
         const gc = /** @type {() => void} */ (runInNewContext('gc'));
-        const m = machine({ ...config, batchRegions: 2, maxBatchRegions: 2, relinkAfter: 4,
+        const m = machine({ ...config, batchRegions: 2, maxBatchRegions: 2, relinkAfter: 8,
             relinkQuiet: 0, store: memoryTranslationStore(), bundleId: 'test' });
         // Its worker would keep the test's process alive past a failure.
         t.after(()=>m.runtime.flush());
@@ -834,8 +835,11 @@ test('every module let go is told to the host by its bytes (`letGo`), none twice
  * @param {number} [idleMs]  then the clock moved on so far with nothing run, the
  *     translator's turn given, and one frame more
  * @param {(m: ReturnType<typeof machine>) => void} [halfway]  called between two frames
+ * @param {number} [again]  the functions called once more after each so many frames
  */
-async function loadThenLoop(config, frames, budget = 200, idleMs = 0, halfway = undefined){
+async function loadThenLoop(config, frames, budget = 200, idleMs = 0, halfway = undefined,
+    again = Infinity)
+{
     let clock = 0;
     const DRIVER = 0x2000;
     const LOOP = 0x2800;
@@ -888,6 +892,11 @@ async function loadThenLoop(config, frames, budget = 200, idleMs = 0, halfway = 
             {
                 halfway?.(m);
             }
+            if (at % again === again - 1)
+            {
+                m.setReg(4, 0x80000);
+                await runToHalt(m, DRIVER, { turns: true, budget: 200 });
+            }
         }
         if (idleMs > 0)
         {
@@ -926,6 +935,16 @@ test('the modules of code the engine has not entered for `coldMs` are let go, th
     // 10 frames in, nothing has gone a whole age without an entry.
     const early = await loadThenLoop({ coldMs: 3 }, 10);
     assert.equal(early.d.evictedCold, 0);
+});
+
+test('code let go for its age that came back is kept longer, twice as long each time', async()=>{
+    // Called again after 4.8 ms of work: past the age of 3, and within twice that.
+    const kept = await loadThenLoop({ coldMs: 0 }, 400, 200, 0, undefined, 40);
+    const swept = await loadThenLoop({ coldMs: 3 }, 400, 200, 0, undefined, 40);
+    assert.deepEqual(swept.state, kept.state);
+    assert.equal(swept.d.evictedCold, 5, 'each let go the once');
+    assert.equal(swept.d.returns.regions, 5);
+    assert.equal(swept.loaded, 4);
 });
 
 test('every module let go at once comes back from the store, and the program runs as before',

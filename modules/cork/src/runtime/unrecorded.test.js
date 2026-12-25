@@ -21,7 +21,7 @@ import { formRegion, hashRegion, instructionCount, keptRecords, markAt, recorded
     startAt, withRecords } from '../region.js';
 import { CODE, POOL, bodyOf, preambleOf, programBytes, random } from '../testing/sequences.js';
 import { nested, pool } from '../testing/long-machine.js';
-import { regionOfSummary, summaryOf, usesX87 } from './summary.js';
+import { regionOfSummary, sourcesOf, summaryOf, usesX87 } from './summary.js';
 import { hashOfSummary, listsOfBlocks, listsOfWords } from '../testing/summary-lists.js';
 import { packRegion, unpackRegion } from './cache.js';
 import { NO_FACTS } from './region-facts.js';
@@ -31,6 +31,7 @@ import { emitBatch, relinkJob } from './emit-built.js';
 import { ownLayout } from './layout.js';
 import { features } from '../wasm/features.js';
 import { stopsOf } from './translated-once.js';
+import { resultsOf } from '../testing/batch-results.fixture.js';
 
 const IMAGE_BASE = 0x401000;
 const REGIONS = 40;
@@ -172,10 +173,7 @@ function standing(full, top, read, form){
         shape: { hash: full.hash, summary: summaryOf(full, top) } }));
     return /** @type {Region} */ (regionOfSummary(full.entry, full.hash,
         /** @type {import('./summary.js').RegionSummary} */ (record?.shape?.summary), {
-            read,
-            bytesOf: (start, end)=>Uint8Array.from({ length: end - start },
-                (_, k)=>read(start + k)),
-            formable: ()=>true, form }));
+            read, formable: ()=>true, form }));
 }
 
 /**
@@ -190,17 +188,20 @@ function copied({ name, read, form }, entry){
     const lean = ()=>formRegion(read, entry, { ...form, records: false });
     // Not `refused`, which a record does not keep.
     const fields = (/** @type {Region} */ of)=>[of.entry, of.entries, of.bytes, of.hash,
-        of.tables ?? [], of.sources, of.stops, of.bases, of.mode,
+        of.tables ?? [], of.stops, of.bases, of.mode,
         ...[of.pages, of.reads, of.formable].map(pages=>[...pages ?? []].sort((a, b)=>a - b))];
     const again = recorded(standing(full, 0, read, lean));
     assert.deepEqual(again.blocks.map(block=>block.instructions),
         full.blocks.map(block=>block.instructions), `${where}: decoded otherwise`);
     assert.deepEqual(fields(again), fields(recorded(lean())), `${where}: copied otherwise`);
+    assert.deepEqual(sourcesOf(summaryOf(full, 0), (start, end)=>Uint8Array.from(
+        { length: end - start }, (_, k)=>read(start + k))), lean().sources,
+    `${where}: read otherwise`);
     const module = (/** @type {Region} */ region)=>emitBatch([{ region, entryTop: 0 }],
         form?.mode ? LAYOUT_64 : LAYOUT, FEATURES);
     const made = module(standing(full, 0, read, ()=>full));
     assert.deepEqual(made, module(full), `${where}: emitted otherwise`);
-    const [one] = made.results;
+    const [one] = resultsOf(made);
     return one.ok && Array.from(one.region.labels).some((at, i, all)=>
         i > 1 && i % 2 === 0 && at < all[i - 2]);
 }
@@ -235,7 +236,7 @@ function stored(full, top, read, where){
         assert.equal(hashOfSummary(summaryOf(full, top), bytes), hashRegion(bytes, full), where);
     }
     const job = (/** @type {Region} */ region)=>relinkJob(region, { entryTop: top }, {});
-    const lists = (/** @type {Region} */ of)=>[of.entries, job(of), of.sources, of.bytes,
+    const lists = (/** @type {Region} */ of)=>[of.entries, job(of), of.bytes,
         ...[of.pages, of.reads ?? []].map(pages=>[...pages].sort((a, b)=>a - b))];
     assert.deepEqual(lists(summed), lists(full),
         `${where}, top ${top}: stored, answered otherwise`);

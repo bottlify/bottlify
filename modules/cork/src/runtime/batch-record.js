@@ -227,69 +227,36 @@ export function readRequest(words, { count, end, tail, text, copies, ram }, form
         pages: ram ? undefined : copies.map(bytes=>[row.take(), bytes]) };
 }
 
-/** @param {Float64Array | null} words @param {Batch} batch */
+/**
+ * An answer as it goes to the engine's thread: its rows' words in the workspace where they fit,
+ * else in the message.
+ *
+ * @param {Float64Array | null} words @param {Batch} batch
+ */
 export function writeAnswer(words, batch){
-    const row = new RecordWords(words);
-    const { results, how, module, packed, framed, digest, options, emitMs, encodeMs } = batch;
-    const count = results.length;
-    // Each result has a string, a failure its message; diagnostics follow them.
-    /** @type {string[]} */
-    const text = new Array(count);
-    row.at = count;
-    for (let i = 0; i < count; i++)
+    const { rows, how, module, packed, framed, digest, options, emitMs, encodeMs } = batch;
+    const there = words !== null && rows.words.length <= 2 * words.length;
+    if (there)
     {
-        row.set(i, row.at);
-        const result = results[i];
-        row.put(result.ok ? 1 : 0);
-        if (!result.ok)
-        {
-            text[i] = result.message;
-            continue;
-        }
-        const r = result.region;
-        text[i] = r.exportName;
-        row.put(r.entryTop);
-        row.put(r.instructions);
-        row.put(r.x87RelaxedReads);
-        row.numbers(r.labels);
-        row.numbers(r.cut);
-        row.numbers(r.closed);
-        row.pairs(r.unsupported, text);
-        row.pairs(r.refusals, text);
-        row.pairs(r.relaxedReads, text);
-        if (r.privateLabels)
-        {
-            row.numbers(r.privateLabels);
-        }
+        wordsOver(words).set(rows.words);
     }
-    return { module, packed, framed, digest, options, emitMs, encodeMs, count, text, how,
-        tail: row.tail, end: row.at };
+    return { ...how ? { how } : {}, module, packed, framed, digest, options, emitMs, encodeMs,
+        rows: { ...rows, words: there ? null : rows.words }, length: rows.words.length };
 }
 
-/** @param {Float64Array | null} words @param {ReturnType<typeof writeAnswer>} record
- * @returns {Batch} */
-export function readAnswer(words, { count, end, text, how, tail, module, packed, framed, digest,
-    options, emitMs, encodeMs })
-{
-    const row = new RecordWords(words, tail);
-    /** @type {Batch['results']} */
-    const results = new Array(count);
-    for (let i = 0; i < count; i++)
-    {
-        row.at = row.get(i);
-        const limit = i + 1 < count ? row.get(i + 1) : end;
-        results[i] = row.take() === 0 ? { ok: false, message: text[i] }
-            : { ok: true, region: { exportName: text[i], entryTop: row.take(),
-                instructions: row.take(), x87RelaxedReads: row.take(),
-                labels: row.readNumbers() ?? empty,
-                cut: row.readNumbers() ?? empty, closed: row.readNumbers() ?? empty,
-                unsupported: row.readPairs(text) ?? empty,
-                refusals: row.readPairs(text) ?? empty,
-                relaxedReads: row.readPairs(text) ?? empty,
-                ...row.at < limit ? { privateLabels: row.readNumbers() } : {} } };
-    }
-    return { results, ...how ? { how } : {}, module, packed, framed, digest, options, emitMs,
-        encodeMs };
+/** The workspace's words as an answer's lie there. @param {Float64Array} words */
+const wordsOver = words=>new Uint32Array(words.buffer, words.byteOffset, 2 * words.length);
+
+/**
+ * The answer, its rows copied out once: they are published after the workspace has the next
+ * batch's request.
+ *
+ * @param {Float64Array | null} words @param {ReturnType<typeof writeAnswer>} record
+ * @returns {Batch}
+ */
+export function readAnswer(words, { length, rows, ...rest }){
+    return { ...rest, rows: { ...rows, words: rows.words
+        ?? wordsOver(/** @type {Float64Array} */ (words)).slice(0, length) } };
 }
 
 /**
