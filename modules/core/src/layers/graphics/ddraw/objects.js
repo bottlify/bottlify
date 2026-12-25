@@ -456,6 +456,7 @@ export function depthFormatForDepth(bitDepth){
  * @property {() => { hr: number, priority: number }} getPriority
  * @property {(value: number) => number} setPriority
  * @property {() => Promise<void> | null} pixelsCurrent
+ * @property {(which: number) => Readonly<ColorKey> | undefined} keyHeld
  *
  * @typedef {Object} PixelWatcher
  * @property {(surface: Surface) => Promise<void> | null} readBack
@@ -1661,6 +1662,11 @@ export function createDirectDraw(options = {}){
             return key ? { hr: DD_OK, key: { ...key } } : { hr: DDERR_NOCOLORKEY, key: null };
         }
 
+        /** The key itself, for one who only reads it: a blit asks at each. @param {number} which */
+        keyHeld(which){
+            return this.#colorKeys.get(which);
+        }
+
         /**
          * The key last set, taken away since or not: what an older
          * interface's destination-keyed blit still keys by (Wine's ddraw1
@@ -1692,9 +1698,17 @@ export function createDirectDraw(options = {}){
          * @returns {Promise<void> | null}
          */
         pixelsCurrent(){
-            const pending = [...pixelWatchers].map(watcher=>watcher.readBack(this))
-                .filter(answer=>answer !== null);
-            return pending.length === 0 ? null : Promise.all(pending).then(()=>undefined);
+            /** @type {Promise<void>[] | null} */
+            let pending = null;
+            for (const watcher of pixelWatchers)
+            {
+                const answer = watcher.readBack(this);
+                if (answer !== null)
+                {
+                    (pending ??= []).push(answer);
+                }
+            }
+            return pending && Promise.all(pending).then(()=>undefined);
         }
 
         /**

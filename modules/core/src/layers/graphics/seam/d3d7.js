@@ -251,11 +251,15 @@ export function createDirect3D7Seam(
      * over what a draw that waits reads.
      *
      * @template T
-     * @param {() => T} call
+     * @param {(target?: any, args?: any) => T} call @param {any} [target] @param {any} [args]
+     *     what it is called with
      * @returns {T}
      */
-    const aroundDevices = call=>{
-        let run = call;
+    const aroundDevices = (call, target, args)=>(madeShadows.size === 0 ? call(target, args)
+        : throughDevices(call, target, args));
+    /** Apart: the closures would cost each call with no device a scope. @type {typeof aroundDevices} */
+    const throughDevices = (call, target, args)=>{
+        let run = ()=>call(target, args);
         for (const shadow of madeShadows)
         {
             const inner = run;

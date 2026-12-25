@@ -1,0 +1,95 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * A program that draws its frames as a 2D game of DirectDraw's does, for ever: a surface of its
+ * own filled with a colour, sprites put on it through a colour key, a row of it written under a
+ * lock, and the whole of it copied to the window. Dev tooling: never imported by a package.
+ */
+
+import { IDIRECTDRAW7_SLOTS, IDIRECTDRAWCLIPPER_SLOTS, IDIRECTDRAWSURFACE7_SLOTS } from
+    '../../modules/core/src/layers/graphics/seam/vtables.js';
+import { IID_IDirectDraw7 } from '../../modules/core/src/layers/graphics/seam/iids.js';
+import { guidBytes } from '../../modules/core/src/system/guid.js';
+import { callProgram, le } from './call-program.mjs';
+
+const [WIDTH, HEIGHT, SPRITE, SPRITES] = [640, 480, 64, 8];
+const [CAPS_SIZE, OFFSCREEN, PRIMARY] = [0x7, 0x40, 0x200];
+const [COLORFILL, WAIT, SRCCOLORKEY, KEY_SRCBLT] = [0x400, 0x1000000, 0x1, 0x8];
+
+/** @param {number[]} words */
+const dwords = words=>words.flatMap(word=>le(word, 4));
+/** @param {number} flags @param {number} caps @param {number} [width] @param {number} [height] */
+const surfaceDesc = (flags, caps, width = 0, height = 0)=>[
+    ...dwords([124, flags, height, width]), ...new Array(88).fill(0),
+    ...dwords([caps, 0, 0, 0, 0])];
+/** @param {number} left @param {number} top @param {number} right @param {number} bottom */
+const rect = (left, top, right, bottom)=>dwords([left, top, right, bottom]);
+/** @param {readonly (readonly [string, number, string?])[]} slots @param {string} name */
+const slotIn = (slots, name)=>3 + slots.findIndex(([entry])=>entry === name);
+/** @param {number} colour a DDBLTFX of a fill */
+const fill = colour=>[...le(100, 4), ...new Array(76).fill(0), ...le(colour, 4),
+    ...new Array(16).fill(0)];
+
+/** @returns {Uint8Array} */
+export const ddrawFramesProgram = ()=>callProgram({
+    bits: 32,
+    imports: { 'DDRAW.dll': ['DirectDrawCreateEx'], 'KERNEL32.dll': ['Sleep'],
+        'USER32.dll': ['CreateWindowExA', 'PeekMessageA', 'DispatchMessageA'] },
+    cells: [],
+    variables: ['window', 'ddraw', 'primary', 'clipper', 'canvas', 'sprite'],
+    data: {
+        className: [...Buffer.from('STATIC'), 0],
+        msg: new Array(28).fill(0),
+        ddrawId: [...guidBytes(IID_IDirectDraw7)],
+        primaryDesc: surfaceDesc(1, PRIMARY),
+        canvasDesc: surfaceDesc(CAPS_SIZE, OFFSCREEN, WIDTH, HEIGHT),
+        spriteDesc: surfaceDesc(CAPS_SIZE, OFFSCREEN, SPRITE, SPRITE),
+        lockDesc: [...le(124, 4), ...new Array(120).fill(0)],
+        whole: rect(0, 0, WIDTH, HEIGHT),
+        all: rect(0, 0, SPRITE, SPRITE),
+        heart: rect(16, 16, 48, 48),
+        ground: fill(0x204060),
+        red: fill(0xc03020),
+        key: dwords([0, 0]),
+    },
+    routines: {},
+    main: p=>{
+        /** @param {string} object @param {string} name @param {any[]} args */
+        const on = (object, name, ...args)=>p.method(object, slotIn(
+            object === 'ddraw' ? IDIRECTDRAW7_SLOTS : object === 'clipper'
+                ? IDIRECTDRAWCLIPPER_SLOTS : IDIRECTDRAWSURFACE7_SLOTS, name), ...args);
+        p.call('CreateWindowExA', 0, p.at('className'), 0, 0x90000000, 0, 0, WIDTH, HEIGHT, 0, 0,
+            0, 0);
+        p.keep('window');
+        p.call('DirectDrawCreateEx', 0, p.at('ddraw'), p.at('ddrawId'), 0);
+        on('ddraw', 'SetCooperativeLevel', { of: 'window' }, 8);
+        for (const name of ['primary', 'canvas', 'sprite'])
+        {
+            on('ddraw', 'CreateSurface', p.at(`${name}Desc`), p.at(name), 0);
+        }
+        on('ddraw', 'CreateClipper', 0, p.at('clipper'), 0);
+        on('clipper', 'SetHWnd', 0, { of: 'window' });
+        on('primary', 'SetClipper', { of: 'clipper' });
+        // Black but for its middle, and black is the key.
+        on('sprite', 'Blt', p.at('heart'), 0, 0, COLORFILL | WAIT, p.at('red'));
+        on('sprite', 'SetColorKey', KEY_SRCBLT, p.at('key'));
+        const frame = p.bytes.length;
+        on('canvas', 'Blt', p.at('whole'), 0, 0, COLORFILL | WAIT, p.at('ground'));
+        for (let index = 0; index < SPRITES; index++)
+        {
+            on('canvas', 'BltFast', index * (SPRITE + 8), index * 40, { of: 'sprite' },
+                p.at('all'), SRCCOLORKEY);
+        }
+        on('canvas', 'Lock', 0, p.at('lockDesc'), 1, 0);
+        on('canvas', 'Unlock', 0);
+        on('primary', 'Blt', p.at('whole'), { of: 'canvas' }, p.at('whole'), WAIT, 0);
+        p.call('PeekMessageA', p.at('msg'), 0, 0, 0, 1);
+        p.call('DispatchMessageA', p.at('msg'));
+        p.call('Sleep', 1);
+        p.bytes.push(0xe9, ...le(frame - (p.bytes.length + 5), 4));
+    },
+});

@@ -434,7 +434,8 @@ const S3TC_OF_FOURCC = Object.freeze({
  *     full-screen DirectDraw object holds the same way
  * @param {(name: string, handler: (args: number[]) => unknown) => number} [deps.procedure]
  *     A window procedure of the host's, as a guest address: the device window's
- * @param {<T>(call: () => T) => T} [deps.aroundCall]  runs each method of a surface or
+ * @param {<T>(call: (target?: any, args?: any) => T, target?: any, args?: any) => T}
+ *     [deps.aroundCall]  runs each method of a surface or
  *     the DirectDraw object: Direct3D 7's command rings made first, and what their
  *     routines check said again after
  */
@@ -454,6 +455,8 @@ export function createDirectDrawSeam(
     const DDBLTFX = BLTFX.at(guest.pointerSize);
     /** Where this seam's blits work, one call at a time (`ddraw/blit.js`). */
     const rooms = scratches ? blitRooms(scratches) : undefined;
+    /** What a blit reads its pixels through and writes them by. */
+    const pixels = { windowMemory: memory.windowMemory, writeMemory: memory.guest.setBytes };
     /**
      * An object whose count is read or lowered meets what Direct3D 7's rings
      * hold first: a texture the guest bound in a ring is held by the device
@@ -478,7 +481,8 @@ export function createDirectDrawSeam(
     const afterDevices = methods=>(aroundCall
         ? /** @type {T} */ (Object.fromEntries(Object.entries(methods).map(([name, method])=>[
             name, typeof method === 'function'
-                ? (/** @type {any[]} */ ...args)=>aroundCall(()=>method(...args))
+                ? (/** @type {any} */ target, /** @type {number[]} */ args)=>
+                    aroundCall(method, target, args)
                 : method])))
         : methods);
     /**
@@ -620,17 +624,15 @@ export function createDirectDrawSeam(
     const ownerOf = surface=>(surface?.directDraw ? facadeOf(surface.directDraw) : null);
 
     /**
-     * A RECT at an address. Typed loosely on purpose: the field reader answers
-     * a record of dwords, and the four names are the rectangle. Its fields are
-     * LONGs: a rectangle off the screen's left or top edge, as a window there
-     * blits, has them negative.
+     * A RECT at an address. Its fields are LONGs: a rectangle off the screen's left or top edge,
+     * as a window there blits, has them negative.
      *
-     * @param {number} address @returns {any}
+     * @param {number} address @returns {import('../ddraw/objects.js').Rect}
      */
     const rectAt = address=>{
-        const rect = fields.readStruct(address, RECT);
-        return { left: rect.left | 0, top: rect.top | 0, right: rect.right | 0,
-            bottom: rect.bottom | 0 };
+        const at = wholeAddress(address);
+        return { left: guest.i32(at), top: guest.i32(at + 4), right: guest.i32(at + 8),
+            bottom: guest.i32(at + 12) };
     };
 
     /** @param {number} pointer @returns {import('../ddraw/objects.js').Rect | null} */
@@ -923,43 +925,59 @@ export function createDirectDrawSeam(
     };
 
     /**
-     * A key is compared on the colour a pixel shows: an RGB format's unused
-     * bits take no part in it, and are copied with the rest of the pixel. The
-     * channel masks are what a copy between two formats converts by.
+     * What the blitter is told of each surface, kept for as long as its format is the one it was
+     * made of: a sprite is told of at every blit.
+     *
+     * @type {WeakMap<any, { format: any, view: import('../ddraw/blit.js').BlitSurface }>}
+     */
+    const blitViews = new WeakMap();
+    /** @param {any} surface @returns {import('../ddraw/blit.js').BlitSurface} */
+    const blitView = surface=>{
+        const format = surface.pixelFormat;
+        let kept = blitViews.get(surface);
+        if (kept?.format !== format)
+        {
+            kept = { format, view: formatView(surface) };
+            blitViews.set(surface, kept);
+        }
+        const { view } = /** @type {NonNullable<typeof kept>} */ (kept);
+        view.buffer = surface.buffer;
+        view.pitch = surface.pitch;
+        view.width = surface.width;
+        view.height = surface.height;
+        view.bytesPerPixel = surface.bytesPerPixel;
+        view.depth = (surface.caps & DDSCAPS_ZBUFFER) !== 0;
+        return view;
+    };
+    /**
+     * What a surface's format says to the blitter. A key is compared on the colour a pixel
+     * shows: an RGB format's unused bits take no part in it, and are copied with the rest of the
+     * pixel. The channel masks are what a copy between two formats converts by.
      *
      * @param {any} surface @returns {import('../ddraw/blit.js').BlitSurface}
      */
-    const blitView = surface=>{
+    const formatView = surface=>{
         const format = surface.pixelFormat;
         const colour = (format.flags & DDPF_RGB) !== 0
             ? (format.redMask | format.greenMask | format.blueMask) >>> 0
             : 0;
-        const compressed = compressedKind(surface);
         return {
-            buffer: surface.buffer,
-            pitch: surface.pitch,
-            ...(compressed ? { compressed } : {}),
-            width: surface.width,
-            height: surface.height,
-            bytesPerPixel: surface.bytesPerPixel,
-            depth: (surface.caps & DDSCAPS_ZBUFFER) !== 0,
+            buffer: 0,
+            pitch: 0,
+            width: 0,
+            height: 0,
+            bytesPerPixel: 0,
+            compressed: compressedKind(surface) ?? undefined,
             // DDPIXELFORMAT keeps dwZBitMask where an RGB format keeps green.
-            ...((format.flags & DDPF_ZBUFFER) !== 0 && format.greenMask !== 0
-                ? { depthMask: format.greenMask >>> 0 }
-                : {}),
-            ...(colour !== 0 ? { keyMask: colour } : {}),
-            ...(colour !== 0
-                ? {
-                    channels: {
-                        red: format.redMask >>> 0,
-                        green: format.greenMask >>> 0,
-                        blue: format.blueMask >>> 0,
-                        alpha: (format.flags & DDPF_ALPHAPIXELS) !== 0
-                            ? format.alphaMask >>> 0
-                            : 0,
-                    },
-                }
-                : {}),
+            depthMask: (format.flags & DDPF_ZBUFFER) !== 0 && format.greenMask !== 0
+                ? format.greenMask >>> 0 : undefined,
+            keyMask: colour !== 0 ? colour : undefined,
+            channels: colour !== 0 ? {
+                red: format.redMask >>> 0,
+                green: format.greenMask >>> 0,
+                blue: format.blueMask >>> 0,
+                alpha: (format.flags & DDPF_ALPHAPIXELS) !== 0 ? format.alphaMask >>> 0 : 0,
+            } : undefined,
         };
     };
 
@@ -976,7 +994,7 @@ export function createDirectDrawSeam(
         {
             return readColorKey((fx >>> 0) + offset);
         }
-        return surface.getColorKey(which).key ?? undefined;
+        return surface.keyHeld(which);
     };
 
     /**
@@ -1166,45 +1184,84 @@ export function createDirectDrawSeam(
      * @param {any} dest @param {any} source
      */
     const blitPreconditions = (dest, source)=>{
-        for (const surface of source ? [dest, source] : [dest])
+        const hr = blitRefusal(dest, source !== null);
+        return hr === DD_OK && source ? blitRefusal(source, true) : hr;
+    };
+    /** Why one surface takes no part in a blit. @param {any} surface @param {boolean} copies */
+    const blitRefusal = (surface, copies)=>{
+        if (surface.isLost() !== DD_OK)
         {
-            if (surface.isLost() !== DD_OK)
-            {
-                return DDERR_SURFACELOST;
-            }
-            if (surface.locked || surface.dc !== null)
-            {
-                return DDERR_SURFACEBUSY;
-            }
-            // Blocks are copied from and into, never filled.
-            if (surface.bytesPerPixel === 0 && !(source && compressedKind(surface)))
-            {
-                return DDERR_UNSUPPORTED;
-            }
-            // Pixels of 1, 2 or 4 bits share their bytes: the blitter moves
-            // whole bytes a pixel, and is not asked to move them wrong.
-            const bits = surface.pixelFormat?.bitCount ?? 8;
-            if (bits > 0 && bits < 8)
-            {
-                return DDERR_UNSUPPORTED;
-            }
+            return DDERR_SURFACELOST;
         }
-        return DD_OK;
+        if (surface.locked || surface.dc !== null)
+        {
+            return DDERR_SURFACEBUSY;
+        }
+        // Blocks are copied from and into, never filled.
+        if (surface.bytesPerPixel === 0 && !(copies && compressedKind(surface)))
+        {
+            return DDERR_UNSUPPORTED;
+        }
+        // Pixels of 1, 2 or 4 bits share their bytes: the blitter moves
+        // whole bytes a pixel, and is not asked to move them wrong.
+        const bits = surface.pixelFormat?.bitCount ?? 8;
+        return bits > 0 && bits < 8 ? DDERR_UNSUPPORTED : DD_OK;
     };
 
     /**
-     * Runs a call once every surface it reads has its pixels in guest memory:
-     * a render target the GPU draws into has them there only once they are
-     * read back, and the caller is parked until then. At once, and as a plain
-     * answer, when nobody keeps a copy elsewhere.
+     * What a call waits for before it reads one surface or two: a render target the GPU draws
+     * into has its pixels in guest memory only once they are read back, and the caller is parked
+     * until then. Null when nobody keeps a copy elsewhere, and the call is made at once.
      *
-     * @param {any[]} surfaces @param {() => number} run
-     * @returns {number | Promise<number>}
+     * @param {any} surface @param {any} [other] @returns {Promise<any> | null}
      */
-    const whenCurrent = (surfaces, run)=>{
-        const pending = surfaces.map(surface=>surface.pixelsCurrent())
-            .filter(answer=>answer !== null);
-        return pending.length === 0 ? run() : Promise.all(pending).then(run);
+    const pixelsAwaited = (surface, other = null)=>{
+        const first = surface.pixelsCurrent();
+        const second = other ? other.pixelsCurrent() : null;
+        return first && second ? Promise.all([first, second]) : first ?? second;
+    };
+
+    /**
+     * A blit made, its surfaces told and the screen shown.
+     *
+     * @param {'Blt' | 'BltFast'} call @param {any} surface @param {any} from
+     * @param {any} request  what the blitter is asked, but for the surfaces
+     */
+    const blitMade = (call, surface, from, request)=>{
+        request.dest = blitView(surface);
+        request.src = from ? blitView(from) : undefined;
+        const outcome = call === 'Blt' ? blt(request) : bltFast(request);
+        reportRefusal(call, surface, from, outcome);
+        if (outcome === DD_OK)
+        {
+            surface.changeUniquenessValue();
+            surface.present();
+            if (call === 'Blt' && (request.flags & DDBLT_DEPTHFILL) !== 0)
+            {
+                surface.depthFilled(request.destRect, request.fx.fillDepth);
+            }
+        }
+        return outcome;
+    };
+    /** The same, once its surfaces have their pixels. @type {typeof blitMade} */
+    const whenCurrent = (call, surface, from, request)=>{
+        const waiting = pixelsAwaited(surface, from);
+        return waiting ? blitAfter(waiting, call, surface, from, request)
+            : blitMade(call, surface, from, request);
+    };
+    /**
+     * Apart: the closure would cost every blit a scope.
+     *
+     * @param {Promise<any>} waiting @param {'Blt' | 'BltFast'} call @param {any} surface
+     * @param {any} from @param {any} request @returns {any}  the answer, awaited by the bridge
+     */
+    const blitAfter = (waiting, call, surface, from, request)=>waiting.then(()=>
+        blitMade(call, surface, from, request));
+
+    /** @param {number} out @param {any} dc */
+    const dcGiven = (out, dc)=>{
+        guest.setPtr(out, dc);
+        return DD_OK;
     };
 
     /**
@@ -1213,8 +1270,13 @@ export function createDirectDrawSeam(
      * @param {any} from @param {any} to @param {import('../ddraw/objects.js').Rect} rect
      * @returns {number | Promise<number>}
      */
-    const copyRect = (from, to, rect)=>whenCurrent([from, to], ()=>{
-        const outcome = blt({ memory, rooms, dest: blitView(to), destRect: rect,
+    const copyRect = (from, to, rect)=>{
+        const waiting = pixelsAwaited(from, to);
+        return waiting ? waiting.then(()=>rectCopied(from, to, rect)) : rectCopied(from, to, rect);
+    };
+    /** @type {(...copy: Parameters<typeof copyRect>) => number} */
+    const rectCopied = (from, to, rect)=>{
+        const outcome = blt({ memory: pixels, rooms, dest: blitView(to), destRect: rect,
             src: blitView(from), srcRect: rect, flags: 0 });
         reportRefusal('Blt', to, from, outcome);
         if (outcome === DD_OK)
@@ -1222,7 +1284,7 @@ export function createDirectDrawSeam(
             to.changeUniquenessValue();
         }
         return outcome;
-    });
+    };
 
     /** @param {any} surface @returns {import('../ddraw/objects.js').Rect[] | undefined} */
     const clipListOf = surface=>{
@@ -1341,9 +1403,9 @@ export function createDirectDrawSeam(
                     || ((flags & (DDBLT_KEYSRCOVERRIDE | DDBLT_KEYDESTOVERRIDE)) !== 0
                         && fx === 0)
                     || ((flags & DDBLT_KEYSRC) !== 0
-                        && !from?.getColorKey(DDCKEY_SRCBLT).key)
+                        && !from?.keyHeld(DDCKEY_SRCBLT))
                     || ((flags & DDBLT_KEYDEST) !== 0
-                        && !surface.getColorKey(DDCKEY_DESTBLT).key))
+                        && !surface.keyHeld(DDCKEY_DESTBLT)))
                 {
                     return DDERR_INVALIDPARAMS;
                 }
@@ -1353,7 +1415,10 @@ export function createDirectDrawSeam(
                     : fields.readU32(fx + DDBLTFX.dwFillColor);
                 const rect = readRect(destRect);
                 const request = {
-                    memory,
+                    memory: pixels,
+                    rooms,
+                    dest: undefined,
+                    src: undefined,
                     destRect: rect,
                     srcRect: readRect(sourceRect),
                     flags: flags >>> 0,
@@ -1370,7 +1435,7 @@ export function createDirectDrawSeam(
                             : undefined,
                         destColorKey: (flags & DDBLT_KEYDESTOVERRIDE) !== 0
                             ? keyFor(surface, DDCKEY_DESTBLT, true, fx, DDBLTFX.ddckDestColorkey)
-                            : (newer ? surface.getColorKey(DDCKEY_DESTBLT).key : oldDestKey)
+                            : (newer ? surface.keyHeld(DDCKEY_DESTBLT) : oldDestKey)
                                 ?? undefined,
                     },
                     clipList: clipListOf(surface),
@@ -1387,25 +1452,7 @@ export function createDirectDrawSeam(
                     surface.present();
                     return DD_OK;
                 }
-                return whenCurrent(from ? [surface, from] : [surface], ()=>{
-                    const outcome = blt({
-                        ...request,
-                        rooms,
-                        dest: blitView(surface),
-                        src: from ? blitView(from) : undefined,
-                    });
-                    reportRefusal('Blt', surface, from, outcome);
-                    if (outcome === DD_OK)
-                    {
-                        surface.changeUniquenessValue();
-                        surface.present();
-                        if ((flags & DDBLT_DEPTHFILL) !== 0)
-                        {
-                            surface.depthFilled(rect, fill);
-                        }
-                    }
-                    return outcome;
-                });
+                return whenCurrent('Blt', surface, from, request);
             },
 
             /** @param {any} surface @param {number[]} args */
@@ -1426,30 +1473,22 @@ export function createDirectDrawSeam(
                     return hr;
                 }
                 const request = {
-                    memory,
+                    memory: pixels,
+                    rooms,
+                    dest: undefined,
+                    src: undefined,
                     x: x | 0,
                     y: y | 0,
                     srcRect: readRect(sourceRect),
                     flags: flags >>> 0,
                     srcColorKey: (flags & DDBLTFAST_SRCCOLORKEY) !== 0
-                        ? from.getColorKey(DDCKEY_SRCBLT).key ?? undefined
+                        ? from.keyHeld(DDCKEY_SRCBLT)
                         : undefined,
                     destColorKey: (flags & DDBLTFAST_DESTCOLORKEY) !== 0
-                        ? surface.getColorKey(DDCKEY_DESTBLT).key ?? undefined
+                        ? surface.keyHeld(DDCKEY_DESTBLT)
                         : undefined,
                 };
-                return whenCurrent([surface, from], ()=>{
-                    const outcome = bltFast({
-                        ...request, rooms, dest: blitView(surface), src: blitView(from),
-                    });
-                    reportRefusal('BltFast', surface, from, outcome);
-                    if (outcome === DD_OK)
-                    {
-                        surface.changeUniquenessValue();
-                        surface.present();
-                    }
-                    return outcome;
-                });
+                return whenCurrent('BltFast', surface, from, request);
             },
 
             /** @param {any} surface @param {number[]} args */
@@ -1578,10 +1617,8 @@ export function createDirectDrawSeam(
                     }
                     return got.hr;
                 }
-                return whenCurrent([surface], ()=>{
-                    guest.setPtr(out, got.dc);
-                    return DD_OK;
-                });
+                const waiting = pixelsAwaited(surface);
+                return waiting ? waiting.then(()=>dcGiven(out, got.dc)) : dcGiven(out, got.dc);
             },
 
             GetFlipStatus: ()=>DD_OK,
@@ -1670,7 +1707,7 @@ export function createDirectDrawSeam(
                 writeSurfaceDesc(memory.guest, desc, lockLayout,
                     descriptorOf(surface, locked.surfacePointer));
                 fields.writeU32(desc, given);
-                return whenCurrent([surface], ()=>DD_OK);
+                return pixelsAwaited(surface)?.then(()=>DD_OK) ?? DD_OK;
             },
 
             /** @param {any} surface @param {number[]} args */

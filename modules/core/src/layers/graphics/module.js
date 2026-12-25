@@ -24,6 +24,7 @@ import { commandPlacement } from './seam/placement.js';
 import { createPresentedWindow } from './seam/present-window.js';
 import { createPresenter, expandRow } from './webgpu/internal/presenter.js';
 import { createGdiDrawing } from './gdi/context.js';
+import { putBytes } from './internal/guest-span.js';
 import { blitPaths } from './gdi/blit.js';
 import { createFontEngine } from './gdi/fonts.js';
 import {
@@ -1396,7 +1397,7 @@ export function createGraphicsModule(){
                         const at = whole ? (y + dy) * target.pitch + (rect.left + dx) * 4 : 0;
                         if (surface.bitCount === 32)
                         {
-                            out.set(row.subarray(from, from + width * 4), at);
+                            putBytes(out, at, row, from, width * 4);
                         }
                         else
                         {
@@ -1782,7 +1783,7 @@ export function createGraphicsModule(){
              * into -- a bitmap's own bytes in guest memory for a memory
              * context, a view of the desktop for a context over a window.
              */
-            const gdiDrawing = ()=>({
+            const drawingOfGdi = {
                 /** @param {{ objects: any, metrics: (font: number) => any }} options */
                 create: options=>createGdiDrawing({ ...options, fonts }),
                 /**
@@ -1956,7 +1957,8 @@ export function createGraphicsModule(){
                 displayGamma: ()=>state.presenter?.gammaRamp?.() ?? null,
                 /** Whether a ramp set reaches the picture at all. */
                 appliesGamma: ()=>displayGamma.applies(),
-            });
+            };
+            const gdiDrawing = ()=>drawingOfGdi;
 
             // The figures a live view follows, into the log's tables once a
             // frame (`figures.js`). A device in the graphics worker says its own
