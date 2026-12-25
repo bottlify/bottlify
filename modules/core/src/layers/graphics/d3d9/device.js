@@ -5763,7 +5763,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             countInto(block, number){
                 if (counted)
                 {
-                    counted.guest = { block: block >>> 0, measurement: number >>> 0 };
+                    counted.block = block >>> 0;
+                    counted.measurement = number >>> 0;
                 }
             },
             GetType: ()=>type,
