@@ -12,7 +12,7 @@ import {
     moduleKeyOf, openFilm, withLibraryExtension,
 } from './libraries.js';
 import { GRAPHICS_CHOICES, shownCard } from '../layers/graphics/choice.js';
-import { CORK_TSC_MHZ } from '../layers/cpu/machine.js';
+import { CORK_TSC_MHZ, defaultMemorySize } from '../layers/cpu/machine.js';
 import { DIR_EXCEPTION } from '../layers/loader/internal/pe.js';
 import { wholeAddress } from '../system/address.js';
 import { guestFields } from '../system/port.js';
@@ -120,6 +120,7 @@ export async function layerConfig(deps){
         }
         framed.value = true;
     };
+    const card = shownCard(options, options.memorySize ?? defaultMemorySize());
     return {
         kernel: {
             run: options.run,
@@ -461,7 +462,7 @@ export async function layerConfig(deps){
             choice: options.graphicsApi,
             // The GPU that draws, and the card the machine is shown with.
             gpu: options.gpu,
-            card: shownCard(options),
+            card,
             // The run's memory: a root's rings lie there, and where the RAM lies in it (as
             // the cpu's above) a root lends from it, its lending placed there.
             run: options.run,
@@ -681,7 +682,7 @@ export async function layerConfig(deps){
             directx: options.graphicsApi
                 ? GRAPHICS_CHOICES[options.graphicsApi].directx ?? undefined : undefined,
             compatibility: compatibilityOf(options.executable),
-            videoCard: shownCard(options),
+            videoCard: card,
             // The speed the registry reports: the rate the engine's rdtsc
             // advances at.
             processorMhz: CORK_TSC_MHZ,

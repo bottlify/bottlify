@@ -16,10 +16,10 @@ test('a card brings its shader versions, none newer than the interface has', ()=
     for (const [name, major] of /** @type {[string, number][]} */ ([['sm1', 1], ['sm2', 2],
         ['sm3', 3], ['sm4', 3]]))
     {
-        const caps = cardCaps(VIDEO_CARDS[name], MODEL3);
+        const caps = cardCaps(videoCard({ profile: name }), MODEL3);
         assert.equal(caps.vertexShaderVersion?.major, major, name);
         assert.equal(caps.pixelShaderVersion?.major, major, name);
-        const older = cardCaps(VIDEO_CARDS[name], DIRECT3D8);
+        const older = cardCaps(videoCard({ profile: name }), DIRECT3D8);
         assert.deepEqual(older.vertexShaderVersion, { major: 1, minor: 1 }, name);
         assert.deepEqual(older.pixelShaderVersion, { major: 1, minor: major === 1 ? 3 : 4 }, name);
     }
@@ -28,15 +28,16 @@ test('a card brings its shader versions, none newer than the interface has', ()=
 });
 
 test('the GeForce4 takes a texbem offset into a rectangle in texels, and no other card', ()=>{
-    for (const [name, card] of Object.entries(VIDEO_CARDS))
+    for (const name of Object.keys(VIDEO_CARDS))
     {
-        assert.equal(cardCaps(card, MODEL3).rectangleBump, name === 'sm1', name);
+        const { rectangleBump } = cardCaps(videoCard({ profile: name }), MODEL3);
+        assert.equal(rectangleBump, name === 'sm1', name);
     }
 });
 
 test('an identifier has the card from its driver\'s version to the GUID, and nothing beside', ()=>{
     const block = new Uint8Array(48).fill(0xee);
-    writeCard(block, 4, VIDEO_CARDS.sm4);
+    writeCard(block, 4, videoCard({ profile: 'sm4' }));
     const view = new DataView(block.buffer, 4);
     // 7.15.11.65, the low half of the LARGE_INTEGER first.
     assert.deepEqual(Array.from({ length: 6 }, (_, k)=>view.getUint32(k * 4, true)),

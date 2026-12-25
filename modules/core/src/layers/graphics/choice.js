@@ -56,18 +56,25 @@ export const GRAPHICS_CHOICES = Object.freeze({
         directx: null, card: 'host' }),
 });
 
+/** The most video memory a program is told of, in megabytes: what 32 bits hold. */
+const MOST_VIDEO_MEMORY = 4095;
+
 /**
  * Which card a bottle's video adapter is shown as, for every layer that answers for it to make
- * its record from (`win32/devices.js` `videoCard`).
+ * its record from (`win32/devices.js` `videoCard`). Its memory is a quarter of the bottle's RAM,
+ * whichever card it is: a game keeps textures to what it is told, and they lie in the tab.
  *
  * @param {{ gpuProfile?: string, graphicsApi?: GraphicsChoice,
  *     graphics?: { videoMemory?: number } | null,
  *     gpu?: { vendor?: string } | null }} options  `gpu`: the one that draws
+ * @param {number} ram  the bottle's, in bytes
  * @returns {import('../win32/devices.js').ShownCard}
  */
-export const shownCard = ({ gpuProfile, graphicsApi, graphics, gpu })=>({
+export const shownCard = ({ gpuProfile, graphicsApi, graphics, gpu }, ram)=>({
     profile: gpuProfile ?? (graphicsApi ? GRAPHICS_CHOICES[graphicsApi].card : DIRECTX9_CARD),
-    vendor: gpu?.vendor, memory: graphics?.videoMemory });
+    vendor: gpu?.vendor,
+    memory: graphics?.videoMemory
+        ?? Math.min(Math.floor(ram / 4 / 2 ** 20), MOST_VIDEO_MEMORY) });
 
 /**
  * The choice itself, or undefined for none. Anything else is refused, naming

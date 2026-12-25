@@ -2014,7 +2014,7 @@ whichever way the library is reached. *2026-10-11.*
 
 **The machine has one card, one record that everyone who is asked reads.** `win32/devices.js`
 (`VIDEO_CARDS`) holds a known card a shader model - PCI vendor, device, subsystem and revision, the
-driver's version and date, the memory, the shader versions - and DirectDraw, Direct3D 8 to 11,
+driver's version and date, the shader versions - and DirectDraw, Direct3D 8 to 11,
 DXGI, the driver's file, EnumDisplayDevices, SetupAPI and the registry, WMI and DxDiag answer from
 it (`video-card.itest.js` asks each, at both widths). A program that picks its render path from a
 card database knows the cards of its years and takes its weakest path on one it does not: shown
@@ -2024,9 +2024,12 @@ Bottlify's everywhere, the driver's file too, whose version is the card's.
 The ids are pci.ids'; subsystem, revision, driver version and date are what DxDiag wrote on one
 machine each, as posted: a GeForce4 Ti 4600 (matrixgames.com, t=69238), a Radeon 9800 Pro
 (matrixgames.com, t=71727), a GeForce 7800 GTX (doom9.org, t-111073), a GeForce 8800 GTX
-(vistax64.com, 99499) and a GeForce GTX 480 (community.telltalegames.com, 508676). The memory is the board's: 128 MB for the first two (the same reports), 256,
-768 and 1536 (Wikipedia's lists of the series). A driver is the card's whatever Windows the bottle has,
-so an 8800 on XP names a Vista driver. `graphics.videoMemory` stands above the card's memory.
+(vistax64.com, 99499) and a GeForce GTX 480 (community.telltalegames.com, 508676). A driver is the
+card's whatever Windows the bottle has, so an 8800 on XP names a Vista driver.
+The card's memory is a quarter of the bottle's RAM, whichever card it is, and not the board's own
+(the owner's word, 2026-12-25): a game sizes its textures by it, and here they lie in the tab, which
+the player chose the size of with the bottle. A bottle of 512 MiB so tells of 128 MB, where a game
+may start at a lower quality than its card would; `graphics.videoMemory` says another number.
 A bottle that names no card (`gpuProfile`) is shown one of its graphics' years: the GeForce4 for
 DirectX 7 and 8, the 8800 for 10, the GTX 480 for 11. DirectX 9 and no choice keep the browser's
 card until games have been run with each (`choice.js` `DIRECTX9_CARD`), and so does OpenGL.
