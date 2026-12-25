@@ -46,6 +46,8 @@ const FREE = -3;
  * @property {(id: number) => number} due  When `id` is due, Infinity if it is not scheduled.
  * @property {() => number} first  The id due soonest, or -1.
  * @property {() => number} soonest  The soonest due time, or Infinity.
+ * @property {(now: number) => number} soonestAfter  The soonest that is past `now`, those due
+ *     already left out: a look at every one, for a wait that cannot take them.
  * @property {(now: number, visit: (id: number, due: number) => boolean | void) => void} takeDue
  *     Takes out every deadline due at or before `now` and visits each in
  *     order. A deadline removed, moved or added again while the visits run is
@@ -258,6 +260,16 @@ export function createDeadlines(capacity = 8){
         first: ()=>(counts[SIZE] > 0 ? heap[0] : -1),
 
         soonest: ()=>(counts[SIZE] > 0 ? dueOf[heap[0]] : Infinity),
+
+        soonestAfter(now){
+            let soonest = Infinity;
+            for (let at = 0; at < counts[SIZE]; at++)
+            {
+                const due = dueOf[heap[at]];
+                soonest = due > now && due < soonest ? due : soonest;
+            }
+            return soonest;
+        },
 
         takeDue(now, visit){
             if (counts[VISITING] !== 0)

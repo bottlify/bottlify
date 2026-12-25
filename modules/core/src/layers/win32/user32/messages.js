@@ -796,8 +796,10 @@ export function createMessageQueue(options = {}){
      * both are what a thread waiting on an empty queue can be woken by. A
      * timer whose thread has ended is dropped: a wait that woke for it would
      * wake for ever.
+     *
+     * @param {number} [after]  those due by then left out, whose threads did not take them
      */
-    const soonestDue = ()=>{
+    const soonestDue = after=>{
         for (let slot = timerDeadlines.first(); slot >= 0; slot = timerDeadlines.first())
         {
             const timer = /** @type {Timer} */ (timerBySlot[slot]);
@@ -807,7 +809,9 @@ export function createMessageQueue(options = {}){
             }
             dropTimer(timer);
         }
-        const due = Math.min(timerDeadlines.soonest(), laterDeadlines.soonest());
+        const due = after === undefined
+            ? Math.min(timerDeadlines.soonest(), laterDeadlines.soonest())
+            : Math.min(timerDeadlines.soonestAfter(after), laterDeadlines.soonestAfter(after));
         return due === Infinity ? null : due;
     };
 
@@ -1387,7 +1391,7 @@ export function createMessageQueue(options = {}){
          * to find out -- on a timeout a browser clamps, several thousand times
          * a run.
          *
-         * @returns {number | null}
+         * @type {(after?: number) => number | null}  `after`: past that time alone
          */
         nextTimerDue: soonestDue,
 

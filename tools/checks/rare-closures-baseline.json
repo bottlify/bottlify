@@ -4,7 +4,6 @@
   "(anonymous)",
   "fetchBundleBlocks",
   "handedDown",
-  "holdLoaderState",
   "holdTime",
   "journalCall",
   "launch",

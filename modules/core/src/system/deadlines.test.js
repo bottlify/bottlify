@@ -82,6 +82,7 @@ function createReference(){
         due: id=>list.find(entry=>entry.id === id)?.due ?? Infinity,
         first: ()=>list[0]?.id ?? -1,
         soonest: ()=>list[0]?.due ?? Infinity,
+        soonestAfter: now=>list.find(({ due })=>due > now)?.due ?? Infinity,
         takeDue(now, visit){
             const due = list.filter(entry=>entry.due <= now);
             list = list.filter(entry=>entry.due > now);
@@ -198,6 +199,7 @@ function run(impl, seed){
             });
         }
         log.push(['state', impl.size(), impl.first(), impl.soonest(),
+            impl.soonestAfter(impl.soonest()), impl.soonestAfter(50),
             held.map(id=>[impl.has(id), impl.due(id)])]);
     }
     return log;
